@@ -80,6 +80,8 @@ export interface PlanRowContext {
     /** Whether a row's events are unread (#1398, CL2): a paged kind's resource whose cells have not landed, or are read
      *  again — its plot washed under what it holds. Absent, every row's are read. */
     unread?: ((row: PlanRowValue) => boolean) | undefined;
+    /** Resident tree rows that structurally have children (`Plan.series.tree`), so collapsed unloaded containers still draw a caret. */
+    treeHasChildren?: ReadonlySet<RowKey> | undefined;
 }
 
 /**
@@ -114,7 +116,7 @@ export function renderPlanRow(v: VisibleRow, ctx: PlanRowContext): ReactNode {
             gridTemplate={ctx.gridTemplate}
             rail={ctx.rail}
             // A gathered row opens nothing: its subtree is the others' (#1680's review).
-            hasChildren={v.gathered === undefined && (ctx.index.children.get(v.row.key)?.length ?? 0) > 0}
+            hasChildren={v.gathered === undefined && ((ctx.index.children.get(v.row.key)?.length ?? 0) > 0 || ctx.treeHasChildren?.has(v.row.key) === true)}
             derived={ctx.derived}
             dispatch={ctx.dispatch}
             focusRole={role}

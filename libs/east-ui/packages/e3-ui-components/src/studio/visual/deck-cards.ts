@@ -182,7 +182,22 @@ export function deckModel(deck: DeckView, asks: readonly VisualAsk[], answers: r
     const said = visualWords(words, m);
     const f = said.formatters;
     const top = topOf(deck.item);
-    const kept = top === undefined ? read.groups : read.groups.slice(0, top);
+    const compareKey = compareFor(keyType);
+    const orderedGroups = deck.item.sort.type === "natural"
+        ? [...read.groups].sort((a, b) => compareKey(a.keys[0], b.keys[0]))
+        : deck.item.sort.type === "label"
+            ? (() => {
+                const labels = new SortedMap<unknown, string>(
+                    read.groups.map((group): [unknown, string] => [group.keys[0], groupLabel(group.keys[0], keyType, deck.item, said, m)]),
+                    compareKey,
+                );
+                return [...read.groups].sort((a, b) => {
+                    const byLabel = compareString(labels.get(a.keys[0]) ?? "", labels.get(b.keys[0]) ?? "");
+                    return byLabel !== 0 ? byLabel : compareKey(a.keys[0], b.keys[0]);
+                });
+            })()
+            : read.groups;
+    const kept = top === undefined ? orderedGroups : orderedGroups.slice(0, top);
     const metrics = deck.values.slice(0, 4);
     const fill = deck.fill.type === "some" ? deck.fill.value : undefined;
     const fillAt = metrics.length;

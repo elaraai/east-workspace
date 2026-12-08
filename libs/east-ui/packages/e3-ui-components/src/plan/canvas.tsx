@@ -108,12 +108,12 @@ import type { PlanResolution } from "./scale.js";
 import type { PlanEvent } from "./plan-state.js";
 import type { PlanPart } from "./messages.js";
 import {
-    bodyItemKey, canvasRowsOf, derivePlan, entriesAreGroups, focusGatheredKeys, focusRoleCounts, indexRows, linkedRowKeys, pinnedRows, pxOf,
+    bodyItemKey, canvasRowsOf, derivePlan, entriesAreGroups, focusGatheredKeys, focusRoleCounts, indexRows, isGroupGrainTop, linkedRowKeys, pinnedRows, pxOf,
     rowHeight, rowItemKey, rowKeyOf, rowKeyWords, spansWindows, visibleRows,
     type PlanBand, type PlanBodyItem, type PlanRootValue, type PlanRowIndex, type PlanRowValue, type VisibleRow,
 } from "./model.js";
 import { bandElements } from "./use-plan-paging.js";
-import type { RowKey } from "./plan-state.js";
+import type { PlanStanding, RowKey } from "./plan-state.js";
 import { conflictPlaceOf, entryOf, usePlanEditing, type PlanEntryRef } from "./use-plan-editing.js";
 import { timeInstant } from "./instant.js";
 import { removePlanEvents, usePlanEventEditing } from "./edit/events.js";
@@ -170,6 +170,7 @@ import {
     type PlanNestedFailure, type PlanNestedLead, type PlanNestedSpanRead, type SPAN_READING,
 } from "./root/nested.js";
 import { usePlanFallback } from "./root/fallback.js";
+import { usePlanTree } from "./root/tree.js";
 import { usePlanKeptRoot } from "./root/kept.js";
 import { NONE_HIDDEN, drawnRowsOf, type PlanRowsHidden } from "./frame/hidden.js";
 import type { PlanCanvasParts, PlanSessionBanner } from "./root/chrome.js";
@@ -290,6 +291,9 @@ const GUTTER_STYLE = (width: number): CSSProperties => ({ [PLAN_GUTTER_VAR]: `${
 /** The seam a root carries over rows paged beside their nested series index (#1438); `undefined` for one carrying none. */
 const nestedSeamOf = (root: PlanRootValue) => (root.nested.type === "some" ? root.nested.value : undefined);
 
+/** The tree seam a root carries for `Plan.series.tree`; `undefined` for non-tree Plans (or hand-crafted test fixtures). */
+const treeSeamOf = (root: { readonly tree?: PlanRootValue["tree"] }) => (root.tree?.type === "some" ? root.tree.value : undefined);
+
 /** Whether a vertical scroll container is the window itself. */
 function isWindowTarget(target: HTMLElement | Window): target is Window {
     return (target as Window).window === target;
@@ -348,6 +352,15 @@ const selectPaging = (s: PlanSnapshot) => s.paging;
 const selectSeek = (s: PlanSnapshot) => s.seek;
 const selectAnchor = (s: PlanSnapshot) => s.anchor;
 const selectScroll = (s: PlanSnapshot) => s.scroll;
+const NO_TREE_FOLDS = {
+    collapsed: new Set<RowKey>() as ReadonlySet<RowKey>,
+    standing: undefined as PlanStanding,
+    overrides: new Map<RowKey, boolean>() as ReadonlyMap<RowKey, boolean>,
+};
+const sameTreeFolds = (
+    a: { readonly collapsed: ReadonlySet<RowKey>; readonly standing: PlanStanding | undefined; readonly overrides: ReadonlyMap<RowKey, boolean> },
+    b: { readonly collapsed: ReadonlySet<RowKey>; readonly standing: PlanStanding | undefined; readonly overrides: ReadonlyMap<RowKey, boolean> },
+): boolean => a.collapsed === b.collapsed && a.standing === b.standing && a.overrides === b.overrides;
 
 /**
  * Test-only render probe — lets "the canvas root did not render" be asserted
@@ -718,10 +731,37 @@ export function usePlanCanvas({
     // revision — the nested series', and the event kinds'.
     const pickVersion = useSliceReactivity(linked.data.pick.type === "some" ? linked.data.pick.value.key : undefined);
     // The event kinds' events joined into the drafted root's own rows, and its links' event ends named where the events
-    // draw (#1192, #1541).
-    const shown = usePlanEventRoot(linked.value, linked.data, events !== undefined ? lead : undefined, events, hidden, pickVersion);
+    // draw (#1192, #1541). In `Plan.series.tree` mode, `PlanTreeEngine` joins events per lane window directly.
+    const isTreeRoot = treeSeamOf(linked.data) !== undefined;
+    const shown = usePlanEventRoot(linked.value, linked.data, !isTreeRoot && events !== undefined ? lead : undefined, events, hidden, pickVersion);
     const value = shown.value;
     const data = shown.data;
+    const treeSeam = treeSeamOf(data);
+    // Parent-keyed flat-node deep tree (`Plan.series.tree`): owns per-parent lazy lanes, bounded viewport concurrency,
+    // pinned ancestors, Slice hierarchy/facet narrowing, and 1-RTT `jumpToPath`.
+    // Return a constant sentinel when `treeSeam === undefined` so non-tree Plans never take an extra commit on `setValue` (#815).
+    const selectTreeFolds = useCallback((s: PlanSnapshot) => (treeSeam === undefined ? NO_TREE_FOLDS : {
+        collapsed: s.store.ui.collapsed,
+        standing: s.store.standing,
+        overrides: s.store.overrides,
+    }), [treeSeam]);
+    const treeFolds = useControllerSelector(controller, selectTreeFolds, sameTreeFolds);
+    const tree = usePlanTree({
+        seam: treeSeam,
+        rowsPart,
+        collapsed: treeFolds.collapsed,
+        standing: treeFolds.standing,
+        overrides: treeFolds.overrides,
+        nestedLead: treeSeam !== undefined ? nestedLead : undefined,
+        drafted: editing.drafted.drafts,
+        draftsVersion: editing.draftsVersion,
+        events,
+        eventLead: events !== undefined ? lead : undefined,
+        hidden: hidden ?? NONE_HIDDEN,
+        landings,
+        defaultRowPx: planGeometry(denseOf(data)).row,
+        pickVersion,
+    });
     // What the viewer hides of the Plan's own rows, which the canvas draws none of (#1195): the levels its toolbar
     // steps through are those of the rows it draws (#1853).
     useLayoutEffect(() => { controller.setRowsHidden(rowsHidden); }, [controller, rowsHidden]);
@@ -729,6 +769,9 @@ export function usePlanCanvas({
     // render below already drew the reconciled view, so this commits what is
     // on screen and renders nothing more.
     useLayoutEffect(() => { controller.setValue(value, data); }, [controller, value, data]);
+    useLayoutEffect(() => {
+        if (tree !== undefined) controller.setTreeModel(tree.rows, tree.hasChildren, tree.maxDepth);
+    }, [controller, tree]);
     // A paged canvas's drafts moved under the same source: its windows are
     // read again, the rows it has standing in until they land (#821).
     const draftsVersion = editing.draftsVersion;
@@ -744,16 +787,16 @@ export function usePlanCanvas({
     // The source's channels are listened to while the canvas is mounted.
     useEffect(() => controller.connect(), [controller]);
 
-    // ── The rows: inline, or the paged source's resident ones (§3.8) ──────
-    // Either windowed arm — `paged`, or `pinned` naming its snapshot.
-    const paged = data.rows.type !== "inline";
+    // ── The rows: inline, `Plan.series.tree` resident rows, or the paged source's resident ones (§3.8) ──
+    // Either windowed arm — `paged`, `pinned`, `live`, or a flat-node `Plan.series.tree`.
+    const paged = tree !== undefined || data.rows.type !== "inline";
     // The inline arm is the canvas's BLOCKS (#823), one after another — the
     // stream's order is the render order (#822) — keyed for the canvas once
     // per decoded array. The Plan's own `rows` the viewer hides in the Series
     // tab are left out, each with the rows under it (#1195): they ride fixed
     // blocks, whole in every window, so inline or paged they leave alike — once per rows array, the array the
     // controller counts the levels of (#1853).
-    const all = data.rows.type === "inline" ? canvasRowsOf(data.rows.value) : paging.rows;
+    const all = tree !== undefined ? tree.rows : data.rows.type === "inline" ? canvasRowsOf(data.rows.value) : paging.rows;
     const rows = drawnRowsOf(all, rowsHidden);
     const index = useMemo(() => indexRows(rows), [rows]);
     indexRef.current = index;
@@ -769,14 +812,34 @@ export function usePlanCanvas({
     // among the rows the commit reconciles against, the same depths it takes
     // (worked out once per rows array). Selection is not in the view: each row
     // reads its own, so a click renders two rows and never this.
-    const reconcileModel = useMemo<PlanReconcileModel>(() => ({
-        alive: new Set(index.byKey.keys()),
-        complete: !paged,
-        declaredCollapsed: index.initiallyCollapsed,
-        declaredGrain: declaredGrainOf(data),
-        parents: [...index.children.keys()],
-        depths: planLevelDepths(all),
-    }), [index, paged, data, all]);
+    const reconcileModel = useMemo<PlanReconcileModel>(() => {
+        const baseDepths = planLevelDepths(all);
+        if (tree === undefined || tree.hasChildren.size === 0) {
+            return {
+                alive: new Set(index.byKey.keys()),
+                complete: !paged,
+                declaredCollapsed: index.initiallyCollapsed,
+                declaredGrain: declaredGrainOf(data),
+                parents: [...index.children.keys()],
+                depths: baseDepths,
+            };
+        }
+        const depths = new Map(baseDepths);
+        for (const key of tree.hasChildren) {
+            if (!depths.has(key)) {
+                const d = index.depth.get(key);
+                if (d !== undefined) depths.set(key, d);
+            }
+        }
+        return {
+            alive: new Set(index.byKey.keys()),
+            complete: !paged,
+            declaredCollapsed: index.initiallyCollapsed,
+            declaredGrain: declaredGrainOf(data),
+            parents: [...new Set([...index.children.keys(), ...tree.hasChildren])],
+            depths,
+        };
+    }, [index, paged, data, all, tree]);
     const selectView = useCallback((s: PlanSnapshot) => uiViewOf(s, reconcileModel), [reconcileModel]);
     const view = useControllerSelector(controller, selectView, sameUiView);
     const seek = useControllerSelector(controller, selectSeek);
@@ -801,9 +864,10 @@ export function usePlanCanvas({
     // derived number prints in the locale (#820).
     // Over paged rows beside their nested series index, a parent's subtotals are e3's, as the reader read them (#1438).
     const parentSubtotals = nestedLead?.parents;
+    const treeChildCounts = tree?.childCounts;
     const fresh = useMemo(
-        () => derivePlan(index, ordinalIndex, axisKind, words, period, parentSubtotals),
-        [index, ordinalIndex, axisKind, words, period, parentSubtotals]);
+        () => derivePlan(index, ordinalIndex, axisKind, words, period, parentSubtotals, treeChildCounts),
+        [index, ordinalIndex, axisKind, words, period, parentSubtotals, treeChildCounts]);
     const derived = useStableDerived(fresh);
     // The R1 link graph — rows an edge touches grow the `links` control.
     const linkedKeys = useMemo(() => linkedRowKeys(data.links), [data.links]);
@@ -828,15 +892,18 @@ export function usePlanCanvas({
     // source's are read — the span nearest the viewport — that a new
     // narrowing's rows are, or which read failed; never how many have landed.
     const failures = paging.failures;
-    const pagingError = paging.sourceError;
+    const pagingError = tree !== undefined ? tree.error : paging.sourceError;
     // Its Retry asks every failed window and the source's own failed reads again, at once — never after the
     // runtime's retry gap, which a read alone waits out.
-    const retryFailed = useCallback(() => controller.retry(), [controller]);
+    const retryFailed = useCallback(() => {
+        if (tree !== undefined) tree.retry();
+        else controller.retry();
+    }, [tree, controller]);
     // Whether the view waits for a read (#1398): a window it shows in flight — never one read ahead of it, which nothing on
     // screen waits for — or the window under it not asked yet, from the moment the view shows its rows not read, so the
     // reveal clock runs from the view's arrival. The driver settles it with the rest, from the windows the frame's range
     // shows, so a landing says it in the commit that draws it; the narrow layout, which reports no range, any in flight.
-    const waits = paged && paging.viewLoading;
+    const waits = tree !== undefined ? tree.loading : (paged && paging.viewLoading);
     // The event kinds read by their cells over paged rows (#1039): while their cells are read, the rows the canvas holds
     // whose cells have not landed wait for them, as a window's rows do (#1398, CL2) — the line says so, in their events'
     // noun, and main is busy.
@@ -858,9 +925,47 @@ export function usePlanCanvas({
         return read !== undefined && !drawnResources.has(scheduleCellId(read.slot, read.key));
     }), [drawnResources, pagedEvents, landings, kinds]);
     // A row whose nested series' cells are read (#1438) — a pan, a zoom or a scroll to tiles not held, or a commit —
-    // is unread the same way until they land: washed under what it holds, never an empty plot.
-    const unread = useMemo(() => (nestedWaiting.size === 0 ? cellsUnread
-        : (row: PlanRowValue) => nestedWaiting.has(row.key) || cellsUnread?.(row) === true), [cellsUnread, nestedWaiting]);
+    // is unread the same way until they land: washed under what it holds, never an empty plot. For `Plan.series.tree`,
+    // newly expanded rows whose series reads nested tiles also wash on their very first frame before `PlanNestedReader`
+    // hears the updated view, eliminating the blank-white frame between lane landing and tile landing.
+    const nestedSeriesKeys = useMemo(() => {
+        const seam = nestedSeamOf(data);
+        return seam === undefined ? undefined : new Set(seam.uses.map((u) => u.series));
+    }, [data]);
+    const nestedCovered = nestedLead?.covered;
+    const isExpandedTreeGroup = useCallback((rowKey: string): boolean => !view.collapsed.has(rowKey), [view.collapsed]);
+    const unread = useMemo(() => {
+        const hasTreeNested = treeSeam !== undefined && nestedSeriesKeys !== undefined && nestedFailure === undefined;
+        if (nestedWaiting.size === 0 && !hasTreeNested) return cellsUnread;
+        // Restrict pre-waiting `covered` wash to rows inside the reported visible stretch (`nestedViews`),
+        // so off-screen VirtualRows overscan rows behind the scroll direction never stay stuck `unread` / `aria-busy`.
+        let inNestedView: Set<RowKey> | undefined;
+        if (hasTreeNested) {
+            const nv = nestedViews.get();
+            if (nv !== undefined) {
+                inNestedView = new Set<RowKey>(nv.apart);
+                const w = nv.walked;
+                if (w !== undefined) {
+                    const firstIdx = index.rows.findIndex((r) => stringEqual(r.key, w.first));
+                    if (firstIdx >= 0) {
+                        const lastIdx = index.rows.findIndex((r) => stringEqual(r.key, w.last));
+                        const endIdx = lastIdx >= firstIdx
+                            ? lastIdx
+                            : Math.min(index.rows.length - 1, firstIdx + Math.max(0, w.count - 1));
+                        for (let i = firstIdx; i <= endIdx; i++) inNestedView.add(index.rows[i]!.key);
+                    }
+                }
+            }
+        }
+        return (row: PlanRowValue): boolean => {
+            if (nestedWaiting.has(row.key)) return true;
+            if (hasTreeNested && row.id.type === "entry" && nestedSeriesKeys.has(row.id.value.series)
+                && !(row.kind.type === "group" && isExpandedTreeGroup(row.key))
+                && (inNestedView === undefined || inNestedView.has(row.key))
+                && nestedCovered?.has(row.key) !== true) return true;
+            return cellsUnread?.(row) === true;
+        };
+    }, [cellsUnread, nestedWaiting, treeSeam, nestedSeriesKeys, nestedFailure, nestedCovered, isExpandedTreeGroup, nestedViews, index.rows]);
     // The canvas body: the ribbons' positioning parent, the keyboard surface,
     // and what the narrow layout measures (§10, #570 — below the adaptive
     // contract's compact width the Plan is a review tool, cards and tabs; the
@@ -956,12 +1061,14 @@ export function usePlanCanvas({
         if (!paged && events === undefined) return undefined;
         const failed = failures[0];
         const rowsFailed = failed !== undefined || pagingError !== undefined;
+        const replacing = tree !== undefined ? tree.replacing : paging.replacing;
+        const complete = tree !== undefined ? !tree.loading : paging.complete;
         const loading: PagedLoading | undefined = failed !== undefined ? { kind: "failed", from: failed.from, to: failed.to, reason: failed.error }
             : pagingError !== undefined ? { kind: "failed", from: undefined, to: undefined, reason: pagingError }
                 : nestedFailed !== undefined ? { kind: "failed", from: undefined, to: undefined, reason: nestedFailed.reason }
                     : eventsFailure !== undefined ? { kind: "failed", from: undefined, to: undefined, reason: eventsFailure.reason }
-                        : paging.replacing ? { kind: "filtering" }
-                            : waits ? { kind: "loading", from: paging.reading?.from, to: paging.reading?.to }
+                        : replacing ? { kind: "filtering" }
+                            : waits ? { kind: "loading", from: tree !== undefined ? undefined : paging.reading?.from, to: tree !== undefined ? undefined : paging.reading?.to }
                                 : cellsReading || awaits ? { kind: "loading", from: undefined, to: undefined }
                                     : undefined;
         // The nested series' read that failed, in the rows' noun, its Retry its own.
@@ -972,18 +1079,20 @@ export function usePlanCanvas({
         const cellsWaited = cellsReading || (narrow ? narrowCellsAwaits : !viewAwaits.run && viewAwaits.cells);
         const noun = cellsOfRowsFailed ? nestedNoun : eventsFailed ? eventsNoun : loading?.kind === "loading" && !waits && cellsWaited ? cellsNoun : undefined;
         const retry = cellsOfRowsFailed ? nestedFailed.retry : eventsFailed ? retryEvents : retryFailed;
-        return { partial: paged && !paging.complete, loading, retry, ...(noun === undefined ? {} : { noun }) };
-    }, [paged, events, failures, pagingError, nestedFailed, nestedNoun, eventsFailure, eventsNoun, retryEvents, paging.replacing, waits, paging.reading,
+        return { partial: paged && !complete, loading, retry, ...(noun === undefined ? {} : { noun }) };
+    }, [paged, events, failures, pagingError, nestedFailed, nestedNoun, eventsFailure, eventsNoun, retryEvents, tree, paging.replacing, waits, paging.reading,
         paging.complete, retryFailed, cellsReading, awaits, narrow, narrowCellsAwaits, viewAwaits, cellsNoun]);
     const partial = transport?.partial;
     // Cold load (#1398, CL5): nothing of a paged source landed yet, and no failure to say — the frame's skeleton
     // covers the Plan. After it, a read the view waits for — a window, its rows' cells — leaves it live and busy.
-    const cold = paged ? paging.rows.length === 0 && paging.total === undefined && failures.length === 0 && pagingError === undefined : undefined;
+    const cold = tree !== undefined
+        ? tree.rows.length === 0 && tree.rootTotal === undefined && tree.error === undefined
+        : paged ? paging.rows.length === 0 && paging.total === undefined && failures.length === 0 && pagingError === undefined : undefined;
     const frameBusy = cold !== true && (waits || cellsReading || awaits);
     // What stands in while a narrowing is read is retained (#1398, CL8): the view the last narrowing of the paged rows
     // drew while the new one's first window is read (#1344, #1354), or the view Home or End left while the window it goes
     // to is read (CL10).
-    const retained = paging.replacing || paging.standing;
+    const retained = tree !== undefined ? tree.replacing : (paging.replacing || paging.standing);
     // The eye and its parts (#1409, east-workspace#1622): the window's label is the period. The eye is listed only where
     // the window can be optimised (ruled 25 Oct 2026) — event kinds on a time axis. It waits on nothing the canvas reads
     // (rule 6): the request carries no row, so a kind read a cell at a time, and one past the cap of events over the
@@ -1050,6 +1159,7 @@ export function usePlanCanvas({
         eventPicks: findsEvents ? eventPicks : undefined,
         landings, editing: eventEditing, heldCells, scale, moveWindow, indexRef,
         clear: hiddenPick.clear, controller, words, onError: setFindError,
+        treeSeam, treeJump: tree?.jumpToPath,
     });
     const search = useMemo(
         () => (rowsFind !== undefined ? hiddenPick.search(rowsFind) : seekSearch),
@@ -1091,9 +1201,9 @@ export function usePlanCanvas({
     const pinned = useMemo(
         () => pinnedRows(index).map((row): VisibleRow => ({ row, depth: 0, collapsed: false })),
         [index]);
-    // The grain folds ROOT groups to their strips (`visibleRows`), so the
-    // toolbar's GROUP · RESOURCE segment mounts only where it folds one (#632).
-    const hasRootGroup = useMemo(() => index.roots.some((r) => r.kind.type === "group"), [index]);
+    // The grain folds top-level entry groups (including direct members of a top-level section) to their strips
+    // (`visibleRows`), so the toolbar's GROUP · RESOURCE segment mounts only where it folds one (#632).
+    const hasRootGroup = useMemo(() => index.rows.some(isGroupGrainTop), [index]);
 
     // ── The frame ─────────────────────────────────────────────────────────
     // The virtualizer's scroll viewport and the sticky chrome inside it —
@@ -1352,7 +1462,7 @@ export function usePlanCanvas({
             element: linkedElementOf, scale, plot: { left: gutterW, width: plotPx }, geometry,
         });
     }, [focusCtx, laneFamily, focusVisibleKeys, plotPx, data.links, index, linkedElementOf, scale, gutterW, geometry]);
-    const body = usePlanBody(visible, index, derived, paging, focusCtx, heightCtx, dense, chartsExpanded, placed, lanes?.plan.bands);
+    const body = usePlanBody(visible, index, derived, paging, focusCtx, heightCtx, dense, chartsExpanded, placed, lanes?.plan.bands, tree?.items);
     // Re-check whether the host bounds the canvas whenever the rows' total
     // height moves (#1805), before paint: paged windows landing into a bounded
     // host switch to bounded in the same commit without waiting on ResizeObserver.
@@ -1429,8 +1539,8 @@ export function usePlanCanvas({
     // the rows the view shows, never the overscan mounted beside them, and a view showing a run not read yet and no row read
     // leaves the span standing — while one whose paged rows stand for no resource, group rows alone with every group
     // folded, reports a span of no row, for which no row's events are read (#1795, `shownCellSpan`).
-    const pagingOrigin = paging.origin;
-    const pagingNarrowing = paging.narrowing;
+    const pagingOrigin = tree !== undefined ? tree.origin : paging.origin;
+    const pagingNarrowing = tree !== undefined ? tree.narrowing : paging.narrowing;
     // Until the view has reported its rows at rest, the reader takes what is laid out (#1795, #1813): a span of no row
     // while no paged row shown stands for a resource — none landed yet, every group folded on desktop, or the narrow list
     // showing group cards alone — so opening folded or on the Groups tab reads no row's events ahead of a resource card.
@@ -1445,13 +1555,23 @@ export function usePlanCanvas({
     const openingSpan = useMemo((): ScheduleCellSpan | undefined => (opensOnNoRow ? { runs: [], narrowing: pagingNarrowing } : undefined),
         [opensOnNoRow, pagingNarrowing]);
     // How many entries each of those windows holds (#1714): the root's, as the driver pages by it.
-    const pagingWindowEntries = paging.windowEntries;
+    const pagingWindowEntries = treeSeam !== undefined ? Math.max(1, Number(treeSeam.lanePageSize)) : paging.windowEntries;
+    const treeReportViewport = tree?.reportViewport;
     const reportRange = usePlanRangeReport(body.items, body.heights, controller, pagingOrigin, pagingWindowEntries);
     const onRangeChange = useCallback((
         range: { startIndex: number; endIndex: number }, isScrolling: boolean, center?: { index: number; withinPx: number },
         shown?: { startIndex: number; endIndex: number },
     ) => {
         reportRange(range, isScrolling, center, shown);
+        if (treeReportViewport !== undefined) {
+            const leadItem = body.items[range.startIndex];
+            const readScroll = leadItem?.kind === "band";
+            treeReportViewport(
+                range, body.items, body.heights,
+                scrollElRef.current?.clientHeight,
+                readScroll ? scrollElRef.current?.scrollTop : undefined,
+            );
+        }
         if (isScrolling) return;
         const inView: { key: string; path: readonly string[]; slot?: string | undefined }[] = [];
         const rows: PlanRowValue[] = [];
@@ -1507,7 +1627,7 @@ export function usePlanCanvas({
         awaitInView(unread !== undefined && run, unread !== undefined && rows.some(unread));
         // What the view shows takes a focus a landing owes it.
         takeOwed.current(shown === undefined ? [] : body.items.slice(shown.startIndex, shown.endIndex + 1));
-    }, [reportRange, body.items, pagingOrigin, pagingNarrowing, cellSpans, bandSpans, nestedViews, unread, awaitInView, landings, focusCtx, visible]);
+    }, [reportRange, treeReportViewport, body.items, body.heights, pagingOrigin, pagingNarrowing, cellSpans, bandSpans, nestedViews, unread, awaitInView, landings, focusCtx, visible]);
     // Scroll anchoring (#878): the row at the top of the view keeps its place
     // when rows above it change height or count — a window landing above at a
     // height its estimate missed. An unloaded band never anchors: rows landing
@@ -1850,9 +1970,10 @@ export function usePlanCanvas({
         styles, gridTemplate, rail, dense, storageKey, index, derived,
         dispatch: controller.dispatch, chartsExpanded, focusCtx, heightCtx, linkedKeys,
         canExpand, expandBody, expandGutterBody, partial, rowDrop, marks, groupEnds, unread: unreadOrInFlight,
+        treeHasChildren: tree?.hasChildren,
     }), [styles, gridTemplate, rail, dense, storageKey, index, derived, controller, chartsExpanded,
         focusCtx, heightCtx, linkedKeys, canExpand, expandBody, expandGutterBody, partial, rowDrop, marks,
-        groupEnds, unreadOrInFlight]);
+        groupEnds, unreadOrInFlight, tree?.hasChildren]);
     // The rows each role band of a links focus gathers, which its caption counts (#1680's review).
     const linkCounts = useMemo(() => focusRoleCounts(body.items), [body.items]);
 
@@ -2107,7 +2228,7 @@ export function usePlanCanvas({
         if (!navItemsNow.current.some((it) => it.key === key)) owedFocus.current = { band: undefined, waits: [] };
     }, []);
     const gridCtx = useMemo<PlanGridContextValue>(() => ({ positions, gridRef, leave }), [positions, leave]);
-    const counted = !paged || paging.total !== undefined;
+    const counted = !paged || (tree !== undefined ? tree.rootTotal !== undefined : paging.total !== undefined);
     const places = useMemo(
         () => gridPlaces(pinned.map((v) => rowItemKey(v.row.key)), body.items, counted),
         [pinned, body.items, counted]);
@@ -2118,14 +2239,25 @@ export function usePlanCanvas({
     const pinnedHeights = useMemo(
         () => pinned.map((v) => rowHeight(v, dense, chartsExpanded, heightCtx, derived)),
         [pinned, dense, chartsExpanded, heightCtx, derived]);
+    const treeHasChildren = tree?.hasChildren;
     const navItems = useMemo(() => planNavItems({
         pinned, pinnedHeights, items: body.items, heights: body.heights, index, chartsExpanded, focusCtx,
-    }), [pinned, pinnedHeights, body.items, body.heights, index, chartsExpanded, focusCtx]);
+        hasChildren: treeHasChildren,
+    }), [pinned, pinnedHeights, body.items, body.heights, index, chartsExpanded, focusCtx, treeHasChildren]);
     navItemsNow.current = navItems;
     // What the grid knows of its source's ends — a pending band move waits
     // while a window is in flight, and Home / End until the first block's
     // first element / the last block's last element is resident (#823).
     const navEdges = useMemo<PlanNavEdges>(() => {
+        if (tree !== undefined) {
+            const first = body.items[0];
+            const last = body.items[body.items.length - 1];
+            return {
+                loading: tree.loading,
+                atStart: first === undefined || first.kind !== "band",
+                atEnd: last === undefined || last.kind !== "band",
+            };
+        }
         const pagedBlocks = paging.blocks.filter((b) => !b.fixed);
         const first = pagedBlocks[0];
         const last = pagedBlocks[pagedBlocks.length - 1];
@@ -2135,7 +2267,15 @@ export function usePlanCanvas({
             atEnd: !paged || last === undefined || (last.tail === undefined && last.resident !== undefined
                 && paging.total !== undefined && last.resident.to >= paging.total),
         };
-    }, [paged, paging.loading, paging.blocks, paging.total]);
+    }, [tree, body.items, paged, paging.loading, paging.blocks, paging.total]);
+    const scrollToTreeEdge = useCallback((edge: "first" | "last") => {
+        const scroller = scrollElRef.current;
+        if (frameFills && scroller !== null) {
+            scroller.scrollTo({ top: edge === "first" ? 0 : scroller.scrollHeight });
+        } else if (typeof window !== "undefined") {
+            window.scrollTo({ top: edge === "first" ? 0 : document.documentElement.scrollHeight });
+        }
+    }, [frameFills]);
     // A keyboard move past the rows read waits on the item it set out from — never on the run (#1398, CL10) — for the
     // rows, then goes on to the row it was headed for (`resolveNavIntent`); rows landed short of a page on ask for the
     // window past them, and the page waits for it. A new result (#1344, #1354) takes a move set out among the rows it
@@ -2178,8 +2318,13 @@ export function usePlanCanvas({
                     }
                     return;
                 }
-                if (standingEnded && (pending.intent.t === "first" || pending.intent.t === "last")) navIntent.current = null;
-                else if (r.ask !== undefined) controller.reportViewport(r.ask, false);
+                if (tree !== undefined && (pending.intent.t === "first" || pending.intent.t === "last")) {
+                    scrollToTreeEdge(pending.intent.t);
+                } else if (standingEnded && (pending.intent.t === "first" || pending.intent.t === "last")) {
+                    navIntent.current = null;
+                } else if (r.ask !== undefined) {
+                    controller.reportViewport(r.ask, false);
+                }
             }
         }
         const snap = controller.getSnapshot();
@@ -2193,7 +2338,7 @@ export function usePlanCanvas({
             controller.focusDone(req.seq);
             if (!narrow) gridRef.current?.focus();
         }
-    }, [navItems, navEdges, controller, narrow, pagingReplacing, pagingStanding, pagingNarrowing, sourceId]);
+    }, [navItems, navEdges, controller, narrow, pagingReplacing, pagingStanding, pagingNarrowing, sourceId, tree, scrollToTreeEdge]);
 
     // ── The grid's keys (#819, `root/keyboard.ts`) ────────────────────────
     // How far a page moves: the frame's viewport less its pinned header, or
@@ -2214,7 +2359,19 @@ export function usePlanCanvas({
                 // the row it was headed for.
                 owedFocus.current = null;
                 navIntent.current = { holder: from, intent: move.intent, then: [] };
-                controller.reportViewport(move.demand, false);
+                if (tree !== undefined) {
+                    const bodyIdx = body.items.findIndex((it) => bodyItemKey(it) === from);
+                    const dir = move.intent.t === "step" || move.intent.t === "page" ? move.intent.dir : 1;
+                    const bandIdx = bodyIdx >= 0 ? bodyIdx + dir : -1;
+                    const scroller = scrollElRef.current;
+                    if (bandIdx >= 0 && bandIdx < body.heights.length && frameFills && scroller !== null) {
+                        let offset = 0;
+                        for (let i = 0; i < bandIdx; i++) offset += body.heights[i] ?? 0;
+                        scroller.scrollTo({ top: Math.max(0, offset - Math.floor(scroller.clientHeight / 3)) });
+                    }
+                } else {
+                    controller.reportViewport(move.demand, false);
+                }
                 break;
             case "edge":
                 // Home / End past a run: the source's first or last window read where it is — the rows shown standing
@@ -2222,7 +2379,8 @@ export function usePlanCanvas({
                 // or last row as that window's rows replace them. The focus moving on meanwhile puts the rows back.
                 owedFocus.current = null;
                 navIntent.current = { holder: from, intent: { t: move.edge, from }, then: [] };
-                controller.jumpToEdge(move.edge, from);
+                if (tree !== undefined) scrollToTreeEdge(move.edge);
+                else controller.jumpToEdge(move.edge, from);
                 break;
             case "wait": {
                 // A key on a run holding the focus waits for the run's rows in view, after any pressed before it, and goes
@@ -2507,11 +2665,15 @@ export function usePlanCanvas({
     const densityTag = style !== undefined ? getSomeorUndefined(style.density)?.type : undefined;
     // The reader takes the root's own links, their event ends as the author named them: the canvas's are named where
     // the events draw, which is what the reader's cells decide (#1039).
+    const treePagedCells = useMemo(
+        () => (tree === undefined ? undefined : { rows: tree.rows, narrowing: tree.narrowing }),
+        [tree]);
     const eventsReader = events !== undefined
         ? (
             <PlanEventsReader events={events} scale={scale} hidden={hidden} drafts={eventEditing.drafts}
                 kinds={kinds} rows={kept.data.rows.type === "inline" ? kept.data.rows : kept.value.rows} windowEntries={pagingWindowEntries} parts={eventParts}
-                links={linked.data.links} spans={cellSpans} opening={openingSpan} editing={eventEditing} placings={placings} onLead={setLead} />
+                links={linked.data.links} spans={cellSpans} opening={openingSpan} editing={eventEditing} placings={placings} onLead={setLead}
+                treePaged={treePagedCells} />
         )
         : null;
     // The group rows' counts of the events beneath them (#1716): over rows read a page at a time, read by a component of
@@ -2550,7 +2712,8 @@ export function usePlanCanvas({
     const nestedReader = nestedSeam !== undefined
         ? <PlanNestedReader seam={nestedSeam} visible={narrow ? narrowShown : laidOut} index={index} scale={scale} views={nestedViews}
             session={editing.enabled ? editing.session as never : undefined} onLead={setNestedLead} onWaiting={setNestedWaiting}
-            onFailure={setNestedFailure} onSpan={takeNestedSpan} />
+            onFailure={setNestedFailure} onSpan={takeNestedSpan} recordKeyOf={tree?.recordKeyOf}
+            isExpandedGroup={treeSeam !== undefined ? isExpandedTreeGroup : undefined} />
         : null;
     // Where the columns' period shows nothing of what a reader holds in view — an event kind's events past the cap, the
     // items of the rows' own collections — the canvas takes the finest coarser period that shows it, itself, and says
@@ -2633,11 +2796,11 @@ export function usePlanCanvas({
             case "band":
             case "failed":
                 return <PlanRunRow band={item.kind === "band" ? item.band : undefined} failure={item.kind === "failed" ? item.failure : undefined}
-                    styles={styles} gridTemplate={gridTemplate} pitch={runPitch} noun={rowsNoun} onRetry={controller.retry} />;
+                    styles={styles} gridTemplate={gridTemplate} pitch={runPitch} noun={rowsNoun} onRetry={retryFailed} />;
             case "row":
                 return renderPlanRow(item.row, rowCtx);
         }
-    }, [body.items, body.heights, styles, gridTemplate, controller, runPitch, rowsNoun, rowCtx]);
+    }, [body.items, body.heights, styles, gridTemplate, controller, runPitch, rowsNoun, rowCtx, retryFailed]);
 
     // A source that cannot be READ no longer replaces the canvas (#811): its
     // windows fail one by one, each as its own band with the reason and a

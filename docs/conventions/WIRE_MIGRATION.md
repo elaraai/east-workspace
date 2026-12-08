@@ -2347,6 +2347,15 @@ Each wire changed under this rule, with the kind it is.
   output again under the new type. Because `historyKeyOf` hashes `entryType`,
   unsaved Studio drafts kept in a browser under the old cell type are not
   restored after the upgrade.
+- **east-ui's `ChartDomainType` gains `category` (#1925)** — package-borne.
+  `ChartDomainType` gains `category: Array<String>` so a band axis can fix its
+  category order (used by Studio combo charts to apply `x.sort`). Because
+  variant cases sort by name, `category` sorts before `number` and `time`,
+  shifting their tag indexes up by one. `ChartDomainType` travels in
+  `ChartAxisType` (part of `ChartSpecType` under `UIComponentType.VisxChart`)
+  and in `PlanChartAxisType` (part of e3-ui's `Plan` extension payload), so
+  packages are re-exported and UI task outputs recomputed; no stored state or
+  application record changes form, so no repository upgrade step ships with it.
 - **e3-types' `DataflowExecutionStateType` gains `alignBarrier`, `pinnedOutputs`,
   and `alignStalls`, and `POST /dataflow` returns `DataflowStartResultType`
   (#1465)** — stored state (upgraded in place by repository upgrade step

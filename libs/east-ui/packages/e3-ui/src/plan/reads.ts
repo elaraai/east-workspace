@@ -370,11 +370,15 @@ export type PlanCellKind = "heat" | "weight" | "segment" | "table" | "point" | "
 export interface PlanValuesUseSpec {
     readonly makes: "heat" | "tableCells" | "tableSeries" | "layer";
     readonly read: PlanValuesReadSpec;
+    /** Optional paired second read (e.g., `Plan.band({ lo, hi })` over two scalar float series). */
+    readonly second?: PlanValuesReadSpec;
+    /** Optional fold for the paired second read. */
+    readonly secondFold?: PlanFoldLiteral | undefined;
     readonly cell: PlanCellKind;
     readonly fold: PlanFoldLiteral | undefined;
     readonly rollup: boolean;
     readonly edit?: boolean;
-    readonly wrap: (cells: ExprType<EastType>) => unknown;
+    readonly wrap: (cells: ExprType<EastType>, secondCells?: ExprType<EastType>) => unknown;
 }
 
 /**

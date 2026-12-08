@@ -39,6 +39,18 @@ export type VisualSource = ValueTypeOf<typeof StudioSourceType>;
 /** A visual, decoded. */
 export type Visual = ValueTypeOf<typeof StudioVisualType>;
 
+/**
+ * Whether a visual draws a vertically scrollable collection (a table — records,
+ * summary or pivot — a list, or a deck): bounded when its placement height is
+ * `Auto` and allowed to shrink to the smallest Layout height preset (`160 px`).
+ *
+ * @param visual - The visual
+ * @returns `true` when the visual scrolls its items inside its tile
+ */
+export function isScrollableVisual(visual: Visual): boolean {
+    return visual.view.type === "table" || visual.view.type === "list" || visual.view.type === "deck";
+}
+
 /** What a visual draws. */
 export type VisualView = Visual["view"];
 

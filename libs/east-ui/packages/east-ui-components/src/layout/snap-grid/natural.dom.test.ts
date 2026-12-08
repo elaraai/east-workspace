@@ -12,7 +12,7 @@
  */
 
 import { afterEach, describe, expect, test } from "vitest";
-import { LEAST_HEIGHT, contentHeight, frameHeight } from "./natural.js";
+import { AUTO_HEIGHT, LEAST_HEIGHT, contentHeight, frameHeight } from "./natural.js";
 
 /**
  * A frame laid out as a browser would: at its height; held to a least height,
@@ -69,5 +69,26 @@ describe("a tile's content's own height", () => {
         expect(frame.offsetHeight).toBe(480);
         expect(contentHeight(frame)).toBe(212);
         expect([frame.style.height, frame.style.minHeight, frame.hasAttribute(LEAST_HEIGHT)]).toEqual(["", "240px", true]);
+    });
+
+    test("marks the frame with auto-height while reading so bounded auto-height content measures at its true auto height, and restores whether it was set", () => {
+        const seen: boolean[] = [];
+        const frame = document.createElement("div");
+        frame.style.height = "240px";
+        Object.defineProperty(frame, "offsetHeight", {
+            configurable: true,
+            get: () => {
+                seen.push(frame.hasAttribute(AUTO_HEIGHT));
+                return frame.hasAttribute(AUTO_HEIGHT) ? 400 : 1900;
+            },
+        });
+        document.body.append(frame);
+        expect(contentHeight(frame)).toBe(400);
+        expect(seen).toEqual([true]);
+        expect(frame.hasAttribute(AUTO_HEIGHT)).toBe(false);
+
+        frame.setAttribute(AUTO_HEIGHT, "");
+        expect(contentHeight(frame)).toBe(400);
+        expect(frame.hasAttribute(AUTO_HEIGHT)).toBe(true);
     });
 });

@@ -40,8 +40,10 @@ export interface PlotGeometry {
     readonly horizontal: boolean;
     /** A value's position along the measure axis, on a layer's side. */
     readonly measure: (side: "left" | "right") => (value: number) => number;
-    /** Where an unstacked bar starts along the measure axis: the plot's bottom, or its left edge when horizontal. */
-    readonly baseline: number;
+    /** Where an unstacked bar starts along the measure axis (per side when the left and right axes differ): the clamped zero baseline. */
+    readonly baseline: number | ((side: "left" | "right") => number);
+    /** Pixel range `[lo, hi]` of a side's measure scale so out-of-domain bars clip to the plot like the renderer (`marks.tsx`). */
+    readonly range?: (side: "left" | "right") => readonly [number, number];
     /** An x coordinate's key, as the plot keys its domain. */
     readonly keyOf: (x: XCoord) => string;
 }
@@ -57,6 +59,26 @@ export interface PlotHit {
 /** Whether a position is between two others, either way round. */
 function between(at: number, a: number, b: number): boolean {
     return at >= Math.min(a, b) && at <= Math.max(a, b);
+}
+
+/** Clamp a pixel position into a side's measure scale range when the geometry provides one. */
+function clampRange(pos: number, range: readonly [number, number] | undefined): number {
+    if (range === undefined) return pos;
+    const lo = Math.min(range[0], range[1]);
+    const hi = Math.max(range[0], range[1]);
+    return Math.min(hi, Math.max(lo, pos));
+}
+
+/** Topmost stacked segment holding `across` (searched in reverse draw order so SVG painter's order wins). */
+function topStackedSegment(layer: SeriesLayer, key: string, across: number, at: (v: number) => number, range: readonly [number, number] | undefined, g: PlotGeometry): string | undefined {
+    const segs = segmentsAt(layer, key, g);
+    for (let i = segs.length - 1; i >= 0; i--) {
+        const seg = segs[i]!;
+        const a = clampRange(at(seg.lo), range);
+        const b = clampRange(at(seg.hi), range);
+        if (a !== b && between(across, a, b)) return seg.series;
+    }
+    return undefined;
 }
 
 /** Which side a layer reads against. */
@@ -78,7 +100,9 @@ function segmentsAt(layer: SeriesLayer, key: string, g: PlotGeometry): { series:
 
 /** The series of one layer whose mark at a key holds the point: `along` is its position on the domain axis, `across` on the measure axis. */
 function layerHit(layer: SeriesLayer, key: string, along: number, across: number, g: PlotGeometry): string | undefined {
-    const at = g.measure(sideOf(layer));
+    const side = sideOf(layer);
+    const at = g.measure(side);
+    const range = g.range?.(side);
     const stacked = getSomeorUndefined(layer.stackId) !== undefined;
     const pointAt = (s: SeriesLayer["data"][number]) => s.points.find((p) => g.keyOf(p.x) === key);
     switch (layer.mark.type) {
@@ -89,14 +113,16 @@ function layerHit(layer: SeriesLayer, key: string, along: number, across: number
             const index = Math.floor(from / bars.slot);
             // Beside the bars, or in the hairline between two, is on none.
             if (from < 0 || from - index * bars.slot > bars.size) return undefined;
-            if (stacked) return index === 0 ? segmentsAt(layer, key, g).find((seg) => between(across, at(seg.lo), at(seg.hi)))?.series : undefined;
+            if (stacked) return index === 0 ? topStackedSegment(layer, key, across, at, range, g) : undefined;
             const series = layer.data[index];
             const point = series === undefined ? undefined : pointAt(series);
             if (series === undefined || point === undefined) return undefined;
-            return between(across, g.baseline, at(point.value)) ? series.key : undefined;
+            const base = clampRange(typeof g.baseline === "function" ? g.baseline(side) : g.baseline, range);
+            const end = clampRange(at(point.value), range);
+            return end !== base && between(across, base, end) ? series.key : undefined;
         }
         case "area": {
-            if (stacked) return segmentsAt(layer, key, g).find((seg) => between(across, at(seg.lo), at(seg.hi)))?.series;
+            if (stacked) return topStackedSegment(layer, key, across, at, range, g);
             return nearest(layer, key, across, g);
         }
         case "line": case "scatter":

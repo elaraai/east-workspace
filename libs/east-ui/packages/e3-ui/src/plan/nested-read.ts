@@ -191,7 +191,7 @@ export type PlanNestedLevelType = typeof PlanNestedLevelType;
  *   from the window read as `rows` reads it and shaded as `rows` shades it, so each equals the row `rows` makes with
  *   that id; `none` while the window is in flight. What a reader holding a window's rows makes again of the rows whose
  *   cells changed, patching them in by id, rather than the whole window. None where a series of the Plan cannot make
- *   its rows alone — a tree, a `views`, a `section` or hand-built rows, in any place — and the reader makes the window
+ *   its rows alone — a tree, a `views`, or hand-built rows, in any place — and the reader makes the window
  *   again with `rows`.
  * @property lazy - A window's rows made a level at a time (#1847): `rows`, `(offset, limit, the cells read, the drafted
  *   rows by id, the shading, the folds, only)` → the window read exactly as `rows` reads it, its rows those that stand

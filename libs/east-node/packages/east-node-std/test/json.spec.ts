@@ -8,11 +8,10 @@ import {
     ArrayType, BlobType, BooleanType, DateTimeType, DictType, FloatType, IntegerType,
     MatrixType, NullType, OptionType, RecursiveType, RefType, SetType, StringType, StructType,
     VariantType, VectorType,
-    East, FunctionType, encodeJSONFor, equalFor, none, ref, some, toEastTypeValue, variant,
+    East, FunctionType, JsonReader, encodeJSONFor, equalFor, none, ref, some, toEastTypeValue, variant,
     type EastType, type ValueTypeOf,
 } from "@elaraai/east";
 import { describeEast, Assert, FileSystem, Json, NodePlatform } from "@elaraai/east-node-std";
-import { JsonReader } from "../src/json_reader.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -26,6 +25,8 @@ const MISSING_POINTER_PATH = join(tmpdir(), "json-missing-pointer.json");
 const SCALAR_POINTER_PATH = join(tmpdir(), "json-scalar-pointer.json");
 const BAD_ROW_PATH = join(tmpdir(), "json-bad-row.json");
 const INVALID_UTF8_PATH = join(tmpdir(), "json-invalid-utf8.json");
+const SPLIT_UTF8_PATH = join(tmpdir(), "json-split-utf8.json");
+const FEFF_STRING_PATH = join(tmpdir(), "json-feff-string.json");
 const CLOSED_PATH = join(tmpdir(), "json-closed.json");
 const STREAM_PROBE_PATH = join(tmpdir(), "json-stream-probe.json");
 
@@ -539,6 +540,26 @@ describeEast("Json platform functions", (test) => {
         $(Json.close(text));
     });
 
+    test("refuses a split UTF-8 sequence interrupted by ASCII (0xC2 'a' 0x80) on every runtime", $ => {
+        const path = $.let(SPLIT_UTF8_PATH);
+        $(FileSystem.writeFileBytes(path, new Uint8Array([
+            0x5b, 0x7b, 0x22, 0x76, 0x22, 0x3a, 0x22, 0xc2, 0x61, 0x80, 0x22, 0x7d, 0x5d, // [{"v":"\xc2a\x80"}]
+        ])));
+        const handle = $.let(Json.open(path, ""));
+        $(Assert.throws(Json.next(StringStruct, handle), REFUSALS.invalidUtf8));
+        $(Json.close(handle));
+    });
+
+    test("preserves U+FEFF inside JSON strings on every runtime", $ => {
+        const path = $.let(FEFF_STRING_PATH);
+        $(FileSystem.writeFileBytes(path, new Uint8Array([
+            0x5b, 0x7b, 0x22, 0x76, 0x22, 0x3a, 0x22, 0xef, 0xbb, 0xbf, 0x68, 0x69, 0x22, 0x7d, 0x5d,
+        ])));
+        const handle = $.let(Json.open(path, ""));
+        $(Assert.equal(Json.next(StringStruct, handle).v, "\uFEFFhi"));
+        $(Json.close(handle));
+    });
+
     // One compliance test per included payload, on every runtime.
     for (const [i, [type, text]] of ACCEPTED.entries()) {
         const doc = `[ ${text} ]`;
@@ -785,20 +806,32 @@ describe("streaming and hardening", () => {
         // rather than what has yet to be swept. The child writes the probe
         // file itself, before the reader opens it, and removes it after.
         const script = `
-            import { JsonReader } from ${JSON.stringify(new URL("../src/json_reader.js", import.meta.url).href)};
-            import { IntegerType, StringType, StructType, toEastTypeValue } from "@elaraai/east";
-            import { statSync, unlinkSync, writeFileSync } from "node:fs";
+            import { JsonReader, IntegerType, StringType, StructType, toEastTypeValue } from "@elaraai/east";
+            import { closeSync, openSync, readSync, statSync, unlinkSync, writeFileSync } from "node:fs";
             const path = ${JSON.stringify(STREAM_PROBE_PATH)};
             const parts = ['{"data":['];
             for (let i = 0; i < 300000; i++) parts.push((i ? "," : "") + '{"id":"' + i + '","name":"row-' + i + '"}');
             parts.push('],"meta":{"n":"300000"}}');
             writeFileSync(path, parts.join(""));
+            function* chunks(p) {
+                const fd = openSync(p, "r");
+                try {
+                    for (;;) {
+                        const buf = Buffer.allocUnsafe(256 * 1024);
+                        const n = readSync(fd, buf, 0, buf.length, null);
+                        if (n === 0) break;
+                        yield buf.subarray(0, n);
+                    }
+                } finally {
+                    closeSync(fd);
+                }
+            }
             try {
                 const T = toEastTypeValue(StructType({ id: IntegerType, name: StringType }));
                 const bytes = statSync(path).size;
                 const settle = () => { globalThis.gc(); globalThis.gc(); return process.memoryUsage().heapUsed; };
                 const before = settle();
-                const r = JsonReader.openFile(path, "/data");
+                const r = JsonReader.open(chunks(path), "/data");
                 let n = 0, peak = 0, sum = 0n;
                 while (r.more()) {
                     const row = r.next(T);

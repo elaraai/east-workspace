@@ -29,7 +29,7 @@ import { EastChakraComponent } from "../../component";
 import { getSomeorUndefined } from "../../utils";
 import { parseCssSize } from "../../style/parse-size.js";
 import { SnapGridEditor } from "./editor.js";
-import { LEAST_HEIGHT, frameHeight, reachHeight } from "./natural.js";
+import { AUTO_HEIGHT, LEAST_HEIGHT, frameHeight, reachHeight } from "./natural.js";
 import { NO_RUNS, SNAP_GRID_STACKED_BELOW, layoutRows, type SnapGridLayout, type SnapGridPlace } from "./model.js";
 import { useTileGrows } from "./tile-grows.js";
 import { runMarks, runPlace, wrappedLines } from "./run.js";
@@ -181,7 +181,7 @@ function SnapGridCellBox<C extends SnapGridLayoutCell>({ cell, styles, wireframe
             data-snap-grid-cell={cell.key}
             data-snap-grid-span={spans.span}
             data-align={cell.align.type}
-            data-auto-height={declared === undefined ? "" : undefined}
+            {...(shown === undefined ? { [AUTO_HEIGHT]: "" } : {})}
             {...(held.least ? { [LEAST_HEIGHT]: "" } : {})}
             data-frame={!wireframe && cell.frame ? "" : undefined}
             {...(place === undefined ? {} : runMarks(place))}

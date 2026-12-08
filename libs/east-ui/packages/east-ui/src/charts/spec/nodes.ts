@@ -445,7 +445,7 @@ export interface AxisNodeOptions {
     hideTicks?: SubtypeExprOrValue<BooleanType>;
     /** Hide the axis baseline rule. */
     hideLine?: SubtypeExprOrValue<BooleanType>;
-    /** Explicit `[min, max]` domain for a linear/time axis (see {@link ChartDomainType}). */
+    /** Explicit domain for a linear, time or band axis (see {@link ChartDomainType}). */
     domain?: SubtypeExprOrValue<ChartDomainType>;
     /** Tick-label format (see {@link ChartTickFormatType}). */
     tickFormat?: SubtypeExprOrValue<ChartTickFormatType>;

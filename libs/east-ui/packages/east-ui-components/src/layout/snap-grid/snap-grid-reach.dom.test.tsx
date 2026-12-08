@@ -83,17 +83,17 @@ const UNREACHED_WIREFRAME =
 /** The canvas's rows on main, the trend selected: its handles, its badge and its bar. */
 const UNREACHED_CANVAS =
     "div[data-snap-grid-rows](div[data-first data-snap-grid-gap=0 data-drag-cell](gap-line) "
-    + "div[data-snap-grid-row=kpis data-snap-grid-row-index=0 data-drag-cell](gap-line gap-line div[role=button tabindex=-1 aria-disabled=false aria-roledescription=draggable aria-describedby=DndDescribedBy-0 style=--snap-grid-span: 12; aria-label=KPI rail, span 12, row 1 data-snap-grid-tile=kpi data-align=top data-draggable](div[data-frame](p\"KPI rail\") "
+    + "div[data-snap-grid-row=kpis data-snap-grid-row-index=0 data-drag-cell](gap-line gap-line div[role=button tabindex=-1 aria-disabled=false aria-roledescription=draggable aria-describedby=DndDescribedBy-0 style=--snap-grid-span: 12; aria-label=KPI rail, span 12, row 1 data-snap-grid-tile=kpi data-align=top data-draggable](div[data-frame data-auto-height](p\"KPI rail\") "
     + "insert-line insert-line)) "
     + "div[data-snap-grid-gap=1 data-drag-cell](gap-line) "
-    + "div[data-snap-grid-row=charts data-snap-grid-row-index=1 data-drag-cell](gap-line gap-line div[role=button tabindex=0 aria-disabled=false aria-roledescription=draggable aria-describedby=DndDescribedBy-0 style=--snap-grid-span: 8; aria-label=Revenue trend, span 8, row 2 data-snap-grid-tile=trend data-align=top data-draggable data-selected](div[data-frame](p\"Revenue trend\") "
+    + "div[data-snap-grid-row=charts data-snap-grid-row-index=1 data-drag-cell](gap-line gap-line div[role=button tabindex=0 aria-disabled=false aria-roledescription=draggable aria-describedby=DndDescribedBy-0 style=--snap-grid-span: 8; aria-label=Revenue trend, span 8, row 2 data-snap-grid-tile=trend data-align=top data-draggable data-selected](div[data-frame data-auto-height](p\"Revenue trend\") "
     + "span[data-handle=top-left aria-hidden=true] span[data-handle=top-right aria-hidden=true] span[data-handle=bottom-left aria-hidden=true] span[data-handle=both title=Drag to change span and height aria-hidden=true] span[data-handle=span title=Drag to change span aria-hidden=true] span[data-handle=height title=Drag to change height aria-hidden=true] span[aria-hidden=true data-snap-grid-badge]\"Revenue trend \u00b7 8/12\" div[data-snap-grid-tile-bar](button[type=button aria-label=Duplicate title=Duplicate data-snap-grid-duplicate](svg[clone]) "
     + "button[type=button aria-label=Remove from page title=Remove from page data-snap-grid-remove data-danger](svg[trash-can])) "
     + "insert-line insert-line) "
-    + "div[role=button tabindex=-1 aria-disabled=false aria-roledescription=draggable aria-describedby=DndDescribedBy-0 style=--snap-grid-span: 4; aria-label=Breakdown bars, span 4, row 2 data-snap-grid-tile=region data-align=top data-draggable](div[data-frame](p\"Breakdown bars\") "
+    + "div[role=button tabindex=-1 aria-disabled=false aria-roledescription=draggable aria-describedby=DndDescribedBy-0 style=--snap-grid-span: 4; aria-label=Breakdown bars, span 4, row 2 data-snap-grid-tile=region data-align=top data-draggable](div[data-frame data-auto-height](p\"Breakdown bars\") "
     + "insert-line insert-line)) "
     + "div[data-snap-grid-gap=2 data-drag-cell](gap-line) "
-    + "div[data-snap-grid-row=board data-snap-grid-row-index=2 data-drag-cell](gap-line gap-line div[role=button tabindex=-1 aria-disabled=false aria-roledescription=draggable aria-describedby=DndDescribedBy-0 style=--snap-grid-span: 12; aria-label=Assignment board, span 12, row 3 data-snap-grid-tile=board data-align=top data-draggable](div[data-frame](p\"Assignment board\") "
+    + "div[data-snap-grid-row=board data-snap-grid-row-index=2 data-drag-cell](gap-line gap-line div[role=button tabindex=-1 aria-disabled=false aria-roledescription=draggable aria-describedby=DndDescribedBy-0 style=--snap-grid-span: 12; aria-label=Assignment board, span 12, row 3 data-snap-grid-tile=board data-align=top data-draggable](div[data-frame data-auto-height](p\"Assignment board\") "
     + "insert-line insert-line)) "
     + "div[data-snap-grid-end data-snap-grid-gap=3 data-drag-cell](div(span\"Drag from the library \u00b7 new 12-col row\" span(svg[caret-down]) "
     + "span(svg[caret-down]))))";

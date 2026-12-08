@@ -162,11 +162,11 @@ const asyncNested = East.asyncFunction([StringType], StringType, ($, value) => {
   return helper(value);
 });
 
-it('scans sync and nested async programs and distinguishes JSON text from host files', () => {
+it('scans sync and nested async programs and distinguishes in-memory JSON/CSV text from host files', () => {
   assert.deepEqual(collectPlatformNames(encodeEastIR(sync.toIR())), ['env_get']);
   assert.deepEqual(collectPlatformNames(encodeEastIR(asyncNested.toIR())), ['fetch_get']);
-  assert.deepEqual(hostCoupledPlatforms(['fs_read_file', 'json_open', 'json_value', 'json_open_text', 'path_resolve', 'console_log', 'crypto_uuid', 'random_normal', 'time_now']),
-    ['fs_read_file', 'json_open', 'json_value', 'path_resolve']);
+  assert.deepEqual(hostCoupledPlatforms(['fs_read_file', 'json_open', 'json_value', 'json_open_text', 'csv_open', 'csv_open_text', 'path_resolve', 'console_log', 'crypto_uuid', 'random_normal', 'time_now']),
+    ['fs_read_file', 'json_open', 'json_value', 'csv_open', 'path_resolve']);
   assert.throws(() => collectPlatformNames(new Uint8Array([1])));
 });
 

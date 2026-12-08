@@ -1,12 +1,13 @@
 ---
 name: east-node-std
-description: "Node.js platform functions for the East language. Use when writing East programs that need Console I/O, Environment variables, FileSystem operations, HTTP Fetch requests, Cryptography, Time operations, Path manipulation, Random number generation, reading large JSON documents, or Testing. Triggers for: (1) Writing East programs with @elaraai/east-node-std, (2) Using platform functions like Console.log, Env.get, FileSystem.readFile, Fetch.get, Crypto.uuid, Time.now, Path.join, Random.normal, (3) Testing East code with describeEast and Assert, (4) Passing credentials/secrets to East tasks without putting them in source, (5) Opening a beast2 collection file too big for memory lazily with FileSystem.openBeast (paged reads inside an East function, on every runtime), (6) Reading a JSON document too large to decode whole — ingesting a multi-gigabyte payload from another system — with Json.open / Json.more / Json.next, strictly against a published contract."
+description: "Node.js platform functions for the East language. Use when writing East programs that need Console I/O, Environment variables, FileSystem operations, HTTP Fetch requests, Cryptography, Time operations, Path manipulation, Random number generation, reading large JSON or CSV documents, or Testing. Triggers for: (1) Writing East programs with @elaraai/east-node-std, (2) Using platform functions like Console.log, Env.get, FileSystem.readFile, Fetch.get, Crypto.uuid, Time.now, Path.join, Random.normal, (3) Testing East code with describeEast and Assert, (4) Passing credentials/secrets to East tasks without putting them in source, (5) Opening a beast2 collection file too big for memory lazily with FileSystem.openBeast (paged reads inside an East function, on every runtime), (6) Reading a JSON document too large to decode whole — ingesting a multi-gigabyte payload from another system — with Json.open / Json.more / Json.next, strictly against a published contract, (7) Reading a CSV file too large to decode whole — one typed row at a time with Csv.open / Csv.more / Csv.next."
 ---
 
 # East Node Standard Library
 
 Node.js platform functions for the East language: console, environment,
-filesystem, HTTP, crypto, time, path, random, large-JSON reading and testing.
+filesystem, HTTP, crypto, time, path, random, large-JSON and large-CSV reading,
+and testing.
 Each module (`Console.log`, `FileSystem.readFile`, …) is a platform
 declaration an East function calls, with its implementation in
 `Module.Implementation`; the same functions, under the same platform names, are
@@ -78,6 +79,11 @@ Task → What do you need?
     │   ├─ One subtree → .value(T, path, pointer) — for the small members beside a huge array
     │   └─ Release → .close(handle)
     │
+    ├─ Csv (read a CSV file too large to decode whole)
+    │   ├─ Open → .open(RowType, path, config?) / .openText(RowType, text, config?) → an opaque handle
+    │   ├─ Iterate → .more(handle) then .next(RowType, handle) — one typed struct row in flight
+    │   └─ Release → .close(handle)
+    │
     ├─ Fetch (HTTP; ASYNC) → .get(url) → String · .getBytes(url) → Blob · .post(url, body) → String ·
     │   .request(Fetch.Types.RequestConfig{url, method: GET/POST/PUT/DELETE/PATCH/HEAD/OPTIONS, headers, body: Option})
     │   → Fetch.Types.Response{status, statusText, headers, body, ok}
@@ -121,6 +127,7 @@ Each module's platform functions are also exported under their platform names
 | Env | `import { Env } from "@elaraai/east-node-std"` | Environment variables (runtime credentials/config; name in IR, value from the environment) |
 | FileSystem | `import { FileSystem } from "@elaraai/east-node-std"` | Read/write files and directories |
 | Json | `import { Json } from "@elaraai/east-node-std"` | Read a JSON document too large to decode whole, strictly |
+| Csv | `import { Csv } from "@elaraai/east-node-std"` | Read a CSV file too large to decode whole, one typed row at a time |
 | Fetch | `import { Fetch } from "@elaraai/east-node-std"` | HTTP requests |
 | Crypto | `import { Crypto } from "@elaraai/east-node-std"` | Hashing, UUIDs, random bytes |
 | Time | `import { Time } from "@elaraai/east-node-std"` | Timestamps and sleep |
@@ -279,6 +286,40 @@ const total = East.function([StringType], IntegerType, ($, path) => {
   refused. A `Variant` must carry `"type"` before `"value"`, because the
   payload cannot be typed before the case is known — the only place member
   order matters; struct fields may arrive in any order.
+
+### Read a CSV file too large to decode whole
+
+`Csv.open(RowType, path, config?)` opens a CSV file and validates the schema,
+options, defaults, and header row up front; `Csv.more(handle)` and
+`Csv.next(RowType, handle)` stream one typed struct row at a time in O(single
+row) memory, with the same `CsvParseOptions` (`delimiter`, `quoteChar`,
+`escapeChar`, `hasHeader`, `nullStrings`, `skipEmptyLines`, `skipShortRows`,
+`trimFields`, `columnMapping`, `strict`, `defaults`) as `blob.decodeCsv`.
+
+```typescript
+import { East, IntegerType, StringType, StructType } from "@elaraai/east";
+import { Csv } from "@elaraai/east-node-std";
+
+const RowType = StructType({ id: IntegerType, name: StringType });
+
+const total = East.function([StringType], IntegerType, ($, path) => {
+    const handle = $.let(Csv.open(RowType, path));
+    const sum = $.let(0n);
+    $.while(Csv.more(handle), $ => {
+        $.assign(sum, sum.add(Csv.next(RowType, handle).id));
+    });
+    $(Csv.close(handle));
+    return sum;
+});
+```
+
+- `Csv.openText(RowType, text, config?)` reads an in-memory CSV string through
+  the same reader.
+- `Csv.next(RowType, handle)` verifies `RowType` matches the type passed to
+  `Csv.open` before consuming any row.
+- The same five functions (`csv_open`, `csv_open_text`, `csv_more`, `csv_next`,
+  `csv_close`) exist in `east-py-std` and `east-c-std` with byte-identical
+  parsing and error messages.
 
 ## Related skills
 

@@ -14,7 +14,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { printJq, some } from "@elaraai/east";
+import { StringType, compareFor, printJq, some } from "@elaraai/east";
 import { Studio } from "@elaraai/e3-ui";
 import { formatters, type MatrixRootValue } from "@elaraai/east-ui-components";
 import { queryWords } from "../../query/model/words.js";
@@ -137,5 +137,36 @@ describe("pivotModel", () => {
         const model = await modelOf(v.of("orders", v.pivot({ rows: v.group("region", { top: 2n }), columns: v.group("ordered_at", { bucket: "month" }), value: v.distinct("customer") })));
         expect(model.matrix.rows.map((row) => row.value)).toEqual(["NSW", "SA"]);
         expect(model.shown).toEqual({ shown: 2, of: 4 });
+    });
+
+    it("orders pivot rows and columns A to Z by formatted label when sort is label", async () => {
+        const naturalCols = await modelOf(v.of("orders", v.pivot({
+            rows: v.group("region", { sort: "natural" }),
+            columns: v.group("ordered_at", { bucket: "month", sort: "natural" }),
+            value: v.sum("revenue"),
+        })));
+        const expected = [...columnsOf(naturalCols.matrix)].sort(compareFor(StringType));
+        const byMonthCols = await modelOf(v.of("orders", v.pivot({
+            rows: v.group("region", { sort: "label" }),
+            columns: v.group("ordered_at", { bucket: "month", sort: "label" }),
+            value: v.sum("revenue"),
+        })));
+        expect(columnsOf(byMonthCols.matrix)).toEqual(expected);
+        expect(columnsOf(byMonthCols.matrix)).not.toEqual(columnsOf(naturalCols.matrix));
+
+        const byMonthRows = await modelOf(v.of("orders", v.pivot({
+            rows: v.group("ordered_at", { bucket: "month", sort: "label" }),
+            columns: v.group("region", { sort: "natural" }),
+            value: v.sum("revenue"),
+        })));
+        expect(byMonthRows.matrix.rows.map((row) => row.value)).toEqual(expected);
+
+        // Top + Other on pivot rows with sort="label" keeps Aug & Jul and folds Sep into Other.
+        const toppedRows = await modelOf(v.of("orders", v.pivot({
+            rows: v.group("ordered_at", { bucket: "month", sort: "label", top: 2n }),
+            columns: v.group("region", { sort: "natural" }),
+            value: v.sum("revenue"),
+        })));
+        expect(toppedRows.matrix.rows.map((row) => row.value)).toEqual([expected[0], expected[1], "Other"]);
     });
 });

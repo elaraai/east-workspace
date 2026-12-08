@@ -144,6 +144,8 @@ export interface IndexedBindingRead {
     readonly key: EastType;
     /** The record's row type. */
     readonly row: EastType;
+    /** Each listed index's key type, by index name (`schema.keys`). */
+    readonly indexKeys: Readonly<Record<string, EastType>>;
     /** The listed nested series index: its name, and its entries' type, `{ ik, value }`; none where the binding lists none. */
     readonly nested: { readonly index: string; readonly entry: StructType<{ ik: EastType; value: EastType }> } | undefined;
     /** Each listed entries index, by its name (#1522); empty where the binding lists none. */
@@ -622,7 +624,7 @@ export class IndexedPagedRuntime {
                 const nestedName = nested.type === "some" ? Object.keys(nested.value.index)[0] : undefined;
                 const ik = nestedName === undefined ? undefined : schema.keys[nestedName];
                 bindingsById.set(id, {
-                    path, handle, batches, key: args[0], row: args[1],
+                    path, handle, batches, key: args[0], row: args[1], indexKeys: schema.keys,
                     nested: nestedName === undefined || ik === undefined ? undefined : { index: nestedName, entry: StructType({ ik, value: args[6] }) },
                     entries: this.entriesIndexes(schema),
                     readsRows: joined,

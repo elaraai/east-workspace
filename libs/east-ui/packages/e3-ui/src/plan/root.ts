@@ -99,10 +99,11 @@ import { WINDOWLESS_AXES, axisKindOf, axisResolutionsOf } from "./builders.js";
 import { checkPlanNested, nestedPartOf, planNestedIndex, type PlanNestedIndex, type PlanNestedRead } from "./nested-checks.js";
 import { planNestedRestatement } from "./nested-patch.js";
 import { PlanNestedLevelType, PlanNestedType, PlanWalkType, planNestedShaded, planNestedUses } from "./nested-read.js";
+import { buildPlanTreeSeam, checkPlanTree, type PlanTreeSeamType } from "./tree-read.js";
 import { pickRefusal, planSeriesTitles, planShown, type PlanShown } from "./pick.js";
 import { PlanCanDropType } from "./candidate.js";
 import {
-    checkSeries, planLandings, planSeriesDrawn, planSeriesWithin, seriesApplyFn, seriesWalkFn, seriesWriteFn, PlanCarriedType, PlanHiddenType,
+    checkSeries, planLandings, planSeriesDrawn, planSeriesWithin, planTreeOf, seriesApplyFn, seriesWalkFn, seriesWriteFn, PlanCarriedType, PlanHiddenType,
     type PlanSeriesInput,
 } from "./series.js";
 
@@ -537,6 +538,12 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
         reads = checkPlanNested(declared, { index, axisKind: axisKindOf(config.axis), resolutions: axisResolutionsOf(config.axis) });
     }
     if (config.series !== undefined) checkSeries(config.series, "Plan", axisKindOf(config.axis));
+    const treeDecl = planTreeOf(config.series);
+    if (treeDecl !== undefined) {
+        const bindingExpr = rowsBinding ?? (config.data !== undefined ? East.value(config.data as SubtypeExprOrValue<EastType>) : undefined);
+        const bindingType = bindingExpr === undefined ? undefined : Expr.type(bindingExpr as unknown as Expr) as EastType;
+        checkPlanTree(treeDecl.meta, treeDecl.memberFacts, bindingType);
+    }
     const data = config.data;
     if (data === undefined) {
         return rootOf(config, East.value(variant("inline", extra!), PlanRowsType), undefined, chrome, undefined, undefined, undefined, undefined, undefined, undefined, windowEntries);
@@ -642,7 +649,7 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
             : buildPlanEditing(resolved, seriesInput, apply, config.editing, windowEntries, planNestedIndex(nested));
         // Paged beside their nested series index (#1438): the seam the reader reads the index's cells through, and the window
         // its rows are drawn from with what it read — the binding's, or the one the Slice's `rows` source narrows.
-        const binding = (rowsBinding ?? config.data) as unknown as { id: ExprType<StringType>; fill: { unwrap(): ExprType<EastType> } };
+        const binding = (rowsBinding ?? config.data) as unknown as { id: ExprType<StringType>; fill?: { unwrap(): ExprType<EastType> } };
         const uses = index === undefined ? [] : planNestedUses(reads, index);
         // How each series' rows shade past the cap: the share booked, where they draw bars or chips; their values folded,
         // on the scale, ring and format each row's own heat declares (#1828); every other, how many.
@@ -656,7 +663,7 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
         // (#1438); and those that stand under the page's folds — the three reading the window through one reader.
         const windows = walked === undefined || ordered === undefined || shade === undefined ? undefined
             : ordered.nestedWalked($, apply, (source, walk) => walked(source, hidden ?? East.value(new Set<string>(), PlanHiddenType), walk) as PlanBlocksValue,
-                binding.fill.unwrap(), booked, folded, shade);
+                binding.fill!.unwrap(), booked, folded, shade);
         const nestedSeam = index === undefined || ordered === undefined || shade === undefined ? undefined : East.value({
             index: index.name,
             source: binding.id,
@@ -666,7 +673,7 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
             summary: index.summary.map((period) => variant(period, null)),
             totals: index.totals.map((period) => variant(period, null)),
             uses,
-            rows: windows?.rows ?? ordered.nestedRows(apply, binding.fill.unwrap(), booked, folded, shade),
+            rows: windows?.rows ?? ordered.nestedRows(apply, binding.fill!.unwrap(), booked, folded, shade),
             refill: windows === undefined ? none : some(windows.refill),
             lazy: windows === undefined ? none : some({
                 rows: windows.lazy, series: shownSeries(seriesInput, uses.map((use) => use.series), hidden), levels: shownLevels(seriesInput, hidden),
@@ -678,6 +685,18 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
         const keyOf = ((keyType as { type: string }).type === "String"
             ? East.function([StringType], StringType, (_$, id) => id)
             : East.function([StringType], keyType, (_$, id) => id.parse(keyType))) as unknown as ExprType<FunctionType<[StringType], EastType>>;
+        // Parent-keyed flat-node tree seam (`Plan.series.tree`): built over any paged indexed binding.
+        const treeSeam = treeDecl === undefined || ordered === undefined ? undefined : buildPlanTreeSeam({
+            meta: treeDecl.meta,
+            sourceId: binding.id,
+            sourceType,
+            keyOf,
+            hidden,
+            fill: index === undefined || binding.fill === undefined ? undefined : binding.fill.unwrap(),
+            shade,
+            booked,
+            folded,
+        });
         // One entry's rows, every series shown (#1815): what the inspector names a group and its nested resources by
         // when their entry is not loaded on the canvas (read by key through `recordSliceRows`), reusing `applied`.
         const rowsOfEntry = East.function([StringType, BlobType], PlanBlocksType, ($2, id, bytes) => {
@@ -689,7 +708,7 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
                 : walked(one, East.value(new Set<string>(), PlanHiddenType), whole!)) as PlanBlocksValue;
         });
         return rootOf(config, rowsValue, editing === undefined ? undefined : ordered?.editing(editing) ?? editing, chrome, nestedSeam, shown, unnarrowed,
-            keyType, entryType, rowsOfEntry, windowEntries);
+            keyType, entryType, rowsOfEntry, windowEntries, treeSeam);
     }) as ExprType<PlanRootType>;
 }
 
@@ -789,7 +808,7 @@ function rootOf(config: PlanCanvasOptions, rowsValue: ExprType<PlanRowsType>, ed
     chrome: option<ExprType<RecordSlicesChromeType>>, nested: ExprType<PlanNestedType> | undefined,
     shown: PlanShown | undefined, unnarrowed: ExprType<PlanRowsType> | undefined, rowsKeyType: EastType | undefined,
     rowsEntryType: EastType | undefined, rowsOfEntry: ExprType<FunctionType<[StringType, BlobType], PlanBlocksType>> | undefined,
-    windowEntries: number): ExprType<PlanRootType> {
+    windowEntries: number, tree?: ExprType<PlanTreeSeamType>): ExprType<PlanRootType> {
     const pick = shown?.pick;
     const style = config.style;
     const styleValue = style !== undefined
@@ -833,6 +852,7 @@ function rootOf(config: PlanCanvasOptions, rowsValue: ExprType<PlanRowsType>, ed
         seriesTitles: shown?.titles ?? planSeriesTitles(config.series as PlanSeriesInput | undefined),
         slice:    chrome,
         nested:   nested !== undefined ? some(nested) : none,
+        tree:     tree !== undefined ? some(tree) : none,
         footer:   (config.footer ?? []).map(f => East.value({
             text: f.text,
             tone: f.tone !== undefined ? some(resolveTag(f.tone, StatusValueType)) : none,

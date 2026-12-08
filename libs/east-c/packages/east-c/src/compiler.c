@@ -13,6 +13,16 @@
 /* Thread-local source map for loc_id resolution at error time */
 static __thread const EastSourceMap *g_current_source_map = NULL;
 
+/* Thread-local generic platform type parameters for the currently executing call */
+static _Thread_local EastType **g_platform_type_params = NULL;
+static _Thread_local size_t g_platform_num_type_params = 0;
+
+EastType **east_platform_current_type_params(size_t *count_out)
+{
+    if (count_out) *count_out = g_platform_num_type_params;
+    return g_platform_type_params;
+}
+
 /* ------------------------------------------------------------------ */
 /*  Per-function profiler                                               */
 /* ------------------------------------------------------------------ */
@@ -2012,10 +2022,18 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
         }
 
         /* The time inside a platform function is its own entry's, not the
-         * calling function's. */
+         * calling function's. Expose the call's type parameters on the stack
+         * so generic platform functions whose return type isn't T (such as
+         * csv_open<T>) can read T safely even across nested calls. */
+        EastType **prev_tp = g_platform_type_params;
+        size_t prev_ntp = g_platform_num_type_params;
+        g_platform_type_params = node->data.platform.type_params;
+        g_platform_num_type_params = node->data.platform.num_type_params;
         if (g_prof_on) prof_enter_platform(node);
         EvalResult result = pfn(args, nargs, input_types, nargs, node->type);
         prof_exit();
+        g_platform_type_params = prev_tp;
+        g_platform_num_type_params = prev_ntp;
         if (heap_args) free(input_types);
 
         for (size_t i = 0; i < nargs; i++)

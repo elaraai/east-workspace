@@ -6,414 +6,33 @@
  * @see https://www.rfc-editor.org/rfc/rfc4180
  */
 
-import type { ValueTypeOf, ArrayType } from "../types.js";
-import { StructType, OptionType, StringType, BooleanType, ArrayType as ArrayTypeConstructor, DictType } from "../types.js";
-import { variant, isVariant } from "../containers/variant.js";
-import { SortedMap } from "../containers/sortedmap.js";
-import type { EastTypeValue, StructTypeValue, VariantTypeValue } from "../type_of_type.js";
-import { isTypeValueEqual, toEastTypeValue } from "../type_of_type.js";
+import type { ValueTypeOf, ArrayType, StructType } from "../types.js";
+import { isVariant } from "../containers/variant.js";
+import type { EastTypeValue, StructTypeValue } from "../type_of_type.js";
+import { toEastTypeValue } from "../type_of_type.js";
+import {
+  CsvError,
+  resolveSerializeConfig,
+  type CsvParseConfigType,
+  type CsvSerializeConfigType,
+} from "./csv_types.js";
+import {
+  CsvReader,
+  isCsvOptionTypeValue,
+  isSupportedCsvFieldTypeValue,
+  validateCsvCharOption,
+  validateCsvStreamConfig,
+} from "./csv_reader.js";
 
-// =============================================================================
-// CSV Configuration Types (TypeScript interfaces for user-facing API)
-// =============================================================================
-
-/**
- * Configuration options for CSV parsing.
- * All properties are optional with sensible defaults.
- */
-export type CsvParseOptions = {
-  /** Field delimiter (default: ",") */
-  delimiter?: string;
-  /** Quote character (default: '"') */
-  quoteChar?: string;
-  /** Escape character (default: '"' for doubled quotes) */
-  escapeChar?: string;
-  /** Line ending - auto-detects if not provided */
-  newline?: string;
-  /** Whether first row is headers (default: true) */
-  hasHeader?: boolean;
-  /**
-   * String values to treat as null (default: `[]` — no strings are null).
-   *
-   * By default an empty field decodes as an empty string, matching the
-   * universal CSV-tool semantics (empty-field == empty-string), so files full
-   * of empty `String` fields decode without configuration. Pass `[""]` to
-   * treat empty fields as null instead: a null decodes to `none` for
-   * `Option` columns and errors for required (non-Option) columns.
-   */
-  nullStrings?: string[];
-  /** Skip rows that are entirely empty (default: true) */
-  skipEmptyLines?: boolean;
-  /**
-   * Skip ragged (short) rows instead of erroring (default: false).
-   *
-   * A short row is one with too few fields to reach every non-Option column.
-   * Machine-generated exports commonly carry a few ragged lines; with this on
-   * they are dropped, matching the tolerance of tools like python's
-   * `csv.reader`. Rows short of only Option trailing columns decode either
-   * way (`none` fill) and are never dropped.
-   */
-  skipShortRows?: boolean;
-  /** Trim whitespace from field values (default: false) */
-  trimFields?: boolean;
-  /** Map CSV headers to struct field names */
-  columnMapping?: Map<string, string>;
-  /** Error on schema mismatch (default: false) */
-  strict?: boolean;
-  /**
-   * Per-column default values, keyed by struct field name, written as CSV
-   * field text (e.g. `"0.0"` for a Float column) and parsed once with that
-   * column's parser. A column's default applies when a present field fails
-   * to decode (unparseable text, or a null-string match on a required
-   * column) and when the column is absent from the header entirely
-   * (constant-fill — which also lifts the missing-required-column error).
-   * Rows with too few fields still error unless `skipShortRows` is set.
-   */
-  defaults?: Map<string, string>;
-};
-
-/**
- * Configuration options for CSV serialization.
- * All properties are optional with sensible defaults.
- */
-export type CsvSerializeOptions = {
-  /** Field delimiter (default: ",") */
-  delimiter?: string;
-  /** Quote character (default: '"') */
-  quoteChar?: string;
-  /** Escape character (default: '"') */
-  escapeChar?: string;
-  /** Line ending (default: "\r\n") */
-  newline?: string;
-  /** Include header row (default: true) */
-  includeHeader?: boolean;
-  /** String to output for null/none values (default: "") */
-  nullString?: string;
-  /** Always quote all fields (default: false) */
-  alwaysQuote?: boolean;
-};
-
-// =============================================================================
-// CSV Configuration East Types (for runtime config values)
-// =============================================================================
-
-/**
- * East type for CSV parse configuration.
- */
-export const CsvParseConfigType = StructType({
-  delimiter: OptionType(StringType),
-  quoteChar: OptionType(StringType),
-  escapeChar: OptionType(StringType),
-  newline: OptionType(StringType),
-  hasHeader: OptionType(BooleanType),
-  nullStrings: OptionType(ArrayTypeConstructor(StringType)),
-  skipEmptyLines: OptionType(BooleanType),
-  skipShortRows: OptionType(BooleanType),
-  trimFields: OptionType(BooleanType),
-  columnMapping: OptionType(DictType(StringType, StringType)),
-  strict: OptionType(BooleanType),
-  defaults: OptionType(DictType(StringType, StringType)),
-});
-
-export type CsvParseConfigType = typeof CsvParseConfigType;
-
-/**
- * East type for CSV serialize configuration.
- */
-export const CsvSerializeConfigType = StructType({
-  delimiter: OptionType(StringType),
-  quoteChar: OptionType(StringType),
-  escapeChar: OptionType(StringType),
-  newline: OptionType(StringType),
-  includeHeader: OptionType(BooleanType),
-  nullString: OptionType(StringType),
-  alwaysQuote: OptionType(BooleanType),
-});
-
-export type CsvSerializeConfigType = typeof CsvSerializeConfigType;
-
-// =============================================================================
-// Configuration Conversion Functions
-// =============================================================================
-
-/**
- * Converts TypeScript CsvParseOptions to an East config value.
- */
-export function csvParseOptionsToValue(options?: CsvParseOptions): ValueTypeOf<CsvParseConfigType> {
-  const columnMappingValue = options?.columnMapping
-    ? new SortedMap([...options.columnMapping.entries()])
-    : undefined;
-  const defaultsValue = options?.defaults
-    ? new SortedMap([...options.defaults.entries()])
-    : undefined;
-
-  return {
-    delimiter: options?.delimiter !== undefined ? variant("some", options.delimiter) : variant("none", null),
-    quoteChar: options?.quoteChar !== undefined ? variant("some", options.quoteChar) : variant("none", null),
-    escapeChar: options?.escapeChar !== undefined ? variant("some", options.escapeChar) : variant("none", null),
-    newline: options?.newline !== undefined ? variant("some", options.newline) : variant("none", null),
-    hasHeader: options?.hasHeader !== undefined ? variant("some", options.hasHeader) : variant("none", null),
-    nullStrings: options?.nullStrings !== undefined ? variant("some", options.nullStrings) : variant("none", null),
-    skipEmptyLines: options?.skipEmptyLines !== undefined ? variant("some", options.skipEmptyLines) : variant("none", null),
-    skipShortRows: options?.skipShortRows !== undefined ? variant("some", options.skipShortRows) : variant("none", null),
-    trimFields: options?.trimFields !== undefined ? variant("some", options.trimFields) : variant("none", null),
-    columnMapping: columnMappingValue !== undefined ? variant("some", columnMappingValue) : variant("none", null),
-    strict: options?.strict !== undefined ? variant("some", options.strict) : variant("none", null),
-    defaults: defaultsValue !== undefined ? variant("some", defaultsValue) : variant("none", null),
-  };
-}
-
-/**
- * Converts TypeScript CsvSerializeOptions to an East config value.
- */
-export function csvSerializeOptionsToValue(options?: CsvSerializeOptions): ValueTypeOf<CsvSerializeConfigType> {
-  return {
-    delimiter: options?.delimiter !== undefined ? variant("some", options.delimiter) : variant("none", null),
-    quoteChar: options?.quoteChar !== undefined ? variant("some", options.quoteChar) : variant("none", null),
-    escapeChar: options?.escapeChar !== undefined ? variant("some", options.escapeChar) : variant("none", null),
-    newline: options?.newline !== undefined ? variant("some", options.newline) : variant("none", null),
-    includeHeader: options?.includeHeader !== undefined ? variant("some", options.includeHeader) : variant("none", null),
-    nullString: options?.nullString !== undefined ? variant("some", options.nullString) : variant("none", null),
-    alwaysQuote: options?.alwaysQuote !== undefined ? variant("some", options.alwaysQuote) : variant("none", null),
-  };
-}
-
-/**
- * Extracts resolved options from an East config value, applying defaults.
- */
-export function resolveParseConfig(config: ValueTypeOf<CsvParseConfigType>): Required<Omit<CsvParseOptions, 'columnMapping' | 'defaults'>> & { columnMapping: Map<string, string>, defaults: Map<string, string> } {
-  return {
-    delimiter: config.delimiter.type === "some" ? config.delimiter.value : ",",
-    quoteChar: config.quoteChar.type === "some" ? config.quoteChar.value : '"',
-    escapeChar: config.escapeChar.type === "some" ? config.escapeChar.value : '"',
-    newline: config.newline.type === "some" ? config.newline.value : "",  // empty = auto-detect
-    hasHeader: config.hasHeader.type === "some" ? config.hasHeader.value : true,
-    nullStrings: config.nullStrings.type === "some" ? config.nullStrings.value : [],
-    skipEmptyLines: config.skipEmptyLines.type === "some" ? config.skipEmptyLines.value : true,
-    // Optional-chained like `defaults`: config values encoded before the
-    // field existed simply resolve to the default.
-    skipShortRows: config.skipShortRows?.type === "some" ? config.skipShortRows.value : false,
-    trimFields: config.trimFields.type === "some" ? config.trimFields.value : false,
-    columnMapping: config.columnMapping.type === "some" ? new Map(config.columnMapping.value) : new Map(),
-    strict: config.strict.type === "some" ? config.strict.value : false,
-    defaults: config.defaults?.type === "some" ? new Map(config.defaults.value) : new Map(),
-  };
-}
-
-/**
- * Extracts resolved options from an East config value, applying defaults.
- */
-export function resolveSerializeConfig(config: ValueTypeOf<CsvSerializeConfigType>): Required<CsvSerializeOptions> {
-  return {
-    delimiter: config.delimiter.type === "some" ? config.delimiter.value : ",",
-    quoteChar: config.quoteChar.type === "some" ? config.quoteChar.value : '"',
-    escapeChar: config.escapeChar.type === "some" ? config.escapeChar.value : '"',
-    newline: config.newline.type === "some" ? config.newline.value : "\r\n",
-    includeHeader: config.includeHeader.type === "some" ? config.includeHeader.value : true,
-    nullString: config.nullString.type === "some" ? config.nullString.value : "",
-    alwaysQuote: config.alwaysQuote.type === "some" ? config.alwaysQuote.value : false,
-  };
-}
-
-// =============================================================================
-// CSV Error Types
-// =============================================================================
-
-/**
- * Location information for CSV parsing errors.
- */
-export interface CsvLocation {
-  /** 1-indexed row number (excluding header) */
-  row: number;
-  /** 0-indexed column index */
-  column: number;
-  /** Column header name if available */
-  columnName?: string;
-}
-
-/**
- * Error thrown during CSV parsing with location information.
- */
-export class CsvError extends Error {
-  constructor(
-    message: string,
-    public location?: CsvLocation
-  ) {
-    const locationStr = location
-      ? ` at row ${location.row}, column ${location.column}${location.columnName ? ` (${location.columnName})` : ''}`
-      : '';
-    super(`CSV error: ${message}${locationStr}`);
-    this.name = "CsvError";
-  }
-}
-
-// =============================================================================
-// Type Helpers (work with EastTypeValue)
-// =============================================================================
-
-/**
- * Check if a type is an OptionType (Variant with exactly 'none' and 'some' cases).
- * Variant cases are sorted alphabetically, so none is at index 0, some at index 1.
- */
-function isOptionTypeValue(type: EastTypeValue): type is VariantTypeValue {
-  if (type.type !== "Variant") return false;
-  return type.value.length === 2 && type.value?.[0]?.name === "none" && type.value?.[1]?.name === "some";
-}
-
-/**
- * Get the inner type of an OptionType.
- * Variant cases are sorted alphabetically, so 'some' is at index 1.
- */
-function getOptionInnerTypeValue(type: EastTypeValue): EastTypeValue {
-  if (type.type !== "Variant") throw new Error("Not an OptionType");
-  return type.value?.[1]?.type as EastTypeValue;
-}
-
-/**
- * Check if a type is a supported primitive type for CSV fields.
- */
-function isSupportedFieldTypeValue(type: EastTypeValue): boolean {
-  if (
-    isTypeValueEqual(type, variant("Never", null)) ||
-    isTypeValueEqual(type, variant("Null", null)) ||
-    isTypeValueEqual(type, variant("Boolean", null)) ||
-    isTypeValueEqual(type, variant("Integer", null)) ||
-    isTypeValueEqual(type, variant("Float", null)) ||
-    isTypeValueEqual(type, variant("String", null)) ||
-    isTypeValueEqual(type, variant("DateTime", null)) ||
-    isTypeValueEqual(type, variant("Blob", null))
-  ) {
-    // its an literal
-    return true
-  } else if (isOptionTypeValue(type)) {
-    const inner = type.value?.[1]?.type as EastTypeValue
-    return isSupportedFieldTypeValue(inner);
-  }
-  return false;
-}
-
-// =============================================================================
-// Field Decoders
-// =============================================================================
-
-type FieldDecoder = (value: string, location: CsvLocation) => any;
-
-/**
- * Create a decoder for a single field based on its type.
- */
-function createFieldDecoder(
-  type: EastTypeValue,
-  fieldName: string,
-  nullStrings: string[],
-  trimFields: boolean
-): FieldDecoder {
-  const isOption = isOptionTypeValue(type);
-  const baseType = isOption ? getOptionInnerTypeValue(type) : type;
-
-  return (value: string, location: CsvLocation): any => {
-    // Apply trim if configured
-    if (trimFields) {
-      value = value.trim();
-    }
-
-    // Check for null
-    if (nullStrings.includes(value)) {
-      if (isOption) {
-        return variant("none", null);
-      } else {
-        throw new CsvError(`null value for required field '${fieldName}'`, location);
-      }
-    }
-
-    // Parse based on type
-    let parsed: any;
-    try {
-      parsed = parseValue(value, baseType, location);
-    } catch (e) {
-      if (e instanceof CsvError) throw e;
-      throw new CsvError(`failed to parse '${value}' as ${baseType.type}: ${e}`, location);
-    }
-
-    // Wrap in Option if needed
-    if (isOption) {
-      return variant("some", parsed);
-    }
-    return parsed;
-  };
-}
-
-/**
- * Parse a string value to the given type.
- */
-function parseValue(value: string, type: EastTypeValue, location: CsvLocation): any {
-  switch (type.type) {
-    case "Null":
-      if (value !== "" && value !== "null") {
-        throw new CsvError(`expected null, got '${value}'`, location);
-      }
-      return null;
-
-    case "Boolean":
-      if (value === "true") return true;
-      if (value === "false") return false;
-      throw new CsvError(`expected 'true' or 'false', got '${value}'`, location);
-
-    case "Integer": {
-      if (!/^-?\d+$/.test(value)) {
-        throw new CsvError(`expected integer, got '${value}'`, location);
-      }
-      return BigInt(value);
-    }
-
-    case "Float": {
-      if (value === "NaN") return NaN;
-      if (value === "Infinity") return Infinity;
-      if (value === "-Infinity") return -Infinity;
-      if (value === "-0" || value === "-0.0") return -0;
-      if (value !== value.trim()) {
-        throw new CsvError(`expected float, got '${value}'`, location);
-      }
-      const num = Number(value);
-      if (isNaN(num) || value === '') {
-        throw new CsvError(`expected float, got '${value}'`, location);
-      }
-      return num;
-    }
-
-    case "String":
-      return value;
-
-    case "DateTime": {
-      if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(value)) {
-        throw new CsvError(`expected ISO 8601 date, got '${value}'`, location);
-      }
-      const date = new Date(value);
-      if (isNaN(date.getTime())) {
-        throw new CsvError(`expected ISO 8601 date, got '${value}'`, location);
-      }
-      return date;
-    }
-
-    case "Blob": {
-      // Parse hex string (0xABCD...)
-      if (!value.startsWith("0x")) {
-        throw new CsvError(`expected hex string starting with '0x', got '${value}'`, location);
-      }
-      const hex = value.slice(2);
-      if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
-        throw new CsvError(`invalid hex string '${value}'`, location);
-      }
-      const bytes = new Uint8Array(hex.length / 2);
-      for (let i = 0; i < bytes.length; i++) {
-        bytes[i] = parseInt(hex.substring(i * 2, i * 2 + 2), 16);
-      }
-      return bytes;
-    }
-
-    default:
-      throw new CsvError(`unsupported field type ${type.type}`, location);
-  }
-}
+export * from "./csv_types.js";
+export {
+  CsvReader,
+  AsyncCsvReader,
+  decodeCsvRowsFor,
+  isSupportedCsvFieldTypeValue,
+  type CsvStreamOptions,
+  type CsvReaderOptions,
+} from "./csv_reader.js";
 
 // =============================================================================
 // Field Encoders
@@ -425,11 +44,10 @@ type FieldEncoder = (value: any) => string;
  * Create an encoder for a single field based on its type.
  */
 function createFieldEncoder(type: EastTypeValue, nullString: string): FieldEncoder {
-  const isOption = isOptionTypeValue(type);
-  const baseType = isOption ? getOptionInnerTypeValue(type) : type;
+  const isOption = isCsvOptionTypeValue(type);
+  const baseType = isOption ? type.value[1]!.type : type;
 
   return (value: any): string => {
-    // Handle Option type
     if (isOption) {
       if (value.type === "none") {
         return nullString;
@@ -437,7 +55,6 @@ function createFieldEncoder(type: EastTypeValue, nullString: string): FieldEncod
       value = value.value;
     }
 
-    // Handle null
     if (value === null || value === undefined) {
       return nullString;
     }
@@ -470,310 +87,72 @@ function encodeValue(value: any, type: EastTypeValue): string {
     case "String":
       return value;
 
-    case "DateTime":
-      // ISO 8601 format without timezone suffix
+    case "DateTime": {
+      // ISO 8601 format in UTC without timezone suffix (zero-padded 4-digit year).
       const d = value as Date;
-      const year = d.getUTCFullYear();
-      const month = String(d.getUTCMonth() + 1).padStart(2, '0');
-      const day = String(d.getUTCDate()).padStart(2, '0');
-      const hour = String(d.getUTCHours()).padStart(2, '0');
-      const minute = String(d.getUTCMinutes()).padStart(2, '0');
-      const second = String(d.getUTCSeconds()).padStart(2, '0');
-      const ms = String(d.getUTCMilliseconds()).padStart(3, '0');
+      const year = String(d.getUTCFullYear()).padStart(4, "0");
+      const month = String(d.getUTCMonth() + 1).padStart(2, "0");
+      const day = String(d.getUTCDate()).padStart(2, "0");
+      const hour = String(d.getUTCHours()).padStart(2, "0");
+      const minute = String(d.getUTCMinutes()).padStart(2, "0");
+      const second = String(d.getUTCSeconds()).padStart(2, "0");
+      const ms = String(d.getUTCMilliseconds()).padStart(3, "0");
       return `${year}-${month}-${day}T${hour}:${minute}:${second}.${ms}`;
+    }
 
-    case "Blob":
-      // Encode as hex string
+    case "Blob": {
       const bytes = value as Uint8Array;
       let hex = "0x";
       for (const byte of bytes) {
-        hex += byte.toString(16).padStart(2, '0');
+        hex += byte.toString(16).padStart(2, "0");
       }
       return hex;
+    }
 
     default:
-      throw new Error(`Unsupported field type ${type.type} for CSV encoding`);
+      throw new CsvError(`field has unsupported type ${type.type}`);
   }
 }
 
 // =============================================================================
-// CSV Parsing
+// CSV Decoding (in-memory wrapper over CsvReader.openBytes)
 // =============================================================================
 
 /**
- * Parse a CSV row into an array of fields, handling quotes and escapes.
- */
-function parseRow(
-  blob: Uint8Array,
-  offset: number,
-  delimiter: string,
-  quoteChar: string,
-  escapeChar: string
-): { fields: string[], newOffset: number, isEnd: boolean } {
-  const decoder = new TextDecoder();
-  const delimCode = delimiter.charCodeAt(0);
-  const quoteCode = quoteChar.charCodeAt(0);
-  const escapeCode = escapeChar.charCodeAt(0);
-
-  const fields: string[] = [];
-  let inQuote = false;
-  let fieldChars: number[] = [];
-  let i = offset;
-
-  while (i < blob.length) {
-    const byte = blob[i]!;
-
-    if (inQuote) {
-      if (byte === escapeCode && i + 1 < blob.length && blob[i + 1]! === quoteCode) {
-        // Escaped quote
-        fieldChars.push(quoteCode);
-        i += 2;
-      } else if (byte === quoteCode) {
-        // End of quoted field
-        inQuote = false;
-        i++;
-      } else {
-        fieldChars.push(byte);
-        i++;
-      }
-    } else {
-      if (byte === quoteCode && fieldChars.length === 0) {
-        // Start of quoted field
-        inQuote = true;
-        i++;
-      } else if (byte === delimCode) {
-        // End of field
-        fields.push(decoder.decode(new Uint8Array(fieldChars)));
-        fieldChars = [];
-        i++;
-      } else if (byte === 0x0D) { // CR
-        // Check for CRLF
-        if (i + 1 < blob.length && blob[i + 1] === 0x0A) {
-          fields.push(decoder.decode(new Uint8Array(fieldChars)));
-          return { fields, newOffset: i + 2, isEnd: false };
-        }
-        // Just CR
-        fields.push(decoder.decode(new Uint8Array(fieldChars)));
-        return { fields, newOffset: i + 1, isEnd: false };
-      } else if (byte === 0x0A) { // LF
-        fields.push(decoder.decode(new Uint8Array(fieldChars)));
-        return { fields, newOffset: i + 1, isEnd: false };
-      } else {
-        fieldChars.push(byte);
-        i++;
-      }
-    }
-  }
-
-  // End of file
-  if (inQuote) {
-    throw new CsvError("unclosed quote at end of file");
-  }
-
-  fields.push(decoder.decode(new Uint8Array(fieldChars)));
-  return { fields, newOffset: i, isEnd: true };
-}
-
-/**
- * Check if a row is empty (all fields are empty strings).
- * Per RFC 4180, each line should contain the same number of fields,
- * but the skipEmptyLines option allows skipping rows where all fields are empty.
- * This handles blank lines in messy CSV data.
- */
-function isEmptyRow(fields: string[]): boolean {
-  if (fields.length === 0) return true;
-  return fields.every(f => f === "");
-}
-
-/**
- * Creates a type-specialized CSV decoder for Array<Struct>.
+ * Creates a type-specialized CSV decoder for `Array<Struct>`.
  *
  * @param structType - The struct type for each row
- * @param config - Configuration as East value (from CsvParseConfigType)
- * @param frozen - Whether to freeze the decoded values
+ * @param config - Configuration as East value (from `CsvParseConfigType`)
+ * @param frozen - Whether to deeply freeze the decoded rows and result array
  */
 export function decodeCsvFor(structType: EastTypeValue, config?: ValueTypeOf<CsvParseConfigType>, frozen?: boolean): (blob: Uint8Array) => any;
 export function decodeCsvFor<T extends StructType>(structType: T, config?: ValueTypeOf<CsvParseConfigType>, frozen?: boolean): (blob: Uint8Array) => ValueTypeOf<ArrayType<T>>;
 export function decodeCsvFor(structType: EastTypeValue | StructType, config?: ValueTypeOf<CsvParseConfigType>, frozen?: boolean): (blob: Uint8Array) => any {
-  // Convert EastType to EastTypeValue if necessary
-  if (!isVariant(structType)) {
-    structType = toEastTypeValue(structType);
-  }
-
-  // structType.value is array of { name: string, type: EastTypeValue }
-  const fields = (structType as StructTypeValue).value;
-
-  // Validate that all fields are supported types
-  for (const { name, type: fieldType } of fields) {
-    if (!isSupportedFieldTypeValue(fieldType)) {
-      throw new Error(`CSV field '${name}' has unsupported type`);
-    }
-  }
-
-  // Resolve config with defaults
-  const resolved = config ? resolveParseConfig(config) : {
-    delimiter: ",",
-    quoteChar: '"',
-    escapeChar: '"',
-    newline: "",
-    hasHeader: true,
-    nullStrings: [] as string[],
-    skipEmptyLines: true,
-    skipShortRows: false,
-    trimFields: false,
-    columnMapping: new Map<string, string>(),
-    strict: false,
-    defaults: new Map<string, string>(),
-  };
-
-  const { delimiter, quoteChar, escapeChar, hasHeader, nullStrings, skipEmptyLines, skipShortRows, trimFields, columnMapping, strict, defaults } = resolved;
-
-  // Pre-build field info array (like Beast does). Each column's default text
-  // is parsed once, with the same field decoder used for data (so trim and
-  // nullStrings apply to it identically); an unparseable default fails here,
-  // at decoder construction.
-  const fieldInfos = fields.map(({ name, type }) => {
-    const decoder = createFieldDecoder(type, name, nullStrings, trimFields);
-    let defaultValue: any = undefined;
-    const defaultText = defaults.get(name);
-    if (defaultText !== undefined) {
-      try {
-        defaultValue = decoder(defaultText, { row: 0, column: 0, columnName: name });
-      } catch (e) {
-        throw new Error(`CSV field '${name}' has invalid default '${defaultText}': ${e instanceof Error ? e.message : e}`);
-      }
-    }
-    return {
-      name,
-      type,
-      isOptional: isOptionTypeValue(type),
-      decoder,
-      defaultValue,
-    };
-  });
-  const fieldNames = fieldInfos.map(f => f.name);
+  const readerOpts = frozen ? { frozen: true } : undefined;
+  const tv = validateCsvStreamConfig(structType, config, readerOpts);
 
   return (blob: Uint8Array): any[] => {
-    // Skip UTF-8 BOM if present
-    let offset = 0;
-    if (blob.length >= 3 && blob[0] === 0xEF && blob[1] === 0xBB && blob[2] === 0xBF) {
-      offset = 3;
-    }
-
-    // Parse header row
-    let headers: string[];
-    if (hasHeader) {
-      // Degenerate inputs get their own errors — otherwise an empty header
-      // index trips the missing-required-column check below, which points
-      // at the schema when the real problem is that there was no input.
-      if (offset >= blob.length) {
-        throw new CsvError("empty input (no header row)");
-      }
-      const headerResult = parseRow(blob, offset, delimiter, quoteChar, escapeChar);
-      if (isEmptyRow(headerResult.fields)) {
-        throw new CsvError("empty header row");
-      }
-      headers = headerResult.fields.map(h => columnMapping.get(h) ?? h);
-      offset = headerResult.newOffset;
-    } else {
-      headers = fieldNames;
-    }
-
-    // Build header index lookup
-    const headerToIndex = new Map<string, number>();
-    for (let i = 0; i < headers.length; i++) {
-      headerToIndex.set(headers[i]!, i);
-    }
-
-    // Validate: check for missing required fields and extra columns.
-    // A column with a configured default may be absent — it constant-fills.
-    for (const { name, isOptional, defaultValue } of fieldInfos) {
-      if (!headerToIndex.has(name) && !isOptional && defaultValue === undefined) {
-        throw new CsvError(`missing required column '${name}'`);
-      }
-    }
-    if (strict) {
-      for (const header of headers) {
-        if (!fieldNames.includes(header)) {
-          throw new CsvError(`unexpected column '${header}' in strict mode`);
-        }
-      }
-    }
-
-    // Build per-field decoder info with header indices
-    const decoders = fieldInfos.map(({ name, isOptional, decoder, defaultValue }) => ({
-      name,
-      isOptional,
-      decoder,
-      defaultValue,
-      headerIndex: headerToIndex.get(name) ?? null,
-    }));
-
-    // The field count a row must reach for every non-Option column — the
-    // same rows the ragged branch below errors on. Defaults don't rescue
-    // short rows (they apply to unparseable fields and header-absent
-    // columns), so a defaulted column still counts here.
-    let minRequiredFields = 0;
-    for (const { isOptional, headerIndex } of decoders) {
-      if (headerIndex !== null && !isOptional && headerIndex >= minRequiredFields) {
-        minRequiredFields = headerIndex + 1;
-      }
-    }
-
-    // Parse data rows
+    const reader = CsvReader.openBytes(tv, blob, config, readerOpts);
     const result: any[] = [];
-    let rowNum = 1;
-
-    while (offset < blob.length) {
-      const rowResult = parseRow(blob, offset, delimiter, quoteChar, escapeChar);
-      const rowFields = rowResult.fields;
-      offset = rowResult.newOffset;
-
-      if (skipEmptyLines && isEmptyRow(rowFields)) {
-        if (rowResult.isEnd) break;
-        continue;
+    let unwinding = false;
+    try {
+      while (reader.more()) {
+        result.push(reader.next());
       }
-
-      if (skipShortRows && rowFields.length < minRequiredFields) {
-        if (rowResult.isEnd) break;
-        continue;
-      }
-
-      // Decode row into struct
-      const row: any = {};
-      for (const { name, isOptional, decoder, defaultValue, headerIndex } of decoders) {
-        if (headerIndex === null) {
-          // Column absent from the header: constant-fill with the default
-          // when configured, otherwise none (only Option columns reach here)
-          row[name] = defaultValue !== undefined ? defaultValue : variant("none", null);
-        } else if (headerIndex >= rowFields.length) {
-          // Ragged (short) rows are out of scope for defaults — behaviour
-          // unchanged: none for Option columns, error otherwise
-          if (isOptional) {
-            row[name] = variant("none", null);
-          } else {
-            throw new CsvError(`row has ${rowFields.length} fields, expected at least ${headerIndex + 1}`, { row: rowNum, column: headerIndex, columnName: name });
-          }
-        } else if (defaultValue !== undefined) {
-          // Field present with a default: fall back on any decode failure
-          // (unparseable text, or a null-string match on a required column)
-          try {
-            row[name] = decoder(rowFields[headerIndex]!, { row: rowNum, column: headerIndex, columnName: name });
-          } catch (e) {
-            if (!(e instanceof CsvError)) throw e;
-            row[name] = defaultValue;
-          }
-        } else {
-          row[name] = decoder(rowFields[headerIndex]!, { row: rowNum, column: headerIndex, columnName: name });
+    } catch (err) {
+      unwinding = true;
+      throw err;
+    } finally {
+      if (unwinding) {
+        try {
+          reader.close();
+        } catch {
+          // Preserve the primary error already being unwound.
         }
+      } else {
+        reader.close();
       }
-
-      if (frozen) Object.freeze(row);
-      result.push(row);
-      rowNum++;
-      if (rowResult.isEnd) break;
     }
-
     if (frozen) Object.freeze(result);
     return result;
   };
@@ -787,44 +166,49 @@ export function decodeCsvFor(structType: EastTypeValue | StructType, config?: Va
  * Check if a string needs quoting.
  */
 function needsQuoting(value: string, delimiter: string, quoteChar: string): boolean {
-  return value.includes(delimiter) ||
-    value.includes(quoteChar) ||
-    value.includes('\r') ||
-    value.includes('\n');
+  return value.includes(delimiter)
+    || value.includes(quoteChar)
+    || value.includes("\r")
+    || value.includes("\n");
 }
 
 /**
- * Quote a string value, escaping internal quotes.
+ * Quote a string value without regex construction, escaping internal escape
+ * characters (when `escapeChar !== quoteChar`) and internal quote characters.
  */
 function quoteField(value: string, quoteChar: string, escapeChar: string): string {
-  const escaped = value.replace(new RegExp(quoteChar, 'g'), escapeChar + quoteChar);
+  // Replacer functions avoid String.prototype.replaceAll interpreting `$` patterns
+  // (`$$`, `$&`, `$'`, `` $` ``) when `escapeChar` or `quoteChar` is `$`.
+  const escapedEscape = escapeChar + escapeChar;
+  const escapedQuote = escapeChar + quoteChar;
+  const escaped = escapeChar !== quoteChar
+    ? value.replaceAll(escapeChar, () => escapedEscape).replaceAll(quoteChar, () => escapedQuote)
+    : value.replaceAll(quoteChar, () => escapedQuote);
   return quoteChar + escaped + quoteChar;
 }
 
 /**
- * Creates a type-specialized CSV encoder for Array<Struct>.
+ * Creates a type-specialized CSV encoder for `Array<Struct>`.
  *
  * @param structType - The struct type for each row
- * @param config - Configuration as East value (from CsvSerializeConfigType)
+ * @param config - Configuration as East value (from `CsvSerializeConfigType`)
  */
 export function encodeCsvFor(structType: EastTypeValue, config?: ValueTypeOf<CsvSerializeConfigType>): (value: any[]) => Uint8Array;
 export function encodeCsvFor<T extends StructType>(structType: T, config?: ValueTypeOf<CsvSerializeConfigType>): (value: ValueTypeOf<ArrayType<T>>) => Uint8Array;
 export function encodeCsvFor(structType: EastTypeValue | StructType, config?: ValueTypeOf<CsvSerializeConfigType>): (value: any[]) => Uint8Array {
-  // Convert EastType to EastTypeValue if necessary
-  if (!isVariant(structType)) {
-    structType = toEastTypeValue(structType);
+  const tv = isVariant(structType) ? structType : toEastTypeValue(structType);
+  if (tv.type !== "Struct") {
+    throw new CsvError("expected Struct type for CSV rows");
   }
 
-  const fields = (structType as StructTypeValue).value;
+  const fields = (tv as StructTypeValue).value;
 
-  // Validate that all fields are supported types
   for (const { name, type: fieldType } of fields) {
-    if (!isSupportedFieldTypeValue(fieldType)) {
-      throw new Error(`CSV field '${name}' has unsupported type`);
+    if (!isSupportedCsvFieldTypeValue(fieldType)) {
+      throw new CsvError(`field '${name}' has unsupported type`);
     }
   }
 
-  // Resolve config with defaults
   const resolved = config ? resolveSerializeConfig(config) : {
     delimiter: ",",
     quoteChar: '"',
@@ -835,18 +219,22 @@ export function encodeCsvFor(structType: EastTypeValue | StructType, config?: Va
     alwaysQuote: false,
   };
 
+  const delimCode = validateCsvCharOption("delimiter", resolved.delimiter);
+  const quoteCode = validateCsvCharOption("quoteChar", resolved.quoteChar);
+  validateCsvCharOption("escapeChar", resolved.escapeChar);
+  if (delimCode === quoteCode) {
+    throw new CsvError("delimiter and quoteChar must differ");
+  }
+
   const { delimiter, quoteChar, escapeChar, newline, includeHeader, nullString, alwaysQuote } = resolved;
 
   const fieldNames = fields.map(f => f.name);
   const encoder = new TextEncoder();
-
-  // Create field encoders
   const encoders: FieldEncoder[] = fields.map(({ type }) => createFieldEncoder(type, nullString));
 
   return (value: any[]): Uint8Array => {
     const lines: string[] = [];
 
-    // Write header
     if (includeHeader) {
       const headerFields = fieldNames.map(name => {
         if (alwaysQuote || needsQuoting(name, delimiter, quoteChar)) {
@@ -857,7 +245,6 @@ export function encodeCsvFor(structType: EastTypeValue | StructType, config?: Va
       lines.push(headerFields.join(delimiter));
     }
 
-    // Write data rows
     for (const row of value) {
       const rowFields: string[] = [];
       for (let i = 0; i < fieldNames.length; i++) {

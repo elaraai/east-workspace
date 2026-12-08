@@ -41,6 +41,13 @@
  *    condition rows in place, every part inside the tab and nothing scrolling
  *    sideways — with its field's list open under the rows, and once a
  *    condition is written, with Remove filter under them.
+ *  - C9 a pill carrying a note (e.g. a combo series with `LINE + POINTS`,
+ *    `right`, `dashed`, and `split by …`, or a single-well `X AXIS` with
+ *    `top 2 + Other`): stacks onto multiple rows inside its box — full name on
+ *    row 1 clear of both kind and `×`, chip and wrapping mono note below — so
+ *    nothing overflows the pill or overlaps `×` in light or dark mode, at both
+ *    normal and narrowed classic-scrollbar widths, and on phone viewports
+ *    where triggers are wrapped in a `display: contents` span.
  *
  * Every measurement is taken from the laid-out page, at rest.
  *
@@ -286,5 +293,266 @@ test.describe("The Studio's Configure tab, as designed (#1672)", () => {
         const parts = await read(tab, "[data-inspector], [data-configure], [data-well-pill], [data-field-row], [data-seg-strip], [data-configure-hint]");
         expect(parts.length).toBeGreaterThan(12);
         expect(parts.filter((part) => !Number.isInteger(part.y) || !Number.isInteger(part.h)).map((part) => [part.y, part.h])).toEqual([]);
+    });
+
+    for (const theme of ["light", "dark"] as const) {
+        test(`C9 (${theme}): a combo series pill carrying right, dashed, split and LINE + POINTS stacks inside its box without crushing its name or overlapping kind/×`, async ({ page }) => {
+            const { tab } = await openConfigure(page, theme);
+            // Switch the selected visual to a Combo chart so its series well opens.
+            await tab.locator("[data-seg-strip=kinds]").getByRole("button", { name: "Combo" }).click();
+            const pill = tab.locator("[data-well=series] [data-well-pill]").first();
+            await expect(pill).toBeVisible();
+            await settled(page);
+
+            // Configure the widest realistic series pill: Line + points, Right axis, Dashed, Split by Channel.
+            await pill.locator("[data-pill-open]").click();
+            const menu = page.locator("[data-pill-menu=value]");
+            await expect(menu).toBeVisible();
+            await menu.locator('[data-seg-strip="mark"]').getByRole("button", { name: "Line + points" }).click();
+            await menu.locator('[data-seg-strip="axis"]').getByRole("button", { name: "Right" }).click();
+            await menu.locator('[data-seg-strip="dash"]').getByRole("button", { name: "Dashed" }).click();
+            await menu.locator("[data-series-split]").click();
+            await page.getByRole("option", { name: "Channel" }).click();
+            await page.keyboard.press("Escape");
+            await expect(menu).toBeHidden();
+            await expect(pill).toHaveAttribute("data-pill-stacked", "");
+            await settled(page);
+
+            const check = async () => {
+                const measured = await tab.evaluate((root) => {
+                    const p = root.querySelector<HTMLElement>("[data-well=series] [data-well-pill]")!;
+                    const kind = p.querySelector<HTMLElement>("[data-pill-grip], [data-pill-field]")!;
+                    const name = p.querySelector<HTMLElement>("[data-pill-name]")!;
+                    const chip = p.querySelector<HTMLElement>("[data-pill-chip]")!;
+                    const meta = p.querySelector<HTMLElement>("[data-pill-meta]")!;
+                    const remove = p.querySelector<HTMLElement>("[data-pill-remove]")!;
+                    const pb = p.getBoundingClientRect();
+                    const kb = kind.getBoundingClientRect();
+                    const nb = name.getBoundingClientRect();
+                    const cb = chip.getBoundingClientRect();
+                    const mb = meta.getBoundingClientRect();
+                    const rb = remove.getBoundingClientRect();
+                    const disjoint = (a: DOMRect, b: DOMRect) =>
+                        a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
+                    const round = (n: number) => Math.round(n * 100) / 100;
+                    return {
+                        pillH: round(pb.height),
+                        pillY: round(pb.top - root.getBoundingClientRect().top),
+                        nameW: round(nb.width),
+                        nameTopOffset: round(nb.top - pb.top),
+                        nameClearsKind: nb.left >= kb.right - 0.5,
+                        nameClearsRemove: nb.right <= rb.left + 0.5,
+                        chipInside: cb.left >= pb.left - 0.5 && cb.right <= pb.right + 0.5 && cb.bottom <= pb.bottom + 0.5,
+                        chipBelowKindAndRemove: cb.top >= kb.bottom - 0.5 && cb.top >= rb.bottom - 0.5,
+                        chipNotTruncated: chip.scrollWidth <= chip.clientWidth + 1,
+                        metaInside: mb.left >= pb.left - 0.5 && mb.right <= pb.right + 0.5 && mb.bottom <= pb.bottom + 0.5,
+                        metaBelowNameAndRemove: mb.top >= nb.bottom - 0.5 && mb.top >= rb.bottom - 0.5,
+                        chipAndMetaDisjoint: disjoint(cb, mb),
+                        pillNoOverflow: p.scrollWidth <= p.clientWidth + 1,
+                        tabNoOverflow: root.scrollWidth <= root.clientWidth + 1,
+                        metaText: meta.textContent ?? "",
+                        chipText: chip.textContent ?? "",
+                    };
+                });
+                expect(measured.chipText).toBe("Line + points");
+                expect(measured.metaText).toContain("right");
+                expect(measured.metaText).toContain("dashed");
+                expect(measured.metaText).toContain("split by Channel");
+                expect(Number.isInteger(measured.pillH)).toBe(true);
+                expect(Number.isInteger(measured.pillY)).toBe(true);
+                expect(measured.nameW).toBeGreaterThanOrEqual(80);
+                expect(measured.nameTopOffset).toBe(8);
+                expect(measured.nameClearsKind).toBe(true);
+                expect(measured.nameClearsRemove).toBe(true);
+                expect(measured.chipInside).toBe(true);
+                expect(measured.chipBelowKindAndRemove).toBe(true);
+                expect(measured.chipNotTruncated).toBe(true);
+                expect(measured.metaInside).toBe(true);
+                expect(measured.metaBelowNameAndRemove).toBe(true);
+                expect(measured.chipAndMetaDisjoint).toBe(true);
+                expect(measured.pillNoOverflow).toBe(true);
+                expect(measured.tabNoOverflow).toBe(true);
+            };
+
+            await check();
+            // Still fits cleanly when a classic 16px scroll bar narrows the inspector pane.
+            try {
+                await tab.evaluate((el) => { (el as HTMLElement).style.width = "303px"; });
+                await settled(page);
+                await check();
+            } finally {
+                await tab.evaluate((el) => { (el as HTMLElement).style.width = ""; });
+            }
+
+            // Single well (`X AXIS`) carrying a note (`top 2 + Other`) with no chip also stacks cleanly.
+            const xPill = tab.locator("[data-well=x] [data-well-pill]").first();
+            await xPill.locator("[data-pill-open]").click();
+            const groupMenu = page.locator("[data-pill-menu=group]");
+            await expect(groupMenu).toBeVisible();
+            await groupMenu.getByRole("button", { name: "Set" }).click();
+            await page.keyboard.press("Escape");
+            await expect(groupMenu).toBeHidden();
+            await expect(xPill).toHaveAttribute("data-pill-stacked", "");
+            await settled(page);
+            const xMeasured = await xPill.evaluate((p) => {
+                const kind = p.querySelector<HTMLElement>("[data-pill-field]")!.getBoundingClientRect();
+                const name = p.querySelector<HTMLElement>("[data-pill-name]")!.getBoundingClientRect();
+                const meta = p.querySelector<HTMLElement>("[data-pill-meta]")!.getBoundingClientRect();
+                const remove = p.querySelector<HTMLElement>("[data-pill-remove]")!.getBoundingClientRect();
+                const pb = p.getBoundingClientRect();
+                return {
+                    h: Math.round(pb.height * 100) / 100,
+                    nameClearsKind: name.left >= kind.right - 0.5,
+                    nameClearsRemove: name.right <= remove.left + 0.5,
+                    metaBelowTop: meta.top >= name.bottom - 0.5 && meta.top >= remove.bottom - 0.5,
+                    metaInside: meta.left >= pb.left - 0.5 && meta.right <= pb.right + 0.5 && meta.bottom <= pb.bottom + 0.5,
+                    noOverflow: p.scrollWidth <= p.clientWidth + 1,
+                };
+            });
+            expect(Number.isInteger(xMeasured.h)).toBe(true);
+            expect([xMeasured.nameClearsKind, xMeasured.nameClearsRemove, xMeasured.metaBelowTop, xMeasured.metaInside, xMeasured.noOverflow])
+                .toEqual([true, true, true, true, true]);
+
+            // A single-line pill carrying a wide ratio chip (`PER …`) keeps its name readable, keeps its chevron visible, and never collides with `×`.
+            await tab.locator("[data-seg-strip=kinds]").getByRole("button", { name: "Column" }).click();
+            await tab.locator("[data-configure-source]").click();
+            await page.getByRole("option", { name: /Returns/ }).click();
+            await tab.locator("[data-well=values] [data-well-add]").click();
+            await page.getByRole("option", { name: "Refunded" }).click();
+            const valPill = tab.locator("[data-well=values] [data-well-pill]").last();
+            await expect(valPill).toBeVisible();
+            await valPill.locator("[data-pill-open]").click();
+            const valMenu = page.locator("[data-pill-menu=value]");
+            await expect(valMenu).toBeVisible();
+            await valMenu.locator("[data-aggregate=ratio]").click();
+            const perMenu = page.locator("[data-pill-menu=per]");
+            await expect(perMenu).toBeVisible();
+            await perMenu.getByRole("option", { name: "Items" }).click();
+            await page.keyboard.press("Escape");
+            await expect(valMenu).toBeHidden();
+            await expect(valPill).not.toHaveAttribute("data-pill-stacked", "");
+            await settled(page);
+            try {
+                await tab.evaluate((el) => { (el as HTMLElement).style.width = "240px"; });
+                await settled(page);
+                const ratioMeasured = await valPill.evaluate((p) => {
+                    const name = p.querySelector<HTMLElement>("[data-pill-name]")!.getBoundingClientRect();
+                    const chip = p.querySelector<HTMLElement>("[data-pill-chip]")!;
+                    const cb = chip.getBoundingClientRect();
+                    const caret = chip.querySelector<SVGElement>("svg")!.getBoundingClientRect();
+                    const remove = p.querySelector<HTMLElement>("[data-pill-remove]")!.getBoundingClientRect();
+                    const pb = p.getBoundingClientRect();
+                    return {
+                        nameW: Math.round(name.width),
+                        nameClearsChip: name.right <= cb.left + 0.5,
+                        chipClearsRemove: cb.right <= remove.left + 0.5,
+                        caretInsideChip: caret.right <= cb.right + 0.5 && caret.width > 0,
+                        chipInsidePill: cb.right <= pb.right + 0.5,
+                        noOverflow: p.scrollWidth <= p.clientWidth + 1,
+                    };
+                });
+                expect(ratioMeasured.nameW).toBeGreaterThanOrEqual(48);
+                expect([ratioMeasured.nameClearsChip, ratioMeasured.chipClearsRemove, ratioMeasured.caretInsideChip, ratioMeasured.chipInsidePill, ratioMeasured.noOverflow])
+                    .toEqual([true, true, true, true, true]);
+            } finally {
+                await tab.evaluate((el) => { (el as HTMLElement).style.width = ""; });
+            }
+        });
+    }
+});
+
+test.describe("Studio inspector stacked pills on phone viewports", () => {
+    test.skip(({ isMobile }) => !isMobile, "measured on the phone");
+
+    test("C9 (phone): stacked list-well and single-well pills lay out cleanly even when triggers sit inside display:contents wrappers", async ({ page }) => {
+        await page.setViewportSize({ width: 470, height: 1000 });
+        await page.goto("/?theme=dark#e3/studio/studio/studioContent");
+        await page.waitForSelector("header", { timeout: 20_000 });
+        const entry = page.locator("[data-index]", { has: page.locator('a[href="#e3/studio/studio/studioContent"]') });
+        await entry.scrollIntoViewIfNeeded();
+        const frame = entry.locator("[data-builder-frame][data-phone]");
+        const tile = frame.locator("[data-snap-grid-tile]", { has: page.locator("[data-studio-visual-tile]") }).first();
+        await expect(tile).toBeVisible({ timeout: 30_000 });
+        await tile.click();
+        await settled(page);
+
+        await frame.locator("[data-pane-tab='end']").click();
+        await settled(page);
+        const tab = frame.locator("[data-frame-drawer][data-open] [data-studio-configure]");
+        await expect(tab.locator("[data-well]").first()).toBeVisible({ timeout: 20_000 });
+
+        await tab.locator("[data-seg-strip=kinds]").getByRole("button", { name: "Combo" }).click();
+        const pill = tab.locator("[data-well=series] [data-well-pill]").first();
+        await expect(pill).toBeVisible();
+        await settled(page);
+
+        // Confirm phone viewports wrap the pill trigger in a `display: contents` hold span rather than as a direct child of the pill.
+        expect(await pill.evaluate((p) => {
+            const open = p.querySelector<HTMLElement>("[data-pill-open]")!;
+            return open.parentElement !== p && getComputedStyle(open.parentElement!).display === "contents";
+        })).toBe(true);
+
+        await pill.locator("[data-pill-open]").click();
+        const menu = frame.locator('[data-frame-slot="overlay"] [data-pill-menu=value]');
+        await expect(menu).toBeVisible();
+        await menu.locator('[data-seg-strip="mark"]').getByRole("button", { name: "Line + points" }).click();
+        await menu.locator('[data-seg-strip="axis"]').getByRole("button", { name: "Right" }).click();
+        await menu.locator("[data-series-split]").click();
+        await frame.getByRole("option", { name: "Channel" }).click();
+        await page.keyboard.press("Escape");
+        await expect(menu).toHaveCount(0);
+        await expect(pill).toHaveAttribute("data-pill-stacked", "");
+        await settled(page);
+
+        const measured = await pill.evaluate((p) => {
+            const kind = p.querySelector<HTMLElement>("[data-pill-grip]")!.getBoundingClientRect();
+            const name = p.querySelector<HTMLElement>("[data-pill-name]")!.getBoundingClientRect();
+            const chip = p.querySelector<HTMLElement>("[data-pill-chip]")!.getBoundingClientRect();
+            const meta = p.querySelector<HTMLElement>("[data-pill-meta]")!.getBoundingClientRect();
+            const remove = p.querySelector<HTMLElement>("[data-pill-remove]")!.getBoundingClientRect();
+            const pb = p.getBoundingClientRect();
+            return {
+                nameW: Math.round(name.width),
+                nameClearsKind: name.left >= kind.right - 0.5,
+                nameClearsRemove: name.right <= remove.left + 0.5,
+                chipBelowTop: chip.top >= name.bottom - 0.5 && chip.top >= remove.bottom - 0.5,
+                chipInside: chip.left >= pb.left - 0.5 && chip.right <= pb.right + 0.5 && chip.bottom <= pb.bottom + 0.5,
+                metaInside: meta.left >= pb.left - 0.5 && meta.right <= pb.right + 0.5 && meta.bottom <= pb.bottom + 0.5,
+                noOverflow: p.scrollWidth <= p.clientWidth + 1,
+            };
+        });
+        expect(measured.nameW).toBeGreaterThanOrEqual(80);
+        expect([measured.nameClearsKind, measured.nameClearsRemove, measured.chipBelowTop, measured.chipInside, measured.metaInside, measured.noOverflow])
+            .toEqual([true, true, true, true, true, true]);
+
+        // Also check single-well stacked pill (`X AXIS`, whose `pillKind` button is also wrapped in `display: contents` by FieldChooser).
+        const xPill = tab.locator("[data-well=x] [data-well-pill]").first();
+        await xPill.locator("[data-pill-open]").click();
+        const groupMenu = frame.locator('[data-frame-slot="overlay"] [data-pill-menu=group]');
+        await expect(groupMenu).toBeVisible();
+        await groupMenu.getByRole("button", { name: "Set" }).click();
+        await page.keyboard.press("Escape");
+        await expect(groupMenu).toHaveCount(0);
+        await expect(xPill).toHaveAttribute("data-pill-stacked", "");
+        await settled(page);
+
+        const xMeasured = await xPill.evaluate((p) => {
+            const kind = p.querySelector<HTMLElement>("[data-pill-field]")!;
+            const kb = kind.getBoundingClientRect();
+            const nb = p.querySelector<HTMLElement>("[data-pill-name]")!.getBoundingClientRect();
+            const mb = p.querySelector<HTMLElement>("[data-pill-meta]")!.getBoundingClientRect();
+            const rb = p.querySelector<HTMLElement>("[data-pill-remove]")!.getBoundingClientRect();
+            const pb = p.getBoundingClientRect();
+            return {
+                kindWrapped: kind.parentElement !== p && getComputedStyle(kind.parentElement!).display === "contents",
+                nameClearsKind: nb.left >= kb.right - 0.5,
+                nameClearsRemove: nb.right <= rb.left + 0.5,
+                metaBelowTop: mb.top >= nb.bottom - 0.5 && mb.top >= rb.bottom - 0.5,
+                metaInside: mb.left >= pb.left - 0.5 && mb.right <= pb.right + 0.5 && mb.bottom <= pb.bottom + 0.5,
+                noOverflow: p.scrollWidth <= p.clientWidth + 1,
+            };
+        });
+        expect([xMeasured.kindWrapped, xMeasured.nameClearsKind, xMeasured.nameClearsRemove, xMeasured.metaBelowTop, xMeasured.metaInside, xMeasured.noOverflow])
+            .toEqual([true, true, true, true, true, true]);
     });
 });

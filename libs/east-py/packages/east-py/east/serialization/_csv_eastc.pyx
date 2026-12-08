@@ -62,77 +62,70 @@ cdef _eastc.EastType* _get_csv_serialize_config_type():
 # ─── Low-level encode/decode ──────────────────────────────────────────────
 
 cpdef bytes _encode_csv(object py_type, object value, object config):
-    """Encode an East array to CSV bytes via east-c."""
+    """Encode an East array to CSV bytes via east-c (embedded-NUL safe)."""
     _ensure_eastc_runtime()
     cdef _eastc.EastType* c_type = py_type_to_c(py_type)
-    cdef _eastc.EastValue* c_val
+    cdef _eastc.EastValue* c_val = NULL
     cdef _eastc.EastValue* c_config = NULL
-    cdef char* c_str
+    cdef char* c_str = NULL
+    cdef char* error_msg = NULL
+    cdef size_t out_len = 0
 
     try:
         c_val = py_value_to_c(value, c_type)
-    except:
-        _eastc.east_type_release(c_type)
-        raise
-
-    if config is not None:
-        try:
+        if config is not None:
             c_config = py_value_to_c(config, _get_csv_serialize_config_type())
-        except:
+
+        c_str = _eastc.east_csv_encode_len_with_error(
+            c_val, c_type, c_config, &out_len, &error_msg
+        )
+        if c_str == NULL:
+            msg = error_msg.decode("utf-8", "replace") if error_msg != NULL else "CSV encode failed"
+            raise ValueError(msg)
+        return (<const char*>c_str)[:out_len]
+    finally:
+        if c_str != NULL:
+            free(c_str)
+        if error_msg != NULL:
+            free(error_msg)
+        if c_config != NULL:
+            _eastc.east_value_release(c_config)
+        if c_val != NULL:
             _eastc.east_value_release(c_val)
-            _eastc.east_type_release(c_type)
-            raise
-
-    c_str = _eastc.east_csv_encode(c_val, c_type, c_config)
-    _eastc.east_value_release(c_val)
-    if c_config != NULL:
-        _eastc.east_value_release(c_config)
-
-    if c_str == NULL:
         _eastc.east_type_release(c_type)
-        raise RuntimeError("east-c CSV encode returned NULL")
-
-    cdef bytes result = c_str
-    free(c_str)
-    _eastc.east_type_release(c_type)
-    return result
 
 
 cpdef object _decode_csv(object py_type, bytes data, object config):
     """Decode CSV bytes to an East array via east-c."""
+    if data is None:
+        raise TypeError("expected bytes, got None")
     _ensure_eastc_runtime()
     cdef _eastc.EastType* c_type = py_type_to_c(py_type)
     cdef _eastc.EastValue* c_config = NULL
+    cdef _eastc.EastValue* c_val = NULL
     cdef char* error_msg = NULL
-
-    if config is not None:
-        try:
-            c_config = py_value_to_c(config, _get_csv_parse_config_type())
-        except:
-            _eastc.east_type_release(c_type)
-            raise
-
-    cdef _eastc.EastValue* c_val = _eastc.east_csv_decode_with_error(
-        <const char*>data, c_type, c_config, &error_msg)
-
-    if c_config != NULL:
-        _eastc.east_value_release(c_config)
-
-    if c_val == NULL:
-        msg = "CSV decode failed"
-        if error_msg != NULL:
-            msg = error_msg.decode("utf-8")
-            free(error_msg)
-        _eastc.east_type_release(c_type)
-        raise ValueError(msg)
+    cdef size_t data_len = len(data)
+    cdef const char* data_ptr = <const char*>data if data_len > 0 else NULL
 
     try:
-        result = c_value_to_py(c_val, c_type)
-    finally:
-        _eastc.east_value_release(c_val)
-        _eastc.east_type_release(c_type)
+        if config is not None:
+            c_config = py_value_to_c(config, _get_csv_parse_config_type())
 
-    return result
+        c_val = _eastc.east_csv_decode_len_with_error(
+            data_ptr, data_len, c_type, c_config, &error_msg
+        )
+        if c_val == NULL:
+            msg = error_msg.decode("utf-8", "replace") if error_msg != NULL else "CSV decode failed"
+            raise ValueError(msg)
+        return c_value_to_py(c_val, c_type)
+    finally:
+        if error_msg != NULL:
+            free(error_msg)
+        if c_config != NULL:
+            _eastc.east_value_release(c_config)
+        if c_val != NULL:
+            _eastc.east_value_release(c_val)
+        _eastc.east_type_release(c_type)
 
 
 # ─── Public API (matches csv.py interface) ────────────────────────────────

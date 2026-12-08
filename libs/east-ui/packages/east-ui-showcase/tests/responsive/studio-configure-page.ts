@@ -32,10 +32,11 @@ export interface Configure {
  * Opens the builder, selects its first visual and opens the inspector on its Configure tab.
  *
  * @param page - The browser's page
+ * @param theme - The colour mode (`"light"` by default)
  * @returns The visual's tile and the tab
  */
-export async function openConfigure(page: Page): Promise<Configure> {
-    await page.goto(`/?theme=light#${HASH}`);
+export async function openConfigure(page: Page, theme: "light" | "dark" = "light"): Promise<Configure> {
+    await page.goto(`/?theme=${theme}#${HASH}`);
     await page.waitForSelector("header", { timeout: 20_000 });
     const entry = page.locator("[data-index]", { has: page.locator(`a[href="#${HASH}"]`) });
     await entry.scrollIntoViewIfNeeded();
