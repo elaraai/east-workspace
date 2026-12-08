@@ -20,7 +20,7 @@ import {
 
 import type { TestContext } from '../context.js';
 import type { TestSetup } from '../setup.js';
-import { datasetGetStatus } from '@elaraai/e3-api-client';
+import { ApiError, datasetGetStatus, recordLoadUpload } from '@elaraai/e3-api-client';
 import { removeWorkspaceAfter, runE3Command, writeCliCredentials } from '../cli.js';
 import {
   createPackageZip, createFunctionPackageZip, createDraftsPackageZip, createKeyedRecordPackageZip, createMigrationPackageZip,
@@ -485,7 +485,7 @@ export function cliTests(
     });
 
     describe('load & dataset get -o commands', { concurrency: false }, () => {
-      it('loads manual deliveries over remote API (--from-file, .json, --no-wait), refuses fed/own & reader, and streams dataset get -o', async (t) => {
+      it('loads manual deliveries over remote API (--from-file, .json, --no-wait), refuses fed/own & matches host reader LoadAccess, and streams dataset get -o', async (t) => {
         const ctx = await withCli(t);
         const { remoteUrl, workDir } = ctx;
         const env = getCredentialsEnv();
@@ -582,7 +582,7 @@ export function cliTests(
         const remoteBudgetRefused = await runE3Command(['load', remoteUrl, 'orders.erp', '-w', wsName, jsonPath, '-j', '2'], workDir, { env });
         assert.notStrictEqual(remoteBudgetRefused.exitCode, 0);
 
-        // 3. Refuses fed & solution sources, and refuses reader via LoadAccess RBAC
+        // 3. Refuses fed & solution sources, and matches host LoadAccess for reader
         const fedRefused = await runE3Command(['load', remoteUrl, 'orders.fed_src', '-w', wsName, jsonPath], workDir, { env });
         assert.notStrictEqual(fedRefused.exitCode, 0);
         assert.match(fedRefused.stderr, /fed by the dataflow/i);
@@ -591,13 +591,31 @@ export function cliTests(
         assert.notStrictEqual(ownRefused.exitCode, 0);
         assert.match(ownRefused.stderr, /solution mutation source/i);
 
+        const reader = await ctx.readerOpts();
+        let readerWrites: boolean;
+        try {
+          await recordLoadUpload(
+            ctx.config.baseUrl, ctx.repoName, wsName, 'orders', 'erp',
+            encodeBeast2PagedFor(CompositeDeliveryArrayType)([{ id: 'r1', qty: 99n, group: 'west' }]),
+            reader,
+          );
+          readerWrites = true;
+        } catch (err) {
+          if (!(err instanceof ApiError && err.code === 'permission_denied')) throw err;
+          readerWrites = false;
+        }
         const readerEnv = {
           ...env,
           ...writeCliCredentials(join(workDir, 'reader-load-creds.json'), ctx.config.baseUrl, await ctx.config.getReaderToken(ctx.repoName)),
         };
-        const readerRefused = await runE3Command(['load', remoteUrl, 'orders.erp', '-w', wsName, jsonPath], workDir, { env: readerEnv });
-        assert.notStrictEqual(readerRefused.exitCode, 0);
-        assert.match(readerRefused.stderr, /Permission denied/i);
+        const readerLoad = await runE3Command(['load', remoteUrl, 'orders.erp', '-w', wsName, jsonPath, '--json'], workDir, { env: readerEnv });
+        if (readerWrites) {
+          assert.strictEqual(readerLoad.exitCode, 0, `reader load failed: ${readerLoad.stderr}`);
+          assert.ok(['noop', 'committed'].includes((JSON.parse(readerLoad.stdout) as { state: string }).state));
+        } else {
+          assert.notStrictEqual(readerLoad.exitCode, 0);
+          assert.match(readerLoad.stderr, /Permission denied/i);
+        }
 
         // 4. Remote e3 dataset get -o streams O(1) RAM .beast2 + json to disk (and overwrites existing file)
         const outB2 = join(workDir, 'remote-orders.beast2');
