@@ -108,7 +108,7 @@ import type { PlanResolution } from "./scale.js";
 import type { PlanEvent } from "./plan-state.js";
 import type { PlanPart } from "./messages.js";
 import {
-    bodyItemKey, canvasRowsOf, derivePlan, entriesAreGroups, focusGatheredKeys, focusRoleCounts, indexRows, linkedRowKeys, pinnedRows, pxOf,
+    bodyItemKey, canvasRowsOf, derivePlan, entriesAreGroups, focusGatheredKeys, focusRoleCounts, indexRows, isGroupGrainTop, linkedRowKeys, pinnedRows, pxOf,
     rowHeight, rowItemKey, rowKeyOf, rowKeyWords, spansWindows, visibleRows,
     type PlanBand, type PlanBodyItem, type PlanRootValue, type PlanRowIndex, type PlanRowValue, type VisibleRow,
 } from "./model.js";
@@ -1091,9 +1091,9 @@ export function usePlanCanvas({
     const pinned = useMemo(
         () => pinnedRows(index).map((row): VisibleRow => ({ row, depth: 0, collapsed: false })),
         [index]);
-    // The grain folds ROOT groups to their strips (`visibleRows`), so the
-    // toolbar's GROUP · RESOURCE segment mounts only where it folds one (#632).
-    const hasRootGroup = useMemo(() => index.roots.some((r) => r.kind.type === "group"), [index]);
+    // The grain folds top-level entry groups (including direct members of a top-level section) to their strips
+    // (`visibleRows`), so the toolbar's GROUP · RESOURCE segment mounts only where it folds one (#632).
+    const hasRootGroup = useMemo(() => index.rows.some(isGroupGrainTop), [index]);
 
     // ── The frame ─────────────────────────────────────────────────────────
     // The virtualizer's scroll viewport and the sticky chrome inside it —

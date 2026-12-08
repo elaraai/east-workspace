@@ -175,7 +175,7 @@ import { Plan, PlanNestedLevelType } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
 import type { PlanElementRefValue, PlanElementResolver } from "../context.js";
 import {
-    bodyItemKey, canvasRowsOf, deriveLinkFamily, drawnHeights, restUi, rowIdOfKey, rowItemKey, rowKeyOf, rowKeyWords, skeletonHeight, toCanvasRows, windowSkeleton,
+    bodyItemKey, canvasRowsOf, deriveLinkFamily, drawnHeights, isGroupGrainTop, restUi, rowIdOfKey, rowItemKey, rowKeyOf, rowKeyWords, skeletonHeight, toCanvasRows, windowSkeleton,
     type LinkFamily, type PlanBodyItem, type PlanFocusCtx, type PlanRootValue, type PlanRowId, type PlanRowValue, type SkeletonUi,
 } from "../model.js";
 import {
@@ -700,7 +700,7 @@ function entriesOf(rows: readonly PlanRowValue[]): ReadonlySet<string> {
     let entries = entriesCache.get(rows);
     if (entries === undefined) {
         const built = new Set<string>();
-        for (const row of rows) if (row.id.type === "entry" && row.id.value.path.length > 0) built.add(row.id.value.path[0]!);
+        for (const row of rows) if (row.id.value.path.length > 0) built.add(row.id.value.path[0]!);
         entriesCache.set(rows, built);
         entries = built;
     }
@@ -749,8 +749,8 @@ interface EntryPlaces {
     readonly windowOf: ReadonlyMap<string, number>;
     readonly entriesIn: ReadonlyMap<number, readonly string[]>;
 }
-/** The entry a row stands in: the first key of its path; `undefined` for a row that is no entry's. */
-const entryOfRow = (row: PlanRowValue): string | undefined => (row.id.type === "entry" && row.id.value.path.length > 0 ? row.id.value.path[0] : undefined);
+/** The entry a row stands in: the first key of its path; `undefined` for a top-level section or row that is no entry's. */
+const entryOfRow = (row: PlanRowValue): string | undefined => (row.id.value.path.length > 0 ? row.id.value.path[0] : undefined);
 const entryPlacesCache = new WeakMap<readonly PlanRowValue[], EntryPlaces>();
 /** Where each entry a paged snapshot holds stands, worked out once its rows (#1847). */
 function entryPlacesOf(p: PlanPagingSnapshot): EntryPlaces {
@@ -797,14 +797,25 @@ export function setThroughWalkProbe(fn: (() => void) | undefined): void {
     throughProbe = fn;
 }
 /**
- * The entry and the path of the row a key names (#1847): its id's path, of an entry's row.
+ * The entry and the path of the row a key names (#1847): its id's path, of an entry's row or an inner section row.
  *
  * @param key - The row's key
- * @returns Its path; `undefined` for a key that names no entry's row
+ * @returns Its path; `undefined` for a top-level section or a key that names no entry's row
  */
 function entryPathOf(key: RowKey): readonly string[] | undefined {
     const id = rowIdOfKey(key);
-    return id === undefined || id.type !== "entry" || id.value.path.length === 0 ? undefined : id.value.path;
+    return id === undefined || id.value.path.length === 0 ? undefined : id.value.path;
+}
+/**
+ * The parent entry path the walk must step through to materialize `key`: for an entry row, its path minus its own
+ * trailing key (`path.length >= 2`); for an inner `section` row (which adds no path segment), `path` itself
+ * (`path.length >= 1`). `undefined` for top-level rows with no enclosing entry parent.
+ */
+function parentPathOf(key: RowKey): readonly string[] | undefined {
+    const id = rowIdOfKey(key);
+    if (id === undefined) return undefined;
+    if (id.type === "section") return id.value.path.length >= 1 ? id.value.path : undefined;
+    return id.value.path.length >= 2 ? id.value.path.slice(0, -1) : undefined;
 }
 /** Whether two sets of paths stepped through hold the same paths. */
 function sameThrough(a: ReadonlyMap<string, readonly string[]>, b: ReadonlyMap<string, readonly string[]>): boolean {
@@ -1599,11 +1610,6 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         }
     }
 
-    /** The paths above a row: what the walk steps through to make it. */
-    function stepsTo(path: readonly string[], into: Map<string, readonly string[]>): void {
-        stepsBeneath(path.slice(0, -1), into);
-    }
-
     /**
      * The paths the walk steps beneath whatever the folds say (#1847): above each row revealed; above each row a links
      * focus gathers, wherever it stands; and above the selected row and the focused one where they stand beneath a
@@ -1634,8 +1640,8 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 family = { key: focus.key, links: data.links, family: deriveLinkFamily(data.links, focus.key) };
             }
             for (const key of [focus.key, ...family.family.all]) {
-                const path = entryPathOf(key);
-                if (path !== undefined) stepsTo(path, out);
+                const parentPath = parentPathOf(key);
+                if (parentPath !== undefined) stepsBeneath(parentPath, out);
             }
         }
         const named = [store.ui.selected, focus?.key].filter((key): key is RowKey => key !== null && key !== undefined);
@@ -1643,10 +1649,10 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             const resident = residentKeysOf(current);
             const parents = parentOfMap(current);
             for (const key of named) {
-                const path = entryPathOf(key);
-                if (path === undefined) continue;
-                const under = resident.has(key) ? hasCollapsedAncestor(key, parents, store.ui.collapsed) : entriesOf(current).has(path[0]!);
-                if (under) stepsTo(path, out);
+                const parentPath = parentPathOf(key);
+                if (parentPath === undefined) continue;
+                const under = resident.has(key) ? hasCollapsedAncestor(key, parents, store.ui.collapsed) : entriesOf(current).has(parentPath[0]!);
+                if (under) stepsBeneath(parentPath, out);
             }
         }
         return out.size === 0 ? NO_THROUGH : out;
@@ -1658,11 +1664,22 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         const through = throughNow();
         const held = foldsHeld;
         // A row toggled, or a path stepped through, while Expand all opens the windows: the windows they stand in now.
-        if (opening !== undefined && held.standing === store.standing) openTouched(held, through);
+        const touchedTopSection = opening !== undefined && held.standing === store.standing ? openTouched(held, through) : false;
         const waiting = opening?.waiting ?? NO_WAITING;
         if (held.wide === wide && held.overrides === store.overrides && held.standing === store.standing && sameThrough(held.through, through)
-            && held.waiting === waiting) return held;
+            && held.waiting === waiting && !touchedTopSection) return held;
         foldsHeld = { wide, overrides: store.overrides, standing: store.standing, through, waiting, version: held.version + 1 };
+        // Re-probe waiting windows progressively when a top-level section toggles during an opening, instead of
+        // cancelling progressive opening across all remaining windows via `openWhole`.
+        if (touchedTopSection && opening !== undefined) {
+            probeOpening();
+            if (opening !== undefined) {
+                const afterWaiting = opening.waiting;
+                if (afterWaiting !== foldsHeld.waiting) foldsHeld = { ...foldsHeld, waiting: afterWaiting };
+            } else if (foldsHeld.waiting !== NO_WAITING) {
+                foldsHeld = { ...foldsHeld, waiting: NO_WAITING };
+            }
+        }
         return foldsHeld;
     }
 
@@ -1740,7 +1757,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     }
 
     /** The entries of the rows toggled since the folds held, and of the paths stepped through that moved: opened now. */
-    function openTouched(held: PlanFolds, through: ReadonlyMap<string, readonly string[]>): void {
+    function openTouched(held: PlanFolds, through: ReadonlyMap<string, readonly string[]>): boolean {
         const p = paging.getSnapshot();
         const want = new Map<number, string[]>();
         const add = (w: number | undefined, entry: string | undefined): void => {
@@ -1749,9 +1766,15 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             if (some === undefined) want.set(w, [entry]);
             else some.push(entry);
         };
+        let touchedTopSection = false;
         if (held.overrides !== store.overrides) {
             for (const key of new Set([...held.overrides.keys(), ...store.overrides.keys()])) {
                 if (held.overrides.get(key) === store.overrides.get(key)) continue;
+                const id = rowIdOfKey(key);
+                if (id?.type === "section" && id.value.path.length === 0) {
+                    touchedTopSection = true;
+                    continue;
+                }
                 add(p.origin.get(key)?.w, entryPathOf(key)?.[0]);
             }
         }
@@ -1765,6 +1788,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             }
         }
         if (want.size > 0) openEntries(want);
+        return touchedTopSection;
     }
 
     /**
@@ -1874,6 +1898,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             const p = paging.getSnapshot();
             const waiting = opening.waiting;
             const unopened = (row: PlanRowValue) => {
+                if (row.id.type === "section" && row.id.value.path.length === 0) return false;
                 const o = p.origin.get(row.key);
                 const opened = o === undefined ? undefined : waiting.get(o.w * p.windowEntries);
                 if (opened === undefined) return false;
@@ -2070,8 +2095,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             }
             return "waiting";
         }
-        const path = entryPathOf(key);
-        const beneath = path !== undefined && path.length >= 2 ? path.slice(0, -1) : fallbackBeneath;
+        const beneath = parentPathOf(key) ?? fallbackBeneath;
         if (beneath === undefined || beneath.length === 0 || !entriesOf(rows()).has(beneath[0]!)) return undefined;
         const now = foldsNow();
         const w = entryPlacesOf(p).windowOf.get(beneath[0]!);
@@ -2603,18 +2627,18 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         syncHeights();
     }
 
-    /** Open a row's folded ancestors — and the group grain, when it folds the
-     *  top group the row sits under — as the user would to see it. */
+    /** Open a row's folded ancestors — and the group grain, when it folds a
+     *  top-level entry group the row sits under — as the user would to see it. */
     function reveal(row: PlanRowValue, byKey: ReadonlyMap<RowKey, PlanRowValue>): void {
-        let top = row;
+        let foldedByGroupGrain = false;
         for (let up = row.parent; up.type === "some";) {
             const parent = byKey.get(up.value);
             if (parent === undefined) break;
             if (store.ui.collapsed.has(parent.key)) step({ t: "group.toggle", key: parent.key });
-            top = parent;
+            if (isGroupGrainTop(parent)) foldedByGroupGrain = true;
             up = parent.parent;
         }
-        if (top !== row && top.kind.type === "group" && store.ui.grain === "group") {
+        if (foldedByGroupGrain && store.ui.grain === "group") {
             // A grain change clears the selection — the user's rule when they
             // switch; the host's request keeps what the host selected.
             const selected = store.ui.selected;
@@ -2663,7 +2687,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 if (seen !== undefined) {
                     setFocusRequest({ ...req, phase: "opening" });
                     // Its entry opened, where Expand all has yet to open its window (#1847).
-                    const entry = req.id.type === "entry" ? req.id.value.path[0] : undefined;
+                    const entry = req.id.value.path.length > 0 ? req.id.value.path[0] : undefined;
                     if (entry === undefined) openWhole([seen.w]);
                     else openEntries(new Map([[seen.w, [entry]]]));
                     paging.openAt(seen.w * paging.getSnapshot().windowEntries, seen.block);
@@ -2671,7 +2695,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 }
                 // Never seen — sought by the key of the element it comes from: a String key by its literal, a key of any
                 // other type by its text, which is its literal (east-workspace#1696).
-                const element = req.id.type === "entry" ? req.id.value.path[0] : undefined;
+                const element = req.id.value.path.length > 0 ? req.id.value.path[0] : undefined;
                 if (element === undefined || value.rows.value.seek.type !== "some") {
                     setFocusRequest(undefined);
                     return;
@@ -2774,11 +2798,15 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 try {
                     while (probe.steps < FOUND_STEPS && resolved === undefined && probe.added.length < PROBE_CAP) {
                         const frontier: { readonly key: RowKey; readonly path: readonly string[] }[] = [];
-                        for (const r of rows()) {
-                            if (entryOfRow(r) !== entryId || probe.seen.has(r.key) || r.id.type !== "entry") continue;
+                        const currentRows = rows();
+                        const parents = parentOfMap(currentRows);
+                        for (const r of currentRows) {
+                            if (entryOfRow(r) !== entryId || probe.seen.has(r.key) || r.id.value.path.length === 0) continue;
                             const path = r.id.value.path;
                             if (beneath !== undefined && beneath.length > 0) {
-                                const childLevels = beneath[path.length - 1];
+                                // `beneath` is indexed by drawn depth (`beneath[d]` holds direct children of depth `d`),
+                                // so top-level sections shift drawn depth by +1 relative to `path.length - 1`.
+                                const childLevels = beneath[depthIn(r.key, parents)];
                                 if (childLevels === undefined) continue;
                                 let hasChildren = false;
                                 for (const level of childLevels.values()) {
@@ -3068,12 +3096,24 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                     }
                     pagedBlocks = p.blocks.filter((b) => !b.fixed).map((b) => b.index);
                 }
+                const lazySnap = lazy ? paging.getSnapshot() : undefined;
+                const parents = parentOfMap(current);
                 for (const [key, isCollapsed] of store.overrides) {
                     if (isCollapsed || resident.has(key)) continue;
+                    const id = rowIdOfKey(key);
                     const path = entryPathOf(key);
                     const entry = path?.[0];
-                    if (!lazy || path === undefined || path.length < 2 || entry === undefined) return false;
+                    const nested = id !== undefined && path !== undefined && (id.type === "section" ? path.length >= 1 : path.length >= 2);
                     const seen = paging.seenAt(key);
+                    if (!nested && seen !== undefined && lazySnap !== undefined) {
+                        const blockParent = lazySnap.blocks[seen.block]?.parent;
+                        if (blockParent !== undefined) {
+                            if (store.ui.collapsed.has(blockParent) || hasCollapsedAncestor(blockParent, parents, store.ui.collapsed)) {
+                                continue;
+                            }
+                        }
+                    }
+                    if (!lazy || !nested || entry === undefined) return false;
                     const held = seen !== undefined
                         ? entriesByBlock!.get(seen.block)?.has(entry) === true
                         : pagedBlocks!.length > 0 && pagedBlocks!.every((b) => entriesByBlock!.get(b)?.has(entry) === true);
@@ -3469,10 +3509,10 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 const anchorRowKey = saved.key.startsWith(ROW_ITEM) ? saved.key.slice(ROW_ITEM.length) : undefined;
                 if (at < 0) {
                     const current = rows();
-                    const anchorPath = anchorRowKey === undefined ? undefined : entryPathOf(anchorRowKey);
-                    const hasNestedPath = anchorPath !== undefined && anchorPath.length >= 2;
+                    const anchorParentPath = anchorRowKey === undefined ? undefined : parentPathOf(anchorRowKey);
+                    const hasNestedPath = anchorParentPath !== undefined;
                     const fallbackPath = hasNestedPath ? undefined : deepestEntryPath(saved.ancestors);
-                    const anchorEntry = hasNestedPath ? anchorPath[0] : fallbackPath?.[0];
+                    const anchorEntry = (anchorRowKey === undefined ? undefined : entryPathOf(anchorRowKey)?.[0]) ?? fallbackPath?.[0];
                     const alreadyHeld = anchorRowKey !== undefined
                         && (current.some((r) => r.key === anchorRowKey)
                             || (lazyRows() && anchorEntry !== undefined && entriesOf(current).has(anchorEntry)));

@@ -67,8 +67,8 @@ interface Held<R> {
     readonly row: R;
     /** How many rows stand above it: what the levels left standing fold it by. */
     readonly depth: number;
-    /** Whether the walk made it whole: beneath a row that derives from the rows beneath it, or beneath one made so. */
-    readonly whole: boolean;
+    /** Whether the walk made it whole under the old folds and the new: beneath a row that derives from the rows beneath it, or beneath one made so. */
+    readonly whole: readonly [boolean, boolean];
     /** Whether it shows, every row above it open: under the old folds, and the new. */
     readonly shows: readonly [boolean, boolean];
     /** Whether the new folds stand it. */
@@ -103,6 +103,8 @@ interface Held<R> {
  *   above — as the canvas shows the series now
  * @param was - The folds the rows were made under
  * @param now - The new folds
+ * @param fixedHeaders - Optional fixed header rows from preceding `fixed: true` blocks (e.g., top-level `section`
+ *   headers) that top rows in this entry's block nest under
  * @returns The rows the walk makes under `now` — `rows` itself where it makes every one — or why the entry is made
  */
 export function planNestedCut<R extends PlanCutRow>(
@@ -110,6 +112,7 @@ export function planNestedCut<R extends PlanCutRow>(
     levels: readonly ReadonlyMap<string, ValueTypeOf<PlanNestedLevelType>>[],
     was: ValueTypeOf<PlanFoldsType>,
     now: ValueTypeOf<PlanFoldsType>,
+    fixedHeaders?: readonly PlanCutRow[],
 ): PlanNestedCut<R> {
     // Each series beneath the top by its key; and of each series with rows beneath its own, whether they derive from
     // them, and whether a series beneath it is made only where it descends.
@@ -123,20 +126,55 @@ export function planNestedCut<R extends PlanCutRow>(
         }
     }
     const folds = [was, now] as const;
-    const keyOf = (held: Held<R>): string => (held.key ??= printId(held.row.id));
-    const folded = (side: Side, held: Held<R>): boolean => {
+    const keyOf = (held: Held<PlanCutRow>): string => (held.key ??= printId(held.row.id));
+    const folded = (side: Side, held: Held<PlanCutRow>): boolean => {
         const f = folds[side];
         const toggled = f.toggled.size > 0 ? f.toggled.get(keyOf(held)) : undefined;
         if (toggled !== undefined) return toggled;
         return f.standing.type === "some" ? BigInt(held.depth) >= f.standing.value : held.row.collapsed;
     };
     // Whether the walk descends beneath a row: made whole, it shows, or the folds step through its path.
-    const all = (side: Side, held: Held<R>): boolean =>
-        held.whole || held.shows[side] || (folds[side].through.size > 0 && folds[side].through.has(printPath(held.row.id.value.path)));
+    const all = (side: Side, held: Held<PlanCutRow>): boolean =>
+        held.whole[side] || held.shows[side] || (folds[side].through.size > 0 && folds[side].through.has(printPath(held.row.id.value.path)));
     // A held row's subtree done: one that derives from the rows beneath it keeps saying it has some, or the entry is made.
     const done = (held: Held<R>): PlanNestedCut<R> | undefined =>
         held.kept && held.held > 0 && held.keeps === 0 && over.get(held.row.id.value.series)?.whole === true
             ? { type: "make", why: "whole", at: held.row } : undefined;
+
+    // Pre-walk any fixed header rows (top-level or nested top-level sections) so top entry rows beneath them resolve
+    // their true depth, visibility and `whole` inheritance without ever dropping the entry's own header row.
+    const fixedById = new Map<string, Held<PlanCutRow>>();
+    if (fixedHeaders !== undefined && fixedHeaders.length > 0) {
+        for (const headerRow of fixedHeaders) {
+            const idKey = printId(headerRow.id);
+            if (headerRow.parent.type === "none") {
+                fixedById.set(idKey, {
+                    row: headerRow, depth: 0, whole: [false, false], shows: [true, true], kept: true, key: idKey, held: 0, keeps: 0,
+                });
+            } else {
+                const parentFixed = fixedById.get(printId(headerRow.parent.value));
+                const level = series.get(headerRow.id.value.series);
+                if (parentFixed !== undefined && level !== undefined) {
+                    fixedById.set(idKey, {
+                        row: headerRow,
+                        depth: parentFixed.depth + 1,
+                        whole: [
+                            parentFixed.whole[0] || (level.whole && all(0, parentFixed)),
+                            parentFixed.whole[1] || (level.whole && all(1, parentFixed)),
+                        ],
+                        shows: [
+                            parentFixed.shows[0] && !folded(0, parentFixed),
+                            parentFixed.shows[1] && !folded(1, parentFixed),
+                        ],
+                        kept: true,
+                        key: idKey,
+                        held: 0,
+                        keeps: 0,
+                    });
+                }
+            }
+        }
+    }
 
     const out: R[] = [];
     // The rows above the one read, outermost first: in the walk's order, a row's parent is among them.
@@ -148,7 +186,7 @@ export function planNestedCut<R extends PlanCutRow>(
                 const made = done(last);
                 if (made !== undefined) return made;
             }
-            held = { row, depth: 0, whole: false, shows: [true, true], kept: true, key: undefined, held: 0, keeps: 0 };
+            held = { row, depth: 0, whole: [false, false], shows: [true, true], kept: true, key: undefined, held: 0, keeps: 0 };
         } else {
             const parentId = row.parent.value;
             while (above.length > 0 && !sameId(above.at(-1)!.row.id, parentId)) {
@@ -157,15 +195,41 @@ export function planNestedCut<R extends PlanCutRow>(
             }
             const parent = above.at(-1);
             const level = series.get(row.id.value.series);
-            if (parent === undefined || level === undefined) return { type: "make", why: "unplaced", at: row };
-            const kept = parent.kept && (all(1, parent) || level.pins);
-            held = {
-                row, depth: parent.depth + 1, whole: parent.whole || level.whole,
-                shows: [parent.shows[0] && !folded(0, parent), parent.shows[1] && !folded(1, parent)],
-                kept, key: undefined, held: 0, keeps: 0,
-            };
-            parent.held += 1;
-            if (kept) parent.keeps += 1;
+            if (parent === undefined) {
+                const fixedParent = fixedById.size > 0 ? fixedById.get(printId(parentId)) : undefined;
+                if (fixedParent === undefined || level === undefined) return { type: "make", why: "unplaced", at: row };
+                // Direct children of a fixed top-level section are always emitted by their member `walkBlocks`
+                // (`made = named.not()`), so `kept` is unconditionally true; their `shows` and `whole` still follow
+                // the fixed header chain so collapsing drops their descendants and reopening triggers `"beneath"`.
+                held = {
+                    row,
+                    depth: fixedParent.depth + 1,
+                    whole: [
+                        fixedParent.whole[0] || (level.whole && all(0, fixedParent)),
+                        fixedParent.whole[1] || (level.whole && all(1, fixedParent)),
+                    ],
+                    shows: [
+                        fixedParent.shows[0] && !folded(0, fixedParent),
+                        fixedParent.shows[1] && !folded(1, fixedParent),
+                    ],
+                    kept: true,
+                    key: undefined,
+                    held: 0,
+                    keeps: 0,
+                };
+            } else {
+                if (level === undefined) return { type: "make", why: "unplaced", at: row };
+                const kept = parent.kept && (all(1, parent) || level.pins);
+                held = {
+                    row,
+                    depth: parent.depth + 1,
+                    whole: [parent.whole[0] || level.whole, parent.whole[1] || level.whole],
+                    shows: [parent.shows[0] && !folded(0, parent), parent.shows[1] && !folded(1, parent)],
+                    kept, key: undefined, held: 0, keeps: 0,
+                };
+                parent.held += 1;
+                if (kept) parent.keeps += 1;
+            }
         }
         if (held.kept) {
             // The new folds descend beneath it where the old did not: a series beneath it made only there is not held.

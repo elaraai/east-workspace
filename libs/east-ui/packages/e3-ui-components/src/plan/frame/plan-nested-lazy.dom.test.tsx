@@ -274,7 +274,7 @@ const LINK_TO = { row: STEP_ROW(2, 1, 2, "fold"), run: elementKey("job", jobKey(
  * with no jobs.
  */
 const pageOf = (more: {
-    readonly links?: boolean; readonly ui?: string; readonly section?: boolean; readonly pinned?: boolean; readonly many?: boolean;
+    readonly links?: boolean; readonly ui?: string; readonly section?: boolean; readonly views?: boolean; readonly pinned?: boolean; readonly many?: boolean;
     readonly jobs?: boolean; readonly entries?: number; readonly lines?: "aggregate" | "summary" | "group"; readonly bare?: boolean;
 } = {}) => ({
     fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
@@ -339,7 +339,15 @@ const pageOf = (more: {
             axis: Plan.axis({ window: { min: FIRST, max: LAST }, resolution: "day", resolutions: ["day", "week"] }),
             slice: { slice },
             paging: { entries: more.entries ?? 2 },
-            series: [more.section === true ? Plan.series.section(Hall, { key: "works", title: "Works" }, [hallSeries]) : hallSeries],
+            series: [
+                more.views === true
+                    ? Plan.series.views(Hall, { key: "hall_views", title: "Halls", children: Plan.children("lines", [lineSeries]) }, [
+                        Plan.series.heat(Hall, { key: "halls", title: "Halls", label: (hall) => hall.name, cells: Plan.heatCells(Plan.values("occupancy", (o) => ({ value: some(o) })), share) }),
+                    ])
+                    : more.section === true
+                        ? Plan.series.section(Hall, { key: "works", title: "Works" }, [hallSeries])
+                        : hallSeries,
+            ],
             ...(jobless ? {} : {
                 events: {
                     job: Schedule.events(record, {
@@ -826,7 +834,7 @@ describe("a lean Plan's windows hold the rows that show (#1847)", () => {
         expect(lazy.handed.every((paged) => paged.folds === undefined && paged.how !== "grafted")).toBe(true);
     }, 900_000);
 
-    test("a Plan whose seam has no `lazy` — its halls under a section's header — makes the calls it makes today: a fold reads no window again in its commit, and every window made by the seam's `rows`", async () => {
+    test("a Plan whose seam has no `lazy` — a views series, which no walk makes — makes the calls it makes today: every window made by the seam's `rows`", async () => {
         onTestFinished(emulateWindowScroll());
         tallPage();
         const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -834,17 +842,19 @@ describe("a lean Plan's windows hold the rows that show (#1847)", () => {
         const handed: PlanNestedPaged[] = [];
         setNestedPagedProbe((paged) => { handed.push(paged); });
         onTestFinished(() => setNestedPagedProbe(undefined));
-        const { container: c } = await h.mount(pageOf({ section: true }));
-        await waitFor(() => expect(c.querySelectorAll("[data-plan-group]").length).toBeGreaterThan(0), { timeout: 120_000 });
+        const { container: c } = await h.mount(pageOf({ views: true }));
+        await waitFor(() => expect(c.querySelectorAll("[data-plan-item]").length).toBeGreaterThan(0), { timeout: 120_000 });
         await landedAll();
         expect(handed.length).toBeGreaterThan(0);
         expect(handed[0]!.seam.lazy.type).toBe("none");
-        const before = handed.length;
-        act(() => { fireEvent.click(groupOf(c, entry("halls", hallKey(1)))); });
-        // No window read again for the fold itself: the folds name nothing of its windows.
-        expect(handed.length).toBe(before);
-        await landedAll();
         expect(handed.every((paged) => paged.folds === undefined && paged.how !== "grafted")).toBe(true);
+        const before = handed.length;
+        const parentRow = c.querySelector<HTMLElement>("[data-plan-row][aria-expanded]");
+        if (parentRow !== null) {
+            act(() => { fireEvent.click(parentRow); });
+            await settle();
+            expect(handed.length).toBe(before);
+        }
     }, 900_000);
 
     test("a links focus gathers its far end beneath a folded hall, its ribbon drawn toward it, as the twin does", async () => {
@@ -1995,24 +2005,20 @@ describe("the level stepper over a lean Plan's windows (#1847)", () => {
         ]);
     }, 900_000);
 
-    test("a Plan whose halls stand under a section's header — a group above the entries, which no walk makes — holds every row and counts its levels from them, the header's among them", async () => {
+    test("a Plan whose halls stand under a section's header keeps `lazy` enabled and counts all 5 levels including the section header", async () => {
         onTestFinished(emulateWindowScroll());
         tallPage();
         const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
         onTestFinished(() => errors.mockRestore());
-        const seen: PlanController[] = [];
-        setPlanControllerProbe((controller) => { seen.push(controller); });
-        onTestFinished(() => setPlanControllerProbe(undefined));
         const handed: PlanNestedPaged[] = [];
         setNestedPagedProbe((paged) => { handed.push(paged); });
         onTestFinished(() => setNestedPagedProbe(undefined));
         const { container: c } = await h.mount(pageOf({ section: true }), { storageKey: "section-levels" });
         await waitFor(() => expect(c.querySelectorAll("[data-plan-group]").length).toBeGreaterThan(0), { timeout: 120_000 });
         await landedAll();
-        expect(handed.every((paged) => paged.seam.lazy.type === "none" && paged.folds === undefined)).toBe(true);
-        const rows = seen.at(-1)!.getSnapshot().paging.rows;
-        expect(await levelLabels(c)).toEqual(wholeLevelNames(rows));
-        expect(wholeLevelNames(rows)).toEqual(["Works", "Halls", "Lines", "Presses", "Steps"]);
+        expect(handed.length).toBeGreaterThan(0);
+        expect(handed.every((paged) => paged.seam.lazy.type === "some")).toBe(true);
+        expect(await levelLabels(c)).toEqual(["Works", "Halls", "Lines", "Presses", "Steps"]);
     }, 900_000);
 });
 

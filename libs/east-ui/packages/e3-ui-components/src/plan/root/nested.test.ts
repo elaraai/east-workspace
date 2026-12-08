@@ -54,6 +54,34 @@ describe("nested series shading (#1816)", () => {
             { at: day("2026-11-01"), value: none },
         ]);
     });
+
+    test("fold shade emits none (hatch) instead of fake 0 when non-numeric tiles carry count > 0 but values === undefined", () => {
+        const tiles = new Map([
+            [day("2026-10-05").getTime(), { count: 5, ms: 0, values: undefined }],
+        ]);
+        for (const fold of ["sum", "mean", "min", "max", "last"] as const) {
+            expect(nestedShadesOf(tiles, buckets, variant("fold", variant(fold, null)))).toEqual([
+                { at: day("2026-10-01"), value: none },
+                { at: day("2026-11-01"), value: none },
+            ]);
+        }
+        // `count` fold still reports the item count
+        expect(nestedShadesOf(tiles, buckets, variant("fold", variant("count", null)))).toEqual([
+            { at: day("2026-10-01"), value: some(5) },
+            { at: day("2026-11-01"), value: none },
+        ]);
+    });
+
+    test("fold mean divides sum by valued tile count rather than total count when a bucket mixes valued and unvalued tiles", () => {
+        const tiles = new Map([
+            [day("2026-10-05").getTime(), { count: 2, ms: 0, values: { sum: 100, min: 40, max: 60, last: 60 } }],
+            [day("2026-10-12").getTime(), { count: 8, ms: 0, values: undefined }],
+        ]);
+        expect(nestedShadesOf(tiles, buckets, variant("fold", variant("mean", null)))).toEqual([
+            { at: day("2026-10-01"), value: some(50) },
+            { at: day("2026-11-01"), value: none },
+        ]);
+    });
 });
 
 describe("the rows in view the nested series are read around (#1438)", () => {

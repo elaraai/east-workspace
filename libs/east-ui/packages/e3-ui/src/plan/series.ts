@@ -4899,9 +4899,14 @@ function sectionSpec(cfg: PlanSectionSeriesConfig<PlanAxisKindLiteral>, members:
         collapsed: cfg.collapsed ?? false,
         ...(cfg.status !== undefined ? { status: some(resolveTag(cfg.status, StatusValueType)) } : {}),
     });
+    const derives = cfg.summaryAggregate !== undefined && childDerives(memberSpecs);
+    const memberGroups = memberSpecs.map((m) => walkGroup([m]));
+    const foldDefault = East.value(cfg.collapsed ?? false, BooleanType);
     const emitters = new ByType<EmitFn>();
     const blockLists = new ByType<BlocksFn>();
     const writerLists = new ByType<WriteFn | undefined>();
+    const walkers = new ByType<WalkFn | undefined>();
+    const walkBlockLists = new ByType<WalkBlocksFn | undefined>();
     return {
         key: cfg.key,
         title: cfg.title,
@@ -4911,6 +4916,8 @@ function sectionSpec(cfg: PlanSectionSeriesConfig<PlanAxisKindLiteral>, members:
         keyType,
         nested: memberSpecs,
         nests: false,
+        derives,
+        beneath: memberGroups,
         // Each entry makes its members' rows; the header is no entry's (#1398).
         charts: chartsOf(memberSpecs),
         reads: [],
@@ -4976,6 +4983,81 @@ function sectionSpec(cfg: PlanSectionSeriesConfig<PlanAxisKindLiteral>, members:
                         }
                         return result;
                     }) as unknown as WriteFn;
+            });
+        },
+        /**
+         * Its rows by one walk, for entries of `collection` beneath a parent row: emits its header row unless the walk
+         * names rows (refill, where a section header has no cells of its own), then walks each member under `some(id)`
+         * where the walk descends (or where the member can pin a row), forwarding `walkBeneath` (or `wholeWalk()` when
+         * `summaryAggregate` derives from its members).
+         */
+        walker(collection, at) {
+            return walkers.get(collection, () => {
+                const made = memberSpecs.map((m, i) => ({
+                    walk: m.walker?.(collection, `${at} › ${where}`),
+                    pins: memberGroups[i]!.pins,
+                }));
+                if (made.some((m) => m.walk === undefined)) return undefined;
+                return East.function([collection, PathType, IdOptType, PlanHiddenType, PlanWalkType], PlanRowsCollectionType,
+                    ($, coll, prefix, parent, hidden, walk) => {
+                        const { named } = walkNamed($, walk);
+                        const asks = walkFolds($, walk, named);
+                        const whole = !derives ? undefined : $.let(asks.shown.ifElse(() => wholeWalk(), () => walk), PlanWalkType);
+                        const out = $.let([], PlanRowsCollectionType);
+                        // A section the canvas leaves out makes no header, and none of its members' rows (#1541, U3).
+                        $.if(hidden.has(cfg.key).not(), ($2) => {
+                            const id = $2.let(East.value(variant("section", { series: cfg.key, path: prefix }), PlanRowIdType), PlanRowIdType);
+                            const under = $2.let(East.value(some(id), IdOptType), IdOptType);
+                            // Named (refill), the header has no cells to refill; only its members' named rows are made.
+                            $2.if(named.not(), ($3) => { $3(out.pushLast(header(id, parent))); });
+                            const text = pathText($2, asks.printing, prefix);
+                            const descend = $2.let(named.or(() => asks.descends).or(() => asks.folds.through.has(text)), BooleanType);
+                            const beneath = whole ?? walkBeneath($2, walk, asks, id, foldDefault);
+                            for (const part of made) {
+                                const member = $2.const(part.walk!);
+                                const reach = part.pins ? $2.let(descend.or(() => asks.shown), BooleanType) : descend;
+                                $2.if(reach, ($3) => { $3(out.append(member(coll, prefix, under, hidden, beneath))); });
+                            }
+                        });
+                        return out;
+                    }) as unknown as WalkFn;
+            });
+        },
+        /**
+         * Its blocks by one walk, at the top (or nested inside another top-level section): emits its fixed header block
+         * unless the walk names rows (refill), then forwards `walkBeneath` (or `wholeWalk()` when `summaryAggregate`
+         * derives and this section descends) to each member's `walkBlocks`, so every member pages identically to an
+         * unsectioned series while preserving fold depth and visibility.
+         */
+        walkBlocks(collection, at) {
+            return walkBlockLists.get(collection, () => {
+                const made = memberSpecs.map((m) => m.walkBlocks?.(collection, `${at} › ${where}`));
+                if (made.some((fn) => fn === undefined)) return undefined;
+                return East.function([collection, PathType, IdOptType, PlanHiddenType, PlanWalkType], PlanBlocksType,
+                    ($, coll, prefix, parent, hidden, walk) => {
+                        const { named } = walkNamed($, walk);
+                        const asks = walkFolds($, walk, named);
+                        const out = $.let([], PlanBlocksType);
+                        // A section the canvas leaves out makes no block: neither its header's nor its members' (#1541, U3).
+                        $.if(hidden.has(cfg.key).not(), ($2) => {
+                            const id = $2.let(East.value(variant("section", { series: cfg.key, path: prefix }), PlanRowIdType), PlanRowIdType);
+                            const under = $2.let(East.value(some(id), IdOptType), IdOptType);
+                            // Named (refill), omit the fixed header block so refill returns only the named rows.
+                            $2.if(named.not(), ($3) => {
+                                $3(out.pushLast(East.value({ fixed: true, parent, charts: none, rows: [header(id, parent)] }, PlanBlockType)));
+                            });
+                            const text = pathText($2, asks.printing, prefix);
+                            const descend = $2.let(named.or(() => asks.descends).or(() => asks.folds.through.has(text)), BooleanType);
+                            const beneath = derives
+                                ? $2.let(asks.shown.and(() => descend).ifElse(() => wholeWalk(), () => walkBeneath($2, walk, asks, id, foldDefault)), PlanWalkType)
+                                : walkBeneath($2, walk, asks, id, foldDefault);
+                            for (const memberFn of made) {
+                                const member = $2.const(memberFn!);
+                                $2(out.append(member(coll, prefix, under, hidden, beneath)));
+                            }
+                        });
+                        return out;
+                    }) as unknown as WalkBlocksFn;
             });
         },
     };
@@ -5459,7 +5541,7 @@ export function seriesApplyFn(series: PlanSeriesInput, collection: EastType): Ex
  * @param series - The `series` input
  * @param collection - The source's collection type (`Dict<K, R>`)
  * @returns The function; `undefined` where a series cannot make its rows a level at a time — a list given as an East
- *   expression or holding a series bound elsewhere, or one holding, anywhere in its tree, a tree, a `views`, a `section`
+ *   expression or holding a series bound elsewhere, or one holding, anywhere in its tree, a tree, a `views`
  *   or hand-built rows
  * @internal
  */
@@ -5536,7 +5618,7 @@ type PlanDrawnUnder = Omit<PlanSeriesDrawn, "depth">;
  * where a series that can pin a row stands among them; a `kinds` block, which deals its entries out among its cases, and
  * a case that draws no row of its own (`row: false`) walk the series they nest where they stand, under the row above
  * them, as they came. A series that draws no row is not listed. Read where the list makes its rows by one walk: no other
- * holds the series a walk cannot make (a tree, a `views`, a `section`, hand-built rows).
+ * holds the series a walk cannot make (a tree, a `views`, hand-built rows).
  *
  * @param series - The `series` input
  * @returns Each series that draws a row, by its key; `undefined` for an East expression list, or one holding a series no

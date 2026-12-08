@@ -768,15 +768,13 @@ const Part = RecursiveType((self) => StructType({ name: StringType, parts: DictT
 const Parts = DictType(StringType, Part);
 
 describe("A series that cannot make its rows alone has no refill", () => {
-    test("a tree, a views, a section — at the top or beneath a step-down — and a list bound as an East value", () => {
+    test("a tree, a views — at the top or beneath a step-down — and a list bound as an East value", () => {
         const tree = Plan.series.span(Part, { key: "parts", title: "Parts", label: (p) => p.name, runs: () => [], children: "parts" });
         assert.equal(seriesWalkFn([tree] as unknown as PlanSeriesInput, Parts), undefined, "a tree");
         const views = Plan.series.views(Hall, { key: "hall_views", title: "Halls" }, [
             Plan.series.span(Hall, { key: "hall_view_runs", title: "Runs", label: (h) => h.name, runs: () => [] }),
         ]);
         assert.equal(seriesWalkFn([views] as unknown as PlanSeriesInput, Halls), undefined, "a views");
-        const section = Plan.series.section(Hall, { key: "hall_section", title: "Halls" }, [hallTable()]);
-        assert.equal(seriesWalkFn([section] as unknown as PlanSeriesInput, Halls), undefined, "a section");
         const below = Plan.series.group(Hall, {
             key: "hall_over_views", title: "Halls", label: (h) => h.name,
             children: Plan.children("lines", [Plan.series.views(Line, { key: "line_views", title: "Lines" }, [
@@ -784,7 +782,7 @@ describe("A series that cannot make its rows alone has no refill", () => {
             ])]),
         });
         assert.equal(seriesWalkFn([below] as unknown as PlanSeriesInput, Halls), undefined, "a views beneath a step-down");
-        assert.equal(seriesWalkFn([hallTable(), section] as unknown as PlanSeriesInput, Halls), undefined, "one series of the list that cannot");
+        assert.equal(seriesWalkFn([hallTable(), views] as unknown as PlanSeriesInput, Halls), undefined, "one series of the list that cannot");
         let bound: unknown = "unbuilt";
         East.function([], NullType, ($) => {
             const table = $.const(hallTable());
@@ -793,6 +791,43 @@ describe("A series that cannot make its rows alone has no refill", () => {
             return null;
         });
         assert.equal(bound, undefined, "a list holding a series bound as an East value, and a list that is an East value");
+    });
+
+    test("a section — at the top, nested top-level, or beneath a step-down — supports whole walk and named refill", () => {
+        const sameBlocks = equalFor(ArrayType(Plan.Types.Block));
+        const topSection = [Plan.series.section(Hall, { key: "hall_section", title: "Halls" }, [hallTable()])] as unknown as PlanSeriesInput;
+        const walked = walkOf(topSection);
+        assert.ok(walked !== undefined, "top-level section has a walk");
+        const applied = East.compile(seriesApplyFn(topSection, Halls) as never, []) as unknown as (d: typeof HALLS, h: Hidden) => Block[];
+        // Whole walk equals apply (including fixed section header block)
+        assert.ok(sameBlocks(walked(HALLS, hiding(), WHOLE), applied(HALLS, hiding())), "whole walk matches apply");
+        // Named refill emits NO fixed section header block and returns only the requested entry rows with exact parent
+        const fullRows = applied(HALLS, hiding()).flatMap((b) => b.rows);
+        const target = fullRows.find((r) => r.id.type === "entry")!;
+        assert.ok(target !== undefined);
+        const refill: ValueTypeOf<PlanRefillType> = {
+            roots: new SortedSet([target.id.value.path[0]!], compareFor(StringType)),
+            at: new SortedSet([printFor(ArrayType(StringType))(target.id.value.path)], compareFor(StringType)),
+            through: new SortedSet([], compareFor(StringType)),
+            rows: new SortedMap([[target.id.value.series, new SortedMap([[printFor(ArrayType(StringType))(target.id.value.path), false]], compareFor(StringType))]], compareFor(StringType)),
+        };
+        const refilledBlocks = walked(HALLS, hiding(), { named: some(refill), folds: none, depth: 0n, shows: true });
+        const refilledRows = refilledBlocks.flatMap((b) => b.rows);
+        assert.equal(refilledBlocks.filter((b) => b.fixed).length, 0, "refill omits fixed header blocks");
+        assert.equal(refilledRows.length, 1, "refill returns only the named row");
+        assert.ok(sameRow(refilledRows[0]!, target), "refilled row equals full row (including section parent)");
+
+        // Inner section beneath a step-down
+        const innerSection = [Plan.series.group(Hall, {
+            key: "hall_over_sec", title: "Halls", label: (h) => h.name,
+            children: Plan.children("lines", [Plan.series.section(Line, { key: "line_sec", title: "Lines section" }, [
+                Plan.series.span(Line, { key: "line_runs", title: "Runs", label: (l) => l.name, runs: () => [] }),
+            ])]),
+        })] as unknown as PlanSeriesInput;
+        const innerWalked = walkOf(innerSection);
+        assert.ok(innerWalked !== undefined, "inner section beneath a step-down has a walk");
+        const innerApplied = East.compile(seriesApplyFn(innerSection, Halls) as never, []) as unknown as (d: typeof HALLS, h: Hidden) => Block[];
+        assert.ok(sameBlocks(innerWalked(HALLS, hiding(), WHOLE), innerApplied(HALLS, hiding())), "inner section whole walk matches apply");
     });
 });
 

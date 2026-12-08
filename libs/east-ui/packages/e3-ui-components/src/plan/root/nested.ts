@@ -773,11 +773,13 @@ export function nestedShadesOf(tiles: ReadonlyMap<number, Totals>, buckets: read
         let max = -Infinity;
         let last: number | undefined;
         let lastAt = -Infinity;
+        let valueCount = 0;
         for (const [at, t] of tiles) {
             if (at < start || at >= end) continue;
             count += t.count;
             ms += t.ms;
             if (t.values !== undefined) {
+                valueCount += t.count;
                 sum += t.values.sum;
                 min = Math.min(min, t.values.min);
                 max = Math.max(max, t.values.max);
@@ -797,7 +799,11 @@ export function nestedShadesOf(tiles: ReadonlyMap<number, Totals>, buckets: read
             continue;
         }
         const fold = shade.value.type;
-        const value = fold === "count" ? count : fold === "sum" ? sum : fold === "mean" ? sum / count : fold === "min" ? min : fold === "max" ? max : last;
+        if (fold !== "count" && valueCount === 0) {
+            out.push({ at: new Date(start), value: none });
+            continue;
+        }
+        const value = fold === "count" ? count : fold === "sum" ? sum : fold === "mean" ? sum / valueCount : fold === "min" ? min : fold === "max" ? max : last;
         out.push({ at: new Date(start), value: value === undefined || !Number.isFinite(value) ? none : some(value) });
     }
     return out;
@@ -1984,14 +1990,20 @@ function rowsByEntry(blocks: readonly PlanWireBlock[]): ReadonlyMap<string, Entr
  * @param now - The new folds
  * @returns The rows cut; `undefined` where the walk makes the entry
  */
-function cutEntry(rows: EntryRows, levels: PlanNestedLevels, was: PlanNestedFoldsValue, now: PlanNestedFoldsValue): EntryCut | undefined {
+function cutEntry(
+    rows: EntryRows,
+    levels: PlanNestedLevels,
+    was: PlanNestedFoldsValue,
+    now: PlanNestedFoldsValue,
+    fixedHeaders?: readonly PlanWireRow[],
+): EntryCut | undefined {
     const out: (readonly PlanWireRow[])[] = [];
     for (const block of rows) {
         if (block.length === 0) {
             out.push(block);
             continue;
         }
-        const cut = planNestedCut(block, levels, was, now);
+        const cut = planNestedCut(block, levels, was, now, fixedHeaders);
         if (cut.type === "make") return undefined;
         out.push(cut.rows);
     }
@@ -2031,7 +2043,9 @@ function entryCutOf(blocks: readonly PlanWireBlock[], entry: string, was: PlanFo
     const held = byEntry.get(entry);
     if (held !== undefined && sameFolding(held.was, was) && sameFolding(held.now, now)) return held.cut;
     const rows = rowsByEntry(blocks).get(entry);
-    const cut = rows === undefined ? undefined : cutEntry(rows, levels(), foldsValueOf(was), foldsValueOf(now));
+    const fixedHeaders = rows === undefined ? undefined : blocks.filter((b) => b.fixed).flatMap((b) => b.rows);
+    const cut = rows === undefined ? undefined
+        : cutEntry(rows, levels(), foldsValueOf(was), foldsValueOf(now), fixedHeaders !== undefined && fixedHeaders.length > 0 ? fixedHeaders : undefined);
     byEntry.set(entry, { was, now, cut });
     return cut;
 }
@@ -2096,9 +2110,40 @@ function foldedEntries(blocks: readonly PlanWireBlock[], entries: ReadonlySet<st
         for (const key of new Set([...was.overrides.keys(), ...now.overrides.keys()])) {
             if (was.overrides.get(key) === now.overrides.get(key)) continue;
             const id = rowIdOfKey(key);
-            const entry = id?.type === "entry" ? id.value.path[0] : undefined;
-            if (id === undefined || entry === undefined || out.has(entry) || !entries.has(entry)) continue;
-            if (blocks.some((block) => block.rows.some((row) => rowIdEqual(row.id, id)))) out.add(entry);
+            if (id === undefined) continue;
+            if (id.value.path.length > 0) {
+                const entry = id.value.path[0]!;
+                if (out.has(entry) || !entries.has(entry)) continue;
+                if (blocks.some((block) => block.rows.some((row) => rowIdEqual(row.id, id)))) out.add(entry);
+            } else if (id.type === "section") {
+                const fixedRows = blocks.filter((b) => b.fixed).flatMap((b) => b.rows);
+                if (!fixedRows.some((row) => rowIdEqual(row.id, id))) continue;
+                const affected: PlanWireRow["id"][] = [id];
+                let grew = true;
+                while (grew) {
+                    grew = false;
+                    for (const row of fixedRows) {
+                        if (row.parent.type !== "some") continue;
+                        const parentId = row.parent.value;
+                        if (affected.some((a) => rowIdEqual(a, parentId))
+                            && !affected.some((a) => rowIdEqual(a, row.id))) {
+                            affected.push(row.id);
+                            grew = true;
+                        }
+                    }
+                }
+                for (const block of blocks) {
+                    if (block.fixed) continue;
+                    for (const row of block.rows) {
+                        if (row.parent.type !== "some") continue;
+                        const parentId = row.parent.value;
+                        if (affected.some((a) => rowIdEqual(a, parentId))) {
+                            const entry = entryOfRow(row);
+                            if (entry !== undefined && entries.has(entry)) out.add(entry);
+                        }
+                    }
+                }
+            }
         }
     }
     for (const [from, to] of [[was.through, now.through], [now.through, was.through]] as const) {
@@ -2125,8 +2170,10 @@ function staleEntries(blocks: readonly PlanWireBlock[], entries: ReadonlySet<str
 
 /** The entries a window holds, by their keys — the first key of each row's path — in its order, worked out once a window. */
 function entriesHeld(kept: NestedKept): ReadonlySet<string> {
-    return kept.entries ??= new Set(kept.blocks.flatMap((block) => block.rows.flatMap((row) => (row.id.type === "entry" && row.id.value.path.length > 0
-        ? [row.id.value.path[0]!] : []))));
+    return kept.entries ??= new Set(kept.blocks.flatMap((block) => (block.fixed ? [] : block.rows.flatMap((row) => {
+        const entry = entryOfRow(row);
+        return entry !== undefined ? [entry] : [];
+    }))));
 }
 
 /**
@@ -2157,7 +2204,7 @@ function rowsAnEntry(ahead: ReadonlyMap<string, NestedAhead>): number | undefine
     let rows = 0;
     let entries = 0;
     for (const piece of new Set(ahead.values())) {
-        rows += rowsIn(piece.blocks);
+        rows += piece.blocks.reduce((n, block) => n + (block.fixed ? 0 : block.rows.length), 0);
         entries += piece.entries.size;
     }
     return entries === 0 ? undefined : rows / entries;
