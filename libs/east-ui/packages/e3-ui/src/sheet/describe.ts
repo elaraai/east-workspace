@@ -50,14 +50,17 @@ import { SheetMembersType, SheetRegisterMembersType } from "./link.js";
 import type { SheetAnyColumnConfig, SheetColumn } from "./columns.js";
 import type { SheetGroupCell } from "./group.js";
 import { actionRuleCells, buildActionCodec, describeAction } from "./actions.js";
+import { buttonRuleCells, describeButton } from "./button.js";
 import { keyOfTextOrNone, keyTextOf } from "../schedule/window.js";
 import {
     cellTagOf,
     describeType,
+    fieldUnits,
     optionPayload,
     typeOf,
     type SheetColumnMeta,
     type SheetFromDataMeta,
+    type SheetFromDataRow,
     type SheetKeyCodec,
     type SheetLinkForm,
     type SheetRuleCellMeta,
@@ -129,15 +132,27 @@ function ruleCell(
 
 /**
  * The unrendered cells a column's rules project (#844) — `detail` on any
- * column, `level` and `actual` on a date column.
+ * column, `level` and `actual` on a date column, an action column's summary,
+ * name and title, and a button column's `tip`, `when` and `disabled`
+ * (east-workspace#1915). A column from data's `detail`
+ * handed its member (east-workspace#1915) is no cell of the row's: each
+ * member's is read at the day beside its cell ({@link SheetFromDataMeta}).
+ *
+ * @param key - The column key
+ * @param col - The built column
+ * @param rowType - The host's row type
+ * @param memberDetail - Whether the column's `detail` is its members', read at the day
+ * @returns The rule cells the row carries
  */
-function ruleCellsOf(key: string, col: SheetColumn<StructType, EastType>, rowType: StructType): SheetRuleCellMeta[] {
+function ruleCellsOf(key: string, col: SheetColumn<StructType, EastType>, rowType: StructType, memberDetail: boolean): SheetRuleCellMeta[] {
     const kind = col.kind;
     const cfg = col.config;
     const out: SheetRuleCellMeta[] = [];
-    if (cfg.detail !== undefined) out.push(ruleCell(key, "detail", rowType, cfg.detail, "String"));
+    if (cfg.detail !== undefined && !memberDetail) out.push(ruleCell(key, "detail", rowType, cfg.detail, "String"));
     // An action column's summary, name and title (#1474).
     if (kind === "action") out.push(...actionRuleCells(key, col, rowType));
+    // A button column's tip, whether a row has one, and why it is off (east-workspace#1915).
+    if (kind === "button") out.push(...buttonRuleCells(key, col, rowType));
     // An audit column's who and what, beside the moment its cell holds — a column from data's are each member's.
     if (kind === "audit" && cfg.each === undefined) {
         const optional = optionPayload((rowType.fields as Record<string, EastType>)[key]!) !== undefined;
@@ -193,9 +208,13 @@ export function describeColumn(key: string, col: SheetColumn<StructType, EastTyp
                 throw new Error(`Sheet: column "${key}" has \`${option}\`, which a column from data takes — give it \`each\`: the register whose members it makes a column for, or the struct's fields`);
             }
         }
+        // A unit for each field is a column from data's, over a struct's fields (east-workspace#1844).
+        if (fieldUnits(cfg.unit) !== undefined) {
+            throw new Error(`Sheet: column "${key}" has a \`unit\` for each field, which a column from data over a struct's fields takes — give it one unit for every row, a String, or \`each\` naming the struct's fields`);
+        }
     }
     const meta = cfg.each !== undefined ? describeFromData(key, col, rowType, registerKeys) : describeKind(key, col, rowType, registerKeys);
-    const ruleCells = ruleCellsOf(key, col, rowType);
+    const ruleCells = ruleCellsOf(key, col, rowType, meta.data?.detail !== undefined);
     if (cfg.options !== undefined && col.kind !== "enum" && col.kind !== "lookup" && col.kind !== "link") {
         throw new Error(`Sheet: column "${key}" is a ${col.kind} column — an \`options\` rule narrows an enum, lookup or link column's members`);
     }
@@ -205,7 +224,7 @@ export function describeColumn(key: string, col: SheetColumn<StructType, EastTyp
 }
 
 /** An author's East function value pinned, with its inputs and its output — or a refusal naming the column and the option. */
-function pinDataFunction(key: string, option: "read" | "write" | "mark", fn: unknown): { fn: ExprType<FunctionType>; inputs: EastType[]; output: EastType } {
+function pinDataFunction(key: string, option: "read" | "write" | "mark" | "detail", fn: unknown): { fn: ExprType<FunctionType>; inputs: EastType[]; output: EastType } {
     let expr: ExprType<EastType>;
     try {
         expr = East.value(fn as SubtypeExprOrValue<EastType>) as ExprType<EastType>;
@@ -259,7 +278,14 @@ function customPayload(key: string, cfg: SheetAnyColumnConfig): { payload: EastT
  * the day, or the defaults the field's shape makes obvious: a `Dict` keyed by
  * the member, and the struct `each` names. A member's key is at its register's
  * key type (east-workspace#1747), as is a cell's value of a kind holding a key
- * of its own register. Every refusal names the column and the remedy.
+ * of its own register. A function may declare one more input after the day,
+ * of the row's type: it is handed the row (east-workspace#1844), and the
+ * column's metadata says which do. Over a struct's fields a `mark` may declare
+ * the struct field's name after the field: it is then asked for each column
+ * apart. A `detail` given as an East function over the field, the member and
+ * the day (east-workspace#1915) — the member's key, or the struct field's name
+ * — says each column's own words; a function of the row alone is the family's
+ * detail, as it always was. Every refusal names the column and the remedy.
  */
 function describeFromData(key: string, col: SheetColumn<StructType, EastType>, rowType: StructType, registerKeys: ReadonlyMap<string, EastType>): SheetColumnMeta {
     const cfg = col.config;
@@ -272,6 +298,9 @@ function describeFromData(key: string, col: SheetColumn<StructType, EastType>, r
     }
     if (kind === "lookup") {
         throw new Error(`${where} is a lookup column, the sheet's driver and one column of its own — it makes no columns from data, so give it no \`each\``);
+    }
+    if (kind === "button") {
+        throw new Error(`${where} is a button column, which draws one control in each row and holds no value — it makes no columns from data, so give it no \`each\``);
     }
     const shows = DISPLAY_KINDS.get(kind);
     if (shows !== undefined) {
@@ -352,19 +381,63 @@ function describeFromData(key: string, col: SheetColumn<StructType, EastType>, r
     if (cfg.read === undefined && cfg.write !== undefined) {
         throw new Error(`${where} has a \`write\` and no \`read\` — a write sets what its read reads, so give the column a \`read\` too`);
     }
-    const markOf = (inputs: EastType[], spelt: string): ExprType<FunctionType> | undefined => {
+    // A function that takes the row declares one more input for it, after the day (east-workspace#1844).
+    const rowSpelt = ", then the row (RowType) where it takes it";
+    const is = (type: EastType) => (given: EastType): boolean => isTypeEqual(given, type);
+    /** Whether a function's inputs are the ones it is always handed and the row after them — `false` for those alone, `undefined` for any other inputs. */
+    const takesRow = (given: readonly EastType[], handed: readonly ((given: EastType) => boolean)[]): boolean | undefined => {
+        if (given.length !== handed.length && given.length !== handed.length + 1) return undefined;
+        if (!handed.every((holds, i) => holds(given[i]!))) return undefined;
+        if (given.length === handed.length) return false;
+        return isTypeEqual(given[handed.length]!, rowType) ? true : undefined;
+    };
+    const row: SheetFromDataRow = { read: false, write: false, mark: false, detail: false };
+    /**
+     * The column's `mark`, pinned and checked: the first of the forms it may take whose inputs it declares, the row after
+     * them or not — or a refusal spelling what it marks a cell over.
+     */
+    const markOf = (forms: readonly (readonly EastType[])[], spelt: string): { fn: ExprType<FunctionType>; form: number } | undefined => {
         if (cfg.mark === undefined) return undefined;
         const mark = pinDataFunction(key, "mark", cfg.mark);
-        if (mark.inputs.length !== inputs.length || mark.inputs.some((t, i) => !isTypeEqual(t, inputs[i]!)) || !isTypeEqual(mark.output, OptionType(RecordMarkType))) {
-            throw new Error(`${where} has a \`mark\` over (${spell(mark.inputs)}) returning ${describeType(mark.output)} — it marks a cell over ${spelt}, returning Option<Record.Types.Mark>`);
+        if (isTypeEqual(mark.output, OptionType(RecordMarkType))) {
+            for (const [form, inputs] of forms.entries()) {
+                const withRow = takesRow(mark.inputs, inputs.map(is));
+                if (withRow === undefined) continue;
+                row.mark = withRow;
+                return { fn: mark.fn, form };
+            }
         }
-        return mark.fn;
+        throw new Error(`${where} has a \`mark\` over (${spell(mark.inputs)}) returning ${describeType(mark.output)} — it marks a cell over ${spelt}${rowSpelt}, returning Option<Record.Types.Mark>`);
+    };
+    /**
+     * The column's `detail` where it is its members' (east-workspace#1915): an East function handed the field, the
+     * member and the day, the row after them or not — pinned and checked, or a refusal spelling what it is handed. A
+     * function of the row alone — an accessor, or an East function over the row and nothing else — is the family's
+     * detail, a rule cell of the row as it always was, and none of this.
+     */
+    const detailOf = (inputs: readonly EastType[], spelt: string): ExprType<FunctionType> | undefined => {
+        const given: unknown = cfg.detail;
+        if (!(given instanceof Expr)) return undefined;
+        const type = typeOf(given) as { type: string; inputs?: EastType[] };
+        if (type.type === "Function" && type.inputs?.length === 1 && isTypeEqual(type.inputs[0]!, rowType)) return undefined;
+        const detail = pinDataFunction(key, "detail", given);
+        const withRow = takesRow(detail.inputs, inputs.map(is));
+        if (withRow === undefined || cellTagOf(optionPayload(detail.output) ?? detail.output) !== "String") {
+            throw new Error(`${where} has a \`detail\` over (${spell(detail.inputs)}) returning ${describeType(detail.output)} — it says a cell's detail over ${spelt}${rowSpelt}, returning String or Option<String>; one detail for every column is a function of the row alone`);
+        }
+        row.detail = withRow;
+        return detail.fn;
     };
 
     let data: SheetFromDataMeta;
     let optional = false;
     const each = cfg.each!;
     if (typeof each === "string") {
+        // A register's members carry their own units, where it gives them any (east-workspace#1844): no field names one.
+        if (fieldUnits(cfg.unit) !== undefined) {
+            throw new Error(`${where} makes a column for each member of "${each}" and has a \`unit\` for each field, which a column over a struct's fields takes — ` +
+                "give it one unit for every column, a String, or leave `unit` out for each column to print the unit its member carries (`unit` on Record.register.members)");
+        }
         // One column per member of a register: the functions take the member's key, at the register's key type.
         const memberKey = registerKeys.get(each) ?? StringType;
         const memberSpelt = `the member's key (${describeType(memberKey)})`;
@@ -395,9 +468,11 @@ function describeFromData(key: string, col: SheetColumn<StructType, EastType>, r
             }
         } else {
             const pinned = pinDataFunction(key, "read", cfg.read);
-            if (pinned.inputs.length !== 3 || !isTypeEqual(pinned.inputs[0]!, fieldType) || !isTypeEqual(pinned.inputs[1]!, memberKey) || !isTypeEqual(pinned.inputs[2]!, DateTimeType)) {
-                throw new Error(`${where} has a \`read\` over (${spell(pinned.inputs)}) — it reads ${fieldSpelt}, ${memberSpelt} and the day (DateTime)`);
+            const readRow = takesRow(pinned.inputs, [is(fieldType), is(memberKey), is(DateTimeType)]);
+            if (readRow === undefined) {
+                throw new Error(`${where} has a \`read\` over (${spell(pinned.inputs)}) — it reads ${fieldSpelt}, ${memberSpelt} and the day (DateTime)${rowSpelt}`);
             }
+            row.read = readRow;
             if (!holds(pinned.output)) {
                 throw new Error(`${where} has a \`read\` returning ${describeType(pinned.output)} — it returns ${valueName}, or an Option of it, for each member`);
             }
@@ -406,25 +481,26 @@ function describeFromData(key: string, col: SheetColumn<StructType, EastType>, r
             if (cfg.write !== undefined) {
                 const own = optionPayload(valueType) ?? valueType;
                 const pinnedWrite = pinDataFunction(key, "write", cfg.write);
-                const [writeField, writeMember, writeValue, writeDay] = pinnedWrite.inputs;
-                if (pinnedWrite.inputs.length !== 4 || !isTypeEqual(writeField!, fieldType) || !isTypeEqual(writeMember!, memberKey)
-                    || !(isTypeEqual(writeValue!, own) || isTypeEqual(writeValue!, OptionType(own))) || !isTypeEqual(writeDay!, DateTimeType)) {
-                    throw new Error(`${where} has a \`write\` over (${spell(pinnedWrite.inputs)}) — it writes ${fieldSpelt} given ${memberSpelt}, the value its \`read\` gives (${describeType(own)}, or an Option of it) and the day (DateTime)`);
+                const writeRow = takesRow(pinnedWrite.inputs, [
+                    is(fieldType), is(memberKey), (given) => isTypeEqual(given, own) || isTypeEqual(given, OptionType(own)), is(DateTimeType),
+                ]);
+                if (writeRow === undefined) {
+                    throw new Error(`${where} has a \`write\` over (${spell(pinnedWrite.inputs)}) — it writes ${fieldSpelt} given ${memberSpelt}, the value its \`read\` gives (${describeType(own)}, or an Option of it) and the day (DateTime)${rowSpelt}`);
                 }
                 if (!isTypeEqual(pinnedWrite.output, fieldType)) {
                     throw new Error(`${where} has a \`write\` returning ${describeType(pinnedWrite.output)} — it returns the field's new value, ${describeType(fieldType)}`);
                 }
                 write = pinnedWrite.fn;
-                clears = optionPayload(writeValue!) !== undefined;
+                row.write = writeRow;
+                clears = optionPayload(pinnedWrite.inputs[2]!) !== undefined;
             } else if (writes) {
                 throw new Error(`${where} reads ${fieldSpelt} through its \`read\` — give it a \`write\` too, or \`editable: false\` to show it read only`);
             }
         }
         optional = optionPayload(valueType) !== undefined;
-        data = {
-            from: "register", register: each, memberKey, groups: cfg.groups, valueType, clears, read, write,
-            mark: markOf([fieldType, memberKey, DateTimeType], `${fieldSpelt}, ${memberSpelt} and the day (DateTime)`),
-        };
+        const mark = markOf([[fieldType, memberKey, DateTimeType]], `${fieldSpelt}, ${memberSpelt} and the day (DateTime)`)?.fn;
+        const detail = detailOf([fieldType, memberKey, DateTimeType], `${fieldSpelt}, ${memberSpelt} and the day (DateTime)`);
+        data = { from: "register", register: each, memberKey, groups: cfg.groups, valueType, clears, read, write, mark, detail, row };
     } else {
         // One column per field of a struct: the functions take the struct.
         if (cfg.groups !== undefined) {
@@ -447,9 +523,11 @@ function describeFromData(key: string, col: SheetColumn<StructType, EastType>, r
             if (writes) write = East.function([fieldType, fieldType, DateTimeType], fieldType, (_$, _value, next, _day) => next) as unknown as ExprType<FunctionType>;
         } else {
             const pinned = pinDataFunction(key, "read", cfg.read);
-            if (pinned.inputs.length !== 2 || !isTypeEqual(pinned.inputs[0]!, fieldType) || !isTypeEqual(pinned.inputs[1]!, DateTimeType)) {
-                throw new Error(`${where} has a \`read\` over (${spell(pinned.inputs)}) — over a struct's fields it reads ${fieldSpelt} and the day (DateTime), giving the struct`);
+            const readRow = takesRow(pinned.inputs, [is(fieldType), is(DateTimeType)]);
+            if (readRow === undefined) {
+                throw new Error(`${where} has a \`read\` over (${spell(pinned.inputs)}) — over a struct's fields it reads ${fieldSpelt} and the day (DateTime)${rowSpelt}, giving the struct`);
             }
+            row.read = readRow;
             if (pinned.output.type !== "Struct") {
                 throw new Error(`${where} has a \`read\` returning ${describeType(pinned.output)} — over a struct's fields it gives the struct whose fields \`each\` names`);
             }
@@ -457,14 +535,15 @@ function describeFromData(key: string, col: SheetColumn<StructType, EastType>, r
             read = pinned.fn;
             if (cfg.write !== undefined) {
                 const pinnedWrite = pinDataFunction(key, "write", cfg.write);
-                if (pinnedWrite.inputs.length !== 3 || !isTypeEqual(pinnedWrite.inputs[0]!, fieldType) || !isTypeEqual(pinnedWrite.inputs[1]!, structType)
-                    || !isTypeEqual(pinnedWrite.inputs[2]!, DateTimeType)) {
-                    throw new Error(`${where} has a \`write\` over (${spell(pinnedWrite.inputs)}) — over a struct's fields it writes ${fieldSpelt} given the struct its \`read\` gives (${describeType(structType)}) and the day (DateTime)`);
+                const writeRow = takesRow(pinnedWrite.inputs, [is(fieldType), is(structType), is(DateTimeType)]);
+                if (writeRow === undefined) {
+                    throw new Error(`${where} has a \`write\` over (${spell(pinnedWrite.inputs)}) — over a struct's fields it writes ${fieldSpelt} given the struct its \`read\` gives (${describeType(structType)}) and the day (DateTime)${rowSpelt}`);
                 }
                 if (!isTypeEqual(pinnedWrite.output, fieldType)) {
                     throw new Error(`${where} has a \`write\` returning ${describeType(pinnedWrite.output)} — it returns the field's new value, ${describeType(fieldType)}`);
                 }
                 write = pinnedWrite.fn;
+                row.write = writeRow;
             } else if (writes) {
                 throw new Error(`${where} reads ${fieldSpelt} through its \`read\` — give it a \`write\` too, or \`editable: false\` to show it read only`);
             }
@@ -480,10 +559,20 @@ function describeFromData(key: string, col: SheetColumn<StructType, EastType>, r
             }
             return { name, header, valueType, clears: optionPayload(valueType) !== undefined };
         });
-        data = {
-            from: "fields", structType, members, read, write,
-            mark: markOf([fieldType, DateTimeType], `${fieldSpelt} and the day (DateTime)`),
-        };
+        // A unit for each field, keyed as `each` is (east-workspace#1844): a field it leaves out prints none.
+        for (const name of Object.keys(fieldUnits(cfg.unit) ?? {})) {
+            if (each[name] === undefined) {
+                throw new Error(`${where} has a unit for "${name}", which \`each\` makes no column of (${given.map(([field]) => field).join(", ")}) — a unit for each field is keyed as \`each\` is`);
+            }
+        }
+        // One answer for every column of the family — or, handed the struct field's name, each column's own (east-workspace#1844).
+        const mark = markOf(
+            [[fieldType, DateTimeType], [fieldType, StringType, DateTimeType]],
+            `${fieldSpelt}, the struct field's name (String) where it marks each field apart, and the day (DateTime)`,
+        );
+        // Each column's own detail, by its struct field's name, as a mark asked for each is handed it.
+        const detail = detailOf([fieldType, StringType, DateTimeType], `${fieldSpelt}, the struct field's name (String) and the day (DateTime)`);
+        data = { from: "fields", structType, members, read, write, mark: mark?.fn, markEach: mark?.form === 1, detail, row };
     }
     return {
         key, field, kind, config: cfg, fieldType, optional, payloadType, cellTag,
@@ -599,6 +688,7 @@ function stepsOf(key: string, col: SheetColumn<StructType, EastType>): SheetStep
 /** {@link describeColumn}'s kind-by-kind half. */
 function describeKind(key: string, col: SheetColumn<StructType, EastType>, rowType: StructType, registerKeys: ReadonlyMap<string, EastType>): SheetColumnMeta {
     if (col.kind === "age") return describeAge(key, col, rowType);
+    if (col.kind === "button") return describeButton(key, col, rowType);
     const fields = rowType.fields as Record<string, EastType>;
     const fieldType = fields[key];
     if (fieldType === undefined) {

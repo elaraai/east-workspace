@@ -27,6 +27,12 @@
  * duties as one step of the history, and what it left on them marked until
  * Apply. BuilderFrame stays an internal React detail.
  *
+ * Its toolbar takes the app's own items (`toolbarItems`, east-workspace#1844)
+ * among its own — a start item leading the row, which has no title, an end
+ * item before the Elara eye and the history, the Roster's own Publish still
+ * after them — drawn and folded by the builders' shared part
+ * (`../shared/toolbar-items.tsx`).
+ *
  * @packageDocumentation
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -57,6 +63,7 @@ import { heldUnderMoves } from "../shared/schedule/moved.js";
 import { publishPeriod } from "../shared/schedule/records.js";
 import { refusalText, scheduleRefusals } from "../shared/schedule/refusals.js";
 import { useSourceWindow } from "../shared/schedule/source-window.js";
+import { useAppToolbar } from "../shared/toolbar-items.js";
 import { publishChanges, rosterCommands } from "./actions.js";
 import { RosterDataReader, initialRosterData, type RosterData } from "./data.js";
 import { useRosterDrag } from "./drag.js";
@@ -715,6 +722,10 @@ function RosterFrame(props: FrameProps) {
         selectedWeek: pickedStart === undefined ? undefined : new Date(pickedStart),
         status: source.periods.type === "some" ? periodsText(viewed.map(p => p.held)) : undefined, unread: !current, publishing, publishUnit: unit, picker: data.picker,
         onDisplay: next => props.setDisplay({ ...props.display, ...next }), search });
+    // The app's own items in their places (east-workspace#1844): a start item leads the row, which has no title, and an
+    // end item stands before the eye and the history — the Roster's own Publish, which follows the history, still last.
+    // The Roster's own items themselves while the app gives none.
+    const row = useAppToolbar(toolbar, value.toolbarItems, `${key}.frame`);
     // Read only while no week in view can be edited: the week's status, or every week of the month's (#1406) — where the
     // periods are days, every day's (#1550).
     const readOnly = value.settings.readOnly || (current && weekStates.every(state => state.periods.every(p => !editableStatus(p.held.status))));
@@ -736,7 +747,7 @@ function RosterFrame(props: FrameProps) {
     return <FieldAskProvider value={fieldAsks.asks}><Box ref={root} css={[styles.root, landingStyles.main]} data-roster-frame="" data-roster-readonly={readOnly ? "" : undefined} {...landing.attributes}>
         <RosterDataReader value={source} span={span} pickerDates={pickerDates} holds={holds} onData={setData} />
         <LoadingReveal waiting={line?.kind === "loading"}>
-        <BuilderFrame storageKey={`${key}.frame`} label="Roster" loading={cold} loadingPitch={loadingPitch} busy={busy} liveFooter phonePanel start={library} end={inspector} toolbar={toolbar}
+        <BuilderFrame storageKey={`${key}.frame`} label="Roster" loading={cold} loadingPitch={loadingPitch} busy={busy} liveFooter phonePanel start={library} end={inspector} toolbar={row}
             panesRef={panes} onKeyDown={event => {
             // Each key the frame acts on goes no further than the Roster (#1398); Esc with nothing to let go of goes on.
             if (event.defaultPrevented || typedInto(event.target)) return;

@@ -17,6 +17,19 @@
  * actions beside a cell — holds one row-actions button in place of the
  * actions column: the row's grip, and a tap's menu of its decisions and its
  * inserts.
+ *
+ * Each row and band lays its share of the grid's selection over its cells as
+ * its last child (east-workspace#1915, the shared `SelectionLayer`): a range's
+ * edge, the fill handle, a drag's dashed extent and, from
+ * `SheetFillPreview`, the coming value of each cell the drag would write. A
+ * sub row, a proposal and a run of rows not drawn yet lay one too, which
+ * draws only what falls on them from beside them: the foot of the handle on
+ * the row above them, where it reaches past that row onto them, and what lies
+ * on their own rule over the row under them — the top of a box beginning
+ * there, of a square on its top corner. Every item draws what lies on its own
+ * rule so. An item a proposal stands under draws the proposal's dashed top as
+ * its own rule (`data-above-proposal`), so what its layer draws there lies
+ * over it.
  */
 
 import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
@@ -42,6 +55,7 @@ import type { SheetMembership } from "./membership.js";
 import type { SheetCellOp, SheetRowMarks } from "./optimise.js";
 import { SheetInsertPoint } from "./Insertion.js";
 import type { SheetRowDrop } from "./drop.js";
+import type { SheetFillPreviewProps } from "./parts.js";
 import { useSheetWords } from "./words.js";
 import { ActionCellSlot } from "./actions/ActionCell.js";
 import { actionColumnOf } from "./actions/model.js";
@@ -370,6 +384,19 @@ export interface SheetRowProps {
     marks?: SheetRowMarks | undefined;
     /** What the row's action cells ask of the sheet (#1475): absent on a sheet with no action column. Stable. */
     actions?: SheetActionHost | undefined;
+    /**
+     * Its share of the grid's selection and of the fill handle's drag (east-workspace#1915), drawn over its cells as its
+     * last child: the range's edge, the handle, a drag's dashed extent and the coming values; the foot of the handle on
+     * the row above, where it reaches past that row onto this one; and what lies on its rule over the row under it — the
+     * top of a box beginning there, of a square on its top corner. It draws nothing while it has nothing to draw; absent
+     * on a copy that sticks under the header.
+     */
+    layer?: ReactNode;
+    /**
+     * A proposal stands under it (B§5.2): its rule is the proposal's dashed top, which it draws as its own, so what its
+     * layer draws on that rule lies over it (east-workspace#1915).
+     */
+    aboveProposal?: boolean | undefined;
 }
 
 /** Renders one row. */
@@ -426,6 +453,7 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
             data-line={group !== undefined ? group.key : undefined}
             data-picked={picked ? "" : undefined}
             data-sub-rows-open={subRowsOpen ? "" : undefined}
+            data-above-proposal={props.aboveProposal === true ? "" : undefined}
             role="row"
             aria-rowindex={props.ariaRowIndex}
         >
@@ -582,6 +610,28 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
                     </Box>
                 );
             })}
+            {props.layer}
+        </Box>
+    );
+});
+
+/**
+ * The Sheet's own coming value of a cell the fill handle's drag would write (east-workspace#1915): the cell as its row
+ * draws it, from the row as the drag would leave it — a quantity in its driver's unit there, a member by its label, a
+ * date at its row's level — which the grid's selection layer lays over the cell, muted. A host's grid draws its own
+ * ({@link SheetGridHost.FillPreview}).
+ */
+export const SheetFillPreview = memo(function SheetFillPreview({ styles, row, column: meta, registers, driverColumn, linkCtx }: SheetFillPreviewProps) {
+    const cell = row.cells.get(meta.key);
+    const member = namesMember(meta) && cell?.type === "String" ? resolveMember(registers, meta.register, cell.value) : undefined;
+    const actualCell = meta.kind === "date" && meta.actual !== undefined ? row.cells.get(meta.actual) : undefined;
+    const when = meta.kind === "date" && meta.level !== undefined
+        ? { level: meta.level(row.cells), actual: actualCell?.type === "DateTime" ? actualCell.value : undefined }
+        : undefined;
+    return (
+        <Box css={styles.cell} data-slot="previewCell" data-key={meta.key} data-kind={meta.kind}>
+            <SheetCellContent styles={styles} meta={meta} cell={cell} rowBlank={false} unit={unitOf(meta, driverKeyOf(row, driverColumn))} member={member}
+                ghost={undefined} link={meta.kind === "link" ? linkCtx(row, meta) : undefined} when={when} />
         </Box>
     );
 });
@@ -609,6 +659,14 @@ export interface SheetSubRowProps {
     ariaRowIndex?: number | undefined;
     /** How many columns the well spans (#860). */
     colCount: number;
+    /**
+     * The grid's selection layer (east-workspace#1915), drawn over the sub row as its last child: the foot of the fill
+     * handle on its line, where the handle reaches past the line onto the sub row under it, and what lies on its rule
+     * over the row under it — the top of a box beginning there, of a square on its top corner. It draws nothing else.
+     */
+    layer?: ReactNode;
+    /** A proposal stands under it (B§5.2): its rule is the proposal's dashed top (see {@link SheetRowProps.aboveProposal}). */
+    aboveProposal?: boolean | undefined;
 }
 
 /**
@@ -623,7 +681,7 @@ export interface SheetSubRowProps {
  * at the view's left edge as the columns scroll sideways. Read-only, and
  * outside the row space: the ring never lands on it.
  */
-export const SheetSubRow = memo(function SheetSubRow({ styles, subRowPx, subRow, parent, index, count, gutterPx, viewPx, membership, entering, ariaRowIndex, colCount }: SheetSubRowProps) {
+export const SheetSubRow = memo(function SheetSubRow({ styles, subRowPx, subRow, parent, index, count, gutterPx, viewPx, membership, entering, ariaRowIndex, colCount, layer, aboveProposal }: SheetSubRowProps) {
     const last = index === count - 1;
     const detail = subRow.chips.length > 0 || subRow.facets.length > 0;
     const self = useRef<HTMLDivElement | null>(null);
@@ -637,6 +695,7 @@ export const SheetSubRow = memo(function SheetSubRow({ styles, subRowPx, subRow,
             data-sub-row=""
             data-detail={detail ? "" : undefined}
             data-last={last ? "" : undefined}
+            data-above-proposal={aboveProposal === true ? "" : undefined}
             role="row"
             aria-rowindex={ariaRowIndex}
         >
@@ -663,6 +722,7 @@ export const SheetSubRow = memo(function SheetSubRow({ styles, subRowPx, subRow,
                     {subRow.id !== "" && <Box as="span" css={styles.subRowId} data-slot="subRowId">{subRow.id}</Box>}
                 </Box>
             </Box>
+            {layer}
         </Box>
     );
 });
@@ -694,9 +754,20 @@ export interface SheetProposalRowProps {
     ariaRowIndex?: number | undefined;
     /** The gutter is folded (#1215): ✓ and × are its row-actions button's menu. */
     foldedGutter?: boolean | undefined;
+    /**
+     * The grid's selection layer (east-workspace#1915), drawn over the proposal as its last child: the foot of the fill
+     * handle on the row above it, where the handle reaches past that row onto the proposal, and what lies on its rule over
+     * the row under it — the top of a box beginning there, of a square on its top corner. It draws nothing else.
+     */
+    layer?: ReactNode;
+    /** Another proposal stands under it: its rule is that proposal's dashed top (see {@link SheetRowProps.aboveProposal}). */
+    aboveProposal?: boolean | undefined;
 }
 
-/** A proposed row (B§5.2): dashed-topped, hatched, real numbers; ✓ adds it, × rejects it. */
+/**
+ * A proposed row (B§5.2): dashed-topped — the item over it draws the dashed rule as its own (`aboveProposal`) — hatched,
+ * real numbers; ✓ adds it, × rejects it.
+ */
 export const SheetProposalRow = memo(function SheetProposalRow(props: SheetProposalRowProps) {
     const { styles, columns, registers, driverColumn, gridTemplate, rowPx, index, number, cells, meta, picked, linkCtx } = props;
     // The suggestion's words (#861).
@@ -712,6 +783,7 @@ export const SheetProposalRow = memo(function SheetProposalRow(props: SheetPropo
             data-proposed=""
             data-proposal={index}
             data-picked={picked ? "" : undefined}
+            data-above-proposal={props.aboveProposal === true ? "" : undefined}
             role="row"
             aria-rowindex={props.ariaRowIndex}
             title={meta}
@@ -788,6 +860,7 @@ export const SheetProposalRow = memo(function SheetProposalRow(props: SheetPropo
                     </Box>
                 );
             })}
+            {props.layer}
         </Box>
     );
 });
@@ -802,7 +875,7 @@ const RUN_KINDS: Readonly<Record<SheetKind, PlaceholderKind>> = {
     quantity: "number", integer: "number",
     enum: "enum", set: "chip", link: "link", action: "enum",
     title: "text", person: "text", boolean: "boolean", toggle: "enum", cycle: "enum", age: "number", audit: "date",
-    trace: "text", sparkline: "text", meter: "number",
+    trace: "text", sparkline: "text", meter: "number", button: "text",
 };
 
 export interface SheetRunRowProps {
@@ -835,6 +908,13 @@ export interface SheetRunRowProps {
      * or a host's lead — a Record's select column, its box; `null` where the grid has no lead track.
      */
     lead?: PlaceholderKind | null | undefined;
+    /**
+     * The grid's selection layer (east-workspace#1915), drawn over the run as its last child: the foot of the fill handle
+     * on the row above it, where the handle reaches past that row onto the run's first row, and what lies on its last
+     * row's rule over the row under it — the top of a box beginning there, of a square on its top corner. It draws
+     * nothing else; its recipe ends it at that rule, which its last row holds.
+     */
+    layer?: ReactNode;
 }
 
 /**
@@ -856,7 +936,7 @@ export interface SheetRunRowProps {
  * is the cell instead (CL12).
  */
 export const SheetRunRow = memo(function SheetRunRow({
-    styles, band, failure, loading, gridTemplate, columns, rowPx, bandPx, dense, noun, onRetry, ariaRowIndex, lead = "rowNumber",
+    styles, band, failure, loading, gridTemplate, columns, rowPx, bandPx, dense, noun, onRetry, ariaRowIndex, lead = "rowNumber", layer,
 }: SheetRunRowProps) {
     const words = useSheetWords();
     const { m } = words;
@@ -904,6 +984,7 @@ export const SheetRunRow = memo(function SheetRunRow({
         >
             <UnloadedRun height={px} pitch={rowPx} columns={gridTemplate} cells={cells} first={from}
                 rowNumber={numbered ? rowNumber : undefined} rowCss={slot(styles, "runRow")} group={group} failed={failed} cell={cell} dense={dense} />
+            {layer}
         </Box>
     );
 });
@@ -1028,6 +1109,13 @@ export interface SheetGroupRowProps {
     inserts?: ((r: number) => readonly SheetRowAction[]) | undefined;
     /** What a run of the optimiser left on the band's cells (#1409, R25), while the group is still the run's draft. */
     marks?: SheetRowMarks | undefined;
+    /**
+     * Its share of the grid's selection (east-workspace#1915), drawn over its band as its last child: a range's edge
+     * across it, the handle where the range ends on it, the foot of the handle on the row above, where it reaches past
+     * that row onto the band, and what lies on its rule over the row under it. A drag of the handle passes over a band,
+     * filling none of it. It draws nothing while it has nothing to draw; absent on the copy that sticks under the header.
+     */
+    layer?: ReactNode;
 }
 
 /** Renders one full-width summary with a fold control and independent metadata. */
@@ -1188,6 +1276,7 @@ export const SheetGroupRow = memo(function SheetGroupRow(props: SheetGroupRowPro
                     );
                 })}
             </Box>
+            {props.layer}
         </Box>
     );
 });

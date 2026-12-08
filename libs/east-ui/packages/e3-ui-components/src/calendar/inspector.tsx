@@ -24,6 +24,9 @@
  * What is selected is drawn a moment after what selected it (#1594): a drop's event shows on the board and the page paints,
  * then its Details draw in a render of their own, which a pointer's next move can break into, so a form's many fields
  * never hold up the drop itself.
+ *
+ * While a view's head has scrolled wholly out of the pane's body, a compact bar at the body's top says whose form it is —
+ * an event's kind and its title, or how many events the bulk edit is of (east-ui-components' `PinnedBar`, 8 Dec 2026).
  */
 import { memo, useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Box, Button, useSlotRecipe } from "@chakra-ui/react";
@@ -31,6 +34,7 @@ import { BlobType, decodeBeast2For, equalFor, fromEastTypeValue, isValueOf, isVa
 import { Fields, type FieldSpecValue } from "@elaraai/east-ui";
 import { Schedule } from "@elaraai/e3-ui/internal";
 import { BannerView, EastChakraComponent, FieldForm, useFormatters, useTrackedEvaluation, type BuilderFrameDock, type TrackedResult } from "@elaraai/east-ui-components";
+import { PinnedBar } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../shared/bounds.js";
 import { FOCUS_HOME_PROPS, useFocusHome } from "../shared/focus-home.js";
 import { ScheduleInspectorHead } from "../shared/schedule/inspector-head.js";
@@ -254,8 +258,11 @@ function OneEvent({ event, value, shown, styles, commands, storageKey, range, ov
 function ManyEvents({ events, commands, styles, select, value, shown }: InspectorArgs & { events: Inspected[] }) {
     const [error, setError] = useState<string>();
     const items = events.map(event => event.item);
+    const summary = `${events.length} events`;
     return <>
-        <Box css={styles.head} {...FOCUS_HOME_PROPS}><Box css={styles.summary}>{events.length} events</Box></Box>
+        <Box css={styles.head} {...FOCUS_HOME_PROPS}><Box css={styles.summary}>{summary}</Box></Box>
+        {/* While the head has scrolled out of the pane's body, its bar says what the bulk edit is of. */}
+        <PinnedBar title={summary} />
         {events.map(event => <Button key={eventKey(event.item)} size="xs" variant="ghost" onClick={() => select(events.filter(other => other !== event).map(other => ({ kind: other.item.kind, key: other.item.key })))}>{event.item.title} · Remove from selection</Button>)}
         {commands !== undefined && <Box css={styles.bulk}><Box css={styles.sectionHead}>Bulk edit</Box><BulkFields events={events} value={value} shown={shown} commands={commands} onEdit={() => setError(undefined)} /></Box>}
         {commands !== undefined && <Box css={styles.actions}>

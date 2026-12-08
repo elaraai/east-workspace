@@ -8,16 +8,17 @@
  * `Sheet Action Column - Behaviour Spec.md` §0, §10): the cases decoded from
  * the column's kind, a row's state read off its `Action` cell, its offer —
  * its state's `next`, or `start` with nothing taken — and the gate that says
- * whether it may act now. Pure: no React.
+ * whether it may act now, asked of rows a batch at a time (east-workspace#1915).
+ * Pure: no React.
  *
  * @packageDocumentation
  */
 
-import { NullType, decodeBeast2For, encodeBeast2For, fromEastTypeValue, isTypeEqual, variant, type EastType, type ValueTypeOf } from "@elaraai/east";
+import { NullType, decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue, isTypeEqual, variant, type EastType, type ValueTypeOf } from "@elaraai/east";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
 import type { Sheet } from "@elaraai/e3-ui/internal";
 import type { SheetColumnMeta } from "../model.js";
-import type { SheetCellValue, SheetContextValue } from "../values.js";
+import type { SheetCellValue, SheetContextValue, SheetReadyBatchValue } from "../values.js";
 
 /** The decoded wire kind of an action column. */
 export type SheetActionKindValue = ValueTypeOf<typeof Sheet.Types.ActionKind>;
@@ -48,16 +49,18 @@ export interface ActionCase {
     readonly take: SheetActionTakeValue;
     /** The case's value type. */
     readonly valueType: EastType;
-    /** What the form opens with, encoded. */
-    readonly initial: ((ctx: SheetContextValue) => Uint8Array) | undefined;
-    /** What else taking it writes. */
-    readonly updates: ((value: Uint8Array, ctx: SheetContextValue, at: Date) => SheetActionUpdatesValue) | undefined;
+    /** What the form opens with at the sheet's day (east-workspace#1915), encoded. */
+    readonly initial: ((ctx: SheetContextValue, day: Date) => Uint8Array) | undefined;
+    /** What else taking it writes: its value, the row's context, the moment and the sheet's day. */
+    readonly updates: ((value: Uint8Array, ctx: SheetContextValue, at: Date, day: Date) => SheetActionUpdatesValue) | undefined;
     /** The kind S14's grammar labels it by: a button, a choice (a menu) or a form. */
     readonly kind: "button" | "choice" | "form";
     /** Its value, encoded at its type. */
     readonly encode: (value: unknown) => Uint8Array;
     /** Its value, decoded. */
     readonly decode: (bytes: Uint8Array) => unknown;
+    /** Whether two of its values, decoded, are the same: East's equality at its type. */
+    readonly equal: (a: unknown, b: unknown) => boolean;
 }
 
 /** An action column's machine. */
@@ -68,8 +71,11 @@ export interface ActionColumn {
     readonly cases: ReadonlyMap<string, ActionCase>;
     /** The cases in the author's order. */
     readonly order: readonly ActionCase[];
-    /** Whether a row may act now, over its wire context. */
-    readonly gate: (ctx: SheetContextValue) => SheetActionGateValue;
+    /**
+     * Whether each row of a batch may act now, at the sheet's day (east-workspace#1915): its answers in the checks'
+     * order. Asked through {@link gatesOf}.
+     */
+    readonly gate: (batch: SheetReadyBatchValue, day: Date) => readonly SheetActionGateValue[];
     /** The rule cell holding a row's summary. */
     readonly summary: string;
     /** The rule cell holding how the row is named, if any. */
@@ -97,6 +103,7 @@ export function actionColumnOf(meta: SheetColumnMeta | undefined): ActionColumn 
         const isNull = isTypeEqual(valueType, NullType);
         const encode = isNull ? () => NULL_BYTES : (encodeBeast2For(valueType) as (value: unknown) => Uint8Array);
         const decode = decodeBeast2For(valueType) as (bytes: Uint8Array) => unknown;
+        const equal = equalFor(valueType) as (a: unknown, b: unknown) => boolean;
         return {
             name: c.case,
             label: c.label,
@@ -111,6 +118,7 @@ export function actionColumnOf(meta: SheetColumnMeta | undefined): ActionColumn 
             kind: c.take.type === "button" ? "button" : c.take.type === "form" ? "form" : "choice",
             encode,
             decode,
+            equal,
         };
     });
     const column: ActionColumn = {
@@ -163,23 +171,43 @@ export interface ActionOffer {
 }
 
 /**
- * A row's offer, its gate asked over its wire context. A gate that throws is
- * said as the row's blocking reason, never thrown on: a row stays drawn.
+ * Asks a column's gate of a batch of rows at the sheet's day (east-workspace#1915): each check's answer, in the checks'
+ * order. The gate blocks a row whose `blocked` throws itself, its reason the error's message; a batch that fails whole
+ * — its rows could not be built — blocks every row it checks, its reason why, so each row stays drawn.
+ *
+ * @param column - The machine
+ * @param batch - The rows checked, over the rows they stand among
+ * @param day - The day the sheet reads its cells at: the gate's `day`
+ * @returns Each check's answer, in the checks' order
+ */
+export function gatesOf(column: ActionColumn, batch: SheetReadyBatchValue, day: Date): readonly SheetActionGateValue[] {
+    if (batch.checks.length === 0) return [];
+    try { return column.gate(batch, day); }
+    catch (error) {
+        const blocked: SheetActionGateValue = variant("blocked", error instanceof Error ? error.message : String(error));
+        return batch.checks.map(() => blocked);
+    }
+}
+
+/**
+ * A row's offer: what its machine offers it, and — only where that is something — its gate's answer, whether it may
+ * act now. An answer that throws is said as the row's blocking reason, never thrown on: a row stays drawn.
  *
  * @param column - The machine
  * @param cell - The row's action cell
- * @param ctx - The row's wire context, or `undefined` where none is built (a read-only sheet asks none)
+ * @param gate - The row's answer from its gate at the sheet's day, asked of rows a batch at a time ({@link gatesOf});
+ *   `undefined` where none is asked (a read-only sheet asks none)
  * @returns The offer
  */
-export function offerOf(column: ActionColumn, cell: SheetCellValue | undefined, ctx: SheetContextValue | undefined): ActionOffer {
+export function offerOf(column: ActionColumn, cell: SheetCellValue | undefined, gate: (() => SheetActionGateValue) | undefined): ActionOffer {
     const at = caseOf(cell);
     const state = at === undefined ? undefined : column.cases.get(at);
     const offered = machineOffer(column, cell);
-    if (offered.length === 0 || ctx === undefined) return { state, offered, blocked: undefined, incomplete: undefined };
-    let gate: SheetActionGateValue;
-    try { gate = column.gate(ctx); } catch (error) { return { state, offered, blocked: error instanceof Error ? error.message : String(error), incomplete: undefined }; }
-    if (gate.type === "blocked") return { state, offered, blocked: gate.value, incomplete: undefined };
-    if (gate.type === "incomplete") return { state, offered, blocked: undefined, incomplete: gate.value };
+    if (offered.length === 0 || gate === undefined) return { state, offered, blocked: undefined, incomplete: undefined };
+    let answer: SheetActionGateValue;
+    try { answer = gate(); } catch (error) { return { state, offered, blocked: error instanceof Error ? error.message : String(error), incomplete: undefined }; }
+    if (answer.type === "blocked") return { state, offered, blocked: answer.value, incomplete: undefined };
+    if (answer.type === "incomplete") return { state, offered, blocked: undefined, incomplete: answer.value };
     return { state, offered, blocked: undefined, incomplete: undefined };
 }
 

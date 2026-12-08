@@ -34,7 +34,7 @@ import { withArticle } from "../shared/article.js";
 import { pagedLoadingMessages, type PagedLoadingMessages } from "../shared/loading.js";
 import { hiddenByText } from "../shared/schedule/hidden.js";
 import { pluralKind } from "./link/grammar.js";
-import type { SheetKind } from "./model.js";
+import type { SheetControlNoun, SheetKind } from "./model.js";
 import type { SheetValue } from "./frame/index.js";
 
 /** A date column's level, as the words name it (#844). */
@@ -102,13 +102,44 @@ export type SheetDropRefusalWord =
  * option, so it is never empty; it is an action cell, which only its actions
  * change; it is edited where ⏎ opens it, never in the grid (#1531); it steps
  * in place on a row the upstream system owns, which takes no step there (T9);
- * or `text` is no value its column reads, and a column from data keeps none it
- * can't read. `header` is the cell's column's.
+ * `text` is no value its column reads, and a column from data keeps none it
+ * can't read; its column's options rule does not offer its row the member a
+ * fill would copy into it (`member`, as its cell shows it,
+ * east-workspace#1915); or it stands for columns folded away, which no
+ * gesture reaches while they are (east-workspace#1844). `header` is the
+ * cell's column's — a stand-in's, its fold's.
  */
 export type SheetCellRefusalWord =
     | { why: "locked"; words: string }
-    | { why: "readOnly" | "noClear" | "action" | "opens" | "owned"; header: string }
-    | { why: "unread"; header: string; text: string };
+    | { why: "readOnly" | "noClear" | "action" | "opens" | "owned" | "folded"; header: string }
+    | { why: "unread"; header: string; text: string }
+    | { why: "notOffered"; header: string; member: string };
+
+/**
+ * How many cells holding a control of one kind a gesture passed by (east-workspace#1915): the noun its count is said in
+ * — `action`, `button` — how many, and that count formatted for the locale.
+ */
+export interface SheetControlCountWord {
+    /** The noun. */
+    noun: SheetControlNoun;
+    /** How many, raw: for the plural. */
+    n: number;
+    /** How many, formatted. */
+    count: string;
+}
+
+/**
+ * Why a row may not take an action now, as the strip says it of the ring's row (R3) and a host of the rows it acts on
+ * by their ids (east-workspace#1915): it takes no edit — the sheet is read only, a mark locks its action cell, or the
+ * upstream system owns it (`readOnly`); nothing of it is read (`unread`); fields its actions need are empty
+ * (`incomplete`, their labels); the app's gate says why not (`blocked`, its words); or it is offered other cases than
+ * the one asked (`offers`, their verbs), or none.
+ */
+export type SheetActionCantWord =
+    | { why: "readOnly" | "unread" }
+    | { why: "incomplete"; fields: readonly string[] }
+    | { why: "blocked"; reason: string }
+    | { why: "offers"; verbs: readonly string[] };
 
 /**
  * The Sheet's message table — its own words, and the editing session's
@@ -259,6 +290,16 @@ export interface SheetMessages extends EditingMessages, PagedLoadingMessages {
     issueGroupCheck: (p: { reason: string }) => string;
     /** The footer's line for an issue the history bar went to. */
     issueAt: (p: { where: string; message: string }) => string;
+    /**
+     * What a conflict's card says, after its place, of a conflict that stands at a day the sheet does not show
+     * (east-workspace#1915, B3) — `not shown`: the card's label ends with it, in the warning ink.
+     */
+    conflictNotShown: () => string;
+    /**
+     * The same card's link, where the sheet's host can show that day — `Go to Dec 12`; `day` is its month and day, as the
+     * locale writes them. Pressed, the host shows the day, and the sheet goes to the cell.
+     */
+    conflictGoToDay: (p: { day: string }) => string;
 
     // ── Failures ───────────────────────────────────────────────────────────
     // A run of rows not drawn yet says nothing (#1398, CL3); a failed one says so once, in the footer line's words
@@ -524,10 +565,27 @@ export interface SheetMessages extends EditingMessages, PagedLoadingMessages {
     /** Rows, lines or groups deleted — `again`: the group is left empty, ⌫ again removes it. */
     noticeDeleted: (p: { n: number; count: string; what: "rows" | "lines" | "groups"; noun: string; nouns: string; again: boolean }) => string;
     /**
-     * A paste — `wrote` whether any cell took it; `nActions` the action cells it passed by, which take no paste (T7); `why`
-     * the first cell it skipped was left as it was, in {@link SheetMessages.cellRefused}'s words, where it says.
+     * A paste — `wrote` whether any cell took it; `controls` the cells holding a control it passed by, which take no paste —
+     * action cells (T7), button cells (east-workspace#1915) — how many of each, in the noun the count is said in
+     * (`· 1 button cell skipped`); `why` the first cell it skipped was left as it was, in
+     * {@link SheetMessages.cellRefused}'s words, where it says.
      */
-    noticePasted: (p: { rows: string; cols: string; n: number; skipped: string; wrote: boolean; nActions: number; actions: string; why: string | undefined }) => string;
+    noticePasted: (p: { rows: string; cols: string; n: number; skipped: string; wrote: boolean; controls: readonly SheetControlCountWord[]; why: string | undefined }) => string;
+    /**
+     * A paste that filled the range (east-workspace#1915) — one cell over every cell of it, or one row over each of its
+     * rows — `Filled 8×1 from clipboard`: `rows`×`cols` the range, `wrote` whether any cell took it, `n` the cells it left
+     * as they were, and `why` the first was left, in {@link SheetMessages.cellRefused}'s words, where it says.
+     */
+    noticeFilled: (p: { rows: string; cols: string; n: number; skipped: string; wrote: boolean; why: string | undefined }) => string;
+    /**
+     * Rows filled from the rows beside them (east-workspace#1915) — the fill handle dragged down or up, or ⌘D — `Filled
+     * down 5×1 from Press 1`, `Filled up 4×2 from Press 5–Press 6`: `up` whether it filled the rows above its source,
+     * `rows`×`cols` the rows and columns it filled, `from` and `to` its source's first and last rows as the sheet names
+     * them (`to` none for a source of one row), and the rest as {@link SheetMessages.noticeFilled}'s — a row its column's
+     * options rule does not offer the member copied among those left: `· 1 skipped — Line doesn't offer Assembly on that
+     * row`.
+     */
+    noticeFilledRows: (p: { up: boolean; rows: string; cols: string; from: string; to: string | undefined; n: number; skipped: string; wrote: boolean; why: string | undefined }) => string;
     /** Why a gesture left a cell as it was — `Mon can't be left empty`, `locked: Booked centrally`. */
     cellRefused: (p: SheetCellRefusalWord) => string;
     /** A clear that left `n` cells as they were beside the `nCleared` it cleared, and why the first was — `Nothing cleared — Mon can't be left empty`. */
@@ -691,8 +749,18 @@ export interface SheetMessages extends EditingMessages, PagedLoadingMessages {
     actionBarClose: () => string;
     /** A phone's action bar over a row offered nothing further (SH9.1) — `No further actions · 24 good · done 08:42`. */
     actionBarNothing: (p: { summary: string }) => string;
-    /** Why the field took no value (an action's `updates` threw, or its value could not be read): the gesture is refused. */
+    /**
+     * An action not taken, and why — `Hold could not be taken — Press 6: nothing further to take`: its `updates` threw,
+     * its value could not be read, or a row it was taken on may not take it now (`actionRowCant`). Nothing was drafted.
+     */
     actionFailed: (p: { verb: string; reason: string }) => string;
+    /**
+     * Why a row may not take an action now, as the strip says it (R3) — `read only`, `fill Crew lead first`, the app's
+     * own words, `offers Reopen`, `nothing further to take` (east-workspace#1915).
+     */
+    actionCant: (p: SheetActionCantWord) => string;
+    /** A row that may not take an action, named, and why (east-workspace#1915) — `Press 6: nothing further to take`. */
+    actionRowCant: (p: { name: string; why: string }) => string;
 
     // ── A phone's column pager (`Mobile Sheet Spec.md` SH1, SH2) ────────────
     /** The readout's lead — `Columns`, before the range in view. */
@@ -739,6 +807,21 @@ const armedOf = (index: string, total: string): string => `${index} of ${total}`
 
 /** A row the rail's narrowing hides, by the choices that do — joined as the rail's `Replaces …` joins them — and what a pick of it clears: the hidden pick's English. */
 const hiddenBy = hiddenByText;
+
+/** What a fill left as it was, as a paste's notice says it — ` · 2 skipped — locked: owned upstream` — where it left any. */
+const fillSkipped = (n: number, skipped: string, why: string | undefined): string =>
+    (n > 0 ? ` · ${skipped} ${why !== undefined ? `skipped — ${why}` : "unrecognised"}` : "");
+
+/** Why a row may not take an action now — the strip's words for it (R3), and a host's for the rows it acts on (east-workspace#1915). */
+const actionCantText = (p: SheetActionCantWord): string => {
+    switch (p.why) {
+        case "readOnly": return "read only";
+        case "unread": return "not read";
+        case "incomplete": return `fill ${p.fields.join(", ")} first`;
+        case "blocked": return p.reason;
+        case "offers": return p.verbs.length > 0 ? `offers ${p.verbs.join(", ")}` : "nothing further to take";
+    }
+};
 
 /** The English table — the default: the editing session's words, then the sheet's own. */
 export const sheetMessages: SheetMessages = {
@@ -812,6 +895,8 @@ export const sheetMessages: SheetMessages = {
     issueRowCheck: ({ reason }) => `Row readiness failed: ${reason}`,
     issueGroupCheck: ({ reason }) => `Group readiness failed: ${reason}`,
     issueAt: ({ where, message }) => `${where}: ${message}`,
+    conflictNotShown: () => "not shown",
+    conflictGoToDay: ({ day }) => `Go to ${day}`,
 
     retry: () => "Retry",
     lensChanged: () => "the record changed while they were read",
@@ -965,9 +1050,16 @@ export const sheetMessages: SheetMessages = {
             : `${count} ${what === "lines" ? plural(n, "line", "lines") : plural(n, "row", "rows")}`;
         return `Deleted ${deleted}${again ? ` — ⌫ again removes the ${noun}` : ""}`;
     },
-    noticePasted: ({ rows, cols, n, skipped, wrote, nActions, actions, why }) => (!wrote
-        ? `Nothing pasted${why !== undefined ? ` — ${why}` : nActions > 0 ? " — an action cell takes no paste" : ""}`
-        : `Pasted ${rows}×${cols} from clipboard${n > 0 ? ` · ${skipped} ${why !== undefined ? `skipped — ${why}` : "unrecognised"}` : ""}${nActions > 0 ? ` · ${actions} action ${plural(nActions, "cell", "cells")} skipped` : ""}`),
+    noticePasted: ({ rows, cols, n, skipped, wrote, controls, why }) => (!wrote
+        ? `Nothing pasted${why !== undefined ? ` — ${why}` : controls[0] !== undefined ? ` — ${withArticle(controls[0].noun)} cell takes no paste` : ""}`
+        : `Pasted ${rows}×${cols} from clipboard${n > 0 ? ` · ${skipped} ${why !== undefined ? `skipped — ${why}` : "unrecognised"}` : ""}${controls
+            .map((each) => ` · ${each.count} ${each.noun} ${plural(each.n, "cell", "cells")} skipped`).join("")}`),
+    noticeFilled: ({ rows, cols, n, skipped, wrote, why }) => (!wrote
+        ? `Nothing filled${why !== undefined ? ` — ${why}` : ""}`
+        : `Filled ${rows}×${cols} from clipboard${fillSkipped(n, skipped, why)}`),
+    noticeFilledRows: ({ up, rows, cols, from, to, n, skipped, wrote, why }) => (!wrote
+        ? `Nothing filled${why !== undefined ? ` — ${why}` : ""}`
+        : `Filled ${up ? "up" : "down"} ${rows}×${cols} from ${to === undefined ? from : `${from}–${to}`}${fillSkipped(n, skipped, why)}`),
     cellRefused: (p) => {
         switch (p.why) {
             case "locked": return `locked: ${p.words}`;
@@ -976,7 +1068,9 @@ export const sheetMessages: SheetMessages = {
             case "action": return `${p.header} changes only through its actions`;
             case "opens": return `${p.header} is edited where ⏎ opens it`;
             case "owned": return `${p.header} is owned upstream`;
+            case "folded": return `${p.header} is folded`;
             case "unread": return `${p.header} can't hold "${p.text}"`;
+            case "notOffered": return `${p.header} doesn't offer ${p.member} on that row`;
         }
     },
     noticeClearRefused: ({ count, nCleared, cleared, why }) => (nCleared === 0 ? `Nothing cleared — ${why}`
@@ -1103,10 +1197,10 @@ export const sheetMessages: SheetMessages = {
     actionOpensForm: () => "Opens its form",
     actionStripLabel: ({ verb, name }) => [verb ?? "Action", name].filter((t) => t !== undefined && t !== "").join(" · "),
     actionStripState: ({ state, summary, offers, blocked, incomplete, readOnly }) => {
-        const what = readOnly ? "read only"
-            : incomplete !== undefined ? `fill ${incomplete.join(", ")} first`
-                : blocked !== undefined ? blocked
-                    : offers.length > 0 ? `offers ${offers.join(", ")}` : "nothing further to take";
+        const what = actionCantText(readOnly ? { why: "readOnly" }
+            : incomplete !== undefined ? { why: "incomplete", fields: incomplete }
+                : blocked !== undefined ? { why: "blocked", reason: blocked }
+                    : { why: "offers", verbs: offers });
         return [state ?? "not started", summary, what].filter((t) => t !== "").join(" · ");
     },
     actionStripKeys: () => "⏎ takes the next",
@@ -1119,6 +1213,8 @@ export const sheetMessages: SheetMessages = {
     actionBarClose: () => "Close action bar",
     actionBarNothing: ({ summary }) => (summary === "" ? "No further actions" : `No further actions · ${summary}`),
     actionFailed: ({ verb, reason }) => `${verb} could not be taken — ${reason}`,
+    actionCant: actionCantText,
+    actionRowCant: ({ name, why }) => `${name}: ${why}`,
 
     pagerColumns: () => "Columns",
     pagerOf: ({ total }) => `of ${total}`,

@@ -26,12 +26,20 @@
  *     hold draws its own rules, as a result strip and a status line do.
  *   - Pane: a slot at its side, sized by the frame — the pane's width, or its
  *     rail's. Pinned, a change of width pushes main aside over the design
- *     system's `--dur-base` on `--ease-in-out`. Each pane is a `DockPane`
- *     (the `dock` recipe), whose shell surface draws the rule toward main.
+ *     system's `--dur-base` on `--ease-in-out`, what main holds kept at one
+ *     width meanwhile (`data-holding`, `--frame-main-hold`), laid out once.
+ *     Each pane is a `DockPane` (the `dock` recipe), whose shell surface draws
+ *     the rule toward main; while its geometry moves its bodies wait under
+ *     the cold load's static bars (`data-pane-settle`).
  *   - Sheet: what holds the `DockPane` — the slot's whole box, or, for an
  *     overlay pane that is open, a full-height sheet floating over main from
  *     the pane's edge, in front of it; while a drag is under way the frame
- *     slides it off main (`transform`, geometry), over the same motion.
+ *     slides it off main (`transform`, geometry), over the same motion. A pane
+ *     taken to the whole body (`data-pane-whole`): a sheet over main, from its
+ *     own edge to the other pane's (`--pane-whole-start`, `--pane-whole-end`,
+ *     the frame's geometry), following that edge over the same motion as the
+ *     other pane opens and closes — under it where it floats open — its slot
+ *     keeping its place in the flow.
  *   - Main: the room the panes leave, a bounded box whose content scrolls
  *     itself; its own stacking context, under a floating sheet.
  *   - Scrim: over main while a pane overlays it for lack of room — the
@@ -188,6 +196,14 @@ export const builderFrameSlotRecipe = defineSlotRecipe({
             },
             "[data-frame-slot=start][data-pane-mode=overlay]:not([data-collapsed]) > &": { insetInlineStart: "0" },
             "[data-frame-slot=end][data-pane-mode=overlay]:not([data-collapsed]) > &": { insetInlineEnd: "0" },
+            /* Taken to the whole body (a hand test, 8 Dec 2026): over main, from the pane's edge to the other pane's, the toolbar
+               and the footer kept — following the other pane's edge as it opens and closes, and under it where it floats open. */
+            "[data-pane-whole] > &": {
+                position: "absolute", top: "0", bottom: "0",
+                insetInlineStart: "var(--pane-whole-start, 0px)", insetInlineEnd: "var(--pane-whole-end, 0px)",
+                width: "auto", height: "auto", zIndex: "base",
+                transitionProperty: "inset-inline-start, inset-inline-end", ...TOGGLE_MOTION,
+            },
         },
         probe: {
             position: "absolute",
@@ -205,6 +221,12 @@ export const builderFrameSlotRecipe = defineSlotRecipe({
             minWidth: "0",
             minHeight: "0",
             overflow: "hidden",
+            /* While a pinned pane's width moves, what main holds keeps one width — the wider of main's before and after the
+               motion — so it is laid out once, never at every frame of it; main's box clips it meanwhile (a hand test, 8 Dec
+               2026). */
+            "&[data-holding] > :not([data-frame-main-layer]):not([data-scrim])": {
+                width: "var(--frame-main-hold)", minWidth: "var(--frame-main-hold)", maxWidth: "none",
+            },
         },
         /* Floating hints originating in main (such as chart tooltips): above main's sticky headers,
          * under main's scrim (`overlay`) and inside main's stacking context — so they never paint
@@ -334,8 +356,10 @@ export const builderFrameSlotRecipe = defineSlotRecipe({
         },
         paneTabIcon: {
             display: "inline-flex", flexShrink: 0, fontSize: "14px", "[data-active] > &": { color: "brand.solid" },
-            /* Three tabs on a strip have room for their icons only from 360 (QP17). */
-            "@container (max-width: 359px)": { "[data-pane-tab*=':'] > &": { display: "none" } },
+            /* Three tabs on a strip have room for their icons only from 360 (QP17), whoever's tabs they are. Fewer keep
+             * theirs at every width, as two panes' tabs always have — a pane's own tab beside another pane's among them, the
+             * Record's Columns beside Inspector (east-workspace#1844, A6-15): what of a tab finds no room is its meta, whole. */
+            "@container (max-width: 359px)": { "[data-frame-slot=paneStrip]:has(> [data-pane-tab]:nth-child(3)) > [data-pane-tab] > &": { display: "none" } },
         },
         /* Its label whole: the tab's name. What follows it, whole or not at all, in the room it leaves. */
         paneTabLabel: {

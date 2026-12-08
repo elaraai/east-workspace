@@ -5,14 +5,16 @@
 
 /**
  * The pointer and the keyboard: the ring following a host's controlled selection; a press, a drag and a hover on a
- * cell, and a press released where it was pressed, which clicks its row (east-workspace#1727); the grid's keys, the
- * history's, ⏎ on an action cell, a phone's paging of the columns and the machine's; and the clipboard.
+ * cell, and a press released where it was pressed, which clicks its row (east-workspace#1727); the fill handle's drag
+ * (east-workspace#1915); the grid's keys, the history's, ⏎ on an action cell, a phone's paging of the columns and the
+ * machine's; and the clipboard.
  *
  * @packageDocumentation
  */
 
-import { useCallback, useEffect, useMemo, useRef, type MouseEvent, type KeyboardEvent, type ClipboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, type MouseEvent, type KeyboardEvent, type ClipboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { getSomeorUndefined, historyShortcut, takeKey } from "@elaraai/east-ui-components";
+import { followPointer } from "@elaraai/east-ui-components/internal";
 import { exportMatrix } from "./clipboard.js";
 import { sheetReducer, selectionRect, type SheetEvent } from "./sheet-state.js";
 import type { ActionCase } from "./actions/model.js";
@@ -170,9 +172,14 @@ export function useSheetInput(sheetDecode: SheetDecode, sheetSession: SheetSessi
         ringGesture();
         // A press opens a phone's action bar again, wherever it was closed (SH9).
         setBarClosedAt(undefined);
-        // The button's first press may be a click on the row; a double click's second is not (east-workspace#1727).
-        dispatch({ t: "cell.down", r, c, shift: e.shiftKey, click: e.detail <= 1 });
-    }, [dispatch, ringGesture, setBarClosedAt]);
+        // The button's first press may be a click on the row; a double click's second is not (east-workspace#1727). A
+        // press on the cell's value (`data-step-value`) steps a cell that steps in place, released there, and one beside it
+        // selects it (east-workspace#1915) — but in a phone's frame, which draws no fill handle, where the whole cell is
+        // its value, as wide as a finger's press.
+        const at = e.target instanceof Element ? e.target.closest("[data-step-value]") : null;
+        const value = phoneFrame || (at !== null && e.currentTarget.contains(at));
+        dispatch({ t: "cell.down", r, c, shift: e.shiftKey, click: e.detail <= 1, value });
+    }, [dispatch, phoneFrame, ringGesture, setBarClosedAt]);
     const onCellDouble = useCallback((r: number, c: number) => { ringGesture(); dispatch({ t: "cell.dbl", r, c }); }, [dispatch, ringGesture]);
     const onCellEnter = useCallback((r: number, c: number) => dispatch({ t: "cell.enter", r, c, dragging: dragging.current }), [dispatch]);
     // The pointer leaving a host's grid (#1531): no cell is hovered, and its strip returns to the ring's cell.
@@ -187,6 +194,28 @@ export function useSheetInput(sheetDecode: SheetDecode, sheetSession: SheetSessi
         if (press) pressBox.current = pressBoxOf(e.currentTarget);
         dispatch({ t: "row.pick", r, shift: e.shiftKey, click: press && e.detail <= 1 });
     }, [dispatch, ringGesture]);
+    // ── The fill handle (east-workspace#1915) ─────────────────────────────
+    // A press on the handle begins a drag from the selection, its pointer followed at the window by the rule every
+    // gesture is held to (east-ui-components' `followPointer`): the cells the pointer enters say the row it is over
+    // (`cell.enter`), and its own pointer's release fills the rows it was dragged over; its pointer taken back, a mouse
+    // let go where the window could not hear it, or the window losing the page, fill nothing. A drag the grid goes in the
+    // middle of stops with it, and so does one a new press on the handle lets go of.
+    const fillStop = useRef<(() => void) | undefined>(undefined);
+    useEffect(() => () => fillStop.current?.(), []);
+    const onFillHandleDown = useCallback((e: ReactPointerEvent<HTMLElement>) => {
+        if (e.button !== 0) return;
+        // No text is picked up on the way, and no cell under the handle hears the press: it is the handle's.
+        e.preventDefault();
+        e.stopPropagation();
+        fillStop.current?.();
+        ringGesture();
+        dispatch({ t: "fill.start" });
+        const end = (commit: boolean) => {
+            fillStop.current = undefined;
+            dispatch({ t: "fill.end", commit });
+        };
+        fillStop.current = followPointer(e, { up: () => end(true), cancel: () => end(false) });
+    }, [dispatch, ringGesture]);
     const onTake = useCallback((key: string) => dispatch({ t: "fill.take", key }), [dispatch]);
     const onFillRow = useCallback(() => dispatch({ t: "fill.row" }), [dispatch]);
     const onProposalPick = useCallback((i: number) => dispatch({ t: "proposal.pick", i }), [dispatch]);
@@ -196,6 +225,9 @@ export function useSheetInput(sheetDecode: SheetDecode, sheetSession: SheetSessi
     // them — never reaches a shortcut of the page around it.
     const onKeyDown = useCallback((e: KeyboardEvent<HTMLDivElement>) => {
         if (store.ui.edit !== null) return;
+        // While the fill handle is dragged no key but Esc acts (east-workspace#1915): the history's keys among them wait for
+        // its end, which they would move the rows under.
+        if (uiRef.current.fill !== null && e.key !== "Escape") return;
         if (e.altKey && e.key === "Insert") {
             takeKey(e); ringGesture(); onInsert("row", store.ui.sel.r, e.shiftKey ? "before" : "after"); return;
         }
@@ -236,13 +268,17 @@ export function useSheetInput(sheetDecode: SheetDecode, sheetSession: SheetSessi
         // else the rail's box. Where it holds neither — Search Records left out (#1889), and no box in the row — they are
         // the browser's: its own find.
         const toSearch = meta && (e.key === "/" || e.key === "f") && searchesIn(toolbarRef.current);
-        if (!handled.includes(e.key) && !printable && !toSearch) return;
+        // ⌘D fills the range down from its first row, or one row from the row above (east-workspace#1915).
+        const fillsDown = meta && !e.altKey && !e.shiftKey && (e.key === "d" || e.key === "D");
+        if (!handled.includes(e.key) && !printable && !toSearch && !fillsDown) return;
         // A Tab the sheet has no use for — the ring on the row's last column
         // (⇧: its first), nothing pending — is the browser's (#860): focus
-        // leaves the grid, which is never a keyboard trap. The reducer is
-        // pure, so asking it is free.
-        if (e.key === "Tab") {
-            const probe = sheetReducer(uiRef.current, { t: "key", key: "Tab", shift: e.shiftKey, meta, alt: e.altKey }, ctxRef.current);
+        // leaves the grid, which is never a keyboard trap. So is a ⌘D that
+        // fills nothing and says nothing: with no ring placed, over bands
+        // alone, on the first row, with none above it, or on a sheet that
+        // takes no edits. The reducer is pure, so asking it is free.
+        if (e.key === "Tab" || fillsDown) {
+            const probe = sheetReducer(uiRef.current, { t: "key", key: e.key, shift: e.shiftKey, meta, alt: e.altKey }, ctxRef.current);
             if (probe.state === uiRef.current && probe.effects.length === 0) return;
         }
         takeKey(e);
@@ -273,7 +309,7 @@ export function useSheetInput(sheetDecode: SheetDecode, sheetSession: SheetSessi
         dispatch({ t: "clipboard.paste", text });
     }, [dispatch, store.ui.edit]);
     return {
-        actionApi, onCellDouble, onCellDown, onCellEnter, onCopy, onFillRow, onGridLeave, onKeyDown, onPaste,
+        actionApi, onCellDouble, onCellDown, onCellEnter, onCopy, onFillHandleDown, onFillRow, onGridLeave, onKeyDown, onPaste,
         onProposalAccept, onProposalPick, onProposalReject, onRowPick, onTake, ringGesture,
     };
 }

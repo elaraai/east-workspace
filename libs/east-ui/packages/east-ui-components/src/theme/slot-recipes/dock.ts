@@ -23,9 +23,15 @@
  * ellipsis. Collapsed, the rail: a bar holding the expand control, then the
  * icon tile, the count, any mark, the label and the detail, read down the rail — the
  * tile and the count in the brand while the pane is active, as the
- * inspector's are while a tile is selected. The recipe carries
- * the static chrome; the size along the collapse axis and the animated
- * transition are data-driven and set inline by the renderer.
+ * inspector's are while a tile is selected. While its host's placeholder
+ * stands in for its bodies (`data-dock-settling`, a hand test, 8 Dec 2026)
+ * the open body has no height and is laid out not at all
+ * (`content-visibility: hidden`): what it holds keeps its layout, and hears
+ * no width move until it shows again. A body that holds a head's band that
+ * pins (`PinnedBand`) keeps what comes into view clear of it, by a scroll
+ * padding of the band's cover. The recipe carries the static chrome;
+ * the size along the collapse axis and the animated transition are
+ * data-driven and set inline by the renderer.
  *
  * @packageDocumentation
  */
@@ -33,6 +39,7 @@
 import { defineSlotRecipe } from "@chakra-ui/react";
 import { coarseHitArea } from "../../style/hit-area.js";
 import { oneLineBox } from "../one-line-box.js";
+import { PINNED_BAND_COVER } from "./pinnedBand.js";
 
 /** The control: a 28px square. */
 const CONTROL = "28px";
@@ -210,6 +217,9 @@ export const dockSlotRecipe = defineSlotRecipe({
             _focusVisible: { outline: "none", boxShadow: "focus" },
             /* Ending its open row, it stands at the row's end whatever the row holds before it. */
             "[data-dock-control=end] > [data-dock-row] > &": { marginLeft: "auto" },
+            /* Beside the step to the whole body (`data-dock-widen`, a hand test, 8 Dec 2026): 4px from it, the row's gap less 16. */
+            "[data-dock-row] > & + &": { marginLeft: "-16px" },
+            "[data-dock-control=end] > [data-dock-row] > & + &": { marginLeft: "-16px" },
             /* Touch hit target (#350). */
             ...coarseHitArea({ position: true }),
             /* A phone's drawer (`BuilderFrame`): its collapse a 44px square, as the strip's tabs are. */
@@ -223,6 +233,13 @@ export const dockSlotRecipe = defineSlotRecipe({
             display: "flex",
             flexDirection: "column",
             "&[hidden]": { display: "none" },
+            /* Holding a head's band that pins (`PinnedBand`): what comes into view — a field Tab or a form brings there —
+             * stops clear of it, its cover the body's scroll padding; and what the body holds is a stacking context of its
+             * own, so the band stands over the form and under nothing outside the body. */
+            "&:has([data-pinned-band])": { scrollPaddingTop: PINNED_BAND_COVER, isolation: "isolate" },
+            /* Under its host's placeholder while the pane's geometry moves: no height, and not laid out at all — what it
+             * holds hears no width move until it shows. */
+            "&[data-dock-settling]": { contentVisibility: "hidden", flex: "none", height: "0", overflow: "hidden" },
         },
         /* The rail's head: the expand control, alone on its bar, where the open row's collapse control stands — atop a
          * sidebar's rail, at the middle of the rail's width (a pixel less inside a panel's border); at the end of a tray's

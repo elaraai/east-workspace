@@ -4,8 +4,8 @@
  */
 
 /**
- * The Sheet's decoded value as the parts read it: the columns the grid draws — those the viewer hides left out, a phone's
- * pinned one first — the registers, the group declaration, the pitches and the gutter, the tracks, the app's callbacks and
+ * The Sheet's decoded value as the parts read it: the columns the grid draws — those the viewer hides left out, those a
+ * host folds away behind their stand-in, a phone's pinned one first, those a host holds at its two ends drawn there — the registers, the group declaration, the pitches and the gutter, the tracks, the app's callbacks and
  * its new keys, the narrowing and the views, the copilot's declaration and the row source.
  *
  * @packageDocumentation
@@ -17,7 +17,7 @@ import { Sheet } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined, randomKeys, useCoarsePointer, useSlicesReactivity, useDataStable, type KnownKeys } from "@elaraai/east-ui-components";
 import { useDensityHeights, devicePixels, type RowsViewport, windowedSourceOf } from "@elaraai/east-ui-components/internal";
 import { recordSliceChoicesOf, type RecordSliceBindType, type RecordSliceStateType } from "@elaraai/east-ui/internal";
-import { DEFAULT_BLANKS, DEFAULT_GUTTER_PX, TITLE_KEY, cellWritable, densityOf, groupBandPx, indexColumns, indexGroup, indexRegisters, parseWidth } from "./model.js";
+import { DEFAULT_BLANKS, DEFAULT_GUTTER_PX, TITLE_KEY, cellWritable, densityOf, foldColumns, groupBandPx, indexColumns, indexGroup, indexRegisters, parseWidth } from "./model.js";
 import { keyOrderOf } from "./key-order.js";
 import { narrowingOf, sheetViewsEqual } from "./view-state.js";
 import { givenKeys } from "../shared/given-keys.js";
@@ -28,6 +28,7 @@ import { useSheetWords } from "./words.js";
 import { SuggestMemo, type FillColumn } from "./suggest.js";
 import { InFlight } from "./suggest-async.js";
 import { NUMBER_PX, gutterFolds, gutterWidths } from "./gutter.js";
+import { NO_HOLDS, heldLayout, heldOrder, holdsInForce, sameHolds, type SheetHeldLayout } from "./held.js";
 import type { SheetPagerColumn } from "./Pager.js";
 import type { SheetNarrowing, SheetNounValue, SheetProposerValue, SheetRowValue, SheetSavedView, SheetDriverValue, SheetPagedSourceValue, SheetRootValue, SheetSelectionValue } from "./values.js";
 import type { SheetHost, SheetHostLayout } from "./parts.js";
@@ -119,14 +120,27 @@ export function useSheetDecode(value: SheetRootValue, host: SheetHost) {
     // when it would hide them all.
     const allColumns = useMemo(() => indexColumns(value.columns), [value.columns]);
     const hidden = host.hidden;
+    // A host's folds (east-workspace#1844 A7): each one's columns behind one stand-in, where the first of them stood.
+    const folds = host.folds;
+    // A host's own chips on the rail, after the slices' — the Record's hidden columns (east-workspace#1844 A6-9) — and
+    // how it shows again a column it hides, for Go to (A6-14).
+    const railExtras = host.railExtras;
+    const showColumns = host.showColumns;
+    // How it shows another day, for Go to on a conflict that stands at one, and how it names a column where a conflict's
+    // card names its place among the cells from data (east-workspace#1915, B3).
+    const showDay = host.showDay;
+    const columnWords = host.columnWords;
     // A host draws the grid (#1531): its rows at its pitch, its lead before the columns, no gutter.
     const hostGrid = host.grid;
     // Whether the toolbar holds Search Records, its author's word (#1889): on unless the host says it is left out.
     const searchRecords = host.searchRecords ?? true;
     // The frame's width: inside it (`clientWidth`), the view a sub row's well
     // keeps its content to; its box (`offsetWidth`, which no scrollbar of its
-    // own changes), what decides whether the gutter folds (#1215).
+    // own changes), what decides whether the gutter folds (#1215). And the view's width as last measured while the
+    // grid was seen — not covered by a pane taken to the frame's whole body (`FrameMainCovered`), under which main is
+    // inert and may be squeezed to any width: what a host's holds are read at. A grid never measured uncovered has none.
     const [viewPx, setViewPx] = useState<number | undefined>(undefined);
+    const [seenPx, setSeenPx] = useState<number | undefined>(undefined);
     const [framePx, setFramePx] = useState<number | undefined>(undefined);
     // A phone's frame (`Mobile Sheet Spec.md`): 560 wide or less — a frame not laid out yet (0 wide) is none. The
     // columns are a window the pager pages (SH1), no gutter (R5) — and a host's grid no lead (#1536); the column the
@@ -137,14 +151,39 @@ export function useSheetDecode(value: SheetRootValue, host: SheetHost) {
     const phoneFrame = framePx !== undefined && framePx > 0 && (host.phone ?? framePx <= 560);
     const narrow = useMemo(() => getSomeorUndefined(value.narrow), [value.narrow]);
     const pinKey = narrow === undefined ? undefined : getSomeorUndefined(narrow.pin);
-    const columns = useMemo(() => {
+    // The columns in the grid's own order: as they stand before any hold moves one to an end.
+    const standing = useMemo(() => {
         const shown = hidden === undefined || hidden.size === 0 ? value.columns : value.columns.filter((c) => !hidden.has(c.key));
-        const drawn = shown.length === 0 ? value.columns : shown;
+        const kept = shown.length === 0 ? value.columns : shown;
+        // Folded after hidden: a stand-in stands for the columns the grid would draw, and a pinned column folded away is
+        // pinned no more.
+        const folded = foldColumns(kept, folds, allColumns);
+        const drawn = folded?.columns ?? kept;
         const pinAt = !phoneFrame || pinKey === undefined ? -1 : drawn.findIndex((c) => stringEqual(c.key, pinKey));
         // The pinned column first, the others in their order beside it.
-        if (pinAt > 0) return indexColumns([drawn[pinAt]!, ...drawn.slice(0, pinAt), ...drawn.slice(pinAt + 1)]);
-        return drawn.length === value.columns.length ? allColumns : indexColumns(drawn);
-    }, [allColumns, value.columns, hidden, phoneFrame, pinKey]);
+        const raw = pinAt > 0 ? [drawn[pinAt]!, ...drawn.slice(0, pinAt), ...drawn.slice(pinAt + 1)] : drawn;
+        const index = pinAt <= 0 && folded === undefined && drawn.length === value.columns.length ? allColumns : indexColumns(raw, folded?.stands);
+        return { index, raw, stands: folded?.stands };
+    }, [allColumns, value.columns, hidden, folds, phoneFrame, pinKey]);
+    // A host's holds (east-workspace#1915): which of the columns it asks its grid to hold at its two ends are in force
+    // at this width — none on a grid that fits its frame, on a phone's, whose pinned column is its one hold, or before
+    // the frame is laid out — and which wait for a wider one. Read off the columns' declared widths, which a hold does
+    // not change, and kept one object while the same columns hold and wait, so a frame resized redraws no row for it.
+    // Read at the width the grid was last seen at: while a pane taken to the frame's whole body covers main, nobody sees
+    // the grid, and its holds neither come into force nor wait for the width it is squeezed to there — one never seen
+    // reads as not laid out yet.
+    const leadPx = phoneFrame || hostGrid === undefined ? 0 : hostGrid.leadPx;
+    const heldAsked = phoneFrame || hostGrid === undefined ? undefined : host.held;
+    const holdsNow = useMemo(() => holdsInForce(heldAsked, standing.index.list, seenPx ?? 0, leadPx), [heldAsked, standing, seenPx, leadPx]);
+    const holdsKept = useRef(NO_HOLDS);
+    if (!sameHolds(holdsKept.current, holdsNow)) holdsKept.current = holdsNow;
+    const holds = holdsKept.current;
+    // The columns as drawn: those held at the start, those that scroll, those held at the end, each run in the grid's
+    // order — so the ring, a range, a paste and a fill run across them as they stand on screen.
+    const columns = useMemo(() => {
+        const ordered = heldOrder(standing.raw, (c) => c.key, holds);
+        return ordered.every((c, i) => Object.is(c, standing.raw[i])) ? standing.index : indexColumns(ordered, standing.stands);
+    }, [standing, holds]);
     // Whether a phone's frame pins a column: the one `narrow.pin` names, led into first place above.
     const pinned = phoneFrame && pinKey !== undefined && columns.list[0] !== undefined && stringEqual(columns.list[0].key, pinKey);
     const pinPx = pinned ? PHONE_PIN_PX : 0;
@@ -222,7 +261,8 @@ export function useSheetDecode(value: SheetRootValue, host: SheetHost) {
     // The columns a phone's pager pages: every one but a pinned one; and what it pages, the Row column before them while it shows.
     const pagedColumns = useMemo(() => (pinned ? columns.list.slice(1) : columns.list), [columns, pinned]);
     const pagerColumns = useMemo((): readonly SheetPagerColumn[] => {
-        const each = pagedColumns.map((c): SheetPagerColumn => ({ key: c.key, header: c.header, kind: words.m.columnKind({ kind: c.kind }) }));
+        // A stand-in is what its host says it is (east-workspace#1844 A7), never a kind of column.
+        const each = pagedColumns.map((c): SheetPagerColumn => ({ key: c.key, header: c.header, kind: c.fold?.kind ?? words.m.columnKind({ kind: c.kind }) }));
         return rowNumbers ? [{ key: ROW_COLUMN, header: words.m.pagerRow(), kind: words.m.pagerRowKind() }, ...each] : each;
     }, [pagedColumns, rowNumbers, words.m]);
     // A phone's window (SH1.4): the frame's width less any pinned column, shared by the columns in view — as many as
@@ -254,7 +294,11 @@ export function useSheetDecode(value: SheetRootValue, host: SheetHost) {
     }, [gutterPx, columns, phoneFrame, slotPx, pinned, rowNumbers, hostGrid]);
     // How a host's rows and header are laid out (#1536): its lead's track, a phone's frame and its pinned column — one
     // object while they hold, so no row's memo sees it change.
-    const hostLayout = useMemo((): SheetHostLayout => ({ lead: gutterPx > 0, phone: phoneFrame, pinPx }), [gutterPx, phoneFrame, pinPx]);
+    // Where the held columns stand (east-workspace#1915): how many at each end of the columns as drawn, and where each
+    // sticks — off the tracks' declared widths, which they are at whenever the grid is wider than its frame.
+    const heldAt = useMemo((): SheetHeldLayout | undefined => (holds.start.length === 0 && holds.end.length === 0 ? undefined
+        : heldLayout(columns.list.map((c) => c.width), holds.start.length, holds.end.length, gutterPx)), [holds, columns, gutterPx]);
+    const hostLayout = useMemo((): SheetHostLayout => ({ lead: gutterPx > 0, phone: phoneFrame, pinPx, held: heldAt }), [gutterPx, phoneFrame, pinPx, heldAt]);
     const minWidth = phoneFrame ? pinPx + slotPx * pagerColumns.length : gutterPx + columns.list.reduce((n, c) => n + c.width, 0);
     // The window as it stands, for a pick of the phone's Library (SH11).
     const pagerRef = useRef({ list: pagerColumns, slot: slotPx, inView: phoneColumns });
@@ -348,11 +392,11 @@ export function useSheetDecode(value: SheetRootValue, host: SheetHost) {
         proposers, rowsPart, rowsWhere, selection, views, viewsRef,
     };
     return {
-        activeView, ahead, allColumns, bandPx, blanks, canInsertGroups, canInsertRows, columns, copilotOn, declaredNoun,
-        driverColumn, fillColumns, folded, framePx, gridId, gridTemplate, group, gutterPx, hostGrid, hostLayout,
+        activeView, ahead, allColumns, bandPx, blanks, canInsertGroups, canInsertRows, columnWords, columns, copilotOn, declaredNoun,
+        driverColumn, fillColumns, folded, framePx, gridId, gridTemplate, group, gutterPx, holds, hostGrid, hostLayout,
         inflight, keyOrder, keyed, lensWanted, loose, makeKey, minWidth, noun, numberPx, pagedColumns,
-        pagerColumns, pagerRef, phoneColumns, phoneFrame, pinPx, pinned, readOnly, recordRows, registers, rowNumbers,
-        rowPx, searchRecords, setFramePx, setNumberPx, setRowNumbers, setViewPx, setViewport, setViewsState, size, slotPx, subRowPx,
+        pagerColumns, pagerRef, phoneColumns, phoneFrame, pinPx, pinned, railExtras, readOnly, recordRows, registers, rowNumbers,
+        rowPx, searchRecords, setFramePx, setNumberPx, setRowNumbers, setSeenPx, setViewPx, setViewport, setViewsState, showColumns, showDay, size, slotPx, subRowPx,
         suggestMemo, titleMeta, today, triggers, viewPx, viewport, words, ...named,
     };
 }

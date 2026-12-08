@@ -21,6 +21,8 @@ import { leaf, type JsxTag } from "../combinators.js";
  * step index of the now-line (steps before it read as measured, the rest as
  * predicted); `scale` picks the colour encoding, `future` how predicted steps
  * read, and `axis` supplies optional per-step labels ({@link TraceOptions}).
+ * A value that is no finite number — `NaN`, a reading not taken — draws an
+ * empty step in its place, with no figure and no fill.
  *
  * @example
  * ```tsx

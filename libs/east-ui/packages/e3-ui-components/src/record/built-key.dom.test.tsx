@@ -208,7 +208,7 @@ describe("a record whose rows' keys are built from them", () => {
         await type(first.container, "R-2", "code", "R-5");
         expect(ids(first.container)).toEqual(["OLD", "R-1", "R-5"]);
         expect([cellOf(first.container, "R-5", "code")!.hasAttribute("data-dirty"), cellOf(first.container, "R-5", "bay")!.hasAttribute("data-dirty")]).toEqual([true, false]);
-        const chip = () => slot(first.container, "end")?.querySelector<HTMLElement>('[role="tabpanel"]:not([hidden]) [data-record-details="row"] [data-inspector-id] + * > [data-state]');
+        const chip = () => slot(first.container, "end")?.querySelector<HTMLElement>('[role="tabpanel"]:not([hidden]) [data-record-details="row"] [data-inspector-marks] > [data-state]');
         await waitFor(() => expect(chip()?.getAttribute("data-state")).toBe("pending"));
         // Opened again in this tab, the move kept and no rack selected.
         reloadPage();

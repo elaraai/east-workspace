@@ -30,6 +30,13 @@
  *   beside the words `aria-hidden` and ticking, so the line is announced once
  *   — and, after Stop, `note` — `Stopped · nothing changed`, its dot still.
  *   Both show at once, whatever the reveal says: a run is not a read.
+ * - **Drafts at dates the builder is not showing** (east-workspace#1844)
+ *   take the same slot: `drafts` — `3 unsaved at Sat, Dec 12, 2026, not
+ *   shown`, the brand's dot still — at once, as a note does.
+ * - **A line's action**: a line may offer one thing to do about what it says
+ *   (`action`), a link at its end as a failure's Retry is — `Go to Dec 12` —
+ *   its words in the full form and beside the dot alone, its short words
+ *   (`Go to`) in the short form, and heard by its full words in every form.
  * - **Its styles** are made as its rail is drawn, each part's, ahead of the
  *   read that first shows it (`useSlotClass`, #1594): a rule first added to
  *   the page's styles as a line shows has the page's styles worked out again
@@ -69,37 +76,68 @@ type Styles = Record<string, SystemStyleObject>;
  */
 export type LoadingLineText = string | readonly (string | { readonly strong: string })[];
 
-/** What the footer's line says: a read in flight, or one that failed; a run of the app's optimiser out, or stopped (#1409). */
+/**
+ * What a line offers to do about what it says (east-workspace#1844): a link at its end, the footer's link, as a failure's
+ * Retry is.
+ */
+export interface LoadingLineAction {
+    /** Its words in the full form and beside the dot alone, and what it is heard by in every form: `Go to Dec 12`. */
+    readonly label: string;
+    /** Its words in the short form, after the short words that say the rest: `Go to`. Its label where left out. */
+    readonly short?: string | undefined;
+    /** Takes it. */
+    readonly onAction: () => void;
+}
+
+/**
+ * What the footer's line says: a read in flight, or one that failed; a run of the app's optimiser out, or stopped
+ * (#1409); drafts at dates the builder is not showing (east-workspace#1844).
+ */
 export type LoadingLineValue =
     | {
         readonly kind: "loading";
         /** Its full text: `Loading work orders 8,301–8,500`, the range strong. */
         readonly text: LoadingLineText;
         /** Its short form: the shared `Loading…`, or `Filtering…` for a narrowing. */
-        readonly short: string;
+        readonly short: LoadingLineText;
+        /** What it offers to do, a link at its end; none where left out. */
+        readonly action?: LoadingLineAction | undefined;
     }
     | {
         readonly kind: "busy";
         /** Its full text: `Optimising W11`, the period strong — announced once. */
         readonly text: LoadingLineText;
         /** Its short form: `Optimising…`. */
-        readonly short: string;
+        readonly short: LoadingLineText;
         /** What ticks beside the words in the full form, unheard: the seconds, `7 s`, padded so the line never shifts. */
         readonly aside?: string | undefined;
+        /** What it offers to do, a link at its end; none where left out. */
+        readonly action?: LoadingLineAction | undefined;
     }
     | {
         readonly kind: "note";
         /** Its full text: `Stopped · nothing changed`. */
         readonly text: LoadingLineText;
         /** Its short form: `Stopped`. */
-        readonly short: string;
+        readonly short: LoadingLineText;
+        /** What it offers to do, a link at its end; none where left out. */
+        readonly action?: LoadingLineAction | undefined;
+    }
+    | {
+        readonly kind: "drafts";
+        /** Its full text: `3 unsaved at Sat, Dec 12, 2026, not shown`, the count strong. */
+        readonly text: LoadingLineText;
+        /** Its short form: `3 unsaved at Dec 12`, the count strong. */
+        readonly short: LoadingLineText;
+        /** What it offers to do — `Go to Dec 12`, which shows them — a link at its end; none where left out. */
+        readonly action?: LoadingLineAction | undefined;
     }
     | {
         readonly kind: "failed";
         /** Its full text: `Couldn't read work orders 8,301–8,500`. */
         readonly text: LoadingLineText;
         /** Its short form, before its Retry: the shared `Couldn't read`. */
-        readonly short: string;
+        readonly short: LoadingLineText;
         /** Why it failed, when known: the line's title, and heard with its words — never drawn, so the line stays one line (the failed run's own line draws it in place, CL11). */
         readonly reason?: string | undefined;
         /** Asks again. */
@@ -134,18 +172,35 @@ function asideOf(value: LoadingLineValue): string | undefined {
     return value.kind === "busy" ? value.aside : undefined;
 }
 
+/** The link at a line's end: its words in each form, what a press does, and whether it is a failure's Retry. */
+interface LineLink {
+    readonly label: string;
+    readonly short: string;
+    readonly press: () => void;
+    readonly retry: boolean;
+}
+
+/** The link at a line's end: a failed read's Retry, or the action a line offers; none where it offers none. */
+function linkOf(value: LoadingLineValue): LineLink | undefined {
+    if (value.kind === "failed") {
+        const label = value.retry ?? loadingMessages.retry();
+        return { label, short: label, press: value.onRetry, retry: true };
+    }
+    const action = value.action;
+    return action === undefined ? undefined : { label: action.label, short: action.short ?? action.label, press: action.onAction, retry: false };
+}
+
 /** The parts of one form of the line, as the measure lays them out unseen. */
-function Form({ form, value, styles, retry }: { form: LoadingLineForm; value: LoadingLineValue; styles: Styles; retry: string }) {
-    const failed = value.kind === "failed";
+function Form({ form, value, styles, link }: { form: LoadingLineForm; value: LoadingLineValue; styles: Styles; link: LineLink | undefined }) {
     const aside = asideOf(value);
     return (
         <Box as="span" css={styles.form} data-form={form}>
             <Box as="span" css={styles.dot} />
             {form === "full" && <span><Words text={value.text} styles={styles} /></span>}
             {form === "full" && aside !== undefined && <Box as="span" css={styles.aside}><Box as="span" css={styles.sep}>·</Box>{aside}</Box>}
-            {form === "short" && <span>{value.short}</span>}
-            {failed && form !== "dot" && <Box as="span" css={styles.sep}>·</Box>}
-            {failed && <Box as="span" css={styles.retry}>{retry}</Box>}
+            {form === "short" && <span><Words text={value.short} styles={styles} /></span>}
+            {link !== undefined && form !== "dot" && <Box as="span" css={styles.sep}>·</Box>}
+            {link !== undefined && <Box as="span" css={styles.link}>{form === "short" ? link.short : link.label}</Box>}
         </Box>
     );
 }
@@ -168,13 +223,15 @@ export function LoadingLine({ value, shown, form }: LoadingLineProps) {
     const held = kept?.kind === "loading" ? kept : undefined;
     const now = value !== undefined && value.kind !== "loading" ? value : shown ? value ?? held : undefined;
     if (now !== kept) setKept(now);
-    const retry = now?.kind === "failed" ? now.retry ?? loadingMessages.retry() : loadingMessages.retry();
     if (now === undefined) {
         return <Box as="span" css={styles.root} data-footer-line="" data-idle="" role="status" aria-live="polite" />;
     }
     const failed = now.kind === "failed";
     const reason = failed ? now.reason : undefined;
     const aside = asideOf(now);
+    const link = linkOf(now);
+    // The link's words in this form: its short words in the short form, heard by its full words, which say what it does.
+    const linkWords = link === undefined ? undefined : form === "short" ? link.short : link.label;
     return (
         <Box as="span" css={styles.root} data-footer-line="" data-form={form} data-failed={failed ? "" : undefined} role="status" aria-live="polite"
             data-loading-line={now.kind} title={reason}>
@@ -184,18 +241,19 @@ export function LoadingLine({ value, shown, form }: LoadingLineProps) {
             {aside !== undefined && (
                 <Box as="span" css={styles.aside} aria-hidden="true" data-line-aside=""><Box as="span" css={styles.sep}>·</Box>{aside}</Box>
             )}
-            <Box as="span" css={styles.short} aria-hidden="true" data-line-short="">{now.short}</Box>
-            {failed && <Box as="span" css={styles.sep} aria-hidden="true">·</Box>}
-            {failed && (
-                <chakra.button type="button" css={styles.retry} data-line-retry=""
-                    onClick={(event: MouseEvent) => { event.stopPropagation(); now.onRetry(); }}>
-                    {retry}
+            <Box as="span" css={styles.short} aria-hidden="true" data-line-short=""><Words text={now.short} styles={styles} /></Box>
+            {link !== undefined && <Box as="span" css={styles.sep} aria-hidden="true">·</Box>}
+            {link !== undefined && (
+                <chakra.button type="button" css={styles.link} data-line-link="" data-line-retry={link.retry ? "" : undefined}
+                    aria-label={linkWords === link.label ? undefined : link.label}
+                    onClick={(event: MouseEvent) => { event.stopPropagation(); link.press(); }}>
+                    {linkWords}
                 </chakra.button>
             )}
             <Box as="span" css={styles.measure} aria-hidden="true" data-line-measure="">
-                <Form form="full" value={now} styles={styles} retry={retry} />
-                <Form form="short" value={now} styles={styles} retry={retry} />
-                <Form form="dot" value={now} styles={styles} retry={retry} />
+                <Form form="full" value={now} styles={styles} link={link} />
+                <Form form="short" value={now} styles={styles} link={link} />
+                <Form form="dot" value={now} styles={styles} link={link} />
             </Box>
         </Box>
     );

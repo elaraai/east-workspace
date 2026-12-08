@@ -8,8 +8,14 @@
  * Sheet's inspector pane in the Sheet's place (`SheetInspectorHost`), over the
  * Sheet's reads and writes:
  *
- * - **one row** — its head: the eyebrow naming its row, its title, and a
- *   chip, New or how many of its fields its drafts change (IN2); its issues
+ * - **one row** — its head: the eyebrow naming its row, a chip, New or how
+ *   many of its fields its drafts change (IN2), and the steps to the row
+ *   before and after it, which move the ring a row as ↑ and ↓ do and keep the
+ *   keyboard on the step pressed (a hand test, 8 Dec 2026), on a band that
+ *   pins at the top of the pane's body as a compact bar, the title after the
+ *   eyebrow, while it has scrolled out of view; then its title under the band
+ *   (the designer's Details steps card) — the head the Sheet's Details draw
+ *   (`details-head.tsx`); its issues
  *   over its form, each field's label and message, the field each names washed
  *   in the form (IN3) and saying the issue's words under it (ruled 13 Nov
  *   2026); its fields in column order, each column group a section
@@ -38,16 +44,19 @@
  * and inputs touch-sized there already, and no field taking the keyboard
  * unasked — a tap gives it.
  *
+ * In an inspector taken to the frame's whole body (`data-pane-whole`, a hand
+ * test, 8 Dec 2026) the form's fields lie on a grid, as many to a row as its
+ * width holds, each column group's section a band across it, and the facts
+ * on the same grid (`pane-whole.ts`).
+ *
  * Styles are the `sheetInspector` recipe's, the form's `fieldForm`'s, and a
  * fact's value the `record` recipe's.
  *
  * @packageDocumentation
  */
 
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { Box, chakra, useRecipe, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faLock } from "@fortawesome/free-solid-svg-icons";
 import { defaultValue, equalFor, fromEastTypeValue, none, some, variant, type EastType } from "@elaraai/east";
 import { Field, type FieldSpecValue } from "@elaraai/east-ui/internal";
 import {
@@ -56,6 +65,7 @@ import {
 import { FrameDrawer, formatDatePattern } from "@elaraai/east-ui-components/internal";
 import { useSheetEntries, useSheetInspect, type SheetInspect, type SheetInspectPlace, type SheetInspectTarget } from "../sheet/index.js";
 import { issuesByField, targetBreachTone, targetIssues, useAuthorDetails, useTargetForm, whatOf, type FormValue, type SheetInspectorDetailsProps } from "../sheet/frame/inspector.js";
+import { DetailsHead, DetailsIssues, draftChip, type DetailsStepBy, type DetailsStepFocus, type DetailsSteps } from "../sheet/frame/details-head.js";
 import { indexColumns, indexRegisters, markOf, type SheetColumnIndex } from "../sheet/model.js";
 import type { SheetWords } from "../sheet/words.js";
 import { ageOf, useRecordTime } from "./clock.js";
@@ -139,6 +149,8 @@ export const RecordDetails = memo(function RecordDetails(props: SheetInspectorDe
     const inspect = useSheetInspect();
     const styles = useSlotRecipe({ key: "sheetInspector" })() as Styles;
     const { focus, focused } = useRecordInspector();
+    // Which step of the head took the keyboard last: each row's Details are drawn afresh, the step pressed given it there.
+    const stepFocus: DetailsStepFocus = useRef<DetailsStepBy | undefined>(undefined);
     const columns = useMemo(() => indexColumns(value.sheet.columns), [value.sheet.columns]);
     // A field asked for on a row the ring has left goes unanswered: it never takes the keyboard on that row's next visit.
     const at = selected.kind === "one" ? selected.place.r : undefined;
@@ -151,7 +163,7 @@ export const RecordDetails = memo(function RecordDetails(props: SheetInspectorDe
     if (form === undefined) return null;
     // Each row its own form: what was typed for one never lands on the next.
     return <RecordTargetDetails key={`${place.kind}\u001f${place.entry}\u001f${place.child ?? ""}`} {...props} styles={styles} inspect={inspect}
-        columns={columns} place={place} form={form} />;
+        columns={columns} place={place} form={form} stepFocus={stepFocus} />;
 });
 
 /** Props of {@link RecordTargetDetails}. */
@@ -161,6 +173,8 @@ interface RecordPlaceProps extends SheetInspectorDetailsProps {
     columns: SheetColumnIndex;
     place: SheetInspectPlace;
     form: FormValue;
+    /** Which step of the head took the keyboard last, held where the Details outlive the row they show. */
+    stepFocus: DetailsStepFocus;
 }
 
 /** One row: its target — its draft and what the record holds — read as Details shows it, and drawn. */
@@ -179,7 +193,7 @@ interface RecordFact {
 }
 
 /** One row's Details: its head, its issues, its fields, its facts and its gestures (IN2–IN7). */
-function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect, columns, form, target }: Omit<RecordPlaceProps, "place"> & { target: SheetInspectTarget }) {
+function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect, columns, form, target, stepFocus }: Omit<RecordPlaceProps, "place"> & { target: SheetInspectTarget }) {
     const { m } = words;
     const button = useRecipe({ key: "button" });
     const { styles: record, groups } = useRecordGrid();
@@ -338,50 +352,26 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
         if (ticks.has(target.entry)) ticks.toggle(target.entry);
         entries.remove([target.entry]);
     };
-    const chipCss = phone ? styles.phoneChip : styles.chip;
-    const chip: ReactNode = isNew ? <Box as="span" css={chipCss} data-state="new">{m.inspectorChip({ state: "new" })}</Box>
-        : target.presentation.pending
-            ? <Box as="span" css={chipCss} data-state="pending">{changed > 0 ? rm.detailsPending({ count: words.number(changed) }) : m.inspectorChip({ state: "pending" })}</Box>
-            : null;
+    const chip = draftChip(isNew, target.presentation.pending, words, changed > 0 ? rm.detailsPending({ count: words.number(changed) }) : undefined);
     const heading = title !== "" ? title : <Box as="span" css={record.absent}>{rm.absent()}</Box>;
     // Duplicate and Delete: a phone's touch-sized Default buttons, as the Sheet's phone Details draw theirs.
     const gesture = phone ? [button({ variant: "outline", size: "md" }), styles.phoneButton] : [button({ variant: "outline", size: "xs" })];
-    // A Record that takes edits keeps its chip's row while there is none (#1584): the first edit's chip moves nothing.
-    const writes = readOnly ? undefined : "";
+    // The steps to the row before and after it (a hand test, 8 Dec 2026), named as the eyebrow names the row (the
+    // designer's Details steps card): the ring moved a row, the keyboard kept on the step pressed.
+    const step = inspect.step;
+    const stepsTo = inspect.stepsTo;
+    const steps = useMemo((): DetailsSteps => ({
+        onStep: step,
+        can: stepsTo,
+        words: { previous: rm.detailsStep({ by: "previous" }), next: rm.detailsStep({ by: "next" }) },
+        focus: stepFocus,
+    }), [step, stepsTo, stepFocus]);
     return (
         <Box css={styles.root} data-sheet-inspector={target.kind} data-record-details="row" data-record-entry={target.entry} data-phone={phone ? "" : undefined}>
-            {phone ? (
-                <Box css={styles.phoneHead} data-writes={writes}>
-                    <Box as="span" css={styles.phoneEyebrow} data-inspector-what="">{whatOf(target, words, noun)}</Box>
-                    <Box as="span" css={styles.phoneName} data-inspector-id="">{heading}</Box>
-                    {chip}
-                    {target.owned && <Box as="span" css={styles.lock} data-inspector-lock=""><FontAwesomeIcon icon={faLock} aria-hidden />{m.inspectorOwned()}</Box>}
-                </Box>
-            ) : (
-                <Box css={styles.head}>
-                    <Box css={styles.eyebrow} data-inspector-what="">{whatOf(target, words, noun)}</Box>
-                    <Box css={styles.name} data-inspector-id="">{heading}</Box>
-                    <Box css={styles.marks} data-writes={writes}>
-                        {chip}
-                        {target.owned && (
-                            <Box as="span" css={styles.lock} role="img" aria-label={m.inspectorOwned()} title={m.inspectorOwned()} data-inspector-lock="">
-                                <FontAwesomeIcon icon={faLock} />
-                            </Box>
-                        )}
-                    </Box>
-                </Box>
-            )}
-            {issues.length > 0 && (
-                <Box css={styles.issues} data-inspector-issues="">
-                    <Box css={styles.sectionHead}>{m.inspectorSection({ section: "issues", n: issues.length, count: words.number(issues.length) })}</Box>
-                    {issues.map((issue) => (
-                        <Box key={issue.key} css={styles.issue}>
-                            {issue.field !== undefined && <Box as="span" css={styles.issueField}>{issue.field}</Box>}
-                            <Box as="span" css={styles.issueText} data-kind={issue.kind}>{issue.text}</Box>
-                        </Box>
-                    ))}
-                </Box>
-            )}
+            {/* A Record that takes edits keeps its chip's row while there is none (#1584): the first edit's chip moves nothing. */}
+            <DetailsHead styles={styles} phone={phone} what={whatOf(target, words, noun)} name={heading} chip={chip} owned={target.owned}
+                ownedWords={m.inspectorOwned()} writes={!readOnly} steps={steps} />
+            <DetailsIssues styles={styles} words={words} issues={issues} />
             <Box css={styles.fields} data-inspector-fields={own !== undefined ? "custom" : "form"}>
                 {target.value === undefined
                     ? <Box css={styles.emptyHint}>{m.inspectorReading()}</Box>

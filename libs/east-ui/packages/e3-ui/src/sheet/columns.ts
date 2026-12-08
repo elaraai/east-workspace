@@ -19,15 +19,17 @@
  * column per member of a register, or per field of a struct — given `each`
  * ({@link SheetFromDataInput}), and every one takes a `mark`: words on its
  * cells, or a lock. A Record draws both; a Sheet refuses them. The Record's
- * own kinds — a title, a person, a boolean, a toggle, a cycle, an age and an
- * audit — are `record-columns.ts`'s.
+ * own kinds — a title, a person, a boolean, a toggle, a cycle, an age, an
+ * audit and a button — are `record-columns.ts`'s.
  *
  * @packageDocumentation
  */
 
 import {
     type EastType,
+    type Expr,
     type ExprType,
+    type SubType,
     type SubtypeExprOrValue,
     type ArrayType,
     type AsyncFunctionType,
@@ -60,6 +62,7 @@ import type { SheetAnyActionConfig } from "./actions.js";
 import type {
     RecordAgeConfig,
     RecordAuditConfig,
+    RecordButtonConfig,
     RecordCycleConfig,
     RecordCycleStepsConfig,
     RecordPersonConfig,
@@ -200,7 +203,7 @@ export interface SheetColumnBaseConfig<R extends StructType, T extends EastType>
  * A column's `mark`: words drawn in its cell, or a lock the grid then won't
  * edit through — an East function over the row and the Record's day to an
  * optional `Record.Types.Mark`. A column from data takes its member's instead
- * ({@link SheetFromDataInput}).
+ * ({@link SheetFromDataInput}), which may take the row too.
  *
  * @remarks
  * The day is the Record's: the day its page sets (`day`), as the page gives
@@ -245,39 +248,122 @@ export type SheetMarkInput<R extends StructType> = SubtypeExprOrValue<FunctionTy
  * (`day`), as the page gives it, else the browser's local calendar date at
  * UTC midnight. A Record draws columns from data; a Sheet refuses them.
  *
+ * Each function may take the row too (east-workspace#1844): one that declares
+ * one more input after the day, of the row's type, is handed the row as a
+ * column's own `mark` is ({@link SheetMarkInput}) — the row as drafted — so a
+ * cell can follow another field of its row: a lock by the row's kind, a value
+ * counted from a date the row holds. Such a function runs only over a row
+ * that is whole. While a field the row needs is empty, or holds text no
+ * column reads, a `read` that takes the row shows nothing, a `mark` that
+ * takes it keeps what it last said, and a `write` that takes it writes
+ * nothing. A `write` is handed the row as the gesture's other cells leave it,
+ * its own field as the write is handed it. A function that declares no such
+ * input is called as it always was.
+ *
+ * Over a struct's fields a `mark` says which field it marks
+ * (east-workspace#1844): one that declares the struct field's name after the
+ * field — `(field, name, day)`, the name a String as `each` names it — is
+ * asked for each column apart, so a lock on one field leaves the others free.
+ * A `mark` of `(field, day)` answers once, and its answer is drawn on every
+ * column of the family.
+ *
+ * A column from data's `detail` may be its members' too
+ * ({@link SheetFromDataDetailInput}, east-workspace#1915): handed the field,
+ * the member and the day, it says each column's own words.
+ *
+ * A quantity column from data prints a unit beside each column's values
+ * ({@link SheetFromDataUnit}, east-workspace#1844): one for every column, a
+ * struct field's own, or the unit each register member carries.
+ *
  * @typeParam T - The kind's value: what one cell holds
  * @property each - A register's name — a column per member — or `{ field: "Header", … }`, a column per field of the struct the column reads
  * @property groups - With `each` over a register: the register whose members head the columns' groups, through each member's `parent`
- * @property read - How a cell reads the field: `(field, member, day) → value or Option<value>`, or `(field, day) → struct` over a struct's fields
- * @property write - How an edit writes the field: `(field, member, value, day) → field`, or `(field, struct, day) → field` — the field's new value
- * @property mark - Words on a cell, or a lock: `(field, member, day)`, or `(field, day)` over a struct's fields, to an optional `Record.Types.Mark`
+ * @property read - How a cell reads the field: `(field, member, day) → value or Option<value>`, or `(field, day) → struct` over a struct's fields — each with the row after the day, where it takes it
+ * @property write - How an edit writes the field: `(field, member, value, day) → field`, or `(field, struct, day) → field` — the field's new value — each with the row after the day, where it takes it
+ * @property mark - Words on a cell, or a lock: `(field, member, day)`; over a struct's fields `(field, day)`, one answer for every column, or `(field, name, day)`, each column's own by its struct field's name — to an optional `Record.Types.Mark`, each with the row after the day, where it takes it
  */
 export interface SheetFromDataInput<T extends EastType> {
     /** A register's name, or `{ field: "Header", … }` over the struct the column reads. */
     each: string | { readonly [field: string]: string };
     /** With `each` over a register: the register heading the columns' groups. */
     groups?: string;
-    /** How a cell reads the field — over a register, given the member's key at the register's key type. */
-    read?: SubtypeExprOrValue<FunctionType<[EastType, EastType, DateTimeType], T | OptionType<T>>> | SubtypeExprOrValue<FunctionType<[EastType, DateTimeType], StructType>>;
-    /** How an edit writes the field. */
-    write?: SubtypeExprOrValue<FunctionType<[EastType, EastType, T | OptionType<T>, DateTimeType], EastType>> | SubtypeExprOrValue<FunctionType<[EastType, StructType, DateTimeType], EastType>>;
-    /** Words on a cell, or a lock. */
-    mark?: SubtypeExprOrValue<FunctionType<[EastType, EastType, DateTimeType], OptionType<RecordMarkType>>> | SubtypeExprOrValue<FunctionType<[EastType, DateTimeType], OptionType<RecordMarkType>>>;
+    /** How a cell reads the field — over a register, given the member's key at the register's key type — and the row after the day, where it takes it. */
+    read?:
+        | SubtypeExprOrValue<FunctionType<[EastType, EastType, DateTimeType], T | OptionType<T>>>
+        | SubtypeExprOrValue<FunctionType<[EastType, EastType, DateTimeType, StructType], T | OptionType<T>>>
+        | SubtypeExprOrValue<FunctionType<[EastType, DateTimeType], StructType>>
+        | SubtypeExprOrValue<FunctionType<[EastType, DateTimeType, StructType], StructType>>;
+    /** How an edit writes the field — and the row after the day, where it takes it. */
+    write?:
+        | SubtypeExprOrValue<FunctionType<[EastType, EastType, T | OptionType<T>, DateTimeType], EastType>>
+        | SubtypeExprOrValue<FunctionType<[EastType, EastType, T | OptionType<T>, DateTimeType, StructType], EastType>>
+        | SubtypeExprOrValue<FunctionType<[EastType, StructType, DateTimeType], EastType>>
+        | SubtypeExprOrValue<FunctionType<[EastType, StructType, DateTimeType, StructType], EastType>>;
+    /** Words on a cell, or a lock — over a struct's fields for every column, or for the one whose field's name it is handed — and the row after the day, where it takes it. */
+    mark?:
+        | SubtypeExprOrValue<FunctionType<[EastType, EastType, DateTimeType], OptionType<RecordMarkType>>>
+        | SubtypeExprOrValue<FunctionType<[EastType, EastType, DateTimeType, StructType], OptionType<RecordMarkType>>>
+        | SubtypeExprOrValue<FunctionType<[EastType, DateTimeType], OptionType<RecordMarkType>>>
+        | SubtypeExprOrValue<FunctionType<[EastType, DateTimeType, StructType], OptionType<RecordMarkType>>>;
 }
+
+/**
+ * A column from data's `detail` handed its member (east-workspace#1915): an
+ * East function over the field, the member and the Record's day to the words
+ * that member's cell says beyond its value — on hover, and in the strip while
+ * the ring rests on it — as a `String` or an `Option<String>`; `""` or `none`
+ * says nothing.
+ *
+ * @remarks
+ * It is handed what the column's `read` is ({@link SheetFromDataInput}): over
+ * a register `(field, member, day)`, the member's key at the register's key
+ * type; over a struct's fields `(field, name, day)`, the struct field's name a
+ * String as `each` names it. One that declares one more input after the day,
+ * of the row's type, is handed the row as drafted (east-workspace#1844), and
+ * says nothing while the row is not whole. Each member's words are read at
+ * the Record's day beside its cell, over the row's entry or its draft, so they
+ * follow an edit before Save; where the column's `read` reads nothing, neither
+ * does its `detail`. A `detail` that throws over a row fails the row's read,
+ * as a `read` or a `mark` that throws does.
+ *
+ * A function of the row alone — `(row) => words` — is one detail for every
+ * column of the family, as it is for any column.
+ */
+export type SheetFromDataDetailInput =
+    | Expr<FunctionType<[EastType, EastType, DateTimeType], SubType<StringType | OptionType<StringType>>>>
+    | Expr<FunctionType<[EastType, EastType, DateTimeType, StructType], SubType<StringType | OptionType<StringType>>>>;
+
+/**
+ * A builder's `detail` as its column from data takes it, where the builder
+ * takes one: the function of the row it always took — one detail for every
+ * column of the family — or an East function handed each member
+ * ({@link SheetFromDataDetailInput}).
+ *
+ * @typeParam C - The builder's own config
+ */
+export type SheetFromDataDetail<C> = C extends { detail?: infer D }
+    ? "detail" extends keyof C
+        ? {
+            /** The cells' detail: over the row, one for every column of the family — or, an East function handed the field, the member and the day, each member's own. */
+            detail?: D | SheetFromDataDetailInput;
+        }
+        : unknown
+    : unknown;
 
 /**
  * A builder's config as a column from data: its own options, less those a
  * column from data does not take — `fill`, `options`, the row's `mark`, and
  * `header`, since a member's name heads each of its columns — and the options
  * that make it ({@link SheetFromDataInput}), with `field` where the column is
- * keyed by a name of its own.
+ * keyed by a name of its own. Its `detail` may be its members'
+ * ({@link SheetFromDataDetail}).
  *
  * @typeParam C - The builder's own config
  * @typeParam T - The kind's value: what one cell holds
  * @typeParam F - The field the column reads and writes, where it is keyed by a name of its own
  */
 export type SheetFromDataConfig<C, T extends EastType, F extends string | undefined> =
-    Omit<C, "fill" | "options" | "mark" | "header"> & SheetFromDataInput<T> & {
+    Omit<C, "fill" | "options" | "mark" | "header" | "detail"> & SheetFromDataInput<T> & SheetFromDataDetail<C> & {
         /** The field the column reads and writes, where the column is keyed by a name of its own. */
         field?: F;
     };
@@ -362,6 +448,33 @@ export interface SheetQuantityConfig<R extends StructType, D extends StructType>
     unit?: SubtypeExprOrValue<StringType>;
     /** A display format. */
     format?: SubtypeExprOrValue<TickFormatType>;
+}
+
+/**
+ * A quantity column from data's units by its struct's fields
+ * (east-workspace#1844): a unit for each field `each` names —
+ * `{ varnish: "L", foil: "m" }` — a field left out printing none.
+ */
+export type SheetFieldUnits = { readonly [field: string]: SubtypeExprOrValue<StringType> };
+
+/**
+ * The unit a quantity column from data prints beside each of its columns'
+ * values (east-workspace#1844).
+ *
+ * @remarks
+ * One unit — `unit: "kg"` — is every column's. Over a struct's fields a
+ * record gives each field its own, keyed as `each` is
+ * ({@link SheetFieldUnits}). Over a register, with none given, each column
+ * prints the unit its member carries — `unit` on `Record.register.members` —
+ * where the register's members carry one, and nothing for a member that
+ * carries none. A column's own unit stands over its members': a family of
+ * costs over the materials prints `$` whatever each material is measured in.
+ *
+ * @property unit - One unit for every column; over a struct's fields, a unit for each; left out over a register, each member's own
+ */
+export interface SheetFromDataUnit {
+    /** One unit for every column; over a struct's fields, a unit for each field; left out over a register, each member's own. */
+    unit?: SubtypeExprOrValue<StringType> | SheetFieldUnits;
 }
 
 /** Config for `Sheet.column.integer`. */
@@ -557,7 +670,9 @@ export type SheetAnyColumnConfig =
     & SheetColumnBaseConfig<StructType, EastType>
     & Partial<SheetValueConfig<StructType, EastType>>
     & Partial<SheetDateConfig<StructType>>
-    & Partial<SheetQuantityConfig<StructType, StructType>>
+    // A quantity's `unit` may be a column from data's, a unit for each field (`fieldUnits` tells it from one for every row).
+    & Partial<Omit<SheetQuantityConfig<StructType, StructType>, "unit">>
+    & SheetFromDataUnit
     & Partial<SheetSetConfig<StructType>>
     & Partial<SheetLinkConfig<StructType, StructType>>
     & Partial<SheetStampedConfig>
@@ -575,6 +690,8 @@ export type SheetAnyColumnConfig =
     & Partial<Omit<RecordTraceConfig<StructType>, "header" | "sub" | "width" | "detail" | "mark" | "scale">>
     & Partial<Pick<RecordSparklineConfig<StructType>, "type">>
     & Partial<Pick<RecordMeterConfig<StructType>, "max" | "tone">>
+    // A button's words, its icon, what it draws, its rules over the row and the app's function a press calls (east-workspace#1915).
+    & Partial<Omit<RecordButtonConfig<StructType>, "header" | "sub" | "width">>
     // A column from data's `mark` is the member's, read by the build as the function it is given.
     & Partial<Omit<SheetFromDataInput<EastType>, "mark">>
     & { field?: string };
@@ -633,10 +750,12 @@ export function date<R extends StructType>(rowType: R, config: object = {}): She
  * A quantity column — `Sheet.column.quantity(R, cfg)` on a sheet without a
  * driver, `Sheet.column.quantity(R, D, cfg)` when the unit is read off the
  * driver's row (`uom: d => d.uom`). Sits on a `Float` / `Option<Float>` field;
- * with `each` and one `unit` for every row, a column per member of a register
- * or per field of a struct ({@link SheetFromDataInput}).
+ * with `each`, a column per member of a register or per field of a struct
+ * ({@link SheetFromDataInput}), each printing its unit
+ * ({@link SheetFromDataUnit}): one for every column, a struct field's own, or
+ * the unit each register member carries.
  */
-export function quantity<R extends StructType, F extends SheetFieldKey<R> | undefined = undefined>(rowType: R, config: SheetFromDataConfig<Omit<SheetQuantityConfig<R, StructType>, "uom">, FloatType, F>): SheetFromDataColumn<R, F>;
+export function quantity<R extends StructType, F extends SheetFieldKey<R> | undefined = undefined>(rowType: R, config: SheetFromDataConfig<Omit<SheetQuantityConfig<R, StructType>, "uom" | "unit"> & SheetFromDataUnit, FloatType, F>): SheetFromDataColumn<R, F>;
 export function quantity<R extends StructType, D extends StructType>(rowType: R, driverType: D, config: SheetQuantityConfig<R, D> & SheetValueConfig<R, FloatType>): SheetColumn<R, EastType>;
 export function quantity<R extends StructType, D extends StructType>(rowType: R, driverType: D, config?: SheetQuantityConfig<R, D>): SheetColumn<R, FloatType | OptionType<FloatType>>;
 export function quantity<R extends StructType>(rowType: R, config: Omit<SheetQuantityConfig<R, StructType>, "uom"> & SheetValueConfig<R, FloatType>): SheetColumn<R, EastType>;

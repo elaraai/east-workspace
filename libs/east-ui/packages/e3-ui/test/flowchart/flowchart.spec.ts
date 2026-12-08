@@ -397,7 +397,7 @@ describe("<Flowchart>'s props: each kind by its prop, and every prop the flows t
 
     hostTest("a prop it doesn't take is refused, naming those it does — `id` among them, the Flowchart keeping its state apart by `name`", () => {
         refused(tag({ id: "depot" }), "Flowchart: `id` is not a prop of <Flowchart> — it takes states, transitions, lanes, decisions, slice, narrowed, library, inspector, " +
-            "vocabulary, readOnly, autosave, searchRecords, name, orientation, freshness, minimap, legend, onSelectState, onSelectLink, onSelectTrigger, onTracePath, canConnect, narrow");
+            "vocabulary, readOnly, autosave, searchRecords, toolbarItems, name, orientation, freshness, minimap, legend, onSelectState, onSelectLink, onSelectTrigger, onTracePath, canConnect, narrow");
         refused(tag({ name: "" }), "Flowchart: `name` keeps the Flowchart's state apart — a string, needed only when one surface holds two");
         refused(tag({ narrowed: "fade" }), "Flowchart: `narrowed` is \"hide\" (the default), which leaves what the narrowing leaves out off the canvas, or \"dim\", which draws it as context");
         refused(tag({ inspector: { state: true } }), "Flowchart: `inspector` is true or false — on unless false — and a kind's own Details is its kind's `inspector`: " +

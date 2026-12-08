@@ -239,11 +239,11 @@ export const SHEET_UNREAD_CELL = "$unread";
  * date column's `level` / `actual`, a column's `detail`. The `$` prefix keeps
  * it clear of every field name, as {@link SHEET_TITLE_CELL} is.
  *
- * @param rule - The rule (`"level"`, `"actual"`, `"detail"`; an action column's `"summary"`, `"name"`, `"title"`; an audit column's `"by"`, `"verb"`; a mark's `"mark"`, its words, and `"lock"`, whether it locks; a meter column's `"max"`, the row's max — or why the app's max or tone could not be read over it — and `"tone"`, its tone's case)
+ * @param rule - The rule (`"level"`, `"actual"`, `"detail"`; an action column's `"summary"`, `"name"`, `"title"`; an audit column's `"by"`, `"verb"`; a mark's `"mark"`, its words, and `"lock"`, whether it locks; a meter column's `"max"`, the row's max — or why the app's max or tone could not be read over it — and `"tone"`, its tone's case; a button column's `"tip"`, what its control does for the row, `"when"`, whether the row has one, and `"disabled"`, why it is off)
  * @param column - The column key
  * @returns The cell key (`"$level:start"`)
  */
-export function sheetRuleCell(rule: "level" | "actual" | "detail" | "summary" | "name" | "title" | "by" | "verb" | "mark" | "lock" | "max" | "tone", column: string): string {
+export function sheetRuleCell(rule: "level" | "actual" | "detail" | "summary" | "name" | "title" | "by" | "verb" | "mark" | "lock" | "max" | "tone" | "tip" | "when" | "disabled", column: string): string {
     return `$${rule}:${column}`;
 }
 
@@ -551,7 +551,8 @@ export type SheetReadyCheckType = typeof SheetReadyCheckType;
 
 /**
  * The WIRE readiness batch (#882) — every row check of one readiness
- * evaluation, over the rows they share.
+ * evaluation, over the rows they share; and every row an action column's gate
+ * is asked of at once ({@link SheetActionKindType}, east-workspace#1915).
  * @internal
  *
  * @remarks
@@ -796,8 +797,8 @@ export type SheetActionGateType = typeof SheetActionGateType;
  * @property next - The cases a row in this state may go to, in order; empty for a final state
  * @property take - How the case is asked for
  * @property valueType - The case's value type
- * @property initial - What a form opens with, over the wire context, encoded at the case's type
- * @property updates - What else taking the case writes: its value encoded, the wire context and the moment → the cells
+ * @property initial - What a form opens with, over the wire context and the day ({@link SheetActionKindType}), encoded at the case's type
+ * @property updates - What else taking the case writes: its value encoded, the wire context, the moment and the day → the cells
  */
 export const SheetActionCaseType = StructType({
     case:      StringType,
@@ -808,8 +809,8 @@ export const SheetActionCaseType = StructType({
     next:      ArrayType(StringType),
     take:      SheetActionTakeType,
     valueType: EastTypeType,
-    initial:   OptionType(FunctionType([SheetContextType], BlobType)),
-    updates:   OptionType(FunctionType([BlobType, SheetContextType, DateTimeType], SheetActionUpdatesType)),
+    initial:   OptionType(FunctionType([SheetContextType, DateTimeType], BlobType)),
+    updates:   OptionType(FunctionType([BlobType, SheetContextType, DateTimeType, DateTimeType], SheetActionUpdatesType)),
 });
 /** Type alias for {@link SheetActionCaseType}. */
 export type SheetActionCaseType = typeof SheetActionCaseType;
@@ -817,9 +818,21 @@ export type SheetActionCaseType = typeof SheetActionCaseType;
 /**
  * An action column's kind on the wire (#1474).
  *
+ * @remarks
+ * Its functions — the gate and each case's `initial` and `updates` — are handed the day after their other inputs
+ * (east-workspace#1915): the day the sheet reads its cells at, as `cellsAt` is — a Record's, the day its page sets,
+ * else the browser's local calendar date at UTC midnight — held while an edit is open as the cells' is. The author's
+ * functions read it as their context's `day`.
+ *
+ * The gate is asked of rows a batch at a time ({@link SheetReadyBatchType}): the rows a sheet draws, or the rows an
+ * action is taken on, over the rows they stand among, which cross the wire and are built once a batch, never once a
+ * row. Without `blocked`, a row's answer reads its own draft alone; with it, the rows are completed once, and each
+ * check's `blocked` reads them. A check whose `blocked` throws is blocked, its reason the error's message; the
+ * others answer as they would.
+ *
  * @property start - What a row with nothing taken may do (an `Option` field's)
  * @property cases - Every case, in the author's order
- * @property gate - Whether a row may act now, over the wire context: its draft complete, and not `blocked`
+ * @property gate - Whether each row of a batch may act now, at the day, its answers in the checks' order: its draft complete, and not `blocked`
  * @property summary - The rule cell holding a row's summary (S7)
  * @property name - The rule cell holding how menus, forms and the strip name the row; `none` names it by its number
  * @property title - The rule cell holding the row's words beside its name
@@ -827,7 +840,7 @@ export type SheetActionCaseType = typeof SheetActionCaseType;
 export const SheetActionKindType = StructType({
     start:   ArrayType(StringType),
     cases:   ArrayType(SheetActionCaseType),
-    gate:    FunctionType([SheetContextType], SheetActionGateType),
+    gate:    FunctionType([SheetReadyBatchType, DateTimeType], ArrayType(SheetActionGateType)),
     summary: StringType,
     name:    OptionType(StringType),
     title:   OptionType(StringType),
@@ -916,6 +929,48 @@ export type SheetAuditModeType = typeof SheetAuditModeType;
 export type SheetAuditModeLiteral = "date" | "blame";
 
 /**
+ * What a button column's control draws (east-workspace#1915): its label, its icon, or both.
+ *
+ * @property label - The label alone
+ * @property icon - The icon alone, the label its name and its tooltip
+ * @property both - The icon, then the label
+ */
+export const SheetButtonShowsType = VariantType({ label: NullType, icon: NullType, both: NullType });
+/** Type alias for {@link SheetButtonShowsType}. */
+export type SheetButtonShowsType = typeof SheetButtonShowsType;
+/** String-literal shorthand for {@link SheetButtonShowsType}. */
+export type SheetButtonShowsLiteral = "label" | "icon" | "both";
+
+/**
+ * A button column's kind on the wire (east-workspace#1915): one control in each row, which calls the app with the
+ * row's key and edits nothing.
+ *
+ * @remarks
+ * Its cell is `Null`: the column sits on no field of the row. What the app says of each row — what the control does,
+ * whether the row has one, and why it is off — are rule cells ({@link sheetRuleCell}), computed with the row's other
+ * cells as its window is read, over the row as stored, never a draft. A rule the app gave none of has no cell.
+ *
+ * @property label - The control's words; with an icon alone, its name and its tooltip
+ * @property icon - A Font Awesome solid icon's name; `none` without one
+ * @property shows - What the control draws: the label, the icon, or both
+ * @property tip - The rule cell holding what the control does for the row (a String; `Null` where the app's `tip` gave none); `none` where the column has no `tip`
+ * @property when - The rule cell holding whether the row has a control (a Boolean); `none` where the column has no `when`, and every row has one
+ * @property disabled - The rule cell holding why the row's control is off (a String), `Null` where it is on; `none` where the column has no `disabled`, and every control is on
+ * @property press - Calls the app's `onPress` with the row's key, read back from the row's id as the row click's is
+ */
+export const SheetButtonKindType = StructType({
+    label:    StringType,
+    icon:     OptionType(StringType),
+    shows:    SheetButtonShowsType,
+    tip:      OptionType(StringType),
+    when:     OptionType(StringType),
+    disabled: OptionType(StringType),
+    press:    FunctionType([StringType], NullType),
+});
+/** Type alias for {@link SheetButtonKindType}. */
+export type SheetButtonKindType = typeof SheetButtonKindType;
+
+/**
  * The column kind — what a column parses, displays and proposes (§3.2).
  *
  * @remarks
@@ -954,6 +1009,7 @@ export type SheetAuditModeLiteral = "date" | "blame";
  * @property trace - A row's series as one track of value-coloured steps (east-workspace#1728), drawn with east-ui's Trace: its `now`, its steps' labels (`axis`), its `scale` and its `future`, Trace's own, `domain` one scale for every row, and the words for a row with no series (`absent`); read only, a Record's
  * @property sparkline - A row's series as a line or an area across the cell (east-workspace#1729), drawn with east-ui's Sparkline: its `type`, Sparkline's own, `domain` one vertical scale for every row, and the words for a row with no series (`absent`); read only, a Record's
  * @property meter - A row's value against its max as a filled bar and its percent (east-workspace#1730), drawn with east-ui's Meter: `max` the cell holding the row's max, a Float — or, where the app's max or tone threw over the row, the error's message, a String — `tone` the one holding its tone's case (`none` without a tone, the bar the brand's) — each read at the day over the row's entry or its draft (`cellsAt`), so they follow the draft — and the words for a row with no value (`absent`); read only, a Record's
+ * @property button - One control in each row, its label, its icon or both, a press calling the app with the row's key (east-workspace#1915): on no field, its cell `Null`, the rule cells `tip`, `when` and `disabled` saying what it does, whether the row has one and why it is off ({@link SheetButtonKindType}); it edits nothing, a Record's
  */
 export const SheetColumnKindType = VariantType({
     text:      NullType,
@@ -1017,6 +1073,7 @@ export const SheetColumnKindType = VariantType({
         absent: OptionType(StringType),
     }),
     meter:     StructType({ max: StringType, tone: OptionType(StringType), absent: OptionType(StringType) }),
+    button:    SheetButtonKindType,
 });
 /** Type alias for {@link SheetColumnKindType}. */
 export type SheetColumnKindType = typeof SheetColumnKindType;
@@ -1025,7 +1082,7 @@ export type SheetColumnKindLiteral =
     | "text" | "date" | "quantity" | "integer" | "lookup" | "reference" | "enum"
     | "set" | "link" | "stamped" | "custom" | "action"
     | "title" | "person" | "boolean" | "toggle" | "cycle" | "age" | "audit"
-    | "trace" | "sparkline" | "meter";
+    | "trace" | "sparkline" | "meter" | "button";
 
 /**
  * The column from data and the member a wire column was made for, the field

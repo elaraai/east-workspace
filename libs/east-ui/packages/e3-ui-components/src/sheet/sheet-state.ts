@@ -20,9 +20,10 @@
  * Non-negotiable transition rules (unit-tested as a table in
  * `sheet-state.test.ts`):
  *
- * - **Esc ladder**, one rung per press: editor → chip selection → a selected
- *   proposal → the row fill (rows stay) → every suggestion → range → a dirty
- *   tab reverts → a clean tab returns to the sheet.
+ * - **Esc ladder**, one rung per press: the fill handle's drag → editor →
+ *   chip selection → a selected proposal → the row fill (rows stay) → every
+ *   suggestion → range → a dirty tab reverts → a clean tab returns to the
+ *   sheet.
  * - **The slice owns the query**: the reducer never stores it; a narrowing
  *   change returns the ring to the top; a tab switch is a `slice.write`
  *   effect; tabs never own rows.
@@ -60,29 +61,57 @@
  *   (never a stamped column — the component skips those); ⌫ on the armed
  *   fill or the selected proposal rejects it and remembers.
  * - **Cells that step in place (#1531)** — a Record's cycle, toggle and
- *   boolean: a press, Space or ⏎ takes the next state (⇧ the one before),
- *   ⌫ a cycle's first and a member's key sets it; none opens an editor — a
- *   cycle over no members neither. One no step reaches — an owned row's, a
- *   read-only one, a locked one, that cycle — takes a ⇧ press as any other
- *   cell does: the range stretches to it. A
+ *   boolean: a press on its value released on its cell, Space or ⏎ takes
+ *   the next state (⇧ the one before), ⌫ a cycle's first — or empties a
+ *   cell a clear empties (east-workspace#1844) — and a member's key sets
+ *   it; none opens an editor — a cycle over no members neither. A press
+ *   beside its value places the ring as on any cell, the fill handle on it,
+ *   and steps nothing; nor does a press dragged into another cell, which
+ *   stretches the range (east-workspace#1915). One no step reaches — an
+ *   owned row's, a read-only one, a locked one, that cycle — takes a ⇧ press
+ *   on its value as any other cell takes a ⇧ press: the range stretches to
+ *   it. A
  *   cell that edits out of place — a Record's title — opens through the host
  *   on a press, ⏎ or F2. A grid a host draws opens with no ring: a press
  *   places it, or the first move key, on the first row's first cell that
- *   edits in place.
+ *   edits in place. A cell that stands for columns folded away
+ *   (east-workspace#1844) takes the ring as any cell does, and a range runs
+ *   across it; ⏎, F2 or a double press opens it through the host, which
+ *   shows the columns, and the ring goes to the first of them.
  * - **A click on a row (east-workspace#1727)**: a press on a cell or on a
  *   row's number that did nothing but place the ring — the button's first
- *   press, no step of the cell, no ⇧ — is held until its release, and
+ *   press, no press on a value that steps, no ⇧ — is held until its release, and
  *   released where it was pressed — inside the box of the cell or the number
  *   it pressed, whatever the press drew over it — it reports a click
  *   (`emit.rowClick`). A drag of the range into another cell, a release
  *   elsewhere and a release never heard click nothing, and no key ever does; a
  *   pick of a row's box is no press.
+ * - **A cell's control (east-workspace#1915)** — a Record's button: a press
+ *   on it places the ring as any press does and is held until its release,
+ *   which, on its cell, presses it where it is on (`emit.press`) and does
+ *   nothing where it is off; dragged into another cell or let go elsewhere,
+ *   nothing. ⏎ with the ring on its cell presses it where it is on. It is
+ *   never a click on its row, opens no editor and writes nothing; a press
+ *   beside it is any press on its cell.
  * - **Grouped rows (#740)**: arrows land on a band like a row; Space or the
  *   chevron folds it; the summary gutter selects its children. Insertion
  *   uses explicit controls. A lens over a grouped sheet narrows its groups,
  *   the records (#1349). A line with SUB ROWS takes Space the way a band
  *   does: they show or hide (⇧Space: every line of the group); the ring
  *   never lands on a sub row.
+ * - **A fill (east-workspace#1915)**: one cell pasted over a range of more
+ *   than one fills every cell of it, and one row as wide as the range pasted
+ *   over more than one of its rows fills each row. The fill handle dragged
+ *   from the selection down or up past it and let go fills the rows it was
+ *   dragged over with the selection's rows, repeated in their order outward,
+ *   and the selection grows over them; let go over the selection, or let go
+ *   of — Esc, a lost pointer, a press elsewhere — it fills nothing, and while
+ *   it is dragged the selection holds still: no key but Esc acts. ⌘D copies
+ *   the range's first row, column by column, into each row under it; on a
+ *   range one row tall, the nearest row above into it. A band is neither
+ *   copied nor filled. Each fill is one undo step. With nothing to copy — a
+ *   range of bands alone, the first row — or on a sheet that takes no edits,
+ *   ⌘D is the browser's key.
  *
  * @packageDocumentation
  */
@@ -91,8 +120,9 @@ import { StringType, equalFor, variant } from "@elaraai/east";
 import { ghostFor, ghostWord, resolveFor } from "./candidates.js";
 import type { SheetKind } from "./model.js";
 import {
-    same, clamp, selectionRect, wholeRows, initialSheetState,
-    type CellRef, type CommitDir, type EditBuffer, type LinkGroups, type SheetEffect, type SheetEvent, type SheetMachineCtx, type SheetNotice, type SheetUiState, type Transition,
+    same, clamp, selectionRect, wholeRows, initialSheetState, fillTargets,
+    type CellRef, type CommitDir, type EditBuffer, type LinkGroups, type SheetEffect, type SheetEvent, type SheetMachineCtx, type SheetNotice, type SheetRowRef, type SheetUiState,
+    type Transition,
 } from "./sheet-types.js";
 import { linkStartSide, withBuffer, linkChange, linkKey, linkRemove, switchSide } from "./sheet-link-state.js";
 import {
@@ -403,6 +433,112 @@ function toggleSubRows(s: SheetUiState, r: number, all: boolean, ctx: SheetMachi
     return { state: { ...moved, folds, msg }, effects };
 }
 
+/** A row as a fill's message names it (east-workspace#1915). */
+function rowRef(r: number, ctx: SheetMachineCtx): SheetRowRef {
+    return ctx.rowRefAt?.(r) ?? { line: false, number: ctx.numberAt?.(r) ?? r + 1 };
+}
+
+/**
+ * ⌘D (east-workspace#1915): the range's first row copied, column by column, into each row under it; on a range one row
+ * tall, the nearest row above copied into it — one gesture, the range kept. A grouped sheet's band is no row to copy and
+ * none to fill (#740): the range's first row that is no band is copied, into the rows under it that are none, and a
+ * range with one such row takes the nearest one above. A range of bands alone, a row with none above it, and a sheet
+ * that takes no edits have no use for the key: it changes nothing and says nothing, and the key is the browser's.
+ *
+ * @param s - The UI state, its ring placed
+ * @param ctx - The sheet as the machine sees it
+ * @returns The fill's effect, or no change
+ */
+function fillDown(s: SheetUiState, ctx: SheetMachineCtx): Transition {
+    if (ctx.writable === false) return { state: s, effects: [] };
+    const { r0, r1, c0, c1 } = selectionRect(s);
+    const band = (r: number) => ctx.rowKindAt?.(r) === "group";
+    let r = r0;
+    while (r <= r1 && band(r)) r++;
+    if (r > r1) return { state: s, effects: [] };
+    let under = r + 1;
+    while (under <= r1 && band(under)) under++;
+    let from = r;
+    if (under > r1) {
+        // One row: the nearest above it that is no band.
+        from = r0 - 1;
+        while (from >= 0 && band(from)) from--;
+        if (from < 0) return { state: s, effects: [] };
+    }
+    const t0 = from === r ? r + 1 : r0;
+    return {
+        state: { ...s, sugg: null, armed: null, gsel: null },
+        effects: [{ t: "fill.rows", s0: from, s1: from, t0, t1: r1, c0, c1, up: false, from: rowRef(from, ctx) }],
+    };
+}
+
+/**
+ * A press on the fill handle (east-workspace#1915): a drag from the selection begins, its pointer over the selection's
+ * last row — nothing to fill yet. A sheet that takes no edits, one with no ring placed and an open editor draw no handle,
+ * and take no drag.
+ *
+ * @param s - The UI state
+ * @param ctx - The sheet as the machine sees it
+ * @returns The drag begun, or no change
+ */
+function fillStart(s: SheetUiState, ctx: SheetMachineCtx): Transition {
+    if (ctx.writable === false || s.ringless || s.edit !== null || ctx.rowCount === 0) return { state: s, effects: [] };
+    // The handle's press is no press of a cell, and no click on its row (east-workspace#1727).
+    return { state: { ...s, fill: { r: selectionRect(s).r1 }, press: null }, effects: [] };
+}
+
+/**
+ * The fill handle's drag over a row (east-workspace#1915), said by the cell its pointer entered: the rows it would fill
+ * follow it, nothing written, and the hover holds where it was.
+ *
+ * @param s - The UI state, the drag under way
+ * @param r - The row of the cell the pointer entered, in row space
+ * @param ctx - The sheet as the machine sees it
+ * @returns The drag over the row, or no change
+ */
+function fillOver(s: SheetUiState, r: number, ctx: SheetMachineCtx): Transition {
+    if (s.fill === null) return { state: s, effects: [] };
+    const at = Math.max(0, Math.min(ctx.rowCount - 1, r));
+    return at === s.fill.r ? { state: s, effects: [] } : { state: { ...s, fill: { r: at } }, effects: [] };
+}
+
+/**
+ * The fill handle let go (east-workspace#1915): past the selection, the rows it was dragged over take the selection's
+ * rows, repeated in their order outward (`fill.rows`) — one gesture — and once anything is written the selection grows
+ * over them, its anchor on the selection's edge away from them, so the handle lands on the new corner; over the
+ * selection, or let go of, nothing is filled.
+ *
+ * @param s - The UI state
+ * @param commit - Whether it was let go, rather than let go of
+ * @param ctx - The sheet as the machine sees it
+ * @returns The fill, the drag ended with nothing filled, or no change
+ */
+function fillEnd(s: SheetUiState, commit: boolean, ctx: SheetMachineCtx): Transition {
+    if (s.fill === null) return { state: s, effects: [] };
+    const targets = commit && ctx.writable !== false ? fillTargets(s) : null;
+    const ended: SheetUiState = { ...s, fill: null };
+    if (targets === null) return { state: ended, effects: [] };
+    const { r0, r1, c0, c1 } = selectionRect(s);
+    const band = (r: number) => ctx.rowKindAt?.(r) === "group";
+    let first = r0;
+    while (first <= r1 && band(first)) first++;
+    // A source of bands alone has no row to copy.
+    if (first > r1) return { state: ended, effects: [] };
+    let last = r1;
+    while (last > first && band(last)) last--;
+    const grow = {
+        sel: { r: targets.up ? r1 : r0, c: s.sel.c },
+        selEnd: { r: targets.up ? targets.t0 : targets.t1, c: (s.selEnd ?? s.sel).c },
+    };
+    return {
+        state: { ...ended, sugg: null, armed: null, gsel: null },
+        effects: [{
+            t: "fill.rows", s0: r0, s1: r1, t0: targets.t0, t1: targets.t1, c0, c1, up: targets.up,
+            from: rowRef(first, ctx), to: last > first ? rowRef(last, ctx) : undefined, grow,
+        }],
+    };
+}
+
 /** The sheet's keyboard (B§6) — no editor open. */
 function sheetKey(s: SheetUiState, e: Extract<SheetEvent, { t: "key" }>, ctx: SheetMachineCtx): Transition {
     // ⌘/ and ⌘F focus the rail's search (B§6) — whatever the sheet holds.
@@ -415,6 +551,8 @@ function sheetKey(s: SheetUiState, e: Extract<SheetEvent, { t: "key" }>, ctx: Sh
         if (!MOVE_KEYS.has(e.key)) return { state: s, effects };
         return { state: moveTo(s, firstPlace(ctx), ctx, effects), effects };
     }
+    // ⌘D fills the range down from its first row, or one row from the row above (east-workspace#1915).
+    if (e.meta && !e.alt && !e.shift && (e.key === "d" || e.key === "D")) return fillDown(s, ctx);
     // A summary folds on Space; ⇧Space folds or opens every group the way this one goes.
     const rowKind = ctx.rowKindAt?.(s.sel.r);
     if (rowKind === "group" && e.key === " " && !e.meta && !e.alt) {
@@ -426,9 +564,9 @@ function sheetKey(s: SheetUiState, e: Extract<SheetEvent, { t: "key" }>, ctx: Sh
     if (rowKind === "row" && e.key === " " && !e.meta && !e.alt && ctx.lineSubRowsAt?.(s.sel.r) !== undefined) {
         return toggleSubRows(s, s.sel.r, e.shift, ctx);
     }
-    // A cell that steps in place (#1531): Space or ⏎ takes its next state (⇧ the one before), ⌫ a cycle's first, and a
-    // key that names a member sets it — none opens an editor, and a read-only cell takes none of them; nor does a cycle
-    // over no members, which has no state to take.
+    // A cell that steps in place (#1531): Space or ⏎ takes its next state (⇧ the one before), ⌫ a cycle's first — or
+    // empties a cell a clear empties (east-workspace#1844) — and a key that names a member sets it — none opens an
+    // editor, and a read-only cell takes none of them; nor does a cycle over no members, which has no state to take.
     const stepAt = ctx.stepAt;
     if (stepAt !== undefined && (s.selEnd === null || same(s.selEnd, s.sel)) && !e.meta && !e.alt && ctx.stepsAt?.(s.sel.r, s.sel.c) === true) {
         const { r, c } = s.sel;
@@ -438,6 +576,10 @@ function sheetKey(s: SheetUiState, e: Extract<SheetEvent, { t: "key" }>, ctx: Sh
         if ((e.key === "Backspace" || e.key === "Delete") && ctx.editableAt(r, c)) return write(stepAt(r, c, "first"));
         if (e.key.length === 1) return write(ctx.keyAt?.(r, c, e.key));
     }
+    // A cell's control (east-workspace#1915): ⏎ presses it where it is on, and does nothing where it is off — no editor
+    // opens on it either way, and nothing is written.
+    const control = e.key === "Enter" && !e.meta && !e.alt && (s.selEnd === null || same(s.selEnd, s.sel)) ? ctx.controlAt?.(s.sel.r, s.sel.c) : undefined;
+    if (control !== undefined) return { state: s, effects: control === "on" ? [{ t: "emit.press", r: s.sel.r, c: s.sel.c }] : [] };
     const dropPick = (t: Transition): Transition => (t.state.gsel === null ? t : { ...t, state: { ...t.state, gsel: null } });
     const move = (dr: number, dc: number): Transition => {
         const base = e.shift && s.selEnd !== null ? s.selEnd : s.sel;
@@ -459,8 +601,11 @@ function sheetKey(s: SheetUiState, e: Extract<SheetEvent, { t: "key" }>, ctx: Sh
         if (e.shift) return dropPick({ state: { ...s, selEnd: clamp(to, ctx) }, effects });
         return dropPick({ state: moveTo(s, to, ctx, effects), effects });
     };
-    /** ⏎ or F2: the editor opens on the ring's cell — or the host opens a cell that edits out of place (#1531). */
-    const editRing = (): Transition => (ctx.opensAt?.(s.sel.r, s.sel.c) === true
+    /**
+     * ⏎ or F2: the editor opens on the ring's cell — or the host opens a cell that edits out of place (#1531), or one
+     * that stands for columns folded away (east-workspace#1844).
+     */
+    const editRing = (): Transition => (ctx.opensAt?.(s.sel.r, s.sel.c) === true || ctx.standsAt?.(s.sel.r, s.sel.c) === true
         ? { state: s, effects: [{ t: "open", r: s.sel.r, c: s.sel.c }] }
         : startEdit(s, s.sel.r, s.sel.c, undefined, ctx));
     switch (e.key) {
@@ -597,6 +742,18 @@ function editorKey(s: SheetUiState, e: Extract<SheetEvent, { t: "editor.key" }>,
  * @returns The next state plus the effects the component must run
  */
 export function sheetReducer(s: SheetUiState, e: SheetEvent, ctx: SheetMachineCtx): Transition {
+    const t = transition(s, e, ctx);
+    // The fill handle's drag fills from the selection, which it holds still (east-workspace#1915): a press of a cell or a
+    // row's number, an editor opened, or anything else that moves the selection — the host's own move, a new narrowing —
+    // lets the drag go, filling nothing. Rows or columns moving under it move the selection with them, and it goes on.
+    if (s.fill === null || t.state.fill === null || e.t === "rows.changed" || e.t === "columns.changed") return t;
+    const lets = e.t === "cell.down" || e.t === "cell.dbl" || e.t === "row.pick" || t.state.edit !== null
+        || t.state.sel !== s.sel || t.state.selEnd !== s.selEnd;
+    return lets ? { ...t, state: { ...t.state, fill: null } } : t;
+}
+
+/** {@link sheetReducer}'s transitions, one an event. */
+function transition(s: SheetUiState, e: SheetEvent, ctx: SheetMachineCtx): Transition {
     // Tab, narrowing and search events run on a grouped sheet too: its lens
     // works on the groups, the records (#1349).
     switch (e.t) {
@@ -604,41 +761,62 @@ export function sheetReducer(s: SheetUiState, e: SheetEvent, ctx: SheetMachineCt
             // A click commits an open editor in place first, the ring then following its row as the commit lands.
             const closed = s.edit !== null ? commitEdit(s, "stay", ctx) : { state: s, effects: [] as SheetEffect[] };
             const effects = pressCommit(closed.effects);
-            // A cell that steps in place (#1531): the press takes its next state, ⇧ the one before — never a range. With
-            // no ring placed, a ⇧ press has no range to stretch, and places the ring as a press does. A cell no step
-            // reaches — an owned row's, a read-only one, one its mark locks — is any other cell to a ⇧ press: had it
-            // moved the ring, the range the press means to stretch would be gone.
-            const stepped = ctx.stepAt?.(e.r, e.c, e.shift ? -1 : 1);
-            const steps = stepped !== undefined && ctx.editableAt(e.r, e.c);
+            // A cell that steps in place (#1531): a press on its value takes its next state, ⇧ the one before, once released
+            // on its cell (east-workspace#1915) — never a range; a press beside its value places the ring as on any cell,
+            // and steps nothing. With no ring placed, a ⇧ press has no range to stretch, and places the ring as a press
+            // does. A cell no step reaches — an owned row's, a read-only one, one its mark locks — is any other cell to a
+            // ⇧ press: had it moved the ring, the range the press means to stretch would be gone.
+            const dir: 1 | -1 = e.shift ? -1 : 1;
+            const steps = e.value === true && ctx.stepAt?.(e.r, e.c, dir) !== undefined && ctx.editableAt(e.r, e.c);
+            // A press on a cell's control (east-workspace#1915), on or off: held until its release on the cell, which
+            // presses it where it is on — and no click on its row either way. ⇧ stretches the range over it as over any cell.
+            const control = !steps && !e.shift && e.value === true ? ctx.controlAt?.(e.r, e.c) : undefined;
             if (e.shift && !steps && !closed.state.ringless) {
                 return { state: { ...closed.state, selEnd: clamp({ r: e.r, c: e.c }, ctx), gsel: null, press: null }, effects };
             }
             const moved = moveTo(closed.state, { r: e.r, c: e.c }, ctx, effects, false);
             effects.push({ t: "focus.sheet" });
-            if (steps) {
-                // The editor's commit is its own undo step, the step another.
-                if (s.edit !== null) effects.push({ t: "gesture.end" });
-                effects.push({ t: "write", r: e.r, c: e.c, cell: stepped, text: "" });
-            }
             // A cell that edits out of place opens where the host edits it (#1531).
             if (!e.shift && ctx.opensAt?.(e.r, e.c) === true) effects.push({ t: "open", r: e.r, c: e.c });
-            // A press that did nothing but place the ring may be a click on its row (east-workspace#1727): its release
-            // where it was pressed says. A step of the cell, or ⇧, is no click.
-            const press = e.click === true && !e.shift && !steps ? { r: e.r, c: e.c } : null;
+            // A press on a value holds its step until its release on the cell (east-workspace#1915) — each press of a
+            // quick run of them its own, a double press's second among them. A press that did nothing but place the
+            // ring may be a click on its row (east-workspace#1727): its release where it was pressed says. A step of
+            // the cell, a press on its control, or ⇧, is no click.
+            const press = steps ? { r: e.r, c: e.c, step: dir } : control !== undefined ? { r: e.r, c: e.c, control: true as const }
+                : e.click === true && !e.shift ? { r: e.r, c: e.c } : null;
             return { state: moved.gsel === null && moved.press === null && press === null ? moved : { ...moved, gsel: null, press }, effects };
         }
         case "cell.up": {
-            // The press in hand ends (east-workspace#1727): released where it was pressed, a click on its row.
+            // The press in hand ends (east-workspace#1727): released where it was pressed, a click on its row — or, a
+            // press on a value that steps, the step it held (east-workspace#1915), one its own undo step: the cell asked
+            // again as it is released, a lock or a step come meanwhile that leaves it none taking none.
             const press = s.press;
             if (press === null) return { state: s, effects: [] };
-            return { state: { ...s, press: null }, effects: e.inside ? [{ t: "emit.rowClick", r: press.r, c: press.c }] : [] };
+            const released = { ...s, press: null };
+            if (!e.inside) return { state: released, effects: [] };
+            if (press.step !== undefined) {
+                const cell = press.c === null || !ctx.editableAt(press.r, press.c) ? undefined : ctx.stepAt?.(press.r, press.c, press.step);
+                return { state: released, effects: cell === undefined || press.c === null ? [] : [{ t: "write", r: press.r, c: press.c, cell, text: "" }] };
+            }
+            // A press on a cell's control (east-workspace#1915): the cell asked again as it is released — pressed where
+            // its control is on, nothing where it is off or gone — and never a click on its row.
+            if (press.control === true) {
+                const on = press.c !== null && ctx.controlAt?.(press.r, press.c) === "on";
+                return { state: released, effects: on && press.c !== null ? [{ t: "emit.press", r: press.r, c: press.c }] : [] };
+            }
+            return { state: released, effects: [{ t: "emit.rowClick", r: press.r, c: press.c }] };
         }
         case "cell.dbl":
             // A double press inside the open editor — its step buttons pressed twice, a word double-clicked — reaches
             // its cell too: opened afresh there, the editor would drop the edit as it stands for the cell's own text.
             if (s.edit !== null && same(s.edit, e)) return { state: s, effects: [] };
+            // On a cell that stands for columns folded away, the host shows them (east-workspace#1844).
+            if (s.edit === null && ctx.standsAt?.(e.r, e.c) === true) return { state: s, effects: [{ t: "open", r: e.r, c: e.c }] };
             return startEdit(s, e.r, e.c, undefined, ctx);
         case "cell.enter": {
+            // The fill handle's drag goes over the row of the cell its pointer enters (east-workspace#1915), the hover
+            // held where it was: the cells it passes over are what it fills, previewed in place.
+            if (s.fill !== null) return fillOver(s, e.r, ctx);
             if (e.dragging) {
                 // The range dragged into another cell: the press is no click (east-workspace#1727).
                 const press = s.press !== null && (s.press.r !== e.r || s.press.c !== e.c) ? null : s.press;
@@ -670,6 +848,9 @@ export function sheetReducer(s: SheetUiState, e: SheetEvent, ctx: SheetMachineCt
         }
         case "key":
             if (s.edit !== null) return { state: s, effects: [] };
+            // While the fill handle is dragged its source holds still (east-workspace#1915): Esc lets the drag go, filling
+            // nothing, and no other key acts.
+            if (s.fill !== null) return { state: e.key === "Escape" ? { ...s, fill: null } : s, effects: [] };
             return sheetKey(s, e, ctx);
         case "editor.change": {
             if (s.edit === null) return { state: s, effects: [] };
@@ -721,12 +902,16 @@ export function sheetReducer(s: SheetUiState, e: SheetEvent, ctx: SheetMachineCt
             return { state: moved.gsel === null ? moved : { ...moved, gsel: null }, effects };
         }
         case "select.set": {
-            // The host moved the ring: commit an open editor in place, follow, scroll — no echo.
+            // The host moved the ring: commit an open editor in place, follow, scroll — no echo. A host's own gesture on a
+            // row (`scroll` false: a Record's tick, ruled 8 Dec 2026) places it as a press does: the row is where the
+            // gesture is, nothing scrolls, and the commit's writes leave the ring following its row.
+            const press = e.scroll === false;
             const closed = s.edit !== null ? commitEdit(s, "stay", ctx) : { state: s, effects: [] as SheetEffect[] };
+            const effects = press ? pressCommit(closed.effects) : closed.effects;
             const sel = clamp({ r: e.r, c: e.c }, ctx);
-            if (!closed.state.ringless && same(sel, closed.state.sel) && closed.state.selEnd === null) return closed;
-            closed.effects.push({ t: "scroll.to", r: sel.r });
-            return { state: { ...closed.state, sel, selEnd: null, ringless: false }, effects: closed.effects };
+            if (!closed.state.ringless && same(sel, closed.state.sel) && closed.state.selEnd === null) return { state: closed.state, effects };
+            if (!press) effects.push({ t: "scroll.to", r: sel.r });
+            return { state: { ...closed.state, sel, selEnd: null, ringless: false }, effects };
         }
         case "rows.changed": {
             // Each place follows its row when the rows moved under it (#854);
@@ -756,9 +941,14 @@ export function sheetReducer(s: SheetUiState, e: SheetEvent, ctx: SheetMachineCt
             // of, clicking nothing (east-workspace#1727).
             const pressR = s.press === null ? undefined : (e.followed ?? e.moved)?.(s.press.r);
             const press = s.press === null || pressR === null ? null : pressR === undefined || pressR === s.press.r ? s.press : { ...s.press, r: pressR };
-            const clamped = same(sel, s.sel) && (selEnd === null ? s.selEnd === null : same(selEnd, s.selEnd)) && edit === s.edit && hover === s.hover && armed === s.armed && msg === s.msg && press === s.press
+            // The fill handle's drag goes on over the row its pointer is over, which follows its row; one gone keeps its
+            // place, clamped, until the pointer moves (east-workspace#1915).
+            const fillR = s.fill === null ? undefined : e.moved?.(s.fill.r) ?? s.fill.r;
+            const fill = s.fill === null || fillR === undefined ? null
+                : Math.min(Math.max(0, ctx.rowCount - 1), fillR) === s.fill.r ? s.fill : { r: Math.min(Math.max(0, ctx.rowCount - 1), fillR) };
+            const clamped = same(sel, s.sel) && (selEnd === null ? s.selEnd === null : same(selEnd, s.selEnd)) && edit === s.edit && hover === s.hover && armed === s.armed && msg === s.msg && press === s.press && fill === s.fill
                 ? s
-                : { ...s, sel, selEnd, edit, hover, armed, msg, press };
+                : { ...s, sel, selEnd, edit, hover, armed, msg, press, fill };
             return { state: afterRowsChanged(clamped, ctx), effects: editLeft ? [{ t: "focus.sheet" }] : [] };
         }
         case "columns.changed": {
@@ -766,8 +956,11 @@ export function sheetReducer(s: SheetUiState, e: SheetEvent, ctx: SheetMachineCt
             // whose column left keeps its index, clamped — but not an open
             // editor: over the column now at that index, its text would be
             // written there. It closes, uncommitted, and the footer says why.
+            // A column stood for now — folded away behind its stand-in, or a
+            // stand-in unfolded into its columns — takes every other place
+            // there (east-workspace#1844).
             const follow = <T extends CellRef>(ref: T): T => {
-                const c = e.moved(ref.c);
+                const c = e.moved(ref.c) ?? e.stood?.(ref.c) ?? null;
                 return c === null || c === ref.c ? ref : { ...ref, c };
             };
             const editLeft = s.edit !== null && e.moved(s.edit.c) === null;
@@ -793,7 +986,8 @@ export function sheetReducer(s: SheetUiState, e: SheetEvent, ctx: SheetMachineCt
         }
         case "clipboard.paste": {
             if (s.edit !== null || s.ringless) return { state: s, effects: [] };
-            return { state: { ...s, sugg: null, armed: null, gsel: null }, effects: [{ t: "paste", r: s.sel.r, c: s.sel.c, text: e.text }] };
+            // Over the selection as it stands: one cell or one row may fill it (east-workspace#1915).
+            return { state: { ...s, sugg: null, armed: null, gsel: null }, effects: [{ t: "paste", r: s.sel.r, c: s.sel.c, text: e.text, range: selectionRect(s) }] };
         }
         // ── The copilot ───────────────────────────────────────────────────
         case "suggest.ready":
@@ -875,6 +1069,11 @@ export function sheetReducer(s: SheetUiState, e: SheetEvent, ctx: SheetMachineCt
             const t = toggleSubRows(closed.state, e.r, e.all === true, ctx);
             return { state: t.state, effects: [...closed.effects, ...t.effects] };
         }
+        // ── The fill handle (east-workspace#1915) ─────────────────────────
+        case "fill.start":
+            return fillStart(s, ctx);
+        case "fill.end":
+            return fillEnd(s, e.commit, ctx);
     }
 }
 

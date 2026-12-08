@@ -77,6 +77,12 @@ export interface SliceRailModel {
     render: (kind: string, index: number, foldChips: number | undefined) => ReactNode;
     /** Direct editor bodies use one shared accordion, without nested field triggers. */
     renderEditor?: (kind: string) => ReactNode;
+    /**
+     * An affordance the editor, and a phone's Filters view, list as one line in place of a field's section — a host's
+     * chip that rides in the rail ({@link SliceRailExtra}, east-workspace#1844, A6-11): the line, told how to close the
+     * editor around it; `undefined` for every other affordance.
+     */
+    renderLine?: (kind: string, close: () => void) => ReactNode;
     clear?: () => void;
     /** Status the editor keeps under its fields, as its toolbar item folds away: the counts no group's heading carries. */
     status?: ReactNode;
@@ -85,11 +91,39 @@ export interface SliceRailModel {
 }
 
 /**
+ * A chip of the host's that rides in a record rail after its fields (east-workspace#1844, A6-9): the Record's hidden
+ * columns, `5 hidden ×`. It is one more affordance of the rail — its live form its chip, behind the rail's icon slot,
+ * after the app's slices — and folds with the rail's fields by the rail's own ranks (its descriptor's, else mid-pack)
+ * into the trigger and then into Filters, where the editor and a phone's Filters view list it as one line, its chip again
+ * (A6-11). It narrows nothing: its descriptor is never `active`, so neither the editor's head nor a phone's Filters
+ * button counts it.
+ */
+export interface SliceRailExtra {
+    /** What the rail reads of it and draws of it folded: its kind — unique in the rail, never a field's — its icon, its words and its rank. */
+    readonly descriptor: SliceRailDescriptor;
+    /**
+     * Its chip: live in the row, where `close` is `undefined`, and as its line in the editor and a phone's Filters view,
+     * where `close` closes them — a chip whose press opens a pane of its builder closes them first.
+     */
+    readonly chip: (close: (() => void) | undefined) => ReactNode;
+}
+
+/** One affordance as its line in the editor: the rail's icon slot, then the line its model draws (A6-11). */
+function RailLine({ kind, icon, children }: { kind: string; icon: IconProp; children: ReactNode }) {
+    const styles = useSlotStyles("sliceFrame");
+    return <Box css={styles.railLine} data-slice-line={kind}>
+        <Box as="span" css={styles.frameAffordanceIcon} aria-hidden="true"><FontAwesomeIcon icon={icon} /></Box>
+        {children}
+    </Box>;
+}
+
+/**
  * One field heading, one open editor; Chakra owns keyboard and disclosure
  * semantics. A group's caption heads its first affordance: a caption, not a
- * control, so the keys move between the fields as they would without it.
+ * control, so the keys move between the fields as they would without it. An
+ * affordance its model draws as a line is that line, between the sections.
  */
-function RailSections({ model, kinds }: { model: SliceRailModel; kinds: readonly string[] }) {
+function RailSections({ model, kinds, close }: { model: SliceRailModel; kinds: readonly string[]; close: () => void }) {
     const styles = useSlotStyles("sliceFrame");
     const chip = useRecipe({ key: "chip" });
     const [expanded, setExpanded] = useState<string[]>([]);
@@ -97,6 +131,8 @@ function RailSections({ model, kinds }: { model: SliceRailModel; kinds: readonly
         onValueChange={details => setExpanded(details.value)} lazyMount unmountOnExit>
         {kinds.map((kind, i) => {
             const field = model.describe(kind);
+            const line = model.renderLine?.(kind, close);
+            if (line !== undefined) return <RailLine key={kind} kind={kind} icon={field.icon}>{line}</RailLine>;
             const label = field.active ? field.text : field.label;
             const group = field.group;
             const headed = group !== undefined && (i === 0 || model.describe(kinds[i - 1]!).group?.key !== group.key);
@@ -261,6 +297,8 @@ function railItems(
 
         // The affordances a form folds, as the engine orders them; FoldedChips freezes what is drawn while open.
         const folded = (form: RailForm): SliceRailDescriptor[] => foldedAt(form).map((i) => model.describe(kinds[i]!));
+        // What a line of the editor closes it by: a host's chip that opens a pane closes the editor first (A6-11).
+        const close = () => setOpen(false);
 
         const editor = (form: RailForm, button?: ReactElement): ReactNode => (
             <SliceEditPopover
@@ -285,12 +323,15 @@ function railItems(
             >
                 <SliceDensityContext.Provider value="editor">
                     <Box css={styles.railSections}>
-                        {model.renderEditor !== undefined ? <RailSections model={model} kinds={kinds} /> : kinds.map((kind, i) => (
-                            <Box key={`sec-${kind}-${i}`} css={styles.railSection}>
-                                <Box as="span" css={styles.railSectionCaption}>{model.describe(kind).label}</Box>
-                                <Box css={styles.railSectionBody}>{model.render(kind, i, undefined)}</Box>
-                            </Box>
-                        ))}
+                        {model.renderEditor !== undefined ? <RailSections model={model} kinds={kinds} close={close} /> : kinds.map((kind, i) => {
+                            const line = model.renderLine?.(kind, close);
+                            return line !== undefined ? <RailLine key={`sec-${kind}-${i}`} kind={kind} icon={model.describe(kind).icon}>{line}</RailLine> : (
+                                <Box key={`sec-${kind}-${i}`} css={styles.railSection}>
+                                    <Box as="span" css={styles.railSectionCaption}>{model.describe(kind).label}</Box>
+                                    <Box css={styles.railSectionBody}>{model.render(kind, i, undefined)}</Box>
+                                </Box>
+                            );
+                        })}
                         {model.status}
                     </Box>
                 </SliceDensityContext.Provider>

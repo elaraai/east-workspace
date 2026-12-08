@@ -12,7 +12,9 @@
  * card's head is its mark in a 14 column (the 8px warn dot until it is
  * chosen, then the check at 12 in `--pos`), its item at 13/500 in the ink and
  * Go to at 12.5/500 in the link's ink; under it the part's label, mono
- * 10/600/0.14em in capitals in `--ink-4`; then the choice group — Yours and
+ * 10/600/0.14em in capitals in `--ink-4` — ending, where its collection does
+ * not show the part as it stands, with that said in the warning's ink, its
+ * words kept together on a line (`[data-not-shown]`); then the choice group — Yours and
  * Theirs, two rows inside a `--rule-strong` edge at `--r-md`, a `--rule`
  * between — each row a whole 32px target (44 on a coarse pointer): its round
  * 14 radio, its key mono 10/600 in capitals in a 56 column, its value as the
@@ -105,7 +107,16 @@ export const editConflictsSlotRecipe = defineSlotRecipe({
             _hover: { textDecoration: "underline", textUnderlineOffset: "2px" },
             _focusVisible: { outline: "none", boxShadow: "{shadows.focus}" },
         },
-        label: { textStyle: "eyebrow", letterSpacing: "label", color: "fg.subtle", paddingLeft: ITEM_COLUMN, overflowWrap: "anywhere" },
+        label: {
+            textStyle: "eyebrow",
+            letterSpacing: "label",
+            color: "fg.subtle",
+            paddingLeft: ITEM_COLUMN,
+            overflowWrap: "anywhere",
+            // Not shown as it stands — at another day than its collection shows: the warning's ink, its words together on
+            // a line — a label too long for the card's line takes them whole to the next, never one of them alone.
+            "& [data-not-shown]": { color: "fg.warning", whiteSpace: "nowrap" },
+        },
         choices: {
             display: "flex",
             flexDirection: "column",

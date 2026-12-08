@@ -33,7 +33,7 @@ import {
 
 import { SheetCellType, SheetLinkType, type RecordMarkType, type SheetColumnKindLiteral } from "./types.js";
 import { SheetMembersType, SheetRegisterMembersType, parseLink } from "./link.js";
-import type { SheetAnyColumnConfig } from "./columns.js";
+import type { SheetAnyColumnConfig, SheetFieldUnits } from "./columns.js";
 import type { SheetActionCodec } from "./actions.js";
 
 /** The wire cells dictionary type. */
@@ -53,7 +53,8 @@ export type SheetLinkForm = "link" | "array" | "string";
 
 /**
  * One UNRENDERED cell a column's rule projects (#844) — a date's `level` /
- * `actual`, a column's `detail` — compiled once over the row type.
+ * `actual`, a column's `detail`, a button column's `tip`, `when` and
+ * `disabled` (east-workspace#1915) — compiled once over the row type.
  *
  * @internal
  */
@@ -62,8 +63,8 @@ export interface SheetRuleCellMeta {
     key: string;
     /** The reified accessor over the row. */
     fn: ExprType<FunctionType<[StructType], EastType>>;
-    /** The cell arm the accessor's payload lands in. */
-    tag: "String" | "DateTime";
+    /** The cell arm the accessor's payload lands in: a Boolean for a button column's `when`. */
+    tag: "String" | "DateTime" | "Boolean";
     /** Whether the accessor returns an `Option` of the payload. */
     optional: boolean;
 }
@@ -89,8 +90,8 @@ export interface SheetColumnMeta {
     optional: boolean;
     /** The kind's payload type. */
     payloadType: EastType;
-    /** The cell arm the payload lands in. */
-    cellTag: "String" | "DateTime" | "Float" | "Integer" | "Boolean" | "Link" | "Action" | "Series";
+    /** The cell arm the payload lands in: `Null` for a button column's, which holds no value (east-workspace#1915). */
+    cellTag: "String" | "DateTime" | "Float" | "Integer" | "Boolean" | "Link" | "Action" | "Series" | "Null";
     /** Whether the sheet writes the column. */
     editable: boolean;
     /** A reified `value` projection — the column is a derived, read-only read. */
@@ -159,11 +160,36 @@ export interface SheetStructMember {
 }
 
 /**
+ * Which of a column from data's functions take the row (east-workspace#1844):
+ * each one that declares an input for it after the day is handed the row whole,
+ * and is called only over a draft that is whole; one that declares none is
+ * called with the arguments it always was. A member's `detail`
+ * (east-workspace#1915) takes it the same way.
+ *
+ * @internal
+ */
+export interface SheetFromDataRow {
+    /** Whether `read` takes the row. */
+    read: boolean;
+    /** Whether `write` takes the row. */
+    write: boolean;
+    /** Whether `mark` takes the row. */
+    mark: boolean;
+    /** Whether the member's `detail` takes the row; `false` with none. */
+    detail: boolean;
+}
+
+/**
  * A column from data, described: where its columns come from — a register's
  * members, or a struct's fields — and the functions each cell is read and
  * written through, the author's or the defaults its field's shape makes
  * obvious, each checked against the field, the members' key, the kind's value
- * and the day.
+ * and the day — and the row, where it takes it ({@link SheetFromDataRow}).
+ * Over a struct's fields a `mark` answers once for every column of the family,
+ * or — handed each field's name — for that field's column alone
+ * (east-workspace#1844). A `detail` handed its member (east-workspace#1915)
+ * says each column's own words, read at the day beside its cell; one over the
+ * row alone is the family's, a rule cell of the row ({@link SheetRuleCellMeta}).
  *
  * @internal
  */
@@ -180,12 +206,16 @@ export type SheetFromDataMeta = {
     valueType: EastType;
     /** Whether a clear writes `none`: the value `write` takes is an `Option`. */
     clears: boolean;
-    /** `(field, member, day) → value`, the member's key at its register's type. */
+    /** `(field, member, day) → value`, the member's key at its register's type; the row after them where it takes it. */
     read: ExprType<FunctionType>;
-    /** `(field, member, value, day) → field`; none for read-only columns. */
+    /** `(field, member, value, day) → field`, the row after them where it takes it; none for read-only columns. */
     write: ExprType<FunctionType> | undefined;
-    /** `(field, member, day) → Option<Record.Types.Mark>`. */
+    /** `(field, member, day) → Option<Record.Types.Mark>`, the row after them where it takes it. */
     mark: ExprType<FunctionType> | undefined;
+    /** `(field, member, day) → String or Option<String>`, each member's own detail; the row after them where it takes it. */
+    detail: ExprType<FunctionType> | undefined;
+    /** Which of them take the row. */
+    row: SheetFromDataRow;
 } | {
     /** Its columns are a struct's fields. */
     from: "fields";
@@ -193,12 +223,21 @@ export type SheetFromDataMeta = {
     structType: StructType;
     /** The columns, in the order `each` gives them. */
     members: readonly SheetStructMember[];
-    /** `(field, day) → struct`. */
+    /** `(field, day) → struct`; the row after them where it takes it. */
     read: ExprType<FunctionType>;
-    /** `(field, struct, day) → field`; none for read-only columns. */
+    /** `(field, struct, day) → field`, the row after them where it takes it; none for read-only columns. */
     write: ExprType<FunctionType> | undefined;
-    /** `(field, day) → Option<Record.Types.Mark>`. */
+    /**
+     * `(field, day) → Option<Record.Types.Mark>`, one answer drawn on every column — or, where {@link markEach},
+     * `(field, name, day)`, asked for each column with its struct field's name; the row after them where it takes it.
+     */
     mark: ExprType<FunctionType> | undefined;
+    /** Whether `mark` is handed each struct field's name, and answers for that field's column alone. */
+    markEach: boolean;
+    /** `(field, name, day) → String or Option<String>`, each column's own detail by its struct field's name; the row after them where it takes it. */
+    detail: ExprType<FunctionType> | undefined;
+    /** Which of them take the row. */
+    row: SheetFromDataRow;
 };
 
 /**
@@ -267,6 +306,18 @@ export function cellTagOf(t: EastType): SheetColumnMeta["cellTag"] | undefined {
         case "Boolean":  return "Boolean";
         default:         return undefined;
     }
+}
+
+/**
+ * A column's `unit` given by field (east-workspace#1844) — `{ varnish: "L", foil: "m" }`, a quantity column from data's
+ * over a struct's fields — told from one unit for every row, a String or an expression of one, by being neither.
+ *
+ * @param unit - The column's `unit`, as given
+ * @returns The units by field; `undefined` for one unit, or none
+ * @internal
+ */
+export function fieldUnits(unit: SheetAnyColumnConfig["unit"]): SheetFieldUnits | undefined {
+    return typeof unit === "object" && unit !== null && !(unit instanceof Expr) ? unit : undefined;
 }
 
 /** A short description of an East type for a refusal message. @internal */

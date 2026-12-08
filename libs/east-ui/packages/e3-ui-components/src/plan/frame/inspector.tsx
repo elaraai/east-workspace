@@ -104,6 +104,11 @@
  * selected, which has no heading, is its own home. Delete hands the keyboard
  * to the canvas's row instead, as its selection's command does.
  *
+ * While a view's head has scrolled wholly out of the pane's body, a compact bar
+ * at the body's top says what the view shows — its head's eyebrow and title, or
+ * how many events or links are selected (east-ui-components' `PinnedBar`,
+ * 8 Dec 2026).
+ *
  * Styles are the `planInspector` recipe's, the form's `fieldForm`'s and the
  * buttons the shared `button`'s; the pane — its collapse control and its rail
  * — is the Dock's.
@@ -129,7 +134,7 @@ import {
     BannerView, EastChakraComponent, FieldForm, fieldBreachIssue, fieldBreachText, fieldBreaches, fieldFormMessages, getSomeorUndefined, useDataStable, useTrackedEvaluation,
     type BuilderFrameDock, type FieldOption, type TickFormatOpt,
 } from "@elaraai/east-ui-components";
-import { FrameDrawer, PlaceholderShape } from "@elaraai/east-ui-components/internal";
+import { FrameDrawer, PinnedBar, PlaceholderShape } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../../shared/bounds.js";
 import { heldRowOf } from "../../shared/schedule/editing.js";
 import { useFieldAsk } from "../../shared/schedule/field-ask.js";
@@ -1431,10 +1436,12 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
         });
         editing.record(changes, "move", labelOf("Shift", events));
     };
+    // How many are selected: the head's summary, and its bar's title while the head has scrolled out of the pane's body.
+    const summary = m.inspectorEvents({ n: selected.length, count: words.number(selected.length) });
     return (
         <Box css={styles.root} data-plan-inspector="events">
             <Box css={styles.head} {...FOCUS_HOME_PROPS}>
-                <Box css={styles.summary} data-inspector-several="">{m.inspectorEvents({ n: selected.length, count: words.number(selected.length) })}</Box>
+                <Box css={styles.summary} data-inspector-several="">{summary}</Box>
                 <Box css={styles.marks}>
                     {counted.map(({ kind, n }) => (
                         <Box as="span" key={kind.key} css={styles.chip} data-inspector-kind-count={kind.key}>
@@ -1443,6 +1450,7 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
                     ))}
                 </Box>
             </Box>
+            <PinnedBar title={summary} />
             <Box as="ul" css={styles.list} data-inspector-list="">
                 {selected.map((event) => (
                     <Box as="li" key={event.key} css={styles.listItem} data-inspector-event={event.key} data-locked={event.item.locked ? "" : undefined}>
@@ -1600,11 +1608,14 @@ function SeveralLinks({ links, words, styles, chrome }: SeveralLinksProps) {
     const writable = linksWritable(links, editing, chrome?.writable === true);
     const writes = useRef(writable);
     writes.current = writable;
+    // How many are selected: the head's summary, and its bar's title while the head has scrolled out of the pane's body.
+    const summary = m.inspectorLinks({ n: links.length, count: words.number(links.length) });
     return (
         <Box css={styles.root} data-plan-inspector="links">
             <Box css={styles.head} {...FOCUS_HOME_PROPS}>
-                <Box css={styles.summary} data-inspector-several="">{m.inspectorLinks({ n: links.length, count: words.number(links.length) })}</Box>
+                <Box css={styles.summary} data-inspector-several="">{summary}</Box>
             </Box>
+            <PinnedBar title={summary} />
             <Box as="ul" css={styles.list} data-inspector-list="">
                 {links.map((link) => (
                     <Box as="li" key={link.key} css={styles.listItem} data-inspector-link={link.key}>
@@ -1840,6 +1851,7 @@ function RowView({ rowKey, at, kinds, landings, chrome, counts, words, styles, h
                     </Box>
                 )}
             </Box>
+            <PinnedBar lead={eyebrow} title={title} />
             {/* Under its head, as an event's are over its form: its rows have no form, so each field is named spelled out. */}
             {refusals.length > 0 && (
                 <Box css={styles.refusals} data-inspector-refusals="">

@@ -11,8 +11,11 @@
  * - **nothing** (SP1) — the title, and what a click on a cell and on a row does;
  * - **a cycle** (SP2) — its column and state; the row, the state's name, what
  *   the record holds while a draft changed it, and where a click and a
- *   ⇧-click take it; Space, the members' one-key labels and ⌫ in its keys —
- *   and a toggle and a boolean as two states a click flips;
+ *   ⇧-click take it — the Record's word for no value where that is empty, on
+ *   a cycle whose value is optional (east-workspace#1844); Space, the
+ *   members' one-key labels and ⌫ in its keys, which sets the first member or
+ *   clears such a cycle — and a toggle and a boolean as two states a click
+ *   flips;
  * - **a title** (SP3) — the Record's word for a row and its key; the title, a
  *   word of the row's, and where its details are;
  * - **an age** (SP4) — its column and count; what it counts and its
@@ -23,6 +26,13 @@
  *   (east-workspace#1734's review); with one, as any other kind's;
  * - **a new row's empty field** (SP6) — that Apply waits for it, and how it is
  *   set: a click on a cycle, a toggle or a boolean, else the inspector;
+ * - **a folded column group's stand-in** (east-workspace#1844, A7-4) — the
+ *   group and how many of the row's cells in it hold a value; the row and the
+ *   columns folded; and that ⏎ unfolds;
+ * - **a button cell** (east-workspace#1915, B4-6) — the control's label and
+ *   the row's name; on, what the app says it does for the row, and the Enter
+ *   key that presses it; off, why, and no key; a row left without one, its
+ *   column alone;
  * - **any other kind** (SP7) — its column and its value.
  *
  * Its keys name only what nobody would guess (east-workspace#1743) — a cycle's,
@@ -42,18 +52,20 @@
 
 import { memo } from "react";
 import { Box } from "@chakra-ui/react";
+import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faArrowTurnDown } from "@fortawesome/free-solid-svg-icons";
 import { IntegerType, StringType, equalFor } from "@elaraai/east";
 import { getSomeorUndefined, useCoarsePointer } from "@elaraai/east-ui-components";
 import { formatDatePattern } from "@elaraai/east-ui-components/internal";
 import type { SheetHostStripCell, SheetHostStripProps } from "../sheet/index.js";
-import { cellIsBlank, cellText, cellWritable, markOf, resolveMember, type SheetColumnIndex, type SheetColumnMeta, type SheetRegisterIndex } from "../sheet/model.js";
+import { cellIsBlank, cellText, cellWritable, clearEmpties, markOf, resolveMember, type SheetColumnIndex, type SheetColumnMeta, type SheetRegisterIndex } from "../sheet/model.js";
 import { namesMember } from "../sheet/Rows.js";
 import { SheetStrip } from "../sheet/Strip.js";
-import { stepCell, stepsInPlace } from "../sheet/steps.js";
+import { buttonControl, stepCell, stepsInPlace } from "../sheet/steps.js";
 import type { SheetCellValue } from "../sheet/values.js";
 import { useSheetWords, type SheetWords } from "../sheet/words.js";
 import { ageOf, useRecordTime, type RecordTime } from "./clock.js";
-import { nameOf, useRecordGrid } from "./grid.js";
+import { foldFilled, nameOf, useRecordGrid } from "./grid.js";
 import { recordMessages as m } from "./messages.js";
 import type { RecordNoun } from "./status.js";
 
@@ -65,6 +77,8 @@ export interface RecordStripText {
     label: string;
     text: string;
     keys: string;
+    /** Whether its keys lead with the Enter key, drawn as its icon (east-workspace#1915: a button cell's). */
+    enter?: boolean | undefined;
 }
 
 /** What the Record's strip is read from. */
@@ -109,6 +123,15 @@ export function recordStripOf(input: RecordStripInput): RecordStripText | undefi
         return { label: title ?? "", text: m.stripRest({ steps, inspector }), keys: "" };
     }
     const { row, column: meta, changes } = at;
+    // A folded group's stand-in (east-workspace#1844, A7-4): what it stands for, and how it opens.
+    if (meta.fold !== undefined) {
+        const held = meta.fold.columns;
+        return {
+            label: m.foldStripLabel({ group: meta.header, filled: words.number(foldFilled(meta.fold, row)), total: words.number(held.length) }),
+            text: m.foldStripText({ row: nameOf(row, columns), columns: held.map((each) => each.header) }),
+            keys: m.foldStripKeys(),
+        };
+    }
     const cell = row.cells.get(meta.key);
     const kind = meta.raw.kind;
     // Where the cell steps: a gesture may be made, the cell takes an edit — its column writes, and no mark locks it — and no
@@ -133,10 +156,11 @@ export function recordStripOf(input: RecordStripInput): RecordStripText | undefi
             };
             const key = cell?.type === "String" ? cell.value : "";
             const member = members.find((candidate) => stringEqual(candidate.key, key));
-            // Where a click and a ⇧-click take it: the shared machine's own steps.
+            // Where a click and a ⇧-click take it: the shared machine's own steps — onto empty, the Record's word for no
+            // value (east-workspace#1844).
             const towards = (step: 1 | -1): string | undefined => {
                 const next = steps ? stepCell(meta, cell, registers, step) : undefined;
-                return next?.type === "String" ? labelOf(next.value) : undefined;
+                return next === undefined ? undefined : next.type === "String" ? labelOf(next.value) : cellIsBlank(next) ? m.absent() : undefined;
             };
             // The members a key sets at once (K4): each by its first spelling one key long — `0–2`, the aliases `1–3`.
             const singles = members.flatMap((candidate) => [candidate.label, ...candidate.aliases].filter((spelling) => [...spelling].length === 1).slice(0, 1));
@@ -147,7 +171,8 @@ export function recordStripOf(input: RecordStripInput): RecordStripText | undefi
                     name, meta: member === undefined ? "" : getSomeorUndefined(member.meta) ?? "",
                     was: held?.type === "String" ? labelOf(held.value) : undefined, next: towards(1), previous: towards(-1),
                 }),
-                keys: steps && members[0] !== undefined ? m.stripCycleKeys({ set, first: labelOf(members[0].key) }) : "",
+                // ⌫ sets the first member, or clears a cell a clear empties.
+                keys: steps && members[0] !== undefined ? m.stripCycleKeys({ set, first: clearEmpties(meta) ? undefined : labelOf(members[0].key) }) : "",
             };
         }
         case "toggle":
@@ -205,6 +230,15 @@ export function recordStripOf(input: RecordStripInput): RecordStripText | undefi
         case "sparkline":
         case "meter":
             return cellIsBlank(cell) ? { label: meta.header, text: getSomeorUndefined(kind.value.absent) ?? m.absent(), keys: "" } : undefined;
+        // A button cell (east-workspace#1915, B4-6): its control and the row; on, what the app says it does and the Enter key
+        // that presses it; off, why; a row left without one, its column alone, as the cell draws nothing.
+        case "button": {
+            const control = buttonControl(meta, row.cells, changes?.added === true);
+            if (control === undefined) return { label: meta.header, text: "", keys: "" };
+            const label = m.buttonStripLabel({ label: kind.value.label, name });
+            if (control.state === "off") return { label, text: control.reason ?? "", keys: "" };
+            return { label, text: control.tip ?? "", keys: m.buttonStripKeys(), enter: true };
+        }
         default:
             return undefined;
     }
@@ -230,7 +264,13 @@ export const RecordStrip = memo(function RecordStrip({ styles: sheetStyles, mode
         <Box css={styles.strip} data-slot="strip" data-record-strip="">
             <Box as="span" css={styles.stripLabel} data-slot="stripLabel">{line.label}</Box>
             <Box as="span" css={styles.stripText} data-slot="stripText" title={text === "" ? undefined : text}>{text}</Box>
-            {!coarse && line.keys !== "" && <Box as="span" css={styles.stripKeys} data-slot="stripKeys">{line.keys}</Box>}
+            {!coarse && line.keys !== "" && (
+                <Box as="span" css={styles.stripKeys} data-slot="stripKeys">
+                    {/* The Enter key, Font Awesome's arrow turned a quarter clockwise, never a typed character. */}
+                    {line.enter === true && <><FontAwesomeIcon icon={faArrowTurnDown} rotation={90} aria-hidden data-strip-enter="" />{" "}</>}
+                    {line.keys}
+                </Box>
+            )}
         </Box>
     );
 });

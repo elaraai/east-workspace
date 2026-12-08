@@ -16,7 +16,7 @@
 
 import { Record as RecordBinding } from "../bind/record.js";
 import { text, stamped, integer, quantity, date, enumColumn, reference, set } from "../sheet/columns.js";
-import { title, person, booleanColumn, toggle, cycle, age, audit } from "../sheet/record-columns.js";
+import { title, person, booleanColumn, toggle, cycle, age, audit, button } from "../sheet/record-columns.js";
 import { action } from "../sheet/actions.js";
 import { meter, sparkline, trace } from "../sheet/display-columns.js";
 import { createMembers, concatMembers } from "../sheet/registers.js";
@@ -36,6 +36,7 @@ export {
     type RecordTagType,
     type RecordColumnSpec,
     type RecordColumnGroupInput,
+    type RecordHoldInput,
     type RecordNounInput,
     type RecordCommon,
     type RecordTickOptions,
@@ -62,7 +63,7 @@ export interface RecordNamespace extends RecordTagType {
         stamped: typeof stamped;
         /** A whole number. */
         integer: typeof integer;
-        /** A float, with one `unit` for every row. */
+        /** A float, with one `unit` for every row — or, as columns from data, each column's: its struct field's, or the unit its register member carries (east-workspace#1844). */
         quantity: typeof quantity;
         /** A date, with the Sheet's date grammar. */
         date: typeof date;
@@ -94,10 +95,12 @@ export interface RecordNamespace extends RecordTagType {
         sparkline: typeof sparkline;
         /** A row's value against its max as a filled bar and its percent, in the row's tone; read only (east-workspace#1730). */
         meter: typeof meter;
+        /** One control in each row — its label, its icon or both — whose press calls the app with the row's key; keyed by a name of its own, it edits nothing (east-workspace#1915). */
+        button: typeof button;
     };
-    /** Registers — the members the reference, enum, set, person and cycle columns name. */
+    /** Registers — the members the reference, enum, set, person and cycle columns name, and those a column from data makes a column for. */
     register: {
-        /** Members from rows through accessors, reified once; duplicates fold by key. */
+        /** Members from rows through accessors, reified once; duplicates fold by key. Given `unit`, each carries the unit a quantity column from data prints beside its values. */
         members: typeof createMembers;
         /** Joins member sets of different kinds into one register. */
         concat: typeof concatMembers;
@@ -143,7 +146,7 @@ const RECORD_MEMBERS = {
     toDraft: RecordBinding.toDraft,
     column: {
         text, stamped, integer, quantity, date, enum: enumColumn, reference, set, action,
-        boolean: booleanColumn, title, person, toggle, cycle, age, audit, trace, sparkline, meter,
+        boolean: booleanColumn, title, person, toggle, cycle, age, audit, trace, sparkline, meter, button,
     },
     register: { members: createMembers, concat: concatMembers },
     field: SheetField,
@@ -166,11 +169,14 @@ const RECORD_MEMBERS = {
 /**
  * The table for a system of records, `<Record>`: the record's entries in the
  * east-ui Table's anatomy, its columns the Sheet's kinds and the Record's own
- * — a title, a person, a boolean, a toggle, a cycle, the time since a moment
- * and the last change the app kept — each edit a draft of the shared editing
+ * — a title, a person, a boolean, a toggle, a cycle, the time since a moment,
+ * the last change the app kept, a row's numbers drawn as a trace, a sparkline
+ * or a meter, and a button that calls the app with the row's key — each edit
+ * a draft of the shared editing
  * session behind one history bar. It renders in its `BuilderFrame`: one
  * toolbar (the title, the rail, the status line, Add and Delete, the history
- * bar), the grid with the strip under it, the footer, and the inspector pane.
+ * bar), the Columns pane, the grid with the strip under it, the footer, and
+ * the inspector pane.
  *
  * @remarks
  * - **The rows** are `record`'s entries, in key order, each row's id its
@@ -179,13 +185,33 @@ const RECORD_MEMBERS = {
  *   over them; `record` is handed beside the rail too, and commits.
  * - **The columns** are keyed by the row's fields, each built over the row
  *   type: a kind on a field it cannot sit on is a type error. An age column
- *   alone is keyed by a name of its own, since it shows no field.
+ *   and a button column are keyed by a name of their own, since they show no
+ *   field.
+ * - **Button columns** (`Record.column.button`, east-workspace#1915) draw one
+ *   control in each row, its label, its icon or both: a press calls
+ *   `onPress` with the row's key, at the record's key type, and edits
+ *   nothing, in a read-only Record too. `tip` says what it does for a row,
+ *   `when` leaves a row without one and `disabled` turns a row's off, saying
+ *   why.
  * - **The journal** is the row's own fields: an audit column shows a
  *   `Record.Types.Change` field the app's own processes write, and an age
  *   column counts from it to the browser's clock. The Record never writes it.
  * - **Column groups** run over adjacent columns under one label, and the
  *   inspector's sections follow them. A Record draws no group rows: the rail
  *   filters by a field, over the record's index on it.
+ * - **The Columns pane**, the frame's start pane, lists the columns in the
+ *   grid's order under their groups, each with an eye: a viewer hides a column
+ *   from the grid, or shows it again, kept in their browser and no change to
+ *   the record (east-workspace#1844). `columnsPane="none"` draws no pane.
+ * - **Held columns** stay in place as a Record wider than its frame scrolls
+ *   sideways: the title at the left beside the select column, and the columns
+ *   `hold` names at the left (`start`) and at the right (`end`). A viewer
+ *   holds any column, or lets one go, in the Columns pane, kept in their
+ *   browser (east-workspace#1915).
+ * - **Items of the app's own** stand in the toolbar where `toolbarItems`
+ *   lists them, each declared with `Toolbar.button`, `Toolbar.segment` or
+ *   `Toolbar.component`: a start item after the title, an end item before the
+ *   history, folding with the Record's own (east-workspace#1844).
  * - **Add** drafts an empty record, every field empty unless `newRow` sets it;
  *   **Delete** drafts the ticked rows' removal. Apply waits for every issue —
  *   a new row's empty required field, and each refusal of `ready`.

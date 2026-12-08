@@ -37,9 +37,13 @@ export function noticeRefuses(notice: SheetNotice | null): boolean {
         case "keyFailed":
         case "cantAdd":
         case "keyRefused":
+        // An action not taken (east-workspace#1915): an `updates` that threw, or a row that may not take it now.
+        case "actionRefused":
             return true;
-        // A paste no cell took.
+        // A paste no cell took, or a fill (east-workspace#1915).
         case "pasted": return notice.wrote === false;
+        case "filled":
+        case "filledRows": return !notice.wrote;
         default: return false;
     }
 }

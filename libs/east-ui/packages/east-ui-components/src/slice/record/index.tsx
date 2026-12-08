@@ -23,7 +23,7 @@ import type { SlicePersistMode } from "../../platform/slice/index.js";
 import { usePressWait } from "../../pointer/press-wait.js";
 import { SliceEditPopover } from "../edit/index.js";
 import { SliceRailHold } from "../rail/hold.js";
-import { useSliceRailItems, type SliceRailDescriptor } from "../rail/toolbar.js";
+import { useSliceRailItems, type SliceRailDescriptor, type SliceRailExtra, type SliceRailModel } from "../rail/toolbar.js";
 import { SUMMARY_RANK } from "../../toolbar/rail/index.js";
 import { useSliceReactivity, useSlicesReactivity } from "../use-slice-reactivity.js";
 import { useSliceDensity } from "../density.js";
@@ -629,6 +629,9 @@ function productPreset(slices: Product): string | undefined {
     return first?.type === "some" && rest.every(preset => preset.type === "some" && preset.value === first.value) ? first.value : undefined;
 }
 
+/** No chip of a host's in the rail. */
+const NO_EXTRAS: readonly SliceRailExtra[] = [];
+
 /**
  * Toolbar items for a narrowing over several records (`Slice.bindRecords`):
  * one rail, each source's field chips in source order, the presets over
@@ -637,15 +640,18 @@ function productPreset(slices: Product): string | undefined {
  * fields from more than one source, the editor heads each source's fields
  * with its name, its icon and its count — the total, or `N of M` while
  * narrowed — then the presets with `Presets` (#1339, #1358); a line under the
- * fields names what no heading counts that a narrowing hides rows of.
+ * fields names what no heading counts that a narrowing hides rows of. A
+ * host's chips that ride in the rail (`extras`, east-workspace#1844: the
+ * Record's hidden columns) come after the presets and fold with them, each one
+ * line of the editor; with no slice, the rail is those chips alone.
  *
- * @param slices - The product's handle; undefined mounts nothing
- * @param options - Persistence for every part, the noun counting and, without a label of its own, heading each source (by its name), the affordances, fields to leave out (as `source.field`), and what a source's count is said to be within in place of its total (by its name)
+ * @param slices - The product's handle; undefined mounts nothing of a narrowing
+ * @param options - Persistence for every part, the noun counting and, without a label of its own, heading each source (by its name), the affordances, fields to leave out (as `source.field`), what a source's count is said to be within in place of its total (by its name), and the host's chips in the rail — the same array while what they show holds
  * @returns Items for the host's one Toolbar
  */
 export function useRecordSlicesToolbarItems(slices: Product | undefined, options: {
     persist?: SlicePersistMode; nouns?: Readonly<Record<string, string>>; affordances?: readonly string[]; excludeFields?: readonly string[];
-    within?: Readonly<Record<string, string>> | undefined;
+    within?: Readonly<Record<string, string>> | undefined; extras?: readonly SliceRailExtra[] | undefined;
 } = {}): ToolbarItem[] {
     const version = useSlicesReactivity(slices?.parts.map(part => part.slice.key) ?? []);
     const words = useFormatters();
@@ -658,6 +664,7 @@ export function useRecordSlicesToolbarItems(slices: Product | undefined, options
     const withinAt = nounsKey(options.within);
     const affordancesAt = wordsKey(options.affordances);
     const excludeAt = wordsKey(options.excludeFields);
+    const extras = options.extras ?? NO_EXTRAS;
     // What the rail is drawn from, made again as a source's state moves (the version) or the host's options do (#1398,
     // CL9): a host drawn again at each window landing hands its toolbar the same items.
     const made = useMemo(() => {
@@ -668,8 +675,10 @@ export function useRecordSlicesToolbarItems(slices: Product | undefined, options
             options.excludeFields?.filter(name => name.startsWith(`${part.source}.`)).map(name => name.slice(part.source.length + 1)))
             .map(field => ({ kind: `field:${part.source}.${field.fieldId}`, part, field }))) ?? [];
         const byKind = new Map(entries.map(entry => [entry.kind, entry]));
-        const presets = affordances.includes("presets") && (slices?.presets.length ?? 0) > 0;
-        const kinds = [...byKind.keys(), ...(presets ? ["presets"] : [])];
+        const presets = slices !== undefined && affordances.includes("presets") && slices.presets.length > 0 ? slices : undefined;
+        // The host's chips, after the presets: each by its kind (A6-9).
+        const byExtra = new Map(extras.map(extra => [extra.descriptor.kind, extra]));
+        const kinds = [...byKind.keys(), ...(presets !== undefined ? ["presets"] : []), ...byExtra.keys()];
         // Fields from more than one source are headed by their source; the presets, over them all, by their own.
         const headings = [...new Set(entries.map(entry => entry.part.source))];
         const headed = headings.length > 1;
@@ -679,18 +688,24 @@ export function useRecordSlicesToolbarItems(slices: Product | undefined, options
         const summary = counted ? <RecordSlicesSummary slices={slices} nouns={nouns} within={within} /> : undefined;
         const phoneSummary = counted ? <RecordSlicesSummary slices={slices} nouns={nouns} within={within} whole /> : undefined;
         const status = counted ? <RecordSlicesSummary slices={slices} nouns={nouns} within={within} except={headed ? headings : []} /> : undefined;
-        const model = slices === undefined ? undefined : {
+        // A version the host's chips' words move too, so the toolbar measures the rail's forms again as they change.
+        const extrasAt = extras.map(extra => `${extra.descriptor.kind}\u0001${extra.descriptor.text}`).join("\u0000");
+        const model: SliceRailModel | undefined = slices === undefined && extras.length === 0 ? undefined : {
+            version: extras.length === 0 ? version : `${version}\u0000${extrasAt}`,
             // The rail's own choices: each field it lists that holds one — never a source's window, which the host's
-            // navigation writes and the rail leaves out (`excludeFields`), nor any other field it does not offer.
-            version, activeCount: entries.filter(entry => entry.part.slice.read().where.has(entry.field.fieldId)).length,
-            clear: () => { slices.clearAll(); },
+            // navigation writes and the rail leaves out (`excludeFields`), nor any other field it does not offer, nor a
+            // host's chip, which narrows nothing.
+            activeCount: entries.filter(entry => entry.part.slice.read().where.has(entry.field.fieldId)).length,
+            ...(slices === undefined ? {} : { clear: () => { slices.clearAll(); } }),
             status,
             footStatus: phoneSummary,
             describe: (kind: string): SliceRailDescriptor => {
+                const extra = byExtra.get(kind);
+                if (extra !== undefined) return extra.descriptor;
                 const entry = byKind.get(kind);
                 if (entry === undefined) {
-                    const id = productPreset(slices);
-                    const selected = id === undefined ? undefined : slices.presets.find(p => p.id === id);
+                    const id = presets === undefined ? undefined : productPreset(presets);
+                    const selected = id === undefined ? undefined : presets?.presets.find(p => p.id === id);
                     return { kind, label: "Presets", icon: faUsers, text: selected === undefined ? "Presets" : `Presets: ${selected.name}`, active: selected !== undefined, rank: 3,
                         ...(selected === undefined ? {} : { choice: selected.name }),
                         ...(headed ? { group: { key: "presets", label: "Presets" } } : {}) };
@@ -704,16 +719,21 @@ export function useRecordSlicesToolbarItems(slices: Product | undefined, options
             },
             renderEditor: (kind: string) => {
                 const entry = byKind.get(kind);
-                return entry === undefined ? <ProductPresets slices={slices} /> : <RecordSliceFieldEditor slice={entry.part.slice} field={entry.field} source={entry.part.source} />;
+                if (entry !== undefined) return <RecordSliceFieldEditor slice={entry.part.slice} field={entry.field} source={entry.part.source} />;
+                return presets === undefined ? null : <ProductPresets slices={presets} />;
             },
+            renderLine: (kind: string, close: () => void) => byExtra.get(kind)?.chip(close),
             render: (kind: string) => {
+                const extra = byExtra.get(kind);
+                if (extra !== undefined) return extra.chip(undefined);
                 const entry = byKind.get(kind);
-                return entry === undefined ? <ProductPresets slices={slices} /> : <FieldChip slice={entry.part.slice} field={entry.field} source={entry.part.source} />;
+                if (entry !== undefined) return <FieldChip slice={entry.part.slice} field={entry.field} source={entry.part.source} />;
+                return presets === undefined ? null : <ProductPresets slices={presets} />;
             },
         };
         return { model, clusters: [{ key: "record-slices", kinds }], summary, phoneSummary };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the sources' state is the version; the options are read by what they hold
-    }, [slices, version, words, nounsAt, withinAt, affordancesAt, excludeAt]);
+    }, [slices, version, words, nounsAt, withinAt, affordancesAt, excludeAt, extras]);
     const items = useSliceRailItems(made.model, made.clusters);
     const phoneStyles = useSlotStyles("toolbarPhone");
     const partKeys = slices?.parts.map(part => part.slice.key).join("\u0001") ?? "";

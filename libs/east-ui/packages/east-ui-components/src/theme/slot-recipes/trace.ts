@@ -26,6 +26,9 @@
  * none spills over its neighbours. A step's edge is drawn over it, never in its
  * layout, so a step stands as narrow as its track however many share the lane.
  *
+ * A step with no value (east-workspace#1915) keeps that edge and nothing else:
+ * no fill, the edge solid in the strong rule, at the step's own size and place.
+ *
  * @packageDocumentation
  */
 
@@ -149,6 +152,14 @@ export const traceSlotRecipe = defineSlotRecipe({
                 // Faded, the fill alone pales: the value keeps its ink, where an opacity over the whole step took it
                 // under 4.5:1.
                 "[data-future=fade] &": { background: "color-mix(in oklch, var(--t-fill) 70%, transparent)" },
+            },
+            // A step with no value (`data-empty`, east-workspace#1915): the paper — or a Record's row's own — inside the
+            // step's own edge, solid, in the strong rule; no fill and no figure. It carries no level and no predicted
+            // state, and stands after their rules, so no scale fills it and no `future` dashes, hatches or fades it.
+            "&[data-empty]": {
+                background: "transparent",
+                backgroundImage: "none",
+                "&::after": { borderStyle: "solid", borderColor: "border.strong" },
             },
         },
         value: {

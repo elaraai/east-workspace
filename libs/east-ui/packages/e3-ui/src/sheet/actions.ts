@@ -68,6 +68,7 @@ import {
     SheetActionUpdatesType,
     SheetCellType,
     SheetContextType,
+    SheetReadyBatchType,
     sheetLinesOf,
     sheetRuleCell,
     SheetPatchTypeFor,
@@ -101,6 +102,7 @@ import type { SheetRegisterValue } from "./registers.js";
  * @property rows - The resident rows, in order; `none` where a row's draft is incomplete
  * @property group - Always `none` on a flat sheet
  * @property today - UTC midnight
+ * @property day - The day the sheet reads its cells at, as its columns from data and their marks are read at (east-workspace#1915): a Record's, the day its page sets, else the browser's local calendar date at UTC midnight
  */
 export function SheetActionContextTypeFor<R extends StructType>(rowType: R): SheetActionContextOf<R> {
     return StructType({
@@ -109,6 +111,7 @@ export function SheetActionContextTypeFor<R extends StructType>(rowType: R): She
         rows: ArrayType(OptionType(rowType)),
         group: OptionType(NullType),
         today: DateTimeType,
+        day: DateTimeType,
     }) as unknown as SheetActionContextOf<R>;
 }
 
@@ -128,6 +131,7 @@ export function SheetActionContextTypeFor<R extends StructType>(rowType: R): She
  * @property rows - Its group's lines, in order; `none` where a line's draft is incomplete
  * @property group - Its group; `none` while the group's own draft is incomplete, and for a loose row
  * @property today - UTC midnight
+ * @property day - The day the sheet reads its cells at, as its columns from data and their marks are read at (east-workspace#1915): a Record's, the day its page sets, else the browser's local calendar date at UTC midnight
  */
 export function SheetGroupActionContextTypeFor<P extends StructType, F extends SheetLinesField<P>>(groupType: P, lines: F): SheetActionContextOf<SheetLineOf<P, F>> {
     const { lineType } = sheetLinesOf(groupType, lines);
@@ -137,6 +141,7 @@ export function SheetGroupActionContextTypeFor<P extends StructType, F extends S
         rows: ArrayType(OptionType(lineType)),
         group: OptionType(groupType),
         today: DateTimeType,
+        day: DateTimeType,
     }) as unknown as SheetActionContextOf<SheetLineOf<P, F>>;
 }
 
@@ -152,6 +157,7 @@ export type SheetActionContextOf<R extends StructType> = StructType<{
     rows: ArrayType<OptionType<R>>;
     group: OptionType<StructType>;
     today: DateTimeType;
+    day: DateTimeType;
 }>;
 
 /**
@@ -212,7 +218,11 @@ export interface SheetActionForm<R extends StructType, T extends EastType> {
     readonly [FIELD_HINT]: "action-form";
     /** `Sheet.field.*` — one hint for a value that is no struct, a hint per field for a struct. */
     readonly fields?: T extends StructType ? FieldHints<T["fields"]> : FieldHint<T>;
-    /** What the form opens with (F10); without it, the row's own value of this case, else empty. */
+    /**
+     * What the form opens with (F10), over the row's context — the day the sheet reads its cells at among it; without it,
+     * the row's own value of this case, else empty. Over several rows — a range down the column, a Record's ticked rows —
+     * the value every row would open with, where they agree; else empty.
+     */
     readonly initial?: (ctx: ExprType<SheetActionContextOf<R>>) => SubtypeExprOrValue<T>;
 }
 
@@ -233,7 +243,10 @@ export type SheetActionTake<R extends StructType, T extends EastType> =
 /**
  * What taking a case updates beside its own field: a patch of the row and,
  * on a grouped sheet, of its group — `Sheet.patch`, as `newRow` and templates
- * build them. A field a patch leaves out is left as it is.
+ * build them. A field a patch leaves out is left as it is, and so is a field
+ * the sheet has no cell for: the row's patch writes the fields its columns
+ * show, and the group's the fields its band's cells show. A field only an
+ * action writes takes a column of its own, `editable: false`.
  *
  * @typeParam R - The row type
  */
@@ -266,7 +279,7 @@ export interface SheetActionCase<R extends StructType, V extends VariantType, T 
     take?: SheetActionTake<R, T>;
     /** What follows the state word (S7), over the case's value and the row. */
     summary?: (value: ExprType<T>, row: ExprType<R>) => SubtypeExprOrValue<StringType | OptionType<StringType>>;
-    /** What else taking it updates: the case's value (what was entered), the row's context before, and the moment. */
+    /** What else taking it updates: the case's value (what was entered), the row's context before — the day the sheet reads its cells at among it — and the moment. */
     updates?: (value: ExprType<T>, ctx: ExprType<SheetActionContextOf<R>>, at: ExprType<DateTimeType>) => SheetUpdatesInput<R>;
 }
 
@@ -289,7 +302,7 @@ export interface SheetActionConfig<R extends StructType, V extends VariantType> 
     start?: readonly SheetActionCaseOf<V>[];
     /** Every case of `V`, and no other; the record's order is the order they read in. */
     cases: { [C in SheetActionCaseOf<V>]: SheetActionCase<R, V, V["cases"][C]> };
-    /** Why the row cannot act now, over its context; `none` when it can. */
+    /** Why the row cannot act now, over its context — the day the sheet reads its cells at among it; `none` when it can. */
     blocked?: (ctx: ExprType<SheetActionContextOf<R>>) => SubtypeExprOrValue<OptionType<StringType>>;
     /** How menus, forms and the strip name the row — `"step 20"`; left out, by its number. */
     name?: (row: ExprType<R>) => SubtypeExprOrValue<StringType>;
@@ -667,8 +680,9 @@ export interface SheetActionKindInput {
 
 /**
  * Compiles an action column into its wire kind: the machine as names, each
- * case's take resolved through `Fields`, and `blocked`, each `initial` and
- * each `updates` bridged over the wire context.
+ * case's take resolved through `Fields`, the gate — the draft complete, and
+ * `blocked` — over a batch of rows and the day, and each `initial` and each
+ * `updates` bridged over the wire context and the day.
  *
  * @param input - The column, the bridge, the registers and the group's encoding ({@link SheetActionKindInput})
  * @returns The column's kind payload
@@ -693,10 +707,10 @@ export function buildActionKind(input: SheetActionKindInput): ExprType<typeof Sh
         ? StructType({ row: rowPatchType, group: groupPatchType })
         : StructType({ row: rowPatchType });
 
-    // The draft context → the action context: the row complete, its neighbours each complete or none.
+    // The draft context and the day → the action context: the row complete, its neighbours each complete or none.
     const completeLine = buildComplete(lineType);
     const completeGroup = grouped ? buildCompleteGroup(groupType!, bridge.group!.linesField, completeLine) : undefined;
-    const toContext = East.function([bridge.ctxType], OptionType(ctxType), ($, c) => {
+    const toContext = East.function([bridge.ctxType, DateTimeType], OptionType(ctxType), ($, c, day) => {
         const ctx = c as unknown as Record<string, ExprType<EastType>>;
         const complete = $.const(completeLine);
         const row = $.const(complete(ctx["row"] as ExprType<StructType>));
@@ -709,32 +723,67 @@ export function buildActionKind(input: SheetActionKindInput): ExprType<typeof Sh
         } else {
             group = $.const(none, OptionType(NullType)) as unknown as ExprType<EastType>;
         }
-        return East.value(some({ row: row.unwrap("some"), index: ctx["rowIndex"], rows, group, today: ctx["today"] } as never), OptionType(ctxType));
+        return East.value(some({ row: row.unwrap("some"), index: ctx["rowIndex"], rows, group, today: ctx["today"], day } as never), OptionType(ctxType));
     });
 
-    // Whether a row may act now: its draft complete, and not `blocked`.
+    // Whether each row of a batch may act now, at the day (east-workspace#1915): its draft complete, and not `blocked`.
     const labels = new Map(metas.filter((m) => m.config.header !== undefined).map((m) => [m.field, m.config.header as SubtypeExprOrValue<StringType>]));
     const missing = buildMissing(lineType, labels);
     const blockedRule = cfg.blocked;
     const blocked = blockedRule !== undefined
         ? East.function([ctxType], OptionType(StringType), (_$, c) => blockedRule(c as never))
         : undefined;
-    const gate = East.function([SheetContextType], SheetActionGateType, ($, wire) => {
-        const bridgeCtx = $.const(bridge.bridgeCtx);
-        const to = $.const(toContext);
-        const typed = $.const(bridgeCtx(wire), bridge.ctxType);
-        const ctx = $.const(to(typed));
-        $.if(ctx.hasTag("none"), ($2) => {
-            const waits = $2.const(missing);
-            $2.return(East.value(variant("incomplete", waits((typed as unknown as Record<string, ExprType<StructType>>)["row"]!)), SheetActionGateType));
+    const { readyRows, readyRuns } = bridge;
+    if (readyRows === undefined || readyRuns === undefined) throw new Error(`${where}: the sheet's bridge holds no batch of rows for the gate — a bridge over an action column builds them`);
+    const gate = blocked === undefined
+        // With no `blocked`, a row's answer is its own draft's: the batch's checked rows alone are built.
+        ? East.function([SheetReadyBatchType, DateTimeType], ArrayType(SheetActionGateType), ($, batch, _day) => {
+            const rowsOf = $.const(readyRows);
+            const complete = $.const(completeLine);
+            const waits = $.const(missing);
+            return rowsOf(batch).map((_$2, draft) => complete(draft).match({
+                some: () => East.value(variant("open", null), SheetActionGateType),
+                none: () => East.value(variant("incomplete", waits(draft)), SheetActionGateType),
+            }));
+        })
+        // With it, the runs of rows are built and completed once, and each check's `blocked` reads its own: a check whose
+        // `blocked` throws is blocked, its reason the error's message, and the others answer as they would.
+        : East.function([SheetReadyBatchType, DateTimeType], ArrayType(SheetActionGateType), ($, batch, day) => {
+            const runsOf = $.const(readyRuns);
+            const complete = $.const(completeLine);
+            const waits = $.const(missing);
+            const rule = $.const(blocked);
+            const views = $.const(runsOf(batch));
+            const done = $.const(views.runs.map((_$2, run) => run.rows.map((_$3, r) => complete(r))), ArrayType(ArrayType(OptionType(lineType))));
+            let groups: ExprType<ArrayType<EastType>> | undefined;
+            if (completeGroup !== undefined) {
+                const whole = $.const(completeGroup);
+                groups = $.const(views.runs.map((_$2, run) => (run.group as unknown as ExprType<OptionType<StructType>>).match({
+                    some: (_$3, g) => whole(g),
+                    none: () => East.value(none, OptionType(groupType!)),
+                })), ArrayType(OptionType(groupType!))) as unknown as ExprType<ArrayType<EastType>>;
+            }
+            return views.places.map(($2, place) => {
+                const rows = $2.const(done.get(place.run));
+                const draft = $2.const(views.runs.get(place.run).rows.get(place.index));
+                const group = groups !== undefined ? groups.get(place.run) : East.value(none, OptionType(NullType));
+                return rows.get(place.index).match({
+                    none: () => East.value(variant("incomplete", waits(draft)), SheetActionGateType),
+                    some: ($3, row) => {
+                        const answer = $3.let(variant("open", null), SheetActionGateType);
+                        $3.try(($4) => {
+                            $4.assign(answer, rule(East.value({ row, index: place.index, rows, group, today: batch.today, day } as never, ctxType)).match({
+                                some: (_$5, reason) => East.value(variant("blocked", reason), SheetActionGateType),
+                                none: () => East.value(variant("open", null), SheetActionGateType),
+                            }));
+                        }).catch(($4, message) => {
+                            $4.assign(answer, East.value(variant("blocked", message), SheetActionGateType));
+                        });
+                        return answer;
+                    },
+                });
+            });
         });
-        if (blocked === undefined) return East.value(variant("open", null), SheetActionGateType);
-        const rule = $.const(blocked);
-        return rule(ctx.unwrap("some")).match({
-            some: (_$2, reason) => East.value(variant("blocked", reason), SheetActionGateType),
-            none: () => East.value(variant("open", null), SheetActionGateType),
-        });
-    });
 
     // The author's order: the `cases` record's, as East keeps a variant's cases in name order.
     const types = variantType.cases as Record<string, EastType>;
@@ -789,20 +838,20 @@ export function buildActionKind(input: SheetActionKindInput): ExprType<typeof Sh
             throw new Error(`${at}'s \`take\` is "${String(kind)}" — it is Sheet.action.menu(…) or Sheet.action.form(…)`);
         }
 
-        // What the form opens with, encoded at the case's type.
+        // What the form opens with at the day, encoded at the case's type.
         const initial = formInitial !== undefined
             ? (() => {
                 const opening = East.function([ctxType], type, (_$, c) => formInitial!(c as never) as SubtypeExprOrValue<EastType>);
-                return some(East.function([SheetContextType], BlobType, ($, wire) => {
+                return some(East.function([SheetContextType, DateTimeType], BlobType, ($, wire, day) => {
                     const bridgeCtx = $.const(bridge.bridgeCtx);
                     const to = $.const(toContext);
                     const open = $.const(opening);
-                    return East.Blob.encodeBeast(open(to(bridgeCtx(wire)).unwrap("some")), "v2");
+                    return East.Blob.encodeBeast(open(to(bridgeCtx(wire), day).unwrap("some")), "v2");
                 }));
             })()
             : none;
 
-        // What else taking it writes, as the cells its patches set.
+        // What else taking it writes at the day, as the cells its patches set.
         const updatesRule = cs.updates;
         const updates = updatesRule !== undefined
             ? (() => {
@@ -822,13 +871,13 @@ export function buildActionKind(input: SheetActionKindInput): ExprType<typeof Sh
                     }
                     return { row, group } as never;
                 });
-                return some(East.function([BlobType, SheetContextType, DateTimeType], SheetActionUpdatesType, ($, bytes, wire, moment) => {
+                return some(East.function([BlobType, SheetContextType, DateTimeType, DateTimeType], SheetActionUpdatesType, ($, bytes, wire, moment, day) => {
                     const bridgeCtx = $.const(bridge.bridgeCtx);
                     const to = $.const(toContext);
                     const rule = $.const(author);
                     const encodeRow = $.const(bridge.seedCells);
                     const value = $.const(bytes.decodeBeast(type, "v2"));
-                    const result = $.const(rule(value, to(bridgeCtx(wire)).unwrap("some"), moment)) as unknown as ExprType<StructType<{ row: StructType; group: StructType }>>;
+                    const result = $.const(rule(value, to(bridgeCtx(wire), day).unwrap("some"), moment)) as unknown as ExprType<StructType<{ row: StructType; group: StructType }>>;
                     const row = $.const(encodeRow(result.row));
                     if (input.encodeGroup === undefined || groupPatchType === undefined) {
                         return East.value({ row, group: new Map() }, SheetActionUpdatesType);

@@ -5,8 +5,8 @@
 
 /**
  * The side panel's reads and gestures: the target the ring or the range selects, its draft against what the record
- * holds, its writes, duplicates and removals, a host's own Add and Delete, the cells drawn as the grid draws them, and the
- * batch's issues, gone to where they are. A write asks each cell the one check the grid's gestures ask (#1560): a cell
+ * holds, its writes, duplicates and removals, a host's own Add and Delete and the ring put on a host's row, the cells drawn as the grid draws them, the
+ * batch's issues, gone to where they are, and its steps to the row before and after. A write asks each cell the one check the grid's gestures ask (#1560): a cell
  * its mark locks takes none, nor one with no blank a clear (#1561).
  *
  * @packageDocumentation
@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { StringType, equalFor, printFor, some, variant, type EastType, type PatchPath, type ValueTypeOf, type option } from "@elaraai/east";
 import { SheetDraftFieldType } from "@elaraai/e3-ui/internal";
-import { getSomeorUndefined, type EditIssue } from "@elaraai/east-ui-components";
+import { getSomeorUndefined, type ConflictPlaceOf, type EditIssue } from "@elaraai/east-ui-components";
 import { baselineOf, changeCount, kindOfIssue } from "@elaraai/east-ui-components/internal";
 import { EditingIssueType } from "@elaraai/east-ui/internal";
 import {
@@ -46,6 +46,7 @@ import type { SheetViewTabs } from "./use-view-tabs.js";
 import type { SheetActions } from "./use-actions.js";
 import type { SheetDuplicateOptions, SheetInspect, SheetInspectPlace, SheetInspectTarget, SheetInspectWrite, SheetRowChanges, SheetSelected } from "./parts.js";
 import { mintLineKey, rowNameOf } from "./local-rows.js";
+import { conflictHeldOf } from "./places.js";
 
 const stringEqual = equalFor(StringType);
 
@@ -117,12 +118,12 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
     sheetEffects: SheetEffects, sheetGestures: SheetGestures, sheetOpenEditor: SheetOpenEditor, sheetJumps: SheetJumps,
     sheetViewTabs: SheetViewTabs, sheetActions: SheetActions) {
     const {
-        allColumns, canInsertGroups, canInsertRows, capabilities, chrome, columns, copilotOn, declaredNoun,
-        driverColumn, group, lensWanted, loose, narrowing, registers, triggers, words,
+        allColumns, canInsertGroups, canInsertRows, capabilities, chrome, columnWords, columns, copilotOn, declaredNoun,
+        driverColumn, group, lensWanted, loose, narrowing, registers, showDay, triggers, words,
     } = sheetDecode;
     const {
-        canEdit, changesOf, childField, dispatchStore, draftOf, draftType, draftVersion, editingState, layerRef, mintAmong, mintLineId,
-        readiness, recordGesture, rows, session, setLayer, sourceRows, store, storedBreaches, takenKeys, ui,
+        canEdit, changesOf, childField, conflictPlaceOf, day, dispatchStore, draftOf, draftType, draftVersion, editingState, layerRef, mintAmong,
+        mintLineId, readiness, recordGesture, rows, session, setLayer, sourceRows, store, storedBreaches, takenKeys, ui,
     } = sheetSession;
     const { allowedFor, body, idAt, levelAt, linkCellCtx, linkCtxFor, parseCtxFor, rowAt, rowSpace } = sheetBody;
     const { dispatch, expectedNarrowing, keyIsText, uiRef } = sheetMachine;
@@ -326,7 +327,9 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
         return refused;
     }, [canEdit, editingState.available, rowAt, group, allColumns, parseCtxFor, structOf, draftType, childField, writeCells, recordGesture, failed, copilotOn, triggers, idAt, requestRun, gestureEvents, dispatchStore]);
     const editInSheet = useCallback((r: number, key: string): boolean => {
-        const c = columns.list.findIndex((col) => stringEqual(col.key, key));
+        // The column's cell — or, where a host folds the column away, its stand-in's (east-workspace#1844, A7): the ring
+        // rests there, where ⏎ unfolds.
+        const c = columns.list.findIndex((col) => stringEqual(col.key, key) || col.fold?.columns.some((held) => stringEqual(held.key, key)) === true);
         if (c < 0 || rowAt(r) === undefined) return false;
         dispatch({ t: "select.set", r, c });
         cardRef.current?.focus({ preventScroll: true });
@@ -503,6 +506,19 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
     const holdRef = useRef(holdNow);
     holdRef.current = holdNow;
     const holdRow = useCallback((id: string) => holdRef.current(id), []);
+    // The ring put on a row a host's own gesture names (a Record's box pressed, ticking its row: ruled 8 Dec 2026) — a flat
+    // sheet's row or a group's band, by its id, at the ring's column, as a press puts it: a range let go, an open editor
+    // committed, nothing scrolled, the row being where the gesture is. Read through a ref, so what a host holds of it never
+    // changes.
+    const ringNow = (id: string) => {
+        const index = body.findIndex((it) => (it.kind === "group" || (it.kind === "real" && it.group === undefined)) && stringEqual(it.row.id, id));
+        const r = index < 0 ? undefined : rowSpace.rowOf[index];
+        if (r === undefined || r < 0) return;
+        dispatch({ t: "select.set", r, c: uiRef.current.sel.c, scroll: false });
+    };
+    const ringRef = useRef(ringNow);
+    ringRef.current = ringNow;
+    const ringRow = useCallback((id: string) => ringRef.current(id), []);
     // A column, or a band's cell, by its key at a row.
     const columnAt = useCallback((r: number, key: string): SheetColumnMeta | undefined => {
         const it = rowAt(r);
@@ -600,6 +616,28 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
         const cell = meta === undefined ? undefined : cellOfValue(value, type);
         return meta === undefined || cell === undefined ? undefined : cellText(cell, meta, words);
     }, [words]);
+    // Where a conflict stands among the cells from data, as its card says it (east-workspace#1915, B3): the first
+    // column it changes, in the words its host says a column by — its group's label, then its own — else its header
+    // alone; then the day it stands at, as the day picker writes one. At another day than the one shown the label ends
+    // `not shown`, and Go to names the day wherever the host can show it. None for a conflict the sheet's reads place
+    // nowhere, whose card reads as its steps word it. The same function while the drafts, the day and the columns hold.
+    const conflictPlace = useMemo((): ConflictPlaceOf | undefined => {
+        if (conflictPlaceOf === undefined) return undefined;
+        return (issue) => {
+            const held = conflictHeldOf(session, issue);
+            const place = held === undefined ? undefined : conflictPlaceOf(held);
+            if (place === undefined) return undefined;
+            const elsewhere = place.elsewhere;
+            const key = (elsewhere?.cells ?? place.cells)[0];
+            const meta = key === undefined ? undefined : allColumns.byKey.get(key);
+            if (meta === undefined) return undefined;
+            return {
+                label: [...(columnWords?.(meta) ?? [meta.header]), words.weekdayDate(elsewhere?.day ?? day)],
+                notShown: elsewhere === undefined ? undefined : words.m.conflictNotShown(),
+                goTo: elsewhere === undefined || showDay === undefined ? undefined : words.m.conflictGoToDay({ day: words.monthDay(elsewhere.day) }),
+            };
+        };
+    }, [conflictPlaceOf, session, allColumns, columnWords, day, showDay, words]);
     // The issues' rows the narrowing may hide — those the body does not draw — asked of e3 as the Issues tab lists them,
     // and what an issue's line says of one it hides, in the sheet's words for an issue (the hidden pick).
     const drawnEntries = useMemo(() => {
@@ -665,6 +703,29 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
         const r = index < 0 ? undefined : rowSpace.rowOf[index];
         return r === undefined || r < 0 ? undefined : placeAt(r);
     }, [body, rowSpace, placeAt]);
+    // Details stepped to the row before or after the one they show (a hand test, 8 Dec 2026). Whether a row stands there
+    // is read off the body: a row, a line, a band, or a run not read yet — or failed — that stands for rows; never a blank,
+    // a sub row or a proposal. A step moves the ring as ↑ and ↓ do — a range let go, a run not read crossed through its
+    // pages — at the ring's column, from the row Details show, the ring put on it first.
+    const shownR = selected.kind === "one" ? selected.place.r : undefined;
+    const stepsTo = useMemo(() => {
+        const bi = shownR === undefined ? undefined : rowSpace.bodyIndexOf[shownR];
+        const stands = (by: -1 | 1): boolean => {
+            if (bi === undefined) return false;
+            for (let i = bi + by; i >= 0 && i < body.length; i += by) {
+                const kind = body[i]!.kind;
+                if (kind === "real" || kind === "group" || kind === "band" || kind === "failed") return true;
+            }
+            return false;
+        };
+        return { previous: stands(-1), next: stands(1) };
+    }, [shownR, rowSpace, body]);
+    const step = useCallback((by: -1 | 1) => {
+        if (shownR === undefined || !(by < 0 ? stepsTo.previous : stepsTo.next)) return;
+        const now = uiRef.current;
+        if (now.ringless || now.sel.r !== shownR) dispatch({ t: "select.set", r: shownR, c: now.sel.c });
+        dispatch({ t: "key", key: by < 0 ? "ArrowUp" : "ArrowDown", shift: false, meta: false, alt: false });
+    }, [shownR, stepsTo, uiRef, dispatch]);
     const inspect = useMemo((): SheetInspect => ({
         selected, targetAt,
         writable: canEdit && editingState.available,
@@ -678,11 +739,11 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
         counts: { rows: wholeCount, pending: changeCount(session), issues: issueList.length },
         issues: issueList,
         kindOf,
-        write: inspectWrite, editInSheet, remove: removeRows, duplicate, addLine, removeGroup, goToIssue, hiddenNote, askHidden, placeOf: placeOfIssue,
+        write: inspectWrite, editInSheet, remove: removeRows, duplicate, addLine, removeGroup, goToIssue, hiddenNote, askHidden, placeOf: placeOfIssue, step, stepsTo,
         columnAt, cellAt: inspectCellAt, writableAt: inspectWritableAt, changesAt, unitAt, levelAt: inspectLevelAt, allowedAt, linkAt, drawCell, drawAction,
     // eslint-disable-next-line react-hooks/exhaustive-deps -- draftVersion tracks the session's pending count.
-    }), [selected, targetAt, canEdit, editingState.available, canInsertRows, canInsertGroups, capabilities, wholeCount, session, issueList, kindOf, inspectWrite, editInSheet, removeRows, duplicate, addLine, removeGroup, goToIssue, hiddenNote, askHidden, placeOfIssue, columnAt, inspectCellAt, inspectWritableAt, changesAt, unitAt, inspectLevelAt, allowedAt, linkAt, drawCell, drawAction, draftVersion]);
-    return { addRow, conflictValue, goToIssue, holdRow, inspect, removeRowsById, rowName, rowWhere, versionOf };
+    }), [selected, targetAt, canEdit, editingState.available, canInsertRows, canInsertGroups, capabilities, wholeCount, session, issueList, kindOf, inspectWrite, editInSheet, removeRows, duplicate, addLine, removeGroup, goToIssue, hiddenNote, askHidden, placeOfIssue, columnAt, inspectCellAt, inspectWritableAt, changesAt, unitAt, inspectLevelAt, allowedAt, linkAt, drawCell, drawAction, step, stepsTo, draftVersion]);
+    return { addRow, conflictPlace, conflictValue, goToIssue, holdRow, inspect, removeRowsById, ringRow, rowName, rowWhere, versionOf };
 }
 
 /** What {@link useSheetInspector} gives the parts after it. */

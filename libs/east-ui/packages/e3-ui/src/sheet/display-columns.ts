@@ -44,6 +44,13 @@ import { column, type SheetColumn, type SheetColumnBaseConfig, type SheetValueCo
  * is measured or predicted on hover. A row whose series is `none` or empty
  * shows `absent`. Copy puts the numbers, comma-separated.
  *
+ * A step that is no finite number — `NaN`, an infinity: a reading not taken —
+ * draws empty in its place (east-workspace#1915), with no figure and no fill,
+ * so the steps after it stay under their own labels; it is neither measured
+ * nor predicted, its hover says it holds no value, the row's min and max are
+ * taken over the numbers it has, and a copy leaves an empty place for it
+ * between its separators. `absent` is for a row with no series at all.
+ *
  * @property header - The header line
  * @property sub - The second header line
  * @property width - CSS width (default 240px)

@@ -4,7 +4,7 @@
  */
 
 /** Draft-aware callback contexts; no domain values are synthesized. @packageDocumentation */
-import { ArrayType, BlobType, DictType, East, FunctionType, IntegerType, OptionType, StringType, StructType, none, some, variant, type BlockBuilder, type EastType, type ExprType, type SubtypeExprOrValue, type VariantType } from "@elaraai/east";
+import { ArrayType, BlobType, DictType, East, FunctionType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant, type BlockBuilder, type EastType, type ExprType, type SubtypeExprOrValue, type VariantType } from "@elaraai/east";
 import { SheetContextType, SheetReadyBatchType } from "./types.js";
 import { SheetDraftTypeFor } from "./transactions.js";
 import { SheetDraftEntryTypeFor, SheetDraftGroupTypeFor } from "./drafts.js";
@@ -246,4 +246,145 @@ export function buildReadyContexts(
             });
         }) as unknown as ExprType<ArrayType<StructType>>;
     }) as unknown as SheetBridge["bridgeReady"];
+}
+
+/**
+ * Build a readiness batch's checked rows alone (east-workspace#1915): each check's row as its draft — a flat row, a
+ * group's line, a loose row (#846) — in the checks' order, each entry a check names built once, and no other.
+ *
+ * @remarks
+ * A check's row is the draft {@link buildReadyContexts} builds at its place, without the rows around it: a function
+ * that reads a row's own draft alone — an action column's gate with no `blocked` — is asked of a batch for the price
+ * of its checks, never of every row the batch carries.
+ *
+ * @param rowType - The source row's type (a grouped sheet: the group's; with loose rows, the entry)
+ * @param lineType - The type the columns are declared over: the row, or the line
+ * @param field - A grouped sheet's lines field
+ * @param rowById - The real source row by id and offset
+ * @param draftDecode - A row's cells over its draft
+ * @param loose - Whether the source holds loose rows between its groups (#846)
+ * @returns The batch → each check's row, as its draft, in the checks' order
+ */
+export function buildReadyRows(
+    rowType: EastType,
+    lineType: StructType,
+    field: string | undefined,
+    rowById: SheetBridge["rowById"],
+    draftDecode: SheetBridge["draftDecode"],
+    loose = false,
+): ExprType<FunctionType<[typeof SheetReadyBatchType], ArrayType<StructType>>> {
+    const entryDraft = SheetDraftEntryTypeFor(rowType, field) as EastType;
+    const rowDraft = SheetDraftTypeFor(lineType) as StructType;
+    const base = buildDraftBase(rowType, field, rowById);
+    return East.function([SheetReadyBatchType], ArrayType(rowDraft), ($, batch) => {
+        const readBase = $.const(base);
+        const decEntry = $.const(draftDecode);
+        // Each entry a check names, built once: a group's lines name the same one.
+        const built = $.let(new Map<bigint, never>(), DictType(IntegerType, entryDraft));
+        $.for(batch.checks, ($2, check) => {
+            $2.if(built.has(check.index).not(), ($3) => {
+                const wire = $3.const(batch.rows.get(check.index));
+                $3(built.insert(check.index, decEntry(wire, readBase(batch.drafts, wire.id, batch.rowsOffset.add(check.index)), some(wire)) as never));
+            });
+        });
+        return batch.checks.map(($2, check) => {
+            const entry = $2.const(built.get(check.index), entryDraft);
+            if (field === undefined) return entry as ExprType<StructType>;
+            if (!loose) return ((entry as ExprType<StructType>)[field] as ExprType<ArrayType<StructType>>).get(check.line.unwrap("some"));
+            const asEntry = entry as unknown as ExprType<EntryVariant>;
+            return check.line.match({
+                none: () => asEntry.unwrap("row"),
+                some: (_$3, line) => (asEntry.unwrap("group")[field] as ExprType<ArrayType<StructType>>).get(line),
+            });
+        });
+    }) as unknown as ExprType<FunctionType<[typeof SheetReadyBatchType], ArrayType<StructType>>>;
+}
+
+/**
+ * The runs of rows a readiness batch's checks stand among, erased — {@link buildReadyRuns}'s answer: each run's rows
+ * as their drafts, beside its group's draft on a grouped sheet, and each check's run and its place in it.
+ *
+ * @internal
+ */
+export type SheetReadyRunsType = StructType<{
+    runs: ArrayType<StructType<{ rows: ArrayType<StructType>; group: OptionType<EastType> }>>;
+    places: ArrayType<StructType<{ run: IntegerType; index: IntegerType }>>;
+}>;
+
+/**
+ * Build the runs of rows a readiness batch's checks stand among (east-workspace#1915) — a flat sheet's rows; on a
+ * grouped sheet each group's lines, beside the group; with loose rows between the groups (#846), the loose rows first,
+ * then each entry's lines — and each check's run and its place in it, in the checks' order.
+ *
+ * @remarks
+ * The rows are built as {@link buildReadyContexts} builds them, every row the batch carries once, and each run is
+ * built once for every check that stands in it: a function that reads the rows around a check's — an action column's
+ * `blocked` — works each run out once, never once a check. A loose row's own run, after the first, is empty.
+ *
+ * @param rowType - The source row's type (a grouped sheet: the group's; with loose rows, the entry)
+ * @param lineType - The type the columns are declared over: the row, or the line
+ * @param field - A grouped sheet's lines field
+ * @param rowById - The real source row by id and offset
+ * @param draftDecode - A row's cells over its draft
+ * @param loose - Whether the source holds loose rows between its groups (#846)
+ * @returns The batch → its runs, and each check's run and place in it
+ */
+export function buildReadyRuns(
+    rowType: EastType,
+    lineType: StructType,
+    field: string | undefined,
+    rowById: SheetBridge["rowById"],
+    draftDecode: SheetBridge["draftDecode"],
+    loose = false,
+): ExprType<FunctionType<[typeof SheetReadyBatchType], SheetReadyRunsType>> {
+    const entryDraft = SheetDraftEntryTypeFor(rowType, field) as EastType;
+    const rowDraft = SheetDraftTypeFor(lineType) as StructType;
+    const groupDraft = (field === undefined ? NullType : loose ? SheetDraftGroupTypeFor((rowType as EntryVariant).cases.group, field) : entryDraft) as EastType;
+    const runType = StructType({ rows: ArrayType(rowDraft), group: OptionType(groupDraft) });
+    const placeType = StructType({ run: IntegerType, index: IntegerType });
+    const runsType = StructType({ runs: ArrayType(runType), places: ArrayType(placeType) });
+    const base = buildDraftBase(rowType, field, rowById);
+    return East.function([SheetReadyBatchType], runsType, ($, batch) => {
+        const readBase = $.const(base);
+        const decEntry = $.const(draftDecode);
+        // The rows, once for every check — as a batch's contexts build them.
+        const entries = $.const(batch.rows.map((_$, wire, index) => decEntry(wire, readBase(batch.drafts, wire.id, batch.rowsOffset.add(index)), some(wire))), ArrayType(entryDraft));
+        if (field === undefined) {
+            // A flat sheet's rows are one run.
+            return $.const({
+                runs: [{ rows: entries, group: none }],
+                places: batch.checks.map((_$, check) => East.value({ run: 0n, index: check.index }, placeType)),
+            } as never, runsType);
+        }
+        /** A group's run: its lines, beside it. */
+        const runOf = (g: ExprType<StructType>) => East.value({ rows: g[field] as ExprType<ArrayType<StructType>>, group: some(g) } as never, runType);
+        if (!loose) {
+            // A run a group, at the group's place among the rows.
+            return $.const({
+                runs: entries.map((_$, g) => runOf(g as ExprType<StructType>)),
+                places: batch.checks.map((_$, check) => East.value({ run: check.index, index: check.line.unwrap("some") }, placeType)),
+            } as never, runsType);
+        }
+        // Loose rows between the groups (#846): the loose rows are the first run, then a run an entry — a group's lines,
+        // a loose row's none — and each entry's index among the loose rows is counted once for the batch.
+        const asEntries = entries as unknown as ExprType<ArrayType<EntryVariant>>;
+        const looseRows = $.const(asEntries.filterMap((_$, entry) => entry.match({ row: (_$2, r) => some(r), group: () => none })) as unknown as ExprType<ArrayType<StructType>>, ArrayType(rowDraft));
+        const looseAt = $.let([], ArrayType(IntegerType));
+        const counted = $.let(0n);
+        $.for(batch.rows, ($2, wire) => {
+            $2(looseAt.pushLast(counted));
+            $2.if(wire.band.hasTag("none"), ($3) => { $3.assign(counted, counted.add(1n)); });
+        });
+        const entryRuns = $.const(asEntries.map((_$, entry) => entry.match({
+            group: (_$2, g) => runOf(g),
+            row: () => East.value({ rows: [], group: none } as never, runType),
+        })), ArrayType(runType));
+        return $.const({
+            runs: East.value([{ rows: looseRows, group: none }] as never, ArrayType(runType)).concat(entryRuns),
+            places: batch.checks.map((_$, check) => check.line.match({
+                none: () => East.value({ run: 0n, index: looseAt.get(check.index) }, placeType),
+                some: (_$2, line) => East.value({ run: check.index.add(1n), index: line }, placeType),
+            })),
+        } as never, runsType);
+    }) as unknown as ExprType<FunctionType<[typeof SheetReadyBatchType], SheetReadyRunsType>>;
 }

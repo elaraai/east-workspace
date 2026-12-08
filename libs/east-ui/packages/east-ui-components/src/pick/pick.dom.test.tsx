@@ -22,9 +22,12 @@
 import { describe, test, expect, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { ChakraProvider } from "@chakra-ui/react";
+import { useState } from "react";
 import { none, some } from "@elaraai/east";
 import { system } from "../theme/index.js";
+import { BuilderFrame } from "../layout/builder-frame/index.js";
 import { EastChakraPickPanel } from "./panel/index.js";
+import { PickSearch } from "./panel/search.js";
 
 afterEach(cleanup);
 
@@ -127,5 +130,55 @@ describe("Pick.Panel", () => {
     test("the sub-line renders only when present", () => {
         mount(fakePick([item("a", "A", { subtitle: some("one row per machine") }), item("b", "B")]));
         expect(screen.getByText("one row per machine")).toBeTruthy();
+    });
+
+    test("Esc in the search box clears a query and is taken; with nothing to clear it goes on (east-workspace#1844, A6-7)", () => {
+        const heard: string[] = [];
+        render(
+            <ChakraProvider value={system}>
+                <div onKeyDown={(e) => heard.push(e.key)}>
+                    <EastChakraPickPanel value={{ pick: fakePick([item("a", "Machine jobs"), item("b", "Line load")]), title: "Series" } as never} />
+                </div>
+            </ChakraProvider>,
+        );
+        const box = screen.getByRole("textbox", { name: "Search series" }) as HTMLInputElement;
+        fireEvent.change(box, { target: { value: "line" } });
+        expect(screen.queryByText("Machine jobs")).toBeNull();
+        // Taken: the query goes, and nothing around the panel hears the key.
+        expect(fireEvent.keyDown(box, { key: "Escape" })).toBe(false);
+        expect(box.value).toBe("");
+        expect(screen.getByText("Machine jobs")).toBeTruthy();
+        expect(heard).toEqual([]);
+        // Nothing to clear: the key goes on, for a pane or a view around it to close.
+        expect(fireEvent.keyDown(box, { key: "Escape" })).toBe(true);
+        expect(heard).toEqual(["Escape"]);
+    });
+
+    test("in a pane laid over its builder, which hears an Esc before anything in it, Esc clears the box's query first, the pane open; with nothing to clear it closes the pane (east-workspace#1844, A6-7)", () => {
+        function Search() {
+            const [query, setQuery] = useState("");
+            return <PickSearch query={query} onQuery={setQuery} label="Search columns" surface="editor" />;
+        }
+        render(
+            <ChakraProvider value={system}>
+                <BuilderFrame storageKey="pick-search-test" start={{ label: "Columns", mode: "overlay", body: <Search /> }}>
+                    <div>MAIN</div>
+                </BuilderFrame>
+            </ChakraProvider>,
+        );
+        const pane = () => document.querySelector('[data-frame-slot="start"]')!;
+        const box = screen.getByRole("textbox", { name: "Search columns" }) as HTMLInputElement;
+        expect([pane().getAttribute("data-pane-mode"), pane().hasAttribute("data-collapsed")]).toEqual(["overlay", false]);
+        fireEvent.change(box, { target: { value: "serv" } });
+        fireEvent.keyDown(box, { key: "Escape" });
+        expect([box.value, pane().hasAttribute("data-collapsed")]).toEqual(["", false]);
+        // The box says it takes Esc only while it holds a query (`data-escape-layer`), which is what the frame reads.
+        expect(box.hasAttribute("data-escape-layer")).toBe(false);
+        fireEvent.change(box, { target: { value: "serv" } });
+        expect(box.hasAttribute("data-escape-layer")).toBe(true);
+        fireEvent.change(box, { target: { value: "" } });
+        // Nothing left to clear: the pane closes on it.
+        fireEvent.keyDown(box, { key: "Escape" });
+        expect(pane().hasAttribute("data-collapsed")).toBe(true);
     });
 });

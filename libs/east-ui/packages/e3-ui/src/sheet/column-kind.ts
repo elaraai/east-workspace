@@ -48,9 +48,10 @@ import {
     type SheetSidesLiteral,
 } from "./types.js";
 import { buildPatchCells, type SheetBridge } from "./bridge.js";
-import type { SheetColumnMeta } from "./column-meta.js";
+import { fieldUnits, type SheetColumnMeta } from "./column-meta.js";
 import { wrapArity, wrapCheck, wrapCustomParse, wrapCustomPrint, wrapOptions } from "./wrap-bridge.js";
 import { buildActionKind } from "./actions.js";
+import { buttonPress, buttonShows } from "./button.js";
 import type { SheetMemberKindInput, SheetMultipleInput } from "./columns.js";
 import type { SheetDriverValue, SheetRegisterValue } from "./registers.js";
 import { isExistsCheck, type SheetLocksInput } from "./link.js";
@@ -95,13 +96,13 @@ export function optionOf<T extends EastType>(v: SubtypeExprOrValue<T> | undefine
         : East.value(none, OptionType(type));
 }
 
-/** The wire key of a column's rule cell, when the column declares that rule (#844). @internal */
-export function ruleCellKey(meta: SheetColumnMeta, rule: "level" | "actual" | "detail"): ExprType<OptionType<StringType>> {
+/** The wire key of a column's rule cell, when the column declares that rule (#844; a button column's, east-workspace#1915). @internal */
+export function ruleCellKey(meta: SheetColumnMeta, rule: "level" | "actual" | "detail" | "tip" | "when" | "disabled"): ExprType<OptionType<StringType>> {
     const key = sheetRuleCell(rule, meta.key);
     return optionOf((meta.ruleCells ?? []).some((c) => c.key === key) ? key : undefined, StringType);
 }
 
-/** What an action column's kind needs beside the column and the bridge (#1474). @internal */
+/** What an action column's kind needs beside the column and the bridge (#1474) — and a button column's, the rows' key type (east-workspace#1915). @internal */
 export interface SheetActionKindContext {
     /** Every declared column. */
     metas: readonly SheetColumnMeta[];
@@ -109,6 +110,41 @@ export interface SheetActionKindContext {
     registers: Record<string, SheetRegisterValue>;
     /** A grouped sheet's band cells, described against the group. */
     groupCells?: SheetColumnMeta[] | undefined;
+    /** The rows' key type — a record's own; `String` where the rows are identified by an id field — which a button column's `onPress` is called with. */
+    keyType?: EastType | undefined;
+}
+
+/**
+ * One of a column from data's columns, as its kind is built for it: its key, which the cells an audit's change projects
+ * beside its own are keyed by — and the unit a quantity prints there (east-workspace#1844), by the struct field the
+ * column shows or the unit its register's member carries.
+ *
+ * @internal
+ */
+export interface SheetKindMember {
+    /** The column's key, `column:member`. */
+    key: ExprType<StringType>;
+    /** Over a struct's fields: the field the column shows. */
+    field?: string;
+    /** Over a register whose members carry units: the member's — `none` where it carries none — read only by a kind that prints one. */
+    unit?: () => ExprType<OptionType<StringType>>;
+}
+
+/**
+ * The unit a quantity column prints beside its values (east-workspace#1844): its own `unit`, one for every row — or, over a
+ * struct's fields, its field's own of a unit for each; else, over a register whose members carry units, its member's;
+ * else none.
+ *
+ * @param meta - The column, described
+ * @param member - One of a column from data's columns; `undefined` for any other column
+ * @returns The unit, as the wire's quantity holds it
+ */
+function quantityUnit(meta: SheetColumnMeta, member: SheetKindMember | undefined): ExprType<OptionType<StringType>> {
+    const given = meta.config.unit;
+    const byField = fieldUnits(given);
+    if (byField !== undefined) return optionOf(member?.field !== undefined ? byField[member.field] : undefined, StringType);
+    if (given !== undefined || member?.unit === undefined) return optionOf(given as SubtypeExprOrValue<StringType> | undefined, StringType);
+    return member.unit();
 }
 
 /**
@@ -125,10 +161,11 @@ function domainOf(key: string, domain: NumberDomainInput | undefined): ExprType<
 
 /**
  * Build one column's wire kind value — a column from data's for one of its
- * columns, `cellKey` that column's key, which the cells an audit's change
- * projects beside its own are keyed by.
+ * columns, `member` that column ({@link SheetKindMember}): its key, which the
+ * cells an audit's change projects beside its own are keyed by, and what a
+ * quantity's unit is read from.
  */
-export function buildKind(meta: SheetColumnMeta, bridge: SheetBridge, driver: SheetDriverValue | undefined, actions?: SheetActionKindContext, cellKey?: ExprType<StringType>): ExprType<SheetColumnKindType> {
+export function buildKind(meta: SheetColumnMeta, bridge: SheetBridge, driver: SheetDriverValue | undefined, actions?: SheetActionKindContext, member?: SheetKindMember): ExprType<SheetColumnKindType> {
     const cfg = meta.config;
     const options = cfg.options !== undefined
         ? East.value(some(wrapOptions(bridge, meta, cfg.options)), OptionType(SheetOptionsRuleType))
@@ -156,7 +193,7 @@ export function buildKind(meta: SheetColumnMeta, bridge: SheetBridge, driver: Sh
             }
             return kindOf("quantity", {
                 uom,
-                unit: optionOf(cfg.unit, StringType),
+                unit: quantityUnit(meta, member),
                 format: cfg.format !== undefined
                     ? East.value(some(East.value(cfg.format as SubtypeExprOrValue<TickFormatType>, TickFormatType)), OptionType(TickFormatType))
                     : East.value(none, OptionType(TickFormatType)),
@@ -247,8 +284,8 @@ export function buildKind(meta: SheetColumnMeta, bridge: SheetBridge, driver: Sh
         case "audit":   return kindOf("audit", {
             mode:   resolveTag(cfg.mode ?? "date", SheetAuditModeType),
             absent: optionOf(cfg.absent, StringType),
-            by:     cellKey !== undefined ? East.str`$by:${cellKey}` : sheetRuleCell("by", meta.key),
-            verb:   cellKey !== undefined ? East.str`$verb:${cellKey}` : sheetRuleCell("verb", meta.key),
+            by:     member !== undefined ? East.str`$by:${member.key}` : sheetRuleCell("by", meta.key),
+            verb:   member !== undefined ? East.str`$verb:${member.key}` : sheetRuleCell("verb", meta.key),
         });
         case "trace": {
             // A trace's `scale` is read by its own name: a cycle's is whether it steps up the heat ramp.
@@ -278,5 +315,19 @@ export function buildKind(meta: SheetColumnMeta, bridge: SheetBridge, driver: Sh
             tone:   optionOf(meta.meter?.tone !== undefined ? sheetRuleCell("tone", meta.key) : undefined, StringType),
             absent: optionOf(cfg.absent, StringType),
         });
+        // One control in each row (east-workspace#1915): its words and what it draws, its rule cells by their keys, and the
+        // app's `onPress` held to the rows' key type.
+        case "button": {
+            if (actions?.keyType === undefined) throw new Error(`Sheet: "${meta.key}" is a button column — only a column of the rows draws one`);
+            return kindOf("button", {
+                label:    cfg.label,
+                icon:     optionOf(cfg.icon, StringType),
+                shows:    variant(buttonShows(cfg), null),
+                tip:      ruleCellKey(meta, "tip"),
+                when:     ruleCellKey(meta, "when"),
+                disabled: ruleCellKey(meta, "disabled"),
+                press:    buttonPress(meta.key, actions.keyType, cfg.onPress),
+            });
+        }
     }
 }

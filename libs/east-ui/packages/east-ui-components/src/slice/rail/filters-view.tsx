@@ -19,7 +19,9 @@
  *   `Applied` while it narrows, and a chevron (SL6). One field is open at a
  *   time, its editor — the rail's own — under its row (SL7). A Slice over
  *   several records heads each source's fields with its name, as the popover
- *   does.
+ *   does. A host's chip that rides in the rail — the Record's hidden columns
+ *   (east-workspace#1844, A6-11) — is one 44px line of its own, its icon and
+ *   its chip, as the popover lists it.
  * - Its foot: what the narrowing leaves (`16,667 of 50,000 rows`), Clear all
  *   and Done (SL8).
  *
@@ -56,6 +58,7 @@ export interface SliceFiltersViewProps {
  */
 export function SliceFiltersView({ model, kinds, onClose }: SliceFiltersViewProps) {
     const styles = useSlotStyles("sliceFiltersView");
+    const frame = useSlotStyles("sliceFrame");
     const [open, setOpen] = useState<string | undefined>(undefined);
     const backRef = useRef<HTMLButtonElement | null>(null);
     useViewEscape(true, onClose);
@@ -90,6 +93,15 @@ export function SliceFiltersView({ model, kinds, onClose }: SliceFiltersViewProp
                         )}
                         {fields.map((kind, i) => {
                             const field = model.describe(kind);
+                            const line = model.renderLine?.(kind, onClose);
+                            if (line !== undefined) {
+                                return (
+                                    <Box key={kind} css={styles.line} data-slice-line={kind}>
+                                        <Box as="span" css={frame.frameAffordanceIcon} aria-hidden="true"><FontAwesomeIcon icon={field.icon} /></Box>
+                                        {line}
+                                    </Box>
+                                );
+                            }
                             const shown = open === kind;
                             const group = field.group;
                             const headed = group !== undefined && (i === 0 || model.describe(fields[i - 1]!).group?.key !== group.key);

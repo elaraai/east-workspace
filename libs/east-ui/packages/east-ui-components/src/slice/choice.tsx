@@ -7,14 +7,26 @@ import { createContext, forwardRef, type ButtonHTMLAttributes, type ReactNode } 
 import { Box, Button, Skeleton, chakra, useRecipe, useSlotRecipe } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCaretDown, faCheck, faXmark } from "@fortawesome/free-solid-svg-icons";
+import type { IconProp } from "@fortawesome/fontawesome-svg-core";
 import { useCoarsePointer } from "../contracts/adaptive.js";
 import { useFormatters } from "../format/index.js";
 import { useSlotStyles } from "../theme/slot-styles.js";
 
-/** Shared field chip. The enclosing editor owns focus transfer after removal. Its hover says its `title`, else its label. */
+/** What a chip's subject holds that wants a look, after its label: its mark, in the warn's base, and its words (`1 conflict`). */
+export interface SliceChipFlag {
+    /** Its mark: `not-equal` for a conflict, `triangle-exclamation` for an issue. */
+    readonly icon: IconProp;
+    /** Its words, in the chip's ink. */
+    readonly text: string;
+}
+
+/**
+ * Shared field chip. The enclosing editor owns focus transfer after removal. Its hover says its `title`, else its label.
+ * A chip may carry a flag after its label (`5 hidden · ≠ 1 conflict`, east-workspace#1844, A6-13): the hidden columns' chip.
+ */
 export const SliceFieldChip = forwardRef<HTMLButtonElement, Omit<ButtonHTMLAttributes<HTMLButtonElement>, "color"> & {
-    label: string; active: boolean; caret?: boolean; removeLabel?: string; onRemove?: () => void;
-}>(function SliceFieldChip({ label, active, caret = false, removeLabel = "Remove filter", onRemove, onKeyDown, title, ...props }, ref) {
+    label: string; active: boolean; caret?: boolean; removeLabel?: string; onRemove?: () => void; flag?: SliceChipFlag | undefined;
+}>(function SliceFieldChip({ label, active, caret = false, removeLabel = "Remove filter", onRemove, onKeyDown, title, flag, ...props }, ref) {
     const chip = useRecipe({ key: "chip" });
     const frame = useSlotRecipe({ key: "sliceFrame" })();
     const coarse = useCoarsePointer();
@@ -22,6 +34,9 @@ export const SliceFieldChip = forwardRef<HTMLButtonElement, Omit<ButtonHTMLAttri
         css={[frame.railTrigger, chip({ tone: active ? "brand" : "neutral" })]}
         onKeyDown={event => { onKeyDown?.(event); if (!event.defaultPrevented && event.key === "Delete" && onRemove !== undefined) { event.preventDefault(); onRemove(); } }}>
         <Box as="span">{label}</Box>
+        {flag !== undefined && <Box as="span" data-chip-flag="">
+            <Box as="span" aria-hidden="true">·</Box><FontAwesomeIcon icon={flag.icon} aria-hidden="true" /><Box as="span">{flag.text}</Box>
+        </Box>}
         {caret && <FontAwesomeIcon icon={faCaretDown} data-chip-caret="" />}
         {onRemove !== undefined && !coarse && <Box as="span" data-chip-remove="" aria-hidden="true" title={removeLabel}
             onClick={event => { event.preventDefault(); event.stopPropagation(); onRemove(); }}><FontAwesomeIcon icon={faXmark} /></Box>}

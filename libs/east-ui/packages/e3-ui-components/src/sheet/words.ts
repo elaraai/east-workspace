@@ -70,16 +70,16 @@ export function useSheetWords(): SheetWords {
 }
 
 /**
- * A row, in words — `row 4`, or on a grouped sheet `line 3 of Bay 2 week 8`.
+ * A row, in words — `row 4`, or on a grouped sheet `line 3 of Bay 2 week 8`; a row its host names, by its name as the
+ * host gives it — a Record's by its title, `Press 1` (east-workspace#1915): the author's words, never the table's.
  *
  * @param ref - The row
  * @param w - The words
  * @returns The text
  */
 export function rowRefText(ref: SheetRowRef, w: SheetWords): string {
-    return ref.line
-        ? w.m.rowRef({ line: true, number: String(ref.number), title: ref.title, noun: ref.noun ?? w.m.groupNoun() })
-        : w.m.rowRef({ line: false, number: String(ref.number), title: undefined, noun: w.m.groupNoun() });
+    if (ref.line) return w.m.rowRef({ line: true, number: String(ref.number), title: ref.title, noun: ref.noun ?? w.m.groupNoun() });
+    return ref.name ?? w.m.rowRef({ line: false, number: String(ref.number), title: undefined, noun: w.m.groupNoun() });
 }
 
 /**
@@ -127,8 +127,17 @@ export function noticeText(notice: SheetNotice, w: SheetWords): string {
         });
         case "pasted": return m.noticePasted({
             rows: w.number(notice.rows), cols: w.number(notice.cols), n: notice.skipped, skipped: w.number(notice.skipped),
-            wrote: notice.wrote ?? true, nActions: notice.actions ?? 0, actions: w.number(notice.actions ?? 0),
+            wrote: notice.wrote ?? true, controls: (notice.controls ?? []).map((each) => ({ noun: each.noun, n: each.n, count: w.number(each.n) })),
             why: notice.refused === undefined ? undefined : m.cellRefused(notice.refused),
+        });
+        case "filled": return m.noticeFilled({
+            rows: w.number(notice.rows), cols: w.number(notice.cols), n: notice.skipped, skipped: w.number(notice.skipped), wrote: notice.wrote,
+            why: notice.refused === undefined ? undefined : m.cellRefused(notice.refused),
+        });
+        case "filledRows": return m.noticeFilledRows({
+            up: notice.up, rows: w.number(notice.rows), cols: w.number(notice.cols), from: rowRefText(notice.from, w),
+            to: notice.to === undefined ? undefined : rowRefText(notice.to, w), n: notice.skipped, skipped: w.number(notice.skipped),
+            wrote: notice.wrote, why: notice.refused === undefined ? undefined : m.cellRefused(notice.refused),
         });
         case "clearRefused": return m.noticeClearRefused({
             n: notice.n, count: w.number(notice.n), nCleared: notice.cleared, cleared: w.number(notice.cleared), why: m.cellRefused(notice.word),
@@ -146,6 +155,10 @@ export function noticeText(notice: SheetNotice, w: SheetWords): string {
         case "cantAdd": return m.noticeCantAdd({ what: notice.what, noun: noun(notice.noun), label: notice.label });
         // The words every builder says a refused key in.
         case "keyRefused": return keyRefusedText(notice.what === "group" ? noun(notice.noun) : notice.what, notice.why);
+        case "actionRefused": return m.actionFailed({
+            verb: notice.verb,
+            reason: "threw" in notice.why ? notice.why.threw : m.actionRowCant({ name: notice.why.row, why: m.actionCant(notice.why.cant) }),
+        });
         case "text": return notice.text;
     }
 }

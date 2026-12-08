@@ -17,7 +17,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useSyncExternalStore } from "react";
 import { ChakraProvider } from "@chakra-ui/react";
-import { DateTimeType, DictType, IntegerType, SortedMap, StringType, StructType, compareFor, equalFor, none, some, variant, type PatchPath, type ValueTypeOf } from "@elaraai/east";
+import { ArrayType, DateTimeType, DictType, IntegerType, SortedMap, StringType, StructType, compareFor, equalFor, none, some, variant, type PatchPath, type ValueTypeOf } from "@elaraai/east";
 import { Editing, EditingDraftFieldType } from "@elaraai/east-ui/internal";
 import { system } from "../theme/index.js";
 import { formatters } from "../format/index.js";
@@ -552,6 +552,49 @@ test("a quantity changed both ways is one card under its own name — the split 
     expect(sameBinDraft(session.entries.get("b1")!.draft as BinDraftValue, bin(45n).draft as BinDraftValue)).toBe(true);
     act(() => session.undo());
     expect([session.unsettled, session.chosen, session.conflicts.get("b1")!.points.length]).toEqual([1, 0, 2]);
+});
+
+test("a collection that says where a conflict is words its card — its label the collection's, what is not shown as it stands after it in a part of its own, its item the entry alone, Go to in the collection's words; one it does not place reads by its steps, as it did", async () => {
+    // A crew's hours held by day: a list of a day and its hours, so a conflict stands at an item of the list.
+    const Stint = StructType({ on: StringType, hours: IntegerType });
+    const Crew = StructType({ id: StringType, stints: ArrayType(Stint) });
+    const CrewDraft = Editing.Types.Draft(Crew);
+    const crewOf = (id: string, hours: bigint) => ({ id, stints: [{ on: "Mon", hours }] });
+    const crew = (id: string, hours: bigint): EntryVersion<string> => ({ draft: liftDraft(CrewDraft, crewOf(id, hours)), wire: id, place: start });
+    const session = new EditSession<string>({
+        sourceId: "crews", entryType: Crew, draftType: CrewDraft, idField: "id",
+        apply: () => variant("applied", { revision: none }), patch: undefined, refresh: undefined,
+    });
+    session.observeBase(variant("snapshot", [crewOf("c1", 5n), crewOf("c2", 5n)]));
+    session.record(["c1", "c2"].map((id) => ({ id, before: crew(id, 5n), after: crew(id, 8n) })), "typed", "Set the hours");
+    // Another write sets each crew's Monday to 12: a conflict in each, at the hours of an item of its list.
+    session.observeBase(variant("snapshot", [crewOf("c1", 12n), crewOf("c2", 12n)]));
+    expect(session.unsettled).toBe(2);
+    // The collection places c2's alone: at a column, on a day it does not show.
+    const asked: (readonly [string, PatchPath])[] = [];
+    const conflictPlace = (issue: EditIssue, at: PatchPath) => {
+        asked.push([issue.entry, at]);
+        return issue.entry === "c2" ? { label: ["Assembly", "Press A", "Mon, Nov 30, 2026"], notShown: "not shown", goTo: "Go to Nov 30" } : undefined;
+    };
+    const ui = mount(session, { conflictPlace });
+    await opened(2);
+    const says = (card: HTMLElement) => {
+        const label = card.querySelector("[data-conflict-label]");
+        return [card.querySelector("[data-conflict-item]")!.textContent, label?.textContent, label?.querySelector("[data-not-shown]")?.textContent,
+            card.querySelector("[data-conflict-go]")!.textContent];
+    };
+    expect(cards().map(says)).toEqual([
+        ["Run c1 / Item 1", "Hours", undefined, "Go to"],
+        ["Run c2", "Assembly · Press A · Mon, Nov 30, 2026 · not shown", "not shown", "Go to Nov 30"],
+    ]);
+    // Asked of each conflict, at its place in its entry; and its Go to goes to the conflict's own issue, as any card's.
+    expect(asked.map(([entry]) => entry)).toEqual(["c1", "c2"]);
+    fireEvent.click(cards()[1]!.querySelector("[data-conflict-go]")!);
+    expect([ui.onIssue.mock.calls[0]![0].entry, ui.onIssue.mock.calls[0]![1]]).toEqual(["c2", asked[1]![1]]);
+    // Chosen, each folds to its line under the same words.
+    fireEvent.click(ui.getByRole("button", { name: "Keep all mine" }));
+    await waitFor(() => expect(session.unsettled).toBe(0));
+    expect(cards()[1]!.textContent).toContain("Assembly, Press A, Mon, Nov 30, 2026 · ");
 });
 
 

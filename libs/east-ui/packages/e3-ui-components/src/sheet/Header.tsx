@@ -14,10 +14,13 @@
  * over the grey `sub` line that tells the planner what the cell accepts.
  * To assistive tech it is the grid's first row, the gutter its first column
  * (#860); the fold-all is out of the tab order like every control in the
- * grid — ⇧Space on a band does what it does.
+ * grid — ⇧Space on a band does what it does. Over it, as its last child, the
+ * grid's selection layer draws what lies on the rule under it: the top of a
+ * box beginning on the body's first row, of a square on its top corner
+ * (east-workspace#1915).
  */
 
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import { Box, chakra } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faAnglesRight, faMinus } from "@fortawesome/free-solid-svg-icons";
@@ -40,6 +43,8 @@ export interface SheetHeaderProps {
     selected?: number | undefined;
     /** On a phone's frame, the row numbers show as the Row column (SH2), its head named so. */
     rowNumbers?: boolean | undefined;
+    /** The grid's selection layer over the header (east-workspace#1915): what lies on the rule under it. Absent, none. */
+    layer?: ReactNode;
 }
 
 /** The fold-all's mark: Font Awesome's angles-right — the groups' chevron doubled — in the recipe's 10 px box (#1263); the button turns it down while any group is open. */
@@ -48,7 +53,7 @@ function DoubleChevron() {
 }
 
 /** Renders the header row. */
-export const SheetHeader = memo(function SheetHeader({ styles, columns, gridTemplate, picked, foldAll, selected, rowNumbers }: SheetHeaderProps) {
+export const SheetHeader = memo(function SheetHeader({ styles, columns, gridTemplate, picked, foldAll, selected, rowNumbers, layer }: SheetHeaderProps) {
     // The fold-all's words, its count in the app's locale (#850, #861).
     const words = useSheetWords();
     const { m } = words;
@@ -82,6 +87,7 @@ export const SheetHeader = memo(function SheetHeader({ styles, columns, gridTemp
                     {col.sub !== undefined && <Box as="span" css={styles.headerSub}>{col.sub}</Box>}
                 </Box>
             ))}
+            {layer}
         </Box>
     );
 });

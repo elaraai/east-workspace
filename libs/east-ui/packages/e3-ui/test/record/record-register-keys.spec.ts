@@ -311,7 +311,7 @@ describe("a column from data over a register keyed by number", () => {
         assert.doesNotThrow(() => createSheetRootWith(rows, { hours: Record.column.quantity(Booked, { each: "lines", read, write }) }, OPTIONS, { recordKinds: true }));
         const byText = East.function([Hours, StringType, DateTimeType], OptionType(FloatType), () => none);
         assert.throws(() => createSheetRootWith(rows, { hours: Record.column.quantity(Booked, { each: "lines", read: byText, write }) }, OPTIONS, { recordKinds: true }),
-            /^Error: Sheet: column "hours" has a `read` over \(Dict, String, DateTime\) — it reads its field "hours" \(Dict\), the member's key \(Integer\) and the day \(DateTime\)$/);
+            /^Error: Sheet: column "hours" has a `read` over \(Dict, String, DateTime\) — it reads its field "hours" \(Dict\), the member's key \(Integer\) and the day \(DateTime\), then the row \(RowType\) where it takes it$/);
     });
 });
 

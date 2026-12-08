@@ -36,16 +36,19 @@
  *
  * jsdom lays nothing out: the widths are stand-ins over what the harness
  * measures, or over jsdom's own measures where it measures nothing (the
- * Plan's, the Flowchart's), and go with the test, as every measure does.
+ * Plan's, the Flowchart's), and go with the test, as every measure does —
+ * laid out by the builders' shared toolbar layout
+ * (`toolbar-layout.test-utils.ts`).
  *
  * @packageDocumentation
  */
 
-import { expect, vi } from "vitest";
+import { expect } from "vitest";
 import { fireEvent, waitFor, type RenderResult } from "@testing-library/react";
 import { focusKeySearch } from "@elaraai/east-ui-components";
 import { rowKeysOf, type E3Request } from "../e3-web.test-utils.js";
-import { act, settle, slot, width, type E3Harness } from "../e3-web-mount.test-utils.js";
+import { act, settle, slot, type E3Harness } from "../e3-web-mount.test-utils.js";
+import { DESKTOP, DESKTOP_FRAME, FLOOR_ROW, ITEM, atPhone, box, layOut, phone, rowOf } from "./toolbar-layout.test-utils.js";
 
 /** What a builder gives the checks. */
 export interface SearchRecordsExamples {
@@ -64,44 +67,8 @@ export interface SearchRecordsExamples {
     readonly intoView?: readonly string[] | undefined;
 }
 
-/** A desktop's main, as the harness lays it before each test. */
-const DESKTOP = 900;
-/** A desktop's frame: what a frame measured at a phone's width is measured at again, a frame keeping what it last measured. */
-const DESKTOP_FRAME = 1200;
-/** A phone's frame: the builder's frame, and its main, at a phone's width. */
-const PHONE = 390;
-/** Each toolbar item, in whatever form it shows, as the row's floor lays it and a desktop's does. */
-const ITEM = 60;
-/** The row at its floor: narrower than its items in any form. */
-const FLOOR_ROW = 200;
 /** A desktop's row: room for every item in its widest form. */
 const ROOMY_ROW = 4000;
-
-/** A box of a width, 28px tall, at the page's corner. */
-const box = (px: number): DOMRect => ({ x: 0, y: 0, top: 0, left: 0, right: px, bottom: 28, width: px, height: 28, toJSON() {} }) as DOMRect;
-
-/** An element's box, as it is measured. */
-type Measure = (this: Element) => DOMRect;
-
-/** What each test's measures were before a layout here was laid over them, by the measure's spy: the harness's own, or jsdom's. */
-const measuredBefore = new WeakMap<object, Measure>();
-
-/**
- * Lays the page out with what `over` says of an element in place of what the harness measures — or of jsdom's own
- * measures, where the harness measures nothing — tells the page's watchers of it as a resize does, main `main` px wide,
- * and settles. Each layout replaces the last: it lies over the measures as they were before the first.
- *
- * @param over - An element's box, where the layout says one; `undefined` for any other
- * @param main - Main's width, in px
- */
-async function layOut(over: (el: Element) => DOMRect | undefined, main: number): Promise<void> {
-    const rect = Element.prototype.getBoundingClientRect;
-    const spy = vi.isMockFunction(rect) ? vi.mocked(rect) : vi.spyOn(Element.prototype, "getBoundingClientRect");
-    const base = measuredBefore.get(spy) ?? spy.getMockImplementation() ?? rect;
-    measuredBefore.set(spy, base);
-    spy.mockImplementation(function (this: Element) { return over(this) ?? base.call(this); });
-    await width(main);
-}
 
 /**
  * A desktop's width: the builder's frame 1200px wide and every toolbar row room for what it holds — a frame or a row
@@ -113,9 +80,6 @@ const atDesktop = () => layOut((el) => (
 
 /** The row at its floor, at a desktop's width: every toolbar row 200px wide and each of its items 60px, as `toolbarAtFloor` lays them. */
 const atFloor = () => layOut((el) => (el.hasAttribute("data-toolbar") ? box(FLOOR_ROW) : el.hasAttribute("data-toolbar-item") ? box(ITEM) : undefined), DESKTOP);
-
-/** A phone's frame: the builder's frame 390px wide, and its main. */
-const atPhone = () => layOut((el) => (el.hasAttribute("data-builder-frame") ? box(PHONE) : undefined), PHONE);
 
 /** The widths the checks look at, by name. */
 const WIDTHS: ReadonlyArray<readonly [string, () => Promise<void>]> = [["a desktop's", atDesktop], ["the floor's", atFloor], ["a phone's", atPhone]];
@@ -173,21 +137,6 @@ const seekItem = (container: HTMLElement) => slot(container, "toolbar").querySel
 
 /** Any form of Search Records the page draws: its item, its box, its icon or button, its popover or a phone's view. */
 const anySearch = () => document.querySelector("[data-toolbar-item='seek'], [data-key-search], [data-part='dataset-key-search']");
-
-/** Whether the builder's frame is in its phone's form. */
-const phone = (container: HTMLElement) => container.querySelector("[data-builder-frame][data-phone]") !== null;
-
-/** The toolbar's row as it lists itself: its items in order, by key — those it hides too — and its ladder's and its floor's steps, in order. */
-function rowOf(container: HTMLElement): { items: string[]; ladder: string[]; floor: string[] } {
-    const row = slot(container, "toolbar").querySelector("[data-toolbar]");
-    if (row === null) throw new Error("the builder's toolbar draws no row");
-    const steps = (name: string) => (row.getAttribute(name) ?? "").split(" ").filter((step) => step !== "");
-    return {
-        items: (row.getAttribute("data-toolbar-state") ?? "").split(";").map((item) => item.split("=")[0]!),
-        ladder: steps("data-toolbar-ladder"),
-        floor: steps("data-toolbar-floor"),
-    };
-}
 
 /**
  * Left as it is, Search Records is in the toolbar at every width — its box in the row, its icon at the row's floor and

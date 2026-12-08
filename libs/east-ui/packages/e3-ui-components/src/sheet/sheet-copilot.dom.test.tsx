@@ -376,6 +376,11 @@ describe("proposals (B§5.2)", () => {
         await settle();
         expect(proposals()).toHaveLength(1);
         const p = proposals()[0]!;
+        // The rule over it is its anchor's own, which the anchor draws dashed (`data-above-proposal`, east-workspace#1915):
+        // what the anchor's selection layer draws on that rule lies over it. No other row draws its rule so.
+        const ruled = [...container.querySelectorAll('[data-above-proposal]')];
+        expect(ruled).toHaveLength(1);
+        expect(ruled[0]).toBe(container.querySelector('[data-slot="row"][data-anchor]'));
         expect(p.querySelector('[data-slot="gutter"]')!.textContent).toBe("3");
         // Its gutter's tooltip names its buttons in words; they draw Font Awesome's check and xmark, never a text glyph (#1263).
         expect(p.querySelector<HTMLElement>('[data-slot="gutter"]')!.title).toBe("Suggested row — Add adds it, Reject rejects it");
@@ -391,6 +396,7 @@ describe("proposals (B§5.2)", () => {
         fireEvent.mouseDown(proposals()[0]!.querySelector('[data-slot="accept"]')!, { button: 0 });
         await settle();
         expect(proposals()).toHaveLength(0);
+        expect(container.querySelectorAll('[data-above-proposal]')).toHaveLength(0);
         expect(cell(2, "activity").textContent).toBe("Spraying");
         expect(cell(2, "notes").textContent).toBe("spray the routed panels");
         const inserted = edits.filter((e) => e.draftChanges.some(change => change.place.type === "some"));

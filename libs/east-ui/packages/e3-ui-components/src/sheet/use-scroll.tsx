@@ -4,10 +4,11 @@
  */
 
 /**
- * The rows' scroll: what it reports to the paging or the lens, the open editor laid over its cell, the frame's widths and
- * the number column's, the band and the line that stick under the header, a keyboard move's reveal of its column, a
- * phone's ring row kept in view as the rows give way to what opens under them, and the slide of the rows a fold or an
- * opening moves.
+ * The rows' scroll: what it reports to the paging or the lens, the open editor laid over its cell, the frame's widths —
+ * the width a host's holds are read at only while main is not covered by a pane taken to the whole body — and
+ * the number column's, what scrolls under the grid's sticky parts and the columns a host holds at its ends, the band and the line that stick
+ * under the header, a keyboard move's reveal of its column, an editor brought out from under the held columns as it opens, a phone's ring row kept in view as the rows give way to
+ * what opens under them, and the slide of the rows a fold or an opening moves.
  *
  * @packageDocumentation
  */
@@ -17,6 +18,8 @@ import { isLooseRow, itemPx, stickyRows } from "./model.js";
 import type { SheetViewport } from "./paging.js";
 import { selectionRect } from "./sheet-state.js";
 import { NUMBER_PX } from "./gutter.js";
+import { heldUnder, scrolledUnder, scrolledUnderSides } from "./held.js";
+import type { SheetRangeFacts } from "./parts.js";
 import { SheetEditor } from "./Editor.js";
 import type { SheetDecode } from "./use-decode.js";
 import type { SheetSession } from "./use-session.js";
@@ -29,6 +32,9 @@ import type { SheetRing } from "./use-ring.js";
 import { elementUnder, keyOfItem, mountedBoxes, openKeysOf, spanOf } from "./items.js";
 
 const NOTHING: ReadonlySet<string> = new Set();
+
+/** No column under the held ones. */
+const NONE_UNDER: readonly string[] = [];
 
 /** How long rows slide after a gesture that folds or opens (ms) — a little past the slide itself. */
 const MOVE_MS = 320;
@@ -47,14 +53,16 @@ const SHORTER_PX = 0.5;
  * @param sheetOpenEditor - The styles and the open editor
  * @param sheetReading - The loading line and the frame's loading facts
  * @param sheetRing - The strip, the active cell and the hint
+ * @param mainCovered - Whether the frame's main, where the grid is, is covered by a pane taken to the frame's whole body
+ *   (`FrameMainCovered`, as the grid hears it)
  * @returns The viewport's report, the editor's node, the sticky rows, the sizes and the motion
  */
 export function useSheetScroll(sheetDecode: SheetDecode, sheetSession: SheetSession, sheetBody: SheetBody,
     sheetMachine: SheetMachine, sheetEffects: SheetEffects, sheetOpenEditor: SheetOpenEditor,
-    sheetReading: SheetReading, sheetRing: SheetRing) {
+    sheetReading: SheetReading, sheetRing: SheetRing, mainCovered: boolean) {
     const {
-        bandPx, blanks, group, gutterPx, phoneFrame, pinPx, rowNumbers, rowPx, setFramePx, setNumberPx, setViewPx,
-        viewport,
+        bandPx, blanks, columns, group, gutterPx, hostLayout, phoneFrame, pinPx, rowNumbers, rowPx, setFramePx, setNumberPx, setSeenPx,
+        setViewPx, viewPx, viewport,
     } = sheetDecode;
     const { folds, geometry, lens, lensDrawn, paging, rows, total, ui } = sheetSession;
     const { body, endPosition, rowSpace } = sheetBody;
@@ -172,16 +180,75 @@ export function useSheetScroll(sheetDecode: SheetDecode, sheetSession: SheetSess
     // the line that stick under it are read off it.
     const pinnedFrame = viewport?.frame ?? null;
     // The frame's widths (`use-decode.ts`), measured before the first paint: a sheet
-    // that folds its gutter never paints the gutter it folds.
+    // that folds its gutter never paints the gutter it folds. The width the grid was seen at, which its holds are read
+    // at, is taken only while main is not covered by a pane taken to the whole body; the effect subscribes again as the
+    // cover comes and goes, so in the commit the cover comes off the grid reads its real width before paint, and no
+    // render meanwhile reads its holds at a width nobody saw.
     const viewFrame = viewport?.frame;
     useLayoutEffect(() => {
         if (viewFrame === undefined || typeof ResizeObserver === "undefined") return;
-        const measure = () => { setViewPx(viewFrame.clientWidth); setFramePx(viewFrame.offsetWidth); };
+        const measure = () => {
+            setViewPx(viewFrame.clientWidth);
+            if (!mainCovered) setSeenPx(viewFrame.clientWidth);
+            setFramePx(viewFrame.offsetWidth);
+        };
         const observer = new ResizeObserver(measure);
         observer.observe(viewFrame);
         measure();
         return () => observer.disconnect();
-    }, [viewFrame, setFramePx, setViewPx]);
+    }, [viewFrame, mainCovered, setFramePx, setSeenPx, setViewPx]);
+    // ── What the scroll puts under the sticky parts (east-workspace#1915) ─
+    // Read off the frame as it scrolls, and written on it, never rendered. The frame says which of its sticky sides
+    // something has scrolled under (`data-scrolled-under`: `start`, `end`, `top` — `scrolledUnderSides`), whatever sticks
+    // there: the sticky parts draw their rule over what passes under them by it, and a selection drawn on the gridlines
+    // gives way to them. Where a host holds columns at the grid's ends, it also says whether a column is under each held
+    // side (`data-under-start`, `data-under-end`), which a held column's edge is drawn by — none at rest at the start, none
+    // at the far end at the end, and neither while nothing is held (B1-4, B1-14). And, while a range stands, which of the
+    // columns that scroll lie wholly under the held ones, for what a host's chrome says of the range (B1-8): rendered only
+    // as a column moves under or out.
+    const held = hostLayout.held;
+    const ranged = !ui.ringless && (rect.r1 > rect.r0 || rect.c1 > rect.c0);
+    const [under, setUnder] = useState<readonly string[]>(NONE_UNDER);
+    useLayoutEffect(() => {
+        const el = viewFrame;
+        if (el === undefined) {
+            setUnder(NONE_UNDER);
+            return undefined;
+        }
+        if (held === undefined) setUnder(NONE_UNDER);
+        const widths = columns.list.map((c) => c.width);
+        let frame = 0;
+        const update = () => {
+            frame = 0;
+            const passes = scrolledUnderSides(el);
+            if (passes === "") el.removeAttribute("data-scrolled-under");
+            else if (el.getAttribute("data-scrolled-under") !== passes) el.setAttribute("data-scrolled-under", passes);
+            if (held === undefined) return;
+            const sides = scrolledUnder(el.clientWidth, el.scrollLeft, el.scrollWidth);
+            el.toggleAttribute("data-under-start", sides.start);
+            el.toggleAttribute("data-under-end", sides.end);
+            const keys = ranged ? heldUnder(widths, held, gutterPx, el.clientWidth, el.scrollLeft).map((i) => columns.list[i]!.key) : NONE_UNDER;
+            setUnder((was) => (was.length === keys.length && was.every((key, i) => key === keys[i]) ? was : keys));
+        };
+        const onScroll = () => { if (frame === 0) frame = requestAnimationFrame(update); };
+        update();
+        el.addEventListener("scroll", onScroll, { passive: true });
+        return () => {
+            el.removeEventListener("scroll", onScroll);
+            if (frame !== 0) cancelAnimationFrame(frame);
+            el.removeAttribute("data-scrolled-under");
+            el.removeAttribute("data-under-start");
+            el.removeAttribute("data-under-end");
+        };
+    }, [viewFrame, held, columns, gutterPx, viewPx, ranged]);
+    // The range that stands, as a host's chrome says it: its rows, its columns as drawn, and those of them under the
+    // held columns.
+    const range = useMemo((): SheetRangeFacts | undefined => {
+        if (!ranged) return undefined;
+        const keys = columns.list.slice(rect.c0, rect.c1 + 1).map((c) => c.key);
+        const behind = new Set(under);
+        return { rows: rect.r1 - rect.r0 + 1, columns: keys, under: keys.filter((key) => behind.has(key)) };
+    }, [ranged, columns, rect.r0, rect.r1, rect.c0, rect.c1, under]);
     // The Row column shown or hidden puts the window back at its start (SH2): once it is laid out, for the browser re-snaps
     // the scroll to the column it rested on as the tracks change.
     const rowNumbersWere = useRef(rowNumbers);
@@ -272,28 +339,43 @@ export function useSheetScroll(sheetDecode: SheetDecode, sheetSession: SheetSess
     useLayoutEffect(() => {
         if (stickyLineRef.current !== null) stickyLineRef.current.style.top = `${stickyLineTop.current}px`;
     }, [stickyLineAt]);
-    // The ring's cell in view after a keyboard move (#860). The frame brings
-    // the ring's ROW in; what it cannot is the column — the rows scroll
-    // sideways inside the card. The column's header cell says where the column
-    // is: it is always mounted, and it shares the column's box. The gutter is
-    // sticky, so the columns show right of it.
-    useEffect(() => {
-        if (revealSeq === 0) return;
+    // A column brought into the room the sticky parts leave the columns that scroll, by the least scroll, its start
+    // never pushed under what sticks there. The frame brings a ROW in; what it cannot is the column — the rows scroll
+    // sideways inside the card. The column's header cell says where the column is: it is always mounted, and it shares
+    // the column's box. The gutter is sticky, so the columns show right of it — and so are the columns a host holds at
+    // the grid's ends (east-workspace#1915): the others show between them, and a held column, always in view, moves the
+    // scroll for nothing. Asked `from` the held columns alone, a column the frame's own edge cuts stays where it is,
+    // and so does every column of a grid that holds none.
+    const showColumn = (col: number, from: "sticky" | "held") => {
         const view = viewportRef.current;
         if (view === null) return;
-        const { col } = ringCellRef.current;
         const frame = view.frame;
         const head = headerRef.current?.querySelectorAll<HTMLElement>('[data-slot="headerCell"]')[col];
-        if (head !== undefined) {
-            const box = frame.getBoundingClientRect();
-            const left = box.left + frame.clientLeft + (phoneFrame ? pinPx : gutterPx);
-            const right = box.left + frame.clientLeft + frame.clientWidth;
-            const cell = head.getBoundingClientRect();
-            if (cell.left < left) frame.scrollLeft -= left - cell.left;
-            else if (cell.right > right) frame.scrollLeft += Math.min(cell.right - right, cell.left - left);
-        }
+        const holds = hostLayout.held;
+        if (head === undefined || (from === "held" && (holds === undefined || phoneFrame))) return;
+        if (holds !== undefined && (col < holds.start || col >= columns.list.length - holds.end)) return;
+        const box = frame.getBoundingClientRect();
+        const left = box.left + frame.clientLeft + (phoneFrame ? pinPx : holds?.startPx ?? gutterPx);
+        const right = box.left + frame.clientLeft + frame.clientWidth - (holds?.endPx ?? 0);
+        const cell = head.getBoundingClientRect();
+        if (cell.left < left) frame.scrollLeft -= left - cell.left;
+        else if (cell.right > right && (from === "sticky" || (holds?.endPx ?? 0) > 0)) frame.scrollLeft += Math.min(cell.right - right, cell.left - left);
+    };
+    // The ring's cell in view after a keyboard move (#860).
+    useEffect(() => {
+        if (revealSeq === 0) return;
+        showColumn(ringCellRef.current.col, "sticky");
     // eslint-disable-next-line react-hooks/exhaustive-deps -- a keyboard move is the trigger; the ring and the frame are read as they are then
     }, [revealSeq]);
+    // An editor that opens under the columns a host holds (east-workspace#1915) is brought out from under them. Its cell
+    // was pressed where it showed — a press scrolls nothing — so the part of it a held column stood over would hold what
+    // is edited there, a set's first members or a text's start, where neither the eye nor a pointer reaches it. A phone's
+    // frame holds nothing, and edits under its rows.
+    const editing = edit !== null;
+    useEffect(() => {
+        if (editC !== undefined) showColumn(editC, "held");
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- an editor opening on a column is the trigger; the frame is read as it is then
+    }, [editing, editC]);
     // A phone's rows give way to what opens under them (X7) — a cell's editor, the action bar, as each opens and grows —
     // but never the ring's row: as the frame grows shorter, the row they stand for stays in view by the least scroll,
     // under the header and the band that sticks there, if it was in view before. A row scrolled away stays where the
@@ -380,7 +462,7 @@ export function useSheetScroll(sheetDecode: SheetDecode, sheetSession: SheetSess
     }, [movingSince]);
     const moving = gesture || movingSince !== 0;
     return {
-        anchorable, arriving, editorAt, headerRef, itemKey, moving, rangeCols, rect, reportRange, revealLine,
+        anchorable, arriving, editorAt, headerRef, itemKey, moving, range, rangeCols, rect, reportRange, revealLine,
         setNumberProbe, sizeOf, stickyAt, stickyLineAt, stickyLineRef, widest,
     };
 }

@@ -53,7 +53,7 @@ import { type ReactNode } from "react";
 import { Box } from "@chakra-ui/react";
 import type { ValueTypeOf } from "@elaraai/east";
 import type { RecordSlicesChromeType } from "@elaraai/east-ui/internal";
-import { HOST_RANK, useRecordSlicesToolbarItems } from "@elaraai/east-ui-components/internal";
+import { HOST_RANK, useRecordSlicesToolbarItems, type SliceRailExtra } from "@elaraai/east-ui-components/internal";
 import { type KeySearchSource, type ToolbarItem, useKeySearchToolbarItem } from "@elaraai/east-ui-components";
 import type { SheetTabsFold } from "./Tabs.js";
 import { useSheetWords } from "./words.js";
@@ -109,6 +109,11 @@ export interface SheetToolbarProps {
     optimise?: ToolbarItem | undefined;
     /** Whether a run of the optimiser has just landed (#1409): the count line flashes once with its cascade. */
     flash?: boolean | undefined;
+    /**
+     * A host's own chips on the rail, after the slices' (east-workspace#1844 A6-9) — the Record's hidden columns —
+     * folding into Filters as one line each by the rail's ranks. Kept the same array while they hold.
+     */
+    extras?: readonly SliceRailExtra[] | undefined;
 }
 
 /** The toolbar's items as parts (#1533), each with its forms and its fold ranks: `undefined` for one the sheet has no use for. */
@@ -119,8 +124,10 @@ export interface SheetToolbarParts {
     count: ToolbarItem | undefined;
     /** The key search over a seekable source. */
     seek: ToolbarItem | undefined;
-    /** The rail over the sheet's slice: its fields, its presets and its summary, in the rail's order. */
+    /** The rail over the sheet's slice: its fields, its presets and its summary, in the rail's order — then a host's own chips. */
     rail: readonly ToolbarItem[];
+    /** Whether the rail is over a slice: `false` with none, the rail then empty or a host's chips alone. */
+    sliced: boolean;
     /** The paged scope badge, while rows are still to load and nothing narrows them. */
     badge: ToolbarItem | undefined;
     /** The Elara eye, immediately before the history item. */
@@ -136,7 +143,7 @@ export interface SheetToolbarParts {
  * @param props - What the items show and drive.
  * @returns The parts
  */
-export function useSheetToolbarPartsFor({ styles, chrome, nouns, count, partial, tabs, search, history, optimise, flash }: SheetToolbarProps): SheetToolbarParts {
+export function useSheetToolbarPartsFor({ styles, chrome, nouns, count, partial, tabs, search, history, optimise, flash, extras }: SheetToolbarProps): SheetToolbarParts {
     // The toolbar's own words (#861).
     const { m } = useSheetWords();
 
@@ -151,11 +158,13 @@ export function useSheetToolbarPartsFor({ styles, chrome, nouns, count, partial,
         ? { ...keySearch, rank: [SHEET_RANK.seek, SHEET_RANK.searchViews], bundle: [undefined, SEARCH_VIEWS] }
         : keySearch;
 
-    // The rail: one over every source of the sheet's slice, each counted in its own noun (#1345).
+    // The rail: one over every source of the sheet's slice, each counted in its own noun (#1345) — and a host's own
+    // chips after the slices', a Record's hidden columns (east-workspace#1844 A6-9).
     const rail = useRecordSlicesToolbarItems(chrome?.slice, {
         ...(nouns === undefined ? {} : { nouns }),
         ...(chrome === undefined ? {} : { affordances: chrome.affordances.map((a) => a.type) }),
         ...(chrome?.persist.type === "some" ? { persist: chrome.persist.value.type } : {}),
+        ...(extras === undefined ? {} : { extras }),
     });
 
     // The tabs: one tab at a time into `+n`, then the strip's own closing up,
@@ -194,6 +203,7 @@ export function useSheetToolbarPartsFor({ styles, chrome, nouns, count, partial,
         },
         seek,
         rail,
+        sliced: chrome?.slice !== undefined,
         badge: partial ? { key: "badge", side: "end", forms: [<Box as="span" css={styles.toolbarBadge} data-slot="toolbarBadge">{m.scopeBadge()}</Box>] } : undefined,
         optimise,
         history,

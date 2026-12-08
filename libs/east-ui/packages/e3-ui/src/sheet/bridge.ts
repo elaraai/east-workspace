@@ -21,6 +21,9 @@
  * - `bridgeCtx` — the wire context to `Sheet.Types.DraftContext(R, D)`;
  * - `bridgeReady` — a readiness batch to one `DraftContext` per check, its
  *   rows built once (#882);
+ * - `readyRows` / `readyRuns` — a readiness batch's checked rows alone, or the
+ *   runs of rows its checks stand among, each built once: an action column's
+ *   gate, asked of many rows at once (east-workspace#1915);
  * - the rule cells and sub rows (#844) — a column's `level` / `actual` /
  *   `detail` accessors and the `subRows` mappers, each compiled once and
  *   called inside the row projection;
@@ -92,7 +95,7 @@ import {
 import type { SheetSubRowsValue } from "./sub-rows.js";
 import { SheetMembersType, SheetRegisterMembersType } from "./link.js";
 import { buildDraftRowDecoder, buildDraftGroupDecoder, buildDraftEntryDecoder } from "./draft-bridge.js";
-import { buildDraftContextBridge, buildReadyContexts } from "./context-bridge.js";
+import { buildDraftContextBridge, buildReadyContexts, buildReadyRows, buildReadyRuns, type SheetReadyRunsType } from "./context-bridge.js";
 import { SheetDraftTypeFor } from "./transactions.js";
 import { dedupeMembers, type SheetDriverValue, type SheetRegisterValue } from "./registers.js";
 import { buildCellsAt, buildWriteData } from "./data-bridge.js";
@@ -183,6 +186,10 @@ export interface SheetBridge {
     bridgeCtx: ExprType<FunctionType<[SheetContextType], StructType>>;
     /** A readiness batch → one typed context per check, over rows built once (#882). */
     bridgeReady: ExprType<FunctionType<[typeof SheetReadyBatchType], ArrayType<StructType>>>;
+    /** A readiness batch → each check's row alone, as its draft, in the checks' order: what an action column's gate with no `blocked` reads (east-workspace#1915) — present where a column is an action's. */
+    readyRows?: ExprType<FunctionType<[typeof SheetReadyBatchType], ArrayType<StructType>>>;
+    /** A readiness batch → the runs of rows its checks stand among, each built once, and each check's run and place: what an action column's `blocked` reads (east-workspace#1915) — present where a column is an action's. */
+    readyRuns?: ExprType<FunctionType<[typeof SheetReadyBatchType], SheetReadyRunsType>>;
     /** `Sheet.Types.Patch(L)` → the set fields as cells. */
     encodePatch: ExprType<FunctionType<[StructType], typeof SheetCellsType>>;
     /** The group half — present on a grouped sheet. */
@@ -416,6 +423,10 @@ export function buildBridge(input: SheetBridgeInput): SheetBridge {
         rowById, draftDecode, draftRow, lookupDriver, looseRow));
     const bridgeReady = hold(buildReadyContexts(rowType, groupInput?.linesField, ctxType, driverType,
         rowById, draftDecode, lookupDriver, loose));
+    // An action column's gate is asked of many rows at once (east-workspace#1915): each row's own draft alone, or the
+    // runs of rows its `blocked` reads — each held once for every action column, and built on a sheet with one (`written`).
+    const readyRows = written ? hold(buildReadyRows(rowType, lineType, groupInput?.linesField, rowById, draftDecode, loose)) : undefined;
+    const readyRuns = written ? hold(buildReadyRuns(rowType, lineType, groupInput?.linesField, rowById, draftDecode, loose)) : undefined;
 
     // The columns from data, every column's marks (#1559) and each meter's max and tone (east-workspace#1730): read at the
     // Record's day over a row's draft or its entry, and a gesture's edits to the columns from data written over the draft —
@@ -447,6 +458,8 @@ export function buildBridge(input: SheetBridgeInput): SheetBridge {
         projectRow, projectSubRows, draftDecode, draftRow, rowById,
         bridgeCtx: bridgeCtx as unknown as SheetBridge["bridgeCtx"],
         bridgeReady,
+        ...(readyRows !== undefined ? { readyRows } : {}),
+        ...(readyRuns !== undefined ? { readyRuns } : {}),
         encodePatch: hold(buildPatchCells(lineType, metas, registers)),
         seedCells: hold(buildPatchCells(lineType, metas, registers, false)),
         ...(group !== undefined ? { group } : {}),

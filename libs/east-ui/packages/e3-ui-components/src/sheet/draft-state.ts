@@ -13,10 +13,14 @@
 import { equalFor, none, variant, type EastType } from "@elaraai/east";
 import { CLEAN_DRAFT, baselineOf, conflictMarks, presentDraft, type DraftPresentation as EntryPresentation } from "@elaraai/east-ui-components/internal";
 import { type BatchReadiness } from "@elaraai/east-ui-components";
+import type { SheetConflictCells } from "./conflict-cells.js";
 import type { EntryVersion, SheetTransactions } from "./transactions.js";
 import { SHEET_WORDS, issueText, type SheetWords } from "./words.js";
 
-/** How a row presents: its draft's presentation — none for a row nobody drafted — and its numbers outside their bounds. */
+/**
+ * How a row presents: its draft's presentation — none for a row nobody drafted — its numbers outside their bounds, and
+ * where its conflicts stand among its cells from data.
+ */
 export interface DraftPresentation extends EntryPresentation {
     /**
      * Each number the row holds outside its field's bounds (#1585), by the cell it is drawn in, and what it says there:
@@ -24,6 +28,12 @@ export interface DraftPresentation extends EntryPresentation {
      * None for none.
      */
     readonly bounds?: ReadonlyMap<string, string> | undefined;
+    /**
+     * Where the row's conflicts not yet chosen stand among its cells from data, where the sheet's reads place any of
+     * them (east-workspace#1915, B3, `conflict-cells.ts`): the cells that wear the ring for those, and where the rest
+     * are by their steps. `undefined` where the reads place none: every conflict is where `conflicts` says.
+     */
+    readonly conflictCells?: SheetConflictCells | undefined;
 }
 
 /**

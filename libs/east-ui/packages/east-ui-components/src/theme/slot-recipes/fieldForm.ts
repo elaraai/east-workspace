@@ -21,6 +21,18 @@
  * sits centred on it, as a Set or a Clear does. A text longer than its box
  * ends in an ellipsis.
  *
+ * In a pane taken to the frame's whole body (`data-pane-whole`, a hand test,
+ * 8 Dec 2026) the fields lie on a grid instead (`pane-whole.ts`): as many to a
+ * row as the width holds, each at least 280 wide — a pinned pane's form — 32
+ * apart across and 16 down. A field drawn on one line is a cell as any field
+ * is, its label over its choices, so they stand on the line the controls
+ * beside it stand on, an Option's Clear at their end. A section is a band
+ * across the grid, ruled off from what stands over it as the inspector's
+ * sections are — the rule 24 under the row over it, its head 16 under the
+ * rule — its fields on the same grid; and a variant's block a band under its
+ * choice, its fields on a grid of its own: what a pane at its own width
+ * scrolls through, one taken whole shows across.
+ *
  * A field drawn on one line (#1534) is that line: its label at the start, as
  * strong as a field's label, one line and an ellipsis, and its radios at the
  * end, which hold the line to the Input's height — under the label where they
@@ -48,6 +60,7 @@
 
 import { defineSlotRecipe } from "@chakra-ui/react";
 import { fieldHeights } from "../field-chrome.js";
+import { IN_WHOLE_PANE, WHOLE_PANE_GRID } from "../pane-whole.js";
 
 /** The warn wash around a field an issue names: a new row's empty required cell's (`record`'s ST8). */
 const ISSUE_WASH = "color-mix(in srgb, {colors.status.warn} 17%, {colors.bg.surface})";
@@ -61,13 +74,26 @@ export const fieldFormSlotRecipe = defineSlotRecipe({
             flexDirection: "column",
             gap: "{spacing.4}",
             minWidth: 0,
+            /* In a pane taken to the frame's whole body: its fields on the grid, as many to a row as its width holds. */
+            [IN_WHOLE_PANE]: WHOLE_PANE_GRID,
         },
-        /* A nested struct's fields, under its name. */
+        /* A nested struct's fields, under its name — in a pane taken whole, a band across the grid, ruled off from what stands
+         * over it, as the inspector's sections are. */
         group: {
             display: "flex",
             flexDirection: "column",
             gap: "{spacing.2}",
             minWidth: 0,
+            [IN_WHOLE_PANE]: {
+                gridColumn: "1 / -1",
+                "&:not(:first-child)": {
+                    marginTop: "{spacing.2}",
+                    paddingTop: "{spacing.4}",
+                    borderTopWidth: "1px",
+                    borderTopStyle: "solid",
+                    borderTopColor: "border.subtle",
+                },
+            },
         },
         groupHead: {
             fontFamily: "mono",
@@ -78,11 +104,13 @@ export const fieldFormSlotRecipe = defineSlotRecipe({
             textTransform: "uppercase",
             color: "fg.subtle",
         },
+        /* …its fields on the form's grid: the same columns as the fields before it. */
         groupFields: {
             display: "flex",
             flexDirection: "column",
             gap: "{spacing.4}",
             minWidth: 0,
+            [IN_WHOLE_PANE]: WHOLE_PANE_GRID,
         },
         /* A field: the shared Field, and a checklist's items under it. */
         field: {
@@ -123,10 +151,21 @@ export const fieldFormSlotRecipe = defineSlotRecipe({
                 rowGap: "{spacing.1}",
                 minHeight: fieldHeights.md,
                 _coarse: { minHeight: "44px" },
+                /* In a pane taken whole, a cell as any field is: its label over its choices — on the line the controls beside
+                 * it stand on — an Option's Clear at their end, and its help under them. */
+                [IN_WHOLE_PANE]: {
+                    display: "grid",
+                    gridTemplateColumns: "minmax(0, 1fr) auto",
+                    gridTemplateAreas: '"label label" "choices side"',
+                    alignItems: "center",
+                    rowGap: "{spacing.2}",
+                    columnGap: "{spacing.2}",
+                },
             },
         },
         /* A variant's block: the fields of the case it holds, under its choice,
-         * set in along a rule — the form's column and rhythm inside it. */
+         * set in along a rule — the form's column and rhythm inside it; in a
+         * pane taken whole, a band under the choice's row, its fields on a grid. */
         block: {
             display: "flex",
             flexDirection: "column",
@@ -136,13 +175,16 @@ export const fieldFormSlotRecipe = defineSlotRecipe({
             borderInlineStartWidth: "1px",
             borderInlineStartStyle: "solid",
             borderInlineStartColor: "border.subtle",
+            [IN_WHOLE_PANE]: { ...WHOLE_PANE_GRID, gridColumn: "1 / -1" },
         },
-        /* Fields drawn on one line, one after another: rows of choices, closer than fields sit. */
+        /* Fields drawn on one line, one after another: rows of choices, closer than fields sit — in a pane taken whole, no box
+         * of their own, each a cell of the grid as any field is. */
         lines: {
             display: "flex",
             flexDirection: "column",
             gap: "{spacing.1}",
             minWidth: 0,
+            [IN_WHOLE_PANE]: { display: "contents" },
         },
         lineLabel: {
             flex: "1 1 0",
@@ -153,6 +195,7 @@ export const fieldFormSlotRecipe = defineSlotRecipe({
             fontSize: "body.sm",
             fontWeight: "semibold",
             color: "fg",
+            [IN_WHOLE_PANE]: { gridArea: "label" },
         },
         /* The choices hold the line to the Input's height, with a help under it as without — never wider than the form:
          * more than its width holds wrap onto a line of their own, as close as lines of choices sit. */
@@ -166,6 +209,7 @@ export const fieldFormSlotRecipe = defineSlotRecipe({
             _coarse: { minHeight: "44px" },
             "& [role=radiogroup] > *": { flexWrap: "wrap", rowGap: "{spacing.1}" },
             "& [data-scope=radio-group][data-part=item-text]": { whiteSpace: "nowrap" },
+            [IN_WHOLE_PANE]: { gridArea: "choices" },
         },
         /* Read only: the choice made, where the radios would be, on the same line. */
         lineValue: {
@@ -177,11 +221,13 @@ export const fieldFormSlotRecipe = defineSlotRecipe({
             fontSize: "body",
             color: "fg",
             whiteSpace: "nowrap",
+            [IN_WHOLE_PANE]: { gridArea: "choices" },
         },
         /* A line's help: the line's whole width, under it — the words the `field` recipe's help line takes. */
         lineHelp: {
             flex: "1 0 100%",
             minWidth: 0,
+            [IN_WHOLE_PANE]: { gridColumn: "1 / -1" },
         },
         /* The control's line: the field's width — the shared Field lays its
          * parts out from their start — the control filling it, and an
@@ -223,6 +269,8 @@ export const fieldFormSlotRecipe = defineSlotRecipe({
             display: "flex",
             /* A phone's Clear: a touch target of its own beside the touch-sized line, its icon the second row's (FR6). */
             "[data-phone] &": { _coarse: { "& [data-field-clear]": { width: "44px", height: "44px", fontSize: "16px" } } },
+            /* A field drawn on one line's Clear, in a pane taken whole: at its choices' end. */
+            "[data-pane-whole] [data-layout=line] > &": { gridArea: "side" },
         },
         /* A checklist's items, each its checkbox and its remove. */
         items: {

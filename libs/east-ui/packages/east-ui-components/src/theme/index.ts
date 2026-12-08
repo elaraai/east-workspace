@@ -104,6 +104,7 @@ import { numberInputSlotRecipe } from "./slot-recipes/numberInput.js";
 import { fileUploadSlotRecipe } from "./slot-recipes/fileUpload.js";
 import { paginationSlotRecipe } from "./slot-recipes/pagination.js";
 import { pageFootSlotRecipe } from "./slot-recipes/pageFoot.js";
+import { paneFootSlotRecipe } from "./slot-recipes/paneFoot.js";
 import { dataListSlotRecipe } from "./slot-recipes/dataList.js";
 import { treeViewSlotRecipe } from "./slot-recipes/treeView.js";
 import { tableSlotRecipe } from "./slot-recipes/table.js";
@@ -111,6 +112,8 @@ import { carouselSlotRecipe } from "./slot-recipes/carousel.js";
 import { collapsibleSlotRecipe } from "./slot-recipes/collapsible.js";
 import { expandableSlotRecipe } from "./slot-recipes/expandable.js";
 import { dockSlotRecipe } from "./slot-recipes/dock.js";
+import { pinnedBandSlotRecipe } from "./slot-recipes/pinnedBand.js";
+import { wordsLineSlotRecipe } from "./slot-recipes/wordsLine.js";
 import { snapGridSlotRecipe } from "./slot-recipes/snapGrid.js";
 import { snapGridPhoneSlotRecipe } from "./slot-recipes/snapGridPhone.js";
 import { studioPhoneSlotRecipe } from "./slot-recipes/studioPhone.js";
@@ -139,6 +142,7 @@ import { editableChipSlotRecipe } from "./slot-recipes/editableChip.js";
 import { planSlotRecipe } from "./slot-recipes/plan.js";
 import { sheetSlotRecipe } from "./slot-recipes/sheet.js";
 import { recordSlotRecipe } from "./slot-recipes/record.js";
+import { gridSelectionSlotRecipe } from "./slot-recipes/gridSelection.js";
 import { splitterSlotRecipe } from "./slot-recipes/splitter.js";
 import { configuratorSlotRecipe } from "./slot-recipes/configurator.js";
 import { matrixSlotRecipe } from "./slot-recipes/matrix.js";
@@ -268,6 +272,7 @@ const config = defineConfig({
             fileUpload:      fileUploadSlotRecipe,
             pagination:      paginationSlotRecipe,
             pageFoot:        pageFootSlotRecipe,
+            paneFoot:        paneFootSlotRecipe,
             dataList:       dataListSlotRecipe,
             treeView:        treeViewSlotRecipe,
             table:           tableSlotRecipe,
@@ -275,6 +280,8 @@ const config = defineConfig({
             collapsible:     collapsibleSlotRecipe,
             expandable:      expandableSlotRecipe,
             dock:            dockSlotRecipe,
+            pinnedBand:      pinnedBandSlotRecipe,
+            wordsLine:       wordsLineSlotRecipe,
             snapGrid:        snapGridSlotRecipe,
             snapGridPhone:   snapGridPhoneSlotRecipe,
             studioPhone:     studioPhoneSlotRecipe,
@@ -305,6 +312,7 @@ const config = defineConfig({
             plan:            planSlotRecipe,
             sheet:           sheetSlotRecipe,
             record:          recordSlotRecipe,
+            gridSelection:   gridSelectionSlotRecipe,
             matrix:          matrixSlotRecipe,
             showMore:        showMoreSlotRecipe,
             status:          statusSlotRecipe,

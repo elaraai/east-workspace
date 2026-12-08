@@ -70,7 +70,7 @@ import type { EditHistory } from "./history.js";
 import type { EditIssue, EditSession } from "./session.js";
 import { autosaveChoiceOf, type AutosaveKept } from "./autosave-choice.js";
 import { changeCount } from "./change-count.js";
-import { ConflictsControl, type ConflictsSquare } from "./conflicts.js";
+import { ConflictsControl, type ConflictPlaceOf, type ConflictsSquare } from "./conflicts.js";
 import type { EditingWords } from "./messages.js";
 import { useAutosave, type AutosaveChoice } from "./use-autosave.js";
 import { SliceEditPopover } from "../slice/edit/index.js";
@@ -148,6 +148,17 @@ export interface HistoryBarProps<W> {
      * reading of it.
      */
     conflictValue?: ((issue: EditIssue, at: PatchPath, value: unknown, type: EastType | undefined) => string | undefined) | undefined;
+    /**
+     * Where a conflict is as the collection shows it, in its own words, where
+     * its steps do not say — a cell of a column made from the part, at one day
+     * of several: the label its card shows in place of the steps in words,
+     * what the label ends with where the collection does not show the place as
+     * it stands (`not shown`), and Go to's words there (`Go to Dec 12`).
+     * Handed the conflict's issue and path; `undefined`, or none given, for a
+     * conflict placed by its steps. The same function while what it says
+     * holds: the cards are made again as it changes.
+     */
+    conflictPlace?: ConflictPlaceOf | undefined;
     /**
      * Where an issue is, in the collection's words — its row (`J-0002`,
      * `row 4`), as its banners name it ({@link SessionBanners}): what the
@@ -430,7 +441,7 @@ function AutosavingBar<W>({ choice, ...props }: HistoryBarProps<W> & { choice: A
 
 /** The bar itself, given its builder's choice of an automatic Save where it keeps one. */
 function Bar<W>({
-    session, words, editing, onAction, onIssue, onConflict, conflictItem, conflictValue, where, issueText, buttonsOnly = false, locked = false, phone = false,
+    session, words, editing, onAction, onIssue, onConflict, conflictItem, conflictValue, conflictPlace, where, issueText, buttonsOnly = false, locked = false, phone = false,
     onOpenIssues, warnings = NO_WARNINGS, saves = true, autosave,
 }: HistoryBarProps<W> & { autosave: AutosaveChoice | undefined }) {
     const buttonRecipe = useRecipe({ key: "button" });
@@ -525,7 +536,7 @@ function Bar<W>({
                             content={all === 0 ? undefined : <Box as="span" css={styles.issuesCount} data-history-issues=""><FontAwesomeIcon icon={faTriangleExclamation} /><span>{words.number(all)}</span></Box>} />;
                     };
                     return onOpenIssues === undefined
-                        ? <ConflictsControl session={session} words={words} onIssue={onConflict ?? onIssue} where={where} item={conflictItem} value={conflictValue} issueText={issueText} locked={locked} square={square} onFocusFallback={() => setHoldUndo(true)} />
+                        ? <ConflictsControl session={session} words={words} onIssue={onConflict ?? onIssue} where={where} item={conflictItem} value={conflictValue} place={conflictPlace} issueText={issueText} locked={locked} square={square} onFocusFallback={() => setHoldUndo(true)} />
                         : <><VisuallyHidden aria-live="polite" data-conflicts-said="">{unsettled > 0 ? m.conflictsAppeared({ n: unsettled, count: words.number(unsettled) }) : ""}</VisuallyHidden>{square(undefined)}</>;
                 })()}
                 <HistoryButton styles={styles} label={m.undo()} tip={m.undoTip()} icon={faArrowRotateLeft} disabled={!session.canUndo && !commitEditor} locked={locked} buttonRef={undoRef} holds={holdUndo} onClick={() => onAction("undo")} />
@@ -556,7 +567,7 @@ function Bar<W>({
         <Box css={styles.actions}>
             {!buttonsOnly && statusLine !== undefined && <Text role="status" aria-live="polite" css={styles.status}>{statusLine}</Text>}
             {/* The conflicts button first, before Issues: it is what turns Save back on. */}
-            <ConflictsControl session={session} words={words} onIssue={onConflict ?? onIssue} where={where} item={conflictItem} value={conflictValue} issueText={issueText} locked={locked} />
+            <ConflictsControl session={session} words={words} onIssue={onConflict ?? onIssue} where={where} item={conflictItem} value={conflictValue} place={conflictPlace} issueText={issueText} locked={locked} />
             {!buttonsOnly && <Box data-slot="historyIssues" data-empty={counted === 0 ? "" : undefined} data-warnings={warnings.length > 0 ? "" : undefined} css={styles.issues}>
                 <HistoryButton styles={styles} label={said.label} tip={said.tip} locked={false}
                     icon={faTriangleExclamation} disabled={counted === 0} onClick={() => { if (issues[0]) onIssue(issues[0]); else warnings[0]?.go(); }} />

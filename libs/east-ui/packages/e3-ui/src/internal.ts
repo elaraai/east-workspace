@@ -85,6 +85,7 @@ export {
     type RecordTagType,
     type RecordColumnSpec,
     type RecordColumnGroupInput,
+    type RecordHoldInput,
     type RecordNounInput,
     type RecordCommon,
     type RecordTickOptions,
@@ -105,6 +106,12 @@ export {
 export {
     OptimisePeriodType, OptimiseSliceType, optimiseBinding, optimiseChangesFor, optimisedRecordType, type OptimiseContract, type OptimiseHandle,
 } from './utils/optimise.js';
+// Items of the app's own in a builder's toolbar (east-workspace#1844): what every builder's `toolbarItems` lists, the one
+// type every builder's payload carries them as, and the check each builder's tag makes of them.
+export {
+    Toolbar, ToolbarItemType, ToolbarItemsType, ToolbarOptionType, ToolbarSideType, toolbarItemsOf,
+    type ToolbarButtonOptions, type ToolbarComponentOptions, type ToolbarItemDeclaration, type ToolbarItemPlace, type ToolbarSegmentOptions,
+} from './utils/toolbar-items.js';
 
 // The Studio (#787): its components' factories and carriers, the payloads the
 // renderers take, and the East the renderers call. `Studio` here is the
@@ -623,6 +630,8 @@ export {
     type RecordAgeConfig,
     type RecordAuditConfig,
     type RecordAgeColumn,
+    type RecordButtonConfig,
+    type RecordButtonColumn,
     RECORD_COLUMN_KINDS,
     type SheetRegisterValue,
     type SheetMembersConfig,

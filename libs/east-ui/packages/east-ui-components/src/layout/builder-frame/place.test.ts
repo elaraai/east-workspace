@@ -7,7 +7,9 @@
  * deciding cases — room for both panes, for the start pane only, for neither,
  * and 560px and narrower — at the widths where each case begins and ends.
  * And how wide each pane is open: an overlay pane never so wide that less
- * than `MIN_SCRIM` of main shows beside it; a pinned pane its own width.
+ * than `MIN_SCRIM` of main shows beside it; a pinned pane its own width. And
+ * while a pane is taken to the whole body, main keeps no room (a hand test,
+ * 8 Dec 2026).
  */
 
 import { describe, test, expect } from "vitest";
@@ -83,6 +85,27 @@ describe("placePanes — where auto puts a frame's panes (#1125 F2)", () => {
         expect(placePanes(743, palette, undefined)).toEqual({ start: "overlay", end: undefined });
         expect(placePanes(780, undefined, inspector)).toEqual({ start: undefined, end: "pinned" });
         expect(placePanes(779, undefined, inspector)).toEqual({ start: undefined, end: "overlay" });
+    });
+});
+
+describe("placePanes — a pane taken to the whole body, over main (a hand test, 8 Dec 2026)", () => {
+    test("main keeps no room while a pane lies over it: the pane stays in the flow, and the other pins where the first keeps its own width beside it — down to 264 + 300 — else floats over it", () => {
+        // Beside main the inspector overlays at 900; taken to the whole body, both pin.
+        expect(placePanes(900, palette, inspector)).toEqual({ start: "pinned", end: "overlay" });
+        expect(placePanes(900, palette, pane(300, { whole: true }))).toEqual({ start: "pinned", end: "pinned" });
+        expect(placePanes(564, palette, pane(300, { whole: true }))).toEqual({ start: "pinned", end: "pinned" });
+        expect(placePanes(563, palette, pane(300, { whole: true }))).toEqual({ start: "overlay", end: "pinned" });
+        // At the start too, and whatever the panes' states: the other is weighed open.
+        expect(placePanes(900, pane(264, { whole: true }), inspector)).toEqual({ start: "pinned", end: "pinned" });
+        expect(placePanes(563, pane(264, { whole: true }), pane(300, { collapsed: true }))).toEqual({ start: "pinned", end: "overlay" });
+        // Alone, it is pinned however little of main its own width leaves.
+        expect(placePanes(600, undefined, pane(300, { whole: true }), 480)).toEqual({ start: undefined, end: "pinned" });
+    });
+
+    test("a host's mode holds, and a phone's frame has no whole body: there every auto pane overlays", () => {
+        expect(placePanes(900, pane(264, { mode: "overlay" }), pane(300, { mode: "overlay", whole: true }))).toEqual({ start: "overlay", end: "overlay" });
+        expect(placePanes(900, pane(264, { mode: "pinned" }), pane(300, { whole: true }))).toEqual({ start: "pinned", end: "pinned" });
+        expect(placePanes(NARROW_FRAME, palette, pane(300, { whole: true }))).toEqual({ start: "overlay", end: "overlay" });
     });
 });
 

@@ -82,6 +82,15 @@ function buildStyle(options: TraceOptions | undefined): ExprType<TraceStyleType>
  * cascade with `ChipRail`, so a Trace cell and a ChipRail cell line up in
  * adjacent table columns.
  *
+ * A value that is no finite number — `NaN`, an infinity: a reading not taken —
+ * draws an empty step (east-workspace#1915): no figure and no fill, in its
+ * place and at its size, so the steps after it stay under their labels. It is
+ * neither measured nor predicted, whatever `now` and `future`, its hover says
+ * it holds no value, and it counts for nothing in a track's min/max, so no
+ * other step's fill moves; a track with no finite value draws every step
+ * empty. Write `NaN` for a step with no reading, never a 0, which draws as
+ * the scale's lowest value.
+ *
  * @example
  * ```ts
  * import { East } from "@elaraai/east";

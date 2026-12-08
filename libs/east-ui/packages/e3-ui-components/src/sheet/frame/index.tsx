@@ -18,8 +18,13 @@
  *   the rail over the sheet's `Slice.bindRecords` (#1345), the scope badge,
  *   and the history item, which leaves its error to the banners. ⌘F in the
  *   grid reaches the key search in it — its box, or, folded to its icon, the
- *   box in its popover (#1221). A sheet with none of them — read only, with
- *   no slice and no key search — has no toolbar;
+ *   box in its popover (#1221). The app's own items (`toolbarItems`,
+ *   east-workspace#1844) stand among them — a start item leading the row,
+ *   which has no title, an end item before the Elara eye and the history —
+ *   drawn and folded by the builders' shared part
+ *   (`../../shared/toolbar-items.tsx`). A sheet with none of them — read
+ *   only, with no slice, no key search and no item of the app's — has no
+ *   toolbar;
  * - **the banners** — the session's (`SessionBanners`): an Apply's conflict,
  *   naming its rows and who changed the record last; a refusal, with its
  *   reason; an unknown outcome and a failed confirmation read, each with
@@ -76,6 +81,7 @@ import { LoadingReveal, keptRead } from "@elaraai/east-ui-components/internal";
 import { FollowSources, type FollowedSources } from "../../shared/schedule/follow-sources.js";
 import { sourcePart, type KeyVisibilityWords } from "../../shared/schedule/visibility.js";
 import { sameDay } from "../../shared/schedule/window.js";
+import { useAppToolbar } from "../../shared/toolbar-items.js";
 import type { SheetDropCard, SheetDropHost, SheetDropTemplate } from "../drop.js";
 import { SheetFooter } from "../Footer.js";
 import {
@@ -301,8 +307,11 @@ function SheetFrameBody({ value, keys, hidden, onToggleColumn, frameRef, followe
         onAction(action);
     }, [onAction]);
     const missing = getSomeorUndefined(value.missing);
-    // A sheet with no control to show — read only, no slice, no key search — draws no toolbar.
-    const toolbar = items.some((item) => item !== undefined && item !== false) ? items : undefined;
+    // The app's own items in their places (east-workspace#1844): a start item leads the row, which has no title, and an
+    // end item stands before the eye and the history. The sheet's own items themselves while the app gives none.
+    const withApp = useAppToolbar(items, value.toolbarItems, keys.frame);
+    // A sheet with no control to show — read only, no slice, no key search, no item of the app's — draws no toolbar.
+    const toolbar = withApp.some((item) => item !== undefined && item !== null && item !== false) ? withApp : undefined;
     const failed = [...followed.values()].filter((source) => source.error !== undefined);
     const banners = (
         <>

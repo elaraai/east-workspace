@@ -23,7 +23,9 @@
  *
  * A chip's own parts are styled here, by attribute, never inline: a leading
  * icon (`data-chip-icon`), the disclosure caret (`data-chip-caret`), a
- * muted meta word such as a day count (`data-chip-meta`), and a clause's
+ * muted meta word such as a day count (`data-chip-meta`), a flag after its
+ * label — what its subject holds that wants a look, `· ≠ 1 conflict`, its mark
+ * 10px in the warn's base (`data-chip-flag`, east-workspace#1844) — and a clause's
  * remove (`data-chip-remove`) — the pointer's, in the link's ink (#1231). The
  * icon, the caret and the remove are Font Awesome's — the caret its caret-down,
  * the remove its xmark — never a text glyph (#1246, #1263). The caret and the remove
@@ -72,6 +74,7 @@ export const chipRecipe = defineRecipe({
         "&[data-icon-alone]": { [IN_PHONE_FRAME]: { "& [data-chip-icon]": PHONE_ICON_ALONE } },
         "& [data-chip-caret]": { fontSize: "8px", "--fa-width": "auto" },
         "& [data-chip-meta]": { color: "fg.muted" },
+        "& [data-chip-flag]": { display: "inline-flex", alignItems: "center", gap: "var(--cr-igap, 6px)", "& svg": { fontSize: "10px", color: "status.warn" } },
         "& [data-chip-remove]": { color: "link", cursor: "pointer", flexShrink: "0", fontSize: "0.8em", "--fa-width": "auto" },
         "&[data-chip-cut] > span:first-of-type": { maxWidth: "220px", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
         [IN_TOOLBAR_ROW]: { ...toolbarControlBox() },

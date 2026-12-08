@@ -9,9 +9,10 @@
  * canvas, its kinds, its narrowing and how a narrowed-out row draws, its
  * library's tabs, whether it has an inspector, the app's own words for a
  * transition's kinds (#1516), whether it is read only, whether its Autosave
- * begins on, whether its toolbar holds Search Records (#1885), and its name —
- * and every refusal of its props, made when the surface is built. A kind's noun
- * is its own `name`, wherever the Flowchart says it.
+ * begins on, whether its toolbar holds Search Records (#1885), the app's own
+ * items in that toolbar (east-workspace#1844), and its name — and every refusal
+ * of its props, made when the surface is built. A kind's noun is its own
+ * `name`, wherever the Flowchart says it.
  *
  * Its kinds are the app's records (R1, `kinds.ts`): `states`, and beside them
  * `transitions`, `lanes` and `decisions`, each closed over its record behind
@@ -48,6 +49,7 @@ import { EastUI, RowSourceType } from "@elaraai/east-ui";
 import { RecordSlicesChromeType, isRecordSlices, type RecordSlicesChromeOptions } from "@elaraai/east-ui/internal";
 import { optionOf, typeText } from "../schedule/window.js";
 import { recordSources, sliceSourceNames, templatesSource } from "../utils/record-sources.js";
+import { ToolbarItemsType, toolbarItemsOf, type ToolbarItemDeclaration } from "../utils/toolbar-items.js";
 import { vocabularyWord } from "../utils/vocabulary.js";
 import { FlowchartCanvasType, buildCanvas, type FlowchartCanvasOptions } from "./canvas.js";
 import { flowchartIndexedRows } from "./details.js";
@@ -92,6 +94,7 @@ export const FlowchartVocabularyType = StructType({ planned: StringType, observe
  * @property readOnly - No gesture, drop or inspector edit; selection stays
  * @property autosave - Whether its Autosave begins on
  * @property searchRecords - Whether its toolbar holds Search Records, Find state (#1885)
+ * @property toolbarItems - The app's own items in its toolbar (east-workspace#1844), in the order given; none, the Flowchart's own alone
  * @property name - Keeps the Flowchart's state apart, when a surface holds two
  */
 export const FlowchartPayloadType = StructType({
@@ -109,6 +112,7 @@ export const FlowchartPayloadType = StructType({
     readOnly: BooleanType,
     autosave: BooleanType,
     searchRecords: BooleanType,
+    toolbarItems: ToolbarItemsType,
     name: OptionType(StringType),
 });
 
@@ -215,6 +219,17 @@ export interface FlowchartProps extends FlowchartCanvasOptions {
      * A literal, or an expression data drives.
      */
     searchRecords?: SubtypeExprOrValue<BooleanType> | boolean;
+    /**
+     * Items of the app's own in the toolbar (east-workspace#1844), each declared with `Toolbar.button`,
+     * `Toolbar.segment` or `Toolbar.component` under a key of its own: the option every builder takes. A start item
+     * leads the row, before Find state and the Flowchart's own items; an end item stands after them and the rail, before
+     * the history, which stays last; items at one end keep the order given. Each is drawn with the Flowchart's own parts
+     * and folds with them — a button to its icon, a segmented choice to a menu chip — after every step of the
+     * Flowchart's own, unless it gives a `rank`. Where the row still does not fit, the buttons and the choices gather
+     * in one More menu before the history, whose lines do what the controls do, and return to the row as it widens; a
+     * phone's row holds them in More. Left out, the toolbar is the Flowchart's own.
+     */
+    toolbarItems?: readonly ToolbarItemDeclaration[];
     /** Keeps this Flowchart's panes, library and orientation apart when one surface holds two (`flowchartKeys(name)`). */
     name?: string;
 }
@@ -276,7 +291,7 @@ const REMOVED: Readonly<Record<string, string>> = {
 
 /** Every prop `<Flowchart>` takes. */
 const PROPS: ReadonlySet<string> = new Set([
-    "states", "transitions", "lanes", "decisions", "slice", "narrowed", "library", "inspector", "vocabulary", "readOnly", "autosave", "searchRecords", "name",
+    "states", "transitions", "lanes", "decisions", "slice", "narrowed", "library", "inspector", "vocabulary", "readOnly", "autosave", "searchRecords", "toolbarItems", "name",
     "orientation", "freshness", "minimap", "legend", "onSelectState", "onSelectLink", "onSelectTrigger", "onTracePath", "canConnect", "narrow",
 ]);
 
@@ -405,7 +420,8 @@ function sliceSourceRows(narrowing: RecordSlicesChromeOptions, source: string): 
  * @returns An East expression of {@link FlowchartPayloadType}
  * @throws {Error} Naming the prop and the remedy (§3): `record`, `data`, `flow` and `onApply`, which its kinds replace;
  *   `window`; the tables and row mappers; `height` and `maxHeight`; `density`; a callback for an edit and `linkMode`;
- *   a hover card's builder; `affordances` outside `slice`; a prop the Flowchart doesn't take; no states; a kind's prop
+ *   a hover card's builder; `affordances` outside `slice`; a prop the Flowchart doesn't take; `toolbarItems` that is no
+ *   list of declared items, or that holds an item with an empty key or two with one key (east-workspace#1844); no states; a kind's prop
  *   holding no kind of its sort; a state's lane with no lanes, and lanes beside states that name none; a transition's
  *   decision with no decisions; a `slice` that is not `{ slice }`, or not `Slice.bindRecords`, or holding a source
  *   nothing names, a `lanes` or `decisions` source, or the brush; a cards list naming no source of the slice, or its
@@ -428,6 +444,8 @@ export function createFlowchartPayload(props: object): ExprType<FlowchartPayload
             throw new Error(`Flowchart: \`${prop}\` is not a prop of <Flowchart> — it takes ${[...PROPS].join(", ")}`);
         }
     }
+    // The app's own items in the toolbar (east-workspace#1844): the option every builder takes, carried as given.
+    const appItems = toolbarItemsOf("Flowchart", given.toolbarItems);
 
     // The kinds (R1): the states, and beside them the transitions, the lanes and the decisions.
     const states = kindOf<FlowchartStates>("states", given.states);
@@ -572,6 +590,7 @@ export function createFlowchartPayload(props: object): ExprType<FlowchartPayload
             readOnly: given.readOnly ?? false,
             autosave: given.autosave ?? false,
             searchRecords: given.searchRecords ?? true,
+            toolbarItems: appItems,
             name: name === undefined ? none : some(name),
         } as never, FlowchartPayloadType);
     });

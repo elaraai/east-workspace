@@ -43,7 +43,10 @@
  *   just the choices hiding it (the shared hidden pick, `HideSources`), LR · TD,
  *   the zoom — Zoom out, Zoom in and Fit, through the canvas's handle, the
  *   canvas telling it where the zoom stands (R42) — and the freshness chip, and
- *   at the row's end the rail;
+ *   at the row's end the rail. The app's own items (`toolbarItems`,
+ *   east-workspace#1844) stand among them — a start item leading the row,
+ *   which has no title, an end item before the history — drawn and folded by
+ *   the builders' shared part (`../shared/toolbar-items.tsx`);
  * - **the library** (`library.tsx`), the start pane: the Steps, Transitions
  *   and Lanes tabs and the author's own, their cards dropped onto the canvas
  *   (`use-drop.ts`);
@@ -88,6 +91,7 @@ import { HideSources, useHiddenPick, type HiddenPicks, type HiddenSource } from 
 import { draftedRow, rowCodec } from "../shared/schedule/records.js";
 import { sourceUnheld } from "../shared/schedule/unheld.js";
 import { sourcePart, type KeyVisibilityWords } from "../shared/schedule/visibility.js";
+import { useAppToolbar } from "../shared/toolbar-items.js";
 import { NARROW_WIDTH } from "../shared/schedule/window.js";
 import { kindPlural } from "../shared/schedule/words.js";
 import type { ZoomRange } from "../shared/schedule/zoom.js";
@@ -635,6 +639,10 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
         styles, find, orientation, onOrientation: setOrientation, freshness, words, history: historyItem, chrome, nouns: railNouns,
         zoom: zoomRange, onZoom: zoomBy, onFit: fit,
     });
+    // The app's own items in their places (east-workspace#1844): a start item leads the row, which has no title, and an
+    // end item stands before the history, or ends a row that has none. The Flowchart's own items themselves while the
+    // app gives none.
+    const row = useAppToolbar(items, value.toolbarItems, keys.frame);
     // ⌘F, or Ctrl+F, anywhere in the frame: Find; ⌘Z, ⇧⌘Z and ⌘Y the history's, but in a field typed into, whose own
     // they are; and the canvas's keys. Each key acted on goes no further than the Flowchart.
     const onKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
@@ -792,7 +800,7 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
                     loading={!data.ready && data.error === undefined}
                     busy={data.loading || narrowingBusy}
                     liveFooter
-                    toolbar={items}
+                    toolbar={row}
                     toolbarRef={toolbarRef}
                     banners={banners}
                     start={start}

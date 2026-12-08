@@ -45,18 +45,30 @@ import { SheetRegisterMembersType } from "./link.js";
 import { optionPayload } from "./column-meta.js";
 
 /**
+ * The units a register's members carry, by their keys' text (east-workspace#1844):
+ * the members that carry one, each key standing for its first member.
+ *
+ * @internal
+ */
+export const SheetMemberUnitsType = DictType(StringType, StringType);
+
+/**
  * A built register — what `Sheet.register.*` returns and `registers={…}` takes:
- * its members, and the type of their keys, which a column over it holds one of
- * (east-workspace#1747).
+ * its members, the type of their keys, which a column over it holds one of
+ * (east-workspace#1747), and the units its members carry, where they were
+ * given one (east-workspace#1844).
  *
  * @property members - The members, in the register's order, each key as its text: a String key as itself, any other as East prints it
  * @property keyType - The type of the members' keys — what `key` returns
+ * @property units - The unit each member carries, by its key's text, for those that carry one: where the members were given `unit`, a key met twice standing for its first member
  */
 export interface SheetRegisterValue {
     /** The members, in the register's order, each key as its text. */
     readonly members: ExprType<ArrayType<SheetRegisterMemberType>>;
     /** The type of the members' keys. */
     readonly keyType: EastType;
+    /** The unit each member carries, by its key's text — where the members were given `unit`. */
+    readonly units?: ExprType<typeof SheetMemberUnitsType>;
 }
 
 /**
@@ -73,6 +85,7 @@ export interface SheetRegisterValue {
  * @property meta - Chip meta — accessor returning the field's `Option`
  * @property parent - The parent's key as its text (a String key as itself, any other as East prints it) — accessor returning the field's `Option`
  * @property tone - An `enum` member's valence — accessor returning the field's `Option`
+ * @property unit - The unit a quantity column from data over the register prints beside the member's values (`"kg"`) — accessor returning an `Option`
  */
 export interface SheetMembersConfig<T extends EastType, K extends EastType = StringType> {
     /** The member kind. */
@@ -95,6 +108,12 @@ export interface SheetMembersConfig<T extends EastType, K extends EastType = Str
     parent?: (value: ExprType<T>, key: ExprType<K>) => SubtypeExprOrValue<OptionType<StringType>>;
     /** The valence dot — return the field's `Option`. */
     tone?: (value: ExprType<T>, key: ExprType<K>) => SubtypeExprOrValue<OptionType<StatusValueType>>;
+    /**
+     * The unit a quantity column from data over the register prints beside the member's values — `some("kg")`, or
+     * `none` for none (east-workspace#1844): its members measured each in their own, ink in kg and paper in sheets. A
+     * column's own `unit` stands over every member's.
+     */
+    unit?: (value: ExprType<T>, key: ExprType<K>) => SubtypeExprOrValue<OptionType<StringType>>;
 }
 
 /**
@@ -111,6 +130,49 @@ export const dedupeMembers = East.function([SheetRegisterMembersType], SheetRegi
         $2.if(seen.has(m.key).not(), ($3) => {
             $3(seen.insert(m.key));
             $3(out.pushLast(m));
+        });
+    });
+    return out;
+});
+
+/** One entry's member key, as its text, and the unit it carries (east-workspace#1844). */
+const SheetMemberUnitEntryType = StructType({ key: StringType, unit: OptionType(StringType) });
+
+/**
+ * The units of a register's members as `Sheet.register.members` reads them
+ * off its entries, in its order (east-workspace#1844): each key's first
+ * member's, as {@link dedupeMembers} keeps it — a key whose first member
+ * carries none has none, whatever a later one carries.
+ */
+const firstUnits = East.function([ArrayType(SheetMemberUnitEntryType)], SheetMemberUnitsType, ($, entries) => {
+    const out = $.let(new Map(), SheetMemberUnitsType);
+    const seen = $.let(new Set<string>(), SetType(StringType));
+    $.for(entries, ($2, entry) => {
+        $2.if(seen.has(entry.key).not(), ($3) => {
+            $3(seen.insert(entry.key));
+            $3.match(entry.unit, { some: ($4, unit) => { $4(out.insert(entry.key, unit)); } });
+        });
+    });
+    return out;
+});
+
+/** One of the registers `Sheet.register.concat` joins: its members, and the units they carry. */
+const SheetRegisterPartType = StructType({ members: SheetRegisterMembersType, units: SheetMemberUnitsType });
+
+/**
+ * The units of a joined register's members (east-workspace#1844): each key's
+ * first member's across the parts, in their order, as its columns take them —
+ * a part whose members carry no unit standing for its keys all the same.
+ */
+const joinedUnits = East.function([ArrayType(SheetRegisterPartType)], SheetMemberUnitsType, ($, parts) => {
+    const out = $.let(new Map(), SheetMemberUnitsType);
+    const seen = $.let(new Set<string>(), SetType(StringType));
+    $.for(parts, ($2, part) => {
+        $2.for(part.members, ($3, member) => {
+            $3.if(seen.has(member.key).not(), ($4) => {
+                $4(seen.insert(member.key));
+                $4.match(part.units.tryGet(member.key), { some: ($5, unit) => { $5(out.insert(member.key, unit)); } });
+            });
         });
     });
     return out;
@@ -164,11 +226,16 @@ export const groupMembers = East.function([SheetRegisterMembersType, SheetRegist
  * Dict the accessors take each entry's key at the Dict's own type; over an Array,
  * its index printed.
  *
+ * Given `unit`, the members carry their units (east-workspace#1844): a quantity
+ * column from data over the register prints each member's beside its values,
+ * where the column gives no `unit` of its own. A member met twice carries its
+ * first's.
+ *
  * @typeParam K - The Dict's key type
  * @typeParam T - The data's element type
  * @param data - The rows — a `Dict<K, T>` value or expression, or an `Array<T>` one
  * @param config - The accessors ({@link SheetMembersConfig})
- * @returns The register: its members, and their keys' type
+ * @returns The register: its members, their keys' type, and — given `unit` — the units they carry
  * @throws {Error} For data that is no Array or Dict, and a `key` returning a type no Dict is keyed by, or an Option
  *
  * @example
@@ -285,7 +352,7 @@ export function createMembers<K extends EastType, T extends EastType>(
  * @typeParam T - The data's element type
  * @param data - The rows — an `Array<T>` value or expression
  * @param config - The accessors ({@link SheetMembersConfig})
- * @returns The register: its members, and their keys' type
+ * @returns The register: its members, their keys' type, and — given `unit` — the units they carry
  * @throws {Error} For a `key` returning a type no Dict is keyed by, or an Option
  */
 export function createMembers<T extends EastType>(
@@ -330,16 +397,30 @@ export function createMembers(data: unknown, config: unknown): SheetRegisterValu
     const list = t.type === "Dict"
         ? (expr as unknown as ExprType<DictType<EastType, EastType>>).toArray((_$, v, k) => describe(v, k))
         : (expr as unknown as ExprType<ArrayType<EastType>>).map((_$, v, i) => describe(v, East.print(i)));
-    return { members: dedupeMembers(list as ExprType<ArrayType<SheetRegisterMemberType>>), keyType };
+    const members = dedupeMembers(list as ExprType<ArrayType<SheetRegisterMemberType>>);
+    const unit = cfg.unit;
+    if (unit === undefined) return { members, keyType };
+    // The unit each member carries (east-workspace#1844): read off each entry beside its key's text, reified once as
+    // the description is, each key standing for its first member.
+    const unitOf = East.function([elem, entryKey], SheetMemberUnitEntryType, (_$, v, k) => ({
+        key:  text(East.value(cfg.key(v, k) as SubtypeExprOrValue<EastType>, keyType) as ExprType<EastType>),
+        unit: unit(v, k),
+    }));
+    const units = t.type === "Dict"
+        ? (expr as unknown as ExprType<DictType<EastType, EastType>>).toArray((_$, v, k) => unitOf(v, k))
+        : (expr as unknown as ExprType<ArrayType<EastType>>).map((_$, v, i) => unitOf(v, East.print(i)));
+    return { members, keyType, units: firstUnits(units as ExprType<ArrayType<typeof SheetMemberUnitEntryType>>) };
 }
 
 /**
  * Joins member sets of different kinds into one register — `Sheet.register.concat`.
  * Every member of one register is keyed by one type, which a column over it
- * holds (east-workspace#1747).
+ * holds (east-workspace#1747). Where any part's members carry units
+ * (east-workspace#1844), the register's carry theirs: a key met in two parts
+ * stands for its first member, unit and all, as its column does.
  *
  * @param parts - The member sets, in order
- * @returns The register: the members concatenated, and their keys' type
+ * @returns The register: the members concatenated, their keys' type, and the units they carry where any part's do
  * @throws {Error} Naming the two key types, where two of the parts are keyed by different ones
  */
 export function concatMembers(parts: SheetRegisterValue[]): SheetRegisterValue {
@@ -351,10 +432,14 @@ export function concatMembers(parts: SheetRegisterValue[]): SheetRegisterValue {
                 "the members of one register share one key type, which a column over it holds");
         }
     }
-    return {
-        members: rest.reduce((all, part) => all.concat(part.members) as ExprType<ArrayType<SheetRegisterMemberType>>, first.members),
-        keyType: first.keyType,
-    };
+    const members = rest.reduce((all, part) => all.concat(part.members) as ExprType<ArrayType<SheetRegisterMemberType>>, first.members);
+    if (parts.every((part) => part.units === undefined)) return { members, keyType: first.keyType };
+    // Each part's members beside the units they carry — none for a part given no `unit` — joined in the parts' order.
+    const units = joinedUnits(East.value(parts.map((part) => ({
+        members: part.members,
+        units:   part.units ?? East.value(new Map(), SheetMemberUnitsType),
+    })), ArrayType(SheetRegisterPartType)));
+    return { members, keyType: first.keyType, units };
 }
 
 /**

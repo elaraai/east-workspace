@@ -9,9 +9,10 @@
  * drawing's extent and scale, its kinds by slot, its layers, its narrowing and
  * how a narrowed-out row draws, its library's tabs, whether it has an
  * inspector, whether it is read only, whether its Autosave begins on, whether
- * its toolbar holds Search Records, its `id`, the canvas's options, the connect
- * veto and what the host hears — and every refusal of its props, made when the
- * surface is built.
+ * its toolbar holds Search Records, the app's own items in that toolbar
+ * (east-workspace#1844), its `id`, the canvas's options, the connect veto and
+ * what the host hears — and every refusal of its props, made when the surface
+ * is built.
  *
  * Its props are the Plan's, the Roster's and the Calendar's (D31–D34): `id`
  * keeps its state apart, the inspector is opted into, the library's tabs cover
@@ -52,6 +53,7 @@ import { EastUI, RowSourceType } from "@elaraai/east-ui";
 import { RecordSlicesChromeType, isRecordSlices, type RecordSlicesChromeOptions } from "@elaraai/east-ui/internal";
 import { typeText } from "../schedule/window.js";
 import { recordSources, sliceSourceNames, templatesSource } from "../utils/record-sources.js";
+import { ToolbarItemsType, toolbarItemsOf, type ToolbarItemDeclaration } from "../utils/toolbar-items.js";
 import { VocabularyNounType, vocabularyNoun, vocabularyWord, type VocabularyNoun } from "../utils/vocabulary.js";
 import { isSchematicKind, type SchematicItems, type SchematicKeyRole, type SchematicLinks, type SchematicNets, type SchematicZones } from "./kinds.js";
 import { SchematicLibraryTabType, buildSchematicLibrary, schematicTabSources, type SchematicLibraryKind, type SchematicLibraryTab } from "./library.js";
@@ -105,6 +107,7 @@ export const SchematicVocabularyType = StructType({
  * @property readOnly - No gesture, drop or inspector edit; selection stays
  * @property autosave - Whether its Autosave begins on
  * @property searchRecords - Whether its toolbar holds Search Records, Find (#1885)
+ * @property toolbarItems - The app's own items in its toolbar (east-workspace#1844), in the order given; none, the Schematic's own alone
  * @property id - Keeps the Schematic's state apart, when a surface holds two
  * @property grid - The metric grid; on by default
  * @property minimap - The minimap; shown at 25 items or more by default
@@ -128,6 +131,7 @@ export const SchematicPayloadType = StructType({
     readOnly: BooleanType,
     autosave: BooleanType,
     searchRecords: BooleanType,
+    toolbarItems: ToolbarItemsType,
     id: OptionType(StringType),
     grid: OptionType(BooleanType),
     minimap: OptionType(BooleanType),
@@ -295,6 +299,17 @@ export interface SchematicProps {
      * is not the search's, and stays. A literal, or an expression data drives.
      */
     searchRecords?: SubtypeExprOrValue<BooleanType> | boolean;
+    /**
+     * Items of the app's own in the toolbar (east-workspace#1844), each declared with `Toolbar.button`,
+     * `Toolbar.segment` or `Toolbar.component` under a key of its own: the option every builder takes. A start item
+     * leads the row, before the rail and the Schematic's own items; an end item stands after them, before the history,
+     * which stays last; items at one end keep the order given. Each is drawn with the Schematic's own parts and folds
+     * with them — a button to its icon, a segmented choice to a menu chip — after every step of the Schematic's own,
+     * unless it gives a `rank`. Where the row still does not fit, the buttons and the choices gather in one More menu
+     * before the history, whose lines do what the controls do, and return to the row as it widens; a phone's row holds
+     * them in More. Left out, the toolbar is the Schematic's own.
+     */
+    toolbarItems?: readonly ToolbarItemDeclaration[];
     /** Keeps this Schematic's panes, layers and tools apart when one surface holds two (`schematicKeys(id)`, D31). */
     id?: string;
     /** The metric grid; on by default. */
@@ -386,7 +401,7 @@ const REMOVED: Readonly<Record<string, string>> = {
 
 /** Every prop `<Schematic>` takes. */
 const PROPS: ReadonlySet<string> = new Set([
-    "extent", "scaleUnit", "items", "zones", "links", "nets", "layers", "slice", "narrowed", "library", "inspector", "vocabulary", "readOnly", "autosave", "searchRecords", "id",
+    "extent", "scaleUnit", "items", "zones", "links", "nets", "layers", "slice", "narrowed", "library", "inspector", "vocabulary", "readOnly", "autosave", "searchRecords", "toolbarItems", "id",
     "grid", "minimap", "canConnect", "onSelect",
 ]);
 
@@ -525,7 +540,9 @@ function inspectorOf(inspector: unknown): boolean {
  *   for an edit, `linkMode`, `readOnlyLinks` and `readOnlyItems`, the hover cards, `affordances` outside `slice`, the
  *   slice's effect props, `sliceSelectField`, `selectionMode`, `navigator`, `height` and `maxHeight`, `onSelectZone`,
  *   `onSelectionChange`, `onZoneSelectionChange`, `onSelectLink`, `onViewportChange`, `onItemOpen`, `selectZoomFocus`
- *   and `name` — and a prop the Schematic doesn't take; an `extent` that is no pair of positive numbers; no item kind;
+ *   and `name` — and a prop the Schematic doesn't take; `toolbarItems` that is no list of declared items, or that holds
+ *   an item with an empty key or two with one key (east-workspace#1844); an `extent` that is no pair of positive
+ *   numbers; no item kind;
  *   a sort given rows rather than kinds by slot, a slot holding a kind of another sort, and one slot holding two kinds;
  *   a link's end or a net's side holding keys of a slot that holds no item kind, or keys of another type than that
  *   slot's (#1549), naming the role, the field, both kinds and both types; a `slice` that is not `{ slice }`, or
@@ -545,6 +562,8 @@ export function createSchematicPayload(props: object): ExprType<SchematicPayload
             throw new Error(`Schematic: \`${prop}\` is not a prop of <Schematic> — it takes ${[...PROPS].join(", ")}`);
         }
     }
+    // The app's own items in the toolbar (east-workspace#1844): the option every builder takes, carried as given.
+    const appItems = toolbarItemsOf("Schematic", given.toolbarItems);
     const extent = extentOf(given.extent);
 
     // The kinds, by slot (§1, rule 5): each slot names its kind, and the source of the slice that narrows it.
@@ -659,6 +678,7 @@ export function createSchematicPayload(props: object): ExprType<SchematicPayload
             readOnly: given.readOnly ?? false,
             autosave: given.autosave ?? false,
             searchRecords: given.searchRecords ?? true,
+            toolbarItems: appItems,
             id: id === undefined ? none : some(id),
             grid: optional(given.grid),
             minimap: optional(given.minimap),

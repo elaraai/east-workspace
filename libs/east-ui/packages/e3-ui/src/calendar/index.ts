@@ -14,6 +14,7 @@ import { VocabularyNounType, vocabularyNoun, type VocabularyNoun } from "../util
 import type { OptimiseHandle } from "../utils/optimise.js";
 import { recordSources, sliceSourceNames, templatesSource } from "../utils/record-sources.js";
 import { firstView, literalViews, viewsProp, type ViewsProp } from "../utils/views.js";
+import { ToolbarItemsType, toolbarItemsOf, type ToolbarItemDeclaration } from "../utils/toolbar-items.js";
 import { Schedule, scheduleCheck, scheduleTitled, type ScheduleNamespace } from "../schedule/index.js";
 import { checkSchedulePagedEventKinds, checkSchedulePagedKinds, checkedScheduleTilings, scheduleResourcePaging } from "../schedule/cell-checks.js";
 import { ScheduleOptimiseRequestType, ScheduleOptimiseResultTypeFor, scheduleOptimiseBinding } from "../schedule/optimise.js";
@@ -105,6 +106,7 @@ export function calendarVocabulary(given: CalendarVocabulary | undefined): typeo
  * @property optimise - The app's optimiser, by its `e3.function`'s name and the records it lists in `drafts` (#1409, #1622):
  *   what the Elara eye calls over the window in view, the sessions' unsaved edits of those records sent with the call as
  *   drafts, its answer's patches one edit of the session; `none`, no eye
+ * @property toolbarItems - The app's own items in its toolbar (east-workspace#1844), in the order given; none, the Calendar's own alone
  */
 export const CalendarPayloadType = StructType({
     events: ArrayType(ScheduleKindType), resources: ArrayType(ScheduleResourcesType), paged: OptionType(CalendarPagedType), settings: CalendarSettingsType,
@@ -112,6 +114,7 @@ export const CalendarPayloadType = StructType({
     narrowed: DictType(StringType, RowSourceType(ArrayType(StringType))),
     canDrop: OptionType(FunctionType([ScheduleCandidateType], OptionType(StringType))),
     optimise: OptionType(FuncBindingType),
+    toolbarItems: ToolbarItemsType,
     onSelect: OptionType(FunctionType([ScheduleEventRefType], NullType)), id: OptionType(StringType),
 });
 /** The extension carrier registered by e3-ui-components. */
@@ -221,6 +224,17 @@ export interface CalendarProps {
      * naming the record.
      */
     optimise?: OptimiseHandle;
+    /**
+     * Items of the app's own in the toolbar (east-workspace#1844), each declared with `Toolbar.button`,
+     * `Toolbar.segment` or `Toolbar.component` under a key of its own: the option every builder takes. A start item
+     * leads the row, before the rail and the Calendar's own items; an end item stands after them, before the Elara eye
+     * and the history, which stays last; items at one end keep the order given. Each is drawn with the Calendar's own
+     * parts and folds with them — a button to its icon, a segmented choice to a menu chip — after every step of the
+     * Calendar's own, unless it gives a `rank`. Where the row still does not fit, the buttons and the choices gather in
+     * one More menu before the history, whose lines do what the controls do, and return to the row as it widens; a
+     * phone's row holds them in More. Left out, the toolbar is the Calendar's own.
+     */
+    toolbarItems?: readonly ToolbarItemDeclaration[];
     /** Observes each selected event's kind and record key. */
     onSelect?: SubtypeExprOrValue<FunctionType<[typeof ScheduleEventRefType], NullType>>;
     /** Keeps this calendar's view, library, panes and editing history distinct. */
@@ -236,7 +250,8 @@ export interface CalendarProps {
  *   day, `slice` is not `Slice.bindRecords` or names a source no kind, templates list or tab names, a templates list is
  *   written in the code or names no source of the slice (templates are records, #1340), or a tab names a source the
  *   slice lacks, or `optimise` is not `Func.bind` of a function from `OptimiseRequest` to `OptimiseResult(E)` over
- *   the event kinds' records (#1409, #1622); a `views` or a `viewPeriods` that lists nothing, names none of its own, or leaves out what `view` opens on; more than one resource kind is paged, or an event kind is placed on the paged kind and on
+ *   the event kinds' records (#1409, #1622); `toolbarItems` that is no list of declared items, or that holds an item
+ *   with an empty key or two with one key (east-workspace#1844); a `views` or a `viewPeriods` that lists nothing, names none of its own, or leaves out what `view` opens on; more than one resource kind is paged, or an event kind is placed on the paged kind and on
  *   another, or with no source of the slice — its record read whole, or the days in view read through its day index —
  *   each naming the series and summary indexes to declare over the kind's own fields (#1424). The series and summary
  *   indexes an event kind's source lists are refused in the same words as the Calendar is evaluated, the source's
@@ -247,6 +262,8 @@ export interface CalendarProps {
  * @internal
  */
 export function createCalendarPayload(props: CalendarProps): ExprType<typeof CalendarPayloadType> {
+    // The app's own items in the toolbar (east-workspace#1844): the option every builder takes, carried as given.
+    const appItems = toolbarItemsOf("Calendar", props.toolbarItems);
     const resources = props.resources ?? {};
     scheduleCheck(resources, props.events, "Calendar");
     // A calendar pages one resource kind (#1424), and an event kind placed on it is read a cell at a time.
@@ -317,6 +334,7 @@ export function createCalendarPayload(props: CalendarProps): ExprType<typeof Cal
             narrowed: new Map(narrowing.names.map(source => [source, bound.keys[source] as never])),
             canDrop: props.canDrop === undefined ? none : some(props.canDrop),
             optimise: optimise === undefined ? none : some(optimise),
+            toolbarItems: appItems,
             onSelect: props.onSelect === undefined ? none : some(props.onSelect), id: props.id === undefined ? none : some(props.id),
         }, CalendarPayloadType);
     }) as ExprType<typeof CalendarPayloadType>;

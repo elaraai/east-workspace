@@ -17,8 +17,8 @@
 
 import type { EditIssue } from "@elaraai/east-ui-components";
 import type { SheetCandidate } from "./candidates.js";
-import type { SheetKind } from "./model.js";
-import type { SheetCellRefusalWord, SheetDropRefusalWord } from "./messages.js";
+import type { SheetControlNoun, SheetKind } from "./model.js";
+import type { SheetActionCantWord, SheetCellRefusalWord, SheetDropRefusalWord } from "./messages.js";
 import type { ParseOutcome } from "./parse/index.js";
 import type { LinkCandidate } from "./link/predict.js";
 import type { LinkHalves } from "./link/sides.js";
@@ -120,12 +120,12 @@ export interface Rejections {
 }
 
 /**
- * A row as a message names it (#861): a row by its number, or on a grouped
- * sheet a line by its number in its group (`title` its group's, `noun` the
- * host's word for a group) — worded at render.
+ * A row as a message names it (#861): a row by its number — or by its `name`, where a host names its rows (a Record by
+ * its title, east-workspace#1915) — or on a grouped sheet a line by its number in its group (`title` its group's,
+ * `noun` the host's word for a group) — worded at render.
  */
 export type SheetRowRef =
-    | { line: false; number: number }
+    | { line: false; number: number; name?: string | undefined }
     | { line: true; number: number; title: string | undefined; noun: string | undefined };
 
 /**
@@ -155,10 +155,26 @@ export type SheetNotice =
     | { id: "fillDismissed"; column: string }
     | { id: "deleted"; n: number; what: "rows" | "lines" | "groups"; noun: string | undefined; nouns: string | undefined; again: boolean }
     /**
-     * A paste: `actions` the action cells it passed by, which take no paste (T7), `wrote` false when no cell took it, and
+     * A paste: `controls` the cells holding a control it passed by, which take no paste — action cells (T7), button cells
+     * (east-workspace#1915) — how many of each, in the order it met them; `wrote` false when no cell took it, and
      * `refused` why the first cell it skipped was left as it was, where that is known.
      */
-    | { id: "pasted"; rows: number; cols: number; skipped: number; actions?: number | undefined; wrote?: boolean | undefined; refused?: SheetCellRefusalWord | undefined }
+    | {
+        id: "pasted"; rows: number; cols: number; skipped: number; controls?: readonly SheetControlCount[] | undefined; wrote?: boolean | undefined;
+        refused?: SheetCellRefusalWord | undefined;
+    }
+    /**
+     * A paste that filled the range (east-workspace#1915) — one cell over every cell of it, or one row over each of its
+     * rows: `rows`×`cols` the range, `skipped` the cells it left as they were, `wrote` false when no cell took it, and
+     * `refused` why the first it skipped was left, where that is known.
+     */
+    | { id: "filled"; rows: number; cols: number; skipped: number; wrote: boolean; refused?: SheetCellRefusalWord | undefined }
+    /**
+     * Rows filled from the rows beside them (east-workspace#1915) — the fill handle let go of, or ⌘D: `up` whether it
+     * filled the rows above its source, `rows`×`cols` the rows and columns it filled, `from` and `to` its source's first
+     * and last rows (`to` none for a source of one row), and the rest as {@link SheetNotice}'s `filled`.
+     */
+    | { id: "filledRows"; up: boolean; rows: number; cols: number; from: SheetRowRef; to?: SheetRowRef | undefined; skipped: number; wrote: boolean; refused?: SheetCellRefusalWord | undefined }
     /** A clear that left `n` cells as they were beside the `cleared` ones it cleared, and why the first was left. */
     | { id: "clearRefused"; n: number; cleared: number; word: SheetCellRefusalWord }
     /** An edit its cell would not take — a lock come since it opened, a blank where the value is never empty, text a column from data can't hold — and why. */
@@ -191,7 +207,27 @@ export type SheetNotice =
      * none it draws. `nth` says which refusal of the sheet's it is, counted from one: the mark starts over with each.
      */
     | { id: "keyRefused"; what: "row" | "group"; noun: string | undefined; why: { taken: string } | { failed: unknown }; row?: string | undefined; nth?: number | undefined }
+    /**
+     * An action not taken (east-workspace#1915), by its verb: its `updates` threw, or its value could not be read
+     * (`threw`, the error's words); or a row it was taken on may not take it now — a row a host acts on by its id that
+     * stopped while its form was open — named as the host names it, and why. Nothing of it was drafted, on any row.
+     */
+    | { id: "actionRefused"; verb: string; why: { threw: string } | { row: string; cant: SheetActionCantWord } }
     | { id: "text"; text: string };
+
+/** How many cells holding a control of one kind a gesture passed by (east-workspace#1915): what its count is said in, and how many. */
+export interface SheetControlCount {
+    /** The noun the count is said in — `action`, `button` — as the cell's kind answers it. */
+    noun: SheetControlNoun;
+    /** How many. */
+    n: number;
+}
+
+/**
+ * A cell's control (east-workspace#1915) — what a press on it, or ⏎ with the ring on its cell, does: `on`, it calls its
+ * host; `off`, it is drawn but takes no press.
+ */
+export type SheetControlState = "on" | "off";
 
 /** All ephemeral UI state — one object, one reducer. */
 export interface SheetUiState {
@@ -224,20 +260,42 @@ export interface SheetUiState {
      * places it, and so does the first move key, on the first row's first cell that edits in place; no other key acts.
      */
     ringless: boolean;
-    /** The press in hand that may be a click on its row (east-workspace#1727), until its release says; `null` with none. */
+    /**
+     * The press in hand that may be a click on its row (east-workspace#1727), or that steps the value it pressed
+     * (east-workspace#1915), until its release says; `null` with none.
+     */
     press: SheetPress | null;
+    /**
+     * The fill handle's drag under way (east-workspace#1915), `null` with none: `r` the row its pointer is over, in row
+     * space. Its source is the selection, which holds still while it is dragged: let go below or above it, it fills the
+     * rows between ({@link fillTargets}); over it, nothing.
+     */
+    fill: { r: number } | null;
 }
 
 /**
  * A press that may be a click on its row (east-workspace#1727): a primary button's first press, on a cell or a row's
- * number, that did nothing but place the ring — no step of a cell, no range, no ⇧. Released where it pressed, it is a
- * click: `emit.rowClick`. It is let go of, clicking nothing, as the pointer drags the range into another cell.
+ * number, that did nothing but place the ring — no press on a value that steps, no range, no ⇧. Released where it
+ * pressed, it is a click: `emit.rowClick`. Or a press on the value of a cell that steps in place (east-workspace#1915):
+ * released on its cell, it takes its `step`, and it is no click. Or a press on a cell's control (east-workspace#1915):
+ * released on its cell, it presses the control where the control is on (`emit.press`), and it is no click. Each is let
+ * go of, clicking, stepping and pressing nothing, as the pointer drags the range into another cell.
  */
 export interface SheetPress {
     /** The row it pressed, in row space: it follows the row as the rows move under it. */
     r: number;
     /** The column it pressed; `null` for the row's number. */
     c: number | null;
+    /**
+     * A press on the value of a cell that steps in place (east-workspace#1915): the step its release on the cell takes —
+     * `1` its next state, `-1` (⇧) the one before. Absent for any other press.
+     */
+    step?: 1 | -1 | undefined;
+    /**
+     * A press on a cell's control (east-workspace#1915), on or off as it was pressed: its release on the cell asks the
+     * cell again, and presses it where it is on then. Absent for any other press.
+     */
+    control?: true | undefined;
 }
 
 /** A commit direction — where the ring goes after a commit. */
@@ -247,15 +305,21 @@ export type CommitDir = "right" | "left" | "down" | "stay" | "blur" | "cancel";
 export type SheetEvent =
     /**
      * A press on a cell. `click`: it may be a click on its row (east-workspace#1727) — the primary button's first press
-     * (its `detail` 1); absent, it is none.
+     * (its `detail` 1); absent, it is none. `value`: it landed on the cell's value (east-workspace#1915) — what a press
+     * steps a cell that steps in place by, released on its cell; absent, it landed beside it, and only places the ring.
      */
-    | { t: "cell.down"; r: number; c: number; shift: boolean; click?: boolean | undefined }
+    | { t: "cell.down"; r: number; c: number; shift: boolean; click?: boolean | undefined; value?: boolean | undefined }
     /**
      * The press in hand ends (east-workspace#1727): released `inside` the cell or the row's number it pressed — a click
-     * there, where it was one — or elsewhere, or with its release never heard, which clicks nothing.
+     * there, where it was one, or the step a press on a value holds (east-workspace#1915) — or elsewhere, or with its
+     * release never heard, which clicks and steps nothing.
      */
     | { t: "cell.up"; inside: boolean }
     | { t: "cell.dbl"; r: number; c: number }
+    /**
+     * The pointer entered a cell: it is hovered; a range `dragging` stretches to it; and while the fill handle is dragged
+     * (east-workspace#1915) its row is the one the drag is over, the hover held where it was.
+     */
     | { t: "cell.enter"; r: number; c: number; dragging: boolean }
     /** The pointer left the grid: no cell is hovered, and a strip that previews the hovered cell returns to the ring's (#1531). */
     | { t: "cell.leave" }
@@ -273,8 +337,12 @@ export type SheetEvent =
     | { t: "half.down"; side: 0 | 1 }
     /** A chip's × in a link editor's half (east-workspace#1741): its member out of the cell — by its place in the flat list, From then To. */
     | { t: "chip.remove"; i: number }
-    /** The controlled `selection` prop moved the ring — no `emit.select` echo. */
-    | { t: "select.set"; r: number; c: number }
+    /**
+     * The ring moved by the host — the controlled `selection` prop, or a host's own gesture on a row, as `SheetEntries.ring`
+     * places it — no `emit.select` echo. `scroll` false: the row is where the gesture is (a Record's tick, ruled 8 Dec
+     * 2026), so nothing scrolls, and an open editor's commit leaves the ring following its row, as a press's does.
+     */
+    | { t: "select.set"; r: number; c: number; scroll?: false | undefined }
     /** A key's move the component finishes (#860): the ring lands where a `seek.step` or `seek.edge` was headed once its window arrives — reported and scrolled to, as a key's move is. */
     | { t: "select.move"; r: number; c: number }
     /**
@@ -307,9 +375,13 @@ export type SheetEvent =
      * armed fill follow their columns: an editor left at its index would
      * write what was typed into the column now there. `null` for a column no
      * longer drawn: an editor on it closes, and every other place keeps its
-     * index, clamped.
+     * index, clamped. `stood` says where a column no longer drawn is stood
+     * for (east-workspace#1844): a column folded away, by its fold's
+     * stand-in; a stand-in unfolded, by the first of the columns it stood
+     * for. The ring, a range, the hover and the armed fill go there; an
+     * editor closes all the same, and a press in hand is let go of.
      */
-    | { t: "columns.changed"; moved: (c: number) => number | null }
+    | { t: "columns.changed"; moved: (c: number) => number | null; stood?: ((c: number) => number | null) | undefined }
     | { t: "msg"; msg: SheetNotice }
     | { t: "clipboard.copy" }
     | { t: "clipboard.paste"; text: string }
@@ -360,7 +432,15 @@ export type SheetEvent =
     /** The header corner's fold-all, or ⇧Space on a band: every group folds (`true`) or opens. */
     | { t: "fold.all"; folded: boolean }
     /** A line's chevron, or Space with the ring on a line that has sub rows (#844): they show or hide; `all` (⌥ on the chevron, ⇧Space) takes every line of its group the same way. */
-    | { t: "subRows.toggle"; r: number; all?: boolean };
+    | { t: "subRows.toggle"; r: number; all?: boolean }
+    // ── The fill handle (east-workspace#1915) ──
+    /** A press on the fill handle: a drag from the selection begins, the cells its pointer enters saying its row (`cell.enter`). */
+    | { t: "fill.start" }
+    /**
+     * The drag ends: let go (`commit`), filling the rows past its source it was dragged over, if any; or let go of — Esc,
+     * a lost pointer — filling nothing.
+     */
+    | { t: "fill.end"; commit: boolean };
 
 /** Where an edit came from (the wire `SheetSourceType` tags). */
 export type EditSource = "typed" | "pasted" | "fill" | "row" | "pattern";
@@ -377,7 +457,11 @@ export type SheetEffect =
     | { t: "write.many"; r: number; writes: readonly { c: number; cell: SheetCellValue }[]; source: EditSource }
     /** The writes before it are one gesture and the writes after it another (#1531): a press that commits an open editor, then steps the cell it lands on, is two undo steps. */
     | { t: "gesture.end" }
-    /** A press, ⏎ or F2 on a cell that edits out of place (#1531) — a Record's title: the host opens it where it edits it. */
+    /**
+     * A press, ⏎ or F2 on a cell that edits out of place (#1531) — a Record's title: the host opens it where it edits
+     * it. And ⏎, F2 or a double press on a cell that stands for columns folded away (east-workspace#1844): the host
+     * shows them.
+     */
     | { t: "open"; r: number; c: number }
     /** Insert proposed rows after the anchor, in order; `rest` re-anchors on the last one inserted. */
     | { t: "insert.rows"; anchorR: number; rows: readonly PendingRow[]; rest: readonly PendingRow[] }
@@ -387,14 +471,35 @@ export type SheetEffect =
     | { t: "delete.rows"; r0: number; r1: number }
     /** Copy a block. */
     | { t: "copy"; r0: number; r1: number; c0: number; c1: number }
-    /** Paste text at a cell. */
-    | { t: "paste"; r: number; c: number; text: string }
+    /**
+     * Paste text at a cell — the ring's — over the selection as the paste found it (`range`): one cell over a range of
+     * more than one fills every cell of it, and one row as wide as the range over more than one of its rows fills each
+     * row (east-workspace#1915); any other block lands from the cell.
+     */
+    | { t: "paste"; r: number; c: number; text: string; range: { r0: number; r1: number; c0: number; c1: number } }
+    /**
+     * Rows filled from the rows beside them (east-workspace#1915) — the fill handle let go of past its source, or ⌘D: the
+     * source's rows from `s0` to `s1` repeated outward, column by column from `c0` to `c1`, into the rows from `t0` to
+     * `t1` — under it, or above it where `up` — bands neither copied nor filled ({@link fillRows}). `from` and `to` name
+     * the source's first and last rows that are no band (`to` none for one). `grow`: the selection over the source and
+     * the rows filled, which the handle's fill takes once anything is written, as a paste's selection does; ⌘D fills the
+     * selection itself, and has none.
+     */
+    | {
+        t: "fill.rows"; s0: number; s1: number; t0: number; t1: number; c0: number; c1: number; up: boolean;
+        from: SheetRowRef; to?: SheetRowRef | undefined; grow?: { sel: CellRef; selEnd: CellRef } | undefined;
+    }
     | { t: "focus.sheet" }
     | { t: "focus.editor"; selectAll: boolean }
     /** The ring moved — `onSelect`. */
     | { t: "emit.select"; r: number; c: number }
     /** A click on a row (east-workspace#1727) — `onRowClick`: its row, and the column clicked, `null` for the row's number. */
     | { t: "emit.rowClick"; r: number; c: number | null }
+    /**
+     * A cell's control pressed (east-workspace#1915) — released on its cell, or ⏎ with the ring on it, while it is on: its
+     * host is called with the row, once. No row click, no draft and no step of the history.
+     */
+    | { t: "emit.press"; r: number; c: number }
     /** Bring a row into view. */
     | { t: "scroll.to"; r: number }
     /**
@@ -433,6 +538,11 @@ export interface SheetMachineCtx {
     /** The inline arm, or an exhausted paged source — ↓ on the last row may append. */
     canAppend: boolean;
     /**
+     * Whether the sheet takes edits at all — it is not read only; absent ⇒ it does. A key that only writes, ⌘D's fill
+     * (east-workspace#1915), is left to the browser on a sheet that takes none, and its fill handle takes no drag.
+     */
+    writable?: boolean | undefined;
+    /**
      * Whether the row space holds the source's first and last rows (#860): on
      * a paged sheet an unloaded run lies past an end that is not, and a move
      * across it asks the component for its window (`seek.step`, `seek.edge`).
@@ -447,8 +557,9 @@ export interface SheetMachineCtx {
     kindAt: (r: number, c: number) => SheetKind;
     /**
      * A cell that steps in place rather than open an editor (#1531) — a cycle, a toggle, a boolean: its state after a
-     * step, the next (`1`), the one before (`-1`) or a cycle's first. `undefined` for any other cell, and absent on a
-     * sheet whose cells all edit.
+     * step, the next (`1`), the one before (`-1`) or the first: a cycle's first member, a toggle's off, or empty where a
+     * clear empties the cell (east-workspace#1844). `undefined` for any other cell, and absent on a sheet whose cells
+     * all edit.
      */
     stepAt?: ((r: number, c: number, step: 1 | -1 | "first") => SheetCellValue | undefined) | undefined;
     /**
@@ -456,6 +567,13 @@ export interface SheetMachineCtx {
      * over a register with no members steps nowhere, and is no text to type into either: no editor opens on it.
      */
     stepsAt?: ((r: number, c: number) => boolean) | undefined;
+    /**
+     * The control a cell holds (east-workspace#1915) — a Record's button: `on`, a press on it released on its cell, or ⏎
+     * with the ring on it, calls its host (`emit.press`); `off`, it takes the press, which places the ring and presses
+     * nothing; `undefined` where the cell holds none, and absent on a sheet none of whose cells holds one. A press on a
+     * control is never a click on its row.
+     */
+    controlAt?: ((r: number, c: number) => SheetControlState | undefined) | undefined;
     /** The cell a key sets on a cell that steps in place (#1531): a cycle's member whose label, key or alias it is. */
     keyAt?: ((r: number, c: number, key: string) => SheetCellValue | undefined) | undefined;
     /**
@@ -463,6 +581,12 @@ export interface SheetMachineCtx {
      * (`open`), and no editor opens on it. Absent on a sheet whose cells all edit in place.
      */
     opensAt?: ((r: number, c: number) => boolean) | undefined;
+    /**
+     * Whether a cell stands for columns folded away (east-workspace#1844): ⏎, F2 or a double press opens it through the
+     * host (`open`), which shows them; a press only places the ring, and no editor opens on it. Absent on a sheet with
+     * no fold.
+     */
+    standsAt?: ((r: number, c: number) => boolean) | undefined;
     /** The strip previews the cell under the pointer (#1531): a key's move drops the hover, and the strip returns to the ring. */
     previewsHover?: boolean | undefined;
     /** Parse a buffer for a cell. */
@@ -564,6 +688,7 @@ export function initialSheetState(sel: CellRef = { r: 0, c: 0 }, active: string 
         tabs: { active, seq: 1, renaming: null, renameVal: "" },
         ringless,
         press: null,
+        fill: null,
     };
 }
 
@@ -587,6 +712,53 @@ export function selectionRect(s: Pick<SheetUiState, "sel" | "selEnd">): { r0: nu
         r0: Math.min(s.sel.r, e.r), r1: Math.max(s.sel.r, e.r),
         c0: Math.min(s.sel.c, e.c), c1: Math.max(s.sel.c, e.c),
     };
+}
+
+/**
+ * The rows the fill handle's drag under way fills (east-workspace#1915): from the row past its source's edge to the
+ * row its pointer is over — under the source, or above it (`up`) — and `null` with no drag, or while the pointer is over
+ * the source, where letting go fills nothing.
+ *
+ * @param s - The UI state
+ * @returns The rows, in row space, and which way they lie
+ */
+export function fillTargets(s: Pick<SheetUiState, "sel" | "selEnd" | "fill">): { t0: number; t1: number; up: boolean } | null {
+    if (s.fill === null) return null;
+    const { r0, r1 } = selectionRect(s);
+    if (s.fill.r > r1) return { t0: r1 + 1, t1: s.fill.r, up: false };
+    if (s.fill.r < r0) return { t0: s.fill.r, t1: r0 - 1, up: true };
+    return null;
+}
+
+/**
+ * What a fill copies where (east-workspace#1915): each row from `t0` to `t1` that is no band, to the row of its source
+ * it takes — the source's rows from `s0` to `s1` that are no band, repeated in their order outward from it: down, its
+ * first into the first row under it; up, its last into the first row above it. So a source dragged on keeps its rows'
+ * order, whichever way. A band is neither copied nor filled (G9): it stands for its group, and is no row of the fill's.
+ *
+ * @param s0 - The source's first row, in row space
+ * @param s1 - Its last
+ * @param t0 - The first row filled
+ * @param t1 - The last
+ * @param up - Whether the rows filled lie above the source
+ * @param band - Whether a row is a group's band
+ * @returns Each row filled, to the row it copies
+ */
+export function fillRows(s0: number, s1: number, t0: number, t1: number, up: boolean, band: (r: number) => boolean): Map<number, number> {
+    const sources: number[] = [];
+    for (let r = s0; r <= s1; r++) if (!band(r)) sources.push(r);
+    const out = new Map<number, number>();
+    const n = sources.length;
+    if (n === 0) return out;
+    let k = 0;
+    for (let i = 0; i <= t1 - t0; i++) {
+        const r = up ? t1 - i : t0 + i;
+        if (band(r)) continue;
+        const from = sources[up ? n - 1 - (k % n) : k % n];
+        if (from !== undefined) out.set(r, from);
+        k += 1;
+    }
+    return out;
 }
 
 /** A range spanning every column is a row selection. */

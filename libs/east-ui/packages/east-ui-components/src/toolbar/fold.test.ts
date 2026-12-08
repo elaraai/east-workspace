@@ -10,12 +10,15 @@
  * the toolbar settle without trying on screen; and the steps of several items
  * that apply together, as one bundle (#1229); and an item held to a range of
  * its forms, taking only the steps inside it; and the floor's rungs below the
- * ladder (hand retest, 27 Oct 2026).
+ * ladder (hand retest, 27 Oct 2026), with the steps a row held on one of them
+ * keeps (east-workspace#1844) — and those a row held on a rung of its ladder
+ * keeps (east-workspace#1915).
  */
 
 import { describe, test, expect } from "vitest";
 import {
-    FLOOR_RANK, chooseFolds, estimateWidth, foldSequence, formsAt, ladderMost, onLadder, rowWidth, splitsBundle, type FoldItem, type FoldRange,
+    FLOOR_RANK, chooseFolds, estimateWidth, foldSequence, formsAt, heldRung, ladderMost, onLadder, rowWidth, splitsBundle, stepsBelow, stepsTaken,
+    type FoldItem, type FoldRange,
 } from "./fold.js";
 
 /**
@@ -132,6 +135,16 @@ describe("chooseFolds — the fewest steps whose row fits", () => {
         const held = [item([300, 120, 40], [1, 7], 0), item([200, 90], 3), item([100])];
         const s = foldSequence(held);
         expect(formsAt(held, s, chooseFolds(held, s, widthsOf(held), 500, 10))).toEqual([0, 1, 0]);
+    });
+
+    test("given the fewest steps that may apply, it takes those whatever the width, and more only as the row needs them", () => {
+        const from = (available: number, least: number) => formsAt(items, seq, chooseFolds(items, seq, widthsOf(items), available, 10, least));
+        // 620 holds every item at its widest: the steps asked for apply all the same.
+        expect(from(620, 1)).toEqual([1, 0, 0]);
+        expect(from(620, 2)).toEqual([1, 1, 0]);
+        // A row that needs more than asked takes what it needs, as it does with none asked.
+        expect(from(329, 1)).toEqual([2, 1, 0]);
+        expect(from(100, 3)).toEqual([2, 1, 0]);
     });
 });
 
@@ -301,6 +314,61 @@ describe("the floor — rungs below the ladder (hand retest, 27 Oct 2026)", () =
         expect(pick(261, true)).toEqual([2, 1, 1, 1]);
         // Where the ladder fits, the floor takes nothing either.
         expect(pick(278, true)).toEqual([1, 0, 0, 1]);
+    });
+
+    test("an item held past its first form stands on the rung that took it there, of its ladder or of the floor, at that step's rank; held from its first form, or by nothing, on none (east-workspace#1915)", () => {
+        const [rail, view, eye, history] = phone();
+        const at = (it: FoldItem, form: number) => heldRung({ ...it, held: { least: form, most: form } });
+        expect([heldRung(rail!), at(rail!, 0), at(rail!, 1), at(rail!, 2)]).toEqual([undefined, undefined, 7, FLOOR_RANK]);
+        expect([at(view!, 1), at(eye!, 1), at(history!, 0), at(history!, 1)]).toEqual([FLOOR_RANK + 1, FLOOR_RANK + 1, undefined, 100]);
+        // A step ranked below an earlier one waits for it, as any step does: it stands at that one's rank.
+        expect(at(item([100, 60, 40], [FLOOR_RANK + 3, FLOOR_RANK]), 2)).toBe(FLOOR_RANK + 3);
+        expect(at(item([100, 60, 40], [9, 3]), 2)).toBe(9);
+        // Held to a range, it stands on the rung that took it to the range's first form, wherever the range ends.
+        expect(heldRung({ ...rail!, held: { least: 1, most: 2 } })).toBe(7);
+        expect(heldRung({ ...rail!, held: { least: 0, most: 2 } })).toBeUndefined();
+    });
+
+    test("a row held on a rung of its floor keeps every step ranked below it — the whole ladder, and the rungs before it — whatever its width (east-workspace#1844)", () => {
+        // The View's menu open on its floor form: it holds its rung, and the eye, its bundle's other member, inside it.
+        const items = phone().map((it, i) => (i === 1 || i === 2 ? { ...it, held: { least: 1, most: 1 } } : it));
+        const seq = foldSequence(items);
+        expect(seq.map((s) => [s.item, s.to])).toEqual([[0, 1], [3, 1], [0, 2]]);
+        expect([stepsBelow(seq, 7), stepsBelow(seq, 8), stepsBelow(seq, FLOOR_RANK), stepsBelow(seq, FLOOR_RANK + 1), stepsBelow([], FLOOR_RANK)]).toEqual([0, 1, 2, 3, 0]);
+        const pick = (available: number, from: number) => formsAt(items, seq, chooseFolds(items, seq, widthsOf(phone()), available, 10, from));
+        // At 261 the row stood on the eye's rung: 34 + 30 + 136 + 20 = 220. Chosen afresh around the held View, the rail
+        // takes its caret back (50 + 30 + 136 + 20 = 236 fits), which moves the View under its own menu; held on the
+        // floor, every step below the eye's rung stays, and the row is the one the menu opened from.
+        expect(pick(261, 0)).toEqual([1, 1, 1, 1]);
+        expect(pick(261, stepsBelow(seq, FLOOR_RANK + 1))).toEqual([2, 1, 1, 1]);
+        // With room for every form, still: the row is its menu's until the menu closes.
+        expect(pick(800, stepsBelow(seq, FLOOR_RANK + 1))).toEqual([2, 1, 1, 1]);
+    });
+
+    test("a row held on a rung of its ladder keeps the steps below it that its width alone takes: the held item's fold makes no room for the rest, more room does (east-workspace#1915)", () => {
+        // A Record's row: its title shortens (5), Add and Delete fold to their icons (10), then the ticked rows' cases to
+        // the first's icon and More (13) — held there, More's menu open — the history beside them.
+        const items = [item([120, 80], 5), item([150, 60], 10), item([300, 60], 13, 1), item([100])];
+        const seq = foldSequence(items);
+        expect(seq.map((s) => [s.item, s.to])).toEqual([[0, 1], [1, 1]]);
+        expect(heldRung(items[2]!)).toBe(13);
+        // The row as its width alone folds it: as though nothing held the cases.
+        const free = items.map((it, i) => (i === 2 ? { ...it, held: undefined } : it));
+        const freeSeq = foldSequence(free);
+        const alone = (available: number) => formsAt(free, freeSeq, chooseFolds(free, freeSeq, widthsOf(free), available, 10));
+        const pick = (available: number) => formsAt(items, seq, chooseFolds(items, seq, widthsOf(items), available, 10, stepsTaken(seq, 13, alone(available))));
+        // At 500 the width alone folds all three (80 + 60 + 60 + 100 + 30 = 330). Chosen afresh around the held cases, the
+        // title and Add and Delete fit whole again (120 + 150 + 60 + 100 + 30 = 460), which moves More under its own menu;
+        // held on its rung, they stay folded.
+        expect([alone(500), stepsTaken(seq, 13, alone(500))]).toEqual([[1, 1, 1, 0], 2]);
+        expect(formsAt(items, seq, chooseFolds(items, seq, widthsOf(items), 500, 10))).toEqual([0, 0, 1, 0]);
+        expect(pick(500)).toEqual([1, 1, 1, 0]);
+        // More room unfolds the rest as the width alone unfolds it: at 680 the title still short (660 needs it so), Add
+        // and Delete whole; at 800, both whole, the cases still More.
+        expect([alone(680), stepsTaken(seq, 13, alone(680)), pick(680)]).toEqual([[1, 0, 0, 0], 1, [1, 0, 1, 0]]);
+        expect(pick(800)).toEqual([0, 0, 1, 0]);
+        // Only steps ranked below the rung count, and only the first that stand applied.
+        expect([stepsTaken(seq, 7, [1, 1, 1, 0]), stepsTaken(seq, 13, [0, 1, 1, 0]), stepsTaken([], 13, [])]).toEqual([1, 0, 0]);
     });
 
     test("the eye's rung and its View's are one bundle: no width takes one without the other", () => {

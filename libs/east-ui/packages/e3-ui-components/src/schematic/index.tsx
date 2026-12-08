@@ -29,7 +29,10 @@
  *   selected.
  *   The tool held and the link kind Connect draws are the viewer's, kept under
  *   the Schematic's `id` (`tools.ts`). ⌘F, or Ctrl+F, anywhere in the frame
- *   focuses Find;
+ *   focuses Find. The app's own items (`toolbarItems`, east-workspace#1844)
+ *   stand among them — a start item leading the row, which has no title, an
+ *   end item before the history — drawn and folded by the builders' shared
+ *   part (`../shared/toolbar-items.tsx`);
  * - **main** — the canvas (`canvas/view.tsx`), filling main, the minimap and
  *   the scale bar on it and no control of its own; the toolbar drives its
  *   camera and its steps through its handle;
@@ -175,6 +178,7 @@ import { sourcePart, type KeyVisibilityWords, type SourcesChrome } from "../shar
 import { kindPlural } from "../shared/schedule/words.js";
 import { NARROW_WIDTH } from "../shared/schedule/window.js";
 import type { ZoomRange } from "../shared/schedule/zoom.js";
+import { useAppToolbar } from "../shared/toolbar-items.js";
 import { createViewportStore, type SchematicViewportStore } from "./area.js";
 import { backlogEntries } from "./backlog.js";
 import { SchematicBacklogPages, type BacklogAreaKind, type BacklogPageCount } from "./backlog-pages.js";
@@ -758,6 +762,10 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
         styles, words, chrome, nouns, tools, held, links: narrow ? NO_LINK_CHOICES : linkChoices, onTools: pickTools, find,
         onZoom: zoomBy, zoom: zoomRange, onFit: fit, selected, onStep: step, history: historyItem,
     });
+    // The app's own items in their places (east-workspace#1844): a start item leads the row, which has no title, and an
+    // end item stands before the history, or ends a row that has none. The Schematic's own items themselves while the
+    // app gives none.
+    const row = useAppToolbar(items, value.toolbarItems, keys.frame);
     // ⌘F, or Ctrl+F, anywhere in the frame: Find, in whichever form the row holds it; ⌘Z, ⇧⌘Z and ⌘Y the history's,
     // but in a field typed into, whose own they are; and the canvas's keys while the pointer is over it — Space, Ctrl,
     // Del and Esc (invariant 16). Each key acted on goes no further than the Schematic (#1398).
@@ -1265,7 +1273,7 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
                     label={words.m.frameLabel()}
                     loading={!data.ready && data.error === undefined}
                     busy={data.loading || narrowingBusy}
-                    toolbar={items}
+                    toolbar={row}
                     toolbarRef={toolbarRef}
                     banners={banners}
                     start={library}

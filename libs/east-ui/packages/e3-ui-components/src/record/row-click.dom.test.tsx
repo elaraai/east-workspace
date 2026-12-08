@@ -10,10 +10,11 @@
  * under the key Add gave it, a row an edit moved under the key it stands under
  * now, the press that commits the edit too, its row drawn again in another
  * place — and the column clicked. A press on a title opens its Details and
- * clicks; a tick of the row's box and a press that steps a boolean do not, nor
- * does a key. `onSelect` hears the ring move, by a press or a key, as the
- * Sheet's does. Each app keeps what it hears in the page's state, which the
- * test reads back as East values.
+ * clicks; a tick of the row's box and a press on a boolean's box, which steps
+ * it, do not — a press beside the box does (east-workspace#1915) — nor does a
+ * key. `onSelect` hears the ring move, by a press or a key, as the Sheet's
+ * does. Each app keeps what it hears in the page's state, which the test reads
+ * back as East values.
  */
 
 import { describe, expect, test } from "vitest";
@@ -143,6 +144,8 @@ const ids = (c: HTMLElement) => rows(c).map((row) => row.getAttribute("data-row-
 const rowOf = (c: HTMLElement, id: string) => rows(c).find((row) => row.getAttribute("data-row-id") === id)!;
 /** A row's cell under a column. */
 const cellOf = (c: HTMLElement, id: string, key: string) => rowOf(c, id).querySelector<HTMLElement>(`[data-slot="cell"][data-key="${key}"]`)!;
+/** A cell's value: what a press steps, in a cell that steps in place (east-workspace#1915). */
+const valueOf = (cell: HTMLElement) => cell.querySelector<HTMLElement>("[data-step-value]")!;
 /** The grid: what takes the keys and the pastes. */
 const grid = (c: HTMLElement) => c.querySelector<HTMLElement>('[data-record] [role="grid"]')!;
 /** The row Details shows, by its key. */
@@ -172,7 +175,7 @@ function expectClicks(expected: ReturnType<typeof heard>[]) {
 }
 
 describe("a click on a Record's row (east-workspace#1727)", () => {
-    test("a press on a cell clicks its row with the column; on a title it opens its Details and clicks; a tick of the row's box, a press stepping a boolean and the keys never do (RC1, RC7, RC8, RC11, RC13)", async () => {
+    test("a press on a cell clicks its row with the column, beside a boolean's box too; on a title it opens its Details and clicks; a tick of the row's box, a press on a boolean's box, which steps it, and the keys never do (RC1, RC7, RC8, RC11, RC13; east-workspace#1915)", async () => {
         const { container: c } = await h.mount({ fn: pressesHeard }, { storageKey: "record-row-click-presses" });
         expect(ids(c)).toEqual(["P-01", "P-02", "P-03"]);
         await click(cellOf(c, "P-02", "hall"));
@@ -180,17 +183,22 @@ describe("a click on a Record's row (east-workspace#1727)", () => {
         // The row's box ticks the row, and clicks nothing.
         await click(rowOf(c, "P-03").querySelector('[role="checkbox"]')!);
         expect(rowOf(c, "P-03").hasAttribute("data-ticked")).toBe(true);
-        // A press on a boolean steps it, and clicks nothing.
-        await click(cellOf(c, "P-02", "running"));
-        expect(cellOf(c, "P-02", "running").querySelector('[data-slot="box"]')?.getAttribute("aria-checked")).toBe("true");
+        // A press on a boolean's box steps it, and clicks nothing (east-workspace#1915) …
+        const running = () => cellOf(c, "P-02", "running").querySelector('[data-slot="box"]')?.getAttribute("aria-checked");
+        await click(valueOf(cellOf(c, "P-02", "running")));
+        expect(running()).toBe("true");
         expectClicks([heard("P-02", "hall")]);
+        // … and one beside the box selects its cell, as a press on any cell does: it clicks its row, and steps nothing.
+        await click(cellOf(c, "P-02", "running"));
+        expect(running()).toBe("true");
+        expectClicks([heard("P-02", "hall"), heard("P-02", "running")]);
         // A press on a title opens its Details, and clicks its row.
         await click(cellOf(c, "P-01", "name"));
         expect(inspected(c)).toBe("P-01");
-        expectClicks([heard("P-02", "hall"), heard("P-01", "name")]);
+        expectClicks([heard("P-02", "hall"), heard("P-02", "running"), heard("P-01", "name")]);
         // Keys move the ring, and click nothing.
         for (const key of ["ArrowDown", "ArrowRight", "Enter", "Escape"]) await press(c, key);
-        expectClicks([heard("P-02", "hall"), heard("P-01", "name")]);
+        expectClicks([heard("P-02", "hall"), heard("P-02", "running"), heard("P-01", "name")]);
     });
 
     test("`onSelect` hears the ring move, by a press or a key, as the Sheet's does", async () => {

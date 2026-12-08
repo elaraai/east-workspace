@@ -237,15 +237,15 @@ export const builderFooterSlotRecipe = defineSlotRecipe({
 });
 
 /**
- * How far the rail's foot is below Retry's (#1398): Retry stands on the 28px
- * rail's centre line, its 15px line (28 − 1 − 15) / 2 = 6px above the foot,
- * the 1px its top rule takes aside. The rail sits at its frame's foot, and the
- * frame clips what passes its edge, so Retry's 44px tap target on a touch
- * screen — `coarseHitArea`'s halo, the touch-target rule's (#346) — rises from
- * there, all of it inside the frame: Retry keeps its size, and the rail its
- * height.
+ * How far the rail's foot is below the line's link's (#1398) — a failure's
+ * Retry, a line's action: the link stands on the 28px rail's centre line, its
+ * 15px line (28 − 1 − 15) / 2 = 6px above the foot, the 1px its top rule takes
+ * aside. The rail sits at its frame's foot, and the frame clips what passes its
+ * edge, so the link's 44px tap target on a touch screen — `coarseHitArea`'s
+ * halo, the touch-target rule's (#346) — rises from there, all of it inside the
+ * frame: the link keeps its size, and the rail its height.
  */
-const RETRY_FOOT = (RAIL_ROOM - VOICE_LINE) / 2;
+const LINK_FOOT = (RAIL_ROOM - VOICE_LINE) / 2;
 
 /**
  * The footer's voice (the design's `.ff`): mono 10.5 `--ink-3`, tabular, on a
@@ -287,10 +287,14 @@ const FOOTER_VOICE = {
  * Elara dot — `elara`, ringed `elara.ink` so it reads in light — with the live
  * pulse, the line's words, and beside them what ticks, the seconds, unheard
  * (`aside`), so the line is announced once. Stopped (`note`), its dot is still
- * and neutral.
+ * and neutral. Drafts at dates the builder is not showing (east-workspace#1844,
+ * `drafts`): the brand's dot, still — a line that reports, and loads nothing.
+ * A line's action — `Go to Dec 12` — is its link, as a failure's Retry is.
  *
  *   - root: the slot, and the polite live region.
- *   - dot / text / strong / short / sep / retry: its parts.
+ *   - dot / text / strong / short / sep: its parts.
+ *   - link: the footer's link at its end — a failure's Retry, or a line's
+ *     action.
  *   - aside: what ticks beside the words, in the full form alone — `· 7 s`.
  *   - reason: why a read failed, heard with its words and never drawn — the
  *     failed run's own line draws it in place (CL11).
@@ -301,11 +305,11 @@ const FOOTER_VOICE = {
  *   - notice: a Save's notice (#1344) — the rows it moved out of the view, or
  *     the view read again — in the line's voice, never the page's own type;
  *     failed (`data-failed`), its words the danger ink, then `·` and the
- *     line's Retry.
+ *     line's link, Retry.
  */
 export const builderFooterLineSlotRecipe = defineSlotRecipe({
     className: "elara-builder-footer-line",
-    slots: ["root", "dot", "text", "strong", "short", "sep", "aside", "retry", "reason", "measure", "form", "more", "notice"],
+    slots: ["root", "dot", "text", "strong", "short", "sep", "aside", "link", "reason", "measure", "form", "more", "notice"],
     base: {
         root: {
             ...LINE_FORM,
@@ -341,6 +345,8 @@ export const builderFooterLineSlotRecipe = defineSlotRecipe({
             // The optimiser's run (#1409): the Elara dot, ringed so it reads in light; stopped, a still neutral dot.
             "[data-loading-line=busy] &": { background: "elara", boxShadow: "0 0 0 1px {colors.elara.ink}" },
             "[data-loading-line=note] &": { background: "fg.subtle", "&::after": { display: "none" } },
+            // Drafts at dates not shown (east-workspace#1844): the brand's dot, still — the line reports, and loads nothing.
+            "[data-loading-line=drafts] &": { "&::after": { display: "none" } },
             _motionReduce: { "&::after": { animation: "none", opacity: 0 } },
         },
         text: {
@@ -370,9 +376,10 @@ export const builderFooterLineSlotRecipe = defineSlotRecipe({
             flex: "none",
             "[data-form=short] > &, [data-form=dot] > &": { display: "none" },
         },
-        // On a touch screen Retry keeps its size, and its 44px tap target is its halo — never a taller rail.
-        retry: {
-            ...coarseHitArea({ position: true, foot: RETRY_FOOT }),
+        // The line's link — a failure's Retry, a line's action: on a touch screen it keeps its size, and its 44px tap target
+        // is its halo — never a taller rail.
+        link: {
+            ...coarseHitArea({ position: true, foot: LINK_FOOT }),
             flex: "none",
             padding: "0",
             borderWidth: "0",

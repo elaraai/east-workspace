@@ -24,8 +24,9 @@
  * in its footer, driving one grid (SB5). Its banners read the session
  * through `useSheetHistory()` (#1184), so the history item shows no error of
  * its own. What the frame hands the parts besides is {@link SheetHost}: the
- * columns the viewer hides, the drops the sheet takes, and what its rail
- * counts each source in.
+ * columns the viewer hides, the drops the sheet takes, what its rail counts
+ * each source in, and the columns a host's grid holds at its two ends as the
+ * rest scroll sideways (`held.ts`, east-workspace#1915).
  *
  * A host with chrome of its own — the Record's title, status line, Add,
  * Delete and footer (#1533) — takes the toolbar's items as parts
@@ -114,12 +115,21 @@
  * drawing the rows (`use-rows.tsx`); the side panel (`use-inspector.tsx`);
  * drag and drop (`use-drops.ts`); and the parts as the frame places them
  * (`use-assembled.tsx`). What they build is declared in `parts.ts`.
+ *
+ * The parts are one object, made again at every render of the provider's — a
+ * hover, a key, the frame's width — and what reads them draws again with them.
+ * The inspector's reads (`useSheetInspect()`) and the rows as a host's chrome
+ * reads them (`useSheetEntries()`) are each one object while what they hold
+ * holds, in a context of their own: a part that reads nothing else — a host's
+ * Details and its form, the inspector's tabs — draws again only as they move
+ * (a hand test, 8 Dec 2026: an inspector's form of some sixty fields drawn
+ * again at each cell the pointer crossed held each frame some 70 ms).
  */
 
-import { createContext, useContext, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useLayoutEffect, useState, type ReactNode, type RefObject } from "react";
 import { Box } from "@chakra-ui/react";
 import { getSomeorUndefined, type ToolbarItem } from "@elaraai/east-ui-components";
-import { DensityProvider } from "@elaraai/east-ui-components/internal";
+import { DensityProvider, FrameMainCovered } from "@elaraai/east-ui-components/internal";
 import type { SheetFooterProps } from "./Footer.js";
 import type { SheetToolbarParts } from "./Toolbar.js";
 import type { SheetRootValue } from "./values.js";
@@ -147,11 +157,13 @@ import { useSheetAssembled } from "./use-assembled.js";
 import type { SheetEntries, SheetHistory, SheetHost, SheetInspect, SheetLoadingFacts, SheetOptimiseParts, SheetParts, SheetPhoneLibrary } from "./parts.js";
 
 export type {
-    SheetOptimiseParts, SheetParts, SheetEntries, SheetEntryHold, SheetPhoneLibrary, SheetLoadingFacts, SheetHistory, SheetHost,
+    SheetOptimiseParts, SheetParts, SheetEntries, SheetEntryHold, SheetEntryActions, SheetEntryOffer, SheetPhoneLibrary, SheetLoadingFacts, SheetHistory, SheetHost,
     SheetRowChanges, SheetHostRowProps, SheetHostHeaderProps, SheetColumnWindow, SheetHostLayout, SheetHostEmptyProps,
     SheetHostStripCell, SheetHostStripProps, SheetGridHost, SheetCellEditorAt, SheetInspectPlace, SheetInspectTarget,
-    SheetSelected, SheetDuplicateOptions, SheetInspectWrite, SheetInspect,
+    SheetSelected, SheetDuplicateOptions, SheetInspectWrite, SheetInspect, SheetRangeFacts, SheetFillPreviewProps,
 } from "./parts.js";
+
+export type { SheetHeld, SheetHeldLayout, SheetHolds } from "./held.js";
 
 export type { SheetRootValue, SheetRowValue, SheetCellValue } from "./values.js";
 
@@ -159,7 +171,7 @@ export type { SheetRootValue, SheetRowValue, SheetCellValue } from "./values.js"
  * Builds the sheet's shared state and the parts it lays out: the root's
  * whole body, its hooks in the order they always ran.
  */
-function useSheet(value: SheetRootValue, storageKey: string, host: SheetHost): SheetParts {
+function useSheet(value: SheetRootValue, storageKey: string, host: SheetHost, mainCovered: boolean): SheetParts {
     const sheetDecode = useSheetDecode(value, host);
     const sheetSession = useSheetSession(value, storageKey, host, sheetDecode);
     const sheetBody = useSheetBody(sheetDecode, sheetSession);
@@ -176,13 +188,13 @@ function useSheet(value: SheetRootValue, storageKey: string, host: SheetHost): S
     const sheetViewTabs = useSheetViewTabs(sheetDecode, sheetSession, sheetBody, sheetMachine, sheetOpenEditor);
     const sheetRing = useSheetRing(sheetDecode, sheetSession, sheetBody, sheetMachine, sheetOpenEditor);
     const sheetScroll = useSheetScroll(sheetDecode, sheetSession, sheetBody, sheetMachine, sheetEffects,
-        sheetOpenEditor, sheetReading, sheetRing);
+        sheetOpenEditor, sheetReading, sheetRing, mainCovered);
     const sheetRowParts = useSheetRowParts(host, sheetDecode, sheetSession, sheetBody, sheetMachine, sheetEffects,
         sheetGestures, sheetReading, sheetRing, sheetScroll);
     const sheetActions = useSheetActions(host, sheetDecode, sheetSession, sheetBody, sheetMachine, sheetWrites,
         sheetEffects, sheetInput);
-    const sheetRows = useSheetRows(sheetDecode, sheetSession, sheetBody, sheetGestures, sheetInput, sheetOpenEditor,
-        sheetViewTabs, sheetRing, sheetScroll, sheetRowParts, sheetActions);
+    const sheetRows = useSheetRows(sheetDecode, sheetSession, sheetBody, sheetEffects, sheetGestures, sheetInput,
+        sheetOpenEditor, sheetViewTabs, sheetRing, sheetScroll, sheetRowParts, sheetActions);
     const sheetInspector = useSheetInspector(value, sheetDecode, sheetSession, sheetBody, sheetMachine, sheetWrites,
         sheetCopilot, sheetEffects, sheetGestures, sheetOpenEditor, sheetJumps, sheetViewTabs, sheetActions);
     const sheetDrops = useSheetDrops(sheetDecode, sheetSession, sheetBody, sheetMachine, sheetWrites, sheetCopilot,
@@ -193,6 +205,18 @@ function useSheet(value: SheetRootValue, storageKey: string, host: SheetHost): S
 }
 
 const SheetContext = createContext<SheetParts | undefined>(undefined);
+
+/** The inspector's reads alone, as {@link useSheetInspect} gives them: a context of their own — see the module docs. */
+const SheetInspectContext = createContext<SheetInspect | undefined>(undefined);
+
+/** The rows as a host's chrome reads them, as {@link useSheetEntries} gives them: a context of their own. */
+const SheetEntriesContext = createContext<SheetEntries | undefined>(undefined);
+
+/**
+ * How the grid tells the provider whether the frame's main is covered by a pane taken to the whole body: the provider
+ * stands outside the frame, where `FrameMainCovered` does not reach, and the grid inside its main, where it does.
+ */
+const SheetMainCoveredContext = createContext<((covered: boolean) => void) | undefined>(undefined);
 
 /** The shared state the parts read; a part outside a {@link SheetProvider} is a mistake of the frame's, and throws. */
 function useSheetParts(): SheetParts {
@@ -220,8 +244,19 @@ const NO_HOST: SheetHost = {};
  * frame places them (SB5). The declared density reaches every one of them.
  */
 export function SheetProvider({ value, storageKey, host = NO_HOST, children }: SheetProviderProps) {
-    const parts = useSheet(value, storageKey, host);
-    const provided = <SheetContext.Provider value={parts}>{children}</SheetContext.Provider>;
+    // Whether the frame's main is covered by a pane taken to the whole body, as the grid in it hears it (`SheetGrid`).
+    const [mainCovered, setMainCovered] = useState(false);
+    const parts = useSheet(value, storageKey, host, mainCovered);
+    // The inspector's reads and the host's rows each in a context of their own: one object while what they hold holds.
+    const provided = (
+        <SheetContext.Provider value={parts}>
+            <SheetInspectContext.Provider value={parts.inspect}>
+                <SheetEntriesContext.Provider value={parts.entries}>
+                    <SheetMainCoveredContext.Provider value={setMainCovered}>{children}</SheetMainCoveredContext.Provider>
+                </SheetEntriesContext.Provider>
+            </SheetInspectContext.Provider>
+        </SheetContext.Provider>
+    );
     const densityTag = getSomeorUndefined(value.density)?.type;
     return densityTag !== undefined
         ? <DensityProvider value={densityTag}>{provided}</DensityProvider>
@@ -260,10 +295,12 @@ export function useSheetToolbarParts(): SheetToolbarParts {
  * last gesture's notice, the gestures recorded, and the host's Add and
  * Delete.
  *
- * @returns The rows' counts, the notice and the two gestures — the gestures stable
+ * @returns The rows' counts, the notice and the two gestures — the gestures stable, and the whole one object while what it holds holds
  */
 export function useSheetEntries(): SheetEntries {
-    return useSheetParts().entries;
+    const entries = useContext(SheetEntriesContext);
+    if (entries === undefined) throw new Error("A Sheet part is placed outside a SheetProvider");
+    return entries;
 }
 
 /**
@@ -316,10 +353,12 @@ export function useSheetHistory(): SheetHistory {
  * nothing — each target's draft against what the record holds, the batch's
  * issues, and the writes, each one transaction as typing in the grid is.
  *
- * @returns The sheet's inspector facts and gestures
+ * @returns The sheet's inspector facts and gestures, one object while what they hold holds
  */
 export function useSheetInspect(): SheetInspect {
-    return useSheetParts().inspect;
+    const inspect = useContext(SheetInspectContext);
+    if (inspect === undefined) throw new Error("A Sheet part is placed outside a SheetProvider");
+    return inspect;
 }
 
 /**
@@ -375,9 +414,14 @@ export function SheetRoot({ children }: { children: ReactNode }) {
 /**
  * Renders the grid with its strip: the header, the rows, the insertion
  * controls, and the strip docked under them — or, when the source failed
- * before any row landed, why, with its Retry (#853).
+ * before any row landed, why, with its Retry (#853). Placed in the frame's main, it tells the provider whether a pane
+ * taken to the frame's whole body covers main (`FrameMainCovered`), before paint: the grid's holds are read at the
+ * width it was last seen at.
  */
 export function SheetGrid() {
     const parts = useSheetParts();
+    const covered = useContext(FrameMainCovered);
+    const tell = useContext(SheetMainCoveredContext);
+    useLayoutEffect(() => { tell?.(covered); }, [tell, covered]);
     return parts.failure ?? parts.grid;
 }

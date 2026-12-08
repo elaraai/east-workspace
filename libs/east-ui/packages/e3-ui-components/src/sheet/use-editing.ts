@@ -33,6 +33,7 @@ import { authorReadiness } from "./readiness.js";
 import { shownDrafts, type ShownDrafts } from "./shown-drafts.js";
 import { entryBreaches, type SheetBounds } from "./bounds.js";
 import { sheetDayOf } from "./day.js";
+import { noteDraftDays } from "./draft-days.js";
 import { SHEET_PAGE_SIZE } from "./paging.js";
 import { entriesByKeyOf, readSinceAnswerOf } from "../platform/paged-runtime.js";
 import { builtKeyOrigins, settleBuiltKeys, type TouchedEntry } from "../shared/built-keys.js";
@@ -214,9 +215,12 @@ export interface SheetEditingResult {
  *   sheet's windows carry theirs — the pages', or the lens's: what a gesture on a row the sheet shows begins from while
  *   its window is read again, after a Save or another session's write, never a read at the revision the source reads
  *   at now, which is on its way
+ * @param notesDays - Whether the host picks the day the sheet reads its cells at, and says where a draft stands at a day
+ *   it does not show (east-workspace#1844): each gesture's entries are noted at the day it was made at, and an answer's
+ *   at the day it landed (`draft-days.ts`); off unless given
  * @returns The session, its layer and gesture recorder, the drafts, and whether editing is available
  */
-export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue | undefined, rows: readonly SheetRowValue[], positions: readonly number[], storageKey: string, mint?: () => string, recordSlice?: ValueTypeOf<RecordSliceBindType>, replacing = false, retained = false, noun?: string, day?: Date, rowsRead?: SheetRowsRead, keys?: EntryKeys, bounds?: SheetBounds, rowsId?: string, autosave?: boolean, entryOf?: (id: string, at: number) => Uint8Array | undefined): SheetEditingResult {
+export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue | undefined, rows: readonly SheetRowValue[], positions: readonly number[], storageKey: string, mint?: () => string, recordSlice?: ValueTypeOf<RecordSliceBindType>, replacing = false, retained = false, noun?: string, day?: Date, rowsRead?: SheetRowsRead, keys?: EntryKeys, bounds?: SheetBounds, rowsId?: string, autosave?: boolean, entryOf?: (id: string, at: number) => Uint8Array | undefined, notesDays = false): SheetEditingResult {
     const currentRows = replacing ? NO_ROWS : rows;
     const currentPositions = replacing ? NO_POSITIONS : positions;
     const editing = useMemo(() => recordSlice === undefined ? declared : { ...declared, sourceId: recordSlice.sourceId }, [declared, recordSlice]);
@@ -456,9 +460,11 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
         if (recorded) {
             lastMoves.current = moves;
             if (moves.size > 0) setMoved(moves);
+            // The day it drafted each entry at, under the key it left the entry under (east-workspace#1844).
+            if (notesDays) noteDraftDays(session, updates.keys(), at);
         }
         return recorded;
-    }, [session, observed, original, codecs, editing, draftType, mint, replacing, retained, noun, day, keyedAs, rekey]);
+    }, [session, observed, original, codecs, editing, draftType, mint, replacing, retained, noun, day, keyedAs, rekey, notesDays]);
     const recordVersions = useCallback((updates: readonly EntryUpdate[], origin: Origin, label: string): boolean => {
         if (replacing || updates.length === 0 || !observed || !session.writable) return false;
         session.observeBase(observed.base);
@@ -477,9 +483,11 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
         if (recorded) {
             lastMoves.current = moves;
             if (moves.size > 0) setMoved(moves);
+            // An answer's entries, at the day it landed (east-workspace#1844).
+            if (notesDays) noteDraftDays(session, touched.keys(), day ?? sheetDayOf(new Date()));
         }
         return recorded;
-    }, [session, observed, replacing, keyedAs, rekey, original]);
+    }, [session, observed, replacing, keyedAs, rekey, original, notesDays, day]);
     // The source position each drafted row the rows draw stood at as the layer was last made: what stands through a
     // carry-over (`standing-rows.ts`).
     const stoodRef = useRef<ReadonlyMap<string, number>>(new Map());

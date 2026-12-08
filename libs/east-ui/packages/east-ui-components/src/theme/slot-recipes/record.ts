@@ -16,18 +16,68 @@
  *     line, the toolbar's words in `fg.muted`, right-aligned and one line — in
  *     the danger ink while it says a gesture was refused; Add and Delete,
  *     the outline buttons, Delete off in `fg.faint` until rows are ticked.
+ *     Where the page picks the day (east-workspace#1844), the shared date
+ *     navigator after the count, its own recipe's: a day that holds drafts
+ *     the Record does not show is marked in its Days panel by the brand's 4px
+ *     dot, 4px over the day's foot, and the same dot leads its legend's words,
+ *     6px before them.
  *   - Header: the group row 24 tall, each group's label mono 9.5/600 at 0.14em
- *     over a `border.strong` rule inset 6 at each end, cut with an ellipsis
- *     where its columns are narrower; the header row as tall as a row, its
- *     labels mono 10/600 at 0.1em, one line.
+ *     over a `border.strong` rule inset 6 at each end, centred over the part
+ *     of its group in view and clear of the held columns, and not drawn where
+ *     that part is narrower than it is — never cut (east-workspace#1915); the
+ *     header row as tall as a row, its labels mono 10/600 at 0.1em, one line.
+ *     The head is the box of the grid's selection layer laid over it, which
+ *     draws on the rule under it (east-workspace#1915).
+ *   - A folded column group (east-workspace#1844, A7): one column, its
+ *     stand-in, `FOLD_WIDTH` wide under its group's label, on `bg.canvas`
+ *     between two `border.subtle` rules through the header and every row.
+ *     Its header one button that unfolds — the fold icon 9, 4, then how many
+ *     columns are folded, in the header's voice; its cells `<filled> of
+ *     <total>` in the mono face at the body's small size, 400, tabular,
+ *     `fg.muted`, centred, each wearing what a cell wears. A group's label a
+ *     button that folds and unfolds it — folded, a 7 chevron 6 after its words
+ *     — `bg.canvas` at radius 4 under the pointer, its words `fg.strong`; on
+ *     a coarse pointer its target the 44 from the group row's top.
  *   - Select column: 46 wide, a 14 checkbox at radius 3, `brand.solid` once
- *     ticked; the pointer over the whole cell, which ticks.
+ *     ticked; the pointer over the whole cell, which ticks. The box last
+ *     pressed wears the focus ring outside it (`data-focus`,
+ *     east-workspace#1915 B5-11) — the grid's one tab stop keeps the
+ *     keyboard, so the ring is the box's own — until the grid's next press
+ *     elsewhere or key; a ⇧-click's run has no look of its own, its rows
+ *     ticked as any row is.
+ *   - Held columns (east-workspace#1915): on a frame wider than a phone's, a
+ *     Record wider than its frame holds its title beside the select column,
+ *     and the columns its page or its viewer names, at the grid's two ends —
+ *     their cells, their header cells and their segments of the group row
+ *     sticky at their offsets (`--record-held`) over the cells that scroll,
+ *     each cell on its row's own paper, the head's on `bg.surface`. The last
+ *     column held at the left and the first held at the right draw a
+ *     `border.strong` rule on their inner side, through the group row, the
+ *     header and every row, only while a column is scrolled under that side.
+ *     While the columns scroll under a side, each part that sticks there — a
+ *     held column's cells and header cell, the select column's, a run's
+ *     gutter — stands over its stretch of the rule under its row, a row's
+ *     cells over the rule over it too, and draws them itself (`STUCK_RULE`,
+ *     `STUCK_RULES`), so what lies on a rule, a range's ring or the fill
+ *     handle's square, passes under it as it passes under the cells; each
+ *     rule runs on across the edge (`STUCK_EDGE`).
+ *     The columns that scroll keep `HELD_MIN_SCROLL`.
  *   - Rows: `bg.surface`, `bg.canvas` under the pointer, `bg.subtle` selected
  *     or ticked; a draft row the warn wash at 8%, unchanged on hover. A cell
- *     that steps (a cycle, a toggle, a boolean) `bg.subtle` under the pointer;
+ *     that steps (a cycle, a toggle, a boolean) `bg.subtle` under the pointer,
+ *     its value the pointer's hand — a press there steps it, one beside it
+ *     selects the cell (east-workspace#1915) — and in a phone's frame, where
+ *     the whole cell is its value, the whole cell;
  *     a drafted cell `brandTint`; the active cell `bg.subtle` and the inset
- *     focus ring; a new row's empty editable cell the warn wash at 17%, and so
- *     any row's number outside its field's bounds. A
+ *     focus ring; every other cell of a range the Sheet's range wash, the
+ *     brand tint at 55%, over its paper — a drafted cell's tint included —
+ *     and under its words (east-workspace#1915), and the range ringed once
+ *     around the whole of it by the grid's selection layer, in its table look
+ *     (`gridSelection.ts`), the active cell's own ring giving way to it — the
+ *     row the layer's box, its fill handle on the range's corner, a drag's
+ *     dashed extent and coming values over the rows it fills; a new row's empty editable
+ *     cell the warn wash at 17%, and so any row's number outside its field's
+ *     bounds. A
  *     conflict not yet chosen: the warn ring inside its cell — active, inside
  *     the brand's 2px at its edge — and a row that is one itself its warn edge.
  *     A row a gesture was refused on — its key another row's — flashes the
@@ -42,7 +92,13 @@
  *     across the cell's room less 6 at its top and its foot, which holds its 3:1
  *     on every row's wash in both themes (east-workspace#1729), and a meter's
  *     bar and its percent on a 20px line across the cell, the bar alone in a
- *     cell under 56px (east-workspace#1730). A mark's note after the value at `body.sm`
+ *     cell under 56px (east-workspace#1730). A button cell's control
+ *     (east-workspace#1915, B4): over the shared ghost button or ghost icon
+ *     button at `xs`, in `link`, its label on the column's text edge, an
+ *     11 icon before it, 14 alone; `bg.subtle` and `link.hover` under the
+ *     pointer, `bg.emphasized` pressed; no focus ring of its own; off, `fg.faint`
+ *     with no fill, no hover and no press; an icon alone 44 × 44 on a phone
+ *     under a coarse pointer. A mark's note after the value at `body.sm`
  *     in `fg.muted`, or in an empty cell in the absent face in its place; a
  *     lock the design system's Tag — 20 tall, padded 0 8, `bg.subtle` behind
  *     the subtle rule at radius `sm`, mono 10/500 in `fg.muted`, the paper on
@@ -67,11 +123,18 @@
  *     header's other cells the window's snap points; the pinned column's
  *     segment of the group row on the paper behind the same rule, and each
  *     group's label held over its columns in view, clear of the pinned column,
- *     cut with an ellipsis to them.
+ *     and not drawn where they are narrower than it is.
  *   - Inspector facts: an audit's and an age's, ruled off as the inspector's
  *     sections are, each value read only on the canvas behind the subtle
  *     rule, at the Input's height, in the mono face at tabular figures; an
- *     age's warns once stale. With no row, the counts at the body's size.
+ *     age's warns once stale — in a pane taken to the frame's whole body, on
+ *     the grid its fields lie on (`pane-whole.ts`). With no row, the counts at
+ *     the body's size.
+ *   - The Columns pane (east-workspace#1844, A6): its search band, its rows
+ *     and its foot down the pane's whole height, the rows scrolling between
+ *     the band and the foot. The band, the rows and the empty line are the
+ *     shared Pick list's (`pickPanel`), the foot the shared pane foot's
+ *     (`paneFoot`); on a phone, the Sheet's phone list.
  *
  * Every value is a semantic token, so the dark theme comes for free; the
  * renderer sets data attributes and geometry alone.
@@ -80,13 +143,14 @@
  */
 
 import { defineSlotRecipe } from "@chakra-ui/react";
-import { CONFLICT_RING_INSIDE_FOCUS, conflictRingInset } from "../conflict-ring.js";
+import { CONFLICT_RING_INSET, CONFLICT_RING_INSIDE_FOCUS, conflictRingInset } from "../conflict-ring.js";
 import { centredCapitals } from "../face-capitals.js";
 import { fieldHeights } from "../field-chrome.js";
 import { fontAwesomeSize } from "../icon-size.js";
+import { IN_WHOLE_PANE, WHOLE_PANE_GRID } from "../pane-whole.js";
 import { centredLine, oneLineBox } from "../one-line-box.js";
 import { refusedRow, refusedTone } from "../refused-mark.js";
-import { TOOLBAR_WORDS, TOOLBAR_WORDS_LINE } from "../toolbar-row.js";
+import { TOOLBAR_ACTION, TOOLBAR_WORDS, TOOLBAR_WORDS_LINE } from "../toolbar-row.js";
 import { wholeOrNone } from "../../style/whole-or-none.js";
 import { RAIL_ODD_MARK } from "./builder-footer.js";
 import { INSPECTOR_SECTION } from "./inspector.js";
@@ -148,8 +212,88 @@ const REQUIRED_WASH = "color-mix(in srgb, {colors.status.warn} 17%, {colors.bg.s
 /** A phone's pinned column's edge, down the group row, the header and the rows: the strong rule the window pages under. */
 const PINNED_EDGE = { borderInlineEndWidth: "1px", borderInlineEndStyle: "solid", borderInlineEndColor: "border.strong" } as const;
 
+/** A held column's edge at the start side (east-workspace#1915): a phone's pinned title's, now on every frame. */
+const HELD_EDGE_START = PINNED_EDGE;
+
+/** …and at the end side. */
+const HELD_EDGE_END = { borderInlineStartWidth: "1px", borderInlineStartStyle: "solid", borderInlineStartColor: "border.strong" } as const;
+
+/** The least width the columns that scroll keep, px (east-workspace#1915): holds wait before they have less. */
+export const HELD_MIN_SCROLL = 240;
+
+/**
+ * A held column's place (east-workspace#1915), on its cell, its header cell and its segment of the group row alike. On
+ * each the renderer sets `data-held` (`start` or `end`) and its offset (`--record-held`: the widths held before it on
+ * its side, the select column's with them at the start), and on the last column held at the start and the first held at
+ * the end `data-held-edge`; the frame the grid scrolls in carries `data-under-start` and `data-under-end` while a
+ * column is scrolled under that side, and the edge is drawn only then. A hold that waits sets none of them. A held cell
+ * is above the cells that scroll and a ring one scrolled under it draws, as the select column's is, on its row's own
+ * paper: hover, selection and the draft wash run through it, its own states over that.
+ */
+const HELD = {
+    "&[data-held=start]": { position: "sticky", left: "var(--record-held)", zIndex: "5", background: "inherit" },
+    "&[data-held=end]": { position: "sticky", right: "var(--record-held)", zIndex: "5", background: "inherit" },
+    "[data-under-start] &[data-held-edge=start]": HELD_EDGE_START,
+    "[data-under-end] &[data-held-edge=end]": HELD_EDGE_END,
+} as const;
+
+/** …in the head, on the paper: its header cell's, and its segment's of the group row. */
+const HELD_HEAD = { ...HELD, "&[data-held]": { background: "bg.surface" } } as const;
+
+/**
+ * A sticky part's stretch of the rule under its row (east-workspace#1915): the Sheet's sticky gutter's (`sheet.ts`'
+ * `GUTTER_RULE`), in a part that clips what it holds, where a mark drawn past its box would be cut. The rule under a row
+ * — a row's, a run's row's, the head's — lies past the box of a part that sticks over the row, and what scrolls draws on
+ * it there: a range's ring, the fill handle's square. While the columns scroll under the part's side
+ * (`data-scrolled-under` on the frame), the part stands over its stretch of that rule and draws it itself, in the
+ * rule's colour, its room as it was: what lies on the rule passes under it as under the cells.
+ */
+const STUCK_RULE = { marginBottom: "-1px", borderBottomWidth: "1px", borderBottomStyle: "solid", borderBottomColor: "border.subtle" } as const;
+
+/**
+ * …and a row's over the rule over its row as well. Each row is drawn after the row before it, so what a row draws on
+ * its own top edge is drawn over that row's parts, those that stick included: a ring's edge, which the ring's clip puts
+ * at a fraction of a device pixel, shades the whole row of pixels it meets, the last of the rule's. Only the row's own
+ * part can cover what the row draws there, so each rule between two rows is drawn by both, in the one colour.
+ */
+const STUCK_RULES = { ...STUCK_RULE, marginTop: "-1px", borderTopWidth: "1px", borderTopStyle: "solid", borderTopColor: "border.subtle" } as const;
+
+/**
+ * Where those rules meet a held column's edge, each runs on across the edge, as the rules under the rows do beside it.
+ * Two borders of other colours share the corner where they meet along its diagonal, so the edge's part draws its
+ * borders from one image instead: the rule's colour over the corners, the edge's between them — the same at either
+ * side, and in either direction of the text.
+ */
+const STUCK_EDGE = {
+    borderImage: "linear-gradient({colors.border.subtle} 1px, {colors.border.strong} 1px, {colors.border.strong} calc(100% - 1px), {colors.border.subtle} calc(100% - 1px)) 1",
+} as const;
+
+/** …a row's cells that stick: the select column's, and a held column's at its side. */
+const STUCK_CELL = {
+    "[data-scrolled-under~=start] &[data-pick]": STUCK_RULES,
+    "[data-scrolled-under~=start] &[data-held=start]": STUCK_RULES,
+    "[data-scrolled-under~=end] &[data-held=end]": STUCK_RULES,
+    "[data-scrolled-under~=start] &[data-held-edge=start]": STUCK_EDGE,
+    "[data-scrolled-under~=end] &[data-held-edge=end]": STUCK_EDGE,
+} as const;
+
+/** …and the header row's: the select column's box, and a held column's head. */
+const STUCK_HEADER = {
+    "[data-scrolled-under~=start] &[data-tick]": STUCK_RULE,
+    "[data-scrolled-under~=start] &[data-held=start]": STUCK_RULE,
+    "[data-scrolled-under~=end] &[data-held=end]": STUCK_RULE,
+    "[data-scrolled-under~=start] &[data-held-edge=start]": STUCK_EDGE,
+    "[data-scrolled-under~=end] &[data-held-edge=end]": STUCK_EDGE,
+} as const;
+
 /** A column group's inset at each end: its label's and its rule's. */
 const GROUP_INSET = "6px";
+
+/** A folded group's stand-in (east-workspace#1844, A7): one column, this wide, px. */
+export const FOLD_WIDTH = 140;
+
+/** The rule at each side of a folded group's stand-in, through the header and every row. */
+const FOLD_EDGES = { borderInlineWidth: "1px", borderInlineStyle: "solid", borderInlineColor: "border.subtle" } as const;
 
 /**
  * A cell's room, and the line of its words (#1638). A cell centres what it holds in an even number of pixels: its row's
@@ -177,20 +321,38 @@ const STRIP_LINE = centredLine(31, 15);
  */
 const STRIP_ROOM = 31;
 
+/**
+ * The shared button recipe's key for a button that is off (`recipes/button.ts`), word for word: a button cell's control
+ * names the same key, so its own paint for the off state comes later under the same weight and replaces the recipe's.
+ */
+const BUTTON_OFF = "&:is(:disabled, [disabled], [data-disabled], [aria-disabled=true]):not([data-loading])";
+
+/**
+ * A button cell's control while it is off (east-workspace#1915, B4-7): the faint ink and nothing else — not the shared
+ * recipes' grey block or 50% fade, which in a cell read as a faded value — no fill, no shadow, and under the pointer and
+ * pressed the same: no fill, no change of ink, no scale.
+ */
+const PRESS_OFF = {
+    background: "transparent", color: "fg.faint", opacity: 1, cursor: "default", boxShadow: "none",
+    _hover: { background: "transparent", color: "fg.faint" },
+    _active: { background: "transparent", color: "fg.faint", transform: "none" },
+} as const;
+
 export const recordSlotRecipe = defineSlotRecipe({
     className: "elara-record",
     slots: [
         "root", "grid",
         "title", "titleText", "titleCount", "status", "actions", "action",
-        "head", "groupRow", "groupSeg", "groupLabel", "groupRule", "headerRow", "headerCell", "headerLabel",
-        "row", "cell", "tick", "run", "runRow", "runGutter", "runCell", "runActionCell",
+        "head", "groupRow", "groupSeg", "groupLabel", "groupRule", "headerRow", "headerCell", "headerLabel", "foldButton",
+        "row", "cell", "rangeWash", "tick", "run", "runRow", "runGutter", "runCell", "runActionCell",
         "titleCell", "avatar", "nobody", "personLabel", "text",
         "chip", "pips", "pip", "mark", "markDot", "markWord", "box",
-        "age", "staleDot", "absent", "auditDate", "auditMeta", "pending", "pendingDot", "pendingMeta", "note", "lock", "display",
+        "age", "staleDot", "absent", "auditDate", "auditMeta", "pending", "pendingDot", "pendingMeta", "note", "lock", "display", "press",
         "empty", "emptyMark", "emptyTitle", "emptyClear", "emptyBox", "emptyLink",
         "strip", "stripLabel", "stripText", "stripKeys",
-        "legendChip",
+        "legendChip", "dayDraft",
         "facts", "factValue", "statValue",
+        "columnsPane", "columnsList",
     ],
     base: {
         /* Main: the grid, then the strip, then the footer. */
@@ -222,29 +384,53 @@ export const recordSlotRecipe = defineSlotRecipe({
             ...refusedTone,
         },
         actions: { flex: "none", display: "flex", alignItems: "center", gap: "8px" },
-        /* Add and Delete: the outline buttons, each icon the label's size; Delete off in `fg.faint` on the paper, no hover. */
-        action: {
-            "& > svg": fontAwesomeSize("1em"),
-            _disabled: { background: "bg.surface", color: "fg.faint", cursor: "default", _hover: { background: "bg.surface" } },
-        },
+        /* Add and Delete: the outline buttons, each icon the label's size; Delete off in `fg.faint` on the paper, no hover — the
+           dress every outline button that acts in a toolbar's row wears (`toolbar-row.ts`), a button of the app's too. */
+        action: TOOLBAR_ACTION,
 
-        /* The sticky head: the group row and the header row, with one rule under them. */
-        head: { background: "bg.surface", borderBottomWidth: "1px", borderBottomStyle: "solid", borderBottomColor: "border.subtle" },
+        /* The sticky head: the group row and the header row, with one rule under them — and the box the grid's selection
+           layer is laid over (east-workspace#1915, `gridSelection.ts`), its last child, inside its rule. */
+        head: { position: "relative", background: "bg.surface", borderBottomWidth: "1px", borderBottomStyle: "solid", borderBottomColor: "border.subtle" },
         groupRow: { display: "grid", height: "24px" },
         groupSeg: {
             minWidth: "0", display: "flex", flexDirection: "column", justifyContent: "flex-end", paddingInline: GROUP_INSET,
             /* A phone's pinned column's: at the left on the paper, behind its strong rule, as the columns page under it. */
             "&[data-pinned]": { ...PINNED_EDGE, position: "sticky", left: "0", zIndex: "2", background: "bg.surface" },
+            /* A held column's part of its group (east-workspace#1915): a segment of its own, held with it under the group's
+               label and over its rule; the select column's with the first, where that has no label. */
+            ...HELD_HEAD,
         },
+        /* A group's label (east-workspace#1915): its words whole in a part of their own (its one child), which the renderer
+           measures — centred over the part of its group in view and clear of the held columns (`--record-group-shift`,
+           the renderer's geometry, from its segment's middle to that part's), and not drawn (`data-dropped`) where that part,
+           less the group's inset at each end, is narrower than the words. Never cut: no ellipsis on any frame. */
         groupLabel: {
-            textAlign: "center", fontFamily: "mono", fontSize: "label.xs", fontWeight: 600, letterSpacing: "label", textTransform: "uppercase",
-            lineHeight: "18px", color: "fg.subtle", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+            position: "relative", textAlign: "center", fontFamily: "mono", fontSize: "label.xs", fontWeight: 600, letterSpacing: "label", textTransform: "uppercase",
+            lineHeight: "18px", color: "fg.subtle", whiteSpace: "nowrap", transform: "translateX(var(--record-group-shift, 0px))",
+            "& > span": { display: "inline-block" },
+            "&[data-dropped]": { visibility: "hidden" },
             /* On a phone, centred over its group while it is all in view, and held over the part of it in view as the window pages:
-               past the pinned column (`--record-pin`, the renderer's geometry) and the group's own inset, and cut with an ellipsis to
+               past the pinned column (`--record-pin`, the renderer's geometry) and the group's own inset, never wider than
                that part (`--record-group-shown`, the width of the group's columns in view) less the inset at each end. */
             "[data-phone] &": {
                 alignSelf: "center", maxWidth: `min(100%, calc(var(--record-group-shown, 100% + ${GROUP_INSET} * 2) - ${GROUP_INSET} * 2))`,
+                overflow: "hidden", transform: "none",
                 position: "sticky", left: `calc(var(--record-pin, 0px) + ${GROUP_INSET})`, right: GROUP_INSET,
+            },
+            /* A label that folds and unfolds its group (east-workspace#1844, A7): a button — its words and, once folded, a 7px
+               chevron 6 after them, together the part measured. On a coarse pointer its target hangs 44 down from the group
+               row's top, over the header row under it: a halo centred on it would pass the head's top, where the rows' frame
+               clips it. */
+            "&[data-fold-toggle]": {
+                display: "flex", alignItems: "center", justifyContent: "center", padding: "0", border: "none", background: "transparent",
+                overflow: "visible", cursor: "pointer", borderRadius: "sm",
+                _hover: { background: "bg.canvas", color: "fg.strong" },
+                _focusVisible: { outline: "none", boxShadow: "{shadows.focusInset}" },
+                "& > span": { flex: "none", display: "inline-flex", alignItems: "center", gap: "6px" },
+                "& svg": { ...fontAwesomeSize("7px"), flex: "none" },
+                _coarse: {
+                    _before: { content: '""', position: "absolute", top: "-5px", left: "50%", transform: "translateX(-50%)", width: "max(100%, 44px)", height: "44px" },
+                },
             },
         },
         groupRule: { height: "1px", background: "border.strong", "&[data-unlabelled]": { background: "transparent" } },
@@ -252,15 +438,31 @@ export const recordSlotRecipe = defineSlotRecipe({
         headerCell: {
             minWidth: "0", display: "flex", alignItems: "center", justifyContent: "flex-start", color: "fg.subtle", cursor: "default",
             ...CELL_PAD,
-            /* The select column's box stays at the left as the columns scroll sideways under it; the whole cell ticks while it draws
-               its box, the pointer over it only then. */
+            /* The select column's box stays at the left as the columns scroll sideways under it — above what the head's
+               selection layer draws there (z 4), as the rows' select cell is (east-workspace#1915); the whole cell ticks
+               while it draws its box, the pointer over it only then. */
             "&[data-tick]": {
-                paddingInlineEnd: "12px", position: "sticky", left: "0", zIndex: "1", background: "bg.surface",
+                paddingInlineEnd: "12px", position: "sticky", left: "0", zIndex: "5", background: "bg.surface",
                 "&:has(> [role=checkbox])": { cursor: "pointer" },
             },
             /* On a phone each column's start is a place the window comes to rest — past the pinned column, which stays at the left. */
             "[data-phone] &": { scrollSnapAlign: "start" },
             "&[data-pinned]": { ...PINNED_EDGE, position: "sticky", left: "0", zIndex: "2", background: "bg.surface", scrollSnapAlign: "none" },
+            /* A held column's (east-workspace#1915): at its offset over the header cells that scroll, on the paper. */
+            ...HELD_HEAD,
+            /* …and, as the columns scroll under it, over its stretch of the head's rule, the select column's box's too. */
+            ...STUCK_HEADER,
+            /* A folded group's stand-in's (east-workspace#1844, A7): on the canvas between its rules, its button filling it. */
+            "&[data-fold]": { ...FOLD_EDGES, paddingInline: "0", background: "bg.canvas" },
+        },
+        /* The stand-in's header's button, which unfolds its group: the fold icon 9px, 4, then how many columns are folded, in
+           the header's voice (`headerLabel`). It fills its cell, so on a coarse pointer the header row's 44 is its target. */
+        foldButton: {
+            flex: "1 1 auto", alignSelf: "stretch", minWidth: "0", display: "flex", alignItems: "center", justifyContent: "center", gap: "4px",
+            padding: "0", border: "none", background: "transparent", color: "inherit", font: "inherit", cursor: "pointer",
+            "& > svg": { ...fontAwesomeSize("9px"), flex: "none" },
+            _hover: { color: "fg.strong" },
+            _focusVisible: { outline: "none", boxShadow: "{shadows.focusInset}" },
         },
         /* Its line whole in the header row's height (#1638), which is a row's: an even 14px in 36, 32 or 28, and an odd 15px in a
            coarse pointer's 45. */
@@ -269,8 +471,10 @@ export const recordSlotRecipe = defineSlotRecipe({
             fontWeight: 600, letterSpacing: "caps", textTransform: "uppercase", lineHeight: centredLine([36, 32, 28], 14), _coarse: { lineHeight: centredLine(45, 15) },
         },
 
-        /* A row: the DS Row card, its rule included in its height. */
+        /* A row: the DS Row card, its rule included in its height — and the box its share of the grid's selection is laid
+           over (east-workspace#1915, `gridSelection.ts`), its last child, inside its rule. */
         row: {
+            position: "relative",
             display: "grid", boxSizing: "border-box", height: "100%", borderBottomWidth: "1px", borderBottomStyle: "solid",
             borderBottomColor: "border.subtle", background: "bg.surface", transitionProperty: "background-color", ...SETTLE,
             _hover: { background: "bg.canvas" },
@@ -286,13 +490,27 @@ export const recordSlotRecipe = defineSlotRecipe({
             position: "relative", minWidth: "0", overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "flex-start",
             ...CELL_ROOM, lineHeight: CELL_LINE, userSelect: "none", cursor: "default", outline: "none", transitionProperty: "background-color", ...SETTLE,
             ...CELL_PAD,
+            /* A folded group's stand-in's cell (east-workspace#1844, A7), written before a cell's states, which it wears as any
+               cell does: on the canvas between its rules, how many of the row's cells behind it hold a value. */
+            "&[data-fold]": {
+                ...FOLD_EDGES, background: "bg.canvas", fontFamily: "mono", fontFeatureSettings: '"tnum" 1', fontSize: "body.sm", fontWeight: 400,
+                color: "fg.muted", whiteSpace: "nowrap", cursor: "pointer",
+            },
             /* The select column's cell: the whole cell ticks, takes no hover of its own, and stays at the left on the row's paper as the
                columns scroll sideways — above the cells' content and a ring scrolled under it (z 4), as the Sheet's gutter is. */
             "&[data-pick]": { cursor: "pointer", position: "sticky", left: "0", zIndex: "5", background: "inherit", _hover: { background: "inherit" } },
             /* A phone's pinned title: at the left on its row's paper, whatever wash the row wears — its own states over it — above a ring
                a cell scrolled under it draws, behind its strong rule. */
             "&[data-pinned]": { ...PINNED_EDGE, position: "sticky", left: "0", zIndex: "5", background: "inherit" },
-            "&[data-steps]": { cursor: "pointer", _hover: { background: "bg.subtle" } },
+            /* A held column's (east-workspace#1915), written before a cell's states, which it wears over its row's paper. */
+            ...HELD,
+            /* …and, as the columns scroll under it, over its stretch of the row's rule, the select column's cell's too. */
+            ...STUCK_CELL,
+            "&[data-steps]": { _hover: { background: "bg.subtle" } },
+            /* …its value takes the pointer's hand — a press there steps it, one beside it selects (east-workspace#1915) — and
+               in a phone's frame, where the whole cell is its value, the whole cell; a still one's, none. */
+            "&[data-steps]:not([data-still]) [data-step-value]": { cursor: "pointer" },
+            "[data-phone] &": { "&[data-steps]:not([data-still])": { cursor: "pointer" } },
             "&[data-dirty]": { background: "brandTint", _hover: { background: "brandTint" } },
             "&[data-active]": { background: "bg.subtle", boxShadow: "{shadows.focusInset}", _hover: { background: "bg.subtle" } },
             /* …and a number its field's bounds don't hold, whatever row holds it (#1585). */
@@ -300,29 +518,58 @@ export const recordSlotRecipe = defineSlotRecipe({
             "&[data-still]": { cursor: "default", _hover: { background: "transparent" } },
             /* …but a still pinned cell keeps its row's paper under the pointer: the columns scroll under it. */
             "&[data-pinned][data-still]": { _hover: { background: "inherit" } },
+            /* …and so does a still held one (east-workspace#1915). */
+            "&[data-held][data-still]": { _hover: { background: "inherit" } },
             "&[data-still][data-dirty]": { _hover: { background: "brandTint" } },
             "&[data-still][data-active]": { _hover: { background: "bg.subtle" } },
             /* A conflict not yet chosen: the warn ring inside the cell; active, the brand's 2px at its edge with the warn just inside,
                as a Plan cell's focus draws them. */
             ...conflictRingInset,
             "&[data-conflict][data-active]": { boxShadow: `inset 0 0 0 2px {colors.brand.solid}, ${CONFLICT_RING_INSIDE_FOCUS}` },
+            /* The ring's cell inside a range of more than one cell (east-workspace#1915): the grid's selection layer rings the
+               range once, around the whole of it, so the cell's own ring gives way — its paper still the active cell's, and a
+               conflict's warn ring inside it as on the range's other cells. */
+            "&[data-active][data-in-range]": { boxShadow: "none" },
+            "&[data-active][data-in-range][data-conflict]": { boxShadow: CONFLICT_RING_INSET },
+            /* A cell of a range (east-workspace#1915): a stacking context of its own, so its wash stands over its paper and
+               under its words. */
+            "&[data-in-range]": { isolation: "isolate" },
+            /* …and so is a cell with an editor open (east-workspace#1915): the editor is over the cell's own content, and under
+               the select column's cell and a held one where the grid has scrolled it under them. */
+            "&:has(> [data-slot=editor])": { isolation: "isolate" },
+            /* A button cell (east-workspace#1915, B4): nothing to step and nothing to edit — the pointer's own over the cell,
+               its control the button recipe's; an icon alone's column is centred, as any centred cell is. */
+            "&[data-kind=button]": { cursor: "default" },
             /* The editor of a Sheet kind lies over the cell, the cell's own box: never past it, as over the Sheet's seams, for
                the cell clips what reaches past it and its ring would lose its foot. Named with the cell's slot, so it outweighs
                the Sheet's own rules for its first cell. It centres what it holds in the cell's own room, so the words a
                person types stand where the cell's stood. */
             "&[data-slot=cell] > [data-slot=editor]": { position: "absolute", inset: "0", minHeight: "0", zIndex: "10", ...CELL_ROOM, paddingBottom: "0" },
         },
+        /* A range's cells but its anchor (east-workspace#1915): the Sheet's range wash, value for value (`sheet.ts`' `rangeWash`)
+           — but under the cell's words, so a value keeps its contrast: the renderer draws it as each such cell's first child. */
+        rangeWash: { position: "absolute", inset: "0", zIndex: "-1", background: "brandTint", opacity: "0.55", pointerEvents: "none" },
         /* The select column's box, 20 in; in the header, a pixel above the middle of its row (#1638): 2px under it lift it one
-           in a row an even number of pixels tall, and 1px in a coarse pointer's 45, where the one stood it at half a pixel. */
-        tick: { ...BOX, cursor: "pointer", "&[data-mixed]": { color: "fg.subtle" }, "[data-tick] > &": { marginBottom: "2px", _coarse: { marginBottom: "1px" } } },
-        /* A run of rows not read yet: the shared run's rows at the row's paper and rule, the select column's box in its place, each cell padded as a cell is. */
-        run: { position: "relative" },
+           in a row an even number of pixels tall, and 1px in a coarse pointer's 45, where the one stood it at half a pixel. The
+           box last pressed keeps the focus ring outside it (east-workspace#1915, B5-11): set by the renderer, never by the
+           browser's focus, which stays on the grid. */
+        tick: {
+            ...BOX, cursor: "pointer", "&[data-mixed]": { color: "fg.subtle" }, "&[data-focus]": { boxShadow: "{shadows.focus}" },
+            "[data-tick] > &": { marginBottom: "2px", _coarse: { marginBottom: "1px" } },
+        },
+        /* A run of rows not read yet: the shared run's rows at the row's paper and rule, the select column's box in its place, each cell padded as a cell is.
+           The grid's selection layer over it ends at its last row's rule, which that row holds, as a row's ends at its own
+           (east-workspace#1915). */
+        run: { position: "relative", "& > [data-slot=gridSelection]": { bottom: "1px" } },
         runRow: {
             background: "bg.surface", borderBottomWidth: "1px", borderBottomStyle: "solid", borderBottomColor: "border.subtle",
             /* A failed read's line, or an empty region's: a coarse pointer's 45px row leaves it an even room, and it an even line (#1638). */
             "& :is([data-loading-failed-message], [data-loading-empty-message])": { _coarse: { lineHeight: CELL_LINE } },
         },
-        runGutter: { paddingInlineStart: "20px", paddingInlineEnd: "12px", position: "sticky", left: "0", zIndex: "5", background: "bg.surface" },
+        runGutter: {
+            paddingInlineStart: "20px", paddingInlineEnd: "12px", position: "sticky", left: "0", zIndex: "5", background: "bg.surface",
+            "[data-scrolled-under~=start] &": STUCK_RULE,
+        },
         runCell: { paddingInline: "12px", "&:first-child": { paddingInlineStart: "20px" }, "&:last-child": { paddingInlineEnd: "20px" } },
         runActionCell: { paddingInline: "12px", "&:last-child": { paddingInlineEnd: "20px" } },
         titleCell: {
@@ -420,6 +667,32 @@ export const recordSlotRecipe = defineSlotRecipe({
             "&[data-alone]": { marginInlineStart: "0" },
             "[data-selected] &": { background: "bg.surface" },
         },
+        /* A button cell's control (east-workspace#1915, B4-4): the design system's ghost button at `xs` in the link's ink,
+           composed in the renderer over it — the ghost button at `xs`, 26 tall, 8 at each side, 11.5 / 500, radius md, 8
+           to its icon; or, for an icon alone, the ghost icon button at `xs`, 26 × 26, radius sm — this slot over either. */
+        press: {
+            color: "link",
+            /* Its label starts where its column's header does: the button's own 8px of padding taken back, and no edge before
+               it. The ghost button keeps Chakra's base 1px border, transparent in every state it has — at rest, hover,
+               pressed, open and off (its focus is a shadow, which this slot drops) — so it draws nothing and only moves
+               the words a pixel; an icon alone keeps its box, centred in its column. 8 between its icon and its label: Chakra's
+               own `xs` size sets the button's `gap` to 4, under ours. */
+            "&:not([data-icon-only])": { marginInlineStart: "-8px", borderWidth: "0", gap: "8px" },
+            "& > svg": fontAwesomeSize("11px"),
+            "&[data-icon-only] > svg": fontAwesomeSize("14px"),
+            _hover: { background: "bg.subtle", color: "link.hover" },
+            /* The recipe adds its own scale(0.98) as it is pressed. */
+            _active: { background: "bg.emphasized", color: "link.hover" },
+            /* The ring is the Record's, on the cell: the control draws no focus ring of its own. */
+            _focusVisible: { boxShadow: "none" },
+            /* Off: under each shared recipe's own key for a control that is off, so it replaces that rule's paint — the
+               button's (its exact selector, of higher weight than a plain `:is`), and the icon button's `_disabled`. */
+            [BUTTON_OFF]: PRESS_OFF,
+            _disabled: PRESS_OFF,
+            /* A phone's main: with a label it is 44px tall by the button recipe's own rule there. An icon alone is 44 × 44 by
+               its box: the icon button's halo would be cut by the rows above and below it, which are 45. */
+            "&[data-icon-only]": { "[data-phone] &": { _coarse: { minWidth: "44px", minHeight: "44px" } } },
+        },
 
         /* Nothing shown: the search, or the filters, match no row. */
         empty: { display: "grid", justifyItems: "center", gap: "8px", textAlign: "center", paddingBlock: "32px", paddingInline: "20px" },
@@ -458,8 +731,18 @@ export const recordSlotRecipe = defineSlotRecipe({
             ...LOOKS,
         },
 
-        /* The inspector's facts (IN6): each the shared Field, its label and its key, over its value read only. */
-        facts: { ...INSPECTOR_SECTION, gap: "{spacing.4}" },
+        /* The mark under a day that holds drafts the Record does not show, in the date navigator's Days panel (its `dayMarker`,
+           which the navigator places 4px over the day's foot), and before the words of its legend, 6px before them
+           (east-workspace#1844): the brand's 4px dot. */
+        dayDraft: {
+            display: "inline-block", width: "4px", height: "4px", flex: "none", borderRadius: "full", background: "brand.solid",
+            verticalAlign: "middle", marginInlineEnd: "6px",
+            "[data-time-daymark] > &": { marginInlineEnd: "0" },
+        },
+
+        /* The inspector's facts (IN6): each the shared Field, its label and its key, over its value read only — in a pane
+           taken to the frame's whole body, on the grid its fields lie on. */
+        facts: { ...INSPECTOR_SECTION, gap: "{spacing.4}", [IN_WHOLE_PANE]: WHOLE_PANE_GRID },
         factValue: {
             display: "block", width: "100%", minWidth: "0", height: fieldHeights.md, boxSizing: "border-box", paddingInline: "{spacing.3}",
             borderWidth: "1px", borderStyle: "solid", borderColor: "border.subtle", borderRadius: "0", background: "bg.canvas",
@@ -470,6 +753,11 @@ export const recordSlotRecipe = defineSlotRecipe({
         },
         /* The inspector's counts with no row (IN8): its stat values, at the body's size. */
         statValue: { fontSize: "body" },
+
+        /* The Columns pane (east-workspace#1844, A6): the pane's whole height, its search band and its foot each their own
+           height, and the rows between them taking what they leave and scrolling there. */
+        columnsPane: { display: "flex", flexDirection: "column", flex: "1 1 auto", height: "100%", minWidth: "0", minHeight: "0" },
+        columnsList: { flex: "1 1 0%", minHeight: "0", overflowY: "auto", overscrollBehavior: "contain" },
     },
     variants: {
         /* Rows 36 · 32 · 28: at compact and condensed the chips stand 15 tall and the initials 20, each one's line the room inside its edge still. */

@@ -7,7 +7,8 @@
  * The Record's grid (#1531, `Record - DX Proposal.md`): the frame (FR1), the
  * rows and the header in the Table's anatomy (GR1, HD1–HD3), the select
  * column (SL1), the empty state (EM1), the states (ST4–ST9), the pointer
- * (P1–P6) and the keys (K1–K6) — the Sheet's grid drawing the Record's rows,
+ * (P1–P6, a cell that steps from its value: east-workspace#1915) and the keys
+ * (K1–K6) — the Sheet's grid drawing the Record's rows,
  * header and select column through its host (decision 8) — its cells
  * (#1532, C1–C11), the grid on a phone (#1536): the title pinned, the
  * Sheet's pager over the other columns, no select column — and its chrome
@@ -90,10 +91,23 @@ const drafted = (container: HTMLElement) => rows(container).find((row) => row.qu
 /** A row's cell under a column, the row given. */
 const cellOf = (row: HTMLElement, key: string) => row.querySelector<HTMLElement>(`[data-slot="cell"][data-key="${key}"]`)!;
 
-/** A press on an element, the primary button, and what it leads to settled. */
+/**
+ * A press on an element, the primary button, let go where it was pressed — on a cell's value where the cell holds one,
+ * which a press there steps (east-workspace#1915) — and what it leads to settled.
+ */
 async function press(el: Element, init: { shiftKey?: boolean } = {}) {
-    fireEvent.mouseDown(el, { button: 0, ...init });
-    fireEvent.click(el, init);
+    const at = el.querySelector("[data-step-value]") ?? el;
+    fireEvent.mouseDown(at, { button: 0, ...init });
+    fireEvent.mouseUp(at, { button: 0, ...init });
+    fireEvent.click(at, init);
+    await settle();
+}
+
+/** A press on a cell beside its value — on the cell itself, let go there — which selects it and steps nothing (east-workspace#1915), and what it leads to settled. */
+async function pressBeside(cell: Element, init: { shiftKey?: boolean } = {}) {
+    fireEvent.mouseDown(cell, { button: 0, ...init });
+    fireEvent.mouseUp(cell, { button: 0, ...init });
+    fireEvent.click(cell, init);
     await settle();
 }
 
@@ -309,7 +323,7 @@ describe("on a phone", () => {
         }
     });
 
-    test("a press on a cell of the Sheet's kinds edits it in the bottom container, its inspector's field at touch size, its edits while it stays open one step; a cycle steps where it is pressed and a title opens its Details, neither opening it (SH10, SH10.1, P2, P4)", async () => {
+    test("a press on a cell of the Sheet's kinds edits it in the bottom container, its inspector's field at touch size, its edits while it stays open one step; a cycle steps where it is pressed — anywhere on its cell, the whole cell its value in a phone's frame, which draws no fill handle (east-workspace#1915) — and a title opens its Details, neither opening it (SH10, SH10.1, P2, P4)", async () => {
         const restore = touchFrame(390);
         try {
             const { container } = await h.mount(ex.recordEveryKind, { storageKey: "record-phone-cell-editor" });
@@ -333,6 +347,11 @@ describe("on a phone", () => {
             await press(cellAt(container, 0, "preference"));
             expect(cellEditor()).toBeNull();
             expect(part(cellAt(container, 0, "preference"), "chip")!.textContent).toBe("can't");
+            // And pressed beside its chip, as a finger lands: can't → can, the whole cell its value, and no fill handle drawn.
+            await pressBeside(cellAt(container, 0, "preference"));
+            expect(cellEditor()).toBeNull();
+            expect(part(cellAt(container, 0, "preference"), "chip")!.textContent).toBe("can");
+            expect(container.querySelector('[data-record] [data-slot="fillHandle"]')).toBeNull();
             await press(cellAt(container, 0, "name"));
             expect(cellEditor()).toBeNull();
         } finally {
@@ -371,7 +390,7 @@ describe("the pointer", () => {
         await waitFor(() => expect(inspected(container)).toBe("P-0408"));
     });
 
-    test("a press on a cycle steps it — one draft, one undo step — ⇧ the one before, and never an editor; a toggle flips (P2, P3, ST6, ST7, K5)", async () => {
+    test("a press on a cycle's value steps it — one draft, one undo step — ⇧ the one before, and never an editor; a toggle's flips it (P2, P3, ST6, ST7, K5)", async () => {
         const { container } = await h.mount(ex.recordBasic, { storageKey: "record-step" });
         const forklift = () => cellAt(container, 0, "forklift");
         expect(forklift().textContent).toBe("2");
@@ -403,6 +422,36 @@ describe("the pointer", () => {
         expect(inducted().hasAttribute("data-dirty")).toBe(true);
         await press(inducted());
         expect(inducted().textContent).toBe(was);
+    });
+
+    test("a press beside a cycle's value puts the ring on its cell, the fill handle on its corner, and steps nothing; one on the value steps it as it is let go, never as it lands; dragged on into another cell, it stretches the range and steps nothing (east-workspace#1915)", async () => {
+        const { container } = await h.mount(ex.recordBasic, { storageKey: "record-step-on-value" });
+        const forklift = (r: number) => cellAt(container, r, "forklift");
+        const valueOf = (cell: HTMLElement) => cell.querySelector<HTMLElement>("[data-step-value]")!;
+        const handle = () => container.querySelector('[data-record] [data-slot="fillHandle"]');
+        expect(handle()).toBeNull();
+        // Beside A. Morgan's chip: the ring and the square on her cell, her 2 as it was, nothing drafted.
+        await pressBeside(forklift(0));
+        expect(active(container)).toBe(forklift(0));
+        expect(handle()).not.toBeNull();
+        expect([forklift(0).textContent, forklift(0).hasAttribute("data-dirty"), rows(container)[0]!.hasAttribute("data-draft")]).toEqual(["2", false, false]);
+        // On her chip: nothing as the button goes down, the step as it comes up.
+        fireEvent.mouseDown(valueOf(forklift(0)), { button: 0 });
+        await settle();
+        expect(forklift(0).textContent).toBe("2");
+        fireEvent.mouseUp(valueOf(forklift(0)), { button: 0 });
+        fireEvent.click(valueOf(forklift(0)));
+        await settle();
+        expect([forklift(0).textContent, forklift(0).hasAttribute("data-dirty")]).toEqual(["0", true]);
+        // From B. Ellis's chip, the button held, on into C. Patel's cell: the range over both, and neither stepped.
+        const was = [forklift(1).textContent, forklift(2).textContent];
+        fireEvent.mouseDown(valueOf(forklift(1)), { button: 0 });
+        fireEvent.mouseMove(window, { buttons: 1 });
+        fireEvent.mouseEnter(forklift(2));
+        fireEvent.mouseUp(forklift(2), { button: 0 });
+        await settle();
+        expect([forklift(1).textContent, forklift(2).textContent]).toEqual(was);
+        expect([forklift(1).hasAttribute("data-in-range"), forklift(2).hasAttribute("data-in-range")]).toEqual([true, true]);
     });
 
     test("a press on a title puts the ring on it and opens the inspector on Details, never an editor in place (P4)", async () => {
@@ -453,7 +502,7 @@ describe("the pointer", () => {
         await waitFor(() => expect(document.activeElement).toBe(input));
     });
 
-    test("the select column ticks a row, and the header every row shown, or none once all are; a tick never moves the ring (P5, SL1, ST4)", async () => {
+    test("the select column ticks a row, and the header every row shown, or none once all are; a box that ticks its row puts the ring on it, at the ring's column, and the header's box and a box that unticks move none (P5 as ruled 8 Dec 2026, SL1, ST4)", async () => {
         const { container } = await h.mount(ex.recordBasic, { storageKey: "record-ticks" });
         const box = (r: number) => rows(container)[r]!.querySelector<HTMLElement>('[role="checkbox"]')!;
         const all = () => container.querySelector<HTMLElement>('[data-record] [data-tick] [role="checkbox"]')!;
@@ -465,30 +514,35 @@ describe("the pointer", () => {
         expect(box(1).getAttribute("aria-checked")).toBe("true");
         expect(box(1).getAttribute("aria-label")).toBe("Deselect B. Ellis");
         expect(all().getAttribute("aria-checked")).toBe("mixed");
-        // No ring was placed.
-        expect(active(container)).toBeNull();
+        // The ring on B. Ellis's row, where no ring was placed.
+        const ring = active(container);
+        expect(ring?.closest('[data-slot="row"]')).toBe(rows(container)[1]);
         await press(all());
         expect(rows(container).every((row) => row.hasAttribute("data-ticked"))).toBe(true);
         expect(all().getAttribute("aria-checked")).toBe("true");
         expect(all().getAttribute("aria-label")).toBe("Deselect all");
         await press(all());
         expect(rows(container).some((row) => row.hasAttribute("data-ticked"))).toBe(false);
-        // With the ring placed, a tick leaves it where it is.
-        await key(container, "ArrowDown");
-        const ring = active(container);
-        expect(ring).not.toBeNull();
-        await press(box(2));
+        // The header's box moved no ring.
         expect(active(container)).toBe(ring);
+        // The ring on A. Morgan's Forklift: C. Patel's box takes it to her Forklift, and pressed again, unticking her, leaves it there.
+        await pressBeside(cellAt(container, 0, "forklift"));
+        expect(active(container)).toBe(cellAt(container, 0, "forklift"));
+        await press(box(2));
         expect(rows(container)[2]!.hasAttribute("data-ticked")).toBe(true);
+        expect(active(container)).toBe(cellAt(container, 2, "forklift"));
+        await press(box(2));
+        expect(rows(container)[2]!.hasAttribute("data-ticked")).toBe(false);
+        expect(active(container)).toBe(cellAt(container, 2, "forklift"));
     });
 
-    test("a press anywhere in the select column's cell ticks its row, and anywhere in the header's every row shown — not only on the box; the box once, the ring where it was (SL1)", async () => {
+    test("a press anywhere in the select column's cell ticks its row, and anywhere in the header's every row shown — not only on the box; the box once, the ring on the row it ticks (SL1, ruled 8 Dec 2026)", async () => {
         const { container } = await h.mount(ex.recordBasic, { storageKey: "record-tick-cell" });
         const pick = (r: number) => rows(container)[r]!.querySelector<HTMLElement>("[data-pick]")!;
         const head = () => container.querySelector<HTMLElement>("[data-record] [data-tick]")!;
         await press(pick(1));
         expect(ticked(container)).toEqual(["C-002"]);
-        expect(active(container)).toBeNull();
+        expect(active(container)?.closest('[data-slot="row"]')).toBe(rows(container)[1]);
         await press(pick(1));
         expect(ticked(container)).toEqual([]);
         // A press on the box ticks once, not once for the box and again for its cell.
@@ -565,10 +619,10 @@ describe("the strip", () => {
         fireEvent.mouseEnter(cellAt(container, 1, "forklift"));
         await settle();
         expect(chips()).toEqual(["B. Ellis"]);
-        // No ring: leaving the grid, the strip says what a click on a cell does (SP1) — the Record has no title to lead with.
+        // No ring: leaving the grid, the strip says what a click on a value does (SP1) — the Record has no title to lead with.
         fireEvent.mouseLeave(grid(container));
         await settle();
-        expect(stripSays(container)).toEqual(["", "Click a cell to step it", ""]);
+        expect(stripSays(container)).toEqual(["", "Click a value to step it", ""]);
         // The ring on C. Patel's: the pointer elsewhere previews it, and leaving returns the strip to the ring's.
         await press(cellAt(container, 2, "forklift"));
         expect(chips()).toEqual(["C. Patel"]);
@@ -587,7 +641,7 @@ describe("the strip", () => {
 
     test("over nothing, the title and what a click does; over a cycle its state, the row, where a click and a ⇧-click take it and what the record holds once a draft changed it; a toggle's two states; a title its key (SP1, SP2, SP3)", async () => {
         const { container } = await h.mount(ex.recordBasic, { storageKey: "record-strip-words" });
-        expect(stripSays(container)).toEqual(["Crew", "Click a cell to step it", ""]);
+        expect(stripSays(container)).toEqual(["Crew", "Click a value to step it", ""]);
         await hover(cellAt(container, 0, "forklift"));
         expect(stripSays(container)).toEqual(["Forklift · 2", "A. Morgan · Competent · click → 0 · ⇧-click → 1", "space next · 0–2 set · ⌫ 0"]);
         await press(cellAt(container, 0, "forklift"));
@@ -607,7 +661,7 @@ describe("the strip", () => {
             await hover(cellAt(container, r, k));
             return stripSays(container);
         };
-        expect(stripSays(container)).toEqual(["Operators", "Click a cell to step it · select a row to open it in the inspector", ""]);
+        expect(stripSays(container)).toEqual(["Operators", "Click a value to step it · select a row to open it in the inspector", ""]);
         // A word of the row's: the first column after the title that reads as words and holds some — B. Ellis has no notes.
         expect(await says(0, "name")).toEqual(["operator · P-0401", "A. Morgan · Prefers day shifts through March · details in the inspector", ""]);
         expect(await says(1, "name")).toEqual(["operator · P-0408", "B. Ellis · On leave · details in the inspector", ""]);
@@ -676,6 +730,28 @@ const crewUninducted = East.function([], UIComponentType, (_$) => Reactive.Root(
     });
 })));
 
+/** The skills matrix under a rail that mounts no summary: its fields and its presets alone, so nothing of the rail counts the rows. */
+const skillsUncounted = East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+    const people = $.let(Record.bind(ex.recordSkills));
+    const slice = $.let(Slice.bindRecords("record.skills.uncounted", {
+        rows: {
+            source: Data.bindPaged(ex.recordSkills, { indexes: ["record_skills_by_name", "record_skills_by_role"] }),
+            label: "People",
+            fields: { name: { label: "Name" }, role: { label: "Role", hints: ["Operator", "Contractor", "Team lead"] } },
+            search: ["name", "role"],
+        },
+    }));
+    return Record({
+        record: people,
+        slice: { slice, affordances: ["fields", "presets"] },
+        title: "Skills matrix",
+        noun: { singular: "person", plural: "people" },
+        columns: { name: Record.column.title(ex.Skills, { header: "Name" }) },
+        edits: { insertRows: false },
+        name: "skillsUncounted",
+    });
+})));
+
 describe("the toolbar", () => {
     test("the title and the record's count, the status line, Add and Delete, then the history bar — folding on the shared ladder: the count first, then Add and Delete to their icons, the history last (FR2–FR4, FR6, FR7)", async () => {
         const { container } = await h.mount(ex.recordBasic, { storageKey: "record-toolbar" });
@@ -726,6 +802,23 @@ describe("the toolbar", () => {
             await press(add);
             expect(rows(container)).toHaveLength(4);
             expect(slot(container, "footer")!.querySelector('[data-slot="footerLive"]')!.textContent).toBe("Added a person");
+        } finally {
+            restore();
+        }
+    });
+
+    test("on a phone a Record over a slice leaves the count to the rail: its title says no count, whether the rail mounts a summary or not (FR2)", async () => {
+        const restore = touchFrame(390, { builder: true });
+        try {
+            const titleSays = (container: HTMLElement) =>
+                [toolbar(container).querySelector('[data-slot="titleText"]')!.textContent, toolbar(container).querySelector('[data-slot="titleCount"]')?.textContent];
+            const items = (container: HTMLElement) => [...toolbar(container).querySelectorAll("[data-toolbar-item]")].map((item) => item.getAttribute("data-toolbar-item"));
+            // The skills matrix: the rail's summary counts the people.
+            const { container: counted } = await withRows(await h.mount(ex.recordSkillsMatrix, { storageKey: "record-phone-sliced" }));
+            expect([titleSays(counted), items(counted).includes("record-summary")]).toEqual([["Skills matrix", undefined], true]);
+            // A rail of fields and presets alone: no summary, and the title still says none.
+            const { container: uncounted } = await withRows(await h.mount({ fn: skillsUncounted }, { storageKey: "record-phone-uncounted" }));
+            expect([titleSays(uncounted), items(uncounted).includes("record-summary"), items(uncounted).includes("record-slices")]).toEqual([["Skills matrix", undefined], false, true]);
         } finally {
             restore();
         }
@@ -1311,9 +1404,9 @@ const choicesOf = (field: HTMLElement) => [...field.querySelectorAll("[data-scop
 const inspectorTab = (container: HTMLElement, name: string | RegExp) => within(pane(container)).getByRole("tab", { name });
 /** The inspector's open tab's panel. */
 const openPanel = (container: HTMLElement) => pane(container).querySelector<HTMLElement>('[role="tabpanel"]:not([hidden])')!;
-/** The chip in the head of the row's Details, beside its title: its state and its words, or `undefined` for none. */
+/** The chip in the head of the row's Details, among the marks on its band: its state and its words, or `undefined` for none. */
 const chipOf = (container: HTMLElement) => {
-    const chip = details(container)!.querySelector<HTMLElement>("[data-inspector-id] + * > [data-state]");
+    const chip = details(container)!.querySelector<HTMLElement>("[data-inspector-marks] > [data-state]");
     return chip === null ? undefined : [chip.getAttribute("data-state"), chip.textContent];
 };
 /** A shift preference's fields, as Details draws them: the title and the role, then the cycles, column by column. */

@@ -78,6 +78,36 @@ describe("the loading line", () => {
         expect(line().hasAttribute("data-idle")).toBe(true);
     });
 
+    test("#1844 — drafts at dates not shown show at once with their action: its words by form, the short form's count strong, heard by its full words", () => {
+        const onAction = vi.fn();
+        const drafts = (form: "full" | "short" | "dot") => <ChakraProvider value={system}><LoadingLine form={form} shown={false} value={{
+            kind: "drafts", text: [{ strong: "3 unsaved" }, " at Sat, Dec 12, 2026, not shown"], short: [{ strong: "3 unsaved" }, " at Dec 12"],
+            action: { label: "Go to Dec 12", short: "Go to", onAction },
+        }} /></ChakraProvider>;
+        const view = render(drafts("full"));
+        const link = () => line().querySelector<HTMLElement>("[data-line-link]")!;
+        expect([line().getAttribute("data-loading-line"), line().querySelector("[data-line-text]")!.textContent, line().querySelector("[data-line-text] b")!.textContent])
+            .toEqual(["drafts", "3 unsaved at Sat, Dec 12, 2026, not shown", "3 unsaved"]);
+        expect([link().textContent, link().getAttribute("aria-label"), link().hasAttribute("data-line-retry")]).toEqual(["Go to Dec 12", null, false]);
+        // Short: its short words, the count strong, and the link's own short words — heard by its full words.
+        view.rerender(drafts("short"));
+        expect([line().querySelector("[data-line-short]")!.textContent, line().querySelector("[data-line-short] b")!.textContent, link().textContent, link().getAttribute("aria-label")])
+            .toEqual(["3 unsaved at Dec 12", "3 unsaved", "Go to", "Go to Dec 12"]);
+        fireEvent.click(screen.getByRole("button", { name: "Go to Dec 12" }));
+        expect(onAction).toHaveBeenCalledTimes(1);
+        // Its dot alone keeps the link's full words.
+        view.rerender(drafts("dot"));
+        expect(link().textContent).toBe("Go to Dec 12");
+        // What the fit measures: each form with its link's words in it.
+        expect(["full", "short", "dot"].map((form) => line().querySelector(`[data-line-measure] > [data-form="${form}"]`)!.textContent))
+            .toEqual(["3 unsaved at Sat, Dec 12, 2026, not shown·Go to Dec 12", "3 unsaved at Dec 12·Go to", "Go to Dec 12"]);
+        // A failure's Retry is the same link; a line that offers nothing draws none.
+        view.rerender(<ChakraProvider value={system}><LoadingLine value={{ kind: "failed", text: "Couldn't read", short: "Couldn't read", onRetry: () => undefined }} shown={false} form="full" /></ChakraProvider>);
+        expect([link().textContent, link().hasAttribute("data-line-retry")]).toEqual(["Retry", true]);
+        view.rerender(<ChakraProvider value={system}><LoadingLine value={LOADING} shown form="full" /></ChakraProvider>);
+        expect(line().querySelector("[data-line-link]")).toBeNull();
+    });
+
     test("after Stop a note shows at once, its dot still, and clears with no hold", () => {
         const note: LoadingLineValue = { kind: "note", text: "Stopped · nothing changed", short: "Stopped" };
         const view = render(<ChakraProvider value={system}><LoadingLine value={note} shown={false} form="short" /></ChakraProvider>);

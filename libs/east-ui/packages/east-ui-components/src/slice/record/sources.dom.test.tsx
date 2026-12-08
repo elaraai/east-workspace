@@ -10,12 +10,16 @@
  * (#1358), one Clear all, presets over every source — over decoded wire
  * values and the shared store; and how it names its sources (#1339): each
  * source's heading, its icon and its count (#1358). The product's own algebra
- * runs on real indexes in e3-ui-components' `record-sources.spec.ts`.
+ * runs on real indexes in e3-ui-components' `record-sources.spec.ts`. And a
+ * host's chip that rides in the rail after its fields (east-workspace#1844,
+ * A6-9, A6-11): the Record's hidden columns.
  */
+import { useState, type ReactNode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ChakraProvider } from "@chakra-ui/react";
+import { faEyeSlash, faNotEqual } from "@fortawesome/free-solid-svg-icons";
 import { IntegerType, decodeBeast2For, encodeBeast2For, none, some, variant, type ValueTypeOf } from "@elaraai/east";
 import {
     RecordSliceConfigType, RecordSliceStateType, recordChoiceWhere, recordChoicesOf, recordScopedWhere,
@@ -25,8 +29,11 @@ import { system } from "../../theme/index.js";
 import { getStore, initializeStore, trackKey } from "../../platform/state-runtime.js";
 import { UIStore } from "../../platform/state-store.js";
 import { resetSlicePersistence } from "../../platform/slice/index.js";
-import { Toolbar } from "../../toolbar/index.js";
+import { Toolbar, type ToolbarItem } from "../../toolbar/index.js";
+import { FrameOverlaySlot } from "../../layout/builder-frame/overlay-slot.js";
 import { useSlicesReactivity } from "../use-slice-reactivity.js";
+import { SliceFieldChip } from "../choice.js";
+import type { SliceRailExtra } from "../rail/toolbar.js";
 import { useRecordSlicesToolbarItems } from "./index.js";
 import { keptName } from "../../platform/kept.js";
 
@@ -146,16 +153,18 @@ const headingCount = (dialog: HTMLElement, source: string) => dialog.querySelect
 const NOUNS = { lanes: "lanes", resources: "kilns" };
 
 /** The rail in one Toolbar, at its widest or its most folded form. */
-function Rail({ product, folded = false, persist, nouns = NOUNS, excludeFields, within: countWithin }: {
+function Rail({ product, folded = false, persist, nouns = NOUNS, excludeFields, within: countWithin, extras }: {
     product: Product; folded?: boolean; persist?: "session"; nouns?: Readonly<Record<string, string>> | null; excludeFields?: readonly string[];
-    within?: Readonly<Record<string, string>>;
+    within?: Readonly<Record<string, string>>; extras?: readonly SliceRailExtra[];
 }) {
     const items = useRecordSlicesToolbarItems(product, { ...(nouns === null ? {} : { nouns }), ...(persist === undefined ? {} : { persist }),
-        ...(excludeFields === undefined ? {} : { excludeFields }), ...(countWithin === undefined ? {} : { within: countWithin }) });
+        ...(excludeFields === undefined ? {} : { excludeFields }), ...(countWithin === undefined ? {} : { within: countWithin }),
+        ...(extras === undefined ? {} : { extras }) });
     return folded ? <>{items[0]!.forms.at(-1)}</> : <Toolbar items={items} />;
 }
 const show = (product: Product, props: {
     folded?: boolean; persist?: "session"; nouns?: Readonly<Record<string, string>> | null; excludeFields?: readonly string[]; within?: Readonly<Record<string, string>>;
+    extras?: readonly SliceRailExtra[];
 } = {}) => render(<ChakraProvider value={system}><Rail product={product} {...props} /></ChakraProvider>);
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); resetSlicePersistence(); window.sessionStorage.clear(); });
@@ -494,4 +503,151 @@ test("a folded summary chip names what is chosen once its popover closes, and ho
     act(() => { f.lanes.choose("area", ['"North"', '"South"']); });
     expect(folded().textContent).toBe("Area: North +1");
     expect(folded().title).toBe("Area: North, South");
+});
+
+// ── A host's chip in the rail (east-workspace#1844, A6-9, A6-11) ─────────
+
+/** What the host's chip was asked to do: opened (with the close it was handed, if any), or show all. */
+interface Pressed { opened: Array<(() => void) | undefined>; showAll: number }
+
+/**
+ * The Record's hidden columns as a host hands the rail them: its chip, `N hidden` and ×, its press opening the host's
+ * pane and its × showing every column; given a conflict out of sight, the chip's flag.
+ */
+function hiddenColumns(count: number, pressed: Pressed, conflicts = 0): SliceRailExtra {
+    const flag = conflicts === 0 ? undefined : { icon: faNotEqual, text: `${conflicts} conflict` };
+    return {
+        descriptor: { kind: "record:hidden", icon: faEyeSlash, label: `${count} hidden`, text: `${count} columns hidden`, active: false },
+        chip: (close) => <SliceFieldChip label={`${count} hidden`} active={false} flag={flag} removeLabel="Show all columns"
+            title={`${count} columns hidden, open the Columns pane`} data-record-hidden=""
+            onRemove={() => { pressed.showAll += 1; }} onClick={() => { pressed.opened.push(close); close?.(); }} />,
+    };
+}
+
+test("a host's chip rides in the rail after the presets, behind the rail's icon slot; it narrows nothing, so no head or Filters button counts it (A6-9)", async () => {
+    const f = fixture();
+    const pressed: Pressed = { opened: [], showAll: 0 };
+    show(f.product, { extras: [hiddenColumns(5, pressed, 1)] });
+    // Live, in mount order: the fields, the presets, then the chip, each behind its icon slot.
+    const live = [...document.querySelectorAll<HTMLElement>("[data-slice-rail] > *")];
+    expect(live.map(slot => slot.getAttribute("title"))).toEqual(["Area", "Kiln group", "Presets", "5 hidden"]);
+    const chip = live.at(-1)!.querySelector<HTMLElement>("[data-record-hidden]")!;
+    expect(live.at(-1)!.querySelector("svg")?.getAttribute("data-icon")).toBe("eye-slash");
+    // Its words and its flag: `5 hidden · ≠ 1 conflict`, the flag's mark the warn's (A6-13).
+    expect(chip.textContent).toBe("5 hidden·1 conflict");
+    expect(chip.querySelector("[data-chip-flag] svg")?.getAttribute("data-icon")).toBe("not-equal");
+    // Its body opens what the host says, live with no close to hand; its × shows them all.
+    const user = userEvent.setup();
+    await user.click(chip);
+    expect(pressed.opened).toEqual([undefined]);
+    await user.click(chip.querySelector<HTMLElement>("[data-chip-remove]")!);
+    expect([pressed.showAll, pressed.opened.length]).toEqual([1, 1]);
+    // Folded, the editor's head counts the rail's own choices: none.
+    cleanup();
+    show(f.product, { folded: true, extras: [hiddenColumns(5, pressed)] });
+    expect(activeCount(await openEditor())).toBe("0 active");
+});
+
+test("folded, the editor lists the chip as one line after the presets, its chip again, handed the editor's close (A6-11)", async () => {
+    const f = fixture();
+    const pressed: Pressed = { opened: [], showAll: 0 };
+    show(f.product, { folded: true, extras: [hiddenColumns(5, pressed)] });
+    // The trigger names it with the rest of what it folds.
+    expect(screen.getByRole("button", { name: /^Filters:/ }).getAttribute("aria-label")).toBe("Filters: Area · Kiln group · Presets · 5 columns hidden");
+    const dialog = await openEditor();
+    const order = [...dialog.querySelectorAll<HTMLElement>("[data-slice-section], [data-slice-line]")]
+        .map(el => el.dataset.sliceSection ?? `line:${el.dataset.sliceLine}`);
+    expect(order).toEqual(["field:lanes.area", "field:resources.group", "presets", "line:record:hidden"]);
+    const line = dialog.querySelector<HTMLElement>('[data-slice-line="record:hidden"]')!;
+    // A line, not a section: no disclosure of its own — the rail's icon, then the chip.
+    expect([line.querySelector("[aria-expanded]"), line.querySelector("svg")?.getAttribute("data-icon")]).toEqual([null, "eye-slash"]);
+    const user = userEvent.setup();
+    // The same ×: every column shown, the editor left open.
+    await user.click(line.querySelector<HTMLElement>("[data-chip-remove]")!);
+    expect(pressed.showAll).toBe(1);
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    // Its body is handed the editor's close: the host's pane opens with the editor out of its way.
+    await user.click(line.querySelector<HTMLElement>("[data-record-hidden]")!);
+    expect(pressed.opened).toHaveLength(1);
+    expect(pressed.opened[0]).toBeTypeOf("function");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+test("with no slice, the rail is the host's chips alone: no Clear all, no summary (A6-9)", async () => {
+    const pressed: Pressed = { opened: [], showAll: 0 };
+    const extras = [hiddenColumns(2, pressed)];
+    let made: ToolbarItem[] = [];
+    function Bare({ folded }: { folded: boolean }) {
+        made = useRecordSlicesToolbarItems(undefined, { extras });
+        return folded ? <>{made[0]!.forms.at(-1)}</> : <Toolbar items={made} />;
+    }
+    const shown = render(<ChakraProvider value={system}><Bare folded={false} /></ChakraProvider>);
+    expect(made.map(item => item.key)).toEqual(["record-slices"]);
+    expect(document.querySelector("[data-record-hidden]")!.textContent).toBe("2 hidden");
+    shown.rerender(<ChakraProvider value={system}><Bare folded /></ChakraProvider>);
+    const dialog = await openEditor();
+    expect([dialog.querySelector('[data-slice-line="record:hidden"]') !== null, within(dialog).queryByRole("button", { name: "Clear all" })]).toEqual([true, null]);
+    // No chip and no slice: nothing at all.
+    cleanup();
+    function None() { made = useRecordSlicesToolbarItems(undefined, {}); return null; }
+    render(<ChakraProvider value={system}><None /></ChakraProvider>);
+    expect(made).toEqual([]);
+});
+
+test("a phone's Filters view lists the chip as one 44px line, its chip again; its Filters button counts no set for it (A6-11)", async () => {
+    const f = fixture();
+    const pressed: Pressed = { opened: [], showAll: 0 };
+    const slot = document.createElement("div");
+    document.body.appendChild(slot);
+    function Phone() {
+        const items = useRecordSlicesToolbarItems(f.product, { nouns: NOUNS, extras: [hiddenColumns(5, pressed)] });
+        return <FrameOverlaySlot.Provider value={slot}>{items[0]!.phone!.form}</FrameOverlaySlot.Provider>;
+    }
+    render(<ChakraProvider value={system}><Phone /></ChakraProvider>);
+    const button = screen.getByRole("button", { name: /^Filters:/ });
+    expect(button.querySelector("[data-rail-set]")).toBeNull();
+    const user = userEvent.setup();
+    await user.click(button);
+    const view = slot.querySelector<HTMLElement>("[data-slice-filters-view]")!;
+    expect(view.querySelector("[data-filters-active]")!.textContent).toBe("none active");
+    const rows = [...view.querySelectorAll<HTMLElement>("[data-slice-section], [data-slice-line]")].map(el => el.dataset.sliceSection ?? `line:${el.dataset.sliceLine}`);
+    expect(rows).toEqual(["presets", "field:lanes.area", "field:resources.group", "line:record:hidden"]);
+    // Its body is handed the view's close: the view goes as the host's pane opens.
+    await user.click(view.querySelector<HTMLElement>('[data-slice-line="record:hidden"] [data-record-hidden]')!);
+    expect(pressed.opened[0]).toBeTypeOf("function");
+    await waitFor(() => expect(slot.querySelector("[data-slice-filters-view]")).toBeNull());
+    slot.remove();
+});
+
+test("the chips' words are the rail's version: a new count draws its forms again, the same chips the same items (#1398, CL9)", () => {
+    const f = fixture();
+    const pressed: Pressed = { opened: [], showAll: 0 };
+    const seen: ToolbarItem[][] = [];
+    function Probe({ extras, tick }: { extras: readonly SliceRailExtra[]; tick: number }): ReactNode {
+        seen.push(useRecordSlicesToolbarItems(f.product, { nouns: NOUNS, extras }));
+        return <span>{tick}</span>;
+    }
+    const five = [hiddenColumns(5, pressed)];
+    const shown = render(<ChakraProvider value={system}><Probe extras={five} tick={0} /></ChakraProvider>);
+    const first = seen.at(-1)!;
+    shown.rerender(<ChakraProvider value={system}><Probe extras={five} tick={1} /></ChakraProvider>);
+    expect(seen.at(-1)).toBe(first);
+    shown.rerender(<ChakraProvider value={system}><Probe extras={[hiddenColumns(4, pressed)]} tick={2} /></ChakraProvider>);
+    expect(seen.at(-1)![0]!.version).not.toEqual(first[0]!.version);
+});
+
+test("a host's chip drawn as its state stands: the host's × takes the chip out of the rail in the same render", async () => {
+    const f = fixture();
+    function Host() {
+        const [hidden, setHidden] = useState(3);
+        const extras = hidden === 0 ? [] : [{
+            descriptor: { kind: "record:hidden", icon: faEyeSlash, label: `${hidden} hidden`, text: `${hidden} columns hidden`, active: false },
+            chip: () => <SliceFieldChip label={`${hidden} hidden`} active={false} data-record-hidden="" onRemove={() => setHidden(0)} />,
+        } satisfies SliceRailExtra];
+        return <Rail product={f.product} extras={extras} />;
+    }
+    render(<ChakraProvider value={system}><Host /></ChakraProvider>);
+    await userEvent.setup().click(document.querySelector<HTMLElement>("[data-record-hidden] [data-chip-remove]")!);
+    expect(document.querySelector("[data-record-hidden]")).toBeNull();
+    expect([...document.querySelectorAll<HTMLElement>("[data-slice-rail] > *")].map(slot => slot.getAttribute("title"))).toEqual(["Area", "Kiln group", "Presets"]);
 });

@@ -9,13 +9,15 @@
  *
  * The sheet model (B§7 — Sheet Spec §5 row 15): blanks below the last real
  * row, exhaustion-aware on the paged arm; real row numbers; cell display, in
- * the viewer's language (#852) — a trace's series among it (east-workspace#1728).
+ * the viewer's language (#852) — a trace's series among it (east-workspace#1728);
+ * and a host's folds over the columns (east-workspace#1844, A7): one stand-in
+ * where a fold's first column stood, which holds no cell.
  */
 
 import { describe, test, expect } from "vitest";
 import { none, some, variant } from "@elaraai/east";
 import { formatters } from "@elaraai/east-ui-components";
-import { BAND_MIN_PX, buildBody, buildLensBody, drawnPx, indexColumns, itemPx, cellText, printLinkText, cellIsBlank, rawCellText, rowIsBlank, lastRealId, parseWidth, seriesText, stickyRows, withLine, withoutLines, withProposals, lineId, parseLineId, layoutLensRun, layoutRun, segmentOf, type ItemBox, type SheetGeometry, type SheetWindowFailure } from "./model.js";
+import { BAND_MIN_PX, buildBody, buildLensBody, drawnPx, foldColumns, foldKey, indexColumns, itemPx, cellText, printLinkText, cellIsBlank, rawCellText, rowIsBlank, lastRealId, parseWidth, seriesText, stickyRows, withLine, withoutLines, withProposals, lineId, parseLineId, layoutLensRun, layoutRun, segmentOf, type ItemBox, type SheetFold, type SheetGeometry, type SheetWindowFailure } from "./model.js";
 import { utcDate } from "./parse/date.js";
 import type { SheetCellValue, SheetRowValue, SheetSubRowValue } from "./values.js";
 
@@ -157,6 +159,55 @@ describe("cells", () => {
         expect(rawCellText(series)).toBe("12.0, 14.5, 1234.0, 13.0");
         expect([cellIsBlank(cell("Series", [])), cellIsBlank(series)]).toEqual([true, false]);
         expect(seriesText([], en)).toBe("");
+    });
+});
+
+describe("folded columns (east-workspace#1844, A7)", () => {
+    const text = (key: string) => ({
+        key, header: key, sub: none, width: none, kind: variant("text", null), dataType: null, payloadType: null, editable: true, fill: [], detailCell: none, from: none, mark: none,
+    });
+    const all = indexColumns([text("name"), text("bank"), text("channel"), text("gain"), text("notes")] as never);
+    const raw = (...keys: string[]) => keys.map((key) => all.byKey.get(key)!.raw);
+    const fold = (id: string, columns: string[]): SheetFold => ({ id, header: id.toUpperCase(), columns, width: 140, kind: `${columns.length} folded` });
+
+    test("one stand-in where the first of a fold's columns stood, none of the fold's columns, and every other column where it was", () => {
+        const folded = foldColumns(all.list.map((meta) => meta.raw), [fold("wiring", ["bank", "channel", "gain"])], all)!;
+        const drawn = indexColumns(folded.columns, folded.stands);
+        expect(drawn.list.map((meta) => meta.key)).toEqual(["name", foldKey("wiring"), "notes"]);
+        const stand = drawn.list[1]!;
+        // A column of the fold's width under its header, which nothing writes.
+        expect([stand.header, stand.width, stand.kind, stand.editable]).toEqual(["WIRING", 140, "stamped", false]);
+        expect(stand.fold).toMatchObject({ id: "wiring", kind: "3 folded" });
+        // What it stands for is the declared columns themselves, in the grid's order.
+        expect(stand.fold!.columns.map((meta) => meta.key)).toEqual(["bank", "channel", "gain"]);
+        expect(stand.fold!.columns.every((meta) => Object.is(meta, all.byKey.get(meta.key)))).toBe(true);
+        expect(drawn.list[0]!.fold).toBeUndefined();
+        expect(drawn.totalWidth).toBe(200 + 140 + 200);
+    });
+
+    test("a fold stands for the columns the grid would draw: one left out is behind none, and a fold none of whose columns is drawn makes no stand-in", () => {
+        const folded = foldColumns(raw("name", "channel", "gain", "notes"), [fold("wiring", ["bank", "channel", "gain"])], all)!;
+        expect(folded.columns.map((col) => col.key)).toEqual(["name", foldKey("wiring"), "notes"]);
+        expect(folded.stands.get(foldKey("wiring"))!.columns.map((meta) => meta.key)).toEqual(["channel", "gain"]);
+        expect(foldColumns(raw("name", "notes"), [fold("wiring", ["bank", "channel", "gain"])], all)).toBeUndefined();
+        expect(foldColumns(raw("name", "notes"), [], all)).toBeUndefined();
+        expect(foldColumns(raw("name", "notes"), undefined, all)).toBeUndefined();
+    });
+
+    test("two folds make two stand-ins, each where its first column stood; a column two folds name stands behind the first", () => {
+        const folded = foldColumns(all.list.map((meta) => meta.raw), [fold("a", ["bank", "channel"]), fold("b", ["channel", "gain", "notes"])], all)!;
+        expect(folded.columns.map((col) => col.key)).toEqual(["name", foldKey("a"), foldKey("b")]);
+        expect(folded.stands.get(foldKey("a"))!.columns.map((meta) => meta.key)).toEqual(["bank", "channel"]);
+        expect(folded.stands.get(foldKey("b"))!.columns.map((meta) => meta.key)).toEqual(["gain", "notes"]);
+    });
+
+    test("a fold of columns apart is one stand-in, where the first stood", () => {
+        const folded = foldColumns(all.list.map((meta) => meta.raw), [fold("ends", ["bank", "notes"])], all)!;
+        expect(folded.columns.map((col) => col.key)).toEqual(["name", foldKey("ends"), "channel", "gain"]);
+    });
+
+    test("a stand-in holds no cell: no row has one under its key, which reads blank", () => {
+        expect(cellIsBlank(row("a", { bank: cell("String", "B1") }).cells.get(foldKey("wiring")))).toBe(true);
     });
 });
 

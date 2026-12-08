@@ -68,6 +68,7 @@ import {
     SheetMarkCellsType,
     SHEET_TITLE_CELL,
     sheetLinesOf,
+    sheetRuleCell,
     type SheetLinesField,
     type SheetLineOf,
     type SheetEntryOf, SheetRowClickType, SheetRowClickTypeFor,
@@ -79,7 +80,7 @@ import { wrapProposer, wrapProvider } from "./wrap-bridge.js";
 import { buildKind, optionOf, ruleCellKey } from "./column-kind.js";
 import type { SheetColumn, SheetColumnSpec } from "./columns.js";
 import { RECORD_COLUMN_KINDS } from "./record-columns.js";
-import { dedupeMembers, groupMembers, type SheetRegisterValue } from "./registers.js";
+import { dedupeMembers, groupMembers, type SheetMemberUnitsType, type SheetRegisterValue } from "./registers.js";
 import type { SheetAnyOptions, SheetEntriesOptions, SheetGroupedOptions, SheetIndexedOptions, SheetOptions } from "./options.js";
 import { buildSheetEditing } from "./editing-bridge.js";
 import { unsettableFields } from "./fields.js";
@@ -677,6 +678,19 @@ function buildSheet(
     const markCells = (key: SubtypeExprOrValue<StringType>, marked: boolean): ExprType<OptionType<SheetMarkCellsType>> => (marked
         ? East.value(some({ words: East.str`$mark:${key}`, lock: East.str`$lock:${key}` }), OptionType(SheetMarkCellsType))
         : East.value(none, OptionType(SheetMarkCellsType)));
+    // A column from data's detail: where its `detail` is handed its member (east-workspace#1915), each wire column's own
+    // cell, read at the day beside its value; else the family's one cell, over the row.
+    const memberDetail = (key: ExprType<StringType>): ExprType<OptionType<StringType>> =>
+        East.value(some(East.str`$detail:${key}`), OptionType(StringType));
+    // The units a register's members carry (east-workspace#1844): each register's held once in the block the sheet is
+    // built in, where a column first prints them, for each of its members' columns to read its own by its key — a
+    // column that prints none of them, or a unit of its own, holding nothing.
+    const unitsHeld = new Map<string, ExprType<typeof SheetMemberUnitsType>>();
+    const heldUnits = (name: string, units: ExprType<typeof SheetMemberUnitsType>): ExprType<typeof SheetMemberUnitsType> => {
+        const held = unitsHeld.get(name) ?? (internal.hold !== undefined ? internal.hold(units) : units);
+        unitsHeld.set(name, held);
+        return held;
+    };
     const parts: ExprType<ArrayType<SheetColumnType>>[] = [];
     let fixed: ExprType<SheetColumnType>[] = [];
     for (const m of described) {
@@ -687,7 +701,8 @@ function buildSheet(
                 header:      m.config.header ?? m.key,
                 sub:         optionOf(m.config.sub, StringType),
                 width:       optionOf(m.config.width, StringType),
-                kind:        buildKind(m, bridge, driver, { metas, registers, groupCells: cellMetas }),
+                // A button column's press is held to the rows' key type, as the row click is (east-workspace#1915).
+                kind:        buildKind(m, bridge, driver, { metas, registers, groupCells: cellMetas, keyType: keyType ?? StringType }),
                 dataType:    toEastTypeValue(m.fieldType),
                 payloadType: toEastTypeValue(m.payloadType),
                 editable:    m.editable,
@@ -706,12 +721,12 @@ function buildSheet(
                     header:      member.header,
                     sub:         optionOf(m.config.sub, StringType),
                     width:       optionOf(m.config.width, StringType),
-                    kind:        buildKind(m, bridge, driver, undefined, East.value(key, StringType)),
+                    kind:        buildKind(m, bridge, driver, undefined, { key: East.value(key, StringType), field: member.name }),
                     dataType:    toEastTypeValue(member.valueType),
                     payloadType: toEastTypeValue(m.payloadType),
                     editable:    m.editable,
                     fill:        [],
-                    detailCell:  ruleCellKey(m, "detail"),
+                    detailCell:  data.detail !== undefined ? optionOf(sheetRuleCell("detail", key), StringType) : ruleCellKey(m, "detail"),
                     from:        some({ column: m.key, field: m.field, member: member.name, clears: member.clears }),
                     mark:        markCells(key, data.mark !== undefined),
                 }, SheetColumnType));
@@ -720,10 +735,12 @@ function buildSheet(
         }
         if (fixed.length > 0) parts.push(East.value(fixed, ArrayType(SheetColumnType)));
         fixed = [];
-        const members = registers[data.register]!.members;
+        const register = registers[data.register]!;
+        const members = register.members;
         const ordered = data.groups === undefined
             ? dedupeMembers(members)
             : groupMembers(members, registers[data.groups]!.members).flatMap((_$, group) => group.members);
+        const units = register.units;
         // The column's element type as TypeScript infers it expands the recursive type of a type, which the wire's names once.
         parts.push(ordered.map(($, member) => {
             const key = $.const(East.str`${m.key}:${member.key}`);
@@ -732,12 +749,12 @@ function buildSheet(
                 header:      member.label,
                 sub:         optionOf(m.config.sub, StringType),
                 width:       optionOf(m.config.width, StringType),
-                kind:        buildKind(m, bridge, driver, undefined, key),
+                kind:        buildKind(m, bridge, driver, undefined, { key, ...(units !== undefined ? { unit: () => heldUnits(data.register, units).tryGet(member.key) } : {}) }),
                 dataType:    toEastTypeValue(data.valueType),
                 payloadType: toEastTypeValue(m.payloadType),
                 editable:    m.editable,
                 fill:        [],
-                detailCell:  ruleCellKey(m, "detail"),
+                detailCell:  data.detail !== undefined ? memberDetail(key) : ruleCellKey(m, "detail"),
                 from:        some({ column: m.key, field: m.field, member: member.key, clears: data.clears }),
                 mark:        markCells(key, data.mark !== undefined),
             }, SheetColumnType);

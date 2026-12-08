@@ -54,8 +54,9 @@
  * on (`landings`) and the seam that joins their events into those rows
  * (`seam`, #1541), the event kinds' drop veto, the settings — where it opens,
  * whether its Autosave begins on, and whether its toolbar holds Search Records
- * (#1885) — the library's tabs, whether it has an inspector, and each source's
- * narrowed keys. The
+ * (#1885) — the library's tabs, whether it has an inspector, each source's
+ * narrowed keys, and the app's own items in its toolbar (`toolbarItems`, the
+ * option every builder takes, east-workspace#1844). The
  * `Plan` renderer in `@elaraai/e3-ui-components` draws it.
  *
  * @packageDocumentation
@@ -115,6 +116,7 @@ import type { PlanNestedChecked, PlanRowsNestedOf } from "./nested.js";
 import { PlanEventSeamType, PlanLandingType, createEventSeam, eventDrawsOf, landingUnder, landingsOnWire } from "./event-rows.js";
 import { PlanLibraryTabType, buildLibrary, type PlanLibraryTab } from "./library.js";
 import { VocabularyNounType, vocabularyNoun, vocabularyWord, type VocabularyNoun } from "../utils/vocabulary.js";
+import { ToolbarItemsType, toolbarItemsOf, type ToolbarItemDeclaration } from "../utils/toolbar-items.js";
 
 export {
     PlanEventDraftsType, PlanEventPlacedType, PlanEventReadsType, PlanEventSeamType, PlanEventShadeType, PlanEventShadingType, PlanLandingType,
@@ -238,6 +240,8 @@ export const PlanVocabularyType = StructType({
  *   app's record, drawn beside the canvas's own links (`plan.links`), made with the Connect tool and shown in the inspector
  * @property canConnect - The connect veto (#1541, U10): the link a Connect would draw to its refusal's message; `none`,
  *   every pair a link kind's ends take is drawn
+ * @property toolbarItems - The app's own items in its toolbar (east-workspace#1844), in the order given; none, the Plan's
+ *   own alone
  */
 export const PlanPayloadType = StructType({
     plan: PlanRootType,
@@ -253,6 +257,7 @@ export const PlanPayloadType = StructType({
     narrowed: DictType(StringType, RowSourceType(ArrayType(StringType))),
     linkKinds: ArrayType(PlanLinkKindType),
     canConnect: OptionType(PlanCanConnectType),
+    toolbarItems: ToolbarItemsType,
 });
 
 /** Type representing the `Plan` renderer's payload. */
@@ -467,6 +472,17 @@ export interface PlanProps<K extends PlanAxisKindLiteral = PlanAxisKindLiteral, 
      * `drafts` is refused as the page is evaluated, naming the record.
      */
     optimise?: OptimiseHandle;
+    /**
+     * Items of the app's own in the toolbar (east-workspace#1844), each declared with `Toolbar.button`,
+     * `Toolbar.segment` or `Toolbar.component` under a key of its own: the option every builder takes. A start item
+     * leads the row, before the Plan's own items; an end item stands after them, before the Elara eye and the history,
+     * which stays last; items at one end keep the order given. Each is drawn with the Plan's own parts and folds with
+     * them — a button to its icon, a segmented choice to a menu chip — after every step of the Plan's own, unless it
+     * gives a `rank`. Where the row still does not fit, the buttons and the choices gather in one More menu before the
+     * history, whose lines do what the controls do, and return to the row as it widens; a phone's row holds them in
+     * More. Left out, the toolbar is the Plan's own.
+     */
+    toolbarItems?: readonly ToolbarItemDeclaration[];
 }
 
 /** The props, erased — what the implementation reads. */
@@ -747,7 +763,8 @@ function checkedRowsRange(config: ExprType<RecordSliceConfigType>): ExprType<Nul
  *   `{ slice: Slice.bindRecords(…) }` — `Slice.bind`, a single `Slice.bindRecord`, the bare handle — or names a source
  *   nothing names, `data` beside its `rows` source, and a kind's own `slice` or `filter` (#1344); an axis stating no
  *   window beside a slice whose every source is the `rows` source, which holds none; a templates list written in the
- *   code or naming no source of the slice (#1340); and everything the canvas refuses ({@link createPlanRoot}). An axis
+ *   code or naming no source of the slice (#1340); `toolbarItems` that is no list of declared items, or two of them
+ *   under one key (east-workspace#1844); and everything the canvas refuses ({@link createPlanRoot}). An axis
  *   held in a variable, and links whose kinds are not known at build, are refused in the same words as the Plan is
  *   evaluated; so are a `range` on the `rows` source, which the dates on screen never narrow (#1344), and the series
  *   and summary indexes an event kind's source lists (#1039), which the Plan reads only then: one filed by another
@@ -758,8 +775,10 @@ function checkedRowsRange(config: ExprType<RecordSliceConfigType>): ExprType<Nul
  * @internal
  */
 export function createPlanPayload(props: PlanProps): ExprType<PlanPayloadType> {
-    const { events, rows, date, autosave, searchRecords, canDrop, canConnect, optimise, library, inspector, vocabulary, slice, record, onPatch, ready, links: linksProp, ...canvas } = props as PlanAnyProps;
+    const { events, rows, date, autosave, searchRecords, canDrop, canConnect, optimise, library, inspector, vocabulary, slice, record, onPatch, ready, links: linksProp, toolbarItems, ...canvas } = props as PlanAnyProps;
     const words = planVocabulary(vocabulary);
+    // The app's own items in the toolbar (east-workspace#1844): the option every builder takes, carried as given.
+    const appItems = toolbarItemsOf("Plan", toolbarItems);
     // The rows are the resources (#1541, U1): `resources` is refused by name, naming its replacement.
     if ("resources" in canvas) throw new Error(resourcesRefusal());
     // The save door (#1541, U4): `record`, with `onPatch` and `ready` props of their own. `editing` is refused by name.
@@ -950,16 +969,16 @@ export function createPlanPayload(props: PlanProps): ExprType<PlanPayloadType> {
             // A link joins two events: a Plan of no event kinds has no link kind, and no veto of one.
             return East.value({
                 plan, landings: onWire, events: [], seam: none, paged, optimise: optimiser, settings, library: tabs, inspector: inspected, vocabulary: words, narrowed,
-                linkKinds: [], canConnect: none,
+                linkKinds: [], canConnect: none, toolbarItems: appItems,
             } as never, PlanPayloadType);
         }
         // The payload is assembled in one function, so each kind is built once: the seam made inside it captures the very
         // array of event kinds the payload holds (#1192).
         const assemble = East.function(
             [PlanRootType, ArrayType(PlanEventKindType), OptionType(FuncBindingType), PlanSettingsType, ArrayType(PlanLibraryTabType), NarrowedType,
-                ArrayType(PlanLinkKindType)],
+                ArrayType(PlanLinkKindType), ToolbarItemsType],
             PlanPayloadType,
-            (_$, root, built, optimiseFn, chosen, listed, keys, linked) => East.value({
+            (_$, root, built, optimiseFn, chosen, listed, keys, linked, items) => East.value({
                 plan: root,
                 landings: onWire,
                 events: built,
@@ -974,6 +993,7 @@ export function createPlanPayload(props: PlanProps): ExprType<PlanPayloadType> {
                 narrowed: keys,
                 linkKinds: linked,
                 canConnect: connectVeto === undefined ? none : some(connectVeto),
+                toolbarItems: items,
             } as never, PlanPayloadType),
         );
         return assemble(
@@ -988,6 +1008,7 @@ export function createPlanPayload(props: PlanProps): ExprType<PlanPayloadType> {
             narrowed,
             // Each link kind, under its slot, in the order `links` lists them (#1541, U10).
             given.kinds.map(([slot, kind]) => kind.build(slot)),
+            appItems,
         );
     }) as ExprType<PlanPayloadType>;
 }

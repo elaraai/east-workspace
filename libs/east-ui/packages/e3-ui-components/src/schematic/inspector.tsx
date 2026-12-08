@@ -105,6 +105,11 @@
  * its control's place, shaped as its editor's value (#1398): never a value it
  * has not read, and the form its own height when the row lands.
  *
+ * While a view's head has scrolled wholly out of the pane's body, a compact
+ * bar at the body's top says what Details shows — its kind's name and its own
+ * name, how many are selected, or the drawing (east-ui-components'
+ * `PinnedBar`, 8 Dec 2026).
+ *
  * Issues (SC16) lists the drawing's issues (`issues.ts`), each a control that
  * selects what it names and flies to it, the field it names taking the
  * keyboard in its Details, as the toolbar's issue gone to puts it there: the
@@ -140,7 +145,7 @@ import { Fields, type FieldSpecValue } from "@elaraai/east-ui/internal";
 import {
     EastChakraComponent, FieldForm, getSomeorUndefined, useTrackedEvaluation, type BuilderFrameDock, type FieldOption, type Origin,
 } from "@elaraai/east-ui-components";
-import { PlaceholderShape, type PlaceholderKind } from "@elaraai/east-ui-components/internal";
+import { PinnedBar, PlaceholderShape, type PlaceholderKind } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../shared/bounds.js";
 import { FOCUS_HOME_PROPS, useFocusHome, viewSubject } from "../shared/focus-home.js";
 import { useFieldAsk } from "../shared/schedule/field-ask.js";
@@ -1148,11 +1153,14 @@ function SeveralView(props: ViewProps & { readonly entities: readonly (Schematic
     // Delete writes what is selected of the kinds that write: none, no Delete.
     const writes = !value.readOnly && entities.some((e) => kinds.find((k) => stringEqual(k.key, e.ref.kind))?.editable === true && e.sort !== "zone");
     const n = entities.length;
+    const summary = m.inspectorSeveral({ n, count: words.number(n) });
     return (
         <Box css={styles.root} data-schematic-inspector="several">
             <Box css={styles.head} {...FOCUS_HOME_PROPS}>
-                <Box css={styles.summary} data-inspector-several="">{m.inspectorSeveral({ n, count: words.number(n) })}</Box>
+                <Box css={styles.summary} data-inspector-several="">{summary}</Box>
             </Box>
+            {/* While the head has scrolled out of the pane's body, its bar says how many are selected. */}
+            <PinnedBar title={summary} />
             <Box css={styles.section}>
                 {[...byKind].map(([slot, count]) => (
                     <Box key={slot} css={styles.fact} data-inspector-count={slot}>
@@ -1163,7 +1171,7 @@ function SeveralView(props: ViewProps & { readonly entities: readonly (Schematic
             {writes && (
                 <Box css={styles.actions} data-inspector-actions="">
                     <Action action="delete" words={words} onClick={() => {
-                        remove(selection, m.inspectorStep({ edit: "delete", name: m.inspectorSeveral({ n, count: words.number(n) }) }));
+                        remove(selection, m.inspectorStep({ edit: "delete", name: summary }));
                     }} />
                 </Box>
             )}
@@ -1206,11 +1214,14 @@ function DrawingView({ styles, words, counts, records }: ViewProps) {
         (sort.count.kind === "uncounted" ? [] : [{ key: sort.key, count: sort.count, label: sort.label(sort.count.kind === "counted" ? sort.count.n : 2) }]));
     const notCounted = new Map<SchematicUncounted, string[]>();
     for (const sort of sorts) if (sort.count.kind === "uncounted") notCounted.set(sort.count.why, [...(notCounted.get(sort.count.why) ?? []), sort.noun]);
+    const eyebrow = m.inspectorDrawing();
     return (
         <Box css={styles.root} data-schematic-inspector="drawing">
             <Box css={styles.head} {...FOCUS_HOME_PROPS}>
-                <Box css={styles.eyebrow} data-inspector-what="">{m.inspectorDrawing()}</Box>
+                <Box css={styles.eyebrow} data-inspector-what="">{eyebrow}</Box>
             </Box>
+            {/* While the head has scrolled out of the pane's body, its bar names the drawing: the head's one line, its eyebrow. */}
+            <PinnedBar title={eyebrow} />
             <Box css={styles.stats} data-inspector-counts="">
                 {stats.map((stat) => (
                     <Box key={stat.key} css={styles.stat} data-count={stat.key} data-pending={stat.count.kind === "reading" ? "" : undefined}>

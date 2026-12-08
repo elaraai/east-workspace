@@ -12,7 +12,10 @@
  * or an empty series the column's words (T6); read only — a clear, typing and a
  * paste pass it by, saying so, and a phone's bottom editor opens nothing (T1);
  * its copy the series' numbers (T7); and Details drawing each trace's field
- * with the same Trace, read only (T8).
+ * with the same Trace, read only (T8). A week with no reading — a step that is
+ * no finite number — draws empty in its place (east-workspace#1915): no figure,
+ * no level, its hover saying it holds no value, and a copy leaving it an empty
+ * place.
  */
 
 import { describe, expect, test } from "vitest";
@@ -32,8 +35,8 @@ const cell = (c: HTMLElement, id: string, key: string) =>
     c.querySelector<HTMLElement>(`[data-record] [data-slot="row"][data-row-id="${id}"] [data-slot="cell"][data-key="${key}"]`)!;
 /** The traces an element holds: each the display part around a Trace. */
 const traces = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('[data-slot="display"]')];
-/** A Trace's steps, in order. */
-const steps = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("[data-level]")];
+/** A Trace's steps, in order: each with a value, and each with none. */
+const steps = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("[data-level], [data-empty]")];
 /** A Trace's step grid: the element its steps are laid out in. */
 const gridOf = (el: HTMLElement) => el.querySelector<HTMLElement>('[style*="grid-template-columns"]')!;
 /** Each step's level and, diverging, its side of the midpoint. */
@@ -167,6 +170,47 @@ describe("a Record's trace cells (east-workspace#1728)", () => {
         await press(cell(container, "M-04", "load"));
         expect(details(container).getAttribute("data-record-entry")).toBe("M-04");
         expect([traces(field(container, "history")).length, absent(field(container, "history"))]).toEqual([0, "no history"]);
+    });
+
+    test("a week with no reading draws an empty step in its place: no figure and no level, neither measured nor forecast, its hover saying it holds no value — and the weeks about it as they would stand without it (east-workspace#1915)", async () => {
+        const { container } = await h.mount(ex.recordTrace, { storageKey: "record-trace-no-value" });
+        // Drill 1's meter was out in W44, and no forecast was made for W51: twelve steps still, each under its own week.
+        const load = cell(container, "M-09", "load");
+        expect(gridOf(load).style.gridTemplateColumns).toBe("0px repeat(12, minmax(0, 1fr)) 0px");
+        expect(steps(load).map((s) => s.title)).toEqual([
+            "W41 · 16 · measured", "W42 · 18 · measured", "W43 · 16 · measured", "W44 · no value",
+            "W45 · 16 · measured", "W46 · 18 · measured", "W47 · 16 · measured", "W48 · 18 · measured",
+            "W49 · 16 · predicted", "W50 · 18 · predicted", "W51 · no value", "W52 · 18 · predicted",
+        ]);
+        // No figure on it — never "NaN" — no level for a scale to fill, no side of the midpoint, and no predicted look past the now-line.
+        const empty = steps(load).filter((s) => s.hasAttribute("data-empty"));
+        expect(empty.map((s) => [s.textContent, s.children.length, s.getAttribute("data-level"), s.getAttribute("data-side"), s.hasAttribute("data-predicted")]))
+            .toEqual([["", 0, null, null, false], ["", 0, null, null, false]]);
+        expect(load.textContent).not.toContain("NaN");
+        // The weeks with a reading stand as the same hours stand on a row with every week: 16 and 18 hours under the
+        // domain's middle, on its one scale — the two empty steps moved none of them.
+        expect(looks(load).filter(([level]) => level !== null)).toEqual(Array.from({ length: 10 }, () => ["0", "below"]));
+        expect(steps(load).map((s) => s.hasAttribute("data-predicted")))
+            .toEqual([false, false, false, false, false, false, false, false, true, true, false, true]);
+        // The cell says nothing of its own for it: the row has a series, so the column's absent words are not its.
+        expect([traces(load).length, absent(load), load.title]).toEqual([1, undefined, ""]);
+        // Details draws the same steps.
+        await press(load);
+        expect(details(container).getAttribute("data-record-entry")).toBe("M-09");
+        expect(steps(field(container, "load")).map((s) => s.title)).toEqual(steps(load).map((s) => s.title));
+        // Hours, which the planner lists only for the weeks with a load, has ten steps and none empty.
+        expect(steps(cell(container, "M-09", "weeks")).map((s) => s.hasAttribute("data-empty"))).toEqual(Array.from({ length: 10 }, () => false));
+    });
+
+    test("copy leaves a step with no value an empty place between its separators, the numbers about it in their own (east-workspace#1915)", async () => {
+        const { container } = await h.mount(ex.recordTrace, { storageKey: "record-trace-copy-no-value" });
+        await press(cell(container, "M-09", "load"));
+        const copied = new Map<string, string>();
+        await act(async () => {
+            fireEvent.copy(grid(container), { clipboardData: { setData: (kind: string, text: string) => copied.set(kind, text), getData: () => "" } });
+        });
+        expect(copied.get("text/plain")).toBe("16, 18, 16, , 16, 18, 16, 18, 16, 18, , 18");
+        expect(copied.get("text/plain")).not.toContain("NaN");
     });
 
     test("on a phone a press on a trace opens no bottom editor: it is read only (T1)", async () => {

@@ -9,7 +9,8 @@
  * (`harness.test-utils.tsx`, #1376) — a sheet given the pane: its two tabs,
  * Issues counted, and its rail; nothing selected — the counts, the last commit
  * and who made it, the hints; one row — its number and id, each field by its
- * column's kind, an edit one transaction through its cell, tinted and Pending;
+ * column's kind, a set's as tags (ruled 8 Dec 2026, over SB48), an edit one
+ * transaction through its cell, tinted and Pending;
  * a line — a field with no column read only by its hint, a link's cell with
  * Edit in sheet, and the copilot asked again; a band — its own fields, its
  * lines, its issue, Add line and Delete; several rows — a column set across
@@ -17,7 +18,8 @@
  * author's own Details for a complete row — the form while the row is missing a
  * field, and its update one step: a column's field through its cell, a
  * read-only column's left as it is, a field with no column on the draft; and a
- * head keeping its chip's row only where the sheet takes edits (#1584).
+ * head's marks on its band, which keeps their row at its own height, so a chip
+ * arriving moves nothing (#1584).
  */
 
 import { test, expect, vi } from "vitest";
@@ -289,13 +291,16 @@ test("one row: its number and id, each field by its column's kind; an edit is on
 });
 
 for (const [sheet, payload, writes] of [["a sheet that takes edits", jobsPayload, true], ["a read-only sheet", readOnlyPayload, false]] as const) {
-    test(`a row's head keeps its chip's row while there is none only where the sheet takes edits, so its first edit's chip moves nothing: ${sheet}${writes ? "" : " keeps none"} (#1584)`, async () => {
+    test(`a row's marks stand on its head's band, which keeps their row at its own height whatever they hold, so its first edit's chip moves nothing: ${sheet} (#1584)`, async () => {
         const { container } = await h.mountPayload(payload);
         await select(cell(container, 0, "task"));
         expect(showing(container)).toBe("row");
-        // Its marks, after its id: the row the recipe keeps a chip tall where they say the view writes.
-        const marks = panel(container).querySelector<HTMLElement>("[data-inspector-id] + *")!;
-        expect([marks.childElementCount, marks.hasAttribute("data-writes")]).toEqual([0, writes]);
+        // Its marks, on the band after its eyebrow (the band's height the recipe's: `PinnedBand`'s own test holds it).
+        const marks = () => panel(container).querySelector<HTMLElement>("[data-pinned-band] > [data-inspector-marks]")!;
+        expect(marks().childElementCount).toBe(0);
+        if (!writes) return;
+        await retype(container, "task", "Panel cutting, oak");
+        expect([...marks().children].map((el) => el.getAttribute("data-state"))).toEqual(["pending"]);
     });
 }
 
@@ -512,10 +517,11 @@ test("the author's inspector: a complete row shows it in place of the form; a ro
     await settle();
     expect(cell(container, 0, "task").hasAttribute("data-blank")).toBe(true);
     expect(fields().getAttribute("data-inspector-fields")).toBe("form");
-    // Every field by its column's kind — the stamped code read only — and the two no column shows by their types.
+    // Every field by its column's kind — the stamped code read only, the machines, a set the row writes, as tags (ruled
+    // 8 Dec 2026, over SB48's Edit in sheet) — and the two no column shows by their types.
     expect(editors(container)).toEqual([
         "task:text", "start:datetime", "qty:number", "setups:number", "site:reference", "status:reference",
-        "code:readonly", "level:select", "started:datetime", "machines:custom",
+        "code:readonly", "level:select", "started:datetime", "machines:tags",
     ]);
     // Complete again, the author's own returns.
     await retype(container, "task", "Cut the kitchen carcasses");

@@ -134,10 +134,14 @@ const cellAt = (c: HTMLElement, id: string, key: string) => cellOf(rows(c).find(
 /** What the Record draws of each member: their key, whether they are inducted, and whether the forklift is locked to them. */
 const look = (c: HTMLElement) => rows(c).map((row) => [row.getAttribute("data-row-id"), cellOf(row, "inducted")?.textContent, cellOf(row, "forklift")?.hasAttribute("data-locked")]);
 
-/** A press on a cell — the primary button — and what it leads to settled. */
+/** A cell's value: what a press steps (east-workspace#1915). */
+const valueOf = (cell: Element) => cell.querySelector<HTMLElement>("[data-step-value]")!;
+
+/** A press on a cell's value — the primary button — let go there, which steps it (east-workspace#1915), and what it leads to settled. */
 async function press(cell: Element) {
-    fireEvent.mouseDown(cell, { button: 0 });
-    fireEvent.click(cell);
+    fireEvent.mouseDown(valueOf(cell), { button: 0 });
+    fireEvent.mouseUp(valueOf(cell), { button: 0 });
+    fireEvent.click(valueOf(cell));
     await settle();
 }
 
@@ -170,10 +174,11 @@ test.each([
         container: c,
         reads: (request) => request.dataset === CREW && request.kind === "page",
         look: () => look(c),
-        // C. Patel, whom the Save did not hold: their original is the grid's own row of them.
+        // C. Patel, whom the Save did not hold: their original is the grid's own row of them. A press on their induction's
+        // chip, then its release there, which steps it (east-workspace#1915): each an act of its own.
         again: [
-            () => { fireEvent.mouseDown(cellAt(c, "10", "inducted"), { button: 0 }); },
-            () => { fireEvent.click(cellAt(c, "10", "inducted")); },
+            () => { fireEvent.mouseDown(valueOf(cellAt(c, "10", "inducted")), { button: 0 }); },
+            () => { fireEvent.mouseUp(valueOf(cellAt(c, "10", "inducted")), { button: 0 }); fireEvent.click(valueOf(cellAt(c, "10", "inducted"))); },
         ],
     });
     expect(look(c)).toEqual([["2", "no", true], ["9", "no", true], ["10", "no", true]]);

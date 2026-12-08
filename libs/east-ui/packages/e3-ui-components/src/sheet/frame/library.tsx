@@ -329,7 +329,8 @@ export function useSheetLibrary({ value, keys, hidden, onToggleColumn, words, fo
     const pin = narrow === undefined ? undefined : getSomeorUndefined(narrow.pin);
     const phoneColumns = useMemo(() => columns.list.map((col): PhoneColumn => {
         const off = hidden.has(col.key);
-        return { key: col.key, header: col.header, kind: m.columnKind({ kind: col.kind }), hidden: off, eye: m.columnEye({ hidden: off, last: !off && shown <= 1 }), last: !off && shown <= 1 };
+        const last = !off && shown <= 1;
+        return { role: "column", key: col.key, header: col.header, kind: m.columnKind({ kind: col.kind }), hidden: off, eye: m.columnEye({ hidden: off, last }), stays: last };
     }), [columns, hidden, shown, m]);
 
     // ── An author's tabs: their cards, a click selecting one (SB60) ─────

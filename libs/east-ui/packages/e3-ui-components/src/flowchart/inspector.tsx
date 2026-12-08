@@ -81,6 +81,11 @@
  * — leaves the focus on the heading of the view drawn in its place
  * (`../shared/focus-home.ts`), never on the page's body.
  *
+ * While a view's head has scrolled wholly out of the pane's body, a compact
+ * bar at the body's top says what the view shows — the head's eyebrow and its
+ * name, the eyebrow alone where the head has none, or how many states are
+ * selected (east-ui-components' `PinnedBar`, 8 Dec 2026).
+ *
  * Issues (R16) lists the Flowchart's issues (`issues.ts`), each a control that
  * selects what it names and brings it into view, the field it names taking
  * the keyboard in its Details, as the toolbar's issue gone to puts it there:
@@ -106,7 +111,7 @@ import { Fields, type FieldSpecValue } from "@elaraai/east-ui/internal";
 import {
     EastChakraComponent, FieldForm, fieldFormMessages, getSomeorUndefined, type BuilderFrameDock, type FieldFormWords, type FieldOption,
 } from "@elaraai/east-ui-components";
-import { FrameDrawer } from "@elaraai/east-ui-components/internal";
+import { FrameDrawer, PinnedBar } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../shared/bounds.js";
 import { FOCUS_HOME_PROPS, useFocusHome, viewSubject } from "../shared/focus-home.js";
 import { useFieldAsk } from "../shared/schedule/field-ask.js";
@@ -327,12 +332,14 @@ export function flowchartInspectorPane(props: FlowchartInspectorProps): BuilderF
 /**
  * A view's head: what it shows, its name under that, and its chips — their row kept while there is none where its view
  * takes edits (`writes`, #1584), so a draft's chip arriving moves nothing under it — its view's home, where the keyboard
- * lands as a control goes with the view.
+ * lands as a control goes with the view. After it, the compact bar at the top of the pane's body while the head has
+ * scrolled wholly out of it — what it shows and its name, or what it shows alone where it has none (`PinnedBar`) — so
+ * each view draws its head as a child of its own root, which the bar pins within.
  */
 function Head({ styles, what, name, chips, writes = false, words }: {
     styles: Styles; what: string; name: string | undefined; chips: readonly Chip[]; writes?: boolean; words: FlowchartWords;
 }) {
-    return (
+    const head = (
         <Box css={styles.head} {...FOCUS_HOME_PROPS}>
             <Box css={styles.eyebrow} data-inspector-what="">{what}</Box>
             {name !== undefined && <Box css={styles.name} data-inspector-name="">{name}</Box>}
@@ -343,6 +350,7 @@ function Head({ styles, what, name, chips, writes = false, words }: {
             </Box>
         </Box>
     );
+    return <>{head}<PinnedBar lead={name === undefined ? undefined : what} title={name ?? what} /></>;
 }
 
 /** One gesture's button: Duplicate, Delete. */
@@ -1063,6 +1071,8 @@ function SeveralView(props: ViewProps & { readonly picked: readonly string[] }) 
     const first = held[0];
     const shared = first !== undefined && held.every((lane) => lane !== undefined && stringEqual(lane, first)) ? first : undefined;
     const n = picked.length;
+    // How many: what the head says, and its bar while the head has scrolled out of the pane's body.
+    const summary = m.inspectorWhat({ what: "several", n, count: words.number(n), name: value.states.name.toLocaleLowerCase(words.locale) });
     const actions = !writes ? undefined : (
         <Action action="delete" words={words} onClick={() => {
             if (act("deleteStates", (holding) => deleteStates(holding, picked)) !== undefined) reveal(null);
@@ -1071,10 +1081,9 @@ function SeveralView(props: ViewProps & { readonly picked: readonly string[] }) 
     return (
         <Box css={styles.root} data-flowchart-inspector="several">
             <Box css={styles.head} {...FOCUS_HOME_PROPS}>
-                <Box css={styles.summary} data-inspector-several="">
-                    {m.inspectorWhat({ what: "several", n, count: words.number(n), name: value.states.name.toLocaleLowerCase(words.locale) })}
-                </Box>
+                <Box css={styles.summary} data-inspector-several="">{summary}</Box>
             </Box>
+            <PinnedBar title={summary} />
             {(lanes !== undefined || actions !== undefined) && (
                 <Edits styles={styles} available={writes && editing.available("states")} actions={actions}>
                     {lanes !== undefined && (
@@ -1104,11 +1113,14 @@ function FlowchartView({ styles, words, value, model, saves, editing }: ViewProp
         ...(value.decisions.type === "some" ? [{ key: "decisions", name: value.decisions.value.name, n: counts.decisions }] : []),
     ];
     const hints = editing.edits ? [1, 2, 3] as const : [1, 2] as const;
+    // The head's eyebrow, with no name under it: its bar's title while the head has scrolled out of the pane's body.
+    const what = m.inspectorWhat({ what: "flowchart" });
     return (
         <Box css={styles.root} data-flowchart-inspector="flowchart">
             <Box css={styles.head} {...FOCUS_HOME_PROPS}>
-                <Box css={styles.eyebrow} data-inspector-what="">{m.inspectorWhat({ what: "flowchart" })}</Box>
+                <Box css={styles.eyebrow} data-inspector-what="">{what}</Box>
             </Box>
+            <PinnedBar title={what} />
             <Box css={styles.stats} data-inspector-counts="">
                 {stats.map((stat) => (
                     <Box key={stat.key} css={styles.stat} data-count={stat.key}>

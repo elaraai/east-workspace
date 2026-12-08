@@ -367,6 +367,29 @@ describe("proposals", () => {
         expect(added[1]!.place).toEqual(some(variant("ordered", variant("after", added[0]!.id))));
         expect(ui.order().slice(5, 10)).toEqual(["handover", "signoff", added[0]!.id, added[1]!.id, "[p2]"]);
     });
+
+    test("the fill handle's square on the row the proposals stand under is whole: its foot falls on the first proposal, never on the band after them (east-workspace#1915)", async () => {
+        vi.useFakeTimers();
+        const ui = mount(withSpy(buildLoose({ proposer: true })).value);
+        const settle = () => act(async () => { for (let i = 0; i < 6; i++) await vi.advanceTimersByTimeAsync(100); });
+        const proposals = () => [...ui.container.querySelectorAll('[data-slot="row"][data-proposed]')] as HTMLElement[];
+        const task = () => ui.loose("signoff")!.querySelector('[data-key="task"]')!;
+        // Under the sign-off a band follows: the two proposals stand under it.
+        fireEvent.mouseDown(task(), { button: 0 });
+        ui.key("H");
+        ui.type("Handle returns");
+        ui.editorKey("Enter");
+        await settle();
+        expect(proposals()).toHaveLength(2);
+        // The ring back on the sign-off: the square on its corner, and the part of it past the row on the first proposal.
+        fireEvent.mouseDown(task(), { button: 0 });
+        fireEvent.mouseUp(window);
+        await settle();
+        expect(proposals()).toHaveLength(2);
+        expect(ui.loose("signoff")!.querySelector('[data-slot="fillHandle"]:not([data-spill])'), "the square on the ring's corner").not.toBeNull();
+        const feet = [...ui.container.querySelectorAll('[data-slot="fillHandle"][data-spill]')];
+        expect(feet.map((foot) => foot.closest('[data-slot="row"]')?.getAttribute("data-proposal"))).toEqual(["0"]);
+    });
 });
 
 describe("Save", () => {

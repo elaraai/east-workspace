@@ -109,7 +109,9 @@ describe("the Record's key hints (east-workspace#1743)", () => {
         try {
             const { container } = await h.mount(exRecord.recordBasic, { storageKey: "key-hints-record-coarse" });
             const forklift = container.querySelector<HTMLElement>('[data-record] [data-slot="row"] [data-slot="cell"][data-key="forklift"]')!;
+            // A finger's press on the cell, let go there: in a phone's frame the whole cell is its value, and steps (east-workspace#1915).
             fireEvent.mouseDown(forklift, { button: 0 });
+            fireEvent.mouseUp(forklift, { button: 0 });
             fireEvent.click(forklift);
             await settle();
             const strip = await waitFor(() => {

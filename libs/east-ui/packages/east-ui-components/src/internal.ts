@@ -49,8 +49,9 @@ export {
     INTENT_DWELL_MS, VIRTUALIZE_UNBOUNDED_AT, VirtualRows, devicePixels, type RowRuns, type RowsViewport, type StickySection,
 } from "./collections/virtual-rows.js";
 // What scrolls a frame's rows, for a row taller than the view — an unloaded run — to draw what of it is in view, and
-// which row shows at the top of the view, for the row that says something once there (#1398).
-export { useRowsScroll, useRowsTop, type RowsScroll } from "./collections/rows-scroll.js";
+// which row shows at the top of the view, for the row that says something once there (#1398); and where the frame placed
+// the row being drawn, which places the dashes of a grid's fill extent on one rhythm down its rows (east-workspace#1915).
+export { useRowTop, useRowsScroll, useRowsTop, type RowsScroll } from "./collections/rows-scroll.js";
 export { snapshotOf, windowedSourceOf, type WindowedSourceValue } from "./collections/windowed-source.js";
 export {
     createLedger, documentHeight, elementAtOffset, elementsIn, isObserved, isRated, observeWindow, offsetOfElement,
@@ -88,6 +89,9 @@ export { changeCount } from "./editing/change-count.js";
 // What a host compares an entry's draft with, a row moved under another key compared with the row it was (east-workspace#1709):
 // never a new row, which a discard would drop while its removal under the key it left stood.
 export { baselineOf } from "./editing/baseline.js";
+// An entry's three-way merge, for a host that reads what a conflict's other side would leave of a draft: the Sheet's
+// cells from data a conflict changes (east-workspace#1915).
+export { EntryMerger } from "./editing/merge.js";
 export { EditingScope } from "./editing/scope.js";
 export {
     CLEAN_DRAFT, boundedReadiness, conflictMarks, kindOfIssue, normalizeDraft, presentDraft, raiseIssue, wholeEntryReadiness, type ConflictMarks,
@@ -97,6 +101,9 @@ export { DRAFT_ISSUE_TEXT, SESSION_TEXT, type EditHistoryWord } from "./editing/
 // What a session is bound to from a collection's editing declaration, as every renderer binds one: its Save and that
 // Save's draft form among it (#1620).
 export { bindingOf } from "./editing/kept.js";
+// A value a host keeps beside a session's drafts through a reload, gone with them: the Sheet's day of each of its drafts,
+// where its host picks the day its cells are read at (east-workspace#1844).
+export { keptBesideDrafts } from "./editing/keep.js";
 // How many times in a row a session sends a refused Save again itself: what a builder's run hands its draft over again by,
 // after a call the source refused for the same reason (east-workspace#1622, rule 12).
 export { RESENDS as SAVE_RESENDS } from "./editing/session.js";
@@ -118,14 +125,31 @@ export { SliceDensityContext } from "./slice/density.js";
 export { railAffordanceKinds } from "./slice/rail-kinds.js";
 export { HOST_RANK, useSliceToolbarItems } from "./slice/rail/index.js";
 // The rail's shared visual layer over the rail engine (#1673), for a rail whose filters are its host's own — a Studio
-// page's jq filters: the toolbar items a model's affordances fold into, and the row of filter chips they are drawn as.
-export { useSliceRailItems, type SliceRailDescriptor, type SliceRailModel } from "./slice/rail/toolbar.js";
+// page's jq filters: the toolbar items a model's affordances fold into, and the row of filter chips they are drawn as;
+// and a host's chip that rides in a record rail after its fields, folding with them: the Record's hidden columns
+// (east-workspace#1844, A6-9).
+export { useSliceRailItems, type SliceRailDescriptor, type SliceRailExtra, type SliceRailModel } from "./slice/rail/toolbar.js";
+// The app's own items in a builder's toolbar (east-workspace#1844): each the toolbar's own item, the one More menu they
+// gather in where the row cannot hold them, and where a builder places them among its own — after its title, and before
+// the Elara eye and the history.
+export {
+    APP_MORE_RANK, appToolbarItems, placeAppItems, useToolbarWithApp,
+    type AppItemChoice, type AppItemMenu, type AppItemPress, type AppToolbarItem, type AppToolbarItems,
+} from "./toolbar/app-items.js";
+// The toolbar's More, which the app's items gather in, and which a host folds controls of its own into past the first:
+// the Record's cases on its ticked rows (east-workspace#1915, B5-12). A press is handed More's button, which what it opens
+// hangs from.
+export {
+    ToolbarMore, type ToolbarMoreAttributes, type ToolbarMoreChoice, type ToolbarMoreLine, type ToolbarMorePress, type ToolbarMoreProps,
+} from "./toolbar/more.js";
+export { toolbarMessages, type ToolbarMessages } from "./toolbar/messages.js";
 export { SliceFilterChips, type SliceFilterChip, type SliceFilterChipsProps } from "./slice/filter/chips.js";
 export { useSliceDensity } from "./slice/density.js";
 export { SliceRangeContent } from "./slice/range/index.js";
-// The rail's field chip, for a result a host shows as one: a Find fix's, which its × clears (#1342); and its
-// choice chips and quiet reset, for choices a host offers as the rail does: a Sheet's views, folded with its key search (#1345).
-export { SliceChoiceGroup, SliceClearButton, SliceFieldChip, type SliceChoice } from "./slice/choice.js";
+// The rail's field chip, for a result a host shows as one: a Find fix's, which its × clears (#1342), and the Record's
+// hidden columns, its flag what they hold (east-workspace#1844); and its choice chips and quiet reset, for choices a host
+// offers as the rail does: a Sheet's views, folded with its key search (#1345).
+export { SliceChoiceGroup, SliceClearButton, SliceFieldChip, type SliceChipFlag, type SliceChoice } from "./slice/choice.js";
 export { RecordSliceFieldEditor, RecordSliceSummary, RecordSlicesSummary, recordSliceNoun, useRecordSliceToolbarItems, useRecordSlicesToolbarItems } from "./slice/record/index.js";
 // How the rail words a source's choice — `Status: Ready` — for a host that names choices as the rail's `Replaces …` does:
 // the Sheet's line for a row its narrowing hides, naming the filters that hide it; and the choice alone — `Standard,
@@ -179,6 +203,9 @@ export { coarseHitArea } from "./style/hit-area.js";
 export { frameBounds } from "./overlays/popover/frame-bounds.js";
 // The Plan's slot recipe: in the theme with every recipe, and its geometry measured against it.
 export { planSlotRecipe } from "./theme/slot-recipes/plan.js";
+// How wide the Record draws a folded column group's stand-in, as its recipe draws it (east-workspace#1844, A7); and the
+// least width its columns that scroll keep beside the ones it holds at its ends (east-workspace#1915).
+export { FOLD_WIDTH, HELD_MIN_SCROLL } from "./theme/slot-recipes/record.js";
 // A slot recipe's styles made once for the theme and its variants: what a part drawn often reads (#1398, CL9); and a
 // slot's styles as their class, made once for the theme: what a part drawn a thousand times at once draws plain elements by.
 export { useSlotClass, useSlotStyles, type SlotStyle, type SlotStyles, type SlotVariants } from "./theme/slot-styles.js";
@@ -192,12 +219,18 @@ export { EastChakraMeter, type MeterValue } from "./display/meter/index.js";
 
 // The Chooser: a searchable, sectioned single-choice list with reasons (#1322).
 export { Chooser, type ChooserOption, type ChooserOptionState, type ChooserProps, type ChooserSection } from "./pick/chooser/index.js";
+// The Pick panel's search band and empty line, for a list drawn as a Pick panel's: the Record's Columns pane
+// (east-workspace#1844, A6-7).
+export { PickEmpty, PickSearch, type PickSearchProps, type PickSurface } from "./pick/panel/search.js";
 
 // The foot of rows that page — the design system's footer band: its range line and its page buttons — for a host that
 // pages rows of its own: a Studio visual's records, list, summary and pivot (#1667); and where a page stands among its
 // rows, which its range line says.
 export { PageButtons, PageFoot, PageRange, type PageButtonsProps, type PageFootProps } from "./collections/pagination/page-foot.js";
 export { pagePlace, type PagePlace } from "./collections/page-place.js";
+// The foot under a list in a builder's pane — what the list hides and its Show all, a host's notes — for a list drawn
+// outside the Library: the Schematic's Index's notes, and the Record's Columns pane (east-workspace#1844, A6-9).
+export { PaneFoot, PaneFootHidden, PaneFootNote, type PaneFootAttributes, type PaneFootHiddenProps } from "./collections/shared/pane-foot.js";
 
 // A Deck's cards by group — its heads, its cards painted by status, as a grid or a list — and how a card's status is drawn,
 // for a host that reads its cards elsewhere: a Studio visual's deck (#1879).
@@ -247,9 +280,20 @@ export { FOOTER_UNFIT, fitFooter, type FooterFit, type FooterFitInput, type Load
 // Whether a pane's body is drawn in a phone's drawer: a builder's inspector draws its phone form there (SH12).
 export { FrameDrawer } from "./layout/builder-frame/drawer-context.js";
 // The pane a part of a builder is drawn in, and the tab of it, as the part opens them: a form an issue gone to asks a
-// field of (#1585); and the pane as the part closes it: a phone's list that sends the viewer to main.
+// field of (#1585); and the pane as the part closes it: a phone's list that sends the viewer to main — or, taken to the
+// frame's whole body, steps it back to its width: Details' Edit in sheet (a hand test, 8 Dec 2026).
 export { FramePane, type FramePaneHandle } from "./layout/builder-frame/pane-context.js";
 export { DockTab, type DockTabOpen } from "./layout/dock/tab-context.js";
+export { DockWhole, type DockWholeStep } from "./layout/dock/whole-context.js";
+// Whether the frame's main is covered by a pane taken to the whole body, inert and seen by no one: a part of main that
+// reads its own width keeps to what it read while seen — the Record's held columns.
+export { FrameMainCovered } from "./layout/builder-frame/main-covered.js";
+// A head's band that pins at the top of its scroll body while its place has scrolled out, as a compact bar — Details'
+// eyebrow, marks and steps (the designer's Details steps card, 8 Dec 2026); the same bar for a head that keeps its own
+// look, pinned while the head has scrolled out — every builder's inspector's; and one line of words cut at a whole word
+// with `…`, which their leads and their titles are drawn as.
+export { PinnedBand, PinnedBar, type PinnedBandProps, type PinnedBarProps } from "./layout/pinned-band/index.js";
+export { WordsLine, wordsCut, type WordsLineProps } from "./typography/words-line/index.js";
 // What a menu or a Select's list draws in: floating, or a view over the builder in a phone's frame (ruled 4 Nov 2026).
 export { FrameMenuLayer, FramePhoneLayer, FrameSelectLayer, type FrameMenuLayerProps, type FrameSelectLayerProps } from "./layout/builder-frame/frame-layer.js";
 // Whether a portaled layer is open over the frame, or a control in it takes Esc itself (#1817).

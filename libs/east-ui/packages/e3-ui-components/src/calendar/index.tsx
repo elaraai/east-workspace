@@ -32,6 +32,11 @@
  * line. Every key it acts on goes no further than the Calendar: `[` and `]`
  * step its period from anywhere in the frame.
  *
+ * Its toolbar takes the app's own items (`toolbarItems`, east-workspace#1844)
+ * among its own — a start item leading the row, which has no title, an end
+ * item before the Elara eye and the history — drawn and folded by the
+ * builders' shared part (`../shared/toolbar-items.tsx`).
+ *
  * The timeline shows the period chosen and scrolls only within it (ruled 9 Nov
  * 2026), as the Roster's grid does: Day a day, Week a week, Month a month
  * (`timeline.ts`). Its period moves only by Previous and Next, Today, a date
@@ -107,6 +112,7 @@ import { scheduleOverlaps } from "../shared/schedule/overlaps.js";
 import { refusalText, scheduleRefusals } from "../shared/schedule/refusals.js";
 import { kindSingular, lowerWord } from "../shared/schedule/words.js";
 import { sourcePart } from "../shared/schedule/visibility.js";
+import { useAppToolbar } from "../shared/toolbar-items.js";
 import { useNow } from "../shared/time/now-line.js";
 import { calendarCommands } from "./actions.js";
 import { BacklogServed, CalendarBacklogPages, type BacklogPageCount } from "./backlog-pages.js";
@@ -714,6 +720,9 @@ function CalendarFrame(props: HostProps) {
         onToday, search, optimise: parts.toolbarItem, locked,
         styles, words, commands, onAction, overlaps, overlapsShown, select: refs => { select(refs); setReveal(refs[0]); }, paged: value.events.some(kind => kind.entries.type === "some"),
         warnings: breaches.warnings, askField });
+    // The app's own items in their places (east-workspace#1844): a start item leads the row, which has no title, and an
+    // end item stands before the eye and the history. The Calendar's own items themselves while the app gives none.
+    const row = useAppToolbar(toolbar, value.toolbarItems, `${storageKey}.frame`);
     // No drag source or target while a run is out (R2).
     const drag = useCalendarDrag({ value, key: storageKey, commands: locked ? undefined : gestures, narrow, items, backlog, served: backlogPages, selection: selectedItems, templates: templates.shown,
         activeTemplate, onError: setError });
@@ -811,7 +820,7 @@ function CalendarFrame(props: HostProps) {
         <LoadingReveal waiting={line?.kind === "loading"}>
         <CalendarChooserContext.Provider value={chooser}>
         <BuilderFrame storageKey={`${storageKey}.frame`} label="Calendar" loading={(!data.ready && data.loading && data.error === undefined) || cold} loadingPitch={pitch}
-            busy={reading || resourcesBusy || pages?.reading === true || cellsReading} liveFooter phonePanel toolbar={toolbar} start={start} end={end} panesRef={panes}
+            busy={reading || resourcesBusy || pages?.reading === true || cellsReading} liveFooter phonePanel toolbar={row} start={start} end={end} panesRef={panes}
             onKeyDown={event => {
                 // The keys, never while typing; each the Calendar acts on goes no further than the Calendar (#1398), so a
                 // shortcut of the page around it on the same key — the showcase's `[`, which folds its sidebar — never hears
