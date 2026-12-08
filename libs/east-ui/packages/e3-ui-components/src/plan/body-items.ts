@@ -96,6 +96,12 @@ export interface PlanBand {
     /** The block the band belongs to (#823). */
     block: number;
     at: "head" | "tail";
+    /** Optional tree lane key (`Plan.series.tree`) disambiguating per-parent mid-tree bands. */
+    lane?: string | undefined;
+    /** Optional tree depth of the rows this mid-tree band stands for (keeps open ancestors at `< depth` open in `groupEndsOf`). */
+    depth?: number | undefined;
+    /** Optional parent row key of a mid-tree band (hidden when its parent row is hidden or collapsed). */
+    parentKey?: RowKey | undefined;
     /** First source element the band covers. */
     from: number;
     /** Last source element the band covers (inclusive). */
@@ -120,6 +126,12 @@ export interface PlanBand {
 export interface PlanWindowFailure {
     /** The block the band stands in (#823). */
     block: number;
+    /** Optional tree lane key (`Plan.series.tree`) disambiguating per-parent failures. */
+    lane?: string | undefined;
+    /** Optional tree depth of the rows this mid-tree failure stands for. */
+    depth?: number | undefined;
+    /** Optional parent row key of a mid-tree failure. */
+    parentKey?: RowKey | undefined;
     /** The window index. */
     w: number;
     /** First source element the window covers. */
@@ -165,8 +177,12 @@ export function bodyItemKey(item: PlanBodyItem): string {
         case "row": return rowItemKey(item.row.row.key);
         case "focus": return focusBandKey(item.band.role);
         case "lanes": return `n:${item.lanes.above}`;
-        case "band": return `b:${item.band.block}:${item.band.at}`;
-        case "failed": return `f:${item.failure.block}:${item.failure.w}`;
+        case "band": return item.band.lane !== undefined
+            ? `b:${item.band.block}:${item.band.lane}:${item.band.at}`
+            : `b:${item.band.block}:${item.band.at}`;
+        case "failed": return item.failure.lane !== undefined
+            ? `f:${item.failure.block}:${item.failure.lane}:${item.failure.w}`
+            : `f:${item.failure.block}:${item.failure.w}`;
     }
 }
 

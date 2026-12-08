@@ -85,6 +85,8 @@ interface BenchPage {
     screenshot(opts: { path: string }): Promise<void>;
     readonly mouse: {
         move(x: number, y: number): Promise<void>;
+        down(): Promise<void>;
+        up(): Promise<void>;
         wheel(dx: number, dy: number): Promise<void>;
     };
 }
@@ -290,7 +292,7 @@ async function run(): Promise<void> {
             await page.waitForTimeout(1_500);
             const quiet = await gwPost<GatewaySnapshot>(gatewayUrl, "/__bench/snapshot");
 
-            const stuckLoading = await page.evaluate(() => document.querySelectorAll('[aria-busy="true"]').length);
+            const stuckLoading = await page.evaluate(() => document.querySelectorAll('[aria-busy="true"], [data-plan-failed]').length);
             const stats = await page.evaluate(() => {
                 const b = (window as unknown as { __planBench: BenchWindowTelemetry }).__planBench;
                 const tbt = b.longTasks.reduce((s, e) => s + Math.max(0, e.duration - 50), 0);
@@ -467,6 +469,53 @@ async function run(): Promise<void> {
             await page.mouse.wheel(0, -800);
             await waitIdle(page);
             return { tFirstRowMs, tStripsMs };
+        });
+
+        // 9. Standing deep-tree scroll at Resource level with wide (2-year) brush + mid/tail thumb jumps
+        await runJourney("standing_tree_scroll", Math.min(2, trials), standardGw, async (page, helpers) => {
+            await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+            await page.waitForSelector("[data-plan-bucket]", { timeout: 30_000 });
+            await waitIdle(page);
+            // Widen the horizon brush to ~2 years if a brush handle exists, else switch to MONTH resolution.
+            const loRect = await page.evaluate(() => {
+                const el = document.querySelector<HTMLElement>('[data-brush-handle="lo"]');
+                if (el === null) return null;
+                const r = el.getBoundingClientRect();
+                return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+            });
+            if (loRect !== null) {
+                await page.mouse.move(loRect.x, loRect.y);
+                await page.mouse.down();
+                for (let step = 1; step <= 6; step++) {
+                    await page.mouse.move(loRect.x - (300 * step) / 6, loRect.y);
+                    await page.waitForTimeout(20);
+                }
+                await page.mouse.up();
+                await waitIdle(page);
+            }
+            // Open 3 standing levels (Roots -> Groups -> Sets -> Resources).
+            for (let lvl = 0; lvl < 3; lvl++) {
+                const clicked = await page.evaluate(() => {
+                    const btn = document.querySelector<HTMLElement>('button[aria-label="Open a level"]');
+                    if (btn === null) return false;
+                    btn.click();
+                    return true;
+                });
+                if (!clicked) break;
+                await waitIdle(page);
+            }
+            await helpers.startMeasure();
+            await page.mouse.move(720, 450);
+            for (let i = 0; i < 20; i++) {
+                await page.mouse.wheel(0, 320);
+                await page.waitForTimeout(60);
+            }
+            await waitIdle(page);
+            for (const frac of [0.5, 0.9, 0.0]) {
+                await scrollPlanToFraction(page, frac);
+                await waitIdle(page);
+            }
+            return { tFirstRowMs: 0, tStripsMs: 0 };
         });
     } finally {
         await browser.close();

@@ -166,6 +166,14 @@ import {
 } from "./factories.js";
 import { keyText } from "../schedule/window.js";
 import { PlanFoldsType, PlanRefillType, PlanWalkType } from "./nested-read.js";
+import {
+    PLAN_TREE_LANE_PAGE_SIZE,
+    REWRITE_NODE_ROWS,
+    type PlanTreeFacetConfig,
+    type PlanTreeHierarchyLevelConfig,
+    type PlanTreeLandingChildConfig,
+    type PlanTreeSpecMeta,
+} from "./tree-read.js";
 
 // ============================================================================
 // The series type — a constructor, instantiated per row type
@@ -186,7 +194,7 @@ export type PlanCarriedType = typeof PlanCarriedType;
 /** The arms a series value takes — its kind, which the series library shows. */
 export type PlanSeriesArm =
     | "span" | "buckets" | "chart" | "heat" | "table" | "cards" | "events"
-    | "group" | "section" | "views" | "rows" | "resources" | "kinds";
+    | "group" | "section" | "views" | "rows" | "resources" | "kinds" | "tree";
 
 /**
  * The Plan series type CONSTRUCTOR — given the entry type (and the entries'
@@ -228,7 +236,7 @@ const seriesShape = (r: EastType, k: EastType = StringType) => {
     });
     return VariantType({
         span: arm, buckets: arm, chart: arm, heat: arm, table: arm, cards: arm, events: arm,
-        group: arm, section: arm, views: arm, rows: arm, resources: arm, kinds: arm,
+        group: arm, section: arm, views: arm, rows: arm, resources: arm, kinds: arm, tree: arm,
     });
 };
 
@@ -445,11 +453,12 @@ export type PlanChildrenInput<R extends EastType> =
     | PlanChildren<R, string, unknown, unknown>
     | readonly PlanChildren<R, string, unknown, unknown>[];
 
-/** A step-down as the build machinery reads it: a field of the entry, or (the event kinds', #1194) an accessor computing the collection. */
+/** A step-down as the build machinery reads it: a field of the entry, a computed collection, or a flat tree marker (`Plan.children.tree()`). */
 interface AnyStepDown {
     readonly [PLAN_CHILDREN]: true;
     readonly field?: string;
     readonly of?: (row: ExprType<EastType>, key: ExprType<EastType>) => Expr;
+    readonly tree?: true;
     readonly series: readonly PlanSeriesValue<PlanAxisKindLiteral>[];
 }
 
@@ -519,8 +528,30 @@ export function createChildrenOf<R extends EastType, KT extends EastType = Strin
     return { [PLAN_CHILDREN]: true, of, series } as unknown as PlanChildren<R, never, unknown, unknown>;
 }
 
+/**
+ * Declares that a container series inside {@link Plan.series.tree} (`Plan.series.group`,
+ * `Plan.series.resources`, or a `Plan.series.kinds` case) receives its children lazily from
+ * sibling rows in the enclosing parent-keyed flat-node tree rather than from a nested `Dict`
+ * field on the entry.
+ *
+ * @remarks
+ * Refused anywhere outside {@link Plan.series.tree}. Cannot be combined with inline `Plan.children`
+ * step-downs or client-side `summaryAggregate` / `aggregate` / `rollup`.
+ *
+ * @typeParam R - The node entry type (inferred from the enclosing series)
+ * @returns A tree-children marker accepted by `children`
+ */
+export function createChildrenTree<R extends EastType = EastType>(): PlanChildren<R, never, unknown, unknown> {
+    return { [PLAN_CHILDREN]: true, tree: true, series: [] } as unknown as PlanChildren<R, never, unknown, unknown>;
+}
+
 function isStepDown(x: unknown): x is AnyStepDown {
     return typeof x === "object" && x !== null && (x as { [PLAN_CHILDREN]?: unknown })[PLAN_CHILDREN] === true;
+}
+
+function isTreeChildrenInput(children: unknown): boolean {
+    if (isStepDown(children) && children.tree === true) return true;
+    return Array.isArray(children) && children.some((step) => isStepDown(step) && step.tree === true);
 }
 
 // ============================================================================
@@ -1532,6 +1563,10 @@ interface PlanSeriesSpec {
     readonly nested: readonly PlanSeriesSpec[];
     /** Whether the series declares `children`. */
     readonly nests: boolean;
+    /** Whether the series uses `Plan.children.tree()` (flat parent-keyed children inside `Plan.series.tree`). */
+    readonly treeChildren?: boolean;
+    /** Metadata for a `Plan.series.tree` spec (`root.ts` builds `PlanTreeSeamType` from this). */
+    readonly treeMeta?: PlanTreeSpecMeta;
     /** Whether a data series was given no `label`: allowed only beneath a resource, its rows named by its title (#1541). */
     readonly unlabelled?: boolean;
     /**
@@ -2795,6 +2830,21 @@ function useField(rowType: EastType, use: PlanValuesUseSpec, makes: PlanValuesUs
     const built = buildRead(rowType, use.read, use.cell, where);
     // The consumer's fold and flag beside the read (#1435): what a parent subtotals its values by.
     const read: PlanSeriesRead = { ...readRecord(rowType, use.read, via, where), ...(use.fold !== undefined ? { fold: use.fold } : {}), flagged: use.rollup };
+    if (use.second !== undefined) {
+        const secondBuilt = buildRead(rowType, use.second, use.cell, where);
+        const secondRead: PlanSeriesRead = {
+            ...readRecord(rowType, use.second, via, where),
+            ...(use.secondFold !== undefined ? { fold: use.secondFold } : {}),
+            flagged: use.rollup,
+        };
+        return {
+            at: (node, _key, value) => use.wrap(
+                built(collectionOn(node, use.read.field), value) as ExprType<EastType>,
+                secondBuilt(collectionOn(node, use.second!.field), value) as ExprType<EastType>,
+            ),
+            reads: [read, secondRead],
+        };
+    }
     return {
         at: (node, _key, value) => use.wrap(built(collectionOn(node, use.read.field), value) as ExprType<EastType>),
         reads: [read],
@@ -3120,14 +3170,19 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
         ? (v) => collectionOn(v, treeField) as unknown as Expr
         : typeof children === "function" ? children as (v: ExprType<EastType>, k: ExprType<EastType>) => Expr : undefined;
     if (treeField !== undefined) checkTree(rowType, treeField, where);
-    const steps: AnyStepDown[] = children === undefined || tree !== undefined
+    const rawSteps: AnyStepDown[] = children === undefined || tree !== undefined
         ? [] : (Array.isArray(children) ? children as AnyStepDown[] : [children as AnyStepDown]);
-    for (const step of steps) {
+    for (const step of rawSteps) {
         if (!isStepDown(step)) {
             throw new Error(`${where}: \`children\` is a field of the row holding more of its rows, or Plan.children(field, [series…]) step-downs`);
         }
         if (step.field !== undefined) checkStepField(rowType, step.field, where);
     }
+    const treeChildren = rawSteps.some((step) => step.tree === true);
+    if (treeChildren && rawSteps.length > 1) {
+        throw new Error(`${where}: Plan.children.tree() marks flat parent-keyed children in an enclosing Plan.series.tree — do not combine it with inline Plan.children step-downs`);
+    }
+    const steps = rawSteps.filter((step) => step.tree !== true);
     /** A step-down's child collection, from the entry (its node). */
     const stepOf = (step: AnyStepDown) => (step.field !== undefined
         ? (v: ExprType<EastType>) => collectionOn(v, step.field!) as unknown as Expr
@@ -3293,7 +3348,7 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
         });
 
     const childrenFor = (kt: EastType): ChildrenFn | undefined => kids.get(kt, () => {
-        if (children === undefined) return undefined;
+        if (children === undefined || treeChildren) return undefined;
         if (tree !== undefined) {
             const of = childOf(kt);
             const cc = (Expr.type(of) as unknown as { output: EastType }).output;
@@ -3777,7 +3832,8 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
         arm: recipe.arm,
         keyType: cfg.keyType,
         nested,
-        nests: children !== undefined,
+        nests: children !== undefined && !treeChildren,
+        ...(treeChildren ? { treeChildren: true } : {}),
         edits: edits !== undefined,
         pins: recipe.pinned !== undefined,
         derives,
@@ -4593,7 +4649,8 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
         arm: "resources",
         keyType: cfg.keyType,
         nested: allNested,
-        nests: cfg.children !== undefined,
+        nests: cfg.children !== undefined && host?.treeChildren !== true,
+        ...(host?.treeChildren === true ? { treeChildren: true } : {}),
         // Its walk makes its own series beneath its row, then its step-downs' — walking whole only when its
         // `summaryAggregate` depends on a child that itself derives from rows beneath it (#1847).
         derives,
@@ -5242,6 +5299,7 @@ export function applySeriesValue(
         rows:    (_$, v) => v.derive(d),
         resources: (_$, v) => v.derive(d),
         kinds:   (_$, v) => v.derive(d),
+        tree:    (_$, v) => v.derive(d),
     }) as PlanBlocksValue;
 }
 
@@ -5267,6 +5325,7 @@ function seriesValueKey(s: PlanSeriesValue<PlanAxisKindLiteral>): ExprType<Strin
         rows:    (_$, v) => v.key,
         resources: (_$, v) => v.key,
         kinds:   (_$, v) => v.key,
+        tree:    (_$, v) => v.key,
     }) as ExprType<StringType>;
 }
 
@@ -5306,7 +5365,7 @@ export function planPickables(series: unknown): readonly PlanPickable[] | undefi
     if (!Array.isArray(series)) return undefined;
     const lines: PlanPickable[] = [];
     const walk = (spec: PlanSeriesSpec): void => {
-        if (spec.arm !== "views" && spec.arm !== "kinds") {
+        if (spec.arm !== "views" && spec.arm !== "kinds" && spec.arm !== "tree") {
             lines.push({ key: spec.key, title: spec.title, subtitle: spec.subtitle, icon: spec.icon, arm: spec.arm });
         }
         spec.nested.forEach(walk);
@@ -5333,6 +5392,24 @@ export function checkSeries(series: PlanSeriesInput, where: string, axisKind?: P
     if (!Array.isArray(series)) return;
     const specs = series.map((s) => specOf(s)).filter((s): s is PlanSeriesSpec => s !== undefined);
     assertUniqueKeys(specs, where, "all");
+    // Check tree placement & `Plan.children.tree()` scoping across the whole series tree.
+    let treeCount = 0;
+    const walkTreeRules = (spec: PlanSeriesSpec, inTree: boolean, topLevel: boolean): void => {
+        if (spec.arm === "tree") {
+            if (!topLevel) {
+                throw new Error(`${where}: Plan.series.tree "${spec.key}" must be declared at the top level of \`series\`, never nested inside another series`);
+            }
+            treeCount += 1;
+            if (treeCount > 1) {
+                throw new Error(`${where}: a Plan declares at most one Plan.series.tree (found "${spec.key}")`);
+            }
+        }
+        if (spec.treeChildren === true && !inTree) {
+            throw new Error(`${where}: ${nameOf(spec)} uses Plan.children.tree(), which is only valid inside Plan.series.tree`);
+        }
+        for (const child of spec.nested) walkTreeRules(child, inTree || spec.arm === "tree", false);
+    };
+    for (const s of specs) walkTreeRules(s, false, true);
     // A values collection is keyed by its instant (#1436): one keyed by String
     // rides only an ordinal axis.
     if (axisKind === undefined || axisKind === "ordinal") return;
@@ -5431,6 +5508,38 @@ export function planLandings(series: unknown): readonly PlanTreeLanding[] | unde
     if (!Array.isArray(series)) return undefined;
     const out: PlanTreeLanding[] = [];
     const walk = (spec: PlanSeriesSpec, within: readonly string[], top: boolean, depth: number): void => {
+        if (spec.arm === "tree" && spec.treeMeta !== undefined) {
+            const meta = spec.treeMeta;
+            const childLinks = meta.landingChildren;
+            const defaultDepth = meta.hierarchy.length > 0 ? meta.hierarchy.length : 1;
+            const collectTreeLandings = (cur: PlanSeriesSpec): void => {
+                if (cur.landing !== undefined) {
+                    const asChild = childLinks.find((link) => link.child === cur.key);
+                    const asResource = childLinks.find((link) => link.resource === cur.key);
+                    const effectiveDepth = asChild !== undefined
+                        ? asChild.resourceDepth + 1
+                        : asResource !== undefined
+                            ? asResource.resourceDepth
+                            : defaultDepth;
+                    const effectiveWithin = asChild !== undefined
+                        ? [...(asChild.within ?? []), asChild.resource]
+                        : asResource !== undefined
+                            ? [...(asResource.within ?? [])]
+                            : [];
+                    // Logical tree node IDs are StringType even when the underlying record uses a composite Variant key.
+                    out.push({
+                        ...cur.landing,
+                        keyType: StringType,
+                        within: effectiveWithin,
+                        top: false,
+                        depth: effectiveDepth,
+                    });
+                }
+                for (const nested of cur.nested) collectTreeLandings(nested);
+            };
+            for (const nested of spec.nested) collectTreeLandings(nested);
+            return;
+        }
         if (spec.landing !== undefined) out.push({ ...spec.landing, within, top, depth });
         const below = [...within, spec.key];
         // A kinds block deals its entries out among its cases, and a section draws its entries by its members, each row
@@ -5663,6 +5772,7 @@ function seriesValueWrite(s: PlanSeriesValue<PlanAxisKindLiteral>): TopWriteFn {
         rows:    (_$, v) => v.write,
         resources: (_$, v) => v.write,
         kinds:   (_$, v) => v.write,
+        tree:    (_$, v) => v.write,
     }) as unknown as TopWriteFn;
 }
 
@@ -5908,8 +6018,9 @@ export function createSeriesSpan<
     const cfg = casedConfig(rowType, given, where);
     const edit = editRecipeOf(cfg.edit, "runs", "{ from, to }", cfg.runs, where);
     // A row rolls up its children: its own (`children`), or — declared on a
-    // views member — the ones the views nest under it (#1219).
-    const rollup = cfg.children !== undefined || cfg.rollup !== undefined ? resolveTag(cfg.rollup ?? "union", PlanRollupType) : undefined;
+    // views member — the ones the views nest under it (#1219). Flat tree children do not roll up client-side.
+    const hasInlineChildren = cfg.children !== undefined && !isTreeChildrenInput(cfg.children);
+    const rollup = hasInlineChildren || cfg.rollup !== undefined ? resolveTag(cfg.rollup ?? "union", PlanRollupType) : undefined;
     const runs = elementField(rowType, cfg.runs, "run", where, "runs");
     if (runs === undefined) throw new Error(`${where}: give its runs — Plan.items(field, { from, to }, draw), or a function of the row`);
     const decisions = elementField(rowType, cfg.decisions, "decision", where, "decisions");
@@ -5930,7 +6041,7 @@ export function createSeriesSpan<
         edit,
         reads: [...runs.reads, ...(decisions?.reads ?? []), ...(ports?.reads ?? [])],
         // Its runs roll up into its bands where it has children or declares a rollup (#1435).
-        ...(cfg.children !== undefined || cfg.rollup !== undefined ? { rollup: tagOf(cfg.rollup, "union") } : {}),
+        ...(hasInlineChildren || cfg.rollup !== undefined ? { rollup: tagOf(cfg.rollup, "union") } : {}),
     });
     return seriesValue(rowType, cfg.keyType, spec, cfg) as PlanSeriesValue<K, PlanSpanReads<UR, UD, UP, CT, CU, CF, CS, RL>>;
 }
@@ -5964,7 +6075,8 @@ export function createSeriesHeat<
     const given = config as unknown as PlanHeatSeriesConfig<EastType, PlanAxisKindLiteral, EastType>;
     const where = `Plan.series.heat "${given.key}"`;
     const cfg = casedConfig(rowType, given, where);
-    const aggregate = cfg.children !== undefined
+    const hasInlineChildren = cfg.children !== undefined && !isTreeChildrenInput(cfg.children);
+    const aggregate = hasInlineChildren
         ? East.value(some(resolveTag(cfg.aggregate ?? "mean", PlanAggregateType)), OptionType(PlanAggregateType))
         : East.value(none, OptionType(PlanAggregateType));
     const cells = consumerField(rowType, cfg.cells, "heat", where, "cells");
@@ -5976,7 +6088,7 @@ export function createSeriesHeat<
         }, aggregate),
         reads: cells?.reads ?? [],
         // Its row derives its children's numbers by its aggregate: a tree's own values, or a step-down's (#1435).
-        ...(cfg.children !== undefined ? { aggregate: tagOf(cfg.aggregate, "mean"), subtotalsOwn: true } : {}),
+        ...(hasInlineChildren ? { aggregate: tagOf(cfg.aggregate, "mean"), subtotalsOwn: true } : {}),
     });
     return seriesValue(rowType, cfg.keyType, spec, cfg) as PlanSeriesValue<K, PlanHeatReads<UC, FO, A, CT, CU, CF, CS>> & PlanFoldsBrand<PlanFoldsOf<UC, FO>>;
 }
@@ -6016,7 +6128,8 @@ export function createSeriesTable<
     if (cfg.cells !== undefined && cfg.series !== undefined) {
         throw new Error(`${where}: pass \`cells\` (one plain value series) OR \`series\` — not both`);
     }
-    const aggregate = cfg.children !== undefined
+    const hasInlineChildren = cfg.children !== undefined && !isTreeChildrenInput(cfg.children);
+    const aggregate = hasInlineChildren
         ? East.value(some(resolveTag(cfg.aggregate ?? "sum", TableAggregateType)), OptionType(TableAggregateType))
         : East.value(none, OptionType(TableAggregateType));
     const cells = consumerField(rowType, cfg.cells, "tableCells", where, "cells");
@@ -6039,7 +6152,7 @@ export function createSeriesTable<
         reads: [...cellReads, ...(positions?.reads ?? [])],
         values,
         // Its row derives its children's numbers by its aggregate: a tree's own values, or a step-down's (#1435).
-        ...(cfg.children !== undefined ? { aggregate: tagOf(cfg.aggregate, "sum"), subtotalsOwn: true } : {}),
+        ...(hasInlineChildren ? { aggregate: tagOf(cfg.aggregate, "sum"), subtotalsOwn: true } : {}),
     });
     return seriesValue(rowType, cfg.keyType, spec, cfg) as PlanSeriesValue<K, PlanTableReads<UC, S, FO, A, CT, CU, CF, CS>>
         & PlanFoldsBrand<PlanReadsNormal<PlanFoldsOf<UC, FO> & PlanPositionsFolds<S>>>;
@@ -6555,4 +6668,367 @@ export function createSeriesRows<R extends EastType, K extends PlanAxisKindLiter
 ): PlanSeriesValue<K> {
     const spec = rowsSpec(identity, normalizeRows(rows));
     return seriesValue(rowType, undefined, spec, identity) as PlanSeriesValue<K>;
+}
+
+// ============================================================================
+// Parent-keyed flat-node tree (`Plan.series.tree`)
+// ============================================================================
+
+/**
+ * Config for {@link Plan.series.tree} — a parent-keyed flat-node deep tree over
+ * a paged record (or composite record), where each node is a top-level entry
+ * linked to its parent by `parent: Option<String>` and children are loaded
+ * lazily one open parent lane at a time.
+ *
+ * @typeParam R - The node entry type (a `StructType`)
+ * @typeParam KT - The record's primary key type (`StringType` by default; pass a `VariantType` for composite records)
+ */
+export interface PlanTreeSeriesConfig<
+    R extends EastType,
+    KT extends EastType = StringType,
+> extends PlanSeriesIdentity {
+    /** East type of the record's primary keys (`StringType` by default; pass a `VariantType` for composite keys). */
+    readonly keyType?: KT;
+    /** Logical `String` node ID accessor (decoupled from composite `Variant` record keys). */
+    readonly id: PlanAccessor<R, StringType, KT>;
+    /** Field on `R` holding `Option<String>` parent node ID (`none` for top-level roots). */
+    readonly parent: string;
+    /** Field on `R` ordering siblings within each parent lane (scalar: `String`, `Integer`, or `Float`). */
+    readonly order: string;
+    /** Field on `R` holding the integer depth level (`0` for roots, `1` for children, …). */
+    readonly level: string;
+    /** Logical ancestor `nodeId` chain from root down to this node (inclusive), for `jumpToPath` and pinned ancestors. */
+    readonly path: PlanAccessor<R, ArrayType<StringType>, KT>;
+    /**
+     * Optional canvas row `id.path` accessor (defaults to `path`). Supply when an intermediate synthetic branch node
+     * sits between a resource and its `landingChildren` rows so event landing paths stay `[...standingPath, resourceKey, childKey]`.
+     */
+    readonly rowPath?: PlanAccessor<R, ArrayType<StringType>, KT>;
+    /** Whether this node can expand to open a child `TreeLane`. */
+    readonly hasChildren: PlanAccessor<R, BooleanType, KT>;
+    /** Optional unfiltered single-source child count hint (`none` when cross-source or unknown). */
+    readonly childCount?: PlanAccessor<R, OptionType<IntegerType>, KT>;
+    /** Name of the `(parent, order)` index on the rows record (defaults to `"by_parent"`). */
+    readonly parentIndex?: string;
+    /** Name of the `(id)` point-lookup index on the rows record (defaults to `"by_id"`). */
+    readonly idIndex?: string;
+    /** Ancestor hierarchy fields driving deep-filter index selection and ancestor-spine pruning. */
+    readonly hierarchy?: readonly PlanTreeHierarchyLevelConfig[];
+    /** Top-down facet filters backed by `(parent, field, order)` indexes. */
+    readonly facets?: readonly PlanTreeFacetConfig[];
+    /** Logical resource → child landing relationships when event kinds use `child` over flat tree nodes. */
+    readonly landingChildren?: readonly PlanTreeLandingChildConfig[];
+    /**
+     * Deterministic event-to-ancestor-nodeIds resolvers keyed by event slot (`Fn(EventRow) -> Array<String>`),
+     * enabling 1-RTT batched ancestor fetch on Event-ID `jumpToPath`.
+     */
+    readonly eventAncestors?: Readonly<Record<string, ExprType<EastType>>>;
+    /** Page window size (entries) per open parent lane (defaults to `50`). */
+    readonly lanePageSize?: number;
+}
+
+/** Valid scalar types for a tree sibling sort field. */
+const TREE_ORDER_TYPES = new Set(["String", "Integer", "Float"]);
+
+/** Build spec of a `Plan.series.tree`. */
+function treeSpec(
+    rowType: EastType,
+    cfg: PlanTreeSeriesConfig<EastType, EastType>,
+    members: readonly PlanSeriesValue<PlanAxisKindLiteral>[],
+): PlanSeriesSpec {
+    const where = `Plan.series.tree "${cfg.key}"`;
+    if (members.length === 0) {
+        throw new Error(`${where}: list at least one member series rendering tree nodes`);
+    }
+    const fields = entryFieldsOf(rowType);
+    if (fields === undefined) {
+        throw new Error(`${where}: row type must be a StructType (got ${printTypeSummary(rowType)})`);
+    }
+    const parentType = fields[cfg.parent];
+    if (parentType === undefined || !isTypeEqual(parentType, OptionType(StringType))) {
+        throw new Error(`${where}: \`parent\` field "${cfg.parent}" must be OptionType(StringType) on the node row`);
+    }
+    const orderType = fields[cfg.order];
+    if (orderType === undefined || !TREE_ORDER_TYPES.has((orderType as { type: string }).type)) {
+        throw new Error(`${where}: \`order\` field "${cfg.order}" must be a scalar String, Integer, or Float field on the node row`);
+    }
+    const levelType = fields[cfg.level];
+    if (levelType === undefined || !isTypeEqual(levelType, IntegerType)) {
+        throw new Error(`${where}: \`level\` field "${cfg.level}" must be IntegerType on the node row`);
+    }
+    const hierarchy = cfg.hierarchy ?? [];
+    for (const h of hierarchy) {
+        const ft = fields[h.field];
+        if (ft === undefined || (!isTypeEqual(ft, StringType) && !isTypeEqual(ft, OptionType(StringType)))) {
+            throw new Error(`${where}: hierarchy field "${h.field}" must be StringType or OptionType(StringType) on the node row`);
+        }
+        if (!Number.isInteger(h.level) || h.level < 0) {
+            throw new Error(`${where}: hierarchy level for "${h.field}" must be a non-negative integer (got ${h.level})`);
+        }
+    }
+    const facets = cfg.facets ?? [];
+    for (const f of facets) {
+        const ft = fields[f.field];
+        if (ft === undefined || (!isTypeEqual(ft, StringType) && !isTypeEqual(ft, OptionType(StringType)) && !isTypeEqual(ft, SetType(StringType)))) {
+            throw new Error(`${where}: facet field "${f.field}" must be StringType, OptionType(StringType), or SetType(StringType) on the node row`);
+        }
+        if (typeof f.index !== "string" || f.index.length === 0) {
+            throw new Error(`${where}: facet "${f.field}" must name a non-empty record index`);
+        }
+    }
+    const lanePageSize = cfg.lanePageSize ?? PLAN_TREE_LANE_PAGE_SIZE;
+    if (!Number.isInteger(lanePageSize) || lanePageSize < 1) {
+        throw new Error(`${where}: \`lanePageSize\` must be a positive integer (got ${lanePageSize})`);
+    }
+    const memberSpecs = members.map((m, i) => {
+        const spec = nestedSpec(m, `${where}[${i}]`);
+        if (spec.arm === "tree") {
+            throw new Error(`${where}: nested Plan.series.tree "${spec.key}" is not allowed inside another Plan.series.tree`);
+        }
+        return spec;
+    });
+    const keyed = memberSpecs.filter((m) => m.keyType !== undefined);
+    const keyType = cfg.keyType ?? keyed[0]?.keyType;
+    if (keyType !== undefined && keyed.some((m) => !isTypeEqual(m.keyType!, keyType))) {
+        throw new Error(`${where}: its members read one record's entries, keyed by one type — and they disagree on \`keyType\``);
+    }
+
+    const emptyAbove = East.value([], PathType);
+    const idOf = (row: ExprType<EastType>, key: ExprType<EastType>): ExprType<StringType> =>
+        East.value(cfg.id(row, key, emptyAbove), StringType);
+    const pathOf = (row: ExprType<EastType>, key: ExprType<EastType>): ExprType<ArrayType<StringType>> =>
+        East.value(cfg.path(row, key, emptyAbove), PathType);
+    const rowPathOf = (row: ExprType<EastType>, key: ExprType<EastType>): ExprType<ArrayType<StringType>> =>
+        cfg.rowPath !== undefined
+            ? East.value(cfg.rowPath(row, key, emptyAbove), PathType)
+            : pathOf(row, key);
+    const hasChildrenOf = (row: ExprType<EastType>, key: ExprType<EastType>): ExprType<BooleanType> =>
+        East.value(cfg.hasChildren(row, key, emptyAbove), BooleanType);
+    const childCountOf = cfg.childCount === undefined
+        ? undefined
+        : (row: ExprType<EastType>, key: ExprType<EastType>): ExprType<OptionType<IntegerType>> =>
+            East.value(cfg.childCount!(row, key, emptyAbove), OptionType(IntegerType));
+
+    const memberEmitters = new ByType<EmitFn>();
+    const memberEmitter = (collection: EastType, at: string): EmitFn => memberEmitters.get(collection, () => {
+        const emits = memberSpecs.map((m) => m.emitter(collection, `${at} › ${where}`));
+        return East.function([collection, PathType, IdOptType, PlanHiddenType], PlanRowsCollectionType, ($, coll, prefix, parent, hidden) => {
+            const out = $.let([], PlanRowsCollectionType);
+            for (const emit of emits) $(out.append(emit(coll, prefix, parent, hidden)));
+            return out;
+        }) as unknown as EmitFn;
+    });
+
+    const emitters = new ByType<EmitFn>();
+    const blockLists = new ByType<BlocksFn>();
+    const writerLists = new ByType<WriteFn | undefined>();
+
+    const treeMeta: PlanTreeSpecMeta = {
+        key: cfg.key,
+        rowType,
+        keyType,
+        parentField: cfg.parent,
+        orderField: cfg.order,
+        levelField: cfg.level,
+        parentIndex: cfg.parentIndex ?? "by_parent",
+        idIndex: cfg.idIndex ?? "by_id",
+        lanePageSize,
+        hierarchy,
+        facets,
+        landingChildren: cfg.landingChildren ?? [],
+        eventAncestors: cfg.eventAncestors ?? {},
+        idOf,
+        pathOf,
+        rowPathOf,
+        hasChildrenOf,
+        childCountOf,
+        memberEmitter,
+    };
+
+    const spec: PlanSeriesSpec = {
+        key: cfg.key,
+        title: cfg.title,
+        subtitle: cfg.subtitle,
+        icon: cfg.icon,
+        arm: "tree",
+        keyType,
+        nested: memberSpecs,
+        nests: false,
+        charts: undefined,
+        reads: [],
+        treeMeta,
+        nest: {
+            rowType: undefined,
+            keyType: keyType ?? StringType,
+            accessors: [],
+            tree: undefined,
+            steps: [],
+            members: memberSpecs,
+            aggregate: undefined,
+            subtotalsOwn: false,
+            rollup: undefined,
+        },
+        emitter(collection, at) {
+            return emitters.get(collection, () => {
+                const { entry, key: kt } = shapeOf(collection, at);
+                assertEntry(entry, rowType, where);
+                const emitMembers = memberEmitter(collection, at);
+                const seg = keyText(kt);
+                const metaFn = East.function([entry, kt], StructType({
+                    nodeId: StringType,
+                    parentId: OptionType(StringType),
+                    rowPath: PathType,
+                }), (_$, node, key) => {
+                    const nodeFields = node as unknown as Record<string, ExprType<EastType>>;
+                    return East.value({
+                        nodeId: idOf(node, key),
+                        parentId: nodeFields[cfg.parent]! as unknown as ExprType<OptionType<StringType>>,
+                        rowPath: rowPathOf(node, key),
+                    }, StructType({ nodeId: StringType, parentId: OptionType(StringType), rowPath: PathType }));
+                });
+                // Inline / fallback emitter: rewrites each node's row paths and links child rows to their parent node's first row.
+                return East.function([collection, PathType, IdOptType, PlanHiddenType], PlanRowsCollectionType, ($, coll, prefix, parent, hidden) => {
+                    const runMembers = $.const(emitMembers);
+                    const extract = $.const(metaFn);
+                    const rewrite = $.const(REWRITE_NODE_ROWS);
+                    const raw = $.let(runMembers(coll, prefix, parent, hidden), PlanRowsCollectionType);
+                    const grouped = $.let(raw.groupToArrays((_$2, row) => row.id.match({
+                        entry: (_$3, a) => a.path.size().greater(0n).ifElse(() => a.path.get(0n), () => East.value("", StringType)),
+                        section: (_$3, a) => a.path.size().greater(0n).ifElse(() => a.path.get(0n), () => East.value("", StringType)),
+                    })), DictType(StringType, PlanRowsCollectionType));
+                    const firstRowByNodeId = $.let(new Map(), DictType(StringType, PlanRowIdType));
+                    const nodeEntries = $.let([], ArrayType(StructType({
+                        parentId: OptionType(StringType),
+                        rows: PlanRowsCollectionType,
+                    })));
+                    $.for(coll as ExprType<ArrayType<EastType>>, ($2, value, key) => {
+                        const rk = $2.let(seg(key as ExprType<EastType>), StringType);
+                        const info = $2.let(extract(value as ExprType<EastType>, key as ExprType<EastType>));
+                        const mine = $2.let(grouped.get(rk, () => East.value([], PlanRowsCollectionType)), PlanRowsCollectionType);
+                        const rewritten = $2.let(rewrite(mine, rk, info.rowPath), PlanRowsCollectionType);
+                        $2.if(rewritten.size().greater(0n), ($3) => {
+                            $3(firstRowByNodeId.insert(info.nodeId, rewritten.get(0n).id));
+                            $3(nodeEntries.pushLast({ parentId: info.parentId, rows: rewritten }));
+                        });
+                    });
+                    const out = $.let([], PlanRowsCollectionType);
+                    $.for(nodeEntries, ($2, item) => {
+                        const resolvedParent = $2.let(item.parentId.match({
+                            none: () => parent,
+                            some: (_$3, pId) => firstRowByNodeId.tryGet(pId).match({
+                                none: () => parent,
+                                some: (_$4, pRowId) => East.value(some(pRowId), IdOptType),
+                            }),
+                        }), IdOptType);
+                        $2.for(item.rows, ($3, row) => {
+                            const linked = $3.let(row.parent.hasTag("none").ifElse(
+                                () => East.withField(row, "parent", resolvedParent),
+                                () => row,
+                            ), PlanRowType);
+                            $3(out.pushLast(linked));
+                        });
+                    });
+                    return out;
+                }) as unknown as EmitFn;
+            });
+        },
+        blocks(collection, at) {
+            return blockLists.get(collection, () => oneBlock(collection, cfg.key, spec.emitter(collection, at), false, undefined));
+        },
+        writer(collection, at) {
+            return writerLists.get(collection, () => {
+                const writes = memberSpecs
+                    .map((m) => m.writer(collection, `${at} › ${where}`))
+                    .filter((w): w is WriteFn => w !== undefined);
+                if (writes.length === 0) return undefined;
+                const { entry, key: kt } = shapeOf(collection, at);
+                return East.function([entry, kt, PathType, IntegerType, StringType, PlanGestureType, PlanCarriedType], OptionType(entry),
+                    ($, value, key, path, depth, series, gesture, carried) => {
+                        const result = $.let(none, OptionType(entry));
+                        for (const w of writes) {
+                            const write = $.const(w);
+                            $.if(result.hasTag("none"), ($2) => {
+                                $2.assign(result, write(value, key, path, depth, series, gesture, carried));
+                            });
+                        }
+                        return result;
+                    }) as unknown as WriteFn;
+            });
+        },
+    };
+    return spec;
+}
+
+/**
+ * Extracts the `Plan.series.tree` declaration and member rollup/aggregate facts from a `series` input, if present.
+ *
+ * @param series - The `series` input
+ * @returns The tree spec metadata and flattened member facts, or `undefined` when no `Plan.series.tree` is declared
+ * @internal
+ */
+export function planTreeOf(series: unknown): {
+    readonly meta: PlanTreeSpecMeta;
+    readonly memberFacts: readonly { readonly key: string; readonly derives?: boolean; readonly aggregate?: string; readonly rollup?: string }[];
+} | undefined {
+    if (!Array.isArray(series)) return undefined;
+    for (const one of series) {
+        const spec = specOf(one);
+        if (spec?.arm === "tree" && spec.treeMeta !== undefined) {
+            const memberFacts: { readonly key: string; readonly derives?: boolean; readonly aggregate?: string; readonly rollup?: string }[] = [];
+            const collect = (cur: PlanSeriesSpec): void => {
+                memberFacts.push({
+                    key: cur.key,
+                    ...(cur.derives !== undefined ? { derives: cur.derives } : {}),
+                    ...(cur.nest?.aggregate !== undefined ? { aggregate: cur.nest.aggregate } : {}),
+                    ...(cur.nest?.rollup !== undefined ? { rollup: cur.nest.rollup } : {}),
+                });
+                for (const child of cur.nested) collect(child);
+            };
+            for (const m of spec.nested) collect(m);
+            return { meta: spec.treeMeta, memberFacts };
+        }
+    }
+    return undefined;
+}
+
+/**
+ * A parent-keyed flat-node deep tree (`Plan.series.tree`) — each node is a
+ * top-level entry of a paged record (or composite record with a `Variant`
+ * primary key), linked by `parent: Option<String>` and ordered by `order`.
+ *
+ * @remarks
+ * Unlike nested-entry trees (`Plan.series.group` + `Plan.children`), every node
+ * lives at depth 0 of the record so each entry stays tiny (hundreds of bytes for
+ * structural nodes, tens of kilobytes for 5-year telemetry channels). The
+ * renderer opens one paged `TreeLane` per expanded parent on demand, keeping
+ * cold-load and scroll work strictly `O(visible rows)` regardless of total tree
+ * depth or subtree size.
+ *
+ * Member series inside `members` reuse the full `Plan.series.*` vocabulary
+ * (`group`, `resources`, `kinds`, `chart`, `heat`, `span`, `table`, …), with
+ * container members declaring `children: Plan.children.tree()` to mark that
+ * their children are loaded lazily from the enclosing tree.
+ *
+ * @typeParam R - The node entry type (a `StructType`)
+ * @typeParam K - The union of the members' axis kinds
+ * @typeParam KT - The record's primary key type (`StringType` by default)
+ * @typeParam S - The members, as written
+ * @param rowType - The node entry type
+ * @param config - Tree structure, indexes, hierarchy/facet metadata, and event ancestor resolvers ({@link PlanTreeSeriesConfig})
+ * @param members - Member series rendering each node kind, in order
+ * @returns A series value, branded with its members' kinds and what they read
+ */
+export function createSeriesTree<
+    R extends EastType,
+    K extends PlanAxisKindLiteral = never,
+    KT extends EastType = StringType,
+    S extends readonly unknown[] = PlanSeriesValue<K>[],
+>(
+    rowType: R,
+    config: PlanTreeSeriesConfig<R, KT>,
+    members: S & PlanSeriesValue<K>[],
+): PlanSeriesValue<K, PlanSeriesListReads<S>> {
+    const cfg = config as unknown as PlanTreeSeriesConfig<EastType, EastType>;
+    const spec = treeSpec(rowType, cfg, members);
+    return seriesValue(rowType, spec.keyType, spec, cfg) as PlanSeriesValue<K, PlanSeriesListReads<S>>;
 }

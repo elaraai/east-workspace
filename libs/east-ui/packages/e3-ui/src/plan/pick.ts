@@ -84,6 +84,8 @@ export const KIND_ICONS: Readonly<Record<PlanSeriesArm, string>> = {
     resources: "cubes",
     // A resource of each kind, as its variant's case says (#1541, U2).
     kinds:   "shapes",
+    // A parent-keyed flat-node deep tree (`Plan.series.tree`).
+    tree:    "sitemap",
 };
 
 /** Identity read off ONE series — the whole of what the library needs. */
@@ -133,6 +135,7 @@ const seriesIdentity = (itemType: EastType) => East.function([itemType], PlanSer
         rows:    (_$2, v) => ident(v as unknown as ExprType<StructType>, "rows"),
         resources: (_$2, v) => ident(v as unknown as ExprType<StructType>, "resources"),
         kinds:   (_$2, v) => ident(v as unknown as ExprType<StructType>, "kinds"),
+        tree:    (_$2, v) => ident(v as unknown as ExprType<StructType>, "tree"),
     }) as never);
 
 /**

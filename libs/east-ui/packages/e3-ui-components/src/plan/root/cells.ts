@@ -82,7 +82,7 @@ import {
 } from "../../shared/schedule/instant.js";
 import { hides } from "../frame/hidden.js";
 import { instantOrder } from "../instant.js";
-import type { PlanRootValue, PlanWireBlock } from "../model.js";
+import type { PlanRootValue, PlanRowValue, PlanWireBlock } from "../model.js";
 import type { PlanScale } from "../scale.js";
 import type { PlanEventPart } from "./sources.js";
 import { landingUnderOf, readResourceOf } from "./landings.js";
@@ -121,6 +121,14 @@ export function bucketsOver(scale: PlanScale, from: ScheduleInstantValue, to: Sc
     return out;
 }
 
+/** Resident tree rows passed to `usePlanCells` in `Plan.series.tree` mode (avoids flat `source.page` scans). */
+export interface PlanTreePagedCells {
+    /** Resident tree rows in DFS display order. */
+    readonly rows: readonly PlanRowValue[];
+    /** Active Slice narrowing key (moves when the viewer changes filters). */
+    readonly narrowing: string | undefined;
+}
+
 /** What {@link usePlanCells} reads over. */
 export interface PlanCellsArgs {
     /** The event kinds, as the payload carries them. */
@@ -155,6 +163,8 @@ export interface PlanCellsArgs {
      * under another key, which its record holds none under; `undefined` for none.
      */
     readonly editing?: Pick<ScheduleEditing, "landed" | "shown" | "held" | "carrying" | "movedFrom"> | undefined;
+    /** Resident tree rows when the Plan uses `Plan.series.tree` (replaces flat `source.page` reads). */
+    readonly treePaged?: PlanTreePagedCells | undefined;
 }
 
 /**
@@ -260,7 +270,7 @@ function useLinkEnds(links: Links, kinds: readonly EventKind[]): PlanLinkEnds {
  * @returns What the shared reader read
  */
 export function usePlanCells(args: PlanCellsArgs): ScheduleCellsRead {
-    const { kinds, landings, rows, windowEntries, parts, scale, range, drafts, hidden, span, links, editing } = args;
+    const { kinds, landings, rows, windowEntries, parts, scale, range, drafts, hidden, span, links, editing, treePaged } = args;
     const held = editing?.held;
     const carrying = editing?.carrying;
     const movedFrom = editing?.movedFrom;
@@ -316,7 +326,27 @@ export function usePlanCells(args: PlanCellsArgs): ScheduleCellsRead {
         });
     }, [rows, landings]);
     // Over rows read a page at a time: each window's landing rows, read through the root's own source, once a window.
+    // In `Plan.series.tree` mode, read landing rows directly from the resident tree rows without scanning flat `source.page`.
     const pagedRows = useMemo((): ScheduleCellPaged | undefined => {
+        if (treePaged !== undefined) {
+            if (landings.length === 0) return undefined;
+            const keys = landingKeysOf([{ fixed: false, parent: none, charts: none, rows: treePaged.rows as unknown as PlanWireBlock["rows"] }], landings);
+            const page = Math.max(1, windowEntries);
+            const narrowing = treePaged.narrowing;
+            return {
+                kinds: landings.map((landing) => landing.key),
+                window: page,
+                hidden: false,
+                unassigned: false,
+                keys: (offset, limit) => {
+                    const start = Number(offset);
+                    const end = Math.min(keys.length, start + Number(limit));
+                    return some(keys.slice(start, end));
+                },
+                total: () => some(BigInt(keys.length)),
+                narrowing: () => narrowing,
+            };
+        }
         const source = windowedSourceOf(rows);
         if (source === undefined || landings.length === 0) return undefined;
         const kept = new WeakMap<readonly PlanWireBlock[], ScheduleCellKey[]>();
@@ -339,7 +369,7 @@ export function usePlanCells(args: PlanCellsArgs): ScheduleCellsRead {
             total: () => source.total(),
             narrowing: () => source.query?.(),
         };
-    }, [rows, landings, windowEntries]);
+    }, [rows, landings, windowEntries, treePaged]);
     const arm = range?.from.type;
     const from = range !== undefined ? scheduleInstantNumber(range.from) : undefined;
     const to = range !== undefined ? scheduleInstantNumber(range.to) : undefined;

@@ -406,6 +406,16 @@ export interface PlanController {
     /** Props sync — the latest root, and its data-stable twin (a new `data`
      *  identity is a data change: the UI state reconciles). */
     setValue(value: PlanRootValue, data: PlanRootValue): void;
+    /**
+     * Syncs the active resident tree rows, container parent keys, and declared max depth when the Plan
+     * uses `Plan.series.tree` (`PlanTreeDriver` owns paging in place of the flat paging driver).
+     */
+    setTreeModel(rows: readonly PlanRowValue[], parents: ReadonlySet<RowKey>, maxDepth: number): void;
+    /**
+     * Unfolds every ancestor row key in `ancestorRowKeys` in one batch, scrolls to `targetRowKey`,
+     * and optionally selects `selectEvents` on it (used by `Plan.series.tree` `jumpToPath`).
+     */
+    revealTreeTarget(ancestorRowKeys: readonly RowKey[], targetRowKey: RowKey, selectEvents?: readonly string[]): void;
     /** The canvas's words (#820) — the message table and locale its live
      *  region speaks in. The canvas root hands them over whenever either
      *  changes; English in `en-US` until then. */
@@ -1302,6 +1312,29 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     let keepGroups = false;
     // The links focus's family, as last derived: kept while its row and the links hold.
     let family: { key: RowKey; links: PlanRootValue["links"]; family: LinkFamily } | undefined;
+    // Active `Plan.series.tree` resident rows, container parent keys, and max depth (`undefined` on non-tree Plans).
+    const isTreeRoot = (r: { readonly tree?: PlanRootValue["tree"] } | undefined): boolean => r?.tree?.type === "some";
+    let treeRows: readonly PlanRowValue[] | undefined;
+    let treeParents: ReadonlySet<RowKey> | undefined;
+    let treeMaxDepth = 0;
+
+    /** All collapsible parent keys among `current`, including unloaded `Plan.series.tree` container nodes. */
+    function allParentsOf(current: readonly PlanRowValue[]): readonly RowKey[] {
+        const base = groupKeysOf(current);
+        if (!isTreeRoot(data) || treeParents === undefined || treeParents.size === 0) return base;
+        return [...new Set([...base, ...treeParents])];
+    }
+
+    /** Parent depths among `current`, including unloaded `Plan.series.tree` container nodes. */
+    function allParentDepthsOf(current: readonly PlanRowValue[]): Map<RowKey, number> {
+        const depths = new Map(levelsOf(current).depths);
+        if (!isTreeRoot(data) || treeParents === undefined || treeParents.size === 0) return depths;
+        const parents = parentOfMap(current);
+        for (const key of treeParents) {
+            if (!depths.has(key)) depths.set(key, depthIn(key, parents));
+        }
+        return depths;
+    }
 
     /** The UI state a paged window's height reads (#823) — the store's grain
      *  and charts, and each row's collapse as the canvas draws it: a declared
@@ -1576,6 +1609,14 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
      * those the rows drawn have shown ({@link levels}, #1853).
      */
     function levelsNow(): PlanLevelNames {
+        if (isTreeRoot(value)) {
+            const base = levels();
+            const count = Math.max(base.count, treeMaxDepth);
+            if (count === base.count) return base;
+            const series: (string | undefined)[] = [...base.series];
+            while (series.length <= count) series.push(undefined);
+            return { count, series };
+        }
         const seam = value?.nested.type === "some" ? value.nested.value.lazy : undefined;
         if (seam?.type !== "some" || !lazyRows()) return levels();
         const beneath = seam.value.levels();
@@ -2233,10 +2274,11 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         return depthIn(parent, parents) + 1;
     }
 
-    /** The canvas's rows — inline, or the resident paged ones. Read through
+    /** The canvas's rows — inline, `Plan.series.tree` resident rows, or the resident paged ones. Read through
      *  the data-stable root, so the inline rows are the canvas's own objects. */
     function rows(): readonly PlanRowValue[] {
         if (data === undefined) return NO_ROWS;
+        if (isTreeRoot(data)) return treeRows ?? NO_ROWS;
         return data.rows.type === "inline" ? canvasRowsOf(data.rows.value) : paging.getSnapshot().rows;
     }
 
@@ -2306,9 +2348,10 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         // declared-collapsed groups) since `standing` covers evicted windows. Changing a fold never reads the rest of the record.
         const current = rows();
         const resident = residentKeysOf(current);
+        const parents = allParentsOf(current);
         const keys = bound !== undefined
-            ? [...new Set([...groupKeysOf(current), ...(boundFolds?.keys() ?? []), ...store.overrides.keys(), ...store.seeded])]
-            : [...new Set([...groupKeysOf(current), ...store.overrides.keys(), ...[...store.seeded].filter((k) => resident.has(k))])];
+            ? [...new Set([...parents, ...(boundFolds?.keys() ?? []), ...store.overrides.keys(), ...store.seeded])]
+            : [...new Set([...parents, ...store.overrides.keys(), ...[...store.seeded].filter((k) => resident.has(k))])];
         // With no parent held and none toggled — a view over rows not read — it still stands, for the parents the
         // windows away have shown (#1853), or, over lean rows, the levels their series nest to (#1847).
         if (keys.length > 0 || store.seeded.size > 0 || levelsNow().count > 0) foldGroups({ t: "groups.set", keys, collapsed });
@@ -2464,7 +2507,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
 
     /** Reconcile the UI state against the rows the value holds (#610). */
     function reconcile(v: PlanRootValue): void {
-        const inline = v.rows.type === "inline";
+        const inline = v.rows.type === "inline" && !isTreeRoot(v);
         const current = rows();
         store = planStoreReducer(store, {
             t: "reconcile",
@@ -2474,8 +2517,8 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             complete: inline,
             declaredCollapsed: declaredCollapsedOf(current),
             declaredGrain: declaredGrainOf(v),
-            parents: groupKeysOf(current),
-            depths: levelsOf(current).depths,
+            parents: allParentsOf(current),
+            depths: allParentDepthsOf(current),
         }).store;
         persistToggles();
     }
@@ -2928,12 +2971,13 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             batch(() => {
                 const prev = value;
                 const prevEntries = paging.getSnapshot().windowEntries;
-                const prevSrc = prev === undefined ? undefined : windowedSourceOf(prev.rows);
+                const prevSrc = prev === undefined || isTreeRoot(prev) ? undefined : windowedSourceOf(prev.rows);
                 const dataChanged = !Object.is(nextData, data);
                 value = next;
                 data = nextData;
                 bound = getSomeorUndefined(next.ui);
-                const src = windowedSourceOf(next.rows);
+                const isTree = isTreeRoot(next);
+                const src = isTree ? undefined : windowedSourceOf(next.rows);
                 seek.setSource(src);
                 // The rows of one record narrowed anew (#1344): the same record, so the rows standing are kept until
                 // the new narrowing's windows land.
@@ -3055,15 +3099,52 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 }
             });
         },
+        setTreeModel(nextRows, parents, maxDepth) {
+            const rowsMoved = treeRows !== nextRows;
+            const parentsMoved = treeParents !== parents;
+            const depthMoved = treeMaxDepth !== maxDepth;
+            if (!rowsMoved && !parentsMoved && !depthMoved) return;
+            treeRows = nextRows;
+            treeParents = parents;
+            treeMaxDepth = maxDepth;
+            if (value !== undefined && isTreeRoot(value)) {
+                const v = value;
+                batch(() => { reconcile(v); });
+            }
+        },
+        revealTreeTarget(ancestorRowKeys, targetRowKey, selectEvents) {
+            batch(() => {
+                const nextCollapsed = new Set(store.ui.collapsed);
+                const nextOverrides = new Map(store.overrides);
+                for (const key of ancestorRowKeys) {
+                    nextCollapsed.delete(key);
+                    nextOverrides.set(key, false);
+                }
+                const nextUi: PlanUiState = {
+                    ...store.ui,
+                    grain: "resource",
+                    collapsed: nextCollapsed,
+                    ...(selectEvents !== undefined && selectEvents.length > 0
+                        ? { elements: [...selectEvents], selected: targetRowKey }
+                        : { selected: targetRowKey }),
+                };
+                store = { ...store, ui: nextUi, overrides: nextOverrides };
+                goingToRow = true;
+                scroll = { ...scroll, owner: "search", targetKey: targetRowKey, searchSeq: scroll.searchSeq + 1 };
+                persistToggles();
+                writeBound();
+            });
+        },
         folds: () => foldsNow(),
-        groupKeys: () => groupKeysOf(rows()),
+        groupKeys: () => allParentsOf(rows()),
         allGroupsFolded(givenKeys) {
             const current = rows();
-            const keys = givenKeys ?? groupKeysOf(current);
+            const keys = givenKeys ?? allParentsOf(current);
             if (keys.length === 0) return false;
             if (store.ui.grain === "group") return true;
+            const isTree = isTreeRoot(data);
             const isPaged = data !== undefined && data.rows.type !== "inline";
-            const incomplete = isPaged && !paging.getSnapshot().complete;
+            const incomplete = (isPaged && !isTree && !paging.getSnapshot().complete) || isTree;
             // Under Expand all, or a number of open levels, the top parents not read yet arrive open.
             if (incomplete && (store.standing === false || typeof store.standing === "number")) return false;
             const collapsed = store.ui.collapsed;
@@ -3195,7 +3276,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             // levels there are, and so where Expand all begins, are those the rows drawn have shown (#1853): over lean
             // rows, as many as their series nest to (#1847).
             const current = rows();
-            const held = levelsOf(current).depths;
+            const held = allParentDepthsOf(current);
             const { count } = levelsNow();
             // No more than the levels there are: none open is Collapse all, every one open Expand all.
             if (open <= 0 || open >= count) {

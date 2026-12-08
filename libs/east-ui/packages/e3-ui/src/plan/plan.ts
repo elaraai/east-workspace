@@ -110,7 +110,7 @@ import { buildPlanRoot, type PlanConfig, type PlanRecordHandle } from "./root.js
 import { pickRefusal, planShown } from "./pick.js";
 import { nestedPartOf } from "./nested-checks.js";
 import { overSeriesKeys, type PlanOverRows } from "./over.js";
-import { planLandings, planSeriesKeys, type PlanLanding, type PlanSeriesInput, type PlanTreeLanding } from "./series.js";
+import { planLandings, planSeriesKeys, planTreeOf, type PlanLanding, type PlanSeriesInput, type PlanTreeLanding } from "./series.js";
 import type { PlanNestedChecked, PlanRowsNestedOf } from "./nested.js";
 import { PlanEventSeamType, PlanLandingType, createEventSeam, eventDrawsOf, landingUnder, landingsOnWire } from "./event-rows.js";
 import { PlanLibraryTabType, buildLibrary, type PlanLibraryTab } from "./library.js";
@@ -904,6 +904,15 @@ export function createPlanPayload(props: PlanProps): ExprType<PlanPayloadType> {
     if (events !== undefined) {
         checkSchedulePagedEventKinds(paging, eventKinds, sources.names, "Plan");
         checkEventRows(landings, eventKinds, canvas.series, rows);
+    }
+    // Validate that any `eventAncestors` slot declared on `Plan.series.tree` names a real event kind on this Plan.
+    const treeDecl = planTreeOf(canvas.series);
+    if (treeDecl !== undefined) {
+        for (const slot of Object.keys(treeDecl.meta.eventAncestors)) {
+            if (!kinds.includes(slot)) {
+                throw new Error(`Plan: Plan.series.tree "${treeDecl.meta.key}"'s \`eventAncestors\` names "${slot}", and \`events\` has no kind of that name (${kinds.join(", ") || "none"})`);
+            }
+        }
     }
     const onWire = landingsOnWire(landings, eventKinds);
     return Expr.block(($) => {
