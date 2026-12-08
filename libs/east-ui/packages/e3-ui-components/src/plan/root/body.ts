@@ -13,7 +13,7 @@
 import { useCallback, useMemo, useRef } from "react";
 import {
     bodyItemKey, firstDiagnosticItem, focusBodyItems, focusGathers, placeFailures, rowHeight,
-    type PlanBodyItem, type PlanDerived, type PlanFocusCtx, type PlanRowIndex, type VisibleRow,
+    type PlanBand, type PlanBodyItem, type PlanDerived, type PlanFocusCtx, type PlanRowIndex, type PlanRowValue, type PlanWindowFailure, type VisibleRow,
 } from "../model.js";
 import { planGeometry } from "../geometry.js";
 import { appendAll } from "../reductions.js";
@@ -57,6 +57,12 @@ export interface PlanBody {
  * @param lanes - The rules a links focus opens for its lanes, and their tracks' heights ({@link focusBodyItems})
  * @returns The items
  */
+/** One item emitted in DFS order by `PlanTreeDriver` (rows interleaved with mid-tree unloaded/failed bands). */
+export type PlanTreeBodyEntry =
+    | { readonly kind: "row"; readonly row: PlanRowValue }
+    | { readonly kind: "band"; readonly band: PlanBand }
+    | { readonly kind: "failed"; readonly failure: PlanWindowFailure };
+
 export function planBodyItems(
     visible: readonly VisibleRow[],
     index: PlanRowIndex,
@@ -65,11 +71,38 @@ export function planBodyItems(
     focusCtx: PlanFocusCtx | undefined,
     placed?: (key: RowKey) => boolean,
     lanes?: ReadonlyMap<number, number>,
+    treeItems?: readonly PlanTreeBodyEntry[],
 ): PlanBodyItem[] {
     const links = focusCtx?.kind === "links" ? focusCtx.links : undefined;
-    if (focusCtx === undefined || links === undefined) return laidOut(visible, blocks, origin);
-    const others = links.others ? laidOut(visible.filter((v) => !focusGathers(focusCtx, v.row.key)), blocks, origin) : [];
+    if (focusCtx === undefined || links === undefined) {
+        return treeItems !== undefined ? laidOutTree(visible, treeItems) : laidOut(visible, blocks, origin);
+    }
+    const others = links.others
+        ? (treeItems !== undefined
+            ? laidOutTree(visible.filter((v) => !focusGathers(focusCtx, v.row.key)), treeItems)
+            : laidOut(visible.filter((v) => !focusGathers(focusCtx, v.row.key)), blocks, origin))
+        : [];
     return focusBodyItems(index, focusCtx.key, links.family, { open: links.others, items: others }, placed, lanes);
+}
+
+/** Interleaved tree body items (`Plan.series.tree`), filtered by the current visibility walk (respecting grain, pins, and folds). */
+function laidOutTree(visible: readonly VisibleRow[], treeItems: readonly PlanTreeBodyEntry[]): PlanBodyItem[] {
+    const visibleByKey = new Map(visible.map((v) => [v.row.key, v] as const));
+    const out: PlanBodyItem[] = [];
+    for (const entry of treeItems) {
+        if (entry.kind === "row") {
+            const v = visibleByKey.get(entry.row.key);
+            if (v !== undefined) out.push({ kind: "row", row: v });
+            continue;
+        }
+        const parentKey = entry.kind === "band" ? entry.band.parentKey : entry.failure.parentKey;
+        if (parentKey !== undefined) {
+            const parent = visibleByKey.get(parentKey);
+            if (parent === undefined || parent.collapsed) continue;
+        }
+        out.push(entry.kind === "band" ? { kind: "band", band: entry.band } : { kind: "failed", failure: entry.failure });
+    }
+    return out;
 }
 
 /** The body's rows block after block, each paged block's between its bands and with its failed windows in its seams. */
@@ -149,7 +182,14 @@ export function groupEndsOf(items: readonly PlanBodyItem[]): ReadonlySet<RowKey>
         }
         if (item.kind === "lanes") continue;
         if (item.kind !== "row") {
-            open.length = 0;
+            const bandDepth = item.kind === "band" ? item.band.depth : item.failure.depth;
+            if (bandDepth !== undefined) {
+                // A mid-tree band (`Plan.series.tree`) stands for unloaded rows at `bandDepth`:
+                // close groups at or below `bandDepth` while keeping open ancestor groups (`< bandDepth`) open.
+                while (open.length > 0 && open[open.length - 1]! >= bandDepth) open.pop();
+            } else {
+                open.length = 0;
+            }
             last = undefined;
             continue;
         }
@@ -188,11 +228,12 @@ export function usePlanBody(
     chartsExpanded: ReadonlySet<RowKey>,
     placed?: (key: RowKey) => boolean,
     lanes?: ReadonlyMap<number, number>,
+    treeItems?: readonly PlanTreeBodyEntry[],
 ): PlanBody {
     const { blocks, origin } = paging;
     const items = useMemo<readonly PlanBodyItem[]>(
-        () => planBodyItems(visible, index, blocks, origin, focusCtx, placed, lanes),
-        [focusCtx, visible, index, blocks, origin, placed, lanes]);
+        () => planBodyItems(visible, index, blocks, origin, focusCtx, placed, lanes, treeItems),
+        [focusCtx, visible, index, blocks, origin, placed, lanes, treeItems]);
     // The height SIGNATURE (#812): a row's kind, the density, a chart's toggle,
     // a focus and the expand clamp all reach it, so any of them changing a
     // height re-measures the frame — and a selection, which reaches none of
@@ -310,9 +351,11 @@ export function besideAnchors(items: readonly PlanBodyItem[], range: { readonly 
     return [...nearest.entries()].sort(([a], [b]) => a - b).map(([, i]): PlanViewportAt => {
         const it = items[i]!;
         if (it.kind === "row") return { kind: "row", key: it.row.row.key };
-        if (it.kind === "failed") return { kind: "window", block: it.failure.block, w: it.failure.w };
+        if (it.kind === "failed") {
+            return { kind: "window", block: it.failure.block, ...(it.failure.lane !== undefined && { lane: it.failure.lane }), w: it.failure.w };
+        }
         const band = (it as Extract<PlanBodyItem, { kind: "band" }>).band;
-        return { kind: "band", block: band.block, at: band.at, px: i < center ? Math.max(0, band.px - 1) : 0 };
+        return { kind: "band", block: band.block, ...(band.lane !== undefined && { lane: band.lane }), at: band.at, px: i < center ? Math.max(0, band.px - 1) : 0 };
     });
 }
 
@@ -376,12 +419,18 @@ export function usePlanRangeReport(
             // `withinPx` is measured from the band's own top — the one origin
             // its block's ledger can place exactly, whatever the resident rows
             // above it rendered at.
-            controller.reportViewport({ kind: "band", block: item.band.block, at: item.band.at, px: center?.withinPx, shows, beside, viewPx, top }, isScrolling);
+            controller.reportViewport({
+                kind: "band", block: item.band.block, ...(item.band.lane !== undefined && { lane: item.band.lane }),
+                at: item.band.at, px: center?.withinPx, shows, beside, viewPx, top,
+            }, isScrolling);
         } else if (item.kind === "row") {
             controller.reportViewport({ kind: "row", key: item.row.row.key, shows, beside, viewPx, top }, isScrolling);
         } else if (item.kind === "failed") {
             // A failed window's band names its own block and window (#811).
-            controller.reportViewport({ kind: "window", block: item.failure.block, w: item.failure.w, shows, beside, viewPx, top }, isScrolling);
+            controller.reportViewport({
+                kind: "window", block: item.failure.block, ...(item.failure.lane !== undefined && { lane: item.failure.lane }),
+                w: item.failure.w, shows, beside, viewPx, top,
+            }, isScrolling);
         }
         // A links focus's band names no window — the demand stays where it is.
     }, [items, heights, controller, origin, windowEntries]);

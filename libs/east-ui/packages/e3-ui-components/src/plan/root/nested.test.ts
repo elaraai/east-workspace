@@ -14,7 +14,7 @@
 
 import { describe, expect, test } from "vitest";
 import { none, some, variant } from "@elaraai/east";
-import { createNestedViewStore, nestedShadesOf, nestedViewOf, nestedViewShown } from "./nested.js";
+import { createNestedViewStore, nestedShadesOf, nestedViewOf, nestedViewShown, selectPrimaryShadeUse, shadeUsePriority } from "./nested.js";
 
 const day = (text: string) => new Date(`${text}T00:00:00Z`);
 const HOUR = 3_600_000;
@@ -81,6 +81,19 @@ describe("nested series shading (#1816)", () => {
             { at: day("2026-10-01"), value: some(50) },
             { at: day("2026-11-01"), value: none },
         ]);
+    });
+
+    test("multi-use totals shading picks mean/sum over boundary min/max uses instead of merging distinct series", () => {
+        const uses = [
+            { shade: variant("fold", variant("min", null)) },  // 0: dailyMin (lo)
+            { shade: variant("fold", variant("max", null)) },  // 1: dailyMax (hi)
+            { shade: variant("fold", variant("mean", null)) }, // 2: dailyMean (line)
+        ];
+        expect(shadeUsePriority(uses[2]!.shade)).toBeGreaterThan(shadeUsePriority(uses[0]!.shade));
+        expect(shadeUsePriority(uses[0]!.shade)).toBeGreaterThan(shadeUsePriority(variant("count", null)));
+        expect(selectPrimaryShadeUse(uses, [0, 1, 2])).toBe(2);
+        expect(selectPrimaryShadeUse(uses, [0, 1])).toBe(0);
+        expect(selectPrimaryShadeUse(uses, [])).toBeUndefined();
     });
 });
 
