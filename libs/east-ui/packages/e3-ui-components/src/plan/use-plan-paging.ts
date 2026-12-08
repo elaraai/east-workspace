@@ -153,6 +153,8 @@ export type PlanViewportAt =
         kind: "band";
         /** The block whose band it is (#823). */
         block: number;
+        /** Optional tree lane key (`Plan.series.tree`) for mid-tree bands. */
+        lane?: string | undefined;
         at: "head" | "tail";
         /** Pixels from the band's own top to the viewport center, when the
          *  caller knows them (`VirtualRows`' center report) — or, in a block
@@ -162,7 +164,7 @@ export type PlanViewportAt =
         px?: number | undefined;
     }
     /** A failed window's band — it names its own block and window (#811). */
-    | { kind: "window"; block: number; w: number };
+    | { kind: "window"; block: number; lane?: string | undefined; w: number };
 
 /** Elements the band covers, for its caption. */
 export function bandElements(band: PlanBand): number {

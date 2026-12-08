@@ -190,8 +190,10 @@ import {
     createSeriesRows,
     createSeriesResources,
     createSeriesKinds,
+    createSeriesTree,
     createChildren,
     createChildrenOf,
+    createChildrenTree,
 } from "./series.js";
 import { createPlanRoot } from "./root.js";
 import { createItems, createValues } from "./reads.js";
@@ -415,6 +417,7 @@ export {
 export { type PlanExpandInput, type PlanRowBaseInput, type PlanRowsInput, type PlanRowFields, type PlanGutterFields } from "./assemble.js";
 export {
     type PlanLayerChannels,
+    type PlanBandPairInput,
     type PlanLineFoldInput,
     type PlanWrappedLayer,
     type PlanChartLayerInput,
@@ -459,6 +462,7 @@ export {
     type PlanSectionSeriesConfig,
     type PlanViewsSeriesConfig,
     type PlanResourcesSeriesConfig,
+    type PlanTreeSeriesConfig,
     type PlanLanding,
     type PlanKindsCase,
     type PlanKindsCaseOptions,
@@ -503,6 +507,11 @@ export {
     type PlanValuesUse,
     type PlanValuesEdit,
 } from "./reads.js";
+export {
+    type PlanTreeHierarchyLevelConfig,
+    type PlanTreeFacetConfig,
+    type PlanTreeLandingChildConfig,
+} from "./tree-read.js";
 export {
     type PlanNestedItemsOf,
     type PlanNestedIndexOf,
@@ -584,14 +593,19 @@ export interface PlanNamespace extends PlanTagType {
         resources: typeof createSeriesResources;
         /** Each case of a variant field of the rows a resources series, in one block (#1541). */
         kinds: typeof createSeriesKinds;
+        /** A parent-keyed flat-node deep tree over a paged record (`Plan.series.tree`). */
+        tree: typeof createSeriesTree;
     };
     /**
      * A step down from an entry to its child rows — a `Dict` field of it, keyed by an id — for a series' `children` (#822, #1436);
-     * `Plan.children.of(fn, [series…])` steps down to child rows from a list, read only (#1541, U12).
+     * `Plan.children.of(fn, [series…])` steps down to child rows from a list, read only (#1541, U12);
+     * `Plan.children.tree()` marks flat parent-keyed children inside `Plan.series.tree`.
      */
     children: typeof createChildren & {
         /** Child rows from a list (#1541, U12): the collection the function returns from the row and its key, read only. */
         of: typeof createChildrenOf;
+        /** Marks that a container series inside `Plan.series.tree` receives its children lazily from parent-keyed sibling rows. */
+        tree: typeof createChildrenTree;
     };
     /** Read a row's collection of things people drag — a `Dict` keyed by an id, their times the fields named — as a series' runs, decisions, tiles, chips or marks (#1436). */
     items: typeof createItems;
@@ -865,8 +879,9 @@ const PLAN_MEMBERS = {
         rows: createSeriesRows,
         resources: createSeriesResources,
         kinds: createSeriesKinds,
+        tree: createSeriesTree,
     },
-    children: Object.assign(createChildren, { of: createChildrenOf }),
+    children: Object.assign(createChildren, { of: createChildrenOf, tree: createChildrenTree }),
     items: createItems,
     values: createValues,
     ref: createRef,

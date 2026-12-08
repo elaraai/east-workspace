@@ -42,6 +42,7 @@ import {
     PlanEditingType,
 } from "./types.js";
 import { PlanNestedType } from "./nested-read.js";
+import { PlanTreeSeamType } from "./tree-read.js";
 import { PlanCanDropType } from "./candidate.js";
 
 // ============================================================================
@@ -119,6 +120,9 @@ export const PlanRootType = StructType({
     // of it a cell at a time, and the window its rows are drawn from with what it
     // read; none for rows read whole or listing no nested index.
     nested: OptionType(PlanNestedType),
+    // Parent-keyed flat-node deep tree (`Plan.series.tree`): per-parent lazy
+    // lanes over a paged record; none for inline or nested-entry Plans.
+    tree: OptionType(PlanTreeSeamType),
     footer: ArrayType(PlanFooterItemType),
     // DnD target role — the shared grammar (contracts/drag.ts); no id, no
     // library card lands (#824 — it used to be `""`), though the canvas's own

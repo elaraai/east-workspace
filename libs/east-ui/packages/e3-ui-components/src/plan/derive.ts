@@ -689,6 +689,7 @@ export function derivePlan(
     w: PlanWords = PLAN_WORDS,
     period?: PlanPeriod,
     parents?: PlanParentSubtotals,
+    knownCounts?: ReadonlyMap<RowKey, number>,
 ): PlanDerived {
     const bands = new Map<RowKey, DerivedBand[]>();
     const heatArms = new Map<RowKey, HeatCellsValue>();
@@ -734,7 +735,7 @@ export function derivePlan(
         // cells, which must already be in the maps.
         for (const child of children) visit(child);
         const kind = row.kind;
-        if (kind.type === "group") groupMembers.set(row.key, children.length);
+        if (kind.type === "group") groupMembers.set(row.key, knownCounts?.get(row.key) ?? children.length);
         // A diagnostic row draws its message, not its marks — nothing of its
         // own to derive.
         if (!placeable(row)) return;
