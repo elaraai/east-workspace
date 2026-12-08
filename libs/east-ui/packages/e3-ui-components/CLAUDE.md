@@ -1099,6 +1099,109 @@ names says the issue's words under it (`sheet/frame/inspector.tsx`'
 over its form alone. A bound a number breaks is said once everywhere, in its
 help line: the form drops an issue that only repeats it.
 
+The Sheet's and the Record's Details draw their head
+(`sheet/frame/details-head.tsx`) as east-ui-components' `PinnedBand`
+(`./internal`): a band 36px tall holding the eyebrow (one line, cut at a whole
+word with "…" — east-ui-components' `WordsLine`), the marks (a draft's chip,
+the lock, a band's line count) — on the band, which keeps their row at its own
+height, so the first edit's chip moves nothing under it (#1584;
+`sheet/frame/sheet-frame-inspector.dom.test.tsx`) — and, in the Record
+(`record/inspector.tsx`), the steps to the row before and after at the band's
+end; then the title under the band (the inspector's shared `headTitle`), DM
+Sans 18/600 on a 24 line, 12 under it, and the rule: 73px in all (the
+designer's Details steps card, 8 Dec 2026). The
+steps — `Row before` and `Row after`, as the eyebrow names the row, whatever
+the Record calls its rows — are the shared small ghost icon button
+(24px, chevrons 14), 4px apart, none in a phone's drawer, whose head has no
+band; a step moves the ring a row as ↑ and ↓ do and keeps the keyboard on the
+step pressed as the next row's Details are drawn (a hand test, 8 Dec 2026;
+`record/details-steps.dom.test.tsx`), and one is off where no row stands that
+way — `aria-disabled`, never `disabled`, in `--ink-5` with no hover — so a
+step onto the first or the last row keeps the keyboard on the step that has
+just gone off. While the band has scrolled wholly out of the pane's body, it
+pins at the body's top as a compact bar — the title after the eyebrow
+(DM Sans 15/700, cut at a whole word), the steps where they stood — and stands
+in its place again as soon as any of it is in view: a step from the bar keeps
+the body's scroll where it stood and the keyboard on the step, and a field the
+keyboard reaches stops clear of the bar (in a browser, the showcase's
+`record-inspector-whole.spec.ts` holds the head's geometry and the pinned bar,
+and `sheet-frame.spec.ts` the Sheet's head). The Record's `end` pane is given
+`whole: true` (`record/index.tsx`), so its inspector may be taken to the
+frame's whole body, its form then on the shared grid (east-ui-components'
+CLAUDE.md › Builder frame and Field form). While it is, the grid's held
+columns stand as they last stood: `SheetGrid`, in main, hears
+`FrameMainCovered` and tells `SheetProvider`, outside the frame
+(`sheet/index.tsx`), and the holds are read at the width the grid was last
+measured at while not covered (`sheet/use-decode.ts`' `seenPx`, taken in
+`sheet/use-scroll.tsx`'s measure), so none waits for the width main is
+squeezed to under the cover; a grid first drawn under it holds nothing and
+says nothing waits until it is seen (`record/held.dom.test.tsx`'s last test;
+in a browser, `record-inspector-whole.spec.ts`). A set field the row writes, its
+column drawn, is edited in Details as tags — the phone's tags editor's, each
+change its cell as the set's grammar makes it (`sheet/link/tags.ts`), one
+step of the history — the Record's and the Sheet's alike (a hand test, ruled
+8 Dec 2026, over SB48; `record/set-cell.dom.test.tsx`). A link field, and a
+set field folded away or hidden, keeps Edit in sheet (SB48,
+`sheet/frame/inspector.tsx`), which steps a pane taken to the whole body back
+to its width first (east-ui-components' `DockWhole`), then puts the ring on
+the field's cell — a folded one's stand-in — with the keyboard on the grid
+(`record/fold.dom.test.tsx`). In the Record's select column
+(`record/ticks.ts`), a box pressed that ticks its row puts the ring on it, at
+the ring's column, so the ring, the row's look and Details name one row
+(`Record - DX Proposal.md`'s P5, as a hand test ruled it on 8 Dec 2026: before,
+ticking never moved the ring); a box that unticks its row, and the header's box,
+leave the ring where it is. The ring is placed as a press places it —
+nothing scrolled — through `SheetEntries.ring` (`sheet/parts.ts`), a
+`select.set` with `scroll: false`.
+
+The Record's button cell (east-workspace#1915, B4; `record/cells.tsx`) draws
+one control: the shared ghost button at `xs`, its icon, its label or both, or
+the ghost icon button alone, named by `buttonName` (the label and the row's
+name, `Open Press 2`) with its label its title. It is the cell's
+`data-step-value`, so the shared press and ⏎ press it, and `tabIndex={-1}`,
+never a tab stop: the grid is one. Off, it is `aria-disabled`, never
+`disabled`, which would take the press away, its title the app's reason. A row
+its `when` leaves without one, or one added and never saved, draws an empty
+cell — no element and no dash. The strip (`record/strip.tsx`) says the
+control's label and the row's name (`buttonStripLabel`), then the app's `tip`
+and the Enter key with `buttonStripKeys`' words; off, the reason and no key;
+with none, its column alone. A paste passes its cells by and counts them
+(`· 1 button cell skipped`), and a fill passes them by and says so even where
+it has nothing to change (`sheet/model.ts`' `controlCellOf`: a cell holding a
+control, the action's or the button's, the button's no value of its own); a
+copy carries an empty field. The shared ghost button and ghost icon button
+recipes are composed with the `record` recipe's `press` slot once for the
+grid (`record/index.tsx`, `RecordPressStyles`), never a cell at a time.
+`record/button-cell.dom.test.tsx` holds it on e3 — each press, ⏎, the strip,
+the edits it takes none of, held at the right, read only and a phone's tap —
+the machine's cases are in `sheet/sheet-click.test.ts`, and in a browser the
+showcase's `record-button.spec.ts`.
+
+The Plan's, the Calendar's, the Roster's, the Allocation's, the Flowchart's
+and the Schematic's inspector heads keep their own look at rest and pin a bar
+in the band's place (east-ui-components' `PinnedBar`, 8 Dec 2026): while
+the head has scrolled wholly out of the pane's body, the same compact bar
+stands at the body's top — the head's eyebrow and its title — and is gone as
+soon as any of the head is in view; none in a phone's drawer. Only the
+Sheet's and the Record's Details draw their head on the band.
+`ScheduleInspectorHead` (`shared/schedule/inspector-head.tsx`: the Plan's
+event and link, the Calendar's event, the Roster's, the Allocation's and the
+Schematic's views) draws `PinnedBar` after itself with its kind's name and its
+title; and each head a view draws itself draws one right after it — the
+Plan's several events, several links and a row (`plan/frame/inspector.tsx`),
+the Flowchart's `Head`, its several and the flowchart's own
+(`flowchart/inspector.tsx`), the Schematic's several and the drawing
+(`schematic/inspector.tsx`), the Allocation's drop list
+(`allocation/inspector.tsx`) and the Calendar's several
+(`calendar/inspector.tsx`). A head that is a summary alone gives it as the
+bar's title with no lead (`2 events selected`); a head with an eyebrow and no
+name gives the eyebrow as the title. A new view's head does the same: its bar
+right after it, a direct child of the view's root, never inside a wrapper, so
+the root grows with what it holds and the bar pins down the whole of it. The
+showcase's `inspector-pinned-bar.spec.ts` reads it in a browser on one example
+of each builder — each body scrolled to within the head, to the first whole
+pixel past it, to its end and back — and none in a phone's drawer.
+
 Every builder's Details keeps the keyboard (`shared/focus-home.ts`'
 `useFocusHome`: the Schematic's, the Flowchart's, the Plan's, the Calendar's,
 the Roster's and the Allocation's). A control whose view goes with it —
@@ -1375,8 +1478,11 @@ Either way the rule is the core's, in one tested place:
   them (`schematic/canvas/CLAUDE.md`, invariants 33 and 34).
 
 The Sheet's press is the one gesture built on mouse events — it becomes its
-range drag, each cell hearing the pointer enter it, or a row's click
-(east-workspace#1727), released where it was pressed — and holds itself to
+range drag, each cell hearing the pointer enter it, a row's click
+(east-workspace#1727), or the step of a cell that steps in place, pressed on its
+value (`data-step-value`, east-workspace#1915: beside it a press only selects,
+the fill handle on the cell, and in a phone's frame, which draws none, the whole
+cell is its value), each released where it was pressed — and holds itself to
 the same end: its button lifted, a move with the button no longer held, or the
 window losing the page (`sheet/use-input.ts`). A click's release is judged by
 the box of the cell or the row's number pressed, as the press found it, never
@@ -1384,7 +1490,18 @@ by the element under the pointer: before the button lifts a press may draw
 over its cell — Details over a scrim where the frame has no room to pin them,
 a phone's bottom editor, a sticky line's row in its copy's place, the row
 drawn again under the key its committed edit gave it — and the release lands
-on that.
+on that. A press on a cell's control (east-workspace#1915: a Record's button,
+the control its cell's `data-step-value`) moves the ring as any press does and
+is held until its release on its cell, which presses the control where it is
+on and does nothing where it is off — dragged into another cell or let go
+elsewhere, nothing — and is never a click on its row; ⏎ with the ring on its
+cell presses it the same, and a press beside the control is any press on its
+cell. The machine asks its context's `controlAt` as the press lands and again
+as it is released (`sheet-state.ts`), answered by the cell's kind in
+`sheet/steps.ts` (`controlOf`: none on a row added and never saved), and a
+press is the effect `emit.press`, which calls the column's press with the id
+the row stands under now, in a microtask as a row's click is, drafting nothing
+(`sheet/use-effects.ts`, `steps.ts`' `pressOf`).
 
 A test of a part's gesture fires what a second pointer and a lost one would:
 a move and a release under another `pointerId` mid-gesture, a second finger's
@@ -3185,6 +3302,17 @@ selection read from the rows as it is asked (`selectEvents`) — and the
 library reads the plan recipe's styles made once (`useSlotStyles`), so a
 landing draws and measures nothing of the toolbar again and works out no
 recipe's styles (`plan-landing-draws.dom.test.tsx`).
+The Sheet's parts are one object made again at every render of
+`SheetProvider` (a hover, a key, the frame's width). The inspector's reads
+(`useSheetInspect()`) and the rows as a host's chrome reads them
+(`useSheetEntries()`) are each one object while what they hold holds, in a
+context of their own (`sheet/index.tsx`), so a part that reads nothing
+else — a host's Details and its form, the inspector's tabs — draws again
+only as they move (a hand test, 8 Dec 2026: a form of some sixty fields
+drawn again at each cell the pointer crossed held each frame some 70 ms).
+`record/inspector-quiet.dom.test.tsx` holds it as the pointer crosses the
+grid's cells and as the inspector is taken to the frame's whole body and
+back.
 The Calendar's timeline virtualises its resources' rows in their groups, and
 draws each row's events in the period, every one (ruled 9 Nov 2026), as the
 Roster's week draws its duties, so a scroll along the period draws none of

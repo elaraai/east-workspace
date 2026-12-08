@@ -819,7 +819,7 @@ The chip keeps its state's look in every state (ST1–ST9).
 | P2 | Click a cycle or toggle cell | P1, and the cell steps to the next state: one draft, one undo step. ⇧-click steps back. The cell never opens an editor |
 | P3 | Click a boolean cell | P1, and it flips: one draft |
 | P4 | Click a title cell | P1; the inspector opens on Details. Not in place |
-| P5 | Click a select checkbox | Ticks or unticks the row; the header ticks every row shown, or none when all are ticked. Ticking never moves the ring |
+| P5 | Click a select checkbox | Ticks or unticks the row; the header ticks every row shown, or none when all are ticked. A box that ticks its row puts the ring on that row, at the ring's column, nothing scrolled, so the ring, the row's look and Details name one row; a box that unticks its row, and the header's box, leave the ring where it is (ruled 8 Dec 2026, by a hand test; before it, ticking never moved the ring) |
 | P6 | Rest the pointer on a cell | The strip previews that cell; on leaving the grid, the strip returns to the active cell |
 | K1 | ↑ ↓ ← → | Move the ring, clamped at the edges, selecting the row; with no ring, the first row's first editable column |
 | K2 | Space · ⏎ on a cycle or toggle | Steps (⇧ steps back) |
