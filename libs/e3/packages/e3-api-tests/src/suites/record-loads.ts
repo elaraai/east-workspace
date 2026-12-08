@@ -320,24 +320,44 @@ export function recordLoadTests(setup: TestSetup<TestContext>): void {
       const load = await workspaceRecordLoad(ctx.config.baseUrl, ctx.repoName, WS, 'orders', 'erp',
         { deliveryHash: up.hash, actor: none, force: false, verbose: false }, opts);
 
-      // Reader cannot upload, submit, or cancel, but CAN list/get/status
-      await assert.rejects(
-        recordLoadUpload(ctx.config.baseUrl, ctx.repoName, WS, 'orders', 'erp', validBytes, reader),
-        (err: unknown) => err instanceof ApiError && err.code === 'permission_denied',
-      );
-      await assert.rejects(
-        workspaceRecordLoadStart(ctx.config.baseUrl, ctx.repoName, WS, 'orders', 'erp',
-          { deliveryHash: up.hash, actor: none, force: false, verbose: false }, reader),
-        (err: unknown) => err instanceof ApiError && err.code === 'permission_denied',
-      );
-      await assert.rejects(
-        workspaceRecordLoadCancel(ctx.config.baseUrl, ctx.repoName, WS, 'orders', load.id, reader),
-        (err: unknown) => err instanceof ApiError && err.code === 'permission_denied',
-      );
-      const readerPage = await workspaceRecordLoadList(ctx.config.baseUrl, ctx.repoName, WS, 'orders', reader);
-      assert.equal(readerPage.loads.length, 1);
-      const readerGet = await workspaceRecordLoadGet(ctx.config.baseUrl, ctx.repoName, WS, 'orders', load.id, reader);
-      assert.equal(readerGet.id, load.id);
+      // Whether a reader may write loads is the server's to say (matching
+      // function-drafts.ts): standalone e3-api-server denies upload/submit/cancel
+      // while allowing list/get, whereas hosts whose reader is a repository owner
+      // allow all of them consistently.
+      let readerWrites: boolean;
+      try {
+        const readerUp = await recordLoadUpload(ctx.config.baseUrl, ctx.repoName, WS, 'orders', 'erp', validBytes, reader);
+        assert.equal(readerUp.hash, up.hash);
+        readerWrites = true;
+      } catch (err) {
+        if (!(err instanceof ApiError && err.code === 'permission_denied')) throw err;
+        readerWrites = false;
+      }
+      if (readerWrites) {
+        const readerLoad = await workspaceRecordLoad(ctx.config.baseUrl, ctx.repoName, WS, 'orders', 'erp',
+          { deliveryHash: up.hash, actor: none, force: false, verbose: false }, reader);
+        assert.equal(readerLoad.state.type, 'noop');
+        const readerCancel = await workspaceRecordLoadCancel(ctx.config.baseUrl, ctx.repoName, WS, 'orders', readerLoad.id, reader);
+        assert.equal(readerCancel.id, readerLoad.id);
+        const readerPage = await workspaceRecordLoadList(ctx.config.baseUrl, ctx.repoName, WS, 'orders', reader);
+        assert.equal(readerPage.loads.length, 2);
+        const readerGet = await workspaceRecordLoadGet(ctx.config.baseUrl, ctx.repoName, WS, 'orders', load.id, reader);
+        assert.equal(readerGet.id, load.id);
+      } else {
+        await assert.rejects(
+          workspaceRecordLoadStart(ctx.config.baseUrl, ctx.repoName, WS, 'orders', 'erp',
+            { deliveryHash: up.hash, actor: none, force: false, verbose: false }, reader),
+          (err: unknown) => err instanceof ApiError && err.code === 'permission_denied',
+        );
+        await assert.rejects(
+          workspaceRecordLoadCancel(ctx.config.baseUrl, ctx.repoName, WS, 'orders', load.id, reader),
+          (err: unknown) => err instanceof ApiError && err.code === 'permission_denied',
+        );
+        const readerPage = await workspaceRecordLoadList(ctx.config.baseUrl, ctx.repoName, WS, 'orders', reader);
+        assert.equal(readerPage.loads.length, 1);
+        const readerGet = await workspaceRecordLoadGet(ctx.config.baseUrl, ctx.repoName, WS, 'orders', load.id, reader);
+        assert.equal(readerGet.id, load.id);
+      }
 
       // Type mismatch upload -> dataset_type_mismatch
       const wrongBytes = encodeBeast2For(StringType)('not-an-array');
