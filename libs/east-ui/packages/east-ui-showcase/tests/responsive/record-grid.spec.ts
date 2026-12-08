@@ -10,8 +10,14 @@
  * 6), its density stepped through the example's own control: each column's
  * cells and header padded and set as its kind is, the column groups' row over
  * them, the select column and its ticks, and the footer; then each state a row
- * and a cell take — under the pointer, the ring's, drafted, and a new row's
- * empty cells. The read-only skills matrix (Example 5) takes no hover, cuts
+ * and a cell take — under the pointer, the ring's, drafted, a new row's empty
+ * cells, and a range's, washed but at its anchor, a cell ⌘D filled its draft
+ * tint under the wash (east-workspace#1915). The rota is wider than its frame,
+ * so its title is held at the left as it scrolls sideways (east-workspace#1915,
+ * B1): the title's cell is on its row's paper in each state, where a cell that
+ * scrolls is clear, and the run no group holds before the groups is two
+ * segments of the group row, the held one and the rest (`record-held.spec.ts`
+ * measures the hold itself). The read-only skills matrix (Example 5) takes no hover, cuts
  * its long header and sorts nothing; the skills matrix (Example 2) holds its
  * head as its rows scroll under it; the worked case's skills, beside a pinned
  * inspector, cut no lock and no skill's name; and each legend is its register's. The
@@ -47,6 +53,9 @@ const GROUPS = [
     { label: "Skills", from: "forklift", to: "scanner" },
     { label: "Preferences", from: "days", to: "evenings" },
 ] as const;
+
+/** A group's inset at each end of its columns (HD1), px. */
+const GROUP_INSET = 6;
 
 /** To the half pixel the page lays out at. */
 const half = (n: number) => Math.round(n * 2) / 2;
@@ -108,8 +117,17 @@ function gridOf(entry: Locator) {
             return {
                 label: label?.textContent ?? null, labelBox: label === null ? null : box(label), type: label === null ? null : type(label),
                 words: words === null ? null : half(words.left + words.width / 2), rule: { ...box(rule), bg: getComputedStyle(rule).backgroundColor },
+                // How wide its words are laid out, whether the grid draws it, and whether it shows (B1-6).
+                wordsWidth: label === null ? null : (label.firstElementChild as HTMLElement).offsetWidth,
+                dropped: label?.hasAttribute("data-dropped") ?? false, shown: label === null ? null : getComputedStyle(label).visibility,
             };
         });
+        // The part of the view a label of a group that scrolls may stand in (B1-6): past the columns held at the left, to the
+        // view's right edge.
+        const scroll = root.querySelector("[data-virtual-rows]")!;
+        const view = scroll.getBoundingClientRect();
+        const held = [...root.querySelectorAll('[data-slot="headerCell"][data-held="start"]')].map((head) => head.getBoundingClientRect().right);
+        const clear = { from: half(held.length === 0 ? view.left + scroll.clientLeft : Math.max(...held)), to: half(view.left + scroll.clientLeft + scroll.clientWidth) };
         const tickOf = (cell: Element) => {
             const button = cell.querySelector("button")!;
             const s = getComputedStyle(button);
@@ -120,7 +138,7 @@ function gridOf(entry: Locator) {
         const count = foot.querySelector('[data-slot="footerCount"]')!;
         const note = foot.querySelector('[data-slot="footerNote"]');
         return {
-            cells, heads, segments,
+            cells, heads, segments, clear,
             groupRow: half(root.querySelector('[data-slot="groupRow"]')!.getBoundingClientRect().height),
             headerRow: half(root.querySelector('[data-slot="headerRow"]')!.getBoundingClientRect().height),
             type: { title: type(part("name", "titleCell")), person: type(part("supervisor", "personLabel")), age: type(part("days_since", "age")), date: type(part("updated", "auditDate")) },
@@ -134,6 +152,43 @@ function gridOf(entry: Locator) {
                 legend: foot.querySelector('[data-slot="legend"]') !== null,
             },
         };
+    });
+}
+
+/**
+ * Scrolls the rota's grid sideways, and waits for what follows the scroll: its group labels are placed again a frame
+ * later.
+ *
+ * @param page - The page
+ * @param entry - The example's entry
+ * @param to - How far, px
+ */
+async function scrollGrid(page: Page, entry: Locator, to: number): Promise<void> {
+    await entry.locator(RECORD_ROOT).first().evaluate(async (frame, at) => {
+        frame.querySelector("[data-record] [data-virtual-rows]")!.scrollLeft = at;
+        await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    }, to);
+    await settled(page);
+}
+
+/**
+ * Holds each group's label to where it stands (HD1; east-workspace#1915, B1-6): centred over the part of its columns
+ * in view and clear of the held title, and not drawn where that part, less the group's inset at each end, is narrower
+ * than its words.
+ *
+ * @param m - The grid as the page draws it
+ * @param at - Where the grid is measured, for a failure's words
+ * @returns Each group, and whether its label is drawn
+ */
+function labelsOf(m: Awaited<ReturnType<typeof gridOf>>, at: string): string[] {
+    return GROUPS.map((group) => {
+        const s = m.segments.find((seg) => seg.label === group.label)!;
+        const from = Math.max(m.cells[group.from]!.left, m.clear.from);
+        const to = Math.min(m.cells[group.to]!.right, m.clear.to);
+        const fits = s.wordsWidth! <= to - from - GROUP_INSET * 2 + 0.5;
+        expect([s.dropped, s.shown], `${group.label}'s label, ${at}`).toEqual(fits ? [false, "visible"] : [true, "hidden"]);
+        if (fits) expect(Math.abs(s.words! - (from + to) / 2), `${group.label} centred over its columns in view, ${at}`).toBeLessThanOrEqual(1);
+        return `${group.label} ${fits ? "drawn" : "not drawn"}`;
     });
 }
 
@@ -161,17 +216,22 @@ for (const theme of RECORD_THEMES) {
             for (const text of [m.type.title, m.type.person]) expect([text.family, text.size], at).toEqual([t.body, t.size.body]);
             for (const value of [m.type.age, m.type.date]) expect([value.family, value.size, value.weight, value.tnum], at).toEqual([t.mono, t.size.body, "500", true]);
 
-            // HD1: the group row 24 tall; each group's label centred over its columns on one line, its rule under them inset 6 at each end.
+            // HD1: the group row 24 tall; each group's label on one line, centred over the part of its columns in view and clear of
+            // the held title, and not drawn where that part is narrower than its words (B1-6); its rule under its columns inset 6
+            // at each end. At rest the frame shows the Shifts' first column alone of the groups'.
             expect(m.groupRow, at).toBe(24);
-            expect(m.segments.map((s) => s.label), at).toEqual([null, "Shifts", "Skills", "Preferences", null]);
+            expect(labelsOf(m, at), at).toEqual(["Shifts drawn", "Skills not drawn", "Preferences not drawn"]);
+            // The run before the groups is two segments: the select column and the title, held at the left, and the columns
+            // after them, which scroll (B1-20).
+            expect(m.segments.map((s) => s.label), at).toEqual([null, null, "Shifts", "Skills", "Preferences", null]);
             for (const group of GROUPS) {
                 const s = m.segments.find((seg) => seg.label === group.label)!;
                 const from = m.cells[group.from]!.left;
                 const to = m.cells[group.to]!.right;
-                expect(Math.abs(s.words! - (from + to) / 2), `${group.label} centred, ${at}`).toBeLessThanOrEqual(1);
                 expect([s.type!.family, s.type!.size, s.type!.weight, s.type!.spacing, s.type!.caps, s.type!.line, s.type!.ink, s.labelBox!.height], `${group.label}, ${at}`)
                     .toEqual([t.mono, t.size["label-xs"], "600", 0.14, "uppercase", "18px", t.c["fg-subtle"], 18]);
-                expect([half(s.rule.left - from), half(to - s.rule.right), s.rule.height, s.rule.bg], `${group.label}'s rule, ${at}`).toEqual([6, 6, 1, t.c["border-strong"]]);
+                expect([half(s.rule.left - from), half(to - s.rule.right), s.rule.height, s.rule.bg], `${group.label}'s rule, ${at}`)
+                    .toEqual([GROUP_INSET, GROUP_INSET, 1, t.c["border-strong"]]);
             }
             // …and a run no group holds draws neither.
             for (const s of m.segments.filter((seg) => seg.label === null)) expect(s.rule.bg, at).toBe(CLEAR);
@@ -200,7 +260,14 @@ for (const theme of RECORD_THEMES) {
             expect(f.legend, at).toBe(false);
         }
 
-        // SL1, P5: a tick fills its box in the brand, its tick the paper's; the header's box says some, then all, then none — and no tick moves the ring.
+        // HD1, B1-6: scrolled 300, the Skills stand whole in view, their label centred over their columns; the Shifts' over what
+        // shows of them past the held title; and the Preferences' first column is too narrow for theirs.
+        await scrollGrid(page, entry, 300);
+        expect(labelsOf(await gridOf(entry), `scrolled 300, ${theme}`), theme).toEqual(["Shifts drawn", "Skills drawn", "Preferences not drawn"]);
+        await scrollGrid(page, entry, 0);
+
+        // SL1, P5 as ruled 8 Dec 2026: a tick fills its box in the brand, its tick the paper's, and puts the ring on its row in the
+        // ring's column; the header's box says some, then all, then none, and moves no ring.
         await cellOf(entry, "R-02", "name").click();
         const box = rowOf(entry, "R-01").locator("[data-pick] button");
         const all = entry.locator("[data-record] [data-tick] button");
@@ -213,8 +280,10 @@ for (const theme of RECORD_THEMES) {
         await expect(all).toHaveAttribute("aria-checked", "mixed");
         await expect(all).toHaveAttribute("aria-label", "Select all shown");
         await expect(all.locator('svg[data-icon="minus"]')).toHaveCSS("color", t.c["fg-subtle"]);
-        await expect(cellOf(entry, "R-02", "name")).toHaveAttribute("data-active", "");
-        // ST4: a ticked row is selected.
+        await expect(cellOf(entry, "R-01", "name")).toHaveAttribute("data-active", "");
+        await expect(cellOf(entry, "R-02", "name")).not.toHaveAttribute("data-active", "");
+        // ST4: a ticked row is selected, the ring gone on to another row.
+        await cellOf(entry, "R-03", "name").click();
         await expect(rowOf(entry, "R-01")).toHaveCSS("background-color", t.c["bg-subtle"]);
         await all.click();
         await expect(all).toHaveAttribute("aria-checked", "true");
@@ -224,10 +293,10 @@ for (const theme of RECORD_THEMES) {
         await all.click();
         await expect(all).toHaveAttribute("aria-checked", "false");
         await expect(entry.locator('[data-record] [data-slot="row"][data-ticked]')).toHaveCount(0);
-        await expect(cellOf(entry, "R-02", "name")).toHaveAttribute("data-active", "");
+        await expect(cellOf(entry, "R-03", "name")).toHaveAttribute("data-active", "");
     });
 
-    test(`the rota's rows and cells in each state at each density: at rest, under the pointer, the ring's, a drafted cell, a draft row and a new row's empty cells (${theme}) @desktop`, async ({ page }) => {
+    test(`the rota's rows and cells in each state at each density: at rest, under the pointer, the ring's, a drafted cell, a draft row and a new row's empty cells; and a range's, washed but at its anchor (${theme}) @desktop`, async ({ page }) => {
         const entry = await openRecord(page, "recordLooks", theme, 2160);
         const t = await recordTheme(page);
         const papers = [t.c["bg-surface"], t.c["bg-canvas"], t.c["bg-subtle"], t.c["brand-tint"], t.draftWash, t.requiredWash];
@@ -242,10 +311,15 @@ for (const theme of RECORD_THEMES) {
                 await expect(rowOf(entry, id), `${id}, ${at}`).toHaveCSS("background-color", t.c["bg-surface"]);
                 await expect(cellOf(entry, id, "forklift"), `${id}, ${at}`).toHaveCSS("background-color", CLEAR);
             }
-            // ST2: the row under the pointer on the canvas, a cell that steps nothing clear in it.
-            await cellOf(entry, "R-02", "name").hover();
+            // ST1, B1-5: the title's cell, held at the left, on its row's paper.
+            await expect(cellOf(entry, "R-02", "name"), at).toHaveAttribute("data-held", "start");
+            await expect(cellOf(entry, "R-02", "name"), at).toHaveCSS("background-color", t.c["bg-surface"]);
+            // ST2: the row under the pointer on the canvas, a cell that steps nothing clear in it — and the held title's on
+            // the row's paper there too.
+            await cellOf(entry, "R-02", "supervisor").hover();
             await expect(rowOf(entry, "R-02"), at).toHaveCSS("background-color", t.c["bg-canvas"]);
-            await expect(cellOf(entry, "R-02", "name"), at).toHaveCSS("background-color", CLEAR);
+            await expect(cellOf(entry, "R-02", "supervisor"), at).toHaveCSS("background-color", CLEAR);
+            await expect(cellOf(entry, "R-02", "name"), at).toHaveCSS("background-color", t.c["bg-canvas"]);
             // ST3: a cell that steps, the subtle paper under the pointer.
             await cellOf(entry, "R-02", "forklift").hover();
             await expect(cellOf(entry, "R-02", "forklift"), at).toHaveCSS("background-color", t.c["bg-subtle"]);
@@ -291,6 +365,52 @@ for (const theme of RECORD_THEMES) {
                 await expect(cell, `${key}, ${at}`).toHaveAttribute("title", `${header} · required`);
             }
         }
+
+        // B2-9 (east-workspace#1915): a range's rows selected, and each of its cells but its anchor washed as the Sheet
+        // washes a range — the brand's tint at 55% — over the cell's paper and under its words: the wash its first child,
+        // filling it, under what it holds in a stacking context of the cell's own. The anchor keeps the ring's paper, its
+        // own ring giving way to the range's, which the grid's selection layer draws once round the whole of it
+        // (`fill-handle.spec.ts` measures that ring).
+        await cellOf(entry, "R-02", "name").click();
+        await cellOf(entry, "R-03", "supervisor").click({ modifiers: ["Shift"] });
+        await away();
+        // What the cells show once their transitions have played: each is read at once below.
+        for (const id of ["R-01", "R-02", "R-03"]) await played(rowOf(entry, id));
+        const washed =(id: string, key: string) => cellOf(entry, id, key).evaluate((cell) => {
+            const half = (n: number) => Math.round(n * 2) / 2;
+            const c = getComputedStyle(cell);
+            const wash = cell.querySelector(':scope > [data-slot="rangeWash"]');
+            const of = (el: Element) => {
+                const s = getComputedStyle(el);
+                const b = el.getBoundingClientRect();
+                const k = cell.getBoundingClientRect();
+                // How far it stands in from the cell's padding box at each side: none, where it fills it.
+                const inset = [b.top - k.top - parseFloat(c.borderTopWidth), k.right - parseFloat(c.borderRightWidth) - b.right,
+                    k.bottom - parseFloat(c.borderBottomWidth) - b.bottom, b.left - k.left - parseFloat(c.borderLeftWidth)].map(half);
+                return { first: cell.firstElementChild === el, position: s.position, z: s.zIndex, bg: s.backgroundColor, opacity: s.opacity, events: s.pointerEvents, inset };
+            };
+            return { isolation: c.isolation, bg: c.backgroundColor, ring: c.boxShadow, wash: wash === null ? null : of(wash) };
+        });
+        const wash = { first: true, position: "absolute", z: "-1", bg: t.c["brand-tint"], opacity: "0.55", events: "none", inset: [0, 0, 0, 0] };
+        for (const id of ["R-02", "R-03"]) await expect(rowOf(entry, id), theme).toHaveCSS("background-color", t.c["bg-subtle"]);
+        expect(await washed("R-02", "name"), `the anchor, ${theme}`).toEqual({ isolation: "isolate", bg: t.c["bg-subtle"], ring: "none", wash: null });
+        for (const [id, key] of [["R-02", "supervisor"], ["R-03", "supervisor"]] as const) {
+            expect(await washed(id, key), `${id}'s ${key}, ${theme}`).toEqual({ isolation: "isolate", bg: CLEAR, ring: "none", wash });
+        }
+        // The title's cell is held (B1-5): the wash over its row's paper, a selected row's.
+        expect(await washed("R-03", "name"), `R-03's name, ${theme}`).toEqual({ isolation: "isolate", bg: t.c["bg-subtle"], ring: "none", wash });
+        // A cell outside it: neither — the held title's on its row's paper, a row holding a draft.
+        expect(await washed("R-01", "supervisor"), `outside the range, ${theme}`).toEqual({ isolation: "auto", bg: CLEAR, ring: "none", wash: null });
+        expect(await washed("R-01", "name"), `the title outside the range, ${theme}`).toEqual({ isolation: "auto", bg: t.draftWash, ring: "none", wash: null });
+        // ⌘D copies the range's first row into the row under it: the cells it filled draft, their tint under the wash, the range kept.
+        await page.keyboard.press("ControlOrMeta+d");
+        for (const key of ["name", "supervisor"]) await expect(cellOf(entry, "R-03", key), `R-03's ${key}, ${theme}`).toHaveAttribute("data-dirty", "");
+        await away();
+        await played(rowOf(entry, "R-03"));
+        for (const key of ["name", "supervisor"]) {
+            expect(await washed("R-03", key), `R-03's ${key} filled, ${theme}`).toEqual({ isolation: "isolate", bg: t.c["brand-tint"], ring: "none", wash });
+        }
+        await expect(cellOf(entry, "R-02", "name"), theme).toHaveAttribute("data-active", "");
     });
 
     test(`a read-only Record: no select column, no row or cell changes under the pointer, each chip its state's look; a long header cut, its whole label its tooltip; a header sorts nothing (${theme}) @desktop`, async ({ page }) => {

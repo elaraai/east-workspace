@@ -55,7 +55,7 @@ export const cellOf = (entry: Locator, id: string, key: string): Locator => rowO
 
 /** The colour tokens a Record's parts are held to. */
 const COLOURS = [
-    "bg-surface", "bg-canvas", "bg-subtle", "fg", "fg-subtle", "fg-muted", "fg-strong", "fg-warning", "border-subtle", "border-strong",
+    "bg-surface", "bg-canvas", "bg-subtle", "fg", "fg-subtle", "fg-muted", "fg-faint", "fg-strong", "fg-warning", "border-subtle", "border-strong",
     "brand-solid", "brand-tint", "heat-2", "heat-4", "status-pos", "status-pos-subtle", "fg-success", "status-neg", "status-neg-subtle", "fg-danger",
 ] as const;
 

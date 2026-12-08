@@ -19,6 +19,9 @@
  * come: the depot's states read only through their sources
  * (`flowchartDepotDimmed`), and the skills matrix read only
  * (`recordSkillsReadOnly`), pinned beside main and in a phone's own Details.
+ * Pinned beside main the Record's head is a band and the title under it (the
+ * designer's Details steps card, 8 Dec 2026): a chip stands on the band, 36
+ * tall with one or with none, so no head there keeps a row for one.
  *
  * Run: `make test-responsive` (libs/east-ui), or
  * `pnpm exec playwright test inspector-chip`.
@@ -205,7 +208,21 @@ test.describe("A view no edit reaches keeps no row for a chip (#1584)", () => {
             await settled(page);
             const details = pane.locator("[data-record-details='row']");
             await expect(details).toBeVisible();
-            expect(await slackOf(details.locator(":scope > :first-child"))).toBe(0);
+            if (phone) {
+                expect(await slackOf(details.locator(":scope > :first-child"))).toBe(0);
+                return;
+            }
+            // Pinned beside main the head is a band and the title under it: a chip stands on the band, among its marks,
+            // and the band is 36 tall with one or with none. Read only, it holds no chip, and the head ends under the
+            // name: the band, the mark where its place ends, then the title, 12 and the rule under it — 73 in all.
+            expect(await details.evaluate((el) => {
+                const [band, end, title] = [...el.children] as HTMLElement[];
+                const top = band!.getBoundingClientRect().top;
+                return [band!.hasAttribute("data-pinned-band"), band!.getBoundingClientRect().height,
+                    band!.querySelectorAll("[data-inspector-marks] > [data-state]").length,
+                    end!.hasAttribute("data-pinned-band-end"), end!.getBoundingClientRect().height,
+                    title!.hasAttribute("data-inspector-id"), Math.round(title!.getBoundingClientRect().bottom - top)];
+            })).toEqual([true, 36, 0, true, 0, true, 73]);
         });
     }
 });

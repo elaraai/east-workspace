@@ -28,7 +28,9 @@
  *   Discard and the chevron, or More, never both and never neither;
  *   and the query builder, whose every Save is a person's, has none at all;
  * - FR4: the pane strip is 44px on the frame's bottom edge, one equal tab a
- *   pane, each the strip's height, in `--ink-3` until it is open;
+ *   pane, each the strip's height, in `--ink-3` until it is open, its icon
+ *   drawn — on a strip of three tabs or more, the query builder's own, only
+ *   where the strip is 360 or wider (QP17), whoever's tabs they are;
  * - FR5 (as the Filters view opens, ruled 3 Nov 2026): a tab opens its pane
  *   as a view over the whole frame, edge to edge; Esc closes it, the focus
  *   back on its tab; one at a time.
@@ -190,6 +192,14 @@ function phoneFaults(entry: Locator, name: string): Promise<string[]> {
         if (Math.abs(p.bottom - f.bottom) > 0.5) faults.push("the strip off the frame's bottom edge");
         const tabs = [...strip.querySelectorAll<HTMLElement>("[data-pane-tab]")].map((tab) => tab.getBoundingClientRect());
         if (tabs.some((t) => Math.abs(t.width - tabs[0]!.width) > 1 || Math.abs(t.height - p.height) > 2.5)) faults.push(`tabs ${tabs.map((t) => `${round(t.width)} × ${round(t.height)}`).join(", ")}`);
+        // Each tab's icon drawn, on a strip of two tabs at every width; on one of three or more only where the strip is 360
+        // or wider (QP17), short of which their labels need its room — the query builder's three, whoever's tabs they are.
+        for (const tab of strip.querySelectorAll<HTMLElement>("[data-pane-tab]")) {
+            const icon = [...tab.children].find((el) => el.querySelector("svg") !== null && el.textContent === "");
+            if (icon === undefined) continue;
+            const drawn = getComputedStyle(icon).display !== "none" && icon.getBoundingClientRect().width > 0;
+            if (drawn !== (tabs.length < 3 || p.width >= 360)) faults.push(`${tab.getAttribute("data-pane-tab")}'s icon ${drawn ? "drawn" : "not drawn"} on a ${round(p.width)}px strip of ${tabs.length} tabs`);
+        }
         for (const tab of strip.querySelectorAll<HTMLElement>("[data-pane-tab][aria-selected='false']")) {
             if (getComputedStyle(tab).color !== token("fg-muted")) faults.push(`${tab.textContent} tab in ${getComputedStyle(tab).color}`);
         }

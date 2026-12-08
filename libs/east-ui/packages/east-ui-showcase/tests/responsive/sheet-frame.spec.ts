@@ -17,7 +17,8 @@
  * workshop's `library` lists, their counts out of the 272px pane's row and
  * kept in each tab's name (#1210), and its cards' anatomy; a hidden column's
  * card dimmed, and the column out of the grid. The inspector (#1188): a
- * line's Details in the 320px pane, its sections and its fields, a changed
+ * line's Details in the 320px pane, its head a band over its title (the
+ * designer's Details steps card), its sections and its fields, a changed
  * field tinted; and on the weeks' sheet the author's own Details, its
  * slider's step one transaction. Drag and drop (#1187), on the day's
  * batches: a template carried over a line — its caption under the ghost, the
@@ -370,7 +371,7 @@ test.describe("The Sheet's frame — the inspector (#1188)", () => {
     test.skip(({ viewport }) => (viewport?.width ?? 0) < 1000, "measured once, at the desktop width");
 
     for (const theme of ["light", "dark"] as const) {
-        test(`a line's Details in the 320px pane: sections padded 16px with a rule between, the eyebrow mono caps in the quiet ink, every field the shared field inside the pane, a changed field tinted brand (${theme})`, async ({ page }) => {
+        test(`a line's Details in the 320px pane: its head a band 36 tall padded 0 16 over its title, padded 0 16 12 and ruled under it, then sections padded 16px with a rule between, the eyebrow mono caps in the quiet ink, every field the shared field inside the pane, a changed field tinted brand (${theme})`, async ({ page }) => {
             const box = await openSheet(page, theme);
             const pane = box.locator("[data-builder-frame] [data-frame-slot=end]");
             // The first operation of the first order: a line, never a band.
@@ -398,9 +399,13 @@ test.describe("The Sheet's frame — the inspector (#1188)", () => {
                 const eyebrow = getComputedStyle(details.querySelector("[data-inspector-what]")!);
                 const fields = [...details.querySelectorAll("[data-field]")].map((f) => f.getBoundingClientRect());
                 const actions = getComputedStyle(details.querySelector("[data-inspector-actions]")!);
+                // The head (the designer's Details steps card): the band first, then the title under it.
+                const band = details.querySelector<HTMLElement>(":scope > [data-pinned-band]:first-child")!;
+                const bandStyle = getComputedStyle(band);
                 return {
                     width: Math.round(paneBox.width),
-                    head: section(":scope > div:first-child"),
+                    band: [band.getBoundingClientRect().height, bandStyle.paddingLeft, bandStyle.paddingRight, bandStyle.borderBottomWidth],
+                    head: section(":scope > [data-inspector-id]"),
                     fields: section("[data-inspector-fields]"),
                     actions: [actions.paddingTop, actions.borderBottomWidth],
                     eyebrow: [eyebrow.fontFamily === mono, eyebrow.textTransform, eyebrow.color === quiet],
@@ -409,7 +414,8 @@ test.describe("The Sheet's frame — the inspector (#1188)", () => {
                 };
             })).toEqual({
                 width: 320,
-                head: ["16px", "16px", "16px", "16px", "1px", "solid", true],
+                band: [36, "16px", "16px", "0px"],
+                head: ["0px", "16px", "12px", "16px", "1px", "solid", true],
                 fields: ["16px", "16px", "16px", "16px", "1px", "solid", true],
                 actions: ["16px", "0px"],
                 eyebrow: [true, "uppercase", true],
