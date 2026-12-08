@@ -259,6 +259,14 @@ export function landAllocationOptimise(args: AllocationLanding,
         const was = "previous" in op ? binOf(op.previous) : undefined;
         const now = "row" in op ? binOf(op.row) : undefined;
         const named = () => binCode(context, plan.bins.get(op.id) ?? was ?? now!, value.labels);
+        // External composite source key: refuse any add, change, or remove unconditionally.
+        if (editing.schedule.externalLock(kind, op.id) !== undefined) {
+            return { refused: optimiseMessages.refusedLocked({ row: named() }) };
+        }
+        // Locked existing bin (user `locked` rule or external source): refuse change or removal fail-closed.
+        if ("previous" in op && editing.schedule.locked(kind, op.id, domain.encodeRow(op.previous)) !== undefined) {
+            return { refused: optimiseMessages.refusedLocked({ row: named() }) };
+        }
         if (outside(was) || outside(now)) return { refused: optimiseMessages.refusedOutside({ row: named(), period }) };
         // A day that takes no edit — published, or closed, as it stands as the answer lands — takes none of the answer, as
         // it takes no gesture.

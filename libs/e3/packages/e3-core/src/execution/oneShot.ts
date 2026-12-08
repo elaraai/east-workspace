@@ -31,7 +31,7 @@ import {
   pathToString, type CallArg, type ExecuteLimits, type ExecuteResult, type FunctionInput, type InputRead, type OneShotRequest, type RunnerValue,
   type TreePath,
 } from '@elaraai/e3-types';
-import { indexNotHeld, inputObject } from '../dataset-open.js';
+import { inputObject, sourceInputNotHeld } from '../dataset-open.js';
 import { PermissionDeniedError } from '../errors.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { workspaceGetDatasetHash } from '../trees.js';
@@ -397,7 +397,7 @@ export async function pinCallArguments(
   // Each dataset is read once, for the inputs and the arguments alike: those of
   // one record are of one state of it
   const held = new Map<string, string>();
-  for (const { path, index } of options.inputs ?? []) {
+  for (const { path, index, source } of options.inputs ?? []) {
     const at = pathToString(path);
     let hash = held.get(at);
     if (hash === undefined) {
@@ -405,8 +405,12 @@ export async function pinCallArguments(
       if ('refused' in found) return found.refused;
       held.set(at, hash = found.hash);
     }
-    const object = await inputObject(storage, repo, hash, index.type === 'some' ? index.value : null);
-    if (object === null) return invalidExecuteResult(`The function's input ${at} cannot be read: ${indexNotHeld(at, index.value!)}, and nothing ran`);
+    const idx = index.type === 'some' ? index.value : null;
+    const src = source.type === 'some' ? source.value : null;
+    const object = await inputObject(storage, repo, hash, idx, src);
+    if (object === null) {
+      return invalidExecuteResult(`The function's input ${at} cannot be read: ${sourceInputNotHeld(at, idx, src)}, and nothing ran`);
+    }
     pinned.push({ dataset: object });
     inputs.push({ path, index, hash });
   }
@@ -454,11 +458,19 @@ export async function pinCallArguments(
  * // [{ dataset: <the index's manifest in that state> }]
  * ```
  */
-export async function stagedInputs(storage: StorageBackend, repo: string, inputs: readonly InputRead[]): Promise<DetachedArg[]> {
-  return Promise.all(inputs.map(async (input): Promise<DetachedArg> => {
-    if (input.index.type === 'none') return { dataset: input.hash };
-    const object = await inputObject(storage, repo, input.hash, input.index.value);
-    if (object === null) throw new Error(indexNotHeld(pathToString(input.path), input.index.value));
+export async function stagedInputs(
+  storage: StorageBackend,
+  repo: string,
+  inputs: readonly InputRead[],
+  declaredInputs?: readonly FunctionInput[],
+): Promise<DetachedArg[]> {
+  return Promise.all(inputs.map(async (input, i): Promise<DetachedArg> => {
+    const idx = input.index.type === 'some' ? input.index.value : null;
+    const decl = declaredInputs?.[i];
+    const src = decl !== undefined && decl.source.type === 'some' ? decl.source.value : null;
+    if (idx === null && src === null) return { dataset: input.hash };
+    const object = await inputObject(storage, repo, input.hash, idx, src);
+    if (object === null) throw new Error(sourceInputNotHeld(pathToString(input.path), idx, src));
     return { dataset: object };
   }));
 }

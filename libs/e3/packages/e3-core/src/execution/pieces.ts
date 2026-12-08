@@ -34,6 +34,7 @@ import {
   encodeBeast2For,
   fromEastTypeValue,
   isTypeValueEqual,
+  isVariant,
   printType,
   segmentKeyTypeOf,
   toEastTypeValue,
@@ -168,17 +169,37 @@ interface Cut {
 
 /**
  * How a partitioned Set or Dict is cut: the fields its `by` names, read by
- * path. An entry is a leading key field, or, as the last entry, a path through
- * first fields such as `at.day`; the SDK checks as much when the task is
- * defined, so the tuples ascend with the keys.
+ * path. When `caseName` is set (`cut_case`), the key is a Variant and the
+ * `by` fields are projected from that variant arm's payload, validating every
+ * encountered key carries `caseName`.
  *
  * @param keyType - The input's key type
  * @param by - The fields, as `e3.partition` names them
  * @param where - The input, for an error
+ * @param caseName - Variant case to unwrap (`cut_case`), or `null` for `cut`
  * @returns The cut
- * @throws {Error} When `by` names a field the key does not have.
+ * @throws {Error} When `caseName` or `by` names a case/field the key does not have.
  */
-function cutOf(keyType: EastTypeValue, by: readonly string[], where: string): Cut {
+function cutOf(keyType: EastTypeValue, by: readonly string[], where: string, caseName: string | null = null): Cut {
+  if (caseName !== null) {
+    if (keyType.type !== 'Variant') {
+      throw new Error(`${where}: \`cut_case\` '${caseName}' requires a Variant key, got ${keyType.type}`);
+    }
+    const arm = keyType.value.find((c) => c.name === caseName);
+    if (arm === undefined) {
+      throw new Error(`${where}: \`cut_case\` names '${caseName}', and its Variant key has no such case`);
+    }
+    const inner = cutOf(arm.type as EastTypeValue, by, where, null);
+    return {
+      types: inner.types,
+      project: (key) => {
+        if (!isVariant(key) || key.type !== caseName) {
+          throw new Error(`${where}: \`cut_case\` '${caseName}' encountered key case '${isVariant(key) ? key.type : typeof key}'`);
+        }
+        return inner.project(key.value);
+      },
+    };
+  }
   if (by.length === 0) return { types: [keyType], project: (key) => [key] };
   const paths = by.map((entry) => entry.split('.'));
   const types = paths.map((path) => path.reduce((level: EastTypeValue, name) => {
@@ -190,6 +211,35 @@ function cutOf(keyType: EastTypeValue, by: readonly string[], where: string): Cu
     types,
     project: (key) => paths.map((path) => path.reduce((level, name) => (level as Record<string, unknown>)[name], key)),
   };
+}
+
+/**
+ * Finds the zero-based segment indices where a spliced composite primary
+ * manifest transitions from one variant source tag to the next, in O(S log N)
+ * synchronous fence decodes (zero segment reads).
+ */
+function findSourceSeams(segments: DatasetSegments): readonly number[] {
+  const n = segments.segmentCount;
+  if (n <= 1) return [];
+  const keyType = segmentKeyTypeOf(segments.typeValue);
+  if (keyType === null || keyType.type !== 'Variant') return [];
+  const seams: number[] = [];
+  const tagAt = (i: number): string => (segments.fenceSync(i) as { type: string }).type;
+  let cur = 0;
+  while (cur < n) {
+    const curTag = tagAt(cur);
+    if (tagAt(n - 1) === curTag) break;
+    let lo = cur + 1;
+    let hi = n - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (tagAt(mid) === curTag) lo = mid + 1;
+      else hi = mid;
+    }
+    seams.push(lo);
+    cur = lo;
+  }
+  return seams;
 }
 
 /** The pieces of a task, and the input they were cut over. */
@@ -260,22 +310,29 @@ export async function planPieces(
   if (inputs.some((input) => input.partition.type === 'some' && input.partition.value.type === 'each')) {
     throw new Error('an e3.forEach input is planned per item (planForEach), not cut into pieces');
   }
-  const marked = inputs.flatMap((input, index) => input.partition.type === 'some' && input.partition.value.type === 'cut'
-    ? [{ index, by: input.partition.value.value.by }]
-    : []);
+  const marked = inputs.flatMap((input, index) => {
+    if (input.partition.type !== 'some') return [];
+    const split = input.partition.value;
+    if (split.type === 'cut') return [{ index, by: split.value.by, caseName: null as string | null }];
+    if (split.type === 'cut_case') return [{ index, by: split.value.by, caseName: split.value.case }];
+    return [];
+  });
   if (marked.length === 0) throw new Error('no input is partitioned');
 
   // Every partitioned input's manifest says what it weighs, so each is opened —
   // all at once — before the primary is chosen. Of those that cannot be, the
   // first listed is named, whichever read fails first.
-  const opened = await Promise.allSettled(marked.map(({ index }) => DatasetSegments.open(storage, repo, inputHashes[index]!)));
-  const partitioned = marked.map(({ index, by }, i) => {
+  const opened = await Promise.allSettled(marked.map(async ({ index }) => {
+    const segs = await DatasetSegments.open(storage, repo, inputHashes[index]!);
+    return { segs, seams: findSourceSeams(segs) };
+  }));
+  const partitioned = marked.map(({ index, by, caseName }, i) => {
     const open = opened[i]!;
     if (open.status === 'rejected') {
       const err: unknown = open.reason;
       throw new Error(`partitioned input ${index + 1} is not a stored collection: ${err instanceof Error ? err.message : String(err)}`);
     }
-    return { index, by, input: open.value };
+    return { index, by, caseName, input: open.value.segs, seams: open.value.seams };
   });
   const first = partitioned.reduce((heaviest, next) => (next.input.bytes > heaviest.input.bytes ? next : heaviest));
   const segments = first.input;
@@ -288,10 +345,10 @@ export async function planPieces(
   const primary = segments.hash;
   const count = segments.segmentCount;
   const keyType = segmentKeyTypeOf(typeValue);
-  if (keyType === null && (first.by.length > 0 || marked.length > 1)) {
+  if (keyType === null && (first.by.length > 0 || first.caseName !== null || marked.length > 1)) {
     throw new Error(`partitioned input ${first.index + 1} is an Array, cut by position: it has no key for \`by\` to name or for other inputs to be cut at`);
   }
-  const cut = keyType === null ? null : cutOf(keyType, first.by, `partitioned input ${first.index + 1}`);
+  const cut = keyType === null ? null : cutOf(keyType, first.by, `partitioned input ${first.index + 1}`, first.caseName);
   const compares = cut?.types.map((type) => compareFor(type) as (a: unknown, b: unknown) => number) ?? [];
   const compare = (a: unknown[], b: unknown[]): number => {
     for (let i = 0; i < compares.length; i++) {
@@ -323,7 +380,7 @@ export async function planPieces(
 
   // Every other partitioned input splits where the primary's pieces start: at
   // its first row whose tuple reaches that of the piece's first row.
-  const others: { index: number; input: DatasetSegments; starts: SplitPoint[] }[] = [];
+  const others: { index: number; input: DatasetSegments; seams: readonly number[]; starts: SplitPoint[] }[] = [];
   if (marked.length > 1) {
     const bounds: unknown[][] = [];
     for (const start of starts.slice(1)) {
@@ -340,13 +397,13 @@ export async function planPieces(
       }
       bounds.push(cut!.project(key));
     }
-    for (const { index, by, input } of partitioned) {
+    for (const { index, by, caseName, input, seams } of partitioned) {
       if (index === first.index) continue;
       const inputKey = segmentKeyTypeOf(input.typeValue);
       if (inputKey === null) {
         throw new Error(`partitioned input ${index + 1} is an Array, cut by position, and inputs partitioned together are cut at the same keys`);
       }
-      const inputCut = cutOf(inputKey, by, `partitioned input ${index + 1}`);
+      const inputCut = cutOf(inputKey, by, `partitioned input ${index + 1}`, caseName);
       if (inputCut.types.length !== cut!.types.length || inputCut.types.some((type, i) => !isTypeValueEqual(type, cut!.types[i]!))) {
         throw new Error(
           `partitioned input ${index + 1} is cut by (${inputCut.types.map((type) => printType(fromEastTypeValue(type))).join(', ')}) and partitioned input ${first.index + 1} by ` +
@@ -384,7 +441,7 @@ export async function planPieces(
           if (seg + 1 < inputCount) seg++;
         }
       }
-      others.push({ index, input, starts: inputStarts });
+      others.push({ index, input, seams, starts: inputStarts });
     }
   }
 
@@ -399,8 +456,10 @@ export async function planPieces(
   }
   /** The rows of an input from `from` up to `to`: its whole segments by
    *  reference, from its manifest as decoded here, and the rows of a segment
-   *  either end splits. */
-  const sources = (input: DatasetSegments, hash: string, from: SplitPoint, to: SplitPoint): CollectionSource[] => {
+   *  either end splits. When `seams` is non-empty (spliced composite primary),
+   *  stored spans are broken at each source-tag seam with `omitEndNextFence`
+   *  so the recutter produces canonical deterministic piece manifests. */
+  const sources = (input: DatasetSegments, hash: string, from: SplitPoint, to: SplitPoint, seams: readonly number[]): CollectionSource[] => {
     const list: CollectionSource[] = [];
     if (from.seg === to.seg) {
       if (from.offset < to.offset) list.push({ elements: rows(input, from.seg, from.offset, to.offset) });
@@ -411,7 +470,27 @@ export async function planPieces(
       list.push({ elements: rows(input, from.seg, from.offset, Infinity) });
       whole++;
     }
-    if (to.seg > whole) list.push({ stored: hash, from: whole, to: to.seg, manifest: input.manifest });
+    if (to.seg > whole) {
+      if (seams.length === 0) {
+        list.push({ stored: hash, from: whole, to: to.seg, manifest: input.manifest });
+      } else {
+        const seamSet = new Set(seams);
+        let spanStart = whole;
+        for (const seam of seams) {
+          if (seam <= spanStart) continue;
+          if (seam >= to.seg) break;
+          list.push({ stored: hash, from: spanStart, to: seam, manifest: input.manifest, omitEndNextFence: true });
+          spanStart = seam;
+        }
+        list.push({
+          stored: hash,
+          from: spanStart,
+          to: to.seg,
+          manifest: input.manifest,
+          ...(seamSet.has(to.seg) && { omitEndNextFence: true }),
+        });
+      }
+    }
     if (to.offset > 0) list.push({ elements: rows(input, to.seg, 0, to.offset) });
     return list;
   };
@@ -420,10 +499,10 @@ export async function planPieces(
   for (let p = 0; p < starts.length; p++) {
     options.signal?.throwIfAborted();
     const piece = [...inputHashes];
-    piece[first.index] = await storeCollection(storage, repo, typeValue, sources(segments, primary, starts[p]!, starts[p + 1] ?? end));
+    piece[first.index] = await storeCollection(storage, repo, typeValue, sources(segments, primary, starts[p]!, starts[p + 1] ?? end, first.seams));
     for (const other of others) {
       const to = other.starts[p + 1] ?? { seg: other.input.segmentCount, offset: 0 };
-      piece[other.index] = await storeCollection(storage, repo, other.input.typeValue, sources(other.input, inputHashes[other.index]!, other.starts[p]!, to));
+      piece[other.index] = await storeCollection(storage, repo, other.input.typeValue, sources(other.input, other.input.hash, other.starts[p]!, to, other.seams));
     }
     pieces.push(piece);
   }
@@ -503,7 +582,7 @@ export async function planForEach(
   if (eachIndices.length > 1) {
     throw new Error(`at most one input may be marked with e3.forEach, got ${eachIndices.length}`);
   }
-  if (inputs.some((input) => input.partition.type === 'some' && input.partition.value.type === 'cut')) {
+  if (inputs.some((input) => input.partition.type === 'some' && (input.partition.value.type === 'cut' || input.partition.value.type === 'cut_case'))) {
     throw new Error('cannot combine e3.forEach with e3.partition');
   }
   const index = eachIndices[0]!;

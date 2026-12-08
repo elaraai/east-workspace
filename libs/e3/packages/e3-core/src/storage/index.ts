@@ -20,6 +20,7 @@ export {
   // Reference store
   type RefStore,
   // Locking
+  type LockAcquireOptions,
   type LockHandle,
   type LockService,
   type LockState,
@@ -48,6 +49,13 @@ export {
   type FunctionCallListOptions,
   type FunctionCallListPage,
   type StoredFunctionCall,
+  // Manual composite record loads (durable per-source FIFO queue)
+  type RecordLoadStore,
+  type RecordLoadEnd,
+  type RecordLoadClaimOptions,
+  type RecordLoadListOptions,
+  type RecordLoadListPage,
+  type StoredRecordLoad,
   // Repository upgrades
   type RepositoryUpgrade,
   // Combined backend
@@ -64,6 +72,24 @@ export {
   callListed,
 } from './function-call-transitions.js';
 
+// Pure FIFO queue & state transitions shared by every RecordLoadStore backend
+export {
+  compareLoadIds,
+  loadIsTerminal,
+  loadMatchesSource,
+  loadExpired,
+  loadLeaseExpired,
+  loadOwnedBy,
+  loadMarkedLost,
+  loadClaimed,
+  loadHeartbeated,
+  loadExecutionRecorded,
+  loadFinished,
+  loadCancelRequested,
+  loadListed,
+  planFifoClaim,
+} from './record-load-transitions.js';
+
 // Local filesystem implementation
 export {
   LocalStorage,
@@ -74,6 +100,7 @@ export {
   LocalRepoStore,
   LocalDatasetRefStore,
   LocalFunctionCallStore,
+  LocalRecordLoadStore,
 } from './local/index.js';
 
 // In-memory implementation (for testing)
@@ -81,4 +108,5 @@ export {
   InMemoryStorage,
   InMemoryRepoStore,
   InMemoryFunctionCallStore,
+  InMemoryRecordLoadStore,
 } from './in-memory/index.js';

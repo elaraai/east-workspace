@@ -91,7 +91,8 @@ interface PlaceActionProps { label: string; source?: RosterSource; place: Place;
  */
 export function PlaceAction(props: PlaceActionProps) {
     const [armed, setArmed] = useState(false);
-    const { locked } = props.commands;
+    const dutyLock = props.source?.type === "assignment" ? props.commands.dutyLocked(props.source.key) : undefined;
+    const locked = props.commands.locked ?? dutyLock;
     // Its day's, which a published day takes away (#1550).
     const available = props.commands.availableOn(props.place.day);
     useEffect(() => { if (locked !== undefined) setArmed(false); }, [locked]);
@@ -193,14 +194,16 @@ export function AssignmentActions({ id, assignment, value, start, commands, styl
     const [open, setOpen] = useState(false);
     const [form, setForm] = useState<DutyFormValue>(() => dutyForm(assignment));
     const [error, setError] = useState<string>();
-    // While a run of the optimiser holds the week (#1409, R2) the actions stay in place, inert.
-    const locked = commands.locked !== undefined;
+    // While a run of the optimiser holds the week (#1409, R2), or the duty itself is locked, the actions stay in place, inert.
+    const dutyLock = commands.dutyLocked(id);
+    const lockReason = commands.locked ?? dutyLock;
+    const locked = lockReason !== undefined;
     if (!commands.availableOn(assignment.place.day) && !locked) return null;
-    if (removed) return <Button size="xs" variant="outline" disabled={locked} title={commands.locked} onClick={() => commands.restore(id)}>Restore</Button>;
+    if (removed) return <Button size="xs" variant="outline" disabled={locked} title={lockReason} onClick={() => commands.restore(id)}>Restore</Button>;
     const change = (next: RolesChange) => setForm(before => ({ ...before, ...next }));
     return <><Box css={styles.actions} data-roster-assignment-actions="">
         <SliceEditPopover open={open} onOpenChange={next => { setOpen(next); if (next) { setForm(dutyForm(assignment)); setError(undefined); } }} label="Edit duty"
-            trigger={<Button size="xs" variant="outline" disabled={locked} title={commands.locked}>Edit</Button>}
+            trigger={<Button size="xs" variant="outline" disabled={locked} title={lockReason}>Edit</Button>}
             footActions={<><Button size="xs" variant="outline" onClick={() => setOpen(false)}>Cancel</Button><Button size="xs" variant="outline" onClick={() => {
                 const refused = commands.update(id, { start: form.start, end: form.end, ...(value.duty.roles.position ? { position: form.position } : {}),
                     ...(value.duty.roles.activity ? { activity: form.activity } : {}) });
@@ -211,7 +214,7 @@ export function AssignmentActions({ id, assignment, value, start, commands, styl
             {error !== undefined && <Box role="alert" css={styles.error}>{error}</Box>}
         </SliceEditPopover>
         <PlaceAction label="Move" source={{ type: "assignment", key: id }} place={assignment.place} value={value} start={start} commands={commands} styles={styles} />
-        <Button size="xs" variant="outline" disabled={locked} title={commands.locked} onClick={() => commands.remove(id)}>Remove</Button>
+        <Button size="xs" variant="outline" disabled={locked} title={lockReason} onClick={() => commands.remove(id)}>Remove</Button>
     </Box>{error !== undefined && !open && <Box role="alert" css={styles.error}>{error}</Box>}</>;
 }
 /**
@@ -232,7 +235,7 @@ export function RequirementFields({ slot, week, held, value, coverage, commands,
     const lines = coverage.lines.map(({ skill }) => { const activity = activityOf(value, skill); return { key: skill, label: activity?.label ?? skill, code: activity?.code ?? skill }; });
     const choices = activityChoices(value, slot.group).filter(a => !target.hours.has(a.key));
     const [line, setLine] = useState<ValueTypeOf<typeof AddLine>>({ activity: none, hours: 8 });
-    const editable = commands.availableOn(slot.day) && value.targets.type === "some";
+    const editable = commands.availableOn(slot.day) && value.targets.type === "some" && commands.targetLocked(slot) === undefined;
     const changeHours = (key: string, hours: number) => {
         const next = { ...target, hours: new SortedMap(target.hours, compareString) }; next.hours.set(key, hours); return commands.requirement(slot, next);
     };
@@ -255,8 +258,10 @@ export function RequirementFields({ slot, week, held, value, coverage, commands,
 /** Target editing stays reachable from a narrow card when the inspector is collapsed. */
 export function RequirementAction(props: Parameters<typeof RequirementFields>[0]) {
     const [open, setOpen] = useState(false);
-    const locked = props.commands.locked !== undefined;
+    const targetLock = props.commands.targetLocked(props.slot);
+    const lockReason = props.commands.locked ?? targetLock;
+    const locked = lockReason !== undefined;
     if ((!props.commands.availableOn(props.slot.day) && !locked) || props.value.targets.type !== "some") return null;
-    return <SliceEditPopover open={open} onOpenChange={setOpen} label="Shift targets" trigger={<Button size="xs" variant="outline" disabled={locked} title={props.commands.locked}>Edit targets</Button>}
+    return <SliceEditPopover open={open} onOpenChange={setOpen} label="Shift targets" trigger={<Button size="xs" variant="outline" disabled={locked} title={lockReason}>Edit targets</Button>}
         footActions={<Button size="xs" variant="outline" onClick={() => setOpen(false)}>Done</Button>}><RequirementFields {...props} /></SliceEditPopover>;
 }

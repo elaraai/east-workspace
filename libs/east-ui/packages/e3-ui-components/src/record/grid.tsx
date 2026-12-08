@@ -204,9 +204,10 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
     const id = row?.id;
     // A tick shows where the select column does: on a phone a row is picked by its title.
     const ticked = useSyncExternalStore(ticks.subscribe, () => lead && id !== undefined && ticks.has(id));
-    // An owned row, and a Record no gesture may change, takes no hover and steps nothing (ST9).
+    // An owned or locked row, and a Record no gesture may change, takes no hover and steps nothing (ST9).
     const owned = row?.owned === true;
-    const still = owned || !writable;
+    const rowLocked = row !== undefined && row.locked.type === "some" ? row.locked.value : undefined;
+    const still = owned || rowLocked !== undefined || !writable;
     const driverKey = driverKeyOf(row, props.driverColumn);
     const last = columns.list.length - 1;
     const name = row === undefined ? "" : nameOf(row, columns);
@@ -224,6 +225,7 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
             data-incomplete={draft?.incomplete === true ? "" : undefined}
             data-refused={refused}
             data-still={still ? "" : undefined}
+            data-locked={rowLocked !== undefined ? "" : undefined}
             role="row"
             aria-rowindex={props.ariaRowIndex}
             aria-selected={selC !== undefined || ticked}
@@ -245,10 +247,10 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
             {columns.list.map((meta, c) => {
                 const cell = row?.cells.get(meta.key);
                 const editing = editor?.c === c;
-                // The one check every gesture asks (#1560): the column writes, and no mark locks the cell.
+                // The one check every gesture asks (#1560): the row is unlocked, the column writes, and no mark locks the cell.
                 const mark = markOf(meta, row?.cells);
-                const locked = mark?.lock === true;
-                const editable = writable && cellWritable(meta, row?.cells) && meta.kind !== "stamped" && meta.kind !== "action";
+                const locked = rowLocked !== undefined || mark?.lock === true;
+                const editable = writable && rowLocked === undefined && cellWritable(meta, row?.cells) && meta.kind !== "stamped" && meta.kind !== "action";
                 // A new row's empty cell a person must fill (ST8) — its field still missing: never an option's, nor a column
                 // from data's — washed, empty, and saying so on hover.
                 const required = changes?.added === true && editable && cellIsBlank(cell) && changes.missing.has(meta.key);

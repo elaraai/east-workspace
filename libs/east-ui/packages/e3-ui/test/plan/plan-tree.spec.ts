@@ -426,7 +426,10 @@ describe("Plan.series.tree + Plan.children.tree()", () => {
         const ir = page.toIR();
         assert.ok(ir !== undefined);
         // Verify IR contains Plan.series.tree seam fields and all 3 scalar float nested series uses
-        const irText = JSON.stringify(ir, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
+        // (skip shared `type`/`type_parameters` graphs so JSON.stringify does not re-expand them exponentially).
+        const irText = JSON.stringify(ir, (k, v) => (
+            k === "type" || k === "type_parameters" ? undefined : typeof v === "bigint" ? v.toString() : v
+        ));
         assert.ok(irText.includes("by_parent"), "IR carries parentIndex");
         assert.ok(irText.includes("by_parent_branch"), "IR carries facet index");
         assert.ok(irText.includes("dailyMin") && irText.includes("dailyMax") && irText.includes("dailyMean"), "IR carries split float nested series uses");

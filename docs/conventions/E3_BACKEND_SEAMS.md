@@ -36,12 +36,12 @@ rest: the logic, the routes and the tests.
 
 | Seam | Declared in | What it gives | e3-core's and e3-api-server's | e3-web's |
 |---|---|---|---|---|
-| `StorageBackend` | e3-core `storage/interfaces.ts` | objects, and whether placing one is a link on this machine or a download, and their re-reference; refs, the repository record and the upgrade under way among them; locks; logs; the repository lifecycle and gc's primitives, for gc beside running work too; dataset refs; the calls of named functions a workspace keeps, each until its `expiresAt` (`calls`, a `FunctionCallStore`), and gc's scan of what a live call names (`RepoStore.gcScanCallRoots`); the backend's own upgrade steps; the store a repository's dataflow runs keep their state in (`runStates`) | `LocalStorage`, `InMemoryStorage` | `WebStorage` (`openWebStorage`): objects as OPFS files, records in IndexedDB, locks through Web Locks; placing an object is a download |
+| `StorageBackend` | e3-core `storage/interfaces.ts` | objects, and whether placing one is a link on this machine or a download, and their re-reference; refs, the repository record and the upgrade under way among them; locks (4-level hierarchy: L1 repo → L2 workspace → L3 dataflow → L4 per-source load queue); logs; the repository lifecycle and gc's primitives, for gc beside running work too; dataset refs; the calls of named functions a workspace keeps, each until its `expiresAt` (`calls`, a `FunctionCallStore`), and gc's scan of what a live call names (`RepoStore.gcScanCallRoots`); durable manual composite-record load queues (`loads`, a `RecordLoadStore`), and gc's scan of what live loads name (`RepoStore.gcScanLoadRoots`); the backend's own upgrade steps; the store a repository's dataflow runs keep their state in (`runStates`) | `LocalStorage` (`LocalRecordLoadStore` in `workspaces/<ws>/loads/`), `InMemoryStorage` (`InMemoryRecordLoadStore`) | `WebStorage` (`openWebStorage`): objects as OPFS files, records in IndexedDB (`WebRecordLoadStore` under `load` keys), locks through Web Locks; placing an object is a download |
 | `TaskRunner` | e3-core `execution/interfaces.ts` | runs a task, a unit of a split task, or a detached call; takes a delivered collection in, or a run of its segments, through an intake unit, and says the largest delivery it takes in whole; says whether an execution recorded `running` can still finish | `LocalTaskRunner`, and `MockTaskRunner` for tests | `WebTaskRunner`: every unit on a pool of Web Workers (`UnitPool`), each running east's `executeUnit` |
 | `ExecutionStateStore` | e3-core `dataflow/state-store/interfaces.ts` | a dataflow run's state, and its events kept apart from it — a write of the state appends the run's new ones, a segment at most rewritten, and a poll reads those past its cursor, never the state — and every run of a repository as stored, which an upgrade step rewrites (`readStored`, `writeEvents`) | `FileStateStore`, `InMemoryStateStore`, over the shared segments (`dataflow/state-store/events.ts`) | `WebStateStore`, in IndexedDB, a record per segment |
 | `DataflowOrchestrator` | e3-core `dataflow/orchestrator/interfaces.ts` | starts, polls, cancels and resumes a run | `LocalOrchestrator`, over the storage, state store and runner it is given | `LocalOrchestrator`, as it is: its host's owner is the tab's session |
-| `TransferBackend` | e3-core `transfer/interfaces.ts` | uploads and downloads, an upload's commit, and the jobs that outlast a request: import, export, deploy, gc, split calls; and where a call of a named function runs, and what is heard of its end (`functionCalls`, a `FunctionCallDispatch`) | `InMemoryTransferBackend`, the local server's; its calls run in its process (`InProcessFunctionCallDispatch`) | `WebTransferBackend`: staging in OPFS, each job's status a record in IndexedDB; its calls run in the e3 worker (`InProcessFunctionCallDispatch`) |
-| The route factories | e3-api-server `routes/`, `middleware/repository.ts` | every route, and the gate a request to a repository passes; who may run what through one-shot, and load through a function call's runner override (`OneShotAccess`) | `createServer` mounts them over the local seams | `serveE3` mounts them in the e3 worker (`createWebApp`), with the host's `OneShotAccess` |
+| `TransferBackend` | e3-core `transfer/interfaces.ts` | uploads and downloads, an upload's commit (`datasetUploads` for datasets, `objectUploads` — an `ObjectUploadStore` — for unreferenced content-addressed delivery objects), and the jobs that outlast a request: import, export, deploy, gc, split calls; where a call of a named function runs, and what is heard of its end (`functionCalls`, a `FunctionCallDispatch`); and where manual composite-record loads drain their per-source FIFO queues (`recordLoads`, a `RecordLoadDispatch`) | `InMemoryTransferBackend`, the local server's; its calls run in its process (`InProcessFunctionCallDispatch`) and its manual loads drain in its process (`InProcessRecordLoadDispatch`) | `WebTransferBackend`: staging in OPFS (`WebObjectUploadStore`), each job's status a record in IndexedDB; its calls (`InProcessFunctionCallDispatch`) and manual loads (`InProcessRecordLoadDispatch`) run in the e3 worker |
+| The route factories | e3-api-server `routes/`, `middleware/repository.ts` | every route, and the gate a request to a repository passes; who may run what through one-shot, and load through a function call's runner override (`OneShotAccess`); who may submit, read, or cancel manual composite-record loads (`LoadAccess`) | `createServer` mounts them over the local seams | `serveE3` mounts them in the e3 worker (`createWebApp`), with the host's `OneShotAccess` and `LoadAccess` |
 
 **What only a backend knows is a method it implements**, never a check in
 shared code. Whether an execution can still finish is
@@ -260,6 +260,43 @@ answer instead. A store's behaviour is `functionCallStoreTests`, and the
 upgrade step's `repositoryRecordTests`; a route's, the `functionDrafts` suite
 of e3-api-tests, which holds a drafted call to what a Save of the same edit
 does.
+
+**A manual composite-record load runs through a durable per-source FIFO queue.**
+A manual delivery upload stages raw bytes through `TransferBackend.objectUpload`
+(`ObjectUploadStore`, capped at `MAX_LOAD_BYTES` — 10 GiB — and deduplicated
+before upload by `deliveryAdoptKnown`), committing an unreferenced content-addressed
+object (a manifest for collections via `deliveryAdoptStored` / `objectAdoptFile`,
+or the validated BEAST2 blob for scalars). Submitting a load (`recordLoadSubmit`)
+validates the source and delivery type, roots the delivery via `touchReachable`,
+and files a `queued` `RecordLoadJob` in `StorageBackend.loads` (`RecordLoadStore`),
+idempotent by caller-supplied UUIDv7 `id`. Workers drain a source strictly in
+UUIDv7 FIFO order via `RecordLoadStore.claimNext`, `heartbeat`,
+`recordExecution`, `finish`, and `requestCancel`, sharing the portable transition
+rules in `storage/record-load-transitions.ts` (`planFifoClaim`,
+`loadHeartbeated`, `loadExecutionRecorded`, `loadFinished`, `loadCancelRequested`):
+each active worker carries an owner token (`leaseOwner`) and lease (`leaseUntil`,
+60 s TTL), all state mutations are owner-fenced (and record commits are fenced by
+the per-source monotonic `$load.<source>.loadId` slot and `beforeCommit` lease
+check) so a stale or paused worker cannot mutate the live record or overwrite a
+later claim, and an expired lease lets the next worker mark the dead head `lost`
+and claim the FIFO tail in one atomic step. Sibling sources and solution mutations
+run concurrently; only the same `(record, source)` queue serializes (locally under
+L4 lock `${ws}~load~${record}~${source}`, strictly below L3 dataflow in the
+4-level lock hierarchy). `RepoStore.gcScanLoadRoots` (via `recordLoadRoots`)
+yields every unexpired load's `deliveryHash`, `commitHash`, `stateHash`, and
+`execution.taskHash` — while `pruneHistory` retains every unexpired load's
+`execution` attempt — so GC never sweeps a queued or kept load's inputs, outputs,
+or logs; `RepoStore.gcSweepBackend` removes expired jobs. The workspace
+record-load routes (`createWorkspaceRecordLoadRoutes`) require a host's
+`access: LoadAccess` (`allowEveryLoad` on single-tenant servers,
+`loadAccessByRoles()` when `identify` is set — `read` for any identified caller,
+`submit` and `cancel` for `admin`/`owner` by default, fail-closed without
+identity) and derive the authoritative `actor` from the verified identity (or
+`callerOf`) rather than trusting client-supplied fields. Another backend (such as
+`e3-cloud`, tracking `elaraai/e3-cloud#280`) implements `RecordLoadStore`,
+`RepoStore.gcScanLoadRoots`, `ObjectUploadStore`, `RecordLoadDispatch`, and
+`LoadAccess`, and is pinned by `recordLoadStoreTests`, `objectUploadStoreTests`,
+and e3-api-tests' `recordLoads` suite.
 
 **A job over compute with a time limit hands over between calls.** Each job's
 processor takes a signal its caller aborts at the deadline, and a call stopped

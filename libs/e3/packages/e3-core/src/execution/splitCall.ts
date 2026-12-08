@@ -45,7 +45,7 @@ import { openDatasetObject, readDatasetWhole, readManifest } from '../dataset-op
 import { touchReachable } from '../gc-graph.js';
 import { withRunningWork } from '../running-work.js';
 import { storeDatasetBytes } from '../store-collection.js';
-import type { StorageBackend } from '../storage/interfaces.js';
+import type { LockHandle, StorageBackend } from '../storage/interfaces.js';
 import { workspaceGetDatasetHash } from '../trees.js';
 import { uuidv7 } from '../uuid.js';
 import { workspaceGetPackage } from '../workspaces.js';
@@ -361,6 +361,7 @@ export async function splitCallPrepare(
       inputs: request.args.map(({ partition }) => ({
         path: [],
         index: none,
+        source: none,
         partition: partition.type === 'some' ? some(variant('cut', partition.value)) : none,
       })),
       output: { path: [], kind },
@@ -431,10 +432,10 @@ export async function splitCallExplain(
   storage: StorageBackend,
   repo: string,
   call: SplitCallTask,
-  options: { readonly signal?: AbortSignal } = {},
+  options: { readonly signal?: AbortSignal; readonly tasksLock?: LockHandle } = {},
 ): Promise<SplitCallPlan> {
   const task = decodeTaskObject(await storage.objects.read(repo, call.task));
-  const plan = await withRunningWork(storage, repo, () => planPieces(storage, repo, task.inputs, [...call.inputs], pieceSizes, options));
+  const plan = await withRunningWork(storage, repo, () => planPieces(storage, repo, task.inputs, [...call.inputs], pieceSizes, options), options.tasksLock);
   return { pieces: BigInt(plan.pieces.length), over: BigInt(plan.primary), bytes: BigInt(plan.primaryBytes) };
 }
 

@@ -82,12 +82,22 @@ function draftDoors(type: EastType, record: string): Record<string, unknown> {
  * `Record.bind`: the handle its type declares, its descriptor naming the record and the mutations it commits through,
  * and its drafts made ({@link draftDoors}).
  */
-const records = recordBindPlatformFn.implement((handleType: EastTypeValue) => (nameArg: unknown) => {
+const records = recordBindPlatformFn.implement((handleType: EastTypeValue) => (nameArg: unknown, sourcesArg: unknown) => {
     const name = nameArg as string;
+    const sources = (Array.isArray(sourcesArg) ? sourcesArg : []) as { name: string; external: boolean }[];
     const type = fromEastTypeValue(handleType);
     const commits = type.type === "Struct" ? type.fields["commit"] : undefined;
     const mutations = commits?.type === "Struct" ? Object.keys(commits.fields) : [];
-    return { ...refusingFields(type, `Record.bind("${name}")`), draft: draftDoors(type, name), binding: { name, mutations } };
+    const hasSourcesMarker = type.type === "Struct" && type.fields["sources"] !== undefined;
+    const sourcesMarker = hasSourcesMarker
+        ? {
+            sources: {
+                external: Object.fromEntries(sources.filter((s) => s.external).map((s) => [s.name, null])),
+                solution: Object.fromEntries(sources.filter((s) => !s.external).map((s) => [s.name, null])),
+            },
+        }
+        : {};
+    return { ...refusingFields(type, `Record.bind("${name}")`), draft: draftDoors(type, name), binding: { name, mutations, sources }, ...sourcesMarker };
 });
 
 /** `Data.bind`: the handle, its descriptor the dataset's paths and the mode. */

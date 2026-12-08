@@ -16,10 +16,13 @@
 
 import {
     ApiError,
+    DatasetHashMismatchError,
     type DataflowBudget,
-    type DataflowOptions,
     type DataflowEvent,
     type DataflowExecutionState,
+    type DataflowGraph,
+    type DataflowOptions,
+    type DatasetFindQuery,
     type DatasetStatusDetail,
     type ExecutionListItem,
     type ExecutionStateOptions,
@@ -32,20 +35,23 @@ import {
     type SplitProgress,
     type TaskDetails,
     type TaskListItem,
+    type TaskLogChunk,
     type TaskStatus,
     type UnitWait,
     type WorkspaceInfo,
     type WorkspaceStatusResult,
 } from '@elaraai/e3-api-client';
-import type { DataManifest, RecordSummaryTotals, TreePath, WorkspaceState } from '@elaraai/e3-types';
+import type { DataManifest, DataflowLoad, RecordSourceSignature, RecordSummaryTotals, TreePath, WorkspaceState } from '@elaraai/e3-types';
 import { DATAFLOW_POLL_EVENTS_MAX, encodeDatasetBlob, indexWindowType } from '@elaraai/e3-types';
 import {
     IntegerType,
     NullType,
     SortedMap,
+    StringType,
     compareFor,
     decodeBeast2For,
     encodeBeast2For,
+    equalFor,
     isVariant,
     none,
     parseFor,
@@ -56,6 +62,7 @@ import {
     type EastType,
     type EastTypeValue,
 } from '@elaraai/east';
+import { findKeyInline, variantStringCases } from '@elaraai/east-ui/internal';
 import { createHash } from 'node:crypto';
 import type { RackPlacementRecord } from '@elaraai/e3-cli/internal';
 import type { Api } from './api.js';
@@ -63,6 +70,17 @@ import { dottedPath } from './api.js';
 
 /** A poll's cursor, as the call log prints it. */
 const printSeq = printFor(IntegerType);
+const sameString = equalFor(StringType);
+const compareString = compareFor(StringType);
+
+/** Whether a Variant key is `Option<String>`. */
+function isOptionStringType(keyType: EastTypeValue): boolean {
+    if (keyType.type !== 'Variant') return false;
+    const cases = keyType.value as { name: string; type: EastTypeValue }[];
+    return cases.length === 2
+        && cases.some(c => sameString(c.name, 'none') && c.type.type === 'Null')
+        && cases.some(c => sameString(c.name, 'some') && c.type.type === 'String');
+}
 
 /** A task's fixture. */
 export interface FakeTask {
@@ -72,11 +90,13 @@ export interface FakeTask {
     dependsOn: string[];
     /** The output's East type + value; `undefined` = no output yet. */
     output?: { type: EastType | EastTypeValue; value: unknown } | undefined;
-    /** The output path (default `.tasks.<name>.output`). */
+    /** The output path (default `.tasks.<name>.output`, or `.records.<record>` for a fed load). */
     outputPath?: string | undefined;
+    /** Composite record source fed by this load node (`undefined` for regular tasks). */
+    load?: DataflowLoad | undefined;
     /** A `ui` task's data manifest; absent for a data task. */
     manifest?: DataManifest | undefined;
-    logs?: { stdout?: string; stderr?: string } | undefined;
+    logs?: { stdout?: string; stderr?: string; executionId?: string; inputsHash?: string; ended?: boolean } | undefined;
     executions?: ExecutionListItem[] | undefined;
     /** Marks the output as a legacy, un-pageable blob (`dataset_not_indexed`). */
     notIndexed?: boolean | undefined;
@@ -121,6 +141,10 @@ export interface FakeRecord {
     value?: unknown;
     mutations?: { name: string; form: 'reduce' | 'edit' | 'patch' }[] | undefined;
     indexes?: FakeIndex[] | undefined;
+    /** Composite record sources (empty for a single-source record). */
+    sources?: RecordSourceSignature[] | undefined;
+    /** Optional per-source executions & logs for manual (non-fed) external loads. */
+    manualLoads?: Record<string, { executions?: ExecutionListItem[] | undefined; logs?: FakeTask['logs'] | undefined }> | undefined;
     /** Its commits, newest first. */
     commits?: RecordCommitInfo[] | undefined;
 }
@@ -244,7 +268,7 @@ export class FakeApi implements Api {
     /** Adds (or returns) a workspace of the bound repository. */
     workspace(name: string, init: Partial<Omit<FakeWorkspace, 'name'>> = {}): FakeWorkspace {
         const repo = this.repos[this.repo]!;
-        let ws = repo.workspaces.find(w => w.name === name);
+        let ws = repo.workspaces.find(w => sameString(w.name, name));
         if (ws === undefined) {
             ws = { name, tasks: [], inputs: [], packageName: 'demand', packageVersion: '1.4.2', deployedAt: new Date(Date.now() - 3 * 86_400_000), execution: null, ...init };
             repo.workspaces.push(ws);
@@ -255,15 +279,15 @@ export class FakeApi implements Api {
     /** Adds a task to a workspace. */
     task(ws: string, task: FakeTask): this {
         const w = this.workspace(ws);
-        w.tasks = [...w.tasks.filter(t => t.name !== task.name), task];
-        if (task.output !== undefined) this.store(ws, task.outputPath ?? `.tasks.${task.name}.output`, task.output.type, task.output.value);
+        w.tasks = [...w.tasks.filter(t => !sameString(t.name, task.name)), task];
+        if (task.output !== undefined) this.store(ws, this.outputPathOf(task), task.output.type, task.output.value);
         return this;
     }
 
     /** Adds an input to a workspace. */
     input(ws: string, input: FakeInput): this {
         const w = this.workspace(ws);
-        w.inputs = [...w.inputs.filter(i => i.name !== input.name), input];
+        w.inputs = [...w.inputs.filter(i => !sameString(i.name, input.name)), input];
         if (input.value !== undefined) this.store(ws, `.inputs.${input.name}`, input.type, input.value);
         return this;
     }
@@ -271,7 +295,7 @@ export class FakeApi implements Api {
     /** Adds a record to a workspace. */
     record(ws: string, record: FakeRecord): this {
         const w = this.workspace(ws);
-        w.records = [...(w.records ?? []).filter(r => r.name !== record.name), record];
+        w.records = [...(w.records ?? []).filter(r => !sameString(r.name, record.name)), record];
         if (record.value !== undefined) this.store(ws, `.records.${record.name}`, record.type, record.value);
         return this;
     }
@@ -312,7 +336,7 @@ export class FakeApi implements Api {
     }
 
     private ws(name: string): FakeWorkspace {
-        const w = this.repos[this.repo]?.workspaces.find(x => x.name === name);
+        const w = this.repos[this.repo]?.workspaces.find(x => sameString(x.name, name));
         if (w === undefined) throw new ApiError('workspace_not_found', { workspace: name });
         return w;
     }
@@ -325,20 +349,40 @@ export class FakeApi implements Api {
     }
 
     private findTask(ws: FakeWorkspace, name: string): FakeTask {
-        const t = ws.tasks.find(x => x.name === name);
-        if (t === undefined) throw new ApiError('task_not_found', { task: name });
-        return t;
+        const t = ws.tasks.find(x => sameString(x.name, name));
+        if (t !== undefined) return t;
+        // Manual external load sources `<record>.<source>` also serve taskGet / executions / logs.
+        const dot = name.lastIndexOf('.');
+        if (dot > 0 && dot < name.length - 1) {
+            const recName = name.slice(0, dot);
+            const srcName = name.slice(dot + 1);
+            const rec = ws.records?.find(r => sameString(r.name, recName));
+            const src = rec?.sources?.find(s => s.external && sameString(s.name, srcName));
+            if (rec !== undefined && src !== undefined) {
+                const manual = rec.manualLoads?.[srcName];
+                return {
+                    name,
+                    status: variant('ready', null),
+                    inputs: src.feed.type === 'some' ? [dottedPath(src.feed.value)] : [],
+                    dependsOn: [],
+                    load: { record: recName, source: srcName },
+                    executions: manual?.executions ?? [],
+                    logs: manual?.logs,
+                };
+            }
+        }
+        throw new ApiError('task_not_found', { task: name });
     }
 
     private findRecord(ws: FakeWorkspace, name: string): FakeRecord {
-        const r = ws.records?.find(x => x.name === name);
+        const r = ws.records?.find(x => sameString(x.name, name));
         if (r === undefined) throw new ApiError('dataset_not_found', { workspace: ws.name, path: name });
         return r;
     }
 
     /** The record at a dataset path, if any. */
     private recordAt(ws: FakeWorkspace, path: string): FakeRecord | undefined {
-        return ws.records?.find(r => `.records.${r.name}` === path);
+        return ws.records?.find(r => sameString(`.records.${r.name}`, path));
     }
 
     /** A record's index entries in index order: by index key, then by the row's
@@ -367,27 +411,42 @@ export class FakeApi implements Api {
     /** A record's index named by a page window or a key search. */
     private indexOf(w: FakeWorkspace, path: string, name: string): { record: FakeRecord; index: FakeIndex } {
         const record = this.recordAt(w, path);
-        const index = record?.indexes?.find(i => i.name === name);
-        if (record === undefined || index === undefined) throw new ApiError('bad_request', `${path} has no index ${name}`);
+        const index = record?.indexes?.find(i => sameString(i.name, name));
+        if (record === undefined || index === undefined) throw new ApiError('index_not_found', `${path} has no index ${name}`);
         return { record, index };
     }
 
     private outputPathOf(t: FakeTask): string {
-        return t.outputPath ?? `.tasks.${t.name}.output`;
+        if (t.outputPath !== undefined) return t.outputPath;
+        return t.load !== undefined ? `.records.${t.load.record}` : `.tasks.${t.name}.output`;
     }
 
     private datasetPathStatus(w: FakeWorkspace, path: string): { status: 'unset' | 'stale' | 'up-to-date'; hash: string | null; isTaskOutput: boolean; producedBy: string | null } {
-        const task = w.tasks.find(t => this.outputPathOf(t) === path);
+        const task = w.tasks.find(t => t.load === undefined && sameString(this.outputPathOf(t), path));
         const stored = this.stored(w.name, path);
         if (task !== undefined) {
             return { status: stored === undefined ? 'unset' : task.status.type === 'up-to-date' ? 'up-to-date' : 'stale', hash: stored?.hash ?? null, isTaskOutput: true, producedBy: task.name };
         }
-        const input = w.inputs.find(i => `.inputs.${i.name}` === path);
-        return { status: input?.status ?? (stored === undefined ? 'unset' : 'up-to-date'), hash: stored?.hash ?? null, isTaskOutput: false, producedBy: null };
+        const input = w.inputs.find(i => sameString(`.inputs.${i.name}`, path));
+        if (input !== undefined) {
+            return { status: input.status ?? (stored === undefined ? 'unset' : 'up-to-date'), hash: stored?.hash ?? null, isTaskOutput: false, producedBy: null };
+        }
+        // Mirror e3-core workspaceStatus: a composite record is marked stale if any fed load targeting it is not up-to-date.
+        const staleFedLoad = w.tasks.some(t => t.load !== undefined && sameString(this.outputPathOf(t), path) && t.status.type !== 'up-to-date');
+        return {
+            status: stored === undefined ? 'unset' : staleFedLoad ? 'stale' : 'up-to-date',
+            hash: stored?.hash ?? null,
+            isTaskOutput: false,
+            producedBy: null,
+        };
     }
 
     private allPaths(w: FakeWorkspace): string[] {
-        return [...w.inputs.map(i => `.inputs.${i.name}`), ...w.tasks.map(t => this.outputPathOf(t)), ...(w.records ?? []).map(r => `.records.${r.name}`)];
+        return [
+            ...w.inputs.map(i => `.inputs.${i.name}`),
+            ...w.tasks.filter(t => t.load === undefined).map(t => this.outputPathOf(t)),
+            ...(w.records ?? []).map(r => `.records.${r.name}`),
+        ];
     }
 
     /**
@@ -485,36 +544,61 @@ export class FakeApi implements Api {
 
     async workspaceLock(ws: string): Promise<LockStatus | null> {
         // The route answers for any name: nothing holds a workspace that does not exist.
-        return this.call(`workspaceLock ${ws}`, () => this.repos[this.repo]?.workspaces.find(w => w.name === ws)?.lockStatus ?? null);
+        return this.call(`workspaceLock ${ws}`, () => this.repos[this.repo]?.workspaces.find(w => sameString(w.name, ws))?.lockStatus ?? null);
     }
 
     async taskList(ws: string): Promise<TaskListItem[]> {
-        return this.call(`taskList ${ws}`, () => this.deployed(ws).tasks.map(t => ({
-            name: t.name,
-            hash: sha256(new TextEncoder().encode(t.name)),
-            role: t.manifest !== undefined ? variant('ui', t.manifest) : variant('data', null),
-        })));
+        return this.call(`taskList ${ws}`, () => this.deployed(ws).tasks
+            .filter(t => t.load === undefined)
+            .map(t => ({
+                name: t.name,
+                hash: sha256(new TextEncoder().encode(t.name)),
+                role: t.manifest !== undefined ? variant('ui', t.manifest) : variant('data', null),
+            })));
+    }
+
+    async dataflowGraph(ws: string): Promise<DataflowGraph> {
+        return this.call(`dataflowGraph ${ws}`, () => ({
+            tasks: this.deployed(ws).tasks.map(t => ({
+                name: t.name,
+                hash: sha256(new TextEncoder().encode(t.name)),
+                inputs: t.inputs,
+                output: this.outputPathOf(t),
+                dependsOn: t.dependsOn,
+                load: t.load !== undefined ? some(t.load) : none,
+            })),
+        }));
     }
 
     async taskGet(ws: string, task: string): Promise<TaskDetails> {
         return this.call(`taskGet ${ws}.${task}`, () => {
-            const w = this.ws(ws);
+            const w = this.deployed(ws);
             const t = this.findTask(w, task);
             const toPath = (p: string): TreePath => p.split('.').filter(Boolean).map(s => variant('field', s));
+            // Mirror e3-core buildLoadStage1TaskObject: composite load tasks expose empty input/output TreePaths.
+            const inputs = t.load !== undefined
+                ? [
+                    { path: [] as TreePath, index: none, source: none, partition: none },
+                    { path: [] as TreePath, index: none, source: none, partition: none },
+                ]
+                : t.inputs.map(p => ({ path: toPath(p), index: none, source: none, partition: none }));
+            const output = t.load !== undefined
+                ? { path: [] as TreePath, kind: variant('dict' as const, { merge: none }) }
+                : { path: toPath(this.outputPathOf(t)), kind: variant('value' as const, null) };
             return {
                 name: t.name,
                 hash: sha256(new TextEncoder().encode(t.name)),
                 body: variant('east', { program: '' }),
                 runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }),
-                inputs: t.inputs.map(p => ({ path: toPath(p), index: none, partition: none })),
-                output: { path: toPath(this.outputPathOf(t)), kind: variant('value', null) },
+                inputs,
+                output,
                 role: t.manifest !== undefined ? variant('ui', t.manifest) : variant('data', null),
             };
         });
     }
 
     async taskExecutionList(ws: string, task: string): Promise<ExecutionListItem[]> {
-        return this.call(`taskExecutionList ${ws}.${task}`, () => this.findTask(this.ws(ws), task).executions ?? []);
+        return this.call(`taskExecutionList ${ws}.${task}`, () => this.findTask(this.deployed(ws), task).executions ?? []);
     }
 
     async datasetList(ws: string): Promise<ListEntry[]> {
@@ -523,11 +607,11 @@ export class FakeApi implements Api {
             const entries: ListEntry[] = [];
             for (const path of this.allPaths(w)) {
                 const stored = this.stored(w.name, path);
-                const task = w.tasks.find(t => this.outputPathOf(t) === path);
-                const declared = w.inputs.find(i => `.inputs.${i.name}` === path)?.type ?? task?.output?.type ?? this.recordAt(w, path)?.type;
+                const task = w.tasks.find(t => t.load === undefined && sameString(this.outputPathOf(t), path));
+                const declared = w.inputs.find(i => sameString(`.inputs.${i.name}`, path))?.type ?? task?.output?.type ?? this.recordAt(w, path)?.type;
                 const type = stored?.type ?? (declared !== undefined ? typeValueOf(declared) : toEastTypeValue({ type: 'Null' } as EastType));
                 // The real listing shows a task's subtree as one leaf at `.tasks.<name>` (the output's type / hash / size).
-                const listed = task !== undefined && path === `.tasks.${task.name}.output` ? `tasks.${task.name}` : path.replace(/^\./, '');
+                const listed = task !== undefined && sameString(path, `.tasks.${task.name}.output`) ? `tasks.${task.name}` : path.replace(/^\./, '');
                 entries.push(variant('dataset', {
                     path: listed,
                     type,
@@ -544,8 +628,8 @@ export class FakeApi implements Api {
             const w = this.ws(ws);
             const dotted = dottedPath(path);
             const stored = this.stored(w.name, dotted);
-            const input = w.inputs.find(i => `.inputs.${i.name}` === dotted);
-            const task = w.tasks.find(t => this.outputPathOf(t) === dotted);
+            const input = w.inputs.find(i => sameString(`.inputs.${i.name}`, dotted));
+            const task = w.tasks.find(t => t.load === undefined && sameString(this.outputPathOf(t), dotted));
             const record = this.recordAt(w, dotted);
             if (input === undefined && task === undefined && record === undefined) throw new ApiError('dataset_not_found', { workspace: ws, path: dotted });
             const declared = input?.type ?? task?.output?.type ?? record?.type;
@@ -597,10 +681,10 @@ export class FakeApi implements Api {
             const dotted = dottedPath(path);
             const stored = this.stored(w.name, dotted);
             if (stored === undefined) throw new ApiError('dataset_not_found', { workspace: ws, path: dotted });
-            const task = w.tasks.find(t => this.outputPathOf(t) === dotted);
+            const task = w.tasks.find(t => t.load === undefined && sameString(this.outputPathOf(t), dotted));
             if (task?.notIndexed === true) throw new ApiError('dataset_not_indexed', 'this value predates paged storage');
             if (task?.tooLarge === true) throw new ApiError('dataset_too_large', 'the page byte budget was exceeded');
-            if (window.hash !== undefined && window.hash !== stored.hash) throw new ApiError('dataset_hash_mismatch', 'stale hash pin');
+            if (window.hash !== undefined && !sameString(window.hash, stored.hash)) throw new DatasetHashMismatchError('stale hash pin', stored.hash);
             if (!('offset' in window)) throw new ApiError('bad_request', 'segment windows are not served by the fake');
             if (window.index !== undefined) {
                 // An index's window: its entries in index order, the row each names
@@ -659,10 +743,11 @@ export class FakeApi implements Api {
         });
     }
 
-    async datasetFindKey(ws: string, path: TreePath, query: ({ key: string } | { prefix: string } | { fields: string[]; prefix?: string }) & { hash?: string; index?: string }) {
+    async datasetFindKey(ws: string, path: TreePath, query: DatasetFindQuery) {
         return this.call(`datasetFindKey ${ws}${dottedPath(path)} ${JSON.stringify(query)}`, () => {
             const stored = this.stored(ws, dottedPath(path));
             if (stored === undefined) throw new ApiError('dataset_not_found', { workspace: ws, path: dottedPath(path) });
+            if (query.hash !== undefined && !sameString(query.hash, stored.hash)) throw new DatasetHashMismatchError('stale hash pin', stored.hash);
             const t = stored.type;
             let keyType: EastTypeValue | null;
             let keys: unknown[];
@@ -673,41 +758,29 @@ export class FakeApi implements Api {
                 keys = this.indexEntries(record, index, stored.value as Map<unknown, unknown>).map(e => e.ik);
             } else {
                 keyType = t.type === 'Dict' ? (t.value as { key: EastTypeValue }).key : t.type === 'Set' ? (t.value as EastTypeValue) : null;
+                if (keyType === null) throw new ApiError('dataset_not_searchable', 'not a Set or Dict');
                 keys = t.type === 'Dict' ? [...(stored.value as Map<unknown, unknown>).keys()] : [...(stored.value as Set<unknown>).values()];
             }
-            if (keyType === null) throw new ApiError('dataset_not_keyed', 'not a Set or Dict');
-            const cmp = compareFor(keyType);
-            let lower: (k: unknown) => boolean;
-            let upper: (k: unknown) => boolean;
             if ('key' in query) {
                 const parsed = parseFor(keyType)(query.key);
-                if (!parsed.success) throw new ApiError('bad_request', `unparsable key ${query.key}`);
-                lower = (k) => cmp(k, parsed.value) >= 0;
-                upper = (k) => cmp(k, parsed.value) > 0;
-            } else if ('fields' in query) {
-                const meta = keyType.type === 'Struct' ? (keyType.value as { name: string; type: EastTypeValue }[]) : [];
-                const values = query.fields.map((f, i) => { const p = parseFor(meta[i]!.type)(f); if (!p.success) throw new ApiError('bad_request', `unparsable field ${f}`); return p.value; });
-                const lead = (k: unknown): number => {
-                    for (let i = 0; i < values.length; i++) {
-                        const c = compareFor(meta[i]!.type)((k as Record<string, unknown>)[meta[i]!.name], values[i]);
-                        if (c !== 0) return c;
-                    }
-                    return 0;
-                };
-                const prefix = query.prefix;
-                const pf = meta[values.length];
-                lower = (k) => { const c = lead(k); return c !== 0 ? c > 0 : prefix === undefined || pf === undefined || String((k as Record<string, unknown>)[pf.name]) >= prefix; };
-                upper = (k) => { const c = lead(k); if (c !== 0) return c > 0; if (prefix === undefined || pf === undefined) return false; const v = String((k as Record<string, unknown>)[pf.name]); return v > prefix && !v.startsWith(prefix); };
-            } else {
-                const prefix = query.prefix;
-                lower = (k) => String(k) >= prefix;
-                upper = (k) => String(k) > prefix && !String(k).startsWith(prefix);
+                if (!parsed.success) throw new ApiError('key_parse_error', `unparsable key ${query.key}`);
+                // Secondary index keys are non-unique: scan the full [lower, upper) run of matching entries.
+                if (query.index !== undefined) {
+                    const cmp = compareFor(keyType);
+                    const lower = keys.findIndex(k => cmp(k, parsed.value) >= 0);
+                    if (lower === -1) return { found: false, row: keys.length, count: 0, hash: stored.hash };
+                    let upper = lower;
+                    while (upper < keys.length && cmp(keys[upper], parsed.value) === 0) upper += 1;
+                    return { found: upper > lower, row: lower, count: upper - lower, hash: stored.hash };
+                }
+            } else if (!('fields' in query) && 'prefix' in query && keyType.type === 'Variant' && !isOptionStringType(keyType)) {
+                // Mirror the server's refusal of bare `{ prefix }` on multi-case / non-single-String Variant keys.
+                if (variantStringCases(keyType).length !== 1) {
+                    throw new ApiError('bad_request', 'bare prefix query is not valid on a multi-case Variant key');
+                }
             }
-            let row = keys.findIndex(lower);
-            if (row === -1) row = keys.length;
-            let count = 0;
-            while (row + count < keys.length && !upper(keys[row + count])) count++;
-            return { found: count > 0, row, count, hash: stored.hash };
+            const found = findKeyInline(keyType, keys, query);
+            return { ...found, hash: stored.hash };
         });
     }
 
@@ -715,7 +788,7 @@ export class FakeApi implements Api {
         return this.call(`datasetSet ${ws}${dottedPath(path)}`, () => {
             const w = this.ws(ws);
             const dotted = dottedPath(path);
-            const input = w.inputs.find(i => `.inputs.${i.name}` === dotted);
+            const input = w.inputs.find(i => sameString(`.inputs.${i.name}`, dotted));
             if (input === undefined) throw new ApiError('permission_denied', { path: dotted });
             const tv = typeValueOf(input.type);
             const value = decodeBeast2For(tv)(data);
@@ -815,7 +888,7 @@ export class FakeApi implements Api {
         });
     }
 
-    async taskLogs(ws: string, task: string, options: { stream?: 'stdout' | 'stderr'; offset?: number; limit?: number }) {
+    async taskLogs(ws: string, task: string, options: { stream?: 'stdout' | 'stderr'; offset?: number; limit?: number }): Promise<TaskLogChunk> {
         return this.call(`taskLogs ${ws}.${task} ${options.stream ?? 'stdout'} ${options.offset ?? 0}`, () => {
             const t = this.findTask(this.ws(ws), task);
             const text = t.logs?.[options.stream ?? 'stdout'] ?? '';
@@ -833,6 +906,9 @@ export class FakeApi implements Api {
                 size: BigInt(slice.length),
                 totalSize: BigInt(bytes.length),
                 complete: end >= bytes.length,
+                inputsHash: t.logs?.inputsHash ?? t.executions?.[0]?.inputsHash ?? sha256(new TextEncoder().encode(t.name)),
+                executionId: t.logs?.executionId ?? t.executions?.[0]?.executionId ?? 'exec-1',
+                ended: t.logs?.ended ?? (t.status.type !== 'in-progress'),
             };
         });
     }
@@ -850,6 +926,7 @@ export class FakeApi implements Api {
                     built: r.value !== undefined,
                 })),
                 migrations: [],
+                sources: [...(r.sources ?? [])].sort((a, b) => compareString(a.name, b.name)),
             };
         });
     }
@@ -857,7 +934,7 @@ export class FakeApi implements Api {
     async recordHistory(ws: string, record: string, page: { limit: number; from?: string }): Promise<RecordHistoryResult> {
         return this.call(`recordHistory ${ws}.${record} ${page.from ?? 'head'}+${page.limit}`, () => {
             const commits = this.findRecord(this.ws(ws), record).commits ?? [];
-            const start = page.from === undefined ? 0 : commits.findIndex(c => c.hash === page.from);
+            const start = page.from === undefined ? 0 : commits.findIndex(c => sameString(c.hash, page.from!));
             if (start === -1) throw new ApiError('object_not_found', { hash: page.from ?? '' });
             // The fixture's commits keep no arguments, so none is previewed
             return { commits: commits.slice(start, start + page.limit).map(c => ({ ...c, args: none })) };

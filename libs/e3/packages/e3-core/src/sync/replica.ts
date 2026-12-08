@@ -291,14 +291,51 @@ export function originObjects(storage: StorageBackend, repo: string, description
   };
 }
 
+/** Static `$`-prefixed ref metadata slots permitted in a sync description. */
+const STATIC_REF_SLOTS = new Set([
+  '$idem',
+  '$idem.commit',
+  '$idem.log',
+  '$schema',
+  '$migrations',
+  '$userSet',
+  '$pending',
+]);
+
+/** Dynamic `$load.<source>[.<field>]` slots permitted in a sync description. */
+const LOAD_REF_SLOT_RE = /^\$load\.[A-Za-z_][A-Za-z0-9_]*(?:\.(?:commit|execution|feed|asOf))?$/;
+
+/** Slots whose value is always a 64-hex SHA-256 hash. */
+const HASH_VALUED_LOAD_SLOT_RE = /^\$load\.[A-Za-z_][A-Za-z0-9_]*(?:\.commit)?$/;
+
+/**
+ * Validates one version-vector slot of a dataset ref in a sync description:
+ * `.`-prefixed keypaths must carry valid object hashes, while `$`-prefixed
+ * metadata slots must be in the explicit allowlist (with hash-valued slots
+ * verified as SHA-256 hashes).
+ */
+function checkVersionSlot(slot: string, value: string): void {
+  if (slot.startsWith('.')) {
+    checkHash('object hash', value);
+    return;
+  }
+  if (STATIC_REF_SLOTS.has(slot) || LOAD_REF_SLOT_RE.test(slot)) {
+    if (slot === '$idem.commit' || HASH_VALUED_LOAD_SLOT_RE.test(slot)) {
+      checkHash('object hash', value);
+    }
+    return;
+  }
+  throw new SyncObjectError(`the description holds an unknown version-vector slot '${slot}'`);
+}
+
 /**
  * Refuses a description a replica cannot be made from: one a newer release
  * wrote, or one that names what its own package does not have.
  *
  * @throws {SyncReleaseError} When a newer release wrote it
  * @throws {SyncObjectError} When it names no release, a dataset its package
- *   does not declare, an execution of a task its package does not have, or
- *   one that is not a success
+ *   does not declare, an unknown version-vector slot, an execution of a task
+ *   its package does not have, or one that is not a success
  * @throws {InvalidNameError} When it names something by a hash or an id of no
  *   form e3 makes them in, a version vector's entry among them
  */
@@ -314,8 +351,10 @@ function checkDescription(description: SyncDescription): void {
   const declared = new Set(collectLeafPaths(description.package.data.structure).map(keypathToRefPath));
   for (const [path, ref] of description.datasets) {
     if (!declared.has(path)) throw new SyncObjectError(`the description holds a ref of '${path}', which its package does not declare`);
-    // The replica's gc roots a ref's self-entry: each entry must be a hash
-    if (ref.type !== 'unassigned') for (const hash of ref.value.versions.values()) checkHash('object hash', hash);
+    // Validate `.` dataset keypaths as object hashes and allowlisted `$` slots separately.
+    if (ref.type !== 'unassigned') {
+      for (const [slot, value] of ref.value.versions) checkVersionSlot(slot, value);
+    }
   }
   const tasks = new Set(description.package.tasks.values());
   for (const { taskHash, inputsHash, status } of description.executions) {

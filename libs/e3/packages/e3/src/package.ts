@@ -14,9 +14,11 @@ import type {
   PackageDef,
   PackageItem,
   RecordDef,
+  StreamInputDef,
   TaskDef,
 } from './types.js';
 import { isRecord } from './record.js';
+import { isCompositeRecord } from './record-composite.js';
 
 /**
  * Creates a package definition from items.
@@ -144,11 +146,16 @@ export function package_(
     }
   }
 
-  // Each record whole, as `e3.record` declared it.
+  // Each record whole, as `e3.record` / `e3.recordComposite` declared it.
   const records: Record<string, RecordDef> = { ...importedRecords };
   for (const item of all_items) {
     if (isRecord(item)) records[item.name] = item;
   }
+
+  // Validate composite external source task-name clashes (both fed and manual loads)
+  // and dependency cycles (including through e3.partition, e3.forEach, e3.index, and fed loads).
+  checkCompositeNameClashes(name, records, tasks);
+  checkDependencyCycles(name, tasks, records);
 
   return {
     kind: 'package',
@@ -159,6 +166,94 @@ export function package_(
     functions,
     records,
   };
+}
+
+/** Extracts the dataset keypath read by any task input (plain dataset, partition, forEach, or index). */
+function readPath(input: StreamInputDef): string {
+  if (input.kind === 'partition' || input.kind === 'forEach') return pathToString(input.dataset.path);
+  if (input.kind === 'index') return pathToString(input.record.path);
+  return pathToString(input.path);
+}
+
+/**
+ * Refuses any task named `<record>.<source>` for any external source of a
+ * composite record (both fed and manual `e3 load`), since `<record>.<source>`
+ * is the canonical load node address.
+ */
+function checkCompositeNameClashes(
+  pkgName: string,
+  records: Readonly<Record<string, RecordDef>>,
+  tasks: Readonly<Record<string, TaskDef>>,
+): void {
+  for (const rec of Object.values(records)) {
+    if (!isCompositeRecord(rec)) continue;
+    for (const [sourceName, sourceDef] of Object.entries(rec.sources)) {
+      if (sourceDef.kind !== 'load') continue;
+      const reserved = `${rec.name}.${sourceName}`;
+      if (Object.hasOwn(tasks, reserved)) {
+        throw new Error(
+          `e3.package '${pkgName}': task '${reserved}' clashes with external load source '${sourceName}' of composite record '${rec.name}' — rename the task`,
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Refuses any cycle in the package dependency graph (tasks and fed external
+ * loads of composite records).
+ */
+function checkDependencyCycles(
+  pkgName: string,
+  tasks: Readonly<Record<string, TaskDef>>,
+  records: Readonly<Record<string, RecordDef>>,
+): void {
+  // Edges: datasetPath -> upstream datasetPaths it depends on (via producing task or fed load).
+  const edges = new Map<string, { readonly label: string; readonly upstream: string }[]>();
+  const addEdge = (fromPath: string, label: string, upstream: string) => {
+    let list = edges.get(fromPath);
+    if (list === undefined) {
+      list = [];
+      edges.set(fromPath, list);
+    }
+    list.push({ label, upstream });
+  };
+  for (const task of Object.values(tasks)) {
+    const outPath = pathToString(task.output.path);
+    for (const input of task.inputs) {
+      addEdge(outPath, `task '${task.name}'`, readPath(input));
+    }
+  }
+  for (const rec of Object.values(records)) {
+    if (!isCompositeRecord(rec)) continue;
+    const recPath = pathToString(rec.path);
+    for (const [sourceName, sourceDef] of Object.entries(rec.sources)) {
+      if (sourceDef.kind !== 'load' || sourceDef.feed === undefined) continue;
+      addEdge(recPath, `load '${rec.name}.${sourceName}'`, pathToString(sourceDef.feed.path));
+    }
+  }
+
+  // 3-color DFS: 0/absent = unvisited, 1 = visiting, 2 = done.
+  const state = new Map<string, 1 | 2>();
+  const stack: string[] = [];
+  const visit = (node: string): void => {
+    state.set(node, 1);
+    stack.push(node);
+    for (const { label, upstream } of edges.get(node) ?? []) {
+      const s = state.get(upstream);
+      if (s === 1) {
+        const start = stack.indexOf(upstream);
+        const cycle = [...stack.slice(start), upstream].join(' -> ');
+        throw new Error(`e3.package '${pkgName}': dependency cycle detected via ${label}: ${cycle}`);
+      }
+      if (s === undefined) visit(upstream);
+    }
+    stack.pop();
+    state.set(node, 2);
+  };
+  for (const node of edges.keys()) {
+    if (state.get(node) === undefined) visit(node);
+  }
 }
 
 /** What each part of a record is called, by its kind. */

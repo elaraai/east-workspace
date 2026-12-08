@@ -18,13 +18,15 @@ import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { createHash } from 'node:crypto';
 import yazl from 'yazl';
-import { variant, some, none, BlobType, StringType, encodeBeast2For, encodeEastIR, EastIR, AsyncEastIR, printIdentifier, SortedMap, toEastTypeValue, linkImports, type EastType, type FunctionManifest, type LinkedImport } from '@elaraai/east';
-import type { Structure, PackageObject, DatasetRef, DatasetSourceWire, FunctionObject, MigrationObject, MutationObject, RecordIndexObject, RecordObject, TaskObject, TaskOutputKind } from '@elaraai/e3-types';
-import { E3_RELEASE, PackageObjectType, TASK_OBJECT_KIND, TaskObjectType, FunctionObjectType, MigrationObjectType, MutationObjectType, RecordIndexObjectType, RecordObjectType, encodeDatasetBlob, pathToString, treePathToRefPath } from '@elaraai/e3-types';
-import { buildMutationProgram, builtIndex, hasKeyedDelta, indexBuildProgram, migrationProgram, summaryMergeProgram, summed } from './record-programs.js';
+import { variant, some, none, BlobType, StringType, compareFor, encodeBeast2For, encodeEastIR, EastIR, AsyncEastIR, printIdentifier, SortedMap, toEastTypeValue, linkImports, type EastType, type FunctionManifest, type LinkedImport } from '@elaraai/east';
+import type { Structure, PackageObject, DatasetRef, DatasetSourceWire, FunctionObject, MigrationObject, MutationObject, RecordIndexObject, RecordObject, RecordSourceObject, TaskObject, TaskOutputKind, CollectionManifestEntry } from '@elaraai/e3-types';
+import { COLLECTION_MANIFEST_KIND, COMPOSITE_RECORD_STATE_KIND, CompositeRecordStateType, E3_RELEASE, PackageObjectType, TASK_OBJECT_KIND, TaskObjectType, FunctionObjectType, MigrationObjectType, MutationObjectType, RecordIndexObjectType, RecordObjectType, decodeCollectionManifest, encodeCollectionManifest, encodeDatasetBlob, pathToString, treePathToRefPath } from '@elaraai/e3-types';
+import { buildMutationProgram, builtIndex, hasKeyedDelta, indexBuildProgram, migrationProgram, sourceLoadDeltaProgram, sourceLoadPrimaryProgram, summaryMergeProgram, summed } from './record-programs.js';
 import { readDatasetFileHeader } from './dataset-file.js';
 import type { AsyncIRBundle, IRBundle, PackageDef, PackageItem } from './types.js';
-import { INDEX_PURITY, MIGRATION_PURITY, MUTATION_PURITY, bundleOf, checkPureIR } from './record-guards.js';
+import { INDEX_PURITY, LOAD_PURITY, MIGRATION_PURITY, MUTATION_PURITY, bundleOf, checkPureIR } from './record-guards.js';
+import { expandedInputs } from './index-input.js';
+import { compositeSourceNames, isCompositeRecord } from './record-composite.js';
 import { runnerProvides, runnerToVariant, type Runner } from './runner.js';
 import { captureEnvironment, captureAutoEnvironment, type BuiltSdists, type CaptureEvent } from './environment-capture.js';
 import { importedFunctions, resolveFunctionManifests, type ImportReference, type ResolveEvent } from './functions-resolve.js';
@@ -137,6 +139,18 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
       const owner = `index "${rname}.${iname}"`;
       refer(key, owner, idef.runner);
       if (value !== undefined) refer(value, owner, idef.runner);
+    }
+    if (isCompositeRecord(rdef)) {
+      for (const [sname, sdef] of Object.entries(rdef.sources)) {
+        if (sdef.kind !== 'load') continue;
+        const owner = `load "${rname}.${sname}"`;
+        refer(sdef.body, owner, sdef.runner);
+        // Load delta programs embed every index's key/value functions under the load's runner.
+        for (const { key, value } of indexBundles) {
+          refer(key, owner, sdef.runner);
+          if (value !== undefined) refer(value, owner, sdef.runner);
+        }
+      }
     }
     for (const step of rdef.migrations) refer(step.body, `migration "${rname}.${step.name}"`, step.runner);
   }
@@ -294,6 +308,48 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
         readDatasetFileHeader(resolved, `input '${item.name}'`, item.type);
         sources.set(refPath, variant('file', { path: resolved }));
         datasetRef = variant('unassigned', null);
+      } else if (isCompositeRecord(item) && item.initialSources !== undefined) {
+        // Composite records ALWAYS export their initial state as a full
+        // `$composite_record` envelope (never a bare flat manifest), even with 0 indexes.
+        const sink = (objects: readonly Uint8Array[]) =>
+          Promise.resolve(objects.map((bytes) => addObject(zipfile, Buffer.from(bytes))));
+        const sourceNames = compositeSourceNames(item);
+        const keyCompare = compareFor((item.type as EastType & { readonly key: EastType }).key);
+        const sourceManifestHashes = new SortedMap<string, string>();
+        const splicedEntries: CollectionManifestEntry[] = [];
+        let firstManifest: ReturnType<typeof decodeCollectionManifest> | undefined;
+        for (const sourceName of sourceNames) {
+          const rawRows = item.initialSources[sourceName];
+          const sourceMap = new SortedMap<unknown, unknown>(undefined, keyCompare);
+          if (rawRows !== undefined) {
+            for (const [id, row] of rawRows.entries()) {
+              sourceMap.set(variant(sourceName, id), row);
+            }
+          }
+          const manifestBytes = await encodeDatasetBlob(item.type, sourceMap, sink);
+          const manifestHash = addObject(zipfile, Buffer.from(manifestBytes));
+          sourceManifestHashes.set(sourceName, manifestHash);
+          const decoded = decodeCollectionManifest(manifestBytes);
+          if (firstManifest === undefined) firstManifest = decoded;
+          for (const entry of decoded.entries) splicedEntries.push(entry);
+        }
+        const primaryBytes = encodeCollectionManifest({
+          kind: COLLECTION_MANIFEST_KIND,
+          level: 0n,
+          type: firstManifest!.type,
+          rule: firstManifest!.rule,
+          header: firstManifest!.header,
+          entries: splicedEntries,
+        });
+        const primaryHash = addObject(zipfile, Buffer.from(primaryBytes));
+        const compositeStateBytes = encodeBeast2For(CompositeRecordStateType)({
+          kind: COMPOSITE_RECORD_STATE_KIND,
+          primary: primaryHash,
+          sources: sourceManifestHashes,
+          indexes: new SortedMap(),
+        });
+        const stateHash = addObject(zipfile, Buffer.from(compositeStateBytes));
+        datasetRef = variant('value', { hash: stateHash, versions: new Map() });
       } else if (inline !== undefined) {
         // A collection root ships as segment objects plus the manifest naming
         // them, exactly as the store's own door writes one, so a deployed
@@ -346,14 +402,15 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
         // customTask leaves TaskDef.runner undefined: its command is what
         // runs, so the runner is the custom runtime with an empty command.
         runner: item.runner ? runnerToVariant(item.runner) : variant('custom', { command: [] as string[] }),
-        // An index is read through its record's dataset, and named beside it.
-        inputs: item.inputs.map((input) => input.kind === 'partition'
-          ? { path: input.dataset.path, index: none, partition: some(variant('cut', { by: [...input.by] })) }
-          : input.kind === 'forEach'
-            ? { path: input.dataset.path, index: none, partition: some(variant('each', null)) }
-            : input.kind === 'index'
-              ? { path: input.record.path, index: some(input.index.name), partition: none }
-              : { path: input.path, index: none, partition: none }),
+        // An index is read through its record's dataset, and composite entry
+        // indexes expand into one per-source TaskInput per declared source.
+        inputs: expandedInputs(item.inputs).map((expanded) => expanded.kind === 'partition'
+          ? { path: expanded.input.dataset.path, index: none, source: none, partition: some(variant('cut', { by: [...expanded.input.by] })) }
+          : expanded.kind === 'forEach'
+            ? { path: expanded.input.dataset.path, index: none, source: none, partition: some(variant('each', null)) }
+            : expanded.kind === 'index'
+              ? { path: expanded.input.record.path, index: some(expanded.input.index.name), source: expanded.source === null ? none : some(expanded.source), partition: none }
+              : { path: expanded.dataset.path, index: none, source: none, partition: none }),
         output: { path: item.output.path, kind: outputKind },
         role: item.role,
         environment: resolveEnvironment(item.environment, item.runner, item.name),
@@ -379,9 +436,15 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
     // the raw TS EastType definitions Expr.type yields.
     const fnObject: FunctionObject = {
       bodyIr: bodyIrHash,
-      inputs: fdef.inputs.map((input) => input.kind === 'index'
-        ? { path: input.record.path, index: some(input.index.name) }
-        : { path: input.path, index: none }),
+      inputs: expandedInputs(fdef.inputs).map((expanded) => {
+        if (expanded.kind === 'index') {
+          return { path: expanded.input.record.path, index: some(expanded.input.index.name), source: expanded.source === null ? none : some(expanded.source) };
+        }
+        if (expanded.kind === 'dataset') {
+          return { path: expanded.dataset.path, index: none, source: none };
+        }
+        return { path: expanded.input.dataset.path, index: none, source: none };
+      }),
       // A record is named as a call's draft names it, and as `e3 mutate` does.
       drafts: fdef.drafts.map((record) => record.name),
       argTypes: fdef.argTypes.map((t) => toEastTypeValue(t)),
@@ -483,7 +546,37 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
       migrations.push({ name: step.name, migration: addObject(zipfile, Buffer.from(migrationEncoder(migrationObject))) });
     }
 
-    const recObject: RecordObject = { path: recordRefPath, mutations, indexes, migrations };
+    const recordSources = new SortedMap<string, RecordSourceObject>();
+    if (isCompositeRecord(rdef)) {
+      for (const sname of compositeSourceNames(rdef)) {
+        const sdef = rdef.sources[sname]!;
+        if (sdef.kind === 'mutations') {
+          recordSources.set(sname, {
+            keyType: toEastTypeValue(sdef.keyType),
+            kind: variant('mutations', null),
+          });
+        } else {
+          const owner = `load "${rname}.${sname}"`;
+          const bodyIr = addObject(zipfile, Buffer.from(encodeEastIR(link(sdef.body, owner, sdef.runner, LOAD_PURITY))));
+          const primaryIr = addObject(zipfile, Buffer.from(encodeEastIR(link(sourceLoadPrimaryProgram(rdef, sdef), owner, sdef.runner, LOAD_PURITY))));
+          const deltaIr = addObject(zipfile, Buffer.from(encodeEastIR(link(sourceLoadDeltaProgram(rdef, sdef), owner, sdef.runner, LOAD_PURITY))));
+          recordSources.set(sname, {
+            keyType: toEastTypeValue(sdef.keyType),
+            kind: variant('load', {
+              deliveryType: toEastTypeValue(sdef.deliveryType),
+              feed: sdef.feed === undefined ? none : some(sdef.feed.path),
+              bodyIr,
+              primaryIr,
+              deltaIr,
+              partition: sdef.partition === undefined ? none : some({ by: [...sdef.partition.by] }),
+              runner: runnerToVariant(sdef.runner),
+            }),
+          });
+        }
+      }
+    }
+
+    const recObject: RecordObject = { path: recordRefPath, mutations, indexes, migrations, sources: recordSources };
     const recHash = addObject(zipfile, Buffer.from(recordEncoder(recObject)));
     records.set(rname, recHash);
   }

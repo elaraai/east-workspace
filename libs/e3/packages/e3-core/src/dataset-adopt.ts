@@ -52,6 +52,7 @@ import {
   isCollectionRoot,
   manifestByteSize,
   manifestElementCount,
+  pathToString,
   type CollectionManifest,
   type IntakeFile,
   type TreePath,
@@ -65,7 +66,7 @@ import { DatasetTypeMismatchError, DeliveryRefusedError, ObjectNotFoundError } f
 import { openDatasetObject, readManifest } from './dataset-open.js';
 import { intakeDelivery, rememberDelivery, rememberedManifest, type DeliveryIntake, type DeliveryIntakeOptions } from './delivery-intake.js';
 import { readTouched, touchReachable } from './gc-graph.js';
-import { withRunningWork } from './running-work.js';
+import { wakeWorkspace, withRunningWork } from './running-work.js';
 import { manifestCutElsewhere } from './store-collection.js';
 import { withDatasetWriteLock, workspaceSetDatasetByHash, type DatasetLeaf } from './trees.js';
 import type { IntakeSource, TaskRunner } from './execution/interfaces.js';
@@ -129,6 +130,8 @@ export interface DatasetAdoptObjectOptions {
    * the workspace lock shared for its own duration.
    */
   lock?: LockHandle;
+  /** External shared tasks lock (`TASKS_LOCK`) acquired ahead of `lock`. */
+  tasksLock?: LockHandle;
   /** Hears how far the adopt has got taking a collection in, as each piece
    *  finishes: always the `take-in` phase. */
   onProgress?: (progress: DatasetAdoptProgress) => void;
@@ -264,7 +267,7 @@ export async function datasetAdoptObject(
     const adopted = await adoptStored(storage, repo, ws, leaf, sourceHash, { runner, onProgress: options.onProgress, signal: options.signal });
     if (adopted === null) throw new ObjectNotFoundError(sourceHash);
     return pointAt(storage, repo, ws, treePath, leaf, adopted);
-  });
+  }, options.tasksLock);
 }
 
 /**
@@ -300,12 +303,12 @@ export async function datasetAdoptKnown(
   ws: string,
   treePath: TreePath,
   sourceHash: string,
-  options: { lock?: LockHandle } = {},
+  options: { lock?: LockHandle; tasksLock?: LockHandle } = {},
 ): Promise<DatasetAdoptResult | null> {
   return withDatasetWriteLock(storage, repo, ws, treePath, options.lock, async (leaf) => {
     const adopted = await adoptStored(storage, repo, ws, leaf, sourceHash, null);
     return adopted === null ? null : pointAt(storage, repo, ws, treePath, leaf, adopted);
-  });
+  }, options.tasksLock);
 }
 
 /**
@@ -364,7 +367,7 @@ export async function datasetSetStored(
   ws: string,
   treePath: TreePath,
   valueHash: string,
-  options: { lock?: LockHandle } = {},
+  options: { lock?: LockHandle; tasksLock?: LockHandle } = {},
 ): Promise<DatasetAdoptResult> {
   return withDatasetWriteLock(storage, repo, ws, treePath, options.lock, async (leaf) => {
     const object = `object ${valueHash.slice(0, 8)}...`;
@@ -386,7 +389,7 @@ export async function datasetSetStored(
     // Re-referenced whole before the ref roots it, as a write of it would be
     if (!await touchReachable(storage, repo, [valueHash])) throw new ObjectNotFoundError(valueHash);
     return pointAt(storage, repo, ws, treePath, leaf, { hash: valueHash, size: stored.size, taken: 'known' });
-  });
+  }, options.tasksLock);
 }
 
 /** Options accepted by {@link deliveryAdoptStored}. */
@@ -400,6 +403,8 @@ export interface DeliveryAdoptStoredOptions {
   /** Aborting it stops the intake: the pieces it finished are remembered, so
    *  the next adopt of the delivery takes in only the rest. */
   signal?: AbortSignal;
+  /** External shared tasks lock (`TASKS_LOCK`) to reuse without re-acquiring. */
+  tasksLock?: LockHandle;
 }
 
 /**
@@ -472,8 +477,32 @@ export async function deliveryAdoptStored(
       runner: options.runner, onProgress: options.onProgress, signal: options.signal,
     });
     if (adopted === null) throw new ObjectNotFoundError(sourceHash);
+    if (!(await touchReachable(storage, repo, [adopted.hash]))) throw new ObjectNotFoundError(adopted.hash);
     return { ...adopted, ...await geometry(storage, repo, adopted.hash, declared.type) };
-  });
+  }, options.tasksLock);
+}
+
+/**
+ * Dedup-only check for a staged object upload: if the store already holds
+ * `sourceHash` (either as a remembered collection manifest or a non-collection
+ * object of `declared.type`), touches all reachable segments under
+ * {@link withRunningWork} and returns its stored hash and size. Returns `null`
+ * if the bytes must be uploaded or taken in.
+ */
+export async function deliveryAdoptKnown(
+  storage: StorageBackend,
+  repo: string,
+  ws: string,
+  declared: { address: string; type: EastTypeValue },
+  sourceHash: string,
+  tasksLock?: LockHandle,
+): Promise<DatasetAdoptResult | null> {
+  return withRunningWork(storage, repo, async () => {
+    const adopted = await adoptStored(storage, repo, ws, declared, sourceHash, null);
+    if (adopted === null) return null;
+    if (!(await touchReachable(storage, repo, [adopted.hash]))) return null;
+    return { ...adopted, ...await geometry(storage, repo, adopted.hash, declared.type) };
+  }, tasksLock);
 }
 
 /**
@@ -536,8 +565,9 @@ export async function pointAt(
   // The self entry is what makes change detection exact: the ref's version
   // vector names the value's hash, so a new delivery invalidates precisely
   // this input's consumers.
-  const selfKeypath = treePath.map(s => `.${s.value}`).join('');
-  await workspaceSetDatasetByHash(storage, repo, ws, treePath, adopted.hash, new Map([[selfKeypath, adopted.hash]]));
+  const selfKeypath = pathToString(treePath);
+  await workspaceSetDatasetByHash(storage, repo, ws, treePath, adopted.hash, new Map([[selfKeypath, adopted.hash], ['$userSet', '1']]));
+  await wakeWorkspace(storage, repo, ws);
   return { ...adopted, ...await geometry(storage, repo, adopted.hash, leaf.type) };
 }
 

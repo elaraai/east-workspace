@@ -172,30 +172,30 @@ describe("Schedule.events — Plan's options (PB5)", () => {
             state: variant("proposed", variant("added", null)),
             quantity: some({ value: 40000, unit: some("sheets"), format: some(SHEETS_FORMAT), text: none }),
             lane: none,
-            locked: false, child: none,
+            locked: none, child: none,
         }));
     });
 
     test("`locked` is the kind's own rule over an event and its key: each event carries it, read with its drafts in place; a kind with no rule locks none (#1541, U9)", async () => {
         const lockedKind = await built(lockedJobProgram);
         // The brochure run is proposed: locked by its row. The catalogue run, in the backlog, by its key.
-        assert.deepEqual(onTheFifth(lockedKind).map((i) => [i.key, i.locked]), [["j1", true]]);
+        assert.deepEqual(onTheFifth(lockedKind).map((i) => [i.key, i.locked.type === "some"]), [["j1", true]]);
         const waiting = lockedKind.planUnscheduled(...RANGE, NO_DRAFTS, OVER_WINDOW);
         if (waiting.type !== "some") assert.fail("expected the backlog");
-        assert.deepEqual(waiting.value.map((i) => [i.key, i.locked]), [["j2", true]]);
+        assert.deepEqual(waiting.value.map((i) => [i.key, i.locked.type === "some"]), [["j2", true]]);
         // Read by its key, the same; and with a draft in place the rule reads the drafted row: confirmed, it is locked no more.
         const j1 = (await h.read(sx.schedulePrintJobs)).get("j1")!;
         const read = lockedKind.planEvent("j1", NO_DRAFTS, ...RANGE, none);
         if (read.type !== "some") assert.fail("expected the job read");
-        assert.equal(read.value.item.locked, true);
+        assert.equal(read.value.item.locked.type, "some");
         const encodeDraft = encodeBeast2For(EditingDraftFieldType(sx.SchedulePrintJob));
         const confirmed = new SortedMap<string, Uint8Array>([["j1", encodeDraft(variant("value", { ...j1, state: variant("confirmed", null) }))]], compareFor(StringType));
         const drafted = lockedKind.planItems(...RANGE, confirmed, OVER_WINDOW);
         if (drafted.type !== "some") assert.fail("expected the window read");
-        assert.deepEqual(drafted.value.map((i) => [i.key, i.locked]), [["j1", false]]);
+        assert.deepEqual(drafted.value.map((i) => [i.key, i.locked.type === "some"]), [["j1", false]]);
         // No rule: none locked, in the window or the backlog.
         const plain = await built(jobProgram);
-        assert.deepEqual(onTheFifth(plain).map((i) => i.locked), [false]);
+        assert.deepEqual(onTheFifth(plain).map((i) => i.locked.type === "some"), [false]);
     });
 
     test("the kind carries its lock as a check over entries, which a recorder asks of the row it holds: one answer an entry, and none for a kind with no rule (#1541, U9)", async () => {
@@ -209,7 +209,7 @@ describe("Schedule.events — Plan's options (PB5)", () => {
             { id: "j1", entry: encode(j1) },
             { id: "j1", entry: encode({ ...j1, state: variant("confirmed", null) }) },
             { id: "j2", entry: encode({ ...jobs.get("j2")!, state: variant("confirmed", null) }) },
-        ]), [true, false, true]);
+        ]).map((r) => r.type === "some"), [true, false, true]);
         assert.equal((await built(jobProgram)).locked.type, "none");
     });
 

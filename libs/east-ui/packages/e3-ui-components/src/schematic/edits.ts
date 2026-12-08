@@ -733,8 +733,13 @@ export type DeleteResult = { readonly edits: SchematicEdit[] } | { readonly refu
  * @param selection - What is selected
  * @returns The edits, one step; or the refusal
  */
-export function deleteEdits(kinds: EditKinds, drawn: Pick<SchematicDrawn, "items" | "links" | "nets">, selection: DeleteSelection): DeleteResult {
-    const items = drawn.items.filter((item) => selection.items.has(item.key) && kinds.items.has(item.ref.kind));
+export function deleteEdits(
+    kinds: EditKinds,
+    drawn: Pick<SchematicDrawn, "items" | "links" | "nets">,
+    selection: DeleteSelection,
+    isLocked: (ref: SchematicRef) => boolean = () => false,
+): DeleteResult {
+    const items = drawn.items.filter((item) => selection.items.has(item.key) && kinds.items.has(item.ref.kind) && !isLocked(item.ref));
     const gone = new Set(items.map((item) => item.key));
     const labelOf = new Map(items.map((item) => [item.key, item.label] as const));
     const edits: SchematicEdit[] = items.map((item) => ({ op: "remove", ref: item.ref }));
@@ -744,8 +749,8 @@ export function deleteEdits(kinds: EditKinds, drawn: Pick<SchematicDrawn, "items
         const chosen = picked !== null && stringEqual(picked.key, link.key);
         if (named === undefined && !chosen) continue;
         const kind = kinds.links.get(link.ref.kind);
-        if (kind?.editable !== true) {
-            // A read-only link naming an item a Delete would take: refused. One merely selected stays, as it is.
+        if (kind?.editable !== true || isLocked(link.ref)) {
+            // A read-only or locked link naming an item a Delete would take: refused. One merely selected stays, as it is.
             if (named !== undefined) return { refusal: { why: "named", item: labelOf.get(named) ?? named, kind: kind?.name ?? link.ref.kind, key: link.ref.key } };
             continue;
         }
@@ -762,7 +767,7 @@ export function deleteEdits(kinds: EditKinds, drawn: Pick<SchematicDrawn, "items
         const whole = chosen !== undefined && leg === null;
         if (!changed && !whole) continue;
         const kind = kinds.nets.get(net.ref.kind);
-        if (kind?.editable !== true) {
+        if (kind?.editable !== true || isLocked(net.ref)) {
             if (named !== undefined) return { refusal: { why: "named", item: labelOf.get(named) ?? named, kind: kind?.name ?? net.ref.kind, key: net.ref.key } };
             continue;
         }

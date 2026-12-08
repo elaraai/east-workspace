@@ -22,18 +22,26 @@
  * process.
  */
 
-import { decodeBeast2For, encodeBeast2For, none, some, variant } from '@elaraai/east';
+import { decodeBeast2For, encodeBeast2For, equalFor, IntegerType, lessFor, none, some, StringType, variant } from '@elaraai/east';
 import type {
   DataflowRun, ExecutionOwner, StageUnit, TaskExecutionRecord, Structure, TaskObject, UnitWait, VersionVector, WorkspaceState,
 } from '@elaraai/e3-types';
 import { WorkspaceRecordType, decodePackageObject, decodeTaskObject } from '@elaraai/e3-types';
 import type { StorageBackend, LockHandle } from '../../storage/interfaces.js';
-import type { SplitScope, SplitUnit, TaskExecuteOptions } from '../../execution/interfaces.js';
+import { acquireRunningWork } from '../../running-work.js';
+import type { SplitScope, SplitUnit, TaskExecuteOptions, TaskResult, TaskRunner } from '../../execution/interfaces.js';
 import type { ExecutionResult } from '../../execution/cache.js';
 import { SplitTask, isSplitTask, type ThrownUnit } from '../../execution/engine.js';
 import { WorkspaceLockError, DataflowAbortedError, DataflowError, DataflowSupersededError, checkName } from '../../errors.js';
-import type { TaskExecutionResult } from '../../dataflow.js';
-import { inputsHash } from '../../executions.js';
+import { findAffectedTasks, type TaskExecutionResult } from '../../dataflow.js';
+import { inputVersionVector, mergeVersionVectors } from '../../dataset-refs.js';
+import {
+  recordAdvanceLoadFeed,
+  recordLoad,
+  type RecordLoadOutcome,
+} from '../../record-load.js';
+import { inputsHash, resolveLoadExecutionById } from '../../executions.js';
+import { workspaceFindLoadTask } from '../../tasks.js';
 import { uuidv7 } from '../../uuid.js';
 import type {
   DataflowOrchestrator,
@@ -44,19 +52,26 @@ import type {
   ResumeOptions,
 } from './interfaces.js';
 import { stateToStatus } from './interfaces.js';
-import type { ExecutionStateStore, ExecutionStatusDetails, StateWriteOutcome } from '../state-store/interfaces.js';
+import type { ExecutionStateStore, ExecutionStatusDetails, StateUpdateOptions, StateWriteOutcome } from '../state-store/interfaces.js';
 import { cloneExecutionState } from '../state-store/clone.js';
 import type {
   DataflowExecutionState,
+  DataflowLoad,
   ExecutionEvent,
   FinalizeResult,
   PrepareTaskResult,
   TaskState,
 } from '../types.js';
 import {
+  ALIGN_BARRIER_THRESHOLD,
   stepInitialize,
   stepGetReady,
-  stepPrepareTask,
+  stepPrepareTaskAtomic,
+  stepTryForwardCache,
+  stepEngageAlignBarrier,
+  stepFlushAndClearAlignBarrier,
+  stepHasUnbarredAncestorRoot,
+  stepIsFedLoadHeldByBarrier,
   stepTaskStarted,
   stepTaskSplit,
   stepTaskMergeStarted,
@@ -78,8 +93,12 @@ import {
   stepGetRunSet,
   stepTaskForced,
   waitingTasks,
+  type PrepareTaskAtomicSnapshot,
 } from '../steps.js';
 import type { Mutable } from '../types.js';
+
+const intLess = lessFor(IntegerType);
+const sameHash = equalFor(StringType);
 
 /** The tasks and units the loop keeps in flight unless its caller sets a
  *  width. */
@@ -203,9 +222,17 @@ class RunWriter {
    *   returns
    * @returns How the store took it
    */
-  write(state: DataflowExecutionState): Promise<StateWriteOutcome> {
+  write(state: DataflowExecutionState, options?: StateUpdateOptions): Promise<StateWriteOutcome> {
     const snapshot = takeWrite(state);
-    return this.enqueue(() => this.store.update(snapshot));
+    return this.enqueue(() => this.store.update(snapshot, options));
+  }
+
+  /**
+   * Writes an already-cloned candidate state (e.g. a tentative terminal state
+   * guarded by `expectedWake`) without mutating live state.
+   */
+  writeSnapshot(snapshot: DataflowExecutionState, options?: StateUpdateOptions): Promise<StateWriteOutcome> {
+    return this.enqueue(() => this.store.update(snapshot, options));
   }
 
   /**
@@ -233,7 +260,7 @@ class RunWriter {
     const written = this.tail.then(async (): Promise<StateWriteOutcome> => {
       if (this.stopped !== null) return this.stopped;
       const outcome = await apply();
-      if (outcome !== 'applied') {
+      if (outcome === 'dropped' || outcome === 'refused') {
         this.stopped = outcome;
         this.onStop(outcome);
       }
@@ -324,8 +351,12 @@ interface SplitRun {
  */
 interface RunningExecution {
   state: DataflowExecutionState;
+  /** L1 shared tasks lock (`TASKS_LOCK`) held for the run's lifetime */
+  tasksLock: LockHandle | null;
+  externalTasksLock: boolean;
+  /** L3 exclusive dataflow lock (`${workspace}#dataflow`) */
   lock: LockHandle;
-  /** Shared workspace lock (allows concurrent set operations) */
+  /** L2 shared workspace lock (allows concurrent set/mutate operations) */
   sharedLock: LockHandle | null;
   externalLock: boolean;
   options: OrchestratorStartOptions;
@@ -339,6 +370,10 @@ interface RunningExecution {
    *  as the store stops taking its writes: nothing the run persists after it
    *  is written */
   ended: boolean;
+  /** Set right before the loop's `finally` releases locks so late-resolving
+   *  background promises (e.g. `SplitTask.open()` after yield) never write
+   *  to storage unlocked. */
+  locksReleased: boolean;
   /** The run's one writer of its state; `null` when the orchestrator keeps no
    *  state store */
   writer: RunWriter | null;
@@ -468,6 +503,67 @@ export class LocalOrchestrator implements DataflowOrchestrator {
     private readonly host: LocalOrchestratorHost = {},
   ) {}
 
+  /**
+   * Acquire the run's locks in strict L1 -> L2 -> L3 hierarchy order:
+   * L1 `TASKS_LOCK` (shared) -> L2 `workspace` (shared) -> L3 `workspace#dataflow` (exclusive).
+   * Releases acquired locks LIFO on any refusal or error.
+   */
+  private async acquireRunLocks(
+    storage: StorageBackend,
+    repo: string,
+    workspace: string,
+    options: OrchestratorStartOptions,
+  ): Promise<{
+    tasksLock: LockHandle;
+    externalTasksLock: boolean;
+    sharedLock: LockHandle;
+    externalLock: boolean;
+    dataflowLock: LockHandle;
+  }> {
+    const externalTasksLock = options.tasksLock !== undefined;
+    const externalLock = options.lock !== undefined;
+    let tasksLock: LockHandle | null = null;
+    let sharedLock: LockHandle | null = null;
+    let dataflowLock: LockHandle | null = null;
+
+    try {
+      // L1: TASKS_LOCK (shared) — acquired strictly before L2 unless caller passed one
+      tasksLock = externalTasksLock
+        ? options.tasksLock!
+        : await acquireRunningWork(storage, repo);
+
+      // L2: workspace (shared) — coexists with concurrent e3 set / recordMutate
+      if (externalLock) {
+        sharedLock = options.lock!;
+      } else {
+        sharedLock = await storage.locks.acquire(repo, workspace, variant('dataflow', null), { mode: 'shared' });
+        if (!sharedLock) {
+          throw new WorkspaceLockError(workspace);
+        }
+      }
+
+      // L3: workspace#dataflow (exclusive) — prevents concurrent dataflow starts
+      dataflowLock = await storage.locks.acquire(repo, `${workspace}#dataflow`, variant('dataflow', null));
+      if (!dataflowLock) {
+        throw new WorkspaceLockError(workspace);
+      }
+
+      return { tasksLock, externalTasksLock, sharedLock, externalLock, dataflowLock };
+    } catch (err) {
+      // Release acquired locks in reverse (LIFO) order
+      try {
+        try {
+          if (dataflowLock !== null) await dataflowLock.release();
+        } finally {
+          if (!externalLock && sharedLock !== null) await sharedLock.release();
+        }
+      } finally {
+        if (!externalTasksLock && tasksLock !== null) await tasksLock.release();
+      }
+      throw err;
+    }
+  }
+
   async start(
     storage: StorageBackend,
     repo: string,
@@ -481,39 +577,23 @@ export class LocalOrchestrator implements DataflowOrchestrator {
     // would otherwise take main's dataflow lock as its own workspace's.
     checkName('workspace', workspace);
 
-    // Acquire locks if not provided externally.
-    // Dual-lock model:
-    //   - Shared lock on workspace (allows concurrent e3 set)
-    //   - Exclusive lock on workspace#dataflow (prevents concurrent starts)
-    const externalLock = !!options.lock;
-
-    let sharedLock: LockHandle | null = null;
-    let dataflowLock: LockHandle | null = null;
-
-    if (externalLock) {
-      // Caller's lock serves as shared workspace lock
-      sharedLock = options.lock!;
-      // Still acquire exclusive dataflow lock (prevents concurrent starts)
-      dataflowLock = await storage.locks.acquire(repo, `${workspace}#dataflow`, variant('dataflow', null));
-      if (!dataflowLock) {
-        throw new WorkspaceLockError(workspace);
-      }
-    } else {
-      // Acquire shared workspace lock first (coexists with e3 set)
-      sharedLock = await storage.locks.acquire(repo, workspace, variant('dataflow', null), { mode: 'shared' });
-      if (!sharedLock) {
-        throw new WorkspaceLockError(workspace);
-      }
-
-      // Acquire exclusive dataflow lock (prevents concurrent starts)
-      dataflowLock = await storage.locks.acquire(repo, `${workspace}#dataflow`, variant('dataflow', null));
-      if (!dataflowLock) {
-        await sharedLock.release();
-        throw new WorkspaceLockError(workspace);
-      }
-    }
+    const { tasksLock, externalTasksLock, sharedLock, externalLock, dataflowLock } =
+      await this.acquireRunLocks(storage, repo, workspace, options);
 
     try {
+      // Holding `${workspace}#dataflow` exclusively proves no previous run is
+      // still live. Mark any stale 'running' summary (from a prior crash or
+      // abandoned yield) terminally failed BEFORE stepInitialize so no
+      // concurrent POST /dataflow can falsely hand off to it during startup.
+      if (this.stateStore) {
+        const prior = await this.stateStore.readLatestSummary(repo, workspace);
+        if (prior !== null && prior.status === 'running') {
+          await this.stateStore.updateStatus(repo, workspace, prior.id, 'failed', {
+            error: 'superseded after crash',
+          });
+        }
+      }
+
       // The run's one id: its execution state's, and its run record's.
       const { state, readyTasks: _ } = await stepInitialize(
         storage,
@@ -533,6 +613,8 @@ export class LocalOrchestrator implements DataflowOrchestrator {
       }
 
       return this.beginExecution(storage, repo, state, {
+        tasksLock,
+        externalTasksLock,
         dataflowLock,
         sharedLock,
         externalLock,
@@ -540,11 +622,15 @@ export class LocalOrchestrator implements DataflowOrchestrator {
         taskExecutions: new Map(),
       });
     } catch (err) {
-      // Always release the dataflow lock on initialization failure
-      await dataflowLock!.release();
-      // Release shared workspace lock only if we acquired it (not external)
-      if (!externalLock && sharedLock) {
-        await sharedLock.release();
+      // Release locks LIFO on initialization failure: L3 -> L2 -> L1
+      try {
+        try {
+          await dataflowLock.release();
+        } finally {
+          if (!externalLock) await sharedLock.release();
+        }
+      } finally {
+        if (!externalTasksLock) await tasksLock.release();
       }
       throw err;
     }
@@ -569,29 +655,8 @@ export class LocalOrchestrator implements DataflowOrchestrator {
     // The name is checked before a lock is taken, as start() checks it.
     checkName('workspace', workspace);
 
-    // Same dual-lock model as start()
-    const externalLock = !!options.lock;
-
-    let sharedLock: LockHandle | null = null;
-    let dataflowLock: LockHandle | null = null;
-
-    if (externalLock) {
-      sharedLock = options.lock!;
-      dataflowLock = await storage.locks.acquire(repo, `${workspace}#dataflow`, variant('dataflow', null));
-      if (!dataflowLock) {
-        throw new WorkspaceLockError(workspace);
-      }
-    } else {
-      sharedLock = await storage.locks.acquire(repo, workspace, variant('dataflow', null), { mode: 'shared' });
-      if (!sharedLock) {
-        throw new WorkspaceLockError(workspace);
-      }
-      dataflowLock = await storage.locks.acquire(repo, `${workspace}#dataflow`, variant('dataflow', null));
-      if (!dataflowLock) {
-        await sharedLock.release();
-        throw new WorkspaceLockError(workspace);
-      }
-    }
+    const { tasksLock, externalTasksLock, sharedLock, externalLock, dataflowLock } =
+      await this.acquireRunLocks(storage, repo, workspace, options);
 
     try {
       const state = await this.stateStore.read(repo, workspace, executionId);
@@ -627,12 +692,32 @@ export class LocalOrchestrator implements DataflowOrchestrator {
         for (const task of graph.tasks) {
           const ts = state.tasks.get(task.name);
           if (ts && ts.status === 'completed' && ts.execution.type === 'some') {
+            let taskHash = task.hash;
+            if (task.load.type === 'some') {
+              const loadTask = await workspaceFindLoadTask(storage, repo, workspace, task.name);
+              if (loadTask !== null) {
+                let matchedHash: string | null = null;
+                if (ts.execution.value.executionId !== '') {
+                  for (const candHash of loadTask.allTaskHashes) {
+                    const st = await storage.refs.executionGet(repo, candHash, ts.execution.value.inputsHash, ts.execution.value.executionId);
+                    if (st !== null) {
+                      matchedHash = candHash;
+                      break;
+                    }
+                  }
+                }
+                taskHash = matchedHash ?? loadTask.stage1.taskHash;
+              }
+            }
+            const outputVersions = task.load.type === 'some'
+              ? new Map(state.loadFeeds.get(task.name) ?? [])
+              : new Map(state.versionVectors.get(task.output) ?? []);
             taskExecutions.set(task.name, {
               executionId: ts.execution.value.executionId,
-              taskHash: task.hash,
+              taskHash,
               inputsHash: ts.execution.value.inputsHash,
               cached: ts.cached.type === 'some' ? ts.cached.value : false,
-              outputVersions: new Map(state.versionVectors.get(task.output) ?? []),
+              outputVersions,
               executionCount: 1n,
             });
           }
@@ -640,6 +725,8 @@ export class LocalOrchestrator implements DataflowOrchestrator {
       }
 
       return this.beginExecution(storage, repo, state, {
+        tasksLock,
+        externalTasksLock,
         dataflowLock,
         sharedLock,
         externalLock,
@@ -647,9 +734,14 @@ export class LocalOrchestrator implements DataflowOrchestrator {
         taskExecutions,
       });
     } catch (err) {
-      await dataflowLock!.release();
-      if (!externalLock && sharedLock) {
-        await sharedLock.release();
+      try {
+        try {
+          await dataflowLock.release();
+        } finally {
+          if (!externalLock) await sharedLock.release();
+        }
+      } finally {
+        if (!externalTasksLock) await tasksLock.release();
       }
       throw err;
     }
@@ -664,6 +756,8 @@ export class LocalOrchestrator implements DataflowOrchestrator {
     repo: string,
     state: DataflowExecutionState,
     init: {
+      tasksLock: LockHandle | null;
+      externalTasksLock: boolean;
       dataflowLock: LockHandle;
       sharedLock: LockHandle | null;
       externalLock: boolean;
@@ -691,6 +785,8 @@ export class LocalOrchestrator implements DataflowOrchestrator {
     // Create running execution state
     const execution: RunningExecution = {
       state,
+      tasksLock: init.tasksLock,
+      externalTasksLock: init.externalTasksLock,
       lock: init.dataflowLock,
       sharedLock: init.sharedLock,
       externalLock: init.externalLock,
@@ -699,6 +795,7 @@ export class LocalOrchestrator implements DataflowOrchestrator {
       abortController: new AbortController(),
       yielded: false,
       ended: false,
+      locksReleased: false,
       writer: null,
       stoppedBy: null,
       runningTasks: new Map(),
@@ -888,9 +985,143 @@ export class LocalOrchestrator implements DataflowOrchestrator {
         return execution.aborted;
       };
 
+      // Finalize result captured inside the wake-guarded finalize path
+      let finalizedResult: FinalizeResult | undefined;
+
+      const isDepsCompleted = (name: string): boolean => {
+        const g = state.graph.type === 'some' ? state.graph.value : null;
+        const t = g?.tasks.find((each) => each.name === name);
+        return t !== undefined && t.dependsOn.every((dep) => state.tasks.get(dep)?.status === 'completed');
+      };
+
+      const notifyBarrierEvents = (events: readonly ExecutionEvent[]): void => {
+        for (const evt of events) {
+          if (evt.type === 'task_invalidated') {
+            options.onTaskInvalidated?.(evt.value.task, evt.value.reason);
+          } else if (evt.type === 'input_changed') {
+            options.onInputChanged?.(evt.value.path, evt.value.previousHash, evt.value.newHash);
+          }
+        }
+      };
+
+      // Adopt a forward root feed hash read during Phase 2 for a fed load node
+      // into `state.inputSnapshot` if `state.inputSnapshot` has not moved since
+      // Phase 1, preventing cold-start `root_moved` starvation under continuous edits.
+      const adoptFedRootIfMoved = (
+        feedPath: string | undefined,
+        launchedVV: VersionVector,
+        p1Snap: PrepareTaskAtomicSnapshot | undefined,
+      ): void => {
+        if (feedPath === undefined || p1Snap === undefined) return;
+        if (state.taskOutputPaths.includes(feedPath) || state.alignBarrier.has(feedPath)) return;
+        const launchedHash = launchedVV.get(feedPath);
+        if (launchedHash === undefined) return;
+        const p1Hash = p1Snap.inputSnapshot.get(feedPath);
+        const curHash = state.inputSnapshot.get(feedPath);
+        if (curHash !== p1Hash) return;
+        if (curHash !== undefined && sameHash(curHash, launchedHash)) return;
+        const mutableState = state as Mutable<DataflowExecutionState>;
+        state.inputSnapshot.set(feedPath, launchedHash);
+        state.versionVectors.set(feedPath, inputVersionVector(feedPath, launchedHash));
+        mutableState.eventSeq = state.eventSeq + 1n;
+        const chgEvt: ExecutionEvent = variant('input_changed', {
+          seq: mutableState.eventSeq,
+          timestamp: new Date(),
+          path: feedPath,
+          previousHash: curHash ?? '',
+          newHash: launchedHash,
+        });
+        (mutableState.events as ExecutionEvent[]).push(chgEvt);
+        options.onInputChanged?.(feedPath, curHash ?? '', launchedHash);
+        const { invalidated, events: invEvts } = stepInvalidateTasks(state, [{ path: feedPath }]);
+        mutableState.reexecuted = state.reexecuted + BigInt(invalidated.length);
+        notifyBarrierEvents(invEvts);
+      };
+
       while (true) {
-        // Check if we're done
+        // Check if we're done (no in-flight tasks/units and all tasks terminal)
         if (execution.runningTasks.size === 0 && stepIsComplete(state)) {
+          if (!execution.hasFailure && !checkAborted()) {
+            let shouldContinue = false;
+            await execution.mutex.runExclusive(async () => {
+              if (execution.stoppedBy !== null || execution.yielded || execution.ended || checkAborted()) return;
+
+              // Because stepIsComplete(state) holds, every task in runSet is
+              // terminal or permanently blocked on unmet deps: flush any
+              // pinned outputs (recovering ABA reverts) and force-clear any
+              // remaining alignment barrier BEFORE the final input scan so
+              // barred root edits can never be hidden from finalization.
+              if (state.alignBarrier.size > 0 || state.pinnedOutputs.size > 0) {
+                await stepFlushAndClearAlignBarrier(storage, state, { force: true });
+                if (execution.stoppedBy !== null || execution.yielded || execution.ended || checkAborted()) return;
+                await this.handleInputChanges(storage, state, options, structure);
+                if (execution.stoppedBy !== null || execution.yielded || execution.ended || checkAborted()) return;
+                if (!stepIsComplete(state)) {
+                  await this.persistState(execution, state);
+                  shouldContinue = true;
+                  return;
+                }
+              }
+
+              // Read durable wake counter BEFORE the final input scan so any edit
+              // or POST /dataflow handed-start arriving after the scan bumps wakeGen.
+              const guardWake = this.stateStore !== undefined && state.filter.type === 'none';
+              const expectedWake = guardWake
+                ? await this.stateStore!.readWake(repo, state.workspace)
+                : undefined;
+              if (execution.stoppedBy !== null || execution.yielded || execution.ended || checkAborted()) return;
+
+              // Final scan catches crash-before-wake edits committed without wake().
+              await this.handleInputChanges(storage, state, options, structure);
+              if (execution.stoppedBy !== null || execution.yielded || execution.ended || checkAborted()) return;
+              if (!stepIsComplete(state)) {
+                await this.persistState(execution, state);
+                shouldContinue = true;
+                return;
+              }
+
+              // Flush pending live events before cloning the candidate terminal state
+              // so live state stays 'running' with clean events on 'wake_changed'.
+              if (execution.writer !== null && state.events.length > 0) {
+                await execution.writer.write(state);
+                if (execution.stoppedBy !== null || execution.yielded || execution.ended || checkAborted()) return;
+              }
+
+              const candidate = cloneExecutionState(state);
+              const { result } = stepFinalize(candidate);
+
+              if (execution.writer !== null) {
+                const outcome = await execution.writer.writeSnapshot(
+                  candidate,
+                  expectedWake !== undefined ? { expectedWake } : undefined,
+                );
+                if (outcome === 'wake_changed') {
+                  // A concurrent edit or handed-start woke this run: keep live state
+                  // 'running', discard the candidate, re-scan, and continue the loop.
+                  if (execution.stoppedBy !== null || execution.yielded || execution.ended || checkAborted()) return;
+                  await this.handleInputChanges(storage, state, options, structure);
+                  if (!stepIsComplete(state)) {
+                    await this.persistState(execution, state);
+                  }
+                  shouldContinue = true;
+                  return;
+                }
+              }
+
+              if (execution.stoppedBy === null) {
+                const mutableState = state as Mutable<DataflowExecutionState>;
+                mutableState.status = candidate.status;
+                mutableState.completedAt = candidate.completedAt;
+                mutableState.eventSeq = candidate.eventSeq;
+                state.alignBarrier.clear();
+                state.pinnedOutputs.clear();
+                mutableState.alignStalls = 0n;
+                execution.ended = true;
+                finalizedResult = result;
+              }
+            });
+            if (shouldContinue) continue;
+          }
           break;
         }
 
@@ -898,8 +1129,7 @@ export class LocalOrchestrator implements DataflowOrchestrator {
         const readyTasks = stepGetReady(state);
 
         // Track whether any task was completed synchronously (via cache hit)
-        // in this iteration. If so, new downstream tasks may have become ready
-        // that aren't in the stale readyTasks array.
+        // or state changed synchronously (barrier/waiting/invalidation) in this iteration.
         let hadSyncCompletion = false;
 
         // The loop keeps `width` tasks and units in flight; the runner
@@ -933,55 +1163,139 @@ export class LocalOrchestrator implements DataflowOrchestrator {
           execution.runningTasks.size < width
         ) {
           const taskName = readyTasks.shift()!;
-          const taskState = state.tasks.get(taskName);
 
-          // Skip if already terminal/running, OR if a previous execution's
-          // promise is still tracked. A completion handler that resets a task
-          // to `pending` (stale-input re-execution) does so while holding the
-          // mutex and still owns its `runningTasks` slot until its `.finally`
-          // runs. The launch path is not under that mutex, so without this
-          // `has()` guard the loop could re-launch the task here — overwriting
-          // the live slot — and the old promise's `.finally` would then evict
-          // the new one, orphaning a task in `in_progress` (Dataflow stuck).
-          // Defer the re-launch until the prior promise has fully settled. A
-          // split task's units are tracked under keys of their own, so its
-          // split guards it until its completion has run.
-          if (
-            !taskState ||
-            taskState.status === 'in_progress' ||
-            taskState.status === 'completed' ||
-            // Left waiting since the ready list was taken
-            taskState.status === 'waiting' ||
-            execution.runningTasks.has(taskName) ||
-            execution.splits.has(taskName)
-          ) {
-            continue;
-          }
+          // Phase 1 (under mutex): check eligibility and VV consistency, attempting
+          // strictly forward-only cache resolution before deferring or engaging alignBarrier.
+          let canPrepare = false;
+          let phase1Snapshot: PrepareTaskAtomicSnapshot | undefined;
+          await execution.mutex.runExclusive(async () => {
+            if (execution.hasFailure || checkAborted() || execution.yielded || execution.ended || execution.stoppedBy !== null) {
+              return;
+            }
+            const taskState = state.tasks.get(taskName);
+            if (
+              !taskState ||
+              (taskState.status !== 'pending' && taskState.status !== 'ready') ||
+              !isDepsCompleted(taskName) ||
+              execution.runningTasks.has(taskName) ||
+              execution.splits.has(taskName)
+            ) {
+              return;
+            }
 
-          // Version vector consistency check before launching
-          const vvCheck = stepCheckVersionConsistency(state, taskName);
-          if (!vvCheck.consistent) {
-            // Defer: inputs have inconsistent versions of the same root input
-            const ts = state.tasks.get(taskName) as Mutable<TaskState> | undefined;
-            if (ts) ts.status = 'deferred';
+            const graphTask = state.graph.type === 'some'
+              ? state.graph.value.tasks.find((each) => each.name === taskName)
+              : undefined;
+            const maxForwardProbes = graphTask?.inputs.length ?? 0;
 
-            // Emit task_deferred event
-            const mutableState = state as Mutable<DataflowExecutionState>;
-            mutableState.eventSeq = state.eventSeq + 1n;
-            const deferEvent: ExecutionEvent = variant('task_deferred', {
-              seq: mutableState.eventSeq,
-              timestamp: new Date(),
-              task: taskName,
-              conflictPath: vvCheck.conflictPath,
+            let vvCheck = stepCheckVersionConsistency(state, taskName);
+            for (let probe = 0; !vvCheck.consistent && probe < maxForwardProbes; probe++) {
+              // Strictly forward-only diamond cache probe (§5.1.2): advance lagging
+              // upstream from latest cache hit without ever computing backwards.
+              const forward = await stepTryForwardCache(storage, state, taskName, vvCheck.conflictPath);
+              if (execution.hasFailure || checkAborted() || execution.yielded || execution.ended || execution.stoppedBy !== null) {
+                return;
+              }
+              if (forward.kind !== 'hit') break;
+              hadSyncCompletion = true;
+              await stepApplyTreeUpdate(
+                storage, repo, state.workspace,
+                forward.outputPath, forward.outputHash, forward.outputVV,
+                { state },
+              );
+              const { invalidationEvents } = stepTaskCompleted(
+                state,
+                forward.producer,
+                forward.outputHash,
+                true,
+                0,
+                { inputsHash: forward.inputsHash, executionId: forward.executionId },
+                undefined,
+                forward.outputVV,
+              );
+              const existingPrev = execution.taskExecutions.get(forward.producer);
+              execution.taskExecutions.set(forward.producer, {
+                executionId: forward.executionId,
+                taskHash: forward.taskHash,
+                inputsHash: forward.inputsHash,
+                cached: true,
+                outputVersions: new Map(forward.outputVV),
+                executionCount: (existingPrev?.executionCount ?? 0n) + 1n,
+              });
+              options.onTaskComplete?.({
+                name: forward.producer,
+                cached: true,
+                state: 'success',
+                duration: 0,
+                executionId: forward.executionId,
+              });
+              notifyBarrierEvents(invalidationEvents);
+              await stepFlushAndClearAlignBarrier(storage, state);
+              await this.persistState(execution, state);
+              if (execution.hasFailure || checkAborted() || execution.yielded || execution.ended || execution.stoppedBy !== null) {
+                return;
+              }
+              if ((taskState.status !== 'pending' && taskState.status !== 'ready') || !isDepsCompleted(taskName)) {
+                return;
+              }
+              vvCheck = stepCheckVersionConsistency(state, taskName);
+            }
+
+            if (!vvCheck.consistent) {
+              await this.deferAndMaybeEngageBarrier(storage, execution, taskName, vvCheck.conflictPath);
+              hadSyncCompletion = true;
+              return;
+            }
+
+            phase1Snapshot = {
+              alignBarrier: new Map(state.alignBarrier),
+              pinnedOutputs: new Map(state.pinnedOutputs),
+              inputSnapshot: new Map(state.inputSnapshot),
+              versionVectors: new Map(state.versionVectors),
+              loadFeeds: new Map(state.loadFeeds),
+            };
+            canPrepare = true;
+          });
+
+          if (!canPrepare) continue;
+
+          const graphTaskDef = state.graph.type === 'some'
+            ? state.graph.value.tasks.find((each) => each.name === taskName)
+            : undefined;
+          const loadSpec = graphTaskDef?.load.type === 'some' ? graphTaskDef.load.value : null;
+
+          // Phase 2 (outside mutex): atomic ref snapshot + index resolution + cache check
+          // using the frozen Phase 1 snapshot so concurrent completions cannot tear reads.
+          const prepared = await stepPrepareTaskAtomic(storage, state, taskName, {
+            snapshot: phase1Snapshot,
+          });
+
+          if (prepared.kind === 'root_moved') {
+            hadSyncCompletion = true;
+            await execution.mutex.runExclusive(async () => {
+              if (execution.hasFailure || execution.stoppedBy !== null || execution.yielded || execution.ended || checkAborted()) return;
+              await this.handleInputChanges(storage, state, options, structure);
+              await this.persistState(execution, state);
             });
-            (mutableState.events as ExecutionEvent[]).push(deferEvent);
-
-            options.onTaskDeferred?.(taskName, vvCheck.conflictPath);
             continue;
           }
 
-          // Prepare task (resolve inputs, check cache)
-          const prepared = await stepPrepareTask(storage, state, taskName);
+          if (prepared.kind === 'inconsistent') {
+            hadSyncCompletion = true;
+            await execution.mutex.runExclusive(async () => {
+              if (execution.hasFailure || execution.stoppedBy !== null || execution.yielded || execution.ended || checkAborted()) return;
+              await this.handleInputChanges(storage, state, options, structure);
+              const ts = state.tasks.get(taskName);
+              if (!ts || (ts.status !== 'pending' && ts.status !== 'ready') || !isDepsCompleted(taskName)) {
+                await this.persistState(execution, state);
+                return;
+              }
+              const recheck = stepCheckVersionConsistency(state, taskName);
+              const conflict = recheck.consistent ? prepared.conflictPath : recheck.conflictPath;
+              await this.deferAndMaybeEngageBarrier(storage, execution, taskName, conflict);
+            });
+            continue;
+          }
 
           // An input of it is unassigned: the task waits for it, and its
           // dependents with it, and the run goes on without them. Their
@@ -989,7 +1303,13 @@ export class LocalOrchestrator implements DataflowOrchestrator {
           if (prepared.kind === 'waiting') {
             hadSyncCompletion = true;
             await execution.mutex.runExclusive(async () => {
+              if (execution.hasFailure || execution.stoppedBy !== null || execution.yielded || execution.ended || checkAborted()) return;
+              const ts = state.tasks.get(taskName);
+              if (!ts || (ts.status !== 'pending' && ts.status !== 'ready') || !isDepsCompleted(taskName)) return;
               const { waiting } = stepTasksWaiting(state, taskName, prepared.unassigned);
+              if (await stepFlushAndClearAlignBarrier(storage, state)) {
+                await this.handleInputChanges(storage, state, options, structure);
+              }
               await this.persistState(execution, state);
               for (const each of waiting) options.onTaskWaiting?.(each.task, each.inputs);
             });
@@ -1000,43 +1320,106 @@ export class LocalOrchestrator implements DataflowOrchestrator {
           const cached = prepared.cached;
           if (cached !== null) {
             hadSyncCompletion = true;
-            // The execution the cache serves the task from.
-            const served = { inputsHash: inputsHash(prepared.inputHashes), executionId: cached.executionId };
-            // Cache hit — wrap in mutex to serialize with concurrent .then() callbacks
+            let served = { inputsHash: inputsHash(prepared.inputHashes), executionId: cached.executionId };
+            let cachedLoadTaskHash = prepared.taskHash;
+            let resolvedCachedLoad = false;
+            if (loadSpec !== null) {
+              const loadTask = await workspaceFindLoadTask(storage, repo, state.workspace, taskName);
+              if (loadTask !== null) {
+                cachedLoadTaskHash = loadTask.stage1.taskHash;
+                if (cached.executionId !== '') {
+                  const found = await resolveLoadExecutionById(storage, repo, loadTask.allTaskHashes, cached.executionId);
+                  if (found !== null) {
+                    cachedLoadTaskHash = found.taskHash;
+                    served = { inputsHash: found.inputsHash, executionId: found.executionId };
+                    resolvedCachedLoad = true;
+                  }
+                }
+              }
+            }
             await execution.mutex.runExclusive(async () => {
+              if (execution.hasFailure || execution.stoppedBy !== null || execution.yielded || execution.ended || checkAborted()) return;
+              const ts = state.tasks.get(taskName);
+              if (
+                !ts ||
+                (ts.status !== 'pending' && ts.status !== 'ready') ||
+                !isDepsCompleted(taskName) ||
+                execution.runningTasks.has(taskName) ||
+                execution.splits.has(taskName)
+              ) {
+                return;
+              }
+              // Re-check alignBarrier for fed loads under mutex to close Phase-1-to-Phase-2 race.
+              if (loadSpec !== null && stepIsFedLoadHeldByBarrier(state, taskName)) {
+                (ts as Mutable<TaskState>).status = 'pending';
+                return;
+              }
+              if (loadSpec !== null) {
+                adoptFedRootIfMoved(graphTaskDef?.inputs[0], prepared.launchVV, phase1Snapshot);
+              }
               // An input may have moved while the cache was read: the cached
               // result is then stale, and the task waits for its inputs again
-              if (stepTaskResultStale(state, taskName, vvCheck.mergedVV)) {
-                (state.tasks.get(taskName) as Mutable<TaskState>).status = 'pending';
+              if (stepTaskResultStale(state, taskName, prepared.launchVV)) {
+                (ts as Mutable<TaskState>).status = 'pending';
                 return;
               }
 
-              // Write ref with merged VV and update state
-              await stepApplyTreeUpdate(
-                storage, repo, state.workspace,
-                prepared.outputPath, cached.outputHash, vvCheck.mergedVV
-              );
+              if (loadSpec !== null) {
+                // Content-identical fed delivery: never overwrite the composite
+                // record ref via stepApplyTreeUpdate; only advance `$load.<src>.feed`
+                // if the upstream feed VV moved since the delivery was loaded.
+                const feedHash = prepared.inputHashes[0];
+                if (feedHash !== undefined) {
+                  const advanced = await recordAdvanceLoadFeed(
+                    storage,
+                    repo,
+                    state.workspace,
+                    loadSpec.record,
+                    loadSpec.source,
+                    feedHash,
+                    prepared.launchVV,
+                    { lock: execution.sharedLock ?? undefined, tasksLock: execution.tasksLock ?? undefined },
+                  );
+                  if (!advanced) {
+                    (ts as Mutable<TaskState>).status = 'pending';
+                    return;
+                  }
+                }
+              } else {
+                // Write ref with merged VV (monotonicity guard) and update state
+                await stepApplyTreeUpdate(
+                  storage, repo, state.workspace,
+                  prepared.outputPath, cached.outputHash, prepared.launchVV,
+                  { state },
+                );
+              }
 
-              stepTaskCompleted(
+              const { invalidationEvents } = stepTaskCompleted(
                 state,
                 taskName,
                 cached.outputHash,
                 true,
                 0,
-                served
+                served,
+                undefined,
+                prepared.launchVV,
               );
 
-              // Track task execution for DataflowRun
-              const existingCached = execution.taskExecutions.get(taskName);
-              execution.taskExecutions.set(taskName, {
-                ...served,
-                taskHash: prepared.taskHash,
-                cached: true,
-                outputVersions: new Map(vvCheck.mergedVV),
-                executionCount: (existingCached?.executionCount ?? 0n) + 1n,
-              });
+              // Track task execution for DataflowRun (for cached fed loads, only
+              // record when we resolved the true Stage 1 / delta execution so
+              // DataflowRun never stores a fabricated 1-element inputsHash).
+              if (loadSpec === null || resolvedCachedLoad) {
+                const existingCached = execution.taskExecutions.get(taskName);
+                execution.taskExecutions.set(taskName, {
+                  ...served,
+                  taskHash: cachedLoadTaskHash,
+                  cached: true,
+                  outputVersions: new Map(prepared.launchVV),
+                  executionCount: (existingCached?.executionCount ?? 0n) + 1n,
+                });
+              }
 
-              // Notify callback
+              // Notify callbacks
               options.onTaskComplete?.({
                 name: taskName,
                 cached: true,
@@ -1044,6 +1427,9 @@ export class LocalOrchestrator implements DataflowOrchestrator {
                 duration: 0,
                 executionId: cached.executionId,
               });
+              notifyBarrierEvents(invalidationEvents);
+
+              await stepFlushAndClearAlignBarrier(storage, state);
 
               // Detect input changes after cached result
               await this.handleInputChanges(storage, state, options, structure);
@@ -1054,23 +1440,59 @@ export class LocalOrchestrator implements DataflowOrchestrator {
             continue;
           }
 
-          // Mark as started (event added by step function), under the mutex
-          // as every other change of the run's state is
+          // Phase 2b (outside mutex): classify split task before marking started
+          // so Phase 3 marks started + synchronously starts the runner in one step.
+          // Fed load nodes use `recordLoad` directly (prepared.taskHash is a
+          // RecordObject hash, never a TaskObject).
+          const splitTaskObj = loadSpec !== null ? null : await this.readSplitTask(storage, repo, prepared.taskHash);
+          const whole = splitTaskObj !== null && await this.takenWhole(storage, repo, execution, taskName, prepared);
+
+          // Phase 3 (under mutex): re-validate staleness/eligibility, mark started,
+          // and persist; then launch synchronously right after so sibling ready
+          // tasks enter the next iteration before a fast mock completion settles.
+          let launched = false;
           await execution.mutex.runExclusive(async () => {
+            if (execution.hasFailure || checkAborted() || execution.yielded || execution.ended || execution.stoppedBy !== null) {
+              return;
+            }
+            const ts = state.tasks.get(taskName);
+            if (
+              !ts ||
+              (ts.status !== 'pending' && ts.status !== 'ready') ||
+              !isDepsCompleted(taskName) ||
+              execution.runningTasks.has(taskName) ||
+              execution.splits.has(taskName)
+            ) {
+              return;
+            }
+            if (loadSpec !== null && stepIsFedLoadHeldByBarrier(state, taskName)) {
+              (ts as Mutable<TaskState>).status = 'pending';
+              return;
+            }
+            if (loadSpec !== null) {
+              adoptFedRootIfMoved(graphTaskDef?.inputs[0], prepared.launchVV, phase1Snapshot);
+            }
+            if (stepTaskResultStale(state, taskName, prepared.launchVV)) {
+              (ts as Mutable<TaskState>).status = 'pending';
+              hadSyncCompletion = true;
+              return;
+            }
             stepTaskStarted(state, taskName);
             await this.persistState(execution, state);
+            if (execution.hasFailure || checkAborted() || execution.yielded || execution.ended || execution.stoppedBy !== null) {
+              return;
+            }
+            launched = true;
           });
-          options.onTaskStart?.(taskName);
-
-          // A task whose work is split over its inputs runs as the units of
-          // its stages, which join the loop's, unless its runner takes it
-          // whole (`TaskRunner.takesWhole`); any other task runs as one.
-          const task = await this.readSplitTask(storage, repo, prepared.taskHash);
-          const whole = task !== null && await this.takenWhole(storage, repo, execution, taskName, prepared);
-          if (task !== null && !whole) {
-            this.launchSplit(storage, repo, execution, taskName, prepared, vvCheck.mergedVV, task);
-          } else {
-            this.launchTask(storage, repo, execution, taskName, prepared, vvCheck.mergedVV, whole);
+          if (launched && !execution.hasFailure && !checkAborted() && !execution.yielded && !execution.ended && execution.stoppedBy === null) {
+            options.onTaskStart?.(taskName);
+            if (loadSpec !== null) {
+              this.launchFedLoad(storage, repo, execution, taskName, loadSpec, prepared, prepared.launchVV);
+            } else if (splitTaskObj !== null && !whole) {
+              this.launchSplit(storage, repo, execution, taskName, prepared, prepared.launchVV, splitTaskObj);
+            } else {
+              this.launchTask(storage, repo, execution, taskName, prepared, prepared.launchVV, whole);
+            }
           }
         }
 
@@ -1083,7 +1505,10 @@ export class LocalOrchestrator implements DataflowOrchestrator {
           // A checkpoint the store did not take is no yield: the run was
           // ended, or moved on, elsewhere.
           if (execution.stoppedBy !== null) await this.endStopped(storage, repo, execution, wsState);
-          return;
+          if (execution.yieldResult !== undefined) return;
+          // A concurrent abort/cancel raced ahead of checkpointYield: break to
+          // flow through the normal abort path so wait() rejects cleanly.
+          break;
         }
 
         // Wait for at least one task to complete if we can't launch more
@@ -1093,7 +1518,70 @@ export class LocalOrchestrator implements DataflowOrchestrator {
           // A cached task completed synchronously, which may have made new
           // downstream tasks ready. Continue to re-check at the top of the loop.
           continue;
-        } else if (readyTasks.length === 0 || checkAborted() || execution.hasFailure) {
+        } else if (checkAborted() || execution.hasFailure) {
+          break;
+        } else if (stepGetReady(state).length > 0) {
+          continue;
+        } else {
+          // Idle recovery when nothing is running or ready:
+          // 1. If alignBarrier is active and satisfied, flush & clear it first.
+          // 2. If deferred tasks remain in runSet, scan inputs and engage alignBarrier.
+          // 3. If alignBarrier is still holding tasks with nothing runnable (e.g.
+          //    a circular wait between a deferred task and a barred fed load),
+          //    force-clear the barrier, un-defer, and re-scan.
+          let recovered = false;
+          await execution.mutex.runExclusive(async () => {
+            if (execution.hasFailure || checkAborted() || execution.yielded || execution.ended || execution.stoppedBy !== null) return;
+            if (state.alignBarrier.size > 0 || state.pinnedOutputs.size > 0) {
+              const cleared = await stepFlushAndClearAlignBarrier(storage, state);
+              if (cleared) {
+                await this.handleInputChanges(storage, state, options, structure);
+                await this.persistState(execution, state);
+                if (stepGetReady(state).length > 0 || stepIsComplete(state)) {
+                  recovered = true;
+                  return;
+                }
+              }
+            }
+            const activeRunSet = stepGetRunSet(state);
+            const deferred = [...state.tasks.entries()]
+              .filter(([name, ts]) => ts.status === 'deferred' && (activeRunSet === null || activeRunSet.has(name)))
+              .map(([name]) => name);
+            if (deferred.length > 0) {
+              await this.handleInputChanges(storage, state, options, structure);
+              if (stepGetReady(state).length > 0) {
+                await this.persistState(execution, state);
+                recovered = true;
+                return;
+              }
+              const stillDeferred = [...state.tasks.entries()]
+                .filter(([name, ts]) => ts.status === 'deferred' && (activeRunSet === null || activeRunSet.has(name)))
+                .map(([name]) => name);
+              if (stillDeferred.length > 0) {
+                const { events: barrierEvts } = await stepEngageAlignBarrier(storage, state, stillDeferred);
+                notifyBarrierEvents(barrierEvts);
+                await this.persistState(execution, state);
+                if (stepGetReady(state).length > 0) {
+                  recovered = true;
+                  return;
+                }
+              }
+            }
+            if (state.alignBarrier.size > 0 || state.pinnedOutputs.size > 0) {
+              await stepFlushAndClearAlignBarrier(storage, state, { force: true });
+              for (const [name, ts] of state.tasks) {
+                if (ts.status === 'deferred' && (activeRunSet === null || activeRunSet.has(name))) {
+                  (ts as Mutable<TaskState>).status = 'pending';
+                }
+              }
+              await this.handleInputChanges(storage, state, options, structure);
+              await this.persistState(execution, state);
+              if (stepGetReady(state).length > 0 || stepIsComplete(state)) {
+                recovered = true;
+              }
+            }
+          });
+          if (recovered) continue;
           break;
         }
       }
@@ -1133,8 +1621,9 @@ export class LocalOrchestrator implements DataflowOrchestrator {
         throw new DataflowError(`Dataflow stuck: ${stuckTasks}`);
       }
 
-      // Check for abort one final time
-      if (checkAborted()) {
+      // Check for abort one final time (never override a durably committed
+      // wake-guarded completion, avoiding state-store vs DataflowRun split-brain).
+      if (finalizedResult === undefined && checkAborted()) {
         // A run whose writes the store stopped taking was ended, or moved
         // on, elsewhere; any other is cancelled, unless its cancel recorded
         // its end already.
@@ -1152,10 +1641,16 @@ export class LocalOrchestrator implements DataflowOrchestrator {
         throw new DataflowAbortedError(partialResults);
       }
 
-      // Finalize (event added by step function)
-      const { result } = stepFinalize(state);
-      execution.ended = true;
-      await execution.writer?.write(state);
+      // Finalize (if not already finalized through the wake-guarded path above)
+      let result: FinalizeResult;
+      if (finalizedResult !== undefined) {
+        result = finalizedResult;
+      } else {
+        const finalized = stepFinalize(state);
+        result = finalized.result;
+        execution.ended = true;
+        await execution.writer?.write(state);
+      }
       // An end the store did not take is another process's: the run was
       // ended, or moved on, there.
       if (execution.stoppedBy !== null) await this.endStopped(storage, repo, execution, wsState);
@@ -1233,15 +1728,21 @@ export class LocalOrchestrator implements DataflowOrchestrator {
     } finally {
       // Remove abort listener to avoid leaking execution object
       execution.abortCleanup?.();
+      execution.locksReleased = true;
 
-      // The shared workspace lock goes first, if we acquired it (not
-      // external), and the dataflow lock, which we always acquire, last: the
-      // dataflow lock is then held for as long as the run holds the workspace
-      // at all, which is how a server tells a request the run still refuses
-      // to ask again (#1286).
+      // Release locks: L2 (sharedLock) goes first (if we acquired it), then L1
+      // (tasksLock), and L3 (dataflowLock / `#dataflow`) goes strictly last so
+      // `endedRunHolds` (#1286) covers BOTH L2 and L1 and an immediate post-run
+      // `POST /gc` never races a still-held `TASKS_LOCK`.
       try {
-        if (!execution.externalLock && execution.sharedLock) {
-          await execution.sharedLock.release();
+        try {
+          if (!execution.externalLock && execution.sharedLock) {
+            await execution.sharedLock.release();
+          }
+        } finally {
+          if (!execution.externalTasksLock && execution.tasksLock) {
+            await execution.tasksLock.release();
+          }
         }
       } finally {
         await execution.lock.release();
@@ -1394,19 +1895,23 @@ export class LocalOrchestrator implements DataflowOrchestrator {
    */
   private async checkpointYield(execution: RunningExecution): Promise<void> {
     const { state } = execution;
-    execution.yielded = true;
+    let didYield = false;
     await execution.mutex.runExclusive(async () => {
+      if (execution.ended || execution.aborted || execution.stoppedBy !== null) return;
+      execution.yielded = true;
+      didYield = true;
       // A split task in progress is left mid-stage: its state keeps naming
       // the stage's plan, which a resumed run takes up again.
-      for (const run of execution.splits.values()) {
+      for (const [taskName, run] of [...execution.splits]) {
         await run.split.suspend();
+        execution.splits.delete(taskName);
       }
       stepYield(state);
       await execution.writer?.write(state);
     });
-    // A checkpoint the store did not take yields nothing: the loop ends the
-    // run as another process left it.
-    if (execution.stoppedBy !== null) return;
+    // A checkpoint the store did not take (or one preempted by cancel/abort)
+    // yields nothing: the loop ends the run as cancelled/superseded instead.
+    if (!didYield || execution.stoppedBy !== null || execution.ended || execution.aborted) return;
     execution.yieldResult = {
       success: false,
       runId: state.id,
@@ -1419,6 +1924,47 @@ export class LocalOrchestrator implements DataflowOrchestrator {
       duration: Date.now() - state.startedAt.getTime(),
       yielded: true,
     };
+  }
+
+  /**
+   * Defer a task whose inputs have conflicting version vectors, incrementing
+   * `alignStalls` and engaging/extending `alignBarrier` once the threshold is
+   * reached. Must be called under `execution.mutex`.
+   */
+  private async deferAndMaybeEngageBarrier(
+    storage: StorageBackend,
+    execution: RunningExecution,
+    taskName: string,
+    conflictPath: string,
+  ): Promise<void> {
+    const { state, options } = execution;
+    const ts = state.tasks.get(taskName) as Mutable<TaskState> | undefined;
+    if (ts) ts.status = 'deferred';
+
+    const mutableState = state as Mutable<DataflowExecutionState>;
+    mutableState.eventSeq = state.eventSeq + 1n;
+    const deferEvent: ExecutionEvent = variant('task_deferred', {
+      seq: mutableState.eventSeq,
+      timestamp: new Date(),
+      task: taskName,
+      conflictPath,
+    });
+    (mutableState.events as ExecutionEvent[]).push(deferEvent);
+    mutableState.alignStalls = state.alignStalls + 1n;
+
+    options.onTaskDeferred?.(taskName, conflictPath);
+
+    if (!intLess(state.alignStalls, ALIGN_BARRIER_THRESHOLD)) {
+      const { events } = await stepEngageAlignBarrier(storage, state, [taskName], [conflictPath]);
+      for (const evt of events) {
+        if (evt.type === 'task_invalidated') {
+          options.onTaskInvalidated?.(evt.value.task, evt.value.reason);
+        } else if (evt.type === 'input_changed') {
+          options.onInputChanged?.(evt.value.path, evt.value.previousHash, evt.value.newHash);
+        }
+      }
+    }
+    await this.persistState(execution, state);
   }
 
   /**
@@ -1443,6 +1989,32 @@ export class LocalOrchestrator implements DataflowOrchestrator {
 
     if (changes.length > 0) {
       const mutableState = state as Mutable<DataflowExecutionState>;
+      const runSet = stepGetRunSet(state);
+      const graph = state.graph.type === 'some' ? state.graph.value : null;
+      // Expand affected paths through any invalidated fed load node's target
+      // composite record so continuous feed edits also count toward alignStalls
+      // for unconverged regular readers soft-ordered behind that fed load.
+      const affectedDirect = graph === null ? [] : findAffectedTasks(graph, changes);
+      const affectedLoadTargets = graph === null
+        ? []
+        : affectedDirect
+            .map((name) => graph.tasks.find((t) => t.name === name))
+            .filter((t) => t !== undefined && t.load.type === 'some')
+            .map((t) => ({ path: t!.output }));
+      const affectedExpanded = graph === null || affectedLoadTargets.length === 0
+        ? affectedDirect
+        : [...new Set([...affectedDirect, ...findAffectedTasks(graph, affectedLoadTargets)])];
+      const affectedInRunSet = graph === null
+        ? []
+        : affectedExpanded.filter((name) => {
+            if (runSet !== null && !runSet.has(name)) return false;
+            return graph.tasks.find((t) => t.name === name)?.load.type === 'none';
+          });
+      const hadUnconverged = affectedInRunSet.some((name) => {
+        const st = state.tasks.get(name)?.status;
+        return st !== 'completed' && st !== 'failed' && st !== 'skipped' && st !== 'waiting';
+      });
+
       const { invalidated, events: invEvents } = stepInvalidateTasks(state, changes);
 
       // Track re-executions (tasks that were completed and are now invalidated)
@@ -1451,6 +2023,28 @@ export class LocalOrchestrator implements DataflowOrchestrator {
       for (const evt of invEvents) {
         if (evt.type === 'task_invalidated') {
           options.onTaskInvalidated?.(evt.value.task, evt.value.reason);
+        }
+      }
+
+      // Mid-wave invalidation while affected tasks in runSet had not converged
+      // counts toward alignStalls so continuous edits on any unbarred root
+      // monotonically extend alignBarrier instead of starving a slow task or diamond.
+      if (affectedInRunSet.length > 0 && hadUnconverged) {
+        mutableState.alignStalls = state.alignStalls + 1n;
+        if (!intLess(mutableState.alignStalls, ALIGN_BARRIER_THRESHOLD)) {
+          const { events: barrierEvts } = await stepEngageAlignBarrier(
+            storage,
+            state,
+            affectedInRunSet,
+            changes.map((c) => c.path),
+          );
+          for (const evt of barrierEvts) {
+            if (evt.type === 'task_invalidated') {
+              options.onTaskInvalidated?.(evt.value.task, evt.value.reason);
+            } else if (evt.type === 'input_changed') {
+              options.onInputChanged?.(evt.value.path, evt.value.previousHash, evt.value.newHash);
+            }
+          }
         }
       }
     }
@@ -1472,9 +2066,34 @@ export class LocalOrchestrator implements DataflowOrchestrator {
   ): Promise<void> {
     const { state, options } = execution;
     await execution.mutex.runExclusive(async () => {
-      // A run another process took up completes its tasks there, from the
-      // executions this loop's runners recorded: this loop applies none.
-      if (execution.stoppedBy === 'refused') return;
+      // Never touch state or workspace once yielded or superseded by another process.
+      if (execution.stoppedBy === 'refused' || execution.yielded) return;
+
+      if (result.cancelled) {
+        // e3 stopped the task because the run was aborted — not the
+        // task's failure. It goes back to pending (unless cancel already ended
+        // the run), and onTaskComplete still reports the task as cancelled.
+        if (!execution.ended) {
+          const ts = state.tasks.get(taskName) as Mutable<TaskState> | undefined;
+          if (ts) {
+            ts.status = 'pending';
+            ts.plan = none;
+          }
+        }
+
+        options.onTaskComplete?.({
+          name: taskName,
+          cached: false,
+          state: 'cancelled',
+          duration: result.duration,
+        });
+        await this.persistState(execution, state);
+        return;
+      }
+
+      // Never write refs or mutate state once the run has ended, been dropped,
+      // or been aborted.
+      if (execution.stoppedBy !== null || execution.ended || execution.aborted) return;
 
       // Handle task completion
       if (result.state === 'success') {
@@ -1482,11 +2101,22 @@ export class LocalOrchestrator implements DataflowOrchestrator {
         // stale: handleInputChanges may have changed a root input while this
         // task was in_progress, or invalidated a task whose output it read
         if (stepTaskResultStale(state, taskName, launchMergedVV)) {
-          // Task computed with stale inputs — discard result, reset to pending.
-          // The reactive loop will re-execute it with the updated inputs.
+          // Every finished result still lands if it does not regress the
+          // workspace (§5.1.1), while the task resets to pending to catch up.
+          if (result.outputHash) {
+            await stepApplyTreeUpdate(
+              storage, repo, state.workspace,
+              prepared.outputPath, result.outputHash, launchMergedVV,
+              { state, pinOnRegression: false },
+            );
+          }
+
           const ts = state.tasks.get(taskName) as Mutable<TaskState> | undefined;
           if (ts) {
-            ts.status = 'pending';
+            const g = state.graph.type === 'some' ? state.graph.value : null;
+            const taskDef = g?.tasks.find((each) => each.name === taskName);
+            const hasWaitingDep = taskDef !== undefined && taskDef.dependsOn.some((dep) => state.tasks.get(dep)?.status === 'waiting');
+            ts.status = hasWaitingDep ? 'waiting' : 'pending';
             ts.plan = none;
           }
 
@@ -1502,28 +2132,47 @@ export class LocalOrchestrator implements DataflowOrchestrator {
           mutableState.reexecuted = state.reexecuted + 1n;
 
           options.onTaskInvalidated?.(taskName, 'inputs changed during execution');
+
+          // Count stale completion as an alignment stall when this task still has
+          // an unbarred ancestor root (allows monotonic multi-root extension while
+          // letting pre-barrier stragglers drain without re-triggering stalls).
+          if (stepHasUnbarredAncestorRoot(state, taskName)) {
+            mutableState.alignStalls = state.alignStalls + 1n;
+            if (!intLess(mutableState.alignStalls, ALIGN_BARRIER_THRESHOLD)) {
+              const { events: barrierEvts } = await stepEngageAlignBarrier(storage, state, [taskName]);
+              for (const evt of barrierEvts) {
+                if (evt.type === 'task_invalidated') {
+                  options.onTaskInvalidated?.(evt.value.task, evt.value.reason);
+                } else if (evt.type === 'input_changed') {
+                  options.onInputChanged?.(evt.value.path, evt.value.previousHash, evt.value.newHash);
+                }
+              }
+            }
+          }
         } else {
           // Use launch-time VV for the output — it reflects what the task
           // actually consumed, not what state.versionVectors says now.
           const mergedVV = launchMergedVV;
 
           if (result.outputHash) {
-            // Write output ref with merged VV
+            // Write output ref with merged VV (monotonicity guard)
             await stepApplyTreeUpdate(
               storage, repo, state.workspace,
-              prepared.outputPath, result.outputHash, mergedVV
+              prepared.outputPath, result.outputHash, mergedVV,
+              { state },
             );
           }
 
           const completed = { inputsHash: inputsHash(prepared.inputHashes), executionId: result.executionId };
-          stepTaskCompleted(
+          const { invalidationEvents } = stepTaskCompleted(
             state,
             taskName,
             result.outputHash ?? '',
             result.cached,
             result.duration,
             completed,
-            result.peakBytes
+            result.peakBytes,
+            mergedVV,
           );
 
           // Track task execution for DataflowRun
@@ -1544,26 +2193,17 @@ export class LocalOrchestrator implements DataflowOrchestrator {
             executionId: result.executionId,
             ...(result.timing !== undefined && { timing: result.timing }),
           });
+          for (const evt of invalidationEvents) {
+            if (evt.type === 'task_invalidated') {
+              options.onTaskInvalidated?.(evt.value.task, evt.value.reason);
+            }
+          }
+
+          await stepFlushAndClearAlignBarrier(storage, state);
         }
 
         // Detect input changes after task completion
         await this.handleInputChanges(storage, state, options, execution.structure);
-      } else if (result.cancelled) {
-        // e3 stopped the task because the run was aborted — not the
-        // task's failure. It goes back to pending, as a stale result
-        // does, and the run ends through the abort path as cancelled.
-        const ts = state.tasks.get(taskName) as Mutable<TaskState> | undefined;
-        if (ts) {
-          ts.status = 'pending';
-          ts.plan = none;
-        }
-
-        options.onTaskComplete?.({
-          name: taskName,
-          cached: false,
-          state: 'cancelled',
-          duration: result.duration,
-        });
       } else if (result.handedBack !== undefined) {
         // Its runner could not run it where it runs, for a reason that is not
         // the task's: no failure. It waits, and its dependents with it, and
@@ -1572,18 +2212,35 @@ export class LocalOrchestrator implements DataflowOrchestrator {
         const ts = state.tasks.get(taskName) as Mutable<TaskState> | undefined;
         if (ts) ts.plan = none;
         const { waiting } = stepTasksWaiting(state, taskName, []);
+        if (await stepFlushAndClearAlignBarrier(storage, state)) {
+          await this.handleInputChanges(storage, state, options, execution.structure);
+        }
         options.onTaskHandedBack?.(taskName, result.handedBack);
         for (const each of waiting) if (each.task !== taskName) options.onTaskWaiting?.(each.task, each.inputs);
       } else {
         execution.hasFailure = true;
 
+        const failedExec = result.executionId !== ''
+          ? { inputsHash: inputsHash(prepared.inputHashes), executionId: result.executionId }
+          : undefined;
         const { result: failedResult } = stepTaskFailed(
           state,
           taskName,
           result.error,
           result.exitCode,
-          result.duration
+          result.duration,
+          failedExec,
         );
+        if (failedExec !== undefined) {
+          const existingFailed = execution.taskExecutions.get(taskName);
+          execution.taskExecutions.set(taskName, {
+            ...failedExec,
+            taskHash: prepared.taskHash,
+            cached: false,
+            outputVersions: new Map(launchMergedVV),
+            executionCount: (existingFailed?.executionCount ?? 0n) + 1n,
+          });
+        }
 
         options.onTaskComplete?.({
           name: taskName,
@@ -1627,22 +2284,39 @@ export class LocalOrchestrator implements DataflowOrchestrator {
   private async failTask(execution: RunningExecution, taskName: string, err: unknown): Promise<void> {
     const { state, options } = execution;
     const msg = err instanceof Error ? err.message : String(err);
+    let recorded = false;
+    let skipEvents: ExecutionEvent[] = [];
     await execution.mutex.runExclusive(async () => {
+      if (execution.stoppedBy !== null || execution.yielded || execution.ended || execution.aborted) return;
       execution.hasFailure = true;
+      recorded = true;
       try {
-        stepTaskFailed(state, taskName, msg, undefined, 0);
+        const { result: failedResult } = stepTaskFailed(state, taskName, msg, undefined, 0);
+        skipEvents = stepTasksSkipped(state, failedResult.toSkip, taskName);
         await this.persistState(execution, state);
       } catch {
         // best-effort — the original error above is what matters
       }
     });
-    options.onTaskComplete?.({
-      name: taskName,
-      cached: false,
-      state: 'error',
-      error: msg,
-      duration: 0,
-    });
+    if (recorded) {
+      options.onTaskComplete?.({
+        name: taskName,
+        cached: false,
+        state: 'error',
+        error: msg,
+        duration: 0,
+      });
+      for (const skipEvent of skipEvents) {
+        if (skipEvent.type === 'task_skipped') {
+          options.onTaskComplete?.({
+            name: skipEvent.value.task,
+            cached: false,
+            state: 'skipped',
+            duration: 0,
+          });
+        }
+      }
+    }
   }
 
   /** Launches a task that runs as one execution, tracked under its name. */
@@ -1684,9 +2358,6 @@ export class LocalOrchestrator implements DataflowOrchestrator {
       .then((result) => this.completeTask(storage, repo, execution, taskName, prepared, launchMergedVV, result))
       .catch((err) => this.failTask(execution, taskName, err))
       .finally(() => {
-        // Identity-checked delete: only clear the slot if it still holds
-        // THIS promise. If a re-launch replaced it, a blind delete-by-name
-        // would drop the newer promise's tracking and orphan the task.
         if (execution.runningTasks.get(taskName) === taskPromise) {
           execution.runningTasks.delete(taskName);
           execution.waiting.delete(taskName);
@@ -1695,12 +2366,294 @@ export class LocalOrchestrator implements DataflowOrchestrator {
     execution.runningTasks.set(taskName, taskPromise);
   }
 
-  /**
-   * Launches a task whose work is split over its inputs: plans its pieces, or
-   * takes up the stage its state names, and hands the stage's units to the
-   * loop. The planning is tracked under the task's name, so the loop launches
-   * other work meanwhile.
-   */
+  /** Adapts either `options.runner` or the host runner to a `Pick<TaskRunner, 'execute'>` for `recordLoad`. */
+  private loadTaskRunner(repo: string, options: OrchestratorStartOptions): Pick<TaskRunner, 'execute'> {
+    if (options.runner) return options.runner;
+    const host = this.hostRunner();
+    const toResult = (res: ExecutionResult): TaskResult => ({
+      state: res.state,
+      cached: res.cached,
+      outputHash: res.outputHash ?? undefined,
+      executionId: res.executionId,
+      exitCode: res.exitCode ?? undefined,
+      error: res.error ?? undefined,
+      cancelled: res.cancelled,
+      ...(res.peakBytes !== undefined && { peakBytes: res.peakBytes }),
+      ...(res.durationMs !== undefined && { durationMs: res.durationMs }),
+      ...(res.timing !== undefined && { timing: res.timing }),
+      ...(res.handedBack !== undefined && { handedBack: res.handedBack }),
+    });
+    return {
+      execute: async (s, taskHash, inputHashes, execOpts) =>
+        toResult(await host.execute(s, repo, taskHash, inputHashes, execOpts ?? {})),
+    };
+  }
+
+  /** Launches a fed composite record load node via `recordLoad` (forward-only, `wake: false`). */
+  private launchFedLoad(
+    storage: StorageBackend,
+    repo: string,
+    execution: RunningExecution,
+    taskName: string,
+    loadSpec: DataflowLoad,
+    prepared: PrepareTaskResult,
+    launchMergedVV: VersionVector,
+  ): void {
+    const { state, options } = execution;
+    const startTime = Date.now();
+    const deliveryHash = prepared.inputHashes[0]!;
+    const runner = this.loadTaskRunner(repo, options);
+    const loadPromise = recordLoad(
+      storage,
+      runner,
+      repo,
+      state.workspace,
+      loadSpec.record,
+      loadSpec.source,
+      deliveryHash,
+      {
+        actor: `dataflow:${state.id}`,
+        feedVV: launchMergedVV,
+        taskName,
+        force: stepTaskForced(state, taskName),
+        signal: execution.abortController.signal,
+        verbose: options.verbose,
+        lock: execution.sharedLock ?? undefined,
+        tasksLock: execution.tasksLock ?? undefined,
+        wake: false,
+        onStdout: options.onStdout ? (data) => options.onStdout!(taskName, data) : undefined,
+        onStderr: options.onStderr ? (data) => options.onStderr!(taskName, data) : undefined,
+        onPartitionProgress: options.onPartitionProgress
+          ? (progress) => options.onPartitionProgress!(taskName, progress)
+          : undefined,
+        onWaiting: (needs) => {
+          if (needs === null) execution.waiting.delete(taskName);
+          else execution.waiting.set(taskName, { task: taskName, unit: none, needs: BigInt(needs), since: new Date() });
+        },
+        onRequeued: (requeue) => {
+          if (execution.stoppedBy !== null || execution.yielded || execution.ended || execution.aborted) return;
+          const unit: StageUnit = { merge: none, index: 0n, units: 1n };
+          options.onUnitRequeued?.(taskName, unit, requeue);
+          void execution.mutex.runExclusive(async () => {
+            if (execution.stoppedBy !== null || execution.yielded || execution.ended || execution.aborted) return;
+            stepUnitRequeued(execution.state, taskName, unit, requeue);
+            await this.persistState(execution, execution.state);
+          }).catch(() => {});
+        },
+      },
+    )
+      .then((outcome) => this.completeFedLoad(storage, execution, taskName, prepared, launchMergedVV, outcome, Date.now() - startTime))
+      .catch((err) => this.failTask(execution, taskName, err))
+      .finally(() => {
+        if (execution.runningTasks.get(taskName) === loadPromise) {
+          execution.runningTasks.delete(taskName);
+          execution.waiting.delete(taskName);
+        }
+      });
+    execution.runningTasks.set(taskName, loadPromise);
+  }
+
+  /** Completes a fed composite record load node under the orchestrator mutex. */
+  private async completeFedLoad(
+    storage: StorageBackend,
+    execution: RunningExecution,
+    taskName: string,
+    prepared: PrepareTaskResult,
+    launchMergedVV: VersionVector,
+    outcome: RecordLoadOutcome,
+    duration: number,
+  ): Promise<void> {
+    const { state, options } = execution;
+    await execution.mutex.runExclusive(async () => {
+      if (execution.stoppedBy === 'refused' || execution.yielded) return;
+
+      if (outcome.kind === 'cancelled') {
+        if (!execution.ended) {
+          const ts = state.tasks.get(taskName) as Mutable<TaskState> | undefined;
+          if (ts) {
+            ts.status = 'pending';
+            ts.plan = none;
+          }
+        }
+        options.onTaskComplete?.({
+          name: taskName,
+          cached: false,
+          state: 'cancelled',
+          duration,
+        });
+        await this.persistState(execution, state);
+        return;
+      }
+
+      if (execution.stoppedBy !== null || execution.ended || execution.aborted) return;
+
+      if (outcome.kind === 'committed' || outcome.kind === 'noop') {
+        const loadCommitHash = outcome.kind === 'committed' ? outcome.commitHash : undefined;
+        const loadParentCommitHash = outcome.kind === 'committed' ? outcome.parentCommitHash : undefined;
+        const stale = stepTaskResultStale(state, taskName, launchMergedVV);
+
+        if (stale) {
+          // Forward-only: the commit (or no-op slot bump) has already landed in
+          // storage. Update unbarred snapshot/loadFeeds so downstream readers
+          // see the new commit, then reset the load node to pending to catch up
+          // (never bumping alignStalls — fed loads never trigger alignBarrier).
+          if (!state.alignBarrier.has(prepared.outputPath)) {
+            state.loadFeeds.set(taskName, mergeVersionVectors([launchMergedVV]));
+            if (loadCommitHash !== undefined) {
+              const prev = state.inputSnapshot.get(prepared.outputPath);
+              const canAdvance = prev === undefined
+                || loadParentCommitHash === undefined
+                || sameHash(prev, loadParentCommitHash);
+              if (canAdvance && (prev === undefined || !sameHash(prev, loadCommitHash))) {
+                state.inputSnapshot.set(prepared.outputPath, loadCommitHash);
+                state.versionVectors.set(prepared.outputPath, inputVersionVector(prepared.outputPath, loadCommitHash));
+                const { invalidated, events: invEvts } = stepInvalidateTasks(state, [{ path: prepared.outputPath }]);
+                (state as Mutable<DataflowExecutionState>).reexecuted = state.reexecuted + BigInt(invalidated.length);
+                for (const evt of invEvts) {
+                  if (evt.type === 'task_invalidated') {
+                    options.onTaskInvalidated?.(evt.value.task, evt.value.reason);
+                  }
+                }
+              }
+            }
+          }
+
+          const ts = state.tasks.get(taskName) as Mutable<TaskState> | undefined;
+          if (ts) {
+            const g = state.graph.type === 'some' ? state.graph.value : null;
+            const taskDef = g?.tasks.find((each) => each.name === taskName);
+            const hasWaitingDep = taskDef !== undefined && taskDef.dependsOn.some((dep) => state.tasks.get(dep)?.status === 'waiting');
+            ts.status = hasWaitingDep ? 'waiting' : 'pending';
+            ts.plan = none;
+          }
+
+          const mutableState = state as Mutable<DataflowExecutionState>;
+          mutableState.eventSeq = state.eventSeq + 1n;
+          const invalidEvent: ExecutionEvent = variant('task_invalidated', {
+            seq: mutableState.eventSeq,
+            timestamp: new Date(),
+            task: taskName,
+            reason: 'inputs changed during execution',
+          });
+          (mutableState.events as ExecutionEvent[]).push(invalidEvent);
+          mutableState.reexecuted = state.reexecuted + 1n;
+          options.onTaskInvalidated?.(taskName, 'inputs changed during execution');
+        } else {
+          const completed = { inputsHash: outcome.inputsHash, executionId: outcome.executionId };
+          const { invalidationEvents } = stepTaskCompleted(
+            state,
+            taskName,
+            outcome.stateHash,
+            outcome.cached,
+            duration,
+            completed,
+            outcome.peakBytes,
+            launchMergedVV,
+            loadCommitHash,
+            loadParentCommitHash,
+          );
+
+          const existing = execution.taskExecutions.get(taskName);
+          execution.taskExecutions.set(taskName, {
+            ...completed,
+            taskHash: outcome.taskHash,
+            cached: outcome.cached,
+            outputVersions: new Map(launchMergedVV),
+            executionCount: (existing?.executionCount ?? 0n) + 1n,
+          });
+
+          options.onTaskComplete?.({
+            name: taskName,
+            cached: outcome.cached,
+            state: 'success',
+            duration,
+            executionId: outcome.executionId,
+          });
+          for (const evt of invalidationEvents) {
+            if (evt.type === 'task_invalidated') {
+              options.onTaskInvalidated?.(evt.value.task, evt.value.reason);
+            }
+          }
+
+          await stepFlushAndClearAlignBarrier(storage, state);
+        }
+
+        await this.handleInputChanges(storage, state, options, execution.structure);
+      } else if (outcome.kind === 'handed_back') {
+        const ts = state.tasks.get(taskName) as Mutable<TaskState> | undefined;
+        if (ts) ts.plan = none;
+        const { waiting } = stepTasksWaiting(state, taskName, []);
+        if (await stepFlushAndClearAlignBarrier(storage, state)) {
+          await this.handleInputChanges(storage, state, options, execution.structure);
+        }
+        options.onTaskHandedBack?.(taskName, outcome.reason);
+        for (const each of waiting) if (each.task !== taskName) options.onTaskWaiting?.(each.task, each.inputs);
+      } else {
+        // Failed, invalid, or CAS conflict — record workspace-scoped execution
+        // identity in state & DataflowRun without mutating the record DatasetRef.
+        execution.hasFailure = true;
+        const errorMsg = outcome.kind === 'failed'
+          ? (outcome.stderr || `load failed (exit ${outcome.exitCode})`)
+          : outcome.kind === 'invalid'
+            ? outcome.message
+            : outcome.kind === 'fenced'
+              ? 'load fenced out by newer owner'
+              : `load CAS conflict after ${outcome.attempts} attempts`;
+        const exitCode = outcome.kind === 'failed' ? outcome.exitCode : undefined;
+        const hasExecIdentity = (outcome.kind === 'failed' || outcome.kind === 'invalid')
+          && outcome.inputsHash !== undefined
+          && outcome.executionId !== undefined;
+        const failedExec = hasExecIdentity
+          ? { inputsHash: outcome.inputsHash!, executionId: outcome.executionId! }
+          : undefined;
+
+        const { result: failedResult } = stepTaskFailed(
+          state,
+          taskName,
+          errorMsg,
+          exitCode,
+          duration,
+          failedExec,
+        );
+
+        if ((outcome.kind === 'failed' || outcome.kind === 'invalid') && failedExec !== undefined && outcome.taskHash !== undefined) {
+          const existingFailed = execution.taskExecutions.get(taskName);
+          execution.taskExecutions.set(taskName, {
+            ...failedExec,
+            taskHash: outcome.taskHash,
+            cached: false,
+            outputVersions: new Map(launchMergedVV),
+            executionCount: (existingFailed?.executionCount ?? 0n) + 1n,
+          });
+        }
+
+        options.onTaskComplete?.({
+          name: taskName,
+          cached: false,
+          state: 'failed',
+          error: errorMsg,
+          exitCode,
+          duration,
+          ...((outcome.kind === 'failed' || outcome.kind === 'invalid') && outcome.executionId !== undefined && { executionId: outcome.executionId }),
+        });
+
+        const skipEvents = stepTasksSkipped(state, failedResult.toSkip, taskName);
+        for (const skipEvent of skipEvents) {
+          if (skipEvent.type === 'task_skipped') {
+            options.onTaskComplete?.({
+              name: skipEvent.value.task,
+              cached: false,
+              state: 'skipped',
+              duration: 0,
+            });
+          }
+        }
+      }
+
+      await this.persistState(execution, state);
+    });
+  }
+
   private launchSplit(
     storage: StorageBackend,
     repo: string,
@@ -1708,11 +2661,10 @@ export class LocalOrchestrator implements DataflowOrchestrator {
     taskName: string,
     prepared: PrepareTaskResult,
     launchMergedVV: VersionVector,
-    task: TaskObject
+    task: TaskObject,
   ): void {
     const { state, options } = execution;
     const startTime = Date.now();
-    // The task once opened: a launch that throws after it lets it go
     let opened: SplitTask | undefined;
     const planned = (async () => {
       const taskState = state.tasks.get(taskName);
@@ -1739,9 +2691,19 @@ export class LocalOrchestrator implements DataflowOrchestrator {
       }
       opened = split;
       if (execution.yielded || execution.stoppedBy === 'refused') {
-        // The run yielded while the task was planned, or another process took
-        // it up: a run that takes the run up takes the task up too.
-        await split.suspend(execution.yielded ? 'yielded' : 'superseded');
+        if (execution.locksReleased) {
+          split.endScope();
+        } else {
+          await split.suspend(execution.yielded ? 'yielded' : 'superseded');
+        }
+        return;
+      }
+      if (execution.aborted || execution.ended || execution.stoppedBy !== null) {
+        if (execution.locksReleased) {
+          split.endScope();
+        } else {
+          await split.cancel();
+        }
         return;
       }
       execution.splits.set(taskName, {
@@ -1750,6 +2712,7 @@ export class LocalOrchestrator implements DataflowOrchestrator {
       const { plan, units } = split.stage;
       if (plan !== null && !split.resumed) {
         await execution.mutex.runExclusive(async () => {
+          if (execution.yielded || execution.aborted || execution.ended || execution.stoppedBy !== null) return;
           stepTaskSplit(state, taskName, plan, units.length);
           await this.persistState(execution, state);
         });
@@ -1757,7 +2720,6 @@ export class LocalOrchestrator implements DataflowOrchestrator {
     })()
       .catch(async (err) => {
         execution.splits.delete(taskName);
-        // No unit of it runs again: its execution's scope ends
         opened?.endScope();
         await this.failTask(execution, taskName, err);
       })
@@ -1853,8 +2815,11 @@ export class LocalOrchestrator implements DataflowOrchestrator {
     run: SplitRun
   ): Promise<void> {
     const { state } = execution;
+    if (execution.stoppedBy !== null || execution.yielded || execution.ended) return;
     const ended = run.split.stage.merge;
     const result = await run.split.advance(run.results, run.thrown);
+    if (result !== null) execution.splits.delete(taskName);
+    if (execution.stoppedBy !== null || execution.yielded || execution.ended) return;
     if (result === null) {
       const { plan, units, merge } = run.split.stage;
       run.next = 0;
@@ -1864,6 +2829,7 @@ export class LocalOrchestrator implements DataflowOrchestrator {
       run.thrown = [];
       run.unitRuns = new Map();
       await execution.mutex.runExclusive(async () => {
+        if (execution.stoppedBy !== null || execution.yielded || execution.ended || execution.aborted) return;
         if (ended !== null) stepTaskMergeCompleted(state, taskName, ended.level, ended.levels);
         stepTaskMergeStarted(state, taskName, plan!, merge!.level, merge!.levels, units.length);
         await this.persistState(execution, state);
@@ -1872,6 +2838,7 @@ export class LocalOrchestrator implements DataflowOrchestrator {
     }
     if (ended !== null && result.state === 'success') {
       await execution.mutex.runExclusive(() => {
+        if (execution.stoppedBy !== null || execution.yielded || execution.ended || execution.aborted) return;
         stepTaskMergeCompleted(state, taskName, ended.level, ended.levels);
       });
     }
@@ -1961,8 +2928,10 @@ export class LocalOrchestrator implements DataflowOrchestrator {
         else execution.waiting.set(key, { task: taskName, unit: some(place), needs: BigInt(needs), since: new Date() });
       },
       onRequeued: (requeue) => {
+        if (execution.yielded || execution.ended || execution.stoppedBy !== null) return;
         options.onUnitRequeued?.(taskName, place, requeue);
         void execution.mutex.runExclusive(async () => {
+          if (execution.yielded || execution.ended || execution.stoppedBy !== null) return;
           stepUnitRequeued(execution.state, taskName, place, requeue);
           await this.persistState(execution, execution.state);
         }).catch(() => {
@@ -2132,6 +3101,7 @@ export class LocalOrchestrator implements DataflowOrchestrator {
     const graph = state.graph.type === 'some' ? state.graph.value : null;
     if (graph) {
       for (const task of graph.tasks) {
+        if (task.load.type === 'some') continue;
         const ts = state.tasks.get(task.name);
         if (ts && ts.outputHash.type === 'some') {
           outputVersions.set(task.output, ts.outputHash.value);

@@ -24,20 +24,24 @@
  */
 
 import {
-  diffTypeValues, encodeBeast2For, isTypeValueStructurallyEqual, none, printTypeValueSummary, renderTypeDiff, some, variant,
+  StringType, compareFor, diffTypeValues, encodeBeast2For, equalFor, isTypeValueStructurallyEqual, none, printTypeValueSummary, renderTypeDiff, some, variant,
   type EastTypeValue,
 } from '@elaraai/east';
 import {
-  TASK_OBJECT_KIND, TaskObjectType, decodeMigrationObject, decodeRecordObject,
-  type MigrationObject, type PackageObject, type RecordPlan, type SchemaPolicy, type TaskOutputKind,
+  COMPOSITE_SOURCE_NAME, MAX_COMPOSITE_SOURCES, RecordSourceObjectType, TASK_OBJECT_KIND, TaskObjectType, decodeMigrationObject, decodeRecordObject,
+  type MigrationObject, type PackageObject, type RecordPlan, type RecordSourceObject, type SchemaPolicy, type TaskOutputKind,
 } from '@elaraai/e3-types';
+import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
+import { splicePrimaryManifest, splitFlatManifestBySource } from './record-composite.js';
 import {
-  appliedMigrations, namedSteps, readRecordState, recordLeafType, type DeployRecordCommit, type RecordRef,
+  appliedMigrations, namedSteps, readRecordState, recordLeafType, writeRecordState, type DeployRecordCommit, type RecordRef,
 } from './records.js';
 import type { StorageBackend } from './storage/interfaces.js';
 import type { TaskRunner } from './execution/interfaces.js';
 
 const encodeTaskObject = encodeBeast2For(TaskObjectType);
+const compareString = compareFor(StringType);
+const sameSourceObject = equalFor(RecordSourceObjectType);
 
 /** A workspace's deployment, as a deploy over it finds it. */
 export interface PriorDeployment {
@@ -46,9 +50,15 @@ export interface PriorDeployment {
   /** The deployed package, whose inputs a deploy compares the workspace's
    *  with. */
   package: PackageObject;
-  /** Record ref path -> the ref the workspace holds and the type the deployed
-   *  package declares the record as. */
-  records: Map<string, { ref: RecordRef; type: EastTypeValue }>;
+  /** Record ref path -> the ref the workspace holds, the type the deployed
+   *  package declares the record as, and (for composite records) its declared
+   *  source names & source objects. */
+  records: Map<string, {
+    ref: RecordRef;
+    type: EastTypeValue;
+    sources?: ReadonlySet<string>;
+    sourceObjects?: ReadonlyMap<string, RecordSourceObject>;
+  }>;
 }
 
 /** What a deploy does to one record, and what it needs to do it. */
@@ -69,6 +79,14 @@ export interface RecordDeployment {
   /** The indexes the package declares for the record, by name; none for one
    *  it drops. */
   indexes: string[];
+  /** Declared sources for a composite record (`name -> RecordSourceObject`);
+   *  absent for plain single-source records. */
+  sources?: ReadonlyMap<string, RecordSourceObject>;
+  /** External load sources whose definition changed or was newly added on keep/migrate
+   *  and must be marked in `$pending` so dataflow re-runs the updated transform. */
+  pendingLoadSources?: readonly string[];
+  /** Sources removed by a migration whose `$load.<src>*` ref slots must be cleared. */
+  removedLoadSources?: readonly string[];
 }
 
 /** A type as a refusal names it: its head, and its members by name. */
@@ -137,6 +155,14 @@ export async function planRecordDeployments(
     const initial = pkg.data.refs.get(path);
     const type = recordLeafType(pkg.data.structure, path);
     if (type === undefined) continue;
+    if (recordObject.sources.size > MAX_COMPOSITE_SOURCES) {
+      throw new Error(`record '${path}' declares ${recordObject.sources.size} sources, exceeding the limit of ${MAX_COMPOSITE_SOURCES}`);
+    }
+    for (const srcName of recordObject.sources.keys()) {
+      if (!COMPOSITE_SOURCE_NAME.test(srcName)) {
+        throw new Error(`record '${path}' declares invalid composite source name '${srcName}'`);
+      }
+    }
     const chain = recordObject.migrations.map((step) => step.name);
     // A record declared with no initial value has an unassigned ref in the
     // package, and holds no state until its first is committed from outside
@@ -146,9 +172,32 @@ export async function planRecordDeployments(
       chain,
       steps: [],
       indexes: [...recordObject.indexes.keys()],
+      ...(recordObject.sources.size > 0 && { sources: new Map(recordObject.sources) }),
     };
 
     const held = prior?.records.get(path);
+    const loadSourceDiff = (
+      heldRecord: NonNullable<typeof held>,
+    ): { pendingLoadSources?: readonly string[]; removedLoadSources?: readonly string[] } => {
+      const pendingLoadSources: string[] = [];
+      for (const [srcName, srcObj] of recordObject.sources) {
+        if (srcObj.kind.type !== 'load') continue;
+        const prevObj = heldRecord.sourceObjects?.get(srcName);
+        if (prevObj !== undefined && !sameSourceObject(prevObj, srcObj)) {
+          pendingLoadSources.push(srcName);
+        } else if (prevObj === undefined && heldRecord.sourceObjects !== undefined) {
+          pendingLoadSources.push(srcName);
+        }
+      }
+      const removedLoadSources: string[] = [];
+      for (const prevName of heldRecord.sources ?? []) {
+        if (!recordObject.sources.has(prevName)) removedLoadSources.push(prevName);
+      }
+      return {
+        ...(pendingLoadSources.length > 0 && { pendingLoadSources: pendingLoadSources.sort(compareString) }),
+        ...(removedLoadSources.length > 0 && { removedLoadSources: removedLoadSources.sort(compareString) }),
+      };
+    };
     if (held === undefined) {
       const action = initial?.type === 'value' ? variant('mint', null) : variant('unassigned', null);
       deployments.push({ ...deployment, plan: { record: path, action } });
@@ -179,12 +228,35 @@ export async function planRecordDeployments(
       continue;
     }
     if (applied.length === chain.length) {
-      deployments.push(isTypeValueStructurallyEqual(held.type, type)
-        ? { ...deployment, prior: held.ref, plan: { record: path, action: variant('keep', { deploy: prior!.packageHash !== packageHash }) } }
-        : refuse(
+      if (!isTypeValueStructurallyEqual(held.type, type)) {
+        deployments.push(refuse(
           `changed type with no migration:\n${typeChange(held.type, type).replace(/^/gm, '    ')}\n` +
           `  Declare a migration ${chain.length === 0 ? 'for it' : `after '${chain[chain.length - 1]}'`} to carry its state.`,
         ));
+      } else {
+        const heldSources = held.sources ?? new Set<string>();
+        const heldIsComposite = heldSources.size > 0;
+        const nextIsComposite = recordObject.sources.size > 0;
+        const sourcesMatch = heldIsComposite === nextIsComposite
+          && heldSources.size === recordObject.sources.size
+          && [...recordObject.sources.keys()].every((s) => heldSources.has(s));
+        if (!sourcesMatch) {
+          deployments.push(refuse(
+            heldIsComposite !== nextIsComposite
+              ? `changed from a ${heldIsComposite ? 'composite' : 'plain'} record to a ${nextIsComposite ? 'composite' : 'plain'} record with no migration.\n` +
+                `  Declare a migration ${chain.length === 0 ? 'for it' : `after '${chain[chain.length - 1]}'`} to carry its state.`
+              : `changed composite sources with no migration.\n` +
+                `  Declare a migration ${chain.length === 0 ? 'for it' : `after '${chain[chain.length - 1]}'`} to carry its state.`,
+          ));
+        } else {
+          deployments.push({
+            ...deployment,
+            ...loadSourceDiff(held),
+            prior: held.ref,
+            plan: { record: path, action: variant('keep', { deploy: prior!.packageHash !== packageHash }) },
+          });
+        }
+      }
       continue;
     }
 
@@ -227,6 +299,7 @@ export async function planRecordDeployments(
     } else {
       deployments.push({
         ...deployment,
+        ...loadSourceDiff(held),
         prior: held.ref,
         steps,
         plan: { record: path, action: variant('migrate', { steps: steps.map((step) => step.name) }) },
@@ -309,28 +382,122 @@ export async function runRecordMigrations(
         `but this deploy was given no task runner.`,
       );
     }
-    let state = (await readRecordState(storage, repo, deployment.prior!.hash)).primary;
+    const priorState = await readRecordState(storage, repo, deployment.prior!.hash);
+    const targetSources = deployment.sources !== undefined && deployment.sources.size > 0
+      ? [...deployment.sources.keys()].sort(compareString)
+      : null;
+
+    if (targetSources === null) {
+      let state = priorState.primary;
+      const states: Array<{ name: string; state: string }> = [];
+      for (const [i, { name, object }] of deployment.steps.entries()) {
+        onStep?.(deployment.path, { name, step: i + 1, steps: deployment.steps.length });
+        const taskHash = await storage.objects.write(repo, encodeTaskObject({
+          kind: TASK_OBJECT_KIND,
+          body: variant('east', { program: object.form.type === 'value' ? object.bodyIr : object.programIr }),
+          runner: object.runner,
+          inputs: [{ path: [], index: none, source: none, partition: object.form.type === 'value' ? none : some(variant('cut', { by: [] })) }],
+          output: { path: [], kind: stepOutput(object) },
+          role: variant('data', null),
+          environment: none,
+        }));
+        const result = await runner.execute(storage, taskHash, [state]);
+        if (result.state !== 'success' || result.outputHash === undefined) {
+          throw new Error(
+            `migrating record '${deployment.path}' failed at '${name}': ` +
+            `${result.error ?? (result.exitCode !== undefined ? `exit code ${result.exitCode}` : 'the step wrote no output')}`,
+          );
+        }
+        state = result.outputHash;
+        states.push({ name, state });
+      }
+      migrated.set(deployment.path, states);
+      continue;
+    }
+
+    // Composite record migration:
+    // - `rows` steps on a composite state run per-source in parallel and splice back into `$composite_record`.
+    // - `rekey` / `value` steps (or migrations from a plain record into a composite record) run on the primary
+    //   and split by variant source tag into `$composite_record` once the target composite shape is reached.
+    let current:
+      | { readonly kind: 'plain'; readonly primary: string }
+      | { readonly kind: 'composite'; readonly primary: string; readonly sources: Map<string, string> }
+      = priorState.kind === 'composite'
+        ? { kind: 'composite', primary: priorState.primary, sources: new Map(priorState.sources) }
+        : { kind: 'plain', primary: priorState.primary };
     const states: Array<{ name: string; state: string }> = [];
+
     for (const [i, { name, object }] of deployment.steps.entries()) {
       onStep?.(deployment.path, { name, step: i + 1, steps: deployment.steps.length });
       const taskHash = await storage.objects.write(repo, encodeTaskObject({
         kind: TASK_OBJECT_KIND,
         body: variant('east', { program: object.form.type === 'value' ? object.bodyIr : object.programIr }),
         runner: object.runner,
-        inputs: [{ path: [], index: none, partition: object.form.type === 'value' ? none : some(variant('cut', { by: [] })) }],
+        inputs: [{ path: [], index: none, source: none, partition: object.form.type === 'value' ? none : some(variant('cut', { by: [] })) }],
         output: { path: [], kind: stepOutput(object) },
         role: variant('data', null),
         environment: none,
       }));
-      const result = await runner.execute(storage, taskHash, [state]);
-      if (result.state !== 'success' || result.outputHash === undefined) {
-        throw new Error(
-          `migrating record '${deployment.path}' failed at '${name}': ` +
-          `${result.error ?? (result.exitCode !== undefined ? `exit code ${result.exitCode}` : 'the step wrote no output')}`,
-        );
+      const isLast = i === deployment.steps.length - 1;
+      const stepToCases: string[] | null = object.to.type === 'Dict' && object.to.value.key.type === 'Variant'
+        ? (object.to.value.key.value as Array<{ name: string }>).map((c) => c.name).sort(compareString)
+        : null;
+      const matchesCurrentSources = current.kind === 'composite' && stepToCases !== null
+        && stepToCases.length === current.sources.size
+        && stepToCases.every((c: string) => current.kind === 'composite' && current.sources.has(c));
+
+      if (object.form.type === 'rows' && current.kind === 'composite' && matchesCurrentSources) {
+        const curSources = current.sources;
+        const sourceNames = [...curSources.keys()].sort(compareString);
+        const nextSources = new Map<string, string>();
+        let firstErr: string | undefined;
+        await eachAtMost(sourceNames, OBJECT_CONCURRENCY, async (srcName) => {
+          if (firstErr !== undefined) return;
+          const result = await runner.execute(storage, taskHash, [curSources.get(srcName)!]);
+          if (result.state !== 'success' || result.outputHash === undefined) {
+            firstErr ??= `migrating record '${deployment.path}' source '${srcName}' failed at '${name}': ` +
+              `${result.error ?? (result.exitCode !== undefined ? `exit code ${result.exitCode}` : 'the step wrote no output')}`;
+            return;
+          }
+          nextSources.set(srcName, result.outputHash);
+        });
+        if (firstErr !== undefined) throw new Error(firstErr);
+        const nextPrimary = await splicePrimaryManifest(storage, repo, nextSources, object.to);
+        const stateHash = await writeRecordState(storage, repo, {
+          kind: 'composite',
+          primary: nextPrimary,
+          sources: nextSources,
+          indexes: new Map(),
+        });
+        current = { kind: 'composite', primary: nextPrimary, sources: nextSources };
+        states.push({ name, state: stateHash });
+      } else {
+        const result = await runner.execute(storage, taskHash, [current.primary]);
+        if (result.state !== 'success' || result.outputHash === undefined) {
+          throw new Error(
+            `migrating record '${deployment.path}' failed at '${name}': ` +
+            `${result.error ?? (result.exitCode !== undefined ? `exit code ${result.exitCode}` : 'the step wrote no output')}`,
+          );
+        }
+        const matchesTarget = stepToCases !== null
+          && stepToCases.length === targetSources.length
+          && stepToCases.every((c, idx) => c === targetSources[idx]);
+        if (isLast || matchesTarget) {
+          const nextSources = await splitFlatManifestBySource(storage, repo, object.to, result.outputHash, targetSources);
+          const nextPrimary = await splicePrimaryManifest(storage, repo, nextSources, object.to);
+          const stateHash = await writeRecordState(storage, repo, {
+            kind: 'composite',
+            primary: nextPrimary,
+            sources: nextSources,
+            indexes: new Map(),
+          });
+          current = { kind: 'composite', primary: nextPrimary, sources: nextSources };
+          states.push({ name, state: stateHash });
+        } else {
+          current = { kind: 'plain', primary: result.outputHash };
+          states.push({ name, state: result.outputHash });
+        }
       }
-      state = result.outputHash;
-      states.push({ name, state });
     }
     migrated.set(deployment.path, states);
   }
@@ -352,11 +519,26 @@ export function recordDeployCommits(
   migrated: ReadonlyMap<string, ReadonlyArray<{ name: string; state: string }>>,
 ): DeployRecordCommit[] {
   const commits: DeployRecordCommit[] = [];
-  for (const { plan: { action }, path, initial, prior, chain } of deployments) {
+  for (const { plan: { action }, path, initial, prior, chain, pendingLoadSources, removedLoadSources } of deployments) {
     switch (action.type) {
       case 'mint': commits.push({ kind: 'mint', path, state: initial!, applied: chain }); break;
-      case 'keep': commits.push({ kind: 'keep', path, prior: prior!, deployed: action.value.deploy }); break;
-      case 'migrate': commits.push({ kind: 'migrate', path, prior: prior!, steps: migrated.get(path)!, applied: chain }); break;
+      case 'keep': commits.push({
+        kind: 'keep',
+        path,
+        prior: prior!,
+        deployed: action.value.deploy,
+        ...(pendingLoadSources !== undefined && { pendingLoadSources }),
+        ...(removedLoadSources !== undefined && { removedLoadSources }),
+      }); break;
+      case 'migrate': commits.push({
+        kind: 'migrate',
+        path,
+        prior: prior!,
+        steps: migrated.get(path)!,
+        applied: chain,
+        ...(pendingLoadSources !== undefined && { pendingLoadSources }),
+        ...(removedLoadSources !== undefined && { removedLoadSources }),
+      }); break;
       case 'reset': commits.push({ kind: 'reset', path, prior: prior!, state: initial!, applied: chain }); break;
       // A record declared with no initial value goes back to unassigned
       case 'unassign': commits.push({ kind: 'unassign', path, prior: prior! }); break;

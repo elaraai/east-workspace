@@ -86,6 +86,7 @@ export { callTests } from './suites/calls.js';
 export { functionDraftTests } from './suites/function-drafts.js';
 export { indexInputTests } from './suites/index-inputs.js';
 export { recordTests } from './suites/records.js';
+export { recordLoadTests } from './suites/record-loads.js';
 export { keyedRecordTests } from './suites/records-keyed.js';
 export { areaRecordTests } from './suites/records-area.js';
 export { placeRecordTests } from './suites/records-place.js';
@@ -117,6 +118,7 @@ import { callTests } from './suites/calls.js';
 import { functionDraftTests } from './suites/function-drafts.js';
 import { indexInputTests } from './suites/index-inputs.js';
 import { recordTests } from './suites/records.js';
+import { recordLoadTests } from './suites/record-loads.js';
 import { keyedRecordTests } from './suites/records-keyed.js';
 import { areaRecordTests } from './suites/records-area.js';
 import { placeRecordTests } from './suites/records-place.js';
@@ -151,6 +153,7 @@ export const apiTestSuites: Readonly<Record<string, (setup: TestSetup<TestContex
   functionDrafts: functionDraftTests,
   indexInputs: indexInputTests,
   records: recordTests,
+  recordLoads: recordLoadTests,
   keyedRecords: keyedRecordTests,
   areaRecords: areaRecordTests,
   placeRecords: placeRecordTests,

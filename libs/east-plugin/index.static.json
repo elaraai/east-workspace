@@ -134,6 +134,35 @@
       "source": "const url = 'http://localhost:3000';            // e3-api-server --repos ./repos\nconst opts = { token: null };                   // a server with auth: the token `e3 auth token <server>` prints\n\nawait repoCreate(url, 'demo', opts);\nconst pkg = await packageImport(url, 'demo', readFileSync('hello.zip'), opts);\nawait workspaceCreate(url, 'demo', 'dev', opts);\nawait workspaceDeploy(url, 'demo', 'dev', `${pkg.name}@${pkg.version}`, opts);   // a job, polled to its end\n\nconst run = await dataflowExecute(url, 'demo', 'dev', {}, opts);                  // starts the run and polls it\n// A dataset's path is a TreePath — a definition's `.path`, or built from its fields:\nconst greeting = [variant('field', 'tasks'), variant('field', 'greet'), variant('field', 'output')];\nconst { data } = await datasetGet(url, 'demo', 'dev', greeting, opts);\nconsole.log(run.success, decodeBeast2For(StringType)(data));                     // true 'Hello, World!'"
     },
     {
+      "id": "e3:static:composite-load-cli",
+      "skill": "e3",
+      "package": "e3",
+      "file": "static",
+      "suite": "e3 CLI",
+      "test": "Load manual composite-record deliveries, inspect logs, stream datasets to disk, and verify record integrity",
+      "keywords": [
+        "e3",
+        "cli",
+        "load",
+        "recordComposite",
+        "composite",
+        "from-file",
+        "fifo",
+        "queue",
+        "no-wait",
+        "hash",
+        "dataset get",
+        "output",
+        "verify",
+        "structural",
+        "segments",
+        "equivalence",
+        "task logs"
+      ],
+      "imports": [],
+      "source": "# Stream a large .beast2 delivery into a manual composite source (O(1) RAM, strict per-source FIFO):\ne3 load ./repo orders.wms -w main --from-file ./wms-delta.beast2\n\n# Parse JSON, CSV, East text, or stdin against the source's declared deliveryType:\ne3 load ./repo orders.wms -w main ./wms-delta.json\n\n# Reference an existing workspace dataset or stored hash, or enqueue without waiting:\ne3 load ./repo orders.wms -w main @.inputs.staging_wms\ne3 load ./repo orders.wms -w main --hash <sha256> --no-wait --json\n\n# Inspect workspace-scoped load logs and stream a record to disk in O(1) RAM:\ne3 task logs ./repo main.orders.wms\ne3 dataset get ./repo main.orders -o ./orders.beast2\n\n# Verify plain or composite record integrity across three streaming tiers:\ne3 verify ./repo orders -w main --structural    # 0 segment reads (default)\ne3 verify ./repo orders -w main --segments      # 1 segment in RAM: hashes, order, tag purity\ne3 verify ./repo orders -w main --equivalence   # re-runs index buildIr per segment"
+    },
+    {
       "id": "e3-ui-cli:static:shot-from-source",
       "skill": "e3-ui-cli",
       "package": "e3-ui-cli",

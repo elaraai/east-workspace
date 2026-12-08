@@ -25,7 +25,6 @@ import {
   DataflowAbortedError,
   LocalStorage,
   LocalOrchestrator,
-  InMemoryStateStore,
   type TaskCompletedCallback,
   LocalTaskRunner,
   RecordDeployRefusedError,
@@ -248,7 +247,7 @@ export async function watchCommand(
   async function runDataflow(signal: AbortSignal): Promise<void> {
     console.log(`[${timestamp()}] Starting dataflow...`);
 
-    const stateStore = new InMemoryStateStore();
+    const stateStore = storage.runStates(repoPath);
     const orchestrator = new LocalOrchestrator(stateStore);
 
     try {

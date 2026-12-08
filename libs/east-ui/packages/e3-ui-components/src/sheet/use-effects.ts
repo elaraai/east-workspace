@@ -32,6 +32,7 @@ import type { SheetBody } from "./use-body.js";
 import type { SheetMachine } from "./use-machine.js";
 import type { CellWrite, SheetWrites } from "./use-writes.js";
 import type { SheetCopilot } from "./use-copilot.js";
+import { rowLockReason } from "./lock.js";
 
 /**
  * Whether ⌘F and ⌘/ in the grid have somewhere to go in its toolbar as it is laid out now — where the `focus.search`
@@ -137,9 +138,13 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
             }
             if (rerun && copilotOn && res.ids[0] !== undefined) requestRun(res.ids[0], 0);
         };
-        /** Why a cell takes no edit: a mark's lock, in its words, else its column is read only. */
+        /** Why a cell takes no edit: a row lock, a mark's lock in its words, else its column is read only. */
         const lockedAt = (r: number, meta: SheetColumnMeta): SheetCellRefusalWord => {
             const it = rowAt(r);
+            const rowLocked = it !== undefined && (it.kind === "real" || it.kind === "group")
+                ? rowLockReason(it.row) ?? (it.kind === "real" ? rowLockReason(it.group?.row) : undefined)
+                : it?.kind === "blank" ? rowLockReason(it.group?.row) : undefined;
+            if (rowLocked !== undefined) return { why: "locked", words: rowLocked };
             const mark = markOf(meta, it?.kind === "real" || it?.kind === "group" ? it.row.cells : undefined);
             return mark?.lock === true ? { why: "locked", words: mark.words } : { why: "readOnly", header: meta.header };
         };

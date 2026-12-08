@@ -115,6 +115,10 @@ export interface RosterCommands {
      * week's `Off`.
      */
     readonly locked: string | undefined;
+    /** Whether a duty row is locked (by composite external source or `locked` rule): reason string, or `undefined`. */
+    dutyLocked(id: string): string | undefined;
+    /** Whether a slot's target row is locked (by composite external source or `locked` rule): reason string, or `undefined`. */
+    targetLocked(slot: Slot): string | undefined;
     /**
      * Places a person, a request, a duty or a proposal at a place: a group's shift on a day, or the shift in no group,
      * where the duty kind's group takes none (#1548).
@@ -308,6 +312,13 @@ export function rosterCommands(state: RosterState, select: (selection: Selection
         : state.weeks?.find(held => compareDate(held.start, at) === 0);
     const proposals = () => availableProposals(value, week, start, state.periods);
     const publishable = available && state.publishes.some(takesEdits);
+    const dutyLockReason = (id: string, bytes?: Uint8Array): string | undefined => (
+        schedule?.locked(duty, id, bytes ?? rowOf(id)?.bytes ?? state.heldDuties.rows.get(id)?.bytes)
+    );
+    const targetLockReason = (slot: Slot): string | undefined => {
+        const row = state.targets.rows.get(slot);
+        return row === undefined ? undefined : schedule?.locked(TARGETS, row.key, row.bytes);
+    };
     const api: RosterCommands = {
         available,
         availableOn: day => available && open(day),
@@ -315,6 +326,8 @@ export function rosterCommands(state: RosterState, select: (selection: Selection
         availableIn,
         editable: available || (state.weeks ?? []).some(held => availableIn(held)),
         locked: undefined,
+        dutyLocked: id => dutyLockReason(id),
+        targetLocked: slot => targetLockReason(slot),
         place(source, place, checkOnly = false) {
             const refused = blocked(); if (refused !== undefined) return refused;
             if (!validPlace(place)) return "Choose a configured shift in this week.";
@@ -330,6 +343,7 @@ export function rosterCommands(state: RosterState, select: (selection: Selection
                 if (held === undefined) return "This duty is no longer present.";
                 // Nor does a duty leave one.
                 const from = blocked(held.place.day); if (from !== undefined) return from;
+                const lockedReason = dutyLockReason(id); if (lockedReason !== undefined) return lockedReason;
                 if (samePlace(held.place, place)) return "Already on this shift.";
                 if (held.who.type === "person" && personDay(held.who.value, place.day, id) !== undefined) return "This person is already rostered that day.";
                 const next = moved(id, place);
@@ -350,6 +364,7 @@ export function rosterCommands(state: RosterState, select: (selection: Selection
                 if (existing !== undefined) {
                     if (samePlace(existing[1].place, place)) return "Already on this shift.";
                     id = existing[0];
+                    const lockedReason = dutyLockReason(id); if (lockedReason !== undefined) return lockedReason;
                     const next = moved(id, place);
                     if (typeof next === "string") return next;
                     changes.push({ kind: duty, id, row: next.bytes });
@@ -360,6 +375,7 @@ export function rosterCommands(state: RosterState, select: (selection: Selection
                     const original = removed === undefined ? undefined : state.heldDuties.rows.get(removed[0]);
                     if (removed !== undefined && original !== undefined) {
                         id = removed[0];
+                        const lockedReason = dutyLockReason(id, original.bytes); if (lockedReason !== undefined) return lockedReason;
                         changes.push({ kind: duty, id, row: original.bytes });
                     } else {
                         const next = created(variant("person", person), place, minted);
@@ -388,6 +404,7 @@ export function rosterCommands(state: RosterState, select: (selection: Selection
             const a = week.assignments.get(id), row = rowOf(id);
             if (a === undefined || row === undefined) return "This duty is no longer present.";
             const closed = blocked(a.place.day); if (closed !== undefined) return closed;
+            const lockedReason = dutyLockReason(id, row.bytes); if (lockedReason !== undefined) return lockedReason;
             const roles: Roles = { ...row.roles, ...change };
             const invalid = validRoles(a, roles); if (invalid !== undefined) return invalid;
             const written = value.duty.write(row.bytes, roles);
@@ -406,6 +423,7 @@ export function rosterCommands(state: RosterState, select: (selection: Selection
             const a = week.assignments.get(id), row = rowOf(id);
             if (a === undefined || row === undefined || a.who.type !== "person") return "Place this card on a named duty.";
             const closed = blocked(a.place.day); if (closed !== undefined) return closed;
+            const lockedReason = dutyLockReason(id, row.bytes); if (lockedReason !== undefined) return lockedReason;
             // The fields the card sets, written as the kind writes them, and the duty they leave held to its roles.
             let bytes = row.bytes;
             for (const write of writes) {
@@ -427,6 +445,7 @@ export function rosterCommands(state: RosterState, select: (selection: Selection
             const a = week.assignments.get(id), row = rowOf(id);
             if (a === undefined || row === undefined) return "This duty is no longer present.";
             const closed = blocked(a.place.day); if (closed !== undefined) return closed;
+            const lockedReason = dutyLockReason(id, row.bytes); if (lockedReason !== undefined) return lockedReason;
             const change = fieldChange(value.duty.kind, id, path, next);
             if (change === undefined) return "This field cannot be edited.";
             const unkeyable = keyed([change]); if (unkeyable !== undefined) return unkeyable;
@@ -438,6 +457,7 @@ export function rosterCommands(state: RosterState, select: (selection: Selection
             const a = week.assignments.get(id), row = rowOf(id);
             if (a === undefined || row === undefined) return "This duty is no longer present.";
             const closed = blocked(a.place.day); if (closed !== undefined) return closed;
+            const lockedReason = dutyLockReason(id, row.bytes); if (lockedReason !== undefined) return lockedReason;
             const read = value.duty.read(bytes, id);
             if (!sameResource(read.resource, row.roles.resource)) return "A duty's own form cannot replace its person.";
             const next = carried(a, row, read, bytes); if (typeof next === "string") return next;
@@ -449,7 +469,7 @@ export function rosterCommands(state: RosterState, select: (selection: Selection
         },
         remove(id) {
             const a = week.assignments.get(id);
-            if (a === undefined || blocked(a.place.day) !== undefined) return;
+            if (a === undefined || blocked(a.place.day) !== undefined || dutyLockReason(id) !== undefined) return;
             // One an edit moved under the key its fields build leaves its tombstone under the key it had (east-workspace#1709).
             const kept = schedule?.movedFrom(duty).get(id) ?? id;
             if (record([{ kind: duty, id, remove: true }], "remove", "Remove duty")) {
@@ -459,7 +479,7 @@ export function rosterCommands(state: RosterState, select: (selection: Selection
         },
         restore(id) {
             const original = state.held.assignments.get(id), row = state.heldDuties.rows.get(id);
-            if (original === undefined || row === undefined || week.assignments.has(id) || blocked(original.place.day) !== undefined) return;
+            if (original === undefined || row === undefined || week.assignments.has(id) || blocked(original.place.day) !== undefined || dutyLockReason(id, row.bytes) !== undefined) return;
             if (original.who.type === "person" && personDay(original.who.value, original.place.day) !== undefined) return;
             if (record([{ kind: duty, id, row: row.bytes }], "insert", "Restore duty")) select({ type: "assignment", key: id });
         },
@@ -468,6 +488,7 @@ export function rosterCommands(state: RosterState, select: (selection: Selection
             if (value.targets.type !== "some") return "This roster has no targets.";
             if (!validSlot(slot) || target.positions < 0n || [...target.hours].some(([, hours]) => !Number.isFinite(hours) || hours < 0)) return "Targets are zero or more.";
             const closed = blocked(slot.day); if (closed !== undefined) return closed;
+            const targetLock = targetLockReason(slot); if (targetLock !== undefined) return targetLock;
             const targets = value.targets.value;
             const hours = new Map([...target.hours].filter(([, h]) => h > 0));
             const roles = { day: dayOfSlot(start, slot), group: slot.group, shift: slot.shift, positions: target.positions, hours };
@@ -478,19 +499,20 @@ export function rosterCommands(state: RosterState, select: (selection: Selection
             if (id === undefined) return unkeyed(NO_TARGETS);
             const changes: ScheduleChange[] = [row !== undefined ? { kind: TARGETS, id, row: targets.write(row.bytes, roles) } : { kind: TARGETS, id, row: made!, created: true }];
             const unkeyable = keyed(changes); if (unkeyable !== undefined) return unkeyable;
-            record(changes, "typed", "Edit shift targets");
+            if (!record(changes, "typed", "Edit shift targets")) return targetLockReason(slot) ?? "These shift targets are locked.";
             return undefined;
         },
         targetRow(slot, bytes) {
             const refused = blocked(); if (refused !== undefined) return refused;
             if (value.targets.type !== "some") return "This roster has no targets.";
             const closed = blocked(slot.day); if (closed !== undefined) return closed;
+            const targetLock = targetLockReason(slot); if (targetLock !== undefined) return targetLock;
             const row = state.targets.rows.get(slot);
             const id = row !== undefined ? row.key : newTarget();
             if (id === undefined) return unkeyed(NO_TARGETS);
             const changes: ScheduleChange[] = [row !== undefined ? { kind: TARGETS, id, row: bytes } : { kind: TARGETS, id, row: bytes, created: true }];
             const unkeyable = keyed(changes); if (unkeyable !== undefined) return unkeyable;
-            record(changes, "typed", "Edit shift targets");
+            if (!record(changes, "typed", "Edit shift targets")) return targetLockReason(slot) ?? "These shift targets are locked.";
             return undefined;
         },
         accept(key) {
@@ -567,14 +589,32 @@ export function rosterCommands(state: RosterState, select: (selection: Selection
                     continue;
                 }
                 if (target.type === "none") {
-                    // A day off: the person's duties that day go, restorable until Save (B56).
-                    for (const [id] of current) { changes.push({ kind: duty, id, remove: true }); removed.push(id); }
-                    days.push({ day, shift: undefined, kind: current.length === 0 ? "keep" : "off" });
+                    // A day off: unlocked duties that day go; locked duties are left untouched.
+                    let removedAny = false;
+                    for (const [id, a] of current) {
+                        if (dutyLockReason(id, held.duties.rows.get(id)?.bytes) !== undefined) {
+                            candidates.set(id, a);
+                        } else {
+                            changes.push({ kind: duty, id, remove: true }); removed.push(id); removedAny = true;
+                        }
+                    }
+                    const keptLocked = current.find(([id]) => dutyLockReason(id, held.duties.rows.get(id)?.bytes) !== undefined);
+                    days.push({ day, shift: keptLocked?.[1].place.shift, kind: !removedAny || keptLocked !== undefined ? "keep" : "off" });
                     continue;
                 }
                 const place: Place = { day: BigInt(day), group: some(who.group), shift: target.value };
                 const own = shiftTimes(value, place, at);
                 if (own === undefined) return "Choose a configured shift.";
+                // If any duty on this day is locked, preserve every locked duty untouched and remove unlocked extras.
+                const lockedOnDay = current.filter(([id]) => dutyLockReason(id, held.duties.rows.get(id)?.bytes) !== undefined);
+                if (lockedOnDay.length > 0) {
+                    for (const [id, a] of current) {
+                        if (dutyLockReason(id, held.duties.rows.get(id)?.bytes) !== undefined) candidates.set(id, a);
+                        else { changes.push({ kind: duty, id, remove: true }); removed.push(id); }
+                    }
+                    days.push({ day, shift: lockedOnDay[0]![1].place.shift, kind: "keep" });
+                    continue;
+                }
                 const first = current[0];
                 if (first !== undefined) {
                     const [id, a] = first;

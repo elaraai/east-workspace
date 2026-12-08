@@ -425,6 +425,8 @@ export interface FlowchartDropContext {
     readonly kindName: (sort: FlowchartSort) => string;
     /** Why a kind adds no row (#1549): its key type's name, where the form can't type it and the kind builds none; `undefined` for one that adds rows. */
     readonly untyped: (sort: FlowchartSort) => string | undefined;
+    /** Whether a row is locked against writes (composite external source or author `locked` predicate). */
+    readonly locked?: ((sort: FlowchartSort, key: string) => string | undefined) | undefined;
 }
 
 /** Why a drop is refused where it rests: in its words, or — what it lands on having left the drawing — in none. */
@@ -530,12 +532,21 @@ export function planDrop(card: FlowchartDropCard, at: FlowchartDropAt, ctx: Flow
                 : refused({ why: "onto", lands: "lane" });
         case "retype":
             return at.type === "transition"
-                ? whatTransition(model, at.value, (what) => ({ kind: "retype", key: at.value, values: card.values, what }))
+                ? whatTransition(model, at.value, (what) => {
+                    const reason = ctx.locked?.("transitions", at.value);
+                    return reason !== undefined ? refused({ why: "locked", reason }) : { kind: "retype", key: at.value, values: card.values, what };
+                })
                 : refused({ why: "onto", lands: "transition" });
         case "addLane":
             return at.type === "gap" && !model.standIn ? planLane(model, Number(at.value), card.values) : refused({ why: "onto", lands: "gap" });
-        case "set":
-            return planSet(card, at, model);
+        case "set": {
+            const planned = planSet(card, at, model);
+            if (planned.kind === "set") {
+                const reason = ctx.locked?.(planned.sort, planned.key);
+                if (reason !== undefined) return refused({ why: "locked", reason });
+            }
+            return planned;
+        }
     }
 }
 

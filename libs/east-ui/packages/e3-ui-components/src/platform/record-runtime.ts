@@ -46,12 +46,20 @@
  */
 
 import {
+    ArrayType,
     ConflictError,
     East,
+    EastTypeType,
     StructType,
     StringType,
     NullType,
+    compareFor,
+    equalFor,
     fromEastTypeValue,
+    isValueOf,
+    isVariant,
+    parseFor,
+    printFor,
     variant,
     some,
     none,
@@ -64,8 +72,17 @@ import {
     type ValueTypeOf,
 } from "@elaraai/east";
 import { type PlatformFunction } from "@elaraai/east/internal";
-import { recordBindPlatformFn, RecordBindPrimitives, type FuncDraftType, type RecordErrorType, type RecordOutcomeType } from "@elaraai/e3-ui/internal";
 import {
+    RecordBindingSourceType,
+    recordBindPlatformFn,
+    RecordBindPrimitives,
+    type FuncDraftType,
+    type RecordBindingSource,
+    type RecordErrorType,
+    type RecordOutcomeType,
+} from "@elaraai/e3-ui/internal";
+import {
+    workspaceGet,
     workspaceRecordDescribe,
     workspaceRecordMutate,
     workspaceRecordHistory,
@@ -117,6 +134,8 @@ export interface RecordApi {
     mutate(workspace: string, record: string, mutation: string, req: RecordMutateArgs): Promise<MutationResult>;
     /** Read a record's commit chain (newest first). */
     history(workspace: string, record: string, limit: number | undefined, from?: string): Promise<RecordHistoryResult>;
+    /** Read the workspace's deployed package hash, to detect redeployments and refresh cached record signatures. */
+    deploymentVersion?(workspace: string): Promise<string | null>;
 }
 
 /**
@@ -148,7 +167,72 @@ export function createDefaultRecordApi(
         async history(workspace, record, limit, from) {
             return workspaceRecordHistory(apiUrl, repo, workspace, record, limit, getOptions(), from);
         },
+        async deploymentVersion(workspace) {
+            try {
+                const ws = await workspaceGet(apiUrl, repo, workspace, getOptions());
+                return ws.packageHash;
+            } catch {
+                return null;
+            }
+        },
     };
+}
+
+/** Reported when a deployed record's composite sources disagree with the UI's bound sources. */
+export interface RecordSourceDrift {
+    readonly record: string;
+    readonly newlyExternal: readonly string[];
+    readonly message: string;
+}
+
+const compareString = compareFor(StringType);
+const stringEqual = equalFor(StringType);
+const printString = printFor(StringType);
+const printEastType = printFor(EastTypeType);
+const sourcesArrayType = ArrayType(RecordBindingSourceType);
+const sourceEqual = equalFor(RecordBindingSourceType);
+const sourcesArrayEqual = equalFor(sourcesArrayType);
+const printSources = printFor(sourcesArrayType);
+const EMPTY_SOURCES: readonly RecordBindingSource[] = Object.freeze([]);
+
+/** Normalizes a bare record name, `.records.<name>[@index]`, or `<name>#<entryKey>` to its bare record name. */
+export function normalizeRecordName(raw: string): string {
+    let name = raw.startsWith(".records.") ? raw.slice(".records.".length) : raw;
+    const at = name.indexOf("@");
+    if (at >= 0) name = name.slice(0, at);
+    const hash = name.indexOf("#");
+    if (hash >= 0) name = name.slice(0, hash);
+    return name;
+}
+
+/** Canonical sorted, deeply frozen copy of composite source descriptors. */
+function freezeSources(sources: readonly RecordBindingSource[]): readonly RecordBindingSource[] {
+    if (sources.length === 0) return EMPTY_SOURCES;
+    return Object.freeze(
+        [...sources]
+            .map((s) => Object.freeze({ name: s.name, external: s.external }))
+            .sort((a, b) => compareString(a.name, b.name)),
+    );
+}
+
+/** Compares a bound UI's declared sources against the deployed `RecordSignature.sources`. */
+function computeSourceDrift(
+    record: string,
+    bound: readonly RecordBindingSource[] | undefined,
+    sig: RecordSignature,
+): RecordSourceDrift | null {
+    if (bound === undefined) return null;
+    const deployedRaw = Array.isArray(sig.sources) ? sig.sources : [];
+    const deployed = [...deployedRaw].sort((a, b) => compareString(a.name, b.name));
+    const boundExt = new Set(bound.filter((s) => s.external).map((s) => s.name));
+    const newlyExternal = deployed.filter((s) => s.external && !boundExt.has(s.name)).map((s) => s.name);
+    const same = bound.length === deployed.length
+        && bound.every((s, i) => sourceEqual(s, deployed[i]!));
+    if (same) return null;
+    const message = newlyExternal.length > 0
+        ? `Record "${record}" now has external source(s) (${newlyExternal.join(", ")}) in the deployed package — reload to pick up the updated surface`
+        : `Record "${record}" sources changed in the deployed package — reload to pick up the updated definition`;
+    return { record, newlyExternal: Object.freeze(newlyExternal), message };
 }
 
 // =============================================================================
@@ -306,6 +390,11 @@ export function recordChannelKey(workspace: string, name: string): string {
     return `record:${workspace}:${name}`;
 }
 
+/** Dedicated tracked channel key for deployed source-drift / external-source changes (never notified on history/read polls). */
+export function recordDriftChannelKey(workspace: string, name: string): string {
+    return `record-drift:${workspace}:${name}`;
+}
+
 // =============================================================================
 // Runtime
 // =============================================================================
@@ -333,8 +422,20 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
     private cache: ReactiveDatasetCacheInterface | null = null;
     private workspace: string | null = null;
 
-    // Describe signatures, fetched once per (workspace, record), failures evicted.
+    // Describe signatures, fetched per (workspace, record), failures evicted, refreshed on redeploy.
     private readonly signatureCache = new Map<string, Promise<RecordSignature>>();
+    // Latest resolved describe signatures, for reactive external-source and drift checks.
+    private readonly deployedSignatures = new Map<string, RecordSignature>();
+    // Bound composite source declarations by `${workspace}:${record}` (or record name before init).
+    private readonly boundSources = new Map<string, readonly RecordBindingSource[]>();
+    // Active source drift detected against deployed signatures, by `${workspace}:${record}`.
+    private readonly sourceDrift = new Map<string, RecordSourceDrift>();
+    // Last observed workspace deployment package hash, to detect redeployments.
+    private deploymentVersion: string | null = null;
+    private deploymentCheckInFlight = false;
+    private deploymentCheckPending = false;
+    private deploymentCheckEpoch = 0;
+    private statusUnsub: (() => void) | null = null;
     // History per channel, fetched once + refreshed on commit.
     private readonly histories = new Map<string, CommitInfo[]>();
     private readonly historyInFlight = new Map<string, Promise<void>>();
@@ -344,11 +445,8 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
     // mutation retries.
     private readonly historyFailed = new Set<string>();
 
-    // Compiled-handle cache (issue #106 perf): buildHandle compiles 8 + (two per
-    // mutation) East.functions per bind, and binds re-run every reactive frame.
-    // The method IR is a pure function of the record name and the mutations the
-    // handle binds (two binds of one record may bind different ones), and the
-    // methods resolve cache/api/ws LIVE, so a cached handle still re-binds.
+    // Compiled-handle cache (issue #106 perf): keyed by (name, sourcesKey,
+    // canonicalTypeHash(handleType)) with frozen binding & binding.sources.
     // Cleared on clear().
     private readonly handleCache = new Map<string, Record<string, unknown>>();
 
@@ -370,9 +468,52 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
      *  React provider (or a test, or the snapshot harness) before any handle
      *  is used. */
     initialize(api: RecordApi, cache: ReactiveDatasetCacheInterface, workspace: string): void {
+        const changed = this.api !== api || this.cache !== cache || this.workspace !== workspace;
+        const prevWorkspace = this.workspace;
+        const workspaceChanged = prevWorkspace !== null && !stringEqual(prevWorkspace, workspace);
+        const affectedChannels: string[] = [];
+        if (changed) {
+            this.statusUnsub?.();
+            this.statusUnsub = null;
+            this.deploymentCheckEpoch += 1;
+            this.deploymentCheckInFlight = false;
+            this.deploymentCheckPending = false;
+            this.signatureCache.clear();
+            if (prevWorkspace !== null) {
+                for (const name of this.boundSources.keys()) {
+                    affectedChannels.push(recordChannelKey(prevWorkspace, name));
+                    affectedChannels.push(recordDriftChannelKey(prevWorkspace, name));
+                }
+                for (const sigKey of this.sourceDrift.keys()) {
+                    const idx = sigKey.indexOf(":");
+                    if (idx >= 0) {
+                        const ws = sigKey.slice(0, idx);
+                        const rec = sigKey.slice(idx + 1);
+                        affectedChannels.push(recordChannelKey(ws, rec));
+                        affectedChannels.push(recordDriftChannelKey(ws, rec));
+                    }
+                }
+            }
+            this.deployedSignatures.clear();
+            this.sourceDrift.clear();
+            // Only drop boundSources when switching to a different workspace; token/API swaps on the same workspace keep them.
+            if (workspaceChanged) this.boundSources.clear();
+            this.deploymentVersion = null;
+        }
         this.api = api;
         this.cache = cache;
         this.workspace = workspace;
+        if (changed) {
+            for (const ch of new Set(affectedChannels)) this.notify(ch);
+            if (cache.onStatusChange !== undefined) {
+                this.statusUnsub = cache.onStatusChange(workspace, () => {
+                    void this.checkDeploymentChange();
+                });
+            }
+            if (this.boundSources.size > 0) {
+                void this.checkDeploymentChange();
+            }
+        }
     }
 
     /**
@@ -384,11 +525,20 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
      */
     clear(api?: RecordApi): void {
         if (api !== undefined && this.api !== api) return;
+        this.statusUnsub?.();
+        this.statusUnsub = null;
         this.api = null;
         this.cache = null;
         this.workspace = null;
+        this.deploymentVersion = null;
+        this.deploymentCheckEpoch += 1;
+        this.deploymentCheckInFlight = false;
+        this.deploymentCheckPending = false;
         this.clearChannels();
         this.signatureCache.clear();
+        this.deployedSignatures.clear();
+        this.boundSources.clear();
+        this.sourceDrift.clear();
         this.histories.clear();
         this.historyInFlight.clear();
         this.historyFailed.clear();
@@ -403,29 +553,170 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
         return this.workspace;
     }
 
-    /** The deployed describe signature for a record (fetched once, evicted on failure). */
+    /**
+     * Observes a workspace deployment version (package hash). When the version
+     * moves from a previously observed deployment, clears `signatureCache` and
+     * eagerly refreshes every bound record's deployed signature so newly
+     * external sources lock and reload banners surface before users draft edits.
+     */
+    observeDeployment(version: string | null): void {
+        if (version === null) return;
+        if (this.deploymentVersion === null) {
+            this.deploymentVersion = version;
+            return;
+        }
+        if (stringEqual(this.deploymentVersion, version)) return;
+        this.deploymentVersion = version;
+        void this.refreshSignatures();
+    }
+
+    /** Checks the workspace's deployed package hash via `api.deploymentVersion`, refreshing signatures on change. */
+    async checkDeploymentChange(): Promise<void> {
+        const api = this.api;
+        const workspace = this.workspace;
+        if (!api?.deploymentVersion || !workspace) return;
+        if (this.deploymentCheckInFlight) {
+            this.deploymentCheckPending = true;
+            return;
+        }
+        const epoch = this.deploymentCheckEpoch;
+        this.deploymentCheckInFlight = true;
+        this.deploymentCheckPending = false;
+        try {
+            const next = await api.deploymentVersion(workspace);
+            if (this.deploymentCheckEpoch === epoch && this.api === api && this.workspace === workspace) {
+                this.observeDeployment(next);
+            }
+        } finally {
+            if (this.deploymentCheckEpoch === epoch) {
+                this.deploymentCheckInFlight = false;
+                if (this.deploymentCheckPending) {
+                    this.deploymentCheckPending = false;
+                    void this.checkDeploymentChange();
+                }
+            }
+        }
+    }
+
+    /** Clears cached signatures and eagerly re-fetches every bound record's deployed signature. */
+    async refreshSignatures(): Promise<void> {
+        const api = this.api;
+        const workspace = this.workspace;
+        if (!api || !workspace) return;
+        this.signatureCache.clear();
+        const records = [...this.boundSources.keys()];
+        await Promise.allSettled(records.map((record) => this.signature(workspace, record)));
+    }
+
+    /** Subscribes to redeploy source-drift / external-source updates for `record` in the active workspace. */
+    subscribeRecord(record: string, cb: () => void): () => void {
+        const workspace = this.workspace;
+        if (workspace === null) return () => {};
+        return this.subscribe(recordDriftChannelKey(workspace, normalizeRecordName(record)), cb);
+    }
+
+    /** Monotonic version counter for `record`'s drift channel in the active workspace (for `useSyncExternalStore`). */
+    getRecordVersion(record: string): number {
+        const workspace = this.workspace;
+        if (workspace === null) return 0;
+        return this.getKeyVersion(recordDriftChannelKey(workspace, normalizeRecordName(record)));
+    }
+
+    /** External source names known from the latest deployed signature for `record` (reactive). */
+    deployedExternalSourcesOf(record: string): readonly string[] {
+        const workspace = this.workspace;
+        if (workspace === null) return [];
+        const bare = normalizeRecordName(record);
+        this.track(recordDriftChannelKey(workspace, bare));
+        const sig = this.deployedSignatures.get(`${workspace}:${bare}`);
+        if (sig === undefined || !Array.isArray(sig.sources)) return [];
+        return sig.sources.filter((s) => s.external).map((s) => s.name);
+    }
+
+    /** Source-drift state for `record` detected against its deployed signature (reactive). */
+    sourceDriftOf(record: string): RecordSourceDrift | null {
+        const workspace = this.workspace;
+        if (workspace === null) return null;
+        const bare = normalizeRecordName(record);
+        this.track(recordDriftChannelKey(workspace, bare));
+        return this.sourceDrift.get(`${workspace}:${bare}`) ?? null;
+    }
+
+    /**
+     * Checks whether a key id belongs to an external source — consulting both
+     * compiled external sources and any newly-external sources learned from a
+     * refreshed deployed signature. Returns the external source name or `undefined`.
+     */
+    externalSourceForId(
+        record: string,
+        keyType: EastType | EastTypeValue,
+        id: string,
+        compiledExternal: readonly string[] = [],
+    ): string | undefined {
+        const live = this.deployedExternalSourcesOf(record);
+        if (compiledExternal.length === 0 && live.length === 0) return undefined;
+        if (keyType.type !== "Variant") return undefined;
+        const parsed = parseFor(keyType as EastType)(id);
+        if (!parsed.success || !isVariant(parsed.value)) return undefined;
+        const tag = parsed.value.type;
+        if (compiledExternal.some((s) => stringEqual(s, tag)) || live.some((s) => stringEqual(s, tag))) {
+            return tag;
+        }
+        return undefined;
+    }
+
+    /** The deployed describe signature for a record (fetched per deployment, evicted on failure). */
     private signature(workspace: string, record: string): Promise<RecordSignature> {
         const sigKey = `${workspace}:${record}`;
         let promise = this.signatureCache.get(sigKey);
         if (!promise) {
             const api = this.api;
             if (!api) return Promise.reject(new Error("Record.bind: no RecordApi installed"));
-            promise = api.describe(workspace, record).catch(err => {
-                this.signatureCache.delete(sigKey);
+            const pending = api.describe(workspace, record).then((sig) => {
+                if (this.api === api && this.workspace === workspace) {
+                    const prevSig = this.deployedSignatures.get(sigKey);
+                    const prevExt = (prevSig !== undefined && Array.isArray(prevSig.sources) ? prevSig.sources : [])
+                        .filter((s) => s.external).map((s) => s.name).sort(compareString);
+                    this.deployedSignatures.set(sigKey, sig);
+                    const nextExt = (Array.isArray(sig.sources) ? sig.sources : [])
+                        .filter((s) => s.external).map((s) => s.name).sort(compareString);
+                    const extChanged = prevExt.length !== nextExt.length
+                        || prevExt.some((n, i) => !stringEqual(n, nextExt[i]!));
+                    const prev = this.sourceDrift.get(sigKey) ?? null;
+                    const next = computeSourceDrift(record, this.boundSources.get(record), sig);
+                    if (next !== null) this.sourceDrift.set(sigKey, next);
+                    else this.sourceDrift.delete(sigKey);
+                    const driftChanged = (prev === null) !== (next === null)
+                        || (prev !== null && next !== null && !stringEqual(prev.message, next.message));
+                    if (driftChanged || extChanged) {
+                        this.notify(recordChannelKey(workspace, record));
+                        this.notify(recordDriftChannelKey(workspace, record));
+                    }
+                }
+                return sig;
+            }).catch((err) => {
+                if (this.signatureCache.get(sigKey) === pending) {
+                    this.signatureCache.delete(sigKey);
+                }
                 throw err;
             });
+            promise = pending;
             this.signatureCache.set(sigKey, promise);
         }
         return promise;
     }
 
-    /** Validate a mutation's declared arg types against the deployed signature. */
+    /** Validate a mutation's declared arg types and composite sources against the deployed signature. */
     private async validate(workspace: string, record: string, mutation: string, argTypes: EastTypeValue[]): Promise<RecordError | null> {
         let sig: RecordSignature;
         try {
             sig = await this.signature(workspace, record);
         } catch (err) {
             return transportError(`failed to describe record "${record}": ${err instanceof Error ? err.message : String(err)}`);
+        }
+        const drift = computeSourceDrift(record, this.boundSources.get(record), sig);
+        if (drift !== null) {
+            return { kind: variant("invalid", { message: drift.message }), message: drift.message, stderr: "" };
         }
         const deployed = sig.mutations.find(m => m.name === mutation);
         if (!deployed) {
@@ -804,16 +1095,36 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
      * only the record name (+ per-mutation name), so the handle is ordinary
      * serializable East data (issue #106).
      */
-    buildHandle(handleType: EastTypeValue, name: string): Record<string, unknown> {
-        // Compiled-handle cache (issue #106 perf): the name and the handle's own
-        // mutations fix its signature, so the method IRs (incl. nested mutate.*)
-        // are identical across renders; methods resolve cache/api/ws live.
-        const fields = (handleType as { value: { name: string; type: EastTypeValue }[] }).value;
-        const key = [name, ...fields.flatMap(f => f.name === "mutate" || f.name === "commit" || f.name === "draft"
-            ? [f.name, ...(f.type.value as { name: string }[]).map(m => m.name)] : [])].join("\u0000");
+    buildHandle(
+        handleType: EastTypeValue,
+        name: string,
+        rawSources: readonly RecordBindingSource[] = EMPTY_SOURCES,
+    ): Record<string, unknown> {
+        const sources = freezeSources(rawSources);
+        const existingBound = this.boundSources.get(name);
+        if (existingBound !== undefined && !sourcesArrayEqual(existingBound as RecordBindingSource[], sources as RecordBindingSource[])) {
+            throw new Error(`Record.bind: conflicting source declarations for record "${name}"`);
+        }
+        const firstBind = existingBound === undefined;
+        this.boundSources.set(name, sources);
+        if (firstBind && this.workspace !== null && this.api !== null) {
+            if (this.deploymentVersion === null) {
+                void this.checkDeploymentChange();
+            }
+            // For composite records, eagerly validate deployed sources on first bind so a stale bundle opened
+            // after a redeploy locks newly-external sources and shows a reload banner before users draft edits.
+            if (sources.length > 0 && !this.deployedSignatures.has(`${this.workspace}:${name}`)) {
+                void this.signature(this.workspace, name).catch(() => undefined);
+            }
+        }
+        // Compiled-handle cache (issue #106 perf): keyed by canonical printed
+        // (name, sources, handleType) so identical bindings return stable handle
+        // identity across reactive frames without delimiter collisions.
+        const key = `${printString(name)}\u0000${printSources(sources as RecordBindingSource[])}\u0000${printEastType(handleType)}`;
         const cached = this.handleCache.get(key);
         if (cached) return cached;
 
+        const fields = (handleType as { value: { name: string; type: EastTypeValue }[] }).value;
         const sig = signatureOfRecordHandleType(handleType);
         const stateTypeEast = fromEastTypeValue(sig.stateType);
 
@@ -868,7 +1179,22 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
             }
         }
 
-        const handle: Record<string, unknown> = {
+        const hasSourcesMarker = fields.some((f) => f.name === "sources");
+        const sourcesMarker = hasSourcesMarker
+            ? Object.freeze({
+                external: Object.freeze(Object.fromEntries(sources.filter((s) => s.external).map((s) => [s.name, null]))),
+                solution: Object.freeze(Object.fromEntries(sources.filter((s) => !s.external).map((s) => [s.name, null]))),
+            })
+            : undefined;
+        const binding = Object.freeze({
+            name,
+            mutations: Object.freeze([...sig.mutations.keys()]),
+            sources,
+        });
+        Object.freeze(mutate);
+        Object.freeze(commit);
+        Object.freeze(draft);
+        const handle: Record<string, unknown> = Object.freeze({
             read: East.compile(East.function([], stateTypeEast, ($) => { $.return(P.read([stateTypeEast], nameExpr)); }), platform),
             status: East.compile(East.function([], statusRet, ($) => { $.return(P.status(nameExpr)); }), platform),
             history: East.compile(East.function([], historyRet, ($) => { $.return(P.history(nameExpr)); }), platform),
@@ -876,8 +1202,9 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
             ...(cfields !== undefined && { commit }),
             ...(dfields !== undefined && { draft }),
             start: East.compile(East.function([], NullType, ($) => { $.return(P.start(nameExpr)); }), platform),
-            binding: { name, mutations: [...sig.mutations.keys()] },
-        };
+            binding,
+            ...(sourcesMarker !== undefined && { sources: sourcesMarker }),
+        });
         this.handleCache.set(key, handle);
         return handle;
     }
@@ -889,7 +1216,7 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
      *  manifest scoping. */
     buildPlatform(allowed: ReadonlySet<string> | null): PlatformFunction {
         return recordBindPlatformFn.implement((handleType: EastTypeValue) =>
-            (nameArg: unknown) => {
+            (nameArg: unknown, sourcesArg: unknown) => {
                 const name = nameArg as string;
                 if (allowed && !allowed.has(name)) {
                     throw new Error(
@@ -897,7 +1224,10 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
                         `bind it in the task body so derivation records it`,
                     );
                 }
-                return this.buildHandle(handleType, name);
+                if (!isValueOf(sourcesArg, sourcesArrayType)) {
+                    throw new Error(`Record.bind: record "${name}" has an invalid sources descriptor`);
+                }
+                return this.buildHandle(handleType, name, sourcesArg as readonly RecordBindingSource[]);
             },
         );
     }
@@ -1029,6 +1359,7 @@ export function createInMemoryRecordApi(
             return {
                 name: record,
                 mutations: [...c.mutations].map(([name, m]) => ({ name, argTypes: m.argTypes })),
+                sources: [],
             } as unknown as RecordSignature;
         },
         async mutate(ws, record, mutation, req) {

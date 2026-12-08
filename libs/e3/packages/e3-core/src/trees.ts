@@ -38,7 +38,7 @@ import { openDatasetObject, readDatasetWhole } from './dataset-open.js';
 import { hashMemo, storageMemoKey } from './memo.js';
 import { storeCollection } from './store-collection.js';
 import { packageObjectRead, packageRead } from './packages.js';
-import { withRunningWork } from './running-work.js';
+import { wakeWorkspace, withRunningWork } from './running-work.js';
 import {
   WorkspaceNotFoundError,
   WorkspaceNotDeployedError,
@@ -272,6 +272,11 @@ export interface WorkspaceSetDatasetOptions {
    * will acquire and release a lock internally.
    */
   lock?: LockHandle;
+  /**
+   * External shared tasks lock (`TASKS_LOCK`) acquired ahead of `lock` under
+   * the global L1 -> L2 lock hierarchy.
+   */
+  tasksLock?: LockHandle;
 }
 
 /**
@@ -313,7 +318,7 @@ export async function workspaceSetDataset(
     if (mismatch) throw new DatasetTypeMismatchError(ws, leaf.address, mismatch);
 
     await setDatasetValueRef(storage, repo, ws, treePath, leaf, await datasetWrite(storage, repo, value, type));
-  });
+  }, options.tasksLock);
 }
 
 /**
@@ -389,7 +394,7 @@ export async function workspaceSetDatasetBytes(
       await close();
     }
     await setDatasetValueRef(storage, repo, ws, treePath, leaf, hash);
-  });
+  }, options.tasksLock);
 }
 
 /**
@@ -426,33 +431,38 @@ export async function withDatasetWriteLock<T>(
   ws: string,
   treePath: TreePath,
   externalLock: LockHandle | undefined,
-  write: (leaf: DatasetLeaf) => Promise<T>
+  write: (leaf: DatasetLeaf) => Promise<T>,
+  externalTasksLock?: LockHandle,
 ): Promise<T> {
   checkName('workspace', ws);
   if (treePath.length === 0) {
     throw new DatasetPathError(ws, '', 'Cannot set dataset at root path - root is always a tree');
   }
-  let lock: LockHandle | null = externalLock ?? null;
-  if (!lock) {
-    lock = await storage.locks.acquire(repo, ws, variant('dataset_write', null), { mode: 'shared' });
+  // Strict global lock hierarchy: acquire L1 (TASKS_LOCK shared) strictly before L2 (ws shared),
+  // and release L2 strictly before L1.
+  return withRunningWork(storage, repo, async () => {
+    let lock: LockHandle | null = externalLock ?? null;
     if (!lock) {
-      const state = await storage.locks.getState(repo, ws);
-      throw new WorkspaceLockError(ws, state ? lockStateToHolderInfo(state) : undefined);
+      lock = await storage.locks.acquire(repo, ws, variant('dataset_write', null), { mode: 'shared' });
+      if (!lock) {
+        const state = await storage.locks.getState(repo, ws);
+        throw new WorkspaceLockError(ws, state ? lockStateToHolderInfo(state) : undefined);
+      }
     }
-  }
-  try {
-    const leaf = await workspaceResolveDataset(storage, repo, ws, treePath);
-    if (!leaf.writable) {
-      const pathStr = treePath.map(s => s.value).join('.');
-      throw new Error(`Dataset at '${pathStr}' is not writable`);
+    try {
+      const leaf = await workspaceResolveDataset(storage, repo, ws, treePath);
+      if (!leaf.writable) {
+        const pathStr = treePath.map(s => s.value).join('.');
+        throw new Error(`Dataset at '${pathStr}' is not writable`);
+      }
+      return await write(leaf);
+    } finally {
+      // Only release the lock if we acquired it internally (strictly before L1 release)
+      if (!externalLock) {
+        await lock.release();
+      }
     }
-    return await withRunningWork(storage, repo, () => write(leaf));
-  } finally {
-    // Only release the lock if we acquired it internally
-    if (!externalLock) {
-      await lock.release();
-    }
-  }
+  }, externalTasksLock);
 }
 
 /**
@@ -477,12 +487,13 @@ async function setDatasetValueRef(
   const selfKeypath = treePath.map(s => '.' + printIdentifier(s.value)).join('');
   const datasetRef: DatasetRef = variant('value', {
     hash,
-    versions: new Map([[selfKeypath, hash]]),
+    versions: new Map([[selfKeypath, hash], ['$userSet', '1']]),
   });
   for (let attempt = 0; ; attempt++) {
     const existing = await storage.datasets.readVersioned(repo, ws, leaf.refPath);
     try {
       await storage.datasets.writeIf(repo, ws, leaf.refPath, datasetRef, existing?.revision ?? null);
+      await wakeWorkspace(storage, repo, ws);
       return;
     } catch (err) {
       if (err instanceof DatasetRefConflictError && attempt < MAX_SET_DATASET_RETRIES) continue;

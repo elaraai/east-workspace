@@ -33,24 +33,32 @@ import { TreePathType, pathToString } from './structure.js';
  *   name on the record: the body is given the index's entries,
  *   `Dict<{ ik, k }, P>`, at the state the record is pinned at. `none` for the
  *   dataset itself
+ * @property source - For a composite record's entry index, the source name
+ *   whose per-source manifest this parameter reads; `none` for plain records,
+ *   composite primaries, and composite summary indexes
  */
 export const FunctionInputType = StructType({
   path: TreePathType,
   index: OptionType(StringType),
+  source: OptionType(StringType),
 });
 export type FunctionInputType = typeof FunctionInputType;
 export type FunctionInput = ValueTypeOf<typeof FunctionInputType>;
 
 /**
  * An input as a message names it: its dataset's keypath, or, for an index of a
- * record, the index and its record's keypath.
+ * record, the index (and optional composite source) and its record's keypath.
  *
  * @param input - The input: a function's, a task's, or one a call read
  * @returns `.inputs.prices`, or `the index jobs_by_press of .records.jobs`
  */
-export function inputLabel(input: Pick<FunctionInput, 'path' | 'index'>): string {
+export function inputLabel(input: Pick<FunctionInput, 'path' | 'index'> & { readonly source?: FunctionInput['source'] }): string {
   const at = pathToString(input.path);
-  return input.index.type === 'some' ? `the index ${input.index.value} of ${at}` : at;
+  if (input.index.type === 'some') {
+    const src = input.source?.type === 'some' ? ` (source ${input.source.value})` : '';
+    return `the index ${input.index.value}${src} of ${at}`;
+  }
+  return input.source?.type === 'some' ? `source ${input.source.value} of ${at}` : at;
 }
 
 /**

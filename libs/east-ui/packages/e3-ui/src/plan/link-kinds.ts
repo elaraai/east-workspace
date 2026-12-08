@@ -59,8 +59,8 @@ import { SCHEDULE_TEMPLATES, templateValues, type ScheduleTemplates } from "../s
 import type { ScheduleValuesOf } from "../schedule/events.js";
 import { optionOf, typeText } from "../schedule/window.js";
 import {
-    KindSideFields, checkMadeKeys, fieldTypeOf, keyBuilderOf, kindBinding, kindWholeRows, linkEndFields, linkEndsWriter, readOf, recordSide, storedRows, valuesTypeOf,
-    type KindKeyBuilder, type KindRowKeys,
+    KindSideFields, checkMadeKeys, fieldTypeOf, keyBuilderOf, kindBinding, kindWholeRows, linkEndFields, linkEndsWriter, lockedEvalOf, normalizeLockedAccessor, readOf, recordSide, storedRows, valuesTypeOf,
+    type KindKeyBuilder, type KindLockedAccessor, type KindRowKeys,
 } from "../utils/record-kind.js";
 import { createQuantity } from "./builders.js";
 import { PlanQuantityType } from "./types.js";
@@ -77,7 +77,7 @@ import { PlanQuantityType } from "./types.js";
  * @property to - The event it runs to
  * @property quantity - What it moves: its weight and its caption; `none`, the thinnest link and no caption
  */
-export const PlanLinkRolesType = StructType({ from: ScheduleEventRefType, to: ScheduleEventRefType, quantity: OptionType(PlanQuantityType) });
+export const PlanLinkRolesType = StructType({ from: ScheduleEventRefType, to: ScheduleEventRefType, quantity: OptionType(PlanQuantityType), locked: OptionType(StringType) });
 /** Type representing {@link PlanLinkRolesType}. */
 export type PlanLinkRolesType = typeof PlanLinkRolesType;
 
@@ -221,6 +221,8 @@ export interface PlanLinksConfig<R extends StructType, FF extends string, TF ext
      * kind keyed by any other type needs one of the two. It never reads the field `keyField` names.
      */
     rowKey?: KindKeyBuilder<R, K>;
+    /** The app's lock on a link, over the row and its key: `some(reason)` or `true` locks it fail-closed. */
+    locked?: KindLockedAccessor<R, K>;
 }
 
 /**
@@ -570,9 +572,14 @@ export function planLinks<R extends StructType, FF extends KeyEndField<R>, TF ex
         ...(quantity?.format === undefined ? {} : { format: quantity.format }),
     });
 
-    const rolesOf = East.function([rowType, bound.keyType], PlanLinkRolesType, ($, row, _key) => {
+    const externalSources = bound.sources.filter((s) => s.external).map((s) => s.name);
+    const userLocked = config.locked === undefined ? undefined : normalizeLockedAccessor(rowType, bound.keyType, where, config.locked);
+    const lockEval = lockedEvalOf(bound.keyType, rowType, externalSources, userLocked);
+
+    const rolesOf = East.function([rowType, bound.keyType], PlanLinkRolesType, ($, row, key) => {
         const fromOf = $.const(fromRef);
         const toOf = $.const(toRef);
+        const lockFn = lockEval === undefined ? undefined : $.const(lockEval);
         const moved = quantity === undefined ? East.value(none, OptionType(PlanQuantityType))
             : quantityOptional
                 ? (fieldOf(row, quantity.field) as unknown as ExprType<OptionType<FloatType>>).match({
@@ -580,7 +587,8 @@ export function planLinks<R extends StructType, FF extends KeyEndField<R>, TF ex
                     some: (_$2, value) => East.value(some(quantityOf(value)), OptionType(PlanQuantityType)),
                 })
                 : East.value(some(quantityOf(fieldOf(row, quantity.field) as unknown as ExprType<FloatType>)), OptionType(PlanQuantityType));
-        return East.value({ from: fromOf(row as never).unwrap(), to: toOf(row as never).unwrap(), quantity: moved }, PlanLinkRolesType);
+        const locked = lockFn === undefined ? East.value(none, OptionType(StringType)) : lockFn(row as never, key as never);
+        return East.value({ from: fromOf(row as never).unwrap(), to: toOf(row as never).unwrap(), quantity: moved, locked }, PlanLinkRolesType);
     }) as unknown as ExprType<FunctionType<[EastType, EastType], EastType>>;
 
     // A new link between two events: its ends written from them, every other field its type's default; `none` for an
@@ -630,6 +638,7 @@ export function planLinks<R extends StructType, FF extends KeyEndField<R>, TF ex
                 ...(config.rowKey === undefined ? {} : { rowKey: config.rowKey }),
                 ...(config.newKey === undefined ? {} : { newKey: config.newKey }),
                 ...(config.keyField === undefined ? {} : { keyField: config.keyField }),
+                ...(config.locked === undefined ? {} : { locked: config.locked }),
             }, [from.field, to.field], where);
             return East.value({
                 ...side,

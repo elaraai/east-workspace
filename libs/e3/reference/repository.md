@@ -9,7 +9,7 @@ repo/
 ├── metadata.beast2    # its name and status
 ├── objects/           # content-addressed: values, segments, manifests, programs
 ├── packages/          # package refs
-├── workspaces/        # each workspace's state, dataset refs, and its latest run's state and events
+├── workspaces/        # each workspace's state, dataset refs, durable wake counter, manual load jobs (`loads/`), and latest run's state and events
 ├── dataflows/         # run records
 ├── executions/        # execution attempts: status, owner, logs
 ├── running/           # an index of the attempts recorded running, by task: what a status reads

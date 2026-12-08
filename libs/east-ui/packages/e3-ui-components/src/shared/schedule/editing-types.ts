@@ -189,6 +189,12 @@ export interface ScheduleEditingRecord {
     readonly rowKey?: ValueTypeOf<typeof ScheduleKindType>["rowKey"] | undefined;
     /** The app's check over its drafted rows, which holds Save, naming the row; none unless given. */
     readonly ready?: ValueTypeOf<typeof ScheduleKindType>["ready"] | undefined;
+    /** Whether a row is locked (`option<string>` reason), over a batch of `{ id, entry }` pairs; none unless given. */
+    readonly locked?: ValueTypeOf<typeof ScheduleKindType>["locked"] | undefined;
+    /** External source names of a composite record (empty for non-composite). */
+    readonly externalSources?: readonly string[] | undefined;
+    /** The single solution source name of a composite record, when it has exactly one; `none` otherwise. */
+    readonly solutionSource?: option<string> | undefined;
     /**
      * Its row's form, as its builder's inspector draws it (#1585): a changed row's number outside its field's bounds
      * holds Save as the app's check does, naming the row and the field. None unless given.
@@ -388,6 +394,23 @@ export interface ScheduleEditing<I extends Item = Item> {
      * @param kind - The kind's slot, or the record's key
      */
     available(kind: string): boolean;
+    /**
+     * Whether an entry is locked (by composite external source or its kind's/record's `locked` callback) —
+     * fail-closed: returns the lock reason string if locked or if the lock check fails, or `undefined` if writable.
+     *
+     * @param kind - The kind's slot, or the record's key
+     * @param id - The entry's key's text
+     * @param rowBytes - Optional pre-encoded row bytes to pass to the lock callback
+     */
+    locked(kind: string, id: string, rowBytes?: Uint8Array): string | undefined;
+    /**
+     * Whether an entry's key belongs to an external composite source — consulting both compiled
+     * `externalSources` and any newly-external sources from a refreshed deployed signature.
+     *
+     * @param kind - The kind's slot, or the record's key
+     * @param id - The entry's key's text
+     */
+    externalLock(kind: string, id: string): string | undefined;
     /**
      * Whether a kind's session — or a record's — has yet to judge its drafts where its record reads now (#1599): it is
      * carrying them over to a record that moved, or — from the very render the record moves in, before the session is

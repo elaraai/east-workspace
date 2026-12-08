@@ -16,11 +16,12 @@
  * @packageDocumentation
  */
 
-import type { EastTypeValue, ValueTypeOf } from '@elaraai/east';
+import { StringType, equalFor, type EastTypeValue, type ValueTypeOf } from '@elaraai/east';
 import type {
     DataflowBudget,
     DataflowEvent,
     DataflowExecutionState,
+    DataflowGraph,
     DatasetStatusDetail,
     ExecutionListItem,
     ListEntry,
@@ -33,7 +34,7 @@ import type {
     WorkspaceInfo,
     WorkspaceStatusResult,
 } from '@elaraai/e3-api-client';
-import type { WorkspaceState } from '@elaraai/e3-types';
+import type { DataflowLoad, WorkspaceState } from '@elaraai/e3-types';
 import type { RackPlacementRecord } from '@elaraai/e3-cli/internal';
 import type { ValueTree, ValueTreePagedRow } from '@elaraai/east-ui/internal';
 import type { ConnectionState } from './poll.js';
@@ -57,18 +58,20 @@ export interface ListUi {
     top: number;
 }
 
-/** A held key-search match: the range and the position within it. */
+/** A held key-search match: the range (or disjoint Variant runs) and the position within it. */
 export interface MatchUi {
     /** First matched root row. */
     row: number;
-    /** Matched rows. */
+    /** Total matched rows across all runs. */
     count: number;
-    /** The current position within the range (0-based). */
+    /** The current position within the matches (0-based). */
     index: number;
     /** The query text, for the command box status. */
     text: string;
     /** The query form. */
     form: 'exact' | 'prefix' | 'fields' | 'range';
+    /** Disjoint matched runs in canonical row order when a bare-text Variant query fans out across cases. */
+    runs?: readonly { readonly row: number; readonly count: number }[] | undefined;
 }
 
 /** A value tree's UI state. */
@@ -120,17 +123,66 @@ export function isLogTab(tab: TaskTab): tab is 'stdout' | 'stderr' {
     return tab === 'stdout' || tab === 'stderr';
 }
 
-/** The tabs of a task, in strip order (`reads` only for a `ui` task). */
+const sameString = equalFor(StringType);
+
+/**
+ * The composite record source loaded by a task/step (`<record>.<source>`),
+ * resolved from the dataflow graph first, then workspace status, then declared
+ * external sources on the record's signature (covering manual loads too).
+ *
+ * @param state - The store state
+ * @param ws - The workspace
+ * @param task - The task or load step name
+ * @returns `{ record, source }` for a load step, or `null` for a regular task
+ */
+export function loadOfTask(state: TuiState, ws: string, task: string): DataflowLoad | null {
+    const graph = state.data.graph[ws];
+    if (graph !== undefined && graph !== null) {
+        const node = graph.tasks.find(t => sameString(t.name, task));
+        if (node !== undefined) return node.load.type === 'some' ? node.load.value : null;
+    }
+    // Regular package tasks take precedence over `<record>.<source>` (matching e3-core).
+    if ((state.data.taskList[ws] ?? []).some(t => sameString(t.name, task))) return null;
+    const statusTask = state.data.status[ws]?.result.tasks.find(t => sameString(t.name, task));
+    if (statusTask !== undefined) {
+        if (!statusTask.output.startsWith('.records.')) return null;
+        const record = statusTask.output.slice('.records.'.length);
+        const prefix = `${record}.`;
+        if (task.startsWith(prefix) && task.length > prefix.length) {
+            return { record, source: task.slice(prefix.length) };
+        }
+        return null;
+    }
+    const dot = task.lastIndexOf('.');
+    if (dot > 0 && dot < task.length - 1) {
+        const record = task.slice(0, dot);
+        const source = task.slice(dot + 1);
+        const sig = state.data.records[ws]?.[record]?.signature;
+        if (sig !== undefined && sig !== null && sig.sources.some(s => s.external && sameString(s.name, source))) {
+            return { record, source };
+        }
+    }
+    return null;
+}
+
+/** The tabs of a task, in strip order (no `output` for a composite load; `reads` only for a `ui` task). */
 export function taskTabsOf(state: TuiState, ws: string, task: string): TaskTab[] {
-    const ui = (state.data.taskList[ws] ?? []).some(x => x.name === task && x.role.type === 'ui');
+    if (loadOfTask(state, ws, task) !== null) return ['stdout', 'stderr', 'runs'];
+    const ui = (state.data.taskList[ws] ?? []).some(x => sameString(x.name, task) && x.role.type === 'ui');
     return ui ? ['output', 'stdout', 'stderr', 'runs', 'reads'] : ['output', 'stdout', 'stderr', 'runs'];
 }
 
-/** The record view's tabs: its state (its rows, or one of its indexes) and its history. */
-export type RecordTab = 'state' | 'history';
+/** The record view's tabs: its state (its rows, or one of its indexes), its history, and — for a composite record — its sources. */
+export type RecordTab = 'state' | 'history' | 'sources';
 
-/** The record view's tabs, in strip order. */
+/** The record view's tabs for a non-composite record, in strip order. */
 export const RECORD_TABS: readonly RecordTab[] = ['state', 'history'];
+
+/** The tabs of a record, in strip order (`sources` only for a composite record). */
+export function recordTabsOf(state: TuiState, ws: string, name: string): readonly RecordTab[] {
+    const sources = state.data.records[ws]?.[name]?.signature?.sources ?? [];
+    return sources.length > 0 ? ['state', 'history', 'sources'] : RECORD_TABS;
+}
 
 /** The help view's tabs — one per page, plus what works everywhere. */
 export type HelpTab = 'everywhere' | 'repos' | 'workspaces' | 'dashboard' | 'task' | 'input' | 'record';
@@ -151,8 +203,8 @@ export type View =
     | { kind: 'dashboard'; ws: string; list: ListUi }
     | { kind: 'task'; ws: string; task: string; tab: TaskTab; tree: TreeUi; logs: Record<'stdout' | 'stderr', LogsUi>; runs: RunsUi; reads: ListUi }
     | { kind: 'input'; ws: string; name: string; tree: TreeUi; editing: LeafEditUi | null }
-    /** A record: its state through its rows, or `index`'s entries, and its history. */
-    | { kind: 'record'; ws: string; name: string; tab: RecordTab; index: string | null; tree: TreeUi; history: ListUi }
+    /** A record: its state through its rows, or `index`'s entries, its history, and (when composite) its sources. */
+    | { kind: 'record'; ws: string; name: string; tab: RecordTab; index: string | null; tree: TreeUi; history: ListUi; sources: ListUi }
     | { kind: 'help'; tab: HelpTab }
     | { kind: 'about' };
 
@@ -177,7 +229,7 @@ export function inputView(ws: string, name: string): View {
 
 /** A record view with fresh UI state, showing the record's rows. */
 export function recordView(ws: string, name: string, tab: RecordTab = 'state'): View {
-    return { kind: 'record', ws, name, tab, index: null, tree: emptyTree(), history: emptyList() };
+    return { kind: 'record', ws, name, tab, index: null, tree: emptyTree(), history: emptyList(), sources: emptyList() };
 }
 
 // ---------------------------------------------------------------------------
@@ -324,6 +376,8 @@ export interface LogsData {
     capped: boolean;
     /** The last error, if a fetch failed. */
     error: string | null;
+    /** The execution id these log chunks belong to, or null before the first chunk. */
+    executionId: string | null;
 }
 
 /** A repository's last deployment, for the repositories view. */
@@ -359,6 +413,8 @@ export interface DataState {
     datasets: Record<string, ListEntry[]>;
     /** Per workspace: the task list (with roles). */
     taskList: Record<string, TaskListItem[]>;
+    /** Per workspace: the dataflow graph (including fed composite loads), or null if unavailable. */
+    graph: Record<string, DataflowGraph | null>;
     /** Per workspace, per task: task details. */
     taskDetails: Record<string, Record<string, TaskDetails>>;
     /** Per workspace, per task: execution history. */
@@ -386,6 +442,7 @@ export const emptyData = (): DataState => ({
     placement: {},
     datasets: {},
     taskList: {},
+    graph: {},
     taskDetails: {},
     executions: {},
     dataset: {},
@@ -529,7 +586,8 @@ export type Action =
     | { type: 'data/budget'; ws: string; budget: DataflowBudget | null }
     | { type: 'data/placement'; ws: string; record: RackPlacementRecord | null }
     | { type: 'data/datasets'; ws: string; entries: ListEntry[] }
-    | { type: 'data/taskList'; ws: string; tasks: TaskListItem[] }
+    | { type: 'data/taskList'; ws: string; tasks: TaskListItem[]; graph?: DataflowGraph | null }
+    | { type: 'data/graph'; ws: string; graph: DataflowGraph | null }
     | { type: 'data/taskDetails'; ws: string; task: string; details: TaskDetails }
     | { type: 'data/executions'; ws: string; task: string; executions: ExecutionListItem[] }
     | { type: 'data/dataset'; ws: string; path: string; data: DatasetData }

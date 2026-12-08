@@ -766,6 +766,36 @@ export const locksContract: readonly AdapterCase<LocksSetup>[] = [
     },
   },
   {
+    name: 'rejects when options.signal is already aborted or aborts mid-wait, leaving queued waiters unobstructed',
+    run: async ({ open }) => {
+      const locks = await open();
+      const pre = new AbortController();
+      pre.abort();
+      await rejects(() => locks.acquire('r', 'exclusive', { signal: pre.signal }), { name: 'AbortError' });
+      await rejects(() => locks.acquire('r', 'exclusive', { wait: true, signal: pre.signal }), { name: 'AbortError' });
+      deepEqual(await locks.held('r'), [], 'an already-aborted request never took the name');
+
+      const held = (await locks.acquire('r', 'exclusive'))!;
+      const mid = new AbortController();
+      const reason = new Error('cancelled');
+      const aborted = locks.acquire('r', 'exclusive', { wait: true, timeout: 10_000, signal: mid.signal });
+      const behind = locks.acquire('r', 'exclusive', { wait: true, timeout: 10_000 });
+      mid.abort(reason);
+      let caught: unknown;
+      try {
+        await aborted;
+      } catch (err) {
+        caught = err;
+      }
+      equal(caught, reason, 'aborted waiter rejects with signal.reason');
+      await held.release();
+      const granted = await behind;
+      ok(granted !== null, 'a waiter behind an aborted request is still granted');
+      await granted.release();
+      deepEqual(await locks.held('r'), []);
+    },
+  },
+  {
     name: 'refuses a mode that is neither exclusive nor shared, and a wait that is not a whole number of milliseconds',
     run: async ({ open }) => {
       const locks = await open();

@@ -100,6 +100,8 @@ export interface OrchestratorStartOptions {
   signal?: AbortSignal;
   /** External lock handle (if caller manages locking) */
   lock?: LockHandle;
+  /** External shared tasks lock (`TASKS_LOCK`) acquired ahead of `lock` under the L1 -> L2 -> L3 hierarchy */
+  tasksLock?: LockHandle;
   /** Task runner for executing individual tasks */
   runner?: TaskRunner;
   /**

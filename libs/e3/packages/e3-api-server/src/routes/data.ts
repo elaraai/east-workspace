@@ -5,7 +5,7 @@
 
 import { Hono } from 'hono';
 import { mkdir, open, writeFile, readFile, unlink } from 'node:fs/promises';
-import { createWriteStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { variant } from '@elaraai/east';
@@ -91,38 +91,51 @@ export function createDataEndpoints(
     if (rejected) return rejected;
 
     const id = c.req.param('id')!;
-    const record = await transferBackend.datasetUpload.get(id);
-    const partBytes = record ? await transferBackend.datasetUpload.getPartBytes(id) : null;
+    const dsRecord = await transferBackend.datasetUpload.get(id);
+    const objRecord = dsRecord ? null : await transferBackend.objectUpload.get(id);
+    const record = dsRecord ?? objRecord;
+    const partBytes = dsRecord
+      ? await transferBackend.datasetUpload.getPartBytes(id)
+      : objRecord
+        ? await transferBackend.objectUpload.getPartBytes(id)
+        : null;
     if (!record || partBytes === null) {
       return new Response('Not found', { status: 404 });
     }
     // A part sent once the commit is under way could rewrite the bytes it
     // verifies.
-    if ((await transferBackend.datasetUpload.getCommitStatus(id)) !== null) {
+    const commitStatus = dsRecord
+      ? await transferBackend.datasetUpload.getCommitStatus(id)
+      : await transferBackend.objectUpload.getCommitStatus(id);
+    if (commitStatus !== null) {
       return new Response('the upload is committed: it takes no more parts', { status: 409 });
     }
-    const part = Number(c.req.param('part'));
-    const range = transferPartRange(record.size, partBytes, part);
+    const partParam = c.req.param('part')!;
+    const part = /^[1-9]\d*$/.test(partParam) ? Number(partParam) : NaN;
+    const range = Number.isSafeInteger(part) ? transferPartRange(record.size, partBytes, part) : null;
     if (!range) {
       return new Response(
-        `No part ${c.req.param('part')}: the upload has ${transferPartCount(record.size, partBytes)} parts`,
+        `No part ${partParam}: the upload has ${transferPartCount(record.size, partBytes)} parts`,
         { status: 404 }
       );
     }
 
-    // Every part streams to its own offset in the one staged file — in any
-    // order, concurrently, and a re-sent part over the old one — so the commit
-    // adopts the file with nothing to assemble. Opening with 'a' creates the
-    // file without truncating the parts already there; the write itself needs
-    // a positioned handle.
+    const expected = range.end - range.start;
+    const contentLengthHeader = c.req.header('content-length');
+    if (contentLengthHeader !== undefined && /^\d+$/.test(contentLengthHeader.trim())) {
+      if (BigInt(contentLengthHeader.trim()) > BigInt(expected)) {
+        return new Response(`part ${part} is ${expected} bytes, and more were sent`, { status: 400 });
+      }
+    }
+
+    // Stream into an isolated per-request part file first so a truncated,
+    // oversized, or racing retry can never corrupt an already-valid part in
+    // `stagingPath` (or bytes a concurrent commit is verifying).
     const repoPath = getRepoPath(record.repo);
     const stagingPath = transferStagingPath(repoPath, id);
     await mkdir(transferStagingDir(repoPath), { recursive: true });
-    await (await open(stagingPath, 'a')).close();
+    const partTmp = `${stagingPath}.part-${part}.${globalThis.crypto.randomUUID()}`;
 
-    // A part longer than its range would overwrite the next part, so the
-    // stream stops at the range's end instead of trusting Content-Length.
-    const expected = range.end - range.start;
     let received = 0;
     const bounded = new Transform({
       transform(chunk: Buffer, _encoding, callback) {
@@ -136,21 +149,38 @@ export function createDataEndpoints(
     });
     const body = c.req.raw.body;
     try {
-      await pipeline(
-        body ? Readable.fromWeb(body as Parameters<typeof Readable.fromWeb>[0]) : Readable.from([]),
-        bounded,
-        createWriteStream(stagingPath, { flags: 'r+', start: range.start }),
-      );
-    } catch (err) {
-      if (received > expected) {
-        return new Response(`part ${part} is ${expected} bytes, and more were sent`, { status: 400 });
+      try {
+        await pipeline(
+          body ? Readable.fromWeb(body as Parameters<typeof Readable.fromWeb>[0]) : Readable.from([]),
+          bounded,
+          createWriteStream(partTmp, { flags: 'wx' }),
+        );
+      } catch (err) {
+        if (received > expected) {
+          return new Response(`part ${part} is ${expected} bytes, and more were sent`, { status: 400 });
+        }
+        throw err;
       }
-      throw err;
+      if (received !== expected) {
+        return new Response(`part ${part} is ${expected} bytes, got ${received}`, { status: 400 });
+      }
+      const commitAfter = dsRecord
+        ? await transferBackend.datasetUpload.getCommitStatus(id)
+        : await transferBackend.objectUpload.getCommitStatus(id);
+      if (commitAfter !== null) {
+        return new Response('the upload is committed: it takes no more parts', { status: 409 });
+      }
+      await (await open(stagingPath, 'a')).close();
+      if (expected > 0) {
+        await pipeline(
+          createReadStream(partTmp),
+          createWriteStream(stagingPath, { flags: 'r+', start: range.start }),
+        );
+      }
+      return new Response(null, { status: 200 });
+    } finally {
+      await unlink(partTmp).catch(() => {});
     }
-    if (received !== expected) {
-      return new Response(`part ${part} is ${expected} bytes, got ${received}`, { status: 400 });
-    }
-    return new Response(null, { status: 200 });
   });
 
   // GET /api/downloads/:id — Download data (dataset BEAST2 or package zip)

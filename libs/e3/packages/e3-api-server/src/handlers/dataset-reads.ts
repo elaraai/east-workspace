@@ -17,10 +17,15 @@ import { treePathToRefPath, type TreePath } from '@elaraai/e3-types';
 import {
   DatasetSegments, recordIndexNames, resolveRecordIndex, workspaceGetDatasetStatus, type ResolvedRecordIndex, type StorageBackend,
 } from '@elaraai/e3-core/portable';
-import type { KeySearchTarget } from './key-search.js';
+import { locateAll as locateAllSingle, type KeyBound, type KeySearchTarget, type Located } from './key-search.js';
 import {
   backendIdOf, comparators, DeadlinePassedError, decodedSegments, onReleaseDecodedSegments, readFence, rowUnder, SegmentCorruptError, segmentForKey,
 } from './segments.js';
+import {
+  openIndexForRead, VirtualCompositeIndex, type IndexReader, type VirtualReadOptions,
+} from './virtual-index.js';
+
+export { VirtualCompositeIndex, type IndexReader, type VirtualReadOptions } from './virtual-index.js';
 
 /** Elements returned per page when the request names no limit. */
 export const PAGE_DEFAULT_LIMIT = 1_000;
@@ -176,6 +181,43 @@ export function pageError(type: string, message: string, status: 400 | 404 | 409
 }
 
 /**
+ * Opens a resolved record index for reading: a single `DatasetSegments` for
+ * plain indexes, composite summary indexes, and composite entry indexes with
+ * at most one non-empty source; or a {@link VirtualCompositeIndex} when two or
+ * more composite sources hold entries.
+ *
+ * @param storage - Storage backend
+ * @param repoPath - Repository identifier
+ * @param resolved - Resolved index descriptor
+ * @returns Opened single or virtual index reader
+ */
+export async function openIndexReader(
+  storage: StorageBackend, repoPath: string, resolved: ResolvedRecordIndex,
+): Promise<IndexReader> {
+  return openIndexForRead(resolved, (hash) => cachedSegments(storage, repoPath, hash));
+}
+
+/**
+ * Locates every monotone search bound across a single manifest or a virtual
+ * composite index.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param target - Opened single or virtual collection
+ * @param preds - Monotone predicates over canonical key order
+ * @param deadline - Optional deadline on `Date.now()`'s clock
+ * @returns Combined location for each predicate
+ */
+export async function locateAllIn(
+  storage: StorageBackend, repo: string, target: IndexReader, preds: readonly KeyBound[], deadline?: number,
+): Promise<Located[]> {
+  if (target instanceof VirtualCompositeIndex) {
+    return target.locateAll(storage, repo, preds, deadline);
+  }
+  return locateAllSingle(storage, repo, target, preds, deadline);
+}
+
+/**
  * A stored collection opened for a read, or the refusal of one stored as one
  * blob, which an older e3 wrote: `dataset_not_indexed`, in the opener's own
  * words. Any other failure is a real one, and raised as it is.
@@ -299,8 +341,15 @@ export interface RowSpan {
  *   the spans' first row was read
  */
 export async function elementsOf(
-  storage: StorageBackend, repo: string, segments: DatasetSegments, spans: readonly RowSpan[], deadline?: number,
+  storage: StorageBackend, repo: string, segments: IndexReader, spans: readonly RowSpan[], options?: number | VirtualReadOptions,
 ): Promise<unknown[]> {
+  if (segments instanceof VirtualCompositeIndex) {
+    const opts: VirtualReadOptions = typeof options === 'number'
+      ? { deadline: options, partialOnDeadline: true }
+      : { partialOnDeadline: true, ...options };
+    return segments.elementsOf(storage, repo, spans, opts);
+  }
+  const deadline = typeof options === 'number' ? options : options?.deadline;
   const { cumulative } = segments;
   const touched: number[] = [];
   for (const { from, to } of spans) {
@@ -342,8 +391,16 @@ export async function elementsOf(
  *   the spans' first row was read
  */
 export async function keysOf(
-  storage: StorageBackend, repo: string, segments: DatasetSegments, spans: readonly RowSpan[], deadline?: number,
+  storage: StorageBackend, repo: string, segments: IndexReader, spans: readonly RowSpan[],
+  options?: number | Pick<VirtualReadOptions, 'deadline' | 'partialOnDeadline'>,
 ): Promise<unknown[]> {
+  if (segments instanceof VirtualCompositeIndex) {
+    const opts: VirtualReadOptions = typeof options === 'number'
+      ? { deadline: options, partialOnDeadline: true }
+      : { partialOnDeadline: true, ...options };
+    return segments.keysOf(storage, repo, spans, opts);
+  }
+  const deadline = typeof options === 'number' ? options : options?.deadline;
   const { cumulative } = segments;
   const touched: number[] = [];
   for (const { from, to } of spans) {
@@ -511,10 +568,12 @@ export async function indexOf(
 
 /** The collection a key search searches: the dataset's own, or an index's. */
 export interface SearchTarget extends KeySearchTarget {
-  /** The collection's object: the dataset's content, or the index's manifest. */
+  /** The collection's object: the dataset's content, or a single index's manifest. */
   hash: string;
   /** Its stored size, when the dataset's status knows it. */
   size: number | undefined;
+  /** Resolved record index when searching an index (covers both single and composite indexes). */
+  resolvedIndex?: ResolvedRecordIndex;
 }
 
 /**
@@ -540,12 +599,14 @@ export async function searchTarget(
   let typeValue = dataset.typeValue;
   let hash = dataset.hash;
   let size = dataset.size;
+  let resolvedIndex: ResolvedRecordIndex | undefined;
   if (index !== undefined) {
     const resolved = await indexOf(storage, repoPath, workspace, treePath, dataset.hash, index);
     if (resolved instanceof Response) return resolved;
     typeValue = resolved.collectionType;
-    hash = resolved.manifest;
+    hash = resolved.kind === 'single' ? resolved.manifest : '';
     size = undefined;
+    resolvedIndex = resolved;
   }
   const kind = typeValue.type;
   if (kind !== 'Set' && kind !== 'Dict') {
@@ -560,6 +621,7 @@ export async function searchTarget(
     keysNoun: index !== undefined ? `the keys of index '${index}'` : "this dataset's keys",
     hash,
     size,
+    ...(resolvedIndex !== undefined && { resolvedIndex }),
   };
 }
 
@@ -572,6 +634,15 @@ export async function searchTarget(
  * @param target - The collection
  * @returns The opened collection, or the refusal
  */
-export async function openTarget(storage: StorageBackend, repoPath: string, target: SearchTarget): Promise<DatasetSegments | Response> {
+export async function openTarget(storage: StorageBackend, repoPath: string, target: SearchTarget): Promise<IndexReader | Response> {
+  if (target.resolvedIndex !== undefined) {
+    try {
+      return await openIndexReader(storage, repoPath, target.resolvedIndex);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (BLOB_REFUSAL.test(message)) return pageError('dataset_not_indexed', message);
+      return corruptRefusal(err, 'dataset_not_canonical');
+    }
+  }
   return openForRead(storage, repoPath, target.hash, target.size);
 }

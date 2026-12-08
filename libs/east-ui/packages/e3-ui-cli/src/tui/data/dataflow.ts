@@ -17,6 +17,7 @@
 
 import type { DataflowOptions } from '@elaraai/e3-api-client';
 import { apiCode, describeError } from '../api.js';
+import { isExecutionLive } from '../model/execution.js';
 import type { Controller } from '../controller.js';
 import type { Glyphs } from '../render/glyphs.js';
 import { timeAgo } from '../render/text.js';
@@ -38,8 +39,7 @@ export interface LockHolder {
  * @returns `true` while live
  */
 export function isRunLive(state: TuiState, ws: string): boolean {
-    const execution = state.data.execution[ws];
-    return execution !== undefined && (execution.state?.status.type === 'running' || execution.settling || execution.stopping);
+    return isExecutionLive(state.data.execution[ws]);
 }
 
 /**

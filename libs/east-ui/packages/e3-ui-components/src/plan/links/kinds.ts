@@ -249,7 +249,11 @@ export function editableLinkKinds(kinds: readonly PlanLinkKindValue[]): readonly
  */
 export function linkKindRecords(kinds: readonly PlanLinkKindValue[]): ScheduleEditingRecord[] {
     return editableLinkKinds(kinds).flatMap((kind) => (kind.editing.type === "some"
-        ? [{ key: kind.key, name: kind.name, editing: kind.editing.value, entries: kind.entries, newKey: kind.newKey, rowKey: kind.rowKey, fields: kind.fields }]
+        ? [{
+            key: kind.key, name: kind.name, editing: kind.editing.value, entries: kind.entries, newKey: kind.newKey,
+            rowKey: kind.rowKey, ready: kind.ready, locked: kind.locked, externalSources: kind.externalSources,
+            solutionSource: kind.solutionSource, fields: kind.fields,
+        }]
         : []));
 }
 
@@ -289,7 +293,7 @@ export function linkFollowing(kinds: readonly PlanLinkKindValue[], read: PlanLin
                 const from = under(roles.from);
                 const to = under(roles.to);
                 if (from === undefined && to === undefined) continue;
-                if (!edits) {
+                if (!edits || roles.locked.type === "some") {
                     const named = from === undefined ? roles.to : roles.from;
                     return { refused: kind.name, kind: named.kind, id: named.key };
                 }

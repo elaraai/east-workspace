@@ -87,6 +87,11 @@ export interface ProcessExportDeps {
    */
   lock?: LockHandle;
   /**
+   * The shared tasks lock (`TASKS_LOCK`), when the caller holds it ahead of
+   * `lock` under the global L1 -> L2 lock hierarchy.
+   */
+  tasksLock?: LockHandle;
+  /**
    * Aborted when the caller stops this call to run the job again, as compute
    * with a time limit does before a large export has finished. The export
    * stops once the entry it is writing is written, and the call throws an
@@ -174,7 +179,7 @@ export async function handleProcessExportWith(
   input: { id: string; resume?: PackageZipCheckpoint },
   zip: ExportZip,
 ): Promise<void> {
-  const { exportStore, lock, signal } = deps;
+  const { exportStore, lock, tasksLock, signal } = deps;
   const { id, resume } = input;
 
   const record = await exportStore.get(id);
@@ -187,7 +192,7 @@ export async function handleProcessExportWith(
 
   try {
     const result = record.workspace.type === 'some'
-      ? await zip.workspace(record.workspace.value, record.name, record.version, { onProgress, lock, signal, resume })
+      ? await zip.workspace(record.workspace.value, record.name, record.version, { onProgress, lock, tasksLock, signal, resume })
       : await zip.package(record.name, record.version, { onProgress, signal, resume });
     await onProgress.flush();
     await exportStore.updateStatus(id, variant('completed', {
@@ -347,6 +352,11 @@ export interface ProcessDeployDeps {
    */
   lock?: LockHandle;
   /**
+   * The shared tasks lock (`TASKS_LOCK`), when the caller holds it ahead of
+   * `lock` under the global L1 -> L2 lock hierarchy.
+   */
+  tasksLock?: LockHandle;
+  /**
    * Aborted when the caller stops this call to run the job again, as compute
    * with a time limit does before a long deploy has finished. A deploy that
    * throws once it has aborted leaves the job `processing` rather than
@@ -391,7 +401,7 @@ export async function handleProcessDeploy(
   deps: ProcessDeployDeps,
   input: ProcessDeployInput,
 ): Promise<void> {
-  const { storage, deployStore, runner, lock, signal } = deps;
+  const { storage, deployStore, runner, lock, tasksLock, signal } = deps;
   const { id, repo } = input;
 
   const record = await deployStore.get(id);
@@ -412,6 +422,7 @@ export async function handleProcessDeploy(
       sourceWarning: (message) => { warnings.push(message); },
       ...(runner !== undefined && { runner }),
       ...(lock !== undefined && { lock }),
+      ...(tasksLock !== undefined && { tasksLock }),
       onRecordPlan: (plan) => { records.push(plan); },
       onRecordIndex: (plan) => { indexes.push(plan); },
       onInputPlan: (plan) => { inputs.push(plan); },
@@ -626,10 +637,10 @@ export async function handleProcessSplitCall(
   let writes: Promise<void> = Promise.resolve();
   try {
     if (record.explain) {
-      const status = await withRunningWork(storage, repo, async () => {
+      const status = await withRunningWork(storage, repo, async (tasksLock) => {
         const unheld = await splitCallReference(storage, repo, call);
         return unheld === null
-          ? variant('planned', await splitCallExplain(storage, repo, call, { signal: jobSignal }))
+          ? variant('planned', await splitCallExplain(storage, repo, call, { signal: jobSignal, tasksLock }))
           : variant('completed', unheld);
       });
       await splitCallStore.updateStatus(id, status);

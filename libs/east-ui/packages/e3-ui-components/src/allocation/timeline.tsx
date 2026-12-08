@@ -146,6 +146,8 @@ export interface TimelineProps {
      * and the links the runs added or changed, with the kilns they land on.
      */
     optimised?: AllocationOptimised | undefined;
+    /** Whether a bin row is locked (composite external source or `locked` rule): reason string, or `undefined`. */
+    binLocked?: ((id: string) => string | undefined) | undefined;
     /**
      * Whether a run's highlight is on (#1409): the ghosts show, the lane heads the run changed flash, the runs' links
      * draw outlined in the Elara tone over the focus's family, and the loads they land on glow with the cards.
@@ -633,16 +635,18 @@ function TimelineLinks({ props, family, ids, cards, rows, view, words, onLit, un
     const was = moved === undefined ? undefined : ids.get(moved.bin)?.get(moved.resource);
     // The selected link is drawn a px heavier, in the ink, at rest only: during a drag its caption keeps its outline alone.
     const ribbons = layoutLinks(links, cards, rows, view, link => words(link).quantity, atRest ? selected : undefined);
-    const scope: GripScope = { drag, styles, words, select: link => props.selectLink({ bin: link.bin, resource: link.resource }) };
+    const scope: GripScope = { drag, styles, words, select: link => props.selectLink({ bin: link.bin, resource: link.resource }), binLocked: props.binLocked };
     if (ribbons.length === 0) return null;
     const isSelected = (ribbon: LinkRibbon) => selected === ribbon.id;
+    const selectedLink = selected === undefined ? undefined : links.find(l => l.id === selected);
+    const selectedLocked = selectedLink !== undefined && props.binLocked?.(selectedLink.bin) !== undefined;
     return <GripContext.Provider value={scope}>
         <Box css={styles.links} data-allocation-links="" data-under={under ? "" : undefined} style={{ height: view.height }}>
             <LinksLayer ribbons={ribbons} width={view.channelRight} height={view.height} halo={false} lights={atRest}
                 onLit={id => onLit(id === null ? undefined : links.find(link => link.id === id))}
                 clip={{ left: view.gridLeft + HOUR_W, width: Math.max(0, view.channelRight - view.gridLeft - HOUR_W) }}
                 selected={selected} preview={was === undefined ? undefined : { was, line: undefined }}
-                onUnlink={atRest && props.editable ? id => { const link = links.find(l => l.id === id); if (link !== undefined) props.unlink(link.bin, link.resource); } : undefined}
+                onUnlink={atRest && props.editable && !selectedLocked ? id => { const link = links.find(l => l.id === id); if (link !== undefined && props.binLocked?.(link.bin) === undefined) props.unlink(link.bin, link.resource); } : undefined}
                 unlinkLabel={ribbon => `Unlink ${words(linkOf(ribbon)).code} · Delete`}
                 grip={drag.enabled ? LinkGrip : undefined}
                 hit={ribbon => {
@@ -651,9 +655,9 @@ function TimelineLinks({ props, family, ids, cards, rows, view, words, onLit, un
                         children: <title>{`Link of ${name} · click to select`}</title>, onClick: () => props.selectLink({ bin: link.bin, resource: link.resource }) };
                 }}
                 caption={ribbon => {
-                    const link = linkOf(ribbon), name = words(link).name, chosen = isSelected(ribbon);
+                    const link = linkOf(ribbon), name = words(link).name, chosen = isSelected(ribbon), lockReason = props.binLocked?.(link.bin);
                     return { role: "button", "aria-label": `${chosen ? "Selected link" : "Link"} of ${name}`, "data-allocation-caption": `${link.bin}|${link.resource}`,
-                        title: !props.editable ? `Link of ${name}` : chosen ? "Selected · × or Delete removes the link" : `Click to select the link, then Delete · drag onto ${a(nouns.resource)} row to move it`,
+                        title: lockReason !== undefined ? lockReason : !props.editable ? `Link of ${name}` : chosen ? "Selected · × or Delete removes the link" : `Click to select the link, then Delete · drag onto ${a(nouns.resource)} row to move it`,
                         onClick: () => props.selectLink({ bin: link.bin, resource: link.resource }) };
                 }} />
         </Box>
@@ -666,6 +670,7 @@ interface GripScope {
     styles: AllocationStyles;
     words: (link: FamilyLink) => LinkWords;
     select: (link: FamilyLink) => void;
+    binLocked?: ((id: string) => string | undefined) | undefined;
 }
 const GripContext = createContext<GripScope | null>(null);
 
@@ -682,7 +687,7 @@ function LinkGrip({ ribbon, part, render }: LinkGripProps) {
     const scope = useContext(GripContext);
     const link = linkOf(ribbon);
     const { bin, resource } = link;
-    const enabled = scope?.drag.enabled === true, surface = scope?.drag.surface ?? "";
+    const enabled = scope?.drag.enabled === true && scope.binLocked?.(bin) === undefined, surface = scope?.drag.surface ?? "";
     const at = useMemo(() => enabled ? gripCoord(surface, { kind: "link", bin, resource }) : null, [enabled, surface, bin, resource]);
     const label = scope === null ? "" : scope.words(link).ghost;
     const styles = scope?.styles;
@@ -777,10 +782,12 @@ function Card(args: CardProps) {
     const code = bin.arrival.type === "none" ? undefined : arrival?.label ?? bin.arrival.value;
     const nouns = useNouns();
     const label = useMemo(() => code === undefined ? nouns.reserved : `${code} · ${words.quantity(bin.quantity, context.unit)}`, [code, nouns.reserved, words, bin.quantity, context.unit]);
+    const binLock = props.binLocked?.(id);
+    const canDrag = drag.enabled && binLock === undefined;
     // The card body drags the bin between lane hours (A24); its connector drags what it carries onto a resource (A21).
     const ghost = useMemo(() => <MoveGhost styles={styles} label={label} />, [styles, label]);
-    const bodyAt = useMemo(() => drag.enabled ? gripCoord(drag.surface, { kind: "body", bin: id }) : null, [drag.enabled, drag.surface, id]);
-    const portAt = useMemo(() => drag.enabled ? gripCoord(drag.surface, { kind: "port", bin: id }) : null, [drag.enabled, drag.surface, id]);
+    const bodyAt = useMemo(() => canDrag ? gripCoord(drag.surface, { kind: "body", bin: id }) : null, [canDrag, drag.surface, id]);
+    const portAt = useMemo(() => canDrag ? gripCoord(drag.surface, { kind: "port", bin: id }) : null, [canDrag, drag.surface, id]);
     const body = useDragEventChip(bodyAt, ghost, false, label);
     const port = useDragEventChip(portAt, ghost, false, label);
     // A card is its lane hour's drop target too, and a reservation's a bin fills (A38).
@@ -822,7 +829,8 @@ const CardBody = memo(function CardBody({ card, props, lines, flags, lit, refuse
     // What its parts leave unallocated (A70): after where it is, in warn-text, cut with the line where the card cuts it; the tooltip says it whole.
     const remainder = reserved ? 0 : remainderOf(bin);
     const left = resource !== undefined && compareFloat(remainder, 0) > 0 ? `${words.quantity(remainder, context.unit)} unallocated` : undefined;
-    const moves = props.editable ? ` · drag to another ${one(nouns.lane)} hour to move it` : "";
+    const binLock = props.binLocked?.(id);
+    const moves = props.editable && binLock === undefined ? ` · drag to another ${one(nouns.lane)} hour to move it` : binLock !== undefined ? ` · ${binLock}` : "";
     const tip = reserved
         ? `${nouns.reserved} · ${at}${resource === undefined ? "" : ` on ${resource.label}`} · no ${one(nouns.arrival)} yet${moves}`
         : `${code}${arrival?.meta.type === "some" ? ` · ${arrival.meta.value}` : ""} · ${qty} · ${at}${resource === undefined ? " · not linked" : ` on ${to}`}${left === undefined ? "" : ` · ${left}`}${moves}`;
@@ -844,6 +852,7 @@ const CardBody = memo(function CardBody({ card, props, lines, flags, lit, refuse
         : `${nouns.groups.allocated} to ${to} · drag the connector onto ${a(nouns.resource)} to move it · click to choose another`;
     return <Box {...body} ref={attach} css={styles.card} role="button" tabIndex={0} title={op === undefined ? tip : `${op.provenance} · ${tip}`} aria-label={tip} aria-pressed={selected}
         data-scope="allocation" data-allocation-card={id} data-resources={parts.map(p => p.key).join(" ")} data-reserved={reserved ? "" : undefined}
+        data-locked={binLock !== undefined ? "" : undefined}
         data-draft={draft ? "" : undefined} data-conflict={props.conflicted?.(id) === true ? "" : undefined} data-bounds={props.bounded?.(id) === true ? "" : undefined}
         data-selected={selected ? "" : undefined} data-dim={dim ? "" : undefined} data-link-lit={lit ? "" : undefined}
         data-refuses={refuses ? "" : undefined} data-op={op?.op} data-fill={op === undefined ? undefined : "own"}
@@ -863,7 +872,7 @@ const CardBody = memo(function CardBody({ card, props, lines, flags, lit, refuse
             </Box>
             {marks}
         </Box>
-        {props.editable && <chakra.button type="button" {...port} css={styles.connector} aria-label={connector} title={connector} data-allocation-connector={id}
+        {props.editable && binLock === undefined && <chakra.button type="button" {...port} css={styles.connector} aria-label={connector} title={connector} data-allocation-connector={id}
             onPointerDown={event => { event.stopPropagation(); drag.arm({ kind: "port", bin: id }); port?.onPointerDown?.(event); }}
             onKeyDown={event => { event.stopPropagation(); if (event.key === " ") { drag.arm({ kind: "port", bin: id }); port?.onKeyDown?.(event); } }}
             onClick={event => { event.stopPropagation(); props.choose(id); }}>

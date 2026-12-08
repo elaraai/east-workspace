@@ -68,4 +68,6 @@ export const SheetEditingType = StructType({
     project: FunctionType([BlobType, StringType], BlobType),
     underKey: OptionType(FunctionType([BlobType, BlobType, StringType], SheetSeedType)),
     rowKey: OptionType(FunctionType([BlobType], StringType)),
+    externalSources: ArrayType(StringType),
+    solutionSource: OptionType(StringType),
 });

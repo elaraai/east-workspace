@@ -619,7 +619,7 @@ describe('the typed task object', () => {
 
     const shoutObject = tasks.get('shout')!;
     assert.strictEqual(shoutObject.kind, TASK_OBJECT_KIND);
-    assert.deepStrictEqual(shoutObject.inputs, [{ path: greeting.path, index: none, partition: none }]);
+    assert.deepStrictEqual(shoutObject.inputs, [{ path: greeting.path, index: none, source: none, partition: none }]);
     assert.deepStrictEqual(shoutObject.output, { path: shout.output.path, kind: variant('value', null) });
     assert.deepStrictEqual(shoutObject.role, variant('data', null));
     assert.deepStrictEqual(shoutObject.runner, variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }));
@@ -647,13 +647,13 @@ describe('the typed task object', () => {
     const { pkg, tasks, object } = await exported('index-inputs-pkg', watchedJobs, jobsOn);
 
     assert.deepStrictEqual(tasks.get('watched_jobs')!.inputs, [
-      { path: jobs.path, index: some('jobs_by_press'), partition: none },
-      { path: jobs.path, index: none, partition: none },
-      { path: watched.path, index: none, partition: none },
+      { path: jobs.path, index: some('jobs_by_press'), source: none, partition: none },
+      { path: jobs.path, index: none, source: none, partition: none },
+      { path: watched.path, index: none, source: none, partition: none },
     ]);
     assert.deepStrictEqual(decodeFunctionObject(object(pkg.functions.get('jobs_on')!)).inputs, [
-      { path: jobs.path, index: none },
-      { path: jobs.path, index: some('jobs_by_press') },
+      { path: jobs.path, index: none, source: none },
+      { path: jobs.path, index: some('jobs_by_press'), source: none },
     ]);
   });
 
@@ -684,8 +684,8 @@ describe('the typed task object', () => {
 
     const totalsObject = tasks.get('totals')!;
     assert.deepStrictEqual(totalsObject.inputs, [
-      { path: sales.path, index: none, partition: some(variant('cut', { by: ['sku'] })) },
-      { path: rates.path, index: none, partition: none },
+      { path: sales.path, index: none, source: none, partition: some(variant('cut', { by: ['sku'] })) },
+      { path: rates.path, index: none, source: none, partition: none },
     ]);
     const kind = totalsObject.output.kind;
     assert.strictEqual(kind.type, 'dict');
@@ -707,8 +707,8 @@ describe('the typed task object', () => {
 
     const trialsObject = tasks.get('trials')!;
     assert.deepStrictEqual(trialsObject.inputs, [
-      { path: seeds.path, index: none, partition: some(variant('each', null)) },
-      { path: scale.path, index: none, partition: none },
+      { path: seeds.path, index: none, source: none, partition: some(variant('each', null)) },
+      { path: scale.path, index: none, source: none, partition: none },
     ]);
   });
 

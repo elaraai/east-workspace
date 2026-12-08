@@ -461,6 +461,23 @@ async function keepOf(storage: StorageBackend, repo: string, workspace: string, 
       if (!inWindow(used.executionId, cutoff)) attempts.add(`${used.taskHash}/${used.inputsHash}/${used.executionId}`);
     }
   });
+  // Unexpired manual composite-record loads retain their execution record and
+  // logs for the load's full retention window (even when `keepDays` is shorter).
+  let loadBefore: string | undefined;
+  for (;;) {
+    const page = await storage.loads.list(repo, workspace, {
+      limit: 200,
+      ...(loadBefore !== undefined ? { before: loadBefore } : {}),
+    });
+    for (const load of page.loads) {
+      if (load.execution.type === 'some' && load.execution.value.executionId !== '') {
+        const ref = load.execution.value;
+        attempts.add(`${ref.taskHash}/${ref.inputsHash}/${ref.executionId}`);
+      }
+    }
+    if (page.next === undefined) break;
+    loadBefore = page.next;
+  }
 
   const identities: string[] = [];
   if (state !== null) {
@@ -472,9 +489,12 @@ async function keepOf(storage: StorageBackend, repo: string, workspace: string, 
     }
     const resolved: (string | null)[][] = new Array<(string | null)[]>(graph.tasks.length);
     await eachAtMost(graph.tasks.map((_, i) => i), width, async (i) => {
-      resolved[i] = await dataflowResolveInputHashes(storage, repo, workspace, graph.tasks[i]!);
+      const task = graph.tasks[i]!;
+      if (task.load.type === 'some') return;
+      resolved[i] = await dataflowResolveInputHashes(storage, repo, workspace, task);
     });
     graph.tasks.forEach((task, i) => {
+      if (task.load.type === 'some') return;
       const inputs = resolved[i]!;
       const assigned = inputs.filter((hash): hash is string => hash !== null);
       if (assigned.length === inputs.length) identities.push(`${task.hash}/${inputsHash(assigned)}`);

@@ -12,9 +12,12 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { BooleanType, DateTimeType, DictType, IntegerType, NullType, OptionType, StringType, StructType, ArrayType, EastTypeType, VariantType, dictPatchOpsType, encodeBeast2For, isTypeEqual, isTypeValueEqual, none, some, toEastTypeValue, variant, type EastType } from '@elaraai/east';
+import { BooleanType, DateTimeType, DictType, IntegerType, NullType, OptionType, RecursiveType, StringType, StructType, ArrayType, EastTypeType, VariantType, dictPatchOpsType, encodeBeast2For, isTypeEqual, isTypeValueEqual, none, some, toEastTypeValue, variant, type EastType } from '@elaraai/east';
 import { RunnerType } from './runner.js';
 import {
+  COMPOSITE_RECORD_STATE_KIND,
+  CompositeRecordStateType,
+  DELTA_EXTERNAL,
   MigrationObjectType,
   MutationObjectType,
   RecordCommitType,
@@ -28,13 +31,17 @@ import {
   decodeRecordIndexObject,
   decodeRecordObject,
   indexCollectionType,
+  isCompositeRecordStateType,
+  isRecordStateType,
   mutationDeltaType,
+  type CompositeRecordState,
   type MigrationObject,
   type MutationObject,
   type RecordCommit,
   type RecordIndexObject,
   type RecordObject,
 } from './record.js';
+import { checkPureDataType, containsNever, isValidCollectionKeyType } from './pure-type.js';
 
 describe('decodeRecordCommit', () => {
   const commit: RecordCommit = {
@@ -209,6 +216,15 @@ describe('mutationDeltaType', () => {
     assert.ok(isTypeEqual(caseOf(delta, 'key', 'jobs_by_press_month'), StructType({ ik, k: NullType })));
     assert.ok(isTypeEqual(caseOf(delta, 'value', 'jobs_by_press_week'), dictPatchOpsType(IntegerType)));
   });
+
+  it('carries $external when externalRefusal is enabled for composite records', () => {
+    const delta = mutationDeltaType(
+      [{ name: 'primary', keyType: StringType, collectionType: DictType(StringType, IntegerType) }],
+      { externalRefusal: true },
+    );
+    assert.ok(isTypeEqual(caseOf(delta, 'key', DELTA_EXTERNAL), StringType));
+    assert.ok(isTypeEqual(caseOf(delta, 'value', DELTA_EXTERNAL), NullType));
+  });
 });
 
 describe('decodeMigrationObject', () => {
@@ -266,28 +282,136 @@ describe('decodeRecordObject', () => {
     mutations: new Map([['place', 'a'.repeat(64)]]),
     indexes: new Map([['by_status', 'b'.repeat(64)]]),
     migrations: [{ name: 'add_shift', migration: 'c'.repeat(64) }, { name: 'widen_row', migration: 'd'.repeat(64) }],
+    sources: new Map(),
   };
 
   /** A decoded record object with its dicts as entry lists: a decoded Dict is
    *  a SortedMap, which is the same mapping and not the same container. */
   const read = (bytes: Uint8Array) => {
     const decoded = decodeRecordObject(bytes);
-    return { path: decoded.path, mutations: [...decoded.mutations], indexes: [...decoded.indexes], migrations: decoded.migrations };
+    return {
+      path: decoded.path,
+      mutations: [...decoded.mutations],
+      indexes: [...decoded.indexes],
+      migrations: decoded.migrations,
+      sources: [...decoded.sources],
+    };
   };
 
   it('round-trips a current record object, its migrations in their order', () => {
     assert.deepEqual(read(encodeBeast2For(RecordObjectType)(record)),
-      { path: record.path, mutations: [...record.mutations], indexes: [...record.indexes], migrations: record.migrations });
+      { path: record.path, mutations: [...record.mutations], indexes: [...record.indexes], migrations: record.migrations, sources: [] });
+  });
+
+  it('round-trips a composite record object with mutation and load sources', () => {
+    const composite: RecordObject = {
+      ...record,
+      sources: new Map([
+        ['erp', {
+          keyType: toEastTypeValue(StringType),
+          kind: variant('load', {
+            deliveryType: toEastTypeValue(DictType(StringType, IntegerType)),
+            feed: some([variant('field', 'tasks'), variant('field', 'erp'), variant('field', 'output')]),
+            bodyIr: 'e'.repeat(64),
+            primaryIr: 'f'.repeat(64),
+            deltaIr: '1'.repeat(64),
+            partition: some({ by: [] }),
+            runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
+          }),
+        }],
+        ['own', { keyType: toEastTypeValue(StringType), kind: variant('mutations', null) }],
+      ]),
+    };
+    const decoded = decodeRecordObject(encodeBeast2For(RecordObjectType)(composite));
+    assert.equal(decoded.sources.size, 2);
+    assert.equal(decoded.sources.get('own')?.kind.type, 'mutations');
+    const erp = decoded.sources.get('erp');
+    assert.equal(erp?.kind.type, 'load');
+    assert.ok(isTypeValueEqual(erp!.keyType, toEastTypeValue(StringType)));
+  });
+
+  it('refuses a record object an older SDK exported before sources, naming the fix', () => {
+    const PreSourcesRecordType = StructType({
+      path: StringType,
+      mutations: DictType(StringType, StringType),
+      indexes: DictType(StringType, StringType),
+      migrations: ArrayType(StructType({ name: StringType, migration: StringType })),
+    });
+    const { sources: _sources, ...older } = record;
+    assert.throws(
+      () => decodeRecordObject(encodeBeast2For(PreSourcesRecordType)(older)),
+      /^Error: the record object does not decode: the package was exported by an older e3 SDK — re-export it with the current one \(/,
+    );
   });
 
   it('refuses a record object an older SDK exported before migrations, naming the fix', () => {
     const IndexesEraRecordType = StructType({
       path: StringType, mutations: DictType(StringType, StringType), indexes: DictType(StringType, StringType),
     });
-    const { migrations: _migrations, ...older } = record;
+    const { migrations: _migrations, sources: _sources, ...older } = record;
     assert.throws(
       () => decodeRecordObject(encodeBeast2For(IndexesEraRecordType)(older)),
       /^Error: the record object does not decode: the package was exported by an older e3 SDK — re-export it with the current one \(/,
     );
+  });
+});
+
+describe('CompositeRecordStateType', () => {
+  it('recognizes $composite_record distinctly from $record', () => {
+    const state: CompositeRecordState = {
+      kind: COMPOSITE_RECORD_STATE_KIND,
+      primary: 'a'.repeat(64),
+      sources: new Map([['erp', 'b'.repeat(64)], ['own', 'c'.repeat(64)]]),
+      indexes: new Map([['by_customer', { index: 'd'.repeat(64), sources: new Map([['erp', 'e'.repeat(64)], ['own', 'f'.repeat(64)]]), merged: none }]]),
+    };
+    const tv = toEastTypeValue(CompositeRecordStateType);
+    assert.equal(isCompositeRecordStateType(tv, state), true);
+    assert.equal(isRecordStateType(tv, state), false);
+    assert.equal(isCompositeRecordStateType(tv, { ...state, kind: '$record' }), false);
+  });
+  it('rejects spoofed structs that share field names with $record or $composite_record but hold wrong field types', () => {
+    const FakeCompositeType = StructType({
+      kind: StringType,
+      primary: StringType,
+      sources: IntegerType,
+      indexes: IntegerType,
+    });
+    const FakePlainType = StructType({
+      kind: StringType,
+      primary: StringType,
+      indexes: IntegerType,
+    });
+    assert.equal(isCompositeRecordStateType(toEastTypeValue(FakeCompositeType)), false);
+    assert.equal(isRecordStateType(toEastTypeValue(FakePlainType)), false);
+  });
+});
+
+describe('pure-type validators', () => {
+  it('accepts pure data and rejects Function/Ref/Never/empty Variant/mutable keys', () => {
+    assert.equal(checkPureDataType(StructType({ id: StringType, n: IntegerType })), null);
+    assert.equal(isValidCollectionKeyType(StringType), true);
+    assert.equal(isValidCollectionKeyType(ArrayType(StringType)), false);
+    assert.equal(containsNever(VariantType({ a: StringType })), false);
+    assert.notEqual(checkPureDataType(VariantType({})), null);
+  });
+
+  it('re-checks recursive types containing mutable Arrays when referenced inside Dict/Set keys', () => {
+    // Valid as a plain value, invalid as a Dict or Set key: construct the wire EastTypeValue
+    // directly (bypassing TS DictType/SetType runtime guards) so checkPureDataType must re-walk under requireImmutable=true.
+    const MutableTree = RecursiveType((self) => StructType({
+      name: StringType,
+      children: ArrayType(self),
+    }));
+    const mutableTreeTv = toEastTypeValue(MutableTree);
+    const badDictTv = variant('Dict', { key: mutableTreeTv, value: toEastTypeValue(IntegerType) });
+    const badSetTv = variant('Set', mutableTreeTv);
+    const bothValueAndKeyTv = variant('Struct', [
+      { name: 'val', type: mutableTreeTv },
+      { name: 'badDict', type: badDictTv },
+    ]);
+    assert.equal(checkPureDataType(mutableTreeTv), null);
+    assert.equal(isValidCollectionKeyType(mutableTreeTv), false);
+    assert.notEqual(checkPureDataType(bothValueAndKeyTv), null);
+    assert.notEqual(checkPureDataType(badSetTv), null);
   });
 });

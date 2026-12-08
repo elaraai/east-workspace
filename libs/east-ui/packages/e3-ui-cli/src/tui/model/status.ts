@@ -14,6 +14,7 @@
  * @packageDocumentation
  */
 
+import { StringType, equalFor } from '@elaraai/east';
 import type {
     DataflowBudget, DataflowExecutionState, ExecutionHistoryStatus, ExecutionStatus, IntakeFile, RecordDeployState, TaskStatus, DataflowEvent,
     SplitProgress, StageUnit, UnitWait,
@@ -23,6 +24,8 @@ import type { Glyphs } from '../render/glyphs.js';
 import type { Tone } from '../render/theme.js';
 import { formatDuration, formatSize } from '../render/text.js';
 import type { ConnectionState } from '../state/poll.js';
+
+const sameString = equalFor(StringType);
 
 /** A status cell: its glyph, its tone, the word and an inline detail. */
 export interface StatusCell {
@@ -329,7 +332,7 @@ export function placementWord(entry: RackPlacementTask): string {
  */
 export function rackWaitCell(queued: RackQueued, g: Glyphs, racks: RackPlacementRecord['racks'] = []): StatusCell {
     const needs = `needs ${counted(Number(queued.cores), 'core')}${queued.gpu ? ', a GPU' : ''} and ${formatSize(Number(queued.memory))}`;
-    const now = racks.find(rack => rack.label === queued.rack)?.resources;
+    const now = racks.find(rack => sameString(rack.label, queued.rack))?.resources;
     const has = now !== undefined && now.type === 'some' ? now.value.free : queued.free.type === 'some' ? queued.free.value : null;
     const free = has === null ? 'no free slot'
         : `${counted(Number(has.cores), 'core')}${queued.gpu ? `, ${counted(Number(has.gpus), 'GPU')}` : ''} and ${formatSize(Number(has.memoryBytes))} free`;

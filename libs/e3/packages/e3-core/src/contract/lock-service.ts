@@ -124,6 +124,53 @@ export function lockServiceTests(setup: BackendSetup): void {
       await taken.release();
     });
 
+    it('rejects with signal.reason (or AbortError) when options.signal is already aborted or aborts mid-wait, without ever taking the lock', async (t) => {
+      const { storage, repo } = await setup(t);
+
+      // Already-aborted signal rejects even when the lock is free (both wait: false and wait: true)
+      const preDefault = new AbortController();
+      preDefault.abort();
+      await assert.rejects(
+        storage.locks.acquire(repo, 'free-resource', variant('deployment', null), { signal: preDefault.signal }),
+        { name: 'AbortError' },
+      );
+      await assert.rejects(
+        storage.locks.acquire(repo, 'free-resource', variant('deployment', null), { wait: true, timeout: 10_000, signal: preDefault.signal }),
+        { name: 'AbortError' },
+      );
+      assert.equal(await storage.locks.getState(repo, 'free-resource'), null, 'aborted acquire never took the free lock');
+
+      // Custom abort reason is preserved verbatim
+      const customReason = new Error('custom lock abort');
+      const preCustom = new AbortController();
+      preCustom.abort(customReason);
+      await assert.rejects(
+        storage.locks.acquire(repo, 'free-resource', variant('deployment', null), { signal: preCustom.signal }),
+        (err: unknown) => err === customReason,
+      );
+
+      // Abort mid-wait wakes promptly and never acquires the lock on later release
+      const held = await storage.locks.acquire(repo, 'busy-resource', variant('deployment', null));
+      assert.ok(held !== null);
+      const midWait = new AbortController();
+      const started = Date.now();
+      const waiting = storage.locks.acquire(repo, 'busy-resource', variant('deployment', null), {
+        wait: true,
+        timeout: 10_000,
+        signal: midWait.signal,
+      });
+      setTimeout(() => { midWait.abort(customReason); }, 60);
+      await assert.rejects(waiting, (err: unknown) => err === customReason);
+      assert.ok(Date.now() - started < 2_000, 'aborted waiter woke promptly without waiting for timeout');
+
+      // Releasing the holder leaves the resource free (aborted waiter was cleanly dequeued)
+      await held.release();
+      assert.equal(await storage.locks.getState(repo, 'busy-resource'), null);
+      const next = await storage.locks.acquire(repo, 'busy-resource', variant('deployment', null));
+      assert.ok(next !== null, 'a subsequent caller can take the lock cleanly');
+      await next.release();
+    });
+
     it("reads a workspace's lock by a workspace's name: a lock's resource no workspace can have is refused, even while it is held", async (t) => {
       const { storage, repo } = await setup(t);
       // What a run of main's dataflow holds

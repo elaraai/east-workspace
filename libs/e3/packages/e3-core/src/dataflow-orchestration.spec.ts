@@ -42,7 +42,7 @@ import { MockTaskRunner } from './execution/MockTaskRunner.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { Budget } from './execution/budget.js';
 import { inputsHash } from './executions.js';
-import type { StorageBackend, LockHandle, LockOperation } from './storage/interfaces.js';
+import type { StorageBackend, LockAcquireOptions, LockHandle, LockOperation } from './storage/interfaces.js';
 import type { TaskExecuteOptions, TaskRunner, UnitRequeue } from './execution/interfaces.js';
 
 describe('dataflow orchestration with MockTaskRunner', () => {
@@ -113,7 +113,7 @@ describe('dataflow orchestration with MockTaskRunner', () => {
         kind: TASK_OBJECT_KIND,
         body: variant('command', { commandIr: commandIrHash }),
         runner: variant('custom', { command: [] }),
-        inputs: t.inputs.map((path) => ({ path, index: none, partition: none })),
+        inputs: t.inputs.map((path) => ({ path, index: none, source: none, partition: none })),
         output: { path: t.output, kind: variant('value', null) },
         role: variant('data', null),
         environment: none,
@@ -1177,9 +1177,17 @@ describe('dataflow orchestration with MockTaskRunner', () => {
       const rightHash = taskHashes.get('right')!;
       const mergeHash = taskHashes.get('merge')!;
 
+      let rightStarted!: () => void;
+      const rightRunning = new Promise<void>((r) => { rightStarted = r; });
       let mergeRan = false;
-      mockRunner.setResult(leftHash, { state: 'failed', cached: false, exitCode: 1 });
-      mockRunner.setResult(rightHash, { state: 'success', cached: false, outputHash: 'right-v1' });
+      mockRunner.setResult(leftHash, async () => {
+        await rightRunning;
+        return { state: 'failed' as const, cached: false, exitCode: 1 };
+      });
+      mockRunner.setResult(rightHash, async () => {
+        rightStarted();
+        return { state: 'success' as const, cached: false, outputHash: 'right-v1' };
+      });
       mockRunner.setResult(mergeHash, async () => {
         mergeRan = true;
         return { state: 'success' as const, cached: false, outputHash: 'merge-v1' };
@@ -2600,7 +2608,7 @@ describe('dataflow orchestration with MockTaskRunner', () => {
       const realAcquire = storage.locks.acquire.bind(storage.locks);
       storage.locks.acquire = async (
         repo: string, resource: string, op: LockOperation,
-        opts?: { wait?: boolean; timeout?: number; mode?: 'shared' | 'exclusive' },
+        opts?: LockAcquireOptions,
       ): Promise<LockHandle | null> => {
         const handle = await realAcquire(repo, resource, op, opts);
         if (handle && resource === 'test-ws') {
@@ -2840,6 +2848,398 @@ describe('dataflow orchestration with MockTaskRunner', () => {
       for (const hash of taskHashes.values()) {
         assert.ok(calls.some(c => c.taskHash === hash));
       }
+    });
+  });
+
+  describe('forward-only dataflow, alignBarrier, wake finalize retry, and post-yield guard', () => {
+    it('resolves a diamond forward from cache without backwards compute when the lagging branch has a valid cached execution at the new root', async () => {
+      const structure = writableStrings(['input', 'left_out', 'right_out', 'merge_out']);
+      const path = (name: string): TreePath => [variant('field', name)];
+      const taskHashes = await createPackageWithTasks(
+        testRepo,
+        [
+          { name: 'left', command: ['echo'], inputs: [path('input')], output: path('left_out') },
+          { name: 'right', command: ['echo'], inputs: [path('input')], output: path('right_out') },
+          { name: 'merge', command: ['echo'], inputs: [path('left_out'), path('right_out')], output: path('merge_out') },
+        ],
+        structure,
+      );
+      await workspaceDeploy(storage, testRepo, 'test-ws', 'test', '1.0.0');
+      const v1Hash = await datasetWrite(storage, testRepo, 'v1', StringType);
+      const v2Hash = await datasetWrite(storage, testRepo, 'v2', StringType);
+      const leftV2Hash = await datasetWrite(storage, testRepo, 'left-v2-val', StringType);
+      const rightV1Hash = await datasetWrite(storage, testRepo, 'right-v1-val', StringType);
+      const rightV2CachedHash = await datasetWrite(storage, testRepo, 'right-v2-cached-val', StringType);
+
+      // Workspace holds input=v2, left=v2, right=v1 (lagging!), and execution cache
+      // holds a valid latest success for right@v2.
+      await storage.datasets.write(testRepo, 'test-ws', 'input', variant('value', { hash: v2Hash, versions: new Map() }));
+      await storage.datasets.write(testRepo, 'test-ws', 'left_out', variant('value', { hash: leftV2Hash, versions: new Map([['.input', v2Hash]]) }));
+      await storage.datasets.write(testRepo, 'test-ws', 'right_out', variant('value', { hash: rightV1Hash, versions: new Map([['.input', v1Hash]]) }));
+      const cachedRightId = '01900000-0000-7000-8000-000000000101';
+      await storage.refs.executionWrite(testRepo, taskHashes.get('right')!, inputsHash([v2Hash]), cachedRightId, variant('success', {
+        executionId: cachedRightId,
+        inputHashes: [v2Hash],
+        outputHash: rightV2CachedHash,
+        startedAt: new Date(1000),
+        completedAt: new Date(1001),
+        peakBytes: none,
+        plan: none,
+        unit: false,
+      }));
+
+      // Seed a resumable state where left is completed@v2, right is completed@v1,
+      // and merge is pending: LocalOrchestrator Phase 1 hits vvCheck mismatch on
+      // merge, probes stepTryForwardCache, advances right to rightV2CachedHash
+      // from cache (0 compute), and runs merge ONCE on (leftV2Hash, rightV2CachedHash).
+      const stateStore = new InMemoryStateStore();
+      const orchestrator = new LocalOrchestrator(stateStore);
+      const handle0 = await orchestrator.start(storage, testRepo, 'test-ws', {
+        runner: mockRunner,
+        shouldYield: () => true,
+      });
+      await orchestrator.wait(handle0);
+      // Re-stamp workspace refs after the yielded setup run so left=v2 and right=v1
+      await storage.datasets.write(testRepo, 'test-ws', 'left_out', variant('value', { hash: leftV2Hash, versions: new Map([['.input', v2Hash]]) }));
+      await storage.datasets.write(testRepo, 'test-ws', 'right_out', variant('value', { hash: rightV1Hash, versions: new Map([['.input', v1Hash]]) }));
+      const yielded = await stateStore.read(testRepo, 'test-ws', handle0.id);
+      assert.ok(yielded !== null);
+      const mutLeft = yielded.tasks.get('left')! as { status: string; cached: typeof none | ReturnType<typeof some<boolean>>; outputHash: typeof none | ReturnType<typeof some<string>> };
+      mutLeft.status = 'completed';
+      mutLeft.cached = some(false);
+      mutLeft.outputHash = some(leftV2Hash);
+      const mutRight = yielded.tasks.get('right')! as { status: string; cached: typeof none | ReturnType<typeof some<boolean>>; outputHash: typeof none | ReturnType<typeof some<string>> };
+      mutRight.status = 'completed';
+      mutRight.cached = some(false);
+      mutRight.outputHash = some(rightV1Hash);
+      (yielded.tasks.get('merge')! as { status: string }).status = 'pending';
+      (yielded as { executed: bigint }).executed = 2n;
+      yielded.inputSnapshot.set('.input', v2Hash);
+      yielded.versionVectors.set('.input', new Map([['.input', v2Hash]]));
+      yielded.versionVectors.set('.left_out', new Map([['.input', v2Hash]]));
+      yielded.versionVectors.set('.right_out', new Map([['.input', v1Hash]]));
+      await stateStore.update(yielded);
+
+      let rightCalls = 0;
+      const mergeInputs: string[][] = [];
+      mockRunner.setResult(taskHashes.get('right')!, () => {
+        rightCalls++;
+        return { state: 'success' as const, cached: false, outputHash: 'right-should-not-run' };
+      });
+      mockRunner.setResult(taskHashes.get('merge')!, (inp) => {
+        mergeInputs.push([...inp]);
+        return { state: 'success' as const, cached: false, outputHash: 'merge-v2' };
+      });
+
+      const resumed = await orchestrator.resume(storage, testRepo, 'test-ws', handle0.id, { runner: mockRunner });
+      const result = await orchestrator.wait(resumed);
+      assert.strictEqual(result.success, true);
+      assert.strictEqual(rightCalls, 0, 'right must advance forward from cache with zero compute');
+      assert.strictEqual(mergeInputs.length, 1, 'merge must run exactly once on aligned v2 inputs');
+      assert.deepStrictEqual([...mergeInputs[0]!].sort(), [leftV2Hash, rightV2CachedHash].sort());
+      const rightRef = await storage.datasets.read(testRepo, 'test-ws', 'right_out');
+      assert.ok(rightRef?.type === 'value' && rightRef.value.hash === rightV2CachedHash);
+    });
+
+    it('engages coordinated alignBarrier under repeated diamond edits, completes a consistent join without livelock, then converges to latest', async () => {
+      const structure = writableStrings(['input', 'left_out', 'right_out', 'merge_out']);
+      const path = (name: string): TreePath => [variant('field', name)];
+      const taskHashes = await createPackageWithTasks(
+        testRepo,
+        [
+          { name: 'left', command: ['echo'], inputs: [path('input')], output: path('left_out') },
+          { name: 'right', command: ['echo'], inputs: [path('input')], output: path('right_out') },
+          { name: 'merge', command: ['echo'], inputs: [path('left_out'), path('right_out')], output: path('merge_out') },
+        ],
+        structure,
+      );
+      await workspaceDeploy(storage, testRepo, 'test-ws', 'test', '1.0.0');
+      await workspaceSetDataset(storage, testRepo, 'test-ws', path('input'), 'v0', StringType);
+
+      let editSeq = 1;
+      const writeNext = async (): Promise<void> => {
+        if (editSeq > 5) return;
+        const h = await datasetWrite(storage, testRepo, `v${editSeq++}`, StringType);
+        await storage.datasets.write(testRepo, 'test-ws', 'input', variant('value', { hash: h, versions: new Map() }));
+      };
+
+      const mergeCalls: string[][] = [];
+      mockRunner.setResult(taskHashes.get('left')!, async (inp) => {
+        // Repeatedly mutate root during left's execution so right sees newer versions
+        await writeNext();
+        return { state: 'success' as const, cached: false, outputHash: `left:${inp[0]}` };
+      });
+      mockRunner.setResult(taskHashes.get('right')!, async (inp) => {
+        return { state: 'success' as const, cached: false, outputHash: `right:${inp[0]}` };
+      });
+      mockRunner.setResult(taskHashes.get('merge')!, async (inp) => {
+        mergeCalls.push([...inp]);
+        return { state: 'success' as const, cached: false, outputHash: `merge:${inp.join('+')}` };
+      });
+
+      const stateStore = new InMemoryStateStore();
+      const orchestrator = new LocalOrchestrator(stateStore);
+      const handle = await orchestrator.start(storage, testRepo, 'test-ws', { runner: mockRunner, width: 2 });
+      const result = await orchestrator.wait(handle);
+
+      assert.strictEqual(result.success, true);
+      assert.ok(mergeCalls.length >= 1, 'merge must complete');
+      // Every single merge invocation MUST have joined matching input hashes (zero mixed-version joins!)
+      for (const pair of mergeCalls) {
+        const leftRoot = pair.find((s) => s.startsWith('left:'))!.slice('left:'.length);
+        const rightRoot = pair.find((s) => s.startsWith('right:'))!.slice('right:'.length);
+        assert.strictEqual(leftRoot, rightRoot, `mixed-version join detected: ${pair.join(', ')}`);
+      }
+      // Final workspace output MUST reflect the latest edit
+      const latestInput = await storage.datasets.read(testRepo, 'test-ws', 'input');
+      assert.ok(latestInput?.type === 'value');
+      const finalMerge = mergeCalls.at(-1)!;
+      assert.deepStrictEqual([...finalMerge].sort(), [`left:${latestInput.value.hash}`, `right:${latestInput.value.hash}`]);
+    });
+
+    it('retries finalize cleanly on wake_changed without losing a concurrent edit committed right before completion', async () => {
+      const structure = writableStrings(['input', 'out']);
+      const path = (name: string): TreePath => [variant('field', name)];
+      const taskHashes = await createPackageWithTasks(
+        testRepo,
+        [{ name: 'worker', command: ['echo'], inputs: [path('input')], output: path('out') }],
+        structure,
+      );
+      await workspaceDeploy(storage, testRepo, 'test-ws', 'test', '1.0.0');
+      await workspaceSetDataset(storage, testRepo, 'test-ws', path('input'), 'v1', StringType);
+
+      const innerStore = new InMemoryStateStore();
+      let injected = false;
+      let wakeChangedSeen = 0;
+      const v2Hash = await datasetWrite(storage, testRepo, 'v2', StringType);
+
+      const racingStore = {
+        ...innerStore,
+        create: innerStore.create.bind(innerStore),
+        read: innerStore.read.bind(innerStore),
+        readLatest: innerStore.readLatest.bind(innerStore),
+        readLatestSummary: innerStore.readLatestSummary.bind(innerStore),
+        wake: innerStore.wake.bind(innerStore),
+        readWake: innerStore.readWake.bind(innerStore),
+        updateTaskStatus: innerStore.updateTaskStatus.bind(innerStore),
+        updateStatus: innerStore.updateStatus.bind(innerStore),
+        recordEvent: innerStore.recordEvent.bind(innerStore),
+        getEventsSince: innerStore.getEventsSince.bind(innerStore),
+        delete: innerStore.delete.bind(innerStore),
+        readStored: innerStore.readStored.bind(innerStore),
+        update: async (state: Parameters<InMemoryStateStore['update']>[0], opts?: Parameters<InMemoryStateStore['update']>[1]) => {
+          if (!injected && opts?.expectedWake !== undefined && state.status === 'completed') {
+            injected = true;
+            // Simulate a concurrent dataset edit + wake arriving right before the
+            // terminal state write commits!
+            await storage.datasets.write(testRepo, 'test-ws', 'input', variant('value', { hash: v2Hash, versions: new Map() }));
+            await innerStore.wake(testRepo, 'test-ws');
+          }
+          const outcome = await innerStore.update(state, opts);
+          if (outcome === 'wake_changed') wakeChangedSeen++;
+          return outcome;
+        },
+      };
+
+      const seenInputs: string[] = [];
+      mockRunner.setResult(taskHashes.get('worker')!, async (inp) => {
+        seenInputs.push(inp[0]!);
+        return { state: 'success' as const, cached: false, outputHash: `out:${inp[0]}` };
+      });
+
+      const orchestrator = new LocalOrchestrator(racingStore);
+      const handle = await orchestrator.start(storage, testRepo, 'test-ws', { runner: mockRunner });
+      const result = await orchestrator.wait(handle);
+
+      assert.strictEqual(result.success, true);
+      assert.strictEqual(injected, true);
+      assert.strictEqual(wakeChangedSeen, 1, 'finalize must observe wake_changed once and retry');
+      assert.strictEqual(seenInputs.length, 2, 'worker must re-run on v2 after wake_changed');
+      assert.strictEqual(seenInputs[1], v2Hash);
+      const outRef = await storage.datasets.read(testRepo, 'test-ws', 'out');
+      assert.ok(outRef?.type === 'value' && outRef.value.hash === `out:${v2Hash}`);
+    });
+
+    it('post-yield completeTask guard drops late completions so a yielded run never writes unfenced refs', async () => {
+      const structure = writableStrings(['input', 'a_out', 'b_out']);
+      const path = (name: string): TreePath => [variant('field', name)];
+      const taskHashes = await createPackageWithTasks(
+        testRepo,
+        [
+          { name: 'a', command: ['echo'], inputs: [path('input')], output: path('a_out') },
+          { name: 'b', command: ['echo'], inputs: [path('input')], output: path('b_out') },
+        ],
+        structure,
+      );
+      await workspaceDeploy(storage, testRepo, 'test-ws', 'test', '1.0.0');
+      await workspaceSetDataset(storage, testRepo, 'test-ws', path('input'), 'v1', StringType);
+
+      let bStarted!: () => void;
+      const bRunning = new Promise<void>((r) => { bStarted = r; });
+      let releaseB!: () => void;
+      const bHold = new Promise<void>((r) => { releaseB = r; });
+
+      mockRunner.setResult(taskHashes.get('a')!, async () => {
+        await bRunning;
+        return { state: 'success' as const, cached: false, outputHash: 'a-late' };
+      });
+      mockRunner.setResult(taskHashes.get('b')!, async () => {
+        bStarted();
+        await bHold;
+        return { state: 'success' as const, cached: false, outputHash: 'b-late-unfenced' };
+      });
+
+      const stateStore = new InMemoryStateStore();
+      const orchestrator = new LocalOrchestrator(stateStore);
+      let checks = 0;
+      const handle = await orchestrator.start(storage, testRepo, 'test-ws', {
+        runner: mockRunner,
+        width: 2,
+        // Yield right after `a` completes while `b` is still in flight
+        shouldYield: () => ++checks >= 2,
+      });
+      const yielded = await orchestrator.wait(handle);
+      assert.strictEqual(yielded.yielded, true);
+
+      // Now let `b` finish AFTER the run already yielded and released its locks!
+      releaseB();
+      await new Promise((r) => setTimeout(r, 30));
+
+      const bRef = await storage.datasets.read(testRepo, 'test-ws', 'b_out');
+      assert.strictEqual(bRef?.type, 'unassigned', 'late completion after yield must not write workspace ref');
+      const stored = await stateStore.read(testRepo, 'test-ws', handle.id);
+      assert.strictEqual(stored?.tasks.get('b')?.status, 'pending', 'late completion after yield must not mutate yielded state');
+    });
+
+    it('converges without livelock when a previously-unassigned root becomes assigned before resume/launch', async () => {
+      const structure = writableStrings(['input', 'out']);
+      const path = (name: string): TreePath => [variant('field', name)];
+      const taskHashes = await createPackageWithTasks(
+        testRepo,
+        [{ name: 'worker', command: ['echo'], inputs: [path('input')], output: path('out') }],
+        structure,
+      );
+      await workspaceDeploy(storage, testRepo, 'test-ws', 'test', '1.0.0');
+      // Leave `input` unassigned on initial run so worker waits -> yield -> assign -> resume!
+      mockRunner.setResult(taskHashes.get('worker')!, async (inp) => ({
+        state: 'success' as const, cached: false, outputHash: `out:${inp[0]}`,
+      }));
+
+      const stateStore = new InMemoryStateStore();
+      const orchestrator = new LocalOrchestrator(stateStore);
+      let checks = 0;
+      const h1 = await orchestrator.start(storage, testRepo, 'test-ws', {
+        runner: mockRunner,
+        shouldYield: () => ++checks >= 1,
+      });
+      const y1 = await orchestrator.wait(h1);
+      assert.strictEqual(y1.yielded, true);
+
+      // Now assign the previously-unassigned root before resuming
+      await workspaceSetDataset(storage, testRepo, 'test-ws', path('input'), 'v1', StringType);
+      const h2 = await orchestrator.resume(storage, testRepo, 'test-ws', h1.id, { runner: mockRunner });
+      const res = await orchestrator.wait(h2);
+      assert.strictEqual(res.success, true);
+      assert.strictEqual(res.executed, 1);
+      const outRef = await storage.datasets.read(testRepo, 'test-ws', 'out');
+      assert.ok(outRef?.type === 'value' && outRef.value.hash.startsWith('out:'));
+    });
+
+    it('resolves a 3-way diamond via multi-branch forward cache without throwing Dataflow stuck', async () => {
+      const structure = writableStrings(['input', 'a_out', 'b_out', 'c_out', 'join_out']);
+      const path = (name: string): TreePath => [variant('field', name)];
+      const taskHashes = await createPackageWithTasks(
+        testRepo,
+        [
+          { name: 'a', command: ['echo'], inputs: [path('input')], output: path('a_out') },
+          { name: 'b', command: ['echo'], inputs: [path('input')], output: path('b_out') },
+          { name: 'c', command: ['echo'], inputs: [path('input')], output: path('c_out') },
+          { name: 'join', command: ['echo'], inputs: [path('a_out'), path('b_out'), path('c_out')], output: path('join_out') },
+        ],
+        structure,
+      );
+      await workspaceDeploy(storage, testRepo, 'test-ws', 'test', '1.0.0');
+      const v1 = await datasetWrite(storage, testRepo, 'v1', StringType);
+      const v2 = await datasetWrite(storage, testRepo, 'v2', StringType);
+      await storage.datasets.write(testRepo, 'test-ws', 'input', variant('value', { hash: v1, versions: new Map([['.input', v1]]) }));
+
+      // Seed latest successful executions for b@v2 and c@v2 so join can advance both via forward cache
+      for (const branch of ['b', 'c'] as const) {
+        const execId = `01900000-0000-7000-8000-0000000000${branch === 'b' ? '11' : '12'}`;
+        await storage.refs.executionWrite(testRepo, taskHashes.get(branch)!, inputsHash([v2]), execId, variant('success', {
+          executionId: execId, inputHashes: [v2], outputHash: `${branch}:${v2}`,
+          startedAt: new Date(1000), completedAt: new Date(1001), peakBytes: none, plan: none, unit: false,
+        }));
+      }
+
+      const joinCalls: string[][] = [];
+      mockRunner.setResult(taskHashes.get('a')!, async (inp) => ({ state: 'success' as const, cached: false, outputHash: `a:${inp[0]}` }));
+      mockRunner.setResult(taskHashes.get('b')!, async (inp) => ({ state: 'success' as const, cached: false, outputHash: `b:${inp[0]}` }));
+      mockRunner.setResult(taskHashes.get('c')!, async (inp) => ({ state: 'success' as const, cached: false, outputHash: `c:${inp[0]}` }));
+      mockRunner.setResult(taskHashes.get('join')!, async (inp) => {
+        joinCalls.push([...inp]);
+        return { state: 'success' as const, cached: false, outputHash: `join:${inp.join('+')}` };
+      });
+
+      const stateStore = new InMemoryStateStore();
+      const orchestrator = new LocalOrchestrator(stateStore);
+      // Run once to yield right before join, then advance input to v2 and pre-advance `a`
+      const handle = await orchestrator.start(storage, testRepo, 'test-ws', { runner: mockRunner, width: 3 });
+      const first = await orchestrator.wait(handle);
+      assert.strictEqual(first.success, true);
+
+      // Now mutate input to v2 while a runs and verify zero stuck errors & matching join inputs
+      await storage.datasets.write(testRepo, 'test-ws', 'input', variant('value', { hash: v2, versions: new Map([['.input', v2]]) }));
+      const h2 = await orchestrator.start(storage, testRepo, 'test-ws', { runner: mockRunner, width: 3 });
+      const second = await orchestrator.wait(h2);
+      assert.strictEqual(second.success, true);
+      assert.deepStrictEqual([...joinCalls.at(-1)!].sort(), [`a:${v2}`, `b:${v2}`, `c:${v2}`]);
+    });
+
+    it('extends alignBarrier monotonically to a second churning root without livelock', async () => {
+      const structure = writableStrings(['x', 'z', 'left_out', 'right_out', 'join_out']);
+      const path = (name: string): TreePath => [variant('field', name)];
+      const taskHashes = await createPackageWithTasks(
+        testRepo,
+        [
+          { name: 'right', command: ['echo'], inputs: [path('x')], output: path('right_out') },
+          { name: 'left', command: ['echo'], inputs: [path('x'), path('z')], output: path('left_out') },
+          { name: 'join', command: ['echo'], inputs: [path('left_out'), path('right_out')], output: path('join_out') },
+        ],
+        structure,
+      );
+      await workspaceDeploy(storage, testRepo, 'test-ws', 'test', '1.0.0');
+      await workspaceSetDataset(storage, testRepo, 'test-ws', path('x'), 'x1', StringType);
+      await workspaceSetDataset(storage, testRepo, 'test-ws', path('z'), 'z1', StringType);
+
+      let xStep = 1;
+      let zStep = 1;
+      const writeRoot = async (root: 'x' | 'z', val: string) => {
+        const h = await datasetWrite(storage, testRepo, val, StringType);
+        await storage.datasets.write(testRepo, 'test-ws', root, variant('value', { hash: h, versions: new Map([[`.${root}`, h]]) }));
+      };
+
+      // First churn x enough times to engage alignBarrier on x, then churn z repeatedly
+      // while x is already barred — monotonic barrier extension must pin z too and converge!
+      mockRunner.setResult(taskHashes.get('right')!, async (inp) => {
+        if (xStep <= 3) await writeRoot('x', `x${++xStep}`);
+        return { state: 'success' as const, cached: false, outputHash: `r:${inp[0]}` };
+      });
+      mockRunner.setResult(taskHashes.get('left')!, async (inp) => {
+        if (xStep > 2 && zStep <= 5) await writeRoot('z', `z${++zStep}`);
+        return { state: 'success' as const, cached: false, outputHash: `l:${inp.join(',')}` };
+      });
+      mockRunner.setResult(taskHashes.get('join')!, async (inp) => ({
+        state: 'success' as const, cached: false, outputHash: `j:${inp.join('+')}`,
+      }));
+
+      const stateStore = new InMemoryStateStore();
+      const orchestrator = new LocalOrchestrator(stateStore);
+      const handle = await orchestrator.start(storage, testRepo, 'test-ws', { runner: mockRunner, width: 2 });
+      const res = await orchestrator.wait(handle);
+      assert.strictEqual(res.success, true);
+      const finalRef = await storage.datasets.read(testRepo, 'test-ws', 'join_out');
+      assert.ok(finalRef?.type === 'value');
     });
   });
 });

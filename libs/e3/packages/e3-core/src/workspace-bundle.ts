@@ -18,7 +18,7 @@
 
 import { Beast2ElementWriter, decodeBeast2ElementsFor, encodeBeast2For, none, some, variant } from '@elaraai/east';
 import {
-  WorkspaceBundleType, WorkspaceRecordType, executionStatusRoots,
+  WorkspaceBundleType, WorkspaceRecordType, executionStatusRoots, pathToString,
   type DatasetRef, type WorkspaceBundleEntry, type WorkspaceBundleHead,
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, TOUCH_BATCH, eachAtMost, readInOrder } from './concurrency.js';
@@ -196,16 +196,19 @@ async function headOf(storage: StorageBackend, repo: string, ws: string): Promis
   // found in the record's state, as the dataflow keys the task's executions.
   const current: { taskHash: string; inputsHash: string; output: string }[] = [];
   for (const task of (await dataflowGetGraph(storage, repo, ws)).tasks) {
+    if (task.load.type === 'some') continue;
     const output = valueHash(datasets.get(keypathToRefPath(task.output)));
     const declaredInputs = (await taskObjectRead(storage, repo, task.hash)).inputs;
     const inputs: string[] = [];
-    for (const [at, keypath] of task.inputs.entries()) {
+    for (const declaredInput of declaredInputs) {
+      const keypath = pathToString(declaredInput.path);
       const hash = valueHash(datasets.get(keypathToRefPath(keypath)));
-      const index = declaredInputs[at]?.index;
-      const object = hash === null ? null : await inputObject(storage, repo, hash, index?.type === 'some' ? index.value : null);
+      const idx = declaredInput.index.type === 'some' ? declaredInput.index.value : null;
+      const src = declaredInput.source.type === 'some' ? declaredInput.source.value : null;
+      const object = hash === null ? null : await inputObject(storage, repo, hash, idx, src);
       if (object !== null) inputs.push(object);
     }
-    if (output === null || inputs.length !== task.inputs.length) continue;
+    if (output === null || inputs.length !== declaredInputs.length) continue;
     current.push({ taskHash: task.hash, inputsHash: inputsHash(inputs), output });
   }
   const latest = await storage.refs.executionGetLatestMany(repo, current.map(({ taskHash, inputsHash }) => ({ taskHash, inputsHash })));

@@ -86,6 +86,7 @@ function recordingStores(storage: StorageBackend): { storage: StorageBackend; ca
       repos: storage.repos,
       datasets: recording('datasets', storage.datasets),
       calls: storage.calls,
+      loads: storage.loads,
       runStates: (r) => storage.runStates(r),
       validateRepository: (r) => storage.validateRepository(r),
     },

@@ -61,6 +61,35 @@ export const DatasetCommitStatusType = VariantType({
 export type DatasetCommitStatus = ValueTypeOf<typeof DatasetCommitStatusType>;
 
 // =============================================================================
+// Object Upload (Manual Composite-Record Load Deliveries)
+// =============================================================================
+
+export const ObjectUploadType = StructType({
+  repo: StringType,
+  workspace: StringType,
+  record: StringType,
+  source: StringType,
+  hash: StringType,
+  size: IntegerType,
+});
+
+export type ObjectUpload = ValueTypeOf<typeof ObjectUploadType>;
+
+/**
+ * How an object upload's commit stands: `processing` while verifying/taking in
+ * the staged delivery bytes, `completed` with the stored object/manifest hash
+ * and byte size ready for `recordLoadSubmit`, `failed`, or `type_mismatch`.
+ */
+export const ObjectUploadCommitStatusType = VariantType({
+  processing: OptionType(IntakeFileType),
+  completed: StructType({ hash: StringType, size: IntegerType }),
+  failed: StructType({ message: StringType }),
+  type_mismatch: StructType({ path: StringType, message: StringType }),
+});
+
+export type ObjectUploadCommitStatus = ValueTypeOf<typeof ObjectUploadCommitStatusType>;
+
+// =============================================================================
 // Package Import
 // =============================================================================
 

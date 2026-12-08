@@ -28,9 +28,9 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faDownload } from '@fortawesome/free-solid-svg-icons';
 import { useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import type { RequestOptions } from '@elaraai/e3-api-client';
-import { variant, some, none, compareFor, encodeBeast2For, parseFor, printFor, type EastTypeValue } from '@elaraai/east';
+import { variant, some, none, encodeBeast2For, printFor, type EastTypeValue } from '@elaraai/east';
 import { ValueTree } from '@elaraai/east-ui';
-import { formatKeyLabel } from '@elaraai/east-ui/internal';
+import { findKeysInline, formatKeyLabel } from '@elaraai/east-ui/internal';
 import {
     EastChakraValueTree,
     formatters,
@@ -45,7 +45,7 @@ import { useDatasetStatus } from '../hooks/useDatasetStatus.js';
 import { useDatasetValue, useDatasetDownload } from '../hooks/useDatasetValue.js';
 import { useDatasetSet } from '../hooks/datasets.js';
 import { StatusDisplay } from './StatusDisplay.js';
-import { DatasetKeySearch, keyRangePredicates, type DatasetKeyMatchRange, type DatasetKeyQuery } from '@elaraai/east-ui-components';
+import { DatasetKeySearch, type DatasetKeyMatchRange, type DatasetKeyQuery } from '@elaraai/east-ui-components';
 import { PagedDatasetPreview } from './PagedDatasetPreview.js';
 import { useControlledKeySearch } from './controlled-search.js';
 import { treeControlsOf, type PreviewControls } from './preview-controls.js';
@@ -237,33 +237,64 @@ export const DatasetPreview = memo(function DatasetPreview({
         : null
     ), [type, decoded]);
     const [jumpRow, setJumpRow] = useState<number | undefined>(undefined);
-    useEffect(() => { setJumpRow(undefined); }, [decoded]);
+    const matchedRunsRef = useRef<readonly { row: number; count: number }[] | null>(null);
+    useEffect(() => { matchedRunsRef.current = null; setJumpRow(undefined); }, [decoded]);
+    const resolveMatchedRow = useCallback((virtualRow: number | undefined): number | undefined => {
+        if (virtualRow === undefined) return undefined;
+        const runs = matchedRunsRef.current;
+        if (runs === null) return virtualRow;
+        let offset = virtualRow;
+        for (const run of runs) {
+            if (offset < run.count) return run.row + offset;
+            offset -= run.count;
+        }
+        return runs[0]?.row;
+    }, []);
+    const handleJump = useCallback((row: number | undefined) => {
+        setJumpRow(resolveMatchedRow(row));
+    }, [resolveMatchedRow]);
     const onFindInline = useCallback(async (query: DatasetKeyQuery): Promise<DatasetKeyMatchRange> => {
         if (inlineKeys === null || keyType === null) return { found: false, row: 0, count: 0 };
-        const range = keyRangePredicates(keyType, query);
-        if (range === null) {
-            // Whole-key literal: an exact lookup in the sorted keys.
-            const parsed = parseFor(keyType)((query as { key: string }).key);
-            if (!parsed.success) return { found: false, row: 0, count: 0 };
-            const cmp = compareFor(keyType);
-            for (let i = 0; i < inlineKeys.length; i++) {
-                const order = cmp(inlineKeys[i], parsed.value);
-                if (order === 0) return { found: true, row: i, count: 1 };
-                if (order > 0) return { found: false, row: i, count: 0 };
-            }
-            return { found: false, row: inlineKeys.length, count: 0 };
+        const runs = findKeysInline(keyType, inlineKeys, query);
+        if (runs.length === 0) {
+            matchedRunsRef.current = null;
+            return { found: false, row: 0, count: 0 };
         }
-        let row = inlineKeys.findIndex(range.lower);
-        if (row === -1) row = inlineKeys.length;
-        let count = 0;
-        while (row + count < inlineKeys.length && !range.upper(inlineKeys[row + count])) count++;
-        return { found: count > 0, row, count };
+        if (runs.length === 1) {
+            matchedRunsRef.current = null;
+            return { found: true, row: runs[0]!.row, count: runs[0]!.count };
+        }
+        matchedRunsRef.current = runs;
+        const total = runs.reduce((acc, r) => acc + r.count, 0);
+        return { found: true, row: 0, count: total };
     }, [inlineKeys, keyType]);
     // A search the host controls, over the keys shown inline: found at once,
     // the scan being local (#1120).
-    useControlledKeySearch(search, inlineKeys === null ? null : keyType, onFindInline, setJumpRow, 0);
+    useControlledKeySearch(search, inlineKeys === null ? null : keyType, onFindInline, handleJump, 0);
     const onListInline = useCallback(async (row: number, limit: number): Promise<Array<string | { row: number; label: string; text?: string }>> => {
         if (inlineKeys === null || keyType === null) return [];
+        const runs = matchedRunsRef.current;
+        if (runs !== null) {
+            const print = printFor(keyType);
+            const items: { row: number; label: string; text?: string }[] = [];
+            let cursor = 0;
+            let remaining = limit;
+            for (const run of runs) {
+                if (remaining <= 0) break;
+                const runEnd = cursor + run.count;
+                if (runEnd > row) {
+                    const takeFrom = Math.max(0, row - cursor);
+                    const takeCount = Math.min(remaining, run.count - takeFrom);
+                    for (let i = 0; i < takeCount; i++) {
+                        const k = inlineKeys[run.row + takeFrom + i];
+                        items.push({ row: cursor + takeFrom + i, label: formatKeyLabel(keyType, k), text: print(k) });
+                    }
+                    remaining -= takeCount;
+                }
+                cursor = runEnd;
+            }
+            return items;
+        }
         const slice = inlineKeys.slice(row, row + limit);
         if (keyType.type === 'String') return slice as string[];
         const print = printFor(keyType);
@@ -352,7 +383,7 @@ export const DatasetPreview = memo(function DatasetPreview({
                 <Flex px={4} py={2} gap={2} align="center" flexShrink={0} borderBottom="1px solid" borderColor="border.subtle">
                     {search === undefined && keyType !== null && inlineKeys !== null && (
                         <DatasetKeySearch keyType={keyType} onFind={onFindInline} onListRange={onListInline}
-                            onJump={setJumpRow} onClear={() => setJumpRow(undefined)} onInputChange={onSearchChange} />
+                            onJump={handleJump} onClear={() => { matchedRunsRef.current = null; setJumpRow(undefined); }} onInputChange={onSearchChange} />
                     )}
                     <Flex flex={1} justify="flex-end" align="center" gap={2}>
                         <Text fontSize="body.sm" color="fg.muted">{countText}{formatSize(sizeBytes, words)}</Text>

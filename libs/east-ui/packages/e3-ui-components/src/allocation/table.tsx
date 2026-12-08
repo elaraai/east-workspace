@@ -345,7 +345,8 @@ function Row(args: RowProps) {
     const code = bin?.arrival.type === "some" ? context.arrivals.get(bin.arrival.value)?.label ?? bin.arrival.value : undefined;
     const label = useMemo(() => code === undefined || bin === undefined ? "" : `${code} · ${words.quantity(bin.quantity, context.unit)}`, [code, bin, words, context.unit]);
     const ghost = useMemo(() => <MoveGhost styles={styles} label={label} />, [styles, label]);
-    const chipAt = useMemo(() => drag.enabled && row.kind === "bin" && row.bin !== undefined ? gripCoord(drag.surface, { kind: "body", bin: row.bin }) : null, [drag.enabled, drag.surface, row.kind, row.bin]);
+    const rowLock = row.bin === undefined ? undefined : props.commands.binLocked(row.bin);
+    const chipAt = useMemo(() => drag.enabled && row.kind === "bin" && row.bin !== undefined && rowLock === undefined ? gripCoord(drag.surface, { kind: "body", bin: row.bin }) : null, [drag.enabled, drag.surface, row.kind, row.bin, rowLock]);
     const chip = useDragEventChip(chipAt, ghost, false, label);
     // A free row's arrival cell takes a bin to its slot; a reserved row's, a bin into the reservation (A37, A38): each the board's one drop target (§10).
     const takes = row.kind !== "bin";
@@ -388,7 +389,9 @@ const RowBody = memo(function RowBody({ props, row, columns, shown, lines, open,
     arrivalState: Say["state"] | undefined; arrivalWords: string | undefined; arrivalReason: string | undefined; arrivalPick: string | undefined;
     resourceState: Say["state"] | undefined; resourceWords: string | undefined; resourceReason: string | undefined;
 }) {
-    const { styles, context, plan, held, commands, drag, editable } = props;
+    const { styles, context, plan, held, commands, drag } = props;
+    const rowLock = row.bin === undefined ? undefined : commands.binLocked(row.bin);
+    const editable = props.editable && rowLock === undefined;
     const board = allocationWords();
     const nouns = useNouns();
     const unit = context.unit;
@@ -464,6 +467,7 @@ const RowBody = memo(function RowBody({ props, row, columns, shown, lines, open,
     const remainderTrigger = (isOpen: boolean) => <chakra.button type="button" css={styles.tablePlaceholder} data-allocation-placeholder="remainder" data-open={isOpen ? "" : undefined}
         title={remainderWords} aria-label={remainderWords} aria-haspopup="listbox" onPointerDown={event => event.stopPropagation()}>{remainderInside}</chakra.button>;
     return <Box ref={given} css={styles.tableRow} role="row" tabIndex={row.bin !== undefined ? -1 : undefined} data-allocation-row={row.key} data-kind={row.kind}
+        data-locked={rowLock !== undefined ? "" : undefined}
         data-columns={shown === 0 ? "none" : undefined} data-selected={selectedAs !== undefined ? "" : undefined} data-draft={draft ? "" : undefined}
         data-conflict={row.bin !== undefined && props.conflicted?.(row.bin) === true ? "" : undefined}
         data-bounds={row.bin !== undefined && props.bounded?.(row.bin) === true ? "" : undefined} onClick={select}>

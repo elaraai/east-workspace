@@ -41,6 +41,8 @@ export interface DatasetAdoptOptions {
    * the workspace lock shared for its own duration.
    */
   lock?: LockHandle;
+  /** External shared tasks lock (`TASKS_LOCK`) acquired ahead of `lock`. */
+  tasksLock?: LockHandle;
   /**
    * The digest the caller was promised, checked before anything is written.
    *
@@ -239,5 +241,5 @@ export async function datasetAdoptFile(
       throw err;
     }
     return pointAt(storage, repo, ws, treePath, leaf, adopted);
-  });
+  }, options.tasksLock);
 }

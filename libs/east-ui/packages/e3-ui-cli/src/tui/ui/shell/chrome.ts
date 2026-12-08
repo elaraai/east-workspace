@@ -17,6 +17,7 @@ import type { TuiState, View } from '../../state/actions.js';
 import { dirtyCount } from '../../state/reducer.js';
 import { changedNames } from '../../data/edit-buffer.js';
 import { RUN_FLAGS, describe, parseCommand } from '../../input/commands.js';
+import { isExecutionLive, isStopping, runProgress } from '../../model/execution.js';
 import { connectionCell } from '../../model/status.js';
 import { blank, fitLine, fitRows, lineWidth, lrLine, rule, t, b, d, type Line, type RenderCtx } from '../lines.js';
 import type { Hit } from '../frame.js';
@@ -52,12 +53,13 @@ export function pills(state: TuiState, ctx: RenderCtx): Line {
     if (dirty > 0) out.push(b(`${g.diamond} ${dirty} DIRTY`, 'warn'), t('  '));
     const ws = state.view.kind === 'dashboard' || state.view.kind === 'task' || state.view.kind === 'input' || state.view.kind === 'record' ? state.view.ws : null;
     const execution = ws !== null ? state.data.execution[ws] : undefined;
-    if (execution?.state?.status.type === 'running' || execution?.settling === true || execution?.stopping === true) {
-        const total = ws !== null ? state.data.status[ws]?.result.tasks.length ?? 0 : 0;
-        // A requeue is a unit's, and ends no task.
-        const done = execution.events.filter(e => e.type !== 'start' && e.type !== 'requeued').length;
+    if (isExecutionLive(execution)) {
+        const tasks = ws !== null ? state.data.status[ws]?.result.tasks : undefined;
+        const total = tasks?.length ?? 0;
+        const known = tasks !== undefined ? new Set(tasks.map(x => x.name)) : undefined;
+        const { done } = runProgress(execution, total, undefined, known);
         const spin = g.spinner[ctx.spinner % g.spinner.length]!;
-        if (execution.stopping) out.push(b(`${g.square} STOPPING ${spin}`, 'warn'), t('  '));
+        if (isStopping(execution)) out.push(b(`${g.square} STOPPING ${spin}`, 'warn'), t('  '));
         else out.push(b(`${g.quarter} RUNNING ${done}/${total} ${spin}`, 'info'), t('  '));
     }
     const conn = connectionCell(state.connection, g);
@@ -145,7 +147,7 @@ export function commandStatus(state: TuiState): { text: string; keys: string; er
     const described = describe(parsed.command, {
         workspace: ws,
         taskCount: status?.tasks.length ?? 0,
-        running: execution?.state?.status.type === 'running' || execution?.settling === true,
+        running: isExecutionLive(execution),
         dirty: dirtyCount(state),
         budget: budget === undefined || budget === null ? null : { cores: Number(budget.cores), memory: Number(budget.memory) },
     });

@@ -2356,3 +2356,91 @@ Each wire changed under this rule, with the kind it is.
   and in `PlanChartAxisType` (part of e3-ui's `Plan` extension payload), so
   packages are re-exported and UI task outputs recomputed; no stored state or
   application record changes form, so no repository upgrade step ships with it.
+- **e3-types' `DataflowExecutionStateType` gains `alignBarrier`, `pinnedOutputs`,
+  and `alignStalls`, and `POST /dataflow` returns `DataflowStartResultType`
+  (#1465)** — stored state (upgraded in place by repository upgrade step
+  `dataflow-align-barrier`) and API wire. `DataflowExecutionStateType` appends
+  `alignBarrier: Dict<String, AlignBarrierEntry>`, `pinnedOutputs: Dict<String,
+  PinnedOutput>`, and `alignStalls: Integer` to support strictly forward-only
+  reactive dataflow with a coordinated monotonic alignment barrier. On open,
+  `dataflow-align-barrier` rewrites stored runs from the form
+  `dataflow-force-tasks` wrote (`DataflowStateWithForceTasksType`) into the new
+  form with empty maps and zero stalls; local repositories also persist a
+  workspace's durable wake counter in `workspaces/<ws>/execution-wake.beast2`
+  (`IntegerType`). `ExecutionStateSummaryType` (derived, never stored in that
+  type's form) appends `filter: Option<String>`. `POST /dataflow` now returns
+  `DataflowStartResultType` (`started { runId }` | `handed { runId, since }`)
+  instead of `NullType` (`ResponseType(NullType)`); servers and clients upgrade together.
+- **Composite records core: `$composite_record` state envelope, `RecordObjectType.sources`,
+  `TaskInputType.source`, `FunctionInputType.source`, `TaskSplitType.cut_case`,
+  and `RecordSignatureType.sources` (#1465)** — new stored kind (gated by
+  repository upgrade step `composite-records-gate`), package-borne, and API wire.
+  - **Stored state (new tagged kind):** Composite records always store a
+    `$composite_record` envelope (`CompositeRecordStateType`: `{ kind, primary,
+    sources, indexes }`, with `indexes` values `{ index, sources, merged }`) so
+    per-source primary and index manifests remain independent across commits.
+    Because `RecordObjectType` (untagged) also gains `sources: Dict<String,
+    RecordSourceObject>`, Upgrade #10 (`composite-records-gate`) is recorded in
+    the repository record so earlier e3 releases refuse to open or GC the
+    repository rather than sweeping `$composite_record` or widened record
+    objects. Deployments must drain older API/GC/worker instances before
+    applying `composite-records-gate`.
+  - **Package-borne:** `RecordObjectType` gains `sources`; `TaskInputType` and
+    `FunctionInputType` gain `source: Option<String>`; `TaskSplitType` gains
+    `cut_case: { by: Array<String>, case: String }` (while `TaskPartitionType`
+    and `InputReadType` remain wire-unchanged so no function-call upgrade step
+    is needed). Packages are re-exported with the current SDK.
+  - **API wire:** `RecordSignatureType` gains `sources: Array<RecordSourceSignature>`;
+    servers and clients upgrade together.
+- **e3-types' `DataflowGraphTaskType` gains `load` (`Option<DataflowLoad>`) and
+  `DataflowExecutionStateType` gains `loadFeeds` (#1465)** — stored state
+  (upgraded in place by repository upgrade step `dataflow-graph-loads`) and API
+  wire (`GET /dataflow/graph`). `DataflowGraphTaskType` appends
+  `load: Option<DataflowLoadType>` (`{ record: String, source: String }`) so
+  synthetic fed-source load nodes are first-class graph nodes, and
+  `DataflowExecutionStateType` appends
+  `loadFeeds: Dict<String, Dict<String, String>>` to track effective per-source
+  feed version vectors across the run (including content-identical no-op loads).
+  On open, `dataflow-graph-loads` rewrites stored runs from
+  `dataflow-align-barrier`'s frozen form (`DataflowStateWithAlignBarrierType`)
+  into the new form — upgrading both inline `graph` and separately stored
+  `graphHash` objects (writing each upgraded graph object before replacing the
+  run state, and clearing swept `graphHash` references on non-running historical
+  runs).
+- **e3-ui composite record bindings, builder row locks, and source metadata
+  (#1465)** — package-borne. `RecordBindingType` gains `sources:
+  Array<RecordBindingSourceType>` (`{ name, external }`), and
+  `RecordBindHandleType` carries a `sources` type marker when bound to a
+  composite record. Across the planning builders (`Plan`, `Calendar`, `Roster`,
+  `Allocation`, `Sheet`, `Record`, `Flowchart`, `Schematic`), `locked` widens
+  from `Boolean` (or absent) to `Option<String>` (carrying the lock reason, such
+  as an external composite source name, and failing closed when the author's
+  `locked` predicate throws), and editing descriptors (`ScheduleKindType`,
+  `PlanEventKindType`, `PlanLinkKindType`, `SheetEditingType`,
+  `FlowchartKindType`, `SchematicKindType`, `RosterTargetsKindType`) gain
+  `externalSources: Array<String>` and `solutionSource: Option<String>` so the
+  browser runtime enforces external-source read-only boundaries and auto-wraps
+  newly inserted keys under the solution source. A UI value encoded under either
+  type does not decode under the other: packages are re-exported, and the
+  dataflow computes each UI task's output again under the new type. A UI task's
+  output is not stored state, so no repository upgrade step ships with it.
+- **Composite record manual loads: `RecordSourceSignatureType.deliveryType`,
+  `RecordLoadJobType`, and HTTP load queue routes (#1465)** — API wire and new
+  stored record kind (protected by `composite-records-gate`).
+  `RecordSourceSignatureType` appends `deliveryType: Option<EastType>` after
+  `feed` so clients (`e3 load`, `e3-ui`, `@elaraai/e3-api-client`) discover each
+  external source's delivery schema from `GET /records/:record` without
+  inspecting package IR; servers and clients upgrade together. Manual load jobs
+  are stored as `RecordLoadJobType` (`e3-types/src/record-load.ts`, state
+  `RecordLoadStateType`: `queued`, `running`, `committed`, `noop`, `failed`,
+  `invalid`, `conflict`, `cancelled`, `lost`) in `StorageBackend.loads`
+  (`workspaces/<ws>/loads/<id>.beast2` locally; IndexedDB `load` records in
+  `e3-web`), pinned from GC by `RepoStore.gcScanLoadRoots`. Manual upload and
+  queue HTTP endpoints under
+  `/api/repos/:repo/workspaces/:ws/records/:rec/...` speak BEAST2
+  (`BEAST2_CONTENT_TYPE`) over `TransferUploadRequestType`,
+  `ObjectUploadInitResponseType`, `TransferPartResponseType`,
+  `ObjectUploadDoneResponseType`, `RecordLoadRequestType`,
+  `RecordLoadAnswerType`, `RecordLoadJobType`, and `RecordLoadPageType`. No
+  earlier release wrote `RecordLoadJobType`, so no repository upgrade step ships
+  with it.

@@ -101,7 +101,7 @@ export {
 
 // The roots gc marks from, read through a backend's ref stores: what a
 // `RepoStore` serves its gc root scans from
-export { packageRoots, workspaceRoots, executionRoots, callRoots } from './gc-roots.js';
+export { packageRoots, workspaceRoots, executionRoots, callRoots, loadRoots, runStateRoots } from './gc-roots.js';
 
 // The history gc keeps: which runs and executions, and the deletion of the rest
 export {
@@ -215,6 +215,7 @@ export {
   workspaceLockStatus,
   type WorkspaceExportResult,
   type WorkspaceExportOptions,
+  type WorkspaceCopyOptions,
   type WorkspaceRemoveOptions,
   type WorkspaceListed,
   type WorkspaceDeployOptions,
@@ -281,8 +282,11 @@ export {
   type RecordSystemCommitOptions,
   type RecordSystemCommitTarget,
   type RecordStateRefs,
+  type PlainRecordStateRefs,
+  type CompositeRecordStateRefs,
   type ResolvedRecord,
   type ResolvedRecordIndex,
+  type ResolvedRecordIndexBase,
   type MutationOutcome,
   type RecordMutateOptions,
   type RecordCompactOptions,
@@ -291,6 +295,16 @@ export {
   type RecordHistoryEntry,
   type RecordSignature,
 } from './records.js';
+
+// 3-tier streaming record integrity verification
+export {
+  verifyRecord,
+  DEFAULT_VERIFY_HISTORY_LIMIT,
+  type VerifyTier,
+  type VerifyRecordOptions,
+  type VerifyIssue,
+  type VerifyRecordReport,
+} from './record-verify.js';
 
 // Tree and dataset operations (low-level, by hash)
 export {
@@ -314,8 +328,10 @@ export {
   readDatasetWhole,
   inputObject,
   taskInputRead,
+  sourceInputNotHeld,
   readRecordStateObject,
   recordIndexManifests,
+  type AnyRecordState,
 } from './dataset-open.js';
 
 // The store's door: the one way a collection reaches the object store, from a
@@ -330,10 +346,64 @@ export { storeDatasetBytes } from './store-collection.js';
 // The write path a mutation delta takes: only the segments it touched
 export {
   applyDelta,
+  applyCompositeDelta,
+  applyCompositeDeltaEntries,
+  applyCompositeSummaryMergedDelta,
   summarizeDelta,
   DeltaConflictError,
+  ExternalSourceWriteError,
+  type CompositeDeltaState,
+  type CompositeDeltaResult,
   type DeltaArmSummary,
 } from './record-apply.js';
+
+// Composite record manifest operations (splicing, summary merge & reconciliation, flat splitting)
+export {
+  splicePrimaryManifest,
+  mergeSummaryManifests,
+  reconcileSummaryMerged,
+  splitFlatManifestBySource,
+  MAX_SUMMARY_DIFF_SEGMENTS,
+  type SummaryMergeOptions,
+  type SummaryMergeOutcome,
+} from './record-composite.js';
+
+// Composite record 3-stage external load engine and slot helpers
+export {
+  recordLoad,
+  recordAdvanceLoadFeed,
+  loadSourceMode,
+  buildLoadStage1TaskObject,
+  buildLoadDeltaTaskObject,
+  resolveLoadStage1Task,
+  resolveLoadDeltaTask,
+  LOAD_PENDING_SLOT,
+  loadSourceSlot,
+  loadCommitSlot,
+  loadFeedSlot,
+  loadAsOfSlot,
+  loadExecutionSlot,
+  loadIdSlot,
+  LOAD_ID_CLOCK_SKEW_MS,
+  encodeFeedSlot,
+  decodeFeedSlot,
+  pendingSourcesOf,
+  pendingWithout,
+  SMALL_DELIVERY_MAX_ROWS,
+  SMALL_DELIVERY_MAX_BYTES,
+  DEFAULT_RECORD_LOAD_KEEP,
+  resolveManualSourceDeliveryType,
+  recordLoadSubmit,
+  recordLoadToSummary,
+  recordLoadOutcomeToState,
+  type RecordLoadOptions,
+  type RecordLoadOutcome,
+  type RecordLoadSubmitOptions,
+} from './record-load.js';
+
+// Composite records repository upgrade gate
+export { COMPOSITE_RECORDS_GATE, compositeRecordsGate } from './upgrades/composite-records-gate.js';
+export { DATAFLOW_GRAPH_LOADS, dataflowGraphLoads } from './upgrades/dataflow-graph-loads.js';
 
 // Taking an existing file into a workspace as a dataset value (#765), a
 // delivery the store holds, or a value it holds as it is
@@ -354,6 +424,7 @@ export {
   datasetAdoptKnown,
   datasetSetStored,
   deliveryAdoptStored,
+  deliveryAdoptKnown,
   adoptProgressToIntakeFile,
   type DatasetAdoptObjectOptions,
   type DatasetAdoptProgress,
@@ -401,10 +472,14 @@ export {
   workspaceListTasks,
   workspaceListTaskObjects,
   workspaceFindTask,
+  workspaceFindLoadTask,
+  workspaceResolveTask,
+  workspaceResolveTaskHashes,
   workspaceGetTask,
   workspaceGetTaskHash,
   taskObjectRead,
   type WorkspaceTask,
+  type WorkspaceLoadTask,
 } from './tasks.js';
 
 // Execution operations
@@ -482,28 +557,42 @@ export {
 // Resumable dataflow execution
 export {
   // Types (re-exported from e3-types)
+  type AlignBarrierEntry,
+  type PinnedOutput,
   type DataflowExecutionState,
   type DataflowExecutionStatus,
   type ExecutionStateSummary,
   type TaskState,
   type TaskStatus as DataflowTaskStatus,
   type ExecutionEvent,
+  type DataflowLoad,
   type DataflowGraph as DataflowGraphType,
   type DataflowGraphTask as DataflowGraphTaskType,
   // Result types (TypeScript-only)
   type InitializeResult,
   type PrepareTaskResult,
   type PrepareTaskWaiting,
+  type PrepareTaskAtomicResult,
+  type ForwardCacheResult,
   type TaskExecuteResult,
   type TaskCompletedResult,
   type TaskFailedResult,
   type TasksWaitingResult,
   type FinalizeResult,
   // Step functions, and the refusals a start makes before anything runs
+  ALIGN_BARRIER_THRESHOLD,
   checkDataflowStart,
   stepInitialize,
   stepGetReady,
   stepPrepareTask,
+  stepPrepareTaskAtomic,
+  stepTryForwardCache,
+  stepEngageAlignBarrier,
+  stepAlignBarrierSatisfied,
+  stepClearAlignBarrierIfSatisfied,
+  stepFlushAndClearAlignBarrier,
+  stepHasUnbarredAncestorRoot,
+  stepIsWorkspaceRegression,
   stepTaskStarted,
   stepTaskSplit,
   stepTaskMergeStarted,
@@ -524,9 +613,11 @@ export {
   stepCheckVersionConsistency,
   stepTaskResultStale,
   type StepInitializeOptions,
+  type PrepareTaskAtomicSnapshot,
   // State store
   type ExecutionStateStore,
   type StateWriteOutcome,
+  type StateUpdateOptions,
   type StoredRunState,
   type TaskStatusDetails,
   type ExecutionStatusDetails,
@@ -596,6 +687,7 @@ export {
   inputVersionVector,
   keypathToRefPath,
   refPathToKeypath,
+  readInputRefSnapshot,
   snapshotInputVersions,
   detectInputChanges,
   computeRootHash,
@@ -660,6 +752,7 @@ export {
   DataflowSupersededError,
   // Generic
   PermissionDeniedError,
+  RecordLoadExistsError,
   // Helpers
   isNotFoundError,
   isPermissionError,

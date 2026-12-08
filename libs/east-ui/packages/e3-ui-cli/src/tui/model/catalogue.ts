@@ -12,14 +12,16 @@
  * @packageDocumentation
  */
 
-import type { EastTypeValue } from '@elaraai/east';
+import { StringType, equalFor, type EastTypeValue } from '@elaraai/east';
 import type { Catalogue, CatalogueItem } from '../input/completion.js';
 import type { Glyphs } from '../render/glyphs.js';
 import { formatInt, formatSize } from '../render/text.js';
-import type { TuiState } from '../state/actions.js';
+import { loadOfTask, type TuiState } from '../state/actions.js';
 import { keyTypeOf } from './tree.js';
 import { compactType } from './types.js';
 import { datasetStatusCell, statusText, taskStatusCell } from './status.js';
+
+const sameString = equalFor(StringType);
 
 /**
  * The entry of a dataset in the workspace's dataset list (type / size), by
@@ -62,18 +64,44 @@ export function buildCatalogue(state: TuiState, g: Glyphs, tags?: string[]): Cat
         const pkg = w.packageName.type === 'some' ? `${w.packageName.value}${w.packageVersion.type === 'some' ? `@${w.packageVersion.value}` : ''}` : '';
         items.push({ kind: 'workspace', name: w.name, workspace: null, status: w.deployed ? `${g.dot} DEPLOYED` : `${g.empty} EMPTY`, type: pkg, detail: '' });
     }
+    const arrow = g.right === '→' ? '→' : '->';
     for (const [ws, { result }] of Object.entries(state.data.status)) {
         const entries = datasetEntries(state, ws);
+        const seenTasks: string[] = [];
         for (const task of result.tasks) {
+            seenTasks.push(task.name);
+            const load = loadOfTask(state, ws, task.name);
             const entry = entries.get(task.output);
             items.push({
                 kind: 'task',
                 name: task.name,
                 workspace: ws,
                 status: statusText(taskStatusCell(task.status, g)),
-                type: entry?.type ?? '',
-                detail: entry?.size != null ? formatSize(entry.size) : '—',
+                type: load !== null ? `load ${arrow} .records.${load.record}` : (entry?.type ?? ''),
+                detail: load !== null ? '—' : (entry?.size != null ? formatSize(entry.size) : '—'),
             });
+        }
+        // Manual (non-fed) external composite record sources also have logs and runs under `<record>.<source>`.
+        // Restrict to records present in the current workspace datasets so deleted/renamed records leave no stale entries.
+        const currentRecords = new Set(
+            result.datasets.filter(d => d.path.startsWith('.records.')).map(d => d.path.slice('.records.'.length)),
+        );
+        for (const [recordName, recordData] of Object.entries(state.data.records[ws] ?? {})) {
+            if (!currentRecords.has(recordName)) continue;
+            for (const source of recordData.signature?.sources ?? []) {
+                if (!source.external) continue;
+                const loadName = `${recordName}.${source.name}`;
+                if (seenTasks.some(existing => sameString(existing, loadName))) continue;
+                seenTasks.push(loadName);
+                items.push({
+                    kind: 'task',
+                    name: loadName,
+                    workspace: ws,
+                    status: source.feed.type === 'some' ? 'fed load' : 'manual load',
+                    type: `load ${arrow} .records.${recordName}`,
+                    detail: compactType(source.keyType),
+                });
+            }
         }
         for (const dataset of result.datasets) {
             const entry = entries.get(dataset.path);
@@ -127,7 +155,7 @@ export function buildCatalogue(state: TuiState, g: Glyphs, tags?: string[]): Cat
 function indexesOf(state: TuiState): { name: string; key: string; detail: string }[] | undefined {
     const v = state.view;
     if (v.kind !== 'record') return undefined;
-    const listed = (state.data.datasets[v.ws] ?? []).find(entry => entry.type === 'dataset' && entry.value.path.replace(/^\./, '') === `records.${v.name}`);
+    const listed = (state.data.datasets[v.ws] ?? []).find(entry => entry.type === 'dataset' && sameString(entry.value.path.replace(/^\./, ''), `records.${v.name}`));
     const primaryKey = listed?.type === 'dataset' ? keyTypeOf(listed.value.type) : null;
     const out = [{ name: 'primary', key: primaryKey === null ? '' : `${compactType(primaryKey)} key`, detail: 'the rows' }];
     for (const index of state.data.records[v.ws]?.[v.name]?.signature?.indexes ?? []) {

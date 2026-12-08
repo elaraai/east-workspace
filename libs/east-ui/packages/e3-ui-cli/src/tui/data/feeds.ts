@@ -28,10 +28,12 @@
  */
 
 import { IntegerType, StringType, equalFor, lessFor } from '@elaraai/east';
-import { dataflowEventsRemain, type DataflowEvent, type DataflowExecutionState } from '@elaraai/e3-api-client';
+import { dataflowEventsRemain, type DataflowEvent, type DataflowExecutionState, type DataflowGraph } from '@elaraai/e3-api-client';
 import { RackPlacementRecordType } from '@elaraai/e3-cli/internal';
 import type { Api } from '../api.js';
 import { describeError, isApiCode } from '../api.js';
+import { isExecutionLive } from '../model/execution.js';
+import { compareInstants } from '../render/text.js';
 import { createDatasetLoader, viewDataset, type DatasetLoader } from './dataset.js';
 import { createLogsLoader } from './logs.js';
 import { createRecordsLoader, type RecordsLoader } from './records.js';
@@ -109,6 +111,8 @@ export function createFeeds(deps: FeedsDeps): Feeds {
     const running = new Map<string, Poller>();
     let unsubscribe: (() => void) | null = null;
     let lastSignature = '';
+    let lastApi: Api | null = null;
+    let forceRecords = false;
     /** Each workspace's run as last polled: its id, its events so far, and the cursor past them. */
     const executionCursor = new Map<string, { runId: string | null; events: DataflowEvent[]; nextSeq: bigint }>();
     /** Each workspace's placement record as last read: for which polled run, and whether it was that run's and not yet final. */
@@ -130,7 +134,7 @@ export function createFeeds(deps: FeedsDeps): Feeds {
                 if (!ws.deployed) continue;
                 const wsState = await bound.workspaceGet(ws.name);
                 if (wsState === null) continue;
-                if (latest === null || wsState.deployedAt.getTime() > latest.deployedAt.getTime()) {
+                if (latest === null || compareInstants(wsState.deployedAt, latest.deployedAt) > 0) {
                     latest = { workspace: ws.name, packageName: wsState.packageName, packageVersion: wsState.packageVersion, deployedAt: wsState.deployedAt };
                 }
             }
@@ -257,16 +261,17 @@ export function createFeeds(deps: FeedsDeps): Feeds {
                 },
             });
             const execution = state.data.execution[ws];
-            const active = execution?.state?.status.type === 'running' || execution?.settling === true || execution?.stopping === true;
+            const active = isExecutionLive(execution);
             out.push({
                 key: `execution:${ws}`,
                 intervalMs: active ? 1_000 : 5_000,
-                run: async () => {
+                run: async (signal) => {
                     const cursor = executionCursor.get(ws) ?? { runId: null, events: [], nextSeq: 0n };
                     let result: DataflowExecutionState;
                     try {
                         result = await api.dataflowExecutePoll(ws, { since: cursor.nextSeq });
                     } catch (err) {
+                        if (signal.aborted) return;
                         if (isApiCode(err, 'execution_not_found')) {
                             executionCursor.set(ws, { runId: null, events: [], nextSeq: 0n });
                             store.dispatch({ type: 'data/execution', ws, state: null, events: [], startedAt: null });
@@ -274,10 +279,12 @@ export function createFeeds(deps: FeedsDeps): Feeds {
                         }
                         throw err;
                     }
+                    if (signal.aborted) return;
                     let events = cursor.events;
                     if (!sameRun(cursor.runId, result.runId)) {
                         // A new execution: its events are read from its first, unless the poll did.
                         const fresh = isFirst(cursor.nextSeq) ? result : await api.dataflowExecutePoll(ws, {});
+                        if (signal.aborted) return;
                         events = [...fresh.events];
                         result = fresh;
                     } else {
@@ -289,6 +296,7 @@ export function createFeeds(deps: FeedsDeps): Feeds {
                     // rest to the next turn.
                     while (dataflowEventsRemain(result)) {
                         const more = await api.dataflowExecutePoll(ws, { since: result.nextSeq });
+                        if (signal.aborted) return;
                         if (!sameRun(result.runId, more.runId) || !seqBefore(result.nextSeq, more.nextSeq)) break;
                         events = [...events, ...more.events];
                         result = more;
@@ -304,6 +312,7 @@ export function createFeeds(deps: FeedsDeps): Feeds {
                         const read = placementRead.get(ws);
                         if (live || read === undefined || !sameId(read.runId, result.runId) || read.pending) {
                             const record = await api.rackPlacement(ws);
+                            if (signal.aborted) return;
                             placementRead.set(ws, { runId: result.runId, pending: record !== null && !record.final && sameId(record.runId, result.runId) });
                             // The store changes only when the record does: no file, read again, is no change
                             const held = store.getState().data.placement[ws];
@@ -319,26 +328,41 @@ export function createFeeds(deps: FeedsDeps): Feeds {
             out.push({
                 key: `datasets:${ws}`,
                 intervalMs: 5_000,
-                run: async () => {
+                run: async (signal) => {
                     try {
                         const entries = await api.datasetList(ws);
+                        if (signal.aborted) return;
                         store.dispatch({ type: 'data/datasets', ws, entries });
                     } catch (err) {
-                        if (isApiCode(err, 'workspace_not_deployed')) return;
+                        if (signal.aborted || isApiCode(err, 'workspace_not_deployed')) return;
                         throw err;
                     }
-                    await records.tick(ws);
+                    const force = forceRecords;
+                    forceRecords = false;
+                    await records.tick(ws, signal, force);
                 },
             });
             out.push({
                 key: `taskList:${ws}`,
                 intervalMs: 30_000,
-                run: async () => {
+                run: async (signal) => {
                     try {
                         const tasks = await api.taskList(ws);
-                        store.dispatch({ type: 'data/taskList', ws, tasks });
+                        if (signal.aborted) return;
+                        // Isolated: a dataflowGraph failure (e.g. older server or transient error)
+                        // must never fail the poller or trip the connection pill; loadOfTask falls
+                        // back cleanly to workspaceStatus and recordDescribe.
+                        let graph: DataflowGraph | null = null;
+                        try {
+                            graph = await api.dataflowGraph(ws);
+                        } catch (err) {
+                            if (signal.aborted) return;
+                            deps.log?.(`dataflowGraph ${ws} failed: ${describeError(err)}`);
+                        }
+                        if (signal.aborted) return;
+                        store.dispatch({ type: 'data/taskList', ws, tasks, graph });
                     } catch (err) {
-                        if (!isApiCode(err, 'workspace_not_deployed')) throw err;
+                        if (!signal.aborted && !isApiCode(err, 'workspace_not_deployed')) throw err;
                     }
                 },
             });
@@ -403,6 +427,18 @@ export function createFeeds(deps: FeedsDeps): Feeds {
     const sync = (): void => {
         const state = store.getState();
         const api = deps.api();
+        if (api !== lastApi) {
+            lastApi = api;
+            for (const poller of running.values()) poller.stop();
+            running.clear();
+            lastSignature = '';
+            executionCursor.clear();
+            placementRead.clear();
+            repoStatusRequested.clear();
+            datasets.reset();
+            logs.reset();
+            records.reset();
+        }
         const wanted = api === null ? [] : specs(state, api);
         const signature = wanted.map(s => `${s.key}@${s.intervalMs}`).join('|');
         if (signature === lastSignature) return;
@@ -454,8 +490,10 @@ export function createFeeds(deps: FeedsDeps): Feeds {
             repoStatusRequested.clear();
             datasets.reset();
             logs.reset();
+            records.reset();
         },
         refresh() {
+            forceRecords = true;
             for (const poller of running.values()) poller.fireNow();
         },
         fire(key) {

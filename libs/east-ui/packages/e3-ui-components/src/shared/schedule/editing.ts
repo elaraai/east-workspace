@@ -17,11 +17,12 @@
  * one session: the history is given the record once, and each kind's drafts,
  * its rows and its keys are the record's.
  */
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
     BlobType, IntegerType, OptionType, SortedMap, StringType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue,
-    isVariant, none, parseFor, some, variant, type EastType, type option,
+    isTypeEqual, isValueOf, isVariant, none, parseFor, some, variant, type EastType, type option,
 } from "@elaraai/east";
+import { externalLockMessage } from "@elaraai/e3-ui/internal";
 import {
     EntryRefType, drawnFromKeys, fieldBreaches, historyKeyOf, madeFromKeys, nextIntegerKeys, onceKeys, pastKeys, randomKeys, useEditHistory,
     useTrackedEvaluation,
@@ -32,10 +33,12 @@ import { boundedReadiness, wholeEntryReadiness, prepareRecordSliceSave } from "@
 import type { FieldSpecValue } from "@elaraai/east-ui/internal";
 import { breachIssue, isBounded } from "../bounds.js";
 import { builtKeyOrigins, settleBuiltKeys } from "../built-keys.js";
+import { caseKeys } from "../case-keys.js";
 import { givenKeys } from "../given-keys.js";
 import { newsOf, useLatestOf } from "../use-latest.js";
 import { keyReaderOf } from "../../platform/key-text.js";
 import { entriesByKeyOf, readSinceAnswerOf } from "../../platform/paged-runtime.js";
+import { defaultRecordRuntime } from "../../platform/record-runtime.js";
 import {
     heldRowOf,
     type ScheduleChange, type ScheduleEditing, type ScheduleEditingArgs, type ScheduleEditingKind, type ScheduleEditingRecord, type ScheduleEntryRef,
@@ -67,6 +70,12 @@ interface EditedPart<I extends Item> {
     readonly rowKey: ScheduleEditingKind<I>["rowKey"];
     /** The author's check over its drafts: a kind's. */
     readonly ready: ScheduleEditingKind<I>["ready"];
+    /** Whether a row is locked (`option<string>` reason), fail-closed. */
+    readonly locked: ScheduleEditingKind<I>["locked"];
+    /** External source names of a composite record (empty for non-composite). */
+    readonly externalSources: readonly string[];
+    /** Single solution source name of a composite record, when it has exactly one. */
+    readonly solutionSource: option<string>;
     /** Its row's form: its numbers held to bounds (#1585). */
     readonly fields: readonly FieldSpecValue[];
     /** The event kind; `undefined` for a record a builder writes beside its kinds. */
@@ -85,8 +94,14 @@ interface KindCodecs {
     readonly decodeRow: (bytes: Uint8Array) => unknown;
     readonly encodeDraft: (draft: unknown) => Uint8Array;
     readonly sameDraft: (a: EntryVersion<ScheduleEntryRef> | undefined, b: EntryVersion<ScheduleEntryRef>) => boolean;
-    /** How a new key is made: a String key, an Integer key, or none. */
+    /** How a new key is made: a String key, an Integer key, or none (for composite, the single solution source's key kind). */
     readonly keys: "string" | "integer" | undefined;
+    /** The single solution source's case name when auto-keying a composite Variant key; `undefined` otherwise. */
+    readonly solutionCase: string | undefined;
+    /** Whether a windowed Integer key can read its largest key from `entries.last()`. */
+    readonly usesLastKey: boolean;
+    /** The record's primary key type, decoded from `editing.keyType`. */
+    readonly keyType: EastType | undefined;
     /** A key of the kind's type, by its text; `undefined` for text naming none. */
     readonly keyOf: (id: string) => unknown;
     /**
@@ -113,6 +128,8 @@ const NO_LAST: ReadonlyMap<string, option<option<string>>> = new Map();
 const NO_RECORDS: readonly ScheduleEditingRecord[] = [];
 /** A record given no form. */
 const NO_FIELDS: readonly FieldSpecValue[] = [];
+/** No external sources. */
+const NO_STRINGS: readonly string[] = [];
 /** How many times over the rows that follow a moved row may move in their turn: a link keyed by its ends, an end moved. */
 const FOLLOW_ROUNDS = 4;
 /** Nothing a Save landed is held. */
@@ -178,12 +195,14 @@ export function useScheduleEditing<I extends Item = Item>({
     const parts = useMemo((): EditedPart<I>[] => [
         ...kinds.map((kind) => ({
             key: kind.key, name: kind.name, editing: kind.editing, entries: kind.entries, newKey: kind.newKey, rowKey: kind.rowKey, ready: kind.ready,
+            locked: kind.locked, externalSources: kind.externalSources, solutionSource: kind.solutionSource,
             fields: kind.fields, kind, read: reads?.[kind.key],
             // A key its row builds is the row's identity: where another Save takes it, the two are a conflict, never re-made.
             drawsLanded: drawsLanded?.has(kind.key) === true ? true : undefined, rekeys: rekeys?.has(kind.key) === true && kind.rowKey.type !== "some",
         })),
         ...records.map((record) => ({ key: record.key, name: record.name, editing: record.editing, entries: record.entries, newKey: record.newKey ?? none,
             rowKey: record.rowKey ?? none, ready: record.ready ?? none,
+            locked: record.locked ?? none, externalSources: record.externalSources ?? NO_STRINGS, solutionSource: record.solutionSource ?? none,
             fields: record.fields ?? NO_FIELDS, kind: undefined, read: reads?.[record.key], drawsLanded: record.drawsLanded, rekeys: false })),
     ], [kinds, records, reads, drawsLanded, rekeys]);
     const codecs = useMemo(() => parts.map((kind): KindCodecs => {
@@ -194,16 +213,55 @@ export function useScheduleEditing<I extends Item = Item>({
         const optionOf = (version: EntryVersion<ScheduleEntryRef> | undefined) => (version?.draft === undefined ? none : some(version.draft));
         const keyOf = keyType === undefined ? (id: string): unknown => id : keyReaderOf(keyType);
         const keyField = keyType !== undefined && kind.editing.idField.type === "some" ? kind.editing.idField.value : undefined;
+        const keyFieldType = keyField !== undefined && entryType.type === "Struct"
+            ? (entryType.fields as Record<string, EastType | undefined>)[keyField]
+            : undefined;
+        const keyFieldMatchesOuter = keyType !== undefined && keyFieldType !== undefined && isTypeEqual(keyFieldType, keyType);
+        let keysKind: "string" | "integer" | undefined;
+        let solutionCase: string | undefined;
+        let usesLastKey = false;
+        if (keyType?.type === "String") {
+            keysKind = "string";
+        } else if (keyType?.type === "Integer") {
+            keysKind = "integer";
+            usesLastKey = true;
+        } else if (keyType?.type === "Variant" && kind.solutionSource.type === "some") {
+            const s = kind.solutionSource.value;
+            const cases = keyType.cases as Record<string, EastType | undefined>;
+            const innerType = cases[s];
+            if (innerType?.type === "String") {
+                keysKind = "string";
+                solutionCase = s;
+            } else if (innerType?.type === "Integer") {
+                keysKind = "integer";
+                solutionCase = s;
+                usesLastKey = true;
+            }
+        }
         return {
             encodeRow: encodeBeast2For(entryType) as (row: unknown) => Uint8Array,
             decodeRow: decodeBeast2For(entryType) as (bytes: Uint8Array) => unknown,
             encodeDraft: encodeBeast2For(draftType) as (draft: unknown) => Uint8Array,
             sameDraft: (a, b) => draftEqual(optionOf(a) as never, optionOf(b) as never),
-            keys: keyType?.type === "String" ? "string" : keyType?.type === "Integer" ? "integer" : undefined,
+            keys: keysKind,
+            solutionCase,
+            usesLastKey,
+            keyType,
             keyOf,
             underKey: (id, row) => {
-                const key = keyField === undefined ? undefined : keyOf(id);
-                return keyField === undefined || key === undefined ? row : { ...(row as Record<string, unknown>), [keyField]: key };
+                if (keyField === undefined) return row;
+                const key = keyOf(id);
+                if (key === undefined) return row;
+                if (keyFieldMatchesOuter || keyFieldType === undefined) {
+                    return { ...(row as Record<string, unknown>), [keyField]: key };
+                }
+                if (keyType?.type === "Variant" && isVariant(key)) {
+                    const caseType = (keyType.cases as Record<string, EastType | undefined>)[key.type];
+                    if (caseType !== undefined && isTypeEqual(keyFieldType, caseType)) {
+                        return { ...(row as Record<string, unknown>), [keyField]: key.value };
+                    }
+                }
+                return row;
             },
         };
     }), [parts]);
@@ -266,19 +324,35 @@ export function useScheduleEditing<I extends Item = Item>({
         // a key of another type is given none here. A kind given `rekeys` has it made another where another Save took
         // it; any other part keeps the key, the two a conflict.
         const windowed = kind.entries.type === "some";
+        const codec = codecs[i]!;
+        const integerLastKey = !windowed || !codec.usesLastKey ? undefined : () => {
+            const last = lastKeysRef.current.get(kind.key);
+            if (last === undefined || last.type !== "some") return undefined;
+            if (last.value.type !== "some") return { key: undefined };
+            if (codec.solutionCase !== undefined && codec.keyType !== undefined) {
+                const parsed = codec.keyOf(last.value.value);
+                if (!isVariant(parsed)) return undefined;
+                if (stringEqual(parsed.type, codec.solutionCase) && isValueOf(parsed.value, IntegerType)) {
+                    return { key: parsed.value };
+                }
+                return { key: undefined };
+            }
+            const read = parseInteger(last.value.value);
+            return read.success ? { key: read.value } : undefined;
+        };
+        const innerRule: EntryKeys | undefined = codec.keys === "string"
+            ? (windowed ? drawnFromKeys(randomKeys()) : madeFromKeys(randomKeys()))
+            : codec.keys === "integer"
+                ? nextIntegerKeys(integerLastKey)
+                : undefined;
+        const defaultRule: EntryKeys | undefined = innerRule === undefined ? undefined
+            : codec.solutionCase !== undefined && codec.keyType !== undefined
+                ? caseKeys(codec.solutionCase, codec.keyType, innerRule)
+                : innerRule;
         const rule: EntryKeys | undefined = kind.rowKey.type === "some" ? randomKeys() : kind.newKey.type === "some" ? givenKeys(kind.newKey.value, (why) => {
             if ("failed" in why) console.error(`[Schedule] ${kind.name}'s newKey failed: nothing was added:`, why.failed);
             keyRefusedRef.current = { kind: kind.key, name: kind.name, id: "", why };
-        })
-            : codecs[i]!.keys === "string" ? (windowed ? drawnFromKeys(randomKeys()) : madeFromKeys(randomKeys()))
-            : codecs[i]!.keys !== "integer" ? undefined
-                : nextIntegerKeys(!windowed ? undefined : () => {
-                    const last = lastKeysRef.current.get(kind.key);
-                    if (last === undefined || last.type !== "some") return undefined;
-                    if (last.value.type !== "some") return { key: undefined };
-                    const read = parseInteger(last.value.value);
-                    return read.success ? { key: read.value } : undefined;
-                });
+        }) : defaultRule;
         const once = rule === undefined || kind.rekeys ? rule : onceKeys(rule);
         // Read a window at a time, its session knows none of its record's keys but those it has met: each key is made
         // past those its builder shows a row under — what it draws, what its own reads and its cells hold — so a new row
@@ -367,7 +441,7 @@ export function useScheduleEditing<I extends Item = Item>({
     const readLast = useCallback(() => {
         const out = new Map<string, option<option<string>>>();
         parts.forEach((kind, i) => {
-            if (kind.entries.type === "some" && codecs[i]!.keys === "integer") out.set(kind.key, kind.entries.value.last());
+            if (kind.entries.type === "some" && codecs[i]!.usesLastKey) out.set(kind.key, kind.entries.value.last());
         });
         return out;
     }, [parts, codecs]);
@@ -607,6 +681,38 @@ export function useScheduleEditing<I extends Item = Item>({
         const got = event.event(id, alone, at.from, at.to, heldRowOf(cellRows?.current, kind, id));
         return got.type === "some" ? got.value : undefined;
     };
+    /** Whether an entry key belongs to an external composite source (compiled or live deployed). */
+    const externalLockOf = (part: EditedPart<I>, id: string): string | undefined => {
+        if (part.editing.keyType.type !== "some") return undefined;
+        const ext = defaultRecordRuntime.externalSourceForId(
+            part.editing.sourceId,
+            part.editing.keyType.value,
+            id,
+            part.externalSources,
+        );
+        return ext === undefined ? undefined : externalLockMessage(ext);
+    };
+    /**
+     * Whether an entry is locked (fail-closed): checks composite external source membership first, then the part's
+     * `locked` batch evaluator on `{ id, entry }`. Returns the lock reason string, or `undefined` if writable.
+     */
+    const evalLockReason = (part: EditedPart<I>, codec: KindCodecs, id: string, rowBytes: Uint8Array | undefined): string | undefined => {
+        const ext = externalLockOf(part, id);
+        if (ext !== undefined) return ext;
+        const lock = part.locked;
+        if (lock.type !== "some") return undefined;
+        if (rowBytes === undefined) return undefined;
+        // Placeholder id for a newly added row whose typed key is still to be entered.
+        if (codec.keyOf(id) === undefined) return undefined;
+        try {
+            const res = lock.value([{ id, entry: rowBytes }])[0];
+            if (res === undefined) return "Locked: lock check failed";
+            return res.type === "some" ? res.value : undefined;
+        } catch (err) {
+            console.error(`[Schedule] ${part.name}'s lock of ${id} failed; failing closed:`, err);
+            return "Locked: lock check failed";
+        }
+    };
     /**
      * What a gesture changes, each row under the key it then stands under, with nothing recorded: each kind's events
      * and each record's rows, as it found them and as it leaves them, and the rows it moves under another key.
@@ -615,22 +721,22 @@ export function useScheduleEditing<I extends Item = Item>({
     const gestureOf = (changes: readonly ScheduleChange[]): { readonly touched: ReadonlyMap<string, ReadonlyMap<string, { before: EntryVersion<ScheduleEntryRef>; after: EntryVersion<ScheduleEntryRef> }>>;
         readonly moves: ReadonlyMap<string, ReadonlyMap<string, string>> } | undefined => {
         const touched = new Map<string, Map<string, { before: EntryVersion<ScheduleEntryRef>; after: EntryVersion<ScheduleEntryRef> }>>();
-        /**
-         * Whether an event's kind holds it where it is (#1541, U9): the kind's own `locked`, over the row the
-         * gesture finds of it — in hand already, so no event is read for it. Never for a kind with no rule, a
-         * record a builder writes whole, or an event the gesture finds no row of.
-         */
-        const lockedAt = (part: EditedPart<I>, codec: KindCodecs, id: string, found: EntryVersion<ScheduleEntryRef>): boolean => {
-            const lock = part.kind?.locked;
-            if (lock === undefined || lock.type !== "some") return false;
+        const lockedAt = (part: EditedPart<I>, codec: KindCodecs, id: string, found: EntryVersion<ScheduleEntryRef>): string | undefined => {
+            const ext = externalLockOf(part, id);
+            if (ext !== undefined) return ext;
+            if (part.locked.type !== "some") return undefined;
+            if (codec.keyOf(id) === undefined) return undefined;
             const row = rowOf(found);
-            if (row === undefined) return false;
+            if (row === undefined) return undefined;
+            if (codec.keyOf(id) === undefined) return undefined;
+            let bytes: Uint8Array;
             try {
-                return lock.value([{ id, entry: codec.encodeRow(row) }])[0] === true;
+                bytes = codec.encodeRow(row);
             } catch (err) {
-                console.error(`[Schedule] ${part.name}'s lock of ${id} failed; it is taken as not locked:`, err);
-                return false;
+                console.error(`[Schedule] ${part.name}'s row encode for lock of ${id} failed; failing closed:`, err);
+                return "Locked: lock check failed";
             }
+            return evalLockReason(part, codec, id, bytes);
         };
         /** Takes a batch of changes into what the gesture touches; `false` where one refuses the whole gesture. */
         const apply = (batch: readonly ScheduleChange[]): boolean => {
@@ -641,6 +747,8 @@ export function useScheduleEditing<I extends Item = Item>({
                 const key = keys[i]!;
                 const codec = codecs[i]!;
                 if (!state.available(key)) return false;
+                // External composite source keys take no creates, edits, or removals under any circumstance.
+                if (externalLockOf(part, change.id) !== undefined) return false;
                 let entries = touched.get(key);
                 if (entries === undefined) { entries = new Map(); touched.set(key, entries); }
                 const at = entries.get(change.id);
@@ -655,10 +763,10 @@ export function useScheduleEditing<I extends Item = Item>({
                 // gesture is recorded. Its session makes no such key (`EditSession.mint`); this holds whoever made it.
                 const creates = ("gesture" in change && change.gesture.type === "create") || ("row" in change && change.created === true);
                 if (creates && at === undefined && before.draft !== undefined) return false;
-                // An event its kind's own rule holds where it is takes no change and is not removed (#1541, U9), whoever
-                // asks — a drag, the keyboard, an inspector, a bulk edit, an optimiser's answer — in every builder:
-                // nothing of the gesture is recorded. Asked once of each event, as the gesture finds it.
-                if (!creates && at === undefined && lockedAt(part, codec, change.id, before)) return false;
+                // A locked row (external composite source or kind/record `locked` rule) takes no change and is not
+                // removed (#1541, U9), whoever asks — a drag, the keyboard, an inspector, a bulk edit, a cascade, an
+                // optimiser's answer — in every builder: fail-closed, nothing of the gesture is recorded.
+                if (!creates && at === undefined && lockedAt(part, codec, change.id, before) !== undefined) return false;
                 const now = at?.after ?? before;
                 let row: unknown;
                 if ("remove" in change) {
@@ -757,6 +865,13 @@ export function useScheduleEditing<I extends Item = Item>({
                     return undefined;
                 }
                 if (settled.all.size === 0) continue;
+                // Refuse any `rowKey` settlement that would place a row under an external composite source key.
+                for (const [, to] of settled.all) {
+                    if (externalLockOf(part, to) !== undefined) {
+                        keyRefusedRef.current = { kind: part.key, name: part.name, id: "", why: { failed: new Error(externalLockOf(part, to)!) } };
+                        return undefined;
+                    }
+                }
                 // The rows moved under each kind over the record (#1769): what a builder follows them by, kind by kind.
                 for (const j of shared.of[i]!) {
                     now.set(parts[j]!.key, settled.all);
@@ -817,6 +932,43 @@ export function useScheduleEditing<I extends Item = Item>({
         available(kind: string): boolean {
             const i = indexOf(kind);
             return i >= 0 && state.available(keys[i]!);
+        },
+        externalLock(kind: string, id: string): string | undefined {
+            const i = indexOf(kind);
+            return i < 0 ? undefined : externalLockOf(parts[i]!, id);
+        },
+        locked(kind: string, id: string, rowBytes?: Uint8Array): string | undefined {
+            const i = indexOf(kind);
+            if (i < 0) return undefined;
+            const part = parts[i]!;
+            const codec = codecs[i]!;
+            const ext = externalLockOf(part, id);
+            if (ext !== undefined) return ext;
+            if (part.locked.type !== "some") return undefined;
+            if (codec.keyOf(id) === undefined) return undefined;
+            // Active session drafts and landed commits take precedence over pre-draft caller-supplied bytes.
+            const session = history.session(keys[i]!);
+            const active = session?.entries.get(id) ?? session?.landed.get(id)?.after;
+            if (active !== undefined) {
+                const draftedRow = rowOf(active);
+                if (draftedRow === undefined) return undefined;
+                try {
+                    return evalLockReason(part, codec, id, codec.encodeRow(draftedRow));
+                } catch (err) {
+                    console.error(`[Schedule] ${part.name}'s row encode for lock of ${id} failed; failing closed:`, err);
+                    return "Locked: lock check failed";
+                }
+            }
+            if (rowBytes !== undefined) return evalLockReason(part, codec, id, rowBytes);
+            const found = api.row(kind, id);
+            if (found === undefined) return "Locked: row not loaded";
+            if (found.type !== "some") return undefined;
+            try {
+                return evalLockReason(part, codec, id, codec.encodeRow(found.value));
+            } catch (err) {
+                console.error(`[Schedule] ${part.name}'s row encode for lock of ${id} failed; failing closed:`, err);
+                return "Locked: lock check failed";
+            }
         },
         carrying(kind: string): boolean {
             const i = indexOf(kind);
@@ -968,6 +1120,8 @@ export function useScheduleEditing<I extends Item = Item>({
     const shown = useCallback((kind: string, ids: Iterable<string>) => latest.current.shown(kind, ids), []);
     const draftsOf = useCallback((kind: string) => latest.current.draftsOf(kind), []);
     const available = useCallback((kind: string) => latest.current.available(kind), []);
+    const locked = useCallback((kind: string, id: string, rowBytes?: Uint8Array) => latest.current.locked(kind, id, rowBytes), []);
+    const externalLock = useCallback((kind: string, id: string) => latest.current.externalLock(kind, id), []);
     const carrying = useCallback((kind: string) => latest.current.carrying(kind), []);
     const conflicted = useCallback((kind: string, id: string) => latest.current.conflicted(kind, id), []);
     const held = useCallback((kind: string, id: string) => latest.current.held(kind, id), []);
@@ -985,10 +1139,28 @@ export function useScheduleEditing<I extends Item = Item>({
     const point = useCallback(() => latest.current.point(), []);
     const since = useCallback((at: SchedulePoint) => latest.current.since(at), []);
 
+    // Subscribe to RecordRuntime drift updates for every bound record so live redeploy
+    // external-source changes immediately trigger re-renders across all Schedule/Spatial builders.
+    const recordSourceIdsKey = parts.map((p) => p.editing.sourceId).join("\u0000");
+    const subscribeDrift = useCallback((cb: () => void) => {
+        const ids = recordSourceIdsKey === "" ? [] : [...new Set(recordSourceIdsKey.split("\u0000"))];
+        if (ids.length === 0) return () => {};
+        const unsubs = ids.map((id) => defaultRecordRuntime.subscribeRecord(id, cb));
+        return () => { for (const unsub of unsubs) unsub(); };
+    }, [recordSourceIdsKey]);
+    const getDriftVersion = useCallback(() => {
+        if (recordSourceIdsKey === "") return 0;
+        let sum = 0;
+        for (const id of new Set(recordSourceIdsKey.split("\u0000"))) sum += defaultRecordRuntime.getRecordVersion(id);
+        return sum;
+    }, [recordSourceIdsKey]);
+    const driftVersion = useSyncExternalStore(subscribeDrift, getDriftVersion, () => 0);
+    const effectiveVersion = version + driftVersion;
+
     return useMemo(() => ({
-        history, sessions, drafts: drafts.drafts, draftsVersion: drafts.version, landed, renumbered, version, lastKeys,
-        shown, draftsOf, available, carrying, conflicted, held, movedFrom, heldEvent, eventOf, read, row, rowsByKey, mint, record, keyRefusal, keyRefusalOf, under,
+        history, sessions, drafts: drafts.drafts, draftsVersion: drafts.version, landed, renumbered, version: effectiveVersion, lastKeys,
+        shown, draftsOf, available, locked, externalLock, carrying, conflicted, held, movedFrom, heldEvent, eventOf, read, row, rowsByKey, mint, record, keyRefusal, keyRefusalOf, under,
         point, since,
-    }), [history, sessions, drafts, landed, renumbered, version, lastKeys, shown, draftsOf, available, carrying, conflicted, held, movedFrom, heldEvent, eventOf, read,
+    }), [history, sessions, drafts, landed, renumbered, effectiveVersion, lastKeys, shown, draftsOf, available, locked, externalLock, carrying, conflicted, held, movedFrom, heldEvent, eventOf, read,
         row, rowsByKey, mint, record, keyRefusal, keyRefusalOf, under, point, since]);
 }

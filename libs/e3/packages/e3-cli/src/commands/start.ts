@@ -14,13 +14,11 @@
  *   e3 dataflow run https://server/repos/myrepo my-workspace
  */
 
-import { join } from 'node:path';
 import {
   DataflowAbortedError,
   LocalStorage,
   LocalOrchestrator,
   LocalTaskRunner,
-  FileStateStore,
   sweepScratchDirs,
   workspaceGetTree,
   type Budget,
@@ -36,7 +34,7 @@ import {
   type DataflowEvent,
   type DataflowExecutionState,
 } from '@elaraai/e3-api-client';
-import { IntegerType, lessFor, type EastTypeValue } from '@elaraai/east';
+import { IntegerType, StringType, equalFor, lessFor, type EastTypeValue } from '@elaraai/east';
 import type { PartitionProgress } from '@elaraai/e3-types';
 import { parseRepoLocation, formatError, exitError, type RepoLocation } from '../utils.js';
 import { getValidToken } from '../credentials.js';
@@ -49,6 +47,10 @@ const POLL_INTERVAL = 500;
 
 /** Whether one event sequence number comes before another. */
 const seqBefore = lessFor(IntegerType);
+/** Whether two runs are one, by their ids. */
+const sameRun = equalFor(StringType);
+/** Whether one UUIDv7 run id precedes another chronologically. */
+const runBefore = lessFor(StringType);
 
 /**
  * The tasks a run forces, from its flags: `--force` every task the run runs —
@@ -176,8 +178,7 @@ async function executeLocal(
   options: LocalExecuteOptions
 ): Promise<void> {
   const storage = new LocalStorage();
-  const workspacesDir = join(repoPath, 'workspaces');
-  const stateStore = new FileStateStore(workspacesDir);
+  const stateStore = storage.runStates(repoPath);
   const orchestrator = new LocalOrchestrator(stateStore);
 
   // Scratch directories an earlier run left behind when its process died.
@@ -305,15 +306,21 @@ async function executeRemote(
   // run never sends an expired token and dies mid-flight with "Token expired".
 
   // Start the dataflow execution, which the server runs under its own budget
-  await dataflowExecuteLaunchRemote(baseUrl, repo, ws, {
+  const started = await dataflowExecuteLaunchRemote(baseUrl, repo, ws, {
     force: options.force,
     filter: options.filter,
   }, { token: await getValidToken(baseUrl), verbose: options.verbose });
+
+  if (started.type === 'handed') {
+    console.log(`Handed off to active run ${started.value.runId}; following progress...`);
+  }
 
   // Follow the run, each poll with the token as it stands then
   const ended = await followRemoteRun(
     async (since) => dataflowExecutePollRemote(baseUrl, repo, ws, { since }, { token: await getValidToken(baseUrl) }),
     isAborted,
+    undefined,
+    started.type === 'handed' ? { since: started.value.since, runId: started.value.runId } : { runId: started.value.runId },
   );
   const lastStatus: DataflowExecutionState['status']['type'] | null = ended?.status.type ?? null;
   if (ended !== null) {
@@ -380,10 +387,24 @@ export async function followRemoteRun(
   poll: (since: bigint) => Promise<DataflowExecutionState>,
   isAborted: () => boolean,
   wait: () => Promise<void> = () => sleep(POLL_INTERVAL),
+  initial: { since?: bigint; runId?: string } = {},
 ): Promise<DataflowExecutionState | null> {
-  let since = 0n;
+  let since = initial.since ?? 0n;
+  let followedRunId = initial.runId;
   while (!isAborted()) {
     const state = await poll(since);
+    if (followedRunId !== undefined && !sameRun(state.runId, followedRunId)) {
+      if (runBefore(state.runId, followedRunId)) {
+        // Stale prior run still visible before newly started `followedRunId`
+        // has landed: wait and retry without regressing `followedRunId`.
+        await wait();
+        continue;
+      }
+      followedRunId = state.runId;
+      since = 0n;
+      continue;
+    }
+    followedRunId = state.runId;
     for (const event of state.events) {
       printEvent(event);
     }

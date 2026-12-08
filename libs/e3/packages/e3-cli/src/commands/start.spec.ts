@@ -5,8 +5,10 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { East, StringType, none, some, variant } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import type { DataflowExecutionState } from '@elaraai/e3-api-client';
@@ -145,5 +147,22 @@ describe('a local run\'s completion lines (#1723)', () => {
     assert.equal(taskResultLine({ ...done, state: 'failed', exitCode: 2 }), `  [FAIL] train [41870ms] (exit code 2) — ${timing}`);
     assert.equal(taskResultLine({ name: 'train', cached: false, state: 'success', duration: 5 }), '  [DONE] train [5ms]');
     assert.equal(taskResultLine({ ...done, cached: true }), '  [CACHED] train');
+  });
+});
+
+describe('bin/e3.mjs async spawn wrapper', () => {
+  it('runs the CLI via async spawn and returns exit code 0 for --version', async () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const binPath = resolve(here, '..', '..', '..', 'bin', 'e3.mjs');
+    const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string }>((res, rej) => {
+      const child = spawn(process.execPath, [binPath, '--version'], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '';
+      child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8'); });
+      child.on('error', rej);
+      child.on('exit', (code, signal) => res({ code, signal, stdout }));
+    });
+    assert.equal(result.code, 0);
+    assert.equal(result.signal, null);
+    assert.match(result.stdout.trim(), /^\d+\.\d+\.\d+/);
   });
 });

@@ -26,9 +26,10 @@
  * @packageDocumentation
  */
 
-import { memo, useEffect, useMemo } from 'react';
-import { Box } from '@chakra-ui/react';
+import { memo, useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
+import { Box, Button } from '@chakra-ui/react';
 import {
+    BannerView,
     UIStoreProvider,
     createUIStore,
     EastChakraComponent,
@@ -56,7 +57,7 @@ import { useQueryRecovery } from '../platform/recovery.js';
 import { createScopedBindPlatform } from '../platform/bind-runtime.js';
 import { createScopedPagedPlatform } from '../platform/paged-runtime.js';
 import { createScopedFuncPlatform } from '../platform/func-runtime.js';
-import { createScopedRecordPlatform } from '../platform/record-runtime.js';
+import { createScopedRecordPlatform, defaultRecordRuntime, recordDriftChannelKey, type RecordSourceDrift } from '../platform/record-runtime.js';
 import { DecisionBindPlatform } from '../decision/handle-runtime.js';
 import { ScheduleCellRowsImpl } from '../shared/schedule/cell-rows.js';
 import { useTaskDetails } from '../hooks/useTaskDetails.js';
@@ -221,6 +222,30 @@ export const UITaskPreview = memo(function UITaskPreview({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     const store = useMemo(() => createUIStore(), [task]);
 
+    // Observe composite record source drift on redeploy so a reload banner surfaces before users draft edits.
+    const subscribeRecordDrift = useCallback((onStoreChange: () => void) => {
+        if (!manifest || !workspace || foreign || manifest.records.length === 0) return () => {};
+        const unsubs = manifest.records.map((name) => defaultRecordRuntime.subscribe(recordDriftChannelKey(workspace, name), onStoreChange));
+        return () => { for (const unsub of unsubs) unsub(); };
+    }, [manifest, workspace, foreign]);
+    const getRecordDriftVersion = useCallback(() => {
+        if (!manifest || !workspace || foreign || manifest.records.length === 0) return 0;
+        let sum = 0;
+        for (const name of manifest.records) sum += defaultRecordRuntime.getKeyVersion(recordDriftChannelKey(workspace, name));
+        return sum;
+    }, [manifest, workspace, foreign]);
+    const recordDriftVersion = useSyncExternalStore(subscribeRecordDrift, getRecordDriftVersion, () => 0);
+    const sourceDrifts = useMemo<readonly RecordSourceDrift[]>(() => {
+        void recordDriftVersion;
+        if (!manifest || !workspace || foreign || manifest.records.length === 0) return [];
+        const list: RecordSourceDrift[] = [];
+        for (const name of manifest.records) {
+            const drift = defaultRecordRuntime.sourceDriftOf(name);
+            if (drift !== null) list.push(drift);
+        }
+        return list;
+    }, [manifest, workspace, foreign, recordDriftVersion]);
+
     if (!apiUrl) return <StatusDisplay variant="error" title="Configuration error" message="No apiUrl available — render UITaskPreview inside an <E3Provider> or pass a config prop." />;
     if (foreign) {
         return <StatusDisplay variant="error" title="Workspace mismatch" message={`config names workspace "${config?.workspace}", and the data bindings read workspace "${bound}", the one the surrounding <ReactiveDatasetProvider> serves: a page previews one workspace.`} />;
@@ -246,6 +271,19 @@ export const UITaskPreview = memo(function UITaskPreview({
                 {/* bare: fill the container, no inset/scroll wrapper — the ui
                     output owns its own layout + scrolling. */}
                 <Box height="100%" overflow={bare ? undefined : 'auto'} p={bare ? undefined : '4'} minH={bare ? 0 : undefined}>
+                    {sourceDrifts.map((drift) => (
+                        <BannerView
+                            key={drift.record}
+                            status="warning"
+                            title={`Record "${drift.record}" updated`}
+                            description={drift.message}
+                            actions={
+                                <Button size="xs" variant="outline" onClick={() => { if (typeof window !== 'undefined') window.location.reload(); }}>
+                                    Reload
+                                </Button>
+                            }
+                        />
+                    ))}
                     <EastChakraComponent
                         value={valueQuery.data.decoded as ValueTypeOf<typeof UIComponentType>}
                         storageKey={outputPath ?? task}

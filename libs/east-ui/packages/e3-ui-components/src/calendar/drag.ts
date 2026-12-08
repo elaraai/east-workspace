@@ -152,6 +152,8 @@ function calendarDrag({ value, key, commands, items, backlog, served, selection,
             const card = tab.value.cards.find(card => card.key === drop.from.key);
             if (card === undefined) return "This card is no longer available";
             if (!commands.editing.available(item.kind)) return "This event is not ready to edit";
+            const lockedReason = item.locked.type === "some" ? item.locked.value : commands.editing.externalLock(item.kind, item.key);
+            if (lockedReason !== undefined) return lockedReason;
             if (!checkOnly) commands.patch([item], card.sets);
             return undefined;
         }

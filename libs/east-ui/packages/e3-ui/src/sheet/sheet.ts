@@ -579,7 +579,7 @@ export function createSheetPayload(props: { columns: unknown } & { [prop: string
                 });
             }
             const built = createSheetBuild(rows, columns, { ...sheet, ...viewOptions },
-                { sourceId, slice: sources.chrome, hold, ...recordKinds, ...forms, ...(saved === undefined ? {} : { applyKeyed: saved.applyKeyed, keyField, rowKey }) });
+                { sourceId, slice: sources.chrome, hold, ...recordKinds, ...forms, ...(saved === undefined ? {} : { applyKeyed: saved.applyKeyed, keyField, rowKey, recordSources: saved.recordSources }) });
             return payloadOf(built, {
                 ...parts, id: sheet.id as string | undefined, saves: saved?.saves, own: undefined,
                 // The footer's last save and the inspector's record are the `record` form's alone, as before the record was

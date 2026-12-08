@@ -1311,7 +1311,9 @@ describe('record indexes', () => {
   async function state(): Promise<{ primary: string; indexes: Map<string, { manifest: string; index: string }> }> {
     const ref = await storage.datasets.read(repo, ws, 'records/plans');
     assert.ok(ref && ref.type === 'value');
-    return readRecordState(storage, repo, ref.value.hash);
+    const st = await readRecordState(storage, repo, ref.value.hash);
+    if (st.kind === 'composite') throw new Error('expected plain record state');
+    return st;
   }
 
   it('deploy builds a declared index, and the state names it beside the primary', async () => {
@@ -1744,6 +1746,7 @@ describe('record indexes', () => {
       const ref = await freshStorage.datasets.read(freshRepo, ws, 'records/plans');
       assert.ok(ref && ref.type === 'value');
       const imported = await readRecordState(freshStorage, freshRepo, ref.value.hash);
+      if (imported.kind === 'composite') throw new Error('expected plain record state');
       const index = await DatasetSegments.open(freshStorage, freshRepo, imported.indexes.get('by_status')!.manifest);
       assert.strictEqual(index.elementCount, 600, 'the imported record reads through its index');
       assert.ok(await resolveRecordIndex(freshStorage, freshRepo, ws, 'records/plans', ref.value.hash, 'by_status'));
@@ -1795,6 +1798,7 @@ describe('record indexes', () => {
       const ref = await freshStorage.datasets.read(freshRepo, ws, 'records/plans');
       assert.ok(ref && ref.type === 'value');
       const held = await readRecordState(freshStorage, freshRepo, ref.value.hash);
+      if (held.kind === 'composite') throw new Error('expected plain record state');
       const primary = await DatasetSegments.open(freshStorage, freshRepo, held.primary);
       assert.ok(primary.segmentCount > 1, `the default spans segments, not ${primary.segmentCount}`);
       const read = decodeBeast2For(PlansType)(await readDatasetWhole(freshStorage, freshRepo, held.primary)) as Map<string, { title: string }>;
@@ -1922,7 +1926,9 @@ describe('the mutation delta', () => {
   async function state(workspace: string): Promise<{ primary: string; indexes: Map<string, { manifest: string; index: string }> }> {
     const ref = await storage.datasets.read(repo, workspace, 'records/plans');
     assert.ok(ref && ref.type === 'value');
-    return readRecordState(storage, repo, ref.value.hash);
+    const st = await readRecordState(storage, repo, ref.value.hash);
+    if (st.kind === 'composite') throw new Error('expected plain record state');
+    return st;
   }
 
   it('an edit mutation commits, and the commit names the delta it applied', async () => {
@@ -2221,6 +2227,7 @@ describe('the mutation delta', () => {
     const ref = await storage.datasets.read(repo, ws, 'records/plans');
     assert.ok(ref && ref.type === 'value');
     const held = await readRecordState(storage, repo, ref.value.hash);
+    if (held.kind === 'composite') throw new Error('expected plain record state');
     const watched = watchedStore(storage);
     await commitDeployIndexes(watched.storage, repo, ws,
       [{ path: 'records/plans', state: ref.value.hash, primary: held.primary, indexes: held.indexes }]);
@@ -2326,6 +2333,7 @@ describe('the mutation delta — cross-runtime parity', () => {
       const ref = await storage.datasets.read(repo, ws, 'records/plans');
       assert.ok(ref && ref.type === 'value');
       const state = await readRecordState(storage, repo, ref.value.hash);
+      if (state.kind === 'composite') throw new Error('expected plain record state');
       hashes.push({ ws, primary: state.primary, index: state.indexes.get('by_status')!.manifest });
     }
     for (const seen of hashes.slice(1)) {
@@ -2347,6 +2355,7 @@ describe('the mutation delta — cross-runtime parity', () => {
         const ref = await storage.datasets.read(repo, ws, 'records/plans');
         assert.ok(ref && ref.type === 'value');
         const state = await readRecordState(storage, repo, ref.value.hash);
+        if (state.kind === 'composite') throw new Error('expected plain record state');
         return { primary: state.primary, index: state.indexes.get('by_status')!.manifest };
       };
 

@@ -81,11 +81,11 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import {
-    EastTypeType, OptionType, SortedMap, StringType, compareFor, equalFor, isValueOf, none, parseFor, printFor, some, variant, type EastTypeValue, type ValueTypeOf, type option,
+    EastTypeType, IntegerType, OptionType, SortedMap, StringType, compareFor, equalFor, isValueOf, none, parseFor, printFor, some, variant, type EastTypeValue, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import type { SeekQueryType, SeekRangeType } from "@elaraai/east-ui";
 import {
-    RecordSliceWhereType, findKeyInline, parseKeyInput, recordPlanIndex, recordSliceBase, recordSliceScoped, toSeekQuery,
+    RecordSliceWhereType, expandKeyQueries, findKeysInline, parseKeyInput, recordPlanIndex, recordSliceBase, recordSliceScoped, toSeekQuery, variantKeyCases, variantStringCases,
     type DatasetKeyMatchRange, type DatasetKeyQuery, type RecordSliceBindType, type RecordSliceChoiceType, type RecordSliceEntry,
 } from "@elaraai/east-ui/internal";
 import { useTrackedEvaluation, type KeySearchJump, type KeySearchSource } from "@elaraai/east-ui-components";
@@ -738,8 +738,8 @@ export function stretchesAt<R extends { readonly count: number }>(runs: readonly
 export function keyMatches<T>(rows: readonly T[], idOf: (row: T) => string, query: DatasetKeyQuery, keys: KindKeys = STRING_KEYS): T[] {
     const byId = new Map(rows.map((row) => [idOf(row), row] as const));
     const sought = keys.order(byId.keys()).filter(({ key }) => key !== undefined);
-    const range = findKeyInline(keys.keyType, sought.map(({ key }) => key), query);
-    return range.found ? sought.slice(range.row, range.row + range.count).map(({ text }) => byId.get(text)!) : [];
+    const ranges = findKeysInline(keys.keyType, sought.map(({ key }) => key), query);
+    return ranges.flatMap((range) => sought.slice(range.row, range.row + range.count).map(({ text }) => byId.get(text)!));
 }
 
 /**
@@ -864,9 +864,30 @@ export async function searchRuns<T>(sources: readonly SoughtSource<T>[], query: 
         }
         if (asked === undefined) return [];
         if (bySeek(source)) {
-            // The query as the key search's East value: what every source's `seek` reads.
-            const range = await awaitTracked(() => source.paged.seek(toSeekQuery(asked)));
-            return range.found && range.count > 0n ? [{ source, start: range.row, count: Number(range.count), rows: undefined }] : [];
+            // The query as the key search's East value: fan out across String-keyed Variant cases atomically at one revision.
+            const parts = expandKeyQueries(source.keys.keyType, asked);
+            if (parts.length === 0) return [];
+            const cmpInt = compareFor(IntegerType);
+            return await awaitTracked((): option<FoundRun<T>[]> => {
+                const revBefore = source.paged.revision?.();
+                if (revBefore !== undefined && revBefore.type === "none") return none;
+                const found: FoundRun<T>[] = [];
+                let pending = false;
+                for (const part of parts) {
+                    const range = source.paged.seek(toSeekQuery(part));
+                    if (range.type === "none") { pending = true; continue; }
+                    if (range.value.found && range.value.count > 0n) {
+                        found.push({ source, start: range.value.row, count: Number(range.value.count), rows: undefined });
+                    }
+                }
+                if (pending) return none;
+                const revAfter = source.paged.revision?.();
+                if (revBefore !== undefined && (revAfter === undefined || revAfter.type === "none" || !stringEqual(revBefore.value, revAfter.value))) {
+                    return none;
+                }
+                found.sort((a, b) => cmpInt(a.start, b.start));
+                return some(found);
+            });
         }
         const rows = await awaitTracked(source.rows);
         const all = source.matches === undefined ? keyMatches(rows, source.idOf, asked, source.keys) : source.matches(rows, asked);
@@ -1242,7 +1263,9 @@ export function useSearchRecords<T>(options: SearchRecordsOptions<T>): KeySearch
     // then — and as what else the builder's lines read moves.
     const picks = sources.flatMap((source) => (throughE3(source) && source.pick !== undefined ? [source.pick] : []));
     const relist = useRelist(picks, relistBy ?? NOTHING);
-    const browse = sameType(keyBox, STRING_KEYS.keyType) ? BROWSE_QUERY : undefined;
+    const allCases = variantKeyCases(keyBox);
+    const allStringVariant = allCases !== null && allCases.length > 0 && variantStringCases(keyBox).length === allCases.length;
+    const browse = (sameType(keyBox, STRING_KEYS.keyType) || allStringVariant) ? BROWSE_QUERY : undefined;
     const any = sources.length > 0;
     return useMemo(() => (any ? {
         resetKey, requery, relist, keyType: box, find, listRange, jump, clear, browseQuery: browse, noMatchesText,

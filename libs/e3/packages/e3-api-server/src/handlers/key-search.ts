@@ -19,7 +19,7 @@
  * @packageDocumentation
  */
 
-import { keyAtOrPast, keyLeaves, some, type EastTypeValue, type option } from '@elaraai/east';
+import { equalFor, isVariant, keyAtOrPast, keyLeaves, printFor, some, StringType, toEastTypeValue, type EastTypeValue, type option, type variant } from '@elaraai/east';
 import type { DatasetSegments, StorageBackend } from '@elaraai/e3-core/portable';
 import { comparators, DeadlinePassedError, decodedSegments, firstWhere, parsers, readFence } from './segments.js';
 
@@ -152,6 +152,177 @@ export interface KeySearchTarget {
  *   compiles; a lone search parses its own
  * @returns The compiled search, or the refusal a route answers it with
  */
+const STRING_TYPE_VALUE: EastTypeValue = toEastTypeValue(StringType);
+const stringEqual = equalFor(StringType);
+const printString = printFor(StringType);
+
+/** Whether `type` is `Option<String>` (`Variant<{ none: Null, some: String }>`). */
+function isOptionStringType(type: EastTypeValue): boolean {
+  if (type.type !== 'Variant') return false;
+  const cases = type.value as { name: string; type: EastTypeValue }[];
+  return cases.length === 2
+    && cases.some(c => stringEqual(c.name, 'none') && c.type.type === 'Null')
+    && cases.some(c => stringEqual(c.name, 'some') && c.type.type === 'String');
+}
+
+/** Compiles a case-scoped `fields` (+ optional `prefix`) search over a `Variant` key. */
+function compileVariantFieldsSearch(
+  formKeyType: EastTypeValue,
+  formKey: (k: unknown) => unknown,
+  indexed: boolean,
+  fields: readonly string[],
+  prefix: string | undefined,
+  memo: KeySearchMemo,
+): KeySearch | KeySearchRefusal {
+  const variantMeta = formKeyType.value as { name: string; type: EastTypeValue }[];
+  const parsedCase = memo.parse('variant:case', STRING_TYPE_VALUE, fields[0]!);
+  if (!parsedCase.success) {
+    return { type: 'key_parse_error', message: `variant case: ${parsedCase.error}` };
+  }
+  const caseName = parsedCase.value as string;
+  const caseEntry = variantMeta.find(c => stringEqual(c.name, caseName));
+  if (caseEntry === undefined) {
+    return { type: 'key_parse_error', message: `unknown Variant case '${caseName}'` };
+  }
+  const tagCmp = comparators(STRING_TYPE_VALUE);
+  const caseOrder = (k: unknown): number => tagCmp((formKey(k) as variant<string, unknown>).type, caseName);
+  const payloadOf = (k: unknown): unknown => (formKey(k) as variant<string, unknown>).value;
+  const restFields = fields.slice(1);
+
+  if (restFields.length === 0 && prefix === undefined) {
+    const pred = (k: unknown): boolean => caseOrder(k) >= 0;
+    const lowerPred = !indexed && caseEntry.type.type === 'Null'
+      ? withExact(pred, (k) => caseOrder(k) === 0)
+      : pred;
+    const upperPred: KeyBound = (k) => caseOrder(k) > 0;
+    return {
+      bounds: [lowerPred, upperPred],
+      answer(located) {
+        const count = located[1]!.row - located[0]!.row;
+        return { found: count > 0, row: located[0]!.row, count };
+      },
+    };
+  }
+
+  if (caseEntry.type.type === 'Struct') {
+    const innerMeta = caseEntry.type.value as { name: string; type: EastTypeValue }[];
+    if (restFields.length > innerMeta.length) {
+      return { type: 'bad_request', message: `Variant case '${caseName}' has ${innerMeta.length} fields, got ${restFields.length}` };
+    }
+    const innerValues: unknown[] = [];
+    for (let j = 0; j < restFields.length; j++) {
+      const parsed = memo.parse(`variant:${caseName}:field ${j}`, innerMeta[j]!.type, restFields[j]!);
+      if (!parsed.success) {
+        return { type: 'key_parse_error', message: `field '${caseName}.${innerMeta[j]!.name}': ${parsed.error}` };
+      }
+      innerValues.push(parsed.value);
+    }
+    let innerOpt = false;
+    let innerPrefixValue: unknown = prefix;
+    if (prefix !== undefined) {
+      const prefixIdx = innerValues.length;
+      const prefixField = prefixIdx < innerMeta.length ? innerMeta[prefixIdx] : undefined;
+      if (prefixField === undefined) {
+        return { type: 'bad_request', message: `All ${innerMeta.length} fields of Variant case '${caseName}' are exact — nothing left for a prefix` };
+      }
+      innerOpt = isOptionStringType(prefixField.type);
+      if (prefixField.type.type !== 'String' && !innerOpt) {
+        return {
+          type: 'bad_request',
+          message: `prefix continues key field '${caseName}.${prefixField.name}', which is ${prefixField.type.type}, not String or Option<String>`,
+        };
+      }
+      if (innerOpt) innerPrefixValue = some(prefix);
+    }
+    const fieldCmps = innerMeta.map((f) => comparators(f.type));
+    const lead = (k: unknown): number => {
+      const tc = caseOrder(k);
+      if (tc !== 0) return tc;
+      const struct = payloadOf(k) as Record<string, unknown>;
+      for (let j = 0; j < innerValues.length; j++) {
+        const c = fieldCmps[j]!(struct[innerMeta[j]!.name], innerValues[j]);
+        if (c !== 0) return c;
+      }
+      return 0;
+    };
+    let lowerPred: KeyBound;
+    let upperPred: KeyBound;
+    if (prefix === undefined) {
+      const pred = (k: unknown): boolean => lead(k) >= 0;
+      lowerPred = !indexed && innerValues.length === innerMeta.length ? withExact(pred, (k) => lead(k) === 0) : pred;
+      upperPred = (k) => lead(k) > 0;
+    } else {
+      const prefixIdx = innerValues.length;
+      const prefixName = innerMeta[prefixIdx]!.name;
+      const prefixCmp = fieldCmps[prefixIdx]!;
+      const matches = (value: unknown): boolean => {
+        if (!innerOpt) return (value as string).startsWith(prefix);
+        return isVariant(value) && stringEqual(value.type, 'some') && (value.value as string).startsWith(prefix);
+      };
+      const pred = (k: unknown): boolean => {
+        const c = lead(k);
+        return c !== 0 ? c > 0 : prefixCmp((payloadOf(k) as Record<string, unknown>)[prefixName], innerPrefixValue) >= 0;
+      };
+      lowerPred = !indexed && prefixIdx === innerMeta.length - 1
+        ? withExact(pred, (k) => lead(k) === 0 && prefixCmp((payloadOf(k) as Record<string, unknown>)[prefixName], innerPrefixValue) === 0)
+        : pred;
+      upperPred = (k) => {
+        const c = lead(k);
+        if (c !== 0) return c > 0;
+        const field = (payloadOf(k) as Record<string, unknown>)[prefixName];
+        return prefixCmp(field, innerPrefixValue) > 0 && !matches(field);
+      };
+    }
+    return {
+      bounds: [lowerPred, upperPred],
+      answer(located) {
+        const count = located[1]!.row - located[0]!.row;
+        return { found: count > 0, row: located[0]!.row, count };
+      },
+    };
+  }
+
+  if (restFields.length > 0) {
+    return {
+      type: 'bad_request',
+      message: `Leading-field search inside Variant case '${caseName}' addresses Struct payloads; '${caseName}' holds ${caseEntry.type.type}`,
+    };
+  }
+  const innerOpt = isOptionStringType(caseEntry.type);
+  if (caseEntry.type.type !== 'String' && !innerOpt) {
+    return {
+      type: 'bad_request',
+      message: `prefix continues Variant case '${caseName}', which is ${caseEntry.type.type}, not String or Option<String>`,
+    };
+  }
+  const innerCmp = comparators(caseEntry.type);
+  const innerPrefixValue: unknown = innerOpt ? some(prefix!) : prefix!;
+  const matches = (value: unknown): boolean => {
+    if (!innerOpt) return (value as string).startsWith(prefix!);
+    return isVariant(value) && stringEqual(value.type, 'some') && (value.value as string).startsWith(prefix!);
+  };
+  const pred = (k: unknown): boolean => {
+    const c = caseOrder(k);
+    return c !== 0 ? c > 0 : innerCmp(payloadOf(k), innerPrefixValue) >= 0;
+  };
+  const lowerPred = !indexed
+    ? withExact(pred, (k) => caseOrder(k) === 0 && innerCmp(payloadOf(k), innerPrefixValue) === 0)
+    : pred;
+  const upperPred: KeyBound = (k) => {
+    const c = caseOrder(k);
+    if (c !== 0) return c > 0;
+    const val = payloadOf(k);
+    return innerCmp(val, innerPrefixValue) > 0 && !matches(val);
+  };
+  return {
+    bounds: [lowerPred, upperPred],
+    answer(located) {
+      const count = located[1]!.row - located[0]!.row;
+      return { found: count > 0, row: located[0]!.row, count };
+    },
+  };
+}
+
 export function compileKeySearch(
   query: KeySearchQuery, target: KeySearchTarget, memo: KeySearchMemo = keySearchMemo(),
 ): KeySearch | KeySearchRefusal {
@@ -205,6 +376,9 @@ export function compileKeySearch(
   const structMeta = formKeyType.type === 'Struct'
     ? formKeyType.value as { name: string; type: EastTypeValue }[]
     : null;
+  if (fields !== undefined && formKeyType.type === 'Variant') {
+    return compileVariantFieldsSearch(formKeyType, formKey, indexed, fields, query.prefix, memo);
+  }
   if (fields !== undefined) {
     if (structMeta === null) {
       return { type: 'bad_request', message: `Leading-field search addresses Struct keys; ${keysNoun} are ${formKeyType.type}` };
@@ -234,10 +408,13 @@ export function compileKeySearch(
       return { type: 'bad_request', message: `All ${structMeta!.length} key fields are exact — nothing left for a prefix` };
     }
     if (prefixFieldType.type === 'Variant') {
-      const cases = prefixFieldType.value as { name: string; type: EastTypeValue }[];
-      optionalPrefix = cases.length === 2
-        && cases.some(c => c.name === 'none' && c.type.type === 'Null')
-        && cases.some(c => c.name === 'some' && c.type.type === 'String');
+      optionalPrefix = isOptionStringType(prefixFieldType);
+      if (!optionalPrefix && fields === undefined && structMeta === null) {
+        const stringCases = (prefixFieldType.value as { name: string; type: EastTypeValue }[]).filter(c => c.type.type === 'String');
+        if (stringCases.length === 1) {
+          return compileVariantFieldsSearch(formKeyType, formKey, indexed, [printString(stringCases[0]!.name)], query.prefix, memo);
+        }
+      }
     }
     if (prefixFieldType.type !== 'String' && !optionalPrefix) {
       return {

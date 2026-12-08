@@ -22,7 +22,7 @@
  */
 
 import type { EastType } from '@elaraai/east';
-import { NullType, PatchType, printType } from '@elaraai/east';
+import { DictType, NullType, PatchType, VariantType, printType } from '@elaraai/east';
 import { editTypeOf } from '@elaraai/e3-types';
 import type { MutationDef, RecordDef } from './types.js';
 import { hasKeyedDelta } from './record-programs.js';
@@ -34,7 +34,40 @@ import { DEFAULT_RECORD_RUNNER, runnerToVariant, type FunctionRunner } from './r
  *  and `e3 mutate` addresses it as `record.mutation`. */
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/** Refuses a mutation name that is not an identifier. */
+/**
+ * For a composite record, returns the `VariantType` of its solution (`mutations`)
+ * sources alone; throws when a composite record declares no solution sources.
+ * For a plain record, returns `undefined`.
+ */
+function solutionEditType(words: string, name: string, rec: RecordDef): EastType {
+  if (rec.sources === undefined) return editTypeOf(rec.type);
+  const solutionCases: Record<string, EastType> = {};
+  for (const [sourceName, sourceDef] of Object.entries(rec.sources)) {
+    if (sourceDef.kind === 'mutations') {
+      solutionCases[sourceName] = sourceDef.keyType;
+    }
+  }
+  if (Object.keys(solutionCases).length === 0) {
+    throw new Error(
+      `${words} '${name}': composite record '${rec.name}' declares no solution (source.mutations) sources — ` +
+      `external load sources are read-only to mutations.`,
+    );
+  }
+  const rowType = (rec.type as DictType<EastType, EastType>).value;
+  return editTypeOf(DictType(VariantType(solutionCases), rowType));
+}
+
+/** Refuses declaring any mutation on a composite record with zero solution sources. */
+function checkHasSolutionSources(words: string, name: string, rec: RecordDef): void {
+  if (rec.sources === undefined) return;
+  const hasSolution = Object.values(rec.sources).some((s) => s.kind === 'mutations');
+  if (!hasSolution) {
+    throw new Error(
+      `${words} '${name}': composite record '${rec.name}' declares no solution (source.mutations) sources — ` +
+      `external load sources are read-only to mutations.`,
+    );
+  }
+}
 function checkName(words: string, name: string): void {
   if (!IDENTIFIER.test(name)) {
     throw new Error(
@@ -95,6 +128,7 @@ export function reduceDefinition(
   const runner = config?.runner ?? DEFAULT_RECORD_RUNNER;
   // Validate eagerly so a bad runner fails at definition time, not export time.
   runnerToVariant(runner);
+  checkHasSolutionSources(words, name, rec);
 
   const signature = checkBody(words, name, rec, fn);
   // The reducer is (state, ...args) => state: the return must be the record's
@@ -144,9 +178,10 @@ export function editDefinition(
   const runner = config?.runner ?? DEFAULT_RECORD_RUNNER;
   runnerToVariant(runner);
   checkKeyed(words, name, rec);
+  checkHasSolutionSources(words, name, rec);
 
   const signature = checkBody(words, name, rec, fn);
-  const editType = editTypeOf(rec.type);
+  const editType = solutionEditType(words, name, rec);
   const last = signature.inputs[signature.inputs.length - 1];
   if (signature.inputs.length < 2 || last === undefined || !sameEastType(editType, last)) {
     throw new Error(
@@ -193,6 +228,7 @@ export function patchDefinition(words: string, name: string, rec: RecordDef, con
   const runner = config?.runner ?? DEFAULT_RECORD_RUNNER;
   runnerToVariant(runner);
   checkKeyed(words, name, rec);
+  checkHasSolutionSources(words, name, rec);
 
   return {
     kind: 'mutation',

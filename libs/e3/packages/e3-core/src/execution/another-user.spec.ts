@@ -120,6 +120,7 @@ describe('a local runner whose processes run as another user', {
       repos: storage.repos,
       datasets: storage.datasets,
       calls: storage.calls,
+      loads: storage.loads,
       runStates: (at) => storage.runStates(at),
       validateRepository: (at) => storage.validateRepository(at),
     };

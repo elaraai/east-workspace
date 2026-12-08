@@ -77,6 +77,9 @@ const NO_PAGED_ROWS: CalendarPagedRows = { rows: [], known: undefined };
 export function calendarCommands(value: CalendarValue, editing: ScheduleEditing, select: (refs: CalendarRef[]) => void, scheduled: readonly CalendarItem[] = [],
     shown: CalendarValue["resources"] = value.resources, paged: CalendarPagedRows = NO_PAGED_ROWS, refused: (why: string) => void = () => undefined): CalendarCommands {
     const kindOf = (item: CalendarItem) => value.events.find(kind => kind.key === item.kind);
+    const lockReasonOf = (item: CalendarItem): string | undefined => (
+        item.locked.type === "some" ? item.locked.value : editing.externalLock(item.kind, item.key)
+    );
     /**
      * Why a gesture's keys refuse it, in the shared words: the gesture just made, or — given its changes — one not made
      * yet. `undefined` where its keys stand.
@@ -95,6 +98,10 @@ export function calendarCommands(value: CalendarValue, editing: ScheduleEditing,
     const validate = (source: CalendarSource, at: CalendarPlacement): string | undefined => {
         const { kind } = source;
         if (!editing.available(kind.key)) return `${kind.name} is not ready to edit`;
+        if ("item" in source) {
+            const lockedReason = lockReasonOf(source.item);
+            if (lockedReason !== undefined) return lockedReason;
+        }
         // How long it lasts, in milliseconds: a duration's arithmetic, never an ordering of East DateTimes (#1650).
         if (!Number.isFinite(at.start.getTime()) || !Number.isFinite(at.end.getTime()) || at.end.getTime() - at.start.getTime() < QUARTER) return "An event must last at least 15 minutes";
         if (at.resource.type === "some") {
@@ -173,12 +180,19 @@ export function calendarCommands(value: CalendarValue, editing: ScheduleEditing,
             record(changes, "move", `Move ${items.length} events`);
             return undefined;
         },
-        remove(items) { if (record(items.map(item => ({ kind: item.kind, id: item.key, remove: true })), "remove", `Delete ${items.length} events`)) select([]); },
+        remove(items) {
+            const unlocked = items.filter((item) => lockReasonOf(item) === undefined);
+            if (unlocked.length === 0) return;
+            const kept = items.filter((item) => lockReasonOf(item) !== undefined).map((item) => ({ kind: item.kind, key: item.key }));
+            if (record(unlocked.map(item => ({ kind: item.kind, id: item.key, remove: true })), "remove", `Delete ${unlocked.length} events`)) select(kept);
+        },
         unschedule(items, checkOnly = false) {
             for (const item of items) {
                 const kind = kindOf(item);
                 if (kind === undefined || !kind.backlog) return `This event kind has no ${lowerWord(value.vocabulary.backlog)}`;
                 if (!editing.available(item.kind)) return `${kind.name} is not ready to edit`;
+                const lockedReason = lockReasonOf(item);
+                if (lockedReason !== undefined) return lockedReason;
                 const refused = checkedWrite(kind, item.key, variant("unplace", null));
                 if (refused !== undefined) return refused;
             }
@@ -192,6 +206,8 @@ export function calendarCommands(value: CalendarValue, editing: ScheduleEditing,
             for (const item of items) {
                 const kind = kindOf(item); const read = editing.read(item.kind, item.key);
                 if (kind === undefined || read === undefined) return "This event cannot be duplicated yet";
+                const lockedReason = lockReasonOf(item);
+                if (lockedReason !== undefined) return lockedReason;
                 const id = editing.mint(item.kind, item.key, minted);
                 // No key for the copy: its kind's rule gave one a row holds, or failed — said as any refused key is — or
                 // its record is still being asked for its largest.
@@ -232,6 +248,8 @@ export function calendarCommands(value: CalendarValue, editing: ScheduleEditing,
                 const kind = kindOf(item);
                 if (kind === undefined || kind.schedule.status.type === "none" || !kind.status.some(status => status.case === name)) return "The selection does not share that status";
                 if (!editing.available(kind.key)) return `${kind.name} is not ready to edit`;
+                const lockedReason = lockReasonOf(item);
+                if (lockedReason !== undefined) return lockedReason;
                 const path = kind.schedule.status.value;
                 const rowType = fromEastTypeValue(kind.editing.entryType) as StructType;
                 changes.push({ kind: kind.key, id: item.key, gesture: variant("field", { path: [path], value: encodeBeast2For(rowType.fields[path]!)(variant(name, null) as never) }) });
@@ -240,15 +258,17 @@ export function calendarCommands(value: CalendarValue, editing: ScheduleEditing,
             return undefined;
         },
         field(item, path, next) {
-            const kind = kindOf(item); if (kind === undefined) return;
+            const kind = kindOf(item); if (kind === undefined || lockReasonOf(item) !== undefined) return;
             // The form's edit as its kind writes it: the one rule every builder's inspector shares (`fieldChange`).
             const change = fieldChange(kind, item.key, path, next);
             if (change !== undefined) record([change], "typed", `Edit ${item.title}`);
         },
         patch(items, fields) {
-            const changes = items.flatMap(item => fields.map(field => ({ kind: item.kind, id: item.key,
+            const unlocked = items.filter((item) => lockReasonOf(item) === undefined);
+            if (unlocked.length === 0) return;
+            const changes = unlocked.flatMap(item => fields.map(field => ({ kind: item.kind, id: item.key,
                 gesture: variant("field", { path: [...field.path], value: field.value }) })));
-            record(changes, "drop", `Update ${items.length} events`);
+            record(changes, "drop", `Update ${unlocked.length} events`);
         },
     };
 }

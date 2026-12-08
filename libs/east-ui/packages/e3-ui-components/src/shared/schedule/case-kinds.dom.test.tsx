@@ -242,7 +242,7 @@ describe("the kinds of one record's cases (#1769)", () => {
         const setupRead = setup!.planItems(...OCT_5, NO_DRAFTS, variant("window", null));
         const runRead = run!.planItems(...OCT_5, NO_DRAFTS, variant("window", null));
         if (setupRead.type !== "some" || runRead.type !== "some") throw new Error("expected kinds read");
-        expect([setupRead.value.map((i) => i.locked), runRead.value.map((i) => i.locked)]).toEqual([[false], [true]]);
+        expect([setupRead.value.map((i) => i.locked.type), runRead.value.map((i) => i.locked.type)]).toEqual([["none"], ["some"]]);
     });
 });
 

@@ -75,6 +75,7 @@ import {
     parseKeyInput,
     keyRangePredicates,
     structKeyFields,
+    variantKeyCases,
     type DatasetKeyMatchRange,
     type DatasetKeyQuery,
     type ParsedKeyInput,
@@ -474,6 +475,8 @@ export const DatasetKeySearch = memo(function DatasetKeySearch({ keyType, onFind
         const title = label ?? "Search Records";
         const fields = structKeyFields(keyType);
         if (fields !== null) return `${title} (${fields.map((f) => f.name).join(', ')})`;
+        const cases = variantKeyCases(keyType);
+        if (cases !== null) return `${title} (${cases.map((c) => c.name).join(' | ')})`;
         return keyType.type === 'String' ? title : `${title} (${keyType.type})`;
     }, [keyType, label]);
 

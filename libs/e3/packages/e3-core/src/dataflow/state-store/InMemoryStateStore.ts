@@ -10,10 +10,11 @@
  * State is lost when the process exits.
  */
 
-import { encodeBeast2For, some } from '@elaraai/east';
+import { IntegerType, encodeBeast2For, equalFor, some } from '@elaraai/east';
 import { DataflowExecutionStateType, decodeDataflowExecutionState, executionStateSummary } from '@elaraai/e3-types';
 import type {
   ExecutionStateStore,
+  StateUpdateOptions,
   StateWriteOutcome,
   StoredRunState,
   TaskStatusDetails,
@@ -34,6 +35,7 @@ import { compareEventSeqs, eventsSince, planEventAppend, segmentBefore, stateWit
 type Mutable<T> = { -readonly [P in keyof T]: T[P] extends object ? Mutable<T[P]> : T[P] };
 
 const encodeState = encodeBeast2For(DataflowExecutionStateType);
+const sameWake = equalFor(IntegerType);
 
 /**
  * A run's state as the store holds it: the state a write gave it, or the
@@ -54,6 +56,8 @@ interface WorkspaceRuns {
   readonly runs: Map<string, Held>;
   /** Execution ID -> its events */
   readonly events: Map<string, Segments>;
+  /** Monotonic durable wake generation for this workspace */
+  wake: bigint;
 }
 
 /** A held run's state: the state itself, or its bytes decoded. */
@@ -117,7 +121,7 @@ export class InMemoryStateStore implements ExecutionStateStore {
   async create(state: DataflowExecutionState): Promise<void> {
     const key = this.makeKey(state.repo, state.workspace);
     if (!this.states.has(key)) {
-      this.states.set(key, { repo: state.repo, workspace: state.workspace, runs: new Map(), events: new Map() });
+      this.states.set(key, { repo: state.repo, workspace: state.workspace, runs: new Map(), events: new Map(), wake: 0n });
     }
 
     const ws = this.states.get(key)!;
@@ -155,8 +159,25 @@ export class InMemoryStateStore implements ExecutionStateStore {
   }
 
   // eslint-disable-next-line @typescript-eslint/require-await
-  async update(state: DataflowExecutionState): Promise<StateWriteOutcome> {
-    return this.change(state.repo, state.workspace, state.id, () => state);
+  async update(state: DataflowExecutionState, options?: StateUpdateOptions): Promise<StateWriteOutcome> {
+    return this.change(state.repo, state.workspace, state.id, () => state, options?.expectedWake);
+  }
+
+  // eslint-disable-next-line @typescript-eslint/require-await
+  async wake(repo: string, workspace: string): Promise<bigint> {
+    const key = this.makeKey(repo, workspace);
+    let ws = this.states.get(key);
+    if (ws === undefined) {
+      ws = { repo, workspace, runs: new Map(), events: new Map(), wake: 0n };
+      this.states.set(key, ws);
+    }
+    ws.wake += 1n;
+    return ws.wake;
+  }
+
+  // eslint-disable-next-line @typescript-eslint/require-await
+  async readWake(repo: string, workspace: string): Promise<bigint> {
+    return this.states.get(this.makeKey(repo, workspace))?.wake ?? 0n;
   }
 
   // eslint-disable-next-line @typescript-eslint/require-await
@@ -341,7 +362,8 @@ export class InMemoryStateStore implements ExecutionStateStore {
     repo: string,
     workspace: string,
     id: string,
-    next: (current: DataflowExecutionState) => DataflowExecutionState
+    next: (current: DataflowExecutionState) => DataflowExecutionState,
+    expectedWake?: bigint,
   ): StateWriteOutcome {
     const key = this.makeKey(repo, workspace);
     const ws = this.states.get(key);
@@ -351,6 +373,7 @@ export class InMemoryStateStore implements ExecutionStateStore {
     }
     const current = stateOf(held);
     if (current.status !== 'running') return 'dropped';
+    if (expectedWake !== undefined && !sameWake(ws.wake, expectedWake)) return 'wake_changed';
     const state = next(current);
     appendEvents(InMemoryStateStore.segmentsOf(ws, id), state.events);
     ws.runs.set(id, { state: withoutEvents(state) });

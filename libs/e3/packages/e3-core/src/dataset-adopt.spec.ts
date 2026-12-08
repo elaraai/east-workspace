@@ -164,6 +164,7 @@ describe('path-initialised inputs', () => {
       repos: storage.repos,
       datasets: storage.datasets,
       calls: storage.calls,
+      loads: storage.loads,
       runStates: (repo) => storage.runStates(repo),
       validateRepository: (repo) => storage.validateRepository(repo),
     };
@@ -905,7 +906,7 @@ describe('path-initialised inputs', () => {
       const ref = await storage.datasets.read(testRepo, 'ws', 'inputs/table');
       assert.ok(ref?.type === 'value');
       assert.equal(ref.value.hash, stored);
-      assert.deepEqual([...ref.value.versions], [['.inputs.table', stored]], 'versioned as any input write is');
+      assert.deepEqual([...ref.value.versions], [['$userSet', '1'], ['.inputs.table', stored]], 'versioned as any input write is');
       assert.deepEqual(await storage.refs.adoptionList(testRepo), [], 'nothing is remembered in the adoption memo');
       assert.equal(stored, await datasetWrite(storage, testRepo, rows(20_010), TableType), 'the hash a write of the same value gives');
     });
@@ -1206,6 +1207,7 @@ describe('path-initialised inputs', () => {
         repos: storage.repos,
         datasets: storage.datasets,
         calls: storage.calls,
+      loads: storage.loads,
         runStates: (repo) => storage.runStates(repo),
         validateRepository: (repo) => storage.validateRepository(repo),
       };
@@ -1438,6 +1440,7 @@ describe('path-initialised inputs', () => {
           repos: inner.repos,
           datasets: inner.datasets,
           calls: inner.calls,
+          loads: inner.loads,
           runStates: (repo) => inner.runStates(repo),
           validateRepository: (repo) => inner.validateRepository(repo),
         },

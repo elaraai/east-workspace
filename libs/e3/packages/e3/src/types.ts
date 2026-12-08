@@ -372,11 +372,51 @@ export interface FunctionDef<
  * @typeParam I - Its indexes by name, as declared
  * @typeParam M - Its mutations by name, as declared
  */
+/**
+ * An external load source declared on a composite record (`source.load` / `source.loadDiff`).
+ */
+export interface RecordSourceLoadDef {
+  readonly kind: 'load';
+  /** Source name (unique identifier on the composite record). */
+  readonly name: string;
+  /** Per-source key type `K_s`. */
+  readonly keyType: EastType;
+  /** Delivery payload (or upstream feed dataset) East type. */
+  readonly deliveryType: EastType;
+  /** Upstream dataset feeding this source in the dataflow; absent for manual `e3 load`. */
+  readonly feed?: DatasetDef;
+  /** `'patch'` for incremental `source.load` (`emit.set`/`emit.delete`); `'replace'` for snapshot `source.loadDiff`. */
+  readonly mode: 'patch' | 'replace';
+  /** Compiled author load function IR bundle. */
+  readonly body: IRBundle;
+  /** Compiled author load function expression for program composition. */
+  readonly fn: { toIR(): unknown };
+  /** Optional Stage 1 partition specification. */
+  readonly partition?: { readonly by: readonly string[] };
+  /** Runtime the load program runs on. */
+  readonly runner: Runner;
+}
+
+/**
+ * A solution mutable source declared on a composite record (`source.mutations`).
+ */
+export interface RecordSourceMutationsDef {
+  readonly kind: 'mutations';
+  /** Source name (unique identifier on the composite record). */
+  readonly name: string;
+  /** Per-source key type `K_s`. */
+  readonly keyType: EastType;
+}
+
+/** One declared source of a composite record. */
+export type RecordSourceDef = RecordSourceMutationsDef | RecordSourceLoadDef;
+
 export interface RecordDef<
   T extends EastType = EastType,
   Path extends TreePath = TreePath,
   I extends object = Record<string, RecordIndexDef>,
   M extends object = Record<string, MutationDef>,
+  S extends Readonly<Record<string, RecordSourceDef>> | undefined = Readonly<Record<string, RecordSourceDef>> | undefined,
 > extends DatasetDef<T, Path> {
   /** Discriminant distinguishing a record from a plain dataset. */
   readonly recordKind: 'record';
@@ -387,6 +427,10 @@ export interface RecordDef<
   /** Migrations of this record, in chain order: the steps a deploy runs over
    *  a workspace's state that has not applied them. */
   readonly migrations: readonly MigrationDef[];
+  /** Declared sources for a composite record (`e3.recordComposite`); absent for a plain `e3.record`. */
+  readonly sources?: S;
+  /** Per-source initial rows for a composite record (solution sources only); absent when unassigned or plain. */
+  readonly initialSources?: Readonly<Record<string, ReadonlyMap<unknown, unknown>>>;
 }
 
 /**

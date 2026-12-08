@@ -384,10 +384,20 @@ function bookVerdict(scene: DropScene, grip: Extract<LibraryGrip, { kind: "arriv
     const code = codeOf(scene, grip);
     const book = (lane: string, at: Date, resource: string | undefined) => grip.kind === "arrival"
         ? scene.commands.book(grip.arrival, lane, at, resource) : scene.commands.restore(grip.bin, lane, at, resource);
+    if (grip.kind === "removed") {
+        const lockedReason = scene.commands.binLocked(grip.bin);
+        if (lockedReason !== undefined) {
+            return refused(lockedReason, { word: "Locked", text: lockedReason });
+        }
+    }
     if (target.kind === "lane") {
         const card = target.card === undefined ? undefined : scene.plan.bins.get(target.card);
         if (card !== undefined && card.arrival.type === "none") {
             const reservation = target.card!;
+            const resLocked = scene.commands.binLocked(reservation);
+            if (resLocked !== undefined) {
+                return refused(resLocked, { word: "Locked", text: resLocked });
+            }
             const into = () => grip.kind === "arrival" ? scene.commands.fillWith(reservation, grip.arrival) : scene.commands.restoreInto(grip.bin, reservation);
             const resource = [...card.parts.keys()][0];
             if (resource === undefined) return taken(`to ${slotText(scene, card.lane, card.at)}`, into);
@@ -444,6 +454,8 @@ function resourceVerdict(scene: DropScene, resource: string, target: Target, ask
     const onBin = (id: string): Verdict => {
         const bin = scene.plan.bins.get(id);
         if (bin === undefined) return refused("not on the board", { word: "Not allocated", text: `The ${one(scene.nouns.bin)} is no longer on the board.` });
+        const binLock = scene.commands.binLocked(id);
+        if (binLock !== undefined) return refused(binLock, { word: "Locked", text: binLock });
         if (bin.parts.has(resource)) return taken("already on it", () => false);
         const reserved = bin.arrival.type === "none";
         const code = codeOfBin(scene, id);
@@ -482,6 +494,8 @@ export function verdictOf(scene: DropScene, grip: Grip, target: Target, ranks: r
     if (target.kind === "cell") return refused(`drop on the ${one(arrival)} cell`, { word: "Not booked", text: `Drop ${code} on a row’s ${one(arrival)} cell to book it.` });
     if (grip.kind === "arrival" || grip.kind === "removed") return bookVerdict(scene, grip, target, ranks, asking);
     if (grip.kind === "body") {
+        const gripLock = scene.commands.binLocked(grip.bin);
+        if (gripLock !== undefined) return refused(gripLock, { word: "Locked", text: gripLock });
         if (target.kind === "resource") {
             return refused(`${one(lane)} hours only · drag its connector to change the ${one(noun)}`,
                 { word: "Not moved", text: `${code} moves between ${one(lane)} hours only. To change its ${one(noun)}, drag its connector.` });
@@ -491,6 +505,8 @@ export function verdictOf(scene: DropScene, grip: Grip, target: Target, ranks: r
         if (card !== undefined && target.card !== grip.bin && card.arrival.type === "none") {
             const resource = [...card.parts.keys()][0];
             const reservation = target.card!;
+            const resLock = scene.commands.binLocked(reservation);
+            if (resLock !== undefined) return refused(resLock, { word: "Locked", text: resLock });
             if (resource === undefined) return taken(`to ${slotText(scene, card.lane, card.at)}`, () => scene.commands.fill(grip.bin, reservation));
             // The Table names the reserved row's slot, as its row reads (A33).
             const verb = target.table === true ? `to ${slotText(scene, card.lane, card.at)} on ` : `into the ${one(scene.nouns.reservation)} on `;
@@ -506,6 +522,8 @@ export function verdictOf(scene: DropScene, grip: Grip, target: Target, ranks: r
     if (target.kind === "lane") {
         return refused(`drop on ${a(noun)}`, { word: "Not allocated", text: `To allocate ${code}, drop its link on ${a(noun)} row.` });
     }
+    const gripLock = scene.commands.binLocked(grip.bin);
+    if (gripLock !== undefined) return refused(gripLock, { word: "Locked", text: gripLock });
     // A connector's or a link's drop on a resource links what it carries there; its current resource, nothing (A39).
     const current = currentOf(scene.plan, grip);
     if (grip.kind === "link" && current === target.resource) return taken("already on it", () => false);

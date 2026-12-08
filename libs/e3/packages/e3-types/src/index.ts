@@ -49,6 +49,8 @@ export {
   type TaskBody,
   TaskPartitionType,
   type TaskPartition,
+  TaskSplitCaseType,
+  type TaskSplitCase,
   TaskSplitType,
   type TaskSplit,
   TaskInputType,
@@ -147,6 +149,14 @@ export {
 
 // Record objects
 export {
+  MAX_COMPOSITE_SOURCES,
+  COMPOSITE_SOURCE_NAME,
+  RecordSourceLoadType,
+  type RecordSourceLoad,
+  RecordSourceKindType,
+  type RecordSourceKind,
+  RecordSourceObjectType,
+  type RecordSourceObject,
   RecordCommitType,
   type RecordCommit,
   MutationObjectType,
@@ -190,6 +200,12 @@ export {
   RecordStateType,
   type RecordState,
   isRecordStateType,
+  COMPOSITE_RECORD_STATE_KIND,
+  CompositeRecordIndexStateType,
+  type CompositeRecordIndexState,
+  CompositeRecordStateType,
+  type CompositeRecordState,
+  isCompositeRecordStateType,
   indexCollectionType,
   indexWindowType,
   datasetRowsType,
@@ -203,11 +219,19 @@ export {
   MigrationFormType,
   type MigrationForm,
   DELTA_CONFLICT,
+  DELTA_EXTERNAL,
   patchOpsType,
   mutationDeltaType,
   editTypeOf,
   type DeltaTarget,
 } from './record.js';
+
+// Pure stored-data and collection-key type validators
+export {
+  checkPureDataType,
+  containsNever,
+  isValidCollectionKeyType,
+} from './pure-type.js';
 
 // Package objects
 export {
@@ -337,6 +361,10 @@ export {
   type TransferPartResponse,
   TransferDoneResponseType,
   type TransferDoneResponse,
+  ObjectUploadInitResponseType,
+  type ObjectUploadInitResponse,
+  ObjectUploadDoneResponseType,
+  type ObjectUploadDoneResponse,
 } from './transfer.js';
 
 // Dataset blob encoding — the ONE branch deciding segmentation, shared by the
@@ -493,6 +521,7 @@ export {
   TaskDetailsType,
   // Execution
   DataflowRequestType,
+  DataflowStartResultType,
   LogChunkType,
   TaskLogChunkType,
   TaskExecutionResultType,
@@ -551,12 +580,17 @@ export {
   MutationCallRequestType,
   MutationResultType,
   RecordMigrationAppliedType,
+  RecordSourceSignatureType,
   RecordSignatureType,
   RecordCommitInfoType,
   RecordArgPreviewType,
   RecordCommitArgsType,
   RecordHistoryCommitType,
   RecordHistoryResultType,
+  RecordLoadRequestType,
+  RecordLoadSummaryType,
+  RecordLoadAnswerType,
+  RecordLoadPageType,
   RECORD_ARG_TEXT_CHARS,
   RECORD_ARG_TEXT_BYTES,
   RECORD_ARGS_READ_BYTES,
@@ -596,6 +630,7 @@ export {
   type TaskListItem,
   type TaskDetails,
   type DataflowRequest,
+  type DataflowStartResult,
   type LogChunk,
   type TaskLogChunk,
   type TaskExecutionResult,
@@ -642,13 +677,39 @@ export {
   type MutationCallRequest,
   type MutationResult,
   type RecordMigrationApplied,
+  type RecordSourceSignature,
   type RecordSignature,
   type RecordCommitInfo,
   type RecordArgPreview,
   type RecordCommitArgs,
   type RecordHistoryCommit,
   type RecordHistoryResult,
+  type RecordLoadRequest,
+  type RecordLoadSummary,
+  type RecordLoadAnswer,
+  type RecordLoadPage,
 } from './api.js';
+
+// Manual composite-record load jobs (RecordLoadStore)
+export {
+  MAX_LOAD_BYTES,
+  RECORD_LOADS_PAGE_DEFAULT,
+  RECORD_LOADS_PAGE_MAX,
+  RECORD_LOAD_STDERR_MAX_BYTES,
+  RecordLoadCancelType,
+  type RecordLoadCancel,
+  RecordLoadKeepType,
+  type RecordLoadKeep,
+  RecordLoadExecutionRefType,
+  type RecordLoadExecutionRef,
+  RecordLoadStateType,
+  type RecordLoadState,
+  RecordLoadJobType,
+  type RecordLoadJob,
+  encodeRecordLoadJob,
+  decodeRecordLoadJob,
+  recordLoadRoots,
+} from './record-load.js';
 
 // Dataflow execution state
 export {
@@ -656,6 +717,8 @@ export {
   type TaskStatus,
   TaskStateType,
   type TaskState,
+  DataflowLoadType,
+  type DataflowLoad,
   DataflowGraphTaskType,
   type DataflowGraphTask,
   DataflowGraphType,
@@ -671,6 +734,10 @@ export {
   type DataflowForce,
   dataflowForce,
   dataflowForceOption,
+  AlignBarrierEntryType,
+  type AlignBarrierEntry,
+  PinnedOutputType,
+  type PinnedOutput,
   DataflowExecutionStateType,
   type DataflowExecutionState,
   decodeDataflowExecutionState,

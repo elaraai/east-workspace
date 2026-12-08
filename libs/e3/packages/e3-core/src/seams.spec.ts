@@ -168,6 +168,17 @@ describe('the portable entry', () => {
     }
   });
 
+  it('portable verification harness modules (model-check, sim-runner, record-oracle) reach no Node builtins or globals', () => {
+    const readSrc = (file: string): string | null => {
+      const path = join(SRC, file);
+      return existsSync(path) ? readFileSync(path, 'utf8') : null;
+    };
+    for (const entry of ['verify/model-check.ts', 'verify/sim-runner.ts', 'verify/record-oracle.ts']) {
+      const { faults } = portableGraph(entry, readSrc);
+      assert.deepEqual(faults, [], `${entry} reached beyond portable modules`);
+    }
+  });
+
   it('fails a module that reaches Node, or a package besides East and e3\'s types, however far from the entry', () => {
     const cases: [what: string, modules: Record<string, string>, faults: string[]][] = [
       ['a builtin', { 'entry.ts': "import { readFile } from 'node:fs/promises';" }, ['entry.ts:1 imports node:fs/promises']],

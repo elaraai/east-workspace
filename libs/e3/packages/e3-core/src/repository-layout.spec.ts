@@ -58,6 +58,7 @@ const RECORDS: ReadonlyArray<readonly [name: string, path: RegExp, type: EastTyp
   ['a workspace\'s revision token', /^workspaces\/[^/]+\/revision\.beast2$/, StringType],
   ['the executions\' revision token', /^executions\/revision\.beast2$/, StringType],
   ['a workspace\'s execution state', /^workspaces\/[^/]+\/execution\.beast2$/, DataflowExecutionStateType],
+  ['a workspace\'s execution wake counter', /^workspaces\/[^/]+\/execution-wake\.beast2$/, IntegerType],
   ['a segment of a run\'s events', /^workspaces\/[^/]+\/execution-events\/[0-9a-f-]{36}\/\d{20}\.beast2$/, ArrayType(ExecutionEventType)],
   ['a dataset ref', /^workspaces\/[^/]+\/data\/.+\.beast2$/, StructType({ revision: StringType, ref: DatasetRefType })],
   ['a run record', /^dataflows\/[^/]+\/[0-9a-f-]{36}\.beast2$/, DataflowRunType],

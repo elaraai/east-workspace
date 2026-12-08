@@ -92,7 +92,16 @@ export type CollectionSource =
    *  which the caller vouches is the one `stored` names: the door takes it
    *  rather than read the object again, and checks it as it checks one it
    *  reads. */
-  | { readonly stored: string; readonly from?: number; readonly to?: number; readonly manifest?: CollectionManifest }
+  | {
+    readonly stored: string;
+    readonly from?: number;
+    readonly to?: number;
+    readonly manifest?: CollectionManifest;
+    /** When true, omits `nextFence` on segment `to - 1` so the recutter
+     *  re-evaluates the cut rule across a spliced source-tag seam instead of
+     *  fast-pathing across it. */
+    readonly omitEndNextFence?: boolean;
+  }
   /** A beast2 blob arriving as a stream of bytes, from outside. */
   | { readonly chunks: AsyncIterable<Uint8Array> | Iterable<Uint8Array> }
   /** Elements in canonical order: an Array's in position, a Set's or a
@@ -135,7 +144,7 @@ export interface CollectionDoor {
    * @param to - The segment after the last
    * @returns The segments' references
    */
-  manifestRefs(manifest: CollectionManifest, from: number, to: number): CollectionSegmentRef[];
+  manifestRefs(manifest: CollectionManifest, from: number, to: number, omitEndNextFence?: boolean): CollectionSegmentRef[];
 }
 
 /**
@@ -234,7 +243,7 @@ export async function storeCollectionThrough<S extends object>(
    *  seam after it without a read when the same key follows again. A read of
    *  one that follows a read of the one before it reads the next
    *  {@link SEAM_READ_AHEAD} of the run with it. */
-  const manifestRefs = (manifest: CollectionManifest, from: number, to: number): CollectionSegmentRef[] => {
+  const manifestRefs = (manifest: CollectionManifest, from: number, to: number, omitEndNextFence = false): CollectionSegmentRef[] => {
     const entries = manifest.entries;
     const reads = new Map<number, Promise<Uint8Array>>();
     /** The segment of the run read last. */
@@ -258,10 +267,11 @@ export async function storeCollectionThrough<S extends object>(
     const refs: CollectionSegmentRef[] = [];
     for (let i = from; i < to; i++) {
       const entry = entries[i]!;
+      const includeNext = i + 1 < entries.length && !(omitEndNextFence && i + 1 === to);
       refs.push({
         count: Number(entry.count),
         fence: entry.fence,
-        ...(i + 1 < entries.length && { nextFence: entries[i + 1]!.fence }),
+        ...(includeNext && { nextFence: entries[i + 1]!.fence }),
         read: () => readSegment(i),
         entry,
       });
@@ -277,7 +287,7 @@ export async function storeCollectionThrough<S extends object>(
     }
   }
 
-  const storedPiece = async (source: { stored: string; from?: number; to?: number; manifest?: CollectionManifest }): Promise<CollectionPiece> => {
+  const storedPiece = async (source: { stored: string; from?: number; to?: number; manifest?: CollectionManifest; omitEndNextFence?: boolean }): Promise<CollectionPiece> => {
     const opened = source.manifest !== undefined
       ? { hash: source.stored, manifest: source.manifest }
       : await openDatasetObject(storage, repo, source.stored);
@@ -296,7 +306,7 @@ export async function storeCollectionThrough<S extends object>(
       throw new Error(`store: manifest ${opened.hash.slice(0, 8)} was cut ${cut}: ` +
         'an older e3 wrote this repository — re-create it: deploy again and import its data again');
     }
-    return { segments: manifestRefs(manifest, source.from ?? 0, source.to ?? manifest.entries.length) };
+    return { segments: manifestRefs(manifest, source.from ?? 0, source.to ?? manifest.entries.length, source.omitEndNextFence === true) };
   };
 
   const door: CollectionDoor = { typeValue, rule, header, headerHash, fenceOf, readElements, checkType, manifestRefs };

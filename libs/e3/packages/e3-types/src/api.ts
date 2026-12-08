@@ -36,6 +36,7 @@ import {
 } from '@elaraai/east';
 
 import { StructureType, TreePathType } from './structure.js';
+import { RecordLoadStateType } from './record-load.js';
 import { StopReasonType } from './execution.js';
 import { IntakeFileType } from './intake.js';
 import { RunnerType } from './runner.js';
@@ -790,6 +791,20 @@ export const TaskDetailsType = StructType({
 export const DataflowRequestType = StructType({
   force: DataflowForceType,
   filter: OptionType(StringType),
+});
+
+/**
+ * Result of starting dataflow execution (`POST /dataflow`).
+ *
+ * - `started`: a fresh run was started on this workspace (`runId`)
+ * - `handed`: a healthy, non-filtered reactive run was already executing on
+ *   this workspace; the server durably woke it (`wake`) before answering, so
+ *   it will pick up every edit committed before this call returned. Follow the
+ *   active run from `since` (`latest.lastSeq`) to observe work triggered here.
+ */
+export const DataflowStartResultType = VariantType({
+  started: StructType({ runId: StringType }),
+  handed: StructType({ runId: StringType, since: IntegerType }),
 });
 
 /**
@@ -1859,6 +1874,22 @@ export const RecordMigrationAppliedType = StructType({
 });
 
 /**
+ * One source of a composite record, surfaced by `recordDescribe`.
+ *
+ * @property name - Source name (matching its case in the composite `Variant` key)
+ * @property keyType - The per-source key type `K_s`
+ * @property external - `true` for external load sources, `false` for solution mutation sources
+ * @property feed - Upstream dataflow dataset path for fed load sources; `none` for manual loads or solution sources
+ */
+export const RecordSourceSignatureType = StructType({
+  name:         StringType,
+  keyType:      EastTypeType,
+  external:     BooleanType,
+  feed:         OptionType(TreePathType),
+  deliveryType: OptionType(EastTypeType),
+});
+
+/**
  * A record's callable surface, returned by `describe` so dynamic callers can
  * encode mutation arguments and read through its indexes, and a console can
  * show the record whole without reading its history. The mutation `argTypes`
@@ -1914,6 +1945,9 @@ export const RecordSignatureType = StructType({
      *  when it has not applied it. */
     applied: OptionType(RecordMigrationAppliedType),
   })),
+  /** Declared sources for a composite record (canonical ascending order by
+   *  name); empty for a plain single-source record. */
+  sources: ArrayType(RecordSourceSignatureType),
 });
 
 /** One commit in a record's history (its hash plus the commit fields). */
@@ -2042,6 +2076,7 @@ export type WorkspaceStatusResult = ValueTypeOf<typeof WorkspaceStatusResultType
 export type TaskListItem = ValueTypeOf<typeof TaskListItemType>;
 export type TaskDetails = ValueTypeOf<typeof TaskDetailsType>;
 export type DataflowRequest = ValueTypeOf<typeof DataflowRequestType>;
+export type DataflowStartResult = ValueTypeOf<typeof DataflowStartResultType>;
 export type LogChunk = ValueTypeOf<typeof LogChunkType>;
 export type TaskLogChunk = ValueTypeOf<typeof TaskLogChunkType>;
 export type TaskExecutionResult = ValueTypeOf<typeof TaskExecutionResultType>;
@@ -2088,9 +2123,48 @@ export type SplitCallReport = ValueTypeOf<typeof SplitCallReportType>;
 export type MutationCallRequest = ValueTypeOf<typeof MutationCallRequestType>;
 export type MutationResult = ValueTypeOf<typeof MutationResultType>;
 export type RecordMigrationApplied = ValueTypeOf<typeof RecordMigrationAppliedType>;
+export type RecordSourceSignature = ValueTypeOf<typeof RecordSourceSignatureType>;
 export type RecordSignature = ValueTypeOf<typeof RecordSignatureType>;
 export type RecordCommitInfo = ValueTypeOf<typeof RecordCommitInfoType>;
 export type RecordArgPreview = ValueTypeOf<typeof RecordArgPreviewType>;
 export type RecordCommitArgs = ValueTypeOf<typeof RecordCommitArgsType>;
 export type RecordHistoryCommit = ValueTypeOf<typeof RecordHistoryCommitType>;
+/** Request body for enqueueing a manual composite-record load. */
+export const RecordLoadRequestType = StructType({
+  deliveryHash: StringType,
+  actor:        OptionType(StringType),
+  force:        BooleanType,
+  verbose:      BooleanType,
+});
+
+/** Summary of a manual composite-record load job for listing/polling. */
+export const RecordLoadSummaryType = StructType({
+  id:           StringType,
+  workspace:    StringType,
+  record:       StringType,
+  source:       StringType,
+  deliveryHash: StringType,
+  actor:        StringType,
+  state:        RecordLoadStateType,
+  queuedAt:     DateTimeType,
+  startedAt:    OptionType(DateTimeType),
+  endedAt:      OptionType(DateTimeType),
+});
+
+/** Answer returned when submitting, polling, or cancelling a manual load. */
+export const RecordLoadAnswerType = StructType({
+  id:    StringType,
+  state: RecordLoadStateType,
+});
+
+/** A page of a workspace's manual record load jobs, newest first. */
+export const RecordLoadPageType = StructType({
+  loads: ArrayType(RecordLoadSummaryType),
+  next:  OptionType(StringType),
+});
+
 export type RecordHistoryResult = ValueTypeOf<typeof RecordHistoryResultType>;
+export type RecordLoadRequest = ValueTypeOf<typeof RecordLoadRequestType>;
+export type RecordLoadSummary = ValueTypeOf<typeof RecordLoadSummaryType>;
+export type RecordLoadAnswer = ValueTypeOf<typeof RecordLoadAnswerType>;
+export type RecordLoadPage = ValueTypeOf<typeof RecordLoadPageType>;

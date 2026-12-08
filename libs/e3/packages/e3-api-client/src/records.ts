@@ -4,23 +4,83 @@
  */
 
 /**
- * Record mutation and history client methods. Records are workspace-scoped —
- * a mutation runs its program server-side under optimistic concurrency and
- * returns the terminal MutationResult; history reads the commit chain.
+ * Record mutation, history, and manual composite-record load client methods.
+ *
+ * Records are workspace-scoped:
+ * - Mutations run server-side under optimistic concurrency (`workspaceRecordMutate`)
+ * - History reads the commit chain (`workspaceRecordHistory`)
+ * - Manual composite-record deliveries stream through the object upload protocol
+ *   (`recordLoadUploadStream` / `recordLoadUpload`) and execute through the
+ *   durable per-source FIFO queue (`workspaceRecordLoadStart`,
+ *   `workspaceRecordLoadStatus`, `workspaceRecordLoadCancel`,
+ *   `workspaceRecordLoadGet`, `workspaceRecordLoadList`, `workspaceRecordLoad`).
  */
 
-import { none } from '@elaraai/east';
-import type { MutationCallRequest, MutationResult, RecordHistoryResult, RecordSignature } from './types.js';
-import { MutationCallRequestType, MutationResultType, RecordHistoryResultType, RecordSignatureType } from './types.js';
-import { get, post, verboseQuery, type RequestOptions } from './http.js';
+import { encodeBeast2For, none } from '@elaraai/east';
+import {
+  BEAST2_CONTENT_TYPE,
+  E3_RELEASE,
+  TRANSFER_PROTOCOL_VERSION,
+  transferPartCount,
+  transferPartRange,
+  type IntakeFile,
+} from '@elaraai/e3-types';
+import type { DatasetTransferSource } from './datasets.js';
+import type {
+  MutationCallRequest,
+  MutationResult,
+  ObjectUploadDoneResponse,
+  RecordHistoryResult,
+  RecordLoadAnswer,
+  RecordLoadJob,
+  RecordLoadPage,
+  RecordLoadRequest,
+  RecordLoadState,
+  RecordSignature,
+} from './types.js';
+import {
+  MutationCallRequestType,
+  MutationResultType,
+  ObjectUploadDoneResponseType,
+  ObjectUploadInitResponseType,
+  RecordHistoryResultType,
+  RecordLoadAnswerType,
+  RecordLoadJobType,
+  RecordLoadPageType,
+  RecordLoadRequestType,
+  RecordSignatureType,
+  TransferPartResponseType,
+  TransferUploadRequestType,
+} from './types.js';
+import {
+  AuthError,
+  decodeResponse,
+  fetchWithAuth,
+  fetchWithRetry,
+  get,
+  pollRequestOptions,
+  post,
+  sleep,
+  verboseQuery,
+  type RequestOptions,
+} from './http.js';
+import { computeHash } from './util.js';
+import { uuidv7 } from './uuid.js';
 
 const enc = encodeURIComponent;
+
+/** Default long-poll wait ceiling (ms) when polling manual loads. */
+export const LOAD_POLL_WAIT_MS = 20_000;
+
+const PART_CONCURRENCY = 4;
+const COMMIT_POLL_MIN_MS = 50;
+const COMMIT_POLL_MAX_MS = 500;
 
 function recordBase(repo: string, ws: string, record: string): string {
   return `/repos/${enc(repo)}/workspaces/${enc(ws)}/records/${enc(record)}`;
 }
 
-/** Describe a record's mutations (name + extra arg types), for encoding args. */
+/** Describe a record's mutations, indexes, migrations, and sources. */
 export async function workspaceRecordDescribe(
   url: string,
   repo: string,
@@ -45,9 +105,6 @@ export async function workspaceRecordMutate(
   options: RequestOptions,
   idempotencyKey?: string,
 ): Promise<MutationResult> {
-  // Idempotency travels as a header (not the Beast2 body), so retrying a call
-  // after a gateway timeout cannot double-apply, and adding it changes no wire
-  // type — an un-upgraded server simply ignores the header.
   const extraHeaders = idempotencyKey !== undefined ? { 'Idempotency-Key': idempotencyKey } : undefined;
   return post(url, verboseQuery(`${recordBase(repo, ws, record)}/mutations/${enc(mutation)}`, options), req,
     MutationCallRequestType, MutationResultType, options, extraHeaders);
@@ -82,4 +139,403 @@ export async function workspaceRecordHistory(
   if (limit !== undefined) params.set('limit', String(limit));
   const query = params.toString();
   return get(url, `${recordBase(repo, ws, record)}/history${query ? `?${query}` : ''}`, RecordHistoryResultType, options);
+}
+
+// =============================================================================
+// Manual Composite-Record Delivery Uploads & Durable FIFO Load Queue
+// =============================================================================
+
+/** Progress callbacks for {@link recordLoadUploadStream} / {@link recordLoadUpload}. */
+export interface RecordLoadUploadOptions {
+  /** Called with server intake progress while a collection delivery commits. */
+  onCommitProgress?: (progress: IntakeFile) => void;
+}
+
+/** Stored object/manifest hash and byte size returned by a manual delivery upload. */
+export interface RecordLoadUploadResult {
+  readonly hash: string;
+  readonly size: bigint;
+}
+
+/** Options for {@link workspaceRecordLoadStart}. */
+export interface RecordLoadStartOptions {
+  /** Wait up to this many ms in the submit request before returning non-terminal state. */
+  waitMs?: number;
+  /** Caller-supplied UUIDv7 load id for idempotent submit retries. */
+  id?: string;
+}
+
+/** Options for {@link workspaceRecordLoadStatus}. */
+export interface RecordLoadPollOptions {
+  /** Long-poll wait in ms. */
+  waitMs?: number;
+}
+
+/** Query parameters for {@link workspaceRecordLoadList}. */
+export interface RecordLoadListQuery {
+  source?: string;
+  state?: RecordLoadState['type'];
+  before?: string;
+  limit?: number;
+}
+
+/** Options for {@link workspaceRecordLoad}. */
+export interface WorkspaceRecordLoadOptions {
+  /** Caller-supplied UUIDv7 load id for idempotent submit retries. */
+  id?: string;
+  /** Long-poll wait per request in ms (default {@link LOAD_POLL_WAIT_MS}). */
+  pollWaitMs?: number;
+}
+
+async function putObjectPartRange(
+  uploadUrl: string,
+  headers: Record<string, string>,
+  source: DatasetTransferSource,
+  start: number,
+  end: number,
+  options: RequestOptions,
+  failure: string,
+): Promise<void> {
+  const res = await fetchWithRetry(uploadUrl, () => {
+    const body = source.slice(start, end);
+    const streaming = typeof (body as ReadableStream<Uint8Array>).getReader === 'function';
+    return {
+      method: 'PUT',
+      headers: {
+        'Content-Type': BEAST2_CONTENT_TYPE,
+        'Accept': BEAST2_CONTENT_TYPE,
+        ...headers,
+        'Content-Length': String(end - start),
+      },
+      ...({ body, ...(streaming ? { duplex: 'half' } : {}) } as Record<string, unknown>),
+    } as RequestInit;
+  }, { idempotent: true, retry: options.retry, fetch: options.fetch, signal: options.signal });
+
+  if (!res.ok) {
+    throw new Error(`${failure}: ${res.status} ${res.statusText}`);
+  }
+}
+
+async function putObjectParts(
+  url: string,
+  transferPath: string,
+  partBytes: number,
+  source: DatasetTransferSource,
+  options: RequestOptions,
+): Promise<void> {
+  const count = transferPartCount(source.size, partBytes);
+  let next = 1;
+  let failed = false;
+  const sender = async (): Promise<void> => {
+    for (let part = next++; part <= count && !failed; part = next++) {
+      const { start, end } = transferPartRange(source.size, partBytes, part)!;
+      try {
+        const target = await get(url, `${transferPath}/parts/${part}`, TransferPartResponseType, options);
+        await putObjectPartRange(
+          target.url,
+          Object.fromEntries(target.headers),
+          source,
+          start,
+          end,
+          options,
+          `Delivery upload failed: part ${part} of ${count}`,
+        );
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PART_CONCURRENCY, count) }, sender));
+}
+
+const LOAD_POLL_MIN_MS = 250;
+const LOAD_POLL_MAX_MS = 2_000;
+
+function waitParam(ms: number | undefined): string | undefined {
+  return ms === undefined ? undefined : String(Math.max(0, Math.trunc(ms)));
+}
+
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (signal === undefined) return promise;
+  return new Promise<T>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = (): void => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then((value) => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(value);
+    }, (err: unknown) => {
+      signal.removeEventListener('abort', onAbort);
+      reject(err);
+    });
+  });
+}
+
+async function commitObjectUpload(
+  commitUrl: string,
+  method: 'POST' | 'GET',
+  options: RequestOptions,
+): Promise<ObjectUploadDoneResponse> {
+  const effective = method === 'GET' ? pollRequestOptions(options) : options;
+  const headers: Record<string, string> = {
+    'Accept': BEAST2_CONTENT_TYPE,
+    ...(effective.token ? { 'Authorization': `Bearer ${effective.token}` } : {}),
+  };
+  const res = await fetchWithRetry(commitUrl, {
+    method,
+    headers,
+  }, {
+    idempotent: true,
+    retry: effective.retry,
+    fetch: effective.fetch,
+    signal: effective.signal,
+  });
+  if (res.status === 401) {
+    throw new AuthError(await res.text());
+  }
+  return decodeResponse(res, ObjectUploadDoneResponseType);
+}
+
+/**
+ * Stream a manual composite-record delivery to a remote repository's object
+ * store without holding the whole delivery in memory.
+ *
+ * Dedup hits complete in a single init round-trip; otherwise parts upload with
+ * bounded concurrency and commit server-side into canonical segments.
+ */
+export async function recordLoadUploadStream(
+  url: string,
+  repo: string,
+  ws: string,
+  record: string,
+  sourceName: string,
+  source: DatasetTransferSource,
+  options: RequestOptions,
+  transfer: RecordLoadUploadOptions = {},
+): Promise<RecordLoadUploadResult> {
+  const uploadPath = `${recordBase(repo, ws, record)}/sources/${enc(sourceName)}/upload`;
+  const protocol = `protocol=${TRANSFER_PROTOCOL_VERSION}&release=${enc(E3_RELEASE)}`;
+
+  const encodeInit = encodeBeast2For(TransferUploadRequestType);
+  const initRes = await fetchWithAuth(`${url}/api${uploadPath}?${protocol}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': BEAST2_CONTENT_TYPE,
+      'Accept': BEAST2_CONTENT_TYPE,
+    },
+    body: encodeInit({ hash: source.hash, size: BigInt(source.size) }),
+  }, options);
+
+  const init = await decodeResponse(initRes, ObjectUploadInitResponseType);
+  if (init.type === 'completed') {
+    return { hash: init.value.hash, size: init.value.size };
+  }
+
+  const encodedUploadId = enc(init.value.id);
+  await putObjectParts(url, `${uploadPath}/${encodedUploadId}`, Number(init.value.partBytes), source, options);
+
+  let done = await commitObjectUpload(`${url}/api${uploadPath}/${encodedUploadId}?${protocol}`, 'POST', options);
+  for (let wait = COMMIT_POLL_MIN_MS; done.type === 'processing'; wait = Math.min(wait * 2, COMMIT_POLL_MAX_MS)) {
+    if (done.value.type === 'some') transfer.onCommitProgress?.(done.value.value);
+    await sleep(wait, options.signal);
+    done = await commitObjectUpload(`${url}/api${uploadPath}/${encodedUploadId}`, 'GET', options);
+  }
+
+  if (done.type === 'error') {
+    throw new Error(`Delivery upload failed: ${done.value.message}`);
+  }
+  return { hash: done.value.hash, size: done.value.size };
+}
+
+/** Upload an in-memory BEAST2 delivery buffer for a manual composite-record source. */
+export async function recordLoadUpload(
+  url: string,
+  repo: string,
+  ws: string,
+  record: string,
+  sourceName: string,
+  bytes: Uint8Array,
+  options: RequestOptions,
+  transfer: RecordLoadUploadOptions = {},
+): Promise<RecordLoadUploadResult> {
+  const hash = await computeHash(bytes);
+  return recordLoadUploadStream(
+    url,
+    repo,
+    ws,
+    record,
+    sourceName,
+    { size: bytes.byteLength, hash, slice: (start, end) => bytes.subarray(start, end) },
+    options,
+    transfer,
+  );
+}
+
+/** Enqueue a manual composite-record load and optionally wait up to `waitMs`. */
+export async function workspaceRecordLoadStart(
+  url: string,
+  repo: string,
+  ws: string,
+  record: string,
+  sourceName: string,
+  req: RecordLoadRequest,
+  options: RequestOptions,
+  startOptions: RecordLoadStartOptions = {},
+): Promise<RecordLoadAnswer> {
+  const params = new URLSearchParams();
+  const wait = waitParam(startOptions.waitMs);
+  if (wait !== undefined) params.set('wait', wait);
+  if (startOptions.id !== undefined) params.set('id', startOptions.id);
+  const query = params.toString();
+  return post(
+    url,
+    `${recordBase(repo, ws, record)}/sources/${enc(sourceName)}/loads${query ? `?${query}` : ''}`,
+    req,
+    RecordLoadRequestType,
+    RecordLoadAnswerType,
+    options,
+  );
+}
+
+/** Poll a manual composite-record load's status (with optional long-poll `waitMs`). */
+export async function workspaceRecordLoadStatus(
+  url: string,
+  repo: string,
+  ws: string,
+  record: string,
+  id: string,
+  options: RequestOptions,
+  pollOptions: RecordLoadPollOptions = {},
+): Promise<RecordLoadAnswer> {
+  const params = new URLSearchParams();
+  const wait = waitParam(pollOptions.waitMs);
+  if (wait !== undefined) params.set('wait', wait);
+  const query = params.toString();
+  return get(
+    url,
+    `${recordBase(repo, ws, record)}/loads/${enc(id)}/status${query ? `?${query}` : ''}`,
+    RecordLoadAnswerType,
+    pollRequestOptions(options),
+  );
+}
+
+/** Cancel a queued or running manual composite-record load. */
+export async function workspaceRecordLoadCancel(
+  url: string,
+  repo: string,
+  ws: string,
+  record: string,
+  id: string,
+  options: RequestOptions,
+): Promise<RecordLoadAnswer> {
+  const res = await fetchWithAuth(`${url}/api${recordBase(repo, ws, record)}/loads/${enc(id)}/cancel`, {
+    method: 'POST',
+    headers: { 'Accept': BEAST2_CONTENT_TYPE },
+    keepalive: true,
+  }, options);
+  return decodeResponse(res, RecordLoadAnswerType);
+}
+
+/** Read a stored manual composite-record load job record. */
+export async function workspaceRecordLoadGet(
+  url: string,
+  repo: string,
+  ws: string,
+  record: string,
+  id: string,
+  options: RequestOptions,
+): Promise<RecordLoadJob> {
+  return get(url, `${recordBase(repo, ws, record)}/loads/${enc(id)}`, RecordLoadJobType, options);
+}
+
+/** List manual composite-record load jobs for a record, newest first. */
+export async function workspaceRecordLoadList(
+  url: string,
+  repo: string,
+  ws: string,
+  record: string,
+  options: RequestOptions,
+  query: RecordLoadListQuery = {},
+): Promise<RecordLoadPage> {
+  const params = new URLSearchParams();
+  if (query.source !== undefined) params.set('source', query.source);
+  if (query.state !== undefined) params.set('state', query.state);
+  if (query.before !== undefined) params.set('before', query.before);
+  if (query.limit !== undefined) params.set('limit', String(query.limit));
+  const qs = params.toString();
+  return get(url, `${recordBase(repo, ws, record)}/loads${qs ? `?${qs}` : ''}`, RecordLoadPageType, options);
+}
+
+/**
+ * Enqueue a manual composite-record load and wait (long-polling) until it
+ * reaches a terminal state. If `options.signal` aborts while running, sends a
+ * best-effort cancel before rethrowing the abort error.
+ */
+export async function workspaceRecordLoad(
+  url: string,
+  repo: string,
+  ws: string,
+  record: string,
+  sourceName: string,
+  req: RecordLoadRequest,
+  options: RequestOptions,
+  loadOptions: WorkspaceRecordLoadOptions = {},
+): Promise<RecordLoadAnswer> {
+  const { signal } = options;
+  signal?.throwIfAborted();
+  // Pre-mint the UUIDv7 load ID so an abort during the initial start window
+  // can cancel the load immediately by ID instead of letting it run uncancelled.
+  const id = loadOptions.id ?? uuidv7();
+  const pollWaitMs = loadOptions.pollWaitMs ?? LOAD_POLL_WAIT_MS;
+  const unabortable: RequestOptions = { ...options, signal: undefined };
+  const cancelQuietly = (targetId: string): Promise<void> =>
+    workspaceRecordLoadCancel(url, repo, ws, record, targetId, unabortable).then(() => undefined, () => undefined);
+
+  const starting = workspaceRecordLoadStart(url, repo, ws, record, sourceName, req, options, {
+    waitMs: pollWaitMs,
+    id,
+  });
+  let answer: RecordLoadAnswer;
+  try {
+    answer = await untilAborted(starting, signal);
+  } catch (err) {
+    if (signal?.aborted) {
+      await cancelQuietly(id);
+      void starting.then((started) => {
+        if (started.state.type === 'queued' || started.state.type === 'running') {
+          return cancelQuietly(started.id);
+        }
+        return undefined;
+      }, () => undefined);
+    }
+    throw err;
+  }
+
+  for (
+    let gap = LOAD_POLL_MIN_MS;
+    answer.state.type === 'queued' || answer.state.type === 'running';
+    gap = Math.min(gap * 2, LOAD_POLL_MAX_MS)
+  ) {
+    const asked = Date.now();
+    try {
+      answer = await untilAborted(
+        workspaceRecordLoadStatus(url, repo, ws, record, answer.id, options, { waitMs: pollWaitMs }),
+        signal,
+      );
+      if (answer.state.type === 'queued' || answer.state.type === 'running') {
+        const remainingGap = gap - (Date.now() - asked);
+        if (remainingGap > 0) await sleep(remainingGap, signal);
+      }
+    } catch (err) {
+      if (signal?.aborted) {
+        await cancelQuietly(answer.id);
+      }
+      throw err;
+    }
+  }
+  return answer;
 }

@@ -44,6 +44,9 @@ export { InMemoryStorage } from './storage/in-memory/InMemoryStorage.js';
 // The contract suites every storage backend runs over itself
 export * from './contract/index.js';
 
+// Reusable formal verification, DST, and differential oracle harness
+export * from './verify/index.js';
+
 // The walk a portable entry is held to: e3-core's own, and one built on it
 export { PORTABLE_PACKAGES, portableWalker, type PortableGraph, type PortableWalk } from './portable-graph.js';
 
@@ -223,6 +226,7 @@ export function withLogStore(storage: StorageBackend, logs: LogStore): StorageBa
     repos: storage.repos,
     datasets: storage.datasets,
     calls: storage.calls,
+    loads: storage.loads,
     runStates: (repo) => storage.runStates(repo),
     validateRepository: (repo) => storage.validateRepository(repo),
   };

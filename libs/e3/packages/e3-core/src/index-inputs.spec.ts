@@ -196,7 +196,9 @@ describe('an index of a record as an input', { timeout: 480_000, concurrency: fa
 
   /** The manifest a state of `jobs` holds its index in. */
   async function indexOf(state: string): Promise<string> {
-    const held = (await readRecordState(storage, repo, state)).indexes.get('jobs_by_press');
+    const rec = await readRecordState(storage, repo, state);
+    if (rec.kind === 'composite') assert.fail('expected plain record state');
+    const held = rec.indexes.get('jobs_by_press');
     assert.ok(held !== undefined, 'the state names the index');
     return held.manifest;
   }
@@ -323,11 +325,11 @@ describe('an index of a record as an input', { timeout: 480_000, concurrency: fa
     const task = decodeTaskObject(await storage.objects.read(repo, pkg.tasks.get('watched_jobs')!));
     const hash = await storage.objects.write(repo, encodeBeast2For(TaskObjectType)({
       ...task,
-      inputs: [{ path: JOBS_PATH, index: some('jobs_by_press'), partition: none }, { path: JOBS_PATH, index: none, partition: none }],
+      inputs: [{ path: JOBS_PATH, index: some('jobs_by_press'), source: none, partition: none }, { path: JOBS_PATH, index: none, source: none, partition: none }],
     }));
     const before = await jobsState();
     const resolved = await withWriteAfterFirstRead(jobKey(7), () => dataflowResolveInputHashes(storage, repo, WS, {
-      name: 'watched_jobs', hash, inputs: ['.records.jobs', '.records.jobs'], output: '.tasks.watched_jobs.output', dependsOn: [],
+      name: 'watched_jobs', hash, inputs: ['.records.jobs', '.records.jobs'], output: '.tasks.watched_jobs.output', dependsOn: [], load: none,
     }));
     assert.deepEqual(resolved, [await indexOf(before), before], 'the index\'s manifest in the state the one read found, and that state');
   });

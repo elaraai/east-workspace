@@ -86,6 +86,8 @@ export {
 export {
     RecordMutateStatusType,
     RecordErrorType,
+    RecordBindingSourceType,
+    type RecordBindingSource,
     RecordBindingType,
     RecordBindHandleType,
     RecordOutcomeType,

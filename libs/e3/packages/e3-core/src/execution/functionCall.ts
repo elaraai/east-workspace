@@ -75,8 +75,8 @@ import type { FunctionCallEnd, StorageBackend } from '../storage/interfaces.js';
 import { uuidv7, uuidv7Timestamp } from '../uuid.js';
 import { workspaceGetPackage } from '../workspaces.js';
 import {
-  NO_CALL_DRAFTS, callDraftsRead, callRead, checkCallDrafts, draftedInputs, keptCallArgs, keptCallDrafts, layAndStage, storeCallDrafts,
-  type CallDrafts, type CallStaged,
+  NO_CALL_DRAFTS, callDraftsRead, callRead, checkCallDrafts, draftedInputs, draftedRecordMeta, keptCallArgs, keptCallDrafts, layAndStage, storeCallDrafts,
+  type CallDrafts, type CallStaged, type DraftedRecordMeta,
 } from './functionDrafts.js';
 import type { DetachedResult, TaskRunner } from './interfaces.js';
 import {
@@ -780,8 +780,22 @@ export async function functionCallRun(
     ran = await (async (): Promise<CallRan> => {
       // Ended meanwhile, or kept no longer, once its drafts were laid: left as it is
       let left: FunctionCallJob | null = null;
+      // Resolve declared composite source/index metadata for drafted records when
+      // the workspace's deployed package still matches the call's pinned mutations.
+      let recordMeta: Map<string, DraftedRecordMeta> | undefined;
+      if (job.drafted.length > 0) {
+        try {
+          const pkgRef = await workspaceGetPackage(storage, repo, workspace);
+          const pkg = await packageObjectRead(storage, repo, pkgRef.hash);
+          recordMeta = await draftedRecordMeta(storage, repo, pkg, job.drafted, true);
+        } catch {
+          // Workspace may have been removed or redeployed since filing; fall back
+          // to running the pinned compiled mutation IR without the 0-index fast path.
+        }
+      }
       const lay = async (): Promise<CallStaged> => layAndStage(storage, runner, repo, {
         inputs: job.call.inputs,
+        declaredInputs: fnObj.inputs,
         args: keptCallArgs(job.call.args),
         drafted: job.drafted,
         drafts: job.drafted.length > 0 ? await keptCallDrafts(storage, repo, job.call.drafts) : [],
@@ -791,6 +805,7 @@ export async function functionCallRun(
         maxLogBytes: Number(job.call.limits.maxLogBytes),
         signal: stop.signal,
         verbose: job.verbose,
+        ...(recordMeta !== undefined && { recordMeta }),
         now,
         // The states the drafts left, named by the call from here on
         pin: async (inputs) => {
@@ -851,7 +866,8 @@ export async function functionCallRun(
   if ('unrun' in ran) {
     // A laying stops at the run's own signal alone, which is not aborted
     if (unrun === null) return { job: await end(variant('lost', { message: 'the laying of the call\'s drafts was stopped' }), streams), result: null };
-    return { job: await end(unrun.outcome, streams, unrun.draftEnd), result: { outcome: unrun.outcome, ...streams, ...read, draftEnd: unrun.draftEnd } };
+    const endRead = unrun.outcome.type === 'invalid' ? { inputs: [], drafts: [] } : read;
+    return { job: await end(unrun.outcome, streams, unrun.draftEnd), result: { outcome: unrun.outcome, ...streams, ...endRead, draftEnd: unrun.draftEnd } };
   }
   // Its function ran, so no draft ended it, whatever its stderr says
   const { result } = ran;

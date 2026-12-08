@@ -108,7 +108,7 @@ export async function dataflowExecute(
   ws: string,
   options: DataflowOptions = {}
 ): Promise<DataflowResult> {
-  const orchestrator = new LocalOrchestrator();
+  const orchestrator = new LocalOrchestrator(storage.runStates(repo));
 
   const taskResults: TaskExecutionResult[] = [];
 
@@ -117,6 +117,7 @@ export async function dataflowExecute(
     filter: options.filter,
     signal: options.signal,
     lock: options.lock,
+    tasksLock: options.tasksLock,
     runner: options.runner,
     width: options.width,
     onTaskStart: options.onTaskStart,
@@ -163,24 +164,29 @@ export async function dataflowExecute(
 }
 
 /**
- * Execute dataflow with an externally-held lock.
- * The lock is released automatically when execution completes or fails.
+ * Execute dataflow with externally-held L1 (`tasksLock`) and L2 (`lock`) locks.
+ * Both locks are released automatically in strict reverse hierarchy order
+ * (L2 `lock` before L1 `tasksLock`) when execution completes or fails.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param ws - Workspace name
- * @param options - Execution options (lock must be provided)
+ * @param options - Execution options (`tasksLock` acquired before `lock` must both be provided)
  * @returns Promise that resolves when execution completes
  */
 export async function dataflowStart(
   storage: StorageBackend,
   repo: string,
   ws: string,
-  options: DataflowOptions & { lock: LockHandle }
+  options: DataflowOptions & { lock: LockHandle; tasksLock: LockHandle }
 ): Promise<DataflowResult> {
   try {
     return await dataflowExecute(storage, repo, ws, options);
   } finally {
-    await options.lock.release();
+    try {
+      await options.lock.release();
+    } finally {
+      await options.tasksLock.release();
+    }
   }
 }

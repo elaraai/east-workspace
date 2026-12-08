@@ -36,9 +36,9 @@ import {
 import {
     EditingChangeSetTypeFor, EditingDraftFieldType, EditingType, FIELD_HINT, Fields, buildWireApply, buildWireToDraft, withEditingSave,
 } from "@elaraai/east-ui/internal";
-import { Record, checkRecordKeyField } from "../bind/record.js";
+import { Record, checkRecordKeyField, recordSourcesOf, resolvedSolutionSource } from "../bind/record.js";
 import { ScheduleEntriesType } from "./types.js";
-import { keyOfText, keyTextOf, scheduleEntryByKey, scheduleLastKey } from "./window.js";
+import { keyOfText, keyTextOf, scheduleEntryByKey, scheduleLastKey, scheduleLastKeyInCase } from "./window.js";
 
 /**
  * The mutation a builder's session saves through: the record's patch door,
@@ -114,7 +114,8 @@ export interface ScheduleRecordSession {
 export function scheduleRecordSession(record: unknown, keyType: EastType, rowType: EastType, entries: ExprType<EastType> | undefined,
     keyField?: { readonly field: string; readonly where: string }): ScheduleRecordSession {
     const handle = record as globalThis.Record<string, ExprType<EastType>>;
-    if (keyField !== undefined) checkRecordKeyField(keyField.where, DictType(keyType, rowType), keyField.field);
+    const sources = recordSourcesOf(record);
+    if (keyField !== undefined) checkRecordKeyField(keyField.where, DictType(keyType, rowType), keyField.field, sources);
     // The Save: one patch commit through the record's patch door, its entries checked against what the drafts began from.
     // With it, where the handle makes drafts, the same batch as the draft of that commit: nothing is committed.
     // Declared now, so a record bound without its patch door is refused where the builder's kind is.
@@ -123,7 +124,11 @@ export function scheduleRecordSession(record: unknown, keyType: EastType, rowTyp
     // The record's name, as its handle's binding carries it.
     const name = (handle["binding"] as unknown as { name: ExprType<StringType> }).name;
     const byKey = entries === undefined ? undefined : scheduleEntryByKey(entries, keyType, rowType);
-    const lastKey = entries === undefined ? undefined : scheduleLastKey(entries, keyType);
+    const solution = resolvedSolutionSource(DictType(keyType, rowType), sources);
+    const lastKey = entries === undefined ? undefined
+        : solution !== undefined && solution.keyType.type === "Integer"
+            ? scheduleLastKeyInCase(entries, keyType, solution.name)
+            : scheduleLastKey(entries, keyType);
     // An entry's id is its key's text: a String key as it is, any other key as East prints it.
     const idOf = keyTextOf(keyType);
     const keyOf = keyOfText(keyType);

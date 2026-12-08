@@ -69,12 +69,16 @@ import type {
   PartitionDef,
   RecordDef,
   RecordIndexDef,
+  RecordSourceDef,
+  RecordSourceLoadDef,
+  RecordSourceMutationsDef,
   SetOutputDef,
   StreamInputDef,
   TaskDef,
 } from './types.js';
 import { input } from './input.js';
 import { record } from './record.js';
+import { recordComposite, isCompositeRecord, compositeSourceNames, compositeSolutionSources, compositeExternalSources } from './record-composite.js';
 import { mutation } from './mutation.js';
 import { task, customTask, streamTask, partition, forEach } from './task.js';
 import { index } from './index-input.js';
@@ -100,6 +104,9 @@ export type {
   PartitionDef,
   RecordDef,
   RecordIndexDef,
+  RecordSourceDef,
+  RecordSourceLoadDef,
+  RecordSourceMutationsDef,
   SetOutputDef,
   StreamInputDef,
   TaskDef,
@@ -128,6 +135,7 @@ export { runnerToVariant, DEFAULT_RUNNER, DEFAULT_RECORD_RUNNER, STANDARD_PLATFO
 const e3 = {
   input,
   record,
+  recordComposite,
   mutation,
   task,
   customTask,
@@ -144,8 +152,12 @@ const e3 = {
 export default e3;
 
 // Also export individual functions for tree-shaking
-export { input, record, mutation, task, customTask, streamTask, partition, forEach, index, output, function_, package_ as package, export_ as export };
-export type { ForEachItemType, StreamTaskSpec } from './task.js';
+export { input, record, recordComposite, isCompositeRecord, compositeSourceNames, compositeSolutionSources, compositeExternalSources, mutation, task, customTask, streamTask, partition, forEach, index, output, function_, package_ as package, export_ as export };
+export type { ForEachItemType, StreamTaskSpec, TaskSpec } from './task.js';
+export type {
+  CompositeRecordConfig, CompositeRecordDef, CompositeMutationContext, CompositeInitialOf, CompositeKeyOf, SolutionKeyOf,
+  SourceBuilder, SourceDeliverySpec, SourceDraft, SourceLoadDiffFn, SourceLoadEmit, SourceLoadFn, SourceLoadOptions, SourceReadHandle, SourcesOf,
+} from './record-composite.js';
 export type { IndexEntriesOf } from './index-input.js';
 export { NestedUnderType } from './index-read.js';
 export type {
@@ -177,7 +189,7 @@ export {
 } from './dataset-file.js';
 export { DatasetSourceType, type DatasetSource } from './input.js';
 export { addObject } from './export.js';
-export { indexBuildProgram, buildMutationProgram, migrationProgram, summaryMergeProgram, deltaTargets, indexEntryKeyType, builtIndex, indexMaintenance } from './record-programs.js';
+export { indexBuildProgram, buildMutationProgram, migrationProgram, summaryMergeProgram, sourceLoadPrimaryProgram, sourceLoadDeltaProgram, deltaTargets, indexEntryKeyType, builtIndex, indexMaintenance } from './record-programs.js';
 export type { IndexMaintenance } from './record-programs.js';
 export type {
   IntervalIndexSpec, AreaIndexSpec, AreaIndexOf, SeriesIndexSpec, SeriesOf, SummaryIndexSpec, SummaryOf, TotalsIndexSpec, NestedSeriesIndexSpec,

@@ -45,10 +45,12 @@ import { startCommand } from './commands/start.js';
 import { runCommand } from './commands/run.js';
 import { callCommand } from './commands/call.js';
 import { mutateCommand } from './commands/mutate.js';
+import { loadCommand } from './commands/load.js';
 import { seedCommand } from './commands/seed.js';
 import { historyCommand } from './commands/history.js';
 import { compactCommand } from './commands/compact.js';
 import { reindexCommand } from './commands/reindex.js';
+import { verifyCommand } from './commands/verify.js';
 import { logsCommand, DEFAULT_TAIL_LINES } from './commands/logs.js';
 import { datasetStatusCommand } from './commands/dataset-status.js';
 import { findCommand } from './commands/find.js';
@@ -243,10 +245,11 @@ program
   .description('Dataset operations within a workspace')
   .addCommand(
     new Command('get')
-      .description('Print a dataset value (path: <ws>.<name>)')
+      .description('Print a dataset value or write it to a file (path: <ws>.<name>)')
       .argument('[repo]', 'Repository path or URL (default: $E3_REPO or .)')
       .argument('<path>', 'Dataset path (<ws>.<name>)')
-      .option('-f, --format <format>', 'Output format: east, json, beast2', 'east')
+      .option('-f, --format <format>', 'Output format: east, json, beast2 (default: east, or beast2 when -o ends with .beast2)')
+      .option('-o, --output <path>', 'Write output to a file instead of stdout (streams O(1) RAM for beast2)')
       .action(withDefaultRepo(getCommand))
   )
   .addCommand(
@@ -405,6 +408,26 @@ program
   .action(mutateCommand);
 
 // ---------------------------------------------------------------------------
+// load — load a manual delivery into an external source of a composite record
+// ---------------------------------------------------------------------------
+program
+  .command('load')
+  .description('Load a delivery into a manual external source of a composite record (target: record.source)')
+  .argument('<repo>', 'Repository path or URL')
+  .argument('<target>', 'Source specifier: record.source')
+  .argument('[file]', 'Delivery file (.beast2, .east, .json, .csv), - for stdin, or @<dataset> for an existing dataset')
+  .option('-w, --workspace <ws>', 'Workspace holding the record (required)')
+  .option('--from-file <path>', 'Stream an existing .beast2 delivery file without reading it whole')
+  .option('--hash <sha256>', 'Load a delivery object already stored in the repository by SHA-256 hash')
+  .option('--no-wait', 'Enqueue the load and return immediately with its load id')
+  .option('--force', 'Bypass the execution cache for this load')
+  .option('-v, --verbose', "Pass -v to the load's runner (timing/perf to stderr; local or remote)")
+  .option('--json', 'Print the load result as JSON')
+  .option(...JOBS)
+  .option(...MEMORY)
+  .action(loadCommand);
+
+// ---------------------------------------------------------------------------
 // seed — a record's first state, from a beast2 file, for a record declared
 // with no initial value
 // ---------------------------------------------------------------------------
@@ -458,6 +481,22 @@ program
   .option(...JOBS)
   .option(...MEMORY)
   .action(reindexCommand);
+
+// ---------------------------------------------------------------------------
+// verify — 3-tier streaming integrity verification of a record
+// ---------------------------------------------------------------------------
+program
+  .command('verify')
+  .description('Verify a record\'s structural, segment, and index equivalence integrity in bounded memory')
+  .argument('<repo>', 'Repository path')
+  .argument('<record>', 'Record name')
+  .option('-w, --workspace <ws>', 'Workspace holding the record (required)')
+  .option('--structural', 'Tier 1 (default): 0 segment downloads — verify state envelope, manifests, splice, fences, and bounded commit chain')
+  .option('--segments', 'Tier 2: stream 1 segment at a time — verify SHA-256, headers, counts, fences, key order, source tags, and summary bounds')
+  .option('--equivalence', 'Tier 3: bounded streaming — verify index entries and summary merges against compiled buildIr over primary')
+  .option('--history-limit <n>', 'Maximum commits to walk in the audit chain (default: 1000)')
+  .option('--json', 'Print the verification report as JSON')
+  .action(verifyCommand);
 
 // ---------------------------------------------------------------------------
 // watch — source first, workspace second

@@ -230,8 +230,17 @@ describe("a record's drafts in what e3 keeps", () => {
         session.undo();
         expect([...drafts.preview().keys()]).toEqual(["L-1"]);
         expect(ran).toEqual(["L-1", "L-2"]);
-        // Another session's commit moves the revision: the row is read there, and runs again once it lands.
+        // Another session's commit to an unrelated row moves the revision: the drafted row is read at the new
+        // revision, found equal by value, and kept silently without re-running index maintenance.
+        const keptBefore = drafts.preview().get("L-1");
         await h.patch(ex.draftLedgers, withEntry(await h.read(ex.draftLedgers), "L-2", { ...two, name: "Ledger 2, audited" }));
+        expect(drafts.preview().get("L-1")?.state).toBe("reading");
+        await settle();
+        expect(drafts.preview().get("L-1")?.state).toBe("previewed");
+        expect(drafts.preview().get("L-1")).toBe(keptBefore);
+        expect(ran).toEqual(["L-1", "L-2"]);
+        // When the drafted row itself moves on the server, maintenance DOES run again over the new value.
+        await h.patch(ex.draftLedgers, withEntry(await h.read(ex.draftLedgers), "L-1", { ...one, measures: withEntry(one.measures, "m3", { ...one.measures.get("m3")!, name: "Measure three" }) }));
         expect(drafts.preview().get("L-1")?.state).toBe("reading");
         await settle();
         expect(drafts.preview().get("L-1")?.state).toBe("previewed");

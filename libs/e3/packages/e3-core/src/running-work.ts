@@ -13,9 +13,11 @@
  * service, so they hold any backend's repository.
  */
 
-import { variant } from '@elaraai/east';
-import { RepositoryBusyError } from './errors.js';
-import type { LockHandle, StorageBackend } from './storage/interfaces.js';
+import { StringType, compareFor, variant } from '@elaraai/east';
+import { InvalidNameError, RepositoryBusyError } from './errors.js';
+import type { LockAcquireOptions, LockHandle, StorageBackend } from './storage/interfaces.js';
+
+const compareWorkspaceName = compareFor(StringType);
 
 /**
  * The lock gc takes exclusive, and every write that stores objects before a
@@ -41,17 +43,28 @@ export const TASKS_LOCK = '#tasks';
  * it a sweep landing mid-write deletes objects the ref it is about to write
  * names.
  *
+ * When `held` is given — the caller already holds the tasks lock shared —
+ * `fn` runs under it without acquiring a second shared hold, which prevents
+ * re-entrant FIFO self-deadlock under a queued exclusive waiter.
+ *
  * @param storage - Storage backend
  * @param repo - Repository identifier
- * @param fn - the work, which writes objects before anything names them
+ * @param fn - the work, given the held tasks lock handle
+ * @param held - an already-held shared tasks lock, if any
  * @returns what `fn` returns
  * @throws {Error} When a garbage collection or an upgrade holds the
  *   repository.
  */
-export async function withRunningWork<T>(storage: StorageBackend, repo: string, fn: () => Promise<T>): Promise<T> {
+export async function withRunningWork<T>(
+  storage: StorageBackend,
+  repo: string,
+  fn: (tasksLock: LockHandle) => Promise<T>,
+  held?: LockHandle,
+): Promise<T> {
+  if (held !== undefined) return fn(held);
   const lock = await acquireRunningWork(storage, repo);
   try {
-    return await fn();
+    return await fn(lock);
   } finally {
     await lock.release();
   }
@@ -59,17 +72,23 @@ export async function withRunningWork<T>(storage: StorageBackend, repo: string, 
 
 /**
  * Takes the tasks lock shared, as {@link withRunningWork} holds it: for work
- * that takes it beside another lock, at once, rather than one after the
- * other.
+ * that acquires L1 (`TASKS_LOCK`) ahead of workspace locks (L2) and dataflow
+ * locks (L3) under the global 4-level lock hierarchy.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
+ * @param signal - Optional cancellation signal
  * @returns The lock, which the caller releases
  * @throws {Error} When a garbage collection or an upgrade holds the
  *   repository.
  */
-export async function acquireRunningWork(storage: StorageBackend, repo: string): Promise<LockHandle> {
-  const lock = await storage.locks.acquire(repo, TASKS_LOCK, variant('dataflow', null), { mode: 'shared' });
+export async function acquireRunningWork(
+  storage: StorageBackend,
+  repo: string,
+  signal?: AbortSignal,
+): Promise<LockHandle> {
+  const options: LockAcquireOptions = signal !== undefined ? { mode: 'shared', signal } : { mode: 'shared' };
+  const lock = await storage.locks.acquire(repo, TASKS_LOCK, variant('dataflow', null), options);
   if (!lock) throw new Error('a garbage collection or an upgrade holds this repository — retry when it finishes');
   return lock;
 }
@@ -81,16 +100,20 @@ export interface RepositoryHoldOptions {
   /** How long to wait for each lock, in milliseconds; unset, a lock held
    *  elsewhere refuses at once. */
   wait?: number;
+  /** Optional cancellation signal while waiting for locks. */
+  signal?: AbortSignal;
 }
 
 /**
- * Runs `fn` with the repository held still: the tasks lock exclusive, so no
- * write that stores objects before a ref names them runs, and every
- * workspace's dataflow lock, so no dataflow runs.
+ * Runs `fn` with the repository held still: the tasks lock exclusive (L1), so
+ * no write that stores objects before a ref names them runs, and every
+ * workspace's dataflow lock (L3) in canonical `compareFor(StringType)` order,
+ * so no dataflow runs.
  *
  * @remarks
  * What gc decides from, and what an upgrade rewrites, must not change under
- * it. The locks are released once `fn` settles, whether or not it throws.
+ * it. Locks are acquired in strict L1 -> sorted-L3 order and released in
+ * reverse (LIFO) order once `fn` settles, whether or not it throws.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -106,25 +129,103 @@ export async function withRepositoryHeld<T>(
   options: RepositoryHoldOptions,
   fn: () => Promise<T>
 ): Promise<T> {
-  const acquire = options.wait === undefined ? {} : { wait: true, timeout: options.wait };
+  const deadline = options.wait !== undefined ? Date.now() + options.wait : undefined;
+  const acquireOptions = (): LockAcquireOptions => {
+    const base: LockAcquireOptions = {
+      ...(options.signal !== undefined && { signal: options.signal }),
+    };
+    if (deadline === undefined) return base;
+    const remaining = Math.max(0, deadline - Date.now());
+    return remaining > 0 ? { ...base, wait: true, timeout: remaining } : base;
+  };
   const locks: LockHandle[] = [];
+  let bodyError: unknown;
+  let bodyFailed = false;
   try {
-    const tasks = await storage.locks.acquire(repo, TASKS_LOCK, variant('dataflow', null), acquire);
+    const tasks = await storage.locks.acquire(repo, TASKS_LOCK, variant('dataflow', null), acquireOptions());
     if (tasks === null) {
-      throw new RepositoryBusyError(options.doing, null);
+      // Only attribute a busy workspace when TASKS_LOCK is held shared (not by
+      // another exclusive gc/upgrade) and the holder of `${ws}#dataflow` is an
+      // actual dataflow (not e.g. workspace_copy).
+      let busyWorkspace: string | null = null;
+      if ((await storage.locks.getState(repo, TASKS_LOCK)) === null) {
+        const workspaces = [...(await storage.refs.workspaceList(repo))].sort(compareWorkspaceName);
+        for (const ws of workspaces) {
+          const dfState = await storage.locks.getState(repo, `${ws}#dataflow`);
+          if (dfState !== null && dfState.operation.type === 'dataflow') {
+            busyWorkspace = ws;
+            break;
+          }
+        }
+      }
+      throw new RepositoryBusyError(options.doing, busyWorkspace);
     }
     locks.push(tasks);
-    for (const ws of await storage.refs.workspaceList(repo)) {
-      const lock = await storage.locks.acquire(repo, `${ws}#dataflow`, variant('dataflow', null), acquire);
+    // Canonical sorted order across all workspaces obeys the global lock hierarchy.
+    const workspaces = [...(await storage.refs.workspaceList(repo))].sort(compareWorkspaceName);
+    for (const ws of workspaces) {
+      const lock = await storage.locks.acquire(repo, `${ws}#dataflow`, variant('dataflow', null), acquireOptions());
       if (lock === null) {
         throw new RepositoryBusyError(options.doing, ws);
       }
       locks.push(lock);
     }
     return await fn();
+  } catch (err) {
+    bodyError = err;
+    bodyFailed = true;
+    throw err;
   } finally {
-    for (const lock of locks) {
-      await lock.release();
+    // Release in strict reverse (LIFO) order: all L3 dataflow locks before L1 TASKS_LOCK.
+    let releaseError: unknown;
+    let hasReleaseError = false;
+    for (let i = locks.length - 1; i >= 0; i--) {
+      try {
+        await locks[i]!.release();
+      } catch (err) {
+        if (!hasReleaseError) {
+          releaseError = err;
+          hasReleaseError = true;
+        }
+      }
+    }
+    if (hasReleaseError && !bodyFailed) {
+      throw releaseError;
+    }
+    void bodyError;
+  }
+}
+
+/** Maximum post-commit wake attempts across transient store/lock hiccups. */
+const WAKE_MAX_ATTEMPTS = 3;
+
+/**
+ * Bump the workspace's durable wake generation after a live dataset or record
+ * ref commit, retrying transient failures briefly before propagating.
+ *
+ * @remarks
+ * Must be called strictly AFTER the ref write commits so a finalizing dataflow
+ * either observes the new ref in its final scan or hits `'wake_changed'` on its
+ * conditional terminal write. Retries absorb brief L4 `${ws}~state` lock
+ * contention or transient cloud store errors; persistent failures propagate
+ * (for keyed `recordMutate`, retrying with the same idempotency key re-invokes
+ * this helper on replay).
+ */
+export async function wakeWorkspace(
+  storage: StorageBackend,
+  repo: string,
+  workspace: string,
+): Promise<void> {
+  const states = storage.runStates(repo);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await states.wake(repo, workspace);
+      return;
+    } catch (err) {
+      if (err instanceof InvalidNameError || attempt >= WAKE_MAX_ATTEMPTS) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20 * attempt));
     }
   }
 }

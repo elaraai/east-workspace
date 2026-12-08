@@ -218,9 +218,11 @@ export type SchematicWindowRows = ReadonlyMap<string, SchematicWindowHeld>;
 /** Each item kind's rows a read holds with no position, by the kind's slot, then by key: each one's roles. */
 export type SchematicUnplacedRows = ReadonlyMap<string, ReadonlyMap<string, ItemRoles>>;
 
-/** One row a kind's read holds: its details' roles, where its kind's details are read whole beside it. */
+/** One row a kind's read holds: its details' roles, where its kind's details are read whole beside it, and its encoded row bytes. */
 export interface SchematicHeldRow {
     readonly details: DetailsRoles | undefined;
+    /** The encoded row bytes, when held by the read, for synchronous lock evaluation. */
+    readonly row?: Uint8Array | undefined;
     /** The card roles its kind's details give, while its details row is read and none stands in: a drafted card over it holds their places (#1398). */
     readonly pending?: CardRoles | undefined;
 }
@@ -342,8 +344,8 @@ function nothingHeld(value: SchematicValue | undefined): Held {
     return { value, kinds: new Map(), inputs: new Map(), wheres: new Map(), reaches: new Map(), drawn: EMPTY_DRAWN };
 }
 
-/** One kind's stored rows a read holds, each its roles. */
-type Rows<R> = ReadonlyMap<string, { readonly roles: R }>;
+/** One kind's stored rows a read holds, each its roles and optional encoded row bytes. */
+type Rows<R> = ReadonlyMap<string, { readonly roles: R; readonly row?: Uint8Array | undefined }>;
 
 /** Why a read failed, as the banner says it. */
 function messageOf(error: unknown): string {
@@ -505,7 +507,7 @@ export function useSchematicData(value: SchematicValue, attempt = 0, viewport?: 
                     && Object.is(last.pending, pending);
                 const drawn = keep ? last.drawn as E | undefined : draw({ kind: slot, key }, entry.roles, its, pending);
                 if (!keep) changed = true;
-                kept.set(key, { roles: entry.roles, details: its, pending, drawn });
+                kept.set(key, { roles: entry.roles, row: entry.row, details: its, pending, drawn });
                 if (drawn !== undefined) out.push(drawn);
             }
             kinds.set(slot, kept);

@@ -580,14 +580,14 @@ describe('export_ with functions', () => {
     const recordPath = [variant('field', 'records'), variant('field', 'jobs')];
     const fnObject = decodeBeast2For(FunctionObjectType)(objectEntry(entries, pkgObject.functions.get('on_press')!)!);
     assert.ok(equalFor(ArrayType(FunctionInputType))(fnObject.inputs, [
-      { path: recordPath, index: some('jobs_by_press') },
-      { path: recordPath, index: none },
+      { path: recordPath, index: some('jobs_by_press'), source: none },
+      { path: recordPath, index: none, source: none },
     ]), 'the function reads the index through its record\'s path, and the record beside it');
     assert.deepStrictEqual(fnObject.drafts, ['jobs']);
 
     const taskObject = decodeTaskObject(objectEntry(entries, pkgObject.tasks.get('counted')!)!);
     assert.ok(equalFor(ArrayType(TaskInputType))(taskObject.inputs, [
-      { path: recordPath, index: some('jobs_by_press'), partition: none },
+      { path: recordPath, index: some('jobs_by_press'), source: none, partition: none },
     ]), 'and so does the task, which no piece splits it for');
   });
 

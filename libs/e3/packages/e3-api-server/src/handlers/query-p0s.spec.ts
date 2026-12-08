@@ -622,10 +622,10 @@ describe('HTTP route hardening, validation, CORS, ETags, and Cache-Control', () 
       parent: none, state: dictHash, mutation: '$init', actor: 'test', at: new Date(2), delta: none, args: none,
     }));
     const recAObj = await storage.objects.write(REPO, encodeBeast2For(RecordObjectType)({
-      path: 'records/rec_a', mutations: new Map(), indexes: new Map(), migrations: [],
+      path: 'records/rec_a', mutations: new Map(), indexes: new Map(), migrations: [], sources: new Map(),
     }));
     const recBObj = await storage.objects.write(REPO, encodeBeast2For(RecordObjectType)({
-      path: 'records/rec_b', mutations: new Map(), indexes: new Map(), migrations: [],
+      path: 'records/rec_b', mutations: new Map(), indexes: new Map(), migrations: [], sources: new Map(),
     }));
     const histPkg = await storage.objects.write(REPO, encodeBeast2For(PackageObjectType)({
       tasks: new Map(),

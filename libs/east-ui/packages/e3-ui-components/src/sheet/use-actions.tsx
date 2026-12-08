@@ -35,6 +35,7 @@ import type { SheetMachine } from "./use-machine.js";
 import type { CellWrite, SheetWrites } from "./use-writes.js";
 import type { SheetEffects } from "./use-effects.js";
 import type { SheetInput } from "./use-input.js";
+import { rowLockReason } from "./lock.js";
 
 const cellEqual = equalFor(Sheet.Types.Cell);
 const stringEqual = equalFor(StringType);
@@ -159,6 +160,7 @@ export function useSheetActions(host: SheetHost, sheetDecode: SheetDecode, sheet
         const at = rs.map((r) => ({ r, a: actionAt(r, key) }));
         if (at.some(({ r, a }) => {
             if (a === undefined) return true;
+            if (rowLockReason(a.it.row) !== undefined || rowLockReason(a.lg?.row) !== undefined) return true;
             const offer = offerOf(a.column, a.cell, wireContextFor(r));
             return !canTake(offer) || !offer.offered.some((o) => o.name === c.name);
         })) return false;
@@ -257,10 +259,11 @@ export function useSheetActions(host: SheetHost, sheetDecode: SheetDecode, sheet
         try { return words.m.actionSets({ facts: actionFacts(r, key, c, c.encode(value)).facts }); }
         catch { return ""; }
     };
-    /** Whether a row takes actions at a column (T9): a sheet that takes edits, a cell it writes that no mark locks (#1560), a row no system owns. */
+    /** Whether a row takes actions at a column (T9): a sheet that takes edits, a cell it writes that no mark locks (#1560), a row neither owned nor locked. */
     const actionWritable = (r: number, key: string): boolean => {
         const a = actionAt(r, key);
-        return a !== undefined && canEdit && cellWritable(a.meta, a.it.row.cells) && !(a.lg?.row ?? a.it.row).owned;
+        return a !== undefined && canEdit && cellWritable(a.meta, a.it.row.cells)
+            && !(a.lg?.row ?? a.it.row).owned && rowLockReason(a.it.row) === undefined && rowLockReason(a.lg?.row) === undefined;
     };
     const ringOn = (r: number, key: string) => {
         const c = columns.list.findIndex((col) => col.key === key);
@@ -344,6 +347,7 @@ export function useSheetActions(host: SheetHost, sheetDecode: SheetDecode, sheet
         },
         enter: (r, key) => {
             // ⏎ on an action cell (K2): the offer's first case, its control the anchor — the cell where none is drawn.
+            if (!actionWritable(r, key)) return;
             const a = actionAt(r, key);
             if (a === undefined) return;
             const offer = offerOf(a.column, a.cell, canEdit && editingState.available ? wireContextFor(r) : undefined);
@@ -464,7 +468,8 @@ export function useSheetActions(host: SheetHost, sheetDecode: SheetDecode, sheet
         if (it === undefined || it.kind !== "real" || column === undefined) return null;
         const summary = it.row.cells.get(column.summary);
         return <ActionPanel host={actionHost} api={panelApi} r={r} columnKey={key} column={column} cell={it.row.cells.get(key)}
-            summary={summary?.type === "String" ? summary.value : ""} registers={registers} writable={meta !== undefined && cellWritable(meta, it.row.cells)} />;
+            summary={summary?.type === "String" ? summary.value : ""} registers={registers}
+            writable={meta !== undefined && cellWritable(meta, it.row.cells) && rowLockReason(it.row) === undefined && rowLockReason(it.group?.row) === undefined} />;
     }, [rowAt, allColumns, actionHost, panelApi, registers]);
     const actionBar = barKey === undefined || barRow === undefined || barHead === undefined ? undefined
         : <ActionBar key={barRow.lg !== undefined ? lineId(barRow.lg.row.id, barRow.lg.key) : barRow.it.row.id} host={actionHost} api={panelApi} r={ringR} columnKey={barKey}

@@ -534,6 +534,8 @@ export class SplitTask {
   /** Whether the task's own execution is recorded `running`: from its first
    *  stage until it ends. */
   private running = false;
+  /** Whether a terminal outcome (`finish` or `handBack`) has already been written. */
+  private finished = false;
   /** The task's log appends, one at a time: a record waits for them. */
   private logWrites: Promise<void> = Promise.resolve();
   /** Whether the task took up a stage a plan named, rather than planning its
@@ -955,6 +957,8 @@ export class SplitTask {
    */
   async cancel(): Promise<ExecutionResult> {
     const cause = "cancelled: e3 stopped the task's units because the run was aborted";
+    this.endScope();
+    if (this.finished) return this.ended('error', cause, null, true);
     await this.stoppedLine(cause);
     await this.finish(variant('cancelled', {
       executionId: this.ids.executionId,
@@ -1013,6 +1017,7 @@ export class SplitTask {
     await this.stoppedLine(cause);
     await this.flushLog();
     this.running = false;
+    this.finished = true;
     await this.storage.refs.executionWrite(this.repo, this.taskHash, this.ids.inHash, this.ids.executionId, variant('interrupted', {
       executionId: this.ids.executionId,
       inputHashes: this.inputHashes,
@@ -1162,6 +1167,7 @@ export class SplitTask {
     await this.logWrites;
     await this.flushLog();
     this.running = false;
+    this.finished = true;
     await this.storage.refs.executionWrite(this.repo, this.taskHash, this.ids.inHash, this.ids.executionId, status);
     if (this.rooted) {
       await this.storage.refs.executionPlanWrite(this.repo, this.taskHash, this.ids.inHash, null);

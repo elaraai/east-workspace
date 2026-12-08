@@ -92,7 +92,7 @@ import {
     type PlanAxisInput,
     type PlanBlocksValue,
 } from "./types.js";
-import { Record } from "../bind/record.js";
+import { Record, recordSourcesOf } from "../bind/record.js";
 import { orderedPlanSource, type PlanSeriesApply } from "./ordered-source.js";
 import { PlanRootType } from "./ir.js";
 import { WINDOWLESS_AXES, axisKindOf, axisResolutionsOf } from "./builders.js";
@@ -952,11 +952,14 @@ function buildPlanEditing(resolved: ResolvedRowSource, series: PlanSeriesInput, 
     // patch door. It is the record the rows are read from, so its entries are theirs.
     const save = input.record === undefined ? input.onApply
         : planRecordApply(input.record, resolved.collectionType as DictType<EastType, EastType>);
+    const recordSources = input.record === undefined ? [] : recordSourcesOf(input.record);
+    const recordName = input.record === undefined ? undefined
+        : ((input.record as unknown as { binding?: { name?: ExprType<StringType> } }).binding?.name);
     // The Save handed over as a draft (#1620). What `Record.onApply` answered is the Save with its draft form: bound
     // once where the session is made, its apply the session's Save and its draft form the session's. A Save of the
     // host's own is a function, and carries none.
     return withEditingSave(save, PlanEditingType, (commit, draftForm) => planEditing(
-        resolved, series, apply, commit === undefined ? { ...input, onApply: undefined } : { ...input, onApply: commit }, draftForm, windowEntries, nested));
+        resolved, series, apply, commit === undefined ? { ...input, onApply: undefined } : { ...input, onApply: commit }, draftForm, windowEntries, nested, recordSources, recordName));
 }
 
 /** A Plan's editing declaration, its commit a function of the batch: the record's, or the seam's own. */
@@ -969,7 +972,9 @@ type PlanEditingInput = Omit<PlanEditingConfig, "onApply" | "record"> & { onAppl
  * @param windowEntries - How many entries a window of the canvas's holds (#1714)
  */
 function planEditing(resolved: ResolvedRowSource, series: PlanSeriesInput, apply: PlanSeriesApply, input: PlanEditingInput,
-    draftForm: ExprType<EastType> | undefined, windowEntries: number, nested?: PlanNestedIndex): ExprType<PlanEditingType> {
+    draftForm: ExprType<EastType> | undefined, windowEntries: number, nested?: PlanNestedIndex,
+    recordSources: readonly { readonly name: string; readonly external: boolean }[] = [],
+    recordName?: ExprType<StringType>): ExprType<PlanEditingType> {
     const sourceType = resolved.collectionType as DictType<EastType, EastType>;
     const entryType = sourceType.value;
     const keyType = sourceType.key;
@@ -1161,9 +1166,11 @@ function planEditing(resolved: ResolvedRowSource, series: PlanSeriesInput, apply
     // A paged source is one of the contract's shapes, both of which carry `id`.
     const sourceId: ExprType<StringType> = resolved.kind === "paged"
         ? (resolved.source as unknown as ExprType<StructType<{ id: StringType }>>).id
-        : reader !== undefined ? East.print(East.Blob.encodeBeast(reader, "v2"))
-            : authorApply !== undefined ? East.print(East.Blob.encodeBeast(authorApply, "v2"))
-                : East.value("readonly-inline", StringType);
+        : recordName !== undefined ? recordName
+            : reader !== undefined ? East.print(East.Blob.encodeBeast(reader, "v2"))
+                : authorApply !== undefined ? East.print(East.Blob.encodeBeast(authorApply, "v2"))
+                    : East.value("readonly-inline", StringType);
+    const externalSources = recordSources.filter((s) => s.external).map((s) => s.name);
     /** A function of the session's batch answering the batch the Save takes. */
     type Restate = ExprType<EastType>;
     // Over rows read beside their nested series index (#1438), each change's patch restated by key before the author's
@@ -1205,6 +1212,7 @@ function planEditing(resolved: ResolvedRowSource, series: PlanSeriesInput, apply
         write,
         entryIds,
         ready: ready !== undefined ? some(ready) : none,
+        externalSources: East.value(externalSources, ArrayType(StringType)),
     }, PlanEditingType);
     if (restatement === undefined) return session(doors(undefined));
     // The restatement is written out once, bound where the session is made: its Save and its draft form both call it.

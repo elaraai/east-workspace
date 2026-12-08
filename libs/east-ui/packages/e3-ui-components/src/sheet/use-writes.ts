@@ -15,6 +15,7 @@ import { equalFor, none, some, variant } from "@elaraai/east";
 import { Sheet } from "@elaraai/e3-ui/internal";
 import { NULL_CELL, bodyIndexOfId, cellIsBlank, isRowSpace, lineAddress, lineId, rowIsBlank, withLine, withoutLines, type SheetColumnMeta } from "./model.js";
 import type { EditSource } from "./sheet-state.js";
+import { rowLockReason } from "./lock.js";
 import { SheetRefused } from "./creation.js";
 import type { LocalLayer } from "./use-editing.js";
 import type { SheetCellValue, SheetEditValue, SheetRowValue } from "./values.js";
@@ -135,6 +136,7 @@ export function useSheetWrites(sheetDecode: SheetDecode, sheetSession: SheetSess
                     if (it.kind === "real" && it.group !== undefined) {
                         const lg = it.group;
                         let g = currentGroup(lg.row);
+                        if (rowLockReason(g) !== undefined || rowLockReason(it.row) !== undefined) continue;
                         const line = g.lines.find((l) => l.key === lg.key);
                         const cells = new Map(line?.cells ?? it.row.cells);
                         let changed = false;
@@ -155,6 +157,7 @@ export function useSheetWrites(sheetDecode: SheetDecode, sheetSession: SheetSess
                     if (it.kind === "blank" && it.group !== undefined) {
                         if (!canInsertRows) continue;
                         const g0 = currentGroup(it.group.row);
+                        if (rowLockReason(g0) !== undefined) continue;
                         const cells = new Map<string, SheetCellValue>(allColumns.list.map((c) => [c.key, NULL_CELL]));
                         for (const w of list) {
                             const meta = metaOf(w);
@@ -194,9 +197,10 @@ export function useSheetWrites(sheetDecode: SheetDecode, sheetSession: SheetSess
                         if (firstInserted === undefined) firstInserted = r + extra;
                         continue;
                     }
-                    // A band cell: the group's own field commits.
+                    // A band cell: the group's own field commits (blocked when the group is locked, even with force: true).
                     if (it.kind === "group") {
                         const g0 = currentGroup(it.row);
+                        if (rowLockReason(g0) !== undefined) continue;
                         let g = g0;
                         for (const w of list) {
                             const meta = w.key !== undefined ? group.cells.get(w.key) : metaAt(r, w.c);
@@ -214,6 +218,7 @@ export function useSheetWrites(sheetDecode: SheetDecode, sheetSession: SheetSess
                 }
                 if (it !== undefined && it.kind === "real") {
                     let row = edits.get(it.row.id) ?? it.row;
+                    if (rowLockReason(row) !== undefined) continue;
                     for (const w of list) {
                         const meta = metaOf(w);
                         if (meta === undefined) continue;
@@ -276,15 +281,18 @@ export function useSheetWrites(sheetDecode: SheetDecode, sheetSession: SheetSess
                 const it = rowAt(r);
                 if (it === undefined) continue;
                 if (it.kind === "real" && it.group !== undefined) {
+                    if (rowLockReason(currentGroup(it.group.row)) !== undefined || rowLockReason(it.row) !== undefined) continue;
                     const entry = byGroup.get(it.group.row.id) ?? { row: it.group.row, position: it.position, keys: [], addresses: [] };
                     entry.keys.push(it.group.key);
                     entry.addresses.push(lineAddress(it.group.index));
                     byGroup.set(it.group.row.id, entry);
                     removedRs.push(r);
                 } else if (it.kind === "real" && it.loose !== undefined) {
+                    if (rowLockReason(it.row) !== undefined) continue;
                     looseIds.push(it.row.id);
                     removedRs.push(r);
                 } else if (it.kind === "group") {
+                    if (rowLockReason(currentGroup(it.row)) !== undefined) continue;
                     bands.push({ row: it.row });
                 }
             }
@@ -331,7 +339,7 @@ export function useSheetWrites(sheetDecode: SheetDecode, sheetSession: SheetSess
         const ids: string[] = [];
         for (let r = r0; r <= r1; r++) {
             const it = rowAt(r);
-            if (it !== undefined && it.kind === "real") ids.push(it.row.id);
+            if (it !== undefined && it.kind === "real" && rowLockReason(it.row) === undefined) ids.push(it.row.id);
         }
         if (ids.length === 0) return { n: 0, what: "rows", emptiedBandR: undefined };
         const next: LocalLayer = { ...base, removed: new Set([...base.removed, ...ids]) };

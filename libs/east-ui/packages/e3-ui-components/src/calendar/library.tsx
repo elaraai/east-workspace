@@ -30,7 +30,7 @@
  */
 import { useState } from "react";
 import { Box, Button } from "@chakra-ui/react";
-import { none, some } from "@elaraai/east";
+import { StringType, equalFor, none, some } from "@elaraai/east";
 import { EastChakraLibrary, useFormatters, type BuilderFrameDock, type LibraryEmpty, type LibraryItemValue, type LibraryNarrowing } from "@elaraai/east-ui-components";
 import { PagedLibrary, narrowedCount, type CountWords } from "@elaraai/east-ui-components/internal";
 import type { BacklogPageCount, CalendarBacklogPages } from "./backlog-pages.js";
@@ -138,14 +138,18 @@ export function useCalendarLibrary(args: LibraryArgs): BuilderFrameDock | undefi
     });
     // A backlog event's card: its kind, its hours, its resource and its due date, grouped by when it is due. Its resource
     // is named as the views name it: its row's label — a paged kind's, a window the frame holds (#1424) — else its key.
+    const itemLockReason = (item: CalendarItem): string | undefined => (
+        item.locked.type === "some" ? item.locked.value : commands?.editing.externalLock(item.kind, item.key)
+    );
     const backlogCard = (item: CalendarItem, placed: boolean): LibraryItemValue => {
         const kind = value.events.find(kind => kind.key === item.kind)!;
         const id = eventKey({ kind: item.kind, key: item.key });
         const resource = item.resource.type === "some" ? resourceLabel(item, rows) : undefined;
         const group = dueGroupOf(item.due.type === "some" ? item.due.value : undefined, now);
         const groups = { thisWeek: vocabulary.dueThisWeek, nextWeek: vocabulary.dueNextWeek, later: vocabulary.later, none: vocabulary.noDate };
-        return baseCard(id, item.title, `${kind.name} · ${Number(item.minutes) / 60} h${resource === undefined ? "" : ` · ${resource}`}${item.due.type === "some" ? ` · due ${format.weekdayDate(item.due.value)}` : ""}`,
+        const card = baseCard(id, item.title, `${kind.name} · ${Number(item.minutes) / 60} h${resource === undefined ? "" : ` · ${resource}`}${item.due.type === "some" ? ` · due ${format.weekdayDate(item.due.value)}` : ""}`,
             kind.icon, groups[group], placed);
+        return itemLockReason(item) !== undefined ? { ...card, draggable: false } : card;
     };
     const tabs = value.library.map(tab => {
         const tabKey = tab.type === "tab" ? `tab:${tab.value.name}` : tab.type;
@@ -160,13 +164,15 @@ export function useCalendarLibrary(args: LibraryArgs): BuilderFrameDock | undefi
             const { narrowing: narrowed, clear } = backlogNarrowing;
             const count = backlogCount === undefined ? "…" : backlogCount.narrowing ? narrowedCount(format, backlogCount.shown, backlogCount.total, true) : backlogCount.shown;
             return { key: tabKey, label, count, shownCount: backlogCount?.shown, body: <Box css={styles.pane}>
-                <PagedLibrary source={backlogPages} id={calendarLibraryId(key, tabKey)} item={row => ({ ...backlogCard(row.item, eventKey(row.item) === chosen[tabKey]), filtered: row.context, draggable: draggable && !row.context })}
+                <PagedLibrary source={backlogPages} id={calendarLibraryId(key, tabKey)} item={row => ({ ...backlogCard(row.item, chosen[tabKey] !== undefined && equalFor(StringType)(eventKey(row.item), chosen[tabKey]!)), filtered: row.context, draggable: draggable && !row.context && itemLockReason(row.item) === undefined })}
                     onOpen={id => setChosen(was => ({ ...was, [tabKey]: id }))} empty={{ title: `No ${backlogWord} events` }}
                     noun={{ singular: `${backlogWord} event`, plural: `${backlogWord} events` }}
                     narrowing={narrowed.length === 0 || clear === undefined ? undefined
                         : { empty: { title: `No ${backlogWord} events match the filters`, description: `Change or clear the filters to see more ${backlogWord} events.` }, onClear: clear }} />
                 {commands !== undefined && source !== undefined && <Box css={styles.paneFoot}>
-                    <PlacementAction label="Schedule" source={source} value={value} shown={shown} day={day} commands={commands} styles={styles} />
+                    <PlacementAction label="Schedule" source={source} value={value} shown={shown} day={day} commands={commands} styles={styles}
+                        held={"item" in source && itemLockReason(source.item) !== undefined}
+                        title={"item" in source ? itemLockReason(source.item) : undefined} />
                 </Box>}
             </Box> };
         }
@@ -174,11 +180,11 @@ export function useCalendarLibrary(args: LibraryArgs): BuilderFrameDock | undefi
             source = activeTemplate === undefined ? undefined : templates.shown.get(activeTemplate);
             facts = { ...templates, cards: templates.cards.map(({ id, kind, template }) => baseCard(id, template.name,
                 `${kind.name} · ${durationMinutes(template.duration) / 60} h · ${kind.takes.map(key => value.resources.find(resource => resource.key === key)?.name ?? key).join(", ")}`, kind.icon,
-                template.group.type === "some" ? template.group.value : kind.name, id === activeTemplate)) };
+                template.group.type === "some" ? template.group.value : kind.name, activeTemplate !== undefined && equalFor(StringType)(id, activeTemplate))) };
         } else if (tab.type === "backlog") {
-            const selected = backlog.find(item => eventKey({ kind: item.kind, key: item.key }) === chosen[tabKey]);
+            const selected = chosen[tabKey] === undefined ? undefined : backlog.find(item => equalFor(StringType)(eventKey({ kind: item.kind, key: item.key }), chosen[tabKey]!));
             if (selected !== undefined) source = { item: selected, kind: value.events.find(kind => kind.key === selected.kind)! };
-            const cards = backlog.map(item => backlogCard(item, eventKey({ kind: item.kind, key: item.key }) === chosen[tabKey]));
+            const cards = backlog.map(item => backlogCard(item, chosen[tabKey] !== undefined && equalFor(StringType)(eventKey({ kind: item.kind, key: item.key }), chosen[tabKey]!)));
             // The backlog is each kind's own narrowing: it shows what its kinds read, and counts the stored events their choices hide.
             const { narrowing, hidden, clear } = backlogNarrowing;
             const narrows = narrowing.length > 0;
@@ -205,15 +211,16 @@ export function useCalendarLibrary(args: LibraryArgs): BuilderFrameDock | undefi
         const author = tab.type === "tab" ? tab.value : undefined;
         const patch = author?.cards.find(card => card.key === chosen[tabKey]);
         const targetKind = author?.drop.type === "some" ? author.drop.value : undefined;
-        const targets = selection.filter(item => item.kind === targetKind);
+        const targets = selection.filter(item => targetKind !== undefined && equalFor(StringType)(item.kind, targetKind) && itemLockReason(item) === undefined);
         const held = facts.pane["aria-disabled"] === true || locked;
+        const sourceLocked = source !== undefined && "item" in source ? itemLockReason(source.item) : undefined;
         // One Library whatever is read (#1398): its pending rows follow the cards it holds while the rest are read, and
         // it is never swapped out, so its search box keeps its query and its focus.
         return { key: tabKey, label, ...(facts.count === undefined ? {} : { count: facts.count }), ...(tab.type === "backlog" && args.backlogFlash === true ? { flash: true } : {}),
             shownCount: facts.cards.length, body: <Box css={styles.pane} {...facts.pane}>
             <EastChakraLibrary value={library} storageKey={calendarLibraryId(key, tabKey)} empty={facts.empty} narrowing={facts.narrowing} pending={facts.pending === true} />
             {commands !== undefined && (source !== undefined || patch !== undefined) && <Box css={styles.paneFoot}>
-                {source !== undefined && <PlacementAction label={"template" in source ? "Create" : "Schedule"} source={source} value={value} shown={shown} day={day} commands={commands} styles={styles} held={held} />}
+                {source !== undefined && <PlacementAction label={"template" in source ? "Create" : "Schedule"} source={source} value={value} shown={shown} day={day} commands={commands} styles={styles} held={held || sourceLocked !== undefined} title={sourceLocked} />}
                 {patch !== undefined && <Button size="xs" variant="outline" disabled={held || targets.length === 0 || targets.some(item => !commands.editing.available(item.kind))} onClick={() => commands.patch(targets, patch.sets)}>Apply to selected events</Button>}
             </Box>}
         </Box> };

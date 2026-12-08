@@ -11,15 +11,15 @@
  */
 
 /** What a name names. */
-export type NamedKind = 'repository' | 'workspace' | 'package' | 'package version' | 'lock';
+export type NamedKind = 'repository' | 'workspace' | 'package' | 'package version' | 'lock' | 'record' | 'source' | 'upload id';
 
 /** What a hash e3 makes a path or a key of names: an object, or an
  *  execution's task or inputs. */
 export type HashKind = 'object hash' | 'task hash' | 'inputs hash';
 
 /** What an id e3 makes a path or a key of names: an execution attempt, a
- *  dataflow run, a gc run in steps, or a kept function call. */
-export type IdKind = 'execution id' | 'run id' | 'gc run id' | 'call id';
+ *  dataflow run, a gc run in steps, a kept function call, or a manual record load. */
+export type IdKind = 'execution id' | 'run id' | 'gc run id' | 'call id' | 'load id';
 
 /** What a hash or an id e3 makes a path or a key of names: not a name, so
  *  checked for its form rather than by {@link nameProblem}. */

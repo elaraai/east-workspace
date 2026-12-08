@@ -48,12 +48,15 @@ import {
     EditingReadinessType, EditingType, Fields, FieldSpecType, RecordSliceBindType, RecordSliceReadType, recordSliceReadPlatform, resolveRowSource,
     type FieldHints, type RecordSliceConfigType, type RecordSliceStateType,
 } from "@elaraai/east-ui/internal";
-import { RecordOutcomeType, checkRecordKeyField, type RecordKeyField } from "../bind/record.js";
+import {
+    RecordOutcomeType, checkRecordKeyField, externalLockReasonOf, recordExternalSourcesOf, recordSourcesOf, resolvedSolutionSource,
+    type RecordBindingSource, type RecordKeyField,
+} from "../bind/record.js";
 import { scheduleAccessor } from "../schedule/accessor.js";
 import { checkKeyField, fieldOf, fieldSetters, keyFieldValue, type KeyField } from "../schedule/fields.js";
 import { keyFieldHints, scheduleEntriesSeam, scheduleRecordSession } from "../schedule/session.js";
 import { ScheduleEntriesType, ScheduleFieldWriteType, ScheduleNewKeyType, ScheduleReadyEntryType } from "../schedule/types.js";
-import { checkEntries, keyOfText, keyTextOf, optionOf, scheduleEntryByKey, scheduleLastKey, typeText } from "../schedule/window.js";
+import { checkEntries, keyOfText, keyTextOf, optionOf, scheduleEntryByKey, scheduleLastKey, scheduleLastKeyInCase, typeText } from "../schedule/window.js";
 import { RowInspectorType, rowInspector } from "./row-inspector.js";
 import { rowReadIn } from "./row-reads.js";
 
@@ -72,6 +75,148 @@ export const KindReadyType = FunctionType([ArrayType(ScheduleReadyEntryType)], A
 
 /** Type representing {@link KindReadyType}. */
 export type KindReadyType = typeof KindReadyType;
+
+/**
+ * The kind's fail-closed lock check over entries: one `Option<String>` lock reason per entry, in order —
+ * composite external sources checked strictly before any app lock callback, and any failure locking fail-closed.
+ */
+export const KindLockedType = FunctionType([ArrayType(ScheduleReadyEntryType)], ArrayType(OptionType(StringType)));
+
+/** Type representing {@link KindLockedType}. */
+export type KindLockedType = typeof KindLockedType;
+
+/** An author's lock predicate over a row and its key: an `Option<String>` lock reason, or a `Boolean`. */
+export type KindLockedAccessor<R extends EastType = StructType, K extends EastType = EastType> =
+    (row: ExprType<R>, key: ExprType<K>) => SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
+
+/**
+ * Reifies an author's `locked(row, key)` accessor into an East function returning `Option<String>` —
+ * lifting a `Boolean` result (`true` → `some("Locked")`, `false` → `none`) and preserving an `Option<String>` reason.
+ */
+export function normalizeLockedAccessor(
+    rowType: EastType,
+    keyType: EastType,
+    where: string,
+    fn: unknown,
+): ExprType<FunctionType<[EastType, EastType], OptionType<StringType>>> {
+    if (typeof fn !== "function") {
+        throw new Error(`${where}: \`locked\` is an accessor, (row, key) => Option<String> | Boolean`);
+    }
+    const accessor = fn as (row: ExprType<EastType>, key: ExprType<EastType>) => unknown;
+    try {
+        return East.function([rowType, keyType], OptionType(StringType), ($, row, key) => {
+            const raw = accessor(row, key);
+            if (typeof raw === "boolean") {
+                return East.value(raw ? some("Locked") : none, OptionType(StringType));
+            }
+            if (raw instanceof Expr) {
+                const rawType = Expr.type(raw as Expr) as EastType;
+                if (isTypeEqual(rawType, BooleanType)) {
+                    return (raw as ExprType<BooleanType>).ifElse(
+                        () => East.value(some("Locked"), OptionType(StringType)),
+                        () => East.value(none, OptionType(StringType)),
+                    );
+                }
+            }
+            return $.const(raw as SubtypeExprOrValue<OptionType<StringType>>, OptionType(StringType));
+        }) as unknown as ExprType<FunctionType<[EastType, EastType], OptionType<StringType>>>;
+    } catch (err) {
+        if (!(err instanceof TypeMismatchError)) throw err;
+        const inferred = East.function([rowType, keyType], undefined, (_$, row, key) => accessor(row, key) as ExprType<EastType>);
+        const returns = printType((Expr.type(inferred as unknown as Expr) as FunctionType).output as EastType);
+        throw new Error(`${where}: \`locked\` answers whether the row is locked, an Option<String> or Boolean — and this one returns ${returns}`);
+    }
+}
+
+/**
+ * Builds a fail-closed per-row lock evaluator `(row, key) => Option<String>`:
+ * 1. Composite external sources are checked strictly BEFORE the user callback (which is never run on external rows).
+ * 2. If the user callback throws, the row fails closed with `some("Locked: lock check failed")`.
+ * Returns `undefined` when there are neither external sources nor a user callback (emitting zero IR).
+ */
+export function lockedEvalOf(
+    keyType: EastType,
+    rowType: EastType,
+    externalSources: readonly string[],
+    userLocked: ExprType<FunctionType<[EastType, EastType], OptionType<StringType>>> | undefined,
+): ExprType<FunctionType<[EastType, EastType], OptionType<StringType>>> | undefined {
+    const extFn = externalLockReasonOf(keyType, externalSources);
+    if (extFn === undefined && userLocked === undefined) return undefined;
+    return East.function([rowType, keyType], OptionType(StringType), ($, row, key) => {
+        const result = $.let(East.value(none, OptionType(StringType)), OptionType(StringType));
+        if (extFn !== undefined) {
+            const extOf = $.const(extFn);
+            $.assign(result, extOf(key));
+        }
+        if (userLocked !== undefined) {
+            const check = $.const(userLocked);
+            $.if(result.hasTag("none"), ($2) => {
+                $2.assign(result, some(East.value("Locked: lock check failed", StringType)));
+                $2.try(($3) => {
+                    $3.assign(result, check(row, key));
+                }).catch(() => {});
+            });
+        }
+        return result;
+    }) as unknown as ExprType<FunctionType<[EastType, EastType], OptionType<StringType>>>;
+}
+
+/**
+ * Convenience helper for kinds (`Plan.links`, `Flowchart.*`, `Schematic.*`): builds the fail-closed per-row lock
+ * evaluator `(row, key) => Option<String>` from a `KindBinding` and an optional user `locked` accessor, or returns
+ * `undefined` when neither external composite sources nor a user callback are present.
+ */
+export function kindLockEval(
+    bound: Pick<KindBinding, "form" | "keyType" | "rowType" | "sources">,
+    where: string,
+    locked: unknown,
+): ExprType<FunctionType<[EastType, EastType], OptionType<StringType>>> | undefined {
+    const externalSources = bound.form === "record" ? bound.sources.filter((s) => s.external).map((s) => s.name) : [];
+    const userLocked = locked === undefined ? undefined : normalizeLockedAccessor(bound.rowType, bound.keyType, where, locked);
+    return lockedEvalOf(bound.keyType, bound.rowType, externalSources, userLocked);
+}
+
+/**
+ * Builds a fail-closed batch lock evaluator `Array<ScheduleReadyEntry> => Array<Option<String>>`:
+ * - Key parse failure fails closed (`some("Locked: key check failed")`).
+ * - External composite source check runs strictly BEFORE row decode or user callback.
+ * - Row decode, copy projection, or user callback failure fails closed (`some("Locked: lock check failed")`).
+ * Returns `undefined` when there are neither external sources nor a user callback.
+ */
+export function lockedBatchOf(
+    keyType: EastType,
+    rowType: EastType,
+    externalSources: readonly string[],
+    userLocked: ExprType<FunctionType<[EastType, EastType], OptionType<StringType>>> | undefined,
+    copyOf?: ExprType<FunctionType<[EastType, EastType], EastType>>,
+): ExprType<KindLockedType> | undefined {
+    const extFn = externalLockReasonOf(keyType, externalSources);
+    if (extFn === undefined && userLocked === undefined) return undefined;
+    const keyOf = keyOfText(keyType);
+    return East.function([ArrayType(ScheduleReadyEntryType)], ArrayType(OptionType(StringType)), ($, batch) => {
+        const parse = $.const(keyOf);
+        const extOf = extFn === undefined ? undefined : $.const(extFn);
+        const check = userLocked === undefined ? undefined : $.const(userLocked);
+        const copy = copyOf === undefined ? undefined : $.const(copyOf);
+        return batch.map(($2, item) => {
+            const result = $2.let(some(East.value("Locked: key check failed", StringType)), OptionType(StringType));
+            $2.try(($3) => {
+                const key = $3.const(parse(item.id));
+                $3.assign(result, extOf === undefined ? East.value(none, OptionType(StringType)) : extOf(key));
+                if (check !== undefined) {
+                    $3.if(result.hasTag("none"), ($4) => {
+                        $4.assign(result, some(East.value("Locked: lock check failed", StringType)));
+                        $4.try(($5) => {
+                            const row = $5.const(item.entry.decodeBeast(rowType, "v2"));
+                            $5.assign(result, copy === undefined ? check(row, key) : check(copy(key, row), key));
+                        }).catch(() => {});
+                    });
+                }
+            }).catch(() => {});
+            return result;
+        });
+    });
+}
 
 /**
  * What every kind over the app's record carries: how the record is read and
@@ -97,6 +242,9 @@ export const KindSideFields = {
     fields: ArrayType(FieldSpecType),
     inspector: OptionType(RowInspectorType),
     ready: OptionType(KindReadyType),
+    locked: OptionType(KindLockedType),
+    externalSources: ArrayType(StringType),
+    solutionSource: OptionType(StringType),
     set: FunctionType([BlobType, ArrayType(ScheduleFieldWriteType)], OptionType(BlobType)),
     rowType: EastTypeType,
 } as const;
@@ -105,7 +253,7 @@ export const KindSideFields = {
 // The binding
 // ============================================================================
 
-/** A kind's record, bound: how, its handle, its key type and its row type. */
+/** A kind's record, bound: how, its handle, its key type, its row type, and its composite sources (if any). */
 export interface KindBinding {
     /** `record`: `Record.bind` with its patch door, editable; `data`: `Data.bind`, read whole; `paged`: `Data.bindPaged`, read through a source. */
     readonly form: "record" | "data" | "paged";
@@ -115,6 +263,8 @@ export interface KindBinding {
     readonly keyType: EastType;
     /** The record's row type. */
     readonly rowType: StructType;
+    /** Composite sources carried by `Record.bind(compositeRecord)`; empty for plain records and non-Record bindings. */
+    readonly sources: readonly RecordBindingSource[];
 }
 
 /**
@@ -183,7 +333,13 @@ export function kindBinding(record: unknown, where: string, words: KindBindingWo
         const door = commit?.type === "Struct" ? (commit.fields as Record<string, EastType>)["patch"] : undefined;
         if (door === undefined || !isTypeEqual(door, AsyncFunctionType([StringType, PatchType(recordType)], RecordOutcomeType))) throw new Error(words.door);
     }
-    return { form, handle: record as ExprType<EastType>, keyType: recordType.key as EastType, rowType };
+    return {
+        form,
+        handle: record as ExprType<EastType>,
+        keyType: recordType.key as EastType,
+        rowType,
+        sources: form === "record" ? recordSourcesOf(record) : [],
+    };
 }
 
 /**
@@ -506,9 +662,17 @@ export function keyBuilderOf(keyType: EastType, rowType: StructType, where: stri
  * @param made - What makes a new row of the kind, as the refusal says it (`Connect makes one`)
  * @throws {Error} For an editable kind keyed by another type than String or Integer, given neither `rowKey` nor `newKey`
  */
-export function checkMadeKeys(bound: Pick<KindBinding, "form" | "keyType">, keyed: boolean, where: string, noun: string, made: string): void {
+export function checkMadeKeys(
+    bound: Pick<KindBinding, "form" | "keyType"> & { readonly sources?: readonly RecordBindingSource[] },
+    keyed: boolean,
+    where: string,
+    noun: string,
+    made: string,
+): void {
     const keyType = bound.keyType;
     if (bound.form !== "record" || keyed || keyType.type === "String" || keyType.type === "Integer") return;
+    const sol = resolvedSolutionSource(DictType(keyType, StringType), bound.sources ?? []);
+    if (sol !== undefined && (sol.keyType.type === "String" || sol.keyType.type === "Integer")) return;
     throw new Error(`${where}: the ${noun} are keyed by ${typeText(keyType)}, and ${made} with no key typed — give \`rowKey\`, building one's key from its row, ` +
         "or `newKey`, making one from the keys taken, or key them by String or Integer");
 }
@@ -814,6 +978,8 @@ export interface RecordSide<R extends StructType = StructType, K extends EastTyp
     fields?: FieldHints<R["fields"]>;
     /** The app's check on a drafted row, over the row and its key: a refusal holds Save, naming the row and its field. */
     ready?: (row: ExprType<R>, key: ExprType<K>) => SubtypeExprOrValue<typeof EditingReadinessType>;
+    /** The app's lock on a row, over the row and its key: `some(reason)` or `true` locks it fail-closed. */
+    locked?: KindLockedAccessor<R, K>;
     /** The kind's own Details, in place of its form: an East function over the row and its writer. */
     inspector?: KindRowInspector<R>;
 }
@@ -881,7 +1047,7 @@ export function recordSide<R extends StructType, K extends EastType>(bound: Kind
     // field, and the form shows it read only, under the label and the line its hint gives.
     const keyField = config.keyField as string | undefined;
     if (keyField !== undefined) {
-        checkRecordKeyField(where, DictType(bound.keyType, rowType), keyField);
+        checkRecordKeyField(where, DictType(bound.keyType, rowType), keyField, bound.sources);
         if (omitted.includes(keyField)) {
             throw new Error(`${where}: \`keyField\` names "${keyField}", which one of the kind's roles writes — a row's key is kept in its key field by the builder, and nothing else writes it`);
         }
@@ -893,6 +1059,10 @@ export function recordSide<R extends StructType, K extends EastType>(bound: Kind
         "East.function([RowType, FunctionType([RowType], NullType)], UIComponentType, ($, row, update) => …), RowType the record's row");
     // Typed over the kind's row and key, as its author wrote it: called over the row the check decodes and its key, read back.
     const ready = readyOf(bound.keyType, rowType, config.ready as never);
+    const externalSources = bound.form === "record" ? recordExternalSourcesOf(bound.handle) : [];
+    const solutionSource = bound.form === "record" ? resolvedSolutionSource(DictType(bound.keyType, rowType), bound.sources)?.name : undefined;
+    const userLocked = config.locked === undefined ? undefined : normalizeLockedAccessor(rowType, bound.keyType, where, config.locked);
+    const locked = lockedBatchOf(bound.keyType, rowType, externalSources, userLocked);
     let editing: unknown = none;
     let seam: unknown;
     let history: unknown = none;
@@ -907,7 +1077,13 @@ export function recordSide<R extends StructType, K extends EastType>(bound: Kind
         history = some(session.history);
     } else if (byKey !== undefined) {
         // Read only through `Data.bindPaged`: the record read by key through that binding itself.
-        seam = scheduleEntriesSeam(byKey, scheduleEntryByKey(byKey, bound.keyType, rowType), scheduleLastKey(byKey, bound.keyType));
+        const solCaseType = solutionSource !== undefined && bound.keyType.type === "Variant"
+            ? (bound.keyType.cases as Record<string, EastType>)[solutionSource]
+            : undefined;
+        const lastKey = solutionSource !== undefined && solCaseType?.type === "Integer"
+            ? scheduleLastKeyInCase(byKey, bound.keyType, solutionSource)
+            : scheduleLastKey(byKey, bound.keyType);
+        seam = scheduleEntriesSeam(byKey, scheduleEntryByKey(byKey, bound.keyType, rowType), lastKey);
     }
     return {
         editable: bound.form === "record",
@@ -918,6 +1094,9 @@ export function recordSide<R extends StructType, K extends EastType>(bound: Kind
         fields: East.value(form, ArrayType(FieldSpecType)),
         inspector: inspector === undefined ? East.value(none, OptionType(RowInspectorType)) : some(inspector),
         ready: ready === undefined ? none : some(ready),
+        locked: locked === undefined ? none : some(locked),
+        externalSources: East.value([...externalSources], ArrayType(StringType)),
+        solutionSource: solutionSource === undefined ? none : some(solutionSource),
         set: rowSetter(rowType),
         rowType: toEastTypeValue(rowType),
     };

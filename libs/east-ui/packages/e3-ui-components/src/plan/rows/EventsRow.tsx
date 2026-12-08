@@ -42,7 +42,7 @@ import { usePlanElementSelect } from "./element-select.js";
 import { usePlanElementOverlap } from "./element-overlap.js";
 import { usePlanElementBounded, usePlanElementConflicted, usePlanElementDrafted } from "./element-draft.js";
 import { usePlanElementOp } from "./element-optimise.js";
-import { markName } from "../a11y.js";
+import { lockedTipFor, markName } from "../a11y.js";
 import { statusAttributes } from "../../shared/status.js";
 import type { PlanRowId } from "../model.js";
 import { usePlanWords } from "../words.js";
@@ -83,11 +83,12 @@ function MarkGlyph({ mark, x, rowKey, rowId, styles, ctx, move }: {
     const frac = x.toFixed(4);
     const label = mark.label.type === "some" ? mark.label.value : undefined;
     const icon = mark.icon.type === "some" ? mark.icon.value : undefined;
+    const isLocked = mark.locked?.type === "some";
     // A mark has one instant — its extent is that instant twice.
     // A locked mark takes no move (#1541, U9).
-    const movable = useMemo<PlanMovable | undefined>(() => (move !== undefined && !mark.locked
+    const movable = useMemo<PlanMovable | undefined>(() => (move !== undefined && !isLocked
         ? { rowKey, key: mark.key, label: label ?? mark.key, kind: "mark", span: { start: mark.at, end: mark.at }, items: move.items, resize: false }
-        : undefined), [move, rowKey, mark, label]);
+        : undefined), [move, rowKey, mark, label, isLocked]);
     const { handle, carried } = usePlanMovable(movable);
     const ref = variant("mark", { row: rowId, mark: mark.key }) as PlanElementRefValue;
     // An event's mark selects its event (#1197); any other mark, its row.
@@ -113,8 +114,8 @@ function MarkGlyph({ mark, x, rowKey, rowId, styles, ctx, move }: {
         // A mark that moves takes the recipe's grab cursor, by its handle's `data-draggable`; any other, its hand.
         ...handle,
         "data-dragging": carried ? "" : undefined,
-        "data-locked": mark.locked ? "" : undefined,
-        "data-plan-note": mark.locked ? words.m.lockedTip() : undefined,
+        "data-locked": isLocked ? "" : undefined,
+        "data-plan-note": lockedTipFor(mark.locked, words),
         "data-selected": select.selected ? "" : undefined,
         "data-overlap": overlap ? "" : undefined,
         "data-draft": drafted ? "" : undefined,

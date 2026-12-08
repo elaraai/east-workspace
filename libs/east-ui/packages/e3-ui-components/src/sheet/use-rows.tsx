@@ -28,6 +28,7 @@ import type { SheetRowParts } from "./use-row-parts.js";
 import type { SheetActions } from "./use-actions.js";
 import { ariaRowIndexOf, dropText } from "./items.js";
 import { refusedRowOf } from "./refusal.js";
+import { rowLockReason } from "./lock.js";
 
 const stringEqual = equalFor(StringType);
 
@@ -178,7 +179,7 @@ export function useSheetRows(sheetDecode: SheetDecode, sheetSession: SheetSessio
                     onFold={onFold}
                     drop={dropOn ? rowDrop : undefined}
                     dropRow={dropOn ? dropText(item) : undefined}
-                    movable={movesGroups}
+                    movable={movesGroups && rowLockReason(item.row) === undefined}
                     foldedGutter={folded}
                     inserts={foldedInserts}
                     marks={marks?.get(item.row.id)}
@@ -273,7 +274,7 @@ export function useSheetRows(sheetDecode: SheetDecode, sheetSession: SheetSessio
                 entering={lg !== undefined && arriving.has(`group:${lg.row.id}`) ? Math.min(lg.index, 8) : undefined}
                 drop={dropOn ? rowDrop : undefined}
                 dropRow={dropOn ? dropText(item) : undefined}
-                movable={item.kind === "real" && (lg !== undefined ? movesLines : movesRows)}
+                movable={item.kind === "real" && rowLockReason(item.row) === undefined && rowLockReason(lg?.row) === undefined && (lg !== undefined ? movesLines : movesRows)}
                 foldedGutter={folded}
                 inserts={foldedInserts}
                 marks={item.kind === "real" ? marks?.get(lg !== undefined ? lineId(lg.row.id, lg.key) : item.row.id) : undefined}

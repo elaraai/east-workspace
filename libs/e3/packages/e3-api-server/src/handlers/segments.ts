@@ -46,7 +46,7 @@
 import {
   compareFor, encodeBeast2For, fromEastTypeValue, openBeast2PagesFor, parseFor, printType, segmentKeyTypeOf, type EastTypeValue,
 } from '@elaraai/east';
-import { beast2SegmentRowsFor, type Beast2SegmentRows } from '@elaraai/east/internal';
+import { beast2SegmentRowsFor, decodedWeightFor, type Beast2SegmentRows } from '@elaraai/east/internal';
 import { eachAtMost, type DatasetSegments, type StorageBackend } from '@elaraai/e3-core/portable';
 
 /** How many segment objects one request reads at once. */
@@ -467,6 +467,64 @@ export async function decodedSegments(
   return out;
 }
 
+/** Reference to one segment of one opened collection, for a batched read across collections. */
+export interface SegmentRef {
+  readonly segments: DatasetSegments;
+  readonly index: number;
+}
+
+/**
+ * The segments of one or more collections a request touches, read under the
+ * single {@link SEGMENT_READ_CONCURRENCY} limit through the kept segments.
+ *
+ * @remarks
+ * Duplicate `(segments, index)` references are deduplicated in first-seen
+ * order. Given a deadline, no read starts once it has passed; segments already
+ * kept landed are still returned with no store read.
+ *
+ * @param storage - The backend the collections are read through
+ * @param repo - The repository they are in
+ * @param refs - Segment references, in priority order
+ * @param deadline - When no read may start, on `Date.now()`'s clock, if any
+ * @returns Each collection's decoded segments, by segment index
+ * @throws {SegmentCorruptError} When a segment does not hold what its manifest
+ *   says of it
+ */
+export async function decodedSegmentsAcross(
+  storage: StorageBackend,
+  repo: string,
+  refs: Iterable<SegmentRef>,
+  deadline?: number,
+): Promise<Map<DatasetSegments, Map<number, DecodedSegment>>> {
+  const seen = new Map<DatasetSegments, Set<number>>();
+  const wanted: SegmentRef[] = [];
+  for (const ref of refs) {
+    let indices = seen.get(ref.segments);
+    if (indices === undefined) {
+      indices = new Set();
+      seen.set(ref.segments, indices);
+    }
+    if (!indices.has(ref.index)) {
+      indices.add(ref.index);
+      wanted.push(ref);
+    }
+  }
+  const out = new Map<DatasetSegments, Map<number, DecodedSegment>>();
+  await eachAtMost(wanted, SEGMENT_READ_CONCURRENCY, async ({ segments, index }) => {
+    const segment = decodedSegment(storage, repo, segments, index, !pastDeadline(deadline));
+    if (segment !== undefined) {
+      const resolved = await segment;
+      let byIndex = out.get(segments);
+      if (byIndex === undefined) {
+        byIndex = new Map();
+        out.set(segments, byIndex);
+      }
+      byIndex.set(index, resolved);
+    }
+  });
+  return out;
+}
+
 /**
  * Whether a batch read's deadline has passed (#1836).
  *
@@ -550,6 +608,24 @@ function checkSegmentOrder(segments: DatasetSegments, i: number, segment: Decode
   if (i + 1 < segments.segmentCount && cmp(segment.key(segment.count - 1), readFence(segments, i + 1)) >= 0) {
     throw new SegmentCorruptError(`beast2 v5: segments ${i} and ${i + 1} are not disjoint ascending ${noun} ranges — the wire must hold the canonical value (corrupt or pre-contract blob)`);
   }
+}
+
+/** Each type's decoded-weight measurer, built once per EastTypeValue object. */
+const weigherCache = new WeakMap<EastTypeValue, (value: unknown) => number>();
+
+/**
+ * A type's East decoded-weight measurer, built once per type object.
+ *
+ * @param typeValue - The East type value
+ * @returns Its decoded-weight function, in bytes
+ */
+export function weighers(typeValue: EastTypeValue): (value: unknown) => number {
+  let weigh = weigherCache.get(typeValue);
+  if (weigh === undefined) {
+    weigh = decodedWeightFor(typeValue);
+    weigherCache.set(typeValue, weigh);
+  }
+  return weigh;
 }
 
 /** Each key type's comparator, built once. */

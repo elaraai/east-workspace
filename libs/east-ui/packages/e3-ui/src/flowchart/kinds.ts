@@ -76,9 +76,9 @@ import { fieldOf, type FieldName, type FieldsOf } from "../schedule/fields.js";
 import { scheduleNewValues, type ScheduleNewValues } from "../schedule/values.js";
 import { checkEntries, keyOfText, keyTextOf, optionOf, typeText } from "../schedule/window.js";
 import {
-    accessorRole, called, checkMadeKeys, fieldTypeOf, keyBuilderOf, kindBinding, kindSourceRows, kindWholeRows, readOf, recordSide, roleField, rowWith, rowsReadOf,
+    accessorRole, called, checkMadeKeys, fieldTypeOf, keyBuilderOf, kindBinding, kindLockEval, kindSourceRows, kindWholeRows, readOf, recordSide, roleField, rowWith, rowsReadOf,
     storedRows, valuesTypeOf,
-    type KindAccessor as Accessor, type KindBinding, type KindKeyBuilder, type KindRowInspector as RowInspector, type KindRowKeys, type RecordSide,
+    type KindAccessor as Accessor, type KindBinding, type KindKeyBuilder, type KindLockedAccessor, type KindRowInspector as RowInspector, type KindRowKeys, type RecordSide,
 } from "../utils/record-kind.js";
 import { isFlowchartDetails, type FlowchartDetails, type FlowchartDetailsSpec, type FlowchartTransitionDetailsSpec } from "./details.js";
 import { checkedFlowchartTemplates, type FlowchartTemplates } from "./templates.js";
@@ -532,6 +532,8 @@ export interface FlowchartStatesSpec<R extends StructType, L extends string, O e
     rowKey?: KindKeyBuilder<R, K>;
     /** Hints for the inspector's form over the fields no role writes (`Fields`). */
     fields?: FieldHints<R["fields"]>;
+    /** The app's lock on a state, over the row and its key: `some(reason)` or `true` locks it fail-closed. */
+    locked?: KindLockedAccessor<R, K>;
     /** Its own Details in the inspector, in place of its form. */
     inspector?: RowInspector<R>;
 }
@@ -718,6 +720,7 @@ export function flowchartStates<R extends StructType, L extends FlowchartKeyFiel
     const laneKey = lane === undefined ? undefined : keyOfText(lane.type);
 
     // One state's roles, from its row and its key: its lane's key as its text.
+    const lockEval = kindLockEval(bound, where, spec.locked);
     const rolesOf = East.function([rowType, bound.keyType], FlowchartStateRolesType, ($, row, key) => {
         const text = laneText === undefined ? undefined : $.const(laneText);
         return East.value({
@@ -725,6 +728,7 @@ export function flowchartStates<R extends StructType, L extends FlowchartKeyFiel
             lane: text === undefined ? none : some(text(fieldOf(row, laneField!))),
             order: orderField === undefined ? none : some(fieldOf(row, orderField)),
             members: called($, membersOf, row, key, (m) => m, none),
+            locked: called($, lockEval, row, key, (l) => l, none),
         } as never, FlowchartStateRolesType);
     }) as unknown as RolesOf;
 
@@ -853,11 +857,13 @@ export interface FlowchartTransitionsSpec<R extends StructType, F extends string
     rowKey?: KindKeyBuilder<R, K>;
     /** Hints for the inspector's form over the fields no role writes (`Fields`). */
     fields?: FieldHints<R["fields"]>;
+    /** The app's lock on a transition, over the row and its key: `some(reason)` or `true` locks it fail-closed. */
+    locked?: KindLockedAccessor<R, K>;
     /** Its own Details in the inspector, in place of its form. */
     inspector?: RowInspector<R>;
 }
 
-/** A transition's decision field, checked: an Option of a decision's key, or a String, empty for none. */
+/** A transition's decision field, checked: an Option of a key, or a String, empty for none. */
 interface DecisionField extends FlowchartKeyRole {
     /** Whether the field is an Option of a key; a String field's empty text names none. */
     readonly optional: boolean;
@@ -956,6 +962,7 @@ export function flowchartTransitions<R extends StructType, F extends FlowchartKe
 
     // One transition's roles, from its row and its key: the keys its ends and its decision hold as their text — a
     // decision's String field, empty, names none.
+    const lockEval = kindLockEval(bound, where, spec.locked);
     const rolesOf = East.function([rowType, bound.keyType], FlowchartTransitionRolesType, ($, row, key) => {
         const end = $.const(endText);
         let named: unknown = none;
@@ -980,6 +987,7 @@ export function flowchartTransitions<R extends StructType, F extends FlowchartKe
             decision: named,
             kind: called($, kindOf, row, key, (k) => k, East.value(variant("planned", null), FlowchartLinkKindType)),
             evidence: called($, evidenceOf, row, key, (e) => e, none),
+            locked: called($, lockEval, row, key, (l) => l, none),
         } as never, FlowchartTransitionRolesType);
     }) as unknown as RolesOf;
 
@@ -1096,6 +1104,8 @@ export interface FlowchartLanesSpec<R extends StructType, O extends string, K ex
     rowKey?: KindKeyBuilder<R, K>;
     /** Hints for the inspector's form over the fields no role writes (`Fields`). */
     fields?: FieldHints<R["fields"]>;
+    /** The app's lock on a lane, over the row and its key: `some(reason)` or `true` locks it fail-closed. */
+    locked?: KindLockedAccessor<R, K>;
     /** Its own Details in the inspector, in place of its form. */
     inspector?: RowInspector<R>;
 }
@@ -1151,13 +1161,14 @@ export function flowchartLanes<R extends StructType, O extends FlowchartOrderFie
     const keyBuilt = keyBuilderOf(bound.keyType, rowType, where, "a lane", spec.rowKey, spec.keyField);
 
     // One lane's roles, from its row and its key: an Integer order read as a Float.
-    const rolesOf = East.function([rowType, bound.keyType], FlowchartLaneRolesType, ($, row, _key) => {
+    const lockEval = kindLockEval(bound, where, spec.locked);
+    const rolesOf = East.function([rowType, bound.keyType], FlowchartLaneRolesType, ($, row, key) => {
         let order: unknown = none;
         if (orderField !== undefined) {
             const held = $.const(fieldOf(row, orderField));
             order = some(integer ? (held as unknown as ExprType<IntegerType>).toFloat() : held);
         }
-        return East.value({ label: textOf(row, label), order } as never, FlowchartLaneRolesType);
+        return East.value({ label: textOf(row, label), order, locked: called($, lockEval, row, key, (l) => l, none) } as never, FlowchartLaneRolesType);
     }) as unknown as RolesOf;
 
     // The row with a gesture's label and order written over its source, each where given (R8); `none` for an order an
@@ -1202,7 +1213,7 @@ export function flowchartLanes<R extends StructType, O extends FlowchartOrderFie
         hasTemplates: templates !== undefined,
         templatesSource: templates?.source,
         build(_part, _every) {
-            const side = recordSide(bound, undefined, undefined, spec as RecordSide<StructType>, [label.field, orderField], where);
+            const side = recordSide(bound, undefined, undefined, spec as unknown as RecordSide<StructType>, [label.field, orderField], where);
             return East.value({
                 ...side,
                 name,
@@ -1251,6 +1262,8 @@ export interface FlowchartDecisionsSpec<R extends StructType, K extends EastType
     queue?: FlowchartKeysField<R>;
     /** Hints for the inspector's form over the fields no role writes (`Fields`). */
     fields?: FieldHints<R["fields"]>;
+    /** The app's lock on a decision, over the row and its key: `some(reason)` or `true` locks it fail-closed. */
+    locked?: KindLockedAccessor<R, K>;
     /** Its own Details in the inspector, in place of its form. */
     inspector?: RowInspector<R>;
 }
@@ -1295,6 +1308,7 @@ export function flowchartDecisions<R extends StructType, K extends EastType = St
     const queueKey = queue === undefined ? undefined : keyOfText(queue.key);
 
     // One decision's roles, from its row and its key: its queue's keys as their text, a Set's in its order.
+    const lockEval = kindLockEval(bound, where, spec.locked);
     const rolesOf = East.function([rowType, bound.keyType], FlowchartDecisionRolesType, ($, row, key) => {
         let queued: unknown = East.value([], ArrayType(StringType));
         if (queue !== undefined) {
@@ -1310,6 +1324,7 @@ export function flowchartDecisions<R extends StructType, K extends EastType = St
             owner: called($, ownerOf, row, key, (o) => o, none),
             outcomes: called($, outcomesOf, row, key, (o) => o, none),
             queue: queued,
+            locked: called($, lockEval, row, key, (l) => l, none),
         } as never, FlowchartDecisionRolesType);
     }) as unknown as RolesOf;
 
@@ -1372,7 +1387,7 @@ export function flowchartDecisions<R extends StructType, K extends EastType = St
         hasTemplates: false,
         templatesSource: undefined,
         build(_part, _every) {
-            const side = recordSide(bound, undefined, undefined, spec as RecordSide<StructType>, [queue?.field], where);
+            const side = recordSide(bound, undefined, undefined, spec as unknown as RecordSide<StructType>, [queue?.field], where);
             return East.value({
                 ...side,
                 name,

@@ -445,6 +445,8 @@ export interface ReactiveDatasetCacheInterface {
     subscribe(key: string, callback: () => void): () => void;
     /** Subscribe to all changes */
     subscribe(callback: () => void): () => void;
+    /** Subscribe to non-empty workspace status updates (ETag moved — includes deployments). */
+    onStatusChange?(workspace: string, listener: () => void): () => void;
     /** Get global snapshot version */
     getSnapshot(): number;
     /** Get version for a specific key */
@@ -515,6 +517,9 @@ export class ReactiveDatasetCache implements ReactiveDatasetCacheInterface {
     // so (we invalidate explicitly), and the platform closures need
     // synchronous reads of everything ever loaded (no observer-based GC).
     private readonly client: QueryClient;
+
+    // Listeners notified whenever a workspace's status poll sees a non-304 update.
+    private readonly statusChangeListeners = new Map<string, Set<() => void>>();
 
     // Hash tracking for efficient change detection.
     // Maps cache key -> last known e3 content hash (`null` = known-absent).
@@ -1208,6 +1213,17 @@ export class ReactiveDatasetCache implements ReactiveDatasetCacheInterface {
         }
         poller.last = typeof status.etag === "string" ? { etag: status.etag, paths: covering, at: now, poll } : null;
 
+        const statusListeners = this.statusChangeListeners.get(workspace);
+        if (statusListeners !== undefined && statusListeners.size > 0) {
+            for (const listener of [...statusListeners]) {
+                try {
+                    listener();
+                } catch (error) {
+                    console.error(`A workspace status listener for ${workspace} failed:`, error);
+                }
+            }
+        }
+
         // Whether the poll saw what it shows change: a hash a watch is told,
         // a status, or content to fetch or clear. One that saw none backs the
         // poll off; one that saw one brings it back to its interval.
@@ -1512,8 +1528,24 @@ export class ReactiveDatasetCache implements ReactiveDatasetCacheInterface {
         this.writeChains.clear();
         this.writeBaselines.clear();
         this.pendingWriteCounts.clear();
+        this.statusChangeListeners.clear();
         this.client.clear();
         this.client.unmount();
+    }
+
+    onStatusChange(workspace: string, listener: () => void): () => void {
+        let listeners = this.statusChangeListeners.get(workspace);
+        if (listeners === undefined) {
+            listeners = new Set();
+            this.statusChangeListeners.set(workspace, listeners);
+        }
+        listeners.add(listener);
+        return () => {
+            const set = this.statusChangeListeners.get(workspace);
+            if (set === undefined) return;
+            set.delete(listener);
+            if (set.size === 0) this.statusChangeListeners.delete(workspace);
+        };
     }
 }
 

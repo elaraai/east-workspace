@@ -229,6 +229,7 @@ describe('the series and summary indexes on the real runners', () => {
     const ref = await storage.datasets.read(repo, ws, 'records/jobs');
     assert.ok(ref && ref.type === 'value');
     const held = await readRecordState(storage, repo, ref.value.hash);
+    if (held.kind === 'composite') throw new Error(`${ws}: jobs is unexpectedly composite`);
     return { primary: held.primary, indexes: Object.fromEntries(INDEXES.map((index) => [index.name, held.indexes.get(index.name)!.manifest])) };
   }
 

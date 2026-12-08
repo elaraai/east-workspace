@@ -5,10 +5,10 @@
 
 /** Record narrowing, shared by the platform handle and its controls. */
 import {
-    StringType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, isFor, none, parseFor, printFor, some, toEastTypeValue, variant,
+    IntegerType, StringType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, isFor, none, parseFor, printFor, some, toEastTypeValue, variant,
     type EastType, type StructType, type ValueTypeOf, type option,
 } from "@elaraai/east";
-import { keyQueryRange, toSeekQuery, type DatasetKeyQuery } from "../collections/value-tree/key-search.js";
+import { expandKeyQueries, keyQueryRanges, toSeekQuery, type DatasetKeyQuery } from "../collections/value-tree/key-search.js";
 import { recordSliceFieldSchema, recordSliceFieldTypes, type RecordSliceFieldSchema } from "../platform/slice/record.js";
 import {
     RECORD_SLICE_RUNS_REFUSAL, planRecordSlice, recordChoiceWhere, recordChoicesOf, recordEntriesFields, recordIndexFields, recordIndexGenerated,
@@ -51,6 +51,7 @@ interface RowEntries {
 }
 
 const stringEqual = equalFor(StringType);
+const compareInteger = compareFor(IntegerType);
 const printString = printFor(StringType);
 const sameChoice = equalFor(RecordSliceChoiceType);
 /** East's own `Is` over a narrowing state: the same object, or, the two being frozen, equal ones. */
@@ -873,40 +874,57 @@ export class RecordSliceController {
      *   exact and East writes no value after the last of them, naming the part ({@link keyQueryRange})
      */
     keySearch(query: DatasetKeyQuery): option<Range[]> {
+        const primaryTypeValue = toEastTypeValue(this.primaryKey);
         const index = this.scopeIndex();
         if (index === undefined) {
-            const found = this.windows.seek(this.plan(new Map()), toSeekQuery(query));
-            return found.type === "none" ? none : some(found.value.found ? [found.value] : []);
+            const plan = this.plan(new Map());
+            // A covering-only binding's defaultIndex is a secondary index ordered by `ik`,
+            // not by `this.primaryKey`: primary-key queries cannot be posed against it.
+            if (plan.index !== "primary") return some([]);
+            const parts = expandKeyQueries(primaryTypeValue, query);
+            if (parts.length === 0) return some([]);
+            const blocks: Range[] = [];
+            let pending = false;
+            for (const part of parts) {
+                const found = this.windows.seek(plan, toSeekQuery(part));
+                if (found.type === "none") { pending = true; continue; }
+                if (found.value.found && found.value.count > 0n) blocks.push(found.value);
+            }
+            if (pending) return none;
+            blocks.sort((a, b) => compareInteger(a.row, b.row));
+            return some(blocks);
         }
         const base = this.basePlan();
         if (base.empty === true) return some([]);
         const runs = this.windows.resolve(base);
         if (runs.type === "none") return none;
-        const range = keyQueryRange(toEastTypeValue(this.primaryKey), query);
-        if (range === null) return some([]);
+        const ranges = keyQueryRanges(primaryTypeValue, query);
+        if (ranges === null) return some([]);
         const { blocks: values, pending: unbound } = this.scopeBlocks(index, runs.value.runs);
         const blocks: Range[] = [];
         let pending = unbound;
         for (const value of values) {
-            // Sought among the value's own rows: a range open at its end is held to them.
-            const to = range.to === undefined ? [] : [...value.values, ...range.to];
-            const found = this.windows.seek(value.plan, variant("range", { from: [...value.values, ...range.from], to }));
-            if (found.type === "none") { pending = true; continue; }
-            let at = found.value;
-            if (range.exact !== undefined && at.count > 0n) {
-                // A key with no value after it to write: the first row at or past it is it, or no row is.
-                const first = this.windows.page(value.plan, at.row, 1n);
-                if (first.type === "none") { pending = true; continue; }
-                const entry = first.value[0];
-                at = entry !== undefined && equalFor(this.primaryKey)(entry.key, range.exact) ? { found: true, row: at.row, count: 1n } : { found: false, row: at.row, count: 0n };
+            for (const range of ranges) {
+                // Sought among the value's own rows: a range open at its end is held to them.
+                const to = range.to === undefined ? [] : [...value.values, ...range.to];
+                const found = this.windows.seek(value.plan, variant("range", { from: [...value.values, ...range.from], to }));
+                if (found.type === "none") { pending = true; continue; }
+                let at = found.value;
+                if (range.exact !== undefined && at.count > 0n) {
+                    // A key with no value after it to write: the first row at or past it is it, or no row is.
+                    const first = this.windows.page(value.plan, at.row, 1n);
+                    if (first.type === "none") { pending = true; continue; }
+                    const entry = first.value[0];
+                    at = entry !== undefined && equalFor(this.primaryKey)(entry.key, range.exact) ? { found: true, row: at.row, count: 1n } : { found: false, row: at.row, count: 0n };
+                }
+                if (at.count === 0n) continue;
+                blocks.push({ found: true, row: value.offset + at.row, count: at.count });
             }
-            if (at.count === 0n) continue;
-            blocks.push({ found: true, row: value.offset + at.row, count: at.count });
         }
         if (pending) return none;
         const current = this.source.revision();
         if (current.type === "none" || !stringEqual(current.value, runs.value.revision)) return none;
-        blocks.sort((a, b) => (a.row < b.row ? -1 : a.row > b.row ? 1 : 0));
+        blocks.sort((a, b) => compareInteger(a.row, b.row));
         return some(blocks);
     }
 

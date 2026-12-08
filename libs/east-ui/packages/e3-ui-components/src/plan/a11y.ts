@@ -26,8 +26,10 @@
  * @packageDocumentation
  */
 
-import { type ValueTypeOf } from "@elaraai/east";
+import { StringType, equalFor, type ValueTypeOf, type option } from "@elaraai/east";
 import { Plan } from "@elaraai/e3-ui/internal";
+
+const stringEqual = equalFor(StringType);
 import type { PlanScale, PlanBucket } from "./scale.js";
 import type { PlanEvent, PlanUiState, RowKey } from "./plan-state.js";
 import type { PlanWords } from "./words.js";
@@ -93,8 +95,19 @@ function statusWords(status: RunValue["status"]): string | undefined {
  * @param w - The canvas's words
  * @returns `locked`, or `undefined` for one that is not
  */
-function lockedWords(locked: boolean, w: PlanWords): string | undefined {
-    return locked ? w.m.lockedWord() : undefined;
+function lockedWords(locked: option<string> | undefined, w: PlanWords): string | undefined {
+    if (locked?.type !== "some") return undefined;
+    return stringEqual(locked.value, "") || stringEqual(locked.value, "Locked") ? w.m.lockedWord() : locked.value;
+}
+
+/**
+ * Tooltip note for a locked element (`data-plan-note`): uses the canvas's default
+ * `lockedTip()` for generic `"Locked"` / empty reasons, or surfaces the specific
+ * lock reason (e.g. `"Locked: from erp"`) verbatim.
+ */
+export function lockedTipFor(locked: option<string> | undefined, w: PlanWords): string | undefined {
+    if (locked?.type !== "some") return undefined;
+    return stringEqual(locked.value, "") || stringEqual(locked.value, "Locked") ? w.m.lockedTip() : locked.value;
 }
 
 /**

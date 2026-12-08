@@ -1,7 +1,7 @@
 {
   "version": 2,
   "stats": {
-    "totalEntries": 1476,
+    "totalEntries": 1479,
     "totalFiles": 245,
     "packages": {
       "east": 595,
@@ -10,7 +10,7 @@
       "east-py-datascience": 94,
       "east-ui": 328,
       "e3-ui": 283,
-      "e3": 39,
+      "e3": 42,
       "e3-ui-cli": 8,
       "e3-create": 6
     }
@@ -51933,7 +51933,7 @@
         "audited state"
       ],
       "imports": [
-        "import { East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
+        "import { ArrayType, East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
         "import e3 from '@elaraai/e3';",
         "import { example } from './example.js';"
       ],
@@ -51961,7 +51961,7 @@
         "e3 mutate"
       ],
       "imports": [
-        "import { East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
+        "import { ArrayType, East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
         "import e3 from '@elaraai/e3';",
         "import { example } from './example.js';"
       ],
@@ -51987,7 +51987,7 @@
         "deploy"
       ],
       "imports": [
-        "import { East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
+        "import { ArrayType, East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
         "import e3 from '@elaraai/e3';",
         "import { example } from './example.js';"
       ],
@@ -52018,7 +52018,7 @@
         "inputs"
       ],
       "imports": [
-        "import { East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
+        "import { ArrayType, East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
         "import e3 from '@elaraai/e3';",
         "import { example } from './example.js';"
       ],
@@ -52049,7 +52049,7 @@
         "function"
       ],
       "imports": [
-        "import { East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
+        "import { ArrayType, East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
         "import e3 from '@elaraai/e3';",
         "import { example } from './example.js';"
       ],
@@ -52080,7 +52080,7 @@
         "function"
       ],
       "imports": [
-        "import { East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
+        "import { ArrayType, East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
         "import e3 from '@elaraai/e3';",
         "import { example } from './example.js';"
       ],
@@ -52112,7 +52112,7 @@
         "optimiser"
       ],
       "imports": [
-        "import { East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
+        "import { ArrayType, East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
         "import e3 from '@elaraai/e3';",
         "import { example } from './example.js';"
       ],
@@ -52147,7 +52147,7 @@
         "function"
       ],
       "imports": [
-        "import { East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
+        "import { ArrayType, East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
         "import e3 from '@elaraai/e3';",
         "import { example } from './example.js';"
       ],
@@ -52178,7 +52178,7 @@
         "function"
       ],
       "imports": [
-        "import { East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
+        "import { ArrayType, East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
         "import e3 from '@elaraai/e3';",
         "import { example } from './example.js';"
       ],
@@ -52210,7 +52210,7 @@
         "function"
       ],
       "imports": [
-        "import { East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
+        "import { ArrayType, East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
         "import e3 from '@elaraai/e3';",
         "import { example } from './example.js';"
       ],
@@ -52240,7 +52240,7 @@
         "function"
       ],
       "imports": [
-        "import { East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
+        "import { ArrayType, East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
         "import e3 from '@elaraai/e3';",
         "import { example } from './example.js';"
       ],
@@ -52278,7 +52278,7 @@
         "function"
       ],
       "imports": [
-        "import { East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
+        "import { ArrayType, East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
         "import e3 from '@elaraai/e3';",
         "import { example } from './example.js';"
       ],
@@ -52306,7 +52306,7 @@
         "entries"
       ],
       "imports": [
-        "import { East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
+        "import { ArrayType, East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
         "import e3 from '@elaraai/e3';",
         "import { example } from './example.js';"
       ],
@@ -52314,6 +52314,64 @@
         "typescript"
       ],
       "source": "// Read an index with its kind's readers inside a task: a task's body is its own East function, so `e3.index(def).read(entries)` gives its parameter the readers a function's and a stream task's parameter arrives with\n() => {\n    const JobType = StructType({ press: StringType, start: OptionType(DateTimeType), end: OptionType(DateTimeType) });\n    const jobs = e3.record('jobs', DictType(StringType, JobType), {\n      initial: new Map([['j1', { press: 'P1', start: some(new Date('2026-10-05T08:00:00Z')), end: some(new Date('2026-10-07T17:00:00Z')) }]]),\n      indexes: (index) => ({ jobs_by_press_week: index.flatSeries({ key: 'press', from: 'start', to: 'end', tile: 'week' }) }),\n    });\n    const WindowType = StructType({ press: StringType, from: DateTimeType, to: DateTimeType });\n    const watched = e3.input('watched', WindowType, variant('value', { press: 'P1', from: new Date('2026-10-05T00:00:00Z'), to: new Date('2026-10-12T00:00:00Z') }));\n    const byPress = e3.index(jobs.indexes.jobs_by_press_week);\n    const jobsInWindow = e3.task('jobs_in_window', [byPress, watched],\n      East.function([byPress.type, WindowType], IntegerType, ($, entries, window) => {\n        const count = $.let(0n);\n        byPress.read(entries).events({ key: window.press, from: window.from, to: window.to }).each($, ($) => { $.assign(count, count.add(1n)); });\n        return count;\n      }));\n    return e3.package('pressroom_watch', '1.0.0', jobsInWindow);\n  }"
+    },
+    {
+      "id": "e3:records.examples.ts:recordCompositeFedAndManual",
+      "skill": "e3",
+      "package": "e3",
+      "file": "e3/test/integration/src/examples/records.examples.ts",
+      "suite": "e3.recordComposite — multi-source audited records",
+      "test": "Declare a composite record combining a fed replace source (`source.loadDiff`), a manual incremental patch source (`source.load`), and a user-editable solution source (`source.mutations`), plus a task reading the record and a function querying its index (`e3.index`)",
+      "keywords": [
+        "e3",
+        "recordComposite",
+        "composite",
+        "record",
+        "source",
+        "loadDiff",
+        "load",
+        "mutations",
+        "fed",
+        "manual",
+        "e3 load",
+        "multi-source"
+      ],
+      "imports": [
+        "import { ArrayType, East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
+        "import e3 from '@elaraai/e3';",
+        "import { example } from './example.js';"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// Declare a composite record combining a fed replace source (`source.loadDiff`), a manual incremental patch source (`source.load`), and a user-editable solution source (`source.mutations`), plus a task reading the record and a function querying its index (`e3.index`)\n() => {\n    const DeliveryRow = StructType({ id: StringType, qty: IntegerType, site: StringType });\n    const DeliveryArray = ArrayType(DeliveryRow);\n    const OrderRow = StructType({ qty: IntegerType, site: StringType });\n\n    // A fed input: updating it and running `e3 dataflow run` refreshes `orders.erp` automatically.\n    const erpFeed = e3.input('erp_feed', DeliveryArray, variant('value', []));\n\n    const orders = e3.recordComposite('orders', OrderRow, {\n      sources: (source) => ({\n        // Fed replace source: diffed against its prior rows on each dataflow run.\n        erp: source.loadDiff(StringType, erpFeed, ($, rows, emit) => {\n          $.for(rows, ($, row) => { $(emit(row.id, { qty: row.qty, site: row.site })); });\n        }),\n        // Manual patch source: delivered out-of-band via `e3 load` or the HTTP load queue API.\n        wms: source.load(StringType, DeliveryArray, ($, rows, current, emit) => {\n          $.for(rows, ($, row) => {\n            const prev = $.let(0n);\n            $.match(current.get(row.id), {\n              some: ($, existing) => { $.assign(prev, existing.qty); },\n              none: () => {},\n            });\n            $(emit.set(row.id, { qty: prev.add(row.qty), site: row.site }));\n          });\n        }),\n        // Solution source: editable via mutations and UI Saves; external sources stay read-only.\n        own: source.mutations(StringType),\n      }),\n      initial: { own: new Map([['draft-1', { qty: 10n, site: 'melbourne' }]]) },\n      indexes: (index) => ({ by_site: index.on(['site']) }),\n      mutations: (m) => ({ patch: m.patch() }),\n    });\n\n    // Reading the whole composite record reacts to any source changing.\n    const erpQty = e3.task('erp_qty', [orders],\n      East.function([orders.type], IntegerType, ($, all) => {\n        const sum = $.let(0n);\n        $.for(all, ($, row, key) => {\n          $.match(key, {\n            erp: () => { $.assign(sum, sum.add(row.qty)); },\n            wms: () => {},\n            own: () => {},\n          });\n        });\n        return sum;\n      }));\n\n    // Indexes merge seamlessly across every source via `e3.index(...)`.\n    const countAtSite = e3.function('count_at_site', {\n      inputs: [e3.index(orders.indexes.by_site)],\n      args: [StringType],\n      output: IntegerType,\n    }, ($, bySite, site) => bySite.of(site).collect($).size());\n\n    return e3.package('composite_orders', '1.0.0', erpQty, countAtSite);\n  }"
+    },
+    {
+      "id": "e3:records.examples.ts:recordCompositePartitionedLoad",
+      "skill": "e3",
+      "package": "e3",
+      "file": "e3/test/integration/src/examples/records.examples.ts",
+      "suite": "e3.recordComposite — multi-source audited records",
+      "test": "Partition a large composite source load (`partition: {}`) and stream-process the composite record with `e3.partition(record)` in bounded memory",
+      "keywords": [
+        "e3",
+        "recordComposite",
+        "composite",
+        "partition",
+        "streamTask",
+        "loadDiff",
+        "bounded memory",
+        "large"
+      ],
+      "imports": [
+        "import { ArrayType, East, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, none, some, variant } from '@elaraai/east';",
+        "import e3 from '@elaraai/e3';",
+        "import { example } from './example.js';"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// Partition a large composite source load (`partition: {}`) and stream-process the composite record with `e3.partition(record)` in bounded memory\n() => {\n    const DeliveryRow = StructType({ id: StringType, amount: FloatType, region: StringType });\n    const DeliveryArray = ArrayType(DeliveryRow);\n    const LedgerRow = StructType({ amount: FloatType, region: StringType });\n\n    const ledger = e3.recordComposite('ledger', LedgerRow, {\n      sources: (source) => ({\n        // Partitioned manual load: splits a large collection delivery across byte-range pieces.\n        erp: source.loadDiff(StringType, DeliveryArray, ($, rows, emit) => {\n          $.for(rows, ($, row) => { $(emit(row.id, { amount: row.amount, region: row.region })); });\n        }, { partition: {} }),\n        adjustments: source.mutations(StringType),\n      }),\n      initial: { adjustments: new Map() },\n      mutations: (m) => ({ patch: m.patch() }),\n    });\n\n    const ledgerTotal = e3.streamTask('ledger_total', {\n      inputs: [e3.partition(ledger)],\n      output: e3.output.fold(FloatType, { zero: 0.0, combine: ($, a, b) => a.add(b) }),\n    }, ($, rows, emit) => {\n      $.for(rows, ($, row) => { $(emit(row.amount)); });\n    });\n\n    return e3.package('composite_ledger', '1.0.0', ledgerTotal);\n  }"
     },
     {
       "id": "e3:streams.examples.ts:partitionMerge",
@@ -52836,6 +52894,38 @@
         "import { dataflowExecute, datasetGet, packageImport, repoCreate, workspaceCreate, workspaceDeploy } from '@elaraai/e3-api-client';"
       ],
       "source": "const url = 'http://localhost:3000';            // e3-api-server --repos ./repos\nconst opts = { token: null };                   // a server with auth: the token `e3 auth token <server>` prints\n\nawait repoCreate(url, 'demo', opts);\nconst pkg = await packageImport(url, 'demo', readFileSync('hello.zip'), opts);\nawait workspaceCreate(url, 'demo', 'dev', opts);\nawait workspaceDeploy(url, 'demo', 'dev', `${pkg.name}@${pkg.version}`, opts);   // a job, polled to its end\n\nconst run = await dataflowExecute(url, 'demo', 'dev', {}, opts);                  // starts the run and polls it\n// A dataset's path is a TreePath — a definition's `.path`, or built from its fields:\nconst greeting = [variant('field', 'tasks'), variant('field', 'greet'), variant('field', 'output')];\nconst { data } = await datasetGet(url, 'demo', 'dev', greeting, opts);\nconsole.log(run.success, decodeBeast2For(StringType)(data));                     // true 'Hello, World!'",
+      "languages": [
+        "typescript"
+      ]
+    },
+    {
+      "id": "e3:static:composite-load-cli",
+      "skill": "e3",
+      "package": "e3",
+      "file": "static",
+      "suite": "e3 CLI",
+      "test": "Load manual composite-record deliveries, inspect logs, stream datasets to disk, and verify record integrity",
+      "keywords": [
+        "e3",
+        "cli",
+        "load",
+        "recordComposite",
+        "composite",
+        "from-file",
+        "fifo",
+        "queue",
+        "no-wait",
+        "hash",
+        "dataset get",
+        "output",
+        "verify",
+        "structural",
+        "segments",
+        "equivalence",
+        "task logs"
+      ],
+      "imports": [],
+      "source": "# Stream a large .beast2 delivery into a manual composite source (O(1) RAM, strict per-source FIFO):\ne3 load ./repo orders.wms -w main --from-file ./wms-delta.beast2\n\n# Parse JSON, CSV, East text, or stdin against the source's declared deliveryType:\ne3 load ./repo orders.wms -w main ./wms-delta.json\n\n# Reference an existing workspace dataset or stored hash, or enqueue without waiting:\ne3 load ./repo orders.wms -w main @.inputs.staging_wms\ne3 load ./repo orders.wms -w main --hash <sha256> --no-wait --json\n\n# Inspect workspace-scoped load logs and stream a record to disk in O(1) RAM:\ne3 task logs ./repo main.orders.wms\ne3 dataset get ./repo main.orders -o ./orders.beast2\n\n# Verify plain or composite record integrity across three streaming tiers:\ne3 verify ./repo orders -w main --structural    # 0 segment reads (default)\ne3 verify ./repo orders -w main --segments      # 1 segment in RAM: hashes, order, tag purity\ne3 verify ./repo orders -w main --equivalence   # re-runs index buildIr per segment",
       "languages": [
         "typescript"
       ]

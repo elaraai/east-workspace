@@ -94,7 +94,7 @@ const sameCell = equalFor(OptionType(Sheet.Types.Cell));
 const cellOf = (row: Row, column: string) => { const cell = row.cells.get(column); return cell === undefined ? none : some(cell); };
 /** A row as a sheet's gesture hands it: its cells as typed, none of them the key's. */
 const rowOf = (id: string, cells: [string, ValueTypeOf<typeof Sheet.Types.Cell>][]): Row =>
-    ({ id, owned: false, cells: new SortedMap(cells, compareFor(StringType)), lines: [], band: none, subRows: [] });
+    ({ id, owned: false, locked: none, cells: new SortedMap(cells, compareFor(StringType)), lines: [], band: none, subRows: [] });
 /** A sheet's `underKey`, or a failure where it carries none. */
 const underKeyOf = (root: Root) => {
     if (root.editing.underKey.type !== "some") assert.fail("expected the sheet to carry underKey");

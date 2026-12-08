@@ -1039,7 +1039,9 @@ export const runnerCases: readonly AdapterCase<RunnerSetup>[] = [
       ok(ref?.type === 'value');
       same(CountsType, decodeBeast2For(CountsType)(await readDatasetWhole(storage, repo, ref.value.hash)),
         new SortedMap([['apple', 5n], ['pear', 1n]], compareFor(StringType)), 'the record holds what its mutations wrote');
-      const index = (await readRecordState(storage, repo, ref.value.hash)).indexes.get('by_count');
+      const state = await readRecordState(storage, repo, ref.value.hash);
+      ok(state.kind === 'plain', 'plain record state');
+      const index = state.indexes.get('by_count');
       ok(index !== undefined, 'the state names its index');
       const manifest = await readManifest(storage, repo, index.manifest);
       ok(manifest !== null);

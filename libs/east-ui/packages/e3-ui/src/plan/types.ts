@@ -1467,7 +1467,7 @@ export const PlanRunType = StructType({
     status: OptionType(PlanStatusType),
     moved: OptionType(IntegerType),
     icon: OptionType(IconType),
-    locked: BooleanType,
+    locked: OptionType(StringType),
 });
 /** Type alias for {@link PlanRunType}. */
 export type PlanRunType = typeof PlanRunType;
@@ -1513,7 +1513,7 @@ export const PlanBucketEventType = StructType({
     content: OptionType(PlanContentType),
     animation: OptionType(PlanAnimationType),
     // Held where it is (#1541, U9): drawn with a lock, and not moved or removed.
-    locked: BooleanType,
+    locked: OptionType(StringType),
 });
 /** Type alias for {@link PlanBucketEventType}. */
 export type PlanBucketEventType = typeof PlanBucketEventType;
@@ -1536,7 +1536,7 @@ export const PlanChipType = StructType({
     state: EventStateType,
     status: OptionType(PlanStatusType),
     icon: OptionType(IconType),
-    locked: BooleanType,
+    locked: OptionType(StringType),
 });
 /** Type alias for {@link PlanChipType}. */
 export type PlanChipType = typeof PlanChipType;
@@ -1559,7 +1559,7 @@ export const PlanEventMarkType = StructType({
     status: OptionType(PlanStatusType),
     icon: OptionType(IconType),
     label: OptionType(StringType),
-    locked: BooleanType,
+    locked: OptionType(StringType),
 });
 /** Type alias for {@link PlanEventMarkType}. */
 export type PlanEventMarkType = typeof PlanEventMarkType;
@@ -1863,12 +1863,13 @@ export type PlanReadyEntryType = typeof PlanReadyEntryType;
 
 const PlanEditingTypeImpl = StructType({
     ...EditingSessionFields,
-    derive:      FunctionType([IntegerType, IntegerType, DictType(StringType, BlobType)], OptionType(CarriedWindowType(PlanBlocksType))),
-    deriveWindow: FunctionType([ArrayType(CarriedEntryType), DictType(StringType, BlobType)], PlanBlocksType),
-    deriveEntry: FunctionType([StringType, BlobType], PlanBlocksType),
-    write:       FunctionType([ArrayType(PlanWriteRequestType)], ArrayType(OptionType(BlobType))),
-    entryIds:    FunctionType([IntegerType, IntegerType], OptionType(ArrayType(StringType))),
-    ready:       OptionType(FunctionType([ArrayType(PlanReadyEntryType)], ArrayType(EditingReadinessType))),
+    derive:          FunctionType([IntegerType, IntegerType, DictType(StringType, BlobType)], OptionType(CarriedWindowType(PlanBlocksType))),
+    deriveWindow:    FunctionType([ArrayType(CarriedEntryType), DictType(StringType, BlobType)], PlanBlocksType),
+    deriveEntry:     FunctionType([StringType, BlobType], PlanBlocksType),
+    write:           FunctionType([ArrayType(PlanWriteRequestType)], ArrayType(OptionType(BlobType))),
+    entryIds:        FunctionType([IntegerType, IntegerType], OptionType(ArrayType(StringType))),
+    ready:           OptionType(FunctionType([ArrayType(PlanReadyEntryType)], ArrayType(EditingReadinessType))),
+    externalSources: ArrayType(StringType),
 });
 
 type PlanEditingTypeImpl = typeof PlanEditingTypeImpl;

@@ -434,6 +434,7 @@ export const SchematicItemType = StructType({
     color: OptionType(StringType),
     weight: OptionType(FloatType),
     fillOpacity: OptionType(FloatType),
+    locked: OptionType(StringType),
 });
 
 /** Type representing an item's roles. */
@@ -468,6 +469,7 @@ export const SchematicZoneType = StructType({
     color: OptionType(StringType),
     fillOpacity: OptionType(FloatType),
     weight: OptionType(FloatType),
+    locked: OptionType(StringType),
 });
 
 /** Type representing a zone's roles. */
@@ -494,6 +496,7 @@ export const SchematicLinkType = StructType({
     style: SchematicLinkStyleType,
     route: SchematicRouteType,
     layer: OptionType(StringType),
+    locked: OptionType(StringType),
 });
 
 /** Type representing a link's roles. */
@@ -521,6 +524,7 @@ export const SchematicNetType = StructType({
     style: SchematicLinkStyleType,
     route: SchematicRouteType,
     layer: OptionType(StringType),
+    locked: OptionType(StringType),
 });
 
 /** Type representing a net's roles. */
@@ -540,6 +544,7 @@ export const SchematicDetailsRolesType = StructType({
     meter: OptionType(SchematicMeterType),
     metric: OptionType(StringType),
     sublabel: OptionType(StringType),
+    locked: OptionType(StringType),
 });
 
 /** Type representing a details row's roles. */

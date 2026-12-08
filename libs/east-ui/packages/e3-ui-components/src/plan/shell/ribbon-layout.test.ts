@@ -123,7 +123,7 @@ describe("the labels a links focus's links stand back from (#1680's review)", ()
         ({
             ...spanRow(key),
             kind: variant("span", {
-                runs: runs.map((r) => ({ key: r.key, label: r.label, start: t(r.from), end: t(r.to), locked: r.locked === true })),
+                runs: runs.map((r) => ({ key: r.key, label: r.label, start: t(r.from), end: t(r.to), locked: r.locked === true ? some("Locked") : none })),
                 decisions: [], ports: [], rollup: none,
             }),
         }) as unknown as PlanRowValue;

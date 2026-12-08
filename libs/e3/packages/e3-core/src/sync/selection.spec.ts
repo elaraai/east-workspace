@@ -10,7 +10,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { IntegerType, toEastTypeValue, variant } from '@elaraai/east';
+import { IntegerType, none, toEastTypeValue, variant } from '@elaraai/east';
 import type { PackageObject, Structure, SyncSelection } from '@elaraai/e3-types';
 import type { DataflowGraph } from '../dataflow.js';
 import { SyncSelectionError } from '../errors.js';
@@ -43,6 +43,7 @@ function packageOf(tasks: ReadonlyArray<readonly [string, readonly string[]]>): 
       inputs: [...inputs],
       output: output(name),
       dependsOn: inputs.flatMap((input) => producer.get(input) ?? []),
+      load: none,
     })),
   };
   return { pkg, graph };
