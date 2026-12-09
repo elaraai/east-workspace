@@ -1,5 +1,9 @@
 /*
  * IANA TZif (zoneinfo) reader. See tzfile.h. Format per RFC 8536.
+ *
+ * Every size is worked out in 64 bits from the file's 32-bit counts and held
+ * to the bytes that remain before a pointer is formed, so counts of any size
+ * read nothing outside the data.
  */
 #include "tzfile.h"
 
@@ -23,14 +27,24 @@ static int64_t rd_i64(const unsigned char *p)
     return (int64_t)v;
 }
 
+bool east_tzfile_name_ok(const char *name, size_t len)
+{
+    if (!name || len == 0 || memchr(name, '\0', len)) return false;
+    if (name[0] == '/' || name[0] == ':') return false;
+    for (size_t i = 0; i + 1 < len; i++)
+        if (name[i] == '.' && name[i + 1] == '.') return false;
+    return true;
+}
+
 /* The six 32-bit counts that follow a 44-byte TZif header. */
 typedef struct {
     uint32_t isutcnt, isstdcnt, leapcnt, timecnt, typecnt, charcnt;
 } tz_counts;
 
-static int read_counts(const unsigned char *p, const unsigned char *end, tz_counts *c)
+/* The counts of the header at p, which has `avail` bytes after it. */
+static int read_counts(const unsigned char *p, size_t avail, tz_counts *c)
 {
-    if (p + 44 > end || memcmp(p, "TZif", 4) != 0) return -1;
+    if (avail < 44 || memcmp(p, "TZif", 4) != 0) return -1;
     c->isutcnt = rd_u32(p + 20);
     c->isstdcnt = rd_u32(p + 24);
     c->leapcnt = rd_u32(p + 28);
@@ -41,29 +55,33 @@ static int read_counts(const unsigned char *p, const unsigned char *end, tz_coun
 }
 
 /* Bytes occupied by the data block after a header, given the transition-time
- * width (4 for the v1 block, 8 for the v2/v3 block). */
-static long block_size(tz_counts c, int timew)
+ * width (4 for the v1 block, 8 for the v2/v3 block). Six counts below 2^32
+ * times widths below 16 always fit 64 bits. */
+static uint64_t block_size(tz_counts c, unsigned timew)
 {
-    return (long)c.timecnt * timew + (long)c.timecnt + (long)c.typecnt * 6 + (long)c.charcnt +
-           (long)c.leapcnt * (timew + 4) + (long)c.isstdcnt + (long)c.isutcnt;
+    return (uint64_t)c.timecnt * timew + c.timecnt + (uint64_t)c.typecnt * 6 + c.charcnt +
+           (uint64_t)c.leapcnt * (timew + 4) + c.isstdcnt + c.isutcnt;
 }
 
 /* Find the offset (seconds east of UTC) applicable at `epoch` in the block at
- * `blk`, whose transition times are `timew` bytes wide. */
-static int lookup_in_block(const unsigned char *blk, const unsigned char *end, tz_counts c,
-                           int timew, int64_t epoch, int32_t *out_utoff)
+ * `blk`, which has `avail` bytes, whose transition times are `timew` bytes
+ * wide. */
+static int lookup_in_block(const unsigned char *blk, size_t avail, tz_counts c, unsigned timew,
+                           int64_t epoch, int32_t *out_utoff)
 {
+    uint64_t types_at = (uint64_t)c.timecnt * timew;
+    uint64_t ttinfo_at = types_at + c.timecnt;
+    if (c.typecnt == 0 || ttinfo_at + (uint64_t)c.typecnt * 6 > avail) return -1;
     const unsigned char *trans = blk;
-    const unsigned char *types = trans + (long)c.timecnt * timew;
-    const unsigned char *ttinfo = types + c.timecnt;
-    if (c.typecnt == 0 || ttinfo + (long)c.typecnt * 6 > end) return -1;
+    const unsigned char *types = blk + types_at;
+    const unsigned char *ttinfo = blk + ttinfo_at;
 
     /* Last transition with time <= epoch (transitions are ascending). */
-    int found = -1, lo = 0, hi = (int)c.timecnt - 1;
+    int64_t found = -1, lo = 0, hi = (int64_t)c.timecnt - 1;
     while (lo <= hi) {
-        int mid = lo + (hi - lo) / 2;
-        int64_t t =
-            (timew == 8) ? rd_i64(trans + (long)mid * 8) : (int64_t)rd_i32(trans + (long)mid * 4);
+        int64_t mid = lo + (hi - lo) / 2;
+        int64_t t = (timew == 8) ? rd_i64(trans + (size_t)mid * 8)
+                                 : (int64_t)rd_i32(trans + (size_t)mid * 4);
         if (t <= epoch) {
             found = mid;
             lo = mid + 1;
@@ -72,41 +90,42 @@ static int lookup_in_block(const unsigned char *blk, const unsigned char *end, t
         }
     }
 
-    int typeidx;
+    size_t typeidx;
     if (found >= 0) {
         typeidx = types[found];
     } else {
         /* Before the first transition: use the first non-DST type (RFC 8536). */
         typeidx = 0;
-        for (uint32_t i = 0; i < c.typecnt; i++) {
+        for (size_t i = 0; i < c.typecnt; i++) {
             if (ttinfo[i * 6 + 4] == 0) {
-                typeidx = (int)i;
+                typeidx = i;
                 break;
             }
         }
     }
-    if (typeidx < 0 || (uint32_t)typeidx >= c.typecnt) return -1;
-    *out_utoff = rd_i32(ttinfo + (long)typeidx * 6);
+    if (typeidx >= c.typecnt) return -1;
+    *out_utoff = rd_i32(ttinfo + typeidx * 6);
     return 0;
 }
 
-static int parse_offset(const unsigned char *buf, long sz, int64_t epoch, int64_t *out_minutes)
+static int parse_offset(const unsigned char *buf, size_t sz, int64_t epoch, int64_t *out_minutes)
 {
-    const unsigned char *end = buf + sz;
     tz_counts c1;
-    if (read_counts(buf, end, &c1)) return -1;
+    if (read_counts(buf, sz, &c1)) return -1;
 
     char version = (char)buf[4];
     int32_t utoff;
 
     if (version == '2' || version == '3') {
         /* Prefer the 64-bit v2/v3 block that follows the v1 block. */
-        long h2 = 44 + block_size(c1, 4);
+        uint64_t v1 = block_size(c1, 4);
+        if (v1 > sz - 44) return -1;
+        size_t h2 = 44 + (size_t)v1;
         tz_counts c2;
-        if (read_counts(buf + h2, end, &c2)) return -1;
-        if (lookup_in_block(buf + h2 + 44, end, c2, 8, epoch, &utoff)) return -1;
+        if (read_counts(buf + h2, sz - h2, &c2)) return -1;
+        if (lookup_in_block(buf + h2 + 44, sz - h2 - 44, c2, 8, epoch, &utoff)) return -1;
     } else {
-        if (lookup_in_block(buf + 44, end, c1, 4, epoch, &utoff)) return -1;
+        if (lookup_in_block(buf + 44, sz - 44, c1, 4, epoch, &utoff)) return -1;
     }
 
     *out_minutes = utoff / 60;
@@ -124,25 +143,30 @@ extern const unsigned int east_tzdata_blob_len;
 static int lookup_embedded(const char *zone, int64_t epoch, int64_t *out)
 {
     const unsigned char *p = east_tzdata_blob;
-    const unsigned char *end = east_tzdata_blob + east_tzdata_blob_len;
-    if (p + 4 > end) return -1;
+    size_t left = east_tzdata_blob_len;
+    if (left < 4) return -1;
     uint32_t count = rd_u32(p);
     p += 4;
+    left -= 4;
     size_t zlen = strlen(zone);
     for (uint32_t i = 0; i < count; i++) {
-        if (p + 4 > end) return -1;
+        if (left < 4) return -1;
         uint32_t nlen = rd_u32(p);
         p += 4;
-        if (p + (size_t)nlen + 4 > end) return -1;
+        left -= 4;
+        if ((uint64_t)nlen + 4 > left) return -1;
         const unsigned char *name = p;
         p += nlen;
+        left -= nlen;
         uint32_t dlen = rd_u32(p);
         p += 4;
-        if (p + dlen > end) return -1;
+        left -= 4;
+        if (dlen > left) return -1;
         const unsigned char *data = p;
         p += dlen;
+        left -= dlen;
         if (nlen == zlen && memcmp(name, zone, zlen) == 0) {
-            return parse_offset(data, (long)dlen, epoch, out);
+            return parse_offset(data, dlen, epoch, out);
         }
     }
     return -1;
@@ -151,14 +175,11 @@ static int lookup_embedded(const char *zone, int64_t epoch, int64_t *out)
 
 int east_tzfile_offset_minutes(const char *zone_name, int64_t epoch_sec, int64_t *out_minutes)
 {
-    if (!zone_name || !*zone_name) return -1;
+    if (!zone_name || !east_tzfile_name_ok(zone_name, strlen(zone_name))) return -1;
 
 #ifdef EAST_TZDATA_EMBEDDED
     return lookup_embedded(zone_name, epoch_sec, out_minutes);
 #else
-    /* Reject absolute paths and traversal — the name indexes the tz tree only. */
-    if (zone_name[0] == '/' || strstr(zone_name, "..")) return -1;
-
     const char *base = getenv("TZDIR");
     if (!base || !*base) base = "/usr/share/zoneinfo";
 
@@ -167,10 +188,9 @@ int east_tzfile_offset_minutes(const char *zone_name, int64_t epoch_sec, int64_t
 
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz < 44) {
+    long sz = -1;
+    if (fseek(f, 0, SEEK_END) == 0) sz = ftell(f);
+    if (sz < 44 || fseek(f, 0, SEEK_SET) != 0) {
         fclose(f);
         return -1;
     }
@@ -181,7 +201,7 @@ int east_tzfile_offset_minutes(const char *zone_name, int64_t epoch_sec, int64_t
     }
     int rc = -1;
     if (fread(buf, 1, (size_t)sz, f) == (size_t)sz) {
-        rc = parse_offset(buf, sz, epoch_sec, out_minutes);
+        rc = parse_offset(buf, (size_t)sz, epoch_sec, out_minutes);
     }
     free(buf);
     fclose(f);

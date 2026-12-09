@@ -1,0 +1,53 @@
+/*
+ * What every east-c-std module shares: registration with a signature, text
+ * from outside decoded as the Node platform decodes it, and the results a
+ * platform function hands back.
+ */
+#ifndef EAST_STD_INTERNAL_H
+#define EAST_STD_INTERNAL_H
+
+#include <east/compat.h> /* EAST_PRINTF_FMT */
+#include <east/eval_result.h>
+#include <east/platform.h>
+#include <east/types.h>
+#include <east/values.h>
+
+#include <stdbool.h>
+#include <stddef.h>
+
+/* Registers `fn` under `name` with the signature the Node platform declares
+ * for it: `num_inputs` argument types and the output type. The compile checks
+ * every call of it against the signature, once, before the program runs —
+ * so an implementation reads its arguments as those types. A signature that
+ * cannot be built (a type constructor that found no memory gave NULL) leaves
+ * the function unregistered rather than registered unchecked. */
+void east_std_add(PlatformRegistry *reg, const char *name, PlatformFn fn, bool is_async,
+                  EastType *const *inputs, size_t num_inputs, EastType *output);
+
+/* `Option<T>`, as the Node platform's OptionType(T): the variant
+ * `none: Null | some: T`. NULL when `t` is NULL or memory cannot be had. */
+EastType *east_std_option_type(EastType *t);
+
+/* Bytes from outside the program — a response body, a file's contents, an
+ * environment value, a directory entry's name — as an East String, decoded
+ * as the Node platform decodes UTF-8 (TextDecoder, Buffer.toString): each
+ * maximal ill-formed subsequence becomes one U+FFFD, so the String is valid
+ * UTF-8 whatever the bytes were. Valid UTF-8 is copied as it is after one
+ * scan. With `strip_bom` a leading byte order mark is dropped, as a fetch
+ * response's text() drops it. NULL when memory cannot be had. */
+EastValue *east_std_text(const char *bytes, size_t len, bool strip_bom);
+
+/* Bytes decoded as Latin-1 — each byte the code point of its value — as an
+ * East String: how the Node platform's fetch reads a response header. NULL
+ * when memory cannot be had. */
+EastValue *east_std_latin1(const char *bytes, size_t len);
+
+/* An error result holding `fmt` formatted. */
+EvalResult east_std_errorf(const char *fmt, ...) EAST_PRINTF_FMT(1, 2);
+
+/* `v` as the result, or an out-of-memory error when a constructor that
+ * found no memory gave NULL: the evaluator would take a NULL result for
+ * Null. */
+EvalResult east_std_ok(EastValue *v);
+
+#endif /* EAST_STD_INTERNAL_H */

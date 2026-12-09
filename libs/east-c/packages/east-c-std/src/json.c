@@ -12,6 +12,7 @@
  */
 
 #include "east_std/east_std.h"
+#include "std_internal.h"
 #include <east/eval_result.h>
 #include <east/hashmap.h>
 #include <east/serialization.h>
@@ -54,17 +55,12 @@ typedef struct {
 static Hashmap *json_handles = NULL;
 static unsigned long json_next_handle = 1;
 
-/* "<fn>: <detail>", sized to fit: the detail can carry a pointer and a quoted
- * value, and a clipped message would not be the text the other runtimes give. */
+/* "<fn>: <detail>", at its whole length: the detail can carry a pointer and a
+ * quoted value, and a clipped message would not be the text the other
+ * runtimes give. */
 static EvalResult json_error(const char *fn, const char *detail)
 {
-    size_t need = strlen(fn) + 2 + strlen(detail) + 1;
-    char *msg = malloc(need);
-    if (!msg) return eval_error(fn);
-    snprintf(msg, need, "%s: %s", fn, detail);
-    EvalResult r = eval_error(msg);
-    free(msg);
-    return r;
+    return east_std_errorf("%s: %s", fn, detail);
 }
 
 static void json_bytes_release(JsonBytes *b)
@@ -201,23 +197,29 @@ static bool json_map_file(const char *path, JsonBytes *out, const char **detail)
 }
 
 /* Stores an open reader and returns its opaque handle. Takes ownership of the
- * reader and the bytes on every path. */
-static EvalResult json_hold(EastJsonReader *reader, JsonBytes *bytes)
+ * reader and the bytes on every path: when the handle cannot be made or held,
+ * they are released and the open fails. */
+static EvalResult json_hold(const char *fn, EastJsonReader *reader, JsonBytes *bytes)
 {
     if (!json_handles) json_handles = hashmap_new();
-    JsonHandle *h = calloc(1, sizeof(JsonHandle));
-    if (!h) {
+    JsonHandle *h = json_handles ? calloc(1, sizeof(JsonHandle)) : NULL;
+    char key[32];
+    snprintf(key, sizeof key, "%lu", json_next_handle++);
+    EastValue *key_val = h ? east_string(key) : NULL;
+    if (!key_val) {
+        free(h);
         east_json_reader_free(reader);
         json_bytes_release(bytes);
-        return eval_error("json_open: out of memory");
+        return json_error(fn, "out of memory");
     }
     h->reader = reader;
     h->bytes = *bytes;
-
-    char key[32];
-    snprintf(key, sizeof key, "%lu", json_next_handle++);
-    hashmap_set(json_handles, key, h);
-    return eval_ok(east_string(key));
+    if (!hashmap_set(json_handles, key, h)) {
+        json_handle_free(h);
+        east_value_release(key_val);
+        return json_error(fn, "out of memory");
+    }
+    return eval_ok(key_val);
 }
 
 static JsonHandle *json_get(const char *handle)
@@ -249,7 +251,7 @@ static EvalResult json_open(EastValue **args, size_t num_args, EastType **input_
         json_bytes_release(&bytes);
         return r;
     }
-    return json_hold(reader, &bytes);
+    return json_hold("json_open", reader, &bytes);
 }
 
 static EvalResult json_open_text(EastValue **args, size_t num_args, EastType **input_types,
@@ -277,7 +279,7 @@ static EvalResult json_open_text(EastValue **args, size_t num_args, EastType **i
         json_bytes_release(&bytes);
         return r;
     }
-    return json_hold(reader, &bytes);
+    return json_hold("json_open_text", reader, &bytes);
 }
 
 static EvalResult json_more(EastValue **args, size_t num_args, EastType **input_types,
@@ -289,7 +291,7 @@ static EvalResult json_more(EastValue **args, size_t num_args, EastType **input_
     (void)output_type;
     JsonHandle *h = json_get(args[0]->data.string.data);
     if (!h) return json_error("json_more", "no open JSON reader for this handle");
-    return eval_ok(east_boolean(east_json_reader_more(h->reader)));
+    return east_std_ok(east_boolean(east_json_reader_more(h->reader)));
 }
 
 static EvalResult json_next(EastValue **args, size_t num_args, EastType **input_types,
@@ -376,10 +378,15 @@ static PlatformFn json_value_factory(EastType **type_params, size_t num_type_par
 
 void east_std_register_json(PlatformRegistry *reg)
 {
-    platform_registry_add(reg, "json_open", json_open, false);
-    platform_registry_add(reg, "json_open_text", json_open_text, false);
-    platform_registry_add(reg, "json_more", json_more, false);
-    platform_registry_add(reg, "json_close", json_close, false);
+    EastType *handle[] = {&east_string_type};
+    EastType *source_pointer[] = {&east_string_type, &east_string_type};
+    east_std_add(reg, "json_open", json_open, false, source_pointer, 2, &east_string_type);
+    east_std_add(reg, "json_open_text", json_open_text, false, source_pointer, 2,
+                 &east_string_type);
+    east_std_add(reg, "json_more", json_more, false, handle, 1, &east_boolean_type);
+    east_std_add(reg, "json_close", json_close, false, handle, 1, &east_null_type);
+    /* Generic over T, their output: the registry holds no signature for a
+     * generic, so the compile check cannot see their calls. */
     platform_registry_add_generic(reg, "json_next", json_next_factory, false);
     platform_registry_add_generic(reg, "json_value", json_value_factory, false);
 }
