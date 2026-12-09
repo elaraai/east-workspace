@@ -85,8 +85,8 @@ static uint8_t *read_file(const char *path, size_t *len)
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
     fseek(f, 0, SEEK_SET);
-    uint8_t *buf = malloc((size_t)n);
-    if (fread(buf, 1, (size_t)n, f) != (size_t)n) {
+    uint8_t *buf = n >= 0 ? malloc(n > 0 ? (size_t)n : 1) : NULL;
+    if (!buf || fread(buf, 1, (size_t)n, f) != (size_t)n) {
         free(buf);
         fclose(f);
         return NULL;
@@ -154,9 +154,10 @@ int main(int argc, char **argv)
                 continue;
             }
             size_t size = out->len;
-            uint8_t *enc_bytes = malloc(size);
-            memcpy(enc_bytes, out->data, size);
+            uint8_t *enc_bytes = malloc(size ? size : 1);
+            if (enc_bytes) memcpy(enc_bytes, out->data, size);
             byte_buffer_free(out);
+            if (!enc_bytes) continue;
 
             /* encode timing */
             double t0 = now_ms();
