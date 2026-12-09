@@ -393,6 +393,10 @@ static bool run_sorter_add_folded(Beast2RunSorter *s, B2V5RunOut *out, size_t i,
         s->ctx.failed = false;
         return false;
     }
+    if (byte_buffer_failed(s->folded)) {
+        east_builtin_error("beast2 v5: out of memory folding a key's values");
+        return false;
+    }
     return run_out_add(s, out, s->folded->data, s->folded->len, first->key_len);
 }
 
@@ -441,11 +445,27 @@ static bool run_sorter_open_run(Beast2RunSorter *s, B2V5RunOut *out)
     return s->sink.open(s->sink.ctx, s->runs);
 }
 
+/* Whether a buffer the open run's elements were written through could not
+ * grow. Each is reused from element to element and keeps its failed state, so
+ * one look before a run is written covers every element since the sorter was
+ * made: the arena, and the fold table's buffers, which a spill copies into it. */
+static bool run_sorter_short_of_memory(const Beast2RunSorter *s)
+{
+    if (byte_buffer_failed(s->arena)) return true;
+    return s->scratch && (byte_buffer_failed(s->scratch) || byte_buffer_failed(s->table_keys) ||
+                          byte_buffer_failed(s->spilling));
+}
+
 /* Sorts the open run, folds its repeated keys, and writes it. A failure ends
  * the sorter and leaves the run incomplete: a blob's sink without its close,
  * a manifest directory without its manifest. */
 static bool run_sorter_write_run(Beast2RunSorter *s)
 {
+    if (run_sorter_short_of_memory(s)) {
+        east_builtin_error("beast2 v5: out of memory adding an element");
+        s->failed = true;
+        return false;
+    }
     qsort(s->entries, s->count, sizeof(B2V5RunEntry), run_entry_order);
     B2V5RunOut out = {NULL, NULL};
     bool ok = run_sorter_open_run(s, &out);

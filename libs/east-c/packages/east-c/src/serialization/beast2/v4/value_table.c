@@ -342,6 +342,9 @@ void write_value_table_section(Beast2ValueTable *vt, Beast2EncodeCtx *ctx, ByteB
         write_varint(section, entry->len);
         byte_buffer_write_bytes(section, entry->data, entry->len);
     }
+    /* An entry or the section that could not grow is short: the table fails.
+     * The entry buffer is reused, and keeps its failed state across entries. */
+    if (byte_buffer_failed(entry) || byte_buffer_failed(section)) vt->failed = true;
     byte_buffer_free(entry);
 
     /* Write section_byte_length + section data */

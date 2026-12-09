@@ -137,7 +137,7 @@ static ByteBuffer *b2v5_structural_bytes(EastType *type)
     flat_tt_init(&tt);
     size_t root_idx = flat_tt_add_et(&tt, type);
     ByteBuffer *buf = byte_buffer_new(128);
-    if (buf && !write_type_table_section(root_idx, &tt, buf)) {
+    if (buf && (!write_type_table_section(root_idx, &tt, buf) || byte_buffer_failed(buf))) {
         byte_buffer_free(buf);
         buf = NULL;
     }
@@ -358,13 +358,23 @@ bool b2v5_append_stacks(EastSourceMap *sm, const uint8_t *data, size_t len, size
 
 void b2v5_write_source_map_section(EastSourceMap *sm, ByteBuffer *buf)
 {
+    /* A section that cannot be built fails `buf`, so the encoder finishing it
+     * fails rather than write a header with no map in it. */
     ByteBuffer *payload = byte_buffer_new(64);
-    if (!payload) return;
+    if (!payload) {
+        byte_buffer_fail(buf);
+        return;
+    }
     if (!sm || sm->num_stacks <= 1) {
         write_varint(payload, 0);
     } else {
         write_varint(payload, (uint64_t)(sm->num_stacks - 1));
         b2v5_write_stacks(payload, sm, 1, sm->num_stacks);
+    }
+    if (byte_buffer_failed(payload)) {
+        byte_buffer_fail(buf);
+        byte_buffer_free(payload);
+        return;
     }
     write_varint(buf, (uint64_t)payload->len);
     byte_buffer_write_bytes(buf, payload->data, payload->len);
@@ -644,13 +654,16 @@ static ByteBuffer *encode_v5(EastValue *value, EastType *type, int32_t codec_id,
     }
 
     /* The blob's map: in the header when one was given, else in the first
-     * closure's delta, written again if a later closure brought stacks. */
-    ByteBuffer *framed = ctx.failed ? NULL : b2v5_enc_ctx_finish_blob_map(&ctx, logical);
+     * closure's delta, written again if a later closure brought stacks. A
+     * value whose bytes could not all be written is no blob. */
+    ByteBuffer *framed = NULL;
+    if (!ctx.failed && !byte_buffer_failed(logical))
+        framed = b2v5_enc_ctx_finish_blob_map(&ctx, logical);
     if (!ctx.failed && !framed) east_builtin_error("beast2 v5 encode: out of memory");
     if (framed) {
         byte_buffer_write_bytes(buf, BEAST2_MAGIC_V5, 8);
-        if (!b2v5_write_type_section(buf, type))
-            east_builtin_error("beast2 v5 encode: out of memory writing the type section");
+        bool typed = b2v5_write_type_section(buf, type);
+        if (!typed) east_builtin_error("beast2 v5 encode: out of memory writing the type section");
         b2v5_write_source_map_section(header_sm ? b2v5_enc_ctx_blob_map(&ctx) : NULL, buf);
         if (!indexed) {
             b2v5_write_frame(buf, framed->data, framed->len, codec_id);
@@ -671,6 +684,7 @@ static ByteBuffer *encode_v5(EastValue *value, EastType *type, int32_t codec_id,
             b2v5_write_index_footer(buf, buf->len, seg_offsets, seg_counts, seg_n,
                                     !ctx.cross_segment_ref);
         }
+        if (typed && byte_buffer_failed(buf)) east_builtin_error("beast2 v5 encode: out of memory");
     }
     if (framed && framed != logical) byte_buffer_free(framed);
     byte_buffer_free(logical);

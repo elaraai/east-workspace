@@ -13,6 +13,12 @@
  * fails its encode if so. */
 bool byte_buffer_failed(const ByteBuffer *buf);
 
+/* Fails `buf` as a write it cannot take does. A section built in a buffer of
+ * its own that could not be had, or could not grow, fails the buffer it was
+ * to be copied into, so the encoder that finishes that buffer fails rather
+ * than write the encoding without the section. */
+void byte_buffer_fail(ByteBuffer *buf);
+
 void write_varint(ByteBuffer *buf, uint64_t val);
 void write_zigzag(ByteBuffer *buf, int64_t val);
 

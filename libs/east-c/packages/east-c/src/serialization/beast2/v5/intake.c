@@ -962,6 +962,10 @@ bool east_beast2_intake(const uint8_t *data, size_t len, EastType *type, bool ra
     in.scratch = byte_buffer_new(4096);
 
     bool ok = in.scratch && intake_run(&in, data, len, ranged, from, to);
+    /* The scratch buffer rows are written again through is reused, and keeps
+     * its failed state: a row it could not hold whole leaves no manifest. */
+    if (ok && byte_buffer_failed(in.scratch))
+        ok = intake_refuse("a row cannot be written again: out of memory");
     /* An empty collection opens the writer here, for its manifest. */
     if (ok) ok = intake_open_writer(&in) && east_beast2_manifest_writer_finish(in.writer);
     if (ok && stats) *stats = in.stats;

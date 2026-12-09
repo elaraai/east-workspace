@@ -136,6 +136,11 @@ void write_string_table_section(Beast2StringTableEnc *t, ByteBuffer *buf)
         write_varint(hdr, t->lens[i]);
         byte_buffer_write_bytes(hdr, (const uint8_t *)t->strings[i], t->lens[i]);
     }
+    if (byte_buffer_failed(hdr)) {
+        t->failed = true;
+        byte_buffer_free(hdr);
+        return;
+    }
     write_varint(buf, hdr->len);
     byte_buffer_write_bytes(buf, hdr->data, hdr->len);
     byte_buffer_free(hdr);

@@ -299,6 +299,12 @@ static void flat_tt_wrapper_push(Beast2FlatTypeTable *t, EastType *wrapper, size
  * written, and the pointer maps only ever hold one slot per pointer. */
 static size_t flat_tt_commit(Beast2FlatTypeTable *t, EastType *type, uint8_t tag, ByteBuffer *pb)
 {
+    /* Parameters that could not all be written are no entry: the table fails. */
+    if (pb && byte_buffer_failed(pb)) {
+        byte_buffer_free(pb);
+        t->failed = true;
+        return 0;
+    }
     const uint8_t *params = pb ? pb->data : NULL;
     size_t params_len = pb ? pb->len : 0;
     uintptr_t key = flat_tt_content_key(tag, params, params_len);
@@ -615,7 +621,8 @@ int64_t east_type_structural_id(EastType *type)
     flat_tt_init(&table);
     size_t root = flat_tt_add_et(&table, type);
     ByteBuffer *section = byte_buffer_new(256);
-    bool written = section && write_type_table_section(root, &table, section);
+    bool written =
+        section && write_type_table_section(root, &table, section) && !byte_buffer_failed(section);
     flat_tt_free(&table);
     if (!written) {
         /* Memory could not be had for the table: no id, and none kept, so a
@@ -1179,6 +1186,11 @@ bool write_type_table_section(size_t root_idx, Beast2FlatTypeTable *t, ByteBuffe
         byte_buffer_write_bytes(hdr, &t->entries[i].tag, 1);
         if (t->entries[i].params_len > 0)
             byte_buffer_write_bytes(hdr, t->entries[i].params, t->entries[i].params_len);
+    }
+    if (byte_buffer_failed(hdr)) {
+        t->failed = true;
+        byte_buffer_free(hdr);
+        return false;
     }
     write_varint(buf, hdr->len);
     byte_buffer_write_bytes(buf, hdr->data, hdr->len);

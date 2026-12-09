@@ -49,6 +49,11 @@ void write_source_map_section(EastSourceMap *sm, Beast2StringTableEnc *st, ByteB
             }
         }
     }
+    if (byte_buffer_failed(hdr)) {
+        st->failed = true;
+        byte_buffer_free(hdr);
+        return;
+    }
 
     write_varint(buf, hdr->len);
     byte_buffer_write_bytes(buf, hdr->data, hdr->len);

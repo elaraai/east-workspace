@@ -145,6 +145,10 @@ ByteBuffer *east_beast2_encode_fence(EastValue *value, EastType *type)
     b2v5_encode_value(out, value, type, &ctx);
     bool failed = ctx.failed;
     b2v5_enc_ctx_free(&ctx);
+    if (!failed && byte_buffer_failed(out)) {
+        east_builtin_error("beast2 v5: out of memory encoding a fence");
+        failed = true;
+    }
     if (failed) {
         byte_buffer_free(out);
         return NULL;
@@ -203,6 +207,13 @@ size_t east_beast2_segment_starts(EastValue *collection, EastType *type, size_t 
             continue;
         if (found < out_cap && out) out[found] = i;
         found++;
+    }
+    /* The scratch buffer is reused, and keeps its failed state: an element
+     * that could not be written whole was weighed short, so no answer
+     * stands. */
+    if (!failed && byte_buffer_failed(scratch)) {
+        east_builtin_error("beast2 v5: out of memory cutting a collection");
+        failed = true;
     }
     b2v5_enc_ctx_free(&ctx);
     byte_buffer_free(scratch);

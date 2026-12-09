@@ -52,6 +52,11 @@ bool byte_buffer_failed(const ByteBuffer *buf)
     return buf->cap == 0;
 }
 
+void byte_buffer_fail(ByteBuffer *buf)
+{
+    buf->cap = 0;
+}
+
 /* Room for `needed` more bytes: false, the buffer failed, when it has failed
  * before, when the size cannot be represented, or when the memory cannot be
  * had. */

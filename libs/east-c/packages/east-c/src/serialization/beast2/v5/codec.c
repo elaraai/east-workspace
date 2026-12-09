@@ -736,6 +736,10 @@ ByteBuffer *b2v5_enc_ctx_finish_blob_map(B2V5EncodeCtx *ctx, ByteBuffer *logical
     b2v5_write_stacks(out, map, 1, size);
     byte_buffer_write_bytes(out, logical->data + ctx->blob_map_end,
                             logical->len - ctx->blob_map_end);
+    if (byte_buffer_failed(out)) {
+        byte_buffer_free(out);
+        return NULL;
+    }
     return out;
 }
 

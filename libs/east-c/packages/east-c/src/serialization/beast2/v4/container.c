@@ -68,9 +68,12 @@ ByteBuffer *east_beast2_v4_encode_full(EastValue *value, EastType *type)
         byte_buffer_write_bytes(buf, vt_buf->data, vt_buf->len);
         byte_buffer_write_bytes(buf, value_buf->data, value_buf->len);
     }
-    /* A table or buffer memory could not be had for leaves the blob short:
-     * the encode fails rather than return it. */
-    bool short_of_memory = !buffers || flat_tt.failed || vtable.failed || string_table.failed;
+    /* A table or buffer memory could not be had for, or a buffer that could
+     * not grow, leaves the blob short: the encode fails rather than return
+     * it. */
+    bool short_of_memory = !buffers || flat_tt.failed || vtable.failed || string_table.failed ||
+                           byte_buffer_failed(vt_buf) || byte_buffer_failed(value_buf) ||
+                           byte_buffer_failed(sm_buf) || byte_buffer_failed(buf);
 
     beast2_enc_ctx_free(&ctx);
     byte_buffer_free(sm_buf);

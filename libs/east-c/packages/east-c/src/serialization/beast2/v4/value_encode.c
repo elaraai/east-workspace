@@ -259,5 +259,12 @@ ByteBuffer *east_beast2_encode(EastValue *value, EastType *type)
             return NULL;
         }
     }
+    /* A buffer that could not grow holds a short encoding: the encode fails
+     * rather than return it. */
+    if (byte_buffer_failed(buf)) {
+        byte_buffer_free(buf);
+        east_builtin_error("beast2 encode: out of memory");
+        return NULL;
+    }
     return buf;
 }
