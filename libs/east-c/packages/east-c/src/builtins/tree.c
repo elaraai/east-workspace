@@ -312,3 +312,45 @@ bool east_dict_merge_into(EastValue *into, EastValue *from, EastValue *merge_fn,
     }
     return true;
 }
+
+/* What borrowing walks run on this thread, and the values replaced in a
+ * locked collection while they do (east_builtin_keep_replaced): one reference
+ * each, let go when the last walk ends. */
+static _Thread_local size_t s_borrowing = 0;
+static _Thread_local EastValue **s_kept = NULL;
+static _Thread_local size_t s_kept_len = 0;
+static _Thread_local size_t s_kept_cap = 0;
+
+void east_builtin_borrow_begin(void)
+{
+    s_borrowing++;
+}
+
+void east_builtin_borrow_end(void)
+{
+    if (--s_borrowing > 0 || !s_kept) return;
+    EastValue **kept = s_kept;
+    size_t len = s_kept_len;
+    s_kept = NULL;
+    s_kept_len = 0;
+    s_kept_cap = 0;
+    for (size_t i = 0; i < len; i++)
+        east_value_release(kept[i]);
+    east_free(kept);
+}
+
+bool east_builtin_keep_replaced(EastValue *container, EastValue *old)
+{
+    if (s_borrowing == 0 || !old || !east_value_iter_locked(container)) return true;
+    void *grown = s_kept;
+    size_t cap = s_kept_cap;
+    if (!east_grow(&grown, &cap, s_kept_len + 1, sizeof(EastValue *))) {
+        east_builtin_error("out of memory");
+        return false;
+    }
+    s_kept = grown;
+    s_kept_cap = cap;
+    east_value_retain(old);
+    s_kept[s_kept_len++] = old;
+    return true;
+}

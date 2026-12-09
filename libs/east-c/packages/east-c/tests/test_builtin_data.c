@@ -590,6 +590,154 @@ static void test_patches(void)
         east_value_release(vals[i]);
 }
 
+/* ------------------------------------------------------------------ */
+/* Replacements inside a filter                                        */
+/* ------------------------------------------------------------------ */
+
+/* ArrayFilter and DictFilter keep the element or value their predicate was
+ * given, holding no reference of their own: every builtin that can replace
+ * one in a locked collection — ArrayUpdate, ArrayMerge, ArrayMergeAll,
+ * DictUpdate, DictSwap — keeps what it replaced until the walk ends. The
+ * values are strings held apart from their value, so one released too soon
+ * is read after it is freed (ASan). */
+static EastValue *long_string(int i)
+{
+    char text[96];
+    snprintf(text, sizeof text,
+             "value %d ................................................................", i);
+    return east_string(text);
+}
+
+static bool strings_are(EastValue *arr, int first, size_t n)
+{
+    if (!arr || arr->kind != EAST_VAL_ARRAY || east_array_len(arr) != n) return false;
+    for (size_t i = 0; i < n; i++) {
+        EastValue *want = long_string(first + (int)i);
+        bool same = east_value_equal(east_array_get(arr, i), want);
+        east_value_release(want);
+        if (!same) return false;
+    }
+    return true;
+}
+
+/* A merge function: the value merged in. */
+static EvalResult merged_in(EastCompiledFn *self, EastValue **args, size_t n)
+{
+    (void)self;
+    (void)n;
+    east_value_retain(args[1]);
+    return eval_ok(args[1]);
+}
+
+typedef struct {
+    const char *how; /* the builtin that replaces */
+    EastValue *target;
+    EastValue *merge;
+    EastValue *others;
+} Replacer;
+
+/* A predicate (element or value, index or key) that replaces the entry it is
+ * given, letting go of whatever the replacing builtin hands back, and keeps
+ * it. */
+static EvalResult replace_and_keep(EastCompiledFn *self, EastValue **args, size_t n)
+{
+    (void)n;
+    Replacer *rp = self->invoke_userdata;
+    char *err = NULL;
+    EastValue *with = long_string(99);
+    EastValue *r = NULL;
+    if (strcmp(rp->how, "ArrayMergeAll") == 0) {
+        if (args[1]->data.integer == 0)
+            r = run(rp->how, (EastValue *[]){rp->target, rp->others, rp->merge}, 3, &err);
+        else
+            r = east_null();
+    } else if (strcmp(rp->how, "ArrayMerge") == 0) {
+        r = run(rp->how, (EastValue *[]){rp->target, args[1], with, rp->merge}, 4, &err);
+    } else {
+        r = run(rp->how, (EastValue *[]){rp->target, args[1], with}, 3, &err);
+    }
+    east_value_release(with);
+    east_value_release(r);
+    if (!r) {
+        EvalResult e = eval_error(err ? err : "replace failed");
+        free(err);
+        return e;
+    }
+    free(err);
+    return eval_ok(east_boolean(true));
+}
+
+static void test_filter_replacements(void)
+{
+    EastValue *merge = east_foreign_function(merged_in, NULL, NULL, NULL);
+    const char *array_ways[] = {"ArrayUpdate", "ArrayMerge", "ArrayMergeAll"};
+    for (size_t w = 0; w < 3; w++) {
+        EastValue *arr = east_array_new(&east_string_type);
+        EastValue *others = east_array_new(&east_string_type);
+        for (int i = 0; i < 3; i++) {
+            EastValue *s = long_string(i), *t = long_string(99);
+            east_array_push(arr, s);
+            east_array_push(others, t);
+            east_value_release(s);
+            east_value_release(t);
+        }
+        Replacer rp = {array_ways[w], arr, merge, others};
+        EastValue *fn = east_foreign_function(replace_and_keep, &rp, NULL, NULL);
+        char *err = NULL;
+        EastValue *r = run("ArrayFilter", (EastValue *[]){arr, fn}, 2, &err);
+        /* Each step reads the element as it stands, as JavaScript's filter
+         * does: ArrayMergeAll, run at the first step, replaced the later
+         * ones before they were given. */
+        bool all = w < 2;
+        bool kept = all ? strings_are(r, 0, 3)
+                        : r && east_array_len(r) == 3 &&
+                              east_value_equal(east_array_get(r, 1), east_array_get(others, 1)) &&
+                              east_value_equal(east_array_get(r, 2), east_array_get(others, 2));
+        EastValue *first = long_string(0);
+        kept = kept && east_value_equal(east_array_get(r, 0), first);
+        east_value_release(first);
+        CHECK(kept, "filter over %s: keeps the elements given (%s)", array_ways[w], err ? err : "");
+        CHECK(east_array_len(arr) == 3 &&
+                  east_value_equal(east_array_get(arr, 2), east_array_get(others, 2)),
+              "filter over %s: the replacements stand", array_ways[w]);
+        free(err);
+        east_value_release(r);
+        east_value_release(fn);
+        east_value_release(others);
+        east_value_release(arr);
+    }
+
+    const char *dict_ways[] = {"DictUpdate", "DictSwap"};
+    for (size_t w = 0; w < 2; w++) {
+        for (int size = 3; size <= 300; size += 297) {
+            EastValue *d = east_dict_new(&east_integer_type, &east_string_type);
+            for (int i = 0; i < size; i++) {
+                EastValue *k = east_integer(i), *v = long_string(i);
+                east_dict_set(d, k, v);
+                east_value_release(k);
+                east_value_release(v);
+            }
+            Replacer rp = {dict_ways[w], d, NULL, NULL};
+            EastValue *fn = east_foreign_function(replace_and_keep, &rp, NULL, NULL);
+            char *err = NULL;
+            EastValue *r = run("DictFilter", (EastValue *[]){d, fn}, 2, &err);
+            bool kept = r && r->kind == EAST_VAL_DICT && east_dict_len(r) == (size_t)size;
+            for (int i = 0; kept && i < size; i++) {
+                EastValue *want = long_string(i);
+                kept = east_value_equal(east_dict_val_at(r, (size_t)i), want);
+                east_value_release(want);
+            }
+            CHECK(kept, "dict filter over %s (%d): keeps the values given (%s)", dict_ways[w], size,
+                  err ? err : "");
+            free(err);
+            east_value_release(r);
+            east_value_release(fn);
+            east_value_release(d);
+        }
+    }
+    east_value_release(merge);
+}
+
 int main(void)
 {
     east_type_of_type_init();
@@ -603,6 +751,7 @@ int main(void)
     test_integers();
     test_datetimes();
     test_patches();
+    test_filter_replacements();
 
     free(east_builtin_get_error());
     builtin_registry_free(g_reg);

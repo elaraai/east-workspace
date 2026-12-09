@@ -206,9 +206,11 @@ static EastValue *array_update_impl(EastValue **args, size_t n)
         east_builtin_error(msg);
         return NULL;
     }
-    /* Direct mutation of the array items */
-    east_value_retain(args[2]);
+    /* Direct mutation of the array items. Unlocked, as in TypeScript: a
+     * walk of this array may hold what is replaced (tree.h). */
     EastValue *old = arr->data.array.items[(size_t)index];
+    if (!east_builtin_keep_replaced(arr, old)) return NULL;
+    east_value_retain(args[2]);
     arr->data.array.items[(size_t)index] = args[2];
     east_value_release(old);
     return east_null();
@@ -494,35 +496,28 @@ static EastValue *array_filter_impl(EastValue **args, size_t n)
     size_t len = east_array_len(arr);
     EastValue *result = east_array_new(arr->data.array.elem_type);
     if (!result) return out_of_memory();
+    /* What is kept is the element the predicate was given, as in TypeScript,
+     * even if the predicate replaced it in the array: a borrowing walk, so an
+     * element replaced in the array is held until the walk ends (tree.h). */
     array_lock(arr);
+    east_builtin_borrow_begin();
     for (size_t i = 0; i < len; i++) {
         EastValue *item = east_array_get(arr, i);
-        /* What is kept is the element the predicate was given, as in
-         * TypeScript, even if the predicate replaced it in the array: it goes
-         * into the result before the call, which holds it through the call,
-         * and comes out again if the predicate says no. */
-        size_t kept = result->data.array.len;
-        if (!array_push(result, item)) {
-            east_value_release(result);
-            array_unlock(arr);
-            return out_of_memory();
-        }
         EastValue *idx = east_integer((int64_t)i);
         EastValue *call_args[] = {item, idx};
         EastValue *pred = call_fn(fn, call_args, 2);
         east_value_release(idx);
-        if (!pred) {
+        if (!pred || (pred->data.boolean && !array_push(result, item))) {
+            if (pred) east_builtin_error("out of memory");
+            east_value_release(pred);
             east_value_release(result);
+            east_builtin_borrow_end();
             array_unlock(arr);
             return NULL;
         }
-        if (!pred->data.boolean) {
-            result->data.array.len = kept;
-            result->data.array.items[kept] = NULL;
-            east_value_release(item);
-        }
         east_value_release(pred);
     }
+    east_builtin_borrow_end();
     array_unlock(arr);
     return result;
 }
@@ -1169,8 +1164,13 @@ static EastValue *array_merge_impl(EastValue **args, size_t n)
      * here cannot hold, so that is refused. */
     size_t live = arr->data.array.len;
     if ((size_t)index < live) {
-        /* call_fn returns owned; store directly in slot (transfers ownership) */
+        /* call_fn returns owned; store directly in slot (transfers
+         * ownership). A walk of this array may hold what is replaced. */
         EastValue *prev = arr->data.array.items[(size_t)index];
+        if (!east_builtin_keep_replaced(arr, prev)) {
+            east_value_release(merged);
+            return NULL;
+        }
         arr->data.array.items[(size_t)index] = merged;
         east_value_release(prev);
         return east_null();
@@ -1271,8 +1271,14 @@ static EastValue *array_merge_all_impl(EastValue **args, size_t n)
             ok = false;
             break;
         }
-        /* call_fn returns owned; store directly in slot (transfers ownership) */
+        /* call_fn returns owned; store directly in slot (transfers
+         * ownership). A walk of this array may hold what is replaced. */
         EastValue *prev = arr->data.array.items[i];
+        if (!east_builtin_keep_replaced(arr, prev)) {
+            east_value_release(merged);
+            ok = false;
+            break;
+        }
         arr->data.array.items[i] = merged;
         east_value_release(prev);
     }

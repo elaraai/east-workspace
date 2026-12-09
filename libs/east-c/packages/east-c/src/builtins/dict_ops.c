@@ -92,8 +92,8 @@ static bool dict_ready(EastValue *d)
  * either), so a callback may still replace an entry — its value, and here
  * its key object, with an equal one — which leaves a large dict's caches to
  * be collected again: each step reads its entry with dict_entry_at, and
- * anything used past a call is held by a reference of its own or read
- * again. */
+ * anything used past a call is held by a reference of its own, read again,
+ * or — in a borrowing walk (tree.h) — kept by the builtin that replaces it. */
 static bool dict_walk_begin(EastValue *d)
 {
     if (!dict_ready(d)) return false;
@@ -267,10 +267,13 @@ static EastValue *dict_update_impl(EastValue **args, size_t n)
 {
     (void)n;
     FROZEN_GUARD(args[0]);
-    if (!east_dict_has(args[0], args[1])) {
+    EastValue *old = NULL;
+    if (!east_dict_find(args[0], args[1], &old)) {
         dict_key_not_found_error(args[1]);
         return NULL;
     }
+    /* Unlocked, as in TypeScript: a walk of this dict may hold `old`. */
+    if (!east_builtin_keep_replaced(args[0], old)) return NULL;
     east_dict_set(args[0], args[1], args[2]);
     return east_null();
 }
@@ -284,6 +287,8 @@ static EastValue *dict_swap_impl(EastValue **args, size_t n)
         dict_key_not_found_error(args[1]);
         return NULL;
     }
+    /* Unlocked, as in TypeScript: a walk of this dict may hold `old`. */
+    if (!east_builtin_keep_replaced(args[0], old)) return NULL;
     east_value_retain(old);
     east_dict_set(args[0], args[1], args[2]);
     return old;
@@ -555,32 +560,32 @@ static EastValue *dict_filter_impl(EastValue **args, size_t n)
     EastValue *d = args[0];
     EastValue *fn = args[1];
     if (!dict_walk_begin(d)) return NULL;
+    /* What is kept is the value the predicate was given, as in TypeScript,
+     * even if the predicate replaced it: a borrowing walk, so a value
+     * replaced in the dict is held until the walk ends (tree.h). The key is
+     * read again after the call, as DictMap reads it. */
+    east_builtin_borrow_begin();
     EastValue *result = east_dict_new(d->data.dict.key_type, d->data.dict.val_type);
     for (size_t i = 0; i < d->data.dict.len; i++) {
         EastValue *k, *v;
         EastValue *pred = NULL;
         if (dict_entry_at(d, i, &k, &v)) {
-            /* What is kept is the value the predicate was given, as in
-             * TypeScript, even if the predicate replaced it: held for the
-             * call. The key is read again after it, as DictMap reads it. */
-            east_value_retain(v);
             EastValue *call_args[] = {v, k};
             pred = call_fn(fn, call_args, 2);
-        } else {
-            v = NULL;
         }
         EastValue *key = pred ? east_dict_key_at(d, i) : NULL;
-        if (key && pred->data.boolean) east_dict_set(result, key, v);
-        east_value_release(v);
         if (!key) {
             if (pred) east_builtin_error("out of memory");
             east_value_release(pred);
             east_value_release(result);
+            east_builtin_borrow_end();
             dict_walk_end(d);
             return NULL;
         }
+        if (pred->data.boolean) east_dict_set(result, key, v);
         east_value_release(pred);
     }
+    east_builtin_borrow_end();
     dict_walk_end(d);
     return result;
 }

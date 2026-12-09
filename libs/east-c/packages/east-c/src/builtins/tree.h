@@ -88,4 +88,26 @@ static inline EastType *east_builtin_option_type(EastType *inner)
     return east_variant_type(names, types, 2);
 }
 
+/* A walk that hands a callback an element or value of the collection it
+ * walks and uses that same one again after the call, with no reference of
+ * its own — as ArrayFilter and DictFilter keep the one the predicate was
+ * given — runs between east_builtin_borrow_begin and east_builtin_borrow_end.
+ * Its collection is iteration-locked, so no callback removes an entry; the
+ * builtins that still replace one in place (ArrayUpdate, ArrayMerge,
+ * ArrayMergeAll, DictUpdate, DictSwap — unlocked in TypeScript too) first
+ * hand what they replace in a locked collection to east_builtin_keep_replaced,
+ * which holds it until the last borrowing walk on the thread ends. So a
+ * borrowed value outlives the call at no cost per element: a walk pays one
+ * increment and one decrement, a replacement in a locked collection one
+ * push. */
+void east_builtin_borrow_begin(void);
+void east_builtin_borrow_end(void);
+
+/* Before `container` (an Array or a Dict) lets go of `old`, the value in a
+ * slot it replaces: while a borrowing walk runs on this thread and the
+ * container is iteration-locked, `old` is held until the walk ends. False,
+ * with nothing held and the error posted, when out of memory — the slot must
+ * then not be replaced. */
+bool east_builtin_keep_replaced(EastValue *container, EastValue *old);
+
 #endif
