@@ -93,7 +93,7 @@
     "ioredis": "^5.4.2",
     "mdb-reader": "^3.1.0",
     "mongodb": "^6.11.0",
-    "mysql2": "^3.11.5",
+    "mysql2": "^3.26.4",
     "pg": "^8.13.1",
     "ssh2-sftp-client": "^11.0.0",
     "tar-stream": "^3.1.7",
