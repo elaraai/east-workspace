@@ -860,9 +860,15 @@ static EastType *tt_build_compound(const ParsedEntry *entry, EastType **types)
     case BEAST2_TAG_REF:
         return east_ref_type(types[entry->child_indices[0]]);
     case BEAST2_TAG_VECTOR:
-        return east_vector_type(types[entry->child_indices[0]]);
-    case BEAST2_TAG_MATRIX:
-        return east_matrix_type(types[entry->child_indices[0]]);
+    case BEAST2_TAG_MATRIX: {
+        /* A Vector's or Matrix's element is Float, Integer or Boolean, as
+         * TypeScript's VectorType and MatrixType take; any other is refused
+         * in their words. */
+        EastTypeKind kind = tag == BEAST2_TAG_VECTOR ? EAST_TYPE_VECTOR : EAST_TYPE_MATRIX;
+        EastType *elem = types[entry->child_indices[0]];
+        if (!east_tensor_element_type_ok(kind, elem)) return NULL;
+        return kind == EAST_TYPE_VECTOR ? east_vector_type(elem) : east_matrix_type(elem);
+    }
     case BEAST2_TAG_DICT:
         return east_dict_type(types[entry->child_indices[0]], types[entry->child_indices[1]]);
     case BEAST2_TAG_STRUCT:

@@ -1,4 +1,5 @@
 #include "east/types.h"
+#include "east/builtins.h"
 #include "east/checked.h"
 #include "east/values.h"
 #include "east/type_of_type.h"
@@ -626,6 +627,25 @@ EastType *east_vector_type(EastType *elem)
 EastType *east_matrix_type(EastType *elem)
 {
     return intern_elem_type(EAST_TYPE_MATRIX, 0x4d, elem);
+}
+
+bool east_tensor_element_type_ok(EastTypeKind kind, EastType *elem)
+{
+    if (elem && (elem->kind == EAST_TYPE_FLOAT || elem->kind == EAST_TYPE_INTEGER ||
+                 elem->kind == EAST_TYPE_BOOLEAN))
+        return true;
+    /* TypeScript's VectorType and MatrixType refuse it in these words, the
+     * element printed as printType prints it. */
+    const char *what = kind == EAST_TYPE_MATRIX ? "Matrix" : "Vector";
+    char *printed = elem ? east_print_type(elem) : NULL;
+    char *msg = east_strfmt("%s element type must be Float, Integer, or Boolean, got %s", what,
+                            printed ? printed : "(none)");
+    east_builtin_error(msg ? msg
+                           : "a Vector or Matrix element type must be Float, Integer, or "
+                             "Boolean");
+    free(msg);
+    free(printed);
+    return false;
 }
 
 static EastType *function_type_impl(EastTypeKind kind, uint32_t kind_tag, EastType **inputs,

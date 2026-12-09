@@ -810,8 +810,15 @@ static EastType *east_type_from_value_ctx(EastValue *v, RecCtx *ctx)
     if (ci == TT_ARRAY) return east_array_type(east_type_from_value_ctx(payload, ctx));
     if (ci == TT_SET) return east_set_type(east_type_from_value_ctx(payload, ctx));
     if (ci == TT_REF) return east_ref_type(east_type_from_value_ctx(payload, ctx));
-    if (ci == TT_VECTOR) return east_vector_type(east_type_from_value_ctx(payload, ctx));
-    if (ci == TT_MATRIX) return east_matrix_type(east_type_from_value_ctx(payload, ctx));
+    /* A Vector's or Matrix's element is Float, Integer or Boolean, as
+     * TypeScript's VectorType and MatrixType take; any other is refused in
+     * their words. */
+    if (ci == TT_VECTOR || ci == TT_MATRIX) {
+        EastTypeKind kind = ci == TT_VECTOR ? EAST_TYPE_VECTOR : EAST_TYPE_MATRIX;
+        EastType *elem = east_type_from_value_ctx(payload, ctx);
+        if (!elem || !east_tensor_element_type_ok(kind, elem)) return NULL;
+        return kind == EAST_TYPE_VECTOR ? east_vector_type(elem) : east_matrix_type(elem);
+    }
 
     /* Dict: payload is struct {key: type, value: type} */
     if (ci == TT_DICT) {
