@@ -9,6 +9,7 @@ connection pooling and parameterized query execution.
 """
 
 import importlib.util
+import ssl
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -210,8 +211,9 @@ async def mysql_connect(config: EastStruct) -> str:
             - ``database`` (``String``): schema/database name.
             - ``user`` (``String``): login user.
             - ``password`` (``String``): login password.
-            - ``ssl`` (``Option<Boolean>``): enable TLS (reserved - aiomysql
-              pool does not currently forward this flag; default ``False``).
+            - ``ssl`` (``Option<Boolean>``): connect over TLS, the server's
+              certificate verified against the system trust store and its
+              name checked against ``host`` (default ``False``).
             - ``maxConnections`` (``Option<Integer>``): pool upper bound
               (default 10).
 
@@ -234,6 +236,11 @@ async def mysql_connect(config: EastStruct) -> str:
         user = config["user"]
         password = config["password"]
 
+        ssl_opt = config["ssl"]
+        # TLS with a default context: the certificate must chain to a CA the
+        # system trusts and name the host
+        ssl_context = ssl.create_default_context() if ssl_opt.type == "some" and ssl_opt.value else None
+
         max_conn_opt = config["maxConnections"]
         max_connections = int(max_conn_opt.value) if max_conn_opt.type == "some" else 10
 
@@ -244,6 +251,7 @@ async def mysql_connect(config: EastStruct) -> str:
             db=database,
             user=user,
             password=password,
+            ssl=ssl_context,
             minsize=1,
             maxsize=max_connections,
             autocommit=True,
@@ -255,7 +263,10 @@ async def mysql_connect(config: EastStruct) -> str:
 
         return handle
     except Exception as e:
-        raise Exception(f"MySQL connection failed: {e}") from e
+        # aiomysql reports a connection it could not make as "Can't connect",
+        # and why (a certificate that does not verify, say) as the cause
+        reason = f"{e}: {e.__cause__}" if e.__cause__ is not None else str(e)
+        raise Exception(f"MySQL connection failed: {reason}") from e
 
 
 @platform_function(
