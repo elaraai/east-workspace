@@ -28,7 +28,6 @@
 
 #include "btree.h"
 
-#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -70,7 +69,10 @@ static struct btree *new_tree(size_t fanout)
 {
     struct btree *bt = btree_new_with_allocator(east_alloc, east_realloc2, east_free,
                                                 sizeof(EastValue *), fanout, cmp_ev, NULL);
-    assert(bt);
+    if (!bt) {
+        printf("GATE FAIL: a tree could not be made\n");
+        exit(1);
+    }
     btree_set_item_callbacks(bt, NULL, free_ev);
     return bt;
 }
@@ -100,8 +102,10 @@ int main(void)
         long k = (i * 7919) % N;
         EastValue *v = east_integer(k); /* ref=1, GC-tracked */
         const void *replaced = btree_set(bt, &v);
-        assert(replaced == NULL); /* all distinct -> never a replace */
-        assert(!btree_oom(bt));
+        if (replaced != NULL || btree_oom(bt)) { /* all distinct -> never a replace */
+            printf("FAIL insert %ld: %s\n", k, replaced ? "replaced" : "out of memory");
+            failures++;
+        }
     }
     if (btree_count(bt) != N) {
         printf("FAIL insert count: %zu != %d\n", btree_count(bt), N);
@@ -144,9 +148,11 @@ int main(void)
     for (long k = 0; k < N; k += 2) {
         EastValue *key = east_integer(k);
         const void *removed = btree_delete(bt, &key);
-        assert(removed != NULL); /* present */
+        if (removed == NULL || btree_oom(bt)) { /* present */
+            printf("FAIL delete %ld: %s\n", k, removed ? "out of memory" : "absent");
+            failures++;
+        }
         east_value_release(key); /* our lookup key (NOT the stored value) */
-        assert(!btree_oom(bt));
     }
     if (btree_count(bt) != N / 2) {
         printf("FAIL delete count: %zu != %d\n", btree_count(bt), N / 2);
@@ -158,7 +164,10 @@ int main(void)
     {
         EastValue *dup = east_integer(1); /* odd -> still present */
         const void *replaced = btree_set(bt, &dup);
-        assert(replaced != NULL); /* replaced -> old returned + item_free'd */
+        if (replaced == NULL) { /* replaced -> old returned + item_free'd */
+            printf("FAIL overwrite: the equal value was not replaced\n");
+            failures++;
+        }
     }
     if (btree_count(bt) != N / 2) {
         printf("FAIL overwrite count: %zu != %d\n", btree_count(bt), N / 2);
@@ -170,7 +179,10 @@ int main(void)
     for (long k = 0; k < N; k++) {
         EastValue *v = east_integer(k);
         btree_load(bt2, &v);
-        assert(!btree_oom(bt2));
+        if (btree_oom(bt2)) {
+            printf("FAIL load %ld: out of memory\n", k);
+            failures++;
+        }
     }
     if (btree_count(bt2) != N) {
         printf("FAIL load count: %zu != %d\n", btree_count(bt2), N);
@@ -196,8 +208,10 @@ int main(void)
         long k = (i * 7919) % N;
         EastValue *s = make_day(k);
         const void *replaced = btree_set(bt3, &s);
-        assert(replaced == NULL);
-        assert(!btree_oom(bt3));
+        if (replaced != NULL || btree_oom(bt3)) {
+            printf("FAIL struct insert %ld: %s\n", k, replaced ? "replaced" : "out of memory");
+            failures++;
+        }
     }
     EastValue **seen3 = malloc(N * sizeof *seen3);
     struct collect c3 = {seen3, 0};

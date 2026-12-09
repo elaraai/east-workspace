@@ -553,11 +553,13 @@ static void test_set_union_parity(void)
 
 /* ----- the fold table ---------------------------------------------------- */
 
-/* `k0000042`, padded with 'x' to `length` characters (at least 8). */
+/* `k0000042`, padded with 'x' to `length` characters (at least 8): `i` is
+ * under 10,000,000, so its prefix is the first 8. */
 static char *long_key(int64_t i, size_t length)
 {
     char *key = malloc(length + 1);
-    snprintf(key, length + 1, "k%07" PRId64, i);
+    int prefix = snprintf(key, length + 1, "k%07" PRId64, i);
+    CHECK(prefix == 8, "the key of %" PRId64 " does not start with 8 characters", i);
     memset(key + 8, 'x', length - 8);
     key[length] = '\0';
     return key;
