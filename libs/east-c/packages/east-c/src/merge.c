@@ -25,7 +25,7 @@
 #include <string.h>
 
 /* Posts a formatted message. */
-static void merge_error(const char *fmt, ...)
+static EAST_PRINTF_FMT(1, 2) void merge_error(const char *fmt, ...)
 {
     char msg[1024];
     va_list ap;
@@ -505,19 +505,6 @@ static EastValue *merge_fold(Merge *m, EastValue *key, EastValue *acc, EastValue
     return out;
 }
 
-/* Whether a manifest names an object by what it is: a SHA-256 in 64
- * lowercase hex digits, and nothing else that could reach a path — the rule
- * the manifest reader holds a segment's name to. */
-static bool names_sha256(const EastValue *hash)
-{
-    if (!hash || hash->kind != EAST_VAL_STRING || hash->data.string.len != 64) return false;
-    for (size_t i = 0; i < 64; i++) {
-        char c = hash->data.string.data[i];
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
-    }
-    return true;
-}
-
 EastSourceMap *east_merge_part_source_map(const char *path)
 {
     size_t len = 0;
@@ -530,12 +517,13 @@ EastSourceMap *east_merge_part_source_map(const char *path)
     B2V5Header h;
     if (found == 1) {
         /* A manifest directory's segments share the header object it names,
-         * which is opened only under a name that is a SHA-256: no other
-         * string from the manifest reaches the path. */
+         * which is opened only under a name that is a SHA-256 — the rule the
+         * manifest reader holds a segment's name to — so no other string
+         * from the manifest reaches the path. */
         EastValue *hash = east_struct_get_field_idx(manifest, 4);
-        char *header_path = names_sha256(hash) ? east_strfmt("%s.segments/%.64s.beast2", path,
-                                                             hash->data.string.data)
-                                               : NULL;
+        char *header_path = b2v5_names_sha256(hash) ? east_strfmt("%s.segments/%.64s.beast2", path,
+                                                                  hash->data.string.data)
+                                                    : NULL;
         size_t header_len = 0;
         void *header_ctx = NULL;
         uint8_t *header = NULL;

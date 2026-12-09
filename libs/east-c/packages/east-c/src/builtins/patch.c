@@ -168,7 +168,7 @@ static bool field_arrays(size_t nf, const char ***names, EastValue ***vals)
  * to — in the TypeScript reference's words (apply.ts), so a program that
  * catches or reports one reads the same on every runtime. Returns NULL for
  * the caller to return. */
-static EastValue *apply_conflict(const char *fmt, ...)
+static EAST_PRINTF_FMT(1, 2) EastValue *apply_conflict(const char *fmt, ...)
 {
     va_list ap;
     va_list again;
