@@ -6,7 +6,9 @@
 #include <east/compat.h>
 #include <east/merge.h>
 
+#include <east/arena.h>
 #include <east/builtins.h>
+#include <east/checked.h>
 #include <east/compiler.h>
 #include <east/file_map.h>
 #include <east/serialization.h>
@@ -371,6 +373,7 @@ static bool cursor_open(Merge *m, MergeCursor *c, size_t index, const char *path
      * words, east-node's sentence for the same bytes. */
     B2V5Index paging;
     int ix = b2v5_read_index(c->data, c->len, &paging);
+    bool self_contained = ix == 1 && paging.self_contained;
     if (ix == 1) b2v5_index_free(&paging);
     if (ix == 0) {
         merge_error(
@@ -381,6 +384,13 @@ static bool cursor_open(Merge *m, MergeCursor *c, size_t index, const char *path
     }
     if (ix == -1) {
         merge_posted_error(who, "cannot be read");
+        return false;
+    }
+    /* Each segment is read, merged and released before the next is decoded,
+     * so a segment may not alias one before it — refused, in TypeScript's
+     * words (runner_merge.ts), as east-node refuses it. */
+    if (!self_contained) {
+        merge_error("merge: %s: the blob is not self-contained", who);
         return false;
     }
     if (m->from || m->to) {
@@ -495,6 +505,19 @@ static EastValue *merge_fold(Merge *m, EastValue *key, EastValue *acc, EastValue
     return out;
 }
 
+/* Whether a manifest names an object by what it is: a SHA-256 in 64
+ * lowercase hex digits, and nothing else that could reach a path — the rule
+ * the manifest reader holds a segment's name to. */
+static bool names_sha256(const EastValue *hash)
+{
+    if (!hash || hash->kind != EAST_VAL_STRING || hash->data.string.len != 64) return false;
+    for (size_t i = 0; i < 64; i++) {
+        char c = hash->data.string.data[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
 EastSourceMap *east_merge_part_source_map(const char *path)
 {
     size_t len = 0;
@@ -506,26 +529,24 @@ EastSourceMap *east_merge_part_source_map(const char *path)
     int found = east_beast2_read_manifest(data, len, &manifest);
     B2V5Header h;
     if (found == 1) {
-        /* A manifest directory's segments share the header object it names. */
+        /* A manifest directory's segments share the header object it names,
+         * which is opened only under a name that is a SHA-256: no other
+         * string from the manifest reaches the path. */
         EastValue *hash = east_struct_get_field_idx(manifest, 4);
-        size_t need =
-            strlen(path) + sizeof(".segments/") + hash->data.string.len + sizeof(".beast2");
-        char *header_path = malloc(need);
+        char *header_path = names_sha256(hash) ? east_strfmt("%s.segments/%.64s.beast2", path,
+                                                             hash->data.string.data)
+                                               : NULL;
         size_t header_len = 0;
         void *header_ctx = NULL;
         uint8_t *header = NULL;
-        if (header_path) {
-            snprintf(header_path, need, "%s.segments/%.*s.beast2", path, (int)hash->data.string.len,
-                     hash->data.string.data);
-            header = map_input_file(header_path, &header_len, &header_ctx);
-        }
+        if (header_path) header = map_input_file(header_path, &header_len, &header_ctx);
         if (header && b2v5_read_header(header, header_len, &h)) {
             sm = h.sm;
             h.sm = NULL;
             b2v5_header_dispose(&h);
         }
         if (header) input_release_mapping(header_ctx, header, header_len);
-        free(header_path);
+        east_free(header_path);
         east_value_release(manifest);
     } else if (found == 0 && b2v5_read_header(data, len, &h)) {
         sm = h.sm;
@@ -553,8 +574,11 @@ EastSourceMap *east_merge_part_source_map(const char *path)
  * error. */
 static bool merge_sources(Merge *m, MergeCursor *cur, size_t n)
 {
-    size_t *heap = malloc((n > 0 ? n : 1) * sizeof(size_t));
-    if (!heap) return false;
+    size_t *heap = east_alloc_array(n, sizeof(size_t));
+    if (!heap) {
+        east_builtin_error("merge: out of memory");
+        return false;
+    }
     size_t live = 0;
     for (size_t i = 0; i < n; i++)
         if (cur[i].key) heap[live++] = i;
@@ -597,7 +621,7 @@ static bool merge_sources(Merge *m, MergeCursor *cur, size_t n)
         if (ok && !c->key) heap[0] = heap[--live];
         if (ok && live > 0) heap_sift_down(heap, live, 0, cur);
     }
-    free(heap);
+    east_free(heap);
     return ok;
 }
 

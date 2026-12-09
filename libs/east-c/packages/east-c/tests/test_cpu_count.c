@@ -116,6 +116,15 @@ static void test_quota_reader(void)
     CHECK(quota_of("garbage", "0::/job\n") == 0, "a malformed cpu.max is ignored");
     put("zero/fs/job/cpu.max", "100000 0\n");
     CHECK(quota_of("zero", "0::/job\n") == 0, "a zero period is ignored");
+    /* A number too large for a long long is no limit, never a clamped one. */
+    put("huge/fs/job/cpu.max", "99999999999999999999 100000\n");
+    CHECK(quota_of("huge", "0::/job\n") == 0, "an out-of-range quota is ignored");
+    put("hugeperiod/fs/job/cpu.max", "200000 99999999999999999999\n");
+    CHECK(quota_of("hugeperiod", "0::/job\n") == 0, "an out-of-range period is ignored");
+    put("hugenested/fs/pod.slice/cpu.max", "300000 100000\n");
+    put("hugenested/fs/pod.slice/c.scope/cpu.max", "99999999999999999999 1\n");
+    CHECK(quota_of("hugenested", "0::/pod.slice/c.scope\n") == 3,
+          "an out-of-range quota leaves the limit above it in force");
     CHECK(east_cgroup_cpu_quota_at("/nonexistent/self", "/nonexistent") == 0,
           "an unreadable /proc/self/cgroup is no limit");
 }

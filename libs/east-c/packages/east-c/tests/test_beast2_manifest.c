@@ -391,6 +391,131 @@ static void test_merge(void)
     east_value_release(dict);
 }
 
+/* A heap source map holding one stack beside the sentinel: a header written
+ * under it carries a stack, so a part's map is read from it. */
+static EastSourceMap *one_stack_map(void)
+{
+    EastSourceMap *sm = east_source_map_new();
+    if (!sm) return NULL;
+    sm->stacks = calloc(2, sizeof(EastLocation *));
+    sm->stack_counts = calloc(2, sizeof(size_t));
+    EastLocation *frame = calloc(1, sizeof(EastLocation));
+    char *file = strdup("probe.east");
+    if (!sm->stacks || !sm->stack_counts || !frame || !file) {
+        free(frame);
+        free(file);
+        east_source_map_release(sm);
+        return NULL;
+    }
+    sm->num_stacks = 2;
+    frame->filename = file;
+    frame->line = 7;
+    frame->column = 3;
+    sm->stacks[1] = frame;
+    sm->stack_counts[1] = 1;
+    return sm;
+}
+
+/* A merge's part is read by the path its manifest's header field names only
+ * when that field is a SHA-256: a field naming another directory's header,
+ * up and across, is not followed. And an input whose segments may alias one
+ * another is refused, in TypeScript's words: the merge releases each segment
+ * before it decodes the next. */
+static void test_merge_refusals(void)
+{
+    char decoy[256], evil[256], evil_segments[300];
+    EastType *type = east_dict_type(&east_string_type, &east_integer_type);
+    EastValue *dict = parity_dict(type, 100);
+    EastSourceMap *sm = one_stack_map();
+    path_of(decoy, sizeof(decoy), "decoy.beast2");
+    CHECK(sm && east_beast2_write_manifest_dir_with_source_map(dict, type, EAST_BEAST2_CODEC_NONE,
+                                                               decoy, sm),
+          "writing the decoy failed: %s", east_builtin_get_error());
+    east_source_map_release(sm);
+    EastSourceMap *read = east_merge_part_source_map(decoy);
+    CHECK(read != NULL, "the decoy's own header map is read");
+    east_source_map_release(read);
+
+    /* The decoy's manifest, its header field pointing up out of the part's
+     * own objects directory and into the decoy's. */
+    EastValue *manifest = manifest_at(decoy);
+    if (manifest) {
+        EastValue *header = east_struct_get_field_idx(manifest, 4);
+        char traversal[256];
+        snprintf(traversal, sizeof(traversal), "../decoy.beast2.segments/%.64s",
+                 header->data.string.data);
+        const char *names[6] = {"kind", "level", "type", "rule", "header", "entries"};
+        EastValue *fields[6];
+        for (size_t i = 0; i < 6; i++)
+            fields[i] = east_struct_get_field_idx(manifest, i);
+        EastValue *field = east_string(traversal);
+        fields[4] = field;
+        EastType *manifest_type = east_beast2_manifest_type();
+        EastValue *crafted = east_struct_new(names, fields, 6, manifest_type);
+        east_value_release(field);
+        ByteBuffer *bytes = crafted ? east_beast2_encode_full(crafted, manifest_type) : NULL;
+        path_of(evil, sizeof(evil), "evil.beast2");
+        snprintf(evil_segments, sizeof(evil_segments), "%s.segments", evil);
+        east_mkdir(evil_segments);
+        CHECK(bytes && write_bytes(evil, bytes), "writing the crafted manifest failed");
+        EastValue *check = NULL;
+        CHECK(bytes && east_beast2_read_manifest(bytes->data, bytes->len, &check) == 1,
+              "the crafted manifest reads as one");
+        if (check) east_value_release(check);
+        read = east_merge_part_source_map(evil);
+        CHECK(read == NULL, "a header field that is no SHA-256 is not followed");
+        east_source_map_release(read);
+        free(east_builtin_get_error());
+        byte_buffer_free(bytes);
+        if (crafted) east_value_release(crafted);
+        remove(evil);
+        rmdir(evil_segments);
+        east_value_release(manifest);
+    }
+    remove_dir(decoy);
+
+    /* Two blobs written with aliasing across segments allowed: their index
+     * says so, and the merge refuses the first. */
+    char parts[2][256];
+    const char *inputs[2];
+    for (int p = 0; p < 2; p++) {
+        snprintf(parts[p], sizeof(parts[p]), "%s/aliased%d.beast2", g_dir, p);
+        inputs[p] = parts[p];
+        Beast2StreamWriter *w = east_beast2_writer_new(type, EAST_BEAST2_CODEC_NONE, false, true);
+        /* Disjoint keys, so only the aliasing stands in the merge's way. */
+        EastValue *first = east_dict_new(&east_string_type, &east_integer_type);
+        for (int i = 0; i < 10; i++) {
+            char key[16];
+            snprintf(key, sizeof(key), "p%d-%02d", p, i);
+            EastValue *k = east_string(key), *v = east_integer(i);
+            east_dict_set(first, k, v);
+            east_value_release(k);
+            east_value_release(v);
+        }
+        bool ok = w && east_beast2_writer_write(w, first) && east_beast2_writer_finish(w);
+        ByteBuffer *blob = ok ? east_beast2_writer_take(w) : NULL;
+        CHECK(blob && write_bytes(parts[p], blob), "writing an aliased part failed: %s",
+              east_builtin_get_error());
+        byte_buffer_free(blob);
+        east_value_release(first);
+        east_beast2_writer_free(w);
+    }
+    char out[256];
+    path_of(out, sizeof(out), "aliased-out.beast2");
+    EastMergeConfig cfg = {.input_paths = inputs, .num_inputs = 2, .output_path = out};
+    EastMergeStats stats;
+    CHECK(!east_merge_blobs(&cfg, &stats), "a merge of parts that may alias merged");
+    char *err = east_builtin_get_error();
+    char want[400];
+    snprintf(want, sizeof(want), "merge: input 0 (%s): the blob is not self-contained", parts[0]);
+    CHECK(err && strcmp(err, want) == 0, "the refusal was: %s", err ? err : "nothing");
+    free(err);
+    remove(out);
+    remove(parts[0]);
+    remove(parts[1]);
+    east_value_release(dict);
+}
+
 /* ----- segments the host places as they are read -------------------------- */
 
 /* A host on a thread of its own — the reader waits on its own thread — that
@@ -613,6 +738,7 @@ int main(void)
     test_read_back();
     test_recognition();
     test_merge();
+    test_merge_refusals();
     test_fetched_segments();
     test_refused_segment();
     rmdir(g_dir);
