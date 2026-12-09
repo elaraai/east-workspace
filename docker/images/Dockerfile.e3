@@ -12,8 +12,10 @@
 # root for its own build steps says USER root for them, and USER node after.
 
 # uv, from its own release image, at a named version. A stage of its own, as
-# COPY --from takes no build argument.
-ARG UV_VERSION=0.11
+# COPY --from takes no build argument. A uv release knows the Python builds up
+# to its own date, so this also decides the 3.12 patch release installed
+# below.
+ARG UV_VERSION=0.13
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 
 # east-c, east-node and east-py are ALL installed from the published, lockstep

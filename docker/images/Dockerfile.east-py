@@ -24,15 +24,17 @@
 # root for its own build steps says USER root for them, and USER node after.
 
 # uv, from its own release image, at a named version. A stage of its own, as
-# COPY --from takes no build argument.
-ARG UV_VERSION=0.11
+# COPY --from takes no build argument. A uv release knows the Python builds up
+# to its own date, so this also decides the 3.12 patch release installed
+# below, which the tier manifest records.
+ARG UV_VERSION=0.13
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 
 FROM node:22-slim AS base
 
 LABEL org.opencontainers.image.source="https://github.com/elaraai/east-workspace"
-LABEL org.opencontainers.image.description="East Python Runtime (no datascience) - BUSL-1.1 + AGPL-3.0"
-LABEL org.opencontainers.image.licenses="BUSL-1.1"
+LABEL org.opencontainers.image.description="East Python Runtime (no datascience): east-py, east-py-std, east-py-io and east-py-cli on Python 3.12"
+LABEL org.opencontainers.image.licenses="BUSL-1.1 AND AGPL-3.0-or-later"
 
 # Python east-py (PyPI), pinned to the lockstep release so the runtime
 # evaluates the same-version IR the release's compiler emits.

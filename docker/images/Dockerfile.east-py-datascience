@@ -29,8 +29,8 @@ ARG BASE_IMAGE=ghcr.io/elaraai/east-py:${EAST_PY_VERSION}
 FROM ${BASE_IMAGE}
 
 LABEL org.opencontainers.image.source="https://github.com/elaraai/east-workspace"
-LABEL org.opencontainers.image.description="East Python Datascience Runtime - BUSL-1.1 + AGPL-3.0"
-LABEL org.opencontainers.image.licenses="BUSL-1.1"
+LABEL org.opencontainers.image.description="East Python Datascience Runtime: east-py, east-py-std, east-py-io, east-py-cli and east-py-datascience on Python 3.12"
+LABEL org.opencontainers.image.licenses="BUSL-1.1 AND AGPL-3.0-or-later"
 
 # Re-declare after FROM (args before FROM are not in the build stage scope).
 ARG EAST_PY_VERSION=latest
