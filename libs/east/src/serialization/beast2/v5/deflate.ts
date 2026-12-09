@@ -168,11 +168,16 @@ class BitWriter {
  * garbage collector runs, and runs it rarely, would otherwise hold every buffer
  * it has compressed through (#841).
  */
+/** Threshold below which {@link deterministicDeflateRaw} tracks and resets only touched hash slots instead of filling all 32,768. */
+const SMALL_TOUCHED_LIMIT = 4096;
+
 export class DeflateScratch {
-  /** The hash chains' heads, one per hash. */
-  readonly head = new Int32Array(HASH_SIZE);
+  /** The hash chains' heads, one per hash (kept at `-1` between calls). */
+  readonly head = new Int32Array(HASH_SIZE).fill(-1);
   /** The chains' links, one per position of the window. */
   readonly prev = new Int32Array(WINDOW);
+  /** Hash slots dirtied by a small call, so only they are cleared back to `-1`. */
+  readonly touched = new Int32Array(SMALL_TOUCHED_LIMIT);
   /** The compressed stream. */
   out: Uint8Array = new Uint8Array(64);
 }
@@ -192,13 +197,17 @@ export class DeflateScratch {
  */
 export function deterministicDeflateRaw(src: Uint8Array, scratch?: DeflateScratch): Uint8Array {
   const n = src.length;
-  const head = (scratch?.head ?? new Int32Array(HASH_SIZE)).fill(-1);
+  const trackTouched = scratch !== undefined && n <= SMALL_TOUCHED_LIMIT;
+  const touched = trackTouched ? scratch.touched : undefined;
+  let touchedCount = 0;
+  const head = scratch !== undefined ? scratch.head : new Int32Array(HASH_SIZE).fill(-1);
   // A walk reads the link of a position no more than a window back, and that
   // link is overwritten only by the position a window on, which is not yet
   // inserted while the first is in reach. So a position's link lives at its
   // offset in the window, and every link a walk reads was written by this call.
   const prev = scratch?.prev ?? new Int32Array(Math.min(WINDOW, Math.max(n, 1)));
   const bw = new BitWriter(scratch?.out ?? new Uint8Array(Math.max(64, n >> 1)));
+  try {
   bw.writeBits(1, 1);   // BFINAL — beast2 frames are a single block
   bw.writeBits(1, 2);   // BTYPE = 01, fixed Huffman
 
@@ -210,7 +219,9 @@ export function deterministicDeflateRaw(src: Uint8Array, scratch?: DeflateScratc
   const insert = (i: number): void => {
     if (i + MIN_MATCH > n) return;
     const h = hashAt(i);
-    prev[i & WINDOW_MASK] = head[h]!;
+    const old = head[h]!;
+    if (touched !== undefined && old === -1) touched[touchedCount++] = h;
+    prev[i & WINDOW_MASK] = old;
     head[h] = i;
   };
 
@@ -290,7 +301,9 @@ export function deterministicDeflateRaw(src: Uint8Array, scratch?: DeflateScratc
     } else {
       bw.writeLitLen(src[pos]!);
       if (hash >= 0) {
-        prev[pos & WINDOW_MASK] = head[hash]!;
+        const old = head[hash]!;
+        if (touched !== undefined && old === -1) touched[touchedCount++] = hash;
+        prev[pos & WINDOW_MASK] = old;
         head[hash] = pos;
       }
       pos++;
@@ -301,4 +314,13 @@ export function deterministicDeflateRaw(src: Uint8Array, scratch?: DeflateScratc
   const out = bw.finish();
   if (scratch !== undefined) scratch.out = bw.buffer;
   return out;
+  } finally {
+    if (scratch !== undefined) {
+      if (touched !== undefined) {
+        for (let k = 0; k < touchedCount; k++) head[touched[k]!] = -1;
+      } else {
+        head.fill(-1);
+      }
+    }
+  }
 }

@@ -300,9 +300,9 @@ test("⌘End under the lens goes past the stretches it has not read to the narro
     expect(jobCell(ui, "JOB-10000")?.hasAttribute("data-selected")).toBe(true);
     await act(async () => { far.release(); });
     // The last Ready order, the 49,999th row, at its number: the ring on its last cell, the grid's active cell.
-    await waitFor(() => expect(jobCell(ui, "JOB-59998", "quantity")?.hasAttribute("data-selected")).toBe(true), { timeout: 10_000 });
+    await waitFor(() => expect(jobCell(ui, "JOB-59998", "action")?.hasAttribute("data-selected")).toBe(true), { timeout: 10_000 });
     expect(ui.row("JOB-59998")!.querySelector('[data-slot="gutterNumber"]')!.textContent).toBe("49999");
-    expect(document.getElementById(gridOf(ui).getAttribute("aria-activedescendant")!)).toBe(jobCell(ui, "JOB-59998", "quantity"));
+    expect(document.getElementById(gridOf(ui).getAttribute("aria-activedescendant")!)).toBe(jobCell(ui, "JOB-59998", "action"));
     // ⌘Home: back to the narrowing's first match, its first cell.
     await act(async () => { fireEvent.keyDown(gridOf(ui), { key: "Home", ctrlKey: true }); });
     await waitFor(() => expect(jobCell(ui, "JOB-10000", "reference")?.hasAttribute("data-selected")).toBe(true), { timeout: 10_000 });

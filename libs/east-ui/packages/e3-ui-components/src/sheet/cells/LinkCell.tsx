@@ -19,9 +19,9 @@
  */
 
 import { memo } from "react";
-import { Box } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faArrowRightLong, faMinus } from "@fortawesome/free-solid-svg-icons";
+import { useSlotClass } from "@elaraai/east-ui-components/internal";
 import { memberChipLabel, memberIsDashed, memberLabel } from "../model.js";
 import { memberMeta, type LinkVocabulary } from "../link/grammar.js";
 import { halfWarns, type LinkHalves } from "../link/sides.js";
@@ -65,23 +65,23 @@ export function countText(member: SheetMemberValue, vocab: LinkVocabulary | unde
 
 /** One chip. */
 export const LinkChip = memo(function LinkChip({ styles, member, meta, ghost, flags, count }: LinkChipProps) {
+    const classOf = useSlotClass();
     const dashed = ghost || memberIsDashed(member);
     const flagged = flags.length > 0;
     return (
-        <Box
-            as="span"
-            css={dashed ? styles.chipDashed : styles.chip}
+        <span
+            className={classOf(dashed ? styles.chipDashed : styles.chip)}
             data-slot="chip"
             data-member={member.type}
             data-flag={flagged ? "" : undefined}
             title={flagged ? flags.join(" · ") : undefined}
             style={flagged ? { color: "var(--chakra-colors-status-warn)", background: "var(--chakra-colors-bg-warning-subtle)", borderColor: "var(--chakra-colors-status-warn)" } : undefined}
         >
-            <Box as="span" css={styles.chipText} data-slot="chipText">{memberChipLabel(member)}</Box>
+            <span className={classOf(styles.chipText)} data-slot="chipText">{memberChipLabel(member)}</span>
             {count !== undefined
-                ? <Box as="span" css={styles.chipMeta} data-slot="chipCount">{count}</Box>
-                : meta !== "" && <Box as="span" css={styles.chipMeta}>{meta}</Box>}
-        </Box>
+                ? <span className={classOf(styles.chipMeta)} data-slot="chipCount">{count}</span>
+                : meta !== "" && <span className={classOf(styles.chipMeta)}>{meta}</span>}
+        </span>
     );
 });
 
@@ -101,6 +101,7 @@ export interface LinkHalfProps {
 
 /** One half: the lock tag or the hint, then the chips. */
 export const LinkHalfView = memo(function LinkHalfView({ styles, half, members, state, vocab, flags, ghost, driverName, wrap }: LinkHalfProps) {
+    const classOf = useSlotClass();
     // The half's words (#861).
     const words = useSheetWords();
     const { m } = words;
@@ -120,13 +121,13 @@ export const LinkHalfView = memo(function LinkHalfView({ styles, half, members, 
         };
     });
     return (
-        <Box css={styles.half} data-half={half} data-locked={!state.live ? "" : undefined} title={title}>
+        <div className={classOf(styles.half)} data-half={half} data-locked={!state.live ? "" : undefined} title={title}>
             {!state.live && state.lock !== "" && (
-                <Box as="span" css={warn ? styles.lockWarn : styles.lockTag} data-slot={warn ? "lockWarn" : "lockTag"}>{state.lock}</Box>
+                <span className={classOf(warn ? styles.lockWarn : styles.lockTag)} data-slot={warn ? "lockWarn" : "lockTag"}>{state.lock}</span>
             )}
-            {state.live && members.length === 0 && <Box as="span" css={styles.halfLabel} data-slot="halfLabel">{m.halfLabel({ half })}</Box>}
+            {state.live && members.length === 0 && <span className={classOf(styles.halfLabel)} data-slot="halfLabel">{m.halfLabel({ half })}</span>}
             {chips.length > 0 && <ChipLine styles={styles} chips={chips} end={half === "from"} wrap={wrap} />}
-        </Box>
+        </div>
     );
 });
 
@@ -146,13 +147,14 @@ export interface LinkCellProps {
 
 /** Renders the split cell. */
 export const LinkCell = memo(function LinkCell({ styles, link, halves, vocab, flags, ghost, driverName, wrap }: LinkCellProps) {
+    const classOf = useSlotClass();
     return (
-        <Box css={styles.linkGrid} data-slot="linkCell" data-sides={halves.sides} data-ghost={ghost ? "" : undefined}>
+        <div className={classOf(styles.linkGrid)} data-slot="linkCell" data-sides={halves.sides} data-ghost={ghost ? "" : undefined}>
             <LinkHalfView styles={styles} half="from" members={link.from} state={halves.from} vocab={vocab} flags={flags.from} ghost={ghost} driverName={driverName} wrap={wrap} />
-            <Box as="span" css={styles.arrow} aria-hidden="true" data-slot="arrow">
+            <span className={classOf(styles.arrow)} aria-hidden="true" data-slot="arrow">
                 <FontAwesomeIcon icon={halves.isIn ? faMinus : faArrowRightLong} />
-            </Box>
+            </span>
             <LinkHalfView styles={styles} half="to" members={link.to} state={halves.to} vocab={vocab} flags={flags.to} ghost={ghost} driverName={driverName} wrap={wrap} />
-        </Box>
+        </div>
     );
 });

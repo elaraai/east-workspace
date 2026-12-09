@@ -13,9 +13,10 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { StringType, equalFor, variant } from "@elaraai/east";
+import { StringType, equalFor, fromEastTypeValue, variant } from "@elaraai/east";
 import { Sheet } from "@elaraai/e3-ui/internal";
 import { baselineOf } from "@elaraai/east-ui-components/internal";
+import { optionPayload } from "../query/steps/shape.js";
 import { NULL_CELL, TITLE_KEY, cellText, cellWritable, lineId, resolveMember as resolveRegisterMember, type SheetColumnMeta } from "./model.js";
 import { selectionRect } from "./sheet-state.js";
 import type { EntryVersion } from "./transactions.js";
@@ -41,15 +42,48 @@ import { rowLockReason } from "./lock.js";
 
 const cellEqual = equalFor(Sheet.Types.Cell);
 const stringEqual = equalFor(StringType);
+const OPEN_GATE: SheetActionGateValue = variant("open", null);
 
 /** The dwell before the strip previews the action the pointer rests on, and the grace before it lets it go (P8, N5). */
 const PREVIEW_MS = 120;
 
 /**
- * How far either side of a row its action column's gate is asked with it (east-workspace#1915): the rows drawn around
- * it, so the action cells a view draws find their answers in one batch.
+ * How far either side of a row a sibling-dependent action column's gate (`scope === "siblings"`) is asked with it
+ * (east-workspace#1915): the rows drawn around it, so the action cells a view draws find their answers in one batch.
  */
 const GATE_REACH = 128;
+
+/**
+ * How far around a row an entry-local action column's gate (`scope !== "siblings"`) batches on a cache miss
+ * (east-workspace#1946): roughly one viewport ahead (and a small cushion behind), so each miss decodes only the
+ * visible neighbourhood (~1 ms) instead of 257 rows at once.
+ */
+const GATE_REACH_LOCAL_BACK = 8;
+const GATE_REACH_LOCAL_AHEAD = 32;
+
+/**
+ * Test-only performance probe for Sheet action columns (east-workspace#1946):
+ * records store bumps and gate batch evaluations so Tier 1 deterministic
+ * work-budget tests can assert zero bumps on scroll and O(checked) batch sizes.
+ */
+export interface SheetActionPerfProbe {
+    bump(): void;
+    gateBatch(columnKey: string, checkedCount: number, rowsSent: number, draftsSent: number): void;
+}
+
+let sheetActionPerfProbe: SheetActionPerfProbe | undefined;
+
+/** Install (or clear) the test-only Sheet action perf probe. Test use only. */
+export function setSheetActionPerfProbe(probe: SheetActionPerfProbe | undefined): void {
+    sheetActionPerfProbe = probe;
+}
+
+/** Per-entry cached gate answers for an entry-local action column (`scope !== "siblings"`), auto-GC'd with the entry row. */
+interface EntryGateRecord {
+    readonly revision: Uint8Array | undefined;
+    readonly dayMs: number;
+    readonly answers: Map<number, SheetActionGateValue>;
+}
 
 /** Why a row may not act, as the footer says it (east-workspace#1915, B5-6, B5-10). */
 type ActionCant = SheetEntryOffer["cant"][number]["why"];
@@ -98,13 +132,13 @@ export function useSheetActions(host: SheetHost, sheetDecode: SheetDecode, sheet
     sheetBody: SheetBody, sheetMachine: SheetMachine, sheetWrites: SheetWrites, sheetEffects: SheetEffects,
     sheetInput: SheetInput) {
     const {
-        allColumns, columns, framePx, gridId, group, hostGrid, phoneFrame, readOnly, registers, words,
+        allColumns, columns, decodedRows, gridId, group, hostGrid, phoneFrame, readOnly, registers, words,
     } = sheetDecode;
     const {
-        barClosedAt, canEdit, day, dispatchStore, draftVersion, drawnOf, editingState, layer, recordGesture, rows, session,
+        barClosedAt, canEdit, day, dispatchStore, draftVersion, drawnOf, editingState, layer, lens, lensDrawn, paging, recordGesture, rows, session,
         setBarClosedAt, sourceRows, ui,
     } = sheetSession;
-    const { heldBatchOf, heldContextOf, idAt, metaAt, rowAt, rowOf, wireBatchesFor, wireContextFor, writableAt } = sheetBody;
+    const { entryTokenOf, heldBatchOf, heldContextOf, idAt, metaAt, rowAt, rowOf, wireBatchesFor, wireContextFor, writableAt } = sheetBody;
     const { dispatch, rowSpaceSlots, seenRows } = sheetMachine;
     const { emitEdit, failed, gestureEvents, writeCells } = sheetWrites;
     const { cardRef } = sheetEffects;
@@ -117,6 +151,15 @@ export function useSheetActions(host: SheetHost, sheetDecode: SheetDecode, sheet
     // Its gate, a form's `initial` and each `updates` are handed the day the sheet reads its cells at (east-workspace#1915):
     // the session's, held while an edit is open, as the cells from data and the marks are read at.
     const hasActions = useMemo(() => allColumns.list.some((col) => col.kind === "action"), [allColumns]);
+    const hasSiblingActions = useMemo(() => allColumns.list.some((col) => actionColumnOf(col)?.scope === "siblings"), [allColumns]);
+    // Columns whose underlying row field is non-optional: used by the O(1) undrafted completeness check for `scope === "draft"` gates.
+    const requiredColumnKeys = useMemo(
+        () => allColumns.list
+            .filter((col) => col.kind !== "button" && col.raw.from.type === "none" && optionPayload(fromEastTypeValue(col.raw.dataType)) === undefined)
+            .map((col) => col.key),
+        [allColumns],
+    );
+    const rowsRevision = decodedRows !== undefined ? decodedRows : (lensDrawn ? lens.revision : paging.revision);
     const actionStore = useMemo(createActionStore, []);
     // The overlay is held by its rows' ids, never their places: a window landing above them, or a row another session
     // adds, moves them, and a place would then name another row — the one a pick would take its case on. A cell's is
@@ -175,44 +218,97 @@ export function useSheetActions(host: SheetHost, sheetDecode: SheetDecode, sheet
         if (it === undefined || it.kind !== "real" || meta === undefined || column === undefined) return undefined;
         return { it, meta, column, cell: it.row.cells.get(key), lg: it.group };
     };
-    // The gate's answers at the day (east-workspace#1915), by the column's machine and the row: asked of rows a batch at a
-    // time — the rows drawn around the one a cell asks for, or every row a gesture is over — never once a row, so the
-    // rows each batch stands among cross the wire and are built once a batch. They are asked afresh as the body, the
-    // rows, their drafts or the day move, and of a machine the sheet is built again with.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- a cache: what its answers were asked over moves it.
-    const gates = useMemo(() => new WeakMap<ActionColumn, Map<number, SheetActionGateValue>>(), [wireBatchesFor, day, draftVersion]);
+    // The gate's answers at the day (east-workspace#1915, east-workspace#1946):
+    // - For draft-only action columns (`column.scope === "draft"`, no `blocked`), an untouched stored row with no
+    //   missing required wire cell and no `Invalid` cell is complete by construction and resolves `open` in O(1);
+    //   drafted or potentially incomplete rows fall through to `column.gate` and cache per entry and revision.
+    // - For entry-local action columns (`column.scope === "entry"` — plain grouped sheet with `blocked`), answers are
+    //   cached in a WeakMap keyed by `(column, entryRow)` with the entry's immutable draft/carried-entry revision token
+    //   and `day`. Scrolling, window landings, and unrelated row edits never invalidate cached entries, and evicted
+    //   rows GC automatically.
+    // - For sibling-dependent action columns (`column.scope === "siblings"` — flat or loose rows with `blocked`),
+    //   answers are cached by row-space index for the current body, drafts and day.
+    const entryGatesRef = useRef<WeakMap<ActionColumn, WeakMap<SheetRowValue, EntryGateRecord>>>(new WeakMap());
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a cache for sibling-dependent gates: what its answers were asked over moves it.
+    const siblingGates = useMemo(() => new WeakMap<ActionColumn, Map<number, SheetActionGateValue>>(), [wireBatchesFor, day, draftVersion]);
+    const dayMs = day.getTime();
+    /** Whether an undrafted stored wire row has every non-optional cell populated and no `Invalid` cell. */
+    const undraftedRowComplete = (row: SheetRowValue): boolean => {
+        for (let i = 0; i < requiredColumnKeys.length; i++) {
+            const c = row.cells.get(requiredColumnKeys[i]!);
+            if (c !== undefined && c.type === "Null") return false;
+        }
+        for (const c of row.cells.values()) {
+            if (c.type === "Invalid") return false;
+        }
+        return true;
+    };
+    /** Looks up a row's cached gate answer in O(1) without decoding or lifting anything. */
+    const readCachedGate = (r: number, column: ActionColumn): SheetActionGateValue | undefined => {
+        if (column.scope === "siblings") return siblingGates.get(column)?.get(r);
+        const tok = entryTokenOf(r);
+        if (tok === undefined) return undefined;
+        if (column.scope === "draft" && !tok.drafted) {
+            const it = rowAt(r);
+            if (it !== undefined && it.kind === "real" && undraftedRowComplete(it.row)) return OPEN_GATE;
+        }
+        const rec = entryGatesRef.current.get(column)?.get(tok.entry);
+        if (rec === undefined || rec.revision !== tok.revision || rec.dayMs !== dayMs) return undefined;
+        return rec.answers.get(tok.line);
+    };
+    /** Stores one gate answer in the entry-local or sibling cache. */
+    const writeCachedGate = (r: number, column: ActionColumn, answer: SheetActionGateValue): void => {
+        if (column.scope === "siblings") {
+            let map = siblingGates.get(column);
+            if (map === undefined) { map = new Map<number, SheetActionGateValue>(); siblingGates.set(column, map); }
+            map.set(r, answer);
+            return;
+        }
+        const tok = entryTokenOf(r);
+        if (tok === undefined) return;
+        let byEntry = entryGatesRef.current.get(column);
+        if (byEntry === undefined) { byEntry = new WeakMap<SheetRowValue, EntryGateRecord>(); entryGatesRef.current.set(column, byEntry); }
+        let rec = byEntry.get(tok.entry);
+        if (rec === undefined || rec.revision !== tok.revision || rec.dayMs !== dayMs) {
+            rec = { revision: tok.revision, dayMs, answers: new Map<number, SheetActionGateValue>() };
+            byEntry.set(tok.entry, rec);
+        }
+        rec.answers.set(tok.line, answer);
+    };
     /** The answer a gate gave a row: every row it is asked of has one. */
     const answerOf = (answer: SheetActionGateValue | undefined, key: string): SheetActionGateValue => {
         if (answer === undefined) throw new Error(`the gate of the action column "${key}" gave a row no answer`);
         return answer;
     };
     /** Asks the gate of rows at a column it has not answered yet: those its machine offers something, which alone ask it (`offerOf`). */
-    const askGates = (key: string, column: ActionColumn, rs: Iterable<number>): ReadonlyMap<number, SheetActionGateValue> => {
-        const known = gates.get(column);
-        const answered = known ?? new Map<number, SheetActionGateValue>();
-        if (known === undefined) gates.set(column, answered);
+    const askGates = (key: string, column: ActionColumn, rs: Iterable<number>): void => {
         const asked = new Set<number>();
         for (const r of rs) {
-            if (answered.has(r) || asked.has(r)) continue;
+            if (asked.has(r) || readCachedGate(r, column) !== undefined) continue;
             const a = actionAt(r, key);
             if (a !== undefined && machineOffer(column, a.cell).length > 0) asked.add(r);
         }
-        for (const { rs: at, batch } of wireBatchesFor([...asked])) {
+        if (asked.size === 0) return;
+        for (const { rs: at, batch } of wireBatchesFor([...asked], column.scope === "siblings")) {
+            sheetActionPerfProbe?.gateBatch(key, batch.checks.length, batch.rows.length, batch.drafts.size);
             const answers = gatesOf(column, batch, day);
             for (let i = 0; i < at.length; i++) {
                 const answer = answers[i];
-                if (answer !== undefined) answered.set(at[i]!, answer);
+                if (answer !== undefined) writeCachedGate(at[i]!, column, answer);
             }
         }
-        return answered;
     };
     /** A row's answer from its column's gate: where it has none yet, asked with the rows drawn around it. */
     const gateAt = (r: number, key: string, column: ActionColumn): SheetActionGateValue => {
-        const known = gates.get(column)?.get(r);
+        const known = readCachedGate(r, column);
         if (known !== undefined) return known;
+        const siblings = column.scope === "siblings";
+        const back = siblings ? GATE_REACH : GATE_REACH_LOCAL_BACK;
+        const ahead = siblings ? GATE_REACH : GATE_REACH_LOCAL_AHEAD;
         const around = [r];
-        for (let k = Math.max(0, r - GATE_REACH); k <= r + GATE_REACH; k++) if (k !== r) around.push(k);
-        return answerOf(askGates(key, column, around).get(r), key);
+        for (let k = Math.max(0, r - back); k <= r + ahead; k++) if (k !== r) around.push(k);
+        askGates(key, column, around);
+        return answerOf(readCachedGate(r, column), key);
     };
     /**
      * A row an action is taken on: one the grid draws, at its row-space row; or one a host names by its id that the grid
@@ -683,10 +779,15 @@ export function useSheetActions(host: SheetHost, sheetDecode: SheetDecode, sheet
             return { on: true, label: words.m.actionStripLabel({ verb: undefined, name: actionHead(ui.sel.r, ringMeta.key).name }), chips: [{ key: "v", label: text, on: false, flat: true, title: text }], meta: "", keys: takes ? words.m.actionStripKeys() : "" };
         },
     };
-    // The cells look again as what they read moves: the rows and their drafts, the overlay, the frame's width, the day.
+    // The cells look again ONLY when what an offer or cell control reads moves (east-workspace#1946): drafts, record
+    // revision (or rows for sibling-dependent `blocked` columns), reactive columns/session, overlay, editability or
+    // session availability, phone breakpoint, or day — never on scroll or unrelated segment landings.
+    const rowsChange = hasSiblingActions ? rows : rowsRevision;
     useLayoutEffect(() => {
-        if (hasActions) actionStore.bump();
-    }, [hasActions, actionStore, rows, draftVersion, heldOverlay, gridAt, canEdit, editingState.available, framePx, day]);
+        if (!hasActions) return;
+        sheetActionPerfProbe?.bump();
+        actionStore.bump();
+    }, [hasActions, actionStore, allColumns, session, rowsChange, draftVersion, heldOverlay, gridAt, canEdit, editingState.available, phoneFrame, day]);
     // An overlay whose row went — a narrowing, a new revision — closes; one whose rows moved goes with them. A host's stays
     // with the rows it names, whose take reads them again as they stand (B5-10) — but for an action column gone.
     useEffect(() => {

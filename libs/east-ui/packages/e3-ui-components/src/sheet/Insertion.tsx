@@ -8,6 +8,7 @@ import { forwardRef } from "react";
 import { Box, chakra } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faLayerGroup, faPlus } from "@fortawesome/free-solid-svg-icons";
+import { useSlotClass } from "@elaraai/east-ui-components/internal";
 import { useSheetWords } from "./words.js";
 
 type Styles = Record<string, Record<string, unknown>>;
@@ -50,7 +51,8 @@ export function SheetInsertPoint({ styles, side, onEnter, onLeave }: {
     onEnter: (hit: HTMLElement) => void;
     onLeave: (to: EventTarget | null) => void;
 }) {
-    return <Box css={styles.insertPoint} data-slot="insertPoint" data-side={side} aria-hidden="true"
+    const classOf = useSlotClass();
+    return <div className={classOf(styles.insertPoint)} data-slot="insertPoint" data-side={side} aria-hidden="true"
         onMouseEnter={event => onEnter(event.currentTarget)}
         onMouseLeave={event => onLeave(event.relatedTarget)} />;
 }

@@ -491,7 +491,7 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
                         {inRange && selC !== c && <Box as="span" css={styles.rangeWash} data-slot="rangeWash" aria-hidden="true" />}
                         {issue !== undefined && <Box as="span" css={sheetStyles.cellIssue} id={issueId}>{issue}</Box>}
                         {alone ? null : required ? null : action !== undefined && props.actions !== undefined ? (
-                            <ActionCellSlot host={props.actions} r={r} columnKey={meta.key} column={action} cell={cell}
+                            <ActionCellSlot host={props.actions} r={r} columnKey={meta.key} column={action} row={row} cell={cell}
                                 summary={summary?.type === "String" ? summary.value : ""} selected={selC === c} />
                         ) : view !== undefined ? view.content : (
                             <SheetCellContent

@@ -141,12 +141,14 @@ test.describe("what scrolling and a landing cost the main thread (#1398, CL9; E3
         await measure("sheetStress: down them again", () => scroll(stressRows, "y", SPEED));
         await settled(page);
 
-        // The indexed Sheet, its rows unnarrowed: past the lens's first segment, windows not read.
+        // The indexed Sheet, its rows narrowed (Ready lens) and unnarrowed (All): editable with an action column.
         const indexed = await visitBuilder(page, "e3/sheet/sheet-records/sheetRecordIndexes", "[data-builder-frame]", undefined);
-        await indexed.locator('[data-slot="tab"][data-tab="all"]').click();
-        await settled(page);
         const indexedRows = rowsOf(indexed);
         const main = indexed.locator("[data-frame-slot='main']").first();
+        await measure("sheetRecordIndexes: Ready lens down at 1,500 px/s", () => scroll(indexedRows, "y", SPEED));
+        await settled(page);
+        await indexed.locator('[data-slot="tab"][data-tab="all"]').click();
+        await settled(page);
         await indexedRows.evaluate((el) => { el.scrollTop = Math.round((el.scrollHeight - el.clientHeight) * 0.3); });
         await settled(page);
         await measure("sheetRecordIndexes: down from 30% at 1,500 px/s, reads ahead landing", () => scroll(indexedRows, "y", SPEED));
@@ -168,6 +170,24 @@ test.describe("what scrolling and a landing cost the main thread (#1398, CL9; E3
             await expect(main).toHaveAttribute("aria-busy", "false");
             await settled(page);
         }, { held });
+
+        // The nested indexed Sheet: grouped batches (~48,000 step lines across many segments), editable with a line action column.
+        const nested = await visitBuilder(page, "e3/sheet/sheet-records/sheetRecordNestedIndexes", "[data-builder-frame]", undefined);
+        const nestedRows = rowsOf(nested);
+        const nestedMain = nested.locator("[data-frame-slot='main']").first();
+        await measure("sheetRecordNestedIndexes: Active lens down at 1,500 px/s", () => scroll(nestedRows, "y", SPEED));
+        await settled(page);
+        await nestedRows.evaluate((el) => { el.scrollTop = Math.round((el.scrollHeight - el.clientHeight) * 0.3); });
+        await expect(nestedMain).toHaveAttribute("aria-busy", "false");
+        await settled(page);
+        await measure("sheetRecordNestedIndexes: down from 30% at 1,500 px/s, segments landing", () => scroll(nestedRows, "y", SPEED));
+        await settled(page);
+        await measure("sheetRecordNestedIndexes: flung at 12,000 px/s over segments not read, to rest and land", async () => {
+            const flung = await scroll(nestedRows, "y", FLING);
+            await expect(nestedMain).toHaveAttribute("aria-busy", "false");
+            await settled(page);
+            return flung;
+        });
 
         // The Calendar's Timeline, across its days.
         const calendar = await visitBuilder(page, "e3/calendar/calendar-records/calendarRecordIndexes", "[data-calendar-frame]", undefined);

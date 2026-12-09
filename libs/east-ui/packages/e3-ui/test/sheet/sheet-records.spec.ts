@@ -9,10 +9,15 @@ import { UIComponentType } from "@elaraai/east-ui";
 import { deriveManifest } from "@elaraai/e3-ui/internal";
 import * as ex from "./sheet-records.examples.js";
 
-for (const example of [ex.sheetRecordIndexes, ex.sheetRecordIndexesMobile, ex.sheetNoSearchRecords]) {
+for (const [example, record] of [
+    [ex.sheetRecordIndexes, ex.indexedWorkOrders],
+    [ex.sheetRecordIndexesMobile, ex.indexedWorkOrders],
+    [ex.sheetNoSearchRecords, ex.indexedWorkOrders],
+    [ex.sheetRecordNestedIndexes, ex.indexedBatches],
+] as const) {
     test(example.description, () => {
         const manifest = deriveManifest(example.fn);
-        assert.deepEqual(manifest.pages, [ex.indexedWorkOrders.path]);
+        assert.deepEqual(manifest.pages, [record.path]);
         assert.equal(manifest.paths.length, 0, "the examples never read the whole record");
         assert.ok(manifest.records.length > 0, "the record patch door is declared");
         const component = (example.fn.toIR() as EastIR<[], typeof UIComponentType>).compile([])();

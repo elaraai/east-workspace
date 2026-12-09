@@ -30,7 +30,7 @@ import type { RecordSliceBindType } from "@elaraai/east-ui/internal";
 import { fieldBreachIssue, getSomeorUndefined, useEditSession, type EntryKeys } from "@elaraai/east-ui-components";
 import { boundedReadiness, editWindow, normalizeDraft, prepareRecordSliceSave, recordSliceReadEntries, standingBeforeSave } from "@elaraai/east-ui-components/internal";
 import { authorReadiness } from "./readiness.js";
-import { shownDrafts, type ShownDrafts } from "./shown-drafts.js";
+import { createDraftCodec, shownDrafts, type ShownDrafts } from "./shown-drafts.js";
 import { entryBreaches, type SheetBounds } from "./bounds.js";
 import { sheetDayOf } from "./day.js";
 import { noteDraftDays } from "./draft-days.js";
@@ -227,11 +227,13 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
     const editing = useMemo(() => recordSlice === undefined ? declared : { ...declared, sourceId: recordSlice.sourceId }, [declared, recordSlice]);
     // The session the bounds read each entry's original through, once it is made.
     const sessionRef = useRef<SheetTransactions | undefined>(undefined);
+    // The entry-to-draft codec and per-entry lifted memo stay alive across window updates for one editing declaration (east-workspace#1946).
+    const draftCodec = useMemo(() => createDraftCodec(editing), [editing]);
     // The entry of a row the sheet shows, by its place among the rows it shows: its own window's. None while the rows
     // shown are another query's, which the session holds none of.
     const shownEntry = useMemo(() => (entryOf === undefined || replacing ? undefined : entryOf), [entryOf, replacing]);
     // Each row's own draft, for the callbacks that read the rows around the one they are for (#1599).
-    const shown = useMemo(() => shownDrafts(editing, shownEntry), [editing, shownEntry]);
+    const shown = useMemo(() => shownDrafts(editing, shownEntry, draftCodec), [editing, shownEntry, draftCodec]);
     // What a Save landed that the rows have still to read, as a check asks for it: set below, once the session is made.
     const landedRef = useRef<() => Iterable<readonly [string, { readonly after: EntryVersion }]>>(() => []);
     // The author's checks, and each changed entry's numbers outside their bounds (#1585), each named at its cell. They

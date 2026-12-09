@@ -817,6 +817,21 @@ export const SheetActionCaseType = StructType({
 export type SheetActionCaseType = typeof SheetActionCaseType;
 
 /**
+ * What an action column's gate reads to decide whether a row may act (east-workspace#1946).
+ *
+ * @property draft - No `blocked` rule: checks only whether the row's own draft is complete
+ * @property entry - `blocked` on a plain grouped sheet: reads the row's own entry and its lines alone
+ * @property siblings - `blocked` on a flat or loose-row sheet: reads sibling entries in the contiguous run
+ */
+export const SheetActionGateScopeType = VariantType({
+    draft:    NullType,
+    entry:    NullType,
+    siblings: NullType,
+});
+/** Type alias for {@link SheetActionGateScopeType}. */
+export type SheetActionGateScopeType = typeof SheetActionGateScopeType;
+
+/**
  * An action column's kind on the wire (#1474).
  *
  * @remarks
@@ -834,6 +849,7 @@ export type SheetActionCaseType = typeof SheetActionCaseType;
  * @property start - What a row with nothing taken may do (an `Option` field's)
  * @property cases - Every case, in the author's order
  * @property gate - Whether each row of a batch may act now, at the day, its answers in the checks' order: its draft complete, and not `blocked`
+ * @property scope - What the gate reads ({@link SheetActionGateScopeType}): `draft` (no `blocked`), `entry` (plain grouped `blocked`), or `siblings` (flat/loose `blocked`)
  * @property summary - The rule cell holding a row's summary (S7)
  * @property name - The rule cell holding how menus, forms and the strip name the row; `none` names it by its number
  * @property title - The rule cell holding the row's words beside its name
@@ -842,6 +858,7 @@ export const SheetActionKindType = StructType({
     start:   ArrayType(StringType),
     cases:   ArrayType(SheetActionCaseType),
     gate:    FunctionType([SheetReadyBatchType, DateTimeType], ArrayType(SheetActionGateType)),
+    scope:   SheetActionGateScopeType,
     summary: StringType,
     name:    OptionType(StringType),
     title:   OptionType(StringType),

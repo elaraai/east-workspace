@@ -31,7 +31,7 @@ import { useState, type CSSProperties, type ReactNode } from "react";
 import { Box, Button, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCircleExclamation, type IconDefinition } from "@fortawesome/free-solid-svg-icons";
-import { useSlotStyles } from "../../theme/slot-styles.js";
+import { useSlotClass, useSlotStyles } from "../../theme/slot-styles.js";
 import { barShare } from "./run-rows.js";
 import { loadingMessages } from "./messages.js";
 import { useRevealDelay, useRevealed } from "./reveal.js";
@@ -115,54 +115,55 @@ export interface PlaceholderShapeProps {
 export function PlaceholderShape({ kind, index, number, overlay, styles: given }: PlaceholderShapeProps) {
     const own = useLoadingStyles();
     const styles = given ?? own;
+    const classOf = useSlotClass();
     const hidden = useRevealed() === false ? "" : undefined;
     switch (kind) {
         case "text":
-            return <Box as="span" css={styles.bar} style={share(index)} aria-hidden="true" data-shape={kind} data-length="text" data-unrevealed={hidden} />;
+            return <span className={classOf(styles.bar)} style={share(index)} aria-hidden="true" data-shape={kind} data-length="text" data-unrevealed={hidden} />;
         case "label":
-            return <Box as="span" css={styles.bar} style={share(index)} aria-hidden="true" data-shape={kind} data-length="label" data-unrevealed={hidden} />;
+            return <span className={classOf(styles.bar)} style={share(index)} aria-hidden="true" data-shape={kind} data-length="label" data-unrevealed={hidden} />;
         case "label2":
             return (
-                <Box as="span" css={styles.stack} aria-hidden="true" data-shape={kind} data-unrevealed={hidden}>
-                    <Box as="span" css={styles.bar} style={share(index)} data-length="label" />
-                    <Box as="span" css={styles.bar} data-size="label" style={share(index + 2)} data-length="sub" />
-                </Box>
+                <span className={classOf(styles.stack)} aria-hidden="true" data-shape={kind} data-unrevealed={hidden}>
+                    <span className={classOf(styles.bar)} style={share(index)} data-length="label" />
+                    <span className={classOf(styles.bar)} data-size="label" style={share(index + 2)} data-length="sub" />
+                </span>
             );
         case "number":
-            return <Box as="span" css={styles.bar} aria-hidden="true" data-shape={kind} data-length="number" data-unrevealed={hidden} />;
+            return <span className={classOf(styles.bar)} aria-hidden="true" data-shape={kind} data-length="number" data-unrevealed={hidden} />;
         case "date":
-            return <Box as="span" css={styles.bar} aria-hidden="true" data-shape={kind} data-length="date" data-unrevealed={hidden} />;
+            return <span className={classOf(styles.bar)} aria-hidden="true" data-shape={kind} data-length="date" data-unrevealed={hidden} />;
         case "aggregate":
-            return <Box as="span" css={styles.bar} data-size="label" aria-hidden="true" data-shape={kind} data-length="aggregate" data-unrevealed={hidden} />;
+            return <span className={classOf(styles.bar)} data-size="label" aria-hidden="true" data-shape={kind} data-length="aggregate" data-unrevealed={hidden} />;
         case "boolean":
-            return <Box as="span" css={styles.box} aria-hidden="true" data-shape={kind} data-unrevealed={hidden} />;
+            return <span className={classOf(styles.box)} aria-hidden="true" data-shape={kind} data-unrevealed={hidden} />;
         case "check":
-            return <Box as="span" css={styles.check} aria-hidden="true" data-shape={kind} />;
+            return <span className={classOf(styles.check)} aria-hidden="true" data-shape={kind} />;
         case "count":
-            return <Box as="span" css={styles.count} aria-hidden="true" data-shape={kind} data-unrevealed={hidden} />;
+            return <span className={classOf(styles.count)} aria-hidden="true" data-shape={kind} data-unrevealed={hidden} />;
         case "chip":
-            return <Box as="span" css={styles.chip} aria-hidden="true" data-shape={kind} data-unrevealed={hidden} />;
+            return <span className={classOf(styles.chip)} aria-hidden="true" data-shape={kind} data-unrevealed={hidden} />;
         case "link":
             return (
-                <Box as="span" css={styles.pair} aria-hidden="true" data-shape={kind} data-unrevealed={hidden}>
-                    <Box as="span" css={styles.chip} data-length="link" />
-                    <Box as="span" css={styles.arrow}>→</Box>
-                    <Box as="span" css={styles.chip} data-length="link" />
-                </Box>
+                <span className={classOf(styles.pair)} aria-hidden="true" data-shape={kind} data-unrevealed={hidden}>
+                    <span className={classOf(styles.chip)} data-length="link" />
+                    <span className={classOf(styles.arrow)}>→</span>
+                    <span className={classOf(styles.chip)} data-length="link" />
+                </span>
             );
         case "enum":
             return (
-                <Box as="span" css={styles.pair} aria-hidden="true" data-shape={kind} data-unrevealed={hidden}>
-                    <Box as="span" css={styles.dot} />
-                    <Box as="span" css={styles.bar} data-length="enum" />
-                </Box>
+                <span className={classOf(styles.pair)} aria-hidden="true" data-shape={kind} data-unrevealed={hidden}>
+                    <span className={classOf(styles.dot)} />
+                    <span className={classOf(styles.bar)} data-length="enum" />
+                </span>
             );
         case "fill":
-            return <Box as="span" css={styles.fill} aria-hidden="true" data-shape={kind} data-unrevealed={hidden} />;
+            return <span className={classOf(styles.fill)} aria-hidden="true" data-shape={kind} data-unrevealed={hidden} />;
         case "rowNumber":
             return number !== undefined
-                ? <Box as="span" css={styles.number} aria-hidden="true" data-shape={kind}>{number}</Box>
-                : <Box as="span" css={styles.bar} data-size="label" aria-hidden="true" data-shape={kind} data-length="rowNumber" data-unrevealed={hidden} />;
+                ? <span className={classOf(styles.number)} aria-hidden="true" data-shape={kind}>{number}</span>
+                : <span className={classOf(styles.bar)} data-size="label" aria-hidden="true" data-shape={kind} data-length="rowNumber" data-unrevealed={hidden} />;
         case "rowBar":
             return <>
                 <RowBar styles={styles} shape />

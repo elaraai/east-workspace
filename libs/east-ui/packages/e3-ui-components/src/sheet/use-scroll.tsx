@@ -6,15 +6,15 @@
 /**
  * The rows' scroll: what it reports to the paging or the lens, the open editor laid over its cell, the frame's widths —
  * the width a host's holds are read at only while main is not covered by a pane taken to the whole body — and
- * the number column's, what scrolls under the grid's sticky parts and the columns a host holds at its ends, the band and the line that stick
- * under the header, a keyboard move's reveal of its column, an editor brought out from under the held columns as it opens, a phone's ring row kept in view as the rows give way to
+ * the number column's, what scrolls under the grid's sticky parts and the columns a host holds at its ends,
+ * a keyboard move's reveal of its column, an editor brought out from under the held columns as it opens, a phone's ring row kept in view as the rows give way to
  * what opens under them, and the slide of the rows a fold or an opening moves.
  *
  * @packageDocumentation
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { isLooseRow, itemPx, stickyRows } from "./model.js";
+import { isLooseRow, itemPx } from "./model.js";
 import type { SheetViewport } from "./paging.js";
 import { selectionRect } from "./sheet-state.js";
 import { NUMBER_PX } from "./gutter.js";
@@ -55,13 +55,13 @@ const SHORTER_PX = 0.5;
  * @param sheetRing - The strip, the active cell and the hint
  * @param mainCovered - Whether the frame's main, where the grid is, is covered by a pane taken to the frame's whole body
  *   (`FrameMainCovered`, as the grid hears it)
- * @returns The viewport's report, the editor's node, the sticky rows, the sizes and the motion
+ * @returns The viewport's report, the editor's node, the sizes and the motion
  */
 export function useSheetScroll(sheetDecode: SheetDecode, sheetSession: SheetSession, sheetBody: SheetBody,
     sheetMachine: SheetMachine, sheetEffects: SheetEffects, sheetOpenEditor: SheetOpenEditor,
     sheetReading: SheetReading, sheetRing: SheetRing, mainCovered: boolean) {
     const {
-        bandPx, blanks, columns, group, gutterPx, hostLayout, phoneFrame, pinPx, rowNumbers, rowPx, setFramePx, setNumberPx, setSeenPx,
+        blanks, columns, group, gutterPx, hostLayout, phoneFrame, pinPx, rowNumbers, rowPx, setFramePx, setNumberPx, setSeenPx,
         setViewPx, viewPx, viewport,
     } = sheetDecode;
     const { folds, geometry, lens, lensDrawn, paging, rows, total, ui } = sheetSession;
@@ -165,7 +165,7 @@ export function useSheetScroll(sheetDecode: SheetDecode, sheetSession: SheetSess
     const rangeCols = useMemo(() => ({ c0: rect.c0, c1: rect.c1 }), [rect.c0, rect.c1]);
     const editC = edit !== null ? edit.c : undefined;
     const editorAt = useMemo(() => (editC !== undefined ? { c: editC, node: editorNode } : undefined), [editC, editorNode]);
-    // ── The sticky band (#740, G1) — which band sits under the header at the scroll offset ──
+    // ── Row sizes and anchoring (#855, #878) ──────────────────────────────
     // The same heights the paged driver measures windows by (#855).
     const sizeOf = useCallback((i: number): number => {
         const item = body[i];
@@ -176,8 +176,7 @@ export function useSheetScroll(sheetDecode: SheetDecode, sheetSession: SheetSess
     // unloaded band never anchors: rows landing below it move its top.
     const anchorable = useCallback((i: number): boolean => body[i]?.kind !== "band", [body]);
     viewportRef.current = viewport;
-    // The header pins in the frame, which scrolls its own rows: the band and
-    // the line that stick under it are read off it.
+    // The frame's scroll container, read by `revealLine`.
     const pinnedFrame = viewport?.frame ?? null;
     // The frame's widths (`use-decode.ts`), measured before the first paint: a sheet
     // that folds its gutter never paints the gutter it folds. The width the grid was seen at, which its holds are read
@@ -293,52 +292,9 @@ export function useSheetScroll(sheetDecode: SheetDecode, sheetSession: SheetSess
         observer.observe(numberProbe);
         return () => observer.disconnect();
     }, [numberProbe, widest.plain, widest.chevron, setNumberPx]);
-    // What sticks under the header is read off the MOUNTED rows
-    // (`stickyRows`): the band of the group whose lines scroll under it, and
-    // under the band the open line whose sub rows scroll under that. The
-    // line's copy follows the scroll through its own style, so a frame never
-    // re-renders the sheet for it — only a change of line does.
+    // The pinned header element: read by `SheetStickyCopies` (in `use-assembled.tsx`, so sticky band/line scroll updates
+    // re-render only the sticky copy, never `useSheet` or the toolbar) and by keyboard column/row reveal below.
     const headerRef = useRef<HTMLDivElement | null>(null);
-    const stickyLineRef = useRef<HTMLDivElement | null>(null);
-    const stickyLineTop = useRef(0);
-    const [stickyAt, setStickyAt] = useState<number | undefined>(undefined);
-    const [stickyLineAt, setStickyLineAt] = useState<number | undefined>(undefined);
-    useEffect(() => {
-        const el = pinnedFrame;
-        if (el === null || group === undefined) {
-            setStickyAt(undefined);
-            setStickyLineAt(undefined);
-            return;
-        }
-        let frame = 0;
-        const update = () => {
-            frame = 0;
-            const head = headerRef.current;
-            if (head === null) return;
-            const frameBox = head.getBoundingClientRect();
-            const bandCopy = head.querySelector<HTMLElement>("[data-slot=stickyBand]");
-            const found = stickyRows(body, mountedBoxes(el), frameBox.bottom, bandCopy !== null ? bandCopy.getBoundingClientRect().height : bandPx, rowPx);
-            setStickyAt(found.band);
-            setStickyLineAt(found.line?.index);
-            if (found.line === undefined) return;
-            stickyLineTop.current = found.line.top - frameBox.top;
-            if (stickyLineRef.current !== null) stickyLineRef.current.style.top = `${stickyLineTop.current}px`;
-        };
-        const onScroll = () => { if (frame === 0) frame = requestAnimationFrame(update); };
-        update();
-        el.addEventListener("scroll", onScroll, { passive: true });
-        // Rows that slid after a fold or an opening have landed: read them again.
-        el.addEventListener("transitionend", onScroll);
-        return () => {
-            el.removeEventListener("scroll", onScroll);
-            el.removeEventListener("transitionend", onScroll);
-            if (frame !== 0) cancelAnimationFrame(frame);
-        };
-    }, [pinnedFrame, body, group, bandPx, rowPx]);
-    // A line that has just begun to stick: its copy takes the top the scroll found for it before it paints.
-    useLayoutEffect(() => {
-        if (stickyLineRef.current !== null) stickyLineRef.current.style.top = `${stickyLineTop.current}px`;
-    }, [stickyLineAt]);
     // A column brought into the room the sticky parts leave the columns that scroll, by the least scroll, its start
     // never pushed under what sticks there. The frame brings a ROW in; what it cannot is the column — the rows scroll
     // sideways inside the card. The column's header cell says where the column is: it is always mounted, and it shares
@@ -463,7 +419,7 @@ export function useSheetScroll(sheetDecode: SheetDecode, sheetSession: SheetSess
     const moving = gesture || movingSince !== 0;
     return {
         anchorable, arriving, editorAt, headerRef, itemKey, moving, range, rangeCols, rect, reportRange, revealLine,
-        setNumberProbe, sizeOf, stickyAt, stickyLineAt, stickyLineRef, widest,
+        setNumberProbe, sizeOf, widest,
     };
 }
 

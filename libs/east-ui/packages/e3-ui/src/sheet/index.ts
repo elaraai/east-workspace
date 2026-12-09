@@ -109,6 +109,7 @@ import {
     SheetActionTakeType,
     SheetActionUpdatesType,
     SheetActionGateType,
+    SheetActionGateScopeType,
     SheetActionCaseType,
     SheetActionKindType,
     sheetContextType,
@@ -162,6 +163,7 @@ export {
     SheetActionTakeType,
     SheetActionUpdatesType,
     SheetActionGateType,
+    SheetActionGateScopeType,
     SheetActionCaseType,
     SheetActionKindType,
     RecordChangeType,
@@ -822,6 +824,8 @@ export interface SheetNamespace extends SheetTagType {
         ActionUpdates: typeof SheetActionUpdatesType;
         /** Whether a row may act now ({@link SheetActionGateType}). */
         ActionGate: typeof SheetActionGateType;
+        /** What an action column's gate reads ({@link SheetActionGateScopeType}). */
+        ActionGateScope: typeof SheetActionGateScopeType;
         /** One case of an action column on the wire ({@link SheetActionCaseType}). */
         ActionCase: typeof SheetActionCaseType;
         /** An action column's kind on the wire ({@link SheetActionKindType}). */
@@ -932,6 +936,7 @@ const SHEET_MEMBERS = {
         ActionTake: SheetActionTakeType,
         ActionUpdates: SheetActionUpdatesType,
         ActionGate: SheetActionGateType,
+        ActionGateScope: SheetActionGateScopeType,
         ActionCase: SheetActionCaseType,
         ActionKind: SheetActionKindType,
         OptimiseRequest: SheetOptimiseRequestTypeFor,

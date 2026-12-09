@@ -134,7 +134,7 @@ const closeLastOrder = e3.function("sheet_test_close_last_order", {
     const after = $.let(new Map(), IndexedOrders);
     const order = $.const(orders.get(LAST));
     $(before.insert(LAST, order));
-    $(after.insert(LAST, { reference: order.reference, job: order.job, status: "Done", due: order.due, quantity: order.quantity, urgent: order.urgent, tags: order.tags }));
+    $(after.insert(LAST, { reference: order.reference, job: order.job, status: "Done", due: order.due, quantity: order.quantity, hours: order.hours, urgent: order.urgent, tags: order.tags, labels: order.labels, action: order.action }));
     return { rows: East.diff(before, after) };
 });
 

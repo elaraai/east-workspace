@@ -76,6 +76,13 @@ export interface ActionColumn {
      * order. Asked through {@link gatesOf}.
      */
     readonly gate: (batch: SheetReadyBatchValue, day: Date) => readonly SheetActionGateValue[];
+    /**
+     * What the gate reads to decide whether a row may act (east-workspace#1946):
+     * - `"draft"`: no `blocked` rule — checks only whether the row's own draft is complete;
+     * - `"entry"`: `blocked` on a plain grouped sheet — reads only the row's own entry and its lines;
+     * - `"siblings"`: `blocked` on a flat or loose-row sheet — may read sibling entries in the contiguous run.
+     */
+    readonly scope: "draft" | "entry" | "siblings";
     /** The rule cell holding a row's summary. */
     readonly summary: string;
     /** The rule cell holding how the row is named, if any. */
@@ -126,6 +133,7 @@ export function actionColumnOf(meta: SheetColumnMeta | undefined): ActionColumn 
         cases: new Map(order.map((c) => [c.name, c])),
         order,
         gate: kind.gate,
+        scope: kind.scope.type,
         summary: kind.summary,
         name: getSomeorUndefined(kind.name),
         title: getSomeorUndefined(kind.title),

@@ -19,14 +19,13 @@
  * @packageDocumentation
  */
 
-import { memo, useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type MouseEvent } from "react";
-import { chakra } from "@chakra-ui/react";
+import { memo, useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type CSSProperties, type MouseEvent } from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import type { IconName } from "@fortawesome/fontawesome-svg-core";
 import { faAngleDown, faPlay } from "@fortawesome/free-solid-svg-icons";
-import { useSlotStyles } from "@elaraai/east-ui-components/internal";
+import { useSlotClass, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { useSheetWords } from "../words.js";
-import type { SheetCellValue } from "../values.js";
+import type { SheetCellValue, SheetRowValue } from "../values.js";
 import { canTake, verbOf, type ActionCase, type ActionColumn, type ActionOffer } from "./model.js";
 import type { SheetActionHost } from "./host.js";
 
@@ -72,11 +71,11 @@ function stateSlot(column: ActionColumn): string {
 }
 
 /** A case's icon, in its 14px slot; the slot is kept empty where it has none (S9). */
-function Icon({ css, c }: { css: unknown; c: ActionCase }) {
+function Icon({ className, c }: { className: string; c: ActionCase }) {
     return (
-        <chakra.span css={css as never} data-slot="actionIcon" data-check={c.icon === "check" ? "" : undefined} aria-hidden="true">
+        <span className={className} data-slot="actionIcon" data-check={c.icon === "check" ? "" : undefined} aria-hidden="true">
             {c.icon !== undefined && <FontAwesomeIcon icon={["fas", c.icon as IconName]} />}
-        </chakra.span>
+        </span>
     );
 }
 
@@ -89,6 +88,7 @@ function hold(event: MouseEvent): void {
 /** Renders an action column's cell. */
 export const ActionCell = memo(function ActionCell({ column, summary, offer, controls, startable = false, dirty, selected, held, onNext, onMore, onPreview }: ActionCellProps) {
     const styles = useSlotStyles("sheetAction");
+    const classOf = useSlotClass();
     const { m } = useSheetWords();
     const slot = useMemo(() => stateSlot(column), [column]);
     const state = offer.state;
@@ -107,27 +107,27 @@ export const ActionCell = memo(function ActionCell({ column, summary, offer, con
     }, [restingCase, onPreview]);
     useEffect(() => () => { if (resting.current !== undefined) onPreview?.(undefined); }, [onPreview]);
     return (
-        <chakra.div css={styles.root} data-slot="actionCell" data-on={selected || dirty ? "" : undefined}
-            style={{ ["--action-slot" as string]: slot }}>
-            <chakra.div css={styles.zone} data-slot="actionZone">
+        <div className={classOf(styles.root)} data-slot="actionCell" data-on={selected || dirty ? "" : undefined}
+            style={{ "--action-slot": slot } as CSSProperties}>
+            <div className={classOf(styles.zone)} data-slot="actionZone">
                 {state !== undefined ? (
                     <>
-                        <chakra.span css={styles.state} data-slot="actionState" data-tone={tone} data-dirty={dirty ? "" : undefined} data-case={state.name}>
-                            <chakra.span css={styles.dot} data-slot="actionDot" aria-hidden="true" />
+                        <span className={classOf(styles.state)} data-slot="actionState" data-tone={tone} data-dirty={dirty ? "" : undefined} data-case={state.name}>
+                            <span className={classOf(styles.dot)} data-slot="actionDot" aria-hidden="true" />
                             {state.state}
-                        </chakra.span>
-                        {summary !== "" && <chakra.span css={styles.summary} data-slot="actionSummary" data-dirty={dirty ? "" : undefined}>{summary}</chakra.span>}
+                        </span>
+                        {summary !== "" && <span className={classOf(styles.summary)} data-slot="actionSummary" data-dirty={dirty ? "" : undefined}>{summary}</span>}
                     </>
                 ) : startable && first !== undefined ? (
-                    <chakra.span css={styles.start} data-slot="actionStart"><FontAwesomeIcon icon={faPlay} aria-hidden />{verbOf(first)}</chakra.span>
+                    <span className={classOf(styles.start)} data-slot="actionStart"><FontAwesomeIcon icon={faPlay} aria-hidden />{verbOf(first)}</span>
                 ) : (
-                    <chakra.span css={styles.absent} data-slot="actionAbsent">
+                    <span className={classOf(styles.absent)} data-slot="actionAbsent">
                         {offer.offered.length > 0 ? m.actionNotStarted() : offer.blocked ?? m.actionNotStarted()}
-                    </chakra.span>
+                    </span>
                 )}
-            </chakra.div>
+            </div>
             {shown && (
-                <chakra.button type="button" css={styles.next} data-slot="actionNext" data-kind={first.kind} data-case={first.name}
+                <button type="button" className={classOf(styles.next)} data-slot="actionNext" data-kind={first.kind} data-case={first.name}
                     tabIndex={-1} disabled={!open} data-disabled={open ? undefined : ""} data-held={held === "next" ? "" : undefined}
                     aria-haspopup={first.kind === "button" ? undefined : first.kind === "form" ? "dialog" : "menu"}
                     aria-expanded={first.kind === "button" ? undefined : held === "next"}
@@ -136,22 +136,22 @@ export const ActionCell = memo(function ActionCell({ column, summary, offer, con
                     onClick={(event) => { event.stopPropagation(); if (open) onNext(first, event.currentTarget); }}
                     onMouseEnter={() => { resting.current = first.name; onPreview?.(first); }}
                     onMouseLeave={() => { resting.current = undefined; onPreview?.(undefined); }}>
-                    <Icon css={styles.icon} c={first} />
+                    <Icon className={classOf(styles.icon)} c={first} />
                     {verbOf(first)}
-                    {first.kind === "choice" && <chakra.span css={styles.caret} data-slot="actionCaret" aria-hidden="true"><FontAwesomeIcon icon={faAngleDown} /></chakra.span>}
-                </chakra.button>
+                    {first.kind === "choice" && <span className={classOf(styles.caret)} data-slot="actionCaret" aria-hidden="true"><FontAwesomeIcon icon={faAngleDown} /></span>}
+                </button>
             )}
             {shown && rest && (
-                <chakra.button type="button" css={styles.more} data-slot="actionMore" tabIndex={-1}
+                <button type="button" className={classOf(styles.more)} data-slot="actionMore" tabIndex={-1}
                     disabled={!open} data-disabled={open ? undefined : ""} data-held={held === "more" ? "" : undefined}
                     aria-label={m.actionMore()} title={m.actionMore()} aria-haspopup="menu" aria-expanded={held === "more"}
                     onMouseDown={hold}
                     onClick={(event) => { event.stopPropagation(); if (open) onMore(event.currentTarget); }}>
                     <FontAwesomeIcon icon={faAngleDown} aria-hidden />
-                </chakra.button>
+                </button>
             )}
-            {shown && !rest && roomForMore && <chakra.span css={styles.moreSpace} data-slot="actionMoreSpace" aria-hidden="true" />}
-        </chakra.div>
+            {shown && !rest && roomForMore && <span className={classOf(styles.moreSpace)} data-slot="actionMoreSpace" aria-hidden="true" />}
+        </div>
     );
 });
 
@@ -165,6 +165,8 @@ export interface ActionCellSlotProps {
     columnKey: string;
     /** The column's machine. */
     column: ActionColumn;
+    /** The entry row (`group.row` for a grouped line): moves when this row or its group changes. */
+    row: SheetRowValue | undefined;
     /** The row's action cell. */
     cell: SheetCellValue | undefined;
     /** The row's summary. */
@@ -178,10 +180,10 @@ export interface ActionCellSlotProps {
  * anywhere that may move its offer draws it again, and nothing else of the
  * row (#858).
  */
-export const ActionCellSlot = memo(function ActionCellSlot({ host, r, columnKey, column, cell, summary, selected }: ActionCellSlotProps) {
+export const ActionCellSlot = memo(function ActionCellSlot({ host, r, columnKey, column, row, cell, summary, selected }: ActionCellSlotProps) {
     const seq = useSyncExternalStore(host.subscribe, host.version, host.version);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `seq` is the host's say that what the offer reads moved
-    const offer = useMemo(() => host.offer(r, columnKey), [host, r, columnKey, cell, seq]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `seq` is the host's say that what the offer reads moved; `column` moves when reactive rules/cases change; `row` moves when this row or its group changes
+    const offer = useMemo(() => host.offer(r, columnKey), [host, r, columnKey, column, row, cell, seq]);
     const onNext = useCallback((c: ActionCase, anchor: HTMLElement) => host.next(r, columnKey, c, anchor), [host, r, columnKey]);
     const onMore = useCallback((anchor: HTMLElement) => host.more(r, columnKey, anchor), [host, r, columnKey]);
     const onPreview = useCallback((c: ActionCase | undefined) => host.preview(r, columnKey, c), [host, r, columnKey]);

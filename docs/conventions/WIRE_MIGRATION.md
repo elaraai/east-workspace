@@ -2444,3 +2444,16 @@ Each wire changed under this rule, with the kind it is.
   `RecordLoadAnswerType`, `RecordLoadJobType`, and `RecordLoadPageType`. No
   earlier release wrote `RecordLoadJobType`, so no repository upgrade step ships
   with it.
+- **e3-ui `SheetActionKindType` gains `scope: SheetActionGateScopeType` (#1946)** —
+  package-borne. `SheetActionKindType` (`libs/east-ui/packages/e3-ui/src/sheet/types.ts`)
+  adds `scope: SheetActionGateScopeType` (`draft` | `entry` | `siblings`) so the
+  browser renderer knows what an action column's gate reads: `draft` (no
+  `blocked` rule — checks only whether the row's own draft is complete, so
+  untouched stored rows with complete required cells resolve `open` in O(1)),
+  `entry` (`blocked` on a plain grouped sheet — reads only the row's own group
+  and lines, cached per entry and revision with entry-local batches), or
+  `siblings` (`blocked` on a flat or loose-row sheet — reads sibling entries in
+  the contiguous run). A UI value encoded under either type does not decode
+  under the other: packages are re-exported, and the dataflow computes each UI
+  task's output again under the new type. A UI task's output is not stored
+  state, so no repository upgrade step ships with it.

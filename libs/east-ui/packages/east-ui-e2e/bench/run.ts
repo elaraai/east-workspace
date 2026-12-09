@@ -171,7 +171,7 @@ const TELEMETRY_INIT = `
         const b = window.__planBench;
         if (b.lastFrameAt > 0) b.frames.push(now - b.lastFrameAt);
         b.lastFrameAt = now;
-        const rows = document.querySelectorAll("[data-plan-item]").length;
+        const rows = document.querySelectorAll("[data-plan-item], [data-slot='row'][data-row-id], [data-band-row], [data-slot='runBand'], [data-unloaded-run]").length;
         if (rows > 0) b.everHadRows = true;
         if (b.everHadRows && b.lastRowCount >= 4 && rows === 0) b.blankFlashes += 1;
         b.lastRowCount = rows;
@@ -187,7 +187,7 @@ async function waitIdle(page: BenchPage, timeoutMs = 30_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
     let cleanStreak = 0;
     while (Date.now() < deadline) {
-        const busy = await page.evaluate(() => document.querySelectorAll('[aria-busy="true"], [data-plan-unread]').length);
+        const busy = await page.evaluate(() => document.querySelectorAll('[aria-busy="true"], [data-plan-unread], [data-unloaded-run][data-filled]').length);
         if (busy === 0) {
             cleanStreak += 1;
             if (cleanStreak >= 2) return;
@@ -213,16 +213,79 @@ async function scrollPlanToFraction(page: BenchPage, frac: number): Promise<void
     }, frac);
 }
 
+/** Scroll the Sheet's virtual-rows container to fraction `frac`. */
+async function scrollSheetToFraction(page: BenchPage, frac: number): Promise<void> {
+    const ok = await page.evaluate((f: number) => {
+        const scroller = document.querySelector<HTMLElement>('[data-frame-slot="main"] [data-virtual-rows]');
+        if (scroller === null || scroller.scrollHeight <= scroller.clientHeight) return false;
+        scroller.scrollTop = Math.round((scroller.scrollHeight - scroller.clientHeight) * f);
+        return true;
+    }, frac);
+    if (!ok) throw new Error(`scrollSheetToFraction(${frac}): Sheet virtual-rows scroller not found or not scrollable`);
+}
+
+/** Return the viewport midpoint of the Sheet's virtual-rows container for wheel events. */
+async function sheetScrollerCenter(page: BenchPage): Promise<{ x: number; y: number }> {
+    const center = await page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>('[data-frame-slot="main"] [data-virtual-rows]');
+        if (scroller === null) return null;
+        const r = scroller.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    });
+    if (center === null) throw new Error("sheetScrollerCenter: Sheet virtual-rows scroller not found");
+    return center;
+}
+
+const KNOWN_JOURNEYS = new Set([
+    "cold_load",
+    "wheel_scroll",
+    "fast_thumb_drag",
+    "drill_down",
+    "zoom_sweep",
+    "out_of_order_chaos",
+    "calendar_cold_load",
+    "calendar_timeline_scroll",
+    "calendar_resource_scroll",
+    "sheet_cold_load",
+    "sheet_wheel_scroll",
+    "sheet_fast_thumb_drag",
+]);
+
+function parseFiniteArg(name: string, raw: string, min = 0): number {
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < min) {
+        console.error(`Invalid --${name}=${raw} (expected finite number >= ${min})`);
+        process.exit(2);
+    }
+    return value;
+}
+
 async function run(): Promise<void> {
     const pageUrl = argOf("page", "http://127.0.0.1:4300/#nested-600000");
     const gatewayUrl = argOf("gateway", "http://127.0.0.1:3301");
-    const trials = Math.max(1, Number(argOf("trials", "3")));
-    const latencyMs = Number(argOf("latencyMs", "40"));
-    const jitterMs = Number(argOf("jitterMs", "15"));
+    const trials = Math.floor(parseFiniteArg("trials", argOf("trials", "3"), 1));
+    const latencyMs = parseFiniteArg("latencyMs", argOf("latencyMs", "40"), 0);
+    const jitterMs = parseFiniteArg("jitterMs", argOf("jitterMs", "15"), 0);
     const outPath = argOf("out", "");
     const shotsDir = argOf("shotsDir", "");
     const journeysArg = argOf("journeys", "cold_load,wheel_scroll,fast_thumb_drag,drill_down,zoom_sweep,out_of_order_chaos");
     const enabledJourneys = new Set(journeysArg.split(",").map((s) => s.trim()).filter((s) => s.length > 0));
+    if (enabledJourneys.size === 0) {
+        console.error("Invalid --journeys: must name at least one journey");
+        process.exit(2);
+    }
+    for (const j of enabledJourneys) {
+        if (!KNOWN_JOURNEYS.has(j)) {
+            console.error(`Unknown journey "${j}" in --journeys (known: ${[...KNOWN_JOURNEYS].join(", ")})`);
+            process.exit(2);
+        }
+    }
+    const maxLongTasksArg = argOf("maxLongTasks", "");
+    const maxTbtMsArg = argOf("maxTbtMs", "");
+    const maxP95FrameMsArg = argOf("maxP95FrameMs", "");
+    const maxLongTasks = maxLongTasksArg.length > 0 ? parseFiniteArg("maxLongTasks", maxLongTasksArg, 0) : undefined;
+    const maxTbtMs = maxTbtMsArg.length > 0 ? parseFiniteArg("maxTbtMs", maxTbtMsArg, 0) : undefined;
+    const maxP95FrameMs = maxP95FrameMsArg.length > 0 ? parseFiniteArg("maxP95FrameMs", maxP95FrameMsArg, 0) : undefined;
     if (shotsDir.length > 0) mkdirSync(shotsDir, { recursive: true });
 
     const { chromium } = await loadPlaywright();
@@ -292,7 +355,7 @@ async function run(): Promise<void> {
             await page.waitForTimeout(1_500);
             const quiet = await gwPost<GatewaySnapshot>(gatewayUrl, "/__bench/snapshot");
 
-            const stuckLoading = await page.evaluate(() => document.querySelectorAll('[aria-busy="true"], [data-plan-failed]').length);
+            const stuckLoading = await page.evaluate(() => document.querySelectorAll('[aria-busy="true"], [data-plan-failed], [data-sheet-error], [data-run-failed]').length);
             const stats = await page.evaluate(() => {
                 const b = (window as unknown as { __planBench: BenchWindowTelemetry }).__planBench;
                 const tbt = b.longTasks.reduce((s, e) => s + Math.max(0, e.duration - 50), 0);
@@ -517,6 +580,46 @@ async function run(): Promise<void> {
             }
             return { tFirstRowMs: 0, tStripsMs: 0 };
         });
+
+        // 10. Sheet cold load (east-workspace#1946: flat `sheet_record_indexes` or grouped `sheet_record_nested_indexes`)
+        await runJourney("sheet_cold_load", trials, standardGw, async (page) => {
+            const t0 = performance.now();
+            await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+            await page.waitForSelector('[data-sheet-card] [data-slot="row"][data-row-id], [data-sheet-card] [data-band-row]', { timeout: 30_000 });
+            const tFirstRowMs = performance.now() - t0;
+            await waitIdle(page);
+            return { tFirstRowMs, tStripsMs: performance.now() - t0 };
+        });
+
+        // 11. Sheet wheel scroll (240 px wheel steps down & up over loaded and landing segments, east-workspace#1946)
+        await runJourney("sheet_wheel_scroll", trials, standardGw, async (page, helpers) => {
+            await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+            await page.waitForSelector('[data-sheet-card] [data-slot="row"][data-row-id], [data-sheet-card] [data-band-row]', { timeout: 30_000 });
+            await waitIdle(page);
+            await helpers.startMeasure();
+            const center = await sheetScrollerCenter(page);
+            await page.mouse.move(center.x, center.y);
+            for (let i = 0; i < 20; i++) { await page.mouse.wheel(0, 240); await page.waitForTimeout(40); }
+            await waitIdle(page);
+            const scrolledTop = await page.evaluate(() => document.querySelector<HTMLElement>('[data-frame-slot="main"] [data-virtual-rows]')?.scrollTop ?? 0);
+            if (scrolledTop <= 0) throw new Error("sheet_wheel_scroll: wheel events did not advance Sheet scrollTop");
+            for (let i = 0; i < 20; i++) { await page.mouse.wheel(0, -240); await page.waitForTimeout(40); }
+            await waitIdle(page);
+            return { tFirstRowMs: 0, tStripsMs: 0 };
+        });
+
+        // 12. Sheet fast thumb drag (jump 30% -> 80% -> 0% across unread segments, east-workspace#1946)
+        await runJourney("sheet_fast_thumb_drag", trials, standardGw, async (page, helpers) => {
+            await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+            await page.waitForSelector('[data-sheet-card] [data-slot="row"][data-row-id], [data-sheet-card] [data-band-row]', { timeout: 30_000 });
+            await waitIdle(page);
+            await helpers.startMeasure();
+            for (const frac of [0.3, 0.8, 0.0]) {
+                await scrollSheetToFraction(page, frac);
+                await waitIdle(page);
+            }
+            return { tFirstRowMs: 0, tStripsMs: 0 };
+        });
     } finally {
         await browser.close();
     }
@@ -532,6 +635,31 @@ async function run(): Promise<void> {
     const json = JSON.stringify(scorecard, null, 2);
     if (outPath.length > 0) writeFileSync(outPath, json);
     console.log(json);
+
+    // Optional absolute scroll/main-thread budget gate (e.g. `--maxLongTasks=0 --maxP95FrameMs=50`).
+    const hasBudgetGate = maxLongTasks !== undefined || maxTbtMs !== undefined || maxP95FrameMs !== undefined;
+    const budgetFailures: string[] = [];
+    if (hasBudgetGate) {
+        for (const j of journeys) {
+            if (j.blankFlashesMax > 0) budgetFailures.push(`${j.journey}: blankFlashesMax=${j.blankFlashesMax} (must be 0)`);
+            if (j.stuckLoadingMax > 0) budgetFailures.push(`${j.journey}: stuckLoadingMax=${j.stuckLoadingMax} (must be 0)`);
+            if (j.quietWindowRequestsMax > 0) budgetFailures.push(`${j.journey}: quietWindowRequestsMax=${j.quietWindowRequestsMax} (must be 0)`);
+            if (j.journey === "cold_load" || j.journey === "sheet_cold_load") continue;
+            if (maxLongTasks !== undefined && j.longTaskCountMedian > maxLongTasks) {
+                budgetFailures.push(`${j.journey}: longTaskCountMedian=${j.longTaskCountMedian} > ${maxLongTasks}`);
+            }
+            if (maxTbtMs !== undefined && j.totalBlockingTimeMsMedian > maxTbtMs) {
+                budgetFailures.push(`${j.journey}: totalBlockingTimeMsMedian=${j.totalBlockingTimeMsMedian} > ${maxTbtMs}`);
+            }
+            if (maxP95FrameMs !== undefined && j.p95FrameMsMedian > maxP95FrameMs) {
+                budgetFailures.push(`${j.journey}: p95FrameMsMedian=${j.p95FrameMsMedian} > ${maxP95FrameMs}`);
+            }
+        }
+    }
+    if (budgetFailures.length > 0) {
+        console.error("\nSCROLL BUDGET GATE FAILED:\n- " + budgetFailures.join("\n- "));
+        process.exit(1);
+    }
 }
 
 run().catch((err) => {

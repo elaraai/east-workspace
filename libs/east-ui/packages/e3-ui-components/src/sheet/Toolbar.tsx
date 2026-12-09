@@ -49,7 +49,7 @@
  * form; the history and the eye are the toolbar's second row.
  */
 
-import { type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { Box } from "@chakra-ui/react";
 import type { ValueTypeOf } from "@elaraai/east";
 import type { RecordSlicesChromeType } from "@elaraai/east-ui/internal";
@@ -150,13 +150,18 @@ export function useSheetToolbarPartsFor({ styles, chrome, nouns, count, partial,
     // The key search over a seekable source: its box, or its icon on a row short of room — and, where the sheet
     // has views, last its popover holding them over its box, the views' chip gone in the same move (#1345).
     const combine = tabs !== undefined && search !== undefined;
+    const keySearchLabel = m.keySearch();
+    const keySearchViewsLabel = m.keySearchViews();
+    const compact = useMemo(
+        () => (combine ? { label: keySearchViewsLabel, controls: (close: () => void) => tabs.render({ folded: tabs.maxFold, strip: "search", onDone: close }) } : undefined),
+        [combine, keySearchViewsLabel, tabs],
+    );
     const keySearch = useKeySearchToolbarItem(search, {
-        side: "end", rank: SHEET_RANK.seek, label: m.keySearch(),
-        compact: combine ? { label: m.keySearchViews(), controls: (close) => tabs.render({ folded: tabs.maxFold, strip: "search", onDone: close }) } : undefined,
+        side: "end", rank: SHEET_RANK.seek, label: keySearchLabel, compact,
     });
-    const seek: ToolbarItem | undefined = keySearch !== undefined && combine
+    const seek = useMemo((): ToolbarItem | undefined => (keySearch !== undefined && combine
         ? { ...keySearch, rank: [SHEET_RANK.seek, SHEET_RANK.searchViews], bundle: [undefined, SEARCH_VIEWS] }
-        : keySearch;
+        : keySearch), [keySearch, combine]);
 
     // The rail: one over every source of the sheet's slice, each counted in its own noun (#1345) — and a host's own
     // chips after the slices', a Record's hidden columns (east-workspace#1844 A6-9).
@@ -170,7 +175,7 @@ export function useSheetToolbarPartsFor({ styles, chrome, nouns, count, partial,
     // The tabs: one tab at a time into `+n`, then the strip's own closing up,
     // then the strip as one chip (#1221) — and, with a key search, last into
     // the search's popover, the chip gone in the move that folds it there (#1345).
-    const tabsItem: ToolbarItem | undefined = tabs === undefined ? undefined : {
+    const tabsItem = useMemo((): ToolbarItem | undefined => (tabs === undefined ? undefined : {
         key: "tabs",
         forms: [
             ...Array.from({ length: tabs.maxFold + 1 }, (_f, folded) => tabs.render({ folded })),
@@ -190,24 +195,33 @@ export function useSheetToolbarPartsFor({ styles, chrome, nouns, count, partial,
         held: tabs.held,
         // A phone's (FR2): every tab inline, scrolling sideways in the row's slack.
         phone: { form: tabs.render({ folded: 0, strip: "phone" }), grow: true },
-    };
+    }), [tabs, combine]);
 
-    return {
+    const countItem = useMemo((): ToolbarItem | undefined => (count === "" ? undefined : {
+        key: "count",
+        forms: [<Box as="span" css={styles.toolbarCount} data-slot="toolbarCount" data-opn={flash === true ? "" : undefined}>{count}</Box>, null],
+        rank: SHEET_RANK.count,
+        version: count,
+        // A phone's row has one count line, the rail's summary (`2 of 7 lines`): the lens's gives way to it.
+        phone: { form: null },
+    }), [count, styles.toolbarCount, flash]);
+
+    const scopeBadgeText = m.scopeBadge();
+    const badgeItem = useMemo((): ToolbarItem | undefined => (partial
+        ? { key: "badge", side: "end", forms: [<Box as="span" css={styles.toolbarBadge} data-slot="toolbarBadge">{scopeBadgeText}</Box>] }
+        : undefined), [partial, styles.toolbarBadge, scopeBadgeText]);
+
+    const sliced = chrome?.slice !== undefined;
+    return useMemo((): SheetToolbarParts => ({
         tabs: tabsItem,
-        count: count === "" ? undefined : {
-            key: "count",
-            forms: [<Box as="span" css={styles.toolbarCount} data-slot="toolbarCount" data-opn={flash === true ? "" : undefined}>{count}</Box>, null],
-            rank: SHEET_RANK.count,
-            // A phone's row has one count line, the rail's summary (`2 of 7 lines`): the lens's gives way to it.
-            phone: { form: null },
-        },
+        count: countItem,
         seek,
         rail,
-        sliced: chrome?.slice !== undefined,
-        badge: partial ? { key: "badge", side: "end", forms: [<Box as="span" css={styles.toolbarBadge} data-slot="toolbarBadge">{m.scopeBadge()}</Box>] } : undefined,
+        sliced,
+        badge: badgeItem,
         optimise,
         history,
-    };
+    }), [tabsItem, countItem, seek, rail, sliced, badgeItem, optimise, history]);
 }
 
 /**
@@ -229,5 +243,6 @@ export function sheetToolbarRow(parts: SheetToolbarParts): ReadonlyArray<Toolbar
  * @returns The items, a falsy entry for each the sheet has no use for.
  */
 export function useSheetToolbarItemsFor(props: SheetToolbarProps): ReadonlyArray<ToolbarItem | false | undefined> {
-    return sheetToolbarRow(useSheetToolbarPartsFor(props));
+    const parts = useSheetToolbarPartsFor(props);
+    return useMemo(() => sheetToolbarRow(parts), [parts]);
 }

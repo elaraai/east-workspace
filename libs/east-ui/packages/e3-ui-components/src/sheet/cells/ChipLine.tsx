@@ -26,8 +26,7 @@
  */
 
 import { Fragment, memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Box } from "@chakra-ui/react";
-import { useMeasureAgain } from "@elaraai/east-ui-components/internal";
+import { useMeasureAgain, useSlotClass } from "@elaraai/east-ui-components/internal";
 import { fitChips, type ChipFit } from "../../shared/chip-fit.js";
 import { useSheetWords } from "../words.js";
 
@@ -55,6 +54,7 @@ export interface ChipLineProps {
 
 /** Renders a cell's chips on one line — or, wrapping, on as many as they take. */
 export const ChipLine = memo(function ChipLine({ styles, chips, end, wrap }: ChipLineProps) {
+    const classOf = useSlotClass();
     const { m, number } = useSheetWords();
     const lineRef = useRef<HTMLDivElement | null>(null);
     // Other chips are measured again — what decides their widths, not the array they arrive in.
@@ -79,16 +79,16 @@ export const ChipLine = memo(function ChipLine({ styles, chips, end, wrap }: Chi
     // The first chip, wider than the line, shown alone and shortened.
     const alone = wrap !== true && !measuring && fit?.alone === true;
     return (
-        <Box ref={lineRef} css={styles.chipLine} data-slot="chipLine" data-end={end === true ? "" : undefined} data-wrap={wrap === true ? "" : undefined}
+        <div ref={lineRef} className={classOf(styles.chipLine)} data-slot="chipLine" data-end={end === true ? "" : undefined} data-wrap={wrap === true ? "" : undefined}
             data-alone={alone ? "" : undefined} title={alone ? chips[0]?.words : undefined}>
             {chips.slice(0, shown).map((chip, i) => <Fragment key={i}>{chip.node}</Fragment>)}
             {measuring
-                ? <Box as="span" css={styles.chipMore} data-slot="chipMore" data-measure="" aria-hidden="true">{moreText(chips.length)}</Box>
+                ? <span className={classOf(styles.chipMore)} data-slot="chipMore" data-measure="" aria-hidden="true">{moreText(chips.length)}</span>
                 : hidden.length > 0 && (
-                    <Box as="span" css={styles.chipMore} data-slot="chipMore" title={hidden.map((chip) => chip.words).join(", ")}>
+                    <span className={classOf(styles.chipMore)} data-slot="chipMore" title={hidden.map((chip) => chip.words).join(", ")}>
                         {moreText(hidden.length)}
-                    </Box>
+                    </span>
                 )}
-        </Box>
+        </div>
     );
 });

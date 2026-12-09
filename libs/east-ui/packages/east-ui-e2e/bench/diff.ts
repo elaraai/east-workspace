@@ -40,6 +40,11 @@ const fmtDelta = (b: number, c: number): string => {
 };
 
 const checkRatio = (journey: string, label: string, b: number, c: number, maxRatio: number, minAbs = 0): void => {
+    if (!Number.isFinite(b) || !Number.isFinite(c)) {
+        rows.push(`| ${journey} | ${label} | ${b} | ${c} | invalid |`);
+        failures.push(`${journey}: ${label} has non-finite metric (baseline=${b}, candidate=${c})`);
+        return;
+    }
     rows.push(`| ${journey} | ${label} | ${b} | ${c} | ${fmtDelta(b, c)} |`);
     if (c > Math.max(b * maxRatio, b + minAbs)) {
         failures.push(`${journey}: ${label} regressed ${b} -> ${c} (${fmtDelta(b, c)})`);
@@ -53,7 +58,7 @@ for (const b of base.journeys) {
     }
 }
 
-const LOAD_JOURNEYS = new Set(["cold_load", "out_of_order_chaos"]);
+const LOAD_JOURNEYS = new Set(["cold_load", "sheet_cold_load", "out_of_order_chaos"]);
 
 for (const c of cand.journeys) {
     const b = baseByName.get(c.journey);
@@ -81,7 +86,8 @@ for (const c of cand.journeys) {
         checkRatio(c.journey, "waterfallWaves (max)", b.waterfallWavesMax, c.waterfallWavesMax, 1.0, 0);
     }
     checkRatio(c.journey, "TBT ms (med)", b.totalBlockingTimeMsMedian, c.totalBlockingTimeMsMedian, 1.30, 50);
-    if (c.journey !== "cold_load") {
+    if (c.journey !== "cold_load" && c.journey !== "sheet_cold_load") {
+        checkRatio(c.journey, "longTasks (med)", b.longTaskCountMedian, c.longTaskCountMedian, 1.25, 0);
         checkRatio(c.journey, "p95FrameMs (med)", b.p95FrameMsMedian, c.p95FrameMsMedian, 1.25, 8);
     }
 }

@@ -12,11 +12,11 @@
  * @packageDocumentation
  */
 
-import { useCallback, useEffect, useMemo, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type RefObject } from "react";
 import { Box } from "@chakra-ui/react";
 import { optimiseMessages, historyToolbarItem } from "@elaraai/east-ui-components";
 import { VirtualRows } from "@elaraai/east-ui-components/internal";
-import { BOTTOM_PAD_PX } from "./model.js";
+import { BOTTOM_PAD_PX, stickyRows, type SheetBodyItem, type SheetColumnIndex, type SheetColumnMeta, type SheetGroupIndex, type SheetRegisterIndex } from "./model.js";
 import { clearNarrowing, clearSearch, narrowingEqual, narrowingQuery, writeNarrowing } from "./view-state.js";
 import { none, some, variant, type option } from "@elaraai/east";
 import { optimiseLandedCounts } from "../shared/func/optimise-diff.js";
@@ -30,14 +30,18 @@ import { noticeRefuses } from "./refusal.js";
 import { editUnchanged } from "./sheet-state.js";
 import { SheetInsertLayer, SheetInsertStrip } from "./Insertion.js";
 import { SheetHeader } from "./Header.js";
-import { SheetRow, SheetGroupRow, SheetRetry } from "./Rows.js";
+import { SheetRow, SheetGroupRow, SheetRetry, type SheetRowAction } from "./Rows.js";
+import type { LinkCellContext } from "./cells/Cell.js";
+import type { DraftPresentation } from "./draft-state.js";
+import type { SheetRowDrop } from "./drop.js";
+import type { SheetMembership } from "./membership.js";
+import type { SheetNounValue, SheetRootValue, SheetRowValue } from "./values.js";
 import { SheetPager, useWindowFirst } from "./Pager.js";
 import { SheetStrip } from "./Strip.js";
 import { layerCounts } from "./local-rows.js";
 import { outOfSightOf } from "./places.js";
 import type { SheetFooterProps } from "./Footer.js";
 import { sheetToolbarRow, useSheetToolbarPartsFor } from "./Toolbar.js";
-import type { SheetRootValue } from "./values.js";
 import { PHONE_PIN_PX, type SheetDecode } from "./use-decode.js";
 import type { SheetSession } from "./use-session.js";
 import type { SheetBody } from "./use-body.js";
@@ -57,7 +61,180 @@ import type { SheetRows } from "./use-rows.js";
 import type { SheetInspector } from "./use-inspector.js";
 import type { SheetDrops } from "./use-drops.js";
 import type { SheetEntries, SheetHistory, SheetOptimiseParts, SheetParts, SheetRootFacts } from "./parts.js";
-import { anchorBodyIndex, dropText } from "./items.js";
+import { anchorBodyIndex, dropText, mountedBoxes } from "./items.js";
+
+interface SheetStickyCopiesProps {
+    pinnedFrame: HTMLElement | null;
+    headerRef: RefObject<HTMLDivElement | null>;
+    body: readonly SheetBodyItem[];
+    rowOf: readonly number[];
+    memberships: readonly (SheetMembership | undefined)[];
+    group: SheetGroupIndex;
+    styles: Record<string, Record<string, unknown>>;
+    columns: SheetColumnIndex;
+    registers: SheetRegisterIndex;
+    driverColumn: string | undefined;
+    gridTemplate: string;
+    bandPx: number;
+    rowPx: number;
+    draftOf: (id: string, child?: string) => DraftPresentation;
+    onRowDiscard: (id: string, child?: string) => void;
+    bandMixed: (r: number, picked: boolean) => boolean;
+    linkCellCtx: (row: SheetRowValue | undefined, meta: SheetColumnMeta) => LinkCellContext | undefined;
+    onCellDown: (r: number, c: number, e: MouseEvent) => void;
+    onCellDouble: (r: number, c: number) => void;
+    onCellEnter: (r: number, c: number) => void;
+    onRowPick: (r: number, e: MouseEvent) => void;
+    onFold: (r: number, all?: boolean) => void;
+    onTake: (key: string) => void;
+    onFillRow: () => void;
+    onSubRows: (r: number, all: boolean) => void;
+    revealLine: (at: number, all: boolean) => void;
+    noun: SheetNounValue | undefined;
+    dropOn: boolean;
+    rowDrop: SheetRowDrop | undefined;
+    folded: boolean;
+    foldedInserts: ((r: number) => readonly SheetRowAction[]) | undefined;
+}
+
+/**
+ * The sticky group band and sticky open line laid under the pinned header on a
+ * grouped sheet (G1, east-workspace#1946): owns its scroll listener and state
+ * locally so scrolling past group bands re-renders only the sticky copy, never
+ * `useSheet`, the lens, or the toolbar.
+ */
+const SheetStickyCopies = memo(function SheetStickyCopies(props: SheetStickyCopiesProps) {
+    const {
+        pinnedFrame, headerRef, body, rowOf, memberships, group, styles, columns, registers, driverColumn, gridTemplate,
+        bandPx, rowPx, draftOf, onRowDiscard, bandMixed, linkCellCtx, onCellDown, onCellDouble, onCellEnter, onRowPick,
+        onFold, onTake, onFillRow, onSubRows, revealLine, noun, dropOn, rowDrop, folded, foldedInserts,
+    } = props;
+    const stickyLineRef = useRef<HTMLDivElement | null>(null);
+    const stickyLineTop = useRef(0);
+    const [stickyAt, setStickyAt] = useState<number | undefined>(undefined);
+    const [stickyLineAt, setStickyLineAt] = useState<number | undefined>(undefined);
+    useEffect(() => {
+        const el = pinnedFrame;
+        if (el === null) {
+            setStickyAt(undefined);
+            setStickyLineAt(undefined);
+            return;
+        }
+        let frame = 0;
+        const update = () => {
+            frame = 0;
+            const head = headerRef.current;
+            if (head === null) return;
+            const frameBox = head.getBoundingClientRect();
+            const bandCopy = head.querySelector<HTMLElement>("[data-slot=stickyBand]");
+            const found = stickyRows(body, mountedBoxes(el), frameBox.bottom, bandCopy !== null ? bandCopy.getBoundingClientRect().height : bandPx, rowPx);
+            setStickyAt(found.band);
+            setStickyLineAt(found.line?.index);
+            if (found.line === undefined) return;
+            stickyLineTop.current = found.line.top - frameBox.top;
+            if (stickyLineRef.current !== null) stickyLineRef.current.style.top = `${stickyLineTop.current}px`;
+        };
+        const onScroll = () => { if (frame === 0) frame = requestAnimationFrame(update); };
+        update();
+        el.addEventListener("scroll", onScroll, { passive: true });
+        el.addEventListener("transitionend", onScroll);
+        return () => {
+            el.removeEventListener("scroll", onScroll);
+            el.removeEventListener("transitionend", onScroll);
+            if (frame !== 0) cancelAnimationFrame(frame);
+        };
+    }, [pinnedFrame, headerRef, body, bandPx, rowPx]);
+    useLayoutEffect(() => {
+        if (stickyLineRef.current !== null) stickyLineRef.current.style.top = `${stickyLineTop.current}px`;
+    }, [stickyLineAt]);
+    const stickyItem = stickyAt !== undefined ? body[stickyAt] : undefined;
+    const stuck = stickyLineAt !== undefined ? body[stickyLineAt] : undefined;
+    const stuckLine = stickyLineAt !== undefined && stuck !== undefined && stuck.kind === "real" && stuck.group !== undefined
+        ? { at: stickyLineAt, r: rowOf[stickyLineAt] ?? -1, row: stuck.row, lg: stuck.group, hit: stuck.hit, dropRow: dropText(stuck) }
+        : undefined;
+    return (
+        <>
+            {stickyItem !== undefined && stickyItem.kind === "group" && stickyAt !== undefined && (
+                <div style={{ position: "absolute", top: "100%", left: 0, right: 0 }} aria-hidden="true">
+                    <SheetGroupRow
+                        styles={styles}
+                        columns={columns}
+                        registers={registers}
+                        gridTemplate={gridTemplate}
+                        bandPx={bandPx}
+                        r={rowOf[stickyAt] ?? -1}
+                        row={stickyItem.row}
+                        number={stickyItem.position + 1}
+                        membership={memberships[stickyAt]}
+                        draft={draftOf(stickyItem.row.id)}
+                        onDiscard={onRowDiscard}
+                        group={group}
+                        folded={stickyItem.folded}
+                        count={stickyItem.count}
+                        sticky
+                        selC={undefined}
+                        range={undefined}
+                        picked={false}
+                        mixed={bandMixed(rowOf[stickyAt] ?? -1, false)}
+                        editor={undefined}
+                        onCellDown={onCellDown}
+                        onCellDouble={onCellDouble}
+                        onCellEnter={onCellEnter}
+                        onRowPick={onRowPick}
+                        onFold={onFold}
+                        drop={dropOn ? rowDrop : undefined}
+                        dropRow={dropOn ? dropText(stickyItem) : undefined}
+                        foldedGutter={folded}
+                        inserts={foldedInserts}
+                    />
+                </div>
+            )}
+            {stuckLine !== undefined && (
+                <div ref={stickyLineRef} style={{ position: "absolute", left: 0, right: 0, zIndex: -1 }} aria-hidden="true">
+                    <SheetRow
+                        styles={styles}
+                        columns={columns}
+                        registers={registers}
+                        driverColumn={driverColumn}
+                        gridTemplate={gridTemplate}
+                        rowPx={rowPx}
+                        r={stuckLine.r}
+                        number={stuckLine.lg.number}
+                        row={stuckLine.row}
+                        group={stuckLine.lg}
+                        membership={memberships[stuckLine.at]}
+                        draft={draftOf(stuckLine.lg.row.id, stuckLine.lg.key)}
+                        onDiscard={onRowDiscard}
+                        linkCtx={linkCellCtx}
+                        selC={undefined}
+                        range={undefined}
+                        picked={false}
+                        hit={stuckLine.hit}
+                        editor={undefined}
+                        fills={undefined}
+                        nextTargetC={undefined}
+                        hoverC={undefined}
+                        onCellDown={(r, c, e) => { if (e.button === 0) revealLine(stuckLine.at, false); onCellDown(r, c, e); }}
+                        onCellDouble={onCellDouble}
+                        onCellEnter={onCellEnter}
+                        onRowPick={(r, e) => { if (e.button === 0) revealLine(stuckLine.at, false); onRowPick(r, e); }}
+                        onTake={onTake}
+                        onFillRow={onFillRow}
+                        subRowCount={stuckLine.lg.row.lines[stuckLine.lg.index]?.subRows.length ?? 0}
+                        subRowsOpen
+                        onSubRows={(r, all) => { revealLine(stuckLine.at, all); onSubRows(r, all); }}
+                        noun={noun}
+                        sticky
+                        drop={dropOn ? rowDrop : undefined}
+                        dropRow={dropOn ? stuckLine.dropRow : undefined}
+                        foldedGutter={folded}
+                        inserts={foldedInserts}
+                    />
+                </div>
+            )}
+        </>
+    );
+});
 
 /** The rows' scroll element: sideways as wide as the columns; on a phone, snapping to a column — past a pinned one (SH1.3). */
 const WIDE_ROOT_CSS = { overflowX: "auto" } as const;
@@ -82,7 +259,7 @@ const PHONE_PINNED_ROOT_CSS = { ...PHONE_ROOT_CSS, scrollPaddingLeft: `${PHONE_P
  * @param sheetJumps - The key search, the scroll's anchor and the issue gone to
  * @param sheetViewTabs - The view tabs, the summary and the folds
  * @param sheetRing - The strip, the active cell and the hint
- * @param sheetScroll - The scroll's report, the sticky rows, the sizes and the motion
+ * @param sheetScroll - The scroll's report, the sizes and the motion
  * @param sheetRowParts - The rows' drop, seams, inserts and runs
  * @param sheetActions - The action host, its overlay and the phone's bottom container
  * @param sheetRows - The row renderer
@@ -104,7 +281,7 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
     } = sheetDecode;
     const {
         canEdit, changesOf, childField, conflictPlaceOf, draftOf, draftType, draftVersion, draftsElsewhere, editingState, exhausted, gestureCount, keyHeld, landRef,
-        landing, landingRoot, landingStyles, layer, lens, lensDrawn, locked, optimiseTypes, optimiseWhole, optimised, paging, rows,
+        landing, landingRoot, landingStyles, layer, lens, lensDrawn, locked, optimiseTypes, optimiseWhole, optimised, paging, readiness, rows,
         rowsQuery, run, session, keepOptimised, clearOptimised, sourceRows, standingIn, total, totalRevision, ui,
     } = sheetSession;
     const { body, colCount, lensLayout, linkCellCtx, memberships, rowAt, rowSpace } = sheetBody;
@@ -123,8 +300,7 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
         activeCell, ariaRowCount, hint, previewed, ringCol, ringItem, said, strip, suggested, unreadRuns, wr,
     } = sheetRing;
     const {
-        anchorable, headerRef, itemKey, moving, range, reportRange, revealLine, setNumberProbe, sizeOf, stickyAt, stickyLineAt,
-        stickyLineRef, widest,
+        anchorable, headerRef, itemKey, moving, range, reportRange, revealLine, setNumberProbe, sizeOf, widest,
     } = sheetScroll;
     const {
         bandMixed, dropOn, foldedInserts, insertActions, insertLayerRef, onSeamLeave, railNouns, rowDrop, rowsNoun,
@@ -198,6 +374,13 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
     const flash = optimised !== undefined && landing.lit;
 
     // ── The parts' facts: the toolbar's items (§7), the root, the footer ──
+    const editDirty = ui.edit !== null && !editUnchanged(ui.edit, ctx);
+    const historyItem = useMemo(() => (!readOnly ? historyToolbarItem({
+        session, words, editing: editDirty, onAction: onHistoryAction, onIssue: goToIssue, where: rowWhere,
+        conflictValue, conflictPlace, locked,
+    }) : undefined),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- draftVersion tracks session pending/undo/redo/status changes and readiness tracks session.recheck() updates on the stable session reference.
+    [readOnly, session, draftVersion, readiness, words, editDirty, onHistoryAction, goToIssue, rowWhere, conflictValue, conflictPlace, locked]);
     const toolbarParts = useSheetToolbarPartsFor({
         styles,
         chrome,
@@ -211,16 +394,14 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
         // first issue as the Issues tab's lines do: sought where its row is not drawn, its filters cleared where they hide it.
         // An open editor lights the history's buttons only while its commit would write: one opened on a cell and not
         // yet typed in holds nothing to save (#1680's review).
-        history: !readOnly ? historyToolbarItem({
-            session, words, editing: ui.edit !== null && !editUnchanged(ui.edit, ctx), onAction: onHistoryAction, onIssue: goToIssue, where: rowWhere,
-            conflictValue, conflictPlace, locked,
-        }) : undefined,
+        history: historyItem,
         optimise: optimiseParts.toolbarItem,
         flash,
         // A host's own chips after the slices', the Record's hidden columns (east-workspace#1844 A6-9).
         extras: railExtras,
     });
-    const toolbar = { items: sheetToolbarRow(toolbarParts), parts: toolbarParts, ref: toolbarRef };
+    const toolbarItems = useMemo(() => sheetToolbarRow(toolbarParts), [toolbarParts]);
+    const toolbar = { items: toolbarItems, parts: toolbarParts, ref: toolbarRef };
     // What of the batch falls only in columns the viewer hides (east-workspace#1844 A6-13): the conflicts still to choose
     // and the issues — Issues' list, which holds no conflict's — that a host hiding columns flags. Nothing while every
     // column is drawn. A conflict the sheet's reads place among the cells from data falls on the cells it changes at the
@@ -319,12 +500,6 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
         return { styles, root, toolbar, grid: null, footer, loading: loadingFacts, history, failure, inspect, enter, optimise, phoneLibrary, entries };
     }
 
-    const stickyItem = stickyAt !== undefined ? body[stickyAt] : undefined;
-    // The open line whose sub rows scroll under the band.
-    const stuck = stickyLineAt !== undefined ? body[stickyLineAt] : undefined;
-    const stuckLine = stickyLineAt !== undefined && stuck !== undefined && stuck.kind === "real" && stuck.group !== undefined
-        ? { at: stickyLineAt, r: rowSpace.rowOf[stickyLineAt] ?? -1, row: stuck.row, lg: stuck.group, hit: stuck.hit, dropRow: dropText(stuck) }
-        : undefined;
     const HostHeader = hostGrid?.Header;
     // Each header lays the grid's selection layer over itself, last (east-workspace#1915): the rule under it is the rule
     // over the body's first row.
@@ -337,90 +512,40 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
                     columnWindow={hostPhone && slotPx > 0 ? { first: windowFirst, inView: phoneColumns, slotPx } : undefined} layer={headerLayer} />
                 : <SheetHeader styles={styles} columns={columns.list} gridTemplate={gridTemplate} picked={wr !== null} foldAll={foldAll} rowNumbers={rowNumbers}
                     selected={phoneFrame && ui.selEnd === null && (ringItem?.kind === "real" || ringItem?.kind === "group") ? ringCol : undefined} layer={headerLayer} />}
-            {stickyItem !== undefined && stickyItem.kind === "group" && group !== undefined && stickyAt !== undefined && (
-                // The band of the group whose lines scroll under the header (G1) — laid over the rows, so the list never moves.
-                // A copy: the band itself is the grid's row (#860).
-                <Box position="absolute" top="100%" left="0" right="0" aria-hidden="true">
-                    <SheetGroupRow
-                        styles={styles}
-                        columns={columns}
-                        registers={registers}
-                        gridTemplate={gridTemplate}
-                        bandPx={bandPx}
-                        r={rowSpace.rowOf[stickyAt] ?? -1}
-                        row={stickyItem.row}
-                        number={stickyItem.position + 1}
-                        membership={memberships[stickyAt]}
-                        draft={draftOf(stickyItem.row.id)}
-                        onDiscard={onRowDiscard}
-                        group={group}
-                        folded={stickyItem.folded}
-                        count={stickyItem.count}
-                        sticky
-                        selC={undefined}
-                        range={undefined}
-                        picked={false}
-                        mixed={bandMixed(rowSpace.rowOf[stickyAt] ?? -1, false)}
-                        editor={undefined}
-                        onCellDown={onCellDown}
-                        onCellDouble={onCellDouble}
-                        onCellEnter={onCellEnter}
-                        onRowPick={onRowPick}
-                        onFold={onFold}
-                        // A drop over the copy lands on its band: the band itself lies under the header (#1187).
-                        drop={dropOn ? rowDrop : undefined}
-                        dropRow={dropOn ? dropText(stickyItem) : undefined}
-                        foldedGutter={folded}
-                        inserts={foldedInserts}
-                    />
-                </Box>
-            )}
-            {stuckLine !== undefined && (
-                // The line whose sub rows scroll under the band: laid over the rows just under the band, and
-                // BENEATH the band and the header (z −1 inside the pinned header), so it slides away under them as its last
-                // sub row leaves. A press on it first brings the line itself back under the band (`revealLine`). A copy,
-                // like the band's (#860).
-                <Box ref={stickyLineRef} position="absolute" left="0" right="0" zIndex="-1" aria-hidden="true">
-                    <SheetRow
-                        styles={styles}
-                        columns={columns}
-                        registers={registers}
-                        driverColumn={driverColumn}
-                        gridTemplate={gridTemplate}
-                        rowPx={rowPx}
-                        r={stuckLine.r}
-                        number={stuckLine.lg.number}
-                        row={stuckLine.row}
-                        group={stuckLine.lg}
-                        membership={memberships[stuckLine.at]}
-                        draft={draftOf(stuckLine.lg.row.id, stuckLine.lg.key)}
-                        onDiscard={onRowDiscard}
-                        linkCtx={linkCellCtx}
-                        selC={undefined}
-                        range={undefined}
-                        picked={false}
-                        hit={stuckLine.hit}
-                        editor={undefined}
-                        fills={undefined}
-                        nextTargetC={undefined}
-                        hoverC={undefined}
-                        onCellDown={(r, c, e) => { if (e.button === 0) revealLine(stuckLine.at, false); onCellDown(r, c, e); }}
-                        onCellDouble={onCellDouble}
-                        onCellEnter={onCellEnter}
-                        onRowPick={(r, e) => { if (e.button === 0) revealLine(stuckLine.at, false); onRowPick(r, e); }}
-                        onTake={onTake}
-                        onFillRow={onFillRow}
-                        subRowCount={stuckLine.lg.row.lines[stuckLine.lg.index]?.subRows.length ?? 0}
-                        subRowsOpen
-                        onSubRows={(r, all) => { revealLine(stuckLine.at, all); onSubRows(r, all); }}
-                        noun={noun}
-                        sticky
-                        drop={dropOn ? rowDrop : undefined}
-                        dropRow={dropOn ? stuckLine.dropRow : undefined}
-                        foldedGutter={folded}
-                        inserts={foldedInserts}
-                    />
-                </Box>
+            {group !== undefined && (
+                <SheetStickyCopies
+                    pinnedFrame={viewport?.frame ?? null}
+                    headerRef={headerRef}
+                    body={body}
+                    rowOf={rowSpace.rowOf}
+                    memberships={memberships}
+                    group={group}
+                    styles={styles}
+                    columns={columns}
+                    registers={registers}
+                    driverColumn={driverColumn}
+                    gridTemplate={gridTemplate}
+                    bandPx={bandPx}
+                    rowPx={rowPx}
+                    draftOf={draftOf}
+                    onRowDiscard={onRowDiscard}
+                    bandMixed={bandMixed}
+                    linkCellCtx={linkCellCtx}
+                    onCellDown={onCellDown}
+                    onCellDouble={onCellDouble}
+                    onCellEnter={onCellEnter}
+                    onRowPick={onRowPick}
+                    onFold={onFold}
+                    onTake={onTake}
+                    onFillRow={onFillRow}
+                    onSubRows={onSubRows}
+                    revealLine={revealLine}
+                    noun={noun}
+                    dropOn={dropOn}
+                    rowDrop={rowDrop}
+                    folded={folded}
+                    foldedInserts={foldedInserts}
+                />
             )}
         </Box>
     );

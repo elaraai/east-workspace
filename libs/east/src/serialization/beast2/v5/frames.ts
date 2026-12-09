@@ -25,7 +25,7 @@
  */
 
 import { BufferWriter, BufferReader } from "../../binary-utils.js";
-import { type DeflateScratch, deterministicDeflateRaw } from "./deflate.js";
+import { DeflateScratch, deterministicDeflateRaw } from "./deflate.js";
 import { inflateRawPure } from "./inflate.js";
 
 /** Codec id: store logical bytes uncompressed. */
@@ -155,6 +155,11 @@ function framePayload(logical: Uint8Array, codec: Beast2Codec, scratch?: Deflate
   return { id: CODEC_NONE, payload: logical };
 }
 
+/** Maximum retained output buffer in {@link writeFrameScratch} so one large encode never pins tens of MiB forever. */
+const WRITE_FRAME_SCRATCH_MAX_OUT = 256 * 1024;
+/** Lazily allocated shared synchronous scratch for {@link writeFrame}: `out.writeBytes(payload)` copies synchronously before returning. */
+let writeFrameScratch: DeflateScratch | undefined;
+
 /**
  * Writes one frame carrying the given logical bytes.
  *
@@ -167,11 +172,20 @@ function framePayload(logical: Uint8Array, codec: Beast2Codec, scratch?: Deflate
  * @param codec - the requested codec for this frame
  */
 export function writeFrame(out: BufferWriter, logical: Uint8Array, codec: Beast2Codec): void {
-  const { id, payload } = framePayload(logical, codec);
-  out.writeVarint(id);
-  out.writeVarint(logical.length);
-  out.writeVarint(payload.length);
-  out.writeBytes(payload);
+  const scratch = codec === "deflate" && logical.length >= COMPRESSION_THRESHOLD
+    ? (writeFrameScratch ??= new DeflateScratch())
+    : undefined;
+  try {
+    const { id, payload } = framePayload(logical, codec, scratch);
+    out.writeVarint(id);
+    out.writeVarint(logical.length);
+    out.writeVarint(payload.length);
+    out.writeBytes(payload);
+  } finally {
+    if (scratch !== undefined && scratch.out.byteLength > WRITE_FRAME_SCRATCH_MAX_OUT) {
+      scratch.out = new Uint8Array(64);
+    }
+  }
 }
 
 /**

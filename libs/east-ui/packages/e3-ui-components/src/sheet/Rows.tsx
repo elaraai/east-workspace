@@ -40,7 +40,7 @@ import { none } from "@elaraai/east";
 import {
     getSomeorUndefined, optimiseMessages, useDragEventChip, useDropCell, type CellCoord, type DragHandle, type DragPayload, type DropCellOptions,
 } from "@elaraai/east-ui-components";
-import { EastErrorBoundary, FrameMenuLayer, UnloadedRun, loadingLineText, type PlaceholderKind, type RunCell, type SlotStyles } from "@elaraai/east-ui-components/internal";
+import { EastErrorBoundary, FrameMenuLayer, UnloadedRun, loadingLineText, useSlotClass, type PlaceholderKind, type RunCell, type SlotStyles } from "@elaraai/east-ui-components/internal";
 import {
     BAND_MIN_PX, TITLE_KEY, cellIsBlank, cellText, driverKeyOf, resolveMember, unitOf,
     type LineGroup, type SheetBand, type SheetColumnIndex, type SheetColumnMeta, type SheetGroupIndex, type SheetKind, type SheetRegisterIndex, type SheetWindowFailure,
@@ -135,16 +135,17 @@ function Rail({ styles, membership, picked, mixed, label, selectable, onPick }: 
     selectable: boolean;
     onPick: (event: MouseEvent) => void;
 }) {
-    return <Box css={styles.rail} data-slot="rail">
-        {membership !== undefined && <Box css={styles.connector} data-slot="connector"
+    const classOf = useSlotClass();
+    return <div className={classOf(styles.rail)} data-slot="rail">
+        {membership !== undefined && <div className={classOf(styles.connector)} data-slot="connector"
             data-above={membership.above ? "" : undefined} data-below={membership.below ? "" : undefined} aria-hidden="true" />}
-        {selectable && <chakra.button type="button" css={styles.checkbox} data-slot="checkbox" tabIndex={-1}
+        {selectable && <button type="button" className={classOf(styles.checkbox)} data-slot="checkbox" tabIndex={-1}
             aria-label={label} title={label} aria-pressed={picked} data-mixed={mixed && !picked ? "" : undefined}
             onMouseDown={(event) => { event.stopPropagation(); event.preventDefault(); }}
             onClick={(event) => { event.stopPropagation(); onPick(event); }}>
             {picked ? <FontAwesomeIcon icon={faCheck} /> : mixed ? <FontAwesomeIcon icon={faMinus} /> : null}
-        </chakra.button>}
-    </Box>;
+        </button>}
+    </div>;
 }
 
 /**
@@ -195,13 +196,14 @@ function useRowDrop(self: RefObject<HTMLDivElement | null>, drop: SheetRowDrop |
  * never picks the row.
  */
 function Grip({ styles, grip, what }: { styles: Styles; grip: DragHandle; what: string }) {
+    const classOf = useSlotClass();
     const { m } = useSheetWords();
     return (
-        <Box as="span" css={styles.rowGrip} data-slot="rowGrip" data-drag-grip="" {...grip} tabIndex={-1}
+        <span className={classOf(styles.rowGrip)} data-slot="rowGrip" data-drag-grip="" {...grip} tabIndex={-1}
             aria-label={m.dropGrip({ what })} title={m.dropGripTitle()}
             onMouseDown={(event: MouseEvent) => { event.preventDefault(); event.stopPropagation(); }}>
             <FontAwesomeIcon icon={faGripVertical} />
-        </Box>
+        </span>
     );
 }
 
@@ -403,6 +405,8 @@ export interface SheetRowProps {
 export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
     const { styles, columns, registers, driverColumn, gridTemplate, rowPx, r, number, row, group, linkCtx, selC, range, picked, hit, editor, fills, nextTargetC, hoverC, first, seam, subRowCount } = props;
     sheetRowRenderProbe?.(r, props.sticky === true);
+    const classOf = useSlotClass();
+    const cellClass = classOf(styles.cell);
     const subRowsOpen = props.subRowsOpen === true;
     // The row's words, its counts in the app's locale (#850, #861).
     const words = useSheetWords();
@@ -431,9 +435,9 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
     // What a run of the optimiser left on the row's cells (#1409, R25), while the row is still the run's draft.
     const marks = props.draft?.pending === true ? props.marks : undefined;
     return (
-        <Box
+        <div
             ref={rowRef}
-            css={styles.row}
+            className={classOf(styles.row)}
             style={{ gridTemplateColumns: gridTemplate, minHeight: `${rowPx}px` }}
             data-slot={props.sticky === true ? "stickyLine" : "row"}
             data-insert-preview={props.insertPreview}
@@ -458,8 +462,8 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
             role="row"
             aria-rowindex={props.ariaRowIndex}
         >
-            <Box
-                css={styles.gutter}
+            <div
+                className={classOf(styles.gutter)}
                 data-slot="gutter"
                 role="rowheader"
                 aria-colindex={1}
@@ -473,22 +477,22 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
                 <Rail styles={styles} membership={rowBlank ? undefined : props.membership} picked={picked} mixed={false} selectable={!rowBlank}
                     label={m.selectRow({ number: String(number), group: groupName })}
                     onPick={(event) => props.onRowPick(r, event)} />
-                <Box as="span" css={styles.gutterNumber} data-slot="gutterNumber" data-hit={hit ? "" : undefined} data-blank={rowBlank ? "" : undefined}
+                <span className={classOf(styles.gutterNumber)} data-slot="gutterNumber" data-hit={hit ? "" : undefined} data-blank={rowBlank ? "" : undefined}
                     data-chevron={subRowCount !== undefined ? "" : undefined}>
                     {/* A line with sub rows: the chevron before its number shows or hides them (⌥ every line of the group); open, the tree's stem starts just under it. The number keeps clear of it. */}
                     {subRowCount !== undefined && (
-                        <chakra.button type="button" css={styles.subRowChevron} data-slot="subRowChevron" data-open={subRowsOpen ? "" : undefined} tabIndex={-1}
+                        <button type="button" className={classOf(styles.subRowChevron)} data-slot="subRowChevron" data-open={subRowsOpen ? "" : undefined} tabIndex={-1}
                             aria-expanded={subRowsOpen}
                             aria-label={m.subRows({ open: subRowsOpen, n: subRowCount, count: words.number(subRowCount), line: String(number) })}
                             title={m.subRowsTitle({ open: subRowsOpen, n: subRowCount, count: words.number(subRowCount), noun: props.noun?.singular ?? m.groupNoun() })}
                             onMouseDown={(event) => { event.preventDefault(); event.stopPropagation(); props.onSubRows?.(r, event.altKey); }}
                             onClick={(event) => { if (event.detail === 0) props.onSubRows?.(r, event.altKey); }}>
                             <Chevron />
-                        </chakra.button>
+                        </button>
                     )}
-                    {subRowsOpen && <Box as="span" css={styles.subRowStem} data-slot="subRowStem" aria-hidden="true" />}
+                    {subRowsOpen && <span className={classOf(styles.subRowStem)} data-slot="subRowStem" aria-hidden="true" />}
                     {number}
-                </Box>
+                </span>
                 {props.foldedGutter === true ? (
                     <RowActions styles={styles} r={r} grip={grip} what={what} inserts={rowBlank ? undefined : props.inserts}
                         decisions={[
@@ -496,12 +500,11 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
                             ...(props.draft?.discardable ? [{ value: "discard", label: m.discardRow(), run: discard }] : []),
                         ]} />
                 ) : (
-                    <Box css={styles.gutterAction} data-slot="fillSlot">
+                    <div className={classOf(styles.gutterAction)} data-slot="fillSlot">
                         {grip !== undefined && <Grip styles={styles} grip={grip} what={what} />}
                         {hasFills && (
-                            <Box
-                                as="span"
-                                css={styles.gutterButton}
+                            <span
+                                className={classOf(styles.gutterButton)}
                                 data-slot="fillRow"
                                 data-kind="apply"
                                 role="button"
@@ -510,17 +513,17 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
                                 onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); props.onFillRow(); }}
                             >
                                 <FontAwesomeIcon icon={faArrowRight} />
-                            </Box>
+                            </span>
                         )}
-                        {props.draft?.discardable && <chakra.button
-                            type="button" css={styles.gutterButton} tabIndex={-1}
+                        {props.draft?.discardable && <button
+                            type="button" className={classOf(styles.gutterButton)} tabIndex={-1}
                             data-slot="discardDraft" data-kind="discard" aria-label={m.discardRow()} title={m.discardRow()}
                             onMouseDown={(event) => { event.preventDefault(); event.stopPropagation(); }}
                             onClick={(event) => { event.stopPropagation(); discard(); }}
-                        ><FontAwesomeIcon icon={faXmark} /></chakra.button>}
-                    </Box>
+                        ><FontAwesomeIcon icon={faXmark} /></button>}
+                    </div>
                 )}
-            </Box>
+            </div>
             {columns.list.map((meta, c) => {
                 const cell: SheetCellValue | undefined = row?.cells.get(meta.key);
                 const issue = cell?.type === "Invalid" ? m.issueInvalid({ value: cell.value }) : props.draft?.issues.get(meta.key);
@@ -545,9 +548,9 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
                 const action = meta.kind === "action" && props.actions !== undefined && row !== undefined ? actionColumnOf(meta) : undefined;
                 const summaryCell = action !== undefined ? row?.cells.get(action.summary) : undefined;
                 return (
-                    <Box
+                    <div
                         key={meta.key}
-                        css={styles.cell}
+                        className={cellClass}
                         data-slot="cell"
                         data-key={meta.key}
                         data-kind={meta.kind}
@@ -574,11 +577,11 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
                         onDoubleClick={() => props.onCellDouble(r, c)}
                         onMouseEnter={() => props.onCellEnter(r, c)}
                     >
-                        {issue !== undefined && <Box as="span" css={styles.cellIssue} id={issueId}>{issue}</Box>}
-                        {inRange && <Box css={styles.rangeWash} data-slot="rangeWash" />}
-                        {fill !== undefined && <Box css={styles.hatch} data-slot="hatch" aria-hidden="true" />}
+                        {issue !== undefined && <span className={classOf(styles.cellIssue)} id={issueId}>{issue}</span>}
+                        {inRange && <div className={classOf(styles.rangeWash)} data-slot="rangeWash" />}
+                        {fill !== undefined && <div className={classOf(styles.hatch)} data-slot="hatch" aria-hidden="true" />}
                         {action !== undefined && props.actions !== undefined ? (
-                            <ActionCellSlot host={props.actions} r={r} columnKey={meta.key} column={action} cell={cell}
+                            <ActionCellSlot host={props.actions} r={r} columnKey={meta.key} column={action} row={group?.row ?? row} cell={cell}
                                 summary={summaryCell?.type === "String" ? summaryCell.value : ""} selected={selC === c} />
                         ) : <SheetCellContent
                             styles={styles}
@@ -592,11 +595,10 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
                             when={when}
                             marked={op !== undefined}
                         />}
-                        {isTarget && <Box css={styles.nextTarget} data-slot="nextTarget" aria-hidden="true" />}
+                        {isTarget && <div className={classOf(styles.nextTarget)} data-slot="nextTarget" aria-hidden="true" />}
                         {fill !== undefined && hoverC === c && (
-                            <Box
-                                as="span"
-                                css={styles.takeButton}
+                            <span
+                                className={classOf(styles.takeButton)}
                                 data-slot="take"
                                 role="button"
                                 aria-label={m.take({ header: meta.header })}
@@ -604,15 +606,15 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
                                 onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); props.onTake(meta.key); }}
                             >
                                 <FontAwesomeIcon icon={faCheck} />
-                            </Box>
+                            </span>
                         )}
-                        {selected && <Box css={styles.ring} data-slot="ring" />}
+                        {selected && <div className={classOf(styles.ring)} data-slot="ring" />}
                         {editing && editor.node}
-                    </Box>
+                    </div>
                 );
             })}
             {props.layer}
-        </Box>
+        </div>
     );
 });
 
@@ -683,14 +685,15 @@ export interface SheetSubRowProps {
  * outside the row space: the ring never lands on it.
  */
 export const SheetSubRow = memo(function SheetSubRow({ styles, subRowPx, subRow, parent, index, count, gutterPx, viewPx, membership, entering, ariaRowIndex, colCount, layer, aboveProposal }: SheetSubRowProps) {
+    const classOf = useSlotClass();
     const last = index === count - 1;
     const detail = subRow.chips.length > 0 || subRow.facets.length > 0;
     const self = useRef<HTMLDivElement | null>(null);
     useArrival(self, entering);
     return (
-        <Box
+        <div
             ref={self}
-            css={styles.subRow}
+            className={classOf(styles.subRow)}
             style={{ minHeight: `${subRowPx}px` }}
             data-slot="subRow"
             data-sub-row=""
@@ -700,31 +703,31 @@ export const SheetSubRow = memo(function SheetSubRow({ styles, subRowPx, subRow,
             role="row"
             aria-rowindex={ariaRowIndex}
         >
-            <Box css={styles.subRowGutter} data-slot="gutter" role="rowheader" aria-colindex={1} style={{ width: `${gutterPx}px` }}>
+            <div className={classOf(styles.subRowGutter)} data-slot="gutter" role="rowheader" aria-colindex={1} style={{ width: `${gutterPx}px` }}>
                 <Rail styles={styles} membership={membership} picked={false} mixed={false} selectable={false} label="" onPick={() => {}} />
-                <Box as="span" css={styles.subRowIndex} data-slot="subRowIndex">{`${parent}.${index + 1}`}</Box>
-            </Box>
-            <Box css={styles.subRowWell} data-slot="subRowWell" role="gridcell" aria-colindex={2} aria-colspan={Math.max(1, colCount)}>
-                <Box css={styles.subRowContent} data-slot="subRowContent"
+                <span className={classOf(styles.subRowIndex)} data-slot="subRowIndex">{`${parent}.${index + 1}`}</span>
+            </div>
+            <div className={classOf(styles.subRowWell)} data-slot="subRowWell" role="gridcell" aria-colindex={2} aria-colspan={Math.max(1, colCount)}>
+                <div className={classOf(styles.subRowContent)} data-slot="subRowContent"
                     style={{ left: `${gutterPx}px`, ...(viewPx !== undefined ? { maxWidth: `${Math.max(0, viewPx - gutterPx)}px` } : {}) }}>
-                    <Box css={styles.subRowLead} data-slot="subRowLead">
-                        {subRow.code !== "" && <Box as="span" css={styles.subRowCode} data-slot="subRowCode">{subRow.code}</Box>}
-                        <Box as="span" css={styles.subRowName} data-slot="subRowName">{subRow.name}</Box>
-                    </Box>
-                    {detail && <Box css={styles.subRowDetail} data-slot="subRowDetail">
-                        {subRow.chips.map((c, i) => <Box key={`c${i}`} as="span" css={styles.subRowChip} data-slot="subRowChip">{c}</Box>)}
+                    <div className={classOf(styles.subRowLead)} data-slot="subRowLead">
+                        {subRow.code !== "" && <span className={classOf(styles.subRowCode)} data-slot="subRowCode">{subRow.code}</span>}
+                        <span className={classOf(styles.subRowName)} data-slot="subRowName">{subRow.name}</span>
+                    </div>
+                    {detail && <div className={classOf(styles.subRowDetail)} data-slot="subRowDetail">
+                        {subRow.chips.map((c, i) => <span key={`c${i}`} className={classOf(styles.subRowChip)} data-slot="subRowChip">{c}</span>)}
                         {subRow.facets.map((f, i) => (
-                            <Box key={`f${i}`} as="span" css={styles.subRowFacet} data-slot="subRowFacet">
-                                <Box as="span" css={styles.subRowFacetLabel} data-slot="subRowFacetLabel">{f.label}</Box>
-                                <Box as="span" css={styles.subRowFacetValue} data-slot="subRowFacetValue">{f.value}</Box>
-                            </Box>
+                            <span key={`f${i}`} className={classOf(styles.subRowFacet)} data-slot="subRowFacet">
+                                <span className={classOf(styles.subRowFacetLabel)} data-slot="subRowFacetLabel">{f.label}</span>
+                                <span className={classOf(styles.subRowFacetValue)} data-slot="subRowFacetValue">{f.value}</span>
+                            </span>
                         ))}
-                    </Box>}
-                    {subRow.id !== "" && <Box as="span" css={styles.subRowId} data-slot="subRowId">{subRow.id}</Box>}
-                </Box>
-            </Box>
+                    </div>}
+                    {subRow.id !== "" && <span className={classOf(styles.subRowId)} data-slot="subRowId">{subRow.id}</span>}
+                </div>
+            </div>
             {layer}
-        </Box>
+        </div>
     );
 });
 
@@ -1123,6 +1126,8 @@ export interface SheetGroupRowProps {
 export const SheetGroupRow = memo(function SheetGroupRow(props: SheetGroupRowProps) {
     const { styles, columns, registers, gridTemplate, bandPx, r, row, group, folded, count, first, sticky, selC, range, picked, editor, seam } = props;
     sheetRowRenderProbe?.(r, sticky === true);
+    const classOf = useSlotClass();
+    const groupCellClass = classOf(styles.groupCell);
     const titleCell = row.cells.get(TITLE_KEY);
     const title = titleCell !== undefined && titleCell.type === "String" ? titleCell.value : "";
     const sub = getSomeorUndefined(row.band)?.sub ?? "";
@@ -1148,9 +1153,9 @@ export const SheetGroupRow = memo(function SheetGroupRow(props: SheetGroupRowPro
     const titleOp = titleMeta === undefined ? undefined : marks?.cells.get(TITLE_KEY);
     const titleProvenance = titleOp === undefined || marks === undefined || titleMeta === undefined ? undefined : cellProvenance(titleOp, marks.previous.get(TITLE_KEY), titleMeta, marks.run, words);
     return (
-        <Box
+        <div
             ref={bandRef}
-            css={styles.groupRow}
+            className={classOf(styles.groupRow)}
             style={{ gridTemplateColumns: gridTemplate, minHeight: `${bandPx}px` }}
             data-slot={sticky === true ? "stickyBand" : "row"}
             data-band-row=""
@@ -1172,7 +1177,7 @@ export const SheetGroupRow = memo(function SheetGroupRow(props: SheetGroupRowPro
             aria-rowindex={props.ariaRowIndex}
             aria-expanded={!folded}
         >
-            <Box css={styles.gutter} data-slot="gutter" role="rowheader" aria-colindex={1}
+            <div className={classOf(styles.gutter)} data-slot="gutter" role="rowheader" aria-colindex={1}
                 aria-label={m.groupName({ noun: word, number: String(props.number), n: count, count: words.number(count) })}
                 onMouseDown={(e) => props.onRowPick(r, e)} title={m.groupTitle({ noun: word })}>
                 {seam !== undefined && props.onSeamEnter !== undefined && props.onSeamLeave !== undefined && (
@@ -1180,34 +1185,34 @@ export const SheetGroupRow = memo(function SheetGroupRow(props: SheetGroupRowPro
                 )}
                 <Rail styles={styles} membership={props.membership} picked={picked} mixed={props.mixed === true} selectable
                     label={m.groupSelect({ noun: word, title })} onPick={(event) => props.onRowPick(r, event)} />
-                <Box as="span" css={styles.gutterNumber} data-slot="gutterNumber">{props.number}</Box>
+                <span className={classOf(styles.gutterNumber)} data-slot="gutterNumber">{props.number}</span>
                 {props.foldedGutter === true ? (
                     <RowActions styles={styles} r={r} grip={grip} what={what} inserts={props.inserts}
                         decisions={props.draft?.discardable ? [{ value: "discard", label: m.groupDiscard({ noun: word }), run: () => props.onDiscard?.(row.id) }] : NO_ACTIONS} />
                 ) : (
-                    <Box css={styles.gutterAction} data-slot="fillSlot">
+                    <div className={classOf(styles.gutterAction)} data-slot="fillSlot">
                         {grip !== undefined && <Grip styles={styles} grip={grip} what={what} />}
-                        {props.draft?.discardable && <chakra.button
-                            type="button" css={styles.gutterButton} tabIndex={-1}
+                        {props.draft?.discardable && <button
+                            type="button" className={classOf(styles.gutterButton)} tabIndex={-1}
                             data-slot="discardDraft" data-kind="discard" aria-label={m.groupDiscard({ noun: word })} title={m.groupDiscard({ noun: word })}
                             onMouseDown={(event) => { event.preventDefault(); event.stopPropagation(); }}
                             onClick={(event) => { event.stopPropagation(); props.onDiscard?.(row.id); }}
-                        ><FontAwesomeIcon icon={faXmark} /></chakra.button>}
-                    </Box>
+                        ><FontAwesomeIcon icon={faXmark} /></button>}
+                    </div>
                 )}
-            </Box>
-            <Box css={styles.groupSummary} data-slot="groupSummary" role="none"
+            </div>
+            <div className={classOf(styles.groupSummary)} data-slot="groupSummary" role="none"
                 style={{ gridColumn: `span ${Math.max(1, columns.list.length)}` }}>
                 {/* The row's `aria-expanded` says whether it is open, and Space folds it: the chevron is the pointer's. */}
-                <chakra.button type="button" css={styles.groupChevron} data-slot="fold" tabIndex={-1} aria-hidden="true"
+                <button type="button" className={classOf(styles.groupChevron)} data-slot="fold" tabIndex={-1} aria-hidden="true"
                     aria-label={m.groupFold({ folded, noun: word })} aria-expanded={!folded}
                     title={m.groupFoldTitle({ folded })}
                     onMouseDown={(event) => { event.preventDefault(); event.stopPropagation(); props.onFold(r, event.altKey); }}
                     onClick={(event) => { if (event.detail === 0) props.onFold(r, event.altKey); }}>
                     <Chevron />
-                </chakra.button>
-                <Box
-                    css={styles.groupTitle}
+                </button>
+                <div
+                    className={classOf(styles.groupTitle)}
                     data-slot="cell"
                     data-key={TITLE_KEY}
                     data-kind="text"
@@ -1225,13 +1230,13 @@ export const SheetGroupRow = memo(function SheetGroupRow(props: SheetGroupRowPro
                     onDoubleClick={() => props.onCellDouble(r, 0)}
                     onMouseEnter={() => props.onCellEnter(r, 0)}
                 >
-                    {range !== undefined && range.c0 < span && <Box css={styles.rangeWash} data-slot="rangeWash" />}
-                    <Box as="span" css={styles.groupTitleText} data-slot="groupTitle" data-op-value={titleOp !== undefined ? "" : undefined}>{title === "" && titleMeta !== undefined ? m.untitled() : title}</Box>
-                    {titleSelected && <Box css={styles.ring} data-slot="ring" />}
+                    {range !== undefined && range.c0 < span && <div className={classOf(styles.rangeWash)} data-slot="rangeWash" />}
+                    <span className={classOf(styles.groupTitleText)} data-slot="groupTitle" data-op-value={titleOp !== undefined ? "" : undefined}>{title === "" && titleMeta !== undefined ? m.untitled() : title}</span>
+                    {titleSelected && <div className={classOf(styles.ring)} data-slot="ring" />}
                     {titleEditing && editor.node}
-                </Box>
-                {sub !== "" && <Box as="span" css={styles.groupSub} data-slot="groupSub" id={subId} aria-hidden="true">{sub}</Box>}
-                <Box as="span" css={styles.groupCount} data-slot="groupCount" aria-hidden="true">{words.number(count)}</Box>
+                </div>
+                {sub !== "" && <span className={classOf(styles.groupSub)} data-slot="groupSub" id={subId} aria-hidden="true">{sub}</span>}
+                <span className={classOf(styles.groupCount)} data-slot="groupCount" aria-hidden="true">{words.number(count)}</span>
                 {columns.list.map((colMeta, c) => {
                     if (c < span) return null;
                     const meta = group.cells.get(colMeta.key);
@@ -1248,9 +1253,9 @@ export const SheetGroupRow = memo(function SheetGroupRow(props: SheetGroupRowPro
                     const cellTitle = m.bandCellTitle({ header: colMeta.header, value: member !== undefined && member.label !== "" ? member.label : cellText(cell, meta, words) });
                     const bandTitle = bound === undefined ? cellTitle : `${cellTitle} · ${bound}`;
                     return (
-                        <Box
+                        <div
                             key={colMeta.key}
-                            css={styles.groupCell}
+                            className={groupCellClass}
                             data-slot="cell"
                             data-key={colMeta.key}
                             data-kind={meta?.kind}
@@ -1270,16 +1275,16 @@ export const SheetGroupRow = memo(function SheetGroupRow(props: SheetGroupRowPro
                             onMouseEnter={() => props.onCellEnter(r, c)}
                             title={provenance === undefined ? bandTitle : `${provenance} · ${bandTitle}`}
                         >
-                            {inRange && <Box css={styles.rangeWash} data-slot="rangeWash" />}
+                            {inRange && <div className={classOf(styles.rangeWash)} data-slot="rangeWash" />}
                             <SheetCellContent styles={styles} meta={meta} cell={cell} rowBlank={false} unit={unitOf(meta, undefined)} member={member} ghost={undefined} link={undefined} marked={op !== undefined} />
-                            {selected && <Box css={styles.ring} data-slot="ring" />}
+                            {selected && <div className={classOf(styles.ring)} data-slot="ring" />}
                             {editing && editor.node}
-                        </Box>
+                        </div>
                     );
                 })}
-            </Box>
+            </div>
             {props.layer}
-        </Box>
+        </div>
     );
 });
 
