@@ -26,6 +26,7 @@
  *   Matrix   -> JSON array of arrays
  */
 
+#include "east/checked.h"
 #include "east/compat.h" /* EAST_PRINTF_FMT */
 #include "east/serialization.h"
 #include "east/types.h"
@@ -34,6 +35,7 @@
 #include <ctype.h>
 #include <stdarg.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,38 +44,69 @@
 /*  String builder helper                                              */
 /* ================================================================== */
 
+/* Text built a piece at a time. A growth that cannot be had fails the
+ * builder: from then on nothing is written, and strbuf_finish hands back
+ * NULL rather than text with a piece missing. A failed builder holds no room
+ * (cap and len 0), so every append finds none and writes nothing. */
 typedef struct {
     char *data;
     size_t len;
     size_t cap;
+    bool failed;
 } StrBuf;
 
 static StrBuf strbuf_new(size_t initial_cap)
 {
-    StrBuf sb;
-    sb.cap = (initial_cap > 0) ? initial_cap : 256;
-    sb.data = malloc(sb.cap);
-    sb.len = 0;
-    if (sb.data) sb.data[0] = '\0';
+    StrBuf sb = {NULL, 0, 0, false};
+    size_t want = initial_cap > 0 ? initial_cap : 256;
+    sb.data = malloc(want);
+    if (!sb.data) {
+        sb.failed = true;
+        return sb;
+    }
+    sb.cap = want;
+    sb.data[0] = '\0';
     return sb;
 }
 
-static void strbuf_ensure(StrBuf *sb, size_t needed)
+static void strbuf_fail(StrBuf *sb)
 {
-    size_t required = sb->len + needed + 1; /* +1 for null terminator */
-    if (required <= sb->cap) return;
-    size_t new_cap = sb->cap * 2;
-    if (new_cap < required) new_cap = required;
-    char *nd = realloc(sb->data, new_cap);
-    if (!nd) return;
-    sb->data = nd;
-    sb->cap = new_cap;
+    sb->failed = true;
+    sb->len = 0;
+    sb->cap = 0;
+}
+
+/* Room for `needed` more bytes and the terminator, growing through east_grow;
+ * false, the builder failed, when it cannot be had. */
+static bool strbuf_grow(StrBuf *sb, size_t needed)
+{
+    size_t required;
+    if (sb->failed || !east_size_add(sb->len, needed, &required) ||
+        !east_size_add(required, 1, &required)) {
+        strbuf_fail(sb);
+        return false;
+    }
+    void *grown = sb->data;
+    size_t cap = sb->cap;
+    if (!east_grow(&grown, &cap, required, 1)) {
+        strbuf_fail(sb);
+        return false;
+    }
+    sb->data = grown;
+    sb->cap = cap;
+    return true;
+}
+
+/* Whether `needed` more bytes fit with the terminator. len < cap whenever cap
+ * is not 0, and both are 0 once failed, so the subtraction never wraps. */
+static inline bool strbuf_room(StrBuf *sb, size_t needed)
+{
+    return needed < sb->cap - sb->len || strbuf_grow(sb, needed);
 }
 
 static void strbuf_append(StrBuf *sb, const char *str, size_t len)
 {
-    if (len == 0) return;
-    strbuf_ensure(sb, len);
+    if (len == 0 || !strbuf_room(sb, len)) return;
     memcpy(sb->data + sb->len, str, len);
     sb->len += len;
     sb->data[sb->len] = '\0';
@@ -86,14 +119,21 @@ static void strbuf_append_str(StrBuf *sb, const char *str)
 
 static void strbuf_append_char(StrBuf *sb, char c)
 {
-    strbuf_ensure(sb, 1);
+    if (!strbuf_room(sb, 1)) return;
     sb->data[sb->len++] = c;
     sb->data[sb->len] = '\0';
 }
 
+/* The text built, which the caller owns — or NULL, the buffer freed, when the
+ * builder failed. */
 static char *strbuf_finish(StrBuf *sb)
 {
-    return sb->data; /* caller owns the memory */
+    if (sb->failed) {
+        free(sb->data);
+        sb->data = NULL;
+        return NULL;
+    }
+    return sb->data;
 }
 
 /* ================================================================== */
@@ -1013,8 +1053,9 @@ static char *jref_path_key(JRefCtx *ctx)
 static void jref_register(JRefCtx *ctx, EastValue *val)
 {
     char *key = jref_path_key(ctx);
+    if (!key) return;
     east_value_retain(val);
-    hashmap_set(ctx->cache, key, val);
+    if (!hashmap_set(ctx->cache, key, val)) east_value_release(val);
     free(key);
 }
 
@@ -3160,33 +3201,29 @@ static void *jr_fail(EastJsonReader *r, char **error_out, const char *fmt, ...)
     if (!error_out) return NULL;
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(NULL, 0, fmt, ap);
+    char *body = east_vstrfmt(fmt, ap);
     va_end(ap);
-    if (n < 0) {
-        *error_out = NULL;
-        return NULL;
-    }
-    char *body = malloc((size_t)n + 1);
     if (!body) {
         *error_out = NULL;
         return NULL;
     }
-    va_start(ap, fmt);
-    vsnprintf(body, (size_t)n + 1, fmt, ap);
-    va_end(ap);
 
     char *ptr = jr_pointer(r);
     if (ptr && ptr[0]) {
-        size_t total = strlen(ptr) + 2 + (size_t)n + 1;
-        char *msg = malloc(total);
-        if (msg) snprintf(msg, total, "%s: %s", ptr, body);
+        *error_out = east_strfmt("%s: %s", ptr, body);
         free(body);
-        *error_out = msg;
     } else {
         *error_out = body;
     }
     free(ptr);
     return NULL;
+}
+
+/* A part of a message that may be missing — a quote or description that
+ * memory could not be had for — as text a %s can take. */
+static const char *jr_text(const char *s)
+{
+    return s ? s : "";
 }
 
 /* ---- UTF-8 ---- */
@@ -3433,7 +3470,14 @@ static bool jr_scan_string(EastJsonReader *r, StrBuf *sb, char **error_out)
             return false;
         }
         p->pos++;
-        if (b == '"') return true;
+        if (b == '"') {
+            /* A string the buffer could not grow to hold is not read short. */
+            if (sb && sb->failed) {
+                jr_fail(r, error_out, "out of memory");
+                return false;
+            }
+            return true;
+        }
 
         if (p->pos >= p->len) {
             jr_fail(r, error_out, "unexpected end of document");
@@ -3517,7 +3561,7 @@ static char *jr_read_name(EastJsonReader *r, const char *what, size_t *len_out, 
     jp_skip_ws(&r->p);
     if (jp_peek(&r->p) != '"') {
         char *got = jr_describe(r);
-        jr_fail(r, error_out, "expected a %s name, got %s", what, got);
+        jr_fail(r, error_out, "expected a %s name, got %s", what, jr_text(got));
         free(got);
         return NULL;
     }
@@ -3536,7 +3580,7 @@ static bool jr_skip_name(EastJsonReader *r, char **error_out)
     jp_skip_ws(&r->p);
     if (jp_peek(&r->p) != '"') {
         char *got = jr_describe(r);
-        jr_fail(r, error_out, "expected a field name, got %s", got);
+        jr_fail(r, error_out, "expected a field name, got %s", jr_text(got));
         free(got);
         return false;
     }
@@ -3549,7 +3593,7 @@ static bool jr_expect_colon(EastJsonReader *r, const char *what, char **error_ou
     jp_skip_ws(&r->p);
     if (jp_peek(&r->p) != ':') {
         char *got = jr_describe(r);
-        jr_fail(r, error_out, "expected \":\" after a %s name, got %s", what, got);
+        jr_fail(r, error_out, "expected \":\" after a %s name, got %s", what, jr_text(got));
         free(got);
         return false;
     }
@@ -3577,7 +3621,7 @@ static bool jr_scan_number(EastJsonReader *r, char **text_out, char **error_out)
             p->pos++;
     } else {
         char *got = jr_describe(r);
-        jr_fail(r, error_out, "expected a number, got %s", got);
+        jr_fail(r, error_out, "expected a number, got %s", jr_text(got));
         free(got);
         return false;
     }
@@ -3681,7 +3725,7 @@ static bool jr_skip_value(EastJsonReader *r, char **error_out)
             }
         } else {
             char *got = jr_describe(r);
-            jr_fail(r, error_out, "unexpected character %s", got);
+            jr_fail(r, error_out, "unexpected character %s", jr_text(got));
             free(got);
             return false;
         }
@@ -3776,7 +3820,7 @@ static char *jr_read_string_value(EastJsonReader *r, size_t *len_out, char **err
 static void *jr_fail_expected(EastJsonReader *r, char **error_out, const char *expected)
 {
     char *got = jr_describe(r);
-    jr_fail(r, error_out, "expected %s, got %s", expected, got);
+    jr_fail(r, error_out, "expected %s, got %s", expected, jr_text(got));
     free(got);
     return NULL;
 }
@@ -3881,14 +3925,14 @@ static EastValue *jr_read_struct(EastJsonReader *r, EastType *type, char **error
             }
             if (idx == nf) {
                 char *q = jr_quote(fname, fname_len);
-                jr_fail(r, error_out, "unexpected field %s", q);
+                jr_fail(r, error_out, "unexpected field %s", jr_text(q));
                 free(q);
                 free(fname);
                 goto fail;
             }
             if (seen[idx]) {
                 char *q = jr_quote(fname, fname_len);
-                jr_fail(r, error_out, "duplicate field %s", q);
+                jr_fail(r, error_out, "duplicate field %s", jr_text(q));
                 free(q);
                 free(fname);
                 goto fail;
@@ -3919,7 +3963,7 @@ static EastValue *jr_read_struct(EastJsonReader *r, EastType *type, char **error
     for (size_t i = 0; i < nf; i++) {
         if (!seen[i]) {
             char *q = jr_quote(names[i], strlen(names[i]));
-            jr_fail(r, error_out, "missing field %s", q);
+            jr_fail(r, error_out, "missing field %s", jr_text(q));
             free(q);
             goto fail;
         }
@@ -3985,7 +4029,7 @@ static EastValue *jr_read_variant(EastJsonReader *r, EastType *type, char **erro
             }
             if (!known) {
                 char *q = jr_quote(tag, tag_len);
-                jr_fail(r, error_out, "unknown variant case %s", q);
+                jr_fail(r, error_out, "unknown variant case %s", jr_text(q));
                 free(q);
                 goto fail;
             }
@@ -4018,7 +4062,7 @@ static EastValue *jr_read_variant(EastJsonReader *r, EastType *type, char **erro
             have_value = true;
         } else {
             char *q = jr_quote(fname, fname_len);
-            jr_fail(r, error_out, "unexpected field %s in Variant", q);
+            jr_fail(r, error_out, "unexpected field %s in Variant", jr_text(q));
             free(q);
             free(fname);
             goto fail;
@@ -4108,7 +4152,7 @@ static bool jr_read_entry(EastJsonReader *r, size_t index, void *vctx, char **er
             have_val = true;
         } else {
             char *q = jr_quote(fname, fname_len);
-            jr_fail(r, error_out, "unexpected field %s in Dict entry", q);
+            jr_fail(r, error_out, "unexpected field %s in Dict entry", jr_text(q));
             free(q);
             free(fname);
             goto entry_fail;
@@ -4265,7 +4309,7 @@ static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_
         if (!s) break;
         if (!jr_integer_form(s, slen)) {
             char *q = jr_quote(s, slen);
-            jr_fail(r, error_out, "%s is not a 64-bit integer in East JSON's form", q);
+            jr_fail(r, error_out, "%s is not a 64-bit integer in East JSON's form", jr_text(q));
             free(q);
             free(s);
             break;
@@ -4293,7 +4337,7 @@ static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_
                 v = -0.0;
             else {
                 char *q = jr_quote(s, slen);
-                jr_fail(r, error_out, "%s is not one of the non-finite float spellings", q);
+                jr_fail(r, error_out, "%s is not one of the non-finite float spellings", jr_text(q));
                 free(q);
                 free(s);
                 break;
@@ -4347,7 +4391,7 @@ static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_
                         ? "%s is outside DateTime's range, 0001-01-01T00:00:00.000Z to "
                           "9999-12-31T23:59:59.999Z"
                         : "%s is not an RFC 3339 date-time",
-                    q);
+                    jr_text(q));
             free(q);
             free(s);
             break;
@@ -4368,7 +4412,7 @@ static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_
         if (!s) break;
         if (!jr_blob_form(s, slen)) {
             char *q = jr_quote(s, slen);
-            jr_fail(r, error_out, "%s is not East JSON's 0x-prefixed lowercase hex form", q);
+            jr_fail(r, error_out, "%s is not East JSON's 0x-prefixed lowercase hex form", jr_text(q));
             free(q);
             free(s);
             break;
@@ -4549,7 +4593,7 @@ static bool jr_enter_member(EastJsonReader *r, const char *key, char **error_out
     jp_skip_ws(&r->p);
     if (jp_peek(&r->p) == '}') {
         char *q = jr_quote(key, strlen(key));
-        jr_fail(r, error_out, "no member %s", q);
+        jr_fail(r, error_out, "no member %s", jr_text(q));
         free(q);
         return false;
     }
@@ -4573,7 +4617,7 @@ static bool jr_enter_member(EastJsonReader *r, const char *key, char **error_out
         char sep = r->p.input[r->p.pos++];
         if (sep == '}') {
             char *q = jr_quote(key, strlen(key));
-            jr_fail(r, error_out, "no member %s", q);
+            jr_fail(r, error_out, "no member %s", jr_text(q));
             free(q);
             return false;
         }
@@ -4596,7 +4640,7 @@ static bool jr_enter_index(EastJsonReader *r, const char *segment, char **error_
     }
     if (!well_formed) {
         char *q = jr_quote(segment, seg_len);
-        jr_fail(r, error_out, "expected an array index, got %s", q);
+        jr_fail(r, error_out, "expected an array index, got %s", jr_text(q));
         free(q);
         return false;
     }
@@ -4644,7 +4688,7 @@ EastJsonReader *east_json_reader_open(const char *data, size_t len, const char *
     const char *pt = pointer ? pointer : "";
     if (pt[0] != '\0' && pt[0] != '/') {
         char *q = jr_quote(pt, strlen(pt));
-        jr_fail(r, error_out, "a JSON Pointer must be empty or start with \"/\", got %s", q);
+        jr_fail(r, error_out, "a JSON Pointer must be empty or start with \"/\", got %s", jr_text(q));
         free(q);
         east_json_reader_free(r);
         return NULL;
@@ -4667,6 +4711,11 @@ EastJsonReader *east_json_reader_open(const char *data, size_t len, const char *
             }
         }
         char *segment = strbuf_finish(&seg);
+        if (!segment) {
+            jr_fail(r, error_out, "out of memory");
+            east_json_reader_free(r);
+            return NULL;
+        }
 
         char c = jp_peek(&r->p);
         bool ok;
@@ -4679,7 +4728,7 @@ EastJsonReader *east_json_reader_open(const char *data, size_t len, const char *
         } else {
             char *got = jr_describe(r);
             char *q = jr_quote(segment, strlen(segment));
-            jr_fail(r, error_out, "cannot descend into %s looking for %s", got, q);
+            jr_fail(r, error_out, "cannot descend into %s looking for %s", jr_text(got), jr_text(q));
             free(q);
             free(got);
             ok = false;
