@@ -27,6 +27,11 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # Setup Pages reads the site's settings, which takes read access to Pages
+    # beside the checkout's read of the repository.
+    permissions:
+      contents: read
+      pages: read
     env:
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
