@@ -4525,8 +4525,10 @@ static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_
         }
         JrTensor t = {.elem = type->data.element, .elem_size = esize};
         if (jr_each_element(r, jr_tensor_element, &t, error_out)) {
+            /* Copied as the vector holds it: its own length, which is t.len. */
             result = east_vector_new(type->data.element, t.len);
-            if (result && t.len > 0) memcpy(result->data.vector.data, t.data, t.len * esize);
+            if (result && result->data.vector.len > 0)
+                memcpy(result->data.vector.data, t.data, result->data.vector.len * esize);
         }
         free(t.data);
         break;
@@ -4546,9 +4548,11 @@ static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_
                 jr_fail(r, error_out, "Matrix row %zu has %zu columns, expected %zu", m.ragged_row,
                         m.ragged_cols, m.cols);
             } else {
+                /* Copied as the matrix holds it: rows times columns, which
+                 * is every element gathered once no row is ragged. */
                 result = east_matrix_new(type->data.element, m.rows, m.cols);
-                if (result && m.flat.len > 0)
-                    memcpy(result->data.matrix.data, m.flat.data, m.flat.len * esize);
+                size_t count = result ? result->data.matrix.rows * result->data.matrix.cols : 0;
+                if (count > 0) memcpy(result->data.matrix.data, m.flat.data, count * esize);
             }
         }
         free(m.flat.data);
@@ -4556,9 +4560,13 @@ static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_
     }
 
     case EAST_TYPE_RECURSIVE:
-        /* The wrapper is transparent, as it is for the whole-document decode. */
+        /* The wrapper is transparent, as it is for the whole-document decode:
+         * the value is read as the type its chain of wrappers stands for, at
+         * the wrapper's own depth. A chain that is not closed, or that comes
+         * back round to a wrapper on it, stands for no type (NULL), and is
+         * refused rather than followed for ever. */
         r->p.depth--;
-        return jr_read_value(r, type->data.recursive.node, error_out);
+        return jr_read_value(r, east_type_unwrap_recursive(type), error_out);
 
     case EAST_TYPE_NEVER:
         jr_fail(r, error_out, "Never has no values, so no document satisfies it");
@@ -4830,6 +4838,10 @@ EastValue *east_json_reader_next(EastJsonReader *r, EastType *type, char **error
         }
         EastValue *key = east_string_len(name, nlen);
         free(name);
+        if (!key) {
+            east_value_release(value);
+            return jr_fail(r, error_out, "out of memory");
+        }
         const char *names[2];
         EastValue *values[2];
         for (size_t i = 0; i < 2; i++) {

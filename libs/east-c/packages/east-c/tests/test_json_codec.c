@@ -916,6 +916,61 @@ static void test_encoder_depth(void)
     release_if(deep);
 }
 
+/* ------------------------------------------------------------------ */
+/*  A wrapper chain that closes on itself                              */
+/* ------------------------------------------------------------------ */
+
+/* Reads `doc` whole with the strict reader as `type`, expecting a refusal
+ * saying `message`. */
+static void expect_reader_refuses(const char *doc, EastType *type, const char *message,
+                                  const char *what)
+{
+    char *error = NULL;
+    EastJsonReader *r = east_json_reader_open(doc, strlen(doc), "", false, &error);
+    CHECK(r != NULL, "the reader opens %s (%s)", doc, error ? error : "");
+    free(error);
+    error = NULL;
+    EastValue *v = r ? east_json_reader_read(r, type, &error) : NULL;
+    CHECK(v == NULL && error && strcmp(error, message) == 0, "%s is refused (%s)", what,
+          error ? error : "no message");
+    release_if(v);
+    free(error);
+    east_json_reader_free(r);
+}
+
+static void test_self_wrapper(void)
+{
+    /* A wrapper whose node is itself, and two wrappers each the other's
+     * node — as a decoded type value can spell them — stand for no type. The
+     * strict reader, which gives a wrapper no depth of its own, once followed
+     * them until the stack ran out. */
+    EastType *self = east_recursive_type_new();
+    east_recursive_type_set(self, self);
+    EastType *a = east_recursive_type_new();
+    EastType *b = east_recursive_type_new();
+    east_recursive_type_set(a, b);
+    east_recursive_type_set(b, a);
+    expect_reader_refuses("[1]", self, "the value's type is unknown", "a wrapper of itself");
+    expect_reader_refuses("[1]", a, "the value's type is unknown", "two wrappers of each other");
+    /* An Option of one: its flat payload's walk ends on a wrapper. */
+    const char *cases[] = {"none", "some"};
+    EastType *case_types[] = {&east_null_type, self};
+    EastType *opt = east_variant_type(cases, case_types, 2);
+    expect_reader_refuses("[1]", opt, "the value's type is unknown", "an Option of one");
+    /* A Struct holding one, refused where it stands. */
+    const char *f_name[] = {"f"};
+    EastType *f_type[] = {self};
+    expect_reader_refuses("{\"f\":1}", east_struct_type(f_name, f_type, 1),
+                          "/f: the value's type is unknown", "a field of one");
+
+    /* The whole-document decoders count each wrapper a level, so they stop
+     * at the bound; and the encoder too. */
+    expect_refused("[1]", self, "maximum nesting depth exceeded, got [1]", "");
+    EastValue *one = east_integer(1);
+    expect_encoded(one, self, NULL, "a value as a wrapper of itself");
+    east_value_release(one);
+}
+
 int main(void)
 {
     test_found_inputs();
@@ -928,6 +983,7 @@ int main(void)
     test_encoder_kinds();
     test_encoder_references();
     test_encoder_depth();
+    test_self_wrapper();
     east_type_registry_clear();
     if (failures > 0) {
         fprintf(stderr, "%d failure(s)\n", failures);
