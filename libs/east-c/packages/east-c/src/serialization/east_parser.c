@@ -134,7 +134,7 @@ typedef struct {
     size_t cap;
 } TBuf;
 
-static void tb_init(TBuf *b, bool *failed)
+static inline void tb_init(TBuf *b, bool *failed)
 {
     b->data = *failed ? NULL : malloc(64);
     b->len = 0;
@@ -142,26 +142,26 @@ static void tb_init(TBuf *b, bool *failed)
     if (!b->data) *failed = true;
 }
 
-static bool tb_grow(TBuf *b, size_t need, bool *failed)
-{
-    void *grown = b->data;
-    if (*failed || !b->data || !east_grow(&grown, &b->cap, need, 1)) {
-        *failed = true;
-        return false;
-    }
-    b->data = grown;
-    return true;
-}
-
+/* Grown through locals, so the buffer's own address never leaves the
+ * tokenizer and what it holds stays in registers as each byte is put */
 static inline void tb_put(TBuf *b, char c, bool *failed)
 {
-    if (b->len + 1 >= b->cap && !tb_grow(b, b->len + 2, failed)) return;
+    if (b->len + 1 >= b->cap) {
+        void *grown = b->data;
+        size_t cap = b->cap;
+        if (*failed || !grown || !east_grow(&grown, &cap, b->len + 2, 1)) {
+            *failed = true;
+            return;
+        }
+        b->data = grown;
+        b->cap = cap;
+    }
     b->data[b->len++] = c;
 }
 
 /* The text read, terminated, for a token to own; NULL — the buffer freed —
  * when the tokenizer has failed. */
-static char *tb_take(TBuf *b, bool failed)
+static inline char *tb_take(TBuf *b, bool failed)
 {
     if (failed || !b->data) {
         free(b->data);
@@ -352,7 +352,7 @@ static TokenArr2 tokenize2(const char *text, size_t len)
 #define CUR2() (pos < len ? text[pos] : '\0')
 #define PEEK2(off) ((pos + (off)) < len ? text[pos + (off)] : '\0')
 
-    while (!result.failed) {
+    for (;;) {
         /* Skip whitespace and comments */
         while (pos < len) {
             char c = text[pos];
@@ -746,6 +746,9 @@ static TokenArr2 tokenize2(const char *text, size_t len)
             push_simple(&result, TOK_ERROR, sl, sc);
             ADV2();
         }
+        /* Out of memory, the tokens stop here (tested after the token, where
+         * it costs the loop nothing measurable) */
+        if (result.failed) break;
     }
 
 #undef ADV2
