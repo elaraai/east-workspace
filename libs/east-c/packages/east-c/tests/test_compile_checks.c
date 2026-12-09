@@ -21,7 +21,10 @@
  *   5. a paged for-loop whose later segment does not decode fails and lets
  *      go of the frame its last element was bound in (the slab's live count);
  *   6. a builtin that answers no value and posts no reason fails the call,
- *      rather than reading as a Null it never made.
+ *      rather than reading as a Null it never made;
+ *   7. the builtins east-c alone has, which the table cannot check, check the
+ *      number of arguments they are handed themselves, in the analyzer's
+ *      words; StringPrintError keeps a message past a NUL in it.
  *
  * Run under ASan/LSan (run_leak_check.sh's build-asan configuration).
  */
@@ -434,6 +437,57 @@ static void test_silent_builtin(void)
     builtin_registry_free(own);
 }
 
+static void test_east_c_only_counts(BuiltinRegistry *builtins)
+{
+    /* A Builtin node of another count compiles (no table row), and the call
+     * fails rather than reading an argument it was never handed. */
+    char *err = run_error(FN_X(BUILTIN("ArraySortDefault", "")), builtins);
+    CHECK(err && strcmp(err,
+                        "Builtin function 'ArraySortDefault' expects 1 arguments, but got 0") == 0,
+          "ArraySortDefault of no argument: %s", err ? err : "answered a value");
+    free(err);
+    err = run_error(FN_X(BUILTIN("StringPrintError", "")), builtins);
+    CHECK(err && strcmp(err,
+                        "Builtin function 'StringPrintError' expects 2 arguments, but got 0") == 0,
+          "StringPrintError of no argument: %s", err ? err : "answered a value");
+    free(err);
+    err = run_error(FN_X(BUILTIN("StringPrintError", VAR_X)), builtins);
+    CHECK(err && strcmp(err,
+                        "Builtin function 'StringPrintError' expects 2 arguments, but got 1") == 0,
+          "StringPrintError of one argument: %s", err ? err : "answered a value");
+    free(err);
+
+    /* Handed what they take, they answer. */
+    BuiltinImpl sort_default = builtin_registry_get(builtins, "ArraySortDefault", NULL, 0);
+    EastValue *arr = east_array_new(&east_integer_type);
+    for (int64_t i = 0; i < 3; i++) {
+        EastValue *v = east_integer((int64_t[]){3, 1, 2}[i]);
+        east_array_push(arr, v);
+        east_value_release(v);
+    }
+    EastValue *sorted = sort_default ? sort_default(&arr, 1) : NULL;
+    CHECK(sorted && east_array_len(sorted) == 3 && east_array_get(sorted, 0)->data.integer == 1 &&
+              east_array_get(sorted, 1)->data.integer == 2 &&
+              east_array_get(sorted, 2)->data.integer == 3,
+          "ArraySortDefault [3, 1, 2] is not [1, 2, 3]");
+    CHECK(east_array_get(arr, 0)->data.integer == 3, "ArraySortDefault changed its argument");
+    if (sorted) east_value_release(sorted);
+    east_value_release(arr);
+
+    BuiltinImpl print_error = builtin_registry_get(builtins, "StringPrintError", NULL, 0);
+    EastValue *msg = east_string_len("a\0b", 3);
+    EastValue *stack = east_array_new(&east_null_type);
+    EastValue *pargs[] = {msg, stack};
+    EastValue *text = print_error ? print_error(pargs, 2) : NULL;
+    CHECK(text && text->data.string.len == 10 &&
+              memcmp(text->data.string.data, "Error: a\0b", 10) == 0,
+          "StringPrintError cut the message at its NUL (%zu bytes)",
+          text ? text->data.string.len : 0);
+    if (text) east_value_release(text);
+    east_value_release(msg);
+    east_value_release(stack);
+}
+
 int main(void)
 {
     east_type_of_type_init();
@@ -446,6 +500,7 @@ int main(void)
     test_variant_case(builtins);
     test_paged_loop_failed_segment();
     test_silent_builtin();
+    test_east_c_only_counts(builtins);
 
     builtin_registry_free(builtins);
     east_type_registry_clear();

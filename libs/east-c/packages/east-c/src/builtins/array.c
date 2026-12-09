@@ -718,15 +718,19 @@ static int sort_default_compare_global(const void *a, const void *b)
 
 static EastValue *array_sort_default_impl(EastValue **args, size_t n)
 {
-    (void)n;
+    /* Not in TypeScript's table, so no compile checks what it is handed. */
+    if (!east_builtin_arg_count("ArraySortDefault", n, 1)) return NULL;
     EastValue *arr = args[0];
     size_t len = east_array_len(arr);
-    if (len == 0) return east_array_new(arr->data.array.elem_type);
 
-    size_t *indices = malloc(len * sizeof(size_t));
-    if (!indices) {
-        east_builtin_error("out of memory");
-        return NULL;
+    /* The result holds every element: its room and the permutation are had
+     * before anything is sorted, so no element can be lost on the way. */
+    EastValue *result = east_array_new_with_capacity(arr->data.array.elem_type, len);
+    size_t *indices = east_alloc_array(len, sizeof(size_t));
+    if (!result || !indices) {
+        east_value_release(result);
+        east_free(indices);
+        return out_of_memory();
     }
     for (size_t i = 0; i < len; i++)
         indices[i] = i;
@@ -735,11 +739,13 @@ static EastValue *array_sort_default_impl(EastValue **args, size_t n)
     qsort(indices, len, sizeof(size_t), sort_default_compare_global);
     g_sort_default_arr = NULL;
 
-    EastValue *result = east_array_new(arr->data.array.elem_type);
-    for (size_t i = 0; i < len; i++)
-        east_array_push(result, east_array_get(arr, indices[i]));
-
-    free(indices);
+    EastValue **items = result->data.array.items;
+    for (size_t i = 0; i < len; i++) {
+        items[i] = east_array_get(arr, indices[i]);
+        east_value_retain(items[i]);
+    }
+    result->data.array.len = len;
+    east_free(indices);
     return result;
 }
 
