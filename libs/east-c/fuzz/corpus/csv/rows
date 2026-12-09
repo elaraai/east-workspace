@@ -1,0 +1,5 @@
+.Array .Struct [(name="id", type=.Integer), (name="name", type=.String), (name="price", type=.Float), (name="active", type=.Boolean), (name="seen", type=.DateTime), (name="note", type=.Variant [(name="none", type=.Null), (name="some", type=.Integer)]), (name="nothing", type=.Null)]
+id,name,price,active,seen,note,nothing
+0,"row, ""0""",0,true,2024-01-02T03:04:05.678,0,
+1,"row, ""1""",1.25,false,2024-01-02T03:04:05.679,10,
+2,"row, ""2""",2.5,true,2024-01-02T03:04:05.680,20,

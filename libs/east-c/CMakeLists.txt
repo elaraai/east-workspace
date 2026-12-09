@@ -30,6 +30,18 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(-ffp-contract=off)
 endif()
 
+# The fuzz targets (fuzz/README.md): clang only, built with
+# -fsanitize=fuzzer,address,undefined over a library built for coverage. Every
+# target below, the vendored libraries' included, is then instrumented — ASan,
+# UBSan and libFuzzer's coverage — and east_c_harden leaves the hardening
+# flags to the sanitizers.
+option(EAST_BUILD_FUZZERS "Build the libFuzzer targets in fuzz/ (clang)" OFF)
+if(EAST_BUILD_FUZZERS)
+    add_compile_options(-fsanitize=address,undefined -fsanitize=fuzzer-no-link
+                        -fno-omit-frame-pointer -g)
+    add_link_options(-fsanitize=address,undefined)
+endif()
+
 # PCRE2 for JavaScript-compatible regex. Every third-party source builds from
 # its upstream release archive, checked in under packages/east-c/third_party/
 # or third_party/ and pinned by its SHA-256, so no build downloads anything.
@@ -177,3 +189,7 @@ foreach(_vendored btreec pcre2-8-static pcre2-posix-static)
         east_c_harden(${_vendored})
     endif()
 endforeach()
+
+if(EAST_BUILD_FUZZERS)
+    add_subdirectory(fuzz)
+endif()

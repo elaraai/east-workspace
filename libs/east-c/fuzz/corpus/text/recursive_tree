@@ -1,0 +1,2 @@
+.Recursive .wrapper (id=3108062196196228355, inner=.Struct [(name="value", type=.Integer), (name="children", type=.Array .Recursive .ref 3108062196196228355)])
+(value=1, children=[(value=2, children=[])])
