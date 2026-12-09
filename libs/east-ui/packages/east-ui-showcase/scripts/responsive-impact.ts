@@ -137,19 +137,14 @@ export function changedPaths(base: string, head = "HEAD", cwd = process.cwd()): 
     } catch { return null; }
 }
 
-/**
- * A job's share of the suite: ten minutes of its tests' recorded time. The jobs start together, so the longest job is
- * the suite's wall clock. Ten, since the whole suite's recorded time passed what {@link MAX_SHARDS} jobs of five
- * minutes hold (226 minutes, 9 Dec 2026): at five every job ran over nine all the same, and a change to one component,
- * whose own and shared checks are some 147 minutes, took as many jobs as the whole suite.
- */
-const SHARD_MS = 10 * 60_000;
+/** A job's share of the suite: five minutes of its tests' recorded time. The jobs start together, so the longest job is the suite's wall clock. */
+const SHARD_MS = 5 * 60_000;
 
 /** The most jobs the suite runs in. */
 export const MAX_SHARDS = 24;
 
 /**
- * As many jobs as hold the tests' recorded time ten minutes each, at most
+ * As many jobs as hold the tests' recorded time five minutes each, at most
  * {@link MAX_SHARDS}: a small focused selection takes one.
  */
 export function shardCount(tests: readonly string[], timings?: Readonly<Record<string, number>>): number {

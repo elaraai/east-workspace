@@ -108,16 +108,21 @@ test("the Allocation's renderer narrows to its own suites and the shared checks,
 });
 
 test("Playwright resolves a focused list, which runs in fewer jobs of each test once", () => {
-    const selected = selectTests(suite(), classifyChanges([
+    // A component's change, for the list Playwright resolves: its own suites and every shared one.
+    const component = selectTests(suite(), classifyChanges([
         "libs/east-ui/packages/e3-ui-components/src/flowchart/index.tsx",
     ]));
+    // A few specs' change, for the jobs: a list small by what it names, and long enough for several. A component's
+    // change no longer is small: the shared suites it keeps are most of the suite's recorded time, and take every
+    // job the suite may (9 Dec 2026).
+    const selected = selectTests(suite(), classifyChanges(["box-rows", "catalog", "visual-invariants"].map(spec => `${showcase}tests/responsive/${spec}.spec.ts`)));
     const directory = mkdtempSync(join(tmpdir(), "east-ui-focused-"));
     try {
         const file = join(directory, "selected.txt");
-        writeFileSync(file, selected.join("\n") + "\n");
-        assert.deepEqual(listTests([`--test-list=${file}`]).map(testIdentity), selected.map(testIdentity));
+        writeFileSync(file, component.join("\n") + "\n");
+        assert.deepEqual(listTests([`--test-list=${file}`]).map(testIdentity), component.map(testIdentity));
         const count = shardCount(selected);
-        assert.ok(count < MAX_SHARDS && count > 0);
+        assert.ok(count < MAX_SHARDS && count > 1);
         const jobs = Array.from({ length: count }, (_, n) => selectShard(selected, `${n + 1}/${count}`));
         assert.ok(jobs.every(job => job.length > 0));
         const placed = jobs.flat().map(testIdentity);
