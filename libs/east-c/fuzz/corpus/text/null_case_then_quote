@@ -1,0 +1,2 @@
+.Variant [(name="none", type=.Null), (name="some", type=.Float)]
+.none"

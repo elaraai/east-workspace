@@ -24,7 +24,12 @@
  *     brackets, a Ref's content a step `[]` down — and reads back to the one
  *     container, under a quoted name, a key holding `]` or a NUL, and round a
  *     Ref's cycle; one to nothing is refused with TypeScript's message
- *     (#1135).
+ *     (#1135);
+ *   - a failure names what it meets where TypeScript's does — the start of the
+ *     token there, a string, name or number that is itself in error among
+ *     them — while such a token's own error stays where it is found; and
+ *     naming the character a token starts at reads the text at its length,
+ *     never past its end.
  */
 #include <east/east.h>
 
@@ -646,6 +651,61 @@ static void test_string_errors(void)
                 "a bad escape before an unterminated one");
 }
 
+/* refuses_len(), the text read from a buffer holding it and nothing after:
+ * a read past its end is the leak checker's to find */
+static void refuses_exactly(const char *text, EastType *type, const char *why, const char *what)
+{
+    size_t len = strlen(text);
+    char *bytes = malloc(len ? len : 1);
+    CHECK(bytes != NULL, "%s: no memory for the text", what);
+    if (!bytes) return;
+    memcpy(bytes, text, len);
+    refuses_len(bytes, len, type, why, what);
+    free(bytes);
+}
+
+/* A failure stands where TypeScript's does: at the start of the token it
+ * meets, a string, name or number in error among them, whose own error is
+ * placed where it was found. Naming the character a token starts at once
+ * scanned the text on to a NUL, past the end of text read at its length. */
+static void test_where_failures_stand(void)
+{
+    const char *cases[2] = {"none", "some"};
+    EastType *case_types[2] = {&east_null_type, &east_float_type};
+    EastType *option = east_variant_type(cases, case_types, 2);
+    refuses_exactly(".none\"", option, "expected null, got '\"' at .none (line 1, col 6)",
+                    "a quote after a case of no value");
+    refuses_exactly(".none 1e", option, "expected null, got '1' at .none (line 1, col 7)",
+                    "an exponent of no digits after a case of no value");
+    refuses_exactly(".none `ab", option, "expected null, got '`' at .none (line 1, col 7)",
+                    "an unclosed name after a case of no value");
+    east_type_release(option);
+
+    refuses_exactly("5 \"abc", &east_integer_type,
+                    "unexpected input after parsed value (line 1, col 3)",
+                    "an unclosed string after a value");
+    refuses_exactly("5 1e", &east_integer_type,
+                    "unexpected input after parsed value (line 1, col 3)",
+                    "an exponent of no digits after a value");
+    EastType *ints = east_array_type(&east_integer_type);
+    refuses_exactly("[1 \"abc", ints, "expected ',' or ']' after array element (line 1, col 4)",
+                    "an unclosed string after an element");
+    east_type_release(ints);
+    const char *a[1] = {"a"};
+    EastType *one[1] = {&east_integer_type};
+    EastType *st = east_struct_type(a, one, 1);
+    refuses_exactly("(`ab", st, "missing required field 'a' (line 1, col 2)",
+                    "an unclosed field name");
+    east_type_release(st);
+
+    /* A string's own error stays where it is found */
+    refuses_exactly("\"ab\ncd", &east_string_type,
+                    "unterminated string (missing closing quote) (line 2, col 3)",
+                    "a string the text ends in");
+    refuses_exactly("\"a\\qb\"", &east_string_type,
+                    "unexpected escape sequence in string (line 1, col 4)", "a bad escape");
+}
+
 /* The printer finds a variant's case by its name in the type it prints as:
  * a value made as a narrower variant was once printed through the case at
  * its own index in the wider type. */
@@ -764,6 +824,7 @@ int main(void)
     test_names_whole();
     test_datetimes();
     test_string_errors();
+    test_where_failures_stand();
     test_variant_by_name();
     test_vector_floats();
     test_paged();

@@ -70,7 +70,10 @@ typedef struct {
     union {
         int64_t int_val;  /* TOK_INTEGER */
         double float_val; /* TOK_FLOAT */
+        size_t error_at;  /* TOK_ERROR with a message: the byte its error is found at */
     };
+    /* Where the token starts, as TypeScript names the input it meets there —
+     * an error's too, whose own message is placed at error_at */
     size_t line;
     size_t column;
 } Token2;
@@ -177,7 +180,7 @@ static inline char *tb_take(TBuf *b, bool failed)
  * stands for itself, as the TypeScript parser reads one. Read whole, it is a
  * token of `kind` at (start_line, start_col), holding the identifier; an
  * escape the grammar has no meaning for, or a missing closing backtick, is a
- * TOK_ERROR saying which, where it was found. */
+ * TOK_ERROR there saying which, its error at the byte it was found at. */
 static Token2 scan_quoted_identifier(const char *text, size_t len, size_t *pos, size_t *line,
                                      size_t *col, size_t start_line, size_t start_col,
                                      EastTokenType2 kind, bool *failed)
@@ -229,8 +232,9 @@ static Token2 scan_quoted_identifier(const char *text, size_t len, size_t *pos, 
         free(buf.data);
         t.type = TOK_ERROR;
         t.text = (char *)refusal;
-        t.line = *line;
-        t.column = *col;
+        t.error_at = *pos;
+        t.line = start_line;
+        t.column = start_col;
         return t;
     }
     t.type = kind;
@@ -374,7 +378,7 @@ static TokenArr2 tokenize2(const char *text, size_t len)
         }
 
         char c = CUR2();
-        size_t sl = line, sc = col;
+        size_t sl = line, sc = col, sp = pos;
 
         if (c == '[') {
             ADV2();
@@ -448,7 +452,7 @@ static TokenArr2 tokenize2(const char *text, size_t len)
             /* The first error is the string's, as TypeScript stops at it; the
              * scan goes on to the closing quote, taking nothing more */
             const char *err_msg = NULL;
-            size_t err_line = 0, err_col = 0;
+            size_t err_at = 0;
             bool terminated = false;
             while (pos < len && !result.failed) {
                 char cc = CUR2();
@@ -458,26 +462,25 @@ static TokenArr2 tokenize2(const char *text, size_t len)
                     break;
                 }
                 if (cc == '\\') {
-                    size_t esc_line = line, esc_col = col;
                     ADV2();
                     if (pos >= len) {
                         /* Unterminated at end */
                         if (!err_msg) {
                             err_msg = "unterminated string (missing closing quote)";
-                            err_line = line;
-                            err_col = col;
+                            err_at = pos;
                         }
                         break;
                     }
+                    size_t esc_at = pos;
                     char esc = CUR2();
                     ADV2();
                     if (esc == '\\' || esc == '"') {
                         if (!err_msg) tb_put(&buf, esc, &result.failed);
                     } else if (!err_msg) {
-                        /* An escape the grammar has no meaning for */
+                        /* An escape the grammar has no meaning for, at the
+                         * character after its backslash */
                         err_msg = "unexpected escape sequence in string";
-                        err_line = esc_line;
-                        err_col = esc_col + 1;
+                        err_at = esc_at;
                     }
                 } else {
                     if (!err_msg) tb_put(&buf, cc, &result.failed);
@@ -486,8 +489,7 @@ static TokenArr2 tokenize2(const char *text, size_t len)
             }
             if (!terminated && !err_msg) {
                 err_msg = "unterminated string (missing closing quote)";
-                err_line = line;
-                err_col = col;
+                err_at = pos;
             }
             if (err_msg) {
                 /* The string is refused where its error was found */
@@ -495,8 +497,9 @@ static TokenArr2 tokenize2(const char *text, size_t len)
                 Token2 te = {0};
                 te.type = TOK_ERROR;
                 te.text = (char *)err_msg;
-                te.line = err_line;
-                te.column = err_col;
+                te.error_at = err_at;
+                te.line = sl;
+                te.column = sc;
                 ta2_push(&result, te);
             } else {
                 Token2 t = {0};
@@ -669,7 +672,7 @@ static TokenArr2 tokenize2(const char *text, size_t len)
                         t.type = TOK_ERROR;
                         if (exp_error) {
                             t.text = (char *)"expected digits in float exponent";
-                            t.column = sc + exp_err_at;
+                            t.error_at = sp + exp_err_at;
                         }
                         /* !num_digits (e.g. a bare '-'): positional error at
                          * the token start; the typed parser formats it as
@@ -1041,8 +1044,9 @@ static void pe_step_name(ParseErr *err, const char *name)
 }
 
 /* Format "got" for a token into `out`: either 'c' for its first char, or
- * "end of input" */
-static void pe_got_token(const Token2 *tok, const char *input, char out[16])
+ * "end of input". `input` is the `len` bytes the tokens were read from,
+ * looked at as far as the first NUL. */
+static void pe_got_token(const Token2 *tok, const char *input, size_t len, char out[16])
 {
     if (tok->type == TOK_EOF_TOK) {
         snprintf(out, 16, "end of input");
@@ -1098,7 +1102,7 @@ static void pe_got_token(const Token2 *tok, const char *input, char out[16])
      * token's position, found by scanning to its line and column */
     if (input) {
         size_t line = 1, col = 1;
-        for (const char *p = input; *p; p++) {
+        for (const char *p = input; p < input + len && *p; p++) {
             if (line == tok->line && col == tok->column) {
                 snprintf(out, 16, "'%c'", *p);
                 return;
@@ -1120,12 +1124,29 @@ static void pe_got_token(const Token2 *tok, const char *input, char out[16])
 }
 
 /* "expected <what>, got <token>" at the token */
-static void pe_expected(ParseErr *err, const char *what, const Token2 *tok, const char *input)
+static void pe_expected(ParseErr *err, const char *what, const Token2 *tok, const char *input,
+                        size_t len)
 {
     if (!err) return;
     char got[16];
-    pe_got_token(tok, input, got);
+    pe_got_token(tok, input, len, got);
     pe_setf(err, tok->line, tok->column, "expected %s, got %s", what, got);
+}
+
+/* The line and column of byte `at` of the `len` bytes of `input`, counted as
+ * the tokenizer counts them */
+static void text_position(const char *input, size_t len, size_t at, size_t *line, size_t *col)
+{
+    *line = 1;
+    *col = 1;
+    for (size_t i = 0; i < at && i < len; i++) {
+        if (input[i] == '\n') {
+            (*line)++;
+            *col = 1;
+        } else {
+            (*col)++;
+        }
+    }
 }
 
 /* ================================================================== */
@@ -1149,7 +1170,8 @@ EastValue *east_parse_value(const char *text, EastType *type)
 typedef struct {
     TokStream2 ts;
     ParseContext ctx;
-    const char *input;
+    const char *input; /* the text, input_len bytes of it, NUL-terminated or not */
+    size_t input_len;
     size_t depth; /* the values around the one being read */
 } Parser;
 
@@ -1378,15 +1400,20 @@ static EastValue *parse_val_err(Parser *p, EastType *type, ParseErr *err)
     TokStream2 *ts = &p->ts;
     ParseContext *ctx = &p->ctx;
     const char *input = p->input;
+    size_t input_len = p->input_len;
     Token2 *tok = ts2_cur(ts);
 
     /* A tokenizer-diagnosed error that carries its own message (unterminated
      * string, bad escape, float exponent without digits) is authoritative -
-     * report it verbatim at its position. Positional error tokens (text ==
+     * report it verbatim where its error is. Positional error tokens (text ==
      * NULL, from unrecognized or trailing characters) fall through so each
      * type branch formats "expected <type>, got '<c>'". */
     if (tok->type == TOK_ERROR && tok->text) {
-        pe_setf(err, tok->line, tok->column, "%s", tok->text);
+        if (err) {
+            size_t line, col;
+            text_position(input, input_len, tok->error_at, &line, &col);
+            pe_setf(err, line, col, "%s", tok->text);
+        }
         return NULL;
     }
 
@@ -1403,7 +1430,7 @@ static EastValue *parse_val_err(Parser *p, EastType *type, ParseErr *err)
             ts2_adv(ts);
             return east_null();
         }
-        pe_expected(err, "null", tok, input);
+        pe_expected(err, "null", tok, input, input_len);
         return NULL;
 
     case EAST_TYPE_BOOLEAN:
@@ -1412,7 +1439,7 @@ static EastValue *parse_val_err(Parser *p, EastType *type, ParseErr *err)
             EastValue *v = east_boolean(tok->type == TOK_TRUE);
             return v ? v : parse_oom(err, tok);
         }
-        pe_expected(err, "boolean", tok, input);
+        pe_expected(err, "boolean", tok, input, input_len);
         return NULL;
 
     case EAST_TYPE_INTEGER:
@@ -1433,7 +1460,7 @@ static EastValue *parse_val_err(Parser *p, EastType *type, ParseErr *err)
             EastValue *v = east_integer(tok->int_val);
             return v ? v : parse_oom(err, tok);
         }
-        pe_expected(err, "integer", tok, input);
+        pe_expected(err, "integer", tok, input, input_len);
         return NULL;
 
     case EAST_TYPE_FLOAT: {
@@ -1442,7 +1469,7 @@ static EastValue *parse_val_err(Parser *p, EastType *type, ParseErr *err)
          * report "expected float, got '+'" at the sign. */
         if ((tok->type == TOK_FLOAT || tok->type == TOK_INTEGER) && tok->text &&
             tok->text[0] == '+') {
-            pe_expected(err, "float", tok, input);
+            pe_expected(err, "float", tok, input, input_len);
             return NULL;
         }
         /* Exponent validation happens in the tokenizer (#392): a float token
@@ -1454,7 +1481,7 @@ static EastValue *parse_val_err(Parser *p, EastType *type, ParseErr *err)
         else if (tok->type == TOK_INTEGER)
             v = east_float((double)tok->int_val);
         else {
-            pe_expected(err, "float", tok, input);
+            pe_expected(err, "float", tok, input, input_len);
             return NULL;
         }
         ts2_adv(ts);
@@ -1470,7 +1497,7 @@ static EastValue *parse_val_err(Parser *p, EastType *type, ParseErr *err)
             EastValue *v = east_string_len(tok->text, tok->text_len);
             return v ? v : parse_oom(err, tok);
         }
-        pe_expected(err, "'\"'", tok, input);
+        pe_expected(err, "'\"'", tok, input, input_len);
         return NULL;
 
     case EAST_TYPE_DATETIME: {
@@ -1910,7 +1937,7 @@ static EastValue *parse_val_err(Parser *p, EastType *type, ParseErr *err)
                 case_value = east_null();
             } else {
                 /* Non-null data for a null case */
-                pe_expected(err, "null", next, input);
+                pe_expected(err, "null", next, input, input_len);
                 pe_step_name(err, case_name);
                 return NULL;
             }
@@ -2151,6 +2178,7 @@ EastValue *east_parse_value_len(const char *text, size_t len, EastType *type, ch
     memset(&p, 0, sizeof p);
     p.ts = ts2_new(text, len);
     p.input = text;
+    p.input_len = len;
     ParseErr err;
     pe_init(&err);
 
