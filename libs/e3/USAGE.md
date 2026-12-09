@@ -99,7 +99,7 @@ A mutable environment where a package is deployed. Workspaces hold:
 
 ### Task
 
-A computation that reads input datasets and produces an output dataset. Tasks are defined with `e3.task()` using an East function that returns the output, `e3.streamTask()` for one that emits it — its work split over a large input with `e3.partition()` — or `e3.customTask()` for shell commands.
+A computation that reads input datasets and produces an output dataset. Tasks are defined with `e3.task()` using an East function that returns the output, `e3.streamTask()` for one that emits it — its work split over a large input with `e3.partition()` — or `e3.customTask()` for shell commands. `e3.for()` and `e3.while()` run a few tasks once per step, in order, each step from the state the last left.
 
 ### Record
 
@@ -390,7 +390,70 @@ an input?
 | Per-key totals, latest per key, entity rollups, a re-key (shuffle) | `e3.partition` + `e3.output.dict` with `merge` (a Set: `e3.output.set`) |
 | Per entity, sequential within it, parallel across entities | `e3.partition(dataset, { by: [<leading key fields>] })` |
 | Reconcile two same-keyed huge datasets | two `e3.partition` inputs |
+| Ordered steps whose number is data, each from the state the last left, a step worth a runner start (a rolling horizon, a period-by-period simulation, an iterative solve) | `e3.for`, or `e3.while` under a bound |
 | ML training, or work East cannot express | `e3.customTask` |
+
+### `e3.for(name, spec, body)` and `e3.while(name, spec, body)` — loops
+
+A loop runs a few tasks once per **step**, in order, each step reading the
+state the step before it left. `e3.for` runs a step per item of a collection
+that is read when the loop starts, so the number of steps is data. `e3.while`
+runs steps while a condition over the state holds, up to a bound. They mirror
+East's `$.for` and `$.while`.
+
+```typescript
+const deliveries = e3.input('deliveries', ArrayType(DeliveryType));
+const opening = e3.input('opening', StockType);
+
+// A step per delivery: the stock after each, from the stock before it.
+const stock = e3.for('stock', {
+  over: deliveries,                        // an input, a record, or a task's output
+  state: opening,                          // the state the first step runs from
+  output: e3.output.array(StockType),      // optional: collects what each step returns
+}, (step) => {
+  const received = e3.task('received', [step.state, step.item], receiveFn);
+  const line = e3.task('line', [received.output], East.function([StockType], ArrayType(StockType), ($, held) => [held]));
+  return { state: received.output, output: line.output };
+});
+
+stock.state;    // <ws>.stock: the stock after the last delivery
+stock.output;   // <ws>.stock_output: the stock after each, in step order
+
+// Steps while the condition holds, at most `rounds` of them.
+const rounds = e3.input('rounds', IntegerType, variant('value', 200n));
+const balance = e3.while('balance', {
+  state: initial,
+  condition: ($, solution, _round) => East.greater(solution.residual, 0.01),
+  max: rounds,
+}, (step) => {
+  const improved = e3.task('improved', [step.state], improveFn);
+  return { state: improved.output };
+});
+```
+
+The body is called once, where the loop is declared. It is handed datasets
+that stand for the step — `step.state`, `step.item` (`e3.for`: an Array's
+element, a Set's key, a Dict's `{ key, value }`) and `step.index`, an Integer
+from 0 — defines ordinary tasks over them, and returns the dataset that is the
+next state and, for a loop given an output kind, the step's output.
+
+- A step's tasks are ordinary tasks, each with its own runner, and a stream
+  task among them splits its work with `e3.partition` as it does anywhere.
+  Tasks of a step that do not read each other run at once.
+- A task the body defines that reads nothing of the step runs once, as any
+  task does, and every step reads its output.
+- A step is cached by what it read — the state it runs from, its item and the
+  loop inputs its tasks read — so a longer collection runs only the new steps,
+  and a changed item runs from its step on, until a step leaves the state it
+  left before. A loop that failed or was stopped is taken up at the task that
+  did not finish.
+- `condition` is pure, synchronous East, checked before every step, the first
+  too. `false` ends the loop, and so does reaching `max`; both are a success.
+- **The author's contract:** each step task is a pure function of its inputs.
+  A task that must differ by step reads `step.index`.
+- A loop runs at most 100,000 steps. A loop inside a step, a `ui()` task in a
+  step, and a state the body returns that reads nothing of the step are
+  refused where the loop is declared, naming it.
 
 ### `e3.customTask(name, inputs, outputType, command)`
 
@@ -794,7 +857,9 @@ backlog there is. A split task's log is the account of its units: each piece
 and merge unit is an execution of its own, named on its `piece n/N …` or
 `merge level l/L unit u/U …` line by `task=<taskHash> inputs=<inputsHash>
 execution=<executionId>`, and `--execution <taskHash>/<inputsHash>/<executionId>`
-shows one unit's own runner output.
+shows one unit's own runner output. A loop's log is the account of its steps
+the same way: a `task k/N <name> …` line for each task of a step, naming its
+execution, and a `step k/N …` line as the step ends.
 
 ### Dataflow Commands
 
@@ -852,6 +917,11 @@ pass it — combine with `--force` to see the block for an already-cached task. 
 same flag works on `e3 run`, `e3 call`, and `e3 mutate`, against **local and
 remote** repositories (remote sends it as a `?verbose=1` query param). All three
 known runtimes (east-node, east-py, east-c) print the identical block.
+
+A loop is one task of the run. The run prints `[STEP] <loop> <k>/<n>` as each
+of its steps ends, and each unit of a step's split task as
+`[PART] <loop>.<task> …`; a step's runners take their cores and memory from the
+same budget.
 
 A task whose input nothing has set — an input never set, or a record declared
 with no initial value whose first state is not yet committed — is left
@@ -1352,7 +1422,8 @@ Tasks are cached by content hash. A task only re-runs when:
 Changing one task doesn't invalidate unrelated tasks. A stream task split over
 an input is also cached a unit at a time — each piece, and each merge of their
 outputs — so a re-run after an append or an insertion runs only the pieces it
-touched and the merges they reach. Use `--force` to bypass cache:
+touched and the merges they reach. A loop is cached a step at a time, and each
+task of a step on its own. Use `--force` to bypass cache:
 
 ```bash
 e3 dataflow run . dev --force

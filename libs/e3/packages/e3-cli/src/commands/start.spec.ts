@@ -50,7 +50,7 @@ function endedRun(held: number, last = held): { polls: bigint[]; poll: (since: b
       variant('complete', { task: `t${from + i + 1}`, timestamp: AT, duration: 1, peakBytes: none }));
     return {
       runId: 'run-1', status: variant('completed', null), startedAt: AT, completedAt: some(AT), summary: none,
-      events, nextSeq: BigInt(from + events.length), lastSeq: BigInt(last), budget: none, waiting: [], splits: [],
+      events, nextSeq: BigInt(from + events.length), lastSeq: BigInt(last), budget: none, waiting: [], splits: [], loops: [],
     };
   };
   return { polls, poll };
@@ -87,7 +87,7 @@ describe('followRemoteRun', () => {
       const status = statuses[Math.min(polls++, statuses.length - 1)]!;
       return {
         runId: 'run-1', status, startedAt: AT, completedAt: status.type === 'aborted' ? some(AT) : none, summary: none,
-        events: [], nextSeq: 0n, lastSeq: 0n, budget: none, waiting: [], splits: [],
+        events: [], nextSeq: 0n, lastSeq: 0n, budget: none, waiting: [], splits: [], loops: [],
       };
     };
     const ended = await followRemoteRun(poll, () => false, async () => {});
@@ -139,6 +139,17 @@ describe('a local run\'s completion lines (#1723)', () => {
     assert.equal(partitionLine('scores', { ...piece, timing }), `  [PART] scores 3/48 #3 [271204ms] — ${timing}`);
     assert.equal(partitionLine('scores', { ...piece, phase: 'merge', total: 2, completed: 1, timing }), `  [MERGE] scores 1/2 [271204ms] — ${timing}`);
     assert.equal(partitionLine('scores', { phase: 'partition', index: 0, total: 48, completed: 0, state: 'started' }), undefined);
+  });
+
+  it('say each step of a loop as it ends, and name a unit of a step\'s task after the loop and the task', () => {
+    const step = { phase: 'step', index: 11, total: 96, completed: 12, state: 'completed', cached: false, duration: 3_204.2 } as const;
+    assert.equal(partitionLine('plan', step), '  [STEP] plan 12/96 [3204ms]');
+    assert.equal(partitionLine('plan', { ...step, cached: true, duration: 2 }), '  [STEP] plan 12/96 (cached) [2ms]');
+    assert.equal(partitionLine('plan', { ...step, state: 'started' }), undefined);
+    const unit = { phase: 'partition', index: 2, total: 40, completed: 3, state: 'completed', cached: false, duration: 812, task: 'scored' } as const;
+    assert.equal(partitionLine('plan', unit), '  [PART] plan.scored 3/40 #3 [812ms]');
+    assert.equal(partitionLine('plan', { ...unit, phase: 'merge', total: 2, completed: 1 }), '  [MERGE] plan.scored 1/2 [812ms]');
+    assert.equal(partitionLine('plan', { ...unit, phase: 'combine', total: 2, completed: 1, timing }), `  [COMBINE] plan.scored 1/2 [812ms] — ${timing}`);
   });
 
   it('say it of a whole task, done or failed', () => {

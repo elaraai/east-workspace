@@ -271,6 +271,49 @@ export class ExecutionAttempt {
   }
 
   /**
+   * Records an attempt left for the work its runner handed back
+   * (`TaskResult.handedBack`), none of it failing of its own: the attempt is
+   * `interrupted`, for the host's reason `handed_back`, once `e3: <cause>` is
+   * the last line of its stderr log and the log is flushed. It is no failure
+   * of the work's: a run takes it up again.
+   *
+   * @param cause - Why it is left, as its log and its record say
+   * @param reason - Why the work was handed back, as its runner said it
+   * @param pid - The process the attempt's `running` record named: 0 for none
+   * @returns The execution's result, which hands the work back
+   */
+  async recordHandedBack(cause: string, reason: string, pid: bigint): Promise<ExecutionResult> {
+    const { storage, repo, taskHash, inputHashes, unit } = this;
+    const { inHash, executionId, startTime } = this.ids;
+    try {
+      await storage.logs.append(repo, taskHash, inHash, executionId, 'stderr', `e3: ${cause}\n`);
+    } catch (err) {
+      console.warn(`Failed to append stderr log: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    await this.end(variant('interrupted', {
+      executionId,
+      inputHashes,
+      startedAt: new Date(startTime),
+      completedAt: new Date(),
+      pid,
+      unit,
+      reason: { kind: variant('host', 'handed_back'), message: cause },
+    }));
+    return {
+      inputsHash: inHash,
+      executionId,
+      cached: false,
+      state: 'error',
+      outputHash: null,
+      exitCode: null,
+      duration: Date.now() - startTime,
+      error: cause,
+      cancelled: false,
+      handedBack: reason,
+    };
+  }
+
+  /**
    * Records the task's own failure, as its runner reported it: the attempt is
    * `failed`, with the runner's exit code.
    *
@@ -330,9 +373,11 @@ export class ExecutionAttempt {
    * @param peakBytes - The highest peak its runners reported
    * @param flushed - The flush of its log {@link flushLog} began once its
    *   runners had exited, which the record waits for in place of its own
+   * @param plan - The object the record names beside its output, which gc
+   *   keeps with it: the list of the steps a loop ran
    * @returns The execution's result
    */
-  async recordSuccess(outputHash: string, peakBytes?: number, flushed?: Promise<void>): Promise<ExecutionResult> {
+  async recordSuccess(outputHash: string, peakBytes?: number, flushed?: Promise<void>, plan?: string): Promise<ExecutionResult> {
     const { inputHashes, unit } = this;
     const { inHash, executionId, startTime } = this.ids;
     await this.end(variant('success', {
@@ -342,7 +387,7 @@ export class ExecutionAttempt {
       startedAt: new Date(startTime),
       completedAt: new Date(),
       peakBytes: peakBytes === undefined ? none : some(BigInt(peakBytes)),
-      plan: none,
+      plan: plan === undefined ? none : some(plan),
       unit,
     }), flushed);
     return {

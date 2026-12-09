@@ -51,8 +51,9 @@ export const tasksTree: DataTreeDef = {
  *
  * @param name - Task name
  * @returns A DataTreeDef for the task's subtree
+ * @internal
  */
-function createTaskTree(name: string): DataTreeDef {
+export function createTaskTree(name: string): DataTreeDef {
   return {
     kind: 'datatree',
     name,
@@ -68,8 +69,9 @@ function createTaskTree(name: string): DataTreeDef {
  * @param taskTree - The task's subtree
  * @param outputType - The East type of the output
  * @returns A DatasetDef for the output
+ * @internal
  */
-function createOutputDataset<Name extends string, Output extends EastType>(
+export function createOutputDataset<Name extends string, Output extends EastType>(
   name: Name,
   taskTree: DataTreeDef,
   outputType: Output,
@@ -90,8 +92,10 @@ function createOutputDataset<Name extends string, Output extends EastType>(
  * Walks the dependency graph to include:
  * - The task's subtree and its output
  * - All input datasets and their dependencies
+ *
+ * @internal
  */
-function collectDeps(
+export function collectDeps(
   taskTree: DataTreeDef,
   outputDataset: DatasetDef,
   inputs: readonly DatasetDef[],

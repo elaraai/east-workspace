@@ -244,6 +244,20 @@ export function splitPlace(split: SplitProgress, sep = '·'): string {
     return split.merge.type === 'none' ? `${of} pieces` : `level ${split.merge.value.level} of ${split.merge.value.levels} ${sep} ${of} merges`;
 }
 
+/** A loop's progress through its steps, as a run's poll carries it. */
+export type LoopProgress = DataflowExecutionState['loops'][number];
+
+/**
+ * How far a loop has got through its steps, as its start row names it:
+ * `11 of 96 steps`, the steps that have ended of those it may run.
+ *
+ * @param loop - The loop's progress
+ * @returns The text
+ */
+export function loopPlace(loop: LoopProgress): string {
+    return `${loop.done} of ${loop.steps} steps`;
+}
+
 /**
  * A task or unit waiting for room in the server's budget, as the feed shows
  * it: what it waits to reserve, and what the budget has free of it.

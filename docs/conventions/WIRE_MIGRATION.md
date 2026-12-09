@@ -2457,3 +2457,65 @@ Each wire changed under this rule, with the kind it is.
   under the other: packages are re-exported, and the dataflow computes each UI
   task's output again under the new type. A UI task's output is not stored
   state, so no repository upgrade step ships with it.
+- **e3 gains loops: `TaskBodyType` gains `collect` and `loop`, and a loop's
+  execution keeps its steps as `$step`, `$steps` and `$items` objects
+  (#1949)** — package-borne, and three new stored kinds.
+  - **Package-borne.** `TaskBodyType` gains `loop`, the body of an `e3.for` or
+    an `e3.while` (`LoopBodyType`: which of the task's inputs is the first
+    state, which the collection it runs over or its bound, its condition, the
+    tasks of its step, each with where every input comes from
+    (`LoopSourceType`), and which of them leaves the next state and the
+    step's part of the collected output), and `collect`, the body of the task
+    that collects a loop's steps (`CollectBodyType`: the loop's task object
+    and the output's type). A variant's cases are in name order, so `collect`
+    sorts first and `command` and `east` each move down one. A task object's
+    header names its whole type, so every task object gets new bytes, a task
+    with neither body among them: one an earlier SDK exported does not decode
+    under the new `TaskObjectType`, and `decodeTaskObject` refuses it, naming
+    the fix — re-export the package with the current SDK — and every task of
+    a re-exported package runs once more, its execution keyed by its task
+    object. gc walks a task object by its body: a loop's names its
+    condition's and its step tasks' objects, and a collect's its loop's. A
+    loop's step tasks are task objects as any other, written with no paths.
+  - **Stored state, new.** A step of a loop is a unit of the loop's task,
+    whose `success` names a `$step` object (`LoopStepType`, e3-types
+    `loop.ts`): the state the step left, its part of the collected output and
+    the executions it ran. A loop's execution lists its steps as a chain of
+    `$steps` objects (`LoopStepsType`): the loop's task, its inputs hash, the
+    index of the first step listed, each step's inputs hash, the executions
+    the step in flight has started, the index object it reads, the list of
+    the loop's items, and the object before it. The items a loop runs over,
+    each an object of its own, are listed as a chain of `$items` objects
+    (`LoopItemsType`): the items, and the object before it. The execution's
+    plan pointer names the chain's last `$steps` while the loop runs, which
+    names the items; its `success` names the steps alone in `plan` once it
+    has ended. Each carries a `kind` tag gc dispatches on, and lands with its
+    GC test; the history's prune keeps the executions each names. No earlier
+    release wrote any of the three, so no repository upgrade step ships; a
+    change to one from here on ships one. `ExecutionStatusType`, the plan pointer (a String) and
+    `UnitPlanType` keep their forms: a step's status says `unit`, as a
+    piece's does, and a loop's `plan` holds a `$steps` where a split task's
+    holds a `$plan`.
+  - **An earlier release on the same repository.** It refuses every task
+    object this release exported, so it runs none of them. Its gc stops at a
+    kept loop's `success`, whose `plan` it cannot read as a unit plan, naming
+    the object, and deletes nothing. What it could take otherwise is the
+    cache alone — a step's record and the outputs only it names, which a run
+    computes again — so no gate step ships: a loop's state and its collected
+    output are the workspace's datasets, rooted as any task's output is.
+  - **The API's answers.** Neither package-borne nor stored. A task's
+    details hold its body (`TaskDetailsType`'s `body`), so they change with
+    it. And the dataflow poll's answer (`ApiDataflowExecutionStateType`)
+    gains `loops`, after `splits`: each loop in flight, with the steps that
+    have ended and the steps it may run (`LoopProgressType`), which the
+    orchestrator running the run keeps in memory, as it keeps `splits`. An
+    answer of either release does not decode as the other's, and a client
+    refuses a server's answer of the other release, naming both types: `e3`,
+    e3-ui and the server they call are of one release, as they were. A
+    backend's orchestrator reports its loops in `ExecutionProgress.loops`,
+    which is optional: one that reports none answers a poll that names no
+    loop.
+  - **In process.** e3-types' `PartitionProgress` gains the phase `step` and
+    an optional `task`, a step task's name within its loop, and e3-core's
+    `ExecuteOptions` and `TaskExecuteOptions` gain `loopScope` and `width`;
+    none is encoded.

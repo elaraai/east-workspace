@@ -757,7 +757,8 @@ export const TaskListItemType = StructType({
  *
  * @property name - Task name
  * @property hash - Task definition hash
- * @property body - What the task runs: an East program, or a command
+ * @property body - What the task runs: an East program, a command, a loop's
+ *   step, or the steps of the loop it collects
  * @property runner - The runtime it runs on
  * @property inputs - The datasets it reads, each with its partition
  * @property output - Where its output goes, and how it is made
@@ -1050,6 +1051,20 @@ export const SplitProgressType = StructType({
 });
 
 /**
+ * A loop's progress through its steps (`e3.for`, `e3.while`).
+ *
+ * @property task - The loop's task
+ * @property done - The steps that have ended, those the cache held among them
+ * @property steps - The steps it may run: the items of the collection it runs
+ *   over, or, for a loop with a condition, its bound, which it may end before
+ */
+export const LoopProgressType = StructType({
+  task: StringType,
+  done: IntegerType,
+  steps: IntegerType,
+});
+
+/**
  * Dataflow execution state returned by API polling.
  *
  * A lightweight view of the execution state for client polling.
@@ -1090,6 +1105,8 @@ export const SplitProgressType = StructType({
  *   runs; nothing stores them
  * @property splits - Each split task's progress, while the run runs; nothing
  *   stores it
+ * @property loops - Each loop's progress through its steps, while the run
+ *   runs; nothing stores it
  */
 export const ApiDataflowExecutionStateType = StructType({
   runId: StringType,
@@ -1103,6 +1120,7 @@ export const ApiDataflowExecutionStateType = StructType({
   budget: OptionType(DataflowBudgetType),
   waiting: ArrayType(UnitWaitType),
   splits: ArrayType(SplitProgressType),
+  loops: ArrayType(LoopProgressType),
 });
 
 /**
@@ -2087,6 +2105,7 @@ export type DataflowExecutionSummary = ValueTypeOf<typeof DataflowExecutionSumma
 export type DataflowBudget = ValueTypeOf<typeof DataflowBudgetType>;
 export type UnitWait = ValueTypeOf<typeof UnitWaitType>;
 export type SplitProgress = ValueTypeOf<typeof SplitProgressType>;
+export type LoopProgress = ValueTypeOf<typeof LoopProgressType>;
 export type ApiDataflowExecutionState = ValueTypeOf<typeof ApiDataflowExecutionStateType>;
 export type ExecutionHistoryStatus = ValueTypeOf<typeof ExecutionHistoryStatusType>;
 export type ExecutionListItem = ValueTypeOf<typeof ExecutionListItemType>;

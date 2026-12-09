@@ -11,7 +11,7 @@
  * - StepFunctionsOrchestrator: AWS Step Functions state machine (in e3-aws)
  */
 
-import type { ExecutionOwner, PartitionProgress, SplitProgress, StageUnit, UnitWait } from '@elaraai/e3-types';
+import type { ExecutionOwner, LoopProgress, PartitionProgress, SplitProgress, StageUnit, UnitWait } from '@elaraai/e3-types';
 import type { StorageBackend, LockHandle } from '../../storage/interfaces.js';
 import type { TaskRunner, UnitRequeue } from '../../execution/interfaces.js';
 import type { DataflowExecutionState, ExecutionEvent, FinalizeResult } from '../types.js';
@@ -60,18 +60,25 @@ export interface ExecutionStatus {
   /** Each split task's progress through its stage, while the run is in
    *  flight; nothing stores it */
   splits: SplitProgress[];
+  /** Each loop's progress through its steps, while the run is in flight;
+   *  nothing stores it. Absent from an orchestrator that reports none. */
+  loops?: LoopProgress[];
 }
 
 /**
  * What an orchestrator holds in memory of a run in flight, which nothing
- * stores: the tasks and units waiting for room in the runner's budget, and
- * each split task's progress through its stage.
+ * stores: the tasks and units waiting for room in the runner's budget, each
+ * split task's progress through its stage, and each loop's through its steps.
  */
 export interface ExecutionProgress {
   /** The tasks and units waiting for room, as the runner reports them */
   waiting: UnitWait[];
   /** Each split task's progress through its stage */
   splits: SplitProgress[];
+  /** Each loop's progress through its steps, as its runner last reported it.
+   *  Absent from an orchestrator that reports none, whose poll then names no
+   *  loop. */
+  loops?: LoopProgress[];
 }
 
 /**
@@ -295,7 +302,7 @@ export interface DataflowOrchestrator {
 
   /**
    * Get what the orchestrator holds in memory of a run it runs: its waits
-   * for room and its split tasks' progress.
+   * for room, its split tasks' progress and its loops'.
    *
    * @remarks
    * A poll of the run serves them beside the run's state, which the poll reads
@@ -304,8 +311,8 @@ export interface DataflowOrchestrator {
    * ended — has none, and the orchestrator reads nothing to say so.
    *
    * @param handle - The run's handle
-   * @returns Its waits and its split tasks' progress, or none of either for a
-   *   run the orchestrator does not hold
+   * @returns Its waits, its split tasks' progress and its loops', or none of
+   *   any for a run the orchestrator does not hold
    */
   getProgress(handle: ExecutionHandle): Promise<ExecutionProgress>;
 

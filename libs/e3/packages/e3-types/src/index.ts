@@ -47,6 +47,14 @@ export {
   decodeTaskObject,
   TaskBodyType,
   type TaskBody,
+  LoopSourceType,
+  type LoopSource,
+  LoopStepTaskType,
+  type LoopStepTask,
+  LoopBodyType,
+  type LoopBody,
+  CollectBodyType,
+  type CollectBody,
   TaskPartitionType,
   type TaskPartition,
   TaskSplitCaseType,
@@ -64,6 +72,31 @@ export {
   TaskRoleType,
   type TaskRole,
 } from './task.js';
+
+// What a loop's execution writes: each step's result, and the steps it ran
+export {
+  LOOP_STEP_KIND,
+  LoopStepExecutionType,
+  type LoopStepExecution,
+  LoopStepType,
+  type LoopStep,
+  encodeLoopStep,
+  decodeLoopStep,
+  LOOP_ITEMS_KIND,
+  LOOP_ITEMS_PER_OBJECT,
+  LoopItemsType,
+  type LoopItems,
+  encodeLoopItems,
+  decodeLoopItems,
+  LOOP_STEPS_KIND,
+  LOOP_STEPS_PER_OBJECT,
+  LoopStepStartType,
+  type LoopStepStart,
+  LoopStepsType,
+  type LoopSteps,
+  encodeLoopSteps,
+  decodeLoopSteps,
+} from './loop.js';
 
 // Execution environments
 export {
@@ -536,6 +569,7 @@ export {
   DataflowBudgetType,
   UnitWaitType,
   SplitProgressType,
+  LoopProgressType,
   ApiDataflowExecutionStateType,
   DATAFLOW_POLL_EVENTS_MAX,
   // Task Execution History
@@ -644,6 +678,7 @@ export {
   type DataflowBudget,
   type UnitWait,
   type SplitProgress,
+  type LoopProgress,
   type ApiDataflowExecutionState,
   type ExecutionHistoryStatus,
   type ExecutionListItem,

@@ -793,6 +793,54 @@ export const runnerCases: readonly AdapterCase<RunnerSetup>[] = [
     },
   },
   {
+    name: 'runs a loop a step at a time on its workers, finds a longer one\'s earlier steps in the cache, collects what its steps added, and ends one with a condition when it is false',
+    run: async (setup) => {
+      const runner = setup.runner(setup.pool());
+      const { storage, repo } = setup;
+      const loopHash = await taskHashOf(setup, 'ledger');
+      /** How each step of a run of the loop ended, in order, as its log says it. */
+      const steps = async (inputHashes: readonly string[], result: TaskResult): Promise<string[]> =>
+        (await logOf(setup, loopHash, inputHashes, result, 'stdout')).split('\n').filter((line) => line.startsWith('step ')).map((line) => line.split(' ').slice(0, 3).join(' '));
+
+      const inputHashes = await datasets(setup, [[IntegerType, 100n], [EventsType, [5n, 7n, 11n]]]);
+      const progress: string[] = [];
+      const result = await runner.execute(storage, loopHash, inputHashes, {
+        onPartitionProgress: (p) => progress.push(`${p.phase} ${p.index + 1}/${p.total} ${p.state}`),
+      });
+      equal(result.state, 'success', result.error ?? '');
+      equal(result.outputHash, await datasetWrite(storage, repo, 123n, IntegerType), 'its output is the state its last step left');
+      equal((await logOf(setup, loopHash, inputHashes, result, 'stdout')).split('\n')[0], 'loop steps=3 over=.inputs.events');
+      deepEqual(await steps(inputHashes, result), ['step 1/3 completed', 'step 2/3 completed', 'step 3/3 completed']);
+      deepEqual(progress, ['step 1/3 started', 'step 1/3 completed', 'step 2/3 started', 'step 2/3 completed', 'step 3/3 started', 'step 3/3 completed']);
+      const own = await recordOf(setup, loopHash, inputHashes, result.executionId);
+      ok(own?.type === 'success' && !own.value.unit && own.value.plan.type === 'some', 'the loop\'s own record names the steps it ran');
+      const owner = await ownerOf(setup, loopHash, inputHashes, result.executionId);
+      ok(owner !== null && equalFor(ExecutionOwnerType)(owner, { pid: 0n, pidStartTime: 0n, bootId: storage.adapters.locks.session }), 'its owner is the tab\'s session');
+
+      // What its steps added, collected in step order: each step is one probe
+      // of the cache.
+      const collectHash = await taskHashOf(setup, 'ledger_output');
+      const collected = await runner.execute(storage, collectHash, [...inputHashes, result.outputHash!]);
+      equal(collected.state, 'success', collected.error ?? '');
+      equal(collected.outputHash, await datasetWrite(storage, repo, [105n, 112n, 123n], EventsType));
+
+      // A longer collection runs only its new step.
+      const longer = await datasets(setup, [[IntegerType, 100n], [EventsType, [5n, 7n, 11n, 1n]]]);
+      const more = await runner.execute(storage, loopHash, longer);
+      equal(more.outputHash, await datasetWrite(storage, repo, 124n, IntegerType));
+      deepEqual(await steps(longer, more), ['step 1/4 cached', 'step 2/4 cached', 'step 3/4 cached', 'step 4/4 completed']);
+
+      // A loop with a condition: 100 → 50 → 25 → 12 → 6, and no fifth step.
+      const halvingHash = await taskHashOf(setup, 'halving');
+      const bounds = await datasets(setup, [[IntegerType, 100n], [IntegerType, 20n]]);
+      const halved = await runner.execute(storage, halvingHash, bounds);
+      equal(halved.state, 'success', halved.error ?? '');
+      equal(halved.outputHash, await datasetWrite(storage, repo, 6n, IntegerType));
+      const halvedLog = (await logOf(setup, halvingHash, bounds, halved, 'stdout')).split('\n').filter((line) => line !== '');
+      equal(halvedLog.at(-1), 'loop ended at step 4: condition false');
+    },
+  },
+  {
     name: 'cancels a run its signal aborts: the unit\'s worker is terminated and replaced, and the execution recorded cancelled',
     run: async (setup) => {
       const counts = { started: 0, terminated: 0 };

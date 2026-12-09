@@ -9,8 +9,8 @@
  * there before the run starts or made by another of them.
  */
 
-import { dataflowGetGraph, dataflowPredict, findAffectedTasks, isSplitTask, type StorageBackend } from '@elaraai/e3-core';
-import { decodeTaskObject } from '@elaraai/e3-types';
+import { dataflowGetGraph, dataflowPredict, findAffectedTasks, isCollectTask, isLoopTask, isSplitTask, type StorageBackend } from '@elaraai/e3-core';
+import { decodeTaskObject, type TaskObject } from '@elaraai/e3-types';
 import type { EligibilityEvaluator } from '../routing/eligibility.js';
 import type { RackVerdict } from '../runner/rack-lease.js';
 
@@ -41,12 +41,12 @@ export interface RackRunSelectionOptions {
   readonly tiers?: ReadonlySet<string>;
 }
 
-/** Whether a task's work is split over its inputs: no, when its object does not read. */
-async function isSplit(storage: StorageBackend, repo: string, taskHash: string): Promise<boolean> {
+/** A task's object; `null` when it does not read. */
+async function readTask(storage: StorageBackend, repo: string, taskHash: string): Promise<TaskObject | null> {
   try {
-    return isSplitTask(decodeTaskObject(await storage.objects.read(repo, taskHash)));
+    return decodeTaskObject(await storage.objects.read(repo, taskHash));
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -56,9 +56,11 @@ async function isSplit(storage: StorageBackend, repo: string, taskHash: string):
  * @remarks
  * The run's prediction ({@link dataflowPredict}) says which tasks the cache
  * answers. Each other task is a candidate when the policy sends it to a rack
- * and nothing keeps it here: it is eligible, declares no environment, and is
- * no split task whose merges the policy keeps here, which a rack's run would
- * take whole, merges and all. In
+ * and nothing keeps it here: it is eligible, declares no environment, is no
+ * loop nor the task that collects a loop's steps — whose step's tasks and
+ * merges are leased one at a time, by their own rules — and is no split task
+ * whose merges the policy keeps here, which a rack's run would take whole,
+ * merges and all. In
  * dependency order, a candidate is selected when every task it depends on is
  * answered or selected: its inputs are then there before the run starts, or
  * made by the grant. Every other task runs as it would with no grant.
@@ -114,7 +116,9 @@ export async function rackRunSelection(storage: StorageBackend, repo: string, ws
       const verdict = await options.evaluator.evaluateTask(storage, repo, task.hash, name);
       if (!verdict.eligible || verdict.environment !== null) continue;
       if (options.tiers !== undefined && !options.tiers.has(verdict.tier)) continue;
-      if (options.evaluator.keepsMergesHere(name) && await isSplit(storage, repo, task.hash)) continue;
+      const object = await readTask(storage, repo, task.hash);
+      if (object !== null && (isLoopTask(object) || isCollectTask(object))) continue;
+      if (options.evaluator.keepsMergesHere(name) && object !== null && isSplitTask(object)) continue;
       selected.add(name);
       verdicts.set(name, verdict);
     }

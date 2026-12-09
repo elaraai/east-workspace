@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BlobType, East, IntegerType, StringType, encodeBeast2For, encodeEastIR, equalFor, none, some, variant } from '@elaraai/east';
+import { BlobType, DictType, East, IntegerType, StringType, encodeBeast2For, encodeEastIR, equalFor, none, some, toEastTypeValue, variant } from '@elaraai/east';
 import { InMemoryStorage, LocalStorage, repoInit, uuidv7, type DetachedCallRequest, type TaskBodyRequest } from '@elaraai/e3-core';
 import { EnvironmentSpecType, TASK_OBJECT_KIND, TaskObjectType, type EnvironmentSpec, type RunnerValue, type TaskObject } from '@elaraai/e3-types';
 import { DEFAULT_RACK_POLICY, RACK_SIZES, RackPolicyError, RackPolicyType, loadPolicy, policyPath, removeRule, savePolicy, selectTask, setEnabled, setMode, setRule } from './policy.js';
@@ -168,6 +168,52 @@ it('scans sync and nested async programs and distinguishes in-memory JSON/CSV te
   assert.deepEqual(hostCoupledPlatforms(['fs_read_file', 'json_open', 'json_value', 'json_open_text', 'csv_open', 'csv_open_text', 'path_resolve', 'console_log', 'crypto_uuid', 'random_normal', 'time_now']),
     ['fs_read_file', 'json_open', 'json_value', 'csv_open', 'path_resolve']);
   assert.throws(() => collectPlatformNames(new Uint8Array([1])));
+});
+
+it('sends a loop\'s step tasks by rules over their names, the merges of the task that collects its steps by its own, and never the loop', async () => {
+  // A step task is named after its loop: a rule names it, or every task of the loop's step
+  const rules = setRule(setRule(DEFAULT_RACK_POLICY, 'plan.scored', 'rack', { size: 'small' }), 'restock.*', 'rack');
+  assert.deepEqual([selectTask(rules, 'plan.scored').target, selectTask(rules, 'plan.scored').size], ['rack', 'small']);
+  assert.equal(selectTask(rules, 'plan.runs').target, 'local');
+  assert.equal(selectTask(rules, 'restock.received').target, 'rack');
+  assert.deepEqual([selectTask(rules, 'restock').target, selectTask(rules, 'restock_output').target], ['local', 'local'], 'the loop and its collect task are named apart');
+
+  const storage = new InMemoryStorage();
+  await storage.repos.create('repo');
+  const merge = await storage.objects.write('repo', encodeEastIR(East.function([IntegerType], IntegerType, ($, value) => value.add(1n)).toIR()));
+  const coupled = await storage.objects.write('repo', encodeEastIR(sync.toIR()));
+  const node: RunnerValue = variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) });
+  /** The task that collects a loop's steps into a dict its merges fold with `reducer`, as a merge unit of it is given to a body. */
+  const collected = async (reducer: string): Promise<TaskBodyRequest> => {
+    const task: TaskObject = {
+      kind: TASK_OBJECT_KIND, body: variant('collect', { loop: 'c'.repeat(64), type: toEastTypeValue(DictType(StringType, IntegerType)) }), runner: node,
+      inputs: [], output: { path: [], kind: variant('dict', { merge: some(reducer) }) }, role: variant('data', null), environment: none,
+    };
+    const hash = await storage.objects.write('repo', encodeBeast2For(TaskObjectType)(task));
+    return { storage, repo: 'repo', taskHash: hash, task, inputHashes: ['merge'],
+      ids: { inHash: 'a'.repeat(64), executionId: uuidv7(), startTime: Date.now() }, options: { taskName: 'plan_output' },
+      role: 'unit', logicalTaskHash: hash, unit: { inputs: ['merge'], merge: { parts: [], range: null }, own: false } };
+  };
+  const onRack = { eligible: true, tier: 'node', size: 'large', timeoutMinutes: 1440, memoryLimit: null, gpu: false, environment: null };
+  const policy = setRule(DEFAULT_RACK_POLICY, 'plan_output', 'rack');
+  // It runs no program of its own: its merges go where its rule sends them
+  assert.deepEqual(await new EligibilityEvaluator(policy).evaluate(await collected(merge)), onRack);
+  assert.deepEqual(await new EligibilityEvaluator(DEFAULT_RACK_POLICY).evaluate(await collected(merge)), { eligible: false, reason: 'not-selected' });
+  assert.deepEqual(await new EligibilityEvaluator(setRule(policy, 'plan_output', 'rack', { merges: 'local' })).evaluate(await collected(merge)),
+    { eligible: false, reason: 'merges-local' });
+  // What its output kind folds with is scanned, as a split task's is
+  assert.deepEqual(await new EligibilityEvaluator(policy).evaluate(await collected(coupled)), { eligible: false, reason: 'host-coupled:env_get' });
+
+  // A loop has no runner: it is never a rack's, whatever names it
+  const loop: TaskObject = {
+    kind: TASK_OBJECT_KIND,
+    body: variant('loop', { state: 0n, over: some(1n), max: none, condition: none, tasks: [{ name: 'scored', task: 'd'.repeat(64), inputs: [variant('state', null)] }], next: 0n, part: none }),
+    runner: variant('custom', { command: [] }),
+    inputs: [], output: { path: [], kind: variant('value', null) }, role: variant('data', null), environment: none,
+  };
+  const loopHash = await storage.objects.write('repo', encodeBeast2For(TaskObjectType)(loop));
+  assert.deepEqual(await new EligibilityEvaluator(setRule(DEFAULT_RACK_POLICY, 'plan', 'rack')).evaluateTask(storage, 'repo', loopHash, 'plan'),
+    { eligible: false, reason: 'custom-runner' });
 });
 
 it('checks reducers even when the first request is a merge with cached maps', async () => {

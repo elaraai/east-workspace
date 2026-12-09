@@ -534,6 +534,113 @@ export interface ForEachPlan {
   readonly opened: DatasetSegments;
 }
 
+/** Options for {@link collectionItems}. */
+export interface CollectionItemsOptions {
+  /** What the collection is, as a refusal names it: `forEach input 2`. */
+  readonly what: string;
+  /** Stops the storing between items once aborted. */
+  readonly signal?: AbortSignal;
+  /** The most items allowed, and what a refusal of more says to do instead.
+   *  Absent, a collection of any length is taken. */
+  readonly limit?: { readonly max: number; readonly advice: string };
+}
+
+/** The items of a stored collection, each stored as an object of its own. */
+export interface CollectionItems {
+  /** Each item's hash, in order (Array index order; Set/Dict East key order):
+   *  the unwrapped element (`T` / `K`) or entry (`{ key: K, value: V }`). */
+  readonly items: string[];
+  /** The collection as it was opened: what it weighs, and its type. */
+  readonly opened: DatasetSegments;
+}
+
+/**
+ * Stores each item of a stored collection as an object of its own: an
+ * `Array<T>`'s `T`, a `Set<K>`'s `K`, or a `Dict<K, V>`'s `{ key: K, value: V }`
+ * entry, in the collection's order.
+ *
+ * @remarks
+ * What an `e3.forEach` task's units and a loop's steps are each given one of.
+ * An item that is itself a collection (an `Array<Array<Row>>`'s) is written
+ * through {@link encodeDatasetBlob} as a segmented manifest, so a large inner
+ * collection stays bounded in memory; any other item is encoded and written in
+ * bounded batches via `writeMany`. The collection is read a segment at a time,
+ * and nothing is held of it but the items' hashes.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param hash - The collection's dataset object
+ * @param options - What a refusal calls it, the abort signal and the limit
+ * @returns Each item's hash, in order, and the collection as opened
+ * @throws {Error} When it is not a stored collection, or has more items than
+ *   the limit — naming it as `what` does.
+ * @throws The signal's reason, once it has aborted.
+ */
+export async function collectionItems(
+  storage: StorageBackend,
+  repo: string,
+  hash: string,
+  options: CollectionItemsOptions,
+): Promise<CollectionItems> {
+  const { what, limit } = options;
+  let opened: DatasetSegments;
+  try {
+    opened = await DatasetSegments.open(storage, repo, hash);
+  } catch (err) {
+    throw new Error(`${what} is not a stored collection: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (limit !== undefined && opened.elementCount > limit.max) {
+    throw new Error(`${what} has ${opened.elementCount} items, exceeding the limit of ${limit.max} — ${limit.advice}`);
+  }
+  const typeValue = opened.typeValue;
+  let itemType: EastTypeValue;
+  if (typeValue.type === 'Array' || typeValue.type === 'Set') {
+    itemType = typeValue.value as EastTypeValue;
+  } else if (typeValue.type === 'Dict') {
+    const dict = typeValue.value as { key: EastTypeValue; value: EastTypeValue };
+    itemType = toEastTypeValue(StructType({ key: fromEastTypeValue(dict.key), value: fromEastTypeValue(dict.value) }));
+  } else {
+    throw new Error(`${what} must be a collection (Array, Set or Dict), got ${typeValue.type}`);
+  }
+
+  const encodePlain = isCollectionRoot(itemType) ? null : encodeBeast2For(itemType);
+  const decode = decodeBeast2ElementsFor(typeValue);
+  const items: string[] = [];
+  let pending: Uint8Array[] = [];
+  let pendingBytes = 0;
+  const flushPending = async (): Promise<void> => {
+    if (pending.length === 0) return;
+    const batch = pending;
+    pending = [];
+    pendingBytes = 0;
+    const hashes = await storage.objects.writeMany(repo, batch);
+    for (const each of hashes) items.push(each);
+  };
+
+  for (let seg = 0; seg < opened.segmentCount; seg++) {
+    options.signal?.throwIfAborted();
+    for await (const element of decode([await opened.segment(seg)])) {
+      options.signal?.throwIfAborted();
+      const item = typeValue.type === 'Dict'
+        ? { key: (element as [unknown, unknown])[0], value: (element as [unknown, unknown])[1] }
+        : element;
+      if (encodePlain !== null) {
+        const bytes = encodePlain(item);
+        pending.push(bytes);
+        pendingBytes += bytes.byteLength;
+        if (pending.length >= SEGMENT_WRITE_BATCH || pendingBytes >= FOR_EACH_WRITE_BATCH_BYTES) {
+          await flushPending();
+        }
+      } else {
+        const blob = await encodeDatasetBlob(itemType, item, (objects) => storage.objects.writeMany(repo, objects));
+        items.push(await storage.objects.write(repo, blob));
+      }
+    }
+  }
+  await flushPending();
+  return { items, opened };
+}
+
 /** Options for {@link planForEach}. */
 export interface PlanForEachOptions {
   /** Stops the planning between items once aborted. */
@@ -545,14 +652,10 @@ export interface PlanForEachOptions {
 /**
  * Plans the per-item units of an `e3.forEach` stream task, storing each
  * unwrapped element (`Array<T>` → `T`, `Set<K>` → `K`) or entry
- * (`Dict<K, V>` → `{ key: K, value: V }`) in the object store.
+ * (`Dict<K, V>` → `{ key: K, value: V }`) in the object store
+ * ({@link collectionItems}).
  *
  * @remarks
- * Items whose unwrapped type is itself a collection (e.g. `Array<Array<Row>>`)
- * are written through {@link encodeDatasetBlob} as segmented manifests so large
- * inner collections stay bounded in memory. Non-collection items are encoded
- * and written in bounded batches via `writeMany`.
- *
  * Planning checks its signal between items: once it has aborted, no further
  * item is stored, and the plan throws.
  *
@@ -586,65 +689,11 @@ export async function planForEach(
     throw new Error('cannot combine e3.forEach with e3.partition');
   }
   const index = eachIndices[0]!;
-  let opened: DatasetSegments;
-  try {
-    opened = await DatasetSegments.open(storage, repo, inputHashes[index]!);
-  } catch (err) {
-    throw new Error(`forEach input ${index + 1} is not a stored collection: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  const maxUnits = options.maxUnits ?? MAX_FOR_EACH_UNITS;
-  if (opened.elementCount > maxUnits) {
-    throw new Error(
-      `forEach input ${index + 1} has ${opened.elementCount} items, exceeding the limit of ${maxUnits} — use e3.partition for large collections`
-    );
-  }
-  const typeValue = opened.typeValue;
-  let itemType: EastTypeValue;
-  if (typeValue.type === 'Array' || typeValue.type === 'Set') {
-    itemType = typeValue.value as EastTypeValue;
-  } else if (typeValue.type === 'Dict') {
-    const dict = typeValue.value as { key: EastTypeValue; value: EastTypeValue };
-    itemType = toEastTypeValue(StructType({ key: fromEastTypeValue(dict.key), value: fromEastTypeValue(dict.value) }));
-  } else {
-    throw new Error(`forEach input ${index + 1} must be a collection (Array, Set or Dict), got ${typeValue.type}`);
-  }
-
-  const encodePlain = isCollectionRoot(itemType) ? null : encodeBeast2For(itemType);
-  const decode = decodeBeast2ElementsFor(typeValue);
-  const itemHashes: string[] = [];
-  let pending: Uint8Array[] = [];
-  let pendingBytes = 0;
-  const flushPending = async (): Promise<void> => {
-    if (pending.length === 0) return;
-    const batch = pending;
-    pending = [];
-    pendingBytes = 0;
-    const hashes = await storage.objects.writeMany(repo, batch);
-    for (const hash of hashes) itemHashes.push(hash);
-  };
-
-  for (let seg = 0; seg < opened.segmentCount; seg++) {
-    options.signal?.throwIfAborted();
-    for await (const element of decode([await opened.segment(seg)])) {
-      options.signal?.throwIfAborted();
-      const item = typeValue.type === 'Dict'
-        ? { key: (element as [unknown, unknown])[0], value: (element as [unknown, unknown])[1] }
-        : element;
-      if (encodePlain !== null) {
-        const bytes = encodePlain(item);
-        pending.push(bytes);
-        pendingBytes += bytes.byteLength;
-        if (pending.length >= SEGMENT_WRITE_BATCH || pendingBytes >= FOR_EACH_WRITE_BATCH_BYTES) {
-          await flushPending();
-        }
-      } else {
-        const blob = await encodeDatasetBlob(itemType, item, (objects) => storage.objects.writeMany(repo, objects));
-        itemHashes.push(await storage.objects.write(repo, blob));
-      }
-    }
-  }
-  await flushPending();
-
+  const { items: itemHashes, opened } = await collectionItems(storage, repo, inputHashes[index]!, {
+    what: `forEach input ${index + 1}`,
+    limit: { max: options.maxUnits ?? MAX_FOR_EACH_UNITS, advice: 'use e3.partition for large collections' },
+    ...(options.signal !== undefined && { signal: options.signal }),
+  });
   const items = itemHashes.map((hash) => {
     const unit = [...inputHashes];
     unit[index] = hash;

@@ -402,12 +402,18 @@ export type ExecutionEvent = ValueTypeOf<typeof ExecutionEventType>;
  */
 export interface PartitionProgress {
   /** Which phase the unit belongs to: a piece (`partition`), a merge of a set
-   *  or dict output, or a fold of a fold output (`combine`). */
-  phase: 'partition' | 'combine' | 'merge';
+   *  or dict output, a fold of a fold output (`combine`), or a step of a loop
+   *  (`step`). */
+  phase: 'partition' | 'combine' | 'merge' | 'step';
   /** Zero-based index of the unit within its phase. */
   index: number;
-  /** Total units in the phase (the pieces, or the units of a merge level). */
+  /** Total units in the phase (the pieces, or the units of a merge level):
+   *  for a loop's steps, the items it runs over, or the most steps a loop
+   *  with a condition may run. */
   total: number;
+  /** The task of a loop's step the unit is of, by its name within the loop:
+   *  absent for a loop's own steps, and for a task that is no step's. */
+  task?: string;
   /** Units of the phase that succeeded so far, including this one when
    *  `state` is `completed`. */
   completed: number;

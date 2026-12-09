@@ -36,7 +36,7 @@ import { Harness, type HarnessPage } from './harness.js';
  * checks.
  */
 export const API_SUITE_PARTS: ReadonlyArray<readonly string[]> = [
-  ['repository', 'packages', 'workspaces', 'datasets', 'datasetPages', 'datasetBatches', 'datasetTransfer', 'packageTransfer', 'platform'],
+  ['repository', 'packages', 'workspaces', 'datasets', 'datasetPages', 'datasetBatches', 'datasetTransfer', 'packageTransfer', 'platform', 'loops'],
   ['dataflow', 'calls', 'functionDrafts', 'indexInputs', 'recordLoads'],
   ['functions', 'records', 'keyedRecords', 'areaRecords', 'placeRecords', 'seriesRecords', 'recordDeploy', 'inputDeploy'],
 ];

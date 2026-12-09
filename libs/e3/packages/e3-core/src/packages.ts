@@ -1027,7 +1027,8 @@ function latin1Text(bytes: Uint8Array): string {
  * @remarks
  * The package object, then what it names: each task with its program or
  * command, the functions and value its output folds with, and its
- * environment; each function with its IR and environment; each record with its
+ * environment — a loop's with each task of its step, as a task of its own;
+ * each function with its IR and environment; each record with its
  * mutations, index declarations and migrations; and the stored value of each
  * dataset ref.
  * A value is more than the object its ref names. A collection held as a
@@ -1093,14 +1094,33 @@ export async function walkPackageObjects(
     if (index.form.type === 'summary') await add(index.form.value.mergeIr);
   };
 
-  await add(packageHash);
-
-  for (const taskHash of pkg.tasks.values()) {
+  // A task object, and what it names: its program or its command, the
+  // functions and value its output folds with, and its environment. A loop
+  // names its step's tasks, and its condition's, each a task object of its
+  // own that travels as any task does; what collects a loop's steps names the
+  // loop's.
+  const addTask = async (taskHash: string): Promise<void> => {
+    if (seen.has(taskHash)) return;
     await add(taskHash);
     const task = decodeTaskObject(await storage.objects.read(repo, taskHash));
-    const body = task.body.type === 'east' ? task.body.value.program : task.body.value.commandIr;
-    await add(body);
-    await addNamedIn(body);
+    const body = task.body;
+    switch (body.type) {
+      case 'east':
+        await add(body.value.program);
+        await addNamedIn(body.value.program);
+        break;
+      case 'command':
+        await add(body.value.commandIr);
+        await addNamedIn(body.value.commandIr);
+        break;
+      case 'loop':
+        for (const step of body.value.tasks) await addTask(step.task);
+        if (body.value.condition.type === 'some') await addTask(body.value.condition.value.task);
+        break;
+      case 'collect':
+        await addTask(body.value.loop);
+        break;
+    }
     const kind = task.output.kind;
     if (kind.type === 'dict' && kind.value.merge.type === 'some') await add(kind.value.merge.value);
     if (kind.type === 'fold') {
@@ -1108,7 +1128,11 @@ export async function walkPackageObjects(
       await add(kind.value.combine);
     }
     if (task.environment.type === 'some') await addEnvironment(task.environment.value);
-  }
+  };
+
+  await add(packageHash);
+
+  for (const taskHash of pkg.tasks.values()) await addTask(taskHash);
 
   for (const fnHash of pkg.functions.values()) {
     await add(fnHash);

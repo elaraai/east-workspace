@@ -410,6 +410,24 @@ describe('a run a rack\'s run runs part of', { concurrency: false }, () => {
     assert.equal(createRackRunBody({ run, selected: new Set(), retryTaskFailuresLocally: false, inner }).stopsUnits, false);
   });
 
+  it('selects neither a loop nor the task that collects its steps, whatever its evaluator says of them, nor a task below them', async () => {
+    const items = e3.input('items', ArrayType(IntegerType), variant('value', [1n, 2n]));
+    const a = e3.input('a', IntegerType, variant('value', 1n));
+    const first = e3.task('first', [a], add);
+    const stock = e3.for('stock', { over: items, state: first.output, output: e3.output.array(IntegerType) }, (step) => {
+      const received = e3.task('received', [step.state, step.item], East.function([IntegerType, IntegerType], IntegerType, ($, held, item) => held.add(item)));
+      const line = e3.task('line', [received.output], East.function([IntegerType], ArrayType(IntegerType), ($, held) => [held]));
+      return { state: received.output, output: line.output };
+    });
+    const r = await rig(e3.package('flow', '1.0.0', stock, e3.task('after', [stock.state], add)));
+    const evaluator = {
+      evaluateTask: () => Promise.resolve({ eligible: true as const, tier: 'node' as const, size: 'large' as const, timeoutMinutes: 60, memoryLimit: null, gpu: false, environment: null }),
+      keepsMergesHere: () => false,
+    } as unknown as EligibilityEvaluator;
+    const selection = await rackRunSelection(r.storage, r.origin, 'dev', { evaluator, hostBound: false });
+    assert.deepEqual([...selection.tasks], ['first'], 'the task before the loop, and nothing of the loop or after it');
+  });
+
   it('selects no task whose verdict declares an environment, nor one below it', async () => {
     const r = await rig(chain());
     const evaluator = {

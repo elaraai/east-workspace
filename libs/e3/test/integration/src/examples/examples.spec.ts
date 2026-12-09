@@ -18,8 +18,9 @@ import type { E3Example } from './example.js';
 import * as tasks from './tasks.examples.js';
 import * as streams from './streams.examples.js';
 import * as records from './records.examples.js';
+import * as loops from './loops.examples.js';
 
-const files: Record<string, Record<string, E3Example>> = { tasks, streams, records };
+const files: Record<string, Record<string, E3Example>> = { tasks, streams, records, loops };
 
 describe('e3 examples', () => {
   for (const [file, examples] of Object.entries(files)) {

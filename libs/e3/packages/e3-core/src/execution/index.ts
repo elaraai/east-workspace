@@ -80,6 +80,20 @@ export {
 } from './engine.js';
 export { executeSplitTask, type SplitTaskDriver } from './LocalTaskRunner.js';
 
+// The loop driver: a task whose body is a loop, run a step at a time, and the
+// task that collects what its steps added
+export {
+  MAX_LOOP_STEPS,
+  executeCollectTask,
+  executeLoopTask,
+  isCollectTask,
+  isLoopTask,
+  isStepUnitInputs,
+  type LoopDriver,
+  type StepTaskExecutor,
+  type StepTaskOptions,
+} from './loop.js';
+
 // The pieces of a split task, per-item fan-out planning, where a host reads
 // the piece size a test sets, and the merge fan-in of its sorted partials
 export {
@@ -89,12 +103,15 @@ export {
   pieceBoundaries,
   planPieces,
   planForEach,
+  collectionItems,
   readTestPieceBytesFrom,
   type PieceSizes,
   type SplitPoint,
   type PiecePlan,
   type ForEachPlan,
   type PlanForEachOptions,
+  type CollectionItems,
+  type CollectionItemsOptions,
 } from './pieces.js';
 export {
   MERGE_TREE_FANIN,

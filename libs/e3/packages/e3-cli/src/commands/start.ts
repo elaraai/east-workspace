@@ -459,7 +459,12 @@ function withTiming(line: string, timing: string | undefined): string {
  * (`[PART] scores 3/48 #3 [271204ms] — granted +12 s · fetched 903 MB (0 B
  * cached) 260 s · booted 3 s · ran 19 s · sent 4 MB 1 s`).
  *
- * @param task - The split task's name
+ * A step of a loop is a line too, as it ends: `[STEP] plan 12/96 [3204ms]`,
+ * the steps so far of the items the loop runs over, or of the most a loop with
+ * a condition may run. A unit of a task of the step is named after the loop
+ * and the task: `[PART] plan.scored 3/40 #3 [812ms]`.
+ *
+ * @param task - The task's name: the split task's, or the loop's
  * @param progress - The unit's progress
  * @returns The line, or undefined for a unit that started
  */
@@ -467,11 +472,13 @@ export function partitionLine(task: string, progress: PartitionProgress): string
   if (progress.state !== 'completed') return undefined;
   const cached = progress.cached ? ' (cached)' : '';
   const duration = `[${Math.round(progress.duration ?? 0)}ms]`;
+  if (progress.phase === 'step') return `  [STEP] ${task} ${progress.completed}/${progress.total}${cached} ${duration}`;
+  const name = progress.task === undefined ? task : `${task}.${progress.task}`;
   if (progress.phase === 'partition') {
-    return withTiming(`  [PART] ${task} ${progress.completed}/${progress.total} #${progress.index + 1}${cached} ${duration}`, progress.timing);
+    return withTiming(`  [PART] ${name} ${progress.completed}/${progress.total} #${progress.index + 1}${cached} ${duration}`, progress.timing);
   }
   const label = progress.phase === 'merge' ? 'MERGE' : 'COMBINE';
-  return withTiming(`  [${label}] ${task} ${progress.completed}/${progress.total}${cached} ${duration}`, progress.timing);
+  return withTiming(`  [${label}] ${name} ${progress.completed}/${progress.total}${cached} ${duration}`, progress.timing);
 }
 
 /**

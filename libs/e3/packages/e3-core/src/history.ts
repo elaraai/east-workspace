@@ -21,6 +21,15 @@
  * - A split task's kept success keeps the units its output was assembled from,
  *   which its last `$plan` names through the plans before it, and so does a
  *   kept split task's execution that can resume, through the plan it is in.
+ * - A loop's kept success keeps the steps it ran, which its last `$steps` lists
+ *   through the lists before it; each step keeps the executions it ran, which
+ *   the `$step` it left names; and a step task whose work is split keeps its
+ *   units as any split task does. So a later change to the loop still finds
+ *   the earlier steps, and the tasks of a step that runs again. A loop in
+ *   flight keeps its steps the same way, through the list its plan pointer
+ *   names, and with them what its step in flight has started — a split task
+ *   among those keeping the units of the stage it is in, as one that can
+ *   resume does anywhere.
  *
  * The prune goes in three phases, a unit of work at a time
  * ({@link pruneStep}):
@@ -51,14 +60,17 @@ import {
   ArrayType, IntegerType, OptionType, StringType, StructType, VariantType,
   decodeBeast2For, encodeBeast2For, none, some, variant, type ValueTypeOf,
 } from '@elaraai/east';
-import { WorkspaceRecordType, decodeUnitPlan, executionStatusRoots, type ExecutionStatus, type UnitPlan } from '@elaraai/e3-types';
+import {
+  WorkspaceRecordType, decodeLoopStep, decodeLoopSteps, decodeTaskObject, decodeUnitPlan, executionStatusRoots,
+  type ExecutionStatus, type LoopStep, type LoopSteps, type UnitPlan,
+} from '@elaraai/e3-types';
 import type { StorageBackend } from './storage/interfaces.js';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import { dataflowGetGraph, dataflowResolveInputHashes, type DataflowGraph } from './dataflow.js';
 import { GcReadError, ObjectNotFoundError } from './errors.js';
 import { inputsHash } from './executions.js';
 import { interruptStale } from './execution/cache.js';
-import { stageUnits } from './execution/engine.js';
+import { isSplitTask, stageUnits } from './execution/engine.js';
 import type { ExecutionLiveness } from './execution/interfaces.js';
 import { compareUnitKeys } from './upgrades/parts.js';
 import { isUuidv7, uuidv7Timestamp } from './uuid.js';
@@ -552,7 +564,7 @@ async function decidePhase(
   const decisions: Decision[] = [];
   const units = new Set<string>();
   const roots = new Set<string>();
-  const expand = planExpander(storage, repo, units);
+  const expand = planExpander(storage, repo, units, width);
   let part = chunk;
   let from = Number(offset);
   let worked = false;
@@ -691,36 +703,128 @@ async function decideIdentity(
 }
 
 /**
- * The units plans name, each plan read once: a stage's plan, and each stage's
+ * The units plans name, each plan read once: a split task's stage's plan, and
+ * each stage's before it; or the list of the steps a loop ran, and each list
  * before it. A plan that is gone names no units to keep; one that cannot be
  * read, or does not decode, names units that cannot be known, and nothing is
  * decided without them.
  *
+ * @remarks
+ * A loop's step names more than itself: the `$step` its latest success left
+ * names the executions of its tasks, each kept as a unit is, and one of a task
+ * whose work is split names plans of its own, expanded in turn: its latest
+ * success's, and the one its plan pointer names while it can be taken up.
+ *
  * @param units - Where each unit's identity, `<task>/<inputs>`, goes
+ * @param width - How many of a list's steps are read at once
  * @returns What expands a plan's chain into `units`
+ * @throws {GcReadError} From the expander, when a plan, a step or a step
+ *   task's object cannot be read for a reason other than its absence, or does
+ *   not decode.
  */
-function planExpander(storage: StorageBackend, repo: string, units: Set<string>): (plan: string) => Promise<void> {
+function planExpander(storage: StorageBackend, repo: string, units: Set<string>, width: number): (plan: string) => Promise<void> {
   const expanded = new Set<string>();
-  return async (planHash) => {
+  /** An object a kept execution names; `null` for one that is gone. */
+  const readNamed = async (hash: string): Promise<Uint8Array | null> => {
+    try {
+      return await storage.objects.read(repo, hash);
+    } catch (err) {
+      if (err instanceof ObjectNotFoundError) return null;
+      throw new GcReadError(hash, messageOf(err));
+    }
+  };
+  /** The latest success of an identity, which is what a plan naming it keeps. */
+  const latestSuccess = async (taskHash: string, inputs: string): Promise<Extract<ExecutionStatus, { type: 'success' }>['value'] | null> => {
+    let attempts: Attempt[];
+    try {
+      attempts = await storage.refs.executionListAttempts(repo, taskHash, inputs);
+    } catch (err) {
+      throw new Error(`gc deletes nothing while it cannot read the executions of ${taskHash}/${inputs}: ${messageOf(err)}`);
+    }
+    for (const { status } of [...attempts].reverse()) if (status?.type === 'success') return status.value;
+    return null;
+  };
+  /** Whether a step task's work is split, so its executions name plans of
+   *  their own: each task object read once. */
+  const split = new Map<string, Promise<boolean>>();
+  const isSplit = (taskHash: string): Promise<boolean> => {
+    let answer = split.get(taskHash);
+    if (answer === undefined) {
+      answer = (async () => {
+        const bytes = await readNamed(taskHash);
+        if (bytes === null) return false;
+        try {
+          return isSplitTask(decodeTaskObject(bytes));
+        } catch (err) {
+          throw new GcReadError(taskHash, messageOf(err), true);
+        }
+      })();
+      split.set(taskHash, answer);
+    }
+    return answer;
+  };
+
+  const expand = async (planHash: string): Promise<void> => {
     for (let next: string | null = planHash; next !== null && !expanded.has(next);) {
       expanded.add(next);
-      let bytes: Uint8Array;
-      try {
-        bytes = await storage.objects.read(repo, next);
-      } catch (err) {
-        if (err instanceof ObjectNotFoundError) return;
-        throw new GcReadError(next, messageOf(err));
-      }
-      let plan: UnitPlan;
+      const bytes = await readNamed(next);
+      if (bytes === null) return;
+      let plan: UnitPlan | LoopSteps;
       try {
         plan = decodeUnitPlan(bytes);
       } catch (err) {
-        throw new GcReadError(next, messageOf(err), true);
+        try {
+          plan = decodeLoopSteps(bytes);
+        } catch {
+          throw new GcReadError(next, messageOf(err), true);
+        }
       }
-      for (const unit of stageUnits(plan.stage)) units.add(`${plan.task}/${inputsHash(unit.inputs)}`);
+      if ('stage' in plan) {
+        for (const unit of stageUnits(plan.stage)) units.add(`${plan.task}/${inputsHash(unit.inputs)}`);
+      } else {
+        const loop = plan.task;
+        await eachAtMost(plan.steps, width, (step) => expandStep(loop, step));
+        // What the step in flight has started, which no step's record names yet
+        for (const start of plan.started) await expandExecution(start.task, start.inputs);
+      }
       next = plan.previous.type === 'some' ? plan.previous.value : null;
     }
   };
+
+  /** An execution a step ran, or has started: itself, and its units when its
+   *  task's work is split — those its latest success was assembled from, and
+   *  those of the stage it is in, which its plan pointer names: one handed
+   *  back, or forced, has finished units and no success that names them. */
+  const expandExecution = async (taskHash: string, inputs: string): Promise<void> => {
+    units.add(`${taskHash}/${inputs}`);
+    if (!(await isSplit(taskHash))) return;
+    const own = await latestSuccess(taskHash, inputs);
+    if (own !== null && own.plan.type === 'some') await expand(own.plan.value);
+    let stage: string | null;
+    try {
+      stage = await storage.refs.executionPlanRead(repo, taskHash, inputs);
+    } catch (err) {
+      throw new Error(`gc deletes nothing while it cannot read the plan of ${taskHash}/${inputs}: ${messageOf(err)}`);
+    }
+    if (stage !== null) await expand(stage);
+  };
+
+  /** A step of a loop: the step itself, and the executions it ran. */
+  const expandStep = async (loop: string, inputs: string): Promise<void> => {
+    units.add(`${loop}/${inputs}`);
+    const success = await latestSuccess(loop, inputs);
+    if (success === null) return;
+    const bytes = await readNamed(success.outputHash);
+    if (bytes === null) return;
+    let step: LoopStep;
+    try {
+      step = decodeLoopStep(bytes);
+    } catch (err) {
+      throw new GcReadError(success.outputHash, messageOf(err), true);
+    }
+    for (const ran of step.executions) await expandExecution(ran.task, ran.inputs);
+  };
+  return expand;
 }
 
 // =============================================================================

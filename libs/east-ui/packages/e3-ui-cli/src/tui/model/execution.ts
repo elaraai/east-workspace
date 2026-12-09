@@ -20,7 +20,7 @@ import type { RackPlacementRecord, RackPlacementTask } from '@elaraai/e3-cli/int
 import type { Glyphs } from '../render/glyphs.js';
 import { compareInstants } from '../render/text.js';
 import type { ExecutionData } from '../state/actions.js';
-import { eventCell, placementPlace, rackWaitCell, splitPlace, unitPlace, waitCell, type StatusCell } from './status.js';
+import { eventCell, loopPlace, placementPlace, rackWaitCell, splitPlace, unitPlace, waitCell, type StatusCell } from './status.js';
 
 type TaskInfo = WorkspaceStatusResult['tasks'][number];
 
@@ -206,7 +206,7 @@ export function opensLogs(event: DataflowEvent): boolean {
  *
  * @property cell - The glyph, tone and word, and the detail at the row's right
  * @property task - The task
- * @property place - After the task's name: the unit, or a split task's progress (`piece 5 of 8`); `''` for none
+ * @property place - After the task's name: the unit (`piece 5 of 8`), a split task's progress, or a loop's (`11 of 96 steps`); `''` for none
  * @property timestamp - When it happened, or began
  * @property running - Whether it is a running task's start, whose right shows the spinner and its age
  * @property logs - Whether `⏎` opens the task's logs
@@ -228,8 +228,9 @@ export function eventRow(event: DataflowEvent, g: Glyphs): FeedRow {
 
 /**
  * The rows of the live panel, in the order each happened or began: each
- * task's latest event, a split task's start naming its progress, and, in a
- * rack run, where the task is; each unit's latest requeue; each task or unit
+ * task's latest event, a split task's start naming its progress, a loop's
+ * naming its steps, and, in a rack run, where the task is; each unit's
+ * latest requeue; each task or unit
  * waiting for room, whose wait takes the place of the start of a task that
  * waits whole; and each task waiting whole for a rack with room, whose wait
  * takes the place of its start too.
@@ -252,13 +253,20 @@ export function liveRows(
     const budget = state !== null && state.budget.type === 'some' ? state.budget.value : null;
     const waiting = state?.waiting ?? [];
     const splits = new Map((state?.splits ?? []).map(split => [split.task, split] as const));
+    // A server of this release names each loop in flight; a poll read from elsewhere may name none
+    const loops = new Map((state?.loops ?? []).map(loop => [loop.task, loop] as const));
     const waitsWhole = new Set(waiting.filter(wait => wait.unit.type === 'none').map(wait => wait.task));
     const rows: FeedRow[] = [];
     for (const event of latest) {
         if (event.type === 'start' && (waitsWhole.has(event.value.task) || queuedWhole(places.get(event.value.task)))) continue;
         const split = event.type === 'start' ? splits.get(event.value.task) : undefined;
+        const loop = event.type === 'start' ? loops.get(event.value.task) : undefined;
         const entry = places.get(event.value.task);
-        const place = [split === undefined ? '' : splitPlace(split, g.sep), entry === undefined ? '' : placementPlace(entry, g.sep)].filter(part => part !== '');
+        const place = [
+            split === undefined ? '' : splitPlace(split, g.sep),
+            loop === undefined ? '' : loopPlace(loop),
+            entry === undefined ? '' : placementPlace(entry, g.sep),
+        ].filter(part => part !== '');
         rows.push({ ...eventRow(event, g), place: place.join(` ${g.sep} `) });
     }
     // A unit requeued more than once shows its latest.

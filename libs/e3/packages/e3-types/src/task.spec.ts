@@ -9,7 +9,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ArrayType, BlobType, IntegerType, OptionType, StringType, StructType, VariantType, encodeBeast2For, none, some, variant } from '@elaraai/east';
+import { ArrayType, BlobType, DictType, FloatType, IntegerType, OptionType, StringType, StructType, VariantType, encodeBeast2For, equalFor, none, printFor, some, toEastTypeValue, variant } from '@elaraai/east';
 import {
   TASK_OBJECT_KIND,
   TaskBodyType,
@@ -69,9 +69,55 @@ describe('TaskObjectType', () => {
       { ...base, role: variant('ui', { paths: [sales], functions: ['forecast'], records: ['plans'], pages: [rates] }) },
       // An index of a record, read beside the record itself (and per-source composite index)
       { ...base, inputs: [{ path: jobs, index: some('jobs_by_press'), source: some('own'), partition: none }, { path: jobs, index: none, source: none, partition: none }] },
+      // A loop over a collection: its step's tasks, each input from the step, the loop or a task before it
+      {
+        ...base,
+        body: variant('loop', {
+          state: 1n,
+          over: some(0n),
+          max: none,
+          condition: none,
+          tasks: [
+            { name: 'candidates', task: '1'.repeat(64), inputs: [variant('state', null), variant('item', null), variant('input', 2n)] },
+            { name: 'left', task: '2'.repeat(64), inputs: [variant('state', null), variant('task', 0n), variant('index', null)] },
+          ],
+          next: 1n,
+          part: some(0n),
+        }),
+        runner: variant('custom', { command: [] }),
+        inputs: [{ path: sales, index: none, source: none, partition: none }, { path: rates, index: none, source: none, partition: none }, { path: jobs, index: none, source: none, partition: none }],
+      },
+      // A loop that runs while its condition holds, up to a bound
+      {
+        ...base,
+        body: variant('loop', {
+          state: 0n,
+          over: none,
+          max: some(1n),
+          condition: some({ name: '$condition', task: '3'.repeat(64), inputs: [variant('state', null), variant('index', null)] }),
+          tasks: [{ name: 'improved', task: '4'.repeat(64), inputs: [variant('state', null)] }],
+          next: 0n,
+          part: none,
+        }),
+        runner: variant('custom', { command: [] }),
+        inputs: [{ path: sales, index: none, source: none, partition: none }, { path: rates, index: none, source: none, partition: none }],
+      },
+      // What a loop's steps added, collected by the output kind
+      {
+        ...base,
+        body: variant('collect', { loop: '5'.repeat(64), type: toEastTypeValue(DictType(StringType, FloatType)) }),
+        output: { path: totals, kind: variant('dict', { merge: some('d'.repeat(64)) }) },
+      },
     ];
     const encode = encodeBeast2For(TaskObjectType);
-    for (const original of tasks) assert.deepEqual(decodeTaskObject(encode(original)), original);
+    // Compared as East values: a type a task object holds is one, whatever
+    // its decoder leaves off the object it builds
+    const equal = equalFor(TaskObjectType);
+    const print = printFor(TaskObjectType);
+    for (const original of tasks) {
+      const decoded = decodeTaskObject(encode(original));
+      assert.ok(equal(decoded, original), `${print(decoded)} is not ${print(original)}`);
+    }
   });
 
   it('refuses a task object an older SDK exported, saying to re-export the package', () => {
@@ -144,6 +190,21 @@ describe('TaskObjectType', () => {
       role: TaskRoleType,
       environment: OptionType(StringType),
     }))({ ...base, inputs: [{ path: sales, index: none, partition: some({ by: [] }) }] });
+    assert.throws(() => decodeTaskObject(older), /exported by an older e3 SDK — re-export it with the current one/);
+  });
+
+  it('refuses a task object whose body predates loops, saying to re-export the package', () => {
+    // A body as a package exported before a task could be a loop or collect
+    // one's steps: an East program or a command alone.
+    const older = encodeBeast2For(StructType({
+      kind: StringType,
+      body: VariantType({ east: StructType({ program: StringType }), command: StructType({ commandIr: StringType }) }),
+      runner: RunnerType,
+      inputs: ArrayType(TaskInputType),
+      output: TaskOutputType,
+      role: TaskRoleType,
+      environment: OptionType(StringType),
+    }))({ ...base, body: variant('east', { program: 'a'.repeat(64) }) });
     assert.throws(() => decodeTaskObject(older), /exported by an older e3 SDK — re-export it with the current one/);
   });
 

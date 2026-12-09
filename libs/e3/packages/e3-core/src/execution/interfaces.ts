@@ -77,9 +77,9 @@ export interface TaskExecuteOptions {
    *  turns on). */
   extraEnv?: Readonly<Record<string, string>>;
   /** Whether any stock runtime may run the execution in place of the one its
-   *  task names: a record's mutation or index, whose program `checkPure`
-   *  refused a platform call and an async body in, so every runtime runs it
-   *  alike (#1573). A local runner that cannot run its east-c — finds none,
+   *  task names: a record's mutation or index, or a loop's condition, whose
+   *  program `checkPure` refused a platform call and an async body in, so
+   *  every runtime runs it alike (#1573). A local runner that cannot run its east-c — finds none,
    *  or the one it finds records no result — runs it on east-node; no other
    *  execution falls back. Runtime-only: never hashed, so the execution's
    *  identity does not depend on it. */
@@ -88,6 +88,19 @@ export interface TaskExecuteOptions {
    *  which the dataflow gives each unit of a split task it runs.
    *  Runtime-only: never hashed, never recorded. */
   splitScope?: SplitScope;
+  /** The execution of the loop a step's task runs in, which the loop's
+   *  driver gives each task of a step it runs: one scope for every step, as
+   *  {@link splitScope} is one for every unit of a split task. Runtime-only:
+   *  never hashed, never recorded. */
+  loopScope?: SplitScope;
+  /** The width of the run the execution is part of: the tasks and units its
+   *  dataflow keeps in flight. A loop runs as one of them, and a task of its
+   *  step whose work is split keeps that many units in flight, as the dataflow
+   *  would for a split task of its own — so a step's fan-out is as wide as the
+   *  run, wherever its units run. A local runner's budget still decides which
+   *  of them spawn here. Absent, a runner keeps as many in flight as it would
+   *  for a task run on its own. Runtime-only: never hashed. */
+  width?: number;
 }
 
 /**

@@ -44,7 +44,7 @@ const locked = variant('workspace_locked', { workspace: 'ws', holder: variant('u
 function run(runId: string, status: 'running' | 'stopping' | 'aborted'): ValueTypeOf<typeof ApiDataflowExecutionStateType> {
   return {
     runId, status: variant(status, null), startedAt: AT, completedAt: status === 'aborted' ? some(AT) : none, summary: none,
-    events: [], nextSeq: 0n, lastSeq: 0n, budget: none, waiting: [], splits: [],
+    events: [], nextSeq: 0n, lastSeq: 0n, budget: none, waiting: [], splits: [], loops: [],
   };
 }
 

@@ -1,6 +1,6 @@
 ---
 name: e3
-description: "East Execution Engine (e3): durable, content-addressed dataflow for East programs. Use when (1) authoring packages with @elaraai/e3 — e3.input, e3.task, e3.streamTask with e3.output, e3.partition, e3.forEach, e3.customTask, e3.function, e3.package, e3.export, East.importFunction; (2) records — audited state (e3.record with mutation.reduce/edit/patch), composite records (e3.recordComposite with source.loadDiff/load/mutations, fed and manual loads), indexes (index.on/key/keys, interval, area, flatSeries, summary, totals, nestedSeries, entries; e3.index), migrations (migration.value/rows/rekey), and e3 verify; (3) the e3 CLI — repo, package, workspace, dataset (get -o), task, dataflow run, run, call, mutate, load, seed, history, verify, watch, convert, auth, cores/memory; (4) driving e3 from code (@elaraai/e3-api-client, @elaraai/e3-core, e3-api-server); (5) caching, reactive re-runs and gc; (6) rack delegation (e3 rack); (7) e3 in a browser (@elaraai/e3-web). UI tasks are e3-ui's ui()."
+description: "East Execution Engine (e3): durable, content-addressed dataflow for East programs. Use when (1) authoring packages with @elaraai/e3 — e3.input, e3.task, e3.streamTask with e3.output, e3.partition, e3.forEach, e3.for, e3.while, e3.customTask, e3.function, e3.package, e3.export, East.importFunction; (2) records — audited state (e3.record with mutation.reduce/edit/patch), composite records (e3.recordComposite with source.loadDiff/load/mutations, fed and manual loads), indexes (index.on/key/keys, interval, area, flatSeries, summary, totals, nestedSeries, entries; e3.index), migrations (migration.value/rows/rekey), and e3 verify; (3) the e3 CLI — repo, package, workspace, dataset (get -o), task, dataflow run, run, call, mutate, load, seed, history, verify, watch, convert, auth, cores/memory; (4) driving e3 from code (@elaraai/e3-api-client, @elaraai/e3-core, e3-api-server); (5) caching, reactive re-runs and gc; (6) rack delegation (e3 rack); (7) e3 in a browser (@elaraai/e3-web). UI tasks are e3-ui's ui()."
 ---
 
 # East Execution Engine (e3)
@@ -29,9 +29,9 @@ writing or changing East code:
    programs, exact and far cheaper, and the signatures omit the runtime rules
    that make East code correct.
 
-Tested e3 packages (inputs, tasks, stream tasks and partitions, custom tasks,
-functions, records with their mutations and migrations) are in the index too:
-search with `package: "e3"`.
+Tested e3 packages (inputs, tasks, stream tasks and partitions, loops, custom
+tasks, functions, records with their mutations and migrations) are in the
+index too: search with `package: "e3"`.
 
 Nothing is injected for you; the search is the step.
 
@@ -68,7 +68,9 @@ What do you need?
 │   │   ├─ Fits, built in one pass       → e3.task(name, [inputs], fn, config?) — returns the output
 │   │   ├─ Too large, or built as you go → e3.streamTask(name, { inputs, output }, fn) — emits into e3.output.array | set | dict | fold
 │   │   ├─ Split a large table into byte-range pieces → wrap that input: e3.partition(dataset, { by? })
-│   │   └─ Fan out one parallel unit per item of a collection → wrap that input: e3.forEach(dataset)
+│   │   ├─ Fan out one parallel unit per item of a collection → wrap that input: e3.forEach(dataset)
+│   │   ├─ A step per item, in order, each reading the state the last left → e3.for(name, { over, state, output? }, (step) => …) (reference/loops.md)
+│   │   └─ Steps while a condition over the state holds, up to a bound → e3.while(name, { state, condition, max, output? }, (step) => …)
 │   ├─ A shell command           → e3.customTask(name, [inputs], outputType, command)
 │   ├─ A named function (RPC)    → e3.function(name, fn, config?) — called by name; a call through a workspace is kept for its lifetime
 │   │   ├─ It reads workspace data too → e3.function(name, { inputs, args, output, runner? }, fn) — inputs read at each call
@@ -423,6 +425,30 @@ const models = e3.streamTask('train_models', {
   dataset; more than one `e3.forEach` input; combining `e3.forEach` with
   `e3.partition`.
 
+### Loops — `e3.for` and `e3.while`
+
+A loop runs a small dataflow once per **step**, in order, each step reading the
+state the step before it left: `e3.for` a step per item of a collection known
+only when it runs, `e3.while` steps while a condition holds, up to `max`. The
+body is called once, where the loop is declared, with datasets that stand for
+the step (`step.state`, `step.item`, `step.index`). It defines ordinary tasks
+over them, a stream task with `e3.forEach` or `e3.partition` among them, and
+returns the next state and, with an output kind, the step's output.
+
+```typescript
+const stock = e3.for('stock', { over: deliveries, state: opening }, (step) => {
+  const received = e3.task('received', [step.state, step.item], receiveFn);
+  return { state: received.output };
+});
+stock.state;   // .tasks.stock.output: what the last step left
+```
+
+A step is cached by what it read, so a longer collection runs only the new
+steps, and a failed loop is taken up at the task that failed. The collected
+output (`output: e3.output.…`, read at `loop.output`), what re-runs, the
+refusals, the limit of 100,000 steps and racks are in
+[reference/loops.md](reference/loops.md).
+
 #### Which task?
 
 | Workload | Use |
@@ -437,6 +463,7 @@ const models = e3.streamTask('train_models', {
 | Per entity: sequential within it, parallel across entities | `e3.partition(dataset, { by: [<leading key fields>] })` |
 | Reconcile two same-keyed huge datasets | two `e3.partition` inputs |
 | Independent compute-heavy runs (Monte Carlo, scenarios, per-model training/HPO) over a small collection (≤ 1,000 items) | `e3.forEach` + `e3.output.fold` / `array` / `dict` |
+| Ordered steps whose number is data, each from the state the last left, a step worth a runner start (a rolling horizon, a period-by-period simulation, an iterative solve) | `e3.for`, or `e3.while` under a bound; fan out inside the step with `e3.forEach` |
 | ML training, or work East cannot express | a platform function, or `e3.customTask` |
 
 ### Custom tasks, functions, packages
@@ -570,7 +597,8 @@ and each merge is its own execution. For `e3.partition`, pieces are cut by
 content, so an append or an insertion re-runs only the pieces it reaches and the
 merges above them. For `e3.forEach`, each item is keyed by its own hash and the
 unmarked inputs' hashes, so appending or editing one entry re-runs only that
-item.
+item. A loop is cached a step at a time, each step keyed by the state it runs
+from, its item and what its tasks read, and each task of a step on its own.
 
 ## Reference files
 
@@ -581,6 +609,7 @@ Read the one a task needs; each holds its subject whole.
 | [reference/composite-records.md](reference/composite-records.md) | `e3.recordComposite`, `source.loadDiff` / `load` / `mutations`, fed vs manual FIFO loads (`e3 load`), and 3-tier streaming `e3 verify` |
 | [reference/record-indexes.md](reference/record-indexes.md) | Secondary indexes, interval and area indexes, series, summary and totals indexes, nested series indexes, entries indexes, and reading an index inside a task or a function (`e3.index`) |
 | [reference/record-migrations.md](reference/record-migrations.md) | `migration.value` / `rows` / `rekey`, and how a record's type changes |
+| [reference/loops.md](reference/loops.md) | `e3.for` and `e3.while`: what the body is handed and returns, what re-runs, the refusals, the limits, running one and placing its steps on a rack |
 | [reference/cli.md](reference/cli.md) | Every `e3` command: repositories, packages, workspaces, datasets, tasks, runs, calls (named, or from an IR file), records, watch, convert, auth, gc |
 | [reference/from-code.md](reference/from-code.md) | `@elaraai/e3-api-client`, `@elaraai/e3-core`, `e3-api-server` |
 | [reference/browser.md](reference/browser.md) | `@elaraai/e3-web`: serveUnits, serveE3, createWebE3, and what a browser cannot do |

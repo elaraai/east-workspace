@@ -59,8 +59,9 @@ const PAST_ONE_RUN = 131_072 + 1_000;
 /**
  * Defines the fixture package: a task of every output kind, a task that
  * fails, one that logs, one split over its input, one of each kind a browser
- * refuses or cannot serve, one an app's package answers, and a record with a
- * mutation and an index.
+ * refuses or cannot serve, one an app's package answers, a record with a
+ * mutation and an index, and two loops: one over a collection, which collects
+ * what its steps add, and one that runs while a condition holds.
  *
  * @returns The package
  */
@@ -164,9 +165,29 @@ function fixturePackage(): ReturnType<typeof e3.package> {
     }),
   });
 
+  // A running total of the events, from an opening amount: each step adds its
+  // event, and what the steps leave is collected in step order.
+  const opening = e3.input('opening', IntegerType);
+  const ledger = e3.for('ledger', { over: events, state: opening, output: e3.output.array(IntegerType) }, (step) => {
+    const received = e3.task('received', [step.state, step.item],
+      East.function([IntegerType, IntegerType], IntegerType, ($, held, event) => held.add(event)));
+    const line = e3.task('line', [received.output], East.function([IntegerType], EventsType, ($, held) => [held]));
+    return { state: received.output, output: line.output };
+  });
+  // Halves the amount while it is above ten, for at most `most` steps.
+  const most = e3.input('most', IntegerType);
+  const halving = e3.while('halving', {
+    state: opening,
+    condition: ($, amount, _round) => East.greater(amount, 10n),
+    max: most,
+  }, (step) => {
+    const halved = e3.task('halved', [step.state], East.function([IntegerType], IntegerType, ($, amount) => amount.divide(2n)));
+    return { state: halved.output };
+  });
+
   return e3.package(FIXTURE_PACKAGE, FIXTURE_VERSION,
     lengths, count, sums, distinct, tallies, doubled, total, nothing, fails, chatty, splitCounts, command, customRuntime, ioTask,
-    readsFile, greets, waits, ticking, counts);
+    readsFile, greets, waits, ticking, counts, ledger, halving);
 }
 
 /**

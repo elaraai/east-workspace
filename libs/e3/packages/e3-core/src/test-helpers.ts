@@ -29,6 +29,7 @@ import {
 } from '@elaraai/e3-types';
 import type { BackendDamage } from './contract/index.js';
 import { checkHash, checkId } from './errors.js';
+import type { ExecutionResult } from './execution/cache.js';
 import type { DetachedResult } from './execution/interfaces.js';
 import { openZip } from './package-files.js';
 import type { InMemoryStorage } from './storage/in-memory/InMemoryStorage.js';
@@ -456,6 +457,21 @@ export async function withEnv<T>(vars: Record<string, string | undefined>, fn: (
  */
 export function ran(result: Partial<DetachedResult> & Pick<DetachedResult, 'kind'>): DetachedResult {
   return { stdout: 'out\n', stderr: 'err\n', stdoutTruncated: false, stderrTruncated: false, ...result } as DetachedResult;
+}
+
+/**
+ * An execution its runner handed back (`TaskResult.handedBack`): no failure of
+ * its own, so what ran it is handed back in turn, and a run takes it up again.
+ *
+ * @param ids - The execution: its inputs hash, and its id
+ * @param reason - Why its runner could not run it where it runs
+ * @returns The execution's result
+ */
+export function handedBackResult(ids: { readonly inHash: string; readonly executionId: string }, reason = 'no rack could take it'): ExecutionResult {
+  return {
+    inputsHash: ids.inHash, executionId: ids.executionId, cached: false, state: 'error', outputHash: null, exitCode: null,
+    duration: 0, error: reason, cancelled: false, handedBack: reason,
+  };
 }
 
 /**

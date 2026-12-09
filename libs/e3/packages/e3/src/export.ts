@@ -19,13 +19,14 @@ import * as nodePath from 'node:path';
 import { createHash } from 'node:crypto';
 import yazl from 'yazl';
 import { variant, some, none, BlobType, StringType, compareFor, encodeBeast2For, encodeEastIR, EastIR, AsyncEastIR, printIdentifier, SortedMap, toEastTypeValue, linkImports, type EastType, type FunctionManifest, type LinkedImport } from '@elaraai/east';
-import type { Structure, PackageObject, DatasetRef, DatasetSourceWire, FunctionObject, MigrationObject, MutationObject, RecordIndexObject, RecordObject, RecordSourceObject, TaskObject, TaskOutputKind, CollectionManifestEntry } from '@elaraai/e3-types';
+import type { Structure, PackageObject, DatasetRef, DatasetSourceWire, FunctionObject, LoopSource, LoopStepTask, MigrationObject, MutationObject, RecordIndexObject, RecordObject, RecordSourceObject, TaskObject, TaskOutputKind, CollectionManifestEntry } from '@elaraai/e3-types';
 import { COLLECTION_MANIFEST_KIND, COMPOSITE_RECORD_STATE_KIND, CompositeRecordStateType, E3_RELEASE, PackageObjectType, TASK_OBJECT_KIND, TaskObjectType, FunctionObjectType, MigrationObjectType, MutationObjectType, RecordIndexObjectType, RecordObjectType, decodeCollectionManifest, encodeCollectionManifest, encodeDatasetBlob, pathToString, treePathToRefPath } from '@elaraai/e3-types';
 import { buildMutationProgram, builtIndex, hasKeyedDelta, indexBuildProgram, migrationProgram, sourceLoadDeltaProgram, sourceLoadPrimaryProgram, summaryMergeProgram, summed } from './record-programs.js';
 import { readDatasetFileHeader } from './dataset-file.js';
-import type { AsyncIRBundle, IRBundle, PackageDef, PackageItem } from './types.js';
+import type { AsyncIRBundle, IRBundle, LoopSourceDef, LoopStepTaskDef, PackageDef, PackageItem, TaskDef } from './types.js';
 import { INDEX_PURITY, LOAD_PURITY, MIGRATION_PURITY, MUTATION_PURITY, bundleOf, checkPureIR } from './record-guards.js';
 import { expandedInputs } from './index-input.js';
+import { CONDITION_PURITY } from './loop.js';
 import { compositeSourceNames, isCompositeRecord } from './record-composite.js';
 import { runnerProvides, runnerToVariant, type Runner } from './runner.js';
 import { captureEnvironment, captureAutoEnvironment, type BuiltSdists, type CaptureEvent } from './environment-capture.js';
@@ -106,12 +107,19 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
   const refer = (bundle: IRBundle | AsyncIRBundle, owner: string, runner: Runner | undefined): void => {
     for (const [name, functions] of importedFunctions(bundle.ir)) references.push({ package: name, functions: [...functions], owner, runner });
   };
-  for (const item of pkg.contents) {
-    if (item.kind !== 'task' || item.body.kind !== 'east') continue;
-    const owner = `task "${item.name}"`;
-    refer(item.body.program, owner, item.runner);
+  // A task's program, and the functions its output kind folds with. A loop
+  // runs no program of its own: its step's tasks do, and its condition's, each
+  // named after the loop.
+  const referTask = (item: TaskDef, owner: string): void => {
+    if (item.body.kind === 'east') refer(item.body.program, owner, item.runner);
+    if (item.body.kind === 'loop') {
+      for (const step of loopStepTasks(item)) referTask(step.task, stepOwner(item, step));
+    }
     if (item.outputKind?.kind === 'dict' && item.outputKind.merge !== undefined) refer(item.outputKind.merge, owner, item.runner);
     if (item.outputKind?.kind === 'fold') refer(item.outputKind.combine, owner, item.runner);
+  };
+  for (const item of pkg.contents) {
+    if (item.kind === 'task') referTask(item, `task "${item.name}"`);
   }
   for (const [fname, fdef] of Object.entries(pkg.functions)) refer(fdef.body, `function "${fname}"`, fdef.runner);
   for (const [rname, rdef] of Object.entries(pkg.records)) {
@@ -244,6 +252,104 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
     return hash === null ? none : some(hash);
   };
 
+  // Tasks are serialized and written as they are met: the program and the
+  // functions the output kind folds with are objects of their own, each linked
+  // against the task's runner, and the task object names them. A loop's step
+  // tasks are written the same way, as task objects of their own whose inputs
+  // and output name no dataset: the loop gives each its inputs, and takes its
+  // output. Each task's hash is kept by its definition, since the task that
+  // collects a loop's steps names the loop's. A loop's condition is checked
+  // pure again here, once the functions it imports are embedded in it: the
+  // check `e3.while` made let an import through, unresolved.
+  const written = new Map<TaskDef, string>();
+  const writeTask = (item: TaskDef, owner: string, label: string, step: boolean, purity?: { async: string; platform: string }): string => {
+    const irObject = (bundle: IRBundle | AsyncIRBundle): string =>
+      addObject(zipfile, Buffer.from(encodeEastIR(link(bundle, owner, item.runner, purity))));
+
+    let outputKind: TaskOutputKind;
+    const kind = item.outputKind;
+    switch (kind?.kind) {
+      case undefined: outputKind = variant('value', null); break;
+      case 'array': outputKind = variant('array', null); break;
+      case 'set': outputKind = variant('set', null); break;
+      case 'dict': outputKind = variant('dict', { merge: kind.merge === undefined ? none : some(irObject(kind.merge)) }); break;
+      case 'fold':
+        outputKind = variant('fold', {
+          zero: addObject(zipfile, Buffer.from(encodeBeast2For(kind.type)(kind.zero))),
+          combine: irObject(kind.combine),
+        });
+        break;
+    }
+
+    let body: TaskObject['body'];
+    switch (item.body.kind) {
+      case 'east':
+        body = variant('east', { program: irObject(item.body.program) });
+        break;
+      case 'command':
+        // A custom task's command builds an argv and calls no function, so it
+        // is encoded unlinked.
+        body = variant('command', { commandIr: addObject(zipfile, Buffer.from(encodeEastIR(item.body.command))) });
+        break;
+      case 'loop': {
+        const loop = item.body.loop;
+        const stepTask = (each: LoopStepTaskDef, owner = stepOwner(item, each), purity?: { async: string; platform: string }): LoopStepTask => ({
+          name: each.name,
+          task: writeTask(each.task, owner, `${item.name}.${each.name}`, true, purity),
+          inputs: each.inputs.map(loopSource),
+        });
+        body = variant('loop', {
+          state: BigInt(loop.state),
+          over: loop.over === null ? none : some(BigInt(loop.over)),
+          max: loop.max === null ? none : some(BigInt(loop.max)),
+          condition: loop.condition === null ? none : some(stepTask(loop.condition, `e3.while '${item.name}': its condition`, CONDITION_PURITY)),
+          tasks: loop.tasks.map((each) => stepTask(each)),
+          next: BigInt(loop.next),
+          part: loop.part === null ? none : some(BigInt(loop.part)),
+        });
+        break;
+      }
+      case 'collect': {
+        // The loop is written first: what collects its steps reads its state
+        const loopHash = written.get(item.body.loop);
+        if (loopHash === undefined) {
+          throw new Error(`${owner} collects the output of loop "${item.body.loop.name}", which the package does not hold before it`);
+        }
+        body = variant('collect', { loop: loopHash, type: toEastTypeValue(item.output.type) });
+        break;
+      }
+    }
+
+    const taskObject: TaskObject = {
+      kind: TASK_OBJECT_KIND,
+      body,
+      // customTask leaves TaskDef.runner undefined: its command is what
+      // runs, so the runner is the custom runtime with an empty command. So
+      // does a loop, which runs no program of its own.
+      runner: item.runner ? runnerToVariant(item.runner) : variant('custom', { command: [] as string[] }),
+      // An index is read through its record's dataset, and composite entry
+      // indexes expand into one per-source TaskInput per declared source. A
+      // step task's inputs name no dataset: only how its work splits over one.
+      inputs: expandedInputs(item.inputs).map((expanded): TaskObject['inputs'][number] => {
+        const partition: TaskObject['inputs'][number]['partition'] = expanded.kind === 'partition'
+          ? some(variant('cut', { by: [...expanded.input.by] }))
+          : expanded.kind === 'forEach' ? some(variant('each', null)) : none;
+        if (step) return { path: [], index: none, source: none, partition };
+        return expanded.kind === 'partition' || expanded.kind === 'forEach'
+          ? { path: expanded.input.dataset.path, index: none, source: none, partition }
+          : expanded.kind === 'index'
+            ? { path: expanded.input.record.path, index: some(expanded.input.index.name), source: expanded.source === null ? none : some(expanded.source), partition }
+            : { path: expanded.dataset.path, index: none, source: none, partition };
+      }),
+      output: { path: step ? [] : item.output.path, kind: outputKind },
+      role: item.role,
+      environment: resolveEnvironment(item.environment, item.runner, label),
+    };
+    const hash = addObject(zipfile, Buffer.from(encodeBeast2For(TaskObjectType)(taskObject)));
+    written.set(item, hash);
+    return hash;
+  };
+
   // Create root structure as first entry
   structures.set('', variant('struct', new SortedMap()));
 
@@ -370,52 +476,7 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
       parentStructure.value.set(name, variant('value', { type: typeValue, writable: item.writable }));
 
     } else if (item.kind === "task") {
-      // Tasks are serialized and written immediately: the program and the
-      // functions the output kind folds with are objects of their own, each
-      // linked against the task's runner, and the task object names them.
-      const owner = `task "${item.name}"`;
-      const irObject = (bundle: IRBundle | AsyncIRBundle): string =>
-        addObject(zipfile, Buffer.from(encodeEastIR(link(bundle, owner, item.runner))));
-
-      let outputKind: TaskOutputKind;
-      const kind = item.outputKind;
-      switch (kind?.kind) {
-        case undefined: outputKind = variant('value', null); break;
-        case 'array': outputKind = variant('array', null); break;
-        case 'set': outputKind = variant('set', null); break;
-        case 'dict': outputKind = variant('dict', { merge: kind.merge === undefined ? none : some(irObject(kind.merge)) }); break;
-        case 'fold':
-          outputKind = variant('fold', {
-            zero: addObject(zipfile, Buffer.from(encodeBeast2For(kind.type)(kind.zero))),
-            combine: irObject(kind.combine),
-          });
-          break;
-      }
-
-      const taskObject: TaskObject = {
-        kind: TASK_OBJECT_KIND,
-        // A custom task's command builds an argv and calls no function, so it
-        // is encoded unlinked.
-        body: item.body.kind === 'east'
-          ? variant('east', { program: irObject(item.body.program) })
-          : variant('command', { commandIr: addObject(zipfile, Buffer.from(encodeEastIR(item.body.command))) }),
-        // customTask leaves TaskDef.runner undefined: its command is what
-        // runs, so the runner is the custom runtime with an empty command.
-        runner: item.runner ? runnerToVariant(item.runner) : variant('custom', { command: [] as string[] }),
-        // An index is read through its record's dataset, and composite entry
-        // indexes expand into one per-source TaskInput per declared source.
-        inputs: expandedInputs(item.inputs).map((expanded) => expanded.kind === 'partition'
-          ? { path: expanded.input.dataset.path, index: none, source: none, partition: some(variant('cut', { by: [...expanded.input.by] })) }
-          : expanded.kind === 'forEach'
-            ? { path: expanded.input.dataset.path, index: none, source: none, partition: some(variant('each', null)) }
-            : expanded.kind === 'index'
-              ? { path: expanded.input.record.path, index: some(expanded.input.index.name), source: expanded.source === null ? none : some(expanded.source), partition: none }
-              : { path: expanded.dataset.path, index: none, source: none, partition: none }),
-        output: { path: item.output.path, kind: outputKind },
-        role: item.role,
-        environment: resolveEnvironment(item.environment, item.runner, item.name),
-      };
-      tasks.set(item.name, addObject(zipfile, Buffer.from(encodeBeast2For(TaskObjectType)(taskObject))));
+      tasks.set(item.name, writeTask(item, `task "${item.name}"`, item.name, false));
 
     } else {
       throw new Error(`Unknown package item kind: ${(item satisfies never as PackageItem).kind}`);
@@ -617,6 +678,30 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
 
   // Atomic rename to final path
   await fs.promises.rename(partialPath, outputPath);
+}
+
+/** A loop's step tasks, its condition's first when it has one. */
+function loopStepTasks(item: TaskDef): LoopStepTaskDef[] {
+  if (item.body.kind !== 'loop') return [];
+  const { condition, tasks } = item.body.loop;
+  return [...(condition === null ? [] : [condition]), ...tasks];
+}
+
+/** What a task of a loop's step is called where its export names it: the
+ *  loop's name, then its own. */
+function stepOwner(loop: TaskDef, step: LoopStepTaskDef): string {
+  return `task "${loop.name}.${step.name}"`;
+}
+
+/** Where an input of a step task comes from, as a task object holds it. */
+function loopSource(source: LoopSourceDef): LoopSource {
+  switch (source.kind) {
+    case 'input': return variant('input', BigInt(source.at));
+    case 'task': return variant('task', BigInt(source.at));
+    case 'state': return variant('state', null);
+    case 'item': return variant('item', null);
+    case 'index': return variant('index', null);
+  }
 }
 
 /**

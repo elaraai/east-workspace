@@ -118,6 +118,39 @@ The pieces and merges come from the data and from sizes fixed by the platform,
 never from `-j` or from timing. So a task writes the same bytes at any `-j`, on
 any runner.
 
+## Loops
+
+`e3.for` and `e3.while` declare a loop: a few tasks run once per **step**, in
+order, each step reading the state the step before it left. A plan over a
+horizon of shifts is one: each step takes a shift, works out what every line
+can make in it, and leaves the stock for the next.
+
+- **What it runs over is data.** `e3.for` reads its collection when the loop
+  starts, and runs a step per item. `e3.while` runs steps while its condition
+  holds, up to a bound that is a dataset too.
+- **A step's tasks are ordinary tasks.** Each is cached on its own inputs,
+  those that do not read each other run at once, and one marked with
+  `e3.forEach` or `e3.partition` splits its work as it would anywhere, as wide
+  as the run.
+- **A step is cached by what it read**: the state it runs from, its item and
+  the loop inputs its tasks read. A longer collection runs only the new steps.
+  A changed item runs from its step on, until a step leaves the state it left
+  before.
+- **A loop that stops is taken up where it stopped.** The steps that finished
+  are in the cache, and so are the tasks that finished of the step that did
+  not.
+- **The loop keeps a list of its steps as it runs**, each named before it
+  runs, and of the items it has yet to run a step over, so `e3 repo gc` beside
+  a long loop never takes what it has done, nor what it has yet to read.
+- **Collecting.** A loop given an output kind has a second task,
+  `<name>_output`, which combines what every step returned, in step order, as
+  a split task's pieces are combined.
+
+To the run, a loop is one task in flight; its step tasks and their units take
+their cores and memory from the budget like anything else. `e3 dataflow run`
+prints `[STEP] plan 12/96` as each step ends, and a poll of the run says how
+many of a loop's steps have ended. At most 100,000 steps.
+
 ## What runs when
 
 The run's loop decides what is **ready**; the budget decides what **runs**.
@@ -159,17 +192,19 @@ the full count.
 ## Watching a run
 
 - **`e3 dataflow run`** prints each task as it starts and ends, each unit of a
-  split task as it finishes (`[PART]`, `[MERGE]`, `[COMBINE]`), and each unit
-  the guard stopped (`[REQUEUE]`: why, and what it reserves when it runs again).
+  split task as it finishes (`[PART]`, `[MERGE]`, `[COMBINE]`), each step of a
+  loop (`[STEP]`), and each unit the guard stopped (`[REQUEUE]`: why, and what
+  it reserves when it runs again).
 - **The API's execution poll** carries the run's events, among them each
   finished task's peak memory and each unit requeued. While the run is in
   flight in the server that serves the poll, it also carries what waits for
-  room and how far each split task has got through its stage, beside the budget
-  in use. Nothing stores those two, so a run another process runs shows neither.
+  room, how far each split task has got through its stage and each loop
+  through its steps, beside the budget in use. Nothing stores those, so a run
+  another process runs shows none of them.
 - **e3-ui** shows them on a workspace's dashboard: the budget in use in the
-  execution panel's header, `forecast · 3 of 8 pieces` on a split task's start,
-  a row for each unit requeued and each task or unit waiting for room, and each
-  task's peak memory. `/run` names the budget the run gets before it starts.
+  execution panel's header, `forecast · 3 of 8 pieces` on a split task's start
+  and `plan · 11 of 96 steps` on a loop's, a row for each unit requeued and
+  each task or unit waiting for room, and each task's peak memory. `/run` names the budget the run gets before it starts.
 
 ## Records
 
