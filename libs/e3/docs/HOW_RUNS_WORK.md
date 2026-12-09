@@ -140,7 +140,8 @@ can make in it, and leaves the stock for the next.
   are in the cache, and so are the tasks that finished of the step that did
   not.
 - **The loop keeps a list of its steps as it runs**, each named before it
-  runs, so `e3 repo gc` beside a long loop never takes what it has done.
+  runs, and of the items it has yet to run a step over, so `e3 repo gc` beside
+  a long loop never takes what it has done, nor what it has yet to read.
 - **Collecting.** A loop given an output kind has a second task,
   `<name>_output`, which combines what every step returned, in step order, as
   a split task's pieces are combined.

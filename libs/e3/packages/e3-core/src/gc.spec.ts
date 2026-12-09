@@ -14,7 +14,7 @@ import assert from 'node:assert';
 import { existsSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { DictType, IntegerType, StringType, StructType, SEGMENT_RULE_KEYED, encodeBeast2For, fromEastTypeValue, variant, some, none, toEastTypeValue } from '@elaraai/east';
-import { PackageObjectType, PackageDataType, TASK_OBJECT_KIND, TaskObjectType, DataRefType, RecordCommitType, RecordIndexObjectType, RecordObjectType, MigrationObjectType, MutationObjectType, EnvironmentSpecType, COLLECTION_MANIFEST_KIND, CollectionManifestType, COMPOSITE_RECORD_STATE_KIND, CompositeRecordStateType, LOOP_STEPS_KIND, LOOP_STEP_KIND, LoopStepType, RECORD_STATE_KIND, RecordStateType, UNIT_PLAN_KIND, UnitPlanType, WorkspaceRecordType, encodeCollectionManifest, encodeLoopStep, encodeLoopSteps, encodeUnitPlan } from '@elaraai/e3-types';
+import { PackageObjectType, PackageDataType, TASK_OBJECT_KIND, TaskObjectType, DataRefType, RecordCommitType, RecordIndexObjectType, RecordObjectType, MigrationObjectType, MutationObjectType, EnvironmentSpecType, COLLECTION_MANIFEST_KIND, CollectionManifestType, COMPOSITE_RECORD_STATE_KIND, CompositeRecordStateType, LOOP_ITEMS_KIND, LOOP_STEPS_KIND, LOOP_STEP_KIND, LoopItemsType, LoopStepType, RECORD_STATE_KIND, RecordStateType, UNIT_PLAN_KIND, UnitPlanType, WorkspaceRecordType, encodeCollectionManifest, encodeLoopItems, encodeLoopStep, encodeLoopSteps, encodeUnitPlan } from '@elaraai/e3-types';
 import type { PackageObject, TaskObject } from '@elaraai/e3-types';
 import { gcTests } from './contract/index.js';
 import { GcReadError } from './errors.js';
@@ -1324,8 +1324,11 @@ describe('gc', () => {
       const last = 'the-last-steps'.padEnd(64, '0');
       const runner = variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) });
       const objects = new Map([
-        [first, encodeLoopSteps({ kind: LOOP_STEPS_KIND, task: loop, inputs: '9'.repeat(64), from: 0n, steps: ['a'.repeat(64)], started: [], previous: none })],
-        [last, encodeLoopSteps({ kind: LOOP_STEPS_KIND, task: loop, inputs: '9'.repeat(64), from: 1n, steps: ['b'.repeat(64)], started: [{ task: step, inputs: 'c'.repeat(64) }], previous: some(first) })],
+        [first, encodeLoopSteps({ kind: LOOP_STEPS_KIND, task: loop, inputs: '9'.repeat(64), items: none, from: 0n, steps: ['a'.repeat(64)], started: [], index: none, previous: none })],
+        [last, encodeLoopSteps({
+          kind: LOOP_STEPS_KIND, task: loop, inputs: '9'.repeat(64), items: none, from: 1n, steps: ['b'.repeat(64)],
+          started: [{ task: step, inputs: 'c'.repeat(64) }], index: none, previous: some(first),
+        })],
         [loop, encodeBeast2For(TaskObjectType)({
           kind: TASK_OBJECT_KIND,
           body: variant('loop', {
@@ -1352,6 +1355,58 @@ describe('gc', () => {
 
       // Each step listed is an execution's inputs hash, which names no object
       assert.deepStrictEqual([...await markReachable(trace(objects), new Set([last]))].sort(), [last, first, loop, step, PROGRAM].sort());
+    });
+
+    it('keeps every item a loop in flight runs over, and the index its step in flight reads, reachable from the list its plan pointer names', async () => {
+      const loop = 'a-loop-in-flight'.padEnd(64, '0');
+      const PROGRAM = '5'.repeat(64);
+      const steps = 'its-steps'.padEnd(64, '0');
+      const earlier = 'its-first-items'.padEnd(64, '0');
+      const later = 'its-last-items'.padEnd(64, '0');
+      const INDEX = '4'.repeat(64);
+      // An item that is itself a collection is a manifest, whose header and
+      // segment stay too
+      const HEADER = 'f'.repeat(64);
+      const SEGMENT = '3'.repeat(64);
+      const nested = 'an-item-that-is-a-collection'.padEnd(64, '0');
+      const [ITEM_1, ITEM_2] = ['1'.repeat(64), '2'.repeat(64)];
+      const objects = new Map([
+        [steps, encodeLoopSteps({
+          kind: LOOP_STEPS_KIND, task: loop, inputs: '9'.repeat(64), items: some(later), from: 0n, steps: ['a'.repeat(64)],
+          started: [], index: some(INDEX), previous: none,
+        })],
+        [earlier, encodeLoopItems({ kind: LOOP_ITEMS_KIND, items: [ITEM_1, ITEM_2], previous: none })],
+        [later, encodeLoopItems({ kind: LOOP_ITEMS_KIND, items: [nested], previous: some(earlier) })],
+        [nested, encodeCollectionManifest({
+          kind: COLLECTION_MANIFEST_KIND,
+          level: 0n,
+          type: toEastTypeValue(DictType(StringType, IntegerType)),
+          rule: SEGMENT_RULE_KEYED,
+          header: HEADER,
+          entries: [{ hash: SEGMENT, fence: new Uint8Array([0]), count: 2n, bytes: 20n }],
+        })],
+        [loop, encodeBeast2For(TaskObjectType)({
+          kind: TASK_OBJECT_KIND,
+          body: variant('east', { program: PROGRAM }),
+          runner: variant('custom', { command: [] }),
+          inputs: [],
+          output: { path: [variant('field', 'y')], kind: variant('value', null) },
+          role: variant('data', null),
+          environment: none,
+        })],
+      ]);
+
+      assert.deepStrictEqual(
+        [...await markReachable(trace(objects), new Set([steps]))].sort(),
+        [steps, loop, PROGRAM, later, earlier, ITEM_1, ITEM_2, nested, HEADER, SEGMENT, INDEX].sort(),
+      );
+    });
+
+    it('treats an items-shaped struct carrying another kind as a leaf', async () => {
+      const root = 'not-a-list-of-items'.padEnd(64, '0');
+      const objects = new Map([[root, encodeBeast2For(LoopItemsType)({ kind: '$something-else', items: ['1'.repeat(64)], previous: none })]]);
+
+      assert.deepStrictEqual([...await markReachable(trace(objects), new Set([root]))], [root]);
     });
   });
 

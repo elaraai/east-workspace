@@ -15,11 +15,14 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import {
   ArrayType, DictType, IntegerType, StringType,
-  East, SortedMap, compareFor, decodeBeast2For, equalFor, printFor, variant,
+  East, SortedMap, compareFor, decodeBeast2For, encodeBeast2For, equalFor, printFor, variant,
   type EastType, type ValueTypeOf,
 } from '@elaraai/east';
 import e3, { type LoopDef } from '@elaraai/e3';
-import { LoopProgressType, decodeLoopStep, decodeLoopSteps, decodeTaskObject, type PartitionProgress } from '@elaraai/e3-types';
+import {
+  LOOP_ITEMS_PER_OBJECT, LoopProgressType, RECORD_STATE_KIND, RecordStateType, decodeLoopItems, decodeLoopStep, decodeLoopSteps, decodeTaskObject,
+  type PartitionProgress,
+} from '@elaraai/e3-types';
 import { LocalOrchestrator } from './local-orchestrator.js';
 import type { ExecutionHandle } from '../dataflow/orchestrator/interfaces.js';
 import { LocalTaskRunner, taskExecute, type ExecuteOptions, type ExecutionResult } from './LocalTaskRunner.js';
@@ -27,6 +30,7 @@ import { isSplitTask } from './engine.js';
 import { MAX_LOOP_STEPS, executeCollectTask, executeLoopTask, isCollectTask, isLoopTask, isStepUnitInputs, type StepTaskExecutor } from './loop.js';
 import { executionReadLog, inputsHash } from '../executions.js';
 import { readDatasetWhole } from '../dataset-open.js';
+import { repoGc } from '../gc.js';
 import { pruneHistory, type HistoryResult } from '../history.js';
 import { uuidv7 } from '../uuid.js';
 import { datasetWrite, workspaceSetDataset } from '../trees.js';
@@ -34,7 +38,7 @@ import { packageRead } from '../packages.js';
 import { packageImport } from '../package-files.js';
 import { workspaceCreate } from '../workspaces.js';
 import { workspaceDeploy } from '../workspace-files.js';
-import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from '../test-helpers.js';
+import { createTempDir, createTestRepo, handedBackResult, removeTempDir, removeTestRepo } from '../test-helpers.js';
 import { LocalStorage } from '../storage/local/index.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 
@@ -96,6 +100,25 @@ describe('loop execution', () => {
   async function assertOutput(result: ExecutionResult, type: EastType, value: unknown): Promise<void> {
     assert.equal(result.state, 'success', result.error ?? '');
     assert.equal(result.outputHash, await stored(type, value), 'the output is the dataset its value is stored as');
+  }
+
+  /** A runner's judgement that every execution recorded running still runs. */
+  const alive = (): Promise<boolean> => Promise.resolve(true);
+
+  /** An execution's identity over inputs, as a runner mints one. */
+  const identity = (hashes: string[]) => ({ inHash: inputsHash(hashes), executionId: uuidv7(), startTime: Date.now() });
+
+  /** A step's two tasks that read its item, and a third that reads them both. */
+  function splitLoop() {
+    const deliveries = e3.input('deliveries', Integers);
+    const opening = e3.input('opening', IntegerType);
+    return e3.for('split', { over: deliveries, state: opening }, (step) => {
+      const double = e3.task('double', [step.item], East.function([IntegerType], IntegerType, ($, item) => item.multiply(2n)));
+      const square = e3.task('square', [step.item], East.function([IntegerType], IntegerType, ($, item) => item.multiply(item)));
+      const next = e3.task('next', [step.state, double.output, square.output],
+        East.function([IntegerType, IntegerType, IntegerType], IntegerType, ($, held, a, b) => held.add(a).add(b)));
+      return { state: next.output };
+    });
   }
 
   /** A plant's stock through its deliveries: each step adds its delivery. */
@@ -244,15 +267,7 @@ describe('loop execution', () => {
   });
 
   it('runs the tasks of a step that read each other in order, and those that do not at once', async () => {
-    const deliveries = e3.input('deliveries', Integers);
-    const opening = e3.input('opening', IntegerType);
-    const { loop } = await deploy(e3.for('split', { over: deliveries, state: opening }, (step) => {
-      const double = e3.task('double', [step.item], East.function([IntegerType], IntegerType, ($, item) => item.multiply(2n)));
-      const square = e3.task('square', [step.item], East.function([IntegerType], IntegerType, ($, item) => item.multiply(item)));
-      const next = e3.task('next', [step.state, double.output, square.output],
-        East.function([IntegerType, IntegerType, IntegerType], IntegerType, ($, held, a, b) => held.add(a).add(b)));
-      return { state: next.output };
-    }));
+    const { loop } = await deploy(splitLoop());
     const result = await run(loop, [[IntegerType, 0n], [Integers, [3n, 4n]]]);
     // (6 + 9) + (8 + 16)
     await assertOutput(result, IntegerType, 39n);
@@ -318,17 +333,14 @@ describe('loop execution', () => {
     const inputs: [EastType, unknown][] = [[IntegerType, 0n], [Integers, [1n, 2n, 3n]]];
     let ran = 0;
     // The runner runs the first step's task, and hands the second back
-    const handed = await run(loop, inputs, {
-      body: (request, local) => (ran++ === 0 ? local() : Promise.resolve({
-        inputsHash: request.ids.inHash, executionId: request.ids.executionId, cached: false, state: 'error' as const, outputHash: null, exitCode: null,
-        duration: 0, error: 'no rack could take it', cancelled: false, handedBack: 'no rack could take it',
-      })),
-    });
+    const handed = await run(loop, inputs, { body: (request, local) => (ran++ === 0 ? local() : Promise.resolve(handedBackResult(request.ids))) });
     assert.deepEqual([handed.state, handed.handedBack, handed.cancelled], ['error', 'no rack could take it', false]);
     // A run takes it up again: the list of its steps stays named
     const kept = await storage.refs.executionPlanRead(repo, loop, handed.inputsHash);
     assert.ok(kept !== null);
-    assert.equal(decodeLoopSteps(await storage.objects.read(repo, kept)).steps.length, 2);
+    const left = decodeLoopSteps(await storage.objects.read(repo, kept));
+    assert.deepEqual([left.steps.length, left.items.type], [2, 'some'], 'with the items its steps have yet to read');
+    assert.deepEqual(await stepStates(loop, handed), ['completed', 'interrupted']);
     const record = await storage.refs.executionGetLatest(repo, loop, handed.inputsHash);
     assert.ok(record?.type === 'interrupted' && record.value.reason.kind.type === 'host' && record.value.reason.kind.value === 'handed_back');
     assert.equal(record.value.reason.message, "interrupted: task 'received' of step 2 was handed back (no rack could take it), and a run takes the loop up again");
@@ -337,6 +349,35 @@ describe('loop execution', () => {
     await assertOutput(resumed, IntegerType, 6n);
     assert.deepEqual(await stepStates(loop, resumed), ['cached', 'completed', 'completed']);
     assert.equal(await storage.refs.executionPlanRead(repo, loop, resumed.inputsHash), null);
+  });
+
+  it('fails the loop by the step task that failed, though a task beside it was handed back, and hands it back when every one that did not finish was', async () => {
+    const { loop } = await deploy(splitLoop());
+    const inputs: [EastType, unknown][] = [[IntegerType, 0n], [Integers, [3n, 4n]]];
+    type Body = NonNullable<ExecuteOptions['body']>;
+    const handBack: Body = (request) => Promise.resolve(handedBackResult(request.ids));
+    const fail: Body = (request) => Promise.resolve({
+      ...handedBackResult(request.ids), state: 'failed', exitCode: 3, error: 'a part out of tolerance', handedBack: undefined,
+    });
+    const named = (bodies: Record<string, Body>): Body => (request, local) => (bodies[request.options.taskName ?? ''] ?? ((_request, run) => run()))(request, local);
+
+    // The first of the step's tasks is handed back, and the one beside it fails: the failure is the loop's
+    const failed = await run(loop, inputs, { body: named({ 'split.double': handBack, 'split.square': fail }) });
+    assert.deepEqual([failed.state, failed.handedBack, failed.exitCode], ['failed', undefined, 3]);
+    assert.equal(failed.error, "Step 1, task 'square' failed (exit code 3): a part out of tolerance");
+    assert.deepEqual(await stepStates(loop, failed), ['failed']);
+    assert.equal((await storage.refs.executionGetLatest(repo, loop, failed.inputsHash))?.type, 'failed');
+    assert.equal(await storage.refs.executionPlanRead(repo, loop, failed.inputsHash), null, 'a loop that failed keeps no list named');
+
+    // Both handed back: nothing failed, and a run takes the loop up again
+    const handed = await run(loop, inputs, { body: named({ 'split.double': handBack, 'split.square': handBack }) });
+    assert.deepEqual([handed.state, handed.handedBack], ['error', 'no rack could take it']);
+    assert.deepEqual(await stepStates(loop, handed), ['interrupted']);
+    assert.equal((await storage.refs.executionGetLatest(repo, loop, handed.inputsHash))?.type, 'interrupted');
+    assert.notEqual(await storage.refs.executionPlanRead(repo, loop, handed.inputsHash), null);
+
+    // (6 + 9) + (8 + 16)
+    await assertOutput(await run(loop, inputs), IntegerType, 39n);
   });
 
   it('lists each step, and each task of it, before it runs, in a list its plan pointer names while the loop runs', async () => {
@@ -350,7 +391,7 @@ describe('loop execution', () => {
         const pointer = await storage.refs.executionPlanRead(repo, loop, own);
         assert.ok(pointer !== null, 'the loop\'s plan pointer names its list while it runs');
         const list = decodeLoopSteps(await storage.objects.read(repo, pointer));
-        assert.deepEqual([list.task, list.inputs], [loop, own]);
+        assert.deepEqual([list.task, list.inputs, list.items.type], [loop, own, 'some']);
         seen.push({
           steps: list.steps.length,
           started: list.started.some((start) => start.task === request.taskHash && start.inputs === request.ids.inHash),
@@ -364,12 +405,125 @@ describe('loop execution', () => {
       [[1, 'ledger.received'], [1, 'ledger.line'], [2, 'ledger.received'], [2, 'ledger.line'], [3, 'ledger.received'], [3, 'ledger.line']]);
     assert.ok(seen.every(({ started }) => started), 'each task is listed before it runs');
 
-    // What its success names is that list, whole: every step, and what the last one started
+    // What its success names is the steps alone: every one, and nothing a step in flight needs
     const record = await storage.refs.executionGetLatest(repo, loop, own);
     assert.ok(record?.type === 'success' && record.value.plan.type === 'some');
     const list = decodeLoopSteps(await storage.objects.read(repo, record.value.plan.value));
-    assert.deepEqual([list.steps.length, list.started.length, list.previous.type], [3, 2, 'none']);
+    assert.deepEqual([list.steps.length, list.started.length, list.items.type, list.index.type, list.previous.type], [3, 0, 'none', 'none', 'none']);
     assert.equal(await storage.refs.executionPlanRead(repo, loop, own), null);
+  });
+
+  it('keeps the items a loop has yet to run a step over, and the index its step in flight reads, through a gc beside it that keeps nothing by age', async () => {
+    const deliveries = e3.input('deliveries', Integers);
+    const opening = e3.input('opening', IntegerType);
+    const { loop } = await deploy(e3.for('paced', { over: deliveries, state: opening }, (step) => {
+      // Reads neither the step's item nor its index: the task after it does
+      const counted = e3.task('counted', [step.state], East.function([IntegerType], IntegerType, ($, held) => held.add(1n)));
+      const received = e3.task('received', [counted.output, step.item, step.index],
+        East.function([IntegerType, IntegerType, IntegerType], IntegerType, ($, held, delivery, at) => held.add(delivery.multiply(at.add(1n)))));
+      return { state: received.output };
+    }));
+    const inputHashes = [await stored(IntegerType, 0n), await stored(Integers, [5n, 7n, 11n])];
+    const own = inputsHash(inputHashes);
+    // gc beside running work, its window and its age gate as short as they go:
+    // a first run notes what nothing names, and a run past the window takes it
+    const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 10));
+    const gc = async (): Promise<void> => {
+      await pause();
+      await repoGc(storage, repo, { retention: { windowMs: 1 }, minAge: 0, keepRuns: 0, keepDays: 0 });
+    };
+    let after: { stray: boolean; items: boolean[]; index: boolean } | undefined;
+    const result = await taskExecute(storage, repo, loop, inputHashes, {
+      body: async (request, local) => {
+        // As the first step's first task is about to run
+        if (after === undefined && request.options.taskName === 'paced.counted') {
+          const pointer = await storage.refs.executionPlanRead(repo, loop, own);
+          assert.ok(pointer !== null);
+          const list = decodeLoopSteps(await storage.objects.read(repo, pointer));
+          assert.ok(list.items.type === 'some' && list.index.type === 'some');
+          const { items } = decodeLoopItems(await storage.objects.read(repo, list.items.value));
+          // An object nothing names, which the same gc takes
+          const stray = await storage.objects.write(repo, encodeBeast2For(StringType)('nothing names this'));
+          await gc();
+          await gc();
+          after = {
+            stray: await storage.objects.exists(repo, stray),
+            items: await Promise.all(items.map((item) => storage.objects.exists(repo, item))),
+            index: await storage.objects.exists(repo, list.index.value),
+          };
+        }
+        return local();
+      },
+    });
+    assert.deepEqual(after, { stray: false, items: [true, true, true], index: true }, 'gc took what nothing names, and no item or index of the loop in flight');
+    // Each step after it read its item and its index:
+    // (0 + 1) + 5·1 = 6, (6 + 1) + 7·2 = 21, (21 + 1) + 11·3 = 55
+    await assertOutput(result, IntegerType, 55n);
+    assert.deepEqual(await stepStates(loop, result), ['completed', 'completed', 'completed']);
+  });
+
+  it('names the items of a long collection as a chain of bounded lists, in step order, before its first step runs', async () => {
+    const { loop } = await deploy(stockLoop());
+    const count = LOOP_ITEMS_PER_OBJECT + 904;
+    const inputHashes = [await stored(IntegerType, 0n), await stored(Integers, Array.from({ length: count }, (_, at) => BigInt(at)))];
+    const own = inputsHash(inputHashes);
+    // Each list of the chain, first to last, as the first step's task finds it
+    const named: string[][] = [];
+    const handing: StepTaskExecutor = async (_taskHash, given) => {
+      const pointer = await storage.refs.executionPlanRead(repo, loop, own);
+      assert.ok(pointer !== null);
+      const list = decodeLoopSteps(await storage.objects.read(repo, pointer));
+      for (let next = list.items.type === 'some' ? list.items.value : null; next !== null;) {
+        const items = decodeLoopItems(await storage.objects.read(repo, next));
+        named.unshift(items.items);
+        next = items.previous.type === 'some' ? items.previous.value : null;
+      }
+      return handedBackResult({ inHash: inputsHash(given), executionId: uuidv7() });
+    };
+    const result = await executeLoopTask(storage, repo, loop, decodeTaskObject(await storage.objects.read(repo, loop)), inputHashes, identity(inputHashes), {},
+      handing, { owner: null, executionAlive: alive });
+    assert.equal(result.handedBack, 'no rack could take it');
+    assert.deepEqual(named.map((items) => items.length), [LOOP_ITEMS_PER_OBJECT, count - LOOP_ITEMS_PER_OBJECT]);
+    const values: bigint[] = [];
+    for (const item of named.flat()) values.push(decodeBeast2For(IntegerType)(await storage.objects.read(repo, item)));
+    assert.deepEqual(values, Array.from({ length: count }, (_, at) => BigInt(at)));
+  });
+
+  it('finds the first step of a loop whose first state is a record by its rows: the record under another index is the same step', async () => {
+    const Counts = DictType(StringType, IntegerType);
+    const Parts = ArrayType(StringType);
+    const parts = e3.input('parts', Parts);
+    const counts = e3.input('counts', Counts);
+    const { loop } = await deploy(e3.for('counted', { over: parts, state: counts }, (step) => {
+      const added = e3.task('added', [step.state, step.item], East.function([Counts, StringType], Counts, ($, held, part) => {
+        const next = $.let(held.copy());
+        $(next.insertOrUpdate(part, 1n, ($, existing, _one, _part) => existing.add(1n)));
+        return next;
+      }));
+      return { state: added.output };
+    }));
+    const rows = await stored(Counts, new SortedMap([['bolt', 2n]], compareFor(StringType)));
+    // A record's state: its rows, and each index it holds
+    const state = (indexes: [string, { manifest: string; index: string }][]): Promise<string> => storage.objects.write(repo, encodeBeast2For(RecordStateType)({
+      kind: RECORD_STATE_KIND, primary: rows, indexes: new SortedMap(indexes, compareFor(StringType)),
+    }));
+    const bare = await state([]);
+    const indexed = await state([['by_count', { manifest: 'a'.repeat(64), index: 'b'.repeat(64) }]]);
+    const over = await stored(Parts, ['bolt', 'nut']);
+
+    const first = await taskExecute(storage, repo, loop, [bare, over]);
+    await assertOutput(first, Counts, new SortedMap([['bolt', 3n], ['nut', 1n]], compareFor(StringType)));
+    assert.deepEqual(await stepStates(loop, first), ['completed', 'completed']);
+
+    // The same rows under an index more: another loop, and the same steps
+    const again = await taskExecute(storage, repo, loop, [indexed, over]);
+    assert.notEqual(again.inputsHash, first.inputsHash);
+    assert.equal(again.outputHash, first.outputHash);
+    assert.deepEqual(await stepStates(loop, again), ['cached', 'cached']);
+
+    // No step: the state it leaves is the record's rows
+    const none = await taskExecute(storage, repo, loop, [indexed, await stored(Parts, [])]);
+    assert.deepEqual([none.state, none.outputHash], ['success', rows]);
   });
 
   it('keeps a running loop\'s finished steps, and the executions of their tasks, through a gc that keeps nothing by age', async () => {
@@ -424,8 +578,6 @@ describe('loop execution', () => {
         : await stored(Integers, [await integer(given[0]!)]);
       return { inputsHash: inputsHash(given), executionId: uuidv7(), cached: false, state: 'success', outputHash, exitCode: 0, duration: 0, error: null, cancelled: false };
     };
-    const alive = (): Promise<boolean> => Promise.resolve(true);
-    const identity = (hashes: string[]) => ({ inHash: inputsHash(hashes), executionId: uuidv7(), startTime: Date.now() });
     const loopTask = decodeTaskObject(await storage.objects.read(repo, loop));
     const result = await executeLoopTask(storage, repo, loop, loopTask, inputHashes, identity(inputHashes), {}, answer, { owner: null, executionAlive: alive });
     await assertOutput(result, IntegerType, BigInt(steps * (steps + 1) / 2));
@@ -600,14 +752,35 @@ describe('loop execution', () => {
       assert.deepEqual(await logLines(collect!, collected), ['plan parts=3']);
     });
 
-    it('runs a step the cache does not hold, as the loop would, and says so', async () => {
-      const { collect } = await deploy(ledgerLoop());
+    it('runs a step the cache does not hold, as the loop would, and says so: recorded running while it walks, the steps listed under its own plan pointer', async () => {
+      const { loop, collect } = await deploy(ledgerLoop());
+      const inputHashes = [await stored(IntegerType, 100n), await stored(Integers, [5n, 7n]), await stored(IntegerType, 112n)];
+      const own = inputsHash(inputHashes);
+      // What its record and its plan pointer say as each step task's body is about to run
+      const walking: { status: string | undefined; task: string; inputs: string; steps: number; items: string }[] = [];
       // The loop never ran: the collect task walks its steps itself
-      const collected = await run(collect!, [[IntegerType, 100n], [Integers, [5n, 7n]], [IntegerType, 112n]]);
+      const collected = await taskExecute(storage, repo, collect!, inputHashes, {
+        body: async (_request, local) => {
+          const pointer = await storage.refs.executionPlanRead(repo, collect!, own);
+          assert.ok(pointer !== null, 'its plan pointer names the list of the steps it walks');
+          const list = decodeLoopSteps(await storage.objects.read(repo, pointer));
+          walking.push({
+            status: (await storage.refs.executionGetLatest(repo, collect!, own))?.type,
+            task: list.task, inputs: list.inputs, steps: list.steps.length, items: list.items.type,
+          });
+          return local();
+        },
+      });
       await assertOutput(collected, Integers, [105n, 112n]);
       const lines = await logLines(collect!, collected);
       assert.deepEqual(lines.filter((line) => line.startsWith('step ')).map((line) => line.split(' ').slice(0, 3).join(' ')),
         ['step 1/2 completed', 'step 2/2 completed']);
+      // The steps are the loop's, over the loop's inputs: each step's two tasks ran under a list that names it
+      const steps = { status: 'running', task: loop, inputs: inputsHash(inputHashes.slice(0, 2)), items: 'some' };
+      assert.deepEqual(walking, [1, 1, 2, 2].map((listed) => ({ ...steps, steps: listed })));
+      // Its parts assembled, its plan pointer names nothing
+      assert.equal(await storage.refs.executionPlanRead(repo, collect!, own), null);
+      assert.equal((await storage.refs.executionGetLatest(repo, collect!, own))?.type, 'success');
     });
 
     it('refuses to collect when its walk ends in another state than the loop left', async () => {

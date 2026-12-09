@@ -14,7 +14,7 @@
  */
 
 import { decodeBeast2, isTypeValueStructurallyEqual, readBeast2Type, toEastTypeValue, type EastType, type EastTypeValue, type ValueTypeOf } from '@elaraai/east';
-import { COLLECTION_MANIFEST_KIND, COMPOSITE_RECORD_STATE_KIND, CollectionManifestType, CompositeRecordStateType, EnvironmentSpecType, FunctionObjectType, LOOP_STEPS_KIND, LOOP_STEP_KIND, LoopStepType, LoopStepsType, MigrationObjectType, MutationObjectType, PackageObjectType, RECORD_STATE_KIND, RecordCommitType, RecordIndexObjectType, RecordObjectType, RecordStateType, TASK_OBJECT_KIND, TaskObjectType, UNIT_PLAN_KIND, UnitPlanType, environmentSpecObjectHashes, type DataRef, type EnvironmentSpec, type FunctionObject, type MigrationObject, type MutationObject, type PackageObject, type RecordCommit, type RecordIndexObject, type RecordObject } from '@elaraai/e3-types';
+import { COLLECTION_MANIFEST_KIND, COMPOSITE_RECORD_STATE_KIND, CollectionManifestType, CompositeRecordStateType, EnvironmentSpecType, FunctionObjectType, LOOP_ITEMS_KIND, LOOP_STEPS_KIND, LOOP_STEP_KIND, LoopItemsType, LoopStepType, LoopStepsType, MigrationObjectType, MutationObjectType, PackageObjectType, RECORD_STATE_KIND, RecordCommitType, RecordIndexObjectType, RecordObjectType, RecordStateType, TASK_OBJECT_KIND, TaskObjectType, UNIT_PLAN_KIND, UnitPlanType, environmentSpecObjectHashes, type DataRef, type EnvironmentSpec, type FunctionObject, type MigrationObject, type MutationObject, type PackageObject, type RecordCommit, type RecordIndexObject, type RecordObject } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, TOUCH_BATCH, eachAtMost } from './concurrency.js';
 import { GcReadError, ObjectNotFoundError } from './errors.js';
 import type { StorageBackend } from './storage/interfaces.js';
@@ -513,8 +513,20 @@ const TAGGED_KINDS: ReadonlyMap<string, TaggedKind> = new Map<string, TaggedKind
       // steps before these: a success names only the last. Each step listed,
       // and each execution the last has started, is an execution, by its
       // inputs hash and a task the loop's task names, which names no object.
+      // The items the loop runs over, a list of their own, and the index the
+      // step in flight reads are objects nothing else names.
       const children: { hash: string; kind: GcChildKind }[] = [{ hash: steps.task, kind: 'node' }];
       if (steps.previous.type === 'some') children.push({ hash: steps.previous.value, kind: 'node' });
+      if (steps.items.type === 'some') children.push({ hash: steps.items.value, kind: 'node' });
+      if (steps.index.type === 'some') children.push({ hash: steps.index.value, kind: 'value' });
+      return children;
+    })],
+  [LOOP_ITEMS_KIND, taggedKind(LoopItemsType, (list) => {
+      // Each item a step reads is a dataset value, which may be a manifest
+      // naming segment objects, as an `e3.forEach` unit's item is; and the
+      // items before these.
+      const children: { hash: string; kind: GcChildKind }[] = list.items.map((item) => ({ hash: item, kind: 'value' }));
+      if (list.previous.type === 'some') children.push({ hash: list.previous.value, kind: 'node' });
       return children;
     })],
 ]);

@@ -33,10 +33,13 @@
  * is. So gc finds every step of a loop in flight, and the tasks its step in
  * flight has finished, however long the loop runs. A step the cache holds
  * runs nothing, and is listed with the list's next write, so a walk over
- * steps an earlier execution left writes a list for every 128 of them, not
- * one a step. Its `success` names the same list, and the pointer is then let
- * go. Its output is the state its last step left: the very object that
- * step's task wrote.
+ * steps an earlier execution left moves the pointer once, not once a step.
+ * The list names, too, what the loop stored for its steps that nothing else
+ * names — the items of the collection it runs over, each an object of its
+ * own, from before the first step, and the index of the step in flight — so
+ * neither is collected under a step that has yet to read it. Its `success`
+ * names the steps alone, and the pointer is then let go. Its output is the
+ * state its last step left: the very object that step's task wrote.
  *
  * A step the cache holds ran with its condition true, and a condition is a
  * function of what the step is found by, so a step found there is not checked
@@ -47,9 +50,10 @@
  * execution left, and each step's part from the step's record. When the cache
  * no longer holds the loop's run, or one of its steps, it walks the same steps
  * of the same loop over the same inputs instead, running what is gone, so what
- * it collects depends on nothing but the cache. It then assembles the steps'
- * parts through the engine, as a split task's pieces' outputs are assembled
- * (`SplitTask.open`).
+ * it collects depends on nothing but the cache: recorded `running` while it
+ * walks, and listing the steps under its own plan pointer, as the loop does.
+ * It then assembles the steps' parts through the engine, as a split task's
+ * pieces' outputs are assembled (`SplitTask.open`).
  *
  * The driver runs wherever its caller does: it reaches storage through the
  * storage interfaces, and runs a step's task through the executor its caller
@@ -61,18 +65,22 @@
 
 import { BooleanType, IntegerType, decodeBeast2For, encodeBeast2For, none, some, variant } from '@elaraai/east';
 import {
+  LOOP_ITEMS_KIND,
+  LOOP_ITEMS_PER_OBJECT,
   LOOP_STEPS_KIND,
   LOOP_STEPS_PER_OBJECT,
   LOOP_STEP_KIND,
   decodeLoopStep,
   decodeLoopSteps,
   decodeTaskObject,
+  encodeLoopItems,
   encodeLoopStep,
   encodeLoopSteps,
   pathToString,
   type ExecutionOwner,
   type LoopBody,
   type LoopSource,
+  type LoopSteps,
   type LoopStepExecution,
   type LoopStepStart,
   type LoopStepTask,
@@ -81,6 +89,7 @@ import {
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from '../concurrency.js';
 import { inputsHash } from '../executions.js';
+import { computeHash } from '../objects.js';
 import { uuidv7 } from '../uuid.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { openDatasetObject, readDatasetWhole } from '../dataset-open.js';
@@ -301,17 +310,22 @@ interface Walk {
   readonly log: (line: string) => void;
   readonly onProgress: ((progress: PartitionProgress) => void) | undefined;
   /** Where the walk lists each step, and each execution of it, before it
-   *  runs: the loop's own. `undefined` for a walk that owns no steps — the
-   *  task's that collects them. */
-  readonly list: StepList | undefined;
+   *  runs, under the execution that walks. */
+  readonly list: StepList;
 }
 
 /** The place of a loop's condition among the executions a step starts: before
  *  its tasks, which take their places in the loop's body from 0. */
 const CONDITION_PLACE = -1;
 
+/** An execution's identity: its task, and its inputs hash. */
+interface Identity {
+  readonly taskHash: string;
+  readonly inputs: string;
+}
+
 /**
- * The steps an execution of a loop runs, listed as it runs them and named by
+ * The steps an execution walks of a loop, listed as it runs them and named by
  * the execution's plan pointer, which roots the list for gc until the
  * execution ends.
  *
@@ -320,46 +334,113 @@ const CONDITION_PLACE = -1;
  * each of its tasks' — before that runs, so nothing of a loop runs that the
  * list does not name. A step the cache holds ran under an earlier execution,
  * whose own list or age keeps it: it is listed with the list's next write —
- * before the next execution starts, when its object fills, or as the loop
- * ends — so a walk over cached steps writes once an object, not once a step.
+ * before the next execution starts, or as the walk ends — so a walk over
+ * cached steps moves the pointer once, not once a step.
+ *
+ * While the walk runs, the list names two kinds of object the loop stored
+ * that nothing else names, so gc keeps each under a step that has yet to read
+ * it: the items the loop runs over, every step's, from before the first step
+ * ({@link open}); and the index object of the step in flight.
  *
  * The list is a chain of `$steps` objects of at most `LOOP_STEPS_PER_OBJECT`
- * steps each: the last is written again as it grows, and the ones before it
- * stand. The steps it holds follow from the loop's inputs alone.
+ * steps each. The last is written again as it grows, with the items, the
+ * index and what the step in flight has started; one another follows stands
+ * as its steps alone, and so does the list a `success` names ({@link close}),
+ * which keeps the steps and no item. The steps it holds follow from the
+ * loop's inputs alone.
+ *
+ * An execution taken up finds the list the one before it left, still named:
+ * it stays named until this walk's first write, which lists every step the
+ * walk has found by then.
  */
 class StepList {
   /** The steps of the chain's last object, and the index of the first. */
   private steps: string[] = [];
   private from = 0;
-  /** The object before the last; `null` for the first. */
+  /** The object before the last, which stands; `null` for the first. */
   private previous: string | null = null;
-  /** What the last step has started, by its place in the loop's body. */
+  /** What the step in flight has started, by its place in the loop's body. */
   private readonly started = new Map<number, LoopStepStart>();
-  /** The chain's last object as written; `null` for a list of no step. */
-  private head: string | null = null;
-  /** Whether the list has grown since it was written. */
+  /** The index object the step in flight reads; `null` for none. */
+  private index: string | null = null;
+  /** The last object of the list of the loop's items; `null` for a loop over
+   *  none. */
+  private items: string | null = null;
+  /** Whether the list holds what no write of its last object has covered. */
   private grown = false;
-  /** The writes of it, one at a time. */
+  /** The writes of its last object, one at a time. */
   private writing: Promise<void> = Promise.resolve();
-  /** Whether the plan pointer names it. */
-  private rooted = false;
+  /** What the plan pointer names of this loop's: the last object written, or
+   *  the list an execution before this one left; `null` for nothing. */
+  private pointed: string | null = null;
 
+  /**
+   * @param walker - The execution that walks the steps, whose plan pointer
+   *   names the list: the loop's own, or the task's that collects its steps
+   * @param loop - The loop's own execution, which each object of the list
+   *   names: the steps are units of its task
+   */
   constructor(
     private readonly storage: StorageBackend,
     private readonly repo: string,
-    private readonly taskHash: string,
-    private readonly inputs: string,
+    private readonly walker: Identity,
+    private readonly loop: Identity,
   ) {}
 
-  /** The chain's last object: what the loop's `success` names; `null` for a
-   *  loop that ran no step. */
-  get named(): string | null {
-    return this.head;
+  /**
+   * Opens the list before the walk's first step: names the items the loop
+   * runs over, as a chain of `$items` objects the list's last object names,
+   * so none is collected under a step that has yet to read it.
+   *
+   * @remarks
+   * The list an execution taken up left stays named, now with the items. A
+   * loop over no collection, or an empty one, names none, and writes nothing.
+   *
+   * @param items - Each step's item, in order; `null` for a loop that runs
+   *   over no collection
+   */
+  async open(items: readonly string[] | null): Promise<void> {
+    const left = await this.left();
+    if (left !== null) this.pointed = left.named;
+    if (items === null || items.length === 0) return;
+    let last: string | null = null;
+    for (let from = 0; from < items.length; from += LOOP_ITEMS_PER_OBJECT) {
+      last = await this.storage.objects.write(this.repo, encodeLoopItems({
+        kind: LOOP_ITEMS_KIND,
+        items: items.slice(from, from + LOOP_ITEMS_PER_OBJECT),
+        previous: last === null ? none : some(last),
+      }));
+    }
+    this.items = last;
+    await this.point(await this.storage.objects.write(this.repo, left === null
+      ? this.encoded(false)
+      : encodeLoopSteps({ ...left.list, items: some(last!) })));
   }
 
-  /** Lists a step that runs, before anything of it does. */
-  async begin(step: string): Promise<void> {
+  /** The list the plan pointer names, when it is one of this loop's
+   *  execution: what an execution before this one left, to be taken up. */
+  private async left(): Promise<{ readonly named: string; readonly list: LoopSteps } | null> {
+    try {
+      const named = await this.storage.refs.executionPlanRead(this.repo, this.walker.taskHash, this.walker.inputs);
+      if (named === null) return null;
+      const list = decodeLoopSteps(await this.storage.objects.read(this.repo, named));
+      return list.task === this.loop.taskHash && list.inputs === this.loop.inputs ? { named, list } : null;
+    } catch {
+      // Gone, or no list of steps: nothing is taken up.
+      return null;
+    }
+  }
+
+  /**
+   * Lists a step that runs, before anything of it does.
+   *
+   * @param step - The step unit's inputs hash
+   * @param index - The index object the step's condition or tasks read, which
+   *   the loop stored for it; `null` when none reads it
+   */
+  async begin(step: string, index: string | null): Promise<void> {
     await this.add(step);
+    this.index = index;
     return this.write();
   }
 
@@ -378,14 +459,15 @@ class StepList {
   /** Adds a step after the last, in a new object when the last is full. */
   private async add(step: string): Promise<void> {
     if (this.steps.length === LOOP_STEPS_PER_OBJECT) {
-      // The last object is full: written, it stands, and a new one names it
-      await this.flush();
-      this.previous = this.head;
+      // The last object is full: it stands, and a new one names it
+      await this.writing;
+      this.previous = await this.stand();
       this.from += this.steps.length;
       this.steps = [];
     }
     this.steps.push(step);
     this.started.clear();
+    this.index = null;
   }
 
   /** Lists an execution of the step in flight, before it runs. */
@@ -396,24 +478,62 @@ class StepList {
 
   /** Takes the last step listed off the list: the one its condition ended the
    *  loop before. The list takes no step after it. */
-  async retract(): Promise<void> {
+  retract(): void {
     this.steps.pop();
     this.started.clear();
-    if (this.steps.length > 0) return this.write();
-    // It was the first of its object: the list ends at the object before
-    await this.writing;
-    this.grown = false;
-    this.head = this.previous;
-    await this.storage.refs.executionPlanWrite(this.repo, this.taskHash, this.inputs, this.head);
-    this.rooted = this.head !== null;
+    this.index = null;
+    this.grown = true;
   }
 
-  /** Lets the plan pointer go, once the execution's end is recorded. */
+  /**
+   * Ends the list, once the walk has: the steps alone, which a `success`
+   * names and gc keeps the steps by from then on. The plan pointer is left as
+   * it is, for {@link release}.
+   *
+   * @returns The chain's last object; `null` for a walk of no step
+   */
+  async close(): Promise<string | null> {
+    await this.writing;
+    return this.steps.length === 0 ? this.previous : this.stand();
+  }
+
+  /** Lets the plan pointer go, once the execution's end is recorded — unless
+   *  it names another's since: the plan of the merges that follow a walk. */
   async release(): Promise<void> {
     await this.writing;
-    if (!this.rooted) return;
-    await this.storage.refs.executionPlanWrite(this.repo, this.taskHash, this.inputs, null);
-    this.rooted = false;
+    if (this.pointed === null) return;
+    const { taskHash, inputs } = this.walker;
+    if ((await this.storage.refs.executionPlanRead(this.repo, taskHash, inputs)) === this.pointed) {
+      await this.storage.refs.executionPlanWrite(this.repo, taskHash, inputs, null);
+    }
+    this.pointed = null;
+  }
+
+  /** The chain's last object: as it stands once another follows it or the
+   *  walk has ended — its steps alone — or as it is while the walk runs. */
+  private encoded(standing: boolean): Uint8Array {
+    return encodeLoopSteps({
+      kind: LOOP_STEPS_KIND,
+      task: this.loop.taskHash,
+      inputs: this.loop.inputs,
+      items: standing || this.items === null ? none : some(this.items),
+      from: BigInt(this.from),
+      steps: [...this.steps],
+      started: standing ? [] : [...this.started].sort(([a], [b]) => a - b).map(([, start]) => start),
+      index: standing || this.index === null ? none : some(this.index),
+      previous: this.previous === null ? none : some(this.previous),
+    });
+  }
+
+  /** Writes the chain's last object as it stands. */
+  private stand(): Promise<string> {
+    return this.storage.objects.write(this.repo, this.encoded(true));
+  }
+
+  /** Points the plan pointer at an object of the list. */
+  private async point(head: string): Promise<void> {
+    await this.storage.refs.executionPlanWrite(this.repo, this.walker.taskHash, this.walker.inputs, head);
+    this.pointed = head;
   }
 
   /** Writes the chain's last object and points the plan pointer at it, after
@@ -425,18 +545,7 @@ class StepList {
       if (!this.grown) return;
       this.grown = false;
       try {
-        const head = await this.storage.objects.write(this.repo, encodeLoopSteps({
-          kind: LOOP_STEPS_KIND,
-          task: this.taskHash,
-          inputs: this.inputs,
-          from: BigInt(this.from),
-          steps: [...this.steps],
-          started: [...this.started].sort(([a], [b]) => a - b).map(([, start]) => start),
-          previous: this.previous === null ? none : some(this.previous),
-        }));
-        await this.storage.refs.executionPlanWrite(this.repo, this.taskHash, this.inputs, head);
-        this.head = head;
-        this.rooted = true;
+        await this.point(await this.storage.objects.write(this.repo, this.encoded(false)));
       } catch (err) {
         // What it held is still to write
         this.grown = true;
@@ -542,7 +651,7 @@ async function runStepTasks(
       if (walk.signal?.aborted) return null;
       const inputs = stepTask.inputs.map((source) => given(source, outputs));
       // Listed before it runs: what it writes is found from the loop at once
-      await walk.list?.starting(place, { task: stepTask.task, inputs: inputsHash(inputs) });
+      await walk.list.starting(place, { task: stepTask.task, inputs: inputsHash(inputs) });
       const result = await walk.run(stepTask.task, inputs, stepTaskOptions(walk, stepTask.name));
       walk.log(taskLine(step, stepTask, result));
       return result;
@@ -583,26 +692,27 @@ async function walkSteps(walk: Walk, plan: StepsPlan, each: (step: WalkedStep) =
   const total = Number(most);
   const shown = items === null ? `<=${most}` : `${most}`;
 
-  let state = inputHashes[Number(loop.state)]!;
+  // The first state as a task reads it: a record's rows, for a record. So the
+  // first step is found by what its tasks are given, as every step after is,
+  // and a loop that runs no step leaves it
+  let state = (await openDatasetObject(storage, repo, inputHashes[Number(loop.state)]!)).hash;
   let completed = 0;
   let peakBytes: number | undefined;
   const peak = (): { peakBytes?: number } => (peakBytes === undefined ? {} : { peakBytes });
   const tally = (result: ExecutionResult): void => {
     if (result.peakBytes !== undefined) peakBytes = Math.max(peakBytes ?? 0, result.peakBytes);
   };
-  /** The walk's end with no step left to run: a loop that ran none leaves the
-   *  state it was given, as the dataset a task reads of it — a record's rows,
-   *  for a record. */
-  const done = async (why: 'steps' | 'condition' | 'max', count: number): Promise<WalkEnd> => {
-    if (count === 0) state = (await openDatasetObject(storage, repo, state)).hash;
-    return { kind: 'done', state, why, count, ...peak() };
-  };
+  /** The walk's end with no step left to run. */
+  const done = (why: 'steps' | 'condition' | 'max', count: number): WalkEnd => ({ kind: 'done', state, why, count, ...peak() });
 
   for (let k = 0; ; k++) {
     if (BigInt(k) >= most) return done(items === null ? 'max' : 'steps', k);
     if (signal?.aborted) return { kind: 'cancelled' };
     const item = items === null ? null : items[k]!;
-    const index = indexed ? await storage.objects.write(repo, encodeIndex(BigInt(k))) : null;
+    // The step's index is an object only a step that runs needs: a step is
+    // found by its hash, and it is stored as the step is listed
+    const indexBytes = indexed ? encodeIndex(BigInt(k)) : null;
+    const index = indexBytes === null ? null : computeHash(indexBytes);
     const from = state;
     const given = (source: LoopSource, outputs: readonly (string | null)[]): string => {
       switch (source.type) {
@@ -633,16 +743,20 @@ async function walkSteps(walk: Walk, plan: StepsPlan, each: (step: WalkedStep) =
       }
     }
     const cached = left !== null;
-    // A step that runs is listed before anything of it does; one the cache
-    // holds, with the list's next write
-    if (cached) await walk.list?.found(stepHash);
-    else await walk.list?.begin(stepHash);
+    // A step that runs is listed before anything of it does, with the index
+    // object it reads; one the cache holds, with the list's next write
+    if (cached) {
+      await walk.list.found(stepHash);
+    } else {
+      if (indexBytes !== null) await storage.objects.write(repo, indexBytes);
+      await walk.list.begin(stepHash, index);
+    }
 
     // A step the cache does not hold runs when its condition holds
     const executions: LoopStepExecution[] = [];
     if (left === null && condition !== null) {
       const inputs = condition.inputs.map((source) => given(source, []));
-      await walk.list?.starting(CONDITION_PLACE, { task: condition.task, inputs: inputsHash(inputs) });
+      await walk.list.starting(CONDITION_PLACE, { task: condition.task, inputs: inputsHash(inputs) });
       const result = await walk.run(condition.task, inputs, stepTaskOptions(walk, condition.name, true));
       tally(result);
       walk.log(taskLine(label, condition, result));
@@ -650,7 +764,7 @@ async function walkSteps(walk: Walk, plan: StepsPlan, each: (step: WalkedStep) =
       if (result.state !== 'success' || result.outputHash === null) return { kind: 'stopped', step: k, task: condition.name, result, ...peak() };
       if (!readBoolean(await readDatasetWhole(storage, repo, result.outputHash))) {
         // The step never ran: the list ends at the one before it
-        await walk.list?.retract();
+        walk.list.retract();
         return done('condition', k);
       }
       executions.push({ task: condition.task, inputs: result.inputsHash, execution: result.executionId });
@@ -661,10 +775,15 @@ async function walkSteps(walk: Walk, plan: StepsPlan, each: (step: WalkedStep) =
       const results = await runStepTasks(walk, label, given);
       for (const result of results) if (result !== null) tally(result);
       const cancelled = signal?.aborted === true || results.some((result) => result?.cancelled === true);
-      const failed = results.findIndex((result) => result !== null && (result.state !== 'success' || result.outputHash === null));
-      if (!cancelled && failed >= 0) {
-        walk.log(`step ${label} failed inputs=${stepHash} task=${tasks[failed]!.name} duration=${Date.now() - started}\n`);
-        return { kind: 'stopped', step: k, task: tasks[failed]!.name, result: results[failed]!, ...peak() };
+      const unfinished = results.flatMap((result, at) => (result !== null && (result.state !== 'success' || result.outputHash === null) ? [{ result, at }] : []));
+      if (!cancelled && unfinished.length > 0) {
+        // A task its runner handed back failed nothing: the step fails by the
+        // first of its tasks that failed of its own, and is handed back only
+        // when every task that did not finish was (`SplitTask.advance`)
+        const stopped = unfinished.find(({ result }) => result.handedBack === undefined) ?? unfinished[0]!;
+        const how = stopped.result.handedBack === undefined ? 'failed' : 'interrupted';
+        walk.log(`step ${label} ${how} inputs=${stepHash} task=${tasks[stopped.at]!.name} duration=${Date.now() - started}\n`);
+        return { kind: 'stopped', step: k, task: tasks[stopped.at]!.name, result: stopped.result, ...peak() };
       }
       // A task that never ran is one the abort stopped, or one that read it
       if (cancelled || results.some((result) => result === null)) {
@@ -818,7 +937,8 @@ export async function executeLoopTask(
   const { log, idle } = walkLog(attempt);
   const ended = new AbortController();
   // The steps it runs, listed as it runs them and named by its plan pointer
-  const list = new StepList(storage, repo, taskHash, ids.inHash);
+  const own: Identity = { taskHash, inputs: ids.inHash };
+  const list = new StepList(storage, repo, own, own);
   const walk: Walk = {
     storage, repo, loopHash: taskHash, task, loop, inputHashes,
     name: loopNameOf(task, options.taskName),
@@ -837,10 +957,16 @@ export async function executeLoopTask(
     let plan: StepsPlan;
     try {
       plan = await planSteps(walk);
+      // Its items are named before its first step, so none is collected
+      // under a step that has yet to read it
+      await list.open(plan.items);
     } catch (err) {
       await idle();
-      if (options.signal?.aborted) return await attempt.recordStopped('cancelled', CANCELLED);
-      return await attempt.recordError(`Failed to read the loop's steps: ${messageOf(err)}`);
+      const result = options.signal?.aborted
+        ? await attempt.recordStopped('cancelled', CANCELLED)
+        : await attempt.recordError(`Failed to read the loop's steps: ${messageOf(err)}`);
+      await list.release();
+      return result;
     }
     let ran = 0;
     let end: WalkEnd;
@@ -867,8 +993,8 @@ export async function executeLoopTask(
     await idle();
     // Its success names the list of the steps it ran, by which gc keeps them
     // from then on, and its plan pointer is let go
-    await list.flush();
-    const result = await attempt.recordSuccess(end.state, end.peakBytes, undefined, list.named ?? undefined);
+    const steps = await list.close();
+    const result = await attempt.recordSuccess(end.state, end.peakBytes, undefined, steps ?? undefined);
     await list.release();
     return result;
   } finally {
@@ -1001,8 +1127,16 @@ export async function executeCollectTask(
   }
   if (recorded !== null) return executeSplitTask(storage, repo, taskHash, task, inputHashes, ids, options, execute, driver, recorded);
 
+  // The cache no longer holds the loop's run, or a step of it: the steps are
+  // walked under this execution, which is recorded `running` while it walks,
+  // under the owner its driver names, and lists them under its plan pointer,
+  // as a loop's own execution does
+  const startedAt = new Date(ids.startTime);
+  await attempt.recordOwner(driver.owner, startedAt);
+  await attempt.recordRunning(driver.owner ?? NO_OWNER, startedAt);
   const { log, idle } = walkLog(attempt);
   const ended = new AbortController();
+  const list = new StepList(storage, repo, { taskHash, inputs: ids.inHash }, { taskHash: loopHash, inputs: inputsHash(loopInputs) });
   const walk: Walk = {
     storage, repo, loopHash, task: loopTask, loop,
     inputHashes: loopInputs,
@@ -1017,18 +1151,21 @@ export async function executeCollectTask(
     log,
     // Its progress is its merges': a step it finds in the cache is no work
     onProgress: undefined,
-    // The steps are the loop's: it lists none
-    list: undefined,
+    list,
   };
   const parts: string[] = [];
   try {
     let plan: StepsPlan;
     try {
       plan = await planSteps(walk);
+      await list.open(plan.items);
     } catch (err) {
       await idle();
-      if (options.signal?.aborted) return await attempt.recordStopped('cancelled', CANCELLED);
-      return await attempt.recordError(`Failed to read the loop's steps: ${messageOf(err)}`);
+      const result = options.signal?.aborted
+        ? await attempt.recordStopped('cancelled', CANCELLED)
+        : await attempt.recordError(`Failed to read the loop's steps: ${messageOf(err)}`);
+      await list.release();
+      return result;
     }
     let end: WalkEnd;
     try {
@@ -1038,21 +1175,37 @@ export async function executeCollectTask(
       await idle();
       try {
         await attempt.recordError(`Step ${parts.length + 1} could not run: ${messageOf(err)}`);
+        await list.release();
       } catch {
         // The record cannot be written either: the step's own error stands.
       }
       throw err;
     }
     await idle();
-    if (end.kind !== 'done') return await recordStopped(attempt, driver.owner, end);
+    if (end.kind !== 'done') {
+      const result = await recordStopped(attempt, driver.owner, end);
+      // One handed back is taken up again: its list stays named
+      if (result.handedBack === undefined) await list.release();
+      return result;
+    }
     if (end.state !== left) {
-      return await attempt.recordError(
+      const result = await attempt.recordError(
         `the loop's steps, walked again, leave the state ${end.state}, and the loop left ${left}: ` +
         'a task of its step is no function of its inputs, so what its steps added cannot be collected',
       );
+      await list.release();
+      return result;
     }
+    // Every step it found is named while their parts are assembled
+    await list.flush();
   } finally {
     ended.abort();
   }
-  return executeSplitTask(storage, repo, taskHash, task, inputHashes, ids, options, execute, driver, parts);
+  try {
+    return await executeSplitTask(storage, repo, taskHash, task, inputHashes, ids, options, execute, driver, parts);
+  } finally {
+    // The engine's plan names the parts from its first level of merges on,
+    // and is its own to let go: the list goes unless the pointer names that
+    await list.release();
+  }
 }

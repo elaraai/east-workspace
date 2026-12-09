@@ -2458,8 +2458,8 @@ Each wire changed under this rule, with the kind it is.
   task's output again under the new type. A UI task's output is not stored
   state, so no repository upgrade step ships with it.
 - **e3 gains loops: `TaskBodyType` gains `collect` and `loop`, and a loop's
-  execution keeps its steps as `$step` and `$steps` objects (#1949)** —
-  package-borne, and two new stored kinds.
+  execution keeps its steps as `$step`, `$steps` and `$items` objects
+  (#1949)** — package-borne, and three new stored kinds.
   - **Package-borne.** `TaskBodyType` gains `loop`, the body of an `e3.for` or
     an `e3.while` (`LoopBodyType`: which of the task's inputs is the first
     state, which the collection it runs over or its bound, its condition, the
@@ -2483,13 +2483,16 @@ Each wire changed under this rule, with the kind it is.
     the executions it ran. A loop's execution lists its steps as a chain of
     `$steps` objects (`LoopStepsType`): the loop's task, its inputs hash, the
     index of the first step listed, each step's inputs hash, the executions
-    the last step listed has started, and the object before it. The
-    execution's plan pointer names the chain's last object while the loop
-    runs, and its `success` names it in `plan` once it has ended. Each
-    carries a `kind` tag gc dispatches on, and lands with its GC test; the
-    history's prune keeps the executions each names. No earlier release wrote
-    either, so no repository upgrade step ships; a change to either from here
-    on ships one. `ExecutionStatusType`, the plan pointer (a String) and
+    the step in flight has started, the index object it reads, the list of
+    the loop's items, and the object before it. The items a loop runs over,
+    each an object of its own, are listed as a chain of `$items` objects
+    (`LoopItemsType`): the items, and the object before it. The execution's
+    plan pointer names the chain's last `$steps` while the loop runs, which
+    names the items; its `success` names the steps alone in `plan` once it
+    has ended. Each carries a `kind` tag gc dispatches on, and lands with its
+    GC test; the history's prune keeps the executions each names. No earlier
+    release wrote any of the three, so no repository upgrade step ships; a
+    change to one from here on ships one. `ExecutionStatusType`, the plan pointer (a String) and
     `UnitPlanType` keep their forms: a step's status says `unit`, as a
     piece's does, and a loop's `plan` holds a `$steps` where a split task's
     holds a `$plan`.

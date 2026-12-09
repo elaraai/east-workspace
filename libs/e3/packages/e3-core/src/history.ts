@@ -27,7 +27,9 @@
  *   units as any split task does. So a later change to the loop still finds
  *   the earlier steps, and the tasks of a step that runs again. A loop in
  *   flight keeps its steps the same way, through the list its plan pointer
- *   names, and with them what its step in flight has started.
+ *   names, and with them what its step in flight has started — a split task
+ *   among those keeping the units of the stage it is in, as one that can
+ *   resume does anywhere.
  *
  * The prune goes in three phases, a unit of work at a time
  * ({@link pruneStep}):
@@ -710,7 +712,8 @@ async function decideIdentity(
  * @remarks
  * A loop's step names more than itself: the `$step` its latest success left
  * names the executions of its tasks, each kept as a unit is, and one of a task
- * whose work is split names a plan of its own, expanded in turn.
+ * whose work is split names plans of its own, expanded in turn: its latest
+ * success's, and the one its plan pointer names while it can be taken up.
  *
  * @param units - Where each unit's identity, `<task>/<inputs>`, goes
  * @param width - How many of a list's steps are read at once
@@ -789,12 +792,21 @@ function planExpander(storage: StorageBackend, repo: string, units: Set<string>,
   };
 
   /** An execution a step ran, or has started: itself, and its units when its
-   *  task's work is split. */
+   *  task's work is split — those its latest success was assembled from, and
+   *  those of the stage it is in, which its plan pointer names: one handed
+   *  back, or forced, has finished units and no success that names them. */
   const expandExecution = async (taskHash: string, inputs: string): Promise<void> => {
     units.add(`${taskHash}/${inputs}`);
     if (!(await isSplit(taskHash))) return;
     const own = await latestSuccess(taskHash, inputs);
     if (own !== null && own.plan.type === 'some') await expand(own.plan.value);
+    let stage: string | null;
+    try {
+      stage = await storage.refs.executionPlanRead(repo, taskHash, inputs);
+    } catch (err) {
+      throw new Error(`gc deletes nothing while it cannot read the plan of ${taskHash}/${inputs}: ${messageOf(err)}`);
+    }
+    if (stage !== null) await expand(stage);
   };
 
   /** A step of a loop: the step itself, and the executions it ran. */

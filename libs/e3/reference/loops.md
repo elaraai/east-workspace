@@ -100,8 +100,10 @@ tasks read. Never by its place in the collection.
 | `--force-task plan_output` | the collection alone: no step |
 
 A step the cache holds is not checked against its condition again. The loop
-keeps a list of its steps as it runs, each named before it runs, so `e3 repo gc`
-never takes a step of a loop in flight, nor one a workspace's state came from.
+keeps a list of its steps as it runs, each named before it runs, and of the
+items it has yet to run a step over, so `e3 repo gc` never takes a step of a
+loop in flight, an item a later step reads, nor a step a workspace's state came
+from.
 
 ## Limits
 

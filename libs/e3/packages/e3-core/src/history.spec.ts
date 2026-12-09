@@ -20,14 +20,15 @@ import { repoGc } from './gc.js';
 import { IDENTITIES_PER_PART, PRUNE_START, PruneAtType, pruneStep, type PruneAt, type PruneParts } from './history.js';
 import { InMemoryStorage } from './storage/in-memory/InMemoryStorage.js';
 import { LocalStorage } from './storage/local/index.js';
-import { dataflowExecute } from './execution/local-orchestrator.js';
+import { LocalOrchestrator, dataflowExecute } from './execution/local-orchestrator.js';
+import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { inputsHash } from './executions.js';
 import { readDatasetWhole } from './dataset-open.js';
 import { packageImport } from './package-files.js';
 import { workspaceSetDataset } from './trees.js';
 import { workspaceCreate, workspaceGetPackage } from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
-import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from './test-helpers.js';
+import { createTempDir, createTestRepo, handedBackResult, removeTempDir, removeTestRepo } from './test-helpers.js';
 import type { StorageBackend } from './storage/interfaces.js';
 
 describe('bounded history, end to end', () => {
@@ -131,12 +132,19 @@ describe('a loop\'s history', () => {
     removeTempDir(tempDir);
   });
 
-  it('keeps the steps a kept loop ran, the executions of their tasks and a split step task\'s units: a longer collection then runs only its new step', async () => {
-    const Batches = ArrayType(ArrayType(IntegerType));
-    const batches = e3.input('batches', Batches, variant('value', [[1n, 2n], [3n], [4n, 5n]]));
+  const Batches = ArrayType(ArrayType(IntegerType));
+
+  /**
+   * Deploys, to workspace `main`, a loop that totals the squares of each
+   * batch: its step's first task splits its work over the batch, a unit an
+   * item.
+   *
+   * @returns The hash of the loop's task object
+   */
+  async function deployTotals(over: bigint[][]): Promise<string> {
+    const batches = e3.input('batches', Batches, variant('value', over));
     const opening = e3.input('opening', IntegerType, variant('value', 0n));
     const totals = e3.for('totals', { over: batches, state: opening, output: e3.output.array(IntegerType) }, (step) => {
-      // Its work split over the step's batch: a unit an item
       const squared = e3.streamTask('squared', { inputs: [e3.forEach(step.item)], output: e3.output.array(IntegerType) },
         ($, value, emit) => { $(emit(value.multiply(value))); });
       const next = e3.task('next', [step.state, squared.output],
@@ -150,18 +158,23 @@ describe('a loop\'s history', () => {
     await workspaceCreate(storage, repo, 'main');
     await workspaceDeploy(storage, repo, 'main', 'loop-history', '1.0.0');
     const deployed = decodeBeast2For(PackageObjectType)(await storage.objects.read(repo, (await workspaceGetPackage(storage, repo, 'main')).hash));
-    const loopHash = deployed.tasks.get('totals')!;
+    return deployed.tasks.get('totals')!;
+  }
+
+  /** A dataset of workspace `main`, decoded. */
+  async function read<T>(path: string, decode: (bytes: Uint8Array) => T): Promise<T> {
+    const ref = await storage.datasets.read(repo, 'main', path);
+    assert.ok(ref?.type === 'value', path);
+    return decode(await readDatasetWhole(storage, repo, ref.value.hash));
+  }
+
+  it('keeps the steps a kept loop ran, the executions of their tasks and a split step task\'s units: a longer collection then runs only its new step', async () => {
+    const loopHash = await deployTotals([[1n, 2n], [3n], [4n, 5n]]);
 
     /** Every attempt the repository records, by its id. */
     const attempts = async (): Promise<Map<string, { taskHash: string; inputs: string }>> => new Map(
       (await Promise.all((await storage.refs.executionList(repo)).map(async ({ taskHash, inputsHash: inputs }) =>
         (await storage.refs.executionListIds(repo, taskHash, inputs)).map((id): [string, { taskHash: string; inputs: string }] => [id, { taskHash, inputs }])))).flat());
-    /** A dataset of the workspace, decoded. */
-    const read = async <T>(path: string, decode: (bytes: Uint8Array) => T): Promise<T> => {
-      const ref = await storage.datasets.read(repo, 'main', path);
-      assert.ok(ref?.type === 'value', path);
-      return decode(await readDatasetWhole(storage, repo, ref.value.hash));
-    };
 
     // Two runs, the second forced: the loop, each step, each step task and
     // each of its units run twice.
@@ -217,6 +230,54 @@ describe('a loop\'s history', () => {
     // The loop and its new step; the step's three tasks and the one item of
     // its batch; and the task that collects the steps
     assert.equal(ran.length, 7, `the longer collection ran ${ran.length} executions`);
+  });
+
+  it('keeps the units a split step task finished before it was handed back: the run that takes the loop up runs only what is left', async () => {
+    const loopHash = await deployTotals([[1n, 2n, 3n], [4n]]);
+    const orchestrator = new LocalOrchestrator();
+
+    // The third unit of the first step's split task is handed back, and with
+    // it the task and the loop: nothing failed, and two units are finished
+    let units = 0;
+    const handing = new LocalTaskRunner(repo, undefined, {
+      body: (request, local) => (request.role === 'unit' && ++units === 3 ? Promise.resolve(handedBackResult(request.ids)) : local()),
+    });
+    await orchestrator.wait(await orchestrator.start(storage, repo, 'main', { runner: handing }));
+    const [own] = await storage.refs.executionListLatest(repo, loopHash);
+    assert.ok(own !== undefined && own.status.type === 'interrupted', 'the loop was handed back');
+    const named = await storage.refs.executionPlanRead(repo, loopHash, own.inputsHash);
+    assert.ok(named !== null, 'and the list of its steps stays named');
+    // The step in flight had started its split task, whose stage stays named too
+    const [squared] = decodeLoopSteps(await storage.objects.read(repo, named)).started;
+    assert.ok(squared !== undefined);
+    const stage = await storage.refs.executionPlanRead(repo, squared.task, squared.inputs);
+    assert.ok(stage !== null);
+    const plan = decodeUnitPlan(await storage.objects.read(repo, stage));
+    assert.ok(plan.stage.type === 'pieces' && plan.stage.value.length === 3);
+    const pieces = plan.stage.value;
+    const finished = async (): Promise<number> => (await Promise.all(pieces.map((piece) =>
+      storage.refs.executionGetLatest(repo, squared.task, inputsHash(piece))))).filter((unit) => unit?.type === 'success').length;
+    assert.equal(await finished(), 2);
+
+    // A gc that keeps nothing by age: the loop is kept for what its workspace
+    // is served from, and through its list, the units its step's task finished
+    await repoGc(storage, repo, { keepRuns: 1, keepDays: 0 });
+    assert.equal(await finished(), 2, 'the units a split step task finished are kept while it can be taken up');
+
+    // The run that takes it up runs the unit handed back, and the next step's one
+    let ran = 0;
+    const counting = new LocalTaskRunner(repo, undefined, {
+      body: (request, local) => {
+        if (request.role === 'unit') ran++;
+        return local();
+      },
+    });
+    const taken = await orchestrator.wait(await orchestrator.start(storage, repo, 'main', { runner: counting }));
+    assert.equal(taken.success, true);
+    assert.equal(ran, 2, `the run that took it up ran ${ran} units`);
+    // 1 + 4 + 9, then + 16
+    assert.equal(await read('tasks/totals/output', decodeBeast2For(IntegerType)), 30n);
+    assert.ok(equalFor(ArrayType(IntegerType))(await read('tasks/totals_output/output', decodeBeast2For(ArrayType(IntegerType))), [14n, 30n]));
   });
 });
 
