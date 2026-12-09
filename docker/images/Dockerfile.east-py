@@ -24,7 +24,7 @@ FROM node:22-slim AS base
 
 LABEL org.opencontainers.image.source="https://github.com/elaraai/east-workspace"
 LABEL org.opencontainers.image.description="East Python Runtime (no datascience) - BUSL-1.1 + AGPL-3.0"
-LABEL org.opencontainers.image.licenses="BUSL-1.1 AND AGPL-3.0"
+LABEL org.opencontainers.image.licenses="BUSL-1.1"
 
 # Python east-py (PyPI), pinned to the lockstep release so the runtime
 # evaluates the same-version IR the release's compiler emits.

@@ -4,9 +4,9 @@ version = "1.0.130"
 description = "I/O platform functions for East programming language (Python)"
 readme = "README.md"
 requires-python = ">=3.12"
-# BSL-1.1, but for the copy of access-parser the package carries, which is
+# BUSL-1.1, but for the copy of access-parser the package carries, which is
 # Apache-2.0 (THIRD_PARTY_NOTICES.md); both licences ship as licence files
-license = { text = "BSL-1.1; east_py_io/third_party/access_parser: Apache-2.0" }
+license = { text = "BUSL-1.1; east_py_io/third_party/access_parser: Apache-2.0" }
 authors = [
     {name = "Elara AI", email = "info@elara.ai"}
 ]
