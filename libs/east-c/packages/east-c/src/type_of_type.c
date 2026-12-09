@@ -1090,7 +1090,10 @@ static EastValue *type_to_value_ctx(EastType *type, TVCtx *ctx)
      * Produce Recursive(variant("ref", id)). */
     for (size_t i = ctx->num_recs; i-- > 0;) {
         if (type == ctx->recs[i].wrapper) {
+            /* A wrapper with no id — one another type has, or one memory
+             * could not be had to name — is no value: the reason is posted. */
             int64_t id = east_type_structural_id(ctx->recs[i].wrapper);
+            if (id < 0) return NULL;
             /* Get the Recursive case's variant type (VariantType({ref, wrapper})) */
             EastType *vtype = east_type_type->data.recursive.node;
             EastType *rec_case_type = vtype->data.variant.cases[TT_RECURSIVE].type;
@@ -1099,12 +1102,15 @@ static EastValue *type_to_value_ctx(EastType *type, TVCtx *ctx)
     }
 
     if (type->kind == EAST_TYPE_RECURSIVE) {
-        /* Recursive wrapper: produce Recursive(variant("wrapper", struct({id, inner}))) */
+        /* Recursive wrapper: produce Recursive(variant("wrapper", struct({id, inner}))),
+         * under its id — named before its inner type is written, which refs
+         * to it inside take; one with no id is no value, the reason posted. */
+        int64_t id = east_type_structural_id(type);
+        if (id < 0) return NULL;
         if (!tv_ctx_add_rec(ctx, type)) return NULL;
         EastValue *inner = type_to_value_ctx(type->data.recursive.node, ctx);
         ctx->num_recs--;
 
-        int64_t id = east_type_structural_id(type);
         EastType *vtype = east_type_type->data.recursive.node;
         EastType *rec_case_type = vtype->data.variant.cases[TT_RECURSIVE].type;
         EastType *wrapper_struct_type =

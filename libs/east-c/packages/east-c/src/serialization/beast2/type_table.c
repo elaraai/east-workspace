@@ -588,28 +588,53 @@ void east_beast2_type_cache_clear(void)
     b2_zero_width_memo_clear();
 }
 
-/* Registers `digest` under `id`, aborting if another digest has it. */
-static void named_id_register(int64_t id, const uint8_t digest[EAST_SHA256_DIGEST_SIZE])
+/* A digest in lowercase hex, as TypeScript's sha256Hex writes one. */
+static void digest_hex(const uint8_t digest[EAST_SHA256_DIGEST_SIZE],
+                       char hex[EAST_SHA256_HEX_SIZE])
 {
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < EAST_SHA256_DIGEST_SIZE; i++) {
+        hex[2 * i] = digits[digest[i] >> 4];
+        hex[2 * i + 1] = digits[digest[i] & 0xf];
+    }
+    hex[2 * EAST_SHA256_DIGEST_SIZE] = '\0';
+}
+
+int64_t b2_recursive_id_of_digest(const uint8_t digest[EAST_SHA256_DIGEST_SIZE])
+{
+    uint64_t head = 0;
+    for (int i = 0; i < 8; i++)
+        head = (head << 8) | digest[i];
+    int64_t id = (int64_t)(head >> 2);
     for (size_t i = 0; i < g_named_ids_len; i++) {
         if (g_named_ids[i].id != id) continue;
-        if (memcmp(g_named_ids[i].digest, digest, EAST_SHA256_DIGEST_SIZE) == 0) return;
-        fprintf(stderr,
-                "east: two recursive types have the id %lld: their type tables hash alike "
-                "in their first 62 bits and differ after\n",
-                (long long)id);
-        abort();
+        if (memcmp(g_named_ids[i].digest, digest, EAST_SHA256_DIGEST_SIZE) == 0) return id;
+        /* TypeScript's words (recursiveIdFromDigest): the two would be taken
+         * for one type. */
+        char named[EAST_SHA256_HEX_SIZE], given[EAST_SHA256_HEX_SIZE];
+        digest_hex(g_named_ids[i].digest, named);
+        digest_hex(digest, given);
+        char *msg =
+            east_strfmt("Two recursive types have the id %lld: their type tables hash to %s and %s",
+                        (long long)id, named, given);
+        east_builtin_error(msg ? msg : "Two recursive types have one id");
+        free(msg);
+        return -1;
     }
-    if (g_named_ids_len >= g_named_ids_cap) {
-        size_t cap = g_named_ids_cap ? g_named_ids_cap * 2 : 16;
-        B2NamedId *grown = realloc(g_named_ids, cap * sizeof(B2NamedId));
-        if (!grown) return; /* OOM: the id stands, unguarded */
-        g_named_ids = grown;
-        g_named_ids_cap = cap;
+    /* An id that cannot be registered would stand unguarded: refused. */
+    void *grown = g_named_ids;
+    size_t cap = g_named_ids_cap;
+    if (!east_grow(&grown, &cap, g_named_ids_len < 16 ? 16 : g_named_ids_len + 1,
+                   sizeof(B2NamedId))) {
+        east_builtin_error("out of memory naming a recursive type");
+        return -1;
     }
+    g_named_ids = grown;
+    g_named_ids_cap = cap;
     g_named_ids[g_named_ids_len].id = id;
     memcpy(g_named_ids[g_named_ids_len].digest, digest, EAST_SHA256_DIGEST_SIZE);
     g_named_ids_len++;
+    return id;
 }
 
 int64_t east_type_structural_id(EastType *type)
@@ -628,17 +653,16 @@ int64_t east_type_structural_id(EastType *type)
         /* Memory could not be had for the table: no id, and none kept, so a
          * later call tries again. */
         byte_buffer_free(section);
+        east_builtin_error("out of memory naming a recursive type");
         return -1;
     }
     uint8_t digest[EAST_SHA256_DIGEST_SIZE];
     east_sha256(section->data, section->len, digest);
     byte_buffer_free(section);
 
-    uint64_t head = 0;
-    for (int i = 0; i < 8; i++)
-        head = (head << 8) | digest[i];
-    int64_t id = (int64_t)(head >> 2);
-    named_id_register(id, digest);
+    /* An id another type has is refused, the reason posted; none is kept. */
+    int64_t id = b2_recursive_id_of_digest(digest);
+    if (id < 0) return -1;
     type->data.recursive.id = id;
     type->data.recursive.has_id = true;
     return id;

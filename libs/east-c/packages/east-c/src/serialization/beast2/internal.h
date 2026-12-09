@@ -100,6 +100,14 @@ EastType *east_beast2_v5_extract_type(const uint8_t *data, size_t len);
  * <asked>", the other runtimes' words. */
 bool b2_decode_type_matches(EastType *wire, EastType *asked);
 
+/* The id of the recursive type whose type table has the SHA-256 `digest` —
+ * the digest's first 62 bits — registered against it for this process, as
+ * TypeScript's recursiveIdFromDigest registers one (type_table.c). -1, the
+ * refusal posted, when another digest registered here has that id, in
+ * TypeScript's words, or when memory to register it cannot be had. Cleared
+ * with the type registry. */
+int64_t b2_recursive_id_of_digest(const uint8_t digest[32]);
+
 /* Read a varint-prefixed string, returning malloc'd string and setting *out_len */
 char *b2_read_string_varint(const uint8_t *data, size_t len, size_t *offset, size_t *out_len);
 /* The same read without the copy: a pointer to the string's bytes inside
