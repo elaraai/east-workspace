@@ -24,7 +24,7 @@
 
 import { compareFor, decodeBeast2For, encodeBeast2For, variant, none, some, StringType, type EastTypeValue } from '@elaraai/east';
 import {
-  E3_RELEASE, ExecutionStatusType, PackageObjectType, WorkspaceRecordType, decodePackageObject, decodeRecordObject, isCollectionRoot,
+  E3_RELEASE, ExecutionStatusType, PackageObjectType, WorkspaceRecordType, decodeDeployedRecordObject, decodePackageObject, isCollectionRoot,
 } from '@elaraai/e3-types';
 import type {
   DatasetRef, DeployProgress, InputPlan, InputPolicy, IntakeFile, IntakeStep, LockStatus, PackageObject, RecordDeployState,
@@ -1339,6 +1339,16 @@ function validateDatasetSources(
  * that package's records with the ref the workspace holds and the type the
  * package declares.
  *
+ * @remarks
+ * The deployed package is what the workspace holds, and an SDK older than this
+ * release may have exported it: the deploy of a re-exported package over the
+ * workspace is what replaces it. So its record objects are read as
+ * {@link decodeDeployedRecordObject} reads them — the current form, or the
+ * form before composite records' `sources` (e3 1.0.123 and earlier), lifted —
+ * and the records of a workspace an earlier release deployed are carried
+ * forward. Everything else of the deploy reads the package it deploys, at the
+ * current forms alone.
+ *
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param ws - Workspace name
@@ -1362,7 +1372,7 @@ async function readPriorDeployment(
   try {
     priorPkg = decodePackageObject(await storage.objects.read(repo, record.value.packageHash));
     for (const recHash of priorPkg.records.values()) {
-      recordObjects.push(decodeRecordObject(await storage.objects.read(repo, recHash)));
+      recordObjects.push(decodeDeployedRecordObject(await storage.objects.read(repo, recHash)));
     }
   } catch (err) {
     throw new Error(

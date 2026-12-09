@@ -1,0 +1,40 @@
+{
+  "release": "1.0.122",
+  "workspace": "main",
+  "package": {
+    "name": "orders",
+    "version": "2.0.0"
+  },
+  "record": "orders",
+  "state": "5eac26e5ffc9af2b395cdede43953599a311ceaaa25b39e7b4e50cb8982defd4",
+  "head": "1fe1891e61d8265716cb803d2a600e615332e4caaf1499f85bfbb3b78dcba1a9",
+  "history": [
+    "approve",
+    "$reindex",
+    "$migrate:add_status",
+    "place",
+    "$init"
+  ],
+  "rows": [
+    {
+      "id": "o-1",
+      "item": "bolts",
+      "qty": 10,
+      "status": "approved"
+    },
+    {
+      "id": "o-2",
+      "item": "nuts",
+      "qty": 20,
+      "status": "open"
+    },
+    {
+      "id": "o-3",
+      "item": "washers",
+      "qty": 30,
+      "status": "open"
+    }
+  ],
+  "note": "set in the workspace",
+  "bytes": 45671
+}
