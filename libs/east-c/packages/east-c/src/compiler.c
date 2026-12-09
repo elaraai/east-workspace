@@ -1071,22 +1071,60 @@ static inline void bind_var(Environment *frame, size_t slot, const char *name, E
 
 /* Builtins that answer from the pager and so receive the paged wrapper
  * itself; every other builtin gets the hydrated collection (observational
- * equivalence — hydrate once, delegate). Consulted only when an argument is
- * actually paged, so the strcmp scan is off the hot path. Public (builtins.h)
- * so direct-impl callers — the east-py eager funnel — apply the same gate. */
+ * equivalence — hydrate once, delegate). The range builtins among them: a
+ * range of a paged collection is a view the pager serves (#1616). */
+static const char *const SERVED_PAGED[] = {
+    "ArraySize", "ArrayHas",   "ArrayGet",   "ArrayTryGet",      "ArrayGetOrDefault", "DictSize",
+    "DictHas",   "DictGet",    "DictTryGet", "DictGetOrDefault", "SetSize",           "SetHas",
+    "DictRange", "DictPrefix", "SetRange",   "SetPrefix",
+};
+#define SERVED_PAGED_COUNT (sizeof(SERVED_PAGED) / sizeof(SERVED_PAGED[0]))
+
+/* The served names by their hashmap_hash: open addressing over a table at
+ * most a quarter full, each slot a name's index + 1 (0 for an empty slot), so
+ * every probe sequence reaches an empty one. Made once per thread, at its
+ * first ask. */
+#define SERVED_PAGED_SLOTS 64
+_Static_assert(SERVED_PAGED_COUNT * 4 <= SERVED_PAGED_SLOTS,
+               "the served-name table keeps empty slots to end a probe");
+static _Thread_local unsigned char g_served_paged_slot[SERVED_PAGED_SLOTS];
+static _Thread_local size_t g_served_paged_hash[SERVED_PAGED_COUNT];
+static _Thread_local bool g_served_paged_ready = false;
+
+static void served_paged_index(void)
+{
+    for (size_t i = 0; i < SERVED_PAGED_COUNT; i++) {
+        size_t hash = hashmap_hash(SERVED_PAGED[i]);
+        g_served_paged_hash[i] = hash;
+        size_t s = hash & (SERVED_PAGED_SLOTS - 1);
+        while (g_served_paged_slot[s])
+            s = (s + 1) & (SERVED_PAGED_SLOTS - 1);
+        g_served_paged_slot[s] = (unsigned char)(i + 1);
+    }
+    g_served_paged_ready = true;
+}
+
+/* Whether builtin `name`, whose hashmap_hash is `hash`, is served. Asked on
+ * every call of a builtin with a paged argument — a keyed read of a paged
+ * dict, each time — so it finds the name by its hash, and compares names
+ * only where a hash matches: a probe or two and at most one string
+ * comparison. */
+static bool builtin_serves_paged_hashed(const char *name, size_t hash)
+{
+    if (!g_served_paged_ready) served_paged_index();
+    for (size_t s = hash & (SERVED_PAGED_SLOTS - 1); g_served_paged_slot[s];
+         s = (s + 1) & (SERVED_PAGED_SLOTS - 1)) {
+        size_t i = g_served_paged_slot[s] - 1u;
+        if (g_served_paged_hash[i] == hash && strcmp(name, SERVED_PAGED[i]) == 0) return true;
+    }
+    return false;
+}
+
+/* Public (builtins.h) so direct-impl callers — the east-py eager funnel —
+ * apply the same gate. */
 bool east_builtin_serves_paged(const char *name)
 {
-    /* The range builtins among them: a range of a paged collection is a view
-     * the pager serves (#1616). */
-    static const char *const served[] = {
-        "ArraySize",         "ArrayHas",         "ArrayGet", "ArrayTryGet",
-        "ArrayGetOrDefault", "DictSize",         "DictHas",  "DictGet",
-        "DictTryGet",        "DictGetOrDefault", "SetSize",  "SetHas",
-        "DictRange",         "DictPrefix",       "SetRange", "SetPrefix",
-    };
-    for (size_t i = 0; i < sizeof(served) / sizeof(served[0]); i++)
-        if (strcmp(name, served[i]) == 0) return true;
-    return false;
+    return name && builtin_serves_paged_hashed(name, hashmap_hash(name));
 }
 
 /* Replace an owned paged argument with an owned reference to its hydrated
@@ -2269,7 +2307,8 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
         for (size_t i = 0; i < nargs; i++) {
             if (!args[i] || args[i]->kind != EAST_VAL_PAGED) continue;
             paged_read = true;
-            if (!east_builtin_serves_paged(node->data.builtin.name) &&
+            if (!builtin_serves_paged_hashed(node->data.builtin.name,
+                                             node->data.builtin.name_hash) &&
                 !hydrate_owned_arg(&args[i], node)) {
                 for (size_t j = 0; j < nargs; j++)
                     east_value_release(args[j]);
