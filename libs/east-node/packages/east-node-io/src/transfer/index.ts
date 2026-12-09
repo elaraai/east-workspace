@@ -274,7 +274,10 @@ export const Transfer = {
          * Connects to an SFTP server.
          *
          * Creates a connection to an SFTP server and returns an
-         * opaque handle for use in file transfer operations.
+         * opaque handle for use in file transfer operations. The server's
+         * host key is checked first: it must have the `hostKey` fingerprint,
+         * or, with `hostKey: none`, be listed for the server in
+         * `~/.ssh/known_hosts`.
          *
          * @example
          * ```ts
@@ -285,6 +288,8 @@ export const Transfer = {
          *         username: "user",
          *         password: East.some("password"),
          *         privateKey: variant('none', null),
+         *         // The server's host key fingerprint, as `ssh-keygen -lf` prints it
+         *         hostKey: variant('some', "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"),
          *     });
          *
          *     const conn = $.let(Transfer.SFTP.connect(config));
@@ -312,6 +317,7 @@ export const Transfer = {
          *         username: "user",
          *         password: variant('some', "password"),
          *         privateKey: variant('none', null),
+         *         hostKey: variant('none', null),  // the server's key, listed in ~/.ssh/known_hosts
          *     });
          *     const conn = $.let(Transfer.SFTP.connect(config));
          *     $(Transfer.SFTP.put(conn, path, data));
@@ -338,6 +344,7 @@ export const Transfer = {
          *         username: "user",
          *         password: variant('some', "password"),
          *         privateKey: variant('none', null),
+         *         hostKey: variant('none', null),  // the server's key, listed in ~/.ssh/known_hosts
          *     });
          *     const conn = $.let(Transfer.SFTP.connect(config));
          *     const data = $.let(Transfer.SFTP.get(conn, path));
@@ -365,6 +372,7 @@ export const Transfer = {
          *         username: "user",
          *         password: variant('some', "password"),
          *         privateKey: variant('none', null),
+         *         hostKey: variant('none', null),  // the server's key, listed in ~/.ssh/known_hosts
          *     });
          *     const conn = $.let(Transfer.SFTP.connect(config));
          *     const files = $.let(Transfer.SFTP.list(conn, path));
@@ -392,6 +400,7 @@ export const Transfer = {
          *         username: "user",
          *         password: variant('some', "password"),
          *         privateKey: variant('none', null),
+         *         hostKey: variant('none', null),  // the server's key, listed in ~/.ssh/known_hosts
          *     });
          *     const conn = $.let(Transfer.SFTP.connect(config));
          *     $(Transfer.SFTP.delete(conn, path));
@@ -418,6 +427,7 @@ export const Transfer = {
          *         username: "user",
          *         password: variant('some', "password"),
          *         privateKey: variant('none', null),
+         *         hostKey: variant('none', null),  // the server's key, listed in ~/.ssh/known_hosts
          *     });
          *     const conn = $.let(Transfer.SFTP.connect(config));
          *     // ... do work ...

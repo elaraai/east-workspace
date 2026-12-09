@@ -11,28 +11,68 @@
  *
  * Note: These tests require SFTP server running on localhost:2222.
  * Run `npm run dev:services` to start Docker containers.
+ *
+ * The SFTP service makes a new host key each time it starts, so the suite
+ * reads the fingerprint of the key the server presents before it is built:
+ * the tests and examples connect with it, here and, exported, on Python.
+ * `sftp-host-key.spec.ts` covers the known_hosts check against a server of its
+ * own.
  */
-import { East, variant } from "@elaraai/east";
+import { createHash } from "node:crypto";
+import SftpClient from "ssh2-sftp-client";
+import { East, none, some, type ExampleDef, type ValueTypeOf } from "@elaraai/east";
 import { Console, describeEast, NodePlatform, Assert } from "@elaraai/east-node-std";
 import { Transfer, sftp_close_all } from "@elaraai/east-node-io";
 import * as ex from "./sftp.examples.js";
 
+/** The fingerprint of the host key the server at `host`:`port` presents, as `ssh-keygen -l` prints it. */
+async function presentedHostKey(host: string, port: number): Promise<string> {
+    const seen: { key?: Buffer } = {};
+    const client = new SftpClient();
+    try {
+        await client.connect({ host, port, username: "testuser", retries: 0, hostVerifier: (key: Buffer) => { seen.key = key; return false; } });
+    } catch {
+        // refused by the verifier above, once it has seen the key
+    }
+    if (seen.key === undefined) throw new Error(`the SFTP server at ${host}:${port} presented no host key: is it running?`);
+    return `SHA256:${createHash("sha256").update(seen.key).digest("base64").replace(/=+$/, "")}`;
+}
+
+const SFTP_HOST_KEY = await presentedHostKey("localhost", 2222);
+
+/** Another host key's fingerprint: SHA-256 of nothing. */
+const OTHER_HOST_KEY = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU";
+
+/** Text to match as itself in a pattern. */
+const literally = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 // SFTP test configuration
-const TEST_CONFIG = {
+const TEST_CONFIG: ValueTypeOf<typeof Transfer.SFTP.Types.Config> = {
     host: "localhost",
     port: 2222n,
     username: "testuser",
-    password: variant('some', "testpass"),
-    privateKey: variant('none', null),
+    password: some("testpass"),
+    privateKey: none,
+    hostKey: some(SFTP_HOST_KEY),
 };
 
+/** An example, run with the host key the server presents. */
+const withServerKey = (example: ExampleDef): ExampleDef => ({ ...example, inputs: [some(SFTP_HOST_KEY)] });
+
 await describeEast("SFTP platform functions", (test) => {
-    Assert.examples(test, { sftpConnect: ex.sftpConnect, sftpClose: ex.sftpClose, sftpPut: ex.sftpPut, sftpGet: ex.sftpGet, sftpDelete: ex.sftpDelete, sftpList: ex.sftpList });
+    Assert.examples(test, {
+        sftpConnect: withServerKey(ex.sftpConnect),
+        sftpClose: withServerKey(ex.sftpClose),
+        sftpPut: withServerKey(ex.sftpPut),
+        sftpGet: withServerKey(ex.sftpGet),
+        sftpDelete: withServerKey(ex.sftpDelete),
+        sftpList: withServerKey(ex.sftpList),
+    });
 
     test("connect and close SFTP connection", $ => {
         $(Console.log("connect and close SFTP connection"));
 
-        const config = $.let(TEST_CONFIG);
+        const config = $.let(TEST_CONFIG, Transfer.SFTP.Types.Config);
         const handle = $.let(Transfer.SFTP.connect(config));
 
         // Handle should be non-empty string
@@ -42,10 +82,34 @@ await describeEast("SFTP platform functions", (test) => {
         $(Transfer.SFTP.close(handle));
     });
 
+    test("connect refuses a server whose host key is not the hostKey, naming the key it presented", $ => {
+        const config = $.let({ ...TEST_CONFIG, hostKey: some(OTHER_HOST_KEY) }, Transfer.SFTP.Types.Config);
+        $(Assert.throws(
+            Transfer.SFTP.connect(config),
+            new RegExp(`localhost:2222 presented host key ${literally(SFTP_HOST_KEY)}, not the hostKey ${literally(OTHER_HOST_KEY)}`),
+        ));
+    });
+
+    test("connect refuses a hostKey that is not a SHA256 fingerprint", $ => {
+        const config = $.let({ ...TEST_CONFIG, hostKey: some("MD5:not-a-fingerprint") }, Transfer.SFTP.Types.Config);
+        $(Assert.throws(
+            Transfer.SFTP.connect(config),
+            /hostKey must be a host key fingerprint as ssh-keygen -l prints it, SHA256: and 43 base64 characters, not MD5:not-a-fingerprint/,
+        ));
+    });
+
+    test("connect with hostKey none refuses a server known_hosts does not list, saying how to set hostKey", $ => {
+        const config = $.let({ ...TEST_CONFIG, hostKey: none }, Transfer.SFTP.Types.Config);
+        $(Assert.throws(
+            Transfer.SFTP.connect(config),
+            new RegExp(`localhost:2222 presented host key ${literally(SFTP_HOST_KEY)}, which .* does not list .*; to connect, list it there or set hostKey to the server's host key fingerprint`),
+        ));
+    });
+
     test("put uploads file successfully", $ => {
         $(Console.log("put uploads file successfully"));
 
-        const config = $.let(TEST_CONFIG);
+        const config = $.let(TEST_CONFIG, Transfer.SFTP.Types.Config);
         const testData = $.let(new Uint8Array([1, 2, 3, 4, 5]));
 
         const conn = $.let(Transfer.SFTP.connect(config));
@@ -56,7 +120,7 @@ await describeEast("SFTP platform functions", (test) => {
     test("get downloads uploaded file", $ => {
         $(Console.log("get downloads uploaded file"));
 
-        const config = $.let(TEST_CONFIG);
+        const config = $.let(TEST_CONFIG, Transfer.SFTP.Types.Config);
         const testData = $.let(new Uint8Array([10, 20, 30, 40, 50]));
 
         const conn = $.let(Transfer.SFTP.connect(config));
@@ -76,7 +140,7 @@ await describeEast("SFTP platform functions", (test) => {
     test("delete removes uploaded file", $ => {
         $(Console.log("delete removes uploaded file"));
 
-        const config = $.let(TEST_CONFIG);
+        const config = $.let(TEST_CONFIG, Transfer.SFTP.Types.Config);
         const testData = $.let(new Uint8Array([100, 101, 102]));
 
         const conn = $.let(Transfer.SFTP.connect(config));
@@ -93,7 +157,7 @@ await describeEast("SFTP platform functions", (test) => {
     test("list returns uploaded files", $ => {
         $(Console.log("list returns uploaded files"));
 
-        const config = $.let(TEST_CONFIG);
+        const config = $.let(TEST_CONFIG, Transfer.SFTP.Types.Config);
         const testData = $.let(new Uint8Array([1, 2, 3]));
 
         const conn = $.let(Transfer.SFTP.connect(config));
@@ -118,7 +182,7 @@ await describeEast("SFTP platform functions", (test) => {
     test("put and get work with text data", $ => {
         $(Console.log("put and get work with text data"));
 
-        const config = $.let(TEST_CONFIG);
+        const config = $.let(TEST_CONFIG, Transfer.SFTP.Types.Config);
         const textContent = $.let("Hello, SFTP World!");
 
         const conn = $.let(Transfer.SFTP.connect(config));
@@ -147,7 +211,7 @@ await describeEast("SFTP platform functions", (test) => {
     test("list returns file metadata", $ => {
         $(Console.log("list returns file metadata"));
 
-        const config = $.let(TEST_CONFIG);
+        const config = $.let(TEST_CONFIG, Transfer.SFTP.Types.Config);
         const testData = $.let(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])); // 10 bytes
 
         const conn = $.let(Transfer.SFTP.connect(config));
@@ -188,7 +252,7 @@ await describeEast("SFTP platform functions", (test) => {
     test("put overwrites existing files", $ => {
         $(Console.log("put overwrites existing files"));
 
-        const config = $.let(TEST_CONFIG);
+        const config = $.let(TEST_CONFIG, Transfer.SFTP.Types.Config);
         const data1 = $.let(new Uint8Array([1, 2, 3]));
         const data2 = $.let(new Uint8Array([4, 5, 6, 7, 8]));
 

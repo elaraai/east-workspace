@@ -11,12 +11,16 @@ implementations without an IR round-trip.
 """
 
 import importlib.util
+import re
 import uuid
 from typing import Any
 
 from east.runtime.platform import platform_function, platform_functions
 
 _HAS_SFTP_SUPPORT = importlib.util.find_spec("asyncssh") is not None
+
+# A host key fingerprint as ``ssh-keygen -l`` prints it
+_FINGERPRINT = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")
 
 
 def _check_sftp_support() -> None:
@@ -44,8 +48,12 @@ async def sftp_connect(config: EastStruct) -> str:
     """Open a connection to an SFTP server and return a session handle.
 
     Connects with a private key when ``privateKey`` is present; falls back
-    to password authentication otherwise.  Host key checking is disabled
-    (``known_hosts=None``).
+    to password authentication otherwise.  The server's host key is checked
+    first: with ``hostKey`` ``some(fingerprint)`` it must have that
+    fingerprint (OpenSSH's ``SHA256:<base64>``); with ``none`` asyncssh's
+    default check applies - the key must be in the user's known hosts
+    (``~/.ssh/known_hosts``).  A key that is not is refused with an error
+    naming the fingerprint the server presented.
 
     Args:
         config: ``SftpConfigType`` (``EastStruct``) with fields:
@@ -57,6 +65,9 @@ async def sftp_connect(config: EastStruct) -> str:
               ``privateKey`` is absent.
             - ``privateKey`` (``Option<String>``): PEM-encoded private key;
               preferred over password when both are present.
+            - ``hostKey`` (``Option<String>``): the server's host key
+              fingerprint, as ``ssh-keygen -lf`` prints it; ``none`` checks
+              the key against the user's known hosts.
 
     Returns:
         ``ConnectionHandleType`` (``String``) - opaque UUID identifying the
@@ -64,7 +75,9 @@ async def sftp_connect(config: EastStruct) -> str:
 
     Raises:
         NotImplementedError: the ``sftp`` extra (asyncssh) is not installed.
-        Exception: connection or authentication failure.
+        Exception: ``hostKey`` is not a ``SHA256:`` fingerprint, the server's
+            host key is not the one ``hostKey`` names or the known hosts
+            list, or connection or authentication failure.
     """
     _check_sftp_support()
     import asyncssh
@@ -80,22 +93,51 @@ async def sftp_connect(config: EastStruct) -> str:
         private_key_opt = config["privateKey"]
         private_key = private_key_opt.value if private_key_opt.type == "some" else None
 
+        host_key_opt = config["hostKey"]
+        expected = host_key_opt.value if host_key_opt.type == "some" else None
+        if expected is not None and not _FINGERPRINT.fullmatch(expected):
+            raise Exception(
+                "hostKey must be a host key fingerprint as ssh-keygen -l prints it, "
+                f"SHA256: and 43 base64 characters, not {expected}"
+            )
+
+        # The fingerprints of the host keys the server presented that were
+        # not already trusted, which asyncssh asks the client about
+        presented: list[str] = []
+
+        class HostKeyCheck(asyncssh.SSHClient):
+            def validate_host_public_key(
+                self, _host: str, _addr: str, _port: int, key: Any
+            ) -> bool:
+                fingerprint = key.get_fingerprint("sha256")
+                presented.append(fingerprint)
+                return expected is not None and bool(fingerprint == expected)
+
+        options: dict[str, Any] = {"client_factory": HostKeyCheck}
+        if expected is not None:
+            # No key is trusted beforehand: the one the server presents is
+            # compared with hostKey alone, not with the known hosts
+            options["known_hosts"] = lambda _host, _addr, _port: ([], [], [])
         if private_key:
-            conn = await asyncssh.connect(
-                host,
-                port=port,
-                username=username,
-                client_keys=[private_key],
-                known_hosts=None,
-            )
+            options["client_keys"] = [private_key]
         else:
-            conn = await asyncssh.connect(
-                host,
-                port=port,
-                username=username,
-                password=password,
-                known_hosts=None,
-            )
+            options["password"] = password
+
+        try:
+            conn = await asyncssh.connect(host, port=port, username=username, **options)
+        except asyncssh.HostKeyNotVerifiable as e:
+            if not presented:
+                raise
+            if expected is not None:
+                raise Exception(
+                    f"{host}:{port} presented host key {presented[-1]}, not the hostKey {expected}"
+                ) from e
+            raise Exception(
+                f"{host}:{port} presented host key {presented[-1]}, which the known_hosts file "
+                "does not list for it; to connect, list it there or set hostKey to the server's "
+                "host key fingerprint (SHA256:<base64>, as ssh-keygen -lf prints it for the "
+                "server's public host key)"
+            ) from e
 
         sftp = await conn.start_sftp_client()
 
