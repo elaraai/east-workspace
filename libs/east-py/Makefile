@@ -119,12 +119,13 @@ test-east-py-io:
 	cd packages/east-py-io && uv run pytest tests -q --no-cov
 
 ## The model-blob specs (every saved blob names only SAVED_GLOBALS; the loader
-## refuses the rest and reads what earlier releases saved) beside the
-## compliance corpus: CI's datascience job runs the same command.
+## refuses the rest and reads what earlier releases saved; every Lightning
+## checkpoint loads weights-only) beside the compliance corpus: CI's
+## datascience job runs the same command.
 test-east-py-datascience:
 	@cd packages/east-py-datascience && pnpm run test:export
 	uv run --package elaraai-east-py-datascience python packages/east-py/tests/test_compliance.py --ir-dir $(EAST_DATASCIENCE_IR_DIR) -p east_py_datascience $(QUIET_FLAG)
-	cd packages/east-py-datascience && uv run pytest tests/test_saved_globals.py tests/test_model_blob_loader.py -q --no-cov
+	cd packages/east-py-datascience && uv run pytest tests/test_saved_globals.py tests/test_model_blob_loader.py tests/test_lightning_checkpoint.py -q --no-cov
 
 ## Run all tests
 test:
