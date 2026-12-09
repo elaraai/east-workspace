@@ -15,19 +15,21 @@ function means building code from the blob, which
 The stand-ins here take the place of cloudpickle's (and numba's vendored
 cloudpickle's) function rebuilders when a blob names them. The code a blob
 holds is kept as data (:class:`CodeArgs`); only the function's module, its
-qualified name and the values it closed over are read, and the function is
-replaced by the named object that does the same thing - this package's
+qualified name, the names its code uses and the values it closed over are
+read, and the function is replaced by the named object that does the same
+thing - this package's
 :class:`~east_py_datascience.shap.shap_impl.KernelModelOutput`,
 :class:`~east_py_datascience.shap.shap_impl.KernelMargin` and
-:class:`~east_py_datascience.scipy.scipy_impl.FixedBandwidth`, or shap's own
-link function. A function that is not in :data:`LEGACY_FUNCTIONS` is refused.
+:class:`~east_py_datascience.scipy.scipy_impl.FixedBandwidth`, a model's own
+``predict``, or shap's own link function. A function that is not in
+:data:`LEGACY_FUNCTIONS` is refused.
 """
 
 from __future__ import annotations
 
 import functools
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NamedTuple
 
 from east_py_datascience._common import load_saved, refused
 
@@ -37,14 +39,20 @@ _SHAP = "east_py_datascience.shap.shap_impl"
 class CodeArgs:
     """The arguments a blob gives ``types.CodeType``: kept as data, never built into code.
 
-    cloudpickle saves a code object as ``CodeType(*args)``; on Python 3.11 and
-    later ``args`` has 18 entries, ``co_qualname`` at 12 and ``co_freevars``
-    at 16.
+    cloudpickle saves a code object as ``CodeType(*args)``; on Python 3.11 to
+    3.14 ``args`` has 18 entries, ``co_names`` at 8, ``co_qualname`` at 12
+    and ``co_freevars`` at 16.
     """
 
     def __init__(self, *args: Any) -> None:
-        if len(args) != 18 or not isinstance(args[12], str) or not isinstance(args[16], tuple):
+        if (
+            len(args) != 18
+            or not isinstance(args[8], tuple)
+            or not isinstance(args[12], str)
+            or not isinstance(args[16], tuple)
+        ):
             raise refused("types", "CodeType")
+        self.names: tuple[str, ...] = args[8]
         self.qualname: str = args[12]
         self.freevars: tuple[str, ...] = args[16]
 
@@ -69,17 +77,30 @@ class _Discarded:
     """A name only a by-value function's globals referred to; its rebuild never reads it."""
 
 
+class Known(NamedTuple):
+    """A function an earlier release saved by value: its free variables and what it is rebuilt as."""
+
+    freevars: tuple[str, ...]
+    #: Called with the closed-over values by name; returns the named object.
+    build: Callable[..., Any]
+    #: The names the function's code uses (``co_names``), given where one
+    #: module, qualified name and set of free variables was more than one
+    #: function (the lambdas of releases 1.0.1 to 1.0.69).
+    names: tuple[str, ...] | None = None
+
+
 class LegacyFunction:
     """A function an earlier release saved by value, standing in as a named object.
 
-    Called, it calls the object its entry in :data:`LEGACY_FUNCTIONS` builds
-    from the values the function closed over.
+    Called, it calls the object its :class:`Known` entry builds from the
+    values the function closed over.
     """
 
-    def __init__(self, module: str, qualname: str, freevars: tuple[str, ...]) -> None:
+    def __init__(self, module: str, qualname: str, known: Known) -> None:
         self.module = module
         self.qualname = qualname
-        self.freevars = freevars
+        self.freevars = known.freevars
+        self.build = known.build
         self.closure: dict[str, Any] = {}
         self.target: Callable[..., Any] | None = None
 
@@ -94,10 +115,14 @@ def _make_function(code: Any, base_globals: Any, name: Any, argdefs: Any, closur
     if not isinstance(code, CodeArgs) or not isinstance(base_globals, dict):
         raise refused("types", "FunctionType")
     module = base_globals.get("__name__")
-    entry = LEGACY_FUNCTIONS.get((module, code.qualname)) if isinstance(module, str) else None
-    if entry is None or entry[0] != code.freevars:
+    candidates = LEGACY_FUNCTIONS.get((module, code.qualname), ()) if isinstance(module, str) else ()
+    matching = [
+        known for known in candidates
+        if known.freevars == code.freevars and (known.names is None or known.names == code.names)
+    ]
+    if len(matching) != 1:
         raise refused(str(module), code.qualname)
-    return LegacyFunction(str(module), code.qualname, code.freevars)
+    return LegacyFunction(str(module), code.qualname, matching[0])
 
 
 def _function_setstate(function: Any, state: Any) -> None:
@@ -112,8 +137,7 @@ def _function_setstate(function: Any, state: Any) -> None:
     ):
         raise refused(function.module, function.qualname)
     function.closure = {name: cell.value for name, cell in zip(function.freevars, cells, strict=True)}
-    build = LEGACY_FUNCTIONS[(function.module, function.qualname)][1]
-    function.target = build(**function.closure)
+    function.target = function.build(**function.closure)
 
 
 class _NumbaPickled:
@@ -187,6 +211,11 @@ def _kernel_output(model_type: str) -> Callable[..., Any]:
     return build
 
 
+def _model_predict(model: Any) -> Any:
+    """The rebuild of ``lambda X: model.predict(X)``: the model's own ``predict``, as releases since save."""
+    return model.predict
+
+
 def _kernel_margin(categorical_features: Any, categorical_n: Any, function_name: Any, model: Any) -> Any:
     from east_py_datascience.shap.shap_impl import KernelMargin
 
@@ -209,25 +238,40 @@ def _shap_link(name: str) -> Callable[[], Any]:
 
 
 #: ``(module, qualified name)`` of a function an earlier release saved by
-#: value -> ``(its free variable names, the rebuild taking them)``.
-LEGACY_FUNCTIONS: dict[tuple[str, str], tuple[tuple[str, ...], Callable[..., Any]]] = {
-    (_SHAP, "_get_predict_fn.<locals>.prepared"): (("categorical_features", "categorical_n"), _prepared),
-    (_SHAP, "_get_predict_fn.<locals>.predict_first_target"): (("model",), _kernel_output("regressor_chain")),
-    (_SHAP, "_get_predict_fn.<locals>.predict_point"): (("model", "prepared"), _kernel_output("mapie_split")),
-    (_SHAP, "_get_predict_fn.<locals>.predict_proba"): (("model", "prepared"), _kernel_output("mapie_classifier")),
-    (_SHAP, "_get_predict_fn.<locals>.predict_set_size"): (("model", "prepared"), _kernel_output("mapie_set_size")),
-    (_SHAP, "_get_predict_fn.<locals>.predict_torch"): (("model", "torch"), _kernel_output("torch_mlp")),
+#: value -> the functions of that name, each with its free variables and rebuild.
+LEGACY_FUNCTIONS: dict[tuple[str, str], tuple[Known, ...]] = {
+    # Releases 1.0.70 to 1.0.128: the predict closures of a KernelExplainer
+    (_SHAP, "_get_predict_fn.<locals>.prepared"): (Known(("categorical_features", "categorical_n"), _prepared),),
+    (_SHAP, "_get_predict_fn.<locals>.predict_first_target"): (
+        Known(("model",), _kernel_output("regressor_chain")),
+    ),
+    (_SHAP, "_get_predict_fn.<locals>.predict_point"): (Known(("model", "prepared"), _kernel_output("mapie_split")),),
+    (_SHAP, "_get_predict_fn.<locals>.predict_proba"): (
+        Known(("model", "prepared"), _kernel_output("mapie_classifier")),
+    ),
+    (_SHAP, "_get_predict_fn.<locals>.predict_set_size"): (
+        Known(("model", "prepared"), _kernel_output("mapie_set_size")),
+    ),
+    (_SHAP, "_get_predict_fn.<locals>.predict_torch"): (Known(("model", "torch"), _kernel_output("torch_mlp")),),
     (_SHAP, "_get_predict_fn.<locals>.predict_width"): (
-        ("model", "prepared"),
-        _kernel_output("mapie_interval_width"),
+        Known(("model", "prepared"), _kernel_output("mapie_interval_width")),
     ),
     (_SHAP, "_margin_fn.<locals>.margin"): (
-        ("categorical_features", "categorical_n", "function_name", "model"),
-        _kernel_margin,
+        Known(("categorical_features", "categorical_n", "function_name", "model"), _kernel_margin),
     ),
-    ("scipy.stats._kde", "gaussian_kde.set_bandwidth.<locals>.<lambda>"): (("bw_method",), _fixed_bandwidth),
-    ("shap.links", "identity"): ((), _shap_link("identity")),
-    ("shap.links", "logit"): ((), _shap_link("logit")),
+    # Releases 1.0.1 to 1.0.69: a torch model's predict closure, and the lambdas
+    # over every other model (a RegressorChain's explains its first target). Their
+    # MAPIE closures named a module function those releases had and later ones do
+    # not, so no release since loads them: they stay refused.
+    (_SHAP, "_get_predict_fn.<locals>.predict_fn"): (Known(("model", "torch"), _kernel_output("torch_mlp")),),
+    (_SHAP, "_get_predict_fn.<locals>.<lambda>"): (
+        Known(("model",), _model_predict, names=("predict",)),
+        Known(("model",), _kernel_output("regressor_chain"), names=("predict", "ndim")),
+    ),
+    # SciPy's own lambda for an explicit bandwidth, and shap's compiled link functions
+    ("scipy.stats._kde", "gaussian_kde.set_bandwidth.<locals>.<lambda>"): (Known(("bw_method",), _fixed_bandwidth),),
+    ("shap.links", "identity"): (Known((), _shap_link("identity")),),
+    ("shap.links", "logit"): (Known((), _shap_link("logit")),),
 }
 
 
@@ -253,6 +297,8 @@ LEGACY_GLOBALS: dict[tuple[str, str], Any] = {
     # Read only into a by-value function's globals, which its rebuild ignores
     ("east_py_datascience._common", "quiet_warnings"): _Discarded(),
     (_SHAP, "_encoded"): _Discarded(),
+    # (releases 1.0.70 to 1.0.109: the categorical encoding _encoded now wraps)
+    ("east_py_datascience._categorical", "apply_categorical"): _Discarded(),
 }
 
-__all__ = ["CodeArgs", "LEGACY_FUNCTIONS", "LEGACY_GLOBALS", "LegacyFunction"]
+__all__ = ["CodeArgs", "Known", "LEGACY_FUNCTIONS", "LEGACY_GLOBALS", "LegacyFunction"]

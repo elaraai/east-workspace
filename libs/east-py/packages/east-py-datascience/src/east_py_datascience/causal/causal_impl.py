@@ -1003,6 +1003,11 @@ def _load_dml_model(model_blob: EastVariant, X: EastMatrix, func_name: str):
     return est, X_np, confidence_level
 
 
+# The EconML estimator blobs causal_dml_train saves and this function reads are
+# not in SAVED_GLOBALS, so deserialize refuses one: neither function has been a
+# platform function since release 1.0.13, and nothing registered calls either.
+# Registering them again means training one in tests/test_saved_globals.py and
+# adding the pairs that spec prints.
 def causal_dml_effect(model_blob: EastVariant, X: EastMatrix) -> EastVector:
     """Per-row conditional average treatment effects from a fitted DML model.
 

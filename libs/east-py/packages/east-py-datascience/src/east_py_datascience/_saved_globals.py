@@ -11,11 +11,29 @@ model and walks its blob: a pair a blob names that is missing here fails that
 spec, which prints the lines to add. Where two supported releases of a
 library name one object differently, both pairs are listed.
 
+A blob in a repository was saved with the library versions the release that
+saved it pinned, which differ by release and by Python version. The pairs
+only some of those versions save are in :data:`SAVED_BY_SOME_VERSIONS`, each
+with the versions that save it.
+
 Nothing here builds code or reaches the interpreter, the file system, a
 process or the network.
 """
 
-SAVED_GLOBALS: frozenset[tuple[str, str]] = frozenset({
+#: The pairs only some of the library versions a release of
+#: east-py-datascience pinned save -> (the distribution, the pinned versions
+#: that save it). Each is in :data:`SAVED_GLOBALS`; under another version of
+#: its library it may name nothing.
+SAVED_BY_SOME_VERSIONS: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
+    # scipy 1.17.1 (releases 1.0.1 to 1.0.4, and 1.0.5 to 1.0.109 on Python 3.13
+    # and 3.14): a spline interpolator's array namespace function
+    ("scipy._lib.array_api_compat.numpy._aliases", "asarray"): ("scipy", ("1.17.1",)),
+    # scipy 1.18.1 (releases since 1.0.110 on Python 3.13 and 3.14): the spline a
+    # BSpline holds
+    ("scipy.interpolate._bsplines", "_BSpline"): ("scipy", ("1.18.1",)),
+}
+
+SAVED_GLOBALS: frozenset[tuple[str, str]] = frozenset(SAVED_BY_SOME_VERSIONS) | frozenset({
     # collections: the ordered and default dicts a model's state is kept in
     ("collections", "OrderedDict"),
     ("collections", "defaultdict"),
@@ -136,4 +154,4 @@ SAVED_GLOBALS: frozenset[tuple[str, str]] = frozenset({
     ("xgboost.sklearn", "XGBRegressor"),
 })
 
-__all__ = ["SAVED_GLOBALS"]
+__all__ = ["SAVED_BY_SOME_VERSIONS", "SAVED_GLOBALS"]

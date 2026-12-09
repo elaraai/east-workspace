@@ -22,6 +22,7 @@ from __future__ import annotations
 import ast
 import functools
 import importlib
+import importlib.metadata
 import pickletools
 import sys
 from collections.abc import Callable, Iterator
@@ -37,7 +38,7 @@ from east.types.types import ArrayType, FloatType, IntegerType, StringType
 from east.types.values import EastArray, EastBlob, EastMatrix, EastStruct, EastVariant, EastVector
 from east_py_datascience import _common
 from east_py_datascience._legacy_blobs import LEGACY_GLOBALS
-from east_py_datascience._saved_globals import SAVED_GLOBALS
+from east_py_datascience._saved_globals import SAVED_BY_SOME_VERSIONS, SAVED_GLOBALS
 
 PACKAGE_DIR = Path(east_py_datascience.__file__).parent
 
@@ -962,9 +963,19 @@ _TWIN_MODULES = (
 )
 
 
+def _saved_here(pair: tuple[str, str]) -> bool:
+    """Whether the installed libraries save ``pair``: every pair but one only other pinned versions save."""
+    saved_by = SAVED_BY_SOME_VERSIONS.get(pair)
+    return saved_by is None or importlib.metadata.version(saved_by[0]) in saved_by[1]
+
+
 def test_saved_globals_resolve() -> None:
-    """Every pair names an attribute that exists, and each pair of a twin module the same object as its twin."""
-    pending = sorted(SAVED_GLOBALS)
+    """Every pair the installed libraries save names an attribute that exists, and a twin module's the same object.
+
+    A pair only other pinned versions of its library save (``SAVED_BY_SOME_VERSIONS``)
+    is resolved where one of those versions is installed.
+    """
+    pending = sorted(pair for pair in SAVED_GLOBALS if _saved_here(pair))
     resolved: dict[tuple[str, str], Any] = {}
     # A pair may need another's import first (sklearn registers its ``_loss``
     # module as it imports): resolve until nothing more resolves
