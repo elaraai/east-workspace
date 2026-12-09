@@ -2304,7 +2304,12 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             if (err) {
                 return eval_error_at_owned(err, node);
             }
-            return eval_ok(east_null());
+            /* A builtin answers a value, Null included, or posts why it has
+             * none: one that does neither has failed without saying why, and
+             * is not read as a Null it never made. */
+            char *why =
+                east_strfmt("Builtin function '%s' returned no value", node->data.builtin.name);
+            return eval_error_at_owned(why ? why : strdup(EVAL_NO_MEMORY), node);
         }
         return eval_ok(result);
     }
@@ -2647,6 +2652,7 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
         free(names);
         free(vals);
 
+        if (!s) return eval_error_at(node, EVAL_NO_MEMORY);
         return eval_ok(s);
     }
 

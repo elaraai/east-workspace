@@ -19,7 +19,9 @@
  *   4. a Variant node whose case its type does not have fails when it runs,
  *      in TypeScript's words, rather than yielding nothing;
  *   5. a paged for-loop whose later segment does not decode fails and lets
- *      go of the frame its last element was bound in (the slab's live count).
+ *      go of the frame its last element was bound in (the slab's live count);
+ *   6. a builtin that answers no value and posts no reason fails the call,
+ *      rather than reading as a Null it never made.
  *
  * Run under ASan/LSan (run_leak_check.sh's build-asan configuration).
  */
@@ -378,6 +380,60 @@ static void test_paged_loop_failed_segment(void)
     east_value_release(paged);
 }
 
+/* Compiles and calls `json` with x = 1: the call's error, or NULL when it
+ * answered a value (caller frees). */
+static char *run_error(const char *json, BuiltinRegistry *builtins)
+{
+    IRNode *ir = load(json);
+    if (!ir) return strdup("(did not load)");
+    char *err = NULL;
+    EastCompiledFn *fn = east_compile_fn(ir, NULL, builtins, &err);
+    char *out = NULL;
+    if (!fn) {
+        out = err ? err : strdup("(did not compile)");
+    } else {
+        EastValue *one = east_integer(1);
+        EvalResult r = east_call(fn, &one, 1);
+        if (r.status == EVAL_OK)
+            east_value_release(r.value);
+        else
+            out = strdup(r.error_message ? r.error_message : "(no message)");
+        eval_result_free(&r);
+        east_value_release(one);
+        east_compiled_fn_free(fn);
+    }
+    ir_node_release(ir);
+    return out;
+}
+
+/* A builtin that answers no value and posts no reason. */
+static EastValue *silent_impl(EastValue **args, size_t n)
+{
+    (void)args;
+    (void)n;
+    return NULL;
+}
+
+static BuiltinImpl silent_factory(EastType **tp, size_t ntp)
+{
+    (void)tp;
+    (void)ntp;
+    return silent_impl;
+}
+
+static void test_silent_builtin(void)
+{
+    /* Its own registry: the table check above holds the full one to
+     * builtins.ts. */
+    BuiltinRegistry *own = builtin_registry_new();
+    builtin_registry_register(own, "Silent", silent_factory);
+    char *err = run_error(FN_X(BUILTIN("Silent", "")), own);
+    CHECK(err && strcmp(err, "Builtin function 'Silent' returned no value") == 0,
+          "a builtin that answers nothing: %s", err ? err : "answered a value");
+    free(err);
+    builtin_registry_free(own);
+}
+
 int main(void)
 {
     east_type_of_type_init();
@@ -389,6 +445,7 @@ int main(void)
     test_refused_programs(builtins);
     test_variant_case(builtins);
     test_paged_loop_failed_segment();
+    test_silent_builtin();
 
     builtin_registry_free(builtins);
     east_type_registry_clear();
