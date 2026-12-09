@@ -46,12 +46,12 @@
   },
   "dependencies": {
     "@elaraai/east-diagnostics": "workspace:*",
-    "@typescript-eslint/utils": "^8.42.0"
+    "@typescript-eslint/utils": "^8.75.0"
   },
   "devDependencies": {
     "@elaraai/east": "workspace:*",
     "@types/node": "^22.18.1",
-    "@typescript-eslint/parser": "^8.42.0",
+    "@typescript-eslint/parser": "^8.75.0",
     "eslint": "^9.34.0",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-7": "npm:typescript@7.0.2"
