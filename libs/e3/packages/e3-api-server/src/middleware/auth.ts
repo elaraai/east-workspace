@@ -6,7 +6,7 @@
 import * as fs from 'node:fs/promises';
 import * as crypto from 'node:crypto';
 import type { MiddlewareHandler } from 'hono';
-import type { KeyPair } from '../auth/keys.js';
+import { assertTokenTimes, type KeyPair } from '../auth/keys.js';
 import type { Identity } from '../identity.js';
 import { sendUnauthorized } from '../unauthorized.js';
 
@@ -283,16 +283,7 @@ function verifyJwt(
   const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString()) as JwtPayload;
 
   // Verify time-based claims: a token without an expiry is refused
-  const now = Math.floor(Date.now() / 1000);
-  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) {
-    throw new Error('Token has no expiry');
-  }
-  if (payload.exp < now) {
-    throw new Error('Token expired');
-  }
-  if (payload.nbf !== undefined && payload.nbf > now) {
-    throw new Error('Token not yet valid');
-  }
+  assertTokenTimes(payload);
 
   // A refresh token is exchanged for an access token at the token endpoint,
   // never presented as one

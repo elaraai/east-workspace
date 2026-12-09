@@ -79,13 +79,35 @@ export function signJwt(payload: JwtPayload, keys: KeyPair): string {
 }
 
 /**
+ * Refuse a token by its time claims: one with no numeric `exp`, one whose `exp`
+ * has passed, or one whose `nbf` is still to come. The one rule for every
+ * token this server verifies, whoever issued it.
+ *
+ * @param claims - The token's decoded payload
+ * @throws Error naming which of the three it is
+ */
+export function assertTokenTimes(claims: { exp?: unknown; nbf?: number }): void {
+  const now = Math.floor(Date.now() / 1000);
+  const { exp, nbf } = claims;
+  if (typeof exp !== 'number' || !Number.isFinite(exp)) {
+    throw new Error('Token has no expiry');
+  }
+  if (exp < now) {
+    throw new Error('Token expired');
+  }
+  if (nbf !== undefined && nbf > now) {
+    throw new Error('Token not yet valid');
+  }
+}
+
+/**
  * Verify a JWT and return the payload.
  *
  * @param token - The token
  * @param keys - The key pair whose public key signed it
  * @returns The token's payload
- * @throws Error if verification fails: a malformed token, a bad signature, no
- *   numeric `exp`, an `exp` passed, or an `nbf` still to come
+ * @throws Error if verification fails: a malformed token, a bad signature, or
+ *   time claims {@link assertTokenTimes} refuses
  */
 export function verifyJwt(token: string, keys: KeyPair): JwtPayload {
   const parts = token.split('.');
@@ -107,16 +129,7 @@ export function verifyJwt(token: string, keys: KeyPair): JwtPayload {
   const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString()) as JwtPayload;
 
   // A token without an expiry is refused
-  const now = Math.floor(Date.now() / 1000);
-  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) {
-    throw new Error('Token has no expiry');
-  }
-  if (payload.exp < now) {
-    throw new Error('Token expired');
-  }
-  if (payload.nbf !== undefined && payload.nbf > now) {
-    throw new Error('Token not yet valid');
-  }
+  assertTokenTimes(payload);
 
   return payload;
 }

@@ -45,6 +45,10 @@ describe('verifyJwt', () => {
     assert.throws(() => verifyJwt(sign(claims({ exp: Math.floor(Date.now() / 1000) - 60 })), keys), { message: 'Token expired' });
   });
 
+  it('refuses a token whose nbf is still to come', () => {
+    assert.throws(() => verifyJwt(sign(claims({ nbf: Math.floor(Date.now() / 1000) + 3600 })), keys), { message: 'Token not yet valid' });
+  });
+
   it('refuses a token another key signed', () => {
     assert.throws(() => verifyJwt(signJwt(claims() as unknown as JwtPayload, generateKeyPair()), keys), { message: 'Invalid JWT signature' });
   });
