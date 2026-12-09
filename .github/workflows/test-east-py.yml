@@ -518,6 +518,7 @@ jobs:
         working-directory: libs/east-py
         run: uv run --package elaraai-east-py-datascience python packages/east-py/tests/test_compliance.py --ir-dir "$GITHUB_WORKSPACE/ir-datascience" -p east_py_datascience
 
+      # Every pytest spec of the package, the model-blob specs among them.
       - name: Run east-py-datascience unit tests (pytest)
         working-directory: libs/east-py/packages/east-py-datascience
         # Run each test file in its own process: on macOS ARM64, loading
