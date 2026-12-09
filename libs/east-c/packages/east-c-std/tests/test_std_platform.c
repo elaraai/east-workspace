@@ -227,9 +227,13 @@ static void test_fs(void)
 #ifndef _WIN32
     /* The entries in the order Node's readdirSync lists them on POSIX:
      * libuv's scandir sorts them by their bytes, whatever order the directory
-     * keeps them in. */
-    static const char *const made[] = {"zeta", "b", "B", "_x", "a", "10", "9", "Ã©"};
-    static const char *const listed[] = {"10", "9", "B", "_x", "a", "b", "zeta", "Ã©"};
+     * keeps them in — "B" before "_x" and "a", which an order that folds case
+     * would put it after, and "10" before "9". The names stay distinct when
+     * case is folded and have no other normalized form (U+00F8 decomposes to
+     * nothing), so a file system that folds case or normalizes names, as
+     * macOS's may, holds every one as it was made. */
+    static const char *const made[] = {"zeta", "c", "B", "_x", "a", "10", "9", "\xC3\xB8"};
+    static const char *const listed[] = {"10", "9", "B", "_x", "a", "c", "zeta", "\xC3\xB8"};
     const size_t entries = sizeof made / sizeof made[0];
     r = call("fs_create_directory", (EastValue *[]){east_string("std_platform_order")}, 1);
     eval_result_free(&r);
