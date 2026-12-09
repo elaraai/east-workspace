@@ -1192,6 +1192,12 @@ bool b2v5_decode_elements_into(EastValue *container, EastType *container_type, u
      * where the bound every reader applies to those holds — so a count the
      * bytes left cannot hold is refused before anything is built. */
     if (!b2_container_count_within_bounds(n, container_type, len - *offset)) return false;
+    /* An element the container cannot take for want of memory leaves it as
+     * it was, so once the run is in, the container holds every element of
+     * it or the decode fails: checked once per run. A Set's elements and a
+     * Dict's keys held to strict ascent are each new to the container. */
+    size_t before = b2v5_container_len(container);
+    bool counted = container_type->kind == EAST_TYPE_ARRAY || order;
     switch (container_type->kind) {
     case EAST_TYPE_ARRAY: {
         EastType *elem = container_type->data.element;
@@ -1201,7 +1207,7 @@ bool b2v5_decode_elements_into(EastValue *container, EastType *container_type, u
             east_array_push(container, val);
             east_value_release(val);
         }
-        return true;
+        break;
     }
     case EAST_TYPE_SET: {
         EastType *elem = container_type->data.element;
@@ -1217,7 +1223,7 @@ bool b2v5_decode_elements_into(EastValue *container, EastType *container_type, u
             east_set_insert(container, val);
             east_value_release(val);
         }
-        return true;
+        break;
     }
     case EAST_TYPE_DICT: {
         EastType *kt = container_type->data.dict.key;
@@ -1240,11 +1246,16 @@ bool b2v5_decode_elements_into(EastValue *container, EastType *container_type, u
             east_value_release(k);
             east_value_release(v);
         }
-        return true;
+        break;
     }
     default:
         return false;
     }
+    if (counted && (uint64_t)(b2v5_container_len(container) - before) != n) {
+        east_builtin_error("beast2 v5: out of memory filling a container");
+        return false;
+    }
+    return true;
 }
 
 bool b2v5_zero_width_runs(const uint8_t *data, size_t len, size_t *offset, uint64_t held,
