@@ -47,7 +47,7 @@
   "dependencies": {
     "@elaraai/east": "workspace:*",
     "@elaraai/east-diagnostics": "workspace:*",
-    "@modelcontextprotocol/sdk": "^1.12.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "minisearch": "^7.1.2",
     "zod": "^3.0.0"
   },
