@@ -185,8 +185,10 @@ services-status:
 # login's issuer URL (http://$(E3_HOST):<port>) match what clients type, which
 # the login flow needs.
 #
-# Repos live in a real host dir ($(E3_REPOS_DIR), bind-mounted; root-owned on the
-# host — sudo chown -R $$USER $(E3_REPOS_DIR) to reclaim). First free port in
+# Repos live in a real host dir ($(E3_REPOS_DIR), bind-mounted). The container
+# runs as the invoking user, with HOME=/tmp (writable by any uid), so what it
+# writes to the mounts is that user's; a repos dir a server run as root wrote
+# is reclaimed with sudo chown -R $$USER $(E3_REPOS_DIR). First free port in
 # E3_PORTS (default 3000-3010) wins; pin with E3_PORT=<n>, address with E3_HOST=<ip>.
 #
 # Tasks run INSIDE the container, so any host files they read must be mounted in.
@@ -226,6 +228,7 @@ server-e3:
 	ok=; for port in $(if $(E3_PORT),$(E3_PORT),$(E3_PORTS)); do \
 	  docker rm -f e3-server >/dev/null 2>&1 || true; \
 	  docker run -d --name e3-server --restart unless-stopped --network host $(if $(E3_GPUS),--gpus $(E3_GPUS)) \
+	    --user "$$(id -u):$$(id -g)" -e HOME=/tmp \
 	    -e E3_AUTH_AUTO_APPROVE=1 -v $(E3_REPOS_DIR):/data/repos $$mounts $(E3_MOUNTS) \
 	    ghcr.io/elaraai/e3:latest \
 	    e3-api-server --repos /data/repos --host $(E3_HOST) --port $$port --oidc --oidc-allow-network --token-expiry $(E3_TOKEN_EXPIRY) >/dev/null 2>&1 || true; \

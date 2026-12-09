@@ -13,6 +13,9 @@
 # Usage:
 #   docker build -f Dockerfile.east-c -t ghcr.io/elaraai/east-c .
 #   docker run --rm -v $(pwd):/workspace ghcr.io/elaraai/east-c east-c run program.beast2
+#
+# Runs as the user node (uid 1000). An image built FROM this one that needs
+# root for its own build steps says USER root for them, and USER node after.
 
 FROM node:22-slim AS base
 
@@ -30,7 +33,8 @@ ENV EAST_C_CLI_VERSION=${EAST_C_CLI_VERSION:-latest}
 # dies at exec with "error while loading shared libraries: libcurl.so.4"
 # anywhere this base is used directly (found live on e3-cloud rack microVMs,
 # issue #336; the e3-cloud runner image only worked by installing it itself).
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# The base's own packages are brought up to date first.
+RUN apt-get update && apt-get -y upgrade && apt-get install -y --no-install-recommends \
     ca-certificates \
     libcurl4 \
     && rm -rf /var/lib/apt/lists/*
@@ -45,6 +49,14 @@ COPY docker/images/install-packages.sh /tmp/install-packages.sh
 RUN chmod +x /tmp/install-packages.sh && \
     /tmp/install-packages.sh --c-only && \
     rm /tmp/install-packages.sh
+
+# The image runs as node, the base's own user, in /workspace, which it owns,
+# with its home as HOME. The global node_modules stays root's, and node reads
+# it.
+RUN chown node:node /workspace
+USER node
+ENV HOME=/home/node
+WORKDIR /workspace
 
 # Default command
 CMD ["bash"]
