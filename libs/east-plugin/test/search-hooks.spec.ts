@@ -8,6 +8,7 @@ import type { HookInput } from "../lib/hook-io.js";
 import { gateText, readText, corpusReadFor, type SearchGuidance } from "../lib/search-guidance.js";
 import { preReadReminder, preWriteGate, type SearchGateOptions } from "../lib/search-hooks.js";
 import { codexSearchGate, type CodexSearchGateOptions } from "../lib/codex-hook.js";
+import { runtimeDir } from "../lib/runtime-dir.js";
 
 // The search-first hooks configured by a plugin that builds on East's
 // (#1234): its own tools count as a search, its own code is gated, and its
@@ -49,7 +50,7 @@ function write(dir: string, session: string, path: string, content: string, tran
 test("the gate meets a write of the plugin's code with its own instruction, until one of the tools it names is on record", async () => {
   const dir = mkdtempSync(join(tmpdir(), "acme-gate-"));
   // Each write is its own session; the gate's marker of a search seen is in the
-  // temporary directory itself, so each is removed once the test ends.
+  // plugin's per-user directory, so each is removed once the test ends.
   const sessions: string[] = [];
   const session = (tag: string): string => {
     const id = `acme-${process.pid}-${Date.now()}-${tag}`;
@@ -79,7 +80,7 @@ test("the gate meets a write of the plugin's code with its own instruction, unti
     assert.equal(await preWriteGate(write(dir, session("e"), "app.ts", ACME_CODE, transcript(dir, null)), { ...GATE, isProject: async () => false }), null, "not one of its projects");
   } finally {
     rmSync(dir, { recursive: true, force: true });
-    for (const id of sessions) rmSync(join(tmpdir(), `${GATE.markerPrefix}-${id}`), { force: true });
+    for (const id of sessions) rmSync(join(runtimeDir(), `${GATE.markerPrefix}-${id}`), { force: true });
   }
 });
 
@@ -106,8 +107,8 @@ test("the Codex gate records a search by the plugin's own tool, and gates a patc
     requireSearchEnv: "ACME_REQUIRE_SEARCH",
   };
   const base = { session_id: dir, transcript_path: "", cwd: dir, permission_mode: "default" };
-  // The marker of a search seen, in the temporary directory itself, named by the session.
-  const marker = join(tmpdir(), options.markerPrefix + createHash("sha256").update(dir).digest("hex"));
+  // The marker of a search seen, in the plugin's per-user directory, named by the session.
+  const marker = join(runtimeDir(), options.markerPrefix + createHash("sha256").update(dir).digest("hex"));
   const patch: HookInput = {
     ...base, hook_event_name: "PreToolUse", tool_name: "apply_patch",
     tool_input: { command: `*** Begin Patch\n*** Add File: app.ts\n+${ACME_CODE.split("\n")[0]}\n*** End Patch` },

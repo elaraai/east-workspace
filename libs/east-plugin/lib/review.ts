@@ -1,11 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { existsSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { tmpdir } from "node:os";
-import { join, dirname, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { getEastProjectInfo } from "./east-project.js";
 import { getDiagnosticsText } from "./diagnostics-client.js";
 import { getPythonDiagnosticsText } from "./east-py-lint.js";
+import { runtimeFile } from "./runtime-dir.js";
 import { PYTHON_EAST_IMPORT } from "@elaraai/east-diagnostics";
 
 const EAST_IMPORT_PATTERN = /@elaraai\/east/;
@@ -56,8 +56,8 @@ export async function reviewFile(sessionId: string, filePath: string): Promise<s
     .update(content)
     .digest("hex")
     .slice(0, 20);
-  const marker = join(tmpdir(), `east-diag-seen-${key}`);
-  if (existsSync(marker)) return null;
+  const marker = runtimeFile(`east-diag-seen-${key}`);
+  if (marker !== null && existsSync(marker)) return null;
 
   const text = python
     ? await getPythonDiagnosticsText(filePath)
@@ -65,7 +65,7 @@ export async function reviewFile(sessionId: string, filePath: string): Promise<s
   if (text === null) return null; // transient — don't mark, allow a retry
 
   try {
-    writeFileSync(marker, "");
+    if (marker !== null) writeFileSync(marker, "");
   } catch {
     /* best-effort dedupe */
   }
