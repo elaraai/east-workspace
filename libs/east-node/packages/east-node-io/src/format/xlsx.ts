@@ -175,23 +175,127 @@ function convertLiteralToCell(value: ValueTypeOf<typeof LiteralValueType>): any 
     });
 }
 
+/*
+ * Dates are read and written as SheetJS 0.18.5 read and wrote them, which
+ * solutions' spreadsheets were first read with. SheetJS 0.20 reads a date
+ * cell as the `Date` whose UTC fields are its wall-clock time, counts serials
+ * below 61 (before 1900-03-01) as Excel does rather than a day earlier, and
+ * reads serial 60 (Excel's 1900-02-29) as a number. A cell's serial is
+ * recovered from what 0.20 reads, and 0.18.5's own conversions applied to it.
+ */
+
+/** Milliseconds in a day. */
+const DAY = 24 * 60 * 60 * 1000;
+
+/** Serial 0 as SheetJS 0.20 counts it: 1899-12-30T00:00:00 UTC. */
+const SERIAL_ZERO = Date.UTC(1899, 11, 30);
+
+/** The first instant SheetJS 0.20 reads serial 61 or above as: 1900-03-01 UTC. */
+const SERIAL_61 = Date.UTC(1900, 2, 1);
+
+/** The days the 1904 date system's serials start after the 1900 system's. */
+const DAYS_1904 = 1462;
+
 /**
- * Reads a date cell's wall-clock time in the local time zone.
+ * The constants SheetJS 0.18.5's `numdate` takes from the time zone, which
+ * it computed once, when loaded: here once per zone the process runs in.
  *
- * SheetJS gives a date cell as the `Date` whose UTC fields are the cell's
- * wall-clock time, and stores a written `Date` as its local wall-clock time.
- * Reading that wall-clock time in the local time zone gives back the instant
- * a sheet was written with, in any time zone, as SheetJS 0.18 read it.
- *
- * @param cell - The date cell's value, as SheetJS reads it
- * @returns The instant of the cell's wall-clock time in the local time zone
  * @internal
  */
-function localDate(cell: Date): Date {
-    return new Date(
-        cell.getUTCFullYear(), cell.getUTCMonth(), cell.getUTCDate(),
-        cell.getUTCHours(), cell.getUTCMinutes(), cell.getUTCSeconds(), cell.getUTCMilliseconds(),
-    );
+interface DateZone {
+    /** The zone (`process.env.TZ`) the constants were computed in. */
+    tz: string | undefined;
+    /** The local midnight of 1899-12-30, moved by the offset now. */
+    dnthresh: number;
+    /** The zone's offset now, in minutes. */
+    refoffset: number;
+}
+
+/** The constants of the zone last read in. */
+let dateZone: DateZone | null = null;
+
+/**
+ * The constants of the zone the process runs in, computed as SheetJS 0.18.5
+ * computed them on load.
+ *
+ * @returns The zone's constants
+ * @internal
+ */
+function currentDateZone(): DateZone {
+    const tz = process.env.TZ;
+    if (dateZone === null || dateZone.tz !== tz) {
+        const basedate = new Date(1899, 11, 30, 0, 0, 0);
+        const refdate = new Date();
+        dateZone = {
+            tz,
+            dnthresh: basedate.getTime() + (refdate.getTimezoneOffset() - basedate.getTimezoneOffset()) * 60000,
+            refoffset: refdate.getTimezoneOffset(),
+        };
+    }
+    return dateZone;
+}
+
+/**
+ * The `Date` SheetJS 0.18.5 read a date cell as (its `numdate`).
+ *
+ * @param ms - The cell's serial, times the milliseconds in a day
+ * @returns The `Date` 0.18.5 gave for it
+ * @internal
+ */
+function readSerial018(ms: number): Date {
+    const { dnthresh, refoffset } = currentDateZone();
+    const out = new Date(0);
+    out.setTime(ms + dnthresh);
+    if (out.getTimezoneOffset() !== refoffset) {
+        out.setTime(out.getTime() + (out.getTimezoneOffset() - refoffset) * 60000);
+    }
+    return out;
+}
+
+/**
+ * The serial SheetJS 0.18.5 wrote a `Date` as (its `datenum`).
+ *
+ * @param date - The `Date` written
+ * @returns The serial 0.18.5 gave for it
+ * @internal
+ */
+function writeSerial018(date: Date): number {
+    const basedate = new Date(1899, 11, 30, 0, 0, 0);
+    const dnthresh = basedate.getTime() + (date.getTimezoneOffset() - basedate.getTimezoneOffset()) * 60000;
+    return (date.getTime() - dnthresh) / DAY;
+}
+
+/**
+ * Reads a date cell as SheetJS 0.18.5 read it, from the `Date` SheetJS 0.20
+ * reads it as.
+ *
+ * @param cell - The cell's value as SheetJS 0.20 reads it
+ * @param date1904 - Whether the workbook counts serials in the 1904 system
+ * @returns The `Date` 0.18.5 gave for the cell
+ * @internal
+ */
+function readDateCell(cell: Date, date1904: boolean): Date {
+    // 0.20 counts a serial below 61 a day later than 0.18.5 did, and adds
+    // the 1904 system's days, which 0.18.5 did not
+    let ms = cell.getTime() - SERIAL_ZERO;
+    if (cell.getTime() < SERIAL_61) ms -= DAY;
+    if (date1904) ms -= DAYS_1904 * DAY;
+    return readSerial018(ms);
+}
+
+/**
+ * Whether a numeric cell is one SheetJS 0.18.5 read as a date and 0.20 reads
+ * as a number: a serial of 60 to 61 (Excel's 1900-02-29) in a date format.
+ * 0.20 leaves such a cell's number as it counts it, with the 1904 system's
+ * days added.
+ *
+ * @param cell - The cell, read with its number format
+ * @returns True for such a cell
+ * @internal
+ */
+function isSerial60Date(cell: XLSX.CellObject): boolean {
+    if (typeof cell.v !== 'number' || typeof cell.z !== 'string') return false;
+    return cell.v >= 60 && cell.v < 61 && XLSX.SSF.is_date(cell.z);
 }
 
 /**
@@ -209,8 +313,10 @@ export const XlsxImpl: PlatformFunction[] = [
             // Convert Uint8Array blob to Buffer
             const buffer = Buffer.from(data);
 
-            // Parse the workbook with cellDates option to parse dates as Date objects
-            const workbook = XLSX.read(buffer, { type: 'buffer', cellDates: true });
+            // Parse the workbook with cellDates option to parse dates as Date
+            // objects, and each cell's number format, to know a serial-60 date
+            const workbook = XLSX.read(buffer, { type: 'buffer', cellDates: true, cellNF: true });
+            const date1904 = workbook.Workbook?.WBProps?.date1904 === true;
 
             // Determine which sheet to read
             let sheetName: string;
@@ -260,14 +366,19 @@ export const XlsxImpl: PlatformFunction[] = [
                             case 'b': // Boolean
                                 row.push(variant('Boolean', cell.v as boolean));
                                 break;
-                            case 'n': // Number
-                                row.push(variant('Float', cell.v as number));
+                            case 'n': // Number, or Excel's 1900-02-29 in a date format
+                                if (isSerial60Date(cell)) {
+                                    const serial = (cell.v as number) - (date1904 ? DAYS_1904 : 0);
+                                    row.push(variant('DateTime', readSerial018(serial * DAY)));
+                                } else {
+                                    row.push(variant('Float', cell.v as number));
+                                }
                                 break;
                             case 's': // String
                                 row.push(variant('String', cell.v as string));
                                 break;
                             case 'd': // Date
-                                row.push(variant('DateTime', localDate(cell.v as Date)));
+                                row.push(variant('DateTime', readDateCell(cell.v as Date, date1904)));
                                 break;
                             case 'z': // Stub (blank)
                             case 'e': // Error
@@ -305,6 +416,13 @@ export const XlsxImpl: PlatformFunction[] = [
             // Create a new workbook and worksheet
             const workbook = XLSX.utils.book_new();
             const worksheet = XLSX.utils.aoa_to_sheet(nativeData);
+
+            // Each DateTime cell holds the serial SheetJS 0.18.5 wrote it as
+            data.forEach((row, r) => row.forEach((value, c) => {
+                if (value.type !== 'DateTime') return;
+                const cell = worksheet[XLSX.utils.encode_cell({ r, c })];
+                if (cell !== undefined) cell.v = writeSerial018(value.value);
+            }));
 
             // Determine sheet name
             const sheetName = options.sheetName?.type === 'some' ? options.sheetName.value : 'Sheet1';
