@@ -219,7 +219,9 @@ void east_unit_free(EastUnit *unit)
 {
     if (!unit) return;
     free(unit->program);
-    for (size_t i = 0; i < unit->num_inputs; i++)
+    /* A unit read part-way holds what it got: an array the read could not
+     * allocate is NULL, whatever count it was to hold. */
+    for (size_t i = 0; unit->inputs && i < unit->num_inputs; i++)
         free(unit->inputs[i]);
     free(unit->inputs);
     free(unit->range);
@@ -228,7 +230,7 @@ void east_unit_free(EastUnit *unit)
     free(unit->output.merge);
     free(unit->output.zero);
     free(unit->output.combine);
-    for (size_t i = 0; i < unit->num_platforms; i++)
+    for (size_t i = 0; unit->platforms && i < unit->num_platforms; i++)
         free(unit->platforms[i]);
     free(unit->platforms);
     free(unit->result);
@@ -239,9 +241,9 @@ void east_unit_free(EastUnit *unit)
  * the range, and the manifest directory as a value output. False on OOM. */
 static bool intake_fields(EastUnit *unit, EastValue *body, const char *base)
 {
-    unit->num_inputs = 1;
     unit->inputs = calloc(1, sizeof(char *));
     if (!unit->inputs) return false;
+    unit->num_inputs = 1;
     unit->inputs[0] = resolve_path(base, east_struct_get_field_idx(body, 0));
     unit->type = resolve_path(base, east_struct_get_field_idx(body, 1));
     EastValue *segments = east_struct_get_field_idx(body, 2);
@@ -262,9 +264,10 @@ static bool program_fields(EastUnit *unit, EastValue *body, const char *base)
 {
     bool oom = false;
     EastValue *inputs = east_struct_get_field_idx(body, unit->merge ? 0 : 1);
-    unit->num_inputs = inputs->data.array.len;
-    unit->inputs = calloc(unit->num_inputs ? unit->num_inputs : 1, sizeof(char *));
+    size_t num_inputs = inputs->data.array.len;
+    unit->inputs = calloc(num_inputs ? num_inputs : 1, sizeof(char *));
     oom = !unit->inputs;
+    if (!oom) unit->num_inputs = num_inputs;
     for (size_t i = 0; !oom && i < unit->num_inputs; i++) {
         unit->inputs[i] = resolve_path(base, inputs->data.array.items[i]);
         oom = !unit->inputs[i];
@@ -313,9 +316,10 @@ static bool unit_fields(EastUnit *unit, EastValue *value, const char *base)
     if (!unit->intake) oom = !program_fields(unit, body, base) || oom;
 
     EastValue *platforms = east_struct_get_field_idx(value, 1);
-    unit->num_platforms = platforms->data.array.len;
-    unit->platforms = calloc(unit->num_platforms ? unit->num_platforms : 1, sizeof(char *));
+    size_t num_platforms = platforms->data.array.len;
+    unit->platforms = calloc(num_platforms ? num_platforms : 1, sizeof(char *));
     oom = oom || !unit->platforms;
+    if (unit->platforms) unit->num_platforms = num_platforms;
     for (size_t i = 0; !oom && i < unit->num_platforms; i++) {
         unit->platforms[i] = strdup(platforms->data.array.items[i]->data.string.data);
         oom = !unit->platforms[i];
@@ -365,9 +369,37 @@ EastUnit *east_unit_read(const char *path)
 /*  Writing a result                                                   */
 /* ================================================================== */
 
+/* A struct of `type` owning `fields` (east_struct_new_owned), or NULL — with
+ * every field released — when a field is NULL or the struct cannot be had:
+ * a part that could not be made is never encoded, and none leaks. */
+static EastValue *owned_struct(const char **names, EastValue **fields, size_t n, EastType *type)
+{
+    bool whole = type != NULL;
+    for (size_t i = 0; i < n; i++)
+        whole = whole && fields[i];
+    EastValue *s = whole ? east_struct_new_owned(names, fields, n, type) : NULL;
+    if (!s)
+        for (size_t i = 0; i < n; i++)
+            east_value_release(fields[i]);
+    return s;
+}
+
+/* The case `name` of `type` holding `payload`, whose reference it takes;
+ * NULL when payload is NULL or memory cannot be had. */
+static EastValue *owned_case(const char *name, EastValue *payload, EastType *type)
+{
+    EastValue *v = payload ? east_variant_new(name, payload, type) : NULL;
+    east_value_release(payload);
+    return v;
+}
+
 bool east_unit_write_result(const char *path, const EastUnitResult *result)
 {
     EastType *type = east_unit_result_type();
+    if (!type) {
+        east_builtin_error("out of memory writing a result");
+        return false;
+    }
     EastType *outcome_type = type->data.struct_.fields[0].type;
     EastType *timings_type = type->data.struct_.fields[2].type;
     EastValue *outcome;
@@ -382,20 +414,23 @@ bool east_unit_write_result(const char *path, const EastUnitResult *result)
             const EastUnitLocation *l = &result->locations[i];
             EastValue *fields[3] = {east_string(l->filename), east_integer(l->line),
                                     east_integer(l->column)};
-            EastValue *location = east_struct_new_owned(location_fields, fields, 3, location_type);
-            east_array_push(locations, location);
+            EastValue *location = owned_struct(location_fields, fields, 3, location_type);
+            if (location) east_array_push(locations, location);
+            if (!location || east_array_len(locations) != i + 1) {
+                east_value_release(locations);
+                locations = NULL;
+            }
             east_value_release(location);
         }
         EastValue *fields[2] = {east_string(result->message ? result->message : ""), locations};
-        EastValue *failed = east_struct_new_owned(failed_fields, fields, 2, failed_type);
-        outcome = east_variant_new("failed", failed, outcome_type);
-        east_value_release(failed);
+        outcome =
+            owned_case("failed", owned_struct(failed_fields, fields, 2, failed_type), outcome_type);
     }
     EastValue *timings_values[4] = {east_float(result->load_ms), east_float(result->compile_ms),
                                     east_float(result->execute_ms), east_float(result->output_ms)};
-    EastValue *timings = east_struct_new_owned(timing_fields, timings_values, 4, timings_type);
+    EastValue *timings = owned_struct(timing_fields, timings_values, 4, timings_type);
     EastValue *fields[3] = {outcome, east_integer((int64_t)result->peak_bytes), timings};
-    EastValue *value = east_struct_new_owned(result_fields, fields, 3, type);
+    EastValue *value = owned_struct(result_fields, fields, 3, type);
     ByteBuffer *bytes = value ? east_beast2_encode_full(value, type) : NULL;
     if (value) east_value_release(value);
     if (!bytes) {
@@ -519,6 +554,11 @@ EastUnitSink *east_unit_sink_new(const EastUnitOutput *output, EastType *type,
     if (output->kind == EAST_UNIT_VALUE) {
         s->type = type;
         s->path = strdup(output->path);
+        if (!s->path) {
+            east_builtin_error("exec: out of memory opening the output");
+            east_unit_sink_free(s);
+            return NULL;
+        }
         return s;
     }
     size_t arity = output->kind == EAST_UNIT_DICT ? 2 : 1;
@@ -584,6 +624,11 @@ EastUnitSink *east_unit_sink_new(const EastUnitOutput *output, EastType *type,
         }
         s->type = element;
         s->path = strdup(output->path);
+        if (!s->path) {
+            east_builtin_error("exec: out of memory opening the output");
+            east_unit_sink_free(s);
+            return NULL;
+        }
         s->combine = combine_fn;
         east_value_retain(zero);
         s->acc = zero;
@@ -684,7 +729,7 @@ bool east_unit_intake(const EastUnit *unit, EastBeast2IntakeStats *stats)
 {
     if (!east_type_type) east_type_of_type_init();
     size_t len = 0;
-    uint8_t *bytes = read_file(unit->type, &len);
+    uint8_t *bytes = east_type_type ? read_file(unit->type, &len) : NULL;
     EastValue *declared = bytes ? east_beast2_decode_full(bytes, len, east_type_type) : NULL;
     free(bytes);
     EastType *type = declared ? east_type_from_value(declared) : NULL;
