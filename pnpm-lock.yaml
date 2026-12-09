@@ -188,8 +188,8 @@ importers:
         specifier: workspace:*
         version: link:../../../east
       '@hono/node-server':
-        specifier: ^1.13.0
-        version: 1.19.12(hono@4.13.24)
+        specifier: ^2.1.11
+        version: 2.1.11(hono@4.13.24)
       commander:
         specifier: ^12.0.0
         version: 12.1.0
@@ -384,8 +384,8 @@ importers:
         specifier: workspace:*
         version: link:../../../east
       '@hono/node-server':
-        specifier: ^1.13.0
-        version: 1.19.12(hono@4.13.24)
+        specifier: ^2.1.11
+        version: 2.1.11(hono@4.13.24)
       hono:
         specifier: ^4.13.24
         version: 4.13.24
@@ -2640,11 +2640,11 @@ packages:
       '@fortawesome/fontawesome-svg-core': ~6 || ~7
       react: ^18.0.0 || ^19.0.0
 
-  '@hono/node-server@1.19.12':
-    resolution: {integrity: sha512-txsUW4SQ1iilgE0l9/e9VQWmELXifEFvmdA1j6WFh/aFPj99hIntrSsq/if0UWyGVkmrRPKA1wCeP+UCr1B9Uw==}
-    engines: {node: '>=18.14.1'}
+  '@hono/node-server@2.1.11':
+    resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
+    engines: {node: '>=20'}
     peerDependencies:
-      hono: ^4
+      hono: ^4 || ^5.0.0-0
 
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
@@ -7550,7 +7550,7 @@ snapshots:
       '@fortawesome/fontawesome-svg-core': 7.2.0
       react: 19.2.4
 
-  '@hono/node-server@1.19.12(hono@4.13.24)':
+  '@hono/node-server@2.1.11(hono@4.13.24)':
     dependencies:
       hono: 4.13.24
 
@@ -7612,7 +7612,7 @@ snapshots:
 
   '@modelcontextprotocol/sdk@1.32.2(zod@3.25.76)':
     dependencies:
-      '@hono/node-server': 1.19.12(hono@4.13.24)
+      '@hono/node-server': 2.1.11(hono@4.13.24)
       ajv: 8.18.0
       ajv-formats: 3.0.1(ajv@8.18.0)
       content-type: 1.0.5
