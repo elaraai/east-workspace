@@ -254,10 +254,10 @@ static void test_long_messages(void)
     /* A struct field the type lacks, named in full. */
     const char *a_name[] = {"a"};
     EastType *int_type[] = {&east_integer_type};
-    EastType *small = east_struct_type(a_name, int_type, 1);
+    EastType *struct_a = east_struct_type(a_name, int_type, 1);
     json = east_strfmt("{\"%s\":1,\"a\":\"2\"}", xs);
     message = east_strfmt("unexpected field \"%s\" in Struct, got %s", xs, json);
-    expect_refused(json, small, message, "");
+    expect_refused(json, struct_a, message, "");
     free(json);
     free(message);
 
@@ -279,7 +279,7 @@ static void test_long_messages(void)
 
     /* A failure deep inside is located by every step to it. */
     const char *b_name[] = {"b"};
-    EastType *inner_types[] = {small};
+    EastType *inner_types[] = {struct_a};
     EastType *outer = east_struct_type(b_name, inner_types, 1);
     expect_refused("{\"b\":{\"a\":\"x\"}}", outer,
                    "expected string representing integer, got \"x\"", ".b.a");

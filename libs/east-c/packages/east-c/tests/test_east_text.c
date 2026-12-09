@@ -557,10 +557,11 @@ static void test_nesting(void)
     if (past) refuses_len(past, strlen(past), node, "value nests deeper than 2048", "2049 levels");
     free(past);
 
-    char *far = nested_text(1000000);
-    if (far)
-        refuses_len(far, strlen(far), node, "value nests deeper than 2048", "a million levels");
-    free(far);
+    char *million = nested_text(1000000);
+    if (million)
+        refuses_len(million, strlen(million), node, "value nests deeper than 2048",
+                    "a million levels");
+    free(million);
 
     EastValue *deepest = nested_value(node, 2048);
     size_t len = 0;

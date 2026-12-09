@@ -430,11 +430,11 @@ static void test_printers(void)
     CHECK(east_value_print(arr, NULL, 0) == 0, "no buffer, nothing written");
     east_value_release(arr);
 
-    EastValue *small = east_integer(-42);
+    EastValue *fits = east_integer(-42);
     char ok[16];
-    CHECK(east_value_print(small, ok, sizeof ok) == 3 && strcmp(ok, "-42") == 0,
+    CHECK(east_value_print(fits, ok, sizeof ok) == 3 && strcmp(ok, "-42") == 0,
           "a value that fits prints whole");
-    east_value_release(small);
+    east_value_release(fits);
 
     /* A type far longer than the buffer, nested past the old part buffers. */
     const char *fnames[] = {"a_long_field_name", "another_long_field_name"};
