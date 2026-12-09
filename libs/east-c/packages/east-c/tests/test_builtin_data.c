@@ -503,6 +503,60 @@ static void test_integers(void)
     east_value_release(two);
 }
 
+/* ------------------------------------------------------------------ */
+/* DateTimes                                                           */
+/* ------------------------------------------------------------------ */
+
+/* An instant no int64 of milliseconds holds is refused, never wrapped to an
+ * unrelated one; a literal's NUL is printed as itself. */
+static void test_datetimes(void)
+{
+    char *err = NULL;
+    EastValue *r;
+    EastValue *latest = east_datetime(INT64_MAX), *earliest = east_datetime(INT64_MIN);
+    EastValue *one = east_integer(1), *zero = east_integer(0), *max = east_integer(INT64_MAX);
+    EastValue *min = east_integer(INT64_MIN);
+    r = run("DateTimeAddMilliseconds", (EastValue *[]){latest, one}, 2, &err);
+    CHECK(fails_with(r, err, "DateTime out of range"), "add: past the last instant");
+    r = run("DateTimeDurationMilliseconds", (EastValue *[]){latest, earliest}, 2, &err);
+    CHECK(fails_with(r, err, "DateTime out of range"), "duration: past an int64");
+    r = run("DateTimeFromComponents", (EastValue *[]){max, one, one, zero, zero, zero, zero}, 7,
+            &err);
+    CHECK(fails_with(r, err, "DateTime out of range"), "fromComponents: a year past an int64");
+    r = run("DateTimeFromComponents", (EastValue *[]){zero, min, min, min, min, min, min}, 7, &err);
+    CHECK(fails_with(r, err, "DateTime out of range"), "fromComponents: every part at its least");
+
+    EastValue *y = east_integer(2024), *m = east_integer(14), *h = east_integer(-1);
+    r = run("DateTimeFromComponents", (EastValue *[]){y, m, one, zero, zero, zero, zero}, 7, &err);
+    CHECK(r && r->data.datetime == 1738368000000LL, "fromComponents: month 14 rolls into 2025");
+    east_value_release(r);
+    free(err);
+    EastValue *y1970 = east_integer(1970), *s = east_integer(59), *mn = east_integer(59);
+    r = run("DateTimeFromComponents", (EastValue *[]){y1970, one, one, h, zero, zero, zero}, 7,
+            &err);
+    CHECK(r && r->data.datetime == -3600000LL, "fromComponents: hour -1 rolls back a day");
+    east_value_release(r);
+    free(err);
+
+    const char *names[] = {"literal"};
+    EastType *types[] = {&east_string_type};
+    EastType *tok_t = east_variant_type(names, types, 1);
+    EastValue *lit = str("a\0b", 3);
+    EastValue *tok = east_variant_new("literal", lit, tok_t);
+    EastValue *tokens = east_array_new(tok_t);
+    east_array_push(tokens, tok);
+    EastValue *epoch = east_datetime(0);
+    r = run("DateTimePrintFormat", (EastValue *[]){epoch, tokens}, 2, &err);
+    CHECK(string_is(r, "a\0b", 3), "printFormat: a literal's NUL is kept");
+    east_value_release(r);
+    free(err);
+
+    EastValue *vals[] = {latest, earliest, one, zero, max, min, y,      m,
+                         h,      y1970,    s,   mn,   lit, tok, tokens, epoch};
+    for (size_t i = 0; i < sizeof vals / sizeof *vals; i++)
+        east_value_release(vals[i]);
+}
+
 int main(void)
 {
     east_type_of_type_init();
@@ -514,6 +568,7 @@ int main(void)
     test_prints();
     test_matrices();
     test_integers();
+    test_datetimes();
 
     free(east_builtin_get_error());
     builtin_registry_free(g_reg);
