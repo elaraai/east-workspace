@@ -69,13 +69,18 @@ def ftp() -> Iterator[Listener]:
 
 
 class Handler(BaseHTTPRequestHandler):
-    """``/ok`` answers ``ok``; ``/redirect?<url>`` redirects to ``<url>``."""
+    """``/ok`` answers ``ok``; ``/redirect?<url>`` redirects to ``<url>``, and
+    answers 400 to a ``<url>`` holding a CR or LF, which no header may hold."""
 
     @override
     def do_GET(self) -> None:
         if self.path.startswith("/redirect?"):
+            target = self.path.split("?", 1)[1]
+            if "\r" in target or "\n" in target:
+                self.send_error(400)
+                return
             self.send_response(302)
-            self.send_header("Location", self.path.split("?", 1)[1])
+            self.send_header("Location", target)
             self.send_header("Content-Length", "0")
             self.end_headers()
         else:
