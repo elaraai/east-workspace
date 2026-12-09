@@ -772,9 +772,10 @@ export async function taskExecuteBody(
   isUnit: boolean = kind === 'unit',
 ): Promise<ExecutionResult> {
   const { inHash, executionId } = ids;
-  // What spawns: a stock runner's `exec`, for an East body on a stock runtime;
-  // otherwise the author's own command.
-  const stock = task.body.type === 'east' && task.runner.type !== 'custom';
+  // What spawns: a stock runner's `exec`, for an East body on a stock runtime,
+  // and for a merge of what a loop's steps added, whose task runs no program
+  // of its own; otherwise the author's own command.
+  const stock = task.runner.type !== 'custom' && (task.body.type === 'east' || (merge !== null && task.body.type === 'collect'));
   // The attempt's records, as every runner writes them.
   const attempt = new ExecutionAttempt(storage, repo, taskHash, inputHashes, ids, isUnit);
 
@@ -841,6 +842,10 @@ export async function taskExecuteBody(
       if (args.length === 0) {
         return await errorResult('Command IR produced empty command');
       }
+    } else if (task.body.type !== 'east') {
+      // A loop, and what collects its steps, run no program of their own: the
+      // loop's driver runs its step's tasks, and the engine the merges
+      return await errorResult(`a ${task.body.type} task runs no program of its own, and was given to a runner as one`);
     } else if (task.runner.type === 'custom') {
       if (task.output.kind.type !== 'value') {
         return await errorResult(`the custom runtime runs a program that returns its output, and this task's output is ${task.output.kind.type}, which is emitted`);

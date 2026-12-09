@@ -14,7 +14,7 @@ import assert from 'node:assert';
 import { existsSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { DictType, IntegerType, StringType, StructType, SEGMENT_RULE_KEYED, encodeBeast2For, fromEastTypeValue, variant, some, none, toEastTypeValue } from '@elaraai/east';
-import { PackageObjectType, PackageDataType, TASK_OBJECT_KIND, TaskObjectType, DataRefType, RecordCommitType, RecordIndexObjectType, RecordObjectType, MigrationObjectType, MutationObjectType, EnvironmentSpecType, COLLECTION_MANIFEST_KIND, CollectionManifestType, COMPOSITE_RECORD_STATE_KIND, CompositeRecordStateType, RECORD_STATE_KIND, RecordStateType, UNIT_PLAN_KIND, UnitPlanType, WorkspaceRecordType, encodeCollectionManifest, encodeUnitPlan } from '@elaraai/e3-types';
+import { PackageObjectType, PackageDataType, TASK_OBJECT_KIND, TaskObjectType, DataRefType, RecordCommitType, RecordIndexObjectType, RecordObjectType, MigrationObjectType, MutationObjectType, EnvironmentSpecType, COLLECTION_MANIFEST_KIND, CollectionManifestType, COMPOSITE_RECORD_STATE_KIND, CompositeRecordStateType, LOOP_STEPS_KIND, LOOP_STEP_KIND, LoopStepType, RECORD_STATE_KIND, RecordStateType, UNIT_PLAN_KIND, UnitPlanType, WorkspaceRecordType, encodeCollectionManifest, encodeLoopStep, encodeLoopSteps, encodeUnitPlan } from '@elaraai/e3-types';
 import type { PackageObject, TaskObject } from '@elaraai/e3-types';
 import { gcTests } from './contract/index.js';
 import { GcReadError } from './errors.js';
@@ -1022,6 +1022,79 @@ describe('gc', () => {
       assert.ok(reachable.has(root));
       assert.ok(!reachable.has(PROGRAM), 'an object carrying another kind must not be traversed as a task');
     });
+
+    it('keeps every task of a loop\'s step, and its condition\'s, reachable with what each names', async () => {
+      // A loop runs no program of its own: unwalked, its step's tasks would be
+      // swept, and with them the programs every step runs.
+      const loop = 'a-loop-task'.padEnd(64, '0');
+      const prepare = 'a-step-task'.padEnd(64, '0');
+      const commit = 'another-step-task'.padEnd(64, '0');
+      const condition = 'a-condition-task'.padEnd(64, '0');
+      const CONDITION_PROGRAM = '7'.repeat(64);
+      const COMMIT_PROGRAM = '8'.repeat(64);
+      const plain: TaskObject = { ...task, inputs: [], output: { path: [], kind: variant('value', null) }, environment: none };
+      const objects = new Map([
+        [loop, encodeBeast2For(TaskObjectType)({
+          ...plain,
+          body: variant('loop', {
+            state: 0n,
+            over: none,
+            max: some(1n),
+            condition: some({ name: '$condition', task: condition, inputs: [variant('state', null), variant('index', null)] }),
+            tasks: [
+              { name: 'prepare', task: prepare, inputs: [variant('state', null)] },
+              { name: 'commit', task: commit, inputs: [variant('task', 0n)] },
+            ],
+            next: 1n,
+            part: none,
+          }),
+          runner: variant('custom', { command: [] }),
+        })],
+        // A step task as any task: its program, what its output folds with, its environment
+        [prepare, encodeBeast2For(TaskObjectType)({ ...task, inputs: [], output: { path: [], kind: variant('fold', { zero: ZERO, combine: COMBINE }) } })],
+        [commit, encodeBeast2For(TaskObjectType)({ ...plain, body: variant('east', { program: COMMIT_PROGRAM }) })],
+        [condition, encodeBeast2For(TaskObjectType)({ ...plain, body: variant('east', { program: CONDITION_PROGRAM }) })],
+        environment,
+      ]);
+
+      const reachable = await markReachable(trace(objects), new Set([loop]));
+      for (const [label, hash] of [
+        ['a step task', prepare], ['its program', PROGRAM], ['its fold zero', ZERO], ['its fold combine', COMBINE],
+        ['its environment', ENV], ['its environment\'s file', TOOL], ['a later step task', commit],
+        ['that task\'s program', COMMIT_PROGRAM], ['the condition\'s task', condition], ['the condition\'s program', CONDITION_PROGRAM],
+      ] as const) {
+        assert.ok(reachable.has(hash), `${label} must survive`);
+      }
+    });
+
+    it('keeps the loop whose steps a task collects, and what its output merges with, reachable', async () => {
+      const collect = 'a-collect-task'.padEnd(64, '0');
+      const loop = 'the-loop-it-collects'.padEnd(64, '0');
+      const step = 'its-step-task'.padEnd(64, '0');
+      const plain: TaskObject = { ...task, inputs: [], output: { path: [], kind: variant('value', null) }, environment: none };
+      const objects = new Map([
+        [collect, encodeBeast2For(TaskObjectType)({
+          ...plain,
+          body: variant('collect', { loop, type: toEastTypeValue(DictType(StringType, IntegerType)) }),
+          output: { path: [variant('field', 'y')], kind: variant('dict', { merge: some(MERGE) }) },
+        })],
+        [loop, encodeBeast2For(TaskObjectType)({
+          ...plain,
+          body: variant('loop', {
+            state: 0n, over: some(1n), max: none, condition: none,
+            tasks: [{ name: 'step', task: step, inputs: [variant('state', null), variant('item', null)] }],
+            next: 0n, part: some(0n),
+          }),
+          runner: variant('custom', { command: [] }),
+        })],
+        [step, encodeBeast2For(TaskObjectType)(plain)],
+      ]);
+
+      const reachable = await markReachable(trace(objects), new Set([collect]));
+      for (const [label, hash] of [['the loop', loop], ['its step task', step], ['the step task\'s program', PROGRAM], ['the merge', MERGE]] as const) {
+        assert.ok(reachable.has(hash), `${label} must survive`);
+      }
+    });
   });
 
   describe('the collection manifest recognizer', () => {
@@ -1218,6 +1291,67 @@ describe('gc', () => {
 
       const reachable = await markReachable(trace(objects), new Set([root]));
       assert.ok(reachable.has(piece), 'the piece\'s input must survive');
+    });
+
+    it('keeps the state a loop\'s step left, and what it adds to the collected output, reachable', async () => {
+      const STATE = '6'.repeat(64);
+      const PART = '7'.repeat(64);
+      const adds = 'a-step-that-adds'.padEnd(64, '0');
+      const bare = 'a-step-that-adds-nothing'.padEnd(64, '0');
+      // Its tasks' executions are records, which the mark reads nothing of
+      const executions = [{ task: '8'.repeat(64), inputs: '9'.repeat(64), execution: '0190f0a2-0000-7000-8000-000000000001' }];
+      const objects = new Map([
+        [adds, encodeLoopStep({ kind: LOOP_STEP_KIND, state: STATE, part: some(PART), executions })],
+        [bare, encodeLoopStep({ kind: LOOP_STEP_KIND, state: STATE, part: none, executions: [] })],
+      ]);
+
+      assert.deepStrictEqual([...await markReachable(trace(objects), new Set([adds]))].sort(), [adds, STATE, PART].sort());
+      assert.deepStrictEqual([...await markReachable(trace(objects), new Set([bare]))].sort(), [bare, STATE].sort());
+    });
+
+    it('treats a step-shaped struct carrying another kind as a leaf', async () => {
+      const root = 'not-a-step'.padEnd(64, '0');
+      const objects = new Map([[root, encodeBeast2For(LoopStepType)({ kind: '$something-else', state: '6'.repeat(64), part: none, executions: [] })]]);
+
+      assert.deepStrictEqual([...await markReachable(trace(objects), new Set([root]))], [root]);
+    });
+
+    it('keeps the loop\'s task and the steps before reachable from the last list of a loop\'s steps, as its success names it', async () => {
+      const loop = 'the-loop'.padEnd(64, '0');
+      const step = 'its-step-task'.padEnd(64, '0');
+      const PROGRAM = '5'.repeat(64);
+      const first = 'the-first-steps'.padEnd(64, '0');
+      const last = 'the-last-steps'.padEnd(64, '0');
+      const runner = variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) });
+      const objects = new Map([
+        [first, encodeLoopSteps({ kind: LOOP_STEPS_KIND, task: loop, inputs: '9'.repeat(64), from: 0n, steps: ['a'.repeat(64)], previous: none })],
+        [last, encodeLoopSteps({ kind: LOOP_STEPS_KIND, task: loop, inputs: '9'.repeat(64), from: 1n, steps: ['b'.repeat(64)], previous: some(first) })],
+        [loop, encodeBeast2For(TaskObjectType)({
+          kind: TASK_OBJECT_KIND,
+          body: variant('loop', {
+            state: 0n, over: some(1n), max: none, condition: none,
+            tasks: [{ name: 'step', task: step, inputs: [variant('state', null), variant('item', null)] }],
+            next: 0n, part: none,
+          }),
+          runner: variant('custom', { command: [] }),
+          inputs: [],
+          output: { path: [variant('field', 'y')], kind: variant('value', null) },
+          role: variant('data', null),
+          environment: none,
+        })],
+        [step, encodeBeast2For(TaskObjectType)({
+          kind: TASK_OBJECT_KIND,
+          body: variant('east', { program: PROGRAM }),
+          runner,
+          inputs: [],
+          output: { path: [], kind: variant('value', null) },
+          role: variant('data', null),
+          environment: none,
+        })],
+      ]);
+
+      // Each step listed is an execution's inputs hash, which names no object
+      assert.deepStrictEqual([...await markReachable(trace(objects), new Set([last]))].sort(), [last, first, loop, step, PROGRAM].sort());
     });
   });
 

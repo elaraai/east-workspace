@@ -14,7 +14,7 @@
  */
 
 import { decodeBeast2, isTypeValueStructurallyEqual, readBeast2Type, toEastTypeValue, type EastType, type EastTypeValue, type ValueTypeOf } from '@elaraai/east';
-import { COLLECTION_MANIFEST_KIND, COMPOSITE_RECORD_STATE_KIND, CollectionManifestType, CompositeRecordStateType, EnvironmentSpecType, FunctionObjectType, MigrationObjectType, MutationObjectType, PackageObjectType, RECORD_STATE_KIND, RecordCommitType, RecordIndexObjectType, RecordObjectType, RecordStateType, TASK_OBJECT_KIND, TaskObjectType, UNIT_PLAN_KIND, UnitPlanType, environmentSpecObjectHashes, type DataRef, type EnvironmentSpec, type FunctionObject, type MigrationObject, type MutationObject, type PackageObject, type RecordCommit, type RecordIndexObject, type RecordObject } from '@elaraai/e3-types';
+import { COLLECTION_MANIFEST_KIND, COMPOSITE_RECORD_STATE_KIND, CollectionManifestType, CompositeRecordStateType, EnvironmentSpecType, FunctionObjectType, LOOP_STEPS_KIND, LOOP_STEP_KIND, LoopStepType, LoopStepsType, MigrationObjectType, MutationObjectType, PackageObjectType, RECORD_STATE_KIND, RecordCommitType, RecordIndexObjectType, RecordObjectType, RecordStateType, TASK_OBJECT_KIND, TaskObjectType, UNIT_PLAN_KIND, UnitPlanType, environmentSpecObjectHashes, type DataRef, type EnvironmentSpec, type FunctionObject, type MigrationObject, type MutationObject, type PackageObject, type RecordCommit, type RecordIndexObject, type RecordObject } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, TOUCH_BATCH, eachAtMost } from './concurrency.js';
 import { GcReadError, ObjectNotFoundError } from './errors.js';
 import type { StorageBackend } from './storage/interfaces.js';
@@ -101,7 +101,8 @@ export type GcChildKind =
  *
  * Decodes each object using BEAST2 self-describing format and extracts child
  * hashes by what the object is: a kind-tagged object by its tag (a manifest, a
- * record state, a task object or a unit plan), any other by its shape (a
+ * record state, a task object, a unit plan, a loop's step or the list of its
+ * steps), any other by its shape (a
  * package, a tree, a commit…). Objects known to be leaves (IR blobs, segment
  * objects) are marked reachable without reading; see {@link GcChildKind} for
  * how a dataset value is treated.
@@ -452,10 +453,20 @@ const TAGGED_KINDS: ReadonlyMap<string, TaggedKind> = new Map<string, TaggedKind
     })],
   [TASK_OBJECT_KIND, taggedKind(TaskObjectType, (task) => {
       // The program or the command IR, and what the output folds with: every
-      // one an IR blob or a value, which name nothing.
-      const children: { hash: string; kind: GcChildKind }[] = [
-        { hash: task.body.type === 'east' ? task.body.value.program : task.body.value.commandIr, kind: 'leaf' },
-      ];
+      // one an IR blob or a value, which name nothing. A loop names its step's
+      // tasks, and its condition's, each a task object of its own; what
+      // collects a loop's steps names the loop's.
+      const children: { hash: string; kind: GcChildKind }[] = [];
+      const body = task.body;
+      switch (body.type) {
+        case 'east': children.push({ hash: body.value.program, kind: 'leaf' }); break;
+        case 'command': children.push({ hash: body.value.commandIr, kind: 'leaf' }); break;
+        case 'loop':
+          for (const step of body.value.tasks) children.push({ hash: step.task, kind: 'node' });
+          if (body.value.condition.type === 'some') children.push({ hash: body.value.condition.value.task, kind: 'node' });
+          break;
+        case 'collect': children.push({ hash: body.value.loop, kind: 'node' }); break;
+      }
       const kind = task.output.kind;
       if (kind.type === 'dict' && kind.value.merge.type === 'some') {
         children.push({ hash: kind.value.merge.value, kind: 'leaf' });
@@ -486,6 +497,23 @@ const TAGGED_KINDS: ReadonlyMap<string, TaggedKind> = new Map<string, TaggedKind
           for (const entry of group.entries) children.push({ hash: entry, kind: 'value' });
         }
       }
+      return children;
+    })],
+  [LOOP_STEP_KIND, taggedKind(LoopStepType, (step) => {
+      // The state the step left and what it adds to the collected output are
+      // dataset values, which may be manifests naming segment objects. The
+      // executions of its tasks are records, not objects: the history's prune
+      // keeps them beside the step.
+      const children: { hash: string; kind: GcChildKind }[] = [{ hash: step.state, kind: 'value' }];
+      if (step.part.type === 'some') children.push({ hash: step.part.value, kind: 'value' });
+      return children;
+    })],
+  [LOOP_STEPS_KIND, taggedKind(LoopStepsType, (steps) => {
+      // The loop's task, whose step tasks' programs its steps ran, and the
+      // steps before these: a success names only the last. Each step listed is
+      // an execution, by its inputs hash, which names no object.
+      const children: { hash: string; kind: GcChildKind }[] = [{ hash: steps.task, kind: 'node' }];
+      if (steps.previous.type === 'some') children.push({ hash: steps.previous.value, kind: 'node' });
       return children;
     })],
 ]);

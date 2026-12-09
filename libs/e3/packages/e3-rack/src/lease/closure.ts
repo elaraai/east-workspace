@@ -11,7 +11,8 @@
  * repository.
  *
  * What e3-core's execution reads over a staged store:
- * - a task or a unit: its task object; its program, or its command IR; what
+ * - a task or a unit: its task object; its program, or its command IR (a
+ *   merge of what a loop's steps added has neither); what
  *   its output kind folds with (a dict's merge, a fold's zero and combine);
  *   its environment's spec and the files that names; and each object it
  *   stages (a task's inputs, a piece's inputs, a merge's range and parts);
@@ -92,7 +93,10 @@ export async function taskClosure(
   parts?: Set<string>,
 ): Promise<string[]> {
   const into = new Set<string>([taskHash]);
-  into.add(task.body.type === 'east' ? task.body.value.program : task.body.value.commandIr);
+  // A loop, and what collects its steps, run no program of their own: a lease
+  // of one is a merge of the parts it stages
+  if (task.body.type === 'east') into.add(task.body.value.program);
+  else if (task.body.type === 'command') into.add(task.body.value.commandIr);
   const kind = task.output.kind;
   if (kind.type === 'dict' && kind.value.merge.type === 'some') into.add(kind.value.merge.value);
   if (kind.type === 'fold') {

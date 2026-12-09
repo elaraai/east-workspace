@@ -15,13 +15,102 @@
  * at the paths the task names.
  */
 
-import { StructType, StringType, ArrayType, NullType, OptionType, VariantType, ValueTypeOf, decodeBeast2For } from '@elaraai/east';
+import { StructType, StringType, ArrayType, IntegerType, NullType, OptionType, VariantType, EastTypeValueType, ValueTypeOf, decodeBeast2For } from '@elaraai/east';
 import { TreePathType } from './structure.js';
 import { RunnerType } from './runner.js';
 
 /** The kind tag every task object carries, which the garbage collector
  *  dispatches on. */
 export const TASK_OBJECT_KIND = '$task';
+
+/**
+ * Where an input of a step task of a loop comes from.
+ *
+ * - `input`: the loop's own input at this position, as it was read when the
+ *   loop started: the same object at every step.
+ * - `state`: the state the step runs from — the loop's first state, or the
+ *   state the step before left.
+ * - `item`: the step's item of the collection the loop runs over.
+ * - `index`: the step's index, an Integer from 0.
+ * - `task`: the output of the step task at this position, which comes earlier
+ *   in the loop's `tasks`.
+ */
+export const LoopSourceType = VariantType({
+  input: IntegerType,
+  state: NullType,
+  item: NullType,
+  index: NullType,
+  task: IntegerType,
+});
+export type LoopSourceType = typeof LoopSourceType;
+export type LoopSource = ValueTypeOf<typeof LoopSourceType>;
+
+/**
+ * A task of a loop's step: an ordinary task object, and where each of its
+ * inputs comes from.
+ *
+ * @property name - Its name within the loop, which its logs, its progress and
+ *   a rule that places it name it by, after the loop's: `<loop>.<name>`
+ * @property task - The hash of its task object, whose inputs and output name
+ *   no dataset path: the loop gives it each input and takes its output
+ * @property inputs - Where each of its inputs comes from, in its parameter
+ *   order
+ */
+export const LoopStepTaskType = StructType({
+  name: StringType,
+  task: StringType,
+  inputs: ArrayType(LoopSourceType),
+});
+export type LoopStepTaskType = typeof LoopStepTaskType;
+export type LoopStepTask = ValueTypeOf<typeof LoopStepTaskType>;
+
+/**
+ * A loop: a small dataflow run once per step, each step reading the state the
+ * step before it left (`e3.for`, `e3.while`).
+ *
+ * @property state - The position, among the loop's inputs, of the state the
+ *   first step runs from
+ * @property over - The position of the collection whose items are the steps,
+ *   in its order: an Array's elements, a Set's keys, or a Dict's `{ key,
+ *   value }` entries. `none` for a loop that runs while its condition holds
+ * @property max - The position of the Integer that bounds the steps; `none`
+ *   for a loop over a collection, whose size bounds them
+ * @property condition - A task of the state and the index, which returns a
+ *   Boolean: run before each step, and `false` ends the loop. `none` for a
+ *   loop that runs every step
+ * @property tasks - The step's tasks, each after the tasks it reads
+ * @property next - The position, among `tasks`, of the task whose output is
+ *   the next state
+ * @property part - The position of the task whose output is what the step
+ *   adds to the collected output; `none` when the loop collects none
+ */
+export const LoopBodyType = StructType({
+  state: IntegerType,
+  over: OptionType(IntegerType),
+  max: OptionType(IntegerType),
+  condition: OptionType(LoopStepTaskType),
+  tasks: ArrayType(LoopStepTaskType),
+  next: IntegerType,
+  part: OptionType(IntegerType),
+});
+export type LoopBodyType = typeof LoopBodyType;
+export type LoopBody = ValueTypeOf<typeof LoopBodyType>;
+
+/**
+ * The collection of what every step of a loop added, combined by the task's
+ * output kind as a split task's pieces are.
+ *
+ * @property loop - The hash of the loop's task object, whose steps it walks
+ *   over the same inputs
+ * @property type - The collected output's type, which a loop of no step
+ *   writes the empty collection of
+ */
+export const CollectBodyType = StructType({
+  loop: StringType,
+  type: EastTypeValueType,
+});
+export type CollectBodyType = typeof CollectBodyType;
+export type CollectBody = ValueTypeOf<typeof CollectBodyType>;
 
 /**
  * What a task runs.
@@ -31,10 +120,16 @@ export const TASK_OBJECT_KIND = '$task';
  * - `command`: a command, which the custom runtime spawns. `commandIr` is the
  *   hash of the IR bundle of the East function that builds its argv,
  *   `(inputs: Array<String>, output: String) -> Array<String>`.
+ * - `loop`: a small dataflow run once per step ({@link LoopBodyType}). It runs
+ *   no program of its own: its step tasks do.
+ * - `collect`: what the steps of a loop added, combined by the task's output
+ *   kind ({@link CollectBodyType}).
  */
 export const TaskBodyType = VariantType({
   east: StructType({ program: StringType }),
   command: StructType({ commandIr: StringType }),
+  loop: LoopBodyType,
+  collect: CollectBodyType,
 });
 export type TaskBodyType = typeof TaskBodyType;
 export type TaskBody = ValueTypeOf<typeof TaskBodyType>;
