@@ -119,7 +119,8 @@ describe('e3-api-server', () => {
   });
 
   it('answers each name --allowed-host gives, repeated, as well as the loopback names', async () => {
-    await whileServing(['--allowed-host', 'files.example', '--allowed-host', 'Proxy.Example'], {}, async ({ port }) => {
+    // On 127.0.0.1, where getWithHost asks: `localhost`, the default, is ::1 alone on some machines
+    await whileServing(['--host', '127.0.0.1', '--allowed-host', 'files.example', '--allowed-host', 'Proxy.Example'], {}, async ({ port }) => {
       for (const host of ['files.example', `proxy.example:${port}`, `localhost:${port}`]) {
         assert.equal((await getWithHost(port, '/api/repos', host)).status, 200, host);
       }
