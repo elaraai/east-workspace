@@ -53,7 +53,7 @@
   "dependencies": {
     "@elaraai/e3": "workspace:*",
     "@elaraai/e3-types": "workspace:*",
-    "cross-spawn": "^7.0.6",
+    "cross-spawn": "^7.1.2",
     "tar-stream": "^3.1.7"
   },
   "peerDependencies": {
