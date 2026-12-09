@@ -613,8 +613,22 @@ export {
   type UnitExecutor,
 } from './execution/engine.js';
 
-// The pieces of a split task, per-item fan-out planning, and where a host
-// reads the piece size a test sets
+// The loop driver: a task whose body is a loop, run a step at a time, and the
+// task that collects what its steps added
+export {
+  executeCollectTask,
+  executeLoopTask,
+  isCollectTask,
+  isLoopTask,
+  isStepUnitInputs,
+  type LoopDriver,
+  type StepTaskExecutor,
+  type StepTaskOptions,
+} from './execution/loop.js';
+
+// The pieces of a split task, per-item fan-out planning, the items of a
+// collection each stored as an object of its own, and where a host reads the
+// piece size a test sets
 export {
   PIECE_SIZES,
   MAX_FOR_EACH_UNITS,
@@ -622,12 +636,15 @@ export {
   pieceBoundaries,
   planPieces,
   planForEach,
+  collectionItems,
   readTestPieceBytesFrom,
   type PieceSizes,
   type SplitPoint,
   type PiecePlan,
   type ForEachPlan,
   type PlanForEachOptions,
+  type CollectionItems,
+  type CollectionItemsOptions,
 } from './execution/pieces.js';
 
 // The merge fan-in of a split task's sorted partials

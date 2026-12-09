@@ -13,8 +13,9 @@
  * the attempt's records, owner first, then `running` and its end; the units
  * a task runs as (`runUnitOf`, `mergeUnitOf`, `callUnitOf`, `intakeUnitOf`)
  * and where each one's output is; a split task's stages through the engine
- * (`executeSplitTask`); and its output through the store's door
- * (`storeCollection`).
+ * (`executeSplitTask`); a loop's steps, and the task that collects them,
+ * through the loop driver (`executeLoopTask`, `executeCollectTask`); and its
+ * output through the store's door (`storeCollection`).
  *
  * A unit's inputs are staged whole into its worker: every file it names, its
  * collections' segments with them, read from the store before it runs — the
@@ -61,9 +62,13 @@ import {
   eachAtMost,
   emitsRuns,
   emittedCollectionType,
+  executeCollectTask,
+  executeLoopTask,
   executeSplitTask,
   inputsHash,
   intakeUnitOf,
+  isCollectTask,
+  isLoopTask,
   isSplitTask,
   mergeUnitOf,
   openDatasetObject,
@@ -80,6 +85,7 @@ import {
   type DetachedResult,
   type DetachedRunOptions,
   type DetachedSpec,
+  type ExecuteOptions,
   type ExecutionIds,
   type ExecutionLiveness,
   type ExecutionResult,
@@ -89,10 +95,12 @@ import {
   type MergeParts,
   type RunningExecution,
   type SplitUnit,
+  type StepTaskExecutor,
   type StorageBackend,
   type TaskExecuteOptions,
   type TaskResult,
   type TaskRunner,
+  type UnitExecutor,
   type UnitForm,
 } from '@elaraai/e3-core/portable';
 import type { LocksAdapter } from '../storage/adapters.js';
@@ -295,27 +303,53 @@ export class WebTaskRunner implements TaskRunner {
   }
 
   async execute(storage: StorageBackend, taskHash: string, inputHashes: string[], options: TaskExecuteOptions = {}): Promise<TaskResult> {
+    return toTaskResult(await this.run(storage, taskHash, inputHashes, options));
+  }
+
+  /**
+   * Runs a task as one execution: served from the execution cache unless
+   * forced; a split task's stages through the engine, each unit on the pool; a
+   * loop's steps through the loop driver, each task of a step through this
+   * very function, named `<loop>.<task>`; and any other task as one unit.
+   */
+  private async run(storage: StorageBackend, taskHash: string, inputHashes: string[], options: TaskExecuteOptions): Promise<ExecutionResult> {
     const inHash = inputsHash(inputHashes);
     const startTime = Date.now();
     if (options.force !== true) {
       const cached = await probeExecutionCache(storage, this.repo, taskHash, inHash, this.liveness);
-      if (cached !== null) return toTaskResult(cached);
+      if (cached !== null) return cached;
     }
     const ids: ExecutionIds = { inHash, executionId: uuidv7(), startTime };
     const task = await readTaskObject(storage, this.repo, taskHash, inputHashes, ids, false);
-    if (!('body' in task)) return toTaskResult(task);
-    if (isSplitTask(task)) {
-      // The engine's stages, each unit on the pool: the tab's session owns
-      // the task's own execution, and judges what still runs.
-      return toTaskResult(await executeSplitTask(storage, this.repo, taskHash, task, inputHashes, ids, {
-        ...(options.force !== undefined && { force: options.force }),
+    if (!('body' in task)) return task;
+    // The engine's stages, each unit on the pool: the tab's session owns the
+    // task's own execution, and judges what still runs.
+    const staged: ExecuteOptions = {
+      ...(options.force !== undefined && { force: options.force }),
+      ...(options.signal !== undefined && { signal: options.signal }),
+      ...(options.onPartitionProgress !== undefined && { onPartitionProgress: options.onPartitionProgress }),
+      ...(options.taskName !== undefined && { taskName: options.taskName }),
+    };
+    const unit: UnitExecutor = (unitInputs, unitIds, merge, _expectedPeakBytes, own) =>
+      this.runUnit(storage, taskHash, task, unitInputs, unitIds, options, merge, !own);
+    const driver = { width: this.pool.width, owner: this.owner, executionAlive: this.liveness };
+    if (isLoopTask(task) || isCollectTask(task)) {
+      // A step's task runs as any task does here, under what of the loop's
+      // options a browser's units use: its signal, and where its output and
+      // its waits are heard
+      const shared: TaskExecuteOptions = {
         ...(options.signal !== undefined && { signal: options.signal }),
-        ...(options.onPartitionProgress !== undefined && { onPartitionProgress: options.onPartitionProgress }),
-      }, (unitInputs, unitIds, merge, _expectedPeakBytes, own) =>
-        this.runUnit(storage, taskHash, task, unitInputs, unitIds, options, merge, !own),
-      { width: this.pool.width, owner: this.owner, executionAlive: this.liveness }));
+        ...(options.onStdout !== undefined && { onStdout: options.onStdout }),
+        ...(options.onStderr !== undefined && { onStderr: options.onStderr }),
+        ...(options.onWaiting !== undefined && { onWaiting: options.onWaiting }),
+      };
+      const step: StepTaskExecutor = (stepTask, stepInputs, at) => this.run(storage, stepTask, stepInputs, { ...shared, ...at });
+      return isLoopTask(task)
+        ? executeLoopTask(storage, this.repo, taskHash, task, inputHashes, ids, staged, step, driver)
+        : executeCollectTask(storage, this.repo, taskHash, task, inputHashes, ids, staged, step, unit, driver);
     }
-    return toTaskResult(await this.runUnit(storage, taskHash, task, inputHashes, ids, options, null, false));
+    if (isSplitTask(task)) return executeSplitTask(storage, this.repo, taskHash, task, inputHashes, ids, staged, unit, driver);
+    return this.runUnit(storage, taskHash, task, inputHashes, ids, options, null, false);
   }
 
   async executeUnit(storage: StorageBackend, taskHash: string, unit: SplitUnit, options: TaskExecuteOptions = {}): Promise<TaskResult> {
