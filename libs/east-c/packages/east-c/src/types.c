@@ -175,29 +175,94 @@ static EastTypeField *fields_copy(const char **names, EastType **types, size_t c
     return fields;
 }
 
-/* ---- Recursive type intern (linear scan with east_type_equal) ---- */
+/* ---- Recursive type intern (the intern table, by shape) ---- */
 
-static EastType **g_recursive_intern = NULL;
-static size_t g_recursive_intern_len = 0;
-static size_t g_recursive_intern_cap = 0;
+/* The comparisons the constructors make while they place a type: a recursive
+ * type against one interned before it, and two case names while a variant's
+ * cases are put in order (east_type_compares). */
+static size_t g_type_compares = 0;
+
+size_t east_type_compares(void)
+{
+    return g_type_compares;
+}
+
+/* The kind of a member type, as a recursive type's hash reads it. */
+static uint32_t shape_kind(const EastType *t)
+{
+    return t ? (uint32_t)t->kind : 0xffu;
+}
+
+/* A recursive wrapper's hash in the intern table: its node's kind, the node's
+ * member names, and the kinds of the types it holds. Two wrappers
+ * east_type_equal holds equal unfold to one tree, so they hash alike; and the
+ * hash reads the node and its members only, never into them, so it costs the
+ * node's width. A recursive type's id cannot be the key: it hashes the type's
+ * table, and a type spelled with a wrapper inside its own body — equal, under
+ * east_type_equal, to the type without it — writes another table. */
+static uint32_t recursive_shape_hash(const EastType *rec)
+{
+    uint32_t h = hash_combine(0x12, 0);
+    const EastType *node = rec->data.recursive.node;
+    if (!node) return h;
+    h = hash_combine(h, (uint32_t)node->kind);
+    switch (node->kind) {
+    case EAST_TYPE_ARRAY:
+    case EAST_TYPE_SET:
+    case EAST_TYPE_REF:
+    case EAST_TYPE_VECTOR:
+    case EAST_TYPE_MATRIX:
+        h = hash_combine(h, shape_kind(node->data.element));
+        break;
+    case EAST_TYPE_DICT:
+        h = hash_combine(h, shape_kind(node->data.dict.key));
+        h = hash_combine(h, shape_kind(node->data.dict.value));
+        break;
+    case EAST_TYPE_STRUCT:
+    case EAST_TYPE_VARIANT: {
+        bool is_struct = node->kind == EAST_TYPE_STRUCT;
+        const EastTypeField *fields =
+            is_struct ? node->data.struct_.fields : node->data.variant.cases;
+        size_t n = is_struct ? node->data.struct_.num_fields : node->data.variant.num_cases;
+        h = hash_combine(h, (uint32_t)n);
+        for (size_t i = 0; i < n; i++) {
+            h = hash_combine(h, hash_string(fields[i].name));
+            h = hash_combine(h, shape_kind(fields[i].type));
+        }
+        break;
+    }
+    case EAST_TYPE_FUNCTION:
+    case EAST_TYPE_ASYNC_FUNCTION:
+        h = hash_combine(h, (uint32_t)node->data.function.num_inputs);
+        for (size_t i = 0; i < node->data.function.num_inputs; i++)
+            h = hash_combine(h, shape_kind(node->data.function.inputs[i]));
+        h = hash_combine(h, shape_kind(node->data.function.output));
+        break;
+    default:
+        break;
+    }
+    return h;
+}
+
+static bool verify_recursive(EastType *c, const void *ctx)
+{
+    if (c->kind != EAST_TYPE_RECURSIVE) return false;
+    g_type_compares++;
+    return east_type_equal(c, (EastType *)ctx);
+}
 
 EastType *east_recursive_type_intern(EastType *rec)
 {
     if (!rec || rec->kind != EAST_TYPE_RECURSIVE) return rec;
-    for (size_t i = 0; i < g_recursive_intern_len; i++) {
-        if (east_type_equal(g_recursive_intern[i], rec))
-            return g_recursive_intern[i]; /* return canonical pointer */
-    }
+    /* No two interned wrappers are equal, so at most one answers: the one a
+     * scan of every interned wrapper in turn would find. */
+    uint32_t h = recursive_shape_hash(rec);
+    EastType *canonical = intern_find(h, verify_recursive, rec);
+    if (canonical) return canonical;
     /* No room for it: it stands uninterned — a type equal to it later is not
      * mapped onto it, but every reader compares types by structure. */
-    void *grown = g_recursive_intern;
-    size_t cap = g_recursive_intern_cap;
-    if (!east_grow(&grown, &cap, g_recursive_intern_len < 8 ? 8 : g_recursive_intern_len + 1,
-                   sizeof(EastType *)))
-        return rec;
-    g_recursive_intern = grown;
-    g_recursive_intern_cap = cap;
-    g_recursive_intern[g_recursive_intern_len++] = rec;
+    if (!intern_reserve()) return rec;
+    intern_put(h, rec);
     return rec; /* this IS the canonical */
 }
 
@@ -260,18 +325,12 @@ void east_type_registry_clear(void)
     }
     g_type_arena = NULL;
 
+    /* The intern table — recursive wrappers among the rest — names arena
+     * types the page sweep above has reclaimed: only the table goes. */
     free(g_intern_table);
     g_intern_table = NULL;
     g_intern_cap = 0;
     g_intern_count = 0;
-
-    /* Recursive intern list — the array itself is heap-allocated, but the
-     * wrapper entries it points to are arena types already reclaimed by the
-     * page sweep above. Only the array needs freeing. */
-    free(g_recursive_intern);
-    g_recursive_intern = NULL;
-    g_recursive_intern_len = 0;
-    g_recursive_intern_cap = 0;
 
     g_next_type_id = 8;
 }
@@ -413,43 +472,57 @@ EastType *east_struct_type(const char **names, EastType **types, size_t count)
     return t;
 }
 
+/* A variant's case, and where it was given, while the cases are put in
+ * order. */
+typedef struct {
+    const char *name;
+    EastType *type;
+    size_t at;
+} VariantCaseAt;
+
+/* By name, as strings by code point — and by where each was given when two
+ * are named alike, so they keep the order they came in. */
+static int variant_case_order(const void *a, const void *b)
+{
+    const VariantCaseAt *x = a, *y = b;
+    g_type_compares++;
+    int order = strcmp(x->name, y->name);
+    if (order != 0) return order;
+    return x->at < y->at ? -1 : x->at > y->at ? 1 : 0;
+}
+
 EastType *east_variant_type(const char **names, EastType **types, size_t count)
 {
-    /* Sort names+types alphabetically BEFORE hashing (matching TS VariantType) */
-    /* Use temporary sorted arrays */
+    /* The cases in East's order, BEFORE hashing (matching TS VariantType):
+     * by name, as strings by code point, two named alike in the order they
+     * came in. Cases already in that order — as a type table or type value
+     * lists them — are taken as they are, at a comparison each; any others
+     * are sorted, in time growing as count log count. */
     for (size_t i = 0; i < count; i++)
         if (!names[i] || !types[i]) return NULL;
-    const char **sorted_names = count > 0 ? east_alloc_array(count, sizeof(char *)) : NULL;
-    EastType **sorted_types = count > 0 ? east_alloc_array(count, sizeof(EastType *)) : NULL;
-    if (count > 0) {
-        /* Build temp array, sort it */
-        typedef struct {
-            const char *n;
-            EastType *t;
-        } NTP;
-        NTP *tmp = east_alloc_array(count, sizeof(NTP));
+    bool ascending = true;
+    for (size_t i = 1; ascending && i < count; i++) {
+        g_type_compares++;
+        ascending = strcmp(names[i - 1], names[i]) <= 0;
+    }
+    const char **sorted_names = names;
+    EastType **sorted_types = types;
+    if (!ascending) {
+        sorted_names = east_alloc_array(count, sizeof(char *));
+        sorted_types = east_alloc_array(count, sizeof(EastType *));
+        VariantCaseAt *tmp = east_alloc_array(count, sizeof(VariantCaseAt));
         if (!sorted_names || !sorted_types || !tmp) {
             free(sorted_names);
             free(sorted_types);
             free(tmp);
             return NULL;
         }
+        for (size_t i = 0; i < count; i++)
+            tmp[i] = (VariantCaseAt){names[i], types[i], i};
+        qsort(tmp, count, sizeof(VariantCaseAt), variant_case_order);
         for (size_t i = 0; i < count; i++) {
-            tmp[i].n = names[i];
-            tmp[i].t = types[i];
-        }
-        for (size_t i = 1; i < count; i++) {
-            NTP key = tmp[i];
-            size_t j = i;
-            while (j > 0 && strcmp(tmp[j - 1].n, key.n) > 0) {
-                tmp[j] = tmp[j - 1];
-                j--;
-            }
-            tmp[j] = key;
-        }
-        for (size_t i = 0; i < count; i++) {
-            sorted_names[i] = tmp[i].n;
-            sorted_types[i] = tmp[i].t;
+            sorted_names[i] = tmp[i].name;
+            sorted_types[i] = tmp[i].type;
         }
         free(tmp);
     }
@@ -462,8 +535,10 @@ EastType *east_variant_type(const char **names, EastType **types, size_t count)
     VerifyFieldsCtx ctx = {sorted_names, sorted_types, count, EAST_TYPE_VARIANT};
     EastType *cached = intern_find(h, verify_fields, &ctx);
     if (cached) {
-        free(sorted_names);
-        free(sorted_types);
+        if (!ascending) {
+            free(sorted_names);
+            free(sorted_types);
+        }
         return cached;
     }
 
@@ -488,8 +563,10 @@ EastType *east_variant_type(const char **names, EastType **types, size_t count)
     if (!t) {
         free(slots);
         fields_free(cases, count);
-        free(sorted_names);
-        free(sorted_types);
+        if (!ascending) {
+            free(sorted_names);
+            free(sorted_types);
+        }
         return NULL;
     }
     t->data.variant.cases = cases;
@@ -513,8 +590,10 @@ EastType *east_variant_type(const char **names, EastType **types, size_t count)
     }
 
     intern_put(h, t);
-    free(sorted_names);
-    free(sorted_types);
+    if (!ascending) {
+        free(sorted_names);
+        free(sorted_types);
+    }
     return t;
 }
 

@@ -225,6 +225,24 @@ int east_type_print(EastType *t, char *buf, size_t buf_size);
 // Helpers
 const char *east_type_kind_name(EastTypeKind kind);
 
+/* ---- Added by the east-c follow-ups package ---- */
+
+// The comparisons the type constructors have made in this process: a recursive
+// type against one interned before it (east_recursive_type_intern), and two
+// case names while a variant's cases are put in order (east_variant_type).
+// Read before and after a call, it counts what the call cost — what a test
+// bounds that work by, never a clock.
+size_t east_type_compares(void);
+
+// Whether `elem` is an element type a Vector (kind EAST_TYPE_VECTOR) or Matrix
+// (EAST_TYPE_MATRIX) read from data may have: Float, Integer or Boolean, the
+// element types TypeScript's VectorType and MatrixType take. False, with
+// TypeScript's refusal posted ("Vector element type must be Float, Integer,
+// or Boolean, got <type>"), for any other or none. east_vector_type and
+// east_matrix_type themselves take any element type; a reader of types from
+// data asks this first.
+bool east_tensor_element_type_ok(EastTypeKind kind, EastType *elem);
+
 #ifdef __cplusplus
 }
 #endif
