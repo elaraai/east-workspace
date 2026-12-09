@@ -327,6 +327,9 @@ typedef struct {
     EastSourceMap *sm; /* borrowed from the entry point / reader; every decoded
                           closure takes its own reference to it */
     int depth;
+    /* The stack the decode may use, measured by its first level and again
+     * whenever a level stands outside it (stack_guard.h). */
+    EastStackRoom stack;
     /* Brand every constructed container/Ref/Vector/Matrix at construction
      * (task-input decodes). Cleared around Function subtrees — a decoded
      * closure and its captures stay mutable. */

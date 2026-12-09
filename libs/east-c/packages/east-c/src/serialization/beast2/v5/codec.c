@@ -1090,7 +1090,10 @@ static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_
 EastValue *b2v5_decode_value(const uint8_t *data, size_t len, size_t *offset, EastType *type,
                              B2V5DecodeCtx *ctx)
 {
-    if (ctx->depth >= BEAST2_MAX_DEPTH) return NULL;
+    if (ctx->depth >= BEAST2_MAX_DEPTH || !east_stack_room_left(&ctx->stack)) {
+        east_builtin_error(BEAST2_TOO_DEEP_MSG);
+        return NULL;
+    }
     ctx->depth++;
     /* Function subtrees never decode frozen: the IR is stamped in place
      * before compiling, and captured values stay mutable (a closure owns its

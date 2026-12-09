@@ -17,7 +17,10 @@
  * whether a type encodes to nothing is answered once per type, however its
  * structs share members; a chain of Recursive wrappers costs time in
  * proportion to the table; and intake walks a delivery no deeper than a
- * decode of it goes.
+ * decode of it goes. A value that nests past what the thread's stack holds —
+ * a Struct that holds itself nests at no cost in bytes — is refused by the v5
+ * and the v4 decoder and by intake's walk, on a small stack as on the main
+ * thread, while a value nested a hundred deep still reads on the small stack.
  *
  * Bytes: a Boolean in a Vector or Matrix reads as 0 or 1 whatever byte it was
  * written as; an index's offsets lie before the index and its counts add up;
@@ -592,6 +595,174 @@ static void test_empty_type_table(void)
 }
 
 /* ------------------------------------------------------------------ */
+/*  Nesting past the stack                                             */
+/* ------------------------------------------------------------------ */
+
+/* A v5 blob of Recursive(Struct{a: self}) at its root: every value of the
+ * type holds itself, at no cost in bytes, so a decode of one recurses until
+ * it is refused. */
+static ByteBuffer *struct_holding_itself(void)
+{
+    static const uint8_t table[] = {0x12, 0x01,                   /* 0: Recursive of 1 */
+                                    0x09, 0x01, 0x01, 'a', 0x00}; /* 1: Struct{a: 0} */
+    ByteBuffer *entries = byte_buffer_new(sizeof table);
+    byte_buffer_write_bytes(entries, table, sizeof table);
+    static const uint8_t payload[] = {0x00};
+    ByteBuffer *b = blob_with_table(entries, 0, 2, payload, sizeof payload);
+    byte_buffer_free(entries);
+    return b;
+}
+
+/* Runs `fn(arg)` on a thread of a `kib` KiB stack, which BEAST2_MAX_DEPTH
+ * levels overrun — on Windows on the main thread, as test_stack_guard.c runs
+ * there, whose reserve the guard's budget caps. */
+static void run_on_stack(void *(*fn)(void *), void *arg, size_t kib)
+{
+#ifdef _WIN32
+    (void)kib;
+    fn(arg);
+#else
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, kib * 1024);
+    pthread_t t;
+    if (pthread_create(&t, &attr, fn, arg) != 0)
+        CHECK(false, "cannot start a thread with a %zu KiB stack", kib);
+    else
+        pthread_join(t, NULL);
+    pthread_attr_destroy(&attr);
+#endif
+}
+
+/* A decode, run where its stack is chosen. */
+typedef struct {
+    const ByteBuffer *bytes;
+    /* The type the v4 decoder reads `bytes` as, with no header; NULL for a
+     * v5 blob read by its own header. */
+    EastType *headerless;
+    EastValue *got;
+    char *err; /* the message the decode left, read on its own thread */
+} Decode;
+
+static void *run_decode(void *arg)
+{
+    Decode *d = arg;
+    clear_error();
+    d->got = d->headerless ? east_beast2_decode(d->bytes->data, d->bytes->len, d->headerless)
+                           : east_beast2_decode_auto(d->bytes->data, d->bytes->len);
+    d->err = east_builtin_get_error();
+    return NULL;
+}
+
+static void check_too_deep(Decode *d, const char *what)
+{
+    CHECK(d->got == NULL, "%s: read, where it must be refused", what);
+    CHECK(d->err && strstr(d->err, "nested too deeply"),
+          "%s: refused with \"%s\", expected it to say \"nested too deeply\"", what,
+          d->err ? d->err : "(no message)");
+    if (d->got) east_value_release(d->got);
+    free(d->err);
+}
+
+/* An intake, run where its stack is chosen. */
+typedef struct {
+    const ByteBuffer *delivery;
+    EastType *type;
+    const char *out;
+    bool ok;
+    char *err; /* the message the intake left, read on its own thread */
+} IntakeRun;
+
+static void *run_intake(void *arg)
+{
+    IntakeRun *r = arg;
+    clear_error();
+    r->ok = east_beast2_intake(r->delivery->data, r->delivery->len, r->type, false, 0, 0, r->out,
+                               false, NULL);
+    r->err = east_builtin_get_error();
+    return NULL;
+}
+
+static void check_intake_too_deep(IntakeRun *r, const char *what)
+{
+    CHECK(!r->ok, "%s: taken in, where it must be refused", what);
+    CHECK(r->err && strstr(r->err, "nests deeper than"),
+          "%s: refused with \"%s\", expected it to say \"nests deeper than\"", what,
+          r->err ? r->err : "(no message)");
+    free(r->err);
+    FILE *written = fopen(r->out, "rb");
+    CHECK(written == NULL, "%s: a refused delivery left a manifest", what);
+    if (written) fclose(written);
+    if (r->ok) remove_manifest_dir(r->out);
+}
+
+static void test_nesting_past_the_stack(void)
+{
+    ByteBuffer *v5 = struct_holding_itself();
+    Decode d = {v5, NULL, NULL, NULL};
+    run_on_stack(run_decode, &d, 1024);
+    check_too_deep(&d, "a v5 Struct holding itself, on a 1 MiB stack");
+    d = (Decode){v5, NULL, NULL, NULL};
+    run_decode(&d);
+    check_too_deep(&d, "a v5 Struct holding itself");
+    byte_buffer_free(v5);
+
+    EastType *self = east_recursive_type_new();
+    east_recursive_type_set(self, struct_of("a", self, NULL, NULL));
+    EastType *type = east_recursive_type_intern(self);
+    ByteBuffer *v4 = byte_buffer_new(1);
+    byte_buffer_write_u8(v4, 0x00);
+    d = (Decode){v4, type, NULL, NULL};
+    run_on_stack(run_decode, &d, 1024);
+    check_too_deep(&d, "v4 bytes of a Struct holding itself, on a 1 MiB stack");
+    d = (Decode){v4, type, NULL, NULL};
+    run_decode(&d);
+    check_too_deep(&d, "v4 bytes of a Struct holding itself");
+    byte_buffer_free(v4);
+
+    /* A delivery of one such Struct, walked by intake: its frames are small,
+     * so its stack is smaller still. NEW, one row of no bytes, the end. */
+    static const uint8_t one_row[] = {0x00, 0x01, 0x00};
+    EastType *rows = east_array_type(type);
+    ByteBuffer *delivery = blob_of_one(rows, one_row, sizeof one_row);
+    if (delivery) {
+        IntakeRun r = {delivery, rows, "bounds_intake_itself.beast2", false, NULL};
+        run_on_stack(run_intake, &r, 256);
+        check_intake_too_deep(&r, "a delivery of a Struct holding itself, on a 256 KiB stack");
+        r = (IntakeRun){delivery, rows, "bounds_intake_itself.beast2", false, NULL};
+        run_intake(&r);
+        check_intake_too_deep(&r, "a delivery of a Struct holding itself");
+    }
+    byte_buffer_free(delivery);
+
+    /* A list a hundred deep reads on the small stack. */
+    EastType *node = east_recursive_type_new();
+    const char *names[] = {"cons", "nil"};
+    EastType *cases[] = {node, &east_null_type};
+    east_recursive_type_set(node, east_variant_type(names, cases, 2));
+    EastType *list = east_recursive_type_intern(node);
+    EastValue *v = east_variant_new_idx(1, east_null(), list);
+    for (int i = 0; i < 100; i++) {
+        EastValue *cons = east_variant_new_idx(0, v, list);
+        east_value_release(v);
+        v = cons;
+    }
+    ByteBuffer *b = east_beast2_encode_v5(v, list, EAST_BEAST2_CODEC_NONE, false);
+    CHECK(b != NULL, "a list a hundred deep does not encode");
+    if (b) {
+        d = (Decode){b, NULL, NULL, NULL};
+        run_on_stack(run_decode, &d, 1024);
+        CHECK(d.got && east_value_compare(d.got, v) == 0,
+              "a list a hundred deep does not read on a 1 MiB stack: %s",
+              d.err ? d.err : "(no message)");
+        if (d.got) east_value_release(d.got);
+        free(d.err);
+    }
+    byte_buffer_free(b);
+    east_value_release(v);
+}
+
+/* ------------------------------------------------------------------ */
 /*  Bytes                                                              */
 /* ------------------------------------------------------------------ */
 
@@ -739,6 +910,7 @@ int main(void)
     test_wrapper_chain();
     test_type_nesting();
     test_empty_type_table();
+    test_nesting_past_the_stack();
     test_boolean_bytes();
     test_index_offsets_and_counts();
     test_segment_with_no_elements();

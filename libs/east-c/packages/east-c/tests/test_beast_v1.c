@@ -5,7 +5,8 @@
  * the format as TypeScript reads it (beast.ts):
  *
  *   - a type schema is recursed into once per level, and refused past
- *     BEAST2_MAX_DEPTH levels rather than run off the C stack;
+ *     BEAST2_MAX_DEPTH levels, or where the thread's stack is spent, rather
+ *     than run off the C stack — on a 256 KiB stack as on the main thread;
  *   - a field or case list ends in 0x00, a continuation byte is 0x01 or the
  *     0x00 that ends its collection, and the value is the whole of the data;
  *   - a blob's length is held to what is left, never added to an offset;
@@ -16,6 +17,7 @@
  * The byte buffer refuses a write it cannot take, and stays failed; and the
  * varint readers refuse a varint past its tenth byte, as TypeScript's do.
  */
+#include <east/compat.h>
 #include <east/east.h>
 
 #include "../src/serialization/binary_utils.h"
@@ -63,17 +65,58 @@ static EastValue *ints_of(int64_t a, int64_t b)
     return arr;
 }
 
+/* A decode, run where its stack is chosen */
+typedef struct {
+    const uint8_t *data;
+    size_t len;
+    EastType *type;
+    EastValue *got;
+} Decode;
+
+static void *run_decode(void *arg)
+{
+    Decode *d = arg;
+    d->got = east_beast_decode(d->data, d->len, d->type);
+    return NULL;
+}
+
+/* The decode on a thread of a 256 KiB stack, which BEAST2_MAX_DEPTH levels of
+ * schema overrun — on Windows on the main thread, as test_stack_guard.c runs
+ * there, whose reserve the guard's budget caps */
+static void run_decode_on_small_stack(Decode *d)
+{
+#ifdef _WIN32
+    run_decode(d);
+#else
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, (size_t)256 * 1024);
+    pthread_t t;
+    if (pthread_create(&t, &attr, run_decode, d) != 0)
+        CHECK(0, "cannot start a thread with a 256 KiB stack");
+    else
+        pthread_join(t, NULL);
+    pthread_attr_destroy(&attr);
+#endif
+}
+
 /* A schema nesting a million Arrays: refused, where it once recursed once
- * per byte */
+ * per byte — and on a small stack, where the stack is spent */
 static void test_type_depth(void)
 {
     size_t n = 1000000;
     uint8_t *data = calloc(8 + n + 8, 1);
     if (!data) return;
     memcpy(data, MAGIC, 8);
-    EastValue *v = east_beast_decode(data, 8 + n + 8, east_array_type(&east_integer_type));
+    EastType *ints = east_array_type(&east_integer_type);
+    EastValue *v = east_beast_decode(data, 8 + n + 8, ints);
     CHECK(v == NULL, "a schema a million levels deep is refused");
     if (v) east_value_release(v);
+
+    Decode d = {data, 8 + n + 8, ints, NULL};
+    run_decode_on_small_stack(&d);
+    CHECK(d.got == NULL, "a schema a million levels deep is refused on a 256 KiB stack");
+    if (d.got) east_value_release(d.got);
     free(data);
 }
 

@@ -47,8 +47,10 @@ typedef struct {
     size_t n_defs;
     size_t cap;
     /* How deep the walk is: held to BEAST2_MAX_DEPTH, as a decode of the
-     * same row is, so the walk's own recursion is bounded. */
+     * same row is, so the walk's own recursion is bounded — and to the
+     * thread's stack, as a decode is (stack_guard.h). */
     int depth;
+    EastStackRoom stack;
     char reason[256]; /* what is wrong, once a walk is refused */
 } Walker;
 
@@ -325,6 +327,8 @@ static bool walk_value(Walker *w, const uint8_t *d, size_t len, size_t *off, Eas
 {
     if (w->depth >= BEAST2_MAX_DEPTH)
         return walk_refuse(w, "a value nests deeper than %d levels", BEAST2_MAX_DEPTH);
+    if (!east_stack_room_left(&w->stack))
+        return walk_refuse(w, "a value nests deeper than the thread's stack holds");
     w->depth++;
     bool ok = walk_value_inner(w, d, len, off, type);
     w->depth--;

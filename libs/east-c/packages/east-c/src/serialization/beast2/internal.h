@@ -19,6 +19,7 @@
 #include "east/env.h"
 #include "east/ir.h"
 #include "east/builtins.h"
+#include "../../stack_guard.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -62,6 +63,13 @@ extern const uint8_t BEAST2_FOOTER_MAGIC_V5[8];
  * (Struct/Variant/Recursive may nest arbitrarily deep), the delivery walker's,
  * and how deep a walk over a type a blob's type table spells can go. */
 #define BEAST2_MAX_DEPTH 8192
+
+/* The refusal of a value nested past BEAST2_MAX_DEPTH, or past what the
+ * thread's stack holds: BEAST2_MAX_DEPTH levels are more than some stacks
+ * hold, so a decoder also stops where an East call would be refused
+ * (stack_guard.h), as TypeScript's decoder stops where its own stack is
+ * spent. A Struct that holds itself nests at no cost in bytes. */
+#define BEAST2_TOO_DEEP_MSG "beast2: the value is nested too deeply to decode"
 
 /* ================================================================== */
 /*  Version-specific container entry points                             */
@@ -469,6 +477,9 @@ typedef struct {
     /* Recursion depth of beast2_decode_value (guards C stack exhaustion
      * on adversarially nested input) */
     int depth;
+    /* The stack the decode may use, measured by its first level and again
+     * whenever a level stands outside it (stack_guard.h). */
+    EastStackRoom stack;
     /* Brand every constructed container/Ref/Vector/Matrix at construction
      * (task-input decodes). Cleared around Function subtrees — a decoded
      * closure and its captures stay mutable. */
