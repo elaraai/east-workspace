@@ -8,8 +8,10 @@ Provides MySQL database operations for East programs, including
 connection pooling and parameterized query execution.
 """
 
+import asyncio
 import importlib.util
 import ssl
+import types
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -57,6 +59,56 @@ from .types import (
 
 # Connection pool storage
 _pools: dict[str, Any] = {}
+
+# The greeting's capability flag for TLS (CLIENT_SSL)
+_CLIENT_SSL = 0x0800
+
+# aiomysql's pool whose connections are held to TLS, made on first use
+_tls_pool_class: Any = None
+
+
+def _pool_held_to_tls() -> Any:
+    """aiomysql's pool, its connections refusing a server that does not offer TLS.
+
+    Given a TLS context, aiomysql takes a connection to TLS only when the
+    server's greeting offers it; otherwise it logs in, and goes on, in plain
+    text. A connection of this pool refuses such a server instead, before it
+    has sent the server anything, as Node's mysql2 does ("Server does not
+    support secure connection"). The pool is aiomysql's own: its
+    ``_fill_free_pool`` runs with ``connect`` making this connection.
+    """
+    global _tls_pool_class
+    if _tls_pool_class is None:
+        import aiomysql
+
+        class TlsConnection(aiomysql.Connection):
+            # Holds to TLS: aiomysql decides whether to take it up here, and
+            # has sent nothing yet
+            async def _request_authentication(self) -> None:
+                if not self.server_capabilities & _CLIENT_SSL:
+                    raise aiomysql.OperationalError(2026, "Server does not support secure connection")
+                await super()._request_authentication()
+
+        async def connect(**kwargs: Any) -> Any:
+            conn = TlsConnection(**kwargs)
+            await conn._connect()
+            return conn
+
+        fill = aiomysql.Pool._fill_free_pool
+        _tls_pool_class = type(
+            "TlsPool",
+            (aiomysql.Pool,),
+            {
+                "_fill_free_pool": types.FunctionType(
+                    fill.__code__,
+                    {**fill.__globals__, "connect": connect},
+                    fill.__name__,
+                    fill.__defaults__,
+                    fill.__closure__,
+                )
+            },
+        )
+    return _tls_pool_class
 
 
 def convert_param_to_native(param: EastVariant) -> Any:
@@ -213,7 +265,8 @@ async def mysql_connect(config: EastStruct) -> str:
             - ``password`` (``String``): login password.
             - ``ssl`` (``Option<Boolean>``): connect over TLS, the server's
               certificate verified against the system trust store and its
-              name checked against ``host`` (default ``False``).
+              name checked against ``host``; a server that does not offer
+              TLS is refused before the login is sent (default ``False``).
             - ``maxConnections`` (``Option<Integer>``): pool upper bound
               (default 10).
 
@@ -245,17 +298,29 @@ async def mysql_connect(config: EastStruct) -> str:
         max_connections = int(max_conn_opt.value) if max_conn_opt.type == "some" else 10
 
         # Create connection pool
-        pool = await aiomysql.create_pool(
-            host=host,
-            port=port,
-            db=database,
-            user=user,
-            password=password,
-            ssl=ssl_context,
-            minsize=1,
-            maxsize=max_connections,
-            autocommit=True,
-        )
+        connection = {
+            "host": host,
+            "port": port,
+            "db": database,
+            "user": user,
+            "password": password,
+            "autocommit": True,
+        }
+        if ssl_context is None:
+            pool = await aiomysql.create_pool(minsize=1, maxsize=max_connections, **connection)
+        else:
+            # As aiomysql.create_pool makes its pool, held to TLS
+            pool = _pool_held_to_tls()(
+                minsize=1,
+                maxsize=max_connections,
+                echo=False,
+                pool_recycle=-1,
+                loop=asyncio.get_running_loop(),
+                ssl=ssl_context,
+                **connection,
+            )
+            async with pool._cond:
+                await pool._fill_free_pool(False)
 
         # Generate handle
         handle = str(uuid.uuid4())
