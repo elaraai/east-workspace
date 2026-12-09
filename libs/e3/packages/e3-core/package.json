@@ -21,8 +21,9 @@
     "./tier/*": "./tier/*"
   },
   "files": [
-    "dist/src",
-    "!dist/src/**/*.spec.*",
+    "dist",
+    "!dist/**/*.spec.*",
+    "!dist/**/*.test.*",
     "tier",
     "README.md",
     "LICENSE"

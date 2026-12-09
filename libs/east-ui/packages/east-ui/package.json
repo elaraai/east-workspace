@@ -123,10 +123,12 @@
     }
   },
   "files": [
-    "dist/src",
+    "dist",
+    "!dist/test/**",
     "dist/test/**/*.examples.*",
     "dist/test/**/index.*",
-    "!dist/src/**/*.spec.*",
+    "!dist/**/*.spec.*",
+    "!dist/**/*.test.*",
     "README.md",
     "LICENSE.md",
     "CONTRIBUTING.md",

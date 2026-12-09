@@ -20,8 +20,9 @@
   },
   "files": [
     "bin",
-    "dist/src",
-    "!dist/src/**/*.spec.*",
+    "dist",
+    "!dist/**/*.spec.*",
+    "!dist/**/*.test.*",
     "scripts/postinstall.cjs",
     "README.md",
     "LICENSE"

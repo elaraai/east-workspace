@@ -10,10 +10,11 @@
   "files": [
     "bin",
     "dist",
-    "!dist/**/*.spec.*",
     "!dist/testing/**",
     "!dist/tui/testing/**",
     "!dist/tui/api.fake.*",
+    "!dist/**/*.spec.*",
+    "!dist/**/*.test.*",
     "README.md",
     "LICENSE.md",
     "CONTRIBUTING.md",

@@ -20,6 +20,8 @@
   },
   "files": [
     "dist",
+    "!dist/**/*.spec.*",
+    "!dist/**/*.test.*",
     "LICENSE.md",
     "CONTRIBUTING.md",
     "CLA.md"

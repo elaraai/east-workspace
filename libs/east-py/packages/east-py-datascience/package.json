@@ -11,8 +11,10 @@
     }
   },
   "files": [
-    "dist/src",
+    "dist",
+    "!dist/test/**",
     "!dist/**/*.spec.*",
+    "!dist/**/*.test.*",
     "README.md",
     "LICENSE.md",
     "CONTRIBUTING.md",

@@ -24,10 +24,11 @@
     }
   },
   "files": [
-    "dist/src",
-    "!dist/src/**/*.spec.*",
+    "dist",
     "!dist/src/browser/**",
     "!dist/src/testing/**",
+    "!dist/**/*.spec.*",
+    "!dist/**/*.test.*",
     "README.md",
     "LICENSE"
   ],

@@ -35,6 +35,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { alreadyPublished } from './lib/already-published.mjs';
 import { missingEntryPoints } from './lib/entry-points.mjs';
+import { pnpmPackedFiles, shipsTests, testFiles } from './lib/packed-tests.mjs';
 import { describeTarget, waitUntilServed } from './lib/registry-served.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -137,7 +138,8 @@ function required(pkg) {
 }
 
 // Whether a package is to publish now: false, counted, for one already on npm,
-// one a dependency of which did not publish, or one never built.
+// one a dependency of which did not publish, one never built, or one whose
+// tarball would hold a spec or a test.
 function ready(rel) {
   const manifestPath = path.join(repoRoot, rel);
   const pkg = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -167,6 +169,16 @@ function ready(rel) {
   const missing = missingEntryPoints(pkgDir, pkg);
   if (missing.length > 0) {
     console.error(`  NOT BUILT: ${pkg.name}@${pkg.version} lacks the entry points its manifest names: ${missing.join(', ')}`);
+    unpublished.add(pkg.name);
+    failed++;
+    return undefined;
+  }
+
+  // A package whose tarball would hold a spec or a test, packed as the
+  // publish packs it (lib/packed-tests.mjs says how `files` leaves them out).
+  const tests = testFiles(pnpmPackedFiles(pkgDir));
+  if (tests.length > 0) {
+    console.error(shipsTests(pkg, tests));
     unpublished.add(pkg.name);
     failed++;
     return undefined;
