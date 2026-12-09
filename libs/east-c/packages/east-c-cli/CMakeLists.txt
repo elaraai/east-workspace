@@ -6,9 +6,9 @@ target_link_libraries(east-c-cli east-c-std ${CMAKE_DL_LIBS})
 # the runtime this binary carries. So the whole of east-c and east-c-std is
 # linked in and exported — not only what the CLI itself reaches — with the
 # third-party archives kept private, so nothing of theirs can interpose on a
-# package's own libraries. One published binary then serves every package
-# (docs/npm-runner-distribution.md). Not on Windows, where the package is not
-# published and an executable exports nothing.
+# package's own libraries. One published binary then serves every package.
+# Not on Windows, where the package is not published and an executable
+# exports nothing.
 if(WIN32)
     target_link_libraries(east-c-cli psapi)
 else()
@@ -90,6 +90,17 @@ add_test(NAME cli_ir COMMAND test_cli_ir $<TARGET_FILE:east-c-cli>
          ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
 set_tests_properties(cli_ir PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
+# CLI error paths gate: spawns the binary on what it must refuse with its
+# ordinary error status — a program whose signature prints past 4 KB given no
+# inputs (run and exec print it whole), an emitted output around a program
+# with no parameters, a program read from a pipe, and outputs written to a
+# device that is always full. Runs in the ASan tree too.
+add_executable(test_cli_errors tests/test_cli_errors.c)
+target_link_libraries(test_cli_errors east-c)
+add_test(NAME cli_errors COMMAND test_cli_errors $<TARGET_FILE:east-c-cli>
+         ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
+set_tests_properties(cli_errors PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
 # CLI package gate: east-c-datascience is opened at run time. A binary copied
 # to a directory of its own, told by EAST_C_PACKAGE_PATH to look in an empty
 # one, reports the package as not installed (and how to install it) from
@@ -106,3 +117,8 @@ else()
              ${CMAKE_CURRENT_BINARY_DIR}/packages-scratch)
 endif()
 set_tests_properties(cli_packages PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+# Hardened as east-c is (east_c_harden, packages/east-c/CMakeLists.txt): the
+# published binary above all.
+get_property(_east_c_cli_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+east_c_harden(${_east_c_cli_targets})

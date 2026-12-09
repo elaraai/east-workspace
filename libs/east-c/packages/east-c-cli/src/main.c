@@ -8,6 +8,8 @@
  */
 
 #include <east/east.h>
+#include <east/arena.h>
+#include <east/checked.h>
 #include <east/eval_result.h>
 #include <east/file_map.h>
 #include <east/type_of_type.h>
@@ -116,71 +118,103 @@ static FileFormat detect_format(const char *path)
 /*  File I/O helpers                                                   */
 /* ------------------------------------------------------------------ */
 
-static char *read_file_text(const char *path, size_t *out_len)
+/* 64-bit file positions: `long` is 32 bits on Windows, where ftell cannot
+ * tell the size of a file past 2 GiB. */
+#ifdef _WIN32
+#define cli_fseek _fseeki64
+#define cli_ftell _ftelli64
+#else
+#define cli_fseek fseeko
+#define cli_ftell ftello
+#endif
+
+/* The whole of file `path` in a block that holds `extra` more bytes after it,
+ * and in *out_len the bytes read. The block is sized to what the file's size
+ * says, and no more than that is ever read into it. NULL, with a message on
+ * stderr, when the file cannot be opened or read, or its size cannot be told
+ * — a pipe or a terminal has none. */
+static void *read_file_whole(const char *path, size_t extra, size_t *out_len)
 {
     FILE *f = fopen(path, "rb");
     if (!f) {
         fprintf(stderr, "Error: Cannot open file: %s\n", path);
         return NULL;
     }
-    fseek(f, 0, SEEK_END);
-    long len = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    char *buf = malloc((size_t)len + 1);
-    if (!buf) {
+    long long size = -1;
+    if (cli_fseek(f, 0, SEEK_END) == 0) size = (long long)cli_ftell(f);
+    if (size < 0 || cli_fseek(f, 0, SEEK_SET) != 0) {
+        fprintf(stderr, "Error: Cannot read file: %s: its size cannot be told\n", path);
         fclose(f);
         return NULL;
     }
-    size_t rd = fread(buf, 1, (size_t)len, f);
-    buf[rd] = '\0';
+    size_t cap = 0;
+    uint8_t *buf = NULL;
+    if ((unsigned long long)size <= (unsigned long long)SIZE_MAX &&
+        east_size_add((size_t)size, extra > 0 ? extra : 1, &cap))
+        buf = malloc(cap);
+    if (!buf) {
+        fprintf(stderr, "Error: Cannot read file: %s: out of memory\n", path);
+        fclose(f);
+        return NULL;
+    }
+    size_t rd = fread(buf, 1, (size_t)size, f);
+    bool failed = ferror(f) != 0;
     fclose(f);
-    if (out_len) *out_len = rd;
+    if (failed) {
+        fprintf(stderr, "Error: Cannot read file: %s\n", path);
+        free(buf);
+        return NULL;
+    }
+    *out_len = rd;
+    return buf;
+}
+
+static char *read_file_text(const char *path, size_t *out_len)
+{
+    size_t len = 0;
+    char *buf = read_file_whole(path, 1, &len);
+    if (!buf) return NULL;
+    buf[len] = '\0';
+    if (out_len) *out_len = len;
     return buf;
 }
 
 static uint8_t *read_file_binary(const char *path, size_t *out_len)
 {
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        fprintf(stderr, "Error: Cannot open file: %s\n", path);
-        return NULL;
-    }
-    fseek(f, 0, SEEK_END);
-    long len = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    uint8_t *buf = malloc((size_t)len);
-    if (!buf) {
-        fclose(f);
-        return NULL;
-    }
-    size_t rd = fread(buf, 1, (size_t)len, f);
-    fclose(f);
-    if (out_len) *out_len = rd;
+    size_t len = 0;
+    uint8_t *buf = read_file_whole(path, 0, &len);
+    if (buf && out_len) *out_len = len;
     return buf;
+}
+
+/* Closes `f`, which `ok` says was written whole: -1 with a message on stderr
+ * when it was not, or the close fails — a full disk shows only there. */
+static int finish_written_file(FILE *f, bool ok, const char *path)
+{
+    if (fclose(f) != 0) ok = false;
+    if (ok) return 0;
+    fprintf(stderr, "Error: Cannot write file: %s\n", path);
+    return -1;
 }
 
 static int write_file_text(const char *path, const char *text)
 {
-    FILE *f = fopen(path, "w");
+    FILE *f = east_fopen_write(path, "w");
     if (!f) {
         fprintf(stderr, "Error: Cannot write file: %s\n", path);
         return -1;
     }
-    fputs(text, f);
-    fclose(f);
-    return 0;
+    return finish_written_file(f, fputs(text, f) != EOF, path);
 }
 
 static int write_file_binary(const char *path, const uint8_t *data, size_t len)
 {
-    FILE *f = fopen(path, "wb");
+    FILE *f = east_fopen_write(path, "wb");
     if (!f) {
         fprintf(stderr, "Error: Cannot write file: %s\n", path);
         return -1;
     }
-    fwrite(data, 1, len, f);
-    fclose(f);
-    return 0;
+    return finish_written_file(f, fwrite(data, 1, len, f) == len, path);
 }
 
 /* ------------------------------------------------------------------ */
@@ -635,6 +669,25 @@ static bool register_platform_packages(PlatformRegistry *platform, const char **
     return true;
 }
 
+/* Fresh registries: the builtins, every one registered, and an empty
+ * platform. False, with neither left behind, when memory for them cannot be
+ * had. */
+static bool new_registries(BuiltinRegistry **builtins_out, PlatformRegistry **platform_out)
+{
+    BuiltinRegistry *builtins = builtin_registry_new();
+    PlatformRegistry *platform = platform_registry_new();
+    if (!builtins || !builtins->factories || !platform || !platform->functions ||
+        !platform->generic_functions) {
+        builtin_registry_free(builtins);
+        platform_registry_free(platform);
+        return false;
+    }
+    east_register_all_builtins(builtins);
+    *builtins_out = builtins;
+    *platform_out = platform;
+    return true;
+}
+
 /* ------------------------------------------------------------------ */
 /*  The function a unit's output folds with                           */
 /* ------------------------------------------------------------------ */
@@ -696,7 +749,11 @@ static IRNode *load_program(const char *ir_path, bool verbose, EastSourceMap **m
     if (ir_val) east_value_release(ir_val);
 
     if (!ir) {
-        fprintf(stderr, "Error: Failed to convert IR value to IR node\n");
+        /* The loader posts why a program it decoded cannot be built. */
+        char *why = east_builtin_get_error();
+        fprintf(stderr, "Error: Failed to convert IR value to IR node%s%s\n", why ? ": " : "",
+                why ? why : "");
+        free(why);
         east_source_map_release(*map_out);
         *map_out = NULL;
         return NULL;
@@ -720,24 +777,26 @@ static IRNode *load_program(const char *ir_path, bool verbose, EastSourceMap **m
     return NULL;
 }
 
-/* A function type's signature, `(A, B) -> C`, as the runners print it.
- * Allocated. */
+/* A function type's signature, `(A, B) -> C`, as the runners print it, at
+ * its whole length however long its types print. Allocated (free with
+ * east_free); NULL when memory cannot be had. */
 static char *format_signature(EastType *fn_type)
 {
-    char sig_buf[1024];
     size_t num_params = fn_type->data.function.num_inputs;
-    int off = snprintf(sig_buf, sizeof(sig_buf), "(");
-    for (size_t i = 0; i < num_params; i++) {
-        if (i > 0) off += snprintf(sig_buf + off, sizeof(sig_buf) - (size_t)off, ", ");
+    char *sig = east_strfmt("(");
+    for (size_t i = 0; sig && i < num_params; i++) {
         char *ts = format_type(fn_type->data.function.inputs[i]);
-        off += snprintf(sig_buf + off, sizeof(sig_buf) - (size_t)off, "%s", ts ? ts : "?");
+        char *longer = east_strfmt("%s%s%s", sig, i > 0 ? ", " : "", ts ? ts : "?");
         free(ts);
+        east_free(sig);
+        sig = longer;
     }
-    off += snprintf(sig_buf + off, sizeof(sig_buf) - (size_t)off, ") -> ");
+    if (!sig) return NULL;
     char *rs = format_type(fn_type->data.function.output);
-    snprintf(sig_buf + off, sizeof(sig_buf) - (size_t)off, "%s", rs ? rs : "?");
+    char *whole = east_strfmt("%s) -> %s", sig, rs ? rs : "?");
     free(rs);
-    return strdup(sig_buf);
+    east_free(sig);
+    return whole;
 }
 
 /* Loads a program's inputs, frozen: each collection lazily unless `whole`
@@ -780,10 +839,12 @@ static int cmd_run(const char *ir_path, const char **packages, int num_packages,
     east_type_of_type_init();
 
     /* Create registries */
-    BuiltinRegistry *builtins = builtin_registry_new();
-    east_register_all_builtins(builtins);
-
-    PlatformRegistry *platform = platform_registry_new();
+    BuiltinRegistry *builtins = NULL;
+    PlatformRegistry *platform = NULL;
+    if (!new_registries(&builtins, &platform)) {
+        fprintf(stderr, "Error: out of memory\n");
+        return 1;
+    }
 
     /* Register platform packages */
     if (!register_platform_packages(platform, packages, num_packages)) {
@@ -848,7 +909,7 @@ static int cmd_run(const char *ir_path, const char **packages, int num_packages,
         char *signature = format_signature(fn_type);
         fprintf(stderr, "Error: Function expects %zu inputs, got %d\nSignature: %s\n", num_params,
                 num_inputs, signature ? signature : "?");
-        free(signature);
+        east_free(signature);
         ir_node_release(ir);
         east_source_map_release(decoded_source_map);
         platform_registry_free(platform);
@@ -863,6 +924,14 @@ static int cmd_run(const char *ir_path, const char **packages, int num_packages,
     EastValue **args = NULL;
     if (num_args > 0) {
         args = calloc(num_args, sizeof(EastValue *));
+        if (!args) {
+            fprintf(stderr, "Error: out of memory\n");
+            ir_node_release(ir);
+            east_source_map_release(decoded_source_map);
+            platform_registry_free(platform);
+            builtin_registry_free(builtins);
+            return 1;
+        }
         size_t i = load_inputs(input_files, param_types, num_args, whole, verbose, args);
         if (i < num_args) {
             char *ts = format_type(param_types[i]);
@@ -974,9 +1043,11 @@ static int cmd_run(const char *ir_path, const char **packages, int num_packages,
 
     if (profiling) east_profile_finish(stderr);
 
-    /* Cleanup */
+    /* Cleanup. The compiled function owns the map that is current: it stops
+     * being the current one before the function frees it. */
     if (result.value) east_value_release(result.value);
     eval_result_free(&result);
+    east_set_source_map(NULL);
     east_compiled_fn_free(fn);
     for (size_t i = 0; i < num_args; i++)
         east_value_release(args[i]);
@@ -1039,17 +1110,22 @@ static EvalResult exec_error(const char *fallback)
 static bool exec_registries(const EastUnit *unit, BuiltinRegistry **builtins_out,
                             PlatformRegistry **platform_out)
 {
-    PlatformRegistry *platform = platform_registry_new();
+    BuiltinRegistry *builtins = NULL;
+    PlatformRegistry *platform = NULL;
+    if (!new_registries(&builtins, &platform)) {
+        east_builtin_error("exec: out of memory");
+        return false;
+    }
     char err[4096];
     for (size_t i = 0; i < unit->num_platforms; i++) {
         if (!register_package(platform, unit->platforms[i], err, sizeof(err))) {
             east_builtin_error(err);
             platform_registry_free(platform);
+            builtin_registry_free(builtins);
             return false;
         }
     }
-    *builtins_out = builtin_registry_new();
-    east_register_all_builtins(*builtins_out);
+    *builtins_out = builtins;
     *platform_out = platform;
     return true;
 }
@@ -1067,9 +1143,13 @@ static bool exec_function(const char *path, PlatformRegistry *platform, BuiltinR
     EastSourceMap *map = NULL;
     EastValue *ir_val = load_ir_with_map(path, &map);
     IRNode *ir = ir_val ? east_ir_from_value(ir_val) : NULL;
+    /* Why the program cannot be built, when the loader says. */
+    char *why = ir_val && !ir ? east_builtin_get_error() : NULL;
     if (ir_val) east_value_release(ir_val);
     if (!ir || ir->kind != IR_FUNCTION) {
-        snprintf(msg, sizeof(msg), "exec: %s does not hold a function", path);
+        snprintf(msg, sizeof(msg), "exec: %s does not hold a function%s%s", path, why ? ": " : "",
+                 why ? why : "");
+        free(why);
         east_builtin_error(msg);
         if (ir) ir_node_release(ir);
         east_source_map_release(map);
@@ -1127,22 +1207,27 @@ static EvalResult exec_run(const EastUnit *unit, ExecClock *clock, bool verbose)
     EastCompiledFn *fn = NULL;
     EastUnitSink *sink = NULL;
     size_t file_params = emitted && num_params > 0 ? num_params - 1 : num_params;
-    if (emitted && num_params == 0) {
+    if (!args) {
+        r = eval_error("exec: out of memory");
+    } else if (emitted && num_params == 0) {
         snprintf(msg, sizeof(msg),
                  "exec: a %s output is emitted: the program's trailing parameter must be emit, "
                  "a function",
                  kinds[unit->output.kind]);
         r = eval_error(msg);
     } else if (unit->num_inputs != file_params) {
+        /* The whole signature, however long its types print. */
         char *signature = format_signature(fn_type);
-        snprintf(msg, sizeof(msg), "Function expects %zu inputs, got %zu\nSignature: %s",
-                 file_params, unit->num_inputs, signature ? signature : "?");
-        free(signature);
-        r = eval_error(msg);
+        char *text = east_strfmt("Function expects %zu inputs, got %zu\nSignature: %s", file_params,
+                                 unit->num_inputs, signature ? signature : "?");
+        east_free(signature);
+        r = eval_error(text ? text : "exec: out of memory");
+        east_free(text);
     }
 
-    /* What the output folds with: a dict's merge, a fold's combine and zero. */
-    EastType *emit_type = emitted ? param_types[num_params - 1] : NULL;
+    /* What the output folds with: a dict's merge, a fold's combine and zero.
+     * A program with no parameters has no emit to read: it was refused above. */
+    EastType *emit_type = emitted && num_params > 0 ? param_types[num_params - 1] : NULL;
     const char *fold_path = unit->output.kind == EAST_UNIT_DICT   ? unit->output.merge
                             : unit->output.kind == EAST_UNIT_FOLD ? unit->output.combine
                                                                   : NULL;
@@ -1230,7 +1315,7 @@ static EvalResult exec_run(const EastUnit *unit, ExecClock *clock, bool verbose)
     }
 
     /* The emit capability refers to the sink, so it goes first. */
-    for (size_t i = 0; i < num_params; i++)
+    for (size_t i = 0; args && i < num_params; i++)
         if (args[i]) east_value_release(args[i]);
     free(args);
     east_unit_sink_free(sink);
@@ -1269,12 +1354,21 @@ static EvalResult exec_merge(const EastUnit *unit, ExecClock *clock)
 
     if (r.status != EVAL_ERROR && unit->output.kind == EAST_UNIT_FOLD) {
         /* A merge of fold partials has no program to say what was emitted:
-         * the combine's own type does. */
+         * the combine's own type does — read as a function type only once
+         * it is one. */
         EastType *t = fold.fn->fn_type;
-        EastType *value_type = t->data.function.output;
-        if (t->data.function.num_inputs != 2 ||
-            !east_type_equal(t->data.function.inputs[0], value_type) ||
-            !east_type_equal(t->data.function.inputs[1], value_type)) {
+        bool is_function =
+            t && (t->kind == EAST_TYPE_FUNCTION || t->kind == EAST_TYPE_ASYNC_FUNCTION);
+        EastType *value_type = is_function ? t->data.function.output : NULL;
+        if (!is_function) {
+            char *printed = t ? format_type(t) : NULL;
+            snprintf(msg, sizeof(msg), "exec: combine: expected a function (T, T) -> T, got %s",
+                     printed ? printed : "no function type");
+            free(printed);
+            r = eval_error(msg);
+        } else if (t->data.function.num_inputs != 2 ||
+                   !east_type_equal(t->data.function.inputs[0], value_type) ||
+                   !east_type_equal(t->data.function.inputs[1], value_type)) {
             char *printed_t = format_type(value_type);
             char *printed = format_type(t);
             snprintf(msg, sizeof(msg),
@@ -1583,11 +1677,12 @@ static int save_ir_with_map(const char *path, EastValue *ir, EastSourceMap *map)
     }
     EastValue *sm_val = east_source_map_to_value(map);
     EastValue *fields[2] = {ir, sm_val};
-    EastValue *wrapper =
-        east_struct_new((const char *[]){"ir", "source_map"}, fields, 2, east_ir_wrapper_type());
-    east_value_release(sm_val);
-    char *text = east_json_encode(wrapper, east_ir_wrapper_type());
-    east_value_release(wrapper);
+    EastValue *wrapper = sm_val ? east_struct_new((const char *[]){"ir", "source_map"}, fields, 2,
+                                                  east_ir_wrapper_type())
+                                : NULL;
+    if (sm_val) east_value_release(sm_val);
+    char *text = wrapper ? east_json_encode(wrapper, east_ir_wrapper_type()) : NULL;
+    if (wrapper) east_value_release(wrapper);
     if (!text) {
         fprintf(stderr, "Error: JSON encode failed\n");
         return 1;
@@ -1733,6 +1828,10 @@ static int cmd_version(const char **packages, int num_packages)
             if (is_std_package(packages[i])) {
                 /* Count functions by registering into a temp registry */
                 PlatformRegistry *tmp = platform_registry_new();
+                if (!tmp) {
+                    fprintf(stderr, "Error: out of memory\n");
+                    return 1;
+                }
                 east_std_register_all(tmp);
                 size_t fn_count =
                     hashmap_count(tmp->functions) + hashmap_count(tmp->generic_functions);
@@ -1747,6 +1846,10 @@ static int cmd_version(const char **packages, int num_packages)
                     continue;
                 }
                 PlatformRegistry *tmp = platform_registry_new();
+                if (!tmp) {
+                    fprintf(stderr, "Error: out of memory\n");
+                    return 1;
+                }
                 ds->register_all(tmp);
                 size_t fn_count =
                     hashmap_count(tmp->functions) + hashmap_count(tmp->generic_functions);
@@ -1770,6 +1873,8 @@ static int cmd_version(const char **packages, int num_packages)
 
 static void print_usage(const char *prog)
 {
+    /* A process started with an empty argument vector has no name. */
+    if (!prog) prog = "east-c";
     fprintf(stderr,
             "Usage:\n"
             "  %s run <ir_file> [-p PACKAGE...] [-i FILE...] [-o FILE] [--decode lazy|whole]\n"
