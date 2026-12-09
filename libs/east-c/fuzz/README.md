@@ -112,6 +112,11 @@ as above.
   beast v1 for `fuzz_beast_v1`), as a beast2 v4 container and as v5 with its
   frames uncompressed, and for `fuzz_beast2_ir` the CLI's test programs as it
   writes IR;
+- no beast v1 seed for a value whose type holds a Vector, Matrix, Ref or
+  Recursive type, which beast v1 has not (TypeScript's codec refuses each;
+  `NO_BEAST_V1` in `make_seeds.sh` lists them) — the `refused_*` seeds are
+  such values as an earlier encoder wrote them, Null in their type's place,
+  which the decoder refuses;
 - inputs that once made a decoder fail, under names saying what they hold.
 
 The generated seeds are written by `make_seeds.sh` from a fuzz build: the
