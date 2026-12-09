@@ -30,7 +30,8 @@ WORK="$(mktemp -d -t east-release-verdaccio-XXXXXX)"
 PORT=4873
 # Use 127.0.0.1 (not localhost) everywhere: in containers `localhost` resolves
 # to IPv6 ::1, verdaccio binds only that, and npm/pnpm connect to IPv4
-# 127.0.0.1 → ECONNREFUSED. Verdaccio listens on 0.0.0.0 to cover both.
+# 127.0.0.1 → ECONNREFUSED. Verdaccio listens on that address alone: the
+# registry is this run's, and nothing off this machine has a use for it.
 HOST="127.0.0.1"
 URL="http://${HOST}:${PORT}"
 VERDACCIO_PID=
@@ -38,13 +39,23 @@ VERDACCIO_PID=
 # publish-npm does; restored from $WORK on exit.
 E3_CORE_MANIFEST="libs/e3/packages/e3-core/package.json"
 
+# Stops a process and everything it started, children first. `$VERDACCIO_PID`
+# is npx, and the registry is a process npx started: stopping npx alone leaves
+# the registry listening, and the next run's user registration refused. Where
+# there is no pgrep (Git Bash), the process alone is stopped, as before.
+stop_tree() {
+  local child
+  for child in $(pgrep -P "$1" 2>/dev/null || true); do stop_tree "$child"; done
+  kill "$1" 2>/dev/null || true
+}
+
 cleanup() {
   local rc=$?
   if [[ $rc -ne 0 && -d "$WORK" ]]; then
     echo "── verdaccio.stdout (tail) ──"; tail -40 "$WORK/verdaccio.stdout" 2>/dev/null || true
     echo "── verdaccio.log (tail) ──";    tail -40 "$WORK/verdaccio.log"    2>/dev/null || true
   fi
-  [[ -n "$VERDACCIO_PID" ]] && kill "$VERDACCIO_PID" 2>/dev/null || true
+  [[ -n "$VERDACCIO_PID" ]] && stop_tree "$VERDACCIO_PID"
   [[ -f "$WORK/e3-core.package.json" ]] && cp "$WORK/e3-core.package.json" "$REPO_ROOT/$E3_CORE_MANIFEST"
   rm -rf "$WORK"
   exit $rc
@@ -160,7 +171,7 @@ EOF
 # Warm the npx cache first: on slow runners (Windows especially) the cold
 # install alone can exceed the readiness window, so install before starting.
 npx --yes verdaccio --version >/dev/null 2>&1 || true
-npx --yes verdaccio --config "$CONFIG" --listen "0.0.0.0:$PORT" > "$WORK/verdaccio.stdout" 2>&1 &
+npx --yes verdaccio --config "$CONFIG" --listen "$HOST:$PORT" > "$WORK/verdaccio.stdout" 2>&1 &
 VERDACCIO_PID=$!
 for _ in $(seq 1 120); do curl -sf "$URL/-/ping" >/dev/null 2>&1 && break || sleep 1; done
 curl -sf "$URL/-/ping" >/dev/null || { echo "::error::verdaccio failed to start"; cat "$WORK/verdaccio.stdout"; exit 1; }
