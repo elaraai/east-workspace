@@ -1341,6 +1341,13 @@ static inline bool b2v5_stack_room(B2V5DecodeCtx *ctx)
     return false;
 }
 
+/* A capture's value, read by the v5 decoder (B2CaptureReader). */
+static EastValue *b2v5_read_capture(const uint8_t *data, size_t len, size_t *offset, EastType *type,
+                                    void *ctx)
+{
+    return b2v5_decode_value(data, len, offset, type, ctx);
+}
+
 static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_t *offset,
                                           EastType *type, B2V5DecodeCtx *ctx)
 {
@@ -1611,106 +1618,13 @@ static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_
             if (!b2v5_append_stacks(ctx->sm, data, len, offset, n_new)) return NULL;
         }
 
-        /* 2. Decode IR as regular EastValue variant tree. */
+        /* 2. The IR, as a regular EastValue variant tree, then the captures
+         *    (b2_decode_closure). */
         EastValue *ir_value = b2v5_decode_value(data, len, offset, east_ir_type, ctx);
         if (!ir_value) return NULL;
-
-        /* 3. The Function node (AsyncFunction for an async function) whose
-         *    captures and parameters are Variable nodes — checked before any
-         *    part of it is used — and the capture count must be its own. */
-        EastValue *caps_arr, *params_arr;
-        if (!b2_function_ir_parts(ir_value, type->kind == EAST_TYPE_ASYNC_FUNCTION, &caps_arr,
-                                  &params_arr)) {
-            east_value_release(ir_value);
-            return NULL;
-        }
-        size_t ncaps_ir = caps_arr->data.array.len;
-        size_t nparams = params_arr->data.array.len;
-
-        uint64_t ncaps;
-        if (!read_varint_checked(data, len, offset, &ncaps)) {
-            east_value_release(ir_value);
-            return NULL;
-        }
-        if (ncaps != ncaps_ir) {
-            char msg[128];
-            snprintf(msg, sizeof msg, "Capture count mismatch: IR has %zu, data has %llu", ncaps_ir,
-                     (unsigned long long)ncaps);
-            east_builtin_error(msg);
-            east_value_release(ir_value);
-            return NULL;
-        }
-
-        /* 4. Decode capture values using types from the EastValue IR. */
-        Environment *captures_env = env_new(NULL);
-        if (!captures_env) {
-            east_value_release(ir_value);
-            return NULL;
-        }
-        for (uint64_t i = 0; i < ncaps; i++) {
-            EastValue *cap_var = caps_arr->data.array.items[i];
-            EastType *cap_type = east_type_from_value(b2_variable_type(cap_var));
-            EastValue *cap_val = b2v5_decode_value(data, len, offset, cap_type, ctx);
-            if (cap_type) east_type_release(cap_type);
-            if (!cap_val) {
-                env_release(captures_env);
-                east_value_release(ir_value);
-                return NULL;
-            }
-            /* env_set has no result: a binding it could not make for want of
-             * memory reads back as something else, and fails the decode
-             * rather than leave the closure a capture short. */
-            const char *cap_name = b2_variable_name(cap_var);
-            env_set(captures_env, cap_name, cap_val);
-            bool bound = env_get(captures_env, cap_name) == cap_val;
-            east_value_release(cap_val);
-            if (!bound) {
-                east_builtin_error("beast2 v5: out of memory binding a closure's capture");
-                env_release(captures_env);
-                east_value_release(ir_value);
-                return NULL;
-            }
-        }
-
-        /* 5. Build EastCompiledFn (IR body set lazily on first east_call);
-         *    it owns everything put in it, so one free releases all of it. */
-        EastCompiledFn *fn = calloc(1, sizeof(EastCompiledFn));
-        if (!fn) {
-            env_release(captures_env);
-            east_value_release(ir_value);
-            return NULL;
-        }
-        fn->ir = NULL; /* lazy — converted from source_ir on first call */
-        fn->captures = captures_env;
-        fn->source_ir = ir_value;
-        fn->platform = east_current_platform();
-        if (fn->platform) platform_registry_retain(fn->platform);
-        fn->builtins = east_current_builtins();
-        /* Share the stream's source map: the closure takes its own reference
-         * (released with the function), so it still resolves — and re-encodes
-         * — its loc_ids after the decode, reader or pager that read the map
-         * off the wire has been torn down. */
-        fn->source_map = ctx->sm;
-        east_source_map_retain(ctx->sm);
-
-        /* 6. Param names. */
-        fn->param_names = calloc(nparams ? nparams : 1, sizeof(char *));
-        if (!fn->param_names) {
-            east_compiled_fn_free(fn);
-            return NULL;
-        }
-        fn->num_params = nparams;
-        for (size_t i = 0; i < nparams; i++) {
-            fn->param_names[i] = strdup(b2_variable_name(params_arr->data.array.items[i]));
-            if (!fn->param_names[i]) {
-                east_compiled_fn_free(fn);
-                return NULL;
-            }
-        }
-
-        EastValue *result = east_function_value(fn);
-        if (!result) east_compiled_fn_free(fn);
-        return result;
+        return b2_decode_closure(ir_value, type->kind == EAST_TYPE_ASYNC_FUNCTION, data, len,
+                                 offset, b2v5_read_capture, ctx, ctx->sm,
+                                 "beast2 v5: out of memory binding a closure's capture");
     }
     }
 

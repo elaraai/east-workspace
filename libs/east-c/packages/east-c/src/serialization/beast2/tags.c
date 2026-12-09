@@ -273,6 +273,105 @@ EastValue *b2_variable_type(EastValue *variable)
     return east_struct_get_field_idx(variable->data.variant.value, B2_VARIABLE_TYPE);
 }
 
+EastValue *b2_decode_closure(EastValue *ir_value, bool async, const uint8_t *data, size_t len,
+                             size_t *offset, B2CaptureReader read, void *ctx, EastSourceMap *sm,
+                             const char *bind_failed)
+{
+    /* The captures and parameters straight from the IR value (the IRNode is
+     * built at the first east_call), checked before any part of it is used. */
+    EastValue *caps_arr, *params_arr;
+    if (!b2_function_ir_parts(ir_value, async, &caps_arr, &params_arr)) {
+        east_value_release(ir_value);
+        return NULL;
+    }
+    size_t ncaps_ir = caps_arr->data.array.len;
+    size_t nparams = params_arr->data.array.len;
+
+    uint64_t ncaps;
+    if (!read_varint_checked(data, len, offset, &ncaps)) {
+        east_value_release(ir_value);
+        return NULL;
+    }
+    if (ncaps != ncaps_ir) {
+        char msg[128];
+        snprintf(msg, sizeof msg, "Capture count mismatch: IR has %zu, data has %llu", ncaps_ir,
+                 (unsigned long long)ncaps);
+        east_builtin_error(msg);
+        east_value_release(ir_value);
+        return NULL;
+    }
+
+    /* Each capture's value, read as its variable's type. */
+    Environment *captures_env = env_new(NULL);
+    if (!captures_env) {
+        east_value_release(ir_value);
+        return NULL;
+    }
+    for (uint64_t i = 0; i < ncaps; i++) {
+        EastValue *cap_var = caps_arr->data.array.items[i];
+        EastType *cap_type = east_type_from_value(b2_variable_type(cap_var));
+        EastValue *cap_val = read(data, len, offset, cap_type, ctx);
+        if (cap_type) east_type_release(cap_type);
+        if (!cap_val) {
+            env_release(captures_env);
+            east_value_release(ir_value);
+            return NULL;
+        }
+        /* env_set has no result: a binding it could not make for want of
+         * memory reads back as something else, and fails the decode rather
+         * than leave the closure a capture short. */
+        const char *cap_name = b2_variable_name(cap_var);
+        env_set(captures_env, cap_name, cap_val);
+        bool bound = env_get(captures_env, cap_name) == cap_val;
+        east_value_release(cap_val);
+        if (!bound) {
+            east_builtin_error(bind_failed);
+            env_release(captures_env);
+            east_value_release(ir_value);
+            return NULL;
+        }
+    }
+
+    /* The compiled function (its IR body set lazily on the first east_call)
+     * owns everything put in it, so one free releases all of it. */
+    EastCompiledFn *fn = calloc(1, sizeof(EastCompiledFn));
+    if (!fn) {
+        env_release(captures_env);
+        east_value_release(ir_value);
+        return NULL;
+    }
+    fn->ir = NULL; /* lazy — converted from source_ir on first call */
+    fn->captures = captures_env;
+    fn->source_ir = ir_value;
+    fn->platform = east_current_platform();
+    if (fn->platform) platform_registry_retain(fn->platform);
+    fn->builtins = east_current_builtins();
+    /* The decode's source map, shared: the closure takes its own reference
+     * (released with the function), so it still resolves — and re-encodes —
+     * its loc_ids after the decode, reader or pager that read the map has
+     * been torn down. */
+    fn->source_map = sm;
+    east_source_map_retain(sm);
+
+    fn->param_names = calloc(nparams ? nparams : 1, sizeof(char *));
+    if (!fn->param_names) {
+        east_compiled_fn_free(fn);
+        return NULL;
+    }
+    fn->num_params = nparams;
+    for (size_t i = 0; i < nparams; i++) {
+        fn->param_names[i] = strdup(b2_variable_name(params_arr->data.array.items[i]));
+        if (!fn->param_names[i]) {
+            east_compiled_fn_free(fn);
+            return NULL;
+        }
+    }
+
+    EastValue *result = east_function_value(fn);
+    if (!result) east_compiled_fn_free(fn);
+    return result;
+}
+
 /* ================================================================== */
 /*  Helpers for little-endian float writing/reading                    */
 /* ================================================================== */

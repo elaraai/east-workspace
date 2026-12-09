@@ -247,6 +247,25 @@ bool b2_function_ir_parts(EastValue *ir_value, bool async, EastValue **captures,
 const char *b2_variable_name(EastValue *variable);
 EastValue *b2_variable_type(EastValue *variable);
 
+/* Reads a value of `type` at data[*offset]: the decoder a closure's captures
+ * are read by, with its context. */
+typedef EastValue *(*B2CaptureReader)(const uint8_t *data, size_t len, size_t *offset,
+                                      EastType *type, void *ctx);
+
+/* The function value of a closure whose IR, `ir_value`, has been read — its
+ * reference taken, and released when no function is made. The IR must be one
+ * b2_function_ir_parts accepts (`async` for an AsyncFunction); then comes the
+ * capture count at data[*offset], which must be the IR's, and each capture's
+ * value, read by `read` as its variable's type and bound by its name. The
+ * function resolves its loc_ids against `sm`, holding its own reference.
+ * NULL, with the refusal posted, for an IR that is no function's, a count
+ * that is not its own, or memory that cannot be had — `bind_failed` the words
+ * for a capture that could not be bound. The v4 and v5 decoders build every
+ * closure through this (tags.c). */
+EastValue *b2_decode_closure(EastValue *ir_value, bool async, const uint8_t *data, size_t len,
+                             size_t *offset, B2CaptureReader read, void *ctx, EastSourceMap *sm,
+                             const char *bind_failed);
+
 /* ================================================================== */
 /*  String Table (string_table.c)                                       */
 /* ================================================================== */
