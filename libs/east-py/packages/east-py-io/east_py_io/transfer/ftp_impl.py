@@ -12,6 +12,7 @@ implementations without an IR round-trip.
 
 import contextlib
 import importlib.util
+import ssl
 import uuid
 from typing import Any
 
@@ -49,7 +50,12 @@ async def ftp_connect(config: EastStruct) -> str:
             - ``port`` (``Integer``): server port (typically 21).
             - ``user`` (``String``): login username.
             - ``password`` (``String``): login password.
-            - ``secure`` (``Boolean``): request TLS/AUTH TLS upgrade.
+            - ``secure`` (``Boolean``): FTPS - implicit TLS from the first
+              byte (typically port 990), as the TypeScript runtime connects:
+              the server's certificate is verified against the system trust
+              store and its name checked against ``host``, and after login
+              the data connections are protected too (``PBSZ 0``,
+              ``PROT P``).
 
     Returns:
         ``ConnectionHandleType`` (``String``) - opaque UUID identifying the
@@ -57,7 +63,8 @@ async def ftp_connect(config: EastStruct) -> str:
 
     Raises:
         NotImplementedError: the ``ftp`` extra (aioftp) is not installed.
-        Exception: connection or login failure.
+        Exception: connection or login failure, or a server certificate that
+            does not verify.
     """
     _check_ftp_support()
     import aioftp
@@ -67,10 +74,19 @@ async def ftp_connect(config: EastStruct) -> str:
         port = int(config["port"])
         user = config["user"]
         password = config["password"]
+        secure = bool(config["secure"])
 
-        client = aioftp.Client()
+        # Implicit TLS, verified, as the TypeScript runtime's basic-ftp does
+        # for the same flag; its data connections reuse the TLS session
+        client = aioftp.Client(ssl=ssl.create_default_context() if secure else None)
         await client.connect(host, port)
         await client.login(user, password)
+        if secure:
+            # Protect the data connections as well, as basic-ftp does; a
+            # server that has no use for these refuses them harmlessly
+            for command in ("PBSZ 0", "PROT P"):
+                with contextlib.suppress(aioftp.StatusCodeError):
+                    await client.command(command, "200")
 
         handle = str(uuid.uuid4())
         _clients[handle] = client
