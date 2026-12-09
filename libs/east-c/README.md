@@ -68,6 +68,9 @@ make install-cli
 
 Data that east-c's codecs read (Beast2, JSON, CSV and East text) is validated as it is decoded, and may come from anywhere: a value that does not fit its type, or a blob that is damaged, is refused with an error. A program (East IR) is different. It is produced by East's compilers and runs as a native program does, so east-c checks its structure when it loads and compiles it, but it does not guard against a program written to misbehave. Load IR only from a source you would run code from.
 
+- Every decoder bounds how deeply a value it reads may nest. A value a program builds can nest as deeply as the program makes it, and comparing, printing or releasing such a value uses stack in proportion to its depth.
+- A decoded String's bytes are kept as they arrive: a decoder does not check that they are UTF-8, where TypeScript replaces malformed sequences as it decodes, so such a string can count, compare and print differently from TypeScript's. Every string builtin is safe on such bytes.
+
 ## Project Structure
 
 | Package | Description |
