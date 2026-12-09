@@ -426,15 +426,31 @@ EastValue *beast2_take_row(Beast2DecodeCtx *ctx, uint64_t idx, EastType *type)
 /*  Read value table section (two-pass)                                */
 /* ================================================================== */
 
-/* Whether a row of `kind` holding `count` elements fits the bytes left in its
- * entry: each element costs at least one byte — a Dict's pair, unless its key
- * and value both cost none — and elements that cost none are bounded by
- * BEAST2_MAX_ZERO_WIDTH_ELEMS, as in v5. */
-static bool vt_count_fits(uint64_t count, EastType *first, EastType *second, bool dict,
-                          size_t bytes_left)
+/* Posts the refusal of row `row`, whose entry holds bytes its elements do not
+ * take. */
+static void vt_row_too_long(size_t row)
 {
-    bool zero = b2_type_is_zero_width(first) && (!dict || b2_type_is_zero_width(second));
-    return count <= (zero ? BEAST2_MAX_ZERO_WIDTH_ELEMS : (uint64_t)bytes_left);
+    char msg[96];
+    snprintf(msg, sizeof msg, "beast2 v4: the value table's row %zu has bytes after its elements",
+             row);
+    east_builtin_error(msg);
+}
+
+/* Whether row `row`, holding `count` elements, fits the `bytes_left` of its
+ * entry after its header: each element costs at least one byte — a Dict's
+ * pair, unless its key and value both cost none — while elements that cost
+ * none (`zero`) are bounded by BEAST2_MAX_ZERO_WIDTH_ELEMS, as in v5, and
+ * take none of the entry, which must then end with the header. A row whose
+ * entry cannot be its elements is so refused before one of them is built,
+ * however many it claims. */
+static bool vt_row_fits(uint64_t count, bool zero, size_t bytes_left, size_t row)
+{
+    if (!zero) return count <= (uint64_t)bytes_left;
+    if (bytes_left != 0) {
+        vt_row_too_long(row);
+        return false;
+    }
+    return count <= BEAST2_MAX_ZERO_WIDTH_ELEMS;
 }
 
 /* An element of a row: a container it names by index, or a value read in
@@ -485,9 +501,10 @@ bool read_value_table_section(const uint8_t *data, size_t len, size_t *offset, E
     /* Input bytes are untrusted: all reads are bounds-checked, entry extents
      * are validated against the section, which the entries fill exactly,
      * declared element counts are bounded by the entry's own byte length
-     * (each element costs >= 1 byte), and every table index is range-checked.
-     * On malformed input, *out is an empty table, *offset is clamped to len,
-     * and false is returned. */
+     * before a single element is read (each element costs >= 1 byte; a row
+     * of elements that cost none ends with its header), and every table index
+     * is range-checked. On malformed input, *out is an empty table, *offset
+     * is clamped to len, and false is returned. */
     Beast2MutableValues mv = {0};
     size_t *entry_offsets = NULL;
     size_t *entry_lengths = NULL;
@@ -553,8 +570,9 @@ bool read_value_table_section(const uint8_t *data, size_t len, size_t *offset, E
              * byte bound says nothing and a fixed cap is the only guard. Such
              * a row is given room only as its elements are read, so the
              * bytes pay for what is set aside. */
-            if (!vt_count_fits(count, etype, NULL, false, entry_end - *offset)) goto fail;
-            size_t room = b2_type_is_zero_width(etype) ? 0 : (size_t)count;
+            bool zero = b2_type_is_zero_width(etype);
+            if (!vt_row_fits(count, zero, entry_end - *offset, i)) goto fail;
+            size_t room = zero ? 0 : (size_t)count;
             mv.values[i] = kind_tag == VT_TAG_ARRAY ? east_array_new_with_capacity(etype, room)
                                                     : east_set_new_with_capacity(etype, room);
             break;
@@ -570,8 +588,8 @@ bool read_value_table_section(const uint8_t *data, size_t len, size_t *offset, E
             mv.second[i] = vtype;
             /* A Dict pair costs >= 1 byte unless its key and value both cost
              * none. */
-            if (!vt_count_fits(count, ktype, vtype, true, entry_end - *offset)) goto fail;
             bool zero = b2_type_is_zero_width(ktype) && b2_type_is_zero_width(vtype);
+            if (!vt_row_fits(count, zero, entry_end - *offset, i)) goto fail;
             mv.values[i] = east_dict_new_with_capacity(ktype, vtype, zero ? 0 : (size_t)count);
             break;
         }
@@ -650,7 +668,12 @@ bool read_value_table_section(const uint8_t *data, size_t len, size_t *offset, E
             if (!read_varint_checked(data, entry_end, &off, &count)) goto fail;
             EastType *elem_type = mv.first[i];
             EastValue *set = mv.values[i];
-            for (uint64_t j = 0; j < count; j++) {
+            /* Elements that encode to nothing are all the one value their
+             * type has: a Set of them holds it once, however many times its
+             * count names it — as TypeScript's reader, adding each, ends up
+             * with — so it is read once, the rest inserting nothing. */
+            uint64_t reads = count > 1 && b2_type_is_zero_width(elem_type) ? 1 : count;
+            for (uint64_t j = 0; j < reads; j++) {
                 EastValue *elem = vt_read_key(data, entry_end, &off, elem_type, &dctx);
                 if (!elem) goto fail; /* silent skip = truncation + desync (#287) */
                 bool kept = east_codec_set_insert(set, elem);
@@ -670,7 +693,14 @@ bool read_value_table_section(const uint8_t *data, size_t len, size_t *offset, E
             EastType *key_type = mv.first[i];
             EastType *val_type = mv.second[i];
             EastValue *dict = mv.values[i];
-            for (uint64_t j = 0; j < count; j++) {
+            /* Keys and values that encode to nothing are each the one value
+             * their type has: one pair, however many the count names, read
+             * once, as for a Set's elements. */
+            uint64_t reads =
+                count > 1 && b2_type_is_zero_width(key_type) && b2_type_is_zero_width(val_type)
+                    ? 1
+                    : count;
+            for (uint64_t j = 0; j < reads; j++) {
                 EastValue *k = vt_read_key(data, entry_end, &off, key_type, &dctx);
                 if (!k) goto fail; /* silent skip = truncation + desync (#287) */
                 EastValue *v = vt_read_element(data, entry_end, &off, val_type, &dctx);
@@ -699,10 +729,15 @@ bool read_value_table_section(const uint8_t *data, size_t len, size_t *offset, E
         }
         }
 
-        /* A well-formed entry is consumed EXACTLY — leftover (or overrun)
-         * bytes mean the element stream desynced from the declared layout,
-         * which is corruption even when every element "decoded" (#287). */
-        if (off != entry_end) goto fail;
+        /* A well-formed entry is consumed EXACTLY — leftover bytes (no read
+         * passes the entry's end) mean the element stream desynced from the
+         * declared layout, which is corruption even when every element
+         * "decoded" (#287). A row of elements that take no bytes was held to
+         * that before it was read. */
+        if (off != entry_end) {
+            vt_row_too_long(i);
+            goto fail;
+        }
     }
 
     beast2_dec_ctx_free(&dctx);

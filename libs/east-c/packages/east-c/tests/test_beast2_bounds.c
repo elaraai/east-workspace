@@ -11,7 +11,10 @@
  * millions of them and is cut short, or claims more than the bound, is
  * refused having built nothing. The checks that say so measure the process's
  * peak resident memory around the read, and run first, so what a read adds
- * to the peak is what it held.
+ * to the peak is what it held. A v4 value table's row of such elements takes
+ * none of its entry, which ends with the row's header or is refused before
+ * an element is built; and a Set or Dict row of them, whose elements are all
+ * one value, is read once however many times its count names it.
  *
  * Depth and type tables: a type table nests no deeper than BEAST2_MAX_DEPTH;
  * whether a type encodes to nothing is answered once per type, however its
@@ -366,6 +369,141 @@ static void test_projected_runs_total(void)
                   "an Array holds more elements than a reader takes",
                   "narrowed runs past the bound");
     check_held_little(before, "narrowed runs past the bound");
+}
+
+/* ------------------------------------------------------------------ */
+/*  v4 value table rows of elements that take no bytes                 */
+/* ------------------------------------------------------------------ */
+
+static const uint8_t MAGIC_V4[] = {0x89, 0x45, 0x61, 0x73, 0x74, 0x0d, 0x0a, 0x04};
+
+/* A v4 blob whose type table is Null, Array<Null>, Set<Null> and Dict<Null,
+ * Null> (entries 0 to 3, the root at `root`), with no strings or stacks, a
+ * value table of the `n` rows `rows` spell (each its kind and what follows,
+ * `lens[i]` bytes), and the value stream `stream`. */
+static ByteBuffer *v4_blob_of_rows(uint8_t root, const uint8_t *const *rows, const size_t *lens,
+                                   size_t n, const uint8_t *stream, size_t stream_len)
+{
+    static const uint8_t types[] = {0x00, 0x0a, 0x00, 0x0c, 0x00, 0x0b, 0x00, 0x00};
+    static const uint8_t no_strings_or_stacks[] = {0x01, 0x00, 0x01, 0x00};
+    ByteBuffer *section = byte_buffer_new(64);
+    put_varint(section, n);
+    for (size_t i = 0; i < n; i++) {
+        put_varint(section, lens[i]);
+        byte_buffer_write_bytes(section, rows[i], lens[i]);
+    }
+    ByteBuffer *b = byte_buffer_new(section->len + 64);
+    byte_buffer_write_bytes(b, MAGIC_V4, sizeof MAGIC_V4);
+    put_varint(b, 2 + sizeof types);
+    byte_buffer_write_u8(b, root);
+    byte_buffer_write_u8(b, 4);
+    byte_buffer_write_bytes(b, types, sizeof types);
+    byte_buffer_write_bytes(b, no_strings_or_stacks, sizeof no_strings_or_stacks);
+    put_varint(b, section->len);
+    byte_buffer_write_bytes(b, section->data, section->len);
+    byte_buffer_write_bytes(b, stream, stream_len);
+    byte_buffer_free(section);
+    return b;
+}
+
+static ByteBuffer *v4_blob_of_one_row(uint8_t root, const uint8_t *row, size_t len,
+                                      const uint8_t *stream, size_t stream_len)
+{
+    return v4_blob_of_rows(root, &row, &len, 1, stream, stream_len);
+}
+
+/* The value stream of a root that names row 0. */
+static const uint8_t NAMES_ROW_0[] = {0x00};
+
+/* A row of Nulls whose entry holds bytes after its header: they cannot be its
+ * elements, which take none, so it is refused before one is built — the
+ * Array's 2^28 - 1 Nulls are never made (peak resident memory), and the
+ * Dict's 266,338,166 pairs, which would hold nothing, are never read. */
+static void test_v4_rows_longer_than_their_elements(void)
+{
+    /* Array<Null>: 2^28 - 1 Nulls, then a byte; the root names it. */
+    static const uint8_t array_row[] = {0x0a, 0x00, 0xff, 0xff, 0xff, 0x7f, 0x00};
+    ByteBuffer *b =
+        v4_blob_of_one_row(1, array_row, sizeof array_row, NAMES_ROW_0, sizeof NAMES_ROW_0);
+    long before = east_peak_rss_kb();
+    clear_error();
+    check_refused(east_beast2_decode_auto(b->data, b->len),
+                  "the value table's row 0 has bytes after its elements",
+                  "an Array of Nulls with bytes after its header");
+    check_held_little(before, "an Array of Nulls with bytes after its header");
+    byte_buffer_free(b);
+
+    /* Dict<Null, Null>: 266,338,166 pairs, then fourteen bytes, under a Null
+     * root — a row that came behind a type table short of its section, here
+     * behind a whole one. */
+    static const uint8_t dict_row[] = {0x0b, 0x00, 0x00, 0xf6, 0xfe, 0xff, 0xfe, 0x00,
+                                       0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                       0x80, 0x39, 0x39, 0x36, 0x32, 0x01};
+    b = v4_blob_of_one_row(0, dict_row, sizeof dict_row, NULL, 0);
+    clear_error();
+    check_refused(east_beast2_decode_auto(b->data, b->len),
+                  "the value table's row 0 has bytes after its elements",
+                  "a Dict of Nulls with bytes after its header");
+    byte_buffer_free(b);
+}
+
+/* Rows of Nulls whose count names them more than once. An Array holds each;
+ * a Set holds its one element once and a Dict its one pair, however many
+ * times the count names it — as TypeScript's reader, adding each, ends up
+ * with — and such a row is read in time that does not grow with its count:
+ * 256 rows each naming their element 2^28 times read at once, where one at
+ * a time they would take far past the suite's timeout. */
+static void test_v4_rows_of_one_value(void)
+{
+    static const uint8_t array_of_three[] = {0x0a, 0x00, 0x03};
+    ByteBuffer *b = v4_blob_of_one_row(1, array_of_three, sizeof array_of_three, NAMES_ROW_0,
+                                       sizeof NAMES_ROW_0);
+    clear_error();
+    EastValue *v = east_beast2_decode_auto(b->data, b->len);
+    CHECK(v && v->kind == EAST_VAL_ARRAY && v->data.array.len == 3,
+          "an Array of three Nulls does not read as three");
+    if (v) east_value_release(v);
+    byte_buffer_free(b);
+
+    static const uint8_t set_of_three[] = {0x0c, 0x00, 0x03};
+    b = v4_blob_of_one_row(2, set_of_three, sizeof set_of_three, NAMES_ROW_0, sizeof NAMES_ROW_0);
+    clear_error();
+    v = east_beast2_decode_auto(b->data, b->len);
+    CHECK(v && v->kind == EAST_VAL_SET && v->data.set.len == 1,
+          "a Set naming its Null three times does not read as one Null");
+    if (v) east_value_release(v);
+    byte_buffer_free(b);
+
+    static const uint8_t dict_of_two[] = {0x0b, 0x00, 0x00, 0x02};
+    b = v4_blob_of_one_row(3, dict_of_two, sizeof dict_of_two, NAMES_ROW_0, sizeof NAMES_ROW_0);
+    clear_error();
+    v = east_beast2_decode_auto(b->data, b->len);
+    CHECK(v && v->kind == EAST_VAL_DICT && v->data.dict.len == 1,
+          "a Dict naming its pair twice does not read as one pair");
+    if (v) east_value_release(v);
+    byte_buffer_free(b);
+
+    /* 256 rows, Sets and Dicts by turns, each naming its one element 2^28
+     * times; the root, a Set, names the first. */
+    enum { ROWS = 256 };
+    static const uint8_t set_row[] = {0x0c, 0x00, RUN_2_28};
+    static const uint8_t dict_row[] = {0x0b, 0x00, 0x00, RUN_2_28};
+    const uint8_t *rows[ROWS];
+    size_t lens[ROWS];
+    for (size_t i = 0; i < ROWS; i++) {
+        rows[i] = i % 2 ? dict_row : set_row;
+        lens[i] = i % 2 ? sizeof dict_row : sizeof set_row;
+    }
+    b = v4_blob_of_rows(2, rows, lens, ROWS, NAMES_ROW_0, sizeof NAMES_ROW_0);
+    clear_error();
+    v = east_beast2_decode_auto(b->data, b->len);
+    char *err = v ? NULL : east_builtin_get_error();
+    CHECK(v && v->kind == EAST_VAL_SET && v->data.set.len == 1,
+          "256 rows naming their Null 2^28 times each do not read: %s",
+          err ? err : "(not one Null)");
+    free(err);
+    if (v) east_value_release(v);
+    byte_buffer_free(b);
 }
 
 /* ------------------------------------------------------------------ */
@@ -905,8 +1043,10 @@ int main(void)
     test_nested_runs_total();
     test_root_runs_total();
     test_projected_runs_total();
+    test_v4_rows_longer_than_their_elements();
     test_intake_empty_rows();
 
+    test_v4_rows_of_one_value();
     test_intake_depth();
     test_shared_structs_answered_once();
     test_wrapper_chain();
