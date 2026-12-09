@@ -6,16 +6,25 @@
  *
  * east_parse_value(text, type) -> EastValue*
  * east_parse_type(text) -> EastType*
+ *
+ * Text is untrusted: every allocation is checked, and one that fails fails
+ * the parse; nesting is held to EAST_TEXT_MAX_DEPTH (nesting.h), so no text
+ * can exhaust the C stack; and a back-reference resolves only to a container
+ * the parse still holds a reference to.
  */
 
+#include "east/checked.h"
 #include "east/serialization.h"
 #include "east/types.h"
 #include "east/values.h"
 #include "east_text.h"
+#include "nesting.h"
 
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,18 +63,23 @@ typedef enum {
 
 typedef struct {
     EastTokenType2 type;
+    /* The token's own text, freed with it; for a TOK_ERROR the message it
+     * carries — a constant, never freed — or NULL for a positional error */
     char *text;
     size_t text_len;
-    int64_t int_val;
-    double float_val;
-    int line;
-    int column;
+    union {
+        int64_t int_val;  /* TOK_INTEGER */
+        double float_val; /* TOK_FLOAT */
+    };
+    size_t line;
+    size_t column;
 } Token2;
 
 typedef struct {
     Token2 *tokens;
     size_t count;
     size_t cap;
+    bool failed; /* out of memory: the text is not read whole */
 } TokenArr2;
 
 typedef struct {
@@ -80,17 +94,25 @@ typedef struct {
 static TokenArr2 ta2_new(void)
 {
     TokenArr2 ta;
-    ta.cap = 64;
-    ta.tokens = calloc(ta.cap, sizeof(Token2));
+    ta.tokens = east_alloc_array(64, sizeof(Token2));
+    ta.cap = ta.tokens ? 64 : 0;
     ta.count = 0;
+    ta.failed = !ta.tokens;
     return ta;
 }
 
+/* Appends a token, which the array owns from here. Out of memory, the token
+ * is freed and the array marked failed, as it is for good. */
 static void ta2_push(TokenArr2 *ta, Token2 tok)
 {
-    if (ta->count >= ta->cap) {
-        ta->cap *= 2;
-        ta->tokens = realloc(ta->tokens, ta->cap * sizeof(Token2));
+    if (ta->count == ta->cap) {
+        void *grown = ta->tokens;
+        if (ta->failed || !east_grow(&grown, &ta->cap, ta->count + 1, sizeof(Token2))) {
+            if (tok.type != TOK_ERROR) free(tok.text);
+            ta->failed = true;
+            return;
+        }
+        ta->tokens = grown;
     }
     ta->tokens[ta->count++] = tok;
 }
@@ -98,9 +120,56 @@ static void ta2_push(TokenArr2 *ta, Token2 tok)
 static void ta2_free(TokenArr2 *ta)
 {
     for (size_t i = 0; i < ta->count; i++) {
-        free(ta->tokens[i].text);
+        if (ta->tokens[i].type != TOK_ERROR) free(ta->tokens[i].text);
     }
     free(ta->tokens);
+}
+
+/* A token's text as it is read: a growing buffer that always has room for a
+ * terminator after what it holds. A buffer that cannot grow marks the
+ * tokenizer failed, and takes nothing more. */
+typedef struct {
+    char *data;
+    size_t len;
+    size_t cap;
+} TBuf;
+
+static void tb_init(TBuf *b, bool *failed)
+{
+    b->data = *failed ? NULL : malloc(64);
+    b->len = 0;
+    b->cap = b->data ? 64 : 0;
+    if (!b->data) *failed = true;
+}
+
+static bool tb_grow(TBuf *b, size_t need, bool *failed)
+{
+    void *grown = b->data;
+    if (*failed || !b->data || !east_grow(&grown, &b->cap, need, 1)) {
+        *failed = true;
+        return false;
+    }
+    b->data = grown;
+    return true;
+}
+
+static inline void tb_put(TBuf *b, char c, bool *failed)
+{
+    if (b->len + 1 >= b->cap && !tb_grow(b, b->len + 2, failed)) return;
+    b->data[b->len++] = c;
+}
+
+/* The text read, terminated, for a token to own; NULL — the buffer freed —
+ * when the tokenizer has failed. */
+static char *tb_take(TBuf *b, bool failed)
+{
+    if (failed || !b->data) {
+        free(b->data);
+        b->data = NULL;
+        return NULL;
+    }
+    b->data[b->len] = '\0';
+    return b->data;
 }
 
 /* Scans the quoted identifier whose opening backtick is at text[*pos], keeping
@@ -109,8 +178,9 @@ static void ta2_free(TokenArr2 *ta)
  * token of `kind` at (start_line, start_col), holding the identifier; an
  * escape the grammar has no meaning for, or a missing closing backtick, is a
  * TOK_ERROR saying which, where it was found. */
-static Token2 scan_quoted_identifier(const char *text, size_t len, size_t *pos, int *line, int *col,
-                                     int start_line, int start_col, EastTokenType2 kind)
+static Token2 scan_quoted_identifier(const char *text, size_t len, size_t *pos, size_t *line,
+                                     size_t *col, size_t start_line, size_t start_col,
+                                     EastTokenType2 kind, bool *failed)
 {
 #define QADV()                                                                                     \
     do {                                                                                           \
@@ -124,8 +194,8 @@ static Token2 scan_quoted_identifier(const char *text, size_t len, size_t *pos, 
     } while (0)
 
     Token2 t = {0};
-    size_t bcap = 64, blen = 0;
-    char *buf = malloc(bcap);
+    TBuf buf;
+    tb_init(&buf, failed);
     const char *refusal = NULL;
     QADV(); /* the opening backtick */
     for (;;) {
@@ -150,28 +220,22 @@ static Token2 scan_quoted_identifier(const char *text, size_t len, size_t *pos, 
                 break;
             }
         }
-        if (blen + 1 >= bcap) {
-            bcap *= 2;
-            buf = realloc(buf, bcap);
-        }
-        buf[blen++] = c;
+        tb_put(&buf, c, failed);
         QADV();
     }
 #undef QADV
 
     if (refusal) {
-        free(buf);
+        free(buf.data);
         t.type = TOK_ERROR;
-        t.text = strdup(refusal);
-        t.text_len = strlen(refusal);
+        t.text = (char *)refusal;
         t.line = *line;
         t.column = *col;
         return t;
     }
-    buf[blen] = '\0';
     t.type = kind;
-    t.text = buf;
-    t.text_len = blen;
+    t.text_len = buf.len;
+    t.text = tb_take(&buf, *failed);
     t.line = start_line;
     t.column = start_col;
     return t;
@@ -213,7 +277,7 @@ static size_t scan_reference_path(const char *text, size_t len, size_t pos)
             }
         } else if (c == '[') {
             pos++;
-            int depth = 1;
+            size_t depth = 1;
             while (pos < len && depth > 0) {
                 char k = text[pos];
                 if (k == '"' || k == '`') {
@@ -230,16 +294,47 @@ static size_t scan_reference_path(const char *text, size_t len, size_t pos)
             break;
         }
     }
-    return pos;
+    return pos > len ? len : pos;
+}
+
+/* The length of the DateTime at the start of `s` (`n` bytes) as TypeScript's
+ * parser matches one, /^-?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?/,
+ * or 0 when it holds none. */
+static size_t datetime_match(const char *s, size_t n)
+{
+    static const char shape[] = "dddd-dd-ddTdd:dd:dd";
+    size_t i = 0;
+    if (i < n && s[i] == '-') i++;
+    for (size_t k = 0; shape[k]; k++, i++) {
+        if (i >= n) return 0;
+        if (shape[k] == 'd' ? !isdigit((unsigned char)s[i]) : s[i] != shape[k]) return 0;
+    }
+    if (i + 1 < n && s[i] == '.' && isdigit((unsigned char)s[i + 1])) {
+        i++;
+        for (size_t k = 0; k < 3 && i < n && isdigit((unsigned char)s[i]); k++)
+            i++;
+    }
+    return i;
+}
+
+/* A token with no text */
+static void push_simple(TokenArr2 *ta, EastTokenType2 type, size_t line, size_t column)
+{
+    Token2 t = {0};
+    t.type = type;
+    t.line = line;
+    t.column = column;
+    ta2_push(ta, t);
 }
 
 /* Simplified re-implementation of tokenizer for parser self-containment.
- * Reads `len` bytes, a NUL among them standing for itself in a string. */
+ * Reads `len` bytes, a NUL among them standing for itself in a string. Out of
+ * memory, it stops, the array marked failed. */
 static TokenArr2 tokenize2(const char *text, size_t len)
 {
     TokenArr2 result = ta2_new();
     size_t pos = 0;
-    int line = 1, col = 1;
+    size_t line = 1, col = 1;
 
 #define ADV2()                                                                                     \
     do {                                                                                           \
@@ -257,7 +352,7 @@ static TokenArr2 tokenize2(const char *text, size_t len)
 #define CUR2() (pos < len ? text[pos] : '\0')
 #define PEEK2(off) ((pos + (off)) < len ? text[pos + (off)] : '\0')
 
-    while (1) {
+    while (!result.failed) {
         /* Skip whitespace and comments */
         while (pos < len) {
             char c = text[pos];
@@ -274,94 +369,46 @@ static TokenArr2 tokenize2(const char *text, size_t len)
         }
 
         if (pos >= len) {
-            Token2 eof = {0};
-            eof.type = TOK_EOF_TOK;
-            eof.line = line;
-            eof.column = col;
-            ta2_push(&result, eof);
+            push_simple(&result, TOK_EOF_TOK, line, col);
             break;
         }
 
         char c = CUR2();
-        int sl = line, sc = col;
+        size_t sl = line, sc = col;
 
         if (c == '[') {
             ADV2();
-            Token2 t = {0};
-            t.type = TOK_LBRACKET;
-            t.line = sl;
-            t.column = sc;
-            ta2_push(&result, t);
+            push_simple(&result, TOK_LBRACKET, sl, sc);
         } else if (c == ']') {
             ADV2();
-            Token2 t = {0};
-            t.type = TOK_RBRACKET;
-            t.line = sl;
-            t.column = sc;
-            ta2_push(&result, t);
+            push_simple(&result, TOK_RBRACKET, sl, sc);
         } else if (c == '{') {
             ADV2();
-            Token2 t = {0};
-            t.type = TOK_LBRACE;
-            t.line = sl;
-            t.column = sc;
-            ta2_push(&result, t);
+            push_simple(&result, TOK_LBRACE, sl, sc);
         } else if (c == '}') {
             ADV2();
-            Token2 t = {0};
-            t.type = TOK_RBRACE;
-            t.line = sl;
-            t.column = sc;
-            ta2_push(&result, t);
+            push_simple(&result, TOK_RBRACE, sl, sc);
         } else if (c == '(') {
             ADV2();
-            Token2 t = {0};
-            t.type = TOK_LPAREN;
-            t.line = sl;
-            t.column = sc;
-            ta2_push(&result, t);
+            push_simple(&result, TOK_LPAREN, sl, sc);
         } else if (c == ')') {
             ADV2();
-            Token2 t = {0};
-            t.type = TOK_RPAREN;
-            t.line = sl;
-            t.column = sc;
-            ta2_push(&result, t);
+            push_simple(&result, TOK_RPAREN, sl, sc);
         } else if (c == ',') {
             ADV2();
-            Token2 t = {0};
-            t.type = TOK_COMMA;
-            t.line = sl;
-            t.column = sc;
-            ta2_push(&result, t);
+            push_simple(&result, TOK_COMMA, sl, sc);
         } else if (c == ':') {
             ADV2();
-            Token2 t = {0};
-            t.type = TOK_COLON;
-            t.line = sl;
-            t.column = sc;
-            ta2_push(&result, t);
+            push_simple(&result, TOK_COLON, sl, sc);
         } else if (c == '=') {
             ADV2();
-            Token2 t = {0};
-            t.type = TOK_EQUALS;
-            t.line = sl;
-            t.column = sc;
-            ta2_push(&result, t);
+            push_simple(&result, TOK_EQUALS, sl, sc);
         } else if (c == '&') {
             ADV2();
-            Token2 t = {0};
-            t.type = TOK_AMPERSAND;
-            t.line = sl;
-            t.column = sc;
-            ta2_push(&result, t);
+            push_simple(&result, TOK_AMPERSAND, sl, sc);
         } else if (c == '|') {
             ADV2();
-            Token2 t = {0};
-            t.type = TOK_PIPE;
-            t.line = sl;
-            t.column = sc;
-            ta2_push(&result, t);
+            push_simple(&result, TOK_PIPE, sl, sc);
         }
 
         /* Variant tag .Identifier */
@@ -369,120 +416,96 @@ static TokenArr2 tokenize2(const char *text, size_t len)
             ADV2();
             char next = CUR2();
             if (isalpha((unsigned char)next) || next == '_') {
-                size_t bcap = 64, blen = 0;
-                char *buf = malloc(bcap);
-                while (pos < len) {
-                    char cc = CUR2();
-                    if (isalnum((unsigned char)cc) || cc == '_') {
-                        buf[blen++] = cc;
-                        ADV2();
-                    } else
-                        break;
-                    if (blen >= bcap - 1) {
-                        bcap *= 2;
-                        buf = realloc(buf, bcap);
-                    }
+                TBuf buf;
+                tb_init(&buf, &result.failed);
+                while (pos < len && (isalnum((unsigned char)CUR2()) || CUR2() == '_')) {
+                    tb_put(&buf, CUR2(), &result.failed);
+                    ADV2();
                 }
-                buf[blen] = '\0';
                 Token2 t = {0};
                 t.type = TOK_VARIANT_TAG;
-                t.text = buf;
-                t.text_len = blen;
+                t.text_len = buf.len;
+                t.text = tb_take(&buf, result.failed);
                 t.line = sl;
                 t.column = sc;
-                ta2_push(&result, t);
+                if (t.text) ta2_push(&result, t);
             } else if (next == '`') {
                 /* A case name that is no plain identifier, quoted as one */
-                ta2_push(&result, scan_quoted_identifier(text, len, &pos, &line, &col, sl, sc,
-                                                         TOK_VARIANT_TAG));
+                Token2 t = scan_quoted_identifier(text, len, &pos, &line, &col, sl, sc,
+                                                  TOK_VARIANT_TAG, &result.failed);
+                if (!result.failed) ta2_push(&result, t);
             } else {
-                Token2 t = {0};
-                t.type = TOK_DOT;
-                t.line = sl;
-                t.column = sc;
-                ta2_push(&result, t);
+                push_simple(&result, TOK_DOT, sl, sc);
             }
         }
 
         /* String: double-quoted, as the grammar has it - a `'` is no quote,
          * and is refused below as any character the grammar has no use for */
         else if (c == '"') {
-            char quote = c;
             ADV2();
-            size_t bcap = 64, blen = 0;
-            char *buf = malloc(bcap);
-            bool str_error = false;
-            int err_line = 0, err_col = 0;
-            char *err_msg = NULL;
+            TBuf buf;
+            tb_init(&buf, &result.failed);
+            /* The first error is the string's, as TypeScript stops at it; the
+             * scan goes on to the closing quote, taking nothing more */
+            const char *err_msg = NULL;
+            size_t err_line = 0, err_col = 0;
             bool terminated = false;
-            while (pos < len) {
+            while (pos < len && !result.failed) {
                 char cc = CUR2();
-                if (cc == quote) {
+                if (cc == '"') {
                     ADV2();
                     terminated = true;
                     break;
                 }
                 if (cc == '\\') {
-                    int esc_line = line, esc_col = col;
+                    size_t esc_line = line, esc_col = col;
                     ADV2();
                     if (pos >= len) {
                         /* Unterminated at end */
-                        str_error = true;
-                        err_line = line;
-                        err_col = col;
-                        err_msg = strdup("unterminated string (missing closing quote)");
+                        if (!err_msg) {
+                            err_msg = "unterminated string (missing closing quote)";
+                            err_line = line;
+                            err_col = col;
+                        }
                         break;
                     }
                     char esc = CUR2();
                     ADV2();
-                    if (esc == '\\')
-                        buf[blen++] = '\\';
-                    else if (esc == quote)
-                        buf[blen++] = quote;
-                    else {
-                        /* An escape the grammar has no meaning for: the
-                         * first one is the string's error */
-                        if (!str_error) {
-                            str_error = true;
-                            err_line = esc_line;
-                            err_col = esc_col + 1;
-                            err_msg = strdup("unexpected escape sequence in string");
-                        }
-                        buf[blen++] = esc;
+                    if (esc == '\\' || esc == '"') {
+                        if (!err_msg) tb_put(&buf, esc, &result.failed);
+                    } else if (!err_msg) {
+                        /* An escape the grammar has no meaning for */
+                        err_msg = "unexpected escape sequence in string";
+                        err_line = esc_line;
+                        err_col = esc_col + 1;
                     }
                 } else {
-                    buf[blen++] = cc;
+                    if (!err_msg) tb_put(&buf, cc, &result.failed);
                     ADV2();
                 }
-                if (blen >= bcap - 1) {
-                    bcap *= 2;
-                    buf = realloc(buf, bcap);
-                }
             }
-            if (!terminated && !str_error) {
-                str_error = true;
+            if (!terminated && !err_msg) {
+                err_msg = "unterminated string (missing closing quote)";
                 err_line = line;
                 err_col = col;
-                err_msg = strdup("unterminated string (missing closing quote)");
             }
-            buf[blen] = '\0';
-            if (str_error) {
+            if (err_msg) {
                 /* The string is refused where its error was found */
-                free(buf);
+                free(buf.data);
                 Token2 te = {0};
                 te.type = TOK_ERROR;
-                te.text = err_msg;
+                te.text = (char *)err_msg;
                 te.line = err_line;
                 te.column = err_col;
                 ta2_push(&result, te);
             } else {
                 Token2 t = {0};
                 t.type = TOK_STRING;
-                t.text = buf;
-                t.text_len = blen;
+                t.text_len = buf.len;
+                t.text = tb_take(&buf, result.failed);
                 t.line = sl;
                 t.column = sc;
-                ta2_push(&result, t);
+                if (t.text) ta2_push(&result, t);
             }
         }
 
@@ -490,24 +513,19 @@ static TokenArr2 tokenize2(const char *text, size_t len)
         else if (c == '0' && PEEK2(1) == 'x') {
             ADV2();
             ADV2();
-            size_t bcap = 64, blen = 0;
-            char *buf = malloc(bcap);
+            TBuf buf;
+            tb_init(&buf, &result.failed);
             while (pos < len && isxdigit((unsigned char)CUR2())) {
-                buf[blen++] = CUR2();
+                tb_put(&buf, CUR2(), &result.failed);
                 ADV2();
-                if (blen >= bcap - 1) {
-                    bcap *= 2;
-                    buf = realloc(buf, bcap);
-                }
             }
-            buf[blen] = '\0';
             Token2 t = {0};
             t.type = TOK_HEX;
-            t.text = buf;
-            t.text_len = blen;
+            t.text_len = buf.len;
+            t.text = tb_take(&buf, result.failed);
             t.line = sl;
             t.column = sc;
-            ta2_push(&result, t);
+            if (t.text) ta2_push(&result, t);
         }
 
         /* Number or datetime. A leading '+' is a number start only when a
@@ -523,7 +541,12 @@ static TokenArr2 tokenize2(const char *text, size_t len)
                 Token2 t = {0};
                 t.type = TOK_FLOAT;
                 t.float_val = -INFINITY;
-                t.text = strdup("-Infinity");
+                t.text = malloc(10);
+                if (!t.text) {
+                    result.failed = true;
+                    break;
+                }
+                memcpy(t.text, "-Infinity", 10);
                 t.text_len = 9;
                 t.line = sl;
                 t.column = sc;
@@ -535,8 +558,8 @@ static TokenArr2 tokenize2(const char *text, size_t len)
                  * the one after a Dict key does, so "{-5:1}" and
                  * "{2024-01-01T00:00:00.000:1}" read back key and ':' apart,
                  * as the TS reference reads them. */
-                size_t bcap = 64, blen = 0;
-                char *buf = malloc(bcap);
+                TBuf buf;
+                tb_init(&buf, &result.failed);
                 bool has_t = false, has_offset = false;
                 int colons = 0;
                 while (pos < len) {
@@ -544,7 +567,7 @@ static TokenArr2 tokenize2(const char *text, size_t len)
                     if (cc == ':') {
                         if (has_t && colons < (has_offset ? 3 : 2)) {
                             colons++;
-                            buf[blen++] = cc;
+                            tb_put(&buf, cc, &result.failed);
                             ADV2();
                         } else
                             break;
@@ -554,47 +577,48 @@ static TokenArr2 tokenize2(const char *text, size_t len)
                             has_t = true;
                         else if (has_t && (cc == '+' || cc == '-'))
                             has_offset = true;
-                        buf[blen++] = cc;
+                        tb_put(&buf, cc, &result.failed);
                         ADV2();
                     } else
                         break;
-                    if (blen >= bcap - 1) {
-                        bcap *= 2;
-                        buf = realloc(buf, bcap);
-                    }
                 }
-                buf[blen] = '\0';
+                if (result.failed) {
+                    free(buf.data);
+                    break;
+                }
                 Token2 t = {0};
                 t.line = sl;
                 t.column = sc;
 
                 /* Check for backreference: a count of levels, digits alone,
                  * immediately followed by # */
-                bool levels = blen > 0;
-                for (size_t k = 0; k < blen && levels; k++)
-                    levels = isdigit((unsigned char)buf[k]);
+                bool levels = buf.len > 0;
+                for (size_t k = 0; k < buf.len && levels; k++)
+                    levels = isdigit((unsigned char)buf.data[k]);
                 if (pos < len && text[pos] == '#' && levels) {
                     /* The # and the path after it, which ends where
                      * scan_reference_path says */
                     size_t end = scan_reference_path(text, len, pos + 1);
-                    if (blen + (end - pos) + 1 > bcap) {
-                        bcap = blen + (end - pos) + 1;
-                        buf = realloc(buf, bcap);
-                    }
                     while (pos < end) {
-                        buf[blen++] = CUR2();
+                        tb_put(&buf, CUR2(), &result.failed);
                         ADV2();
                     }
-                    buf[blen] = '\0';
                     t.type = TOK_BACKREF;
-                    t.text = buf;
-                    t.text_len = blen;
-                    ta2_push(&result, t);
+                    t.text_len = buf.len;
+                    t.text = tb_take(&buf, result.failed);
+                    if (t.text) ta2_push(&result, t);
                 } else if (has_t) {
+                    /* A DateTime is what TypeScript's pattern matches; what
+                     * the scan took past it is input after the value, a
+                     * positional error where it starts */
+                    size_t k = datetime_match(buf.data, buf.len);
+                    bool junk = k > 0 && k < buf.len;
+                    if (junk) buf.len = k;
                     t.type = TOK_DATETIME_LIT;
-                    t.text = buf;
-                    t.text_len = blen;
+                    t.text_len = buf.len;
+                    t.text = tb_take(&buf, false);
                     ta2_push(&result, t);
+                    if (junk) push_simple(&result, TOK_ERROR, sl, sc + k);
                 } else {
                     /* Strict number validation (#392). The fused scan above
                      * folds sign/exponent/datetime chars into one buffer, and
@@ -606,28 +630,30 @@ static TokenArr2 tokenize2(const char *text, size_t len)
                      * any remainder, so the typed parser / trailing-input
                      * check rejects it exactly like the TS reference parser.
                      */
+                    const char *b = buf.data;
+                    size_t blen = buf.len;
                     size_t k = 0;
                     bool is_float = false, num_digits = false, exp_error = false;
                     size_t exp_err_at = 0;
-                    if (k < blen && (buf[k] == '-' || buf[k] == '+')) k++;
-                    while (k < blen && isdigit((unsigned char)buf[k])) {
+                    if (k < blen && (b[k] == '-' || b[k] == '+')) k++;
+                    while (k < blen && isdigit((unsigned char)b[k])) {
                         num_digits = true;
                         k++;
                     }
                     if (num_digits) {
-                        if (k < blen && buf[k] == '.') {
+                        if (k < blen && b[k] == '.') {
                             is_float = true;
                             k++;
-                            while (k < blen && isdigit((unsigned char)buf[k]))
+                            while (k < blen && isdigit((unsigned char)b[k]))
                                 k++;
                         }
-                        if (k < blen && (buf[k] == 'e' || buf[k] == 'E')) {
+                        if (k < blen && (b[k] == 'e' || b[k] == 'E')) {
                             size_t j = k + 1;
-                            if (j < blen && (buf[j] == '+' || buf[j] == '-')) j++;
-                            if (j < blen && isdigit((unsigned char)buf[j])) {
+                            if (j < blen && (b[j] == '+' || b[j] == '-')) j++;
+                            if (j < blen && isdigit((unsigned char)b[j])) {
                                 is_float = true;
                                 k = j;
-                                while (k < blen && isdigit((unsigned char)buf[k]))
+                                while (k < blen && isdigit((unsigned char)b[k]))
                                     k++;
                             } else {
                                 /* Committed exponent with no digits: a
@@ -642,51 +668,33 @@ static TokenArr2 tokenize2(const char *text, size_t len)
                     if (!num_digits || exp_error) {
                         t.type = TOK_ERROR;
                         if (exp_error) {
-                            t.text = strdup("expected digits in float exponent");
-                            t.text_len = strlen(t.text);
-                            t.column = sc + (int)exp_err_at;
+                            t.text = (char *)"expected digits in float exponent";
+                            t.column = sc + exp_err_at;
                         }
                         /* !num_digits (e.g. a bare '-'): positional error at
                          * the token start; the typed parser formats it as
                          * "expected <type>, got '-'". */
-                        ta2_push(&result, t);
-                        free(buf);
-                    } else if (k < blen) {
-                        /* Valid number followed by junk the fused scan
-                         * swallowed: the value token takes the strict prefix,
-                         * the remainder becomes a positional error token so
-                         * "unexpected input after parsed value" points at it. */
-                        char *pfx = malloc(k + 1);
-                        memcpy(pfx, buf, k);
-                        pfx[k] = '\0';
-                        free(buf);
-                        if (is_float) {
-                            t.type = TOK_FLOAT;
-                            t.float_val = strtod(pfx, NULL);
-                        } else {
-                            t.type = TOK_INTEGER;
-                            t.int_val = strtoll(pfx, NULL, 10);
-                        }
-                        t.text = pfx;
-                        t.text_len = k;
-                        ta2_push(&result, t);
-                        Token2 te = {0};
-                        te.type = TOK_ERROR;
-                        te.line = sl;
-                        te.column = sc + (int)k;
-                        ta2_push(&result, te);
-                    } else if (is_float) {
-                        t.type = TOK_FLOAT;
-                        t.float_val = strtod(buf, NULL);
-                        t.text = buf;
-                        t.text_len = blen;
+                        free(buf.data);
                         ta2_push(&result, t);
                     } else {
-                        t.type = TOK_INTEGER;
-                        t.int_val = strtoll(buf, NULL, 10);
-                        t.text = buf;
-                        t.text_len = blen;
+                        /* A valid number followed by junk the fused scan
+                         * swallowed: the value token takes the strict
+                         * prefix, the remainder becomes a positional error
+                         * token so "unexpected input after parsed value"
+                         * points at it. */
+                        bool junk = k < blen;
+                        buf.len = k;
+                        t.text = tb_take(&buf, false);
+                        t.text_len = k;
+                        if (is_float) {
+                            t.type = TOK_FLOAT;
+                            t.float_val = strtod(t.text, NULL);
+                        } else {
+                            t.type = TOK_INTEGER;
+                            t.int_val = strtoll(t.text, NULL, 10);
+                        }
                         ta2_push(&result, t);
+                        if (junk) push_simple(&result, TOK_ERROR, sl, sc + k);
                     }
                 }
             }
@@ -695,36 +703,33 @@ static TokenArr2 tokenize2(const char *text, size_t len)
         /* Identifier/keyword */
         else if (isalpha((unsigned char)c) || c == '_' || c == '`') {
             if (c == '`') {
-                ta2_push(&result, scan_quoted_identifier(text, len, &pos, &line, &col, sl, sc,
-                                                         TOK_IDENTIFIER));
+                Token2 t = scan_quoted_identifier(text, len, &pos, &line, &col, sl, sc,
+                                                  TOK_IDENTIFIER, &result.failed);
+                if (!result.failed) ta2_push(&result, t);
             } else {
-                size_t bcap = 64, blen = 0;
-                char *buf = malloc(bcap);
+                TBuf buf;
+                tb_init(&buf, &result.failed);
                 while (pos < len && (isalnum((unsigned char)CUR2()) || CUR2() == '_')) {
-                    buf[blen++] = CUR2();
+                    tb_put(&buf, CUR2(), &result.failed);
                     ADV2();
-                    if (blen >= bcap - 1) {
-                        bcap *= 2;
-                        buf = realloc(buf, bcap);
-                    }
                 }
-                buf[blen] = '\0';
                 Token2 t = {0};
-                t.text = buf;
-                t.text_len = blen;
+                t.text_len = buf.len;
+                t.text = tb_take(&buf, result.failed);
                 t.line = sl;
                 t.column = sc;
+                if (!t.text) break;
 
-                if (strcmp(buf, "null") == 0)
+                if (strcmp(t.text, "null") == 0)
                     t.type = TOK_NULL_TOK;
-                else if (strcmp(buf, "true") == 0)
+                else if (strcmp(t.text, "true") == 0)
                     t.type = TOK_TRUE;
-                else if (strcmp(buf, "false") == 0)
+                else if (strcmp(t.text, "false") == 0)
                     t.type = TOK_FALSE;
-                else if (strcmp(buf, "NaN") == 0) {
+                else if (strcmp(t.text, "NaN") == 0) {
                     t.type = TOK_FLOAT;
                     t.float_val = NAN;
-                } else if (strcmp(buf, "Infinity") == 0) {
+                } else if (strcmp(t.text, "Infinity") == 0) {
                     t.type = TOK_FLOAT;
                     t.float_val = INFINITY;
                 } else
@@ -738,11 +743,7 @@ static TokenArr2 tokenize2(const char *text, size_t len)
              * parser reports it as "expected <type>, got '<c>'" (pe_got_token
              * reads the char at this position), and the trailing-input check
              * rejects it after a parsed value. */
-            Token2 te = {0};
-            te.type = TOK_ERROR;
-            te.line = sl;
-            te.column = sc;
-            ta2_push(&result, te);
+            push_simple(&result, TOK_ERROR, sl, sc);
             ADV2();
         }
     }
@@ -758,6 +759,8 @@ static TokenArr2 tokenize2(const char *text, size_t len)
 /*  Stream helpers                                                     */
 /* ================================================================== */
 
+/* The tokens of `len` bytes of text. The stream is read only when the
+ * tokenizer did not fail, when it ends in its EOF token. */
 static TokStream2 ts2_new(const char *text, size_t len)
 {
     TokStream2 ts;
@@ -777,6 +780,13 @@ static Token2 *ts2_cur(TokStream2 *ts)
     return &ts->ta.tokens[ts->pos];
 }
 
+/* The token after the current one: the last, EOF, when there is none */
+static Token2 *ts2_peek(TokStream2 *ts)
+{
+    if (ts->pos + 1 >= ts->ta.count) return &ts->ta.tokens[ts->ta.count - 1];
+    return &ts->ta.tokens[ts->pos + 1];
+}
+
 static Token2 *ts2_adv(TokStream2 *ts)
 {
     Token2 *t = ts2_cur(ts);
@@ -793,200 +803,125 @@ static bool ts2_match(TokStream2 *ts, EastTokenType2 type)
     return false;
 }
 
+/* Whether a token's text is `name`, all of it: a quoted identifier's may hold
+ * a NUL, and one that does names nothing a C string does. */
+static bool token_is(const Token2 *tok, const char *name)
+{
+    size_t n = strlen(name);
+    return tok->text && tok->text_len == n && memcmp(tok->text, name, n) == 0;
+}
+
 /* ================================================================== */
 /*  Parse context for alias / backreference tracking                   */
 /* ================================================================== */
 
 typedef struct {
-    EastValue *value;
-    EastType *type; /* the type it was read as (the parse's own, borrowed) */
-    EastPathComponent *path;
-    size_t path_len;
-    size_t path_cap;
+    EastValue *value;   /* a reference held, so it outlives whatever drops it */
+    EastType *type;     /* the type it was read as (the parse's own, borrowed) */
+    EastPathNode *path; /* where it stands: a reference held; NULL the root */
 } ParseRefEntry;
 
 typedef struct {
     ParseRefEntry *refs;
     size_t ref_count;
     size_t ref_cap;
-    EastPathComponent *path;
-    size_t path_depth;
-    size_t path_cap;
+    EastPathNode *top; /* the current path's last step; NULL at the root */
 } ParseContext;
 
-/* Push a component, which the context owns from here and frees on its pop */
-static void pctx_push_path(ParseContext *ctx, EastPathComponent component)
+/* Steps the current path down to `node`, made one step below it; false for
+ * a node there was no memory for. */
+static bool pctx_push(ParseContext *ctx, EastPathNode *node)
 {
-    if (!ctx) {
-        free(component.text);
-        return;
-    }
-    if (ctx->path_depth >= ctx->path_cap) {
-        size_t new_cap = ctx->path_cap ? ctx->path_cap * 2 : 8;
-        ctx->path = realloc(ctx->path, new_cap * sizeof(EastPathComponent));
-        ctx->path_cap = new_cap;
-    }
-    ctx->path[ctx->path_depth++] = component;
+    if (!node) return false;
+    ctx->top = node;
+    return true;
 }
 
-static void pctx_pop_path(ParseContext *ctx)
+static void pctx_pop(ParseContext *ctx)
 {
-    if (ctx && ctx->path_depth > 0) {
-        free(ctx->path[--ctx->path_depth].text);
-    }
+    EastPathNode *node = ctx->top;
+    ctx->top = node->parent;
+    east_path_release(node);
 }
 
-/* Register a container read as `type` at the current path */
-static void pctx_register(ParseContext *ctx, EastValue *val, EastType *type)
+/* Registers a container read as `type` at the current path, holding a
+ * reference to it: a container a later Dict key replaces, and anything
+ * registered inside it, is still there for a back-reference to name, as it is
+ * in TypeScript's map of paths. False when out of memory. */
+static bool pctx_register(ParseContext *ctx, EastValue *val, EastType *type)
 {
-    if (!ctx) return;
-    if (ctx->ref_count >= ctx->ref_cap) {
-        size_t new_cap = ctx->ref_cap ? ctx->ref_cap * 2 : 8;
-        ctx->refs = realloc(ctx->refs, new_cap * sizeof(ParseRefEntry));
-        ctx->ref_cap = new_cap;
+    if (ctx->ref_count == ctx->ref_cap) {
+        void *grown = ctx->refs;
+        if (!east_grow(&grown, &ctx->ref_cap, ctx->ref_count + 1, sizeof(ParseRefEntry)))
+            return false;
+        ctx->refs = grown;
     }
     ParseRefEntry *e = &ctx->refs[ctx->ref_count++];
     e->value = val;
+    east_value_retain(val);
     e->type = type;
-    e->path_len = ctx->path_depth;
-    e->path_cap = ctx->path_depth ? ctx->path_depth : 0;
-    e->path = e->path_cap ? malloc(e->path_cap * sizeof(EastPathComponent)) : NULL;
-    for (size_t i = 0; i < ctx->path_depth; i++) {
-        e->path[i] = east_text_component(ctx->path[i].text, ctx->path[i].len);
-    }
+    e->path = ctx->top;
+    east_path_retain(ctx->top);
+    return true;
 }
 
 static void pctx_free(ParseContext *ctx)
 {
-    if (!ctx) return;
     for (size_t i = 0; i < ctx->ref_count; i++) {
-        for (size_t j = 0; j < ctx->refs[i].path_len; j++) {
-            free(ctx->refs[i].path[j].text);
-        }
-        free(ctx->refs[i].path);
+        east_path_release(ctx->refs[i].path);
+        east_value_release(ctx->refs[i].value);
     }
     free(ctx->refs);
-    for (size_t i = 0; i < ctx->path_depth; i++) {
-        free(ctx->path[i].text);
-    }
-    free(ctx->path);
+    while (ctx->top)
+        pctx_pop(ctx);
 }
 
-typedef struct ParseErr ParseErr;
-static void pe_set(ParseErr *e, char *msg, int line, int col);
-
-/* Resolve a backreference token like "1#.a" or "2#[0]": the container
- * registered at the current path up its count of levels, then down its
- * components as written. Those are matched against each container's own laid
- * end to end, never split apart, so a quoted name or a key's text holding a
- * `.` or a `]` names what it named. The container is one of `type`, the one
- * the text expects where the reference stands, as east_type_equal has it:
- * one of another type would be read as a value of the wrong type. A reference
- * to no container, or to one of another type, is refused, with the TypeScript
- * parser's message. */
-static EastValue *pctx_resolve_backref(TokStream2 *ts, ParseContext *ctx, ParseErr *err,
-                                       EastType *type)
+/* Whether the path ending at `node` is the path ending at `anchor` and then
+ * the steps `rest` spells: its steps below `anchor`'s depth, laid end to end,
+ * are `rest`, never split apart — so a quoted name or a key's text holding a
+ * `.` or a `]` names what it named — and its steps above are `anchor`'s,
+ * component for component. */
+static bool path_names(const EastPathNode *node, const EastPathNode *anchor, const char *rest,
+                       size_t rest_len)
 {
-    Token2 *tok = ts2_cur(ts);
-    if (!tok || tok->type != TOK_BACKREF || !ctx || !tok->text) return NULL;
-    ts2_adv(ts);
-
-    const char *ref_str = tok->text;
-    const char *hash = memchr(ref_str, '#', tok->text_len);
-    if (!hash) return NULL;
-    int ref_len = (int)tok->text_len;
-
-    /* The count of levels, read no further than the current depth */
-    size_t up_levels = 0;
-    for (const char *p = ref_str; p < hash; p++) {
-        up_levels = up_levels * 10 + (size_t)(*p - '0');
-        if (up_levels > ctx->path_depth) {
-            if (err) {
-                size_t mlen = 120 + 2 * tok->text_len;
-                char *msg = malloc(mlen);
-                snprintf(msg, mlen,
-                         "invalid reference %.*s: Invalid relative reference: going up %.*s "
-                         "levels from depth %zu",
-                         ref_len, ref_str, (int)(hash - ref_str), ref_str, ctx->path_depth);
-                pe_set(err, msg, tok->line, tok->column);
-            }
-            return NULL;
-        }
+    size_t base = anchor ? anchor->depth : 0;
+    size_t at = rest_len; /* matched from the end back */
+    while (node && node->depth > base) {
+        if (node->len > at || memcmp(rest + at - node->len, node->text, node->len) != 0)
+            return false;
+        at -= node->len;
+        node = node->parent;
     }
-    size_t base = ctx->path_depth - up_levels;
-    const char *rest = hash + 1;
-    size_t rest_len = tok->text_len - (size_t)(rest - ref_str);
-
-    for (size_t i = 0; i < ctx->ref_count; i++) {
-        ParseRefEntry *e = &ctx->refs[i];
-        if (e->path_len < base) continue;
-
-        bool match = true;
-        for (size_t j = 0; j < base && match; j++) {
-            match = east_text_component_equal(&e->path[j], &ctx->path[j]);
-        }
-        size_t at = 0;
-        for (size_t j = base; j < e->path_len && match; j++) {
-            const EastPathComponent *c = &e->path[j];
-            match =
-                c->len <= rest_len - at && (c->len == 0 || memcmp(rest + at, c->text, c->len) == 0);
-            at += c->len;
-        }
-
-        if (match && at == rest_len) {
-            if (!east_type_equal(e->type, type)) {
-                if (err) {
-                    size_t mlen = 60 + tok->text_len;
-                    char *msg = malloc(mlen);
-                    snprintf(msg, mlen, "invalid reference %.*s: it names a value of another type",
-                             ref_len, ref_str);
-                    pe_set(err, msg, tok->line, tok->column);
-                }
-                return NULL;
-            }
-            east_value_retain(e->value);
-            return e->value;
-        }
+    if (at != 0 || (node ? node->depth : 0) != base) return false;
+    /* A step both share holds everything above it */
+    while (node != anchor) {
+        if (!east_path_component_equal(node, anchor)) return false;
+        node = node->parent;
+        anchor = anchor->parent;
     }
-
-    if (err) {
-        size_t mlen = 40 + tok->text_len;
-        char *msg = malloc(mlen);
-        snprintf(msg, mlen, "undefined reference %.*s", ref_len, ref_str);
-        pe_set(err, msg, tok->line, tok->column);
-    }
-    return NULL;
+    return true;
 }
 
 /* ================================================================== */
-/*  Public API: east_parse_value                                       */
+/*  Errors                                                             */
 /* ================================================================== */
 
-/* The plain entry is the one parser, refusing what it refuses - an escape the
- * grammar has no meaning for, a field missing or out of order, trailing input
- * - and answering NULL without saying why: east_parse_value_len, below, says
- * why. */
-EastValue *east_parse_value(const char *text, EastType *type)
-{
-    if (!text) return NULL;
-    return east_parse_value_len(text, strlen(text), type, NULL);
-}
-
-/* ================================================================== */
-/*  Error-enhanced parser                                              */
-/* ================================================================== */
-
-struct ParseErr {
+typedef struct {
     char *message; /* e.g. "expected null, got '1'" */
-    char *path;    /* e.g. "[1].fieldname" or NULL */
-    int line;
-    int column;
-};
+    /* The path, e.g. "[1].fieldname": its steps, each its own copy, the last
+     * first, as a failure is carried out through the values around it — and
+     * joined once, at the end */
+    char **steps;
+    size_t nsteps;
+    size_t steps_cap;
+    bool path_lost; /* a step could not be kept: no path is given */
+    size_t line;
+    size_t column;
+} ParseErr;
 
 static void pe_init(ParseErr *e)
 {
-    e->message = NULL;
-    e->path = NULL;
+    memset(e, 0, sizeof *e);
     e->line = 1;
     e->column = 1;
 }
@@ -994,44 +929,122 @@ static void pe_init(ParseErr *e)
 static void pe_free(ParseErr *e)
 {
     free(e->message);
-    free(e->path);
+    for (size_t i = 0; i < e->nsteps; i++)
+        free(e->steps[i]);
+    free(e->steps);
     e->message = NULL;
-    e->path = NULL;
+    e->steps = NULL;
+    e->nsteps = 0;
+    e->steps_cap = 0;
+    e->path_lost = false;
 }
 
-static void pe_set(ParseErr *e, char *msg, int line, int col)
+/* The failure `msg` (taken; NULL when there was no memory for it) at a
+ * position, replacing whatever `e` held. Nothing when `e` is NULL — the
+ * plain parse, which says no more than that it failed. */
+static void pe_set(ParseErr *e, char *msg, size_t line, size_t col)
 {
-    free(e->message);
+    if (!e) {
+        free(msg);
+        return;
+    }
+    pe_free(e);
     e->message = msg;
-    free(e->path);
-    e->path = NULL;
     e->line = line;
     e->column = col;
 }
 
-static void pe_prepend_path(ParseErr *e, const char *segment)
+static void pe_setf(ParseErr *e, size_t line, size_t col, const char *fmt, ...)
+    EAST_PRINTF_FMT(4, 5);
+
+static void pe_setf(ParseErr *e, size_t line, size_t col, const char *fmt, ...)
 {
-    if (!e->message) return;
-    if (!e->path || e->path[0] == '\0') {
-        free(e->path);
-        e->path = strdup(segment);
+    if (!e) return;
+    va_list ap;
+    va_start(ap, fmt);
+    char *msg = east_vstrfmt(fmt, ap);
+    va_end(ap);
+    pe_set(e, msg, line, col);
+}
+
+/* A step that could not be kept: the failure is given with no path, never
+ * one missing a step */
+static void pe_lose_path(ParseErr *e)
+{
+    for (size_t i = 0; i < e->nsteps; i++)
+        free(e->steps[i]);
+    e->nsteps = 0;
+    e->path_lost = true;
+}
+
+/* One step further out: `len` bytes of `step`, before the path so far */
+static void pe_prepend_path(ParseErr *e, const char *step, size_t len)
+{
+    if (!e->message || e->path_lost) return;
+    char *copy = malloc(len + 1);
+    void *grown = e->steps;
+    if (!copy || !east_grow(&grown, &e->steps_cap, e->nsteps + 1, sizeof(char *))) {
+        free(copy);
+        pe_lose_path(e);
+        return;
+    }
+    e->steps = grown;
+    memcpy(copy, step, len);
+    copy[len] = '\0';
+    e->steps[e->nsteps++] = copy;
+}
+
+/* The path, joined; NULL for none, or none that could be had */
+static char *pe_path(const ParseErr *e)
+{
+    if (e->path_lost || e->nsteps == 0) return NULL;
+    size_t total = 1;
+    for (size_t i = 0; i < e->nsteps; i++)
+        if (!east_size_add(total, strlen(e->steps[i]), &total)) return NULL;
+    char *path = malloc(total);
+    if (!path) return NULL;
+    size_t at = 0;
+    for (size_t i = e->nsteps; i-- > 0;) {
+        size_t n = strlen(e->steps[i]);
+        memcpy(path + at, e->steps[i], n);
+        at += n;
+    }
+    path[at] = '\0';
+    return path;
+}
+
+/* A child's failure, in `err`, made this value's: the step down to the child
+ * before its path. Nothing for the plain parse, or a failure with nothing to
+ * say. */
+static void pe_step(ParseErr *err, const char *step, size_t len)
+{
+    if (err) pe_prepend_path(err, step, len);
+}
+
+/* pe_step with the step naming a field or case: `.` and the name as the text
+ * spells it */
+static void pe_step_name(ParseErr *err, const char *name)
+{
+    if (!err || !err->message) return;
+    size_t len = east_text_name_len(name);
+    char *step = malloc(len + 1);
+    if (step) {
+        east_text_name_write(step, name);
+        pe_prepend_path(err, step, len);
+        free(step);
     } else {
-        size_t slen = strlen(segment);
-        size_t plen = strlen(e->path);
-        char *np = malloc(slen + plen + 1);
-        memcpy(np, segment, slen);
-        memcpy(np + slen, e->path, plen + 1);
-        free(e->path);
-        e->path = np;
+        pe_lose_path(err);
     }
 }
 
-/* Format "got" for a token: either 'c' for the first char, or "end of input" */
-static char *pe_got_token(Token2 *tok, const char *input)
+/* Format "got" for a token into `out`: either 'c' for its first char, or
+ * "end of input" */
+static void pe_got_token(const Token2 *tok, const char *input, char out[16])
 {
-    if (tok->type == TOK_EOF_TOK) return strdup("end of input");
-    /* Get the character at the token's position in the original input */
-    /* We can reconstruct from token line/col, but simpler: use the token text or type */
+    if (tok->type == TOK_EOF_TOK) {
+        snprintf(out, 16, "end of input");
+        return;
+    }
     /* For single-char tokens, we know what they are */
     char c = '\0';
     switch (tok->type) {
@@ -1075,20 +1088,17 @@ static char *pe_got_token(Token2 *tok, const char *input)
         break;
     }
     if (c) {
-        char buf[8];
-        snprintf(buf, sizeof(buf), "'%c'", c);
-        return strdup(buf);
+        snprintf(out, 16, "'%c'", c);
+        return;
     }
-    /* For multi-char tokens, get the first character from input text at the token's position */
+    /* For multi-char tokens, the first character from input text at the
+     * token's position, found by scanning to its line and column */
     if (input) {
-        /* Find position in input by scanning to line/col */
-        int line = 1, col = 1;
-        const char *p = input;
-        while (*p) {
+        size_t line = 1, col = 1;
+        for (const char *p = input; *p; p++) {
             if (line == tok->line && col == tok->column) {
-                char buf[8];
-                snprintf(buf, sizeof(buf), "'%c'", *p);
-                return strdup(buf);
+                snprintf(out, 16, "'%c'", *p);
+                return;
             }
             if (*p == '\n') {
                 line++;
@@ -1096,25 +1106,275 @@ static char *pe_got_token(Token2 *tok, const char *input)
             } else {
                 col++;
             }
-            p++;
         }
     }
     /* Fallback: use first char of token text */
-    if (tok->text && tok->text[0]) {
-        char buf[8];
-        snprintf(buf, sizeof(buf), "'%c'", tok->text[0]);
-        return strdup(buf);
+    if (tok->type != TOK_ERROR && tok->text && tok->text[0]) {
+        snprintf(out, 16, "'%c'", tok->text[0]);
+        return;
     }
-    return strdup("end of input");
+    snprintf(out, 16, "end of input");
 }
 
-static EastValue *parse_val_err(TokStream2 *ts, EastType *type, ParseContext *ctx, ParseErr *err,
-                                const char *input);
-
-static EastValue *parse_val_err(TokStream2 *ts, EastType *type, ParseContext *ctx, ParseErr *err,
-                                const char *input)
+/* "expected <what>, got <token>" at the token */
+static void pe_expected(ParseErr *err, const char *what, const Token2 *tok, const char *input)
 {
+    if (!err) return;
+    char got[16];
+    pe_got_token(tok, input, got);
+    pe_setf(err, tok->line, tok->column, "expected %s, got %s", what, got);
+}
+
+/* ================================================================== */
+/*  Public API: east_parse_value                                       */
+/* ================================================================== */
+
+/* The plain entry is the one parser, refusing what it refuses - an escape the
+ * grammar has no meaning for, a field missing or out of order, trailing input
+ * - and answering NULL without saying why: east_parse_value_len, below, says
+ * why. */
+EastValue *east_parse_value(const char *text, EastType *type)
+{
+    if (!text) return NULL;
+    return east_parse_value_len(text, strlen(text), type, NULL);
+}
+
+/* ================================================================== */
+/*  Error-enhanced parser                                              */
+/* ================================================================== */
+
+typedef struct {
+    TokStream2 ts;
+    ParseContext ctx;
+    const char *input;
+    size_t depth; /* the values around the one being read */
+} Parser;
+
+/* A failure for want of memory, at the token */
+static EastValue *parse_oom(ParseErr *err, const Token2 *tok)
+{
+    pe_setf(err, tok->line, tok->column, "out of memory");
+    return NULL;
+}
+
+/* Whether a value of `type` may hold a container a back-reference names:
+ * the path is kept down to such a value only, never to a scalar. */
+static inline bool may_hold_container(const EastType *type)
+{
+    switch (type ? type->kind : EAST_TYPE_NEVER) {
+    case EAST_TYPE_ARRAY:
+    case EAST_TYPE_SET:
+    case EAST_TYPE_DICT:
+    case EAST_TYPE_STRUCT:
+    case EAST_TYPE_VARIANT:
+    case EAST_TYPE_REF:
+    case EAST_TYPE_RECURSIVE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* The bytes one element of a Vector or Matrix of `elem` takes; 0 for an
+ * element type no Vector or Matrix has (Float, Integer and Boolean are all
+ * there are, as TypeScript's VectorType and MatrixType say). */
+static size_t tensor_elem_size(const EastType *elem)
+{
+    switch (elem ? elem->kind : EAST_TYPE_NEVER) {
+    case EAST_TYPE_FLOAT:
+        return sizeof(double);
+    case EAST_TYPE_INTEGER:
+        return sizeof(int64_t);
+    case EAST_TYPE_BOOLEAN:
+        return sizeof(bool);
+    default:
+        return 0;
+    }
+}
+
+/* Stores scalar `elem` of `kind` as element `i` of a buffer */
+static void tensor_store(void *data, size_t i, EastTypeKind kind, const EastValue *elem)
+{
+    if (kind == EAST_TYPE_FLOAT)
+        ((double *)data)[i] = elem->data.float64;
+    else if (kind == EAST_TYPE_INTEGER)
+        ((int64_t *)data)[i] = elem->data.integer;
+    else
+        ((bool *)data)[i] = elem->data.boolean;
+}
+
+static int hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return c - 'A' + 10;
+}
+
+/* The value of `n` decimal digits */
+static int dec_digits(const char *s, size_t n)
+{
+    int v = 0;
+    for (size_t i = 0; i < n; i++)
+        v = v * 10 + (s[i] - '0');
+    return v;
+}
+
+/* Resolve a backreference token like "1#.a" or "2#[0]": the container
+ * registered at the current path up its count of levels, then down its
+ * components as written — the latest so registered, as TypeScript's map of
+ * paths keeps the last set at a path. The container is one of `type`, the one
+ * the text expects where the reference stands, as east_type_equal has it:
+ * one of another type would be read as a value of the wrong type. A reference
+ * to no container, or to one of another type, is refused, with the TypeScript
+ * parser's message. */
+static EastValue *pctx_resolve_backref(Parser *p, ParseErr *err, EastType *type)
+{
+    ParseContext *ctx = &p->ctx;
+    Token2 *tok = ts2_adv(&p->ts);
+    const char *ref_str = tok->text;
+    const char *hash = ref_str ? memchr(ref_str, '#', tok->text_len) : NULL;
+    if (!hash) return NULL;
+
+    /* The count of levels, read no further than the current depth */
+    size_t depth = ctx->top ? ctx->top->depth : 0;
+    size_t up_levels = 0;
+    for (const char *d = ref_str; d < hash; d++) {
+        up_levels = up_levels * 10 + (size_t)(*d - '0');
+        if (up_levels > depth) {
+            /* The count as a number, as TypeScript's parseInt reads it */
+            const char *digits = ref_str;
+            while (digits + 1 < hash && *digits == '0')
+                digits++;
+            size_t ndigits = (size_t)(hash - digits);
+            pe_setf(err, tok->line, tok->column,
+                    "invalid reference %s: Invalid relative reference: going up %.*s levels from "
+                    "depth %zu",
+                    ref_str, (int)(ndigits > INT_MAX ? INT_MAX : ndigits), digits, depth);
+            return NULL;
+        }
+    }
+    size_t base = depth - up_levels;
+    EastPathNode *anchor = ctx->top;
+    while (anchor && anchor->depth > base)
+        anchor = anchor->parent;
+    const char *rest = hash + 1;
+    size_t rest_len = tok->text_len - (size_t)(rest - ref_str);
+
+    for (size_t i = ctx->ref_count; i-- > 0;) {
+        ParseRefEntry *e = &ctx->refs[i];
+        if (!path_names(e->path, anchor, rest, rest_len)) continue;
+        if (!east_type_equal(e->type, type)) {
+            pe_setf(err, tok->line, tok->column,
+                    "invalid reference %s: it names a value of another type", ref_str);
+            return NULL;
+        }
+        east_value_retain(e->value);
+        return e->value;
+    }
+
+    pe_setf(err, tok->line, tok->column, "undefined reference %s", ref_str);
+    return NULL;
+}
+
+static EastValue *parse_val_err(Parser *p, EastType *type, ParseErr *err);
+
+/* A value one level below the one being read */
+static inline EastValue *parse_child(Parser *p, EastType *type, ParseErr *err)
+{
+    p->depth++;
+    EastValue *v = parse_val_err(p, type, err);
+    p->depth--;
+    return v;
+}
+
+/* "unknown variant case .x, expected one of: .a, .b": each name as the text
+ * spells it, the type's cases in its own order, as TypeScript lists them */
+static void pe_unknown_case(ParseErr *err, const Token2 *tok, const EastType *type)
+{
+    if (!err) return;
+    size_t nc = type->data.variant.num_cases;
+    size_t total = 64 + east_text_name_len(tok->text ? tok->text : "");
+    char *msg = NULL;
+    for (size_t i = 0; i < nc; i++)
+        if (!east_size_add(total, east_text_name_len(type->data.variant.cases[i].name) + 2, &total))
+            goto set;
+    msg = malloc(total);
+    if (msg) {
+        size_t at = (size_t)snprintf(msg, total, "unknown variant case ");
+        east_text_name_write(msg + at, tok->text ? tok->text : "");
+        at += strlen(msg + at);
+        at += (size_t)snprintf(msg + at, total - at, ", expected one of: ");
+        for (size_t i = 0; i < nc; i++) {
+            if (i > 0) {
+                memcpy(msg + at, ", ", 3);
+                at += 2;
+            }
+            east_text_name_write(msg + at, type->data.variant.cases[i].name);
+            at += strlen(msg + at);
+        }
+    }
+set:
+    /* Position: column of the case name (after the dot) */
+    pe_set(err, msg, tok->line, tok->column + 1);
+}
+
+/* "unknown field 'x', expected one of: a, b" */
+static void pe_unknown_field(ParseErr *err, const Token2 *name_tok, const EastType *type)
+{
+    if (!err) return;
+    size_t nf = type->data.struct_.num_fields;
+    size_t total = 64 + strlen(name_tok->text);
+    char *msg = NULL;
+    for (size_t i = 0; i < nf; i++)
+        if (!east_size_add(total, strlen(type->data.struct_.fields[i].name) + 2, &total)) goto set;
+    msg = malloc(total);
+    if (msg) {
+        size_t at =
+            (size_t)snprintf(msg, total, "unknown field '%s', expected one of: ", name_tok->text);
+        for (size_t i = 0; i < nf; i++) {
+            const char *name = type->data.struct_.fields[i].name;
+            size_t n = strlen(name);
+            if (i > 0) {
+                memcpy(msg + at, ", ", 2);
+                at += 2;
+            }
+            memcpy(msg + at, name, n);
+            at += n;
+        }
+        msg[at] = '\0';
+    }
+set:
+    pe_set(err, msg, name_tok->line, name_tok->column);
+}
+
+/* A Dict value's failure made the Dict's: the step `[`, its key's text as
+ * every printer writes it, `]` */
+static void pe_step_key(ParseErr *err, EastValue *key, EastType *key_type)
+{
+    if (!err || !err->message) return;
+    size_t key_len = 0;
+    char *key_text = east_print_value_len(key, key_type, &key_len);
+    char *step = key_text ? malloc(key_len + 2) : NULL;
+    if (step) {
+        step[0] = '[';
+        memcpy(step + 1, key_text, key_len);
+        step[key_len + 1] = ']';
+        pe_prepend_path(err, step, key_len + 2);
+    } else {
+        pe_lose_path(err);
+    }
+    free(step);
+    free(key_text);
+}
+
+static EastValue *parse_val_err(Parser *p, EastType *type, ParseErr *err)
+{
+    /* A Recursive wrapper stands for its node, no level of its own */
+    if (type && type->kind == EAST_TYPE_RECURSIVE) type = east_type_unwrap_recursive(type);
     if (!type) return NULL;
+    TokStream2 *ts = &p->ts;
+    ParseContext *ctx = &p->ctx;
+    const char *input = p->input;
     Token2 *tok = ts2_cur(ts);
 
     /* A tokenizer-diagnosed error that carries its own message (unterminated
@@ -1123,7 +1383,14 @@ static EastValue *parse_val_err(TokStream2 *ts, EastType *type, ParseContext *ct
      * NULL, from unrecognized or trailing characters) fall through so each
      * type branch formats "expected <type>, got '<c>'". */
     if (tok->type == TOK_ERROR && tok->text) {
-        if (err) pe_set(err, strdup(tok->text), tok->line, tok->column);
+        pe_setf(err, tok->line, tok->column, "%s", tok->text);
+        return NULL;
+    }
+
+    /* Nesting, as every text codec bounds it: a value at a level no reader
+     * goes to is refused, never recursed into */
+    if (p->depth >= EAST_TEXT_MAX_DEPTH) {
+        pe_setf(err, tok->line, tok->column, "value nests deeper than %d", EAST_TEXT_MAX_DEPTH);
         return NULL;
     }
 
@@ -1133,33 +1400,16 @@ static EastValue *parse_val_err(TokStream2 *ts, EastType *type, ParseContext *ct
             ts2_adv(ts);
             return east_null();
         }
-        if (err) {
-            char *got = pe_got_token(tok, input);
-            size_t len = 30 + strlen(got);
-            char *msg = malloc(len);
-            snprintf(msg, len, "expected null, got %s", got);
-            free(got);
-            pe_set(err, msg, tok->line, tok->column);
-        }
+        pe_expected(err, "null", tok, input);
         return NULL;
 
     case EAST_TYPE_BOOLEAN:
-        if (tok->type == TOK_TRUE) {
+        if (tok->type == TOK_TRUE || tok->type == TOK_FALSE) {
             ts2_adv(ts);
-            return east_boolean(true);
+            EastValue *v = east_boolean(tok->type == TOK_TRUE);
+            return v ? v : parse_oom(err, tok);
         }
-        if (tok->type == TOK_FALSE) {
-            ts2_adv(ts);
-            return east_boolean(false);
-        }
-        if (err) {
-            char *got = pe_got_token(tok, input);
-            size_t len = 30 + strlen(got);
-            char *msg = malloc(len);
-            snprintf(msg, len, "expected boolean, got %s", got);
-            free(got);
-            pe_set(err, msg, tok->line, tok->column);
-        }
+        pe_expected(err, "boolean", tok, input);
         return NULL;
 
     case EAST_TYPE_INTEGER:
@@ -1171,65 +1421,42 @@ static EastValue *parse_val_err(TokStream2 *ts, EastType *type, ParseContext *ct
                 char *endptr = NULL;
                 (void)strtoll(tok->text, &endptr, 10);
                 if (errno == ERANGE) {
-                    if (err) {
-                        size_t len = 80 + strlen(tok->text);
-                        char *msg = malloc(len);
-                        snprintf(msg, len, "integer out of range (must be 64-bit signed), got %s",
-                                 tok->text);
-                        pe_set(err, msg, tok->line, tok->column);
-                    }
+                    pe_setf(err, tok->line, tok->column,
+                            "integer out of range (must be 64-bit signed), got %s", tok->text);
                     return NULL;
                 }
             }
             ts2_adv(ts);
-            return east_integer(tok->int_val);
+            EastValue *v = east_integer(tok->int_val);
+            return v ? v : parse_oom(err, tok);
         }
-        if (err) {
-            char *got = pe_got_token(tok, input);
-            size_t len = 30 + strlen(got);
-            char *msg = malloc(len);
-            snprintf(msg, len, "expected integer, got %s", got);
-            free(got);
-            pe_set(err, msg, tok->line, tok->column);
-        }
+        pe_expected(err, "integer", tok, input);
         return NULL;
 
-    case EAST_TYPE_FLOAT:
+    case EAST_TYPE_FLOAT: {
         /* The reference float grammar rejects a leading '+' (the integer
          * grammar accepts it), so a '+'-signed number token is not a float:
          * report "expected float, got '+'" at the sign. */
         if ((tok->type == TOK_FLOAT || tok->type == TOK_INTEGER) && tok->text &&
             tok->text[0] == '+') {
-            if (err) {
-                char *got = pe_got_token(tok, input);
-                size_t len = 30 + strlen(got);
-                char *msg = malloc(len);
-                snprintf(msg, len, "expected float, got %s", got);
-                free(got);
-                pe_set(err, msg, tok->line, tok->column);
-            }
+            pe_expected(err, "float", tok, input);
             return NULL;
         }
-        if (tok->type == TOK_FLOAT) {
-            /* Exponent validation now happens in the tokenizer (#392): a
-             * float token never ends in a bare 'e'/'E' - that input arrives
-             * as a TOK_ERROR carrying "expected digits in float exponent". */
-            ts2_adv(ts);
-            return east_float(tok->float_val);
+        /* Exponent validation happens in the tokenizer (#392): a float token
+         * never ends in a bare 'e'/'E' - that input arrives as a TOK_ERROR
+         * carrying "expected digits in float exponent". */
+        EastValue *v = NULL;
+        if (tok->type == TOK_FLOAT)
+            v = east_float(tok->float_val);
+        else if (tok->type == TOK_INTEGER)
+            v = east_float((double)tok->int_val);
+        else {
+            pe_expected(err, "float", tok, input);
+            return NULL;
         }
-        if (tok->type == TOK_INTEGER) {
-            ts2_adv(ts);
-            return east_float((double)tok->int_val);
-        }
-        if (err) {
-            char *got = pe_got_token(tok, input);
-            size_t len = 30 + strlen(got);
-            char *msg = malloc(len);
-            snprintf(msg, len, "expected float, got %s", got);
-            free(got);
-            pe_set(err, msg, tok->line, tok->column);
-        }
-        return NULL;
+        ts2_adv(ts);
+        return v ? v : parse_oom(err, tok);
+    }
 
     case EAST_TYPE_STRING:
         /* Text-bearing string tokenizer errors (bad escape, unterminated)
@@ -1237,61 +1464,37 @@ static EastValue *parse_val_err(TokStream2 *ts, EastType *type, ParseContext *ct
          * token falls through to "expected '\"', got ..." below. */
         if (tok->type == TOK_STRING) {
             ts2_adv(ts);
-            return east_string_len(tok->text, tok->text_len);
+            EastValue *v = east_string_len(tok->text, tok->text_len);
+            return v ? v : parse_oom(err, tok);
         }
-        if (err) {
-            char *got = pe_got_token(tok, input);
-            size_t len = 30 + strlen(got);
-            char *msg = malloc(len);
-            snprintf(msg, len, "expected '\"', got %s", got);
-            free(got);
-            pe_set(err, msg, tok->line, tok->column);
-        }
+        pe_expected(err, "'\"'", tok, input);
         return NULL;
 
     case EAST_TYPE_DATETIME: {
-        if (tok->type == TOK_DATETIME_LIT && tok->text) {
-            /* Validate format and date values */
-            int year = 0, month = 0, day = 0, hour = 0, min = 0, sec = 0, ms = 0;
-            int tz_sign = 1, tz_hour = 0, tz_min = 0;
-            if (sscanf(tok->text, "%d-%d-%dT%d:%d:%d", &year, &month, &day, &hour, &min, &sec) <
-                6) {
-                if (err)
-                    pe_set(err, strdup("expected DateTime in format YYYY-MM-DDTHH:MM:SS.sss"),
-                           tok->line, tok->column);
+        /* What TypeScript's pattern matches, read field by field at fixed
+         * widths, and checked as a JavaScript Date checks one: a year of
+         * four digits and no sign, month 1-12, day 1-31 (a day past the
+         * month's end rolls on into the next), 24:00:00.000 as the next
+         * day's start, minutes and seconds 0-59. A year no wider than four
+         * digits keeps every sum below in range. */
+        if (tok->type == TOK_DATETIME_LIT && tok->text &&
+            datetime_match(tok->text, tok->text_len) == tok->text_len) {
+            const char *s = tok->text;
+            bool negative = s[0] == '-';
+            if (negative) s++;
+            int year = dec_digits(s, 4), month = dec_digits(s + 5, 2), day = dec_digits(s + 8, 2);
+            int hour = dec_digits(s + 11, 2), min = dec_digits(s + 14, 2),
+                sec = dec_digits(s + 17, 2), ms = 0;
+            if (s[19] == '.') {
+                /* One to three digits, as fractions of a second */
+                size_t n = strlen(s + 20);
+                ms = dec_digits(s + 20, n) * (n == 1 ? 100 : n == 2 ? 10 : 1);
+            }
+            if (negative || month < 1 || month > 12 || day < 1 || day > 31 || hour > 24 ||
+                min > 59 || sec > 59 || (hour == 24 && (min != 0 || sec != 0 || ms != 0))) {
+                pe_setf(err, tok->line, tok->column, "invalid DateTime value, got \"%s\"",
+                        tok->text);
                 return NULL;
-            }
-            /* Check for invalid values */
-            if (month < 1 || month > 12 || day < 1 || day > 31 || hour < 0 || hour > 23 ||
-                min < 0 || min > 59 || sec < 0 || sec > 59) {
-                if (err) {
-                    size_t len = 60 + strlen(tok->text);
-                    char *msg = malloc(len);
-                    snprintf(msg, len, "invalid DateTime value, got \"%s\"", tok->text);
-                    pe_set(err, msg, tok->line, tok->column);
-                }
-                return NULL;
-            }
-            const char *dot = strchr(tok->text, '.');
-            if (dot) {
-                char msbuf[4] = {0};
-                size_t mlen = 0;
-                const char *dp = dot + 1;
-                while (*dp >= '0' && *dp <= '9' && mlen < 3)
-                    msbuf[mlen++] = *dp++;
-                while (mlen < 3)
-                    msbuf[mlen++] = '0';
-                ms = atoi(msbuf);
-            }
-            const char *p = tok->text;
-            while (*p) {
-                if (*p == 'Z' || *p == 'z') break;
-                if ((*p == '+' || *p == '-') && p > tok->text + 10) {
-                    tz_sign = (*p == '-') ? -1 : 1;
-                    sscanf(p + 1, "%d:%d", &tz_hour, &tz_min);
-                    break;
-                }
-                p++;
             }
             int64_t y = year, m_adj = month;
             if (m_adj <= 2) {
@@ -1305,14 +1508,12 @@ static EastValue *parse_val_err(TokStream2 *ts, EastType *type, ParseContext *ct
             int64_t doy = (153 * m_adj + 2) / 5 + day - 1;
             int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
             int64_t days = era * 146097 + doe - 719468;
-            int64_t epoch_secs = days * 86400 + hour * 3600 + min * 60 + sec;
-            epoch_secs -= tz_sign * (tz_hour * 3600 + tz_min * 60);
+            int64_t epoch_secs = days * 86400 + (int64_t)hour * 3600 + (int64_t)min * 60 + sec;
             ts2_adv(ts);
-            return east_datetime(epoch_secs * 1000 + ms);
+            EastValue *v = east_datetime(epoch_secs * 1000 + ms);
+            return v ? v : parse_oom(err, tok);
         }
-        if (err)
-            pe_set(err, strdup("expected DateTime in format YYYY-MM-DDTHH:MM:SS.sss"), tok->line,
-                   tok->column);
+        pe_setf(err, tok->line, tok->column, "expected DateTime in format YYYY-MM-DDTHH:MM:SS.sss");
         return NULL;
     }
 
@@ -1320,65 +1521,68 @@ static EastValue *parse_val_err(TokStream2 *ts, EastType *type, ParseContext *ct
         if (tok->type == TOK_HEX && tok->text) {
             size_t hlen = tok->text_len;
             if (hlen % 2 != 0) {
-                if (err) {
-                    size_t len = 60 + hlen;
-                    char *msg = malloc(len);
-                    snprintf(msg, len, "invalid hex string (odd length), got \"0x%s\"", tok->text);
-                    pe_set(err, msg, tok->line, tok->column);
-                }
+                pe_setf(err, tok->line, tok->column,
+                        "invalid hex string (odd length), got \"0x%s\"", tok->text);
                 return NULL;
             }
             size_t blen = hlen / 2;
-            if (hlen == 0) {
-                ts2_adv(ts);
-                return east_blob(NULL, 0);
+            EastValue *val;
+            if (blen == 0) {
+                val = east_blob(NULL, 0);
+            } else {
+                uint8_t *bdata = malloc(blen);
+                if (!bdata) return parse_oom(err, tok);
+                for (size_t i = 0; i < blen; i++)
+                    bdata[i] = (uint8_t)(hex_nibble(tok->text[i * 2]) << 4 |
+                                         hex_nibble(tok->text[i * 2 + 1]));
+                val = east_blob(bdata, blen);
+                free(bdata);
             }
-            uint8_t *bdata = malloc(blen);
-            for (size_t i = 0; i < blen; i++) {
-                char hex[3] = {tok->text[i * 2], tok->text[i * 2 + 1], '\0'};
-                bdata[i] = (uint8_t)strtoul(hex, NULL, 16);
-            }
-            EastValue *val = east_blob(bdata, blen);
-            free(bdata);
+            if (!val) return parse_oom(err, tok);
             ts2_adv(ts);
             return val;
         }
-        if (err) pe_set(err, strdup("expected Blob starting with 0x"), tok->line, tok->column);
+        pe_setf(err, tok->line, tok->column, "expected Blob starting with 0x");
         return NULL;
     }
 
     case EAST_TYPE_ARRAY: {
-        if (ctx && ts2_cur(ts)->type == TOK_BACKREF)
-            return pctx_resolve_backref(ts, ctx, err, type);
+        if (tok->type == TOK_BACKREF) return pctx_resolve_backref(p, err, type);
         EastType *elem_type = type->data.element;
         if (!ts2_match(ts, TOK_LBRACKET)) {
-            if (err) pe_set(err, strdup("expected '[' to start array"), tok->line, tok->column);
+            pe_setf(err, tok->line, tok->column, "expected '[' to start array");
             return NULL;
         }
         EastValue *arr = east_array_new(elem_type);
-        if (ctx) pctx_register(ctx, arr, type);
+        if (!arr || !pctx_register(ctx, arr, type)) {
+            east_value_release(arr);
+            return parse_oom(err, tok);
+        }
 
         if (ts2_cur(ts)->type != TOK_RBRACKET) {
-            size_t idx = 0;
-            for (;;) {
-                char idx_buf[24];
-                int idx_len = snprintf(idx_buf, sizeof(idx_buf), "[%zu]", idx);
-                if (ctx) pctx_push_path(ctx, east_text_component(idx_buf, (size_t)idx_len));
-
-                ParseErr inner = {0};
-                EastValue *elem = parse_val_err(ts, elem_type, ctx, err ? &inner : NULL, input);
-                if (ctx) pctx_pop_path(ctx);
+            bool paths = may_hold_container(elem_type);
+            for (size_t idx = 0;; idx++) {
+                if (paths && !pctx_push(ctx, east_path_index(ctx->top, idx))) {
+                    east_value_release(arr);
+                    return parse_oom(err, ts2_cur(ts));
+                }
+                Token2 *at = ts2_cur(ts);
+                EastValue *elem = parse_child(p, elem_type, err);
+                if (paths) pctx_pop(ctx);
                 if (!elem) {
-                    if (err && inner.message) {
-                        pe_prepend_path(&inner, idx_buf);
-                        *err = inner;
-                    }
+                    char step[24];
+                    int n = snprintf(step, sizeof(step), "[%zu]", idx);
+                    pe_step(err, step, (size_t)n);
                     east_value_release(arr);
                     return NULL;
                 }
+                size_t before = arr->data.array.len;
                 east_array_push(arr, elem);
                 east_value_release(elem);
-                idx++;
+                if (arr->data.array.len == before) {
+                    east_value_release(arr);
+                    return parse_oom(err, at);
+                }
 
                 Token2 *next = ts2_cur(ts);
                 if (next->type == TOK_RBRACKET) break;
@@ -1386,50 +1590,49 @@ static EastValue *parse_val_err(TokStream2 *ts, EastType *type, ParseContext *ct
                     ts2_adv(ts);
                     continue;
                 }
-                if (err)
-                    pe_set(err, strdup("expected ',' or ']' after array element"), next->line,
-                           next->column);
+                pe_setf(err, next->line, next->column, "expected ',' or ']' after array element");
                 east_value_release(arr);
                 return NULL;
             }
         }
-        if (!ts2_match(ts, TOK_RBRACKET)) {
-            east_value_release(arr);
-            return NULL;
-        }
+        ts2_adv(ts); /* the ']' */
         return arr;
     }
 
     case EAST_TYPE_SET: {
-        if (ctx && ts2_cur(ts)->type == TOK_BACKREF)
-            return pctx_resolve_backref(ts, ctx, err, type);
+        if (tok->type == TOK_BACKREF) return pctx_resolve_backref(p, err, type);
         EastType *elem_type = type->data.element;
         if (!ts2_match(ts, TOK_LBRACE)) {
-            if (err) pe_set(err, strdup("expected '{' to start set"), tok->line, tok->column);
+            pe_setf(err, tok->line, tok->column, "expected '{' to start set");
             return NULL;
         }
         EastValue *set = east_set_new(elem_type);
-        if (ctx) pctx_register(ctx, set, type);
+        if (!set || !pctx_register(ctx, set, type)) {
+            east_value_release(set);
+            return parse_oom(err, tok);
+        }
 
         if (ts2_cur(ts)->type != TOK_RBRACE) {
-            size_t idx = 0;
-            for (;;) {
-                char idx_buf[24];
-                snprintf(idx_buf, sizeof(idx_buf), "[%zu]", idx);
-
-                ParseErr inner = {0};
-                EastValue *elem = parse_val_err(ts, elem_type, ctx, err ? &inner : NULL, input);
+            for (size_t idx = 0;; idx++) {
+                Token2 *at = ts2_cur(ts);
+                EastValue *elem = parse_child(p, elem_type, err);
                 if (!elem) {
-                    if (err && inner.message) {
-                        pe_prepend_path(&inner, idx_buf);
-                        *err = inner;
-                    }
+                    char step[24];
+                    int n = snprintf(step, sizeof(step), "[%zu]", idx);
+                    pe_step(err, step, (size_t)n);
                     east_value_release(set);
                     return NULL;
                 }
+                /* An element given twice is kept once; one that could not be
+                 * kept is a failure */
+                size_t before = set->data.set.len;
                 east_set_insert(set, elem);
+                bool kept = set->data.set.len != before || east_set_has(set, elem);
                 east_value_release(elem);
-                idx++;
+                if (!kept) {
+                    east_value_release(set);
+                    return parse_oom(err, at);
+                }
 
                 Token2 *next = ts2_cur(ts);
                 if (next->type == TOK_RBRACE) break;
@@ -1437,32 +1640,29 @@ static EastValue *parse_val_err(TokStream2 *ts, EastType *type, ParseContext *ct
                     ts2_adv(ts);
                     continue;
                 }
-                if (err)
-                    pe_set(err, strdup("expected ',' or '}' after set element"), next->line,
-                           next->column);
+                pe_setf(err, next->line, next->column, "expected ',' or '}' after set element");
                 east_value_release(set);
                 return NULL;
             }
         }
-        if (!ts2_match(ts, TOK_RBRACE)) {
-            east_value_release(set);
-            return NULL;
-        }
+        ts2_adv(ts); /* the '}' */
         return set;
     }
 
     case EAST_TYPE_DICT: {
-        if (ctx && ts2_cur(ts)->type == TOK_BACKREF)
-            return pctx_resolve_backref(ts, ctx, err, type);
+        if (tok->type == TOK_BACKREF) return pctx_resolve_backref(p, err, type);
         EastType *key_type = type->data.dict.key;
         EastType *val_type = type->data.dict.value;
 
         if (!ts2_match(ts, TOK_LBRACE)) {
-            if (err) pe_set(err, strdup("expected '{' to start dict"), tok->line, tok->column);
+            pe_setf(err, tok->line, tok->column, "expected '{' to start dict");
             return NULL;
         }
         EastValue *dict = east_dict_new(key_type, val_type);
-        if (ctx) pctx_register(ctx, dict, type);
+        if (!dict || !pctx_register(ctx, dict, type)) {
+            east_value_release(dict);
+            return parse_oom(err, tok);
+        }
 
         /* Handle empty dict: {} or {:} */
         if (ts2_cur(ts)->type == TOK_RBRACE) {
@@ -1475,37 +1675,27 @@ static EastValue *parse_val_err(TokStream2 *ts, EastType *type, ParseContext *ct
                 ts2_adv(ts);
                 return dict;
             }
-            if (err)
-                pe_set(err, strdup("expected '}' after ':' in empty dict"), ts2_cur(ts)->line,
-                       ts2_cur(ts)->column);
+            pe_setf(err, ts2_cur(ts)->line, ts2_cur(ts)->column,
+                    "expected '}' after ':' in empty dict");
             east_value_release(dict);
             return NULL;
         }
 
-        size_t entry_idx = 0;
-        for (;;) {
-            char key_path[32];
-            snprintf(key_path, sizeof(key_path), "[%zu](key)", entry_idx);
-
-            ParseErr inner = {0};
-            EastValue *k = parse_val_err(ts, key_type, ctx, err ? &inner : NULL, input);
+        bool paths = may_hold_container(val_type);
+        for (size_t entry_idx = 0;; entry_idx++) {
+            EastValue *k = parse_child(p, key_type, err);
             if (!k) {
-                if (err && inner.message) {
-                    pe_prepend_path(&inner, key_path);
-                    *err = inner;
-                }
+                char step[40];
+                int n = snprintf(step, sizeof(step), "[%zu](key)", entry_idx);
+                pe_step(err, step, (size_t)n);
                 east_value_release(dict);
                 return NULL;
             }
 
             Token2 *colon_check = ts2_cur(ts);
             if (colon_check->type != TOK_COLON) {
-                if (err) {
-                    size_t len = 64;
-                    char *msg = malloc(len);
-                    snprintf(msg, len, "expected ':' after dict key at entry %zu", entry_idx);
-                    pe_set(err, msg, colon_check->line, colon_check->column);
-                }
+                pe_setf(err, colon_check->line, colon_check->column,
+                        "expected ':' after dict key at entry %zu", entry_idx);
                 east_value_release(k);
                 east_value_release(dict);
                 return NULL;
@@ -1514,31 +1704,40 @@ static EastValue *parse_val_err(TokStream2 *ts, EastType *type, ParseContext *ct
 
             /* The value's path component: `[`, the key's text as every
              * printer writes it, `]` */
-            size_t key_len = 0;
-            char *key_str = east_print_value_len(k, key_type, &key_len);
-            EastPathComponent val_path =
-                east_text_key_component(key_str ? key_str : "", key_str ? key_len : 0);
-            free(key_str);
-
-            if (ctx) pctx_push_path(ctx, east_text_component(val_path.text, val_path.len));
-            ParseErr inner2 = {0};
-            EastValue *v = parse_val_err(ts, val_type, ctx, err ? &inner2 : NULL, input);
-            if (ctx) pctx_pop_path(ctx);
-            if (!v) {
-                if (err && inner2.message) {
-                    pe_prepend_path(&inner2, val_path.text ? val_path.text : "");
-                    *err = inner2;
+            if (paths) {
+                size_t key_len = 0;
+                char *key_str = east_print_value_len(k, key_type, &key_len);
+                bool pushed = key_str && pctx_push(ctx, east_path_key(ctx->top, key_str, key_len));
+                free(key_str);
+                if (!pushed) {
+                    east_value_release(k);
+                    east_value_release(dict);
+                    return parse_oom(err, colon_check);
                 }
-                free(val_path.text);
+            }
+            Token2 *at = ts2_cur(ts);
+            EastValue *v = parse_child(p, val_type, err);
+            if (paths) pctx_pop(ctx);
+            if (!v) {
+                pe_step_key(err, k, key_type);
                 east_value_release(k);
                 east_value_release(dict);
                 return NULL;
             }
-            free(val_path.text);
 
+            /* A key given twice takes the later value, as TypeScript's map
+             * does; one that could not be kept is a failure */
+            size_t before = dict->data.dict.len;
             east_dict_set(dict, k, v);
+            EastValue *held = NULL;
+            bool kept =
+                dict->data.dict.len != before || (east_dict_find(dict, k, &held) && held == v);
             east_value_release(k);
             east_value_release(v);
+            if (!kept) {
+                east_value_release(dict);
+                return parse_oom(err, at);
+            }
 
             Token2 *next = ts2_cur(ts);
             if (next->type == TOK_RBRACE) {
@@ -1547,12 +1746,9 @@ static EastValue *parse_val_err(TokStream2 *ts, EastType *type, ParseContext *ct
             }
             if (next->type == TOK_COMMA) {
                 ts2_adv(ts);
-                entry_idx++;
                 continue;
             }
-            if (err)
-                pe_set(err, strdup("expected ',' or '}' after dict entry"), next->line,
-                       next->column);
+            pe_setf(err, next->line, next->column, "expected ',' or '}' after dict entry");
             east_value_release(dict);
             return NULL;
         }
@@ -1561,13 +1757,18 @@ static EastValue *parse_val_err(TokStream2 *ts, EastType *type, ParseContext *ct
     case EAST_TYPE_STRUCT: {
         Token2 *open = ts2_cur(ts);
         if (!ts2_match(ts, TOK_LPAREN)) {
-            if (err) pe_set(err, strdup("expected '(' to start struct"), open->line, open->column);
+            pe_setf(err, open->line, open->column, "expected '(' to start struct");
             return NULL;
         }
 
         size_t nf = type->data.struct_.num_fields;
-        const char **names = malloc(nf * sizeof(char *));
-        EastValue **values = calloc(nf, sizeof(EastValue *));
+        const char **names = east_alloc_array(nf, sizeof(char *));
+        EastValue **values = east_calloc_array(nf, sizeof(EastValue *));
+        EastValue *result = NULL;
+        if (!names || !values) {
+            parse_oom(err, open);
+            goto struct_done;
+        }
         for (size_t i = 0; i < nf; i++)
             names[i] = type->data.struct_.fields[i].name;
 
@@ -1576,242 +1777,120 @@ static EastValue *parse_val_err(TokStream2 *ts, EastType *type, ParseContext *ct
             const char *expected_name = names[fi];
             Token2 *cur = ts2_cur(ts);
 
-            /* Check for early closing paren (missing fields) */
-            if (cur->type == TOK_RPAREN) {
-                if (err) {
-                    size_t len = 40 + strlen(expected_name);
-                    char *msg = malloc(len);
-                    snprintf(msg, len, "missing required field '%s'", expected_name);
-                    pe_set(err, msg, cur->line, cur->column);
-                }
-                for (size_t i = 0; i < nf; i++)
-                    if (values[i]) east_value_release(values[i]);
-                free(names);
-                free(values);
-                return NULL;
-            }
-
-            /* Check for EOF */
-            if (cur->type == TOK_EOF_TOK) {
-                if (err) {
-                    size_t len = 40 + strlen(expected_name);
-                    char *msg = malloc(len);
-                    snprintf(msg, len, "missing required field '%s'", expected_name);
-                    pe_set(err, msg, cur->line, cur->column);
-                }
-                for (size_t i = 0; i < nf; i++)
-                    if (values[i]) east_value_release(values[i]);
-                free(names);
-                free(values);
-                return NULL;
-            }
-
-            /* Expect an identifier */
+            /* An early closing paren, the end, or anything but a name: the
+             * field is missing */
             if (cur->type != TOK_IDENTIFIER) {
-                if (err) {
-                    size_t len = 40 + strlen(expected_name);
-                    char *msg = malloc(len);
-                    snprintf(msg, len, "missing required field '%s'", expected_name);
-                    pe_set(err, msg, cur->line, cur->column);
-                }
-                for (size_t i = 0; i < nf; i++)
-                    if (values[i]) east_value_release(values[i]);
-                free(names);
-                free(values);
-                return NULL;
+                pe_setf(err, cur->line, cur->column, "missing required field '%s'", expected_name);
+                goto struct_done;
             }
 
             Token2 *name_tok = ts2_adv(ts);
 
-            /* Check field name matches expected */
-            if (strcmp(name_tok->text, expected_name) != 0) {
-                if (err) {
-                    size_t elen = 60 + strlen(name_tok->text);
-                    for (size_t i = 0; i < nf; i++)
-                        elen += strlen(names[i]) + 2;
-                    char *msg = malloc(elen);
-                    int off = snprintf(msg, elen,
-                                       "unknown field '%s', expected one of: ", name_tok->text);
-                    for (size_t i = 0; i < nf; i++) {
-                        if (i > 0) off += snprintf(msg + off, elen - off, ", ");
-                        off += snprintf(msg + off, elen - off, "%s", names[i]);
-                    }
-                    pe_set(err, msg, name_tok->line, name_tok->column);
-                }
-                for (size_t i = 0; i < nf; i++)
-                    if (values[i]) east_value_release(values[i]);
-                free(names);
-                free(values);
-                return NULL;
+            /* Check field name matches expected, all of it */
+            if (!token_is(name_tok, expected_name)) {
+                pe_unknown_field(err, name_tok, type);
+                goto struct_done;
             }
 
             /* Check for '=' */
             Token2 *eq_tok = ts2_cur(ts);
             if (eq_tok->type != TOK_EQUALS) {
-                if (err) {
-                    size_t len = 50 + strlen(name_tok->text);
-                    char *msg = malloc(len);
-                    snprintf(msg, len, "expected '=' after field name '%s'", name_tok->text);
-                    pe_set(err, msg, eq_tok->line, eq_tok->column);
-                }
-                for (size_t i = 0; i < nf; i++)
-                    if (values[i]) east_value_release(values[i]);
-                free(names);
-                free(values);
-                return NULL;
+                pe_setf(err, eq_tok->line, eq_tok->column, "expected '=' after field name '%s'",
+                        expected_name);
+                goto struct_done;
             }
             ts2_adv(ts);
 
             /* Parse field value: its path component is `.` and the name as
              * the text spells it, as every printer writes it */
-            EastPathComponent field_path = east_text_name_component(expected_name);
-            if (ctx) pctx_push_path(ctx, east_text_component(field_path.text, field_path.len));
-
-            ParseErr inner = {0};
-            values[fi] = parse_val_err(ts, type->data.struct_.fields[fi].type, ctx,
-                                       err ? &inner : NULL, input);
-            if (ctx) pctx_pop_path(ctx);
-            if (!values[fi]) {
-                if (err && inner.message) {
-                    pe_prepend_path(&inner, field_path.text ? field_path.text : "");
-                    *err = inner;
-                }
-                free(field_path.text);
-                for (size_t i = 0; i < nf; i++)
-                    if (values[i]) east_value_release(values[i]);
-                free(names);
-                free(values);
-                return NULL;
+            EastType *ftype = type->data.struct_.fields[fi].type;
+            bool path = may_hold_container(ftype);
+            if (path && !pctx_push(ctx, east_path_name(ctx->top, expected_name))) {
+                parse_oom(err, ts2_cur(ts));
+                goto struct_done;
             }
-            free(field_path.text);
+            values[fi] = parse_child(p, ftype, err);
+            if (path) pctx_pop(ctx);
+            if (!values[fi]) {
+                pe_step_name(err, expected_name);
+                goto struct_done;
+            }
 
             /* Look for comma or closing paren */
             Token2 *sep = ts2_cur(ts);
             if (sep->type == TOK_COMMA) {
                 ts2_adv(ts);
-                /* If this was the last field, after comma check for missing next field */
-                if (fi == nf - 1) {
-                    /* All fields parsed but there's more after comma — will fall through
-                     * to post-loop ')' check */
-                }
+                /* After the last field, the check for ')' below */
             } else if (sep->type == TOK_RPAREN) {
                 /* Check if we've parsed all fields */
                 if (fi < nf - 1) {
-                    if (err) {
-                        size_t len = 40 + strlen(names[fi + 1]);
-                        char *msg = malloc(len);
-                        snprintf(msg, len, "missing required field '%s'", names[fi + 1]);
-                        pe_set(err, msg, sep->line, sep->column);
-                    }
-                    for (size_t i = 0; i < nf; i++)
-                        if (values[i]) east_value_release(values[i]);
-                    free(names);
-                    free(values);
-                    return NULL;
+                    pe_setf(err, sep->line, sep->column, "missing required field '%s'",
+                            names[fi + 1]);
+                    goto struct_done;
                 }
                 /* All fields parsed and at ')' — break */
                 break;
             } else if (sep->type == TOK_EOF_TOK) {
-                if (err)
-                    pe_set(err, strdup("unexpected end of input in struct"), sep->line,
-                           sep->column);
-                for (size_t i = 0; i < nf; i++)
-                    if (values[i]) east_value_release(values[i]);
-                free(names);
-                free(values);
-                return NULL;
+                pe_setf(err, sep->line, sep->column, "unexpected end of input in struct");
+                goto struct_done;
             } else {
-                if (err)
-                    pe_set(err, strdup("expected ',' or ')' after struct field"), sep->line,
-                           sep->column);
-                for (size_t i = 0; i < nf; i++)
-                    if (values[i]) east_value_release(values[i]);
-                free(names);
-                free(values);
-                return NULL;
+                pe_setf(err, sep->line, sep->column, "expected ',' or ')' after struct field");
+                goto struct_done;
             }
         }
 
         /* After loop, expect ')' */
         Token2 *close = ts2_cur(ts);
         if (close->type != TOK_RPAREN) {
-            if (err)
-                pe_set(err, strdup("expected ')' to close struct"), close->line, close->column);
-            for (size_t i = 0; i < nf; i++)
-                if (values[i]) east_value_release(values[i]);
-            free(names);
-            free(values);
-            return NULL;
+            pe_setf(err, close->line, close->column, "expected ')' to close struct");
+            goto struct_done;
         }
         ts2_adv(ts);
 
-        EastValue *result = east_struct_new(names, values, nf, type);
-        for (size_t i = 0; i < nf; i++)
+        /* The struct takes the reference to each value */
+        result = east_struct_new_owned(names, values, nf, type);
+        if (result) {
+            free(names);
+            free(values);
+            return result;
+        }
+        parse_oom(err, close);
+    struct_done:
+        for (size_t i = 0; values && i < nf; i++)
             east_value_release(values[i]);
         free(names);
         free(values);
-        return result;
+        return NULL;
     }
 
     case EAST_TYPE_VARIANT: {
         /* Expect '.' for variant */
         if (tok->type == TOK_DOT) {
-            /* Whitespace between '.' and identifier */
+            /* Whitespace between '.' and identifier: DOT was tokenized
+             * alone, the name a token after it */
             Token2 *next = ts2_cur(ts);
-            /* DOT was already tokenized — next token after dot */
             ts2_adv(ts); /* consume DOT */
-            if (err)
-                pe_set(err, strdup("whitespace not allowed between '.' and case identifier"),
-                       next->line, next->column + 1);
+            pe_setf(err, next->line, next->column + 1,
+                    "whitespace not allowed between '.' and case identifier");
             return NULL;
         }
         if (tok->type != TOK_VARIANT_TAG) {
-            if (err)
-                pe_set(err, strdup("expected '.' to start variant case"), tok->line, tok->column);
+            pe_setf(err, tok->line, tok->column, "expected '.' to start variant case");
             return NULL;
         }
         ts2_adv(ts);
 
-        const char *case_name = tok->text;
-        EastType *case_type = NULL;
-        for (size_t i = 0; i < type->data.variant.num_cases; i++) {
-            if (strcmp(type->data.variant.cases[i].name, case_name) == 0) {
-                case_type = type->data.variant.cases[i].type;
-                break;
-            }
-        }
-        if (!case_type) {
-            if (err) {
-                /* Build "unknown variant case .X, expected one of: .A, .B" */
-                size_t elen = 60 + strlen(case_name);
-                /* Sort case names alphabetically for consistent output */
-                size_t nc = type->data.variant.num_cases;
-                char **sorted = malloc(nc * sizeof(char *));
-                for (size_t i = 0; i < nc; i++)
-                    sorted[i] = (char *)type->data.variant.cases[i].name;
-                /* Simple bubble sort */
-                for (size_t i = 0; i < nc; i++)
-                    for (size_t j = i + 1; j < nc; j++)
-                        if (strcmp(sorted[i], sorted[j]) > 0) {
-                            char *tmp = sorted[i];
-                            sorted[i] = sorted[j];
-                            sorted[j] = tmp;
-                        }
-                for (size_t i = 0; i < nc; i++)
-                    elen += strlen(sorted[i]) + 3;
-                char *msg = malloc(elen);
-                int off =
-                    snprintf(msg, elen, "unknown variant case .%s, expected one of: ", case_name);
-                for (size_t i = 0; i < nc; i++) {
-                    if (i > 0) off += snprintf(msg + off, elen - off, ", ");
-                    off += snprintf(msg + off, elen - off, ".%s", sorted[i]);
-                }
-                free(sorted);
-                /* Position: column of the case name (after the dot) */
-                pe_set(err, msg, tok->line, tok->column + 1);
-            }
+        /* The case by its whole name: one holding a NUL is no case a C
+         * string names */
+        size_t ci = tok->text && strlen(tok->text) == tok->text_len
+                        ? east_variant_type_case_idx(type, tok->text)
+                        : SIZE_MAX;
+        if (ci == SIZE_MAX) {
+            pe_unknown_case(err, tok, type);
             return NULL;
         }
+        const char *case_name = type->data.variant.cases[ci].name;
+        EastType *case_type = type->data.variant.cases[ci].type;
 
         EastValue *case_value;
         if (case_type->kind == EAST_TYPE_NULL) {
@@ -1828,65 +1907,52 @@ static EastValue *parse_val_err(TokStream2 *ts, EastType *type, ParseContext *ct
                 case_value = east_null();
             } else {
                 /* Non-null data for a null case */
-                if (err) {
-                    char *got = pe_got_token(next, input);
-                    size_t len = 30 + strlen(got);
-                    char *msg = malloc(len);
-                    snprintf(msg, len, "expected null, got %s", got);
-                    free(got);
-                    pe_set(err, msg, next->line, next->column);
-                    EastPathComponent case_path = east_text_name_component(case_name);
-                    pe_prepend_path(err, case_path.text ? case_path.text : "");
-                    free(case_path.text);
-                }
+                pe_expected(err, "null", next, input);
+                pe_step_name(err, case_name);
                 return NULL;
             }
         } else {
             /* The case's path component names it as the text spells it, as
              * every printer writes it */
-            EastPathComponent case_path = east_text_name_component(case_name);
-            if (ctx) pctx_push_path(ctx, east_text_component(case_path.text, case_path.len));
-
-            ParseErr inner = {0};
-            case_value = parse_val_err(ts, case_type, ctx, err ? &inner : NULL, input);
-            if (ctx) pctx_pop_path(ctx);
+            bool path = may_hold_container(case_type);
+            if (path && !pctx_push(ctx, east_path_name(ctx->top, case_name)))
+                return parse_oom(err, tok);
+            case_value = parse_child(p, case_type, err);
+            if (path) pctx_pop(ctx);
             if (!case_value) {
-                if (err && inner.message) {
-                    pe_prepend_path(&inner, case_path.text ? case_path.text : "");
-                    *err = inner;
-                }
-                free(case_path.text);
+                pe_step_name(err, case_name);
                 return NULL;
             }
-            free(case_path.text);
         }
 
-        EastValue *result = east_variant_new(case_name, case_value, type);
+        EastValue *result = east_variant_new_idx(ci, case_value, type);
         east_value_release(case_value);
-        return result;
+        return result ? result : parse_oom(err, tok);
     }
 
     case EAST_TYPE_REF: {
-        if (ctx && ts2_cur(ts)->type == TOK_BACKREF)
-            return pctx_resolve_backref(ts, ctx, err, type);
+        if (tok->type == TOK_BACKREF) return pctx_resolve_backref(p, err, type);
         if (!ts2_match(ts, TOK_AMPERSAND)) {
-            if (err) pe_set(err, strdup("expected '&' to start ref"), tok->line, tok->column);
+            pe_setf(err, tok->line, tok->column, "expected '&' to start ref");
             return NULL;
         }
         /* Registered before its content, as the printer registers it, so a
          * back-reference in the content to the Ref itself reads back; the
          * content is a step down from it, `[]` */
         EastValue *ref = east_ref_new(east_null());
-        if (ctx) pctx_register(ctx, ref, type);
-        if (ctx) pctx_push_path(ctx, east_text_component("[]", 2));
-        ParseErr inner = {0};
-        EastValue *content = parse_val_err(ts, type->data.element, ctx, err ? &inner : NULL, input);
-        if (ctx) pctx_pop_path(ctx);
+        if (!ref || !pctx_register(ctx, ref, type)) {
+            east_value_release(ref);
+            return parse_oom(err, tok);
+        }
+        bool path = may_hold_container(type->data.element);
+        if (path && !pctx_push(ctx, east_path_ref(ctx->top))) {
+            east_value_release(ref);
+            return parse_oom(err, tok);
+        }
+        EastValue *content = parse_child(p, type->data.element, err);
+        if (path) pctx_pop(ctx);
         if (!content) {
-            if (err && inner.message) {
-                pe_prepend_path(&inner, "[]");
-                *err = inner;
-            }
+            pe_step(err, "[]", 2);
             east_value_release(ref);
             return NULL;
         }
@@ -1897,122 +1963,164 @@ static EastValue *parse_val_err(TokStream2 *ts, EastType *type, ParseContext *ct
 
     case EAST_TYPE_VECTOR: {
         EastType *elem_type = type->data.element;
-        Token2 *cur = ts2_cur(ts);
-        if (cur->type != TOK_IDENTIFIER || !cur->text || strcmp(cur->text, "vec") != 0) return NULL;
-        ts2_adv(ts);
-        if (!ts2_match(ts, TOK_LBRACKET)) return NULL;
-        size_t cap = 16, vlen = 0;
-        size_t elem_size = 0;
-        if (elem_type->kind == EAST_TYPE_FLOAT)
-            elem_size = sizeof(double);
-        else if (elem_type->kind == EAST_TYPE_INTEGER)
-            elem_size = sizeof(int64_t);
-        else if (elem_type->kind == EAST_TYPE_BOOLEAN)
-            elem_size = sizeof(bool);
-        void *tmp = malloc(cap * elem_size);
-        if (ts2_cur(ts)->type != TOK_RBRACKET) {
-            for (;;) {
-                EastValue *elem = parse_val_err(ts, elem_type, ctx, err, input);
-                if (!elem) {
-                    free(tmp);
-                    return NULL;
-                }
-                if (vlen >= cap) {
-                    cap *= 2;
-                    tmp = realloc(tmp, cap * elem_size);
-                }
-                if (elem_type->kind == EAST_TYPE_FLOAT)
-                    ((double *)tmp)[vlen] = elem->data.float64;
-                else if (elem_type->kind == EAST_TYPE_INTEGER)
-                    ((int64_t *)tmp)[vlen] = elem->data.integer;
-                else if (elem_type->kind == EAST_TYPE_BOOLEAN)
-                    ((bool *)tmp)[vlen] = elem->data.boolean;
-                east_value_release(elem);
-                vlen++;
-                if (!ts2_match(ts, TOK_COMMA)) break;
-            }
-        }
-        if (!ts2_match(ts, TOK_RBRACKET)) {
-            free(tmp);
+        size_t esize = tensor_elem_size(elem_type);
+        if (!esize) {
+            pe_setf(err, tok->line, tok->column,
+                    "a Vector or Matrix element must be Float, Integer or Boolean");
             return NULL;
         }
+        if (tok->type != TOK_IDENTIFIER || !token_is(tok, "vec") ||
+            ts2_peek(ts)->type != TOK_LBRACKET) {
+            pe_setf(err, tok->line, tok->column, "expected 'vec[' to start vector");
+            return NULL;
+        }
+        ts2_adv(ts);
+        ts2_adv(ts);
+        void *buf = NULL;
+        size_t vlen = 0, cap = 0;
+        if (ts2_cur(ts)->type != TOK_RBRACKET) {
+            for (;;) {
+                Token2 *at = ts2_cur(ts);
+                EastValue *elem = parse_child(p, elem_type, err);
+                if (!elem) {
+                    char step[24];
+                    int n = snprintf(step, sizeof(step), "[%zu]", vlen);
+                    pe_step(err, step, (size_t)n);
+                    free(buf);
+                    return NULL;
+                }
+                if (vlen == cap && !east_grow(&buf, &cap, vlen < 16 ? 16 : vlen + 1, esize)) {
+                    east_value_release(elem);
+                    free(buf);
+                    return parse_oom(err, at);
+                }
+                tensor_store(buf, vlen++, elem_type->kind, elem);
+                east_value_release(elem);
+
+                Token2 *next = ts2_cur(ts);
+                if (next->type == TOK_RBRACKET) break;
+                if (next->type == TOK_COMMA) {
+                    ts2_adv(ts);
+                    continue;
+                }
+                pe_setf(err, next->line, next->column, "expected ',' or ']' after vector element");
+                free(buf);
+                return NULL;
+            }
+        }
+        Token2 *close = ts2_adv(ts); /* the ']' */
         EastValue *vec = east_vector_new(elem_type, vlen);
-        if (vec && vlen > 0) memcpy(vec->data.vector.data, tmp, vlen * elem_size);
-        free(tmp);
-        return vec;
+        if (vec && vlen > 0) memcpy(vec->data.vector.data, buf, vlen * esize);
+        free(buf);
+        return vec ? vec : parse_oom(err, close);
     }
 
     case EAST_TYPE_MATRIX: {
         EastType *elem_type = type->data.element;
-        Token2 *cur = ts2_cur(ts);
-        if (cur->type != TOK_IDENTIFIER || !cur->text || strcmp(cur->text, "mat") != 0) return NULL;
+        size_t esize = tensor_elem_size(elem_type);
+        if (!esize) {
+            pe_setf(err, tok->line, tok->column,
+                    "a Vector or Matrix element must be Float, Integer or Boolean");
+            return NULL;
+        }
+        if (tok->type != TOK_IDENTIFIER || !token_is(tok, "mat") ||
+            ts2_peek(ts)->type != TOK_LBRACKET) {
+            pe_setf(err, tok->line, tok->column, "expected 'mat[' to start matrix");
+            return NULL;
+        }
         ts2_adv(ts);
-        if (!ts2_match(ts, TOK_LBRACKET)) return NULL;
-        size_t rows = 0, cols = 0, cap_flat = 64;
-        size_t elem_size = 0;
-        if (elem_type->kind == EAST_TYPE_FLOAT)
-            elem_size = sizeof(double);
-        else if (elem_type->kind == EAST_TYPE_INTEGER)
-            elem_size = sizeof(int64_t);
-        else if (elem_type->kind == EAST_TYPE_BOOLEAN)
-            elem_size = sizeof(bool);
-        void *flat = malloc(cap_flat * elem_size);
-        size_t flat_len = 0;
+        ts2_adv(ts);
+        /* Every row is read before its width is held to the first's, as
+         * TypeScript reads them: an element a later row cannot read is that
+         * row's failure, and the first row of another width is the
+         * matrix's */
+        void *flat = NULL;
+        size_t flat_len = 0, cap = 0;
+        size_t rows = 0, cols = 0;
+        size_t ragged = SIZE_MAX, ragged_cols = 0;
         if (ts2_cur(ts)->type != TOK_RBRACKET) {
             for (;;) {
+                Token2 *row_open = ts2_cur(ts);
                 if (!ts2_match(ts, TOK_LBRACKET)) {
+                    pe_setf(err, row_open->line, row_open->column,
+                            "expected '[' to start matrix row");
                     free(flat);
                     return NULL;
                 }
                 size_t row_cols = 0;
                 if (ts2_cur(ts)->type != TOK_RBRACKET) {
                     for (;;) {
-                        if (flat_len >= cap_flat) {
-                            cap_flat *= 2;
-                            flat = realloc(flat, cap_flat * elem_size);
-                        }
-                        EastValue *elem = parse_val_err(ts, elem_type, ctx, err, input);
+                        Token2 *at = ts2_cur(ts);
+                        EastValue *elem = parse_child(p, elem_type, err);
                         if (!elem) {
+                            char step[48];
+                            int n = snprintf(step, sizeof(step), "[%zu][%zu]", rows, row_cols);
+                            pe_step(err, step, (size_t)n);
                             free(flat);
                             return NULL;
                         }
-                        if (elem_type->kind == EAST_TYPE_FLOAT)
-                            ((double *)flat)[flat_len] = elem->data.float64;
-                        else if (elem_type->kind == EAST_TYPE_INTEGER)
-                            ((int64_t *)flat)[flat_len] = elem->data.integer;
-                        else if (elem_type->kind == EAST_TYPE_BOOLEAN)
-                            ((bool *)flat)[flat_len] = elem->data.boolean;
+                        if (flat_len == cap &&
+                            !east_grow(&flat, &cap, flat_len < 64 ? 64 : flat_len + 1, esize)) {
+                            east_value_release(elem);
+                            free(flat);
+                            return parse_oom(err, at);
+                        }
+                        tensor_store(flat, flat_len++, elem_type->kind, elem);
                         east_value_release(elem);
-                        flat_len++;
                         row_cols++;
-                        if (!ts2_match(ts, TOK_COMMA)) break;
+
+                        Token2 *next = ts2_cur(ts);
+                        if (next->type == TOK_RBRACKET) break;
+                        if (next->type == TOK_COMMA) {
+                            ts2_adv(ts);
+                            continue;
+                        }
+                        pe_setf(err, next->line, next->column,
+                                "expected ',' or ']' after matrix element");
+                        free(flat);
+                        return NULL;
                     }
                 }
-                if (!ts2_match(ts, TOK_RBRACKET)) {
-                    free(flat);
-                    return NULL;
+                ts2_adv(ts); /* the row's ']' */
+                if (rows == 0)
+                    cols = row_cols;
+                else if (row_cols != cols && ragged == SIZE_MAX) {
+                    ragged = rows;
+                    ragged_cols = row_cols;
                 }
-                if (rows == 0) cols = row_cols;
                 rows++;
-                if (!ts2_match(ts, TOK_COMMA)) break;
+
+                Token2 *next = ts2_cur(ts);
+                if (next->type == TOK_RBRACKET) break;
+                if (next->type == TOK_COMMA) {
+                    ts2_adv(ts);
+                    continue;
+                }
+                pe_setf(err, next->line, next->column, "expected ',' or ']' after matrix row");
+                free(flat);
+                return NULL;
             }
         }
-        if (!ts2_match(ts, TOK_RBRACKET)) {
+        Token2 *close = ts2_adv(ts); /* the matrix's ']' */
+        if (ragged != SIZE_MAX) {
+            pe_setf(err, close->line, close->column, "matrix row %zu has %zu columns, expected %zu",
+                    ragged, ragged_cols, cols);
             free(flat);
             return NULL;
         }
+        /* Every row as wide as the first, so the rows hold rows x cols
+         * elements: the copy is the matrix's own size */
         EastValue *mat = east_matrix_new(elem_type, rows, cols);
-        if (mat && flat_len > 0) memcpy(mat->data.matrix.data, flat, flat_len * elem_size);
+        if (mat && rows * cols > 0) memcpy(mat->data.matrix.data, flat, rows * cols * esize);
         free(flat);
-        return mat;
+        return mat ? mat : parse_oom(err, close);
     }
 
-    case EAST_TYPE_RECURSIVE:
-        if (type->data.recursive.node)
-            return parse_val_err(ts, type->data.recursive.node, ctx, err, input);
+    case EAST_TYPE_NEVER:
+        pe_setf(err, tok->line, tok->column, "Attempted to parse value of type .Never");
         return NULL;
 
-    case EAST_TYPE_NEVER:
+    case EAST_TYPE_RECURSIVE: /* unwrapped above */
     case EAST_TYPE_FUNCTION:
     case EAST_TYPE_ASYNC_FUNCTION:
         return NULL;
@@ -2036,56 +2144,54 @@ EastValue *east_parse_value_with_error(const char *text, EastType *type, char **
 EastValue *east_parse_value_len(const char *text, size_t len, EastType *type, char **error_out)
 {
     if (!text || !type) return NULL;
-    TokStream2 ts = ts2_new(text, len);
-    ParseContext ctx = {0};
+    Parser p;
+    memset(&p, 0, sizeof p);
+    p.ts = ts2_new(text, len);
+    p.input = text;
     ParseErr err;
     pe_init(&err);
 
-    EastValue *result = parse_val_err(&ts, type, &ctx, error_out ? &err : NULL, text);
+    EastValue *result = NULL;
+    if (p.ts.ta.failed)
+        pe_setf(&err, 1, 1, "out of memory");
+    else
+        result = parse_val_err(&p, type, error_out ? &err : NULL);
 
-    if (result && ts2_cur(&ts)->type != TOK_EOF_TOK) {
+    if (result && ts2_cur(&p.ts)->type != TOK_EOF_TOK) {
         /* Unexpected trailing input */
-        Token2 *extra = ts2_cur(&ts);
+        Token2 *extra = ts2_cur(&p.ts);
         if (error_out) {
             char *type_str = east_print_type(type);
-            size_t total = 200 + (type_str ? strlen(type_str) : 0);
-            char *full_msg = malloc(total);
-            snprintf(full_msg, total,
-                     "Error occurred because unexpected input after parsed value (line %d, col %d) "
-                     "while parsing value of type \"%s\"",
-                     extra->line, extra->column, type_str ? type_str : "?");
+            *error_out = east_strfmt(
+                "Error occurred because unexpected input after parsed value (line %zu, col %zu) "
+                "while parsing value of type \"%s\"",
+                extra->line, extra->column, type_str ? type_str : "?");
             free(type_str);
-            *error_out = full_msg;
         }
         east_value_release(result);
         result = NULL;
     } else if (!result && error_out && err.message) {
         char *type_str = east_print_type(type);
-        const char *path_str = (err.path && err.path[0]) ? err.path : NULL;
-        size_t total = strlen(err.message) + 200;
-        if (path_str) total += strlen(path_str);
-        if (type_str) total += strlen(type_str);
-        char *full_msg = malloc(total);
+        char *path_str = pe_path(&err);
         if (path_str) {
-            snprintf(full_msg, total,
-                     "Error occurred because %s at %s (line %d, col %d) while parsing value of "
-                     "type \"%s\"",
-                     err.message, path_str, err.line, err.column, type_str ? type_str : "?");
+            *error_out = east_strfmt(
+                "Error occurred because %s at %s (line %zu, col %zu) while parsing value of "
+                "type \"%s\"",
+                err.message, path_str, err.line, err.column, type_str ? type_str : "?");
         } else {
-            snprintf(
-                full_msg, total,
-                "Error occurred because %s (line %d, col %d) while parsing value of type \"%s\"",
+            *error_out = east_strfmt(
+                "Error occurred because %s (line %zu, col %zu) while parsing value of type \"%s\"",
                 err.message, err.line, err.column, type_str ? type_str : "?");
         }
+        free(path_str);
         free(type_str);
-        *error_out = full_msg;
     } else if (error_out) {
         *error_out = NULL;
     }
 
     pe_free(&err);
-    pctx_free(&ctx);
-    ts2_free(&ts);
+    pctx_free(&p.ctx);
+    ts2_free(&p.ts);
     return result;
 }
 
@@ -2093,293 +2199,132 @@ EastValue *east_parse_value_len(const char *text, size_t len, EastType *type, ch
 /*  Type parser                                                        */
 /* ================================================================== */
 
-static EastType *parse_type_internal(TokStream2 *ts);
+/* Types in East text format are the type values TypeScript prints:
+ * .Null, .Boolean, .Integer, .Float, .String, .DateTime, .Blob, .Never,
+ * .Array <elem>, .Set <elem>, .Ref <inner>, .Vector <elem>, .Matrix <elem>,
+ * .Dict (key=<type>, value=<type>),
+ * .Struct [(name="field", type=<type>), ...], .Variant [...] alike,
+ * .Function (inputs=[<type>, ...], output=<type>), .AsyncFunction alike,
+ * .Recursive. Each attribute is read once, in that order, as the struct of a
+ * type value's is; a type nests no deeper than a value does. NULL for any
+ * other text, with whatever was built for it let go. */
 
-static EastType *parse_type_internal(TokStream2 *ts)
+/* `name=`: the next attribute of a type */
+static bool type_attr(TokStream2 *ts, const char *name)
 {
-    Token2 *tok = ts2_cur(ts);
+    Token2 *t = ts2_cur(ts);
+    if (t->type != TOK_IDENTIFIER || !token_is(t, name)) return false;
+    ts2_adv(ts);
+    return ts2_match(ts, TOK_EQUALS);
+}
 
-    /* Types in East text format start with a variant tag:
-     * .Null, .Boolean, .Integer, .Float, .String, .DateTime, .Blob,
-     * .Array <elem>, .Set <elem>, .Dict (key=..., value=...),
-     * .Struct [...], .Variant [...], .Ref <inner>,
-     * .Vector <elem>, .Matrix <elem>,
-     * .Function (inputs=[...], output=...), .Recursive <depth>
-     * .Never
-     */
+static EastType *parse_type_internal(TokStream2 *ts, size_t depth);
+
+/* `[(name="..", type=<type>), ...]`: a Struct's fields or a Variant's cases.
+ * The names are the tokens' own, borrowed for as long as the tokens last. */
+static EastType *parse_type_fields(TokStream2 *ts, size_t depth, bool variant)
+{
+    if (!ts2_match(ts, TOK_LBRACKET)) return NULL;
+    void *names = NULL, *types = NULL;
+    size_t count = 0, names_cap = 0, types_cap = 0;
+    EastType *t = NULL;
+    if (ts2_cur(ts)->type != TOK_RBRACKET) {
+        for (;;) {
+            if (!ts2_match(ts, TOK_LPAREN) || !type_attr(ts, "name")) goto done;
+            Token2 *s = ts2_cur(ts);
+            if (s->type != TOK_STRING) goto done;
+            ts2_adv(ts);
+            if (!ts2_match(ts, TOK_COMMA) || !type_attr(ts, "type")) goto done;
+            EastType *ftype = parse_type_internal(ts, depth + 1);
+            if (!ftype || !ts2_match(ts, TOK_RPAREN)) goto done;
+            if (!east_grow(&names, &names_cap, count + 1, sizeof(char *)) ||
+                !east_grow(&types, &types_cap, count + 1, sizeof(EastType *)))
+                goto done;
+            ((const char **)names)[count] = s->text;
+            ((EastType **)types)[count] = ftype;
+            count++;
+            if (!ts2_match(ts, TOK_COMMA)) break;
+        }
+    }
+    if (!ts2_match(ts, TOK_RBRACKET)) goto done;
+    t = variant ? east_variant_type(names, types, count) : east_struct_type(names, types, count);
+done:
+    free(names);
+    free(types);
+    return t;
+}
+
+/* `(inputs=[<type>, ...], output=<type>)` */
+static EastType *parse_type_function(TokStream2 *ts, size_t depth, bool is_async)
+{
+    if (!ts2_match(ts, TOK_LPAREN) || !type_attr(ts, "inputs") || !ts2_match(ts, TOK_LBRACKET))
+        return NULL;
+    void *inputs = NULL;
+    size_t num_inputs = 0, cap = 0;
+    EastType *t = NULL;
+    if (ts2_cur(ts)->type != TOK_RBRACKET) {
+        for (;;) {
+            EastType *inp = parse_type_internal(ts, depth + 1);
+            if (!inp || !east_grow(&inputs, &cap, num_inputs + 1, sizeof(EastType *))) goto done;
+            ((EastType **)inputs)[num_inputs++] = inp;
+            if (!ts2_match(ts, TOK_COMMA)) break;
+        }
+    }
+    if (!ts2_match(ts, TOK_RBRACKET) || !ts2_match(ts, TOK_COMMA) || !type_attr(ts, "output"))
+        goto done;
+    EastType *output = parse_type_internal(ts, depth + 1);
+    if (!output || !ts2_match(ts, TOK_RPAREN)) goto done;
+    t = is_async ? east_async_function_type(inputs, num_inputs, output)
+                 : east_function_type(inputs, num_inputs, output);
+done:
+    free(inputs);
+    return t;
+}
+
+static EastType *parse_type_internal(TokStream2 *ts, size_t depth)
+{
+    if (depth >= EAST_TEXT_MAX_DEPTH) return NULL;
+    Token2 *tok = ts2_cur(ts);
     if (tok->type != TOK_VARIANT_TAG) return NULL;
-    const char *tag = tok->text;
     ts2_adv(ts);
 
-    if (strcmp(tag, "Never") == 0) return &east_never_type;
-    if (strcmp(tag, "Null") == 0) return &east_null_type;
-    if (strcmp(tag, "Boolean") == 0) return &east_boolean_type;
-    if (strcmp(tag, "Integer") == 0) return &east_integer_type;
-    if (strcmp(tag, "Float") == 0) return &east_float_type;
-    if (strcmp(tag, "String") == 0) return &east_string_type;
-    if (strcmp(tag, "DateTime") == 0) return &east_datetime_type;
-    if (strcmp(tag, "Blob") == 0) return &east_blob_type;
+    if (token_is(tok, "Never")) return &east_never_type;
+    if (token_is(tok, "Null")) return &east_null_type;
+    if (token_is(tok, "Boolean")) return &east_boolean_type;
+    if (token_is(tok, "Integer")) return &east_integer_type;
+    if (token_is(tok, "Float")) return &east_float_type;
+    if (token_is(tok, "String")) return &east_string_type;
+    if (token_is(tok, "DateTime")) return &east_datetime_type;
+    if (token_is(tok, "Blob")) return &east_blob_type;
 
-    if (strcmp(tag, "Array") == 0) {
-        EastType *elem = parse_type_internal(ts);
+    if (token_is(tok, "Array") || token_is(tok, "Set") || token_is(tok, "Ref") ||
+        token_is(tok, "Vector") || token_is(tok, "Matrix")) {
+        EastType *elem = parse_type_internal(ts, depth + 1);
         if (!elem) return NULL;
-        EastType *t = east_array_type(elem);
-        east_type_release(elem);
-        return t;
+        if (token_is(tok, "Array")) return east_array_type(elem);
+        if (token_is(tok, "Set")) return east_set_type(elem);
+        if (token_is(tok, "Ref")) return east_ref_type(elem);
+        /* A Vector or Matrix holds Floats, Integers or Booleans alone, as
+         * TypeScript's VectorType and MatrixType refuse any other */
+        if (!tensor_elem_size(elem)) return NULL;
+        return token_is(tok, "Vector") ? east_vector_type(elem) : east_matrix_type(elem);
     }
 
-    if (strcmp(tag, "Set") == 0) {
-        EastType *elem = parse_type_internal(ts);
-        if (!elem) return NULL;
-        EastType *t = east_set_type(elem);
-        east_type_release(elem);
-        return t;
+    if (token_is(tok, "Dict")) {
+        if (!ts2_match(ts, TOK_LPAREN) || !type_attr(ts, "key")) return NULL;
+        EastType *key = parse_type_internal(ts, depth + 1);
+        if (!key || !ts2_match(ts, TOK_COMMA) || !type_attr(ts, "value")) return NULL;
+        EastType *val = parse_type_internal(ts, depth + 1);
+        if (!val || !ts2_match(ts, TOK_RPAREN)) return NULL;
+        return east_dict_type(key, val);
     }
 
-    if (strcmp(tag, "Vector") == 0) {
-        EastType *elem = parse_type_internal(ts);
-        if (!elem) return NULL;
-        EastType *t = east_vector_type(elem);
-        east_type_release(elem);
-        return t;
-    }
+    if (token_is(tok, "Struct")) return parse_type_fields(ts, depth, false);
+    if (token_is(tok, "Variant")) return parse_type_fields(ts, depth, true);
+    if (token_is(tok, "Function")) return parse_type_function(ts, depth, false);
+    if (token_is(tok, "AsyncFunction")) return parse_type_function(ts, depth, true);
 
-    if (strcmp(tag, "Matrix") == 0) {
-        EastType *elem = parse_type_internal(ts);
-        if (!elem) return NULL;
-        EastType *t = east_matrix_type(elem);
-        east_type_release(elem);
-        return t;
-    }
-
-    if (strcmp(tag, "Ref") == 0) {
-        EastType *elem = parse_type_internal(ts);
-        if (!elem) return NULL;
-        EastType *t = east_ref_type(elem);
-        east_type_release(elem);
-        return t;
-    }
-
-    if (strcmp(tag, "Dict") == 0) {
-        /* .Dict (key=<type>, value=<type>) */
-        if (!ts2_match(ts, TOK_LPAREN)) return NULL;
-
-        EastType *key = NULL;
-        EastType *val = NULL;
-
-        for (int i = 0; i < 2; i++) {
-            Token2 *name = ts2_cur(ts);
-            if (name->type != TOK_IDENTIFIER) break;
-            ts2_adv(ts);
-            if (!ts2_match(ts, TOK_EQUALS)) break;
-
-            if (strcmp(name->text, "key") == 0) {
-                key = parse_type_internal(ts);
-            } else if (strcmp(name->text, "value") == 0) {
-                val = parse_type_internal(ts);
-            }
-            ts2_match(ts, TOK_COMMA);
-        }
-
-        ts2_match(ts, TOK_RPAREN);
-
-        if (!key || !val) {
-            if (key) east_type_release(key);
-            if (val) east_type_release(val);
-            return NULL;
-        }
-        EastType *t = east_dict_type(key, val);
-        east_type_release(key);
-        east_type_release(val);
-        return t;
-    }
-
-    if (strcmp(tag, "Struct") == 0) {
-        /* .Struct [(name="field1", type=<type>), ...] */
-        if (!ts2_match(ts, TOK_LBRACKET)) return NULL;
-
-        size_t cap = 16, count = 0;
-        const char **names = malloc(cap * sizeof(char *));
-        EastType **types = malloc(cap * sizeof(EastType *));
-
-        if (ts2_cur(ts)->type != TOK_RBRACKET) {
-            for (;;) {
-                if (!ts2_match(ts, TOK_LPAREN)) break;
-
-                char *fname = NULL;
-                EastType *ftype = NULL;
-
-                for (int fi = 0; fi < 2; fi++) {
-                    Token2 *n = ts2_cur(ts);
-                    if (n->type != TOK_IDENTIFIER) break;
-                    ts2_adv(ts);
-                    ts2_match(ts, TOK_EQUALS);
-
-                    if (strcmp(n->text, "name") == 0) {
-                        Token2 *s = ts2_cur(ts);
-                        if (s->type == TOK_STRING) {
-                            fname = strdup(s->text);
-                            ts2_adv(ts);
-                        }
-                    } else if (strcmp(n->text, "type") == 0) {
-                        ftype = parse_type_internal(ts);
-                    }
-                    ts2_match(ts, TOK_COMMA);
-                }
-
-                ts2_match(ts, TOK_RPAREN);
-
-                if (fname && ftype) {
-                    if (count >= cap) {
-                        cap *= 2;
-                        names = realloc(names, cap * sizeof(char *));
-                        types = realloc(types, cap * sizeof(EastType *));
-                    }
-                    names[count] = fname;
-                    types[count] = ftype;
-                    count++;
-                } else {
-                    free(fname);
-                    if (ftype) east_type_release(ftype);
-                }
-
-                if (!ts2_match(ts, TOK_COMMA)) break;
-            }
-        }
-        ts2_match(ts, TOK_RBRACKET);
-
-        EastType *t = east_struct_type(names, types, count);
-        for (size_t i = 0; i < count; i++) {
-            free((char *)names[i]);
-            east_type_release(types[i]);
-        }
-        free(names);
-        free(types);
-        return t;
-    }
-
-    if (strcmp(tag, "Variant") == 0) {
-        /* .Variant [(name="case1", type=<type>), ...] */
-        if (!ts2_match(ts, TOK_LBRACKET)) return NULL;
-
-        size_t cap = 16, count = 0;
-        const char **names = malloc(cap * sizeof(char *));
-        EastType **types = malloc(cap * sizeof(EastType *));
-
-        if (ts2_cur(ts)->type != TOK_RBRACKET) {
-            for (;;) {
-                if (!ts2_match(ts, TOK_LPAREN)) break;
-
-                char *cname = NULL;
-                EastType *ctype = NULL;
-
-                for (int fi = 0; fi < 2; fi++) {
-                    Token2 *n = ts2_cur(ts);
-                    if (n->type != TOK_IDENTIFIER) break;
-                    ts2_adv(ts);
-                    ts2_match(ts, TOK_EQUALS);
-
-                    if (strcmp(n->text, "name") == 0) {
-                        Token2 *s = ts2_cur(ts);
-                        if (s->type == TOK_STRING) {
-                            cname = strdup(s->text);
-                            ts2_adv(ts);
-                        }
-                    } else if (strcmp(n->text, "type") == 0) {
-                        ctype = parse_type_internal(ts);
-                    }
-                    ts2_match(ts, TOK_COMMA);
-                }
-
-                ts2_match(ts, TOK_RPAREN);
-
-                if (cname && ctype) {
-                    if (count >= cap) {
-                        cap *= 2;
-                        names = realloc(names, cap * sizeof(char *));
-                        types = realloc(types, cap * sizeof(EastType *));
-                    }
-                    names[count] = cname;
-                    types[count] = ctype;
-                    count++;
-                } else {
-                    free(cname);
-                    if (ctype) east_type_release(ctype);
-                }
-
-                if (!ts2_match(ts, TOK_COMMA)) break;
-            }
-        }
-        ts2_match(ts, TOK_RBRACKET);
-
-        EastType *t = east_variant_type(names, types, count);
-        for (size_t i = 0; i < count; i++) {
-            free((char *)names[i]);
-            east_type_release(types[i]);
-        }
-        free(names);
-        free(types);
-        return t;
-    }
-
-    if (strcmp(tag, "Function") == 0 || strcmp(tag, "AsyncFunction") == 0) {
-        bool is_async = (strcmp(tag, "AsyncFunction") == 0);
-
-        /* .Function (inputs=[...], output=<type>) */
-        if (!ts2_match(ts, TOK_LPAREN)) return NULL;
-
-        EastType **inputs = NULL;
-        size_t num_inputs = 0;
-        EastType *output = NULL;
-
-        for (int fi = 0; fi < 2; fi++) {
-            Token2 *n = ts2_cur(ts);
-            if (n->type != TOK_IDENTIFIER) break;
-            ts2_adv(ts);
-            ts2_match(ts, TOK_EQUALS);
-
-            if (strcmp(n->text, "inputs") == 0) {
-                ts2_match(ts, TOK_LBRACKET);
-                size_t icap = 8;
-                inputs = malloc(icap * sizeof(EastType *));
-                if (ts2_cur(ts)->type != TOK_RBRACKET) {
-                    for (;;) {
-                        EastType *inp = parse_type_internal(ts);
-                        if (!inp) break;
-                        if (num_inputs >= icap) {
-                            icap *= 2;
-                            inputs = realloc(inputs, icap * sizeof(EastType *));
-                        }
-                        inputs[num_inputs++] = inp;
-                        if (!ts2_match(ts, TOK_COMMA)) break;
-                    }
-                }
-                ts2_match(ts, TOK_RBRACKET);
-            } else if (strcmp(n->text, "output") == 0) {
-                output = parse_type_internal(ts);
-            }
-            ts2_match(ts, TOK_COMMA);
-        }
-
-        ts2_match(ts, TOK_RPAREN);
-
-        if (!output) output = &east_null_type;
-
-        EastType *t;
-        if (is_async) {
-            t = east_async_function_type(inputs, num_inputs, output);
-        } else {
-            t = east_function_type(inputs, num_inputs, output);
-        }
-        for (size_t i = 0; i < num_inputs; i++) {
-            east_type_release(inputs[i]);
-        }
-        free(inputs);
-        if (output != &east_null_type) east_type_release(output);
-        return t;
-    }
-
-    if (strcmp(tag, "Recursive") == 0) {
+    if (token_is(tok, "Recursive")) {
         /* Recursive types cannot be fully reconstituted from text alone
          * because they require circular references. Create an empty wrapper. */
         return east_recursive_type_new();
@@ -2392,7 +2337,7 @@ EastType *east_parse_type(const char *text)
 {
     if (!text) return NULL;
     TokStream2 ts = ts2_new(text, strlen(text));
-    EastType *result = parse_type_internal(&ts);
+    EastType *result = ts.ta.failed ? NULL : parse_type_internal(&ts, 0);
     ts2_free(&ts);
     return result;
 }
