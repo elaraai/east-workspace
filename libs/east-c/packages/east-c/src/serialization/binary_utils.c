@@ -7,12 +7,21 @@
 
 #include "binary_utils.h"
 
+#include "east/checked.h"
+
 #include <stdlib.h>
 #include <string.h>
 
 /* ------------------------------------------------------------------ */
 /*  ByteBuffer                                                         */
 /* ------------------------------------------------------------------ */
+
+/* A buffer whose grow fails has failed for good, and says so by its
+ * capacity: 0, which no live buffer has (one is born with at least a byte).
+ * Every later write then finds no room, as the one capacity test each write
+ * makes already asks, and comes here to be refused — so a failed buffer costs
+ * the writes nothing more. Its bytes and length are kept as they were, so a
+ * caller that goes back over what it wrote stays within them. */
 
 ByteBuffer *byte_buffer_new(size_t initial_cap)
 {
@@ -38,40 +47,57 @@ void byte_buffer_free(ByteBuffer *buf)
     free(buf);
 }
 
-static void byte_buffer_ensure_capacity(ByteBuffer *buf, size_t needed)
+bool byte_buffer_failed(const ByteBuffer *buf)
 {
-    size_t required = buf->len + needed;
-    if (required <= buf->cap) return;
+    return buf->cap == 0;
+}
+
+/* Room for `needed` more bytes: false, the buffer failed, when it has failed
+ * before, when the size cannot be represented, or when the memory cannot be
+ * had. */
+static bool byte_buffer_grow(ByteBuffer *buf, size_t needed)
+{
+    size_t required;
+    if (buf->cap == 0 || !east_size_add(buf->len, needed, &required)) goto failed;
+    if (required <= buf->cap) return true;
 
     /* Exponential growth: at least double, but at least required */
-    size_t new_cap = buf->cap * 2;
+    size_t new_cap;
+    if (!east_size_mul(buf->cap, 2, &new_cap)) new_cap = required;
     if (new_cap < required) new_cap = required;
 
     /* Cap growth at +1GB per resize */
-    size_t max_growth = buf->cap + (size_t)1024 * 1024 * 1024;
-    if (new_cap > max_growth && max_growth >= required) {
+    size_t max_growth;
+    if (east_size_add(buf->cap, (size_t)1024 * 1024 * 1024, &max_growth) && new_cap > max_growth &&
+        max_growth >= required) {
         new_cap = max_growth;
     }
 
     uint8_t *new_data = realloc(buf->data, new_cap);
-    if (!new_data) {
-        /* Allocation failure -- best effort, caller should check */
-        return;
-    }
+    if (!new_data) goto failed;
     buf->data = new_data;
     buf->cap = new_cap;
+    return true;
+failed:
+    buf->cap = 0;
+    return false;
 }
 
 void byte_buffer_write_u8(ByteBuffer *buf, uint8_t val)
 {
-    byte_buffer_ensure_capacity(buf, 1);
+    if (buf->len >= buf->cap && !byte_buffer_grow(buf, 1)) return;
     buf->data[buf->len++] = val;
 }
 
 void byte_buffer_write_bytes(ByteBuffer *buf, const uint8_t *data, size_t len)
 {
     if (len == 0) return;
-    byte_buffer_ensure_capacity(buf, len);
+    /* A sum, never a difference: a failed buffer's length is past its
+     * capacity of 0. A sum that wraps is no room, the carry tested with the
+     * add itself. */
+    size_t end;
+    if ((!east_size_add(buf->len, len, &end) || end > buf->cap) && !byte_buffer_grow(buf, len))
+        return;
     memcpy(buf->data + buf->len, data, len);
     buf->len += len;
 }
@@ -89,27 +115,28 @@ void write_varint(ByteBuffer *buf, uint64_t val)
     byte_buffer_write_u8(buf, (uint8_t)(val & 0x7F));
 }
 
-bool read_varint_checked(const uint8_t *data, size_t len, size_t *offset, uint64_t *out)
+/* The varint at data[*offset]. Its tenth byte holds the value's top bit and
+ * ends it: one that goes on is refused, as is one holding more than that bit
+ * unless `wide_last` — the zig-zag reader's, which takes the top bit and lets
+ * the rest go, as it always has. */
+static inline bool varint_read(const uint8_t *data, size_t len, size_t *offset, uint64_t *out,
+                               bool wide_last)
 {
     uint64_t result = 0;
     int shift = 0;
     size_t pos = *offset;
 
     for (;;) {
-        if (pos >= len) {
-            /* Truncated: buffer ends mid-varint */
-            *out = 0;
-            *offset = len;
-            return false;
-        }
+        if (pos >= len) goto refused; /* Truncated: buffer ends mid-varint */
         uint8_t byte = data[pos++];
         result |= (uint64_t)(byte & 0x7F) << shift;
-        if ((byte & 0x80) == 0) {
-            break;
-        }
+        if ((byte & 0x80) == 0) break;
         shift += 7;
-        if (shift >= 64) {
-            /* Overflow protection */
+        if (shift == 63) {
+            if (pos >= len) goto refused;
+            byte = data[pos++];
+            if ((byte & 0x80) != 0 || (!wide_last && byte > 1)) goto refused;
+            result |= (uint64_t)(byte & 1) << 63;
             break;
         }
     }
@@ -117,6 +144,15 @@ bool read_varint_checked(const uint8_t *data, size_t len, size_t *offset, uint64
     *offset = pos;
     *out = result;
     return true;
+refused:
+    *out = 0;
+    *offset = len;
+    return false;
+}
+
+bool read_varint_checked(const uint8_t *data, size_t len, size_t *offset, uint64_t *out)
+{
+    return varint_read(data, len, offset, out, false);
 }
 
 /* ------------------------------------------------------------------ */
@@ -129,14 +165,16 @@ bool read_varint_checked(const uint8_t *data, size_t len, size_t *offset, uint64
 
 void write_zigzag(ByteBuffer *buf, int64_t val)
 {
-    uint64_t zigzag = ((uint64_t)val << 1) ^ (uint64_t)(val >> 63);
-    write_varint(buf, zigzag);
+    /* On the unsigned type: the sign, spread over every bit, as 0 or all
+     * ones */
+    uint64_t u = (uint64_t)val;
+    write_varint(buf, (u << 1) ^ (0 - (u >> 63)));
 }
 
 bool read_zigzag_checked(const uint8_t *data, size_t len, size_t *offset, int64_t *out)
 {
     uint64_t raw;
-    if (!read_varint_checked(data, len, offset, &raw)) {
+    if (!varint_read(data, len, offset, &raw, true)) {
         *out = 0;
         return false;
     }
