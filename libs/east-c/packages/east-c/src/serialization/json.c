@@ -31,6 +31,7 @@
 #include "east/serialization.h"
 #include "east/types.h"
 #include "east/values.h"
+#include "nesting.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -427,11 +428,11 @@ typedef struct {
 } JsonParser;
 
 /* Maximum JSON nesting depth, the one bound every reader and the writer here
- * share (and east-node's reader: json_reader.ts MAX_DEPTH). JSON is an
- * untrusted-input boundary; a deeply nested document must fail cleanly
- * rather than exhaust the C stack, and no value is written deeper than it
- * can be read back. */
-#define JSON_MAX_DEPTH 2048
+ * share (and east-node's reader: json_reader.ts MAX_DEPTH), defined once for
+ * JSON and East text in nesting.h. JSON is an untrusted-input boundary; a
+ * deeply nested document must fail cleanly rather than exhaust the C stack,
+ * and no value is written deeper than it can be read back. */
+#define JSON_MAX_DEPTH EAST_TEXT_MAX_DEPTH
 
 static void jp_skip_ws(JsonParser *p)
 {

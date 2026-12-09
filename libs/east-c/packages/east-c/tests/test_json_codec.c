@@ -202,12 +202,19 @@ static void test_found_inputs(void)
         release_if(v);
     }
 
-    v = decode_typed_input(VECTOR_OF_SETS, sizeof VECTOR_OF_SETS, &error, &typed);
-    CHECK(typed && v == NULL, "a Vector of Sets is refused");
-    CHECK(error && strstr(error, "a Vector or Matrix element must be Float, Integer or Boolean"),
-          "as an element type no vector has (%s)", error ? error : "no message");
-    release_if(v);
-    free(error);
+    /* Its type line names a Vector of Sets, which the type parser refuses, as
+     * TypeScript's VectorType does: the type is built here, so what is read is
+     * the decoder's own refusal of the document after the line. */
+    const unsigned char *line_end = memchr(VECTOR_OF_SETS, '\n', sizeof VECTOR_OF_SETS);
+    size_t at = line_end ? (size_t)(line_end + 1 - VECTOR_OF_SETS) : sizeof VECTOR_OF_SETS;
+    char *json =
+        east_strfmt("%.*s", (int)(sizeof VECTOR_OF_SETS - at), (const char *)VECTOR_OF_SETS + at);
+    EastType *vector_of_sets = east_vector_type(east_set_type(&east_float_type));
+    CHECK(json && vector_of_sets, "a Vector of Sets and its document");
+    if (json && vector_of_sets)
+        expect_refused(json, vector_of_sets,
+                       "a Vector or Matrix element must be Float, Integer or Boolean", "");
+    free(json);
 }
 
 /* ------------------------------------------------------------------ */
