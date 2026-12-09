@@ -33,6 +33,11 @@
  * other task's, and {@link executeSplitTask} runs them in a pool of its own for
  * a task run on its own.
  *
+ * A task may be given the parts to assemble in place of pieces to plan: the
+ * task that collects what a loop's steps added (`execution/loop.ts`), whose
+ * parts are the steps' outputs, in step order. It has no pieces stage, and is
+ * assembled from there as any task's pieces' outputs are.
+ *
  * Both run a stage's first unit alone, to measure the stage's peak memory, and
  * the rest once it has settled, each expecting to need the largest peak a unit
  * of the stage has reached in the run, which a local runner reserves from its
@@ -102,10 +107,12 @@ import { emittedCollectionType } from './unit-forms.js';
 
 /**
  * The identity a split task's own `running` record carries when its driver
- * names no owner: pid 0, which the local judgement of what still runs takes for
- * no process at all.
+ * names no owner — and a loop's, which is recorded as one is: pid 0, which the
+ * local judgement of what still runs takes for no process at all.
+ *
+ * @internal
  */
-const NO_OWNER: ExecutionOwner = { pid: 0n, pidStartTime: 0n, bootId: '' };
+export const NO_OWNER: ExecutionOwner = { pid: 0n, pidStartTime: 0n, bootId: '' };
 
 /** The first of a merge unit's inputs as its execution records them — then its
  *  range, when it has one, and its parts — so no merge shares an identity with
@@ -564,6 +571,9 @@ export class SplitTask {
   /** Whether the task splits per collection item (`e3.forEach`) rather than by
    *  byte-range pieces (`e3.partition`). */
   private readonly forEach: boolean;
+  /** The parts the task was given to assemble, in place of pieces it plans
+   *  ({@link open}); `null` for a task that plans its pieces. */
+  private given: readonly string[] | null = null;
 
   private constructor(
     private readonly storage: StorageBackend,
@@ -670,8 +680,12 @@ export class SplitTask {
    *   execution is never repaired as interrupted — what a driver passes when no
    *   other process can check its liveness. The execution's `running` record
    *   carries its pid, start time and boot id; pid 0 for none.
-   * @returns The task; or its execution, recorded `error`, when its pieces
-   *   cannot be planned
+   * @param parts - The parts to assemble, in order, in place of pieces planned
+   *   over the task's inputs: what a loop's steps added, for the task that
+   *   collects them. The task then has no pieces stage: it opens at its first
+   *   level of merges, or ends at once when its parts need none.
+   * @returns The task; or its execution — recorded `error` when its pieces
+   *   cannot be planned, or its outcome when it ended without a stage to run
    * @throws {Error} When the plan or the task's `running` record cannot be
    *   written.
    */
@@ -685,8 +699,10 @@ export class SplitTask {
     options: ExecuteOptions,
     plan: string | null,
     owner: ExecutionOwner | null,
+    parts?: readonly string[],
   ): Promise<SplitTask | ExecutionResult> {
     const split = new SplitTask(storage, repo, taskHash, task, inputHashes, ids, options, owner);
+    split.given = parts ?? null;
     if (options.firstWave === 'estimate') split.previousPeak = await previousPeak(storage, repo, taskHash);
     let stage: UnitPlanStage | null = null;
     // The plan of the stage before the one taken up, which its plan names.
@@ -709,6 +725,7 @@ export class SplitTask {
       }
     }
     split.tookUp = stage !== null;
+    if (stage === null && parts !== undefined) return split.openGiven(parts);
     // The input the pieces or items are planned over, when planned here.
     let cut: PiecePlan | null = null;
     let eachPlan: ForEachPlan | null = null;
@@ -718,17 +735,8 @@ export class SplitTask {
           eachPlan = await planForEach(storage, repo, task.inputs, inputHashes, options.signal === undefined ? {} : { signal: options.signal });
           split.sizes = pieceSizes(eachPlan.inputBytes);
           if (eachPlan.items.length === 0) {
-            const kind = task.output.kind;
-            let emptyHash: string;
-            if (kind.type === 'fold') {
-              emptyHash = await storeDatasetBytes(storage, repo, await storage.objects.read(repo, kind.value.zero));
-            } else if (kind.type === 'array' || kind.type === 'set' || kind.type === 'dict') {
-              if (task.body.type !== 'east') return await split.errorResult('a split task runs an East program');
-              const programBytes = await storage.objects.read(repo, task.body.value.program);
-              emptyHash = await storeCollection(storage, repo, emittedCollectionType(programBytes, kind.type), []);
-            } else {
-              return await split.errorResult('a task whose output is returned runs as one unit, and is never split');
-            }
+            const emptyHash = await split.emptyOutput();
+            if (typeof emptyHash !== 'string') return emptyHash;
             const path = task.inputs[eachPlan.input]!.path;
             const over = path.length === 0 ? `input-${eachPlan.input + 1}` : pathToString(path);
             split.current = { plan: null, units: [], merge: null };
@@ -757,24 +765,7 @@ export class SplitTask {
     }
     await split.begin(stage, previous);
 
-    // The task's execution is recorded `running` while its units run, under
-    // the owner its driver names, so a run that dies here is found
-    // interrupted; with no owner it never is. The owner is written first, so a
-    // run that dies between the two writes leaves no `running` record.
-    if (owner !== null) {
-      await storage.refs.executionOwnerWrite(repo, taskHash, ids.inHash, ids.executionId, owner);
-    }
-    const identity = owner ?? NO_OWNER;
-    await storage.refs.executionWrite(repo, taskHash, ids.inHash, ids.executionId, variant('running', {
-      executionId: ids.executionId,
-      inputHashes,
-      startedAt: new Date(ids.startTime),
-      pid: identity.pid,
-      pidStartTime: identity.pidStartTime,
-      bootId: identity.bootId,
-      unit: false,
-    }));
-    split.running = true;
+    await split.recordRunning();
     // The log says which input the pieces/items were planned over: the heaviest
     // partitioned input, or the forEach collection. An input with no path — a
     // split call's, an index build's — is named by its position, 1-based, as
@@ -790,6 +781,62 @@ export class SplitTask {
     }
     split.logWave();
     return split;
+  }
+
+  /** Records the task's execution `running` while its units run, under the
+   *  owner its driver names, so a run that dies here is found interrupted;
+   *  with no owner it never is. The owner is written first, so a run that dies
+   *  between the two writes leaves no `running` record. */
+  private async recordRunning(): Promise<void> {
+    const { storage, repo, taskHash, ids, owner } = this;
+    if (owner !== null) {
+      await storage.refs.executionOwnerWrite(repo, taskHash, ids.inHash, ids.executionId, owner);
+    }
+    const identity = owner ?? NO_OWNER;
+    await storage.refs.executionWrite(repo, taskHash, ids.inHash, ids.executionId, variant('running', {
+      executionId: ids.executionId,
+      inputHashes: this.inputHashes,
+      startedAt: new Date(ids.startTime),
+      pid: identity.pid,
+      pidStartTime: identity.pidStartTime,
+      bootId: identity.bootId,
+      unit: false,
+    }));
+    this.running = true;
+  }
+
+  /** Opens a task at the parts it was given to assemble ({@link open}): its
+   *  execution is recorded `running`, since grouping many parts by key range
+   *  reads each, and the parts are assembled as a pieces stage's outputs are —
+   *  to the task's end, or to its first level of merges. */
+  private async openGiven(parts: readonly string[]): Promise<SplitTask | ExecutionResult> {
+    this.current = { plan: null, units: [], merge: null };
+    await this.recordRunning();
+    this.log(`plan parts=${parts.length}\n`);
+    if (parts.length === 0) {
+      let empty: string | ExecutionResult;
+      try {
+        empty = await this.emptyOutput();
+      } catch (err) {
+        return this.errorResult(`Failed to store the empty output: ${messageOf(err)}`);
+      }
+      return typeof empty === 'string' ? this.successResult(empty) : empty;
+    }
+    return await this.assemble([...parts], null) ?? this;
+  }
+
+  /** The output of a task with nothing to assemble: a fold's `zero`, or the
+   *  empty collection of the type its program emits into — or, for a task that
+   *  runs no program, the type its body names. A task whose output is
+   *  returned has none, and its execution is recorded `error`. */
+  private async emptyOutput(): Promise<string | ExecutionResult> {
+    const { storage, repo, task } = this;
+    const kind = task.output.kind;
+    if (kind.type === 'fold') return storeDatasetBytes(storage, repo, await storage.objects.read(repo, kind.value.zero));
+    if (kind.type === 'value') return this.errorResult('a task whose output is returned runs as one unit, and is never split');
+    if (task.body.type === 'collect') return storeCollection(storage, repo, task.body.value.type, []);
+    if (task.body.type !== 'east') return this.errorResult('a split task runs an East program');
+    return storeCollection(storage, repo, emittedCollectionType(await storage.objects.read(repo, task.body.value.program), kind.type), []);
   }
 
   /**
@@ -890,7 +937,6 @@ export class SplitTask {
         : this.errorResult(`${describe(failed)} ${detail}`);
     }
     const outputs = results.map((result) => result!.outputHash!);
-    const kind = this.task.output.kind.type;
 
     // A merge level: the next level's groups are each run's output, or its one
     // entry.
@@ -908,13 +954,31 @@ export class SplitTask {
     }
 
     // The pieces, assembled by the output kind.
+    return this.assemble(outputs, stage.plan);
+  }
+
+  /**
+   * Assembles outputs by the task's output kind — its pieces', or the parts it
+   * was given: an array's are concatenated, which ends the task; a set's or a
+   * dict's are grouped where their key ranges overlap, and a fold's are one
+   * group, which the first level of merges then takes up.
+   *
+   * @param outputs - The outputs, in piece order: one at least
+   * @param previous - The plan of the stage that wrote them, which the first
+   *   merge level's plan names; `null` for parts the task was given
+   * @returns The task's execution when it has ended, or `null` when its first
+   *   level of merges is in {@link stage}
+   */
+  private async assemble(outputs: string[], previous: string | null): Promise<ExecutionResult | null> {
+    const kind = this.task.output.kind.type;
+    const whose = this.given === null ? "pieces'" : "steps'";
     if (kind === 'array') {
       let outputHash: string;
       try {
         const { typeValue } = await DatasetSegments.open(this.storage, this.repo, outputs[0]!);
         outputHash = await storeCollection(this.storage, this.repo, typeValue, outputs.map((stored) => ({ stored })));
       } catch (err) {
-        return this.errorResult(`Failed to concatenate the pieces' outputs: ${messageOf(err)}`);
+        return this.errorResult(`Failed to concatenate the ${whose} outputs: ${messageOf(err)}`);
       }
       return this.successResult(outputHash);
     }
@@ -937,14 +1001,14 @@ export class SplitTask {
           }
         }
       } catch (err) {
-        return this.errorResult(`Failed to group the pieces' outputs by key range: ${messageOf(err)}`);
+        return this.errorResult(`Failed to group the ${whose} outputs by key range: ${messageOf(err)}`);
       }
     } else {
       return this.errorResult('a task whose output is returned runs as one unit, and is never split into pieces');
     }
     const levels = mergeTreeLevels(groups.map((group) => group.entries.length));
     if (levels === 0) return this.assembled(groups, outputs[0]!);
-    await this.begin(variant('merge', { level: 1n, levels: BigInt(levels), groups }), stage.plan);
+    await this.begin(variant('merge', { level: 1n, levels: BigInt(levels), groups }), previous);
     return null;
   }
 
@@ -1067,9 +1131,21 @@ export class SplitTask {
 
   /** The sizes the pieces were cut at: those the planning found, or, for a
    *  stage taken up from a plan, those the heaviest partitioned input gives,
-   *  as the planning weighed it. */
+   *  as the planning weighed it. A task given its parts was cut from no input:
+   *  its sizes are those an input of the parts' weight together gives, so a
+   *  merge range holds about what a piece of such an input would. */
   private async cutSizes(): Promise<PieceSizes> {
     if (this.sizes === null) {
+      if (this.given !== null) {
+        let bytes = 0;
+        // A few manifests at a time: a loop may have run many steps.
+        for (let at = 0; at < this.given.length; at += ESTIMATE_READS) {
+          const opened = await Promise.all(this.given.slice(at, at + ESTIMATE_READS).map((part) => DatasetSegments.open(this.storage, this.repo, part)));
+          for (const part of opened) bytes += part.bytes;
+        }
+        this.sizes = pieceSizes(bytes);
+        return this.sizes;
+      }
       const weights = await Promise.all(this.task.inputs.flatMap((input, index) => input.partition.type === 'some'
         ? [DatasetSegments.open(this.storage, this.repo, this.inputHashes[index]!).then((opened) => opened.bytes)]
         : []));
@@ -1348,6 +1424,9 @@ export interface SplitTaskDriver {
  * @param execute - Runs one unit on a cache miss
  * @param driver - The pool's width, the owner of the task's execution, and
  *   the judgement of whether a unit recorded running can still finish
+ * @param parts - The parts to assemble, in order, in place of pieces planned
+ *   over the task's inputs (see {@link SplitTask.open}); absent for a task
+ *   that plans its pieces
  * @returns The task's execution result
  * @throws {RangeError} When the width is not a positive integer.
  * @throws The error of the lowest-index unit whose executor or cache probe
@@ -1363,6 +1442,7 @@ export async function executeSplitTask(
   options: ExecuteOptions,
   execute: UnitExecutor,
   driver: SplitTaskDriver,
+  parts?: readonly string[],
 ): Promise<ExecutionResult> {
   const { width, owner, executionAlive } = driver;
   if (!(Number.isInteger(width) && width >= 1)) {
@@ -1374,7 +1454,7 @@ export async function executeSplitTask(
   } catch {
     // Unreadable: the pieces are planned again.
   }
-  const split = await SplitTask.open(storage, repo, taskHash, task, inputHashes, ids, options, plan, owner);
+  const split = await SplitTask.open(storage, repo, taskHash, task, inputHashes, ids, options, plan, owner, parts);
   if (!(split instanceof SplitTask)) return split;
   try {
     for (;;) {

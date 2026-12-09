@@ -330,9 +330,11 @@ export class ExecutionAttempt {
    * @param peakBytes - The highest peak its runners reported
    * @param flushed - The flush of its log {@link flushLog} began once its
    *   runners had exited, which the record waits for in place of its own
+   * @param plan - The object the record names beside its output, which gc
+   *   keeps with it: the list of the steps a loop ran
    * @returns The execution's result
    */
-  async recordSuccess(outputHash: string, peakBytes?: number, flushed?: Promise<void>): Promise<ExecutionResult> {
+  async recordSuccess(outputHash: string, peakBytes?: number, flushed?: Promise<void>, plan?: string): Promise<ExecutionResult> {
     const { inputHashes, unit } = this;
     const { inHash, executionId, startTime } = this.ids;
     await this.end(variant('success', {
@@ -342,7 +344,7 @@ export class ExecutionAttempt {
       startedAt: new Date(startTime),
       completedAt: new Date(),
       peakBytes: peakBytes === undefined ? none : some(BigInt(peakBytes)),
-      plan: none,
+      plan: plan === undefined ? none : some(plan),
       unit,
     }), flushed);
     return {

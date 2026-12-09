@@ -42,6 +42,7 @@ import {
   type StagedUnit, type StockRunner, type TaskUnit,
 } from './units.js';
 import { executeSplitTask as runSplitTask, isSplitTask, type SplitTaskDriver as SharedSplitTaskDriver, type UnitExecutor } from './engine.js';
+import { executeCollectTask, executeLoopTask, isCollectTask, isLoopTask, type StepTaskExecutor } from './loop.js';
 import { readTestPieceBytesFrom } from './pieces.js';
 
 export type { ExecuteOptions, ExecutionIds, ExecutionResult } from './cache.js';
@@ -434,6 +435,11 @@ export class LocalTaskRunner implements TaskRunner {
  * engine instead (engine.ts): a unit per piece, each through these steps, and
  * the units that assemble their outputs.
  *
+ * A loop (`e3.for`, `e3.while`) runs through its driver instead (loop.ts): a
+ * step at a time, each task of a step through this function, under the name
+ * `<loop>.<task>`. The task that collects what a loop's steps added walks
+ * those steps and assembles their parts through the engine.
+ *
  * @param storage - Storage backend
  * @param repo - Repository identifier (for local storage, the path to e3 repository directory)
  * @param taskHash - Hash of the task object
@@ -462,24 +468,40 @@ export async function taskExecute(
   const task = await readTaskObject(storage, repo, taskHash, inputHashes, ids, false);
   if (!('body' in task)) return task;
 
+  // A unit of a task the engine assembles — a piece, or a merge — runs as the
+  // task's body does. Under a budget the pool is as wide as its cores, and the
+  // budget, not the pool, bounds the runner processes. This process drives the
+  // stages, so it owns the task's execution unless its caller names another
+  // owner, and each unit is probed with the caller's judgement of what still
+  // runs. Its stages start every unit at once, each reserving an estimate,
+  // where the budget's guard stops a unit that outgrows its share.
+  const unitBody: UnitExecutor = (unitInputs, unitIds, merge, expectedPeakBytes, own, guessed, scope) =>
+    runBody({ storage, repo, taskHash, task, inputHashes: unitInputs, ids: unitIds,
+      options: { ...options, expectedPeakBytes, expectedPeakGuessed: guessed === true, ...(scope !== undefined && { splitScope: scope }) },
+      role: 'unit', logicalTaskHash: taskHash, unit: { inputs: unitInputs, merge, own } });
+  const staged: ExecuteOptions = { ...options, firstWave: options.firstWave ?? localFirstWave(options) };
+  const driver = async (): Promise<SplitTaskDriver> => ({
+    width: Math.max(1, options.budget?.cores ?? DEFAULT_POOL_WIDTH),
+    owner: options.owner === undefined ? await processOwner() : options.owner,
+    ...(options.executionAlive !== undefined && { executionAlive: options.executionAlive }),
+  });
+
+  if (isLoopTask(task) || isCollectTask(task)) {
+    // A step's task runs as any task this runner runs — its cache probe, its
+    // body and, when its work is split, the engine — under the loop's options
+    // but those that are the loop's own execution's alone
+    const shared: ExecuteOptions = {
+      ...options, whole: undefined, expectedPeakBytes: undefined, expectedPeakGuessed: undefined, onPartitionProgress: undefined, splitScope: undefined,
+    };
+    const run: StepTaskExecutor = (stepTask, stepInputs, step) => taskExecute(storage, repo, stepTask, stepInputs, { ...shared, ...step });
+    const { width, owner, executionAlive = localLiveness(repo) } = await driver();
+    if (isLoopTask(task)) return executeLoopTask(storage, repo, taskHash, task, inputHashes, ids, options, run, { owner, executionAlive });
+    return executeCollectTask(storage, repo, taskHash, task, inputHashes, ids, staged, run, unitBody, { width, owner, executionAlive });
+  }
+
   if (isSplitTask(task)) {
-    // Under a budget the pool is as wide as its cores, and the budget, not the
-    // pool, bounds the runner processes. This process drives the stages, so it
-    // owns the task's execution unless its caller names another owner, and
-    // each unit is probed with the caller's judgement of what still runs.
-    // Its stages start every unit at once, each reserving an estimate, where
-    // the budget's guard stops a unit that outgrows its share.
     const planHere = async (attempt: ExecutionIds): Promise<ExecutionResult> =>
-      executeSplitTask(storage, repo, taskHash, task, inputHashes, attempt, { ...options, firstWave: options.firstWave ?? localFirstWave(options) },
-        (unitInputs, unitIds, merge, expectedPeakBytes, own, guessed, scope) =>
-          runBody({ storage, repo, taskHash, task, inputHashes: unitInputs, ids: unitIds,
-            options: { ...options, expectedPeakBytes, expectedPeakGuessed: guessed === true, ...(scope !== undefined && { splitScope: scope }) },
-            role: 'unit', logicalTaskHash: taskHash, unit: { inputs: unitInputs, merge, own } }),
-        {
-          width: Math.max(1, options.budget?.cores ?? DEFAULT_POOL_WIDTH),
-          owner: options.owner === undefined ? await processOwner() : options.owner,
-          ...(options.executionAlive !== undefined && { executionAlive: options.executionAlive }),
-        });
+      executeSplitTask(storage, repo, taskHash, task, inputHashes, attempt, staged, unitBody, await driver());
     // Whole as the loop decided it, asked once; else as the body says
     const body = options.body;
     const whole = options.whole ?? body?.takesWhole?.(taskHash, { taskName: options.taskName }) === true;
@@ -613,6 +635,9 @@ export interface SplitTaskDriver {
  * @param execute - Runs one unit on a cache miss
  * @param driver - The pool's width, the owner of the task's execution, and
  *   the judgement of whether a unit recorded running can still finish
+ * @param parts - The parts to assemble, in order, in place of pieces planned
+ *   over the task's inputs (`SplitTask.open`); absent for a task that plans
+ *   its pieces
  * @returns The task's execution result
  * @throws {RangeError} When the width is not a positive integer.
  * @throws The error of the lowest-index unit whose executor or cache probe
@@ -628,11 +653,12 @@ export async function executeSplitTask(
   options: ExecuteOptions,
   execute: UnitExecutor,
   driver: SplitTaskDriver,
+  parts?: readonly string[],
 ): Promise<ExecutionResult> {
   return runSplitTask(storage, repo, taskHash, task, inputHashes, ids, options, execute, {
     ...driver,
     executionAlive: driver.executionAlive ?? localLiveness(repo),
-  });
+  }, parts);
 }
 
 /**

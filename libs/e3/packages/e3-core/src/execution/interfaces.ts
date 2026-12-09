@@ -88,6 +88,11 @@ export interface TaskExecuteOptions {
    *  which the dataflow gives each unit of a split task it runs.
    *  Runtime-only: never hashed, never recorded. */
   splitScope?: SplitScope;
+  /** The execution of the loop a step's task runs in, which the loop's
+   *  driver gives each task of a step it runs: one scope for every step, as
+   *  {@link splitScope} is one for every unit of a split task. Runtime-only:
+   *  never hashed, never recorded. */
+  loopScope?: SplitScope;
 }
 
 /**

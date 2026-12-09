@@ -122,6 +122,13 @@ export interface ExecuteOptions {
    *  elsewhere reads (`TaskBodyRequest.options`). Runtime-only: never hashed,
    *  never recorded. */
   splitScope?: SplitScope;
+  /** The execution of the loop a step's task runs in: one scope for every
+   *  step of it, whose state each step reads from the one before, and which
+   *  ends as the loop's execution does. The loop's driver gives it to each
+   *  task of a step, and a body that runs the task elsewhere reads it
+   *  (`TaskBodyRequest.options`). Runtime-only: never hashed, never
+   *  recorded. */
+  loopScope?: SplitScope;
 }
 
 /**
