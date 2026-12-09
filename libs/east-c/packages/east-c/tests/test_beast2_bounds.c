@@ -123,9 +123,11 @@ static ByteBuffer *header_of(EastType *type)
     EastValue *empty = east_array_new(type->data.element);
     ByteBuffer *blob = east_beast2_encode_v5(empty, type, EAST_BEAST2_CODEC_NONE, false);
     east_value_release(empty);
-    bool ends =
-        blob && blob->len > sizeof empty_frame &&
-        memcmp(blob->data + blob->len - sizeof empty_frame, empty_frame, sizeof empty_frame) == 0;
+    bool ends = blob && blob->len > sizeof empty_frame;
+    if (ends) {
+        size_t at = blob->len - sizeof empty_frame;
+        ends = memcmp(&blob->data[at], empty_frame, sizeof empty_frame) == 0;
+    }
     CHECK(ends, "an empty Array does not end in the one empty frame");
     if (!ends) {
         byte_buffer_free(blob);

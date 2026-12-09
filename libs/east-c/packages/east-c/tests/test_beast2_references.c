@@ -256,9 +256,11 @@ static void test_v5_projected_reference_to_another_type(void)
     ByteBuffer *blob = east_beast2_encode_v5(empty, wire, EAST_BEAST2_CODEC_NONE, false);
     east_value_release(empty);
     static const uint8_t empty_frame[] = {0x00, 0x02, 0x02, 0x00, 0x00};
-    bool ends =
-        blob && blob->len > sizeof empty_frame &&
-        memcmp(blob->data + blob->len - sizeof empty_frame, empty_frame, sizeof empty_frame) == 0;
+    bool ends = blob && blob->len > sizeof empty_frame;
+    if (ends) {
+        size_t at = blob->len - sizeof empty_frame;
+        ends = memcmp(&blob->data[at], empty_frame, sizeof empty_frame) == 0;
+    }
     CHECK(ends, "an empty Array of rows does not end in the one empty frame");
     if (!ends) {
         byte_buffer_free(blob);
