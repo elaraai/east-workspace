@@ -23,9 +23,11 @@ import { decodeLoopStep, decodeLoopSteps, decodeTaskObject, type PartitionProgre
 import { LocalOrchestrator } from './local-orchestrator.js';
 import { LocalTaskRunner, taskExecute, type ExecuteOptions, type ExecutionResult } from './LocalTaskRunner.js';
 import { isSplitTask } from './engine.js';
-import { isCollectTask, isLoopTask, isStepUnitInputs } from './loop.js';
-import { executionReadLog } from '../executions.js';
+import { MAX_LOOP_STEPS, executeCollectTask, executeLoopTask, isCollectTask, isLoopTask, isStepUnitInputs, type StepTaskExecutor } from './loop.js';
+import { executionReadLog, inputsHash } from '../executions.js';
 import { readDatasetWhole } from '../dataset-open.js';
+import { pruneHistory, type HistoryResult } from '../history.js';
+import { uuidv7 } from '../uuid.js';
 import { datasetWrite, workspaceSetDataset } from '../trees.js';
 import { packageRead } from '../packages.js';
 import { packageImport } from '../package-files.js';
@@ -154,6 +156,8 @@ describe('loop execution', () => {
       states.push(decodeBeast2For(IntegerType)(await readDatasetWhole(storage, repo, step.state)));
     }
     assert.deepEqual(states, [105n, 112n, 123n]);
+    // Its record names the list from now on: its plan pointer is let go
+    assert.equal(await storage.refs.executionPlanRead(repo, loop, result.inputsHash), null);
 
     // The same loop over the same inputs is one cache hit
     const again = await run(loop, [[IntegerType, 100n], [Integers, [5n, 7n, 11n]]]);
@@ -320,6 +324,10 @@ describe('loop execution', () => {
       })),
     });
     assert.deepEqual([handed.state, handed.handedBack, handed.cancelled], ['error', 'no rack could take it', false]);
+    // A run takes it up again: the list of its steps stays named
+    const kept = await storage.refs.executionPlanRead(repo, loop, handed.inputsHash);
+    assert.ok(kept !== null);
+    assert.equal(decodeLoopSteps(await storage.objects.read(repo, kept)).steps.length, 2);
     const record = await storage.refs.executionGetLatest(repo, loop, handed.inputsHash);
     assert.ok(record?.type === 'interrupted' && record.value.reason.kind.type === 'host' && record.value.reason.kind.value === 'handed_back');
     assert.equal(record.value.reason.message, "interrupted: task 'received' of step 2 was handed back (no rack could take it), and a run takes the loop up again");
@@ -327,6 +335,119 @@ describe('loop execution', () => {
     const resumed = await run(loop, inputs);
     await assertOutput(resumed, IntegerType, 6n);
     assert.deepEqual(await stepStates(loop, resumed), ['cached', 'completed', 'completed']);
+    assert.equal(await storage.refs.executionPlanRead(repo, loop, resumed.inputsHash), null);
+  });
+
+  it('lists each step, and each task of it, before it runs, in a list its plan pointer names while the loop runs', async () => {
+    const { loop } = await deploy(ledgerLoop());
+    const inputHashes = [await stored(IntegerType, 100n), await stored(Integers, [5n, 7n, 11n])];
+    const own = inputsHash(inputHashes);
+    // What the list holds as each step task's body is about to run
+    const seen: { steps: number; started: boolean; names: string[] }[] = [];
+    const result = await taskExecute(storage, repo, loop, inputHashes, {
+      body: async (request, local) => {
+        const pointer = await storage.refs.executionPlanRead(repo, loop, own);
+        assert.ok(pointer !== null, 'the loop\'s plan pointer names its list while it runs');
+        const list = decodeLoopSteps(await storage.objects.read(repo, pointer));
+        assert.deepEqual([list.task, list.inputs], [loop, own]);
+        seen.push({
+          steps: list.steps.length,
+          started: list.started.some((start) => start.task === request.taskHash && start.inputs === request.ids.inHash),
+          names: [request.options.taskName ?? ''],
+        });
+        return local();
+      },
+    });
+    await assertOutput(result, IntegerType, 123n);
+    assert.deepEqual(seen.map(({ steps, names }) => [steps, ...names]),
+      [[1, 'ledger.received'], [1, 'ledger.line'], [2, 'ledger.received'], [2, 'ledger.line'], [3, 'ledger.received'], [3, 'ledger.line']]);
+    assert.ok(seen.every(({ started }) => started), 'each task is listed before it runs');
+
+    // What its success names is that list, whole: every step, and what the last one started
+    const record = await storage.refs.executionGetLatest(repo, loop, own);
+    assert.ok(record?.type === 'success' && record.value.plan.type === 'some');
+    const list = decodeLoopSteps(await storage.objects.read(repo, record.value.plan.value));
+    assert.deepEqual([list.steps.length, list.started.length, list.previous.type], [3, 2, 'none']);
+    assert.equal(await storage.refs.executionPlanRead(repo, loop, own), null);
+  });
+
+  it('keeps a running loop\'s finished steps, and the executions of their tasks, through a gc that keeps nothing by age', async () => {
+    const { loop } = await deploy(stockLoop());
+    const inputs: [EastType, unknown][] = [[IntegerType, 0n], [Integers, [1n, 2n, 3n]]];
+    let bodies = 0;
+    let pruned: HistoryResult | undefined;
+    const result = await run(loop, inputs, {
+      body: async (_request, local) => {
+        // As the third step's task is about to run: a prune whose window is
+        // empty, an hour from now, so no attempt is kept for being recent
+        if (++bodies === 3) pruned = await pruneHistory(storage, repo, { keepRuns: 0, keepDays: 0, dryRun: false }, Date.now() + 3_600_000);
+        return local();
+      },
+    });
+    await assertOutput(result, IntegerType, 6n);
+    assert.deepEqual([pruned?.deletedRuns, pruned?.deletedExecutions], [0, 0], 'the prune deleted nothing of the loop in flight');
+
+    // Every step it ran is still found by what it read, with the execution of its task
+    const record = await storage.refs.executionGetLatest(repo, loop, result.inputsHash);
+    assert.ok(record?.type === 'success' && record.value.plan.type === 'some');
+    for (const stepHash of decodeLoopSteps(await storage.objects.read(repo, record.value.plan.value)).steps) {
+      const unit = await storage.refs.executionGetLatest(repo, loop, stepHash);
+      assert.ok(unit?.type === 'success', 'a step that finished before the prune is kept');
+      const [ran] = decodeLoopStep(await storage.objects.read(repo, unit.value.outputHash)).executions;
+      assert.equal((await storage.refs.executionGet(repo, ran!.task, ran!.inputs, ran!.execution))?.type, 'success');
+    }
+    const longer = await run(loop, [[IntegerType, 0n], [Integers, [1n, 2n, 3n, 4n]]]);
+    assert.deepEqual(await stepStates(loop, longer), ['cached', 'cached', 'cached', 'completed']);
+  });
+
+  it('refuses a loop of more steps than the limit, as it starts, naming the number', async () => {
+    const { loop } = await deploy(stockLoop());
+    const over = await run(loop, [[IntegerType, 0n], [Integers, Array.from({ length: MAX_LOOP_STEPS + 1 }, () => 1n)]]);
+    assert.equal(over.state, 'error');
+    assert.equal(over.error, 'Failed to read the loop\'s steps: the collection the loop runs over has 100001 items, exceeding the limit of 100000 — ' +
+      'run its items in fewer, longer steps, or split the work over them with e3.forEach');
+    assert.deepEqual(await stepStates(loop, over), [], 'no step ran');
+  });
+
+  it('lists a long loop\'s steps as a chain of bounded lists, which the task that collects them reads in step order', async () => {
+    const { loop, collect } = await deploy(ledgerLoop());
+    const steps = 300;
+    const inputHashes = [await stored(IntegerType, 0n), await stored(Integers, Array.from({ length: steps }, (_, at) => BigInt(at + 1)))];
+    const integer = async (hash: string): Promise<bigint> => decodeBeast2For(IntegerType)(await readDatasetWhole(storage, repo, hash));
+    // The step's two tasks, answered in this process: `received` adds, `line` wraps
+    let ran = 0;
+    const answer: StepTaskExecutor = async (_taskHash, given, at) => {
+      ran++;
+      const outputHash = at.taskName === 'ledger.received'
+        ? await stored(IntegerType, await integer(given[0]!) + await integer(given[1]!))
+        : await stored(Integers, [await integer(given[0]!)]);
+      return { inputsHash: inputsHash(given), executionId: uuidv7(), cached: false, state: 'success', outputHash, exitCode: 0, duration: 0, error: null, cancelled: false };
+    };
+    const alive = (): Promise<boolean> => Promise.resolve(true);
+    const identity = (hashes: string[]) => ({ inHash: inputsHash(hashes), executionId: uuidv7(), startTime: Date.now() });
+    const loopTask = decodeTaskObject(await storage.objects.read(repo, loop));
+    const result = await executeLoopTask(storage, repo, loop, loopTask, inputHashes, identity(inputHashes), {}, answer, { owner: null, executionAlive: alive });
+    await assertOutput(result, IntegerType, BigInt(steps * (steps + 1) / 2));
+    assert.equal(ran, 2 * steps);
+
+    // 300 steps: lists of 128, 128 and 44, each naming the one before it
+    const record = await storage.refs.executionGetLatest(repo, loop, result.inputsHash);
+    assert.ok(record?.type === 'success' && record.value.plan.type === 'some');
+    const chain: [bigint, number][] = [];
+    for (let next: string | null = record.value.plan.value; next !== null;) {
+      const list = decodeLoopSteps(await storage.objects.read(repo, next));
+      chain.push([list.from, list.steps.length]);
+      next = list.previous.type === 'some' ? list.previous.value : null;
+    }
+    assert.deepEqual(chain, [[256n, 44], [128n, 128], [0n, 128]]);
+
+    // The task that collects them reads that chain, and runs nothing
+    const collectInputs = [...inputHashes, result.outputHash!];
+    const collected = await executeCollectTask(storage, repo, collect!, decodeTaskObject(await storage.objects.read(repo, collect!)), collectInputs,
+      identity(collectInputs), {}, () => Promise.reject(new Error('no step runs again')), () => Promise.reject(new Error('an array is concatenated, by no unit')),
+      { width: 1, owner: null, executionAlive: alive });
+    let total = 0n;
+    await assertOutput(collected, Integers, Array.from({ length: steps }, (_, at) => (total += BigInt(at + 1))));
   });
 
   it('runs every step and every task of it again when forced', async () => {
@@ -384,7 +505,10 @@ describe('loop execution', () => {
       // False at once: no step, and the state is the state given
       const none = await run(loop, inputs(7n, 20n));
       await assertOutput(none, IntegerType, 7n);
-      assert.deepEqual(await logLines(loop, none), ['loop steps<=20', 'loop ended at step 0: condition false']);
+      assert.deepEqual((await logLines(loop, none)).map((line) => line.split(' task=')[0]),
+        ['loop steps<=20', 'task 1/<=20 $condition completed', 'loop ended at step 0: condition false']);
+      assert.equal((await storage.refs.executionGetLatest(repo, loop, none.inputsHash))?.type, 'success');
+      assert.equal(await storage.refs.executionPlanRead(repo, loop, none.inputsHash), null, 'a loop of no step lists none');
 
       // The bound reached while the condition still holds is a success too
       const bounded = await run(loop, inputs(100n, 2n));
@@ -396,11 +520,40 @@ describe('loop execution', () => {
       await assertOutput(await run(loop, inputs(100n, 0n)), IntegerType, 100n);
     });
 
-    it('refuses a negative bound', async () => {
+    it('refuses a negative bound, and one above the limit', async () => {
       const { loop } = await deploy(halvingLoop());
       const result = await run(loop, [[IntegerType, 100n], [IntegerType, -1n]]);
       assert.equal(result.state, 'error');
       assert.equal(result.error, "Failed to read the loop's steps: the most steps the loop runs is -1, which is no number of steps");
+      const over = await run(loop, [[IntegerType, 100n], [IntegerType, BigInt(MAX_LOOP_STEPS) + 1n]]);
+      assert.equal(over.error, "Failed to read the loop's steps: the most steps the loop runs is 100001, exceeding the limit of 100000 — bound it at fewer, longer steps");
+    });
+
+    it('checks its condition only where a step is new: a step the cache holds ran with it true', async () => {
+      const { loop } = await deploy(halvingLoop());
+      const launched: string[] = [];
+      const body: ExecuteOptions['body'] = (request, local) => {
+        launched.push(request.options.taskName ?? '');
+        return local();
+      };
+      // 100 → 50 → 25 → 12 → 6: four steps, each after its condition, and the check that ends it
+      await assertOutput(await run(loop, [[IntegerType, 100n], [IntegerType, 20n]], { body }), IntegerType, 6n);
+      assert.equal(launched.filter((name) => name === 'halving.$condition').length, 5);
+      // A step's record names its condition's execution first, then its tasks'
+      const first = (await storage.refs.executionListLatest(repo, loop)).find(({ status }) => status.type === 'success' && status.value.unit);
+      assert.ok(first?.status.type === 'success');
+      const step = decodeLoopStep(await storage.objects.read(repo, first.status.value.outputHash));
+      const declared = decodeTaskObject(await storage.objects.read(repo, loop)).body;
+      assert.ok(declared.type === 'loop' && declared.value.condition.type === 'some');
+      assert.deepEqual(step.executions.map(({ task }) => task), [declared.value.condition.value.task, ...declared.value.tasks.map(({ task }) => task)]);
+
+      // Under another bound it is another loop: each step is found in the
+      // cache, and its condition is not run for it
+      launched.length = 0;
+      const again = await run(loop, [[IntegerType, 100n], [IntegerType, 30n]], { body });
+      await assertOutput(again, IntegerType, 6n);
+      assert.deepEqual(await stepStates(loop, again), ['cached', 'cached', 'cached', 'cached']);
+      assert.deepEqual(launched, [], 'no condition and no step task ran again');
     });
   });
 

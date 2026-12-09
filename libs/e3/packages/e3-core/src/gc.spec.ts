@@ -1324,8 +1324,8 @@ describe('gc', () => {
       const last = 'the-last-steps'.padEnd(64, '0');
       const runner = variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) });
       const objects = new Map([
-        [first, encodeLoopSteps({ kind: LOOP_STEPS_KIND, task: loop, inputs: '9'.repeat(64), from: 0n, steps: ['a'.repeat(64)], previous: none })],
-        [last, encodeLoopSteps({ kind: LOOP_STEPS_KIND, task: loop, inputs: '9'.repeat(64), from: 1n, steps: ['b'.repeat(64)], previous: some(first) })],
+        [first, encodeLoopSteps({ kind: LOOP_STEPS_KIND, task: loop, inputs: '9'.repeat(64), from: 0n, steps: ['a'.repeat(64)], started: [], previous: none })],
+        [last, encodeLoopSteps({ kind: LOOP_STEPS_KIND, task: loop, inputs: '9'.repeat(64), from: 1n, steps: ['b'.repeat(64)], started: [{ task: step, inputs: 'c'.repeat(64) }], previous: some(first) })],
         [loop, encodeBeast2For(TaskObjectType)({
           kind: TASK_OBJECT_KIND,
           body: variant('loop', {

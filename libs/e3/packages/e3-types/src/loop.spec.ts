@@ -55,14 +55,15 @@ describe('LoopStepsType', () => {
     kind: LOOP_STEPS_KIND,
     task: 'a'.repeat(64),
     inputs: 'b'.repeat(64),
-    from: 4096n,
+    from: 128n,
     steps: ['c'.repeat(64), 'd'.repeat(64)],
+    started: [{ task: 'f'.repeat(64), inputs: '0'.repeat(64) }],
     previous: some('e'.repeat(64)),
   };
 
   it('round-trips the first of a loop\'s lists, and one that follows another', () => {
     assert.deepEqual(decodeLoopSteps(encodeLoopSteps(steps)), steps);
-    const first: LoopSteps = { ...steps, from: 0n, steps: [], previous: none };
+    const first: LoopSteps = { ...steps, from: 0n, steps: [], started: [], previous: none };
     assert.deepEqual(decodeLoopSteps(encodeLoopSteps(first)), first);
   });
 

@@ -12,9 +12,13 @@
  * to the collected output, and the executions of its tasks. So a step that ran
  * before is found by one probe, whichever execution of the loop asks.
  *
- * A loop's `success` names the steps its execution ran, as a chain of
- * {@link LoopStepsType} objects, so the garbage collector keeps them beside
- * it, and with each the executions of its tasks.
+ * A loop's execution lists the steps it runs as a chain of
+ * {@link LoopStepsType} objects, each step named before it runs, and each task
+ * of the step in flight before it runs. While the loop runs, its execution's
+ * plan pointer names the list, as a split task's names its stage's plan; its
+ * `success` names it once it has ended. So the garbage collector finds every
+ * step of a loop, in flight or ended, and with each the executions of its
+ * tasks, however long the loop runs.
  *
  * Both name other objects, so each carries a `kind` tag the garbage collector
  * dispatches on.
@@ -63,8 +67,8 @@ export const LoopStepType = StructType({
   /** What the step adds to the collected output; `none` when its loop
    *  collects none. */
   part: OptionType(StringType),
-  /** The executions of the step's tasks, in the order the loop lists the
-   *  tasks, its condition's first when it has one. */
+  /** The executions the step ran, its condition's first when the loop has
+   *  one, then its tasks' in the order the loop lists them. */
   executions: ArrayType(LoopStepExecutionType),
 });
 export type LoopStepType = typeof LoopStepType;
@@ -95,12 +99,25 @@ export function decodeLoopStep(data: Uint8Array): LoopStep {
 export const LOOP_STEPS_KIND = '$steps';
 
 /** The most steps one {@link LoopStepsType} object lists: a longer loop's are
- *  a chain of them. */
-export const LOOP_STEPS_PER_OBJECT = 4096;
+ *  a chain of them. The last of the chain is written again as each step and
+ *  each task of it starts, so the number bounds what a step writes of it. */
+export const LOOP_STEPS_PER_OBJECT = 128;
+
+/** An execution a step in flight has started: a task of the step, or the
+ *  loop's condition, over the inputs it was given. */
+export const LoopStepStartType = StructType({
+  /** The task object's hash. */
+  task: StringType,
+  /** The execution's combined inputs hash. */
+  inputs: StringType,
+});
+export type LoopStepStartType = typeof LoopStepStartType;
+export type LoopStepStart = ValueTypeOf<typeof LoopStepStartType>;
 
 /**
- * Steps an execution of a loop ran, in order: what its `success` names, so
- * every step is found from its record.
+ * Steps of an execution of a loop, in order: what its plan pointer names
+ * while it runs, and its `success` once it has ended, so every step is found
+ * from the loop.
  *
  * @example
  * ```ts
@@ -112,6 +129,7 @@ export const LOOP_STEPS_PER_OBJECT = 4096;
  *   inputs: '9c01de…',
  *   from: 0n,
  *   steps: ['a1b2…', 'c3d4…'],
+ *   started: [{ task: '7f3c9a…', inputs: 'e5f6…' }],
  *   previous: none,
  * };
  * ```
@@ -126,8 +144,14 @@ export const LoopStepsType = StructType({
   /** The index of the first step listed, from 0. */
   from: IntegerType,
   /** Each step's combined inputs hash, in order: with `task`, its identity in
-   *  the execution cache. At most {@link LOOP_STEPS_PER_OBJECT}. */
+   *  the execution cache. At most {@link LOOP_STEPS_PER_OBJECT}. A step is
+   *  listed before it runs. */
   steps: ArrayType(StringType),
+  /** The executions the last step listed has started, each named before it
+   *  runs, in the order the loop lists its tasks, its condition's first: what
+   *  keeps a task that has finished while the step is still in flight. A step
+   *  the cache served started none. */
+  started: ArrayType(LoopStepStartType),
   /** The steps before these; `none` for the first. */
   previous: OptionType(StringType),
 });

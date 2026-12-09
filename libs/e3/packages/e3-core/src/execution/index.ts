@@ -83,6 +83,7 @@ export { executeSplitTask, type SplitTaskDriver } from './LocalTaskRunner.js';
 // The loop driver: a task whose body is a loop, run a step at a time, and the
 // task that collects what its steps added
 export {
+  MAX_LOOP_STEPS,
   executeCollectTask,
   executeLoopTask,
   isCollectTask,

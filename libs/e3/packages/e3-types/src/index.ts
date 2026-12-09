@@ -84,6 +84,8 @@ export {
   decodeLoopStep,
   LOOP_STEPS_KIND,
   LOOP_STEPS_PER_OBJECT,
+  LoopStepStartType,
+  type LoopStepStart,
   LoopStepsType,
   type LoopSteps,
   encodeLoopSteps,

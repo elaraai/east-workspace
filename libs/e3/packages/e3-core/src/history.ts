@@ -22,10 +22,12 @@
  *   which its last `$plan` names through the plans before it, and so does a
  *   kept split task's execution that can resume, through the plan it is in.
  * - A loop's kept success keeps the steps it ran, which its last `$steps` lists
- *   through the lists before it; each step keeps the executions of its tasks,
- *   which the `$step` it left names; and a step task whose work is split keeps
- *   its units as any split task does. So a later change to the loop still
- *   finds the earlier steps, and the tasks of a step that runs again.
+ *   through the lists before it; each step keeps the executions it ran, which
+ *   the `$step` it left names; and a step task whose work is split keeps its
+ *   units as any split task does. So a later change to the loop still finds
+ *   the earlier steps, and the tasks of a step that runs again. A loop in
+ *   flight keeps its steps the same way, through the list its plan pointer
+ *   names, and with them what its step in flight has started.
  *
  * The prune goes in three phases, a unit of work at a time
  * ({@link pruneStep}):
@@ -779,13 +781,23 @@ function planExpander(storage: StorageBackend, repo: string, units: Set<string>,
       } else {
         const loop = plan.task;
         await eachAtMost(plan.steps, width, (step) => expandStep(loop, step));
+        // What the step in flight has started, which no step's record names yet
+        for (const start of plan.started) await expandExecution(start.task, start.inputs);
       }
       next = plan.previous.type === 'some' ? plan.previous.value : null;
     }
   };
 
-  /** A step of a loop: the step itself, the executions of its tasks, and the
-   *  units of each whose work is split. */
+  /** An execution a step ran, or has started: itself, and its units when its
+   *  task's work is split. */
+  const expandExecution = async (taskHash: string, inputs: string): Promise<void> => {
+    units.add(`${taskHash}/${inputs}`);
+    if (!(await isSplit(taskHash))) return;
+    const own = await latestSuccess(taskHash, inputs);
+    if (own !== null && own.plan.type === 'some') await expand(own.plan.value);
+  };
+
+  /** A step of a loop: the step itself, and the executions it ran. */
   const expandStep = async (loop: string, inputs: string): Promise<void> => {
     units.add(`${loop}/${inputs}`);
     const success = await latestSuccess(loop, inputs);
@@ -798,12 +810,7 @@ function planExpander(storage: StorageBackend, repo: string, units: Set<string>,
     } catch (err) {
       throw new GcReadError(success.outputHash, messageOf(err), true);
     }
-    for (const ran of step.executions) {
-      units.add(`${ran.task}/${ran.inputs}`);
-      if (!(await isSplit(ran.task))) continue;
-      const own = await latestSuccess(ran.task, ran.inputs);
-      if (own !== null && own.plan.type === 'some') await expand(own.plan.value);
-    }
+    for (const ran of step.executions) await expandExecution(ran.task, ran.inputs);
   };
   return expand;
 }
