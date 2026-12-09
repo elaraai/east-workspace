@@ -85,8 +85,8 @@
     "typescript-7": "npm:typescript@7.0.2"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.713.0",
-    "@aws-sdk/s3-request-presigner": "^3.713.0",
+    "@aws-sdk/client-s3": "^3.1187.0",
+    "@aws-sdk/s3-request-presigner": "^3.1187.0",
     "adm-zip": "^0.5.16",
     "basic-ftp": "^5.0.5",
     "better-sqlite3": "^11.0.0",
