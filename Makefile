@@ -187,9 +187,11 @@ services-status:
 #
 # Repos live in a real host dir ($(E3_REPOS_DIR), bind-mounted). The container
 # runs as the invoking user, with HOME=/tmp (writable by any uid), so what it
-# writes to the mounts is that user's; a repos dir a server run as root wrote
-# is reclaimed with sudo chown -R $$USER $(E3_REPOS_DIR). First free port in
-# E3_PORTS (default 3000-3010) wins; pin with E3_PORT=<n>, address with E3_HOST=<ip>.
+# writes to the mounts is that user's. A repos dir an earlier server wrote as
+# root is not writable by that user: the target checks the dir and its entries
+# first, and if one is not, prints the sudo chown to run and stops. First free
+# port in E3_PORTS (default 3000-3010) wins; pin with E3_PORT=<n>, address with
+# E3_HOST=<ip>.
 #
 # Tasks run INSIDE the container, so any host files they read must be mounted in.
 # E3_DATA_DIRS = space-separated host dirs exposed read-only at the SAME path
@@ -218,6 +220,10 @@ E3_TOKEN_EXPIRY ?= 720h
 ## while it runs — a trusted development network only
 server-e3:
 	@mkdir -p $(E3_REPOS_DIR)
+	@for p in "$(E3_REPOS_DIR)" "$(E3_REPOS_DIR)"/*; do \
+	  [ -e "$$p" ] || continue; \
+	  [ -w "$$p" ] || { echo "server-e3: $$p is not writable by uid $$(id -u), which the server runs as; run: sudo chown -R $$(id -u):$$(id -g) $(E3_REPOS_DIR)" >&2; exit 1; }; \
+	done
 	@test -n "$(E3_HOST)" || { echo "could not detect a LAN IP — set E3_HOST=<ip>" >&2; exit 1; }
 	@docker compose -f docker/images/docker-compose.yml build e3
 	@mounts=""; for d in $(E3_DATA_DIRS); do \
