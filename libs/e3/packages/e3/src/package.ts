@@ -11,9 +11,11 @@ import { nameProblem, pathToString } from '@elaraai/e3-types';
 import type {
   DatasetDef,
   FunctionDef,
+  LoopDef,
   PackageDef,
   PackageItem,
   RecordDef,
+  StepDatasetDef,
   StreamInputDef,
   TaskDef,
 } from './types.js';
@@ -35,12 +37,15 @@ import { isCompositeRecord } from './record-composite.js';
  *
  * @param name - Package name
  * @param version - Package version
- * @param items - Items to include (datasets, tasks)
+ * @param items - Items to include (datasets, tasks, loops)
  * @returns A PackageDef with typed access to contents
  * @throws {Error} When the name or the version cannot be a file name — a
  *   repository keeps the package at `packages/<name>/<version>` — or when given
  *   a record's index, mutation or migration apart from its record: a record is
- *   declared whole, its parts in `e3.record`, and a package takes the record
+ *   declared whole, its parts in `e3.record`, and a package takes the record;
+ *   when anything it collects reads a dataset of a loop's step outside the
+ *   loop's body; or when a task is named as the task that collects a loop's
+ *   output is
  *
  * @example
  * ```ts
@@ -71,7 +76,7 @@ interface DatasetTree {
 export function package_(
   name: string,
   version: string,
-  ...items: (PackageItem | FunctionDef | PackageDef<Record<string, unknown>>)[]
+  ...items: (PackageItem | FunctionDef | LoopDef | PackageDef<Record<string, unknown>>)[]
 ): PackageDef<Record<string, unknown>> {
   for (const [kind, value] of [['package', name], ['package version', version]] as const) {
     const problem = nameProblem(kind, value);
@@ -89,13 +94,27 @@ export function package_(
   // an imported package's records arrive here as well.
   const importedRecords: Record<string, RecordDef> = {};
 
-  function collect(item: PackageItem): void {
+  // `reader` is what is being collected for: the task, or the item given,
+  // that a refusal of what it reads names.
+  function collect(item: PackageItem, reader: string): void {
     if (visited.has(item)) return;
     visited.add(item);
 
+    // A dataset of a loop's step is no workspace dataset: the loop gives it to
+    // the step's tasks, and nothing outside the loop's body reads it or what
+    // a step task makes of it.
+    const step = item.kind === 'dataset' ? (item as Partial<StepDatasetDef>).step : undefined;
+    if (step !== undefined) {
+      throw new Error(
+        `e3.package '${name}': ${reader} reads the step's ${step.slot} of loop '${step.loop}' outside the loop's body — ` +
+        `a step's datasets, and what its tasks make, are read inside the body: outside it, read the loop's state or its output`,
+      );
+    }
+    const here = item.kind === 'task' ? `task '${item.name}'` : reader;
+
     // First collect all dependencies recursively
     for (const dep of item.deps) {
-      collect(dep);
+      collect(dep, here);
     }
 
     // Then add this item (ensures topological order)
@@ -111,10 +130,14 @@ export function package_(
       Object.assign(importedRecords, item.records);
     } else if (item.kind === "function") {
       functions[item.name] = item;
-      for (const dep of item.deps) collect(dep);
+      for (const dep of item.deps) collect(dep, `function '${item.name}'`);
+    } else if (item.kind === "loop") {
+      // A loop is its task, and the task that collects its output when it has one
+      collect(item.task, `task '${item.task.name}'`);
+      if (item.collect !== undefined) collect(item.collect, `task '${item.collect.name}'`);
     } else {
       refusePart(name, item);
-      collect(item);
+      collect(item, item.kind === 'task' ? `task '${item.name}'` : `'${item.name}'`);
     }
   }
 
@@ -142,6 +165,16 @@ export function package_(
       }
     } else if (item.kind === 'task') {
       // TODO - check task inputs and output exist with correct types?
+      // The task that collects a loop's output is named after its loop, which
+      // a task of the package's own may be named too
+      const named = tasks[item.name];
+      if (named !== undefined && named !== item && (named.body.kind === 'collect' || item.body.kind === 'collect')) {
+        const collects = named.body.kind === 'collect' ? named : item;
+        const loop = collects.body.kind === 'collect' ? collects.body.loop.name : '';
+        throw new Error(
+          `e3.package '${name}': task '${item.name}' is named as the task that collects the output of loop '${loop}' is — rename the task, or the loop`,
+        );
+      }
       tasks[item.name] = item;
     }
   }

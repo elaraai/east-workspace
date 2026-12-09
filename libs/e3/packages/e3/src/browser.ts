@@ -29,6 +29,7 @@ export type {
   FoldOutputDef,
   ForEachDef,
   FunctionDef,
+  LoopDef,
   MutationDef,
   OutputDef,
   PartitionDef,
@@ -37,6 +38,7 @@ export type {
   RecordSourceLoadDef,
   RecordSourceMutationsDef,
   SetOutputDef,
+  StepDatasetDef,
   StreamInputDef,
   TaskDef,
   PackageDef,
@@ -67,6 +69,8 @@ export type {
 export { mutation } from './mutation.js';
 export { task, customTask, streamTask, partition, forEach, tasksTree } from './task.js';
 export type { ForEachItemType, StreamTaskSpec, TaskSpec } from './task.js';
+export { for_ as for, while_ as while } from './loop.js';
+export type { ForSpec, ForStep, LoopStepResult, WhileSpec, WhileStep } from './loop.js';
 export { output } from './output.js';
 export { function_ } from './function.js';
 export { package_ as package } from './package.js';

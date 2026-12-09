@@ -121,6 +121,104 @@ export interface ForEachDef<T extends EastType = EastType> {
 }
 
 /**
+ * A dataset a loop gives each of its steps — what `e3.for` and `e3.while` hand
+ * their body as `step.state`, `step.item` and `step.index`.
+ *
+ * It is no dataset of a workspace: a task of the step reads it as an input, and
+ * the loop gives the task the step's value for it. Read outside the body it was
+ * handed to, it is refused, naming its loop.
+ *
+ * @typeParam T - The East type of the value a step reads
+ */
+export interface StepDatasetDef<T extends EastType = EastType> extends DatasetDef<T> {
+  /** The loop whose step it is, and which of the step's values it is: the
+   *  state the step runs from, its item of the collection the loop runs over,
+   *  or its index. */
+  readonly step: { readonly loop: string; readonly slot: 'state' | 'item' | 'index' };
+}
+
+/**
+ * Where an input of a step task comes from: the loop's own input at a
+ * position among its inputs as a task object lists them, the step's state,
+ * item or index, or the output of the step task at a position among the
+ * loop's tasks.
+ */
+export type LoopSourceDef =
+  | { readonly kind: 'input'; readonly at: number }
+  | { readonly kind: 'state' }
+  | { readonly kind: 'item' }
+  | { readonly kind: 'index' }
+  | { readonly kind: 'task'; readonly at: number };
+
+/** A task of a loop's step, and where each of its inputs comes from, in its
+ *  parameter order. */
+export interface LoopStepTaskDef {
+  /** Its name within the loop. */
+  readonly name: string;
+  /** The task, as `e3.task`, `e3.streamTask` or `e3.customTask` defined it. */
+  readonly task: TaskDef;
+  /** Where each of its inputs comes from. */
+  readonly inputs: readonly LoopSourceDef[];
+}
+
+/**
+ * What a loop runs: its step's tasks, and how the step's values reach them.
+ * Positions among the loop's inputs are those of its task object's inputs.
+ */
+export interface LoopBodyDef {
+  /** The position of the input holding the state the first step runs from. */
+  readonly state: number;
+  /** The position of the collection whose items are the steps; `null` for a
+   *  loop that runs while its condition holds. */
+  readonly over: number | null;
+  /** The position of the Integer that bounds the steps; `null` for a loop
+   *  over a collection. */
+  readonly max: number | null;
+  /** The task that says, before each step, whether the step runs; `null` for
+   *  a loop that runs every step. */
+  readonly condition: LoopStepTaskDef | null;
+  /** The step's tasks, each after the tasks it reads. */
+  readonly tasks: readonly LoopStepTaskDef[];
+  /** The position, among {@link tasks}, of the task whose output is the next
+   *  state. */
+  readonly next: number;
+  /** The position of the task whose output is what the step adds to the
+   *  collected output; `null` when the loop collects none. */
+  readonly part: number | null;
+}
+
+/**
+ * A loop — what `e3.for` and `e3.while` return: a small dataflow run once per
+ * step, each step reading the state the step before it left.
+ *
+ * It is one task, or two. {@link task} is the loop: its output is the state
+ * its last step left. When the loop was given an output kind, {@link collect}
+ * is a second task, which combines what every step added by that kind.
+ * `e3.package` takes the loop, or either dataset.
+ *
+ * @typeParam S - The East type of the state
+ * @typeParam O - The East type of the collected output, or `undefined` when
+ *   the loop collects none
+ */
+export interface LoopDef<S extends EastType = EastType, O extends EastType | undefined = EastType | undefined> {
+  readonly kind: 'loop';
+  /** The loop's name: its task's. */
+  readonly name: string;
+  /** The state the last step left: the output of the loop's task, at
+   *  `.tasks.${name}.output`. */
+  readonly state: DatasetDef<S>;
+  /** What every step added, combined by the output kind: the output of the
+   *  loop's second task, at `.tasks.${name}_output.output`. `undefined` when
+   *  the loop was given no output kind. */
+  readonly output: [O] extends [undefined] ? undefined : [O] extends [EastType] ? DatasetDef<O> : DatasetDef | undefined;
+  /** The loop's task. */
+  readonly task: TaskDef<S>;
+  /** The task that collects what the steps added; `undefined` when the loop
+   *  was given no output kind. */
+  readonly collect: [O] extends [undefined] ? undefined : [O] extends [EastType] ? TaskDef<O> : TaskDef | undefined;
+}
+
+/**
  * An input of an `e3.streamTask`: a dataset, an index of a record
  * ({@link IndexInputDef}), a dataset marked with `e3.partition`
  * ({@link PartitionDef}), or a collection marked with `e3.forEach`
@@ -257,11 +355,14 @@ export interface TaskDef<TOutput extends EastType = EastType, Path extends TreeP
    * What runs: an East program, which `e3.task` and `e3.streamTask` define,
    * or a custom task's command, an East function from the staged input and
    * output paths to the argv. Each is kept as its EastIR bundle, so export
-   * keeps its source map.
+   * keeps its source map. A loop (`e3.for`, `e3.while`) runs its step's tasks,
+   * and the task that collects what a loop's steps added names the loop.
    */
   readonly body:
     | { readonly kind: 'east'; readonly program: IRBundle | AsyncIRBundle }
-    | { readonly kind: 'command'; readonly command: EastIR<[string[], string], string[]> };
+    | { readonly kind: 'command'; readonly command: EastIR<[string[], string], string[]> }
+    | { readonly kind: 'loop'; readonly loop: LoopBodyDef }
+    | { readonly kind: 'collect'; readonly loop: TaskDef };
   /** The inputs, in the body's parameter order: each a dataset, or an index of
    *  a record. A `streamTask`'s may include datasets marked with `e3.partition`
    *  or `e3.forEach`. */

@@ -11,6 +11,8 @@
  * - `e3.task()` - Define tasks that transform datasets
  * - `e3.streamTask()` - Define tasks that emit their output into an output
  *   kind (`e3.output.*`), their work split over `e3.partition` or `e3.forEach`
+ * - `e3.for()`, `e3.while()` - Define loops: a small dataflow run once per
+ *   step, each step reading the state the step before it left
  *   inputs
  * - `e3.index()` - Take an index of a record as an input of a task or a
  *   function
@@ -60,6 +62,7 @@ import type {
   FunctionDef,
   IndexInputDef,
   InputDef,
+  LoopDef,
   MergeDatasets,
   MigrationDef,
   MutationDef,
@@ -73,6 +76,7 @@ import type {
   RecordSourceLoadDef,
   RecordSourceMutationsDef,
   SetOutputDef,
+  StepDatasetDef,
   StreamInputDef,
   TaskDef,
 } from './types.js';
@@ -81,6 +85,7 @@ import { record } from './record.js';
 import { recordComposite, isCompositeRecord, compositeSourceNames, compositeSolutionSources, compositeExternalSources } from './record-composite.js';
 import { mutation } from './mutation.js';
 import { task, customTask, streamTask, partition, forEach } from './task.js';
+import { for_, while_ } from './loop.js';
 import { index } from './index-input.js';
 import { output } from './output.js';
 import { function_ } from './function.js';
@@ -98,6 +103,7 @@ export type {
   FunctionDef,
   IndexInputDef,
   InputDef,
+  LoopDef,
   MigrationDef,
   MutationDef,
   OutputDef,
@@ -108,6 +114,7 @@ export type {
   RecordSourceLoadDef,
   RecordSourceMutationsDef,
   SetOutputDef,
+  StepDatasetDef,
   StreamInputDef,
   TaskDef,
   PackageDef,
@@ -142,6 +149,8 @@ const e3 = {
   streamTask,
   partition,
   forEach,
+  for: for_,
+  while: while_,
   index,
   output,
   function: function_,
@@ -152,7 +161,8 @@ const e3 = {
 export default e3;
 
 // Also export individual functions for tree-shaking
-export { input, record, recordComposite, isCompositeRecord, compositeSourceNames, compositeSolutionSources, compositeExternalSources, mutation, task, customTask, streamTask, partition, forEach, index, output, function_, package_ as package, export_ as export };
+export { input, record, recordComposite, isCompositeRecord, compositeSourceNames, compositeSolutionSources, compositeExternalSources, mutation, task, customTask, streamTask, partition, forEach, for_ as for, while_ as while, index, output, function_, package_ as package, export_ as export };
+export type { ForSpec, ForStep, LoopStepResult, WhileSpec, WhileStep } from './loop.js';
 export type { ForEachItemType, StreamTaskSpec, TaskSpec } from './task.js';
 export type {
   CompositeRecordConfig, CompositeRecordDef, CompositeMutationContext, CompositeInitialOf, CompositeKeyOf, SolutionKeyOf,
