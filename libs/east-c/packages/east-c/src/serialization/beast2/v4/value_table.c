@@ -17,6 +17,7 @@
  */
 
 #include "../internal.h"
+#include "../../value_kind.h"
 
 /* ================================================================== */
 /*  Value table init / free                                            */
@@ -450,6 +451,13 @@ static EastValue *vt_read_element(const uint8_t *data, size_t entry_end, size_t 
     return beast2_decode_value(data, entry_end, off, type, dctx);
 }
 
+/* Posts the refusal of a row whose elements its container could not take for
+ * want of memory. */
+static void vt_fill_failed(void)
+{
+    east_builtin_error("beast2 v4: out of memory filling a container");
+}
+
 /* A Set's element or a Dict's key: an element read as a key. */
 static EastValue *vt_read_key(const uint8_t *data, size_t entry_end, size_t *off, EastType *type,
                               Beast2DecodeCtx *dctx)
@@ -595,6 +603,7 @@ Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, si
             if (!read_varint_checked(data, entry_end, &off, &count)) goto fail;
             EastType *elem_type = mv.first[i];
             EastValue *arr = mv.values[i];
+            size_t before = arr->data.array.len;
             for (uint64_t j = 0; j < count; j++) {
                 EastValue *elem = vt_read_element(data, entry_end, &off, elem_type, &dctx);
                 /* A failed element decode MUST fail the whole decode — skipping
@@ -603,6 +612,13 @@ Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, si
                 if (!elem) goto fail;
                 east_array_push(arr, elem);
                 east_value_release(elem);
+            }
+            /* A push that cannot grow the array leaves it as it was: once the
+             * row is in, the array holds every element of it or the decode
+             * fails — checked once per row. */
+            if ((uint64_t)(arr->data.array.len - before) != count) {
+                vt_fill_failed();
+                goto fail;
             }
             break;
         }
@@ -615,8 +631,12 @@ Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, si
             for (uint64_t j = 0; j < count; j++) {
                 EastValue *elem = vt_read_key(data, entry_end, &off, elem_type, &dctx);
                 if (!elem) goto fail; /* silent skip = truncation + desync (#287) */
-                east_set_insert(set, elem);
+                bool kept = east_codec_set_insert(set, elem);
                 east_value_release(elem);
+                if (!kept) {
+                    vt_fill_failed();
+                    goto fail;
+                }
             }
             break;
         }
@@ -636,9 +656,13 @@ Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, si
                     east_value_release(k);
                     goto fail;
                 }
-                east_dict_set(dict, k, v);
+                bool kept = east_codec_dict_set(dict, k, v);
                 east_value_release(k);
                 east_value_release(v);
+                if (!kept) {
+                    vt_fill_failed();
+                    goto fail;
+                }
             }
             break;
         }
