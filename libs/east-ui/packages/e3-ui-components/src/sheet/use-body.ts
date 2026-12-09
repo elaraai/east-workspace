@@ -28,6 +28,7 @@ import { anchorBodyIndex } from "./items.js";
 import { rowLockReason } from "./lock.js";
 
 const stringEqual = equalFor(StringType);
+const EMPTY_DRAFTS = new Map<string, Uint8Array>();
 
 /**
  * Lays out the body and answers what a row and a column hold (see the module docs).
@@ -211,8 +212,8 @@ export function useSheetBody(sheetDecode: SheetDecode, sheetSession: SheetSessio
         const seg = segmentOf(segments, residentIndex);
         const last = seg === segments[segments.length - 1];
         return {
-            // Each row as the grid shows it: the bridge reads the source for none of them.
-            drafts: shown.over(rowsNow, segments, drafts),
+            // Each row in this segment as the grid shows it: never lifts unrelated segments (east-workspace#1946).
+            drafts: shown.overSegment(rowsNow, seg, last ? rowsNow.length : seg.end, drafts),
             rowIndex: BigInt(lg !== undefined ? lg.index : residentIndex - seg.start),
             rowId: lg !== undefined ? lg.row.id : row?.id ?? "",
             offset: BigInt(position),
@@ -236,11 +237,107 @@ export function useSheetBody(sheetDecode: SheetDecode, sheetSession: SheetSessio
         return wireContextOf(row, it !== undefined && (it.kind === "real" || it.kind === "group") ? it.residentIndex : rows.length, position, rows, lg);
     }, [rowAt, rows, endPosition, wireContextOf]);
     wireContextForRef.current = wireContextFor;
-    // An action column's gate is asked of rows a batch at a time (east-workspace#1915): the rows at row-space rows, each
-    // a row or a line the grid draws, one batch for each contiguous run of the rows read they stand in — the run each
-    // one's wire context stands among (`wireContextOf`) — so the run crosses the wire and is built once a batch, never
-    // once a row. Each batch names its rows in the order they were asked.
-    const wireBatchesFor = useCallback((rs: readonly number[]): { rs: number[]; batch: SheetReadyBatchValue }[] => {
+    /**
+     * An action row's entry identity and immutable revision token, with zero decoding (east-workspace#1946): the entry
+     * wire row (`group.row` for a grouped line), its line index within the entry, and the draft or carried entry bytes.
+     */
+    const entryTokenOf = useCallback((r: number): { readonly entry: SheetRowValue; readonly line: number; readonly revision: Uint8Array | undefined; readonly drafted: boolean } | undefined => {
+        const it = rowAt(r);
+        if (it === undefined || it.kind !== "real") return undefined;
+        const entry = it.group !== undefined ? it.group.row : it.row;
+        const drafted = drafts.get(entry.id);
+        const revision = drafted ?? shown.rawEntry(entry.id, it.position);
+        return { entry, line: it.group !== undefined ? it.group.index : 0, revision, drafted: drafted !== undefined };
+    }, [rowAt, drafts, shown]);
+    // An action column's gate is asked of rows a batch at a time (east-workspace#1915, east-workspace#1946):
+    // - when `siblings` is `false` (no `blocked`, or a plain grouped sheet whose `blocked` reads its own group alone),
+    //   each batch carries ONLY the checked entries and their own drafts — never lifting or shipping whole segments;
+    // - when `siblings` is `true` (a flat sheet or loose rows with `blocked`), each contiguous run carries its own
+    //   segment's rows and that segment's drafts alone.
+    const wireBatchesFor = useCallback((rs: readonly number[], siblings = false): { rs: number[]; batch: SheetReadyBatchValue }[] => {
+        if (!siblings) {
+            interface EntryPick {
+                readonly entry: SheetRowValue;
+                readonly position: number;
+                readonly own: Uint8Array | undefined;
+                readonly rs: number[];
+                readonly checks: { readonly line: ReturnType<typeof some<bigint>> | typeof none; readonly driver: ReturnType<typeof some<string>> | typeof none }[];
+            }
+            const byResident = new Map<number, EntryPick>();
+            for (const r of rs) {
+                const it = rowAt(r);
+                if (it === undefined || it.kind !== "real") continue;
+                let pick = byResident.get(it.residentIndex);
+                if (pick === undefined) {
+                    const entry = it.group !== undefined ? it.group.row : it.row;
+                    pick = { entry, position: it.position, own: shown.entryDraft(entry.id, it.position, drafts), rs: [], checks: [] };
+                    byResident.set(it.residentIndex, pick);
+                }
+                const driverKey = driverKeyOf(it.row, driverColumn);
+                pick.rs.push(r);
+                pick.checks.push({
+                    line: it.group !== undefined ? some(BigInt(it.group.index)) : none,
+                    driver: driverKey !== undefined ? some(driverKey) : none,
+                });
+            }
+            if (byResident.size === 0) return [];
+            const out: { rs: number[]; batch: SheetReadyBatchValue }[] = [];
+            // Entries with carried or drafted bytes never call `rowById(id, offset)`: pack them all into one batch.
+            const carriedRows: SheetRowValue[] = [];
+            const carriedDrafts = new Map<string, Uint8Array>();
+            const carriedRs: number[] = [];
+            const carriedChecks: SheetReadyCheckValue[] = [];
+            // Undrafted inline entries read base through `rowById(id, rowsOffset + index)`: pack contiguous position runs.
+            const inline: EntryPick[] = [];
+            for (const pick of byResident.values()) {
+                if (pick.own !== undefined) {
+                    const idx = BigInt(carriedRows.length);
+                    carriedRows.push(pick.entry);
+                    carriedDrafts.set(pick.entry.id, pick.own);
+                    for (let i = 0; i < pick.rs.length; i++) {
+                        carriedRs.push(pick.rs[i]!);
+                        const ch = pick.checks[i]!;
+                        carriedChecks.push({ index: idx, line: ch.line, driver: ch.driver });
+                    }
+                } else {
+                    inline.push(pick);
+                }
+            }
+            if (carriedRs.length > 0) {
+                out.push({
+                    rs: carriedRs,
+                    batch: { drafts: carriedDrafts, rows: carriedRows, rowsOffset: 0n, partial: !exhausted, today, checks: carriedChecks },
+                });
+            }
+            if (inline.length > 0) {
+                inline.sort((a, b) => a.position - b.position);
+                let runStart = 0;
+                while (runStart < inline.length) {
+                    let runEnd = runStart + 1;
+                    while (runEnd < inline.length && inline[runEnd]!.position === inline[runEnd - 1]!.position + 1) runEnd++;
+                    const runRows: SheetRowValue[] = [];
+                    const runRs: number[] = [];
+                    const runChecks: SheetReadyCheckValue[] = [];
+                    const firstPos = inline[runStart]!.position;
+                    for (let p = runStart; p < runEnd; p++) {
+                        const pick = inline[p]!;
+                        const idx = BigInt(runRows.length);
+                        runRows.push(pick.entry);
+                        for (let i = 0; i < pick.rs.length; i++) {
+                            runRs.push(pick.rs[i]!);
+                            const ch = pick.checks[i]!;
+                            runChecks.push({ index: idx, line: ch.line, driver: ch.driver });
+                        }
+                    }
+                    out.push({
+                        rs: runRs,
+                        batch: { drafts: EMPTY_DRAFTS, rows: runRows, rowsOffset: BigInt(firstPos), partial: !exhausted, today, checks: runChecks },
+                    });
+                    runStart = runEnd;
+                }
+            }
+            return out;
+        }
         const segments = runLayout.segments;
         const runs = new Map<number, { seg: RowSegment; rs: number[]; checks: SheetReadyCheckValue[] }>();
         for (const r of rs) {
@@ -258,12 +355,17 @@ export function useSheetBody(sheetDecode: SheetDecode, sheetSession: SheetSessio
             });
         }
         if (runs.size === 0) return [];
-        // Each row as the grid shows it: the bridge reads the source for none of them.
-        const shownDrafts = shown.over(rows, segments, drafts);
         const last = segments[segments.length - 1];
         return [...runs.values()].map(({ seg, rs: at, checks }) => ({
             rs: at,
-            batch: { drafts: shownDrafts, rows: rows.slice(seg.start, seg === last ? undefined : seg.end), rowsOffset: BigInt(seg.position), partial: !exhausted, today, checks },
+            batch: {
+                drafts: shown.overSegment(rows, seg, seg === last ? rows.length : seg.end, drafts),
+                rows: rows.slice(seg.start, seg === last ? undefined : seg.end),
+                rowsOffset: BigInt(seg.position),
+                partial: !exhausted,
+                today,
+                checks,
+            },
         }));
     }, [rowAt, rows, runLayout, shown, drafts, driverColumn, exhausted, today]);
     // A row the sheet no longer draws — scrolled out of the rows read, or out of a narrowing's — that a host acts on by
@@ -328,7 +430,7 @@ export function useSheetBody(sheetDecode: SheetDecode, sheetSession: SheetSessio
         };
     }, [rowAt, candidateCtxFor, words, today, wireContextFor, linkVocabularies]);
     return {
-        allowedFor, blankLineRowOf, body, candidateCtxFor, cellAt, colCount, endPosition, heldBatchOf, heldContextOf, idAt, lensEnds,
+        allowedFor, blankLineRowOf, body, candidateCtxFor, cellAt, colCount, endPosition, entryTokenOf, heldBatchOf, heldContextOf, idAt, lensEnds,
         lensLayout, levelAt, linkCellCtx, linkColumns, linkCtxFor, linkVocabularies, memberAt, memberships, metaAt, parseCtxFor,
         rowAt, rowCount, rowOf, rowSpace, wireBatchesFor, wireContextFor, wireContextOf, writableAt,
     };

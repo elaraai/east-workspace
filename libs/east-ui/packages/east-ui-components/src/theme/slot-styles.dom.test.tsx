@@ -55,4 +55,50 @@ describe("a slot's class (#1398, CL9)", () => {
             css.mockRestore();
         }
     });
+
+    test("merges multiple slot style objects in order (including nested selectors), normalises undefined/empty, and caches once", () => {
+        const base = { color: "fg.muted", "&:hover": { color: "fg", bg: "bg.subtle" } };
+        const override = { "&:hover": { color: "brand.solid" }, paddingInline: "4px" };
+        const empty = {};
+        const seen: Record<string, string> = {};
+        function Combined() {
+            const loading = useSlotStyles("loading");
+            const sheet = useSlotStyles("sheet");
+            const classOf = useSlotClass();
+            seen.ab = classOf(base, override);
+            seen.abAgain = classOf(base, override);
+            seen.ba = classOf(override, base);
+            seen.aOnly = classOf(base);
+            seen.aUndef = classOf(base, undefined);
+            seen.undefA = classOf(undefined, base);
+            seen.empty = classOf(empty);
+            seen.none = classOf(undefined, undefined);
+            return <>
+                <Box css={[loading.cell, sheet.runCell]} data-drawn="chakra" />
+                <div className={classOf(loading.cell, sheet.runCell)} data-drawn="class" />
+                <div className={classOf(loading.cell, sheet.runCell)} data-drawn="again" />
+                <Box css={[base, override]} data-drawn="nestedChakra" />
+                <div className={seen.ab} data-drawn="nestedClass" />
+            </>;
+        }
+        const cssSpy = vi.spyOn(system, "css");
+        try {
+            const { container } = render(<ChakraProvider value={system}><Combined /></ChakraProvider>);
+            const [chakra, own, again, nestedChakra, nestedClass] = ["chakra", "class", "again", "nestedChakra", "nestedClass"]
+                .map((drawn) => container.querySelector<HTMLElement>(`[data-drawn="${drawn}"]`)!.className);
+            expect(own).toMatch(/^css-/);
+            expect([own, again]).toEqual([chakra, chakra]);
+            // Nested &:hover selector merges deep, matching Chakra's <Box css={[base, override]}>.
+            expect(nestedClass).toBe(nestedChakra);
+            expect(seen.ab).toBe(seen.abAgain);
+            expect(seen.ab).not.toBe(seen.ba);
+            expect([seen.aUndef, seen.undefA]).toEqual([seen.aOnly, seen.aOnly]);
+            expect([seen.empty, seen.none]).toEqual(["", ""]);
+            // Repeated variadic tuple (base, override) invokes system.css once for the cached trie node (plus once for <Box>).
+            const pairCalls = cssSpy.mock.calls.filter((call) => call.length === 2 && call[0] === base && call[1] === override);
+            expect(pairCalls.length).toBe(1);
+        } finally {
+            cssSpy.mockRestore();
+        }
+    });
 });

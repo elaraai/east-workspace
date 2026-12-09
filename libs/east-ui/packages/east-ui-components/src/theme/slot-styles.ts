@@ -85,8 +85,12 @@ export function useSlotStyles(key: string, variants?: SlotVariants): SlotStyles 
 /** A slot's styles, as a slot recipe gives them: Chakra's style object, which a renderer's own recipe types may call loosely. */
 export type SlotStyle = SystemStyleObject | Readonly<Record<string, unknown>>;
 
-/** Each system's classes, by the emotion cache they are inserted in, then by the style object each was made of. */
-const classes = new WeakMap<System, WeakMap<EmotionCache, WeakMap<object, string>>>();
+/** Each system's classes, by the emotion cache they are inserted in, then by the style object(s) each was made of. */
+interface ClassNode {
+    name?: string | undefined;
+    next?: WeakMap<object, ClassNode> | undefined;
+}
+const classes = new WeakMap<System, WeakMap<EmotionCache, WeakMap<object, ClassNode>>>();
 
 /**
  * A style's rules inserted in an emotion cache under their class, once — as emotion inserts a styled element's — and
@@ -97,6 +101,7 @@ const classes = new WeakMap<System, WeakMap<EmotionCache, WeakMap<object, string
  * @returns Its class
  */
 function insertClass(cache: EmotionCache, serialized: SerializedStyles): string {
+    if (serialized.styles === "") return "";
     const name = `${cache.key}-${serialized.name}`;
     if (cache.inserted[serialized.name] === undefined) {
         let rules: SerializedStyles | undefined = serialized;
@@ -116,7 +121,7 @@ function insertClass(cache: EmotionCache, serialized: SerializedStyles): string 
  *
  * @returns A slot's styles' class: the same string for every caller in the theme; `""` for none
  */
-export function useSlotClass(): (style: SlotStyle | undefined) => string {
+export function useSlotClass(): (style: SlotStyle | undefined, ...more: readonly (SlotStyle | undefined)[]) => string {
     const system = useChakraContext();
     const cache = useEmotionCache();
     // A page's emotion cache: the one Chakra's styled elements insert theirs in, which a browser's context always holds.
@@ -132,16 +137,37 @@ export function useSlotClass(): (style: SlotStyle | undefined) => string {
             byStyle = new WeakMap();
             byCache.set(cache, byStyle);
         }
-        const known = byStyle;
-        return (style) => {
-            if (style === undefined) return "";
-            let name = known.get(style);
-            if (name === undefined) {
-                // As Chakra's styled element works it out: the system's css of the style, serialised by emotion.
-                name = insertClass(cache, serialize(system.css(style as SystemStyleObject) as CSSObject));
-                known.set(style, name);
+        const root = byStyle;
+        return (style, ...more) => {
+            if (more.length === 0) {
+                if (style === undefined || style === null) return "";
+                let node = root.get(style);
+                if (node === undefined) { node = {}; root.set(style, node); }
+                if (node.name === undefined) {
+                    // As Chakra's styled element works it out: the system's css of the style, serialised by emotion.
+                    node.name = insertClass(cache, serialize(system.css(style as SystemStyleObject) as CSSObject));
+                }
+                return node.name;
             }
-            return name;
+            const parts: SystemStyleObject[] = [];
+            if (style !== undefined && style !== null) parts.push(style as SystemStyleObject);
+            for (const extra of more) if (extra !== undefined && extra !== null) parts.push(extra as SystemStyleObject);
+            if (parts.length === 0) return "";
+            let map = root;
+            let node: ClassNode | undefined;
+            for (let i = 0; i < parts.length; i++) {
+                const part = parts[i]!;
+                node = map.get(part);
+                if (node === undefined) { node = {}; map.set(part, node); }
+                if (i + 1 < parts.length) {
+                    if (node.next === undefined) node.next = new WeakMap();
+                    map = node.next;
+                }
+            }
+            if (node!.name === undefined) {
+                node!.name = insertClass(cache, serialize(system.css(...parts) as CSSObject));
+            }
+            return node!.name;
         };
     }, [system, cache]);
 }

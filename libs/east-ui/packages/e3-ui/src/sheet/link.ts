@@ -147,7 +147,7 @@ const resolveKey = East.function([StringType, SheetRegisterMembersType], OptionT
     const t = $.let(token.trim().lowerCase(), StringType);
     return members.firstMap((_$, m) =>
         m.key.lowerCase().equal(t)
-            .or(() => m.aliases.map((_$2, a) => a.lowerCase()).toSet().has(t))
+            .or(() => m.aliases.length().greater(0n).and(() => m.aliases.some((_$2, a) => a.lowerCase().equal(t))))
             .ifElse(
                 (_$2) => East.value(some(m.key), OptionType(StringType)),
                 (_$2) => East.value(none, OptionType(StringType)),

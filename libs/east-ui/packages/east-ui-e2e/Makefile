@@ -17,7 +17,7 @@ PAGE_PORT ?= 4300
 ## steps-<STEPS> unless given.
 STEPS ?= 5000000
 
-.PHONY: help plan-steps plan-number plan-nested plan-deep-tree studio query page serve-api serve-page
+.PHONY: help plan-steps plan-number plan-nested plan-deep-tree sheet-records studio query page serve-api serve-page
 
 help:
 	@echo "east-ui-e2e (e3-ui surfaces over a real e3)"
@@ -37,6 +37,10 @@ help:
 	@echo "                               -> Telemetry/Work -> Channel/Work type) over 2 composite-ready records with"
 	@echo "                               Plan.series.tree, split-float Plan.band({ lo, hi }), Slice filters across"
 	@echo "                               Assets and sub-parts, and direct Event-ID search"
+	@echo "  sheet-records WS=name      - The two indexed Sheet examples at scale (?task=sheet_record_indexes for 50,000"
+	@echo "                               flat work orders across cell kinds; ?task=sheet_record_nested_indexes for 12,000"
+	@echo "                               grouped batches / ~48,000 step lines spanning many segments), both editable"
+	@echo "                               with action columns"
 	@echo "  studio WS=name             - A page library in place: an author's (?task=studio_library) and a readers'"
 	@echo "                               (?task=studio_readers), over one pages record with an alert set on a page"
 	@echo "  query WS=name              - A query library in place: an author's (?task=query_library) and a readers'"
@@ -60,6 +64,13 @@ plan-number:
 	pnpm exec e3 repo create $(REPO) --exist-ok
 	pnpm exec e3 workspace deploy $(REPO) $(or $(WS),plan-number) --from-source plan-number/package.tsx
 	pnpm exec e3 dataflow run $(REPO) $(or $(WS),plan-number)
+
+## The indexed Sheet examples at scale (east-workspace#1946): 50,000 flat work orders and 12,000 grouped batches
+## (~48,000 lines across many segments), both editable with action columns.
+sheet-records:
+	pnpm exec e3 repo create $(REPO) --exist-ok
+	pnpm exec e3 workspace deploy $(REPO) $(or $(WS),sheet-records) --from-source sheet-records/package.tsx
+	pnpm exec e3 dataflow run $(REPO) $(or $(WS),sheet-records)
 
 ## The libraries in place (east-workspace#1890): a page library, and a query library, each an author's and a readers'
 ## over one record. A workspace keeps what is saved, published, copied and deleted in it: deploy it again to another

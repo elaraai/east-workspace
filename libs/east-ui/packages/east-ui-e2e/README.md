@@ -127,6 +127,30 @@ A workspace keeps what is saved, published, copied and deleted in it. Deploy
 the package to another name (`make studio WS=studio-2`), or remove the
 workspace (`e3 workspace remove`), to start again from the package's own.
 
+## The sheet-records lab
+
+The two indexed Sheet examples at scale (east-workspace#1946), both editable with action columns:
+
+- `?task=sheet_record_indexes#sheet-records`: 50,000 flat work orders across cell kinds (action column with a form case, closed-set enum, boolean, formatted quantity, set of tags, integer and date), narrowed through maintained record indexes behind a rail.
+- `?task=sheet_record_nested_indexes#sheet-records`: 12,000 grouped production batches (~48,000 step lines spanning many record segments), scoped (`site: North`) and initially narrowed (`status: Active`) behind a rail, with a group `sub` and a line action column.
+
+```bash
+make sheet-records                             # deploy and run, workspace "sheet-records"
+make page
+make serve-api                                 # leave running
+make serve-page                                # leave running, in another terminal
+```
+
+Hold both surfaces to their scroll budgets with `bench/run.ts`:
+
+```bash
+pnpm exec tsx bench/run.ts \
+  --page="http://127.0.0.1:4300/?task=sheet_record_indexes&api=http://127.0.0.1:3301#sheet-records" \
+  --gateway=http://127.0.0.1:3301 \
+  --journeys=sheet_cold_load,sheet_wheel_scroll,sheet_fast_thumb_drag \
+  --maxLongTasks=0 --maxP95FrameMs=50
+```
+
 ## Adding a lab
 
 A lab is a directory holding an e3 package whose `ui()` task the page draws

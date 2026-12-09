@@ -360,15 +360,16 @@ function readStack(reader: BufferReader): Location[] {
  * @param writer - the wire-level writer
  */
 export function writeSourceMapSectionV5(sourceMap: SourceMap | null, writer: BufferWriter): void {
-  const payload = new BufferWriter();
   if (!sourceMap || sourceMap.size <= 1n) {
-    payload.writeVarint(0);
-  } else {
-    const entries = sourceMap.entries();
-    payload.writeVarint(entries.length - 1);
-    for (let i = 1; i < entries.length; i++) {
-      writeStack(entries[i]!, payload);
-    }
+    writer.writeVarint(1);
+    writer.writeVarint(0);
+    return;
+  }
+  const payload = new BufferWriter(256);
+  const entries = sourceMap.entries();
+  payload.writeVarint(entries.length - 1);
+  for (let i = 1; i < entries.length; i++) {
+    writeStack(entries[i]!, payload);
   }
   const bytes = payload.toUint8Array();
   writer.writeVarint(bytes.length);
@@ -1053,17 +1054,19 @@ export function encodeBeast2V5For(type: EastTypeValue | EastType, options?: Beas
     // The value is encoded before the header is written: the blob's map is
     // known once every closure in it has been.
     const ctx = createV5EncodeContext(sourceMap, false, true);
-    const writer = new BufferWriter();
 
     if (!withIndex) {
-      // Single frame carrying the whole logical value encoding.
-      const logical = new BufferWriter();
+      // Single frame carrying the whole logical value encoding: size buffers modestly so encoding small structs
+      // (e.g. per-row carried entries) neither allocates nor pins 16 KiB per value.
+      const logical = new BufferWriter(256);
       valueEncoder(value, logical, ctx);
+      const writer = new BufferWriter(Math.max(256, headBytes.length + logical.size + 32));
       writer.writeBytes(headBytes);
       writeSourceMapSectionV5(sourceMap === null ? null : ctx.merged ?? sourceMap, writer);
       writeFrame(writer, finishBlobMap(ctx, logical), codec);
       return writer.toUint8Array();
     }
+    const writer = new BufferWriter();
 
     // Indexed layout: tag frame, one segment frame, terminator frame — every
     // indexed segment frame holds exactly `varint(n) + n elements`.

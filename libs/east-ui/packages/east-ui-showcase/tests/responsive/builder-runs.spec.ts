@@ -51,11 +51,11 @@ interface Paged {
 
 const PAGED: readonly Paged[] = [
     {
-        // Fifty thousand work orders, every one of them on the All tab, paged two hundred a window: a reference, a job
-        // and a status, a due date and a quantity.
+        // Fifty thousand work orders, every one of them on the All tab, paged two hundred a window: a reference, a job,
+        // a status enum, a due date, a quantity, hours, urgent, tags and an action column.
         builder: "Sheet", route: "e3/sheet/sheet-records/sheetRecordIndexes", root: "[data-builder-frame]", head: '[data-slot="header"]',
         row: '[data-slot="row"][data-row-id]', gutter: '[data-slot="gutter"]', cell: '[data-slot="cell"]',
-        shapes: ["rowNumber", "text", "text", "text", "date", "number"],
+        shapes: ["rowNumber", "text", "text", "enum", "date", "number", "number", "text", "chip", "enum"],
         open: async (entry) => {
             await entry.locator('[data-slot="tab"][data-tab="all"]').click();
         },

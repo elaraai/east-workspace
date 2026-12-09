@@ -39,6 +39,7 @@ import {
     StringType,
     StructType,
     VariantType,
+    encodeBeast2For,
     isTypeEqual,
     none,
     some,
@@ -439,6 +440,9 @@ export interface SheetActionCodec {
     decode: ExprType<FunctionType<[SheetActionCellType], OptionType<VariantType>>>;
 }
 
+/** Pre-encoded beast2 payload for `NullType` action cases — avoids re-encoding `null` on every projected row. */
+const NULL_ACTION_BYTES = encodeBeast2For(NullType)(null);
+
 /**
  * Compiles an action column's cell codec: a value of `V` to its `Action`
  * cell (its case and its value, beast2 at the case's type), and back.
@@ -449,8 +453,10 @@ export interface SheetActionCodec {
  */
 export function buildActionCodec(variantType: VariantType): SheetActionCodec {
     const cases = Object.entries(variantType.cases as Record<string, EastType>);
-    const encode = East.function([variantType], SheetCellType, (_$, v) => v.match(Object.fromEntries(cases.map(([name]) => [name,
-        (_$2: unknown, value: ExprType<EastType>) => East.value(variant("Action", { case: name, value: East.Blob.encodeBeast(value, "v2") }), SheetCellType),
+    const encode = East.function([variantType], SheetCellType, (_$, v) => v.match(Object.fromEntries(cases.map(([name, type]) => [name,
+        isTypeEqual(type, NullType)
+            ? () => East.value(variant("Action", { case: name, value: NULL_ACTION_BYTES }), SheetCellType)
+            : (_$2: unknown, value: ExprType<EastType>) => East.value(variant("Action", { case: name, value: East.Blob.encodeBeast(value, "v2") }), SheetCellType),
     ])) as never) as ExprType<SheetCellType>) as unknown as SheetActionCodec["encode"];
     const decode = East.function([SheetActionCellType], OptionType(variantType), ($, cell) => {
         for (const [name, type] of cases) {
@@ -902,10 +908,22 @@ export function buildActionKind(input: SheetActionKindInput): ExprType<typeof Sh
         } as SubtypeExprOrValue<typeof SheetActionCaseType>, SheetActionCaseType);
     });
 
+    const loose = bridge.rowType.type === "Variant";
+    // What the gate reads (east-workspace#1946):
+    // - `draft`: no `blocked` rule — checks only whether the row's own draft is complete;
+    // - `entry`: `blocked` on a plain grouped sheet — reads only the row's own group and its lines;
+    // - `siblings`: `blocked` on a flat sheet or loose rows — may read sibling entries in the run.
+    const scope = blocked === undefined
+        ? variant("draft", null)
+        : (grouped && !loose)
+            ? variant("entry", null)
+            : variant("siblings", null);
+
     return East.value({
         start: [...(cfg.start ?? [])],
         cases: caseValues,
         gate,
+        scope,
         summary: sheetRuleCell("summary", key),
         name: cfg.name !== undefined ? some(sheetRuleCell("name", key)) : none,
         title: cfg.title !== undefined ? some(sheetRuleCell("title", key)) : none,

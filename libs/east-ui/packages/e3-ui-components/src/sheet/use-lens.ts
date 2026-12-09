@@ -70,6 +70,9 @@ export const LENS_BUDGET = 16;
 /** The segments past the view on either side the lens reads. */
 const LENS_BEYOND = 2;
 
+/** Bounded LRU cap for projected lens pieces kept warm across scrolls and far jumps (matching the paging runtime's 32-page cache). */
+const LENS_CACHE_CAP = 32;
+
 const printWhere = printFor(RecordSliceWhereType);
 const stringEqual = equalFor(StringType);
 /** Whether two sources serve the same rows: the same id and equivalent functions, as the paged driver asks (#809). */
@@ -133,6 +136,36 @@ interface LensRead {
     reading: readonly number[];
     /** Whether the rows are read again for a source that reads them another way, and those near the view have still to land. */
     reread: boolean;
+}
+
+/**
+ * Whether two lens evaluations hold the exact same placement, reading status
+ * and landed pieces (east-workspace#1946): when scrolling stays within already
+ * landed segments, reusing the previous `LensRead` avoids rebuilding the lens
+ * layout, rows array and downstream memos on every scroll stop.
+ */
+function sameLensRead(a: LensRead, b: LensRead): boolean {
+    if (a.revision !== b.revision || a.query !== b.query || a.placementError !== b.placementError
+        || a.ready !== b.ready || a.loading !== b.loading || a.reread !== b.reread) return false;
+    if (a.reading.length !== b.reading.length) return false;
+    for (let i = 0; i < a.reading.length; i++) if (a.reading[i] !== b.reading[i]) return false;
+    if (a.placement !== b.placement) {
+        if (a.placement === undefined || b.placement === undefined) return false;
+        if (a.placement.records !== b.placement.records || a.placement.matches !== b.placement.matches
+            || a.placement.placed !== b.placement.placed || a.placement.complete !== b.placement.complete
+            || a.placement.segments.length !== b.placement.segments.length) return false;
+        for (let i = 0; i < a.placement.segments.length; i++) {
+            const sa = a.placement.segments[i]!;
+            const sb = b.placement.segments[i]!;
+            if (sa.offset !== sb.offset || sa.count !== sb.count || sa.matches !== sb.matches) return false;
+        }
+    }
+    if (a.landed.size !== b.landed.size) return false;
+    for (const [key, bp] of b.landed) {
+        const ap = a.landed.get(key);
+        if (ap === undefined || ap.rows !== bp.rows || ap.entries !== bp.entries || ap.hits !== bp.hits || ap.error !== bp.error) return false;
+    }
+    return true;
 }
 
 /** A layout, the revision and narrowing it laid out, and the entries its rows were read with. */
@@ -257,10 +290,14 @@ export function useRecordLens(input: RecordLensInput): RecordLens {
     // Whether the pending jump's row is drawn: the host scrolls to it then.
     const jumpDrawnRef = useRef(false);
     const cacheRef = useRef<LensCache>(emptyCache(undefined));
+    const lastReadRef = useRef<LensRead | undefined>(undefined);
 
     const read = useCallback((): LensRead | undefined => {
         void retries;
-        if (source === undefined || part === undefined || where === undefined) return undefined;
+        if (source === undefined || part === undefined || where === undefined) {
+            lastReadRef.current = undefined;
+            return undefined;
+        }
         const held = cacheRef.current;
         // A source that is not the one that read the rows reads them all again (#809) — and where it is the same source
         // reading them another way, the layout the last reading drew stands in until they land (#1599).
@@ -343,7 +380,20 @@ export function useRecordLens(input: RecordLensInput): RecordLens {
                 for (const p of group) {
                     const failed = cache.failures.get(p.key);
                     if (failed !== undefined) { landed.set(p.key, { error: failed }); continue; }
-                    const piece: LandedPiece = { rows: cache.rows.get(p.key), entries: cache.entries.get(p.key), hits: cache.hits.get(p.key) };
+                    const rows = cache.rows.get(p.key);
+                    const entries = cache.entries.get(p.key);
+                    const hits = cache.hits.get(p.key);
+                    // Refresh LRU order for warm pieces that stay near the view.
+                    if (rows !== undefined) {
+                        cache.rows.delete(p.key);
+                        cache.rows.set(p.key, rows);
+                        if (entries !== undefined) { cache.entries.delete(p.key); cache.entries.set(p.key, entries); }
+                    }
+                    if (hits !== undefined) {
+                        cache.hits.delete(p.key);
+                        cache.hits.set(p.key, hits);
+                    }
+                    const piece: LandedPiece = { rows, entries, hits };
                     if (piece.rows === undefined || piece.hits === undefined) {
                         pending = true;
                         if (!reading.includes(p.segment)) reading.push(p.segment);
@@ -351,16 +401,34 @@ export function useRecordLens(input: RecordLensInput): RecordLens {
                     landed.set(p.key, piece);
                 }
             }
-            // What left the view leaves the cache: the record Slice and the paging runtime keep their own, bounded.
-            for (const key of [...cache.rows.keys()]) if (!landed.has(key)) { cache.rows.delete(key); cache.entries.delete(key); }
-            for (const key of [...cache.hits.keys()]) if (!landed.has(key)) cache.hits.delete(key);
+            // Keep a bounded LRU of recently landed pieces so scrolling back or returning from a far jump reuses
+            // already-projected wire rows and entry-local caches; failures still clear on leave so revisiting retries.
+            if (cache.rows.size > LENS_CACHE_CAP) {
+                for (const key of cache.rows.keys()) {
+                    if (cache.rows.size <= LENS_CACHE_CAP) break;
+                    if (landed.has(key)) continue;
+                    cache.rows.delete(key);
+                    cache.entries.delete(key);
+                }
+            }
+            if (cache.hits.size > LENS_CACHE_CAP) {
+                for (const key of cache.hits.keys()) {
+                    if (cache.hits.size <= LENS_CACHE_CAP) break;
+                    if (landed.has(key)) continue;
+                    cache.hits.delete(key);
+                }
+            }
             for (const key of [...cache.failures.keys()]) if (!landed.has(key)) cache.failures.delete(key);
         }
         const ready = placement !== undefined && !pending;
         const loading = placementError === undefined && (placement === undefined || !placement.complete || pending);
         // Read again for a source that reads them another way: once the rows near the view have landed, they are its own.
         if (cache.reread && (ready || placementError !== undefined)) cache.reread = false;
-        return { revision, query, placement, placementError, pieces, landed, ready, loading, reading, reread: cache.reread };
+        const next: LensRead = { revision, query, placement, placementError, pieces, landed, ready, loading, reading, reread: cache.reread };
+        const prev = lastReadRef.current;
+        if (prev !== undefined && sameLensRead(prev, next)) return prev;
+        lastReadRef.current = next;
+        return next;
     }, [source, part, where, query, viewFrom, viewTo, jumpTarget, retries]);
 
     const { result } = useTrackedEvaluation(read);
@@ -426,6 +494,8 @@ export function useRecordLens(input: RecordLensInput): RecordLens {
         if (moved && !value.ready) {
             replacing = previous.query !== value.query;
             reread = value.reread;
+        } else if (previous !== undefined && previous.layout === fresh && previous.revision === value.revision && previous.query === value.query && previous.entryOf === readEntry) {
+            shown = previous;
         } else {
             shown = { layout: fresh, revision: value.revision, query: value.query, entryOf: readEntry };
             displayed.current = shown;
@@ -476,14 +546,20 @@ export function useRecordLens(input: RecordLensInput): RecordLens {
             const cache = cacheRef.current;
             // What is asked again is read again whole: a segment, by its first row — a read that failed, or rows that
             // disagreed with its placement.
-            for (const p of valueRef.current?.pieces ?? []) {
-                if (w !== undefined && p.segment !== w) continue;
-                cache.failures.delete(p.key);
-                cache.rows.delete(p.key);
-                cache.entries.delete(p.key);
-                cache.hits.delete(p.key);
+            if (w === undefined) {
+                cache.failures.clear();
+                cache.rows.clear();
+                cache.entries.clear();
+                cache.hits.clear();
+            } else {
+                for (const p of valueRef.current?.pieces ?? []) {
+                    if (p.segment !== w) continue;
+                    cache.failures.delete(p.key);
+                    cache.rows.delete(p.key);
+                    cache.entries.delete(p.key);
+                    cache.hits.delete(p.key);
+                }
             }
-            if (w === undefined) cache.failures.clear();
             setRetries((n) => n + 1);
         };
         // The source rearms what failed first (#1398), a microtask on: the records go and the lens reads again after

@@ -52,7 +52,9 @@ test("indexed Sheet keeps the record's order under its lens, restores saved narr
         const input = ui.container.querySelector<HTMLInputElement>('[data-slot="editorInput"]');
         expect(input).not.toBeNull(); return input!;
     });
+    await settle();
     fireEvent.input(editor, { target: { value: "Scheduled" } });
+    await settle();
     fireEvent.keyDown(editor, { key: "Enter" });
     await settle();
     expect(ui.row("JOB-10000")?.hasAttribute("data-draft")).toBe(true);
@@ -99,7 +101,9 @@ test("indexed Sheet keeps the record's order under its lens, restores saved narr
         const input = ui.container.querySelector<HTMLInputElement>('[data-slot="editorInput"]');
         expect(input).not.toBeNull(); return input!;
     });
+    await settle();
     fireEvent.input(nextEditor, { target: { value: "Scheduled" } });
+    await settle();
     fireEvent.keyDown(nextEditor, { key: "Enter" });
     await settle();
     expect(ui.row(leavingId)).not.toBeNull();
@@ -328,8 +332,8 @@ test("⌘End past rows not read keeps the rows shown standing in — retained, t
     expect(ui.row("JOB-59999")).toBeNull();
     // ⌘End again: the ring on the last row, the last cell of the record.
     await act(async () => { fireEvent.keyDown(card, { key: "End", ctrlKey: true }); });
-    await waitFor(() => expect(cell("JOB-59999", "quantity")?.hasAttribute("data-selected")).toBe(true), { timeout: 10_000 });
-    expect(active()).toBe(cell("JOB-59999", "quantity"));
+    await waitFor(() => expect(cell("JOB-59999", "action")?.hasAttribute("data-selected")).toBe(true), { timeout: 10_000 });
+    expect(active()).toBe(cell("JOB-59999", "action"));
     expect(ui.row("JOB-10000")).toBeNull();
     expect(card.hasAttribute("aria-disabled")).toBe(false);
     // ⌘Home, the first page read anew — another session's change moved the record on — and held on its way: the last
@@ -343,7 +347,7 @@ test("⌘End past rows not read keeps the rows shown standing in — retained, t
     await act(async () => { fireEvent.keyDown(card, { key: "Home", ctrlKey: true }); });
     await first.holding;
     await settle();
-    standing("JOB-59999", cell("JOB-59999", "quantity"));
+    standing("JOB-59999", cell("JOB-59999", "action"));
     await act(async () => { first.release(); });
     await waitFor(() => expect(cell("JOB-10000", "reference")?.hasAttribute("data-selected")).toBe(true), { timeout: 10_000 });
     expect(active()).toBe(cell("JOB-10000", "reference"));

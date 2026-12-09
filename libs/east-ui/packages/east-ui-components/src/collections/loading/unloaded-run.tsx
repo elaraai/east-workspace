@@ -44,9 +44,10 @@
  */
 
 import { memo, useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
-import { Box, type SystemStyleObject } from "@chakra-ui/react";
+import type { SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faChevronRight } from "@fortawesome/free-solid-svg-icons";
+import { useSlotClass } from "../../theme/slot-styles.js";
 import { createRowsScroll, useRowTop, useRowsScroll } from "../rows-scroll.js";
 import { runRows, type RunGroup, type RunSlot, type RunView } from "./run-rows.js";
 import { LoadingFailedLine, PlaceholderShape, placeholderAlign, useLoadingStyles, type LoadingRetry, type PlaceholderKind } from "./parts.js";
@@ -191,6 +192,10 @@ function useRunInView(root: RefObject<HTMLElement | null>, pitch: number, given:
 export const UnloadedRun = memo(function UnloadedRun(props: UnloadedRunProps) {
     const { height, pitch, columns, cells, first, rowNumber, rowCss, group, failed, dense, cell: grid } = props;
     const styles = useLoadingStyles();
+    const classOf = useSlotClass();
+    const rowClass = classOf(styles.row, rowCss);
+    const bandClass = classOf(styles.cell, styles.band, group?.css);
+    const chevronClass = classOf(styles.chevron);
     const root = useRef<HTMLDivElement | null>(null);
     const view = useRunInView(root, pitch, props.view);
     const revealed = useRevealed();
@@ -206,7 +211,7 @@ export const UnloadedRun = memo(function UnloadedRun(props: UnloadedRunProps) {
     // Where the line starts: its first cell past the heads — or, in a row with no cell past them, its last, so it is said.
     const lineFrom = failed === undefined ? 0 : Math.max(0, Math.min(failed.from, cells.length - 1));
     return (
-        <Box ref={root} css={styles.run} style={{ height: `${Math.max(0, height)}px` }} data-unloaded-run="" data-filled={filled ? "" : undefined}
+        <div ref={root} className={classOf(styles.run)} style={{ height: `${Math.max(0, height)}px` }} data-unloaded-run="" data-filled={filled ? "" : undefined}
             data-failed={failed !== undefined ? "" : undefined} data-dense={dense === true ? "" : undefined}
             role={asCell ? "gridcell" : undefined} aria-colindex={asCell ? grid.colIndex : undefined} aria-colspan={asCell ? grid.colSpan : undefined}>
             {slots.map((slot) => {
@@ -214,39 +219,39 @@ export const UnloadedRun = memo(function UnloadedRun(props: UnloadedRunProps) {
                 const place = { top: `${slot.top}px`, height: `${slot.height}px`, gridTemplateColumns: columns };
                 if (slot.band) {
                     return (
-                        <Box key={slot.index} css={[styles.row, rowCss]} style={place} aria-hidden="true" data-run-row={slot.index} data-run-band="">
-                            <Box as="span" css={[styles.cell, styles.band, group?.css]}>
-                                <Box as="span" css={styles.chevron}><FontAwesomeIcon icon={faChevronRight} /></Box>
+                        <div key={slot.index} className={rowClass} style={place} aria-hidden="true" data-run-row={slot.index} data-run-band="">
+                            <span className={bandClass}>
+                                <span className={chevronClass}><FontAwesomeIcon icon={faChevronRight} /></span>
                                 {filled && failed === undefined && <PlaceholderShape kind="aggregate" index={index} styles={styles} />}
                                 {filled && failed === undefined && <PlaceholderShape kind="count" index={index} styles={styles} />}
-                            </Box>
-                        </Box>
+                            </span>
+                        </div>
                     );
                 }
                 const number = group === undefined && rowNumber !== undefined ? rowNumber(index) : undefined;
                 const failedHere = failed !== undefined && said === slot;
                 return (
-                    <Box key={slot.index} css={[styles.row, rowCss]} style={place} aria-hidden={failedHere ? undefined : "true"}
+                    <div key={slot.index} className={rowClass} style={place} aria-hidden={failedHere ? undefined : "true"}
                         data-run-row={slot.index} data-run-index={index}>
                         {cells.map((cell, c) => {
                             if (failedHere && c > lineFrom) return null;
                             if (failedHere && c === lineFrom) {
                                 return (
-                                    <Box key={c} as="span" css={[styles.cell, cell.css]} style={{ gridColumn: `${c + 1} / -1` }} data-run-cell={c} data-run-failed=""
+                                    <span key={c} className={classOf(styles.cell, cell.css)} style={{ gridColumn: `${c + 1} / -1` }} data-run-cell={c} data-run-failed=""
                                         role={grid !== undefined ? "gridcell" : undefined}
                                         aria-colindex={grid?.colIndex !== undefined ? grid.colIndex + c : undefined}
                                         aria-colspan={grid?.colSpan !== undefined ? Math.max(1, grid.colSpan - c) : undefined}>
                                         <LoadingFailedLine message={failed.message} retry={failed.retry} />
-                                    </Box>
+                                    </span>
                                 );
                             }
                             return <RunCellView key={c} cell={cell} c={c} slot={slot} index={index} number={number}
-                                shapes={filled && failed === undefined} bars={bars} styles={styles} />;
+                                shapes={filled && failed === undefined} bars={bars} styles={styles} className={classOf(styles.cell, cell.css)} />;
                         })}
-                    </Box>
+                    </div>
                 );
             })}
-        </Box>
+        </div>
     );
 });
 
@@ -255,17 +260,17 @@ export const UnloadedRun = memo(function UnloadedRun(props: UnloadedRunProps) {
  * a real row number whatever the fill, a row's bar as the run says, the rest
  * only once filled.
  */
-function RunCellView({ cell, c, slot, index, number, shapes, bars, styles }: {
+function RunCellView({ cell, c, slot, index, number, shapes, bars, styles, className }: {
     cell: RunCell; c: number; slot: RunSlot; index: number; number: string | undefined; shapes: boolean; bars: boolean;
-    styles: Record<string, SystemStyleObject>;
+    styles: Record<string, SystemStyleObject>; className: string;
 }) {
     const real = cell.kind === "rowNumber" && number !== undefined;
     // A row's bar lies under the host's overlay, which draws at once, the bar with it unless the run draws none.
     const drawn = real || (cell.kind === "rowBar" ? bars : shapes);
     return (
-        <Box as="span" css={[styles.cell, cell.css]} data-run-cell={c} data-kind={cell.kind} data-align={cell.align ?? placeholderAlign(cell.kind)}>
+        <span className={className} data-run-cell={c} data-kind={cell.kind} data-align={cell.align ?? placeholderAlign(cell.kind)}>
             {drawn && <PlaceholderShape kind={cell.kind} index={index + (slot.line > 0 ? slot.line : 0)} number={number} overlay={cell.overlay} styles={styles} />}
             {!drawn && cell.kind === "rowBar" && cell.overlay}
-        </Box>
+        </span>
     );
 }

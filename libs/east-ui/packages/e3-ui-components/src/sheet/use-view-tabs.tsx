@@ -103,36 +103,39 @@ export function useSheetViewTabs(sheetDecode: SheetDecode, sheetSession: SheetSe
     // has the strip measured again.
     const tabsVersion = `${tabViews.map((v) => `${v.id}:${v.name}:${v.count}`).join("|")}|${tabWholeCount}|${ui.tabs.active ?? ""}|${dirty}|${hasQuery}|${narrowed}`;
     // The view tabs show while the slice narrows the rows: each view is every source's narrowing.
-    const tabs: SheetToolbarTabs | undefined = rowsPart !== undefined
-        ? {
-            maxFold: tabViews.length - (tabViews.some((v) => v.id === ui.tabs.active) ? 1 : 0),
-            version: tabsVersion,
-            held: ui.tabs.renaming !== null,
-            render: (fold: SheetTabsFold) => (
-                <SheetTabs
-                    styles={styles}
-                    views={tabViews}
-                    wholeCount={tabWholeCount}
-                    active={ui.tabs.active}
-                    dirty={dirty}
-                    hasQuery={hasQuery}
-                    narrowed={narrowed}
-                    renaming={ui.tabs.renaming}
-                    renameVal={ui.tabs.renameVal}
-                    fold={fold}
-                    onSwitch={onTabSwitch}
-                    onCreate={onTabCreate}
-                    onClose={onTabClose}
-                    onRenameStart={onTabRenameStart}
-                    onRenameChange={onTabRenameChange}
-                    onRenameCommit={onTabRenameCommit}
-                    onRenameCancel={onTabRenameCancel}
-                    onReorder={onTabReorder}
-                    panelId={gridId}
-                />
-            ),
-        }
-        : undefined;
+    // Memoized so window landings keep the toolbar's `tabs` item referentially stable (#1398, CL9).
+    const tabs = useMemo((): SheetToolbarTabs | undefined => (rowsPart === undefined ? undefined : {
+        maxFold: tabViews.length - (tabViews.some((v) => v.id === ui.tabs.active) ? 1 : 0),
+        version: tabsVersion,
+        held: ui.tabs.renaming !== null,
+        render: (fold: SheetTabsFold) => (
+            <SheetTabs
+                styles={styles}
+                views={tabViews}
+                wholeCount={tabWholeCount}
+                active={ui.tabs.active}
+                dirty={dirty}
+                hasQuery={hasQuery}
+                narrowed={narrowed}
+                renaming={ui.tabs.renaming}
+                renameVal={ui.tabs.renameVal}
+                fold={fold}
+                onSwitch={onTabSwitch}
+                onCreate={onTabCreate}
+                onClose={onTabClose}
+                onRenameStart={onTabRenameStart}
+                onRenameChange={onTabRenameChange}
+                onRenameCommit={onTabRenameCommit}
+                onRenameCancel={onTabRenameCancel}
+                onReorder={onTabReorder}
+                panelId={gridId}
+            />
+        ),
+    }), [
+        rowsPart, tabViews, tabWholeCount, ui.tabs.active, ui.tabs.renaming, ui.tabs.renameVal, tabsVersion, styles,
+        dirty, hasQuery, narrowed, onTabSwitch, onTabCreate, onTabClose, onTabRenameStart, onTabRenameChange,
+        onTabRenameCommit, onTabRenameCancel, onTabReorder, gridId,
+    ]);
     // The lens's count line (#1349): the rows — a grouped sheet's groups — the narrowing holds, as e3 counts them.
     const lensMatches = lens.matches;
     const count = !lensWanted || lensLayout === undefined ? "" : lensCount(lensMatches ?? lensLayout.hits, words);
