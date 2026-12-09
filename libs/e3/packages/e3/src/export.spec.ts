@@ -9,9 +9,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import yazl from 'yazl';
-import yauzl from 'yauzl';
 import { ArrayType, BlobType, East, DictType, FloatType, IntegerType, NullType, StringType, StructType, SEGMENT_RULE_KEYED, beast2HasIndex, decodeBeast2For, decodeEastIR, encodeBeast2For, encodeBeast2PagedFor, isTypeValueEqual, none, openBeast2PagesFor, readBeast2Type, some, toEastTypeValue, variant } from '@elaraai/east';
-import { E3_RELEASE, PackageObjectType, EnvironmentSpecType, TASK_OBJECT_KIND, decodeCollectionManifest, decodePackageObject, decodeTaskObject, decodeFunctionObject, manifestElementCount, type TaskObject } from '@elaraai/e3-types';
+import { E3_RELEASE, PackageObjectType, EnvironmentSpecType, TASK_OBJECT_KIND, decodeCollectionManifest, decodePackageObject, decodeTaskObject, decodeFunctionObject, manifestElementCount } from '@elaraai/e3-types';
 import { addObject, export_ } from './export.js';
 import { package_ } from './package.js';
 import { customTask, forEach, partition, streamTask, task } from './task.js';
@@ -21,6 +20,7 @@ import { index } from './index-input.js';
 import { input } from './input.js';
 import { mutation } from './mutation.js';
 import { record } from './record.js';
+import { exportedPackage, readZip } from './test-helpers.js';
 
 describe('addObject', () => {
   it('returns correct SHA256 hash for empty buffer', () => {
@@ -71,43 +71,6 @@ describe('addObject', () => {
     assert.notStrictEqual(hash1, hash2);
   });
 });
-
-/**
- * Helper to read a zip file and return entries as a map of path -> buffer
- */
-async function readZip(zipPath: string): Promise<Map<string, Buffer>> {
-  return new Promise((resolve, reject) => {
-    yauzl.open(zipPath, { lazyEntries: true }, (err, zipfile) => {
-      if (err) return reject(err);
-      if (!zipfile) return reject(new Error('No zipfile'));
-
-      const entries = new Map<string, Buffer>();
-      zipfile.readEntry();
-
-      zipfile.on('entry', (entry) => {
-        if (/\/$/.test(entry.fileName)) {
-          // Directory entry, skip
-          zipfile.readEntry();
-        } else {
-          zipfile.openReadStream(entry, (err, readStream) => {
-            if (err) return reject(err);
-            if (!readStream) return reject(new Error('No read stream'));
-
-            const chunks: Buffer[] = [];
-            readStream.on('data', (chunk) => chunks.push(chunk));
-            readStream.on('end', () => {
-              entries.set(entry.fileName, Buffer.concat(chunks));
-              zipfile.readEntry();
-            });
-          });
-        }
-      });
-
-      zipfile.on('end', () => resolve(entries));
-      zipfile.on('error', reject);
-    });
-  });
-}
 
 describe('export_', () => {
   let tempDir: string;
@@ -337,7 +300,7 @@ describe('environment capture on export', () => {
     const zipPath = path.join(outDir, 'env-pkg.zip');
     await export_(pkg, zipPath);
 
-    const entries = await readZipEntries(zipPath);
+    const entries = await readZip(zipPath);
     const pkgRef = entries.get('packages/env-pkg/1.0.0.beast2');
     assert.ok(pkgRef, 'package ref present');
     const readObj = (hash: string): Buffer => {
@@ -373,31 +336,6 @@ describe('environment capture on export', () => {
     }
   });
 });
-
-/** Read all zip entries into a map of path -> content. */
-function readZipEntries(zipPath: string): Promise<Map<string, Buffer>> {
-  return new Promise((resolve, reject) => {
-    const entries = new Map<string, Buffer>();
-    yauzl.open(zipPath, { lazyEntries: true }, (err, zf) => {
-      if (err || !zf) return reject(err);
-      zf.readEntry();
-      zf.on('entry', (entry) => {
-        if (entry.fileName.endsWith('/')) return zf.readEntry();
-        zf.openReadStream(entry, (serr, stream) => {
-          if (serr || !stream) return reject(serr);
-          const chunks: Buffer[] = [];
-          stream.on('data', (c) => chunks.push(c));
-          stream.on('end', () => {
-            entries.set(entry.fileName, Buffer.concat(chunks));
-            zf.readEntry();
-          });
-        });
-      });
-      zf.on('end', () => resolve(entries));
-      zf.on('error', reject);
-    });
-  });
-}
 
 describe('collection defaults export PAGEABLE', () => {
   let tempDir: string;
@@ -598,19 +536,7 @@ describe('the typed task object', () => {
   });
 
   /** Exports `items` and returns each task's object, and a reader of the bundle's objects. */
-  async function exported(name: string, ...items: Parameters<typeof package_>[2][]) {
-    const zipPath = path.join(tempDir, `${name}.zip`);
-    await export_(package_(name, '1.0.0', ...items), zipPath);
-    const entries = await readZip(zipPath);
-    const object = (hash: string): Uint8Array => {
-      const bytes = entries.get(`objects/${hash.slice(0, 2)}/${hash.slice(2)}.beast2`);
-      assert.ok(bytes, `missing object ${hash}`);
-      return new Uint8Array(bytes);
-    };
-    const pkg = decodePackageObject(object(decodeBeast2For(StringType)(entries.get(`packages/${name}/1.0.0.beast2`)!)));
-    const tasks = new Map<string, TaskObject>([...pkg.tasks].map(([task, hash]) => [task, decodeTaskObject(object(hash))]));
-    return { pkg, tasks, object };
-  }
+  const exported = (name: string, ...items: Parameters<typeof package_>[2][]) => exportedPackage(tempDir, name, ...items);
 
   it('names a task\'s program, and its inputs are the datasets alone', async () => {
     const greeting = input('greeting', StringType, variant('value', 'hi'));

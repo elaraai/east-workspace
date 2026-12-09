@@ -308,6 +308,27 @@ describe('loop execution', () => {
     assert.deepEqual(await stepStates(loop, resumed), ['cached', 'completed', 'completed']);
   });
 
+  it('hands the loop back when a step task\'s runner hands the task back, and takes it up from the cache', async () => {
+    const { loop } = await deploy(stockLoop());
+    const inputs: [EastType, unknown][] = [[IntegerType, 0n], [Integers, [1n, 2n, 3n]]];
+    let ran = 0;
+    // The runner runs the first step's task, and hands the second back
+    const handed = await run(loop, inputs, {
+      body: (request, local) => (ran++ === 0 ? local() : Promise.resolve({
+        inputsHash: request.ids.inHash, executionId: request.ids.executionId, cached: false, state: 'error' as const, outputHash: null, exitCode: null,
+        duration: 0, error: 'no rack could take it', cancelled: false, handedBack: 'no rack could take it',
+      })),
+    });
+    assert.deepEqual([handed.state, handed.handedBack, handed.cancelled], ['error', 'no rack could take it', false]);
+    const record = await storage.refs.executionGetLatest(repo, loop, handed.inputsHash);
+    assert.ok(record?.type === 'interrupted' && record.value.reason.kind.type === 'host' && record.value.reason.kind.value === 'handed_back');
+    assert.equal(record.value.reason.message, "interrupted: task 'received' of step 2 was handed back (no rack could take it), and a run takes the loop up again");
+
+    const resumed = await run(loop, inputs);
+    await assertOutput(resumed, IntegerType, 6n);
+    assert.deepEqual(await stepStates(loop, resumed), ['cached', 'completed', 'completed']);
+  });
+
   it('runs every step and every task of it again when forced', async () => {
     const { loop } = await deploy(stockLoop());
     const first = await run(loop, [[IntegerType, 0n], [Integers, [1n, 2n]]]);

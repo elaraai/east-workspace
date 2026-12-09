@@ -68,7 +68,7 @@ import type { StorageBackend } from '../storage/interfaces.js';
 import { openDatasetObject, readDatasetWhole } from '../dataset-open.js';
 import { ExecutionAttempt } from './attempt.js';
 import { probeExecutionCache, type ExecuteOptions, type ExecutionIds, type ExecutionResult } from './cache.js';
-import { NO_OWNER, executeSplitTask, type SplitTaskDriver, type UnitExecutor } from './engine.js';
+import { NO_OWNER, executeSplitTask, settledAs, type SplitTaskDriver, type UnitExecutor } from './engine.js';
 import type { ExecutionLiveness, SplitScope } from './interfaces.js';
 import { collectionItems } from './pieces.js';
 
@@ -328,8 +328,7 @@ function stepTaskOptions(walk: Walk, name: string, pure = false): StepTaskOption
 
 /** A step task's line in the log of the execution that walks. */
 function taskLine(step: string, stepTask: LoopStepTask, result: ExecutionResult): string {
-  const state = result.cancelled ? 'cancelled' : result.cached ? 'cached' : result.state === 'success' ? 'completed' : 'failed';
-  const peak = result.peakBytes === undefined ? '' : ` peak=${result.peakBytes}`;
+  const { state, peak } = settledAs(result);
   return `task ${step} ${stepTask.name} ${state} task=${stepTask.task} inputs=${result.inputsHash} execution=${result.executionId} duration=${result.duration}${peak}\n`;
 }
 
@@ -546,35 +545,11 @@ async function recordStopped(
   const where = `Step ${end.step + 1}, task '${end.task}'`;
   const reason = result.handedBack;
   if (reason !== undefined) {
-    const { storage, repo, taskHash, inputHashes, ids } = attempt;
-    const cause = `interrupted: task '${end.task}' of step ${end.step + 1} was handed back (${reason}), and a run takes the loop up again`;
-    try {
-      await storage.logs.append(repo, taskHash, ids.inHash, ids.executionId, 'stderr', `e3: ${cause}\n`);
-    } catch (err) {
-      console.warn(`Failed to append stderr log: ${messageOf(err)}`);
-    }
-    await attempt.flushLog();
-    await storage.refs.executionWrite(repo, taskHash, ids.inHash, ids.executionId, variant('interrupted', {
-      executionId: ids.executionId,
-      inputHashes,
-      startedAt: new Date(ids.startTime),
-      completedAt: new Date(),
-      pid: (owner ?? NO_OWNER).pid,
-      unit: false,
-      reason: { kind: variant('host', 'handed_back'), message: cause },
-    }));
-    return {
-      inputsHash: ids.inHash,
-      executionId: ids.executionId,
-      cached: false,
-      state: 'error',
-      outputHash: null,
-      exitCode: null,
-      duration: Date.now() - ids.startTime,
-      error: cause,
-      cancelled: false,
-      handedBack: reason,
-    };
+    return attempt.recordHandedBack(
+      `interrupted: task '${end.task}' of step ${end.step + 1} was handed back (${reason}), and a run takes the loop up again`,
+      reason,
+      (owner ?? NO_OWNER).pid,
+    );
   }
   if (result.state === 'failed') {
     return attempt.recordFailed(result.exitCode, `${where} failed (exit code ${result.exitCode})${result.error ? `: ${result.error}` : ''}`, peakBytes);

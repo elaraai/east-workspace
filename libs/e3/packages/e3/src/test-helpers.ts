@@ -6,17 +6,24 @@
 /**
  * Test helpers for the e3 SDK's specs: East values written as East prints
  * them and read by its parser, an assertion over decoded East values, the
- * seeded stream a spec draws its rows from, and what every index's spec asks
+ * seeded stream a spec draws its rows from, what every index's spec asks
  * of its programs — the entries a build emits, the delta a write emits, and
- * that the one maintains what the other rebuilds. The SDK's own modules never
- * import this one; its specs do.
+ * that the one maintains what the other rebuilds — and an exported package's
+ * zip read back: its entries, and its task objects. The SDK's own modules
+ * never import this one; its specs do.
  */
 
 import assert from 'node:assert/strict';
+import * as path from 'node:path';
+import yauzl from 'yauzl';
 import {
-  DateTimeType, DictType, East, SortedMap, StructType, compareFor, encodeBeast2PagedFor, equalFor, parseFor, printFor, printType, variant,
+  DateTimeType, DictType, East, SortedMap, StringType, StructType, compareFor, decodeBeast2For, encodeBeast2PagedFor, equalFor, parseFor, printFor,
+  printType, variant,
   type EastType, type ValueTypeOf,
 } from '@elaraai/east';
+import { decodePackageObject, decodeTaskObject, type PackageObject, type TaskObject } from '@elaraai/e3-types';
+import { export_ } from './export.js';
+import { package_ } from './package.js';
 import { buildMutationProgram, indexBuildProgram } from './record-programs.js';
 import type { MutationDef, RecordDef, RecordIndexDef } from './types.js';
 
@@ -63,6 +70,74 @@ export function assertEast<T extends EastType>(type: T, actual: unknown, expecte
   if (equalFor(type)(actual as ValueTypeOf<T>, expected)) return;
   const print = printFor(type);
   assert.fail(`${what}:\n  got      ${print(actual as ValueTypeOf<T>)}\n  expected ${print(expected)}`);
+}
+
+/**
+ * Reads a zip's entries, each file's bytes by its path: what a spec reads an
+ * exported package back with.
+ *
+ * @param zipPath - The zip
+ * @returns Each entry's bytes, by its path, a directory's entry left out
+ */
+export function readZip(zipPath: string): Promise<Map<string, Buffer>> {
+  return new Promise((resolve, reject) => {
+    yauzl.open(zipPath, { lazyEntries: true }, (err, zipfile) => {
+      if (err) return reject(err);
+      if (!zipfile) return reject(new Error('No zipfile'));
+      const entries = new Map<string, Buffer>();
+      zipfile.readEntry();
+      zipfile.on('entry', (entry: yauzl.Entry) => {
+        if (entry.fileName.endsWith('/')) return zipfile.readEntry();
+        zipfile.openReadStream(entry, (failed, stream) => {
+          if (failed) return reject(failed);
+          if (!stream) return reject(new Error('No read stream'));
+          const chunks: Buffer[] = [];
+          stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+          stream.on('end', () => {
+            entries.set(entry.fileName, Buffer.concat(chunks));
+            zipfile.readEntry();
+          });
+        });
+      });
+      zipfile.on('end', () => resolve(entries));
+      zipfile.on('error', reject);
+    });
+  });
+}
+
+/** A package a spec exported, read back from its zip. */
+export interface ExportedPackage {
+  /** The package object. */
+  readonly pkg: PackageObject;
+  /** Each of its tasks' objects, by the task's name. */
+  readonly tasks: Map<string, TaskObject>;
+  /** An object of the bundle, by its hash. */
+  readonly object: (hash: string) => Uint8Array;
+}
+
+/**
+ * Exports items as version 1.0.0 of a package to a zip in a directory, and
+ * reads it back: its package object, each task's object, and a reader of the
+ * bundle's objects.
+ *
+ * @param dir - The directory the zip is written to
+ * @param name - The package's name, and the zip's
+ * @param items - What the package holds
+ * @returns The package as exported
+ * @throws {AssertionError} From `object`, when the bundle holds no such object
+ */
+export async function exportedPackage(dir: string, name: string, ...items: Parameters<typeof package_>[2][]): Promise<ExportedPackage> {
+  const zipPath = path.join(dir, `${name}.zip`);
+  await export_(package_(name, '1.0.0', ...items), zipPath);
+  const entries = await readZip(zipPath);
+  const object = (hash: string): Uint8Array => {
+    const bytes = entries.get(`objects/${hash.slice(0, 2)}/${hash.slice(2)}.beast2`);
+    assert.ok(bytes, `missing object ${hash}`);
+    return new Uint8Array(bytes);
+  };
+  const pkg = decodePackageObject(object(decodeBeast2For(StringType)(entries.get(`packages/${name}/1.0.0.beast2`)!)));
+  const tasks = new Map<string, TaskObject>([...pkg.tasks].map(([task, hash]) => [task, decodeTaskObject(object(hash))]));
+  return { pkg, tasks, object };
 }
 
 /**

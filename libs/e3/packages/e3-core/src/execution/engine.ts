@@ -480,6 +480,21 @@ export function stageUnits(stage: UnitPlanStage): SplitUnit[] {
   });
 }
 
+/**
+ * How an execution settled, as its line in a log says it: a unit's in its
+ * split task's, a step's task's in its loop's.
+ *
+ * @param result - The execution's result
+ * @returns The word for how it ended, and ` peak=<bytes>` when its runner
+ *   reported a peak, which ends the line
+ */
+export function settledAs(result: ExecutionResult): { readonly state: 'cancelled' | 'cached' | 'completed' | 'failed'; readonly peak: string } {
+  return {
+    state: result.cancelled ? 'cancelled' : result.cached ? 'cached' : result.state === 'success' ? 'completed' : 'failed',
+    peak: result.peakBytes === undefined ? '' : ` peak=${result.peakBytes}`,
+  };
+}
+
 /** A unit whose executor or cache probe threw — not the unit's own failure —
  *  with its index in its stage. */
 export interface ThrownUnit {
@@ -868,8 +883,7 @@ export class SplitTask {
     if (this.current.plan !== null) {
       const merge = this.current.merge;
       const label = merge === null ? `${this.forEach ? 'item' : 'piece'} ${index + 1}/${total}` : `${this.phase} level ${merge.level}/${merge.levels} unit ${index + 1}/${total}`;
-      const state = result.cancelled ? 'cancelled' : result.cached ? 'cached' : result.state === 'success' ? 'completed' : 'failed';
-      const peak = result.peakBytes === undefined ? '' : ` peak=${result.peakBytes}`;
+      const { state, peak } = settledAs(result);
       // Where its time went is a line of its own, after the unit's, so the
       // unit's line ends with its peak, as its grammar has it
       const timing = result.timing === undefined ? '' : `rack execution=${result.executionId} ${result.timing}\n`;

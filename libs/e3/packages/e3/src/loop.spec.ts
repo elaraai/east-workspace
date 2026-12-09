@@ -13,13 +13,11 @@ import assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import yauzl from 'yauzl';
 import {
-  ArrayType, BooleanType, DictType, East, FloatType, IntegerType, StringType, StructType, decodeBeast2For, decodeEastIR, equalFor, isTypeValueEqual,
+  ArrayType, BooleanType, DictType, East, FloatType, IntegerType, StringType, StructType, decodeEastIR, equalFor, isTypeValueEqual,
   none, printFor, some, toEastTypeValue, variant, type EastType,
 } from '@elaraai/east';
-import { LoopBodyType, TaskInputType, decodePackageObject, decodeTaskObject, pathToString, type LoopBody, type TaskObject } from '@elaraai/e3-types';
-import { export_ } from './export.js';
+import { LoopBodyType, TaskInputType, decodeTaskObject, pathToString, type LoopBody, type TaskObject } from '@elaraai/e3-types';
 import { index } from './index-input.js';
 import { input } from './input.js';
 import { for_, while_ } from './loop.js';
@@ -27,6 +25,7 @@ import { output } from './output.js';
 import { package_ } from './package.js';
 import { record } from './record.js';
 import { customTask, forEach, partition, streamTask, task } from './task.js';
+import { exportedPackage } from './test-helpers.js';
 import type { LoopBodyDef, TaskDef } from './types.js';
 
 /** Whether two East types are the same type. */
@@ -466,46 +465,8 @@ describe('e3.export of a loop', () => {
   before(() => { tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e3-loop-export-')); });
   after(() => { fs.rmSync(tempDir, { recursive: true, force: true }); });
 
-  /** A zip's entries, by name. */
-  function readZip(zipPath: string): Promise<Map<string, Buffer>> {
-    return new Promise((resolve, reject) => {
-      yauzl.open(zipPath, { lazyEntries: true }, (err, zipfile) => {
-        if (err || !zipfile) return reject(err ?? new Error('no zip'));
-        const entries = new Map<string, Buffer>();
-        zipfile.readEntry();
-        zipfile.on('entry', (entry: yauzl.Entry) => {
-          zipfile.openReadStream(entry, (failed, stream) => {
-            if (failed || !stream) return reject(failed ?? new Error('no stream'));
-            const chunks: Buffer[] = [];
-            stream.on('data', (chunk: Buffer) => chunks.push(chunk));
-            stream.on('end', () => {
-              entries.set(entry.fileName, Buffer.concat(chunks));
-              zipfile.readEntry();
-            });
-          });
-        });
-        zipfile.on('end', () => resolve(entries));
-        zipfile.on('error', reject);
-      });
-    });
-  }
-
   /** A package exported, its tasks decoded, and its objects by hash. */
-  async function exported(name: string, ...items: Parameters<typeof package_>[2][]) {
-    const zipPath = path.join(tempDir, `${name}.zip`);
-    await export_(package_(name, '1.0.0', ...items), zipPath);
-    const entries = await readZip(zipPath);
-    const object = (hash: string): Uint8Array => {
-      const bytes = entries.get(`objects/${hash.slice(0, 2)}/${hash.slice(2)}.beast2`);
-      assert.ok(bytes, `missing object ${hash}`);
-      return new Uint8Array(bytes);
-    };
-    const packageHash = decodeBeast2For(StringType)(entries.get(`packages/${name}/1.0.0.beast2`)!);
-    const pkg = decodePackageObject(object(packageHash));
-    const hashes = new Map(pkg.tasks);
-    const tasks = new Map<string, TaskObject>([...pkg.tasks].map(([each, hash]) => [each, decodeTaskObject(object(hash))]));
-    return { pkg, tasks, hashes, object };
-  }
+  const exported = (name: string, ...items: Parameters<typeof package_>[2][]) => exportedPackage(tempDir, name, ...items);
 
   /** A loop's body, as its task object holds it. */
   function loopBodyOf(taskObject: TaskObject): LoopBody {
@@ -575,12 +536,12 @@ describe('e3.export of a loop', () => {
       const left = task('left', [step.state, step.item], East.function([StockType, ShiftType], StockType, ($, held, _shift) => held));
       return { state: left.output, output: left.output };
     });
-    const { tasks, hashes, object } = await exported('collect-pkg', plan);
+    const { pkg, tasks, object } = await exported('collect-pkg', plan);
 
     const collect = tasks.get('plan_output')!;
     assert.strictEqual(collect.body.type, 'collect');
     const body = collect.body.value as { loop: string; type: unknown };
-    assert.strictEqual(body.loop, hashes.get('plan'), 'it names the loop\'s task object');
+    assert.strictEqual(body.loop, pkg.tasks.get('plan'), 'it names the loop\'s task object');
     assert.ok(isTypeValueEqual(body.type as never, toEastTypeValue(StockType)));
     assert.deepStrictEqual(collect.inputs.map((each) => pathToString(each.path)),
       [opening, shifts, plan.state].map((each) => pathToString(each.path)));
@@ -624,6 +585,6 @@ describe('e3.export of a loop', () => {
     const { plan } = planLoop();
     const first = await exported('same-a', plan);
     const second = await exported('same-b', plan);
-    assert.deepStrictEqual([...first.hashes], [...second.hashes]);
+    assert.deepStrictEqual([...first.pkg.tasks], [...second.pkg.tasks]);
   });
 });
