@@ -20,8 +20,8 @@
 
 import {
   ArrayType, BooleanType, DateTimeType, DictType, EastTypeType, FloatType, FunctionType, IntegerType, NullType,
-  OptionType, PatchType, RecursiveType, StringType, StructType, VariantType,
-  decodeBeast2For, dictPatchOpsType, isTypeValueStructurallyEqual, setPatchOpsType, toEastTypeValue, variant,
+  OptionType, PatchType, RecursiveType, SortedMap, StringType, StructType, VariantType,
+  compareFor, decodeBeast2For, dictPatchOpsType, isTypeValueStructurallyEqual, setPatchOpsType, toEastTypeValue, variant,
   type EastType, type EastTypeValue, type PatchTypeOf, type ValueTypeOf,
 } from '@elaraai/east';
 import { RunnerType } from './runner.js';
@@ -756,6 +756,80 @@ export function decodeRecordObject(data: Uint8Array): RecordObject {
       `the record object does not decode: the package was exported by an older e3 SDK — re-export it with the current one ` +
       `(${err instanceof Error ? err.message : String(err)})`,
     );
+  }
+}
+
+/**
+ * A record object as an SDK exported it before composite records gave it
+ * `sources` (#1465): e3 1.0.123 and earlier. The current
+ * {@link RecordObjectType} without its last field, frozen.
+ *
+ * @remarks
+ * Only {@link decodeDeployedRecordObject} reads it, where a deploy reads the
+ * package a workspace has deployed to carry its records forward. Everything
+ * else reads a record object with {@link decodeRecordObject}, which refuses
+ * this form, naming the re-export.
+ */
+export const RecordObjectBeforeSourcesType = StructType({
+  /** refPath of the record's dataset, e.g. `records/orders`. */
+  path: StringType,
+  /** Mutations by name -> MutationObject hash. */
+  mutations: DictType(StringType, StringType),
+  /** Secondary indexes by name -> RecordIndexObject hash. */
+  indexes: DictType(StringType, StringType),
+  /** The declared migration chain, in order: each step's name and its
+   *  MigrationObject hash. */
+  migrations: ArrayType(StructType({ name: StringType, migration: StringType })),
+});
+export type RecordObjectBeforeSourcesType = typeof RecordObjectBeforeSourcesType;
+export type RecordObjectBeforeSources = ValueTypeOf<typeof RecordObjectBeforeSourcesType>;
+
+const decodeRecordBeforeSources = decodeBeast2For(RecordObjectBeforeSourcesType);
+const compareSourceName = compareFor(StringType);
+
+/**
+ * Decode a `RecordObject` of the package a workspace has deployed, as a deploy
+ * over the workspace reads it to carry the workspace's records forward: the
+ * current form, or the form before `sources`
+ * ({@link RecordObjectBeforeSourcesType}), lifted into the current one.
+ *
+ * @remarks
+ * A record object is a package-borne wire, so it changes by hard cutover, and
+ * {@link decodeRecordObject} refuses an earlier form: a package is re-exported
+ * before anything runs from it. The package a workspace has deployed is the
+ * exception. It is not re-exported, since the workspace holds it, and the
+ * deploy of a re-exported package over the workspace is what replaces it; that
+ * deploy reads it once, to carry its records' states and histories forward.
+ * So there, and only there, the form an SDK before composite records exported
+ * is read too. Such a record is a plain one, and a plain record's `sources` is
+ * empty, so the lift is exact.
+ *
+ * @param data - the stored bytes
+ * @returns the record object, in the current form
+ * @throws {Error} When the bytes are neither a current record object nor one
+ *   of the form before `sources`.
+ *
+ * @example
+ * ```ts
+ * const recordObject = decodeDeployedRecordObject(await storage.objects.read(repo, hash));
+ * recordObject.sources.size; // 0 for a record an SDK before sources exported
+ * ```
+ */
+export function decodeDeployedRecordObject(data: Uint8Array): RecordObject {
+  try {
+    return decodeCurrentRecord(data);
+  } catch (current) {
+    let earlier: RecordObjectBeforeSources;
+    try {
+      earlier = decodeRecordBeforeSources(data);
+    } catch {
+      throw new Error(
+        `the record object does not decode, as the current form or as the form before sources (e3 1.0.123 and earlier): ` +
+        `the package was exported by an e3 SDK this release does not read ` +
+        `(${current instanceof Error ? current.message : String(current)})`,
+      );
+    }
+    return { ...earlier, sources: new SortedMap<string, RecordSourceObject>(undefined, compareSourceName) };
   }
 }
 

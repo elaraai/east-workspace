@@ -24,7 +24,7 @@
 
 import { compareFor, decodeBeast2For, encodeBeast2For, variant, none, some, StringType, type EastTypeValue } from '@elaraai/east';
 import {
-  E3_RELEASE, ExecutionStatusType, PackageObjectType, WorkspaceRecordType, decodePackageObject, decodeRecordObject, isCollectionRoot,
+  E3_RELEASE, ExecutionStatusType, PackageObjectType, WorkspaceRecordType, decodeDeployedRecordObject, decodePackageObject, isCollectionRoot,
 } from '@elaraai/e3-types';
 import type {
   DatasetRef, DeployProgress, InputPlan, InputPolicy, IntakeFile, IntakeStep, LockStatus, PackageObject, RecordDeployState,
@@ -588,6 +588,54 @@ export async function workspaceLockStatus(
   if (state === null) return null;
   const progress = await storage.locks.getProgress(repo, name);
   return { state, progress: progress === null ? none : some(progress) };
+}
+
+/**
+ * Checks that a deploy over a workspace could read what the workspace has
+ * deployed: the package and its record objects, which a deploy reads to carry
+ * the workspace's records forward ({@link workspaceDeploy}). What a platform
+ * asks before it deploys, so that a workspace it cannot carry forward is found
+ * before the deploy is started.
+ *
+ * @remarks
+ * It is the deploy's own read of the deployment, asked for its verdict alone:
+ * it resolves where a deploy would read the deployment, and rejects with the
+ * error a deploy would give where it would not. A workspace that does not
+ * exist, or has nothing deployed, has no deployment to read, so it resolves.
+ * It says nothing of the package a deploy would deploy, nor of what the deploy
+ * would decide for each record; a deploy's `plan` says that.
+ *
+ * It reads only — the workspace's record, the package it names, that package's
+ * record objects and each record's ref — and writes nothing. It takes no lock:
+ * not the workspace's, which a deploy holds exclusively, nor the repository's
+ * running work, so it waits on nothing and holds up nothing. So its answer is
+ * the deployment as it was read: a deploy that lands meanwhile changes what
+ * the next deploy reads, and that deploy reads it again under its own lock.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param name - Workspace name
+ * @throws {InvalidNameError} When the name is no workspace's, as a deploy
+ *   refuses it
+ * @throws {Error} When the workspace's deployment does not read, so a deploy
+ *   over it could not carry its records forward: the deploy's own error,
+ *   naming the workspace and why
+ *
+ * @example
+ * ```ts
+ * import { workspaceDeploymentReads } from '@elaraai/e3-core';
+ *
+ * // Before a deploy is started: rejects as the deploy would
+ * await workspaceDeploymentReads(storage, repo, 'production');
+ * ```
+ */
+export async function workspaceDeploymentReads(
+  storage: StorageBackend,
+  repo: string,
+  name: string,
+): Promise<void> {
+  checkName('workspace', name);
+  await readPriorDeployment(storage, repo, name);
 }
 
 /**
@@ -1339,6 +1387,16 @@ function validateDatasetSources(
  * that package's records with the ref the workspace holds and the type the
  * package declares.
  *
+ * @remarks
+ * The deployed package is what the workspace holds, and an SDK older than this
+ * release may have exported it: the deploy of a re-exported package over the
+ * workspace is what replaces it. So its record objects are read as
+ * {@link decodeDeployedRecordObject} reads them — the current form, or the
+ * form before composite records' `sources` (e3 1.0.123 and earlier), lifted —
+ * and the records of a workspace an earlier release deployed are carried
+ * forward. Everything else of the deploy reads the package it deploys, at the
+ * current forms alone.
+ *
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param ws - Workspace name
@@ -1362,7 +1420,7 @@ async function readPriorDeployment(
   try {
     priorPkg = decodePackageObject(await storage.objects.read(repo, record.value.packageHash));
     for (const recHash of priorPkg.records.values()) {
-      recordObjects.push(decodeRecordObject(await storage.objects.read(repo, recHash)));
+      recordObjects.push(decodeDeployedRecordObject(await storage.objects.read(repo, recHash)));
     }
   } catch (err) {
     throw new Error(

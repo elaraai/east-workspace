@@ -9,7 +9,9 @@
  * each, the commits it leaves, and the reserved slots those commits keep, which
  * a record's describe reads to say when each step was applied and whether each
  * index is built. And the system commits that roll a record back or restore it,
- * which never take it back past a migration.
+ * which never take it back past a migration. And a deploy over a workspace
+ * whose package an SDK before composite records exported, which carries its
+ * records forward as it carries any.
  *
  * A workspace moves through one record's versions. v1 holds rows of a title;
  * v2 adds an owner to each row (a `rows` step) and indexes the rows by owner;
@@ -26,8 +28,8 @@ import {
 } from '@elaraai/east';
 import e3, { type IndexBuilder, type MigrationBuilder, type MigrationDraft, type MutationBuilder, type PackageDef } from '@elaraai/e3';
 import {
-  PackageObjectType, RecordMigrationAppliedType, decodePackageObject, type DeployProgress, type RecordIndexPlan,
-  type RecordMigrationApplied, type RecordPlan, type Structure, type TreePath,
+  PackageObjectType, RecordMigrationAppliedType, RecordObjectBeforeSourcesType, WorkspaceRecordType, decodeDeployedRecordObject, decodePackageObject,
+  decodeRecordObject, type DeployProgress, type RecordIndexPlan, type RecordMigrationApplied, type RecordPlan, type Structure, type TreePath,
 } from '@elaraai/e3-types';
 import {
   appliedMigrations, readRecordState, recordCompact, recordDescribe, recordHistory, recordMutate, recordReindex, recordSystemCommit,
@@ -36,10 +38,12 @@ import {
 import { storeDatasetBytes } from './store-collection.js';
 import { readDatasetWhole } from './dataset-open.js';
 import { repoGc } from './gc.js';
-import { RecordDeployRefusedError } from './errors.js';
+import { InvalidNameError, RecordDeployRefusedError } from './errors.js';
 import { workspaceGetDataset, workspaceResolveDataset, workspaceSetDataset } from './trees.js';
 import { packageImport } from './package-files.js';
-import { workspaceCreate, workspaceGetPackage, type WorkspaceDeployOptions } from './workspaces.js';
+import {
+  workspaceCreate, workspaceDeploymentReads, workspaceGetPackage, workspaceGetState, workspaceLockStatus, type WorkspaceDeployOptions,
+} from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
 import { workspaceStatus } from './workspaceStatus.js';
 import { dataflowExecute } from './execution/local-orchestrator.js';
@@ -270,6 +274,111 @@ describe('a deploy\'s record migrations', () => {
       { record: 'records/plans', action: variant('keep', { deploy: true }) },
     ]);
     assert.deepEqual(await history(), ['$deploy', ...before], 'another package over the record: its history says so');
+  });
+
+  /**
+   * Rewrites the package `workspace` has deployed as an SDK before composite
+   * records exported it (e3 1.0.123 and earlier): each record object in the
+   * form before `sources`, and the workspace's record naming that package. What
+   * a workspace an earlier release deployed holds once this one opens it.
+   */
+  async function deployedBeforeSources(workspace = ws): Promise<void> {
+    const state = await workspaceGetState(storage, repo, workspace);
+    assert.ok(state !== null);
+    const pkg = decodePackageObject(await storage.objects.read(repo, state.packageHash));
+    const records = new SortedMap<string, string>(undefined, compareFor(StringType));
+    for (const [name, hash] of pkg.records) {
+      const { sources, ...earlier } = decodeRecordObject(await storage.objects.read(repo, hash));
+      assert.equal(sources.size, 0, 'a plain record, as every record before sources was');
+      records.set(name, await storage.objects.write(repo, encodeBeast2For(RecordObjectBeforeSourcesType)(earlier)));
+    }
+    const packageHash = await storage.objects.write(repo, encodeBeast2For(PackageObjectType)({ ...pkg, records }));
+    await storage.refs.workspaceWrite(repo, workspace, encodeBeast2For(WorkspaceRecordType)(some({ ...state, packageHash })));
+    for (const hash of records.values()) {
+      const bytes = await storage.objects.read(repo, hash);
+      assert.throws(() => decodeRecordObject(bytes), /the package was exported by an older e3 SDK/,
+        'the deployed record object reads only where a deploy carries the workspace forward');
+    }
+  }
+
+  it('keeps the records of a workspace whose package an SDK before sources exported: its state, slots and history, with a $deploy commit', async () => {
+    // Two packages over the same record, as above, the second differing in an
+    // input: the record's declarations are the same objects in both.
+    const [first, second] = ['2.0.0', '2.1.0'].map((version) =>
+      e3.package('planning', version, plansV2(), e3.input('note', StringType, variant('value', version))));
+    await deploy(first!);
+    const added = await recordMutate(storage, runner, repo, ws, 'plans', 'add', [encodeStr('a')], { actor: 'cli:test', idempotencyKey: 'k1' });
+    assert.equal(added.kind, 'committed', JSON.stringify(added));
+    const before = { ref: await ref(), history: await history() };
+    await deployedBeforeSources();
+
+    const plans: RecordPlan[] = [];
+    const indexes: RecordIndexPlan[] = [];
+    await deploy(second!, { onRecordPlan: (plan) => plans.push(plan), onRecordIndex: (plan) => indexes.push(plan) });
+    assert.deepEqual(plans, [{ record: 'records/plans', action: variant('keep', { deploy: true }) }]);
+    assert.deepEqual(indexes, [{ record: 'records/plans', index: 'by_owner', action: variant('keep', null) }]);
+    assert.equal((await workspaceGetPackage(storage, repo, ws)).version, '2.1.0');
+
+    const held = await ref();
+    assert.equal(held.hash, before.ref.hash, 'the state, its index among it, as the workspace held it');
+    assert.deepEqual(await history(), ['$deploy', ...before.history], 'its history, which says the package under it changed');
+    assert.deepEqual(appliedMigrations(held.versions), ['add_owner']);
+    assert.equal(held.versions.get('$idem'), 'k1', 'the keyed write it remembers');
+    assert.deepEqual([...(await workspaceGetDataset(storage, repo, ws, plansPath) as Map<string, unknown>).keys()], ['a']);
+  });
+
+  it('migrates the records of a workspace whose package an SDK before sources exported, by the steps it has not applied', async () => {
+    await seeded(10n);
+    const before = await history();
+    await deployedBeforeSources();
+
+    const plans: RecordPlan[] = [];
+    await deploy(v2(), { onRecordPlan: (plan) => plans.push(plan) });
+    assert.deepEqual(plans, [{ record: 'records/plans', action: variant('migrate', { steps: ['add_owner'] }) }]);
+    assert.deepEqual(await history(), ['$reindex', '$migrate:add_owner', ...before]);
+    const rows = await workspaceGetDataset(storage, repo, ws, plansPath) as Map<string, ValueTypeOf<typeof RowV2Type>>;
+    assert.equal(rows.size, 10);
+    assert.deepEqual(rows.get('p-3'), { title: 'Plan 3', owner: 'unassigned' });
+    assert.deepEqual(appliedMigrations((await ref()).versions), ['add_owner']);
+  });
+
+  it('says whether a deploy could read what the workspace has deployed, refusing in the deploy\'s own words, and changes nothing', async () => {
+    // Nothing deployed, or no workspace at all: nothing to read
+    await workspaceDeploymentReads(storage, repo, ws);
+    await workspaceDeploymentReads(storage, repo, 'absent');
+    await assert.rejects(workspaceDeploymentReads(storage, repo, 'main#dataflow'), InvalidNameError);
+
+    // Deployed by this build, then as an SDK before sources exported it
+    await seeded(3n);
+    await workspaceDeploymentReads(storage, repo, ws);
+    await deployedBeforeSources();
+    await workspaceDeploymentReads(storage, repo, ws);
+
+    // A record object of neither form: the one before migrations
+    const state = await workspaceGetState(storage, repo, ws);
+    assert.ok(state !== null);
+    const pkg = decodePackageObject(await storage.objects.read(repo, state.packageHash));
+    const IndexesEraRecordType = StructType({
+      path: StringType, mutations: DictType(StringType, StringType), indexes: DictType(StringType, StringType),
+    });
+    const records = new SortedMap<string, string>(undefined, compareFor(StringType));
+    for (const [name, hash] of pkg.records) {
+      const { migrations: _migrations, sources: _sources, ...older } = decodeDeployedRecordObject(await storage.objects.read(repo, hash));
+      records.set(name, await storage.objects.write(repo, encodeBeast2For(IndexesEraRecordType)(older)));
+    }
+    const packageHash = await storage.objects.write(repo, encodeBeast2For(PackageObjectType)({ ...pkg, records }));
+    await storage.refs.workspaceWrite(repo, ws, encodeBeast2For(WorkspaceRecordType)(some({ ...state, packageHash })));
+    const before = { record: await storage.refs.workspaceRead(repo, ws), ref: await ref() };
+
+    const checked = await workspaceDeploymentReads(storage, repo, ws).then(() => null, (err: unknown) => err);
+    assert.ok(checked instanceof Error);
+    assert.match(checked.message,
+      /^workspace 'main' has a deployment that does not read, so its records cannot be carried forward \(the record object does not decode, as the current form or as the form before sources/);
+    assert.deepEqual({ record: await storage.refs.workspaceRead(repo, ws), ref: await ref() }, before, 'it wrote nothing');
+    assert.equal(await workspaceLockStatus(storage, repo, ws), null, 'and holds no lock');
+    const deployed = await deploy(v2()).then(() => null, (err: unknown) => err);
+    assert.ok(deployed instanceof Error);
+    assert.equal(deployed.message, checked.message, 'the deploy refuses with the same error');
   });
 
   it('refuses a type change with no migration, naming what changed and the fixes, and writes nothing', async () => {
