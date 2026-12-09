@@ -92,7 +92,7 @@
     "better-sqlite3": "^11.0.0",
     "ioredis": "^5.4.2",
     "mdb-reader": "^3.1.0",
-    "mongodb": "^6.11.0",
+    "mongodb": "^7.10.0",
     "mysql2": "^3.26.4",
     "pg": "^8.13.1",
     "ssh2-sftp-client": "^11.0.0",
