@@ -32,7 +32,7 @@ type ExtractDatasetTypes<T extends readonly InputDef[]> = {
 } & EastType[];
 
 /** The task-output path tuple for task `Name`. */
-export type TaskOutputPath<Name extends string> = [variant<'field', 'tasks'>, variant<'field', Name>, variant<'field', 'output'>];
+type TaskOutputPath<Name extends string> = [variant<'field', 'tasks'>, variant<'field', Name>, variant<'field', 'output'>];
 
 /**
  * Singleton tree definition for `.tasks`.
