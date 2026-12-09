@@ -13,6 +13,10 @@ void east_builtin_error(const char *msg)
 {
     free(g_builtin_error);
     g_builtin_error = msg ? strdup(msg) : NULL;
+    /* A message too long to copy still fails the builtin: the evaluator
+     * reads a NULL result with no error as success, so a lost message would
+     * turn the failure into a null value. */
+    if (msg && !g_builtin_error) g_builtin_error = strdup("out of memory");
 }
 
 char *east_builtin_get_error(void)
@@ -32,8 +36,11 @@ BuiltinRegistry *builtin_registry_new(void)
 
 void builtin_registry_register(BuiltinRegistry *reg, const char *name, BuiltinFactory factory)
 {
-    /* Store factory function pointer as void* in the hashmap */
-    hashmap_set(reg->factories, name, (void *)(uintptr_t)factory);
+    /* Store factory function pointer as void* in the hashmap. Out of memory,
+     * the map stays as it was and the name unbound: a program that calls it
+     * fails with the evaluator's unknown-builtin error, and nothing reads a
+     * half-made entry. This function has no result to report it by. */
+    if (!hashmap_set(reg->factories, name, (void *)(uintptr_t)factory)) return;
 }
 
 BuiltinImpl builtin_registry_get(BuiltinRegistry *reg, const char *name, EastType **type_params,
