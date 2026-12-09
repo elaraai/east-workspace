@@ -1,7 +1,9 @@
 /*
  * Dict builtin functions.
  */
+#include "east/arena.h"
 #include "east/builtins.h"
+#include "east/checked.h"
 #include "east/compiler.h"
 #include "east/serialization.h"
 #include "east/values.h"
@@ -13,13 +15,10 @@
 
 /* Key type for error messages, set by factories from type_params[0] (K) */
 static _Thread_local EastType *s_dict_key_type = NULL;
+/* Option type context: set by the factory just before the impl runs. An impl
+ * that calls user code reads it before its first callback, which may run
+ * another Option builtin's factory. */
 static _Thread_local EastType *_option_ctx = NULL;
-static EastType *_make_option_type(EastType *inner)
-{
-    const char *names[] = {"none", "some"};
-    EastType *types[] = {&east_null_type, inner};
-    return east_variant_type(names, types, 2);
-}
 
 /* Helper: format a "Dict does not contain key <key>" error message */
 static void dict_key_not_found_error(EastValue *key)
@@ -74,6 +73,49 @@ static EastValue *call_fn(EastValue *fn, EastValue **call_args, size_t nargs)
             return NULL;                                                                           \
         }                                                                                          \
     } while (0)
+
+/* A dict read by position: its caches collected once, before the loop, so
+ * every read in a loop that calls no user code is one load. False, with the
+ * error posted, when they cannot be had. */
+static bool dict_ready(EastValue *d)
+{
+    if (east_dict_sync(d)) return true;
+    east_builtin_error("out of memory");
+    return false;
+}
+
+/* A walk that calls user code holds the dict still, as TypeScript's
+ * lockForIteration does: the builtins that add or remove keys refuse it
+ * (ITER_GUARD_DICT) until the walk ends, so its keys and their positions
+ * stay as they were. One increment and one decrement per walk, nothing per
+ * entry. DictUpdate and DictSwap never consult the lock (in TypeScript
+ * either), so a callback may still replace an entry — its value, and here
+ * its key object, with an equal one — which leaves a large dict's caches to
+ * be collected again: each step reads its entry with dict_entry_at, and
+ * anything used past a call is held by a reference of its own or read
+ * again. */
+static bool dict_walk_begin(EastValue *d)
+{
+    if (!dict_ready(d)) return false;
+    d->iter_lock++;
+    return true;
+}
+
+static void dict_walk_end(EastValue *d)
+{
+    d->iter_lock--;
+}
+
+/* The entry at position i of a dict being walked, as it stands; false, with
+ * the error posted, when its caches cannot be collected again. */
+static inline bool dict_entry_at(EastValue *d, size_t i, EastValue **key, EastValue **val)
+{
+    *key = east_dict_key_at(d, i);
+    *val = east_dict_val_at(d, i);
+    if (*key && *val) return true;
+    east_builtin_error("out of memory");
+    return false;
+}
 
 /* --- implementations --- */
 
@@ -327,21 +369,8 @@ static EastValue *dict_union_in_place_impl(EastValue **args, size_t n)
     EastValue *d = args[0];
     EastValue *other = args[1];
     EastValue *merge_fn = args[2];
-    for (size_t i = 0; i < other->data.dict.len; i++) {
-        EastValue *k = east_dict_key_at(other, i);
-        EastValue *v = east_dict_val_at(other, i);
-        EastValue *existing = NULL;
-        if (east_dict_find(d, k, &existing)) {
-            EastValue *margs[] = {existing, v, k};
-            EastValue *merged = call_fn(merge_fn, margs, 3);
-            if (!merged) return NULL; /* merge_fn threw */
-            east_dict_set(d, k, merged);
-            east_value_release(merged);
-        } else {
-            east_dict_set(d, k, v);
-        }
-    }
-    return east_null();
+    /* As TypeScript's d2.forEach: neither dict is locked. */
+    return east_dict_merge_into(d, other, merge_fn, NULL, call_fn) ? east_null() : NULL;
 }
 
 static EastValue *dict_merge_all_impl(EastValue **args, size_t n)
@@ -353,31 +382,15 @@ static EastValue *dict_merge_all_impl(EastValue **args, size_t n)
     EastValue *other = args[1];
     EastValue *merge_fn = args[2];
     EastValue *default_fn = args[3];
-    for (size_t i = 0; i < other->data.dict.len; i++) {
-        EastValue *k = east_dict_key_at(other, i);
-        EastValue *v = east_dict_val_at(other, i);
-        EastValue *existing = NULL;
-        bool existing_owned = false;
-        if (!east_dict_find(d, k, &existing)) {
-            EastValue *dargs[] = {k};
-            existing = call_fn(default_fn, dargs, 1);
-            if (!existing) return NULL; /* default_fn threw */
-            existing_owned = true;
-        }
-        EastValue *margs[] = {existing, v, k};
-        EastValue *merged = call_fn(merge_fn, margs, 3);
-        if (existing_owned) east_value_release(existing);
-        if (!merged) return NULL; /* merge_fn threw */
-        east_dict_set(d, k, merged);
-        east_value_release(merged);
-    }
-    return east_null();
+    /* As TypeScript's d2.forEach: neither dict is locked. */
+    return east_dict_merge_into(d, other, merge_fn, default_fn, call_fn) ? east_null() : NULL;
 }
 
 static EastValue *dict_keys_impl(EastValue **args, size_t n)
 {
     (void)n;
     EastValue *d = args[0];
+    if (!dict_ready(d)) return NULL;
     EastValue *result = east_set_new(d->data.dict.key_type);
     for (size_t i = 0; i < d->data.dict.len; i++)
         east_set_insert(result, east_dict_key_at(d, i));
@@ -391,20 +404,33 @@ static EastValue *dict_get_keys_impl(EastValue **args, size_t n)
     EastValue *keys_set = args[1];
     EastValue *default_fn = args[2];
     EastValue *result = east_dict_new(d->data.dict.key_type, d->data.dict.val_type);
-    for (size_t i = 0; i < keys_set->data.set.len; i++) {
+    /* As TypeScript's `for (const k of keys)`: the set is not locked, so the
+     * default function may change it, and it is walked by position against
+     * its length as it stands, each step reading the element then at that
+     * position. The key is held across the call that may remove it. */
+    for (size_t i = 0; i < east_set_len(keys_set); i++) {
         EastValue *k = east_set_at(keys_set, i);
+        if (!k) {
+            east_value_release(result);
+            east_builtin_error("out of memory");
+            return NULL;
+        }
         EastValue *found = NULL;
         if (east_dict_find(d, k, &found)) {
             east_dict_set(result, k, found);
         } else {
+            east_value_retain(k);
             EastValue *dargs[] = {k};
             EastValue *def = call_fn(default_fn, dargs, 1);
+            if (def) {
+                east_dict_set(result, k, def);
+                east_value_release(def);
+            }
+            east_value_release(k);
             if (!def) {
                 east_value_release(result);
                 return NULL;
             }
-            east_dict_set(result, k, def);
-            east_value_release(def);
         }
     }
     return result;
@@ -462,6 +488,7 @@ static EastValue *dict_copy_impl(EastValue **args, size_t n)
 {
     (void)n;
     EastValue *d = args[0];
+    if (!dict_ready(d)) return NULL;
     EastValue *result = east_dict_new(d->data.dict.key_type, d->data.dict.val_type);
     for (size_t i = 0; i < d->data.dict.len; i++)
         east_dict_set(result, east_dict_key_at(d, i), east_dict_val_at(d, i));
@@ -473,17 +500,21 @@ static EastValue *dict_for_each_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *d = args[0];
     EastValue *fn = args[1];
-    d->iter_lock++;
+    if (!dict_walk_begin(d)) return NULL;
     for (size_t i = 0; i < d->data.dict.len; i++) {
-        EastValue *call_args[] = {east_dict_val_at(d, i), east_dict_key_at(d, i)};
-        EastValue *ret = call_fn(fn, call_args, 2);
+        EastValue *k, *v;
+        EastValue *ret = NULL;
+        if (dict_entry_at(d, i, &k, &v)) {
+            EastValue *call_args[] = {v, k};
+            ret = call_fn(fn, call_args, 2);
+        }
         if (!ret) {
-            d->iter_lock--;
+            dict_walk_end(d);
             return NULL;
         }
         east_value_release(ret);
     }
-    d->iter_lock--;
+    dict_walk_end(d);
     return east_null();
 }
 
@@ -492,17 +523,29 @@ static EastValue *dict_map_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *d = args[0];
     EastValue *fn = args[1];
+    if (!dict_walk_begin(d)) return NULL;
     EastValue *result = east_dict_new(d->data.dict.key_type, &east_null_type);
     for (size_t i = 0; i < d->data.dict.len; i++) {
-        EastValue *call_args[] = {east_dict_val_at(d, i), east_dict_key_at(d, i)};
-        EastValue *val = call_fn(fn, call_args, 2);
-        if (!val) {
+        EastValue *k, *v;
+        EastValue *val = NULL;
+        if (dict_entry_at(d, i, &k, &v)) {
+            EastValue *call_args[] = {v, k};
+            val = call_fn(fn, call_args, 2);
+        }
+        /* The key is read again after the call: the dict holds the same key
+         * there, or an equal one a DictUpdate put in its place. */
+        EastValue *key = val ? east_dict_key_at(d, i) : NULL;
+        if (!key) {
+            if (val) east_builtin_error("out of memory");
+            east_value_release(val);
             east_value_release(result);
+            dict_walk_end(d);
             return NULL;
         }
-        east_dict_set(result, east_dict_key_at(d, i), val);
+        east_dict_set(result, key, val);
         east_value_release(val);
     }
+    dict_walk_end(d);
     return result;
 }
 
@@ -511,18 +554,34 @@ static EastValue *dict_filter_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *d = args[0];
     EastValue *fn = args[1];
+    if (!dict_walk_begin(d)) return NULL;
     EastValue *result = east_dict_new(d->data.dict.key_type, d->data.dict.val_type);
     for (size_t i = 0; i < d->data.dict.len; i++) {
-        EastValue *call_args[] = {east_dict_val_at(d, i), east_dict_key_at(d, i)};
-        EastValue *pred = call_fn(fn, call_args, 2);
-        if (!pred) {
+        EastValue *k, *v;
+        EastValue *pred = NULL;
+        if (dict_entry_at(d, i, &k, &v)) {
+            /* What is kept is the value the predicate was given, as in
+             * TypeScript, even if the predicate replaced it: held for the
+             * call. The key is read again after it, as DictMap reads it. */
+            east_value_retain(v);
+            EastValue *call_args[] = {v, k};
+            pred = call_fn(fn, call_args, 2);
+        } else {
+            v = NULL;
+        }
+        EastValue *key = pred ? east_dict_key_at(d, i) : NULL;
+        if (key && pred->data.boolean) east_dict_set(result, key, v);
+        east_value_release(v);
+        if (!key) {
+            if (pred) east_builtin_error("out of memory");
+            east_value_release(pred);
             east_value_release(result);
+            dict_walk_end(d);
             return NULL;
         }
-        if (pred->data.boolean)
-            east_dict_set(result, east_dict_key_at(d, i), east_dict_val_at(d, i));
         east_value_release(pred);
     }
+    dict_walk_end(d);
     return result;
 }
 
@@ -531,18 +590,29 @@ static EastValue *dict_filter_map_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *d = args[0];
     EastValue *fn = args[1];
+    if (!dict_walk_begin(d)) return NULL;
     EastValue *result = east_dict_new(d->data.dict.key_type, &east_null_type);
     for (size_t i = 0; i < d->data.dict.len; i++) {
-        EastValue *call_args[] = {east_dict_val_at(d, i), east_dict_key_at(d, i)};
-        EastValue *opt = call_fn(fn, call_args, 2);
-        if (!opt) {
+        EastValue *k, *v;
+        EastValue *opt = NULL;
+        if (dict_entry_at(d, i, &k, &v)) {
+            EastValue *call_args[] = {v, k};
+            opt = call_fn(fn, call_args, 2);
+        }
+        /* The key read again after the call, as DictMap reads it. */
+        EastValue *key = opt ? east_dict_key_at(d, i) : NULL;
+        if (!key) {
+            if (opt) east_builtin_error("out of memory");
+            east_value_release(opt);
             east_value_release(result);
+            dict_walk_end(d);
             return NULL;
         }
         if (opt->kind == EAST_VAL_VARIANT && strcmp(east_variant_case_name(opt), "some") == 0)
-            east_dict_set(result, east_dict_key_at(d, i), opt->data.variant.value);
+            east_dict_set(result, key, opt->data.variant.value);
         east_value_release(opt);
     }
+    dict_walk_end(d);
     return result;
 }
 
@@ -551,15 +621,26 @@ static EastValue *dict_first_map_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *d = args[0];
     EastValue *fn = args[1];
+    /* The factory's type, read before any callback: one that runs another
+     * Option builtin sets the shared one to that builtin's. */
+    EastType *option_type = _option_ctx;
+    if (!dict_walk_begin(d)) return NULL;
     for (size_t i = 0; i < d->data.dict.len; i++) {
-        EastValue *call_args[] = {east_dict_val_at(d, i), east_dict_key_at(d, i)};
-        EastValue *opt = call_fn(fn, call_args, 2);
-        if (!opt) return NULL;
-        if (opt->kind == EAST_VAL_VARIANT && strcmp(east_variant_case_name(opt), "some") == 0)
+        EastValue *k, *v;
+        EastValue *opt = NULL;
+        if (dict_entry_at(d, i, &k, &v)) {
+            EastValue *call_args[] = {v, k};
+            opt = call_fn(fn, call_args, 2);
+        }
+        if (!opt ||
+            (opt->kind == EAST_VAL_VARIANT && strcmp(east_variant_case_name(opt), "some") == 0)) {
+            dict_walk_end(d);
             return opt;
+        }
         east_value_release(opt);
     }
-    return east_variant_new("none", east_null(), _option_ctx);
+    dict_walk_end(d);
+    return east_variant_new("none", east_null(), option_type);
 }
 
 static EastValue *dict_map_reduce_impl(EastValue **args, size_t n)
@@ -572,23 +653,32 @@ static EastValue *dict_map_reduce_impl(EastValue **args, size_t n)
         east_builtin_error("Cannot reduce empty dictionary with no initial value");
         return NULL;
     }
-    EastValue *margs0[] = {east_dict_val_at(d, 0), east_dict_key_at(d, 0)};
-    EastValue *acc = call_fn(map_fn, margs0, 2);
-    if (!acc) return NULL;
-    for (size_t i = 1; i < d->data.dict.len; i++) {
-        EastValue *margs[] = {east_dict_val_at(d, i), east_dict_key_at(d, i)};
-        EastValue *mapped = call_fn(map_fn, margs, 2);
+    if (!dict_walk_begin(d)) return NULL;
+    EastValue *acc = NULL;
+    for (size_t i = 0; i < d->data.dict.len; i++) {
+        EastValue *k, *v;
+        EastValue *mapped = NULL;
+        if (dict_entry_at(d, i, &k, &v)) {
+            EastValue *margs[] = {v, k};
+            mapped = call_fn(map_fn, margs, 2);
+        }
         if (!mapped) {
             east_value_release(acc);
-            return NULL;
+            acc = NULL;
+            break;
+        }
+        if (i == 0) {
+            acc = mapped;
+            continue;
         }
         EastValue *rargs[] = {acc, mapped};
         EastValue *new_acc = call_fn(reduce_fn, rargs, 2);
         east_value_release(acc);
         east_value_release(mapped);
-        if (!new_acc) return NULL;
         acc = new_acc;
+        if (!acc) break;
     }
+    dict_walk_end(d);
     return acc;
 }
 
@@ -598,15 +688,20 @@ static EastValue *dict_reduce_impl(EastValue **args, size_t n)
     EastValue *d = args[0];
     EastValue *fn = args[1];
     EastValue *initial = args[2];
+    if (!dict_walk_begin(d)) return NULL;
     east_value_retain(initial);
     EastValue *acc = initial;
-    for (size_t i = 0; i < d->data.dict.len; i++) {
-        EastValue *call_args[] = {acc, east_dict_val_at(d, i), east_dict_key_at(d, i)};
-        EastValue *new_acc = call_fn(fn, call_args, 3);
+    for (size_t i = 0; acc && i < d->data.dict.len; i++) {
+        EastValue *k, *v;
+        EastValue *new_acc = NULL;
+        if (dict_entry_at(d, i, &k, &v)) {
+            EastValue *call_args[] = {acc, v, k};
+            new_acc = call_fn(fn, call_args, 3);
+        }
         east_value_release(acc);
-        if (!new_acc) return NULL;
         acc = new_acc;
     }
+    dict_walk_end(d);
     return acc;
 }
 
@@ -618,20 +713,27 @@ static EastValue *dict_scan_impl(EastValue **args, size_t n)
     EastValue *d = args[0];
     EastValue *fn = args[1];
     EastValue *initial = args[2];
+    if (!dict_walk_begin(d)) return NULL;
     EastValue *result = east_array_new(&east_null_type);
     east_value_retain(initial);
     EastValue *acc = initial;
     for (size_t i = 0; i < d->data.dict.len; i++) {
-        EastValue *call_args[] = {acc, east_dict_val_at(d, i), east_dict_key_at(d, i)};
-        EastValue *new_acc = call_fn(fn, call_args, 3);
+        EastValue *k, *v;
+        EastValue *new_acc = NULL;
+        if (dict_entry_at(d, i, &k, &v)) {
+            EastValue *call_args[] = {acc, v, k};
+            new_acc = call_fn(fn, call_args, 3);
+        }
         east_value_release(acc);
         if (!new_acc) {
             east_value_release(result);
+            dict_walk_end(d);
             return NULL;
         }
         acc = new_acc;
         east_array_push(result, acc);
     }
+    dict_walk_end(d);
     east_value_release(acc);
     return result;
 }
@@ -641,17 +743,24 @@ static EastValue *dict_to_array_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *d = args[0];
     EastValue *fn = args[1];
+    if (!dict_walk_begin(d)) return NULL;
     EastValue *result = east_array_new(&east_null_type);
     for (size_t i = 0; i < d->data.dict.len; i++) {
-        EastValue *call_args[] = {east_dict_val_at(d, i), east_dict_key_at(d, i)};
-        EastValue *val = call_fn(fn, call_args, 2);
+        EastValue *k, *v;
+        EastValue *val = NULL;
+        if (dict_entry_at(d, i, &k, &v)) {
+            EastValue *call_args[] = {v, k};
+            val = call_fn(fn, call_args, 2);
+        }
         if (!val) {
             east_value_release(result);
+            dict_walk_end(d);
             return NULL;
         }
         east_array_push(result, val);
         east_value_release(val);
     }
+    dict_walk_end(d);
     return result;
 }
 
@@ -660,17 +769,24 @@ static EastValue *dict_to_set_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *d = args[0];
     EastValue *fn = args[1];
+    if (!dict_walk_begin(d)) return NULL;
     EastValue *result = east_set_new(&east_null_type);
     for (size_t i = 0; i < d->data.dict.len; i++) {
-        EastValue *call_args[] = {east_dict_val_at(d, i), east_dict_key_at(d, i)};
-        EastValue *val = call_fn(fn, call_args, 2);
+        EastValue *k, *v;
+        EastValue *val = NULL;
+        if (dict_entry_at(d, i, &k, &v)) {
+            EastValue *call_args[] = {v, k};
+            val = call_fn(fn, call_args, 2);
+        }
         if (!val) {
             east_value_release(result);
+            dict_walk_end(d);
             return NULL;
         }
         east_set_insert(result, val);
         east_value_release(val);
     }
+    dict_walk_end(d);
     return result;
 }
 
@@ -681,31 +797,45 @@ static EastValue *dict_to_dict_impl(EastValue **args, size_t n)
     EastValue *key_fn = args[1];
     EastValue *value_fn = args[2];
     EastValue *merge_fn = args[3];
+    if (!dict_walk_begin(d)) return NULL;
     EastValue *result = east_dict_new(&east_null_type, &east_null_type);
     for (size_t i = 0; i < d->data.dict.len; i++) {
-        EastValue *v = east_dict_val_at(d, i);
-        EastValue *k = east_dict_key_at(d, i);
-        EastValue *kargs[] = {v, k};
-        EastValue *new_key = call_fn(key_fn, kargs, 2);
-        if (!new_key) {
+        EastValue *k, *v;
+        if (!dict_entry_at(d, i, &k, &v)) {
             east_value_release(result);
+            dict_walk_end(d);
             return NULL;
         }
-        EastValue *vargs[] = {v, k};
-        EastValue *new_val = call_fn(value_fn, vargs, 2);
+        /* TypeScript reads the entry once and gives the same one to both
+         * callbacks, even if the key function replaced it: held for the
+         * step. */
+        east_value_retain(k);
+        east_value_retain(v);
+        EastValue *kargs[] = {v, k};
+        EastValue *new_key = call_fn(key_fn, kargs, 2);
+        EastValue *new_val = NULL;
+        if (new_key) {
+            EastValue *vargs[] = {v, k};
+            new_val = call_fn(value_fn, vargs, 2);
+        }
+        east_value_release(v);
+        east_value_release(k);
         if (!new_val) {
             east_value_release(new_key);
             east_value_release(result);
+            dict_walk_end(d);
             return NULL;
         }
         EastValue *existing = NULL;
         if (east_dict_find(result, new_key, &existing)) {
+            /* `existing` is the result's, which no callback can reach. */
             EastValue *margs[] = {existing, new_val, new_key};
             EastValue *merged = call_fn(merge_fn, margs, 3);
             if (!merged) {
                 east_value_release(new_key);
                 east_value_release(new_val);
                 east_value_release(result);
+                dict_walk_end(d);
                 return NULL;
             }
             east_dict_set(result, new_key, merged);
@@ -716,6 +846,7 @@ static EastValue *dict_to_dict_impl(EastValue **args, size_t n)
         east_value_release(new_key);
         east_value_release(new_val);
     }
+    dict_walk_end(d);
     return result;
 }
 
@@ -724,20 +855,29 @@ static EastValue *dict_flatten_to_array_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *d = args[0];
     EastValue *fn = args[1];
+    if (!dict_walk_begin(d)) return NULL;
     EastValue *result = east_array_new(&east_null_type);
     for (size_t i = 0; i < d->data.dict.len; i++) {
-        EastValue *call_args[] = {east_dict_val_at(d, i), east_dict_key_at(d, i)};
-        EastValue *mapped = call_fn(fn, call_args, 2);
-        if (!mapped) {
-            east_value_release(result);
-            return NULL;
+        EastValue *k, *v;
+        EastValue *mapped = NULL;
+        if (dict_entry_at(d, i, &k, &v)) {
+            EastValue *call_args[] = {v, k};
+            mapped = call_fn(fn, call_args, 2);
         }
-        if (mapped->kind == EAST_VAL_ARRAY) {
-            for (size_t j = 0; j < east_array_len(mapped); j++)
-                east_array_push(result, east_array_get(mapped, j));
+        /* An array the callback returned that is read lazily is read whole. */
+        EastValue *arr = mapped ? east_paged_hydrated(mapped) : NULL;
+        if (arr && arr->kind == EAST_VAL_ARRAY) {
+            for (size_t j = 0; j < east_array_len(arr); j++)
+                east_array_push(result, east_array_get(arr, j));
         }
         east_value_release(mapped);
+        if (!arr) {
+            east_value_release(result);
+            dict_walk_end(d);
+            return NULL;
+        }
     }
+    dict_walk_end(d);
     return result;
 }
 
@@ -746,20 +886,33 @@ static EastValue *dict_flatten_to_set_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *d = args[0];
     EastValue *fn = args[1];
+    if (!dict_walk_begin(d)) return NULL;
     EastValue *result = east_set_new(&east_null_type);
     for (size_t i = 0; i < d->data.dict.len; i++) {
-        EastValue *call_args[] = {east_dict_val_at(d, i), east_dict_key_at(d, i)};
-        EastValue *mapped = call_fn(fn, call_args, 2);
-        if (!mapped) {
-            east_value_release(result);
-            return NULL;
+        EastValue *k, *v;
+        EastValue *mapped = NULL;
+        if (dict_entry_at(d, i, &k, &v)) {
+            EastValue *call_args[] = {v, k};
+            mapped = call_fn(fn, call_args, 2);
         }
-        if (mapped->kind == EAST_VAL_SET) {
-            for (size_t j = 0; j < mapped->data.set.len; j++)
-                east_set_insert(result, east_set_at(mapped, j));
+        /* A set the callback returned that is read lazily is read whole; no
+         * callback runs while its elements are inserted. */
+        EastValue *sub = mapped ? east_paged_hydrated(mapped) : NULL;
+        bool ok = sub != NULL;
+        if (ok && sub->kind == EAST_VAL_SET) {
+            ok = east_set_sync(sub);
+            if (!ok) east_builtin_error("out of memory");
+            for (size_t j = 0; ok && j < sub->data.set.len; j++)
+                east_set_insert(result, east_set_at(sub, j));
         }
         east_value_release(mapped);
+        if (!ok) {
+            east_value_release(result);
+            dict_walk_end(d);
+            return NULL;
+        }
     }
+    dict_walk_end(d);
     return result;
 }
 
@@ -769,36 +922,25 @@ static EastValue *dict_flatten_to_dict_impl(EastValue **args, size_t n)
     EastValue *d = args[0];
     EastValue *fn = args[1];
     EastValue *merge_fn = args[2];
+    if (!dict_walk_begin(d)) return NULL;
     EastValue *result = east_dict_new(&east_null_type, &east_null_type);
     for (size_t i = 0; i < d->data.dict.len; i++) {
-        EastValue *call_args[] = {east_dict_val_at(d, i), east_dict_key_at(d, i)};
-        EastValue *mapped = call_fn(fn, call_args, 2);
-        if (!mapped) {
+        EastValue *k, *v;
+        EastValue *mapped = NULL;
+        if (dict_entry_at(d, i, &k, &v)) {
+            EastValue *call_args[] = {v, k};
+            mapped = call_fn(fn, call_args, 2);
+        }
+        EastValue *sub = mapped ? east_paged_hydrated(mapped) : NULL;
+        bool ok = sub != NULL && east_dict_merge_into(result, sub, merge_fn, NULL, call_fn);
+        east_value_release(mapped);
+        if (!ok) {
             east_value_release(result);
+            dict_walk_end(d);
             return NULL;
         }
-        if (mapped->kind == EAST_VAL_DICT) {
-            for (size_t j = 0; j < mapped->data.dict.len; j++) {
-                EastValue *mk = east_dict_key_at(mapped, j);
-                EastValue *mv = east_dict_val_at(mapped, j);
-                EastValue *existing = NULL;
-                if (east_dict_find(result, mk, &existing)) {
-                    EastValue *margs[] = {existing, mv, mk};
-                    EastValue *merged = call_fn(merge_fn, margs, 3);
-                    if (!merged) {
-                        east_value_release(mapped);
-                        east_value_release(result);
-                        return NULL;
-                    }
-                    east_dict_set(result, mk, merged);
-                    east_value_release(merged);
-                } else {
-                    east_dict_set(result, mk, mv);
-                }
-            }
-        }
-        east_value_release(mapped);
     }
+    dict_walk_end(d);
     return result;
 }
 
@@ -809,40 +951,50 @@ static EastValue *dict_group_fold_impl(EastValue **args, size_t n)
     EastValue *key_fn = args[1];
     EastValue *init_fn = args[2];
     EastValue *fold_fn = args[3];
+    if (!dict_walk_begin(d)) return NULL;
     EastValue *result = east_dict_new(&east_null_type, &east_null_type);
     for (size_t i = 0; i < d->data.dict.len; i++) {
-        EastValue *v = east_dict_val_at(d, i);
-        EastValue *k = east_dict_key_at(d, i);
-        EastValue *kargs[] = {v, k};
-        EastValue *group_key = call_fn(key_fn, kargs, 2);
-        if (!group_key) {
+        EastValue *k, *v;
+        if (!dict_entry_at(d, i, &k, &v)) {
             east_value_release(result);
+            dict_walk_end(d);
             return NULL;
         }
-        EastValue *acc = NULL;
-        if (!east_dict_find(result, group_key, &acc)) {
-            EastValue *iargs[] = {group_key};
-            EastValue *init = call_fn(init_fn, iargs, 1);
-            if (!init) {
-                east_value_release(group_key);
-                east_value_release(result);
-                return NULL;
+        /* As TypeScript: the entry is read once and the same one folded,
+         * held for the step; a group's first accumulator is the init
+         * function's, folded before anything is stored, and otherwise the
+         * result's, which no callback can reach. */
+        east_value_retain(k);
+        east_value_retain(v);
+        EastValue *kargs[] = {v, k};
+        EastValue *group_key = call_fn(key_fn, kargs, 2);
+        EastValue *new_acc = NULL;
+        if (group_key) {
+            EastValue *acc = NULL;
+            EastValue *fresh = NULL;
+            if (!east_dict_find(result, group_key, &acc)) {
+                EastValue *iargs[] = {group_key};
+                acc = fresh = call_fn(init_fn, iargs, 1);
             }
-            east_dict_set(result, group_key, init);
-            east_value_release(init);
-            acc = east_dict_get(result, group_key);
+            if (acc) {
+                EastValue *fargs[] = {acc, v, k};
+                new_acc = call_fn(fold_fn, fargs, 3);
+            }
+            east_value_release(fresh);
         }
-        EastValue *fargs[] = {acc, v, k};
-        EastValue *new_acc = call_fn(fold_fn, fargs, 3);
+        east_value_release(v);
+        east_value_release(k);
         if (!new_acc) {
             east_value_release(group_key);
             east_value_release(result);
+            dict_walk_end(d);
             return NULL;
         }
         east_dict_set(result, group_key, new_acc);
         east_value_release(new_acc);
         east_value_release(group_key);
     }
+    dict_walk_end(d);
     return result;
 }
 
@@ -854,14 +1006,15 @@ static _Thread_local EastType *s_dict_tree_key_type = NULL;
 static _Thread_local EastType *s_dict_tree_node_type = NULL;
 
 typedef struct {
-    EastValue *dict;
+    EastValue **keys;
+    EastValue **vals;
     EastValue *build_fn;
 } DictTreeBuild;
 
 static EastValue *dict_tree_build(void *ctx, size_t i, EastValue *children)
 {
     DictTreeBuild *b = ctx;
-    EastValue *call_args[] = {east_dict_val_at(b->dict, i), east_dict_key_at(b->dict, i), children};
+    EastValue *call_args[] = {b->vals[i], b->keys[i], children};
     return call_fn(b->build_fn, call_args, 3);
 }
 
@@ -875,18 +1028,31 @@ static EastValue *dict_to_tree_impl(EastValue **args, size_t n)
     EastValue *build_fn = args[2];
     size_t len = east_dict_len(d);
     EastValue *result = NULL;
+    size_t taken = 0;
     ptrdiff_t *parents = malloc((len + 1) * sizeof(ptrdiff_t));
     size_t *order = malloc((len + 1) * sizeof(size_t));
     size_t *child_counts = malloc((len + 1) * sizeof(size_t));
-    if (!parents || !order || !child_counts) {
+    EastValue **keys = east_alloc_array(len, sizeof(EastValue *));
+    EastValue **vals = east_alloc_array(len, sizeof(EastValue *));
+    if (!parents || !order || !child_counts || !keys || !vals) {
         east_builtin_error("out of memory");
         goto done;
     }
-    d->iter_lock++;
+    if (!dict_walk_begin(d)) goto done;
+    /* TypeScript takes the entries once, before any callback ([...d]), and
+     * gives both callbacks those: a DictUpdate in a callback reaches neither.
+     * Taken here with a reference each; no callback runs while they are. */
+    for (; taken < len; taken++) {
+        keys[taken] = east_dict_key_at(d, taken);
+        vals[taken] = east_dict_val_at(d, taken);
+        east_value_retain(keys[taken]);
+        east_value_retain(vals[taken]);
+    }
     for (size_t i = 0; i < len; i++) {
-        EastValue *call_args[] = {east_dict_val_at(d, i), east_dict_key_at(d, i)};
+        EastValue *call_args[] = {vals[i], keys[i]};
         EastValue *parent = call_fn(parent_fn, call_args, 2);
         if (!parent) goto unlock;
+        /* The keys and their order are the dict's while it is locked. */
         parents[i] = strcmp(east_variant_case_name(parent), "some") == 0
                          ? east_tree_sorted_index(d, parent->data.variant.value)
                          : -1;
@@ -898,14 +1064,20 @@ static EastValue *dict_to_tree_impl(EastValue **args, size_t n)
         goto unlock;
     }
     if (cycle >= 0) {
-        east_tree_key_error("cycle through key", east_dict_key_at(d, (size_t)cycle), key_type);
+        east_tree_key_error("cycle through key", keys[cycle], key_type);
         goto unlock;
     }
-    DictTreeBuild b = {.dict = d, .build_fn = build_fn};
+    DictTreeBuild b = {.keys = keys, .vals = vals, .build_fn = build_fn};
     result = east_tree_build(order, child_counts, len, node_type, dict_tree_build, &b);
 unlock:
-    d->iter_lock--;
+    dict_walk_end(d);
 done:
+    for (size_t i = 0; i < taken; i++) {
+        east_value_release(keys[i]);
+        east_value_release(vals[i]);
+    }
+    east_free(keys);
+    east_free(vals);
     free(parents);
     free(order);
     free(child_counts);
@@ -925,9 +1097,9 @@ static EastValue *dict_flatten_tree_impl(EastValue **args, size_t n)
 {
     (void)n;
     EastValue *d = args[0];
-    d->iter_lock++;
+    if (!dict_walk_begin(d)) return NULL;
     EastValue *result = east_tree_flatten(d, dict_flatten_tree_children, args[1]);
-    d->iter_lock--;
+    dict_walk_end(d);
     return result;
 }
 
@@ -974,7 +1146,7 @@ static BuiltinImpl dict_get_or_default_factory(EastType **tp, size_t ntp)
 static BuiltinImpl dict_try_get_factory(EastType **tp, size_t ntp)
 {
     if (_option_ctx) east_type_release(_option_ctx);
-    _option_ctx = (ntp > 1) ? _make_option_type(tp[1]) : NULL; /* tp[0]=K, tp[1]=V */
+    _option_ctx = (ntp > 1) ? east_builtin_option_type(tp[1]) : NULL; /* tp[0]=K, tp[1]=V */
     return dict_try_get_impl;
 }
 static BuiltinImpl dict_get_or_insert_factory(EastType **tp, size_t ntp)
@@ -1063,8 +1235,8 @@ static BuiltinImpl dict_filter_map_factory(EastType **tp, size_t ntp)
 }
 static BuiltinImpl dict_first_map_factory(EastType **tp, size_t ntp)
 {
-    (void)tp;
-    (void)ntp;
+    /* tp = [K, V, T2]: the result, and its `none`, is an Option<T2>. */
+    _option_ctx = ntp > 2 ? east_builtin_option_type(tp[2]) : NULL;
     return dict_first_map_impl;
 }
 static BuiltinImpl dict_map_reduce_factory(EastType **tp, size_t ntp)

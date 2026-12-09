@@ -1,7 +1,9 @@
 /*
  * The walks the Array, Set and Dict `toTree` builtins (#948), and the Array
  * and Dict `flattenTree` builtins (#1434), share — the port of
- * libs/east/src/compile/builtins/tree.ts. Private to the builtins.
+ * libs/east/src/compile/builtins/tree.ts — and the merge of one Dict into
+ * another that DictUnionInPlace, DictMergeAll and every `flattenToDict` make.
+ * Private to the builtins.
  */
 #ifndef EAST_BUILTINS_TREE_H
 #define EAST_BUILTINS_TREE_H
@@ -57,5 +59,33 @@ typedef EastValue *(*EastTreeChildrenFn)(void *ctx, EastValue *node, EastValue *
  * once per node, after the node is listed. Returns an Array<{path, node}>
  * (owned), or NULL with a builtin error posted. */
 EastValue *east_tree_flatten(EastValue *roots, EastTreeChildrenFn children, void *ctx);
+
+/* Calls a function value a builtin was given with `args` (borrowed): its
+ * result, owned, or NULL with a builtin error posted. Each builtin file's own
+ * call_fn. */
+typedef EastValue *(*EastBuiltinCallFn)(EastValue *fn, EastValue **args, size_t nargs);
+
+/* Merges `from`'s entries into `into`, in `from`'s key order: a key `into`
+ * holds is set to `merge_fn(existing, value, key)`; one it does not hold is
+ * set to `value` — or, given `init_fn`, to `merge_fn(init_fn(key), value,
+ * key)` — each function called through `call`. TypeScript walks `from` with
+ * its iterator and locks neither dict, so a callback may change either:
+ * `from` is walked by position against its length as it stands, each step
+ * reading the entry then at that position, and the key and value are held
+ * across the calls that may remove them. Anything but a Dict adds nothing.
+ * False, with a builtin error posted, when a call fails or memory cannot be
+ * had. */
+bool east_dict_merge_into(EastValue *into, EastValue *from, EastValue *merge_fn, EastValue *init_fn,
+                          EastBuiltinCallFn call);
+
+/* Option<inner> — `none` of Null, `some` of `inner` — the type an
+ * Option-returning builtin's factory stamps its result with. Interned, so it
+ * lives as long as the type registry. */
+static inline EastType *east_builtin_option_type(EastType *inner)
+{
+    const char *names[] = {"none", "some"};
+    EastType *types[] = {&east_null_type, inner};
+    return east_variant_type(names, types, 2);
+}
 
 #endif
