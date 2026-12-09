@@ -52,7 +52,7 @@
     "playwright": "^1.49.0",
     "prettier": "^3.3.0",
     "sorted-btree": "^2.0.0-alpha.0",
-    "tsx": "^4.19.2",
+    "tsx": "^4.23.15",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-7": "npm:typescript@7.0.2",
     "vite": "^8.3.5"
