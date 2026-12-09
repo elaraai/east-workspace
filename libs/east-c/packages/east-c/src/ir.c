@@ -1,5 +1,6 @@
 #include "east/ir.h"
 #include "east/checked.h"
+#include "east/env.h" /* sizeof(Environment), which bounds a scope's cells */
 #include "east/hashmap.h"
 
 #include <stdlib.h>
@@ -123,8 +124,15 @@ IRScope *ir_scope_new(void)
     return s;
 }
 
+/* The most cells a scope holds: a frame made from it (env_new_scoped) is
+ * sized as its header and one cell per name, and that size must fit a size_t.
+ * Held here, once per name when the program is resolved, so making a frame —
+ * once per call and per loop pass — computes the size unchecked. */
+#define IR_SCOPE_CELLS_MAX ((SIZE_MAX - sizeof(Environment)) / sizeof(EastValue *))
+
 size_t ir_scope_push(IRScope *s, const char *name)
 {
+    if (s->count >= IR_SCOPE_CELLS_MAX) return SIZE_MAX;
     void *names = s->names;
     size_t cap = s->cap;
     if (!east_grow(&names, &cap, s->count < 4 ? 4 : s->count + 1, sizeof(char *))) return SIZE_MAX;

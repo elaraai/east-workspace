@@ -1,6 +1,5 @@
 #include "east/env.h"
 #include "east/arena.h"
-#include "east/checked.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -19,11 +18,10 @@ Environment *env_new(Environment *parent)
 Environment *env_new_scoped(Environment *parent, IRScope *scope)
 {
     size_t cells = scope ? scope->count : 0;
-    size_t bytes;
-    if (!east_size_mul(cells, sizeof(EastValue *), &bytes) ||
-        !east_size_add(bytes, sizeof(Environment), &bytes))
-        return NULL;
-    Environment *env = east_calloc(1, bytes);
+    /* Fits a size_t: a scope takes no cell past the count whose frame can be
+     * sized (ir_scope_push), so it is decided once per name when the program
+     * is resolved, never here, once per call. */
+    Environment *env = east_calloc(1, sizeof(Environment) + cells * sizeof(EastValue *));
     if (!env) return NULL;
     env->scope = scope;
     if (scope) ir_scope_retain(scope);
