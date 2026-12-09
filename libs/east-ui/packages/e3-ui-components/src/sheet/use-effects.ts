@@ -4,9 +4,9 @@
  */
 
 /**
- * The effect runner: what each of the machine's transitions leaves to the component — a write, a clear, a paste, a copy, a
- * removal, a focus, a scroll, a jump past the rows read — run once the store has its batch, each gesture one step of the
- * history.
+ * The effect runner: what each of the machine's transitions leaves to the component — a write, a clear, a paste, a fill, a
+ * copy, a removal, a focus, a scroll, a jump past the rows read — run once the store has its batch, each gesture one step
+ * of the history.
  *
  * @packageDocumentation
  */
@@ -14,18 +14,18 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { none, some, variant } from "@elaraai/east";
 import { focusKeySearch, getSomeorUndefined } from "@elaraai/east-ui-components";
-import { NULL_CELL, cellIsBlank, latencyOf, markOf, takesClear, type SheetBodyItem, type SheetColumnMeta } from "./model.js";
+import { NULL_CELL, cellIsBlank, controlCellOf, latencyOf, markOf, takesClear, type SheetBodyItem, type SheetColumnMeta, type SheetControlNoun } from "./model.js";
 import type { SheetCellRefusalWord } from "./messages.js";
 import { SHEET_PAGE_SIZE } from "./paging.js";
 import { heldNarrowing, writeNarrowing, writeSheetViews } from "./view-state.js";
 import { parseCell } from "./parse/index.js";
 import { exportMatrix, layoutPaste, parseMatrix } from "./clipboard.js";
 import { isBlankRowId, type SheetEffect } from "./sheet-state.js";
-import type { SheetNotice } from "./sheet-types.js";
+import { fillRows, same, type SheetControlCount, type SheetNotice } from "./sheet-types.js";
 import { LATENCY_MS } from "./suggest.js";
-import { editsOutOfPlace, stepsInPlace } from "./steps.js";
+import { editsOutOfPlace, pressOf, stepsInPlace } from "./steps.js";
 import type { EditorFocusRequest } from "./Editor.js";
-import type { SheetRowClickValue, SheetSelectionValue } from "./values.js";
+import type { SheetCellValue, SheetRowClickValue, SheetSelectionValue } from "./values.js";
 import type { SheetDecode } from "./use-decode.js";
 import type { SheetSession } from "./use-session.js";
 import type { SheetBody } from "./use-body.js";
@@ -61,12 +61,12 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
     sheetMachine: SheetMachine, sheetWrites: SheetWrites, sheetCopilot: SheetCopilot) {
     const {
         chrome, columns, copilotOn, declaredNoun, declaredViews, group, hostGrid, onRowClickFn, onSelectFn, onViewsChangeFn,
-        setViewsState, triggers, viewsRef, words,
+        setViewsState, showColumns, triggers, viewsRef, words,
     } = sheetDecode;
     const { canEdit, dispatchStore, editingState, paging, recordGesture, store } = sheetSession;
     // The key a row stands under now: the one a gesture moved it to (`rowKey`) where it moved.
     const { under } = editingState;
-    const { blankLineRowOf, cellAt, colCount, idAt, lensEnds, metaAt, parseCtxFor, rowAt, rowOf, rowSpace, writableAt } = sheetBody;
+    const { allowedFor, blankLineRowOf, cellAt, colCount, idAt, lensEnds, memberAt, metaAt, parseCtxFor, rowAt, rowOf, rowSpace, writableAt } = sheetBody;
     const { dispatch, drainedFx, expectedNarrowing, followRing, jumpToElement, lensJumpTo } = sheetMachine;
     const { deleteRows, failed, gestureEvents, insertLooseProposals, insertProposal, writeCells } = sheetWrites;
     const { requestReady, requestRun } = sheetCopilot;
@@ -109,15 +109,82 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
     const setScrollTarget = useCallback((target: { index: number; align: "auto" | "start" }, fresh = false) => {
         setScrollTargetState((was) => ({ ...target, nonce: (was?.nonce ?? 0) + (fresh ? 1 : 0) }));
     }, []);
+    /**
+     * Why a cell takes no edit: it stands for columns folded away (east-workspace#1844); its row's lock, or its group's,
+     * in the lock's words; a mark's lock, in its words; else its column is read only.
+     */
+    const lockedAt = useCallback((r: number, meta: SheetColumnMeta): SheetCellRefusalWord => {
+        if (meta.fold !== undefined) return { why: "folded", header: meta.header };
+        const it = rowAt(r);
+        const rowLocked = it !== undefined && (it.kind === "real" || it.kind === "group")
+            ? rowLockReason(it.row) ?? (it.kind === "real" ? rowLockReason(it.group?.row) : undefined)
+            : it?.kind === "blank" ? rowLockReason(it.group?.row) : undefined;
+        if (rowLocked !== undefined) return { why: "locked", words: rowLocked };
+        const mark = markOf(meta, it?.kind === "real" || it?.kind === "group" ? it.row.cells : undefined);
+        return mark?.lock === true ? { why: "locked", words: mark.words } : { why: "readOnly", header: meta.header };
+    }, [rowAt]);
+    /**
+     * Why a cell takes no edit in the grid, where it takes none: an action cell, which only its actions change; a locked
+     * one, and one read only — a stamped one's among them; one that steps in place on an owned row, which takes no step
+     * there (T9); one that edits out of place, which is edited where it opens, never in the grid (#1531). What a clear and
+     * a fill leave as it is, and say why.
+     */
+    const takesNoEdit = useCallback((r: number, c: number, meta: SheetColumnMeta): SheetCellRefusalWord | undefined => {
+        const it = rowAt(r);
+        return meta.kind === "action" ? { why: "action", header: meta.header }
+            : meta.kind === "stamped" || !writableAt(r, c) ? lockedAt(r, meta)
+                : hostGrid !== undefined && stepsInPlace(meta) && (it?.kind === "real" || it?.kind === "group") && it.row.owned
+                    ? { why: "owned", header: meta.header }
+                    : editsOutOfPlace(meta, hostGrid) ? { why: "opens", header: meta.header } : undefined;
+    }, [rowAt, writableAt, hostGrid, lockedAt]);
+    /**
+     * Whether a cell holds nothing for a gesture to change: a blank one. Never one that stands for columns folded away
+     * (east-workspace#1844): it holds no cell of its own, which says nothing of theirs, so a clear and a fill that run
+     * across it count it among what they leave, and say why.
+     */
+    const blankAt = useCallback((r: number, c: number, meta: SheetColumnMeta): boolean => meta.fold === undefined && cellIsBlank(cellAt(r, c)), [cellAt]);
+    /**
+     * What a fill of rows does with a cell (east-workspace#1915): the cell it copies from row `from` into row `r` at column
+     * `c` — each value as its row holds it, never its text read again, which could name another member that shows the
+     * same words — or why it leaves the cell as it is, or `undefined` where there is nothing to change: a blank into a
+     * blank. What the fill's writes are made of, and what its handle's drag previews, cell by cell, so the drag shows
+     * exactly what letting go writes. A cell that takes no edit, one whose value is never empty given a blank, one from
+     * data given text it can't hold, and one its column's options rule (#844) does not offer the member copied are each
+     * left as they were, and say why: the rule says what each row is offered, and a fill picks for it.
+     */
+    const fillCellAt = useCallback((from: number, r: number, c: number, meta: SheetColumnMeta):
+        { cell: SheetCellValue } | { refused: SheetCellRefusalWord } | undefined => {
+        const cell = cellAt(from, c) ?? NULL_CELL;
+        // A blank into a blank changes nothing — but in a cell that holds no value, only a control (east-workspace#1915),
+        // which the fill passes by all the same, and says so.
+        if (cellIsBlank(cell) && blankAt(r, c, meta) && controlCellOf(meta.kind)?.holds !== false) return undefined;
+        const why: SheetCellRefusalWord | undefined = takesNoEdit(r, c, meta)
+            ?? (cellIsBlank(cell) && !takesClear(meta) ? { why: "noClear", header: meta.header }
+                : cell.type === "Invalid" && getSomeorUndefined(meta.raw.from) !== undefined ? { why: "unread", header: meta.header, text: cell.value }
+                    : undefined);
+        if (why !== undefined) return { refused: why };
+        const member = memberAt(from, c);
+        const allowed = member === undefined ? undefined : allowedFor(r, meta);
+        if (member !== undefined && allowed !== undefined && !allowed.has(member.key)) {
+            return { refused: { why: "notOffered", header: meta.header, member: member.label !== "" ? member.label : member.key } };
+        }
+        return { cell };
+    }, [cellAt, blankAt, takesNoEdit, memberAt, allowedFor]);
     const runEffects = useCallback((effects: readonly SheetEffect[]) => {
         gestureEvents.current = [];
         // No press's commit in hand as a batch starts: the ring follows the rows a press's commit moves in its batch alone.
         followRing(false);
+        /**
+         * What the writes so far are called in the history, where an effect names them — a fill of rows' `Fill down` or
+         * `Fill up` (east-workspace#1915), whose writes are a paste's — else as their source names them. A Save of them
+         * carries it.
+         */
+        let named: string | undefined;
         /** The writes so far as one gesture: one step of the history. */
         const recordSoFar = () => {
-            try { recordGesture(gestureEvents.current); }
+            try { recordGesture(gestureEvents.current, undefined, undefined, undefined, undefined, named); }
             catch (error) { failed(error); }
-            finally { gestureEvents.current = []; }
+            finally { gestureEvents.current = []; named = undefined; }
         };
         /**
          * After a write: the ring follows an insert, a blank anchor's suggestions follow the new id, the copilot re-runs.
@@ -138,15 +205,59 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
             }
             if (rerun && copilotOn && res.ids[0] !== undefined) requestRun(res.ids[0], 0);
         };
-        /** Why a cell takes no edit: a row lock, a mark's lock in its words, else its column is read only. */
-        const lockedAt = (r: number, meta: SheetColumnMeta): SheetCellRefusalWord => {
+        /**
+         * The column an app's callback is told of: a declared column's key — none for a cell that stands for columns
+         * folded away, which is no column of the app's (east-workspace#1844).
+         */
+        const columnKey = (meta: SheetColumnMeta | undefined) => (meta === undefined || meta.fold !== undefined ? none : some(meta.key));
+        /** The ring's cell, told to the app (`onSelect`): a row's id, a line's group's and its key, a band's group's; the column. */
+        const emitSelect = (r: number, c: number) => {
+            if (onSelectFn === undefined) return;
             const it = rowAt(r);
-            const rowLocked = it !== undefined && (it.kind === "real" || it.kind === "group")
-                ? rowLockReason(it.row) ?? (it.kind === "real" ? rowLockReason(it.group?.row) : undefined)
-                : it?.kind === "blank" ? rowLockReason(it.group?.row) : undefined;
-            if (rowLocked !== undefined) return { why: "locked", words: rowLocked };
-            const mark = markOf(meta, it?.kind === "real" || it?.kind === "group" ? it.row.cells : undefined);
-            return mark?.lock === true ? { why: "locked", words: mark.words } : { why: "readOnly", header: meta.header };
+            const meta = metaAt(r, c);
+            const lg = it !== undefined && it.kind === "real" ? it.group : undefined;
+            const sel: SheetSelectionValue = {
+                rowId: it !== undefined && it.kind === "real" ? some(lg !== undefined ? lg.row.id : it.row.id) : it !== undefined && it.kind === "group" ? some(it.row.id) : none,
+                line: lg !== undefined ? some(lg.key) : none,
+                key: columnKey(meta),
+            };
+            queueMicrotask(() => onSelectFn(sel));
+        };
+        /**
+         * A paste's fill over rows and columns (east-workspace#1915): each cell takes the cell `valueAt` gives it, in place.
+         * A band takes none, as it takes no copy and no paste (G9): it stands in for its group, and is no row of the fill's.
+         * A cell that takes no edit, one whose value is never empty given a blank and one from data given text it can't hold
+         * are each left as they were and counted, the first's reason kept; a blank given to a blank changes nothing, and
+         * counts for nothing ({@link blankAt}).
+         */
+        const fill = (r0: number, r1: number, c0: number, c1: number, valueAt: (r: number, c: number, meta: SheetColumnMeta) => SheetCellValue | undefined) => {
+            const writes: CellWrite[] = [];
+            let rows = 0;
+            let skipped = 0;
+            let refused: SheetCellRefusalWord | undefined;
+            for (let r = r0; r <= r1; r++) {
+                const it = rowAt(r);
+                if (it === undefined || it.kind === "group") continue;
+                rows += 1;
+                for (let c = c0; c <= c1; c++) {
+                    const meta = metaAt(r, c);
+                    const cell = meta === undefined ? undefined : valueAt(r, c, meta);
+                    // A blank given to a blank changes nothing — but to a cell that holds no value, only a control
+                    // (east-workspace#1915), which the fill passes by all the same, and counts.
+                    if (meta === undefined || cell === undefined || (cellIsBlank(cell) && blankAt(r, c, meta) && controlCellOf(meta.kind)?.holds !== false)) continue;
+                    const why: SheetCellRefusalWord | undefined = takesNoEdit(r, c, meta)
+                        ?? (cellIsBlank(cell) && !takesClear(meta) ? { why: "noClear", header: meta.header }
+                            : cell.type === "Invalid" && getSomeorUndefined(meta.raw.from) !== undefined ? { why: "unread", header: meta.header, text: cell.value }
+                                : undefined);
+                    if (why !== undefined) {
+                        skipped += 1;
+                        refused ??= why;
+                        continue;
+                    }
+                    writes.push({ r, c, cell });
+                }
+            }
+            return { writes, rows, skipped, refused };
         };
         for (const eff of effects) {
             switch (eff.t) {
@@ -180,10 +291,18 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
                     recordSoFar();
                     break;
                 case "open": {
+                    const meta = columns.list[eff.c];
+                    if (meta === undefined) break;
+                    // A cell that stands for columns folded away (east-workspace#1844): the host shows them, and the ring
+                    // goes to the first as the grid draws them (`columns.changed`).
+                    if (meta.fold !== undefined) {
+                        showColumns?.(meta.fold.columns.map((held) => held.key));
+                        break;
+                    }
                     // A cell that edits out of place (#1531): the host opens it once this commit is drawn, as `onSelect` is told of a move.
-                    const key = columns.list[eff.c]?.key;
+                    const key = meta.key;
                     const onOpen = hostGrid?.onOpen;
-                    if (key !== undefined && onOpen !== undefined) queueMicrotask(() => onOpen(eff.r, key));
+                    if (onOpen !== undefined) queueMicrotask(() => onOpen(eff.r, key));
                     break;
                 }
                 case "insert.rows": {
@@ -218,19 +337,12 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
                         for (let c = eff.c0; c <= eff.c1; c++) {
                             const meta = metaAt(r, c);
                             if (meta === undefined || !canEdit) continue;
-                            const it = rowAt(r);
-                            // Each cell a clear leaves as it is says why, as a paste does (#1585): an action cell, which only its
-                            // actions change; a locked one, and one read only — a stamped one's among them; one that steps in place
-                            // on an owned row, which takes no step there (T9); one that edits out of place, which is cleared where
-                            // it edits, never in the grid (#1531); one whose value isn't an option.
-                            const why: SheetCellRefusalWord | undefined = meta.kind === "action" ? { why: "action", header: meta.header }
-                                : meta.kind === "stamped" || !writableAt(r, c) ? lockedAt(r, meta)
-                                    : hostGrid !== undefined && stepsInPlace(meta) && (it?.kind === "real" || it?.kind === "group") && it.row.owned
-                                        ? { why: "owned", header: meta.header }
-                                        : editsOutOfPlace(meta, hostGrid) ? { why: "opens", header: meta.header }
-                                            : !takesClear(meta) ? { why: "noClear", header: meta.header } : undefined;
+                            // Each cell a clear leaves as it is says why, as a paste does (#1585): one that takes no edit in the
+                            // grid, and one whose value isn't an option.
+                            const why: SheetCellRefusalWord | undefined = takesNoEdit(r, c, meta)
+                                ?? (!takesClear(meta) ? { why: "noClear", header: meta.header } : undefined);
                             // A blank has nothing to clear — but that one cell is told why all the same, unless only that it can't be empty.
-                            if (cellIsBlank(cellAt(r, c)) && (!one || why === undefined || why.why === "noClear")) continue;
+                            if (blankAt(r, c, meta) && (!one || why === undefined || why.why === "noClear")) continue;
                             if (why !== undefined) {
                                 kept += 1;
                                 refused ??= why;
@@ -274,11 +386,45 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
                     if (!canEdit) break;
                     const matrix = parseMatrix(eff.text);
                     if (matrix.length === 0) break;
+                    // One cell over a range of more than one fills every cell of it, and one row as wide as the range over
+                    // more than one of its rows fills each row, each value under its own column (east-workspace#1915); any
+                    // other block lands from the ring's cell, as it always has.
+                    const { range } = eff;
+                    const rangeRows = range.r1 - range.r0 + 1;
+                    const rangeCols = range.c1 - range.c0 + 1;
+                    const line = matrix.length === 1 ? matrix[0] : undefined;
+                    const across = line !== undefined && line.length > 1 ? layoutPaste(matrix, columns.list, range.c0) : undefined;
+                    if (line !== undefined && (across === undefined ? rangeRows * rangeCols > 1 : rangeRows > 1 && across.width === rangeCols)) {
+                        // What each of the range's columns takes: the one cell, laid there as a paste lays it, or the row's own.
+                        const textAt = new Map<number, string>();
+                        if (across !== undefined) for (const p of across.cells) textAt.set(p.c, p.text);
+                        else {
+                            for (let c = range.c0; c <= range.c1; c++) {
+                                const one = layoutPaste(matrix, columns.list, c).cells[0];
+                                if (one !== undefined) textAt.set(c, one.text);
+                            }
+                        }
+                        // Each cell's text read as that cell reads it, on its own row.
+                        const out = fill(range.r0, range.r1, range.c0, range.c1, (r, c, meta) => {
+                            const text = textAt.get(c);
+                            if (text === undefined) return undefined;
+                            const outcome = parseCell(meta, text, parseCtxFor(r, meta));
+                            return outcome.kind === "unrecognised" ? variant("Invalid", text) : outcome.kind === "cell" ? outcome.cell : NULL_CELL;
+                        });
+                        // A fill whose new rows' keys are refused writes nothing, and the footer says why (#1536).
+                        const res = out.writes.length > 0 ? writeCells(out.writes, "pasted") : undefined;
+                        if (res?.refused === true) break;
+                        dispatchStore({ t: "patch", patch: {
+                            msg: { id: "filled", rows: out.rows, cols: rangeCols, skipped: out.skipped, wrote: res !== undefined && res.ids.length > 0, refused: out.refused },
+                        } });
+                        break;
+                    }
                     const laid = layoutPaste(matrix, columns.list, eff.c);
                     const writes: CellWrite[] = [];
                     let skipped = 0;
-                    // The action cells it passes by (T7): said apart, never as unrecognised (the hand test's F18).
-                    let actions = 0;
+                    // The cells holding a control it passes by — action cells (T7), button cells (east-workspace#1915) — each
+                    // kind's counted in its own noun: said apart, never as unrecognised (the hand test's F18).
+                    const controls = new Map<SheetControlNoun, number>();
                     // Why the first cell it skips is left as it was, where that is known: the footer says so.
                     let refused: SheetCellRefusalWord | undefined;
                     // On a grouped sheet a paste lands on the anchor's group — its lines from the ring, its blank line, then new lines past it — never across a band (G9).
@@ -293,11 +439,13 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
                     for (const p of laid.cells) {
                         const meta = columns.list[p.c];
                         if (meta === undefined) continue;
-                        // An action cell takes no paste (T7); a cell that edits out of place takes it where it edits (#1531) —
-                        // said so, or why it takes none there either (#1585).
-                        if (meta.kind === "action") { actions += 1; continue; }
+                        // A cell holding a control takes no paste (T7, east-workspace#1915); a cell that edits out of place takes
+                        // it where it edits (#1531) — said so, or why it takes none there either (#1585).
+                        const control = controlCellOf(meta.kind);
+                        if (control !== undefined) { controls.set(control.noun, (controls.get(control.noun) ?? 0) + 1); continue; }
                         const r = eff.r + p.dr;
-                        // A stamped or read-only column takes none, and is said as skipped, and why (#1585).
+                        // A stamped or read-only column takes none, and is said as skipped, and why (#1585) — a stand-in for
+                        // columns folded away among them (east-workspace#1844).
                         if (meta.kind === "stamped" || !meta.editable) { skipped += 1; refused ??= lockedAt(r, meta); continue; }
                         if (editsOutOfPlace(meta, hostGrid)) {
                             skipped += 1;
@@ -343,9 +491,55 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
                     // A paste whose new rows' keys are refused writes nothing, and the footer says why (#1536).
                     if (writes.length > 0 && writeCells(writes, "pasted").refused === true) break;
                     const wide = Math.max(1, laid.width);
+                    // What it pasted stays selected. A paste that wrote nothing leaves the selection as it was: a block
+                    // selected over cells nothing was pasted into, one value pasted next would fill (east-workspace#1915).
+                    const pasted = writes.length > 0 ? { selEnd: { r: eff.r + matrix.length - 1, c: Math.min(colCount - 1, eff.c + wide - 1) } } : {};
                     dispatchStore({ t: "patch", patch: {
-                        selEnd: { r: eff.r + matrix.length - 1, c: Math.min(colCount - 1, eff.c + wide - 1) },
-                        msg: { id: "pasted", rows: matrix.length, cols: matrix[0]?.length ?? 0, skipped, actions, wrote: writes.length > 0, refused },
+                        ...pasted,
+                        msg: {
+                            id: "pasted", rows: matrix.length, cols: matrix[0]?.length ?? 0, skipped, wrote: writes.length > 0, refused,
+                            controls: [...controls].map(([noun, n]): SheetControlCount => ({ noun, n })),
+                        },
+                    } });
+                    break;
+                }
+                case "fill.rows": {
+                    // The fill handle let go, or ⌘D (east-workspace#1915): each row it fills takes its source row's cells,
+                    // as `fillCellAt` makes them — the cells the handle's drag previewed.
+                    if (!canEdit) break;
+                    const sourceOf = fillRows(eff.s0, eff.s1, eff.t0, eff.t1, eff.up, (r) => rowAt(r)?.kind === "group");
+                    const writes: CellWrite[] = [];
+                    let rows = 0;
+                    let skipped = 0;
+                    let refused: SheetCellRefusalWord | undefined;
+                    for (let r = eff.t0; r <= eff.t1; r++) {
+                        const from = sourceOf.get(r);
+                        if (from === undefined || rowAt(r) === undefined) continue;
+                        rows += 1;
+                        for (let c = eff.c0; c <= eff.c1; c++) {
+                            const meta = metaAt(r, c);
+                            const made = meta === undefined ? undefined : fillCellAt(from, r, c, meta);
+                            if (made === undefined) continue;
+                            if ("refused" in made) {
+                                skipped += 1;
+                                refused ??= made.refused;
+                                continue;
+                            }
+                            writes.push({ r, c, cell: made.cell });
+                        }
+                    }
+                    named = eff.up ? "Fill up" : "Fill down";
+                    // A fill whose new rows' keys are refused writes nothing, and the footer says why (#1536).
+                    const res = writes.length > 0 ? writeCells(writes, "pasted") : undefined;
+                    if (res?.refused === true) break;
+                    const wrote = res !== undefined && res.ids.length > 0;
+                    // The handle's fill selects what it filled with its source once anything is written, as a paste selects
+                    // what it pasted: the ring on the source's edge away from the rows filled, the app told where it moved.
+                    const grow = wrote ? eff.grow : undefined;
+                    if (grow !== undefined && !same(grow.sel, store.ui.sel)) emitSelect(grow.sel.r, grow.sel.c);
+                    dispatchStore({ t: "patch", patch: {
+                        ...(grow === undefined ? {} : { sel: grow.sel, selEnd: grow.selEnd }),
+                        msg: { id: "filledRows", up: eff.up, rows, cols: eff.c1 - eff.c0 + 1, from: eff.from, to: eff.to, skipped, wrote, refused },
                     } });
                     break;
                 }
@@ -355,19 +549,9 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
                 case "focus.editor":
                     setEditorFocus((f) => ({ seq: f.seq + 1, selectAll: eff.selectAll }));
                     break;
-                case "emit.select": {
-                    if (onSelectFn === undefined) break;
-                    const it = rowAt(eff.r);
-                    const meta = metaAt(eff.r, eff.c);
-                    const lg = it !== undefined && it.kind === "real" ? it.group : undefined;
-                    const sel: SheetSelectionValue = {
-                        rowId: it !== undefined && it.kind === "real" ? some(lg !== undefined ? lg.row.id : it.row.id) : it !== undefined && it.kind === "group" ? some(it.row.id) : none,
-                        line: lg !== undefined ? some(lg.key) : none,
-                        key: meta !== undefined ? some(meta.key) : none,
-                    };
-                    queueMicrotask(() => onSelectFn(sel));
+                case "emit.select":
+                    emitSelect(eff.r, eff.c);
                     break;
-                }
                 case "emit.rowClick": {
                     // A click on a row (east-workspace#1727): a row's id, a line's group's and its place among the
                     // group's lines, a band's group's; the column as `onSelect` names it, none for the row's number. A
@@ -382,9 +566,20 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
                         // task are run before the commit the press made renders, a row it moved still under the key it left.
                         rowId: under(lg !== undefined ? lg.row.id : it.row.id),
                         index: lg !== undefined ? some(BigInt(lg.index)) : none,
-                        column: meta !== undefined ? some(meta.key) : none,
+                        column: columnKey(meta),
                     };
                     queueMicrotask(() => onRowClickFn(click));
+                    break;
+                }
+                case "emit.press": {
+                    // A cell's control pressed (east-workspace#1915): its column's call, once, with the key the row stands
+                    // under now, in a microtask as a row's click is — no draft, and no step of the history.
+                    const it = rowAt(eff.r);
+                    if (it === undefined || it.kind !== "real") break;
+                    const press = pressOf(metaAt(eff.r, eff.c));
+                    if (press === undefined) break;
+                    const id = under(it.row.id);
+                    queueMicrotask(() => press(id));
                     break;
                 }
                 case "scroll.to": {
@@ -483,7 +678,7 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
             }
         }
         recordSoFar();
-    }, [recordGesture, failed, writeCells, deleteRows, insertProposal, insertLooseProposals, columns, group, declaredNoun, words, metaAt, blankLineRowOf, canEdit, cellAt, colCount, parseCtxFor, onRowClickFn, onSelectFn, rowAt, rowOf, rowSpace, store.ui.sel, store.ui.edit, writableAt, idAt, copilotOn, triggers, requestRun, requestReady, dispatch, followRing, under, declaredViews, onViewsChangeFn, chrome, paging.head, paging.tail, paging.total, jumpToElement, lensEnds, lensJumpTo, hostGrid, dispatchStore, expectedNarrowing, gestureEvents, setViewsState, viewsRef, setScrollTarget]);
+    }, [recordGesture, failed, writeCells, deleteRows, insertProposal, insertLooseProposals, columns, group, declaredNoun, words, metaAt, lockedAt, takesNoEdit, blankAt, fillCellAt, blankLineRowOf, canEdit, cellAt, colCount, parseCtxFor, onRowClickFn, onSelectFn, rowAt, rowOf, rowSpace, store.ui.sel, store.ui.edit, writableAt, idAt, copilotOn, triggers, requestRun, requestReady, dispatch, followRing, under, declaredViews, onViewsChangeFn, chrome, paging.head, paging.tail, paging.total, jumpToElement, lensEnds, lensJumpTo, hostGrid, dispatchStore, expectedNarrowing, gestureEvents, setViewsState, viewsRef, setScrollTarget, showColumns]);
     // Each effectful event's batch, once and in order, each one gesture: every batch since the last drain — a press and
     // its release dispatched in one task among them — never the last alone.
     useLayoutEffect(() => {
@@ -493,7 +688,7 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
         for (const batch of store.fx) if (batch.seq > from) runEffects(batch.effects);
     }, [store.fxSeq, store.fx, drainedFx, runEffects]);
     return {
-        cardRef, editorFocus, jumpBy, revealSeq, ringMoves, runEffects, scrollTarget, seekIntent, setScrollTarget,
+        cardRef, editorFocus, fillCellAt, jumpBy, revealSeq, ringMoves, runEffects, scrollTarget, seekIntent, setScrollTarget,
         toolbarRef,
     };
 }

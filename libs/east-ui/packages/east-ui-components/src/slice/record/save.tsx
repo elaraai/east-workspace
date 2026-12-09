@@ -159,7 +159,7 @@ export function prepareRecordSliceSave(slice: Slice | undefined, revision: (() =
 /**
  * A Save's notice in a builder's footer rail (#1344): the rows it moved out of the view, the view read again, or the
  * read failing with its Retry — in the footer's voice, the loading line's (`builderFooterLine`'s `notice`), its Retry
- * the line's. A rail sets no voice of its own, so the notice brings its own.
+ * the line's link. A rail sets no voice of its own, so the notice brings its own.
  */
 export function RecordSliceSaveNotice({ slice, singular = "row", plural = "rows" }: {
     slice: Slice; singular?: string; plural?: string;
@@ -176,7 +176,7 @@ export function RecordSliceSaveNotice({ slice, singular = "row", plural = "rows"
         return <Box as="span" css={styles.notice} role="status" data-record-save-notice="error" data-failed="" data-footer-live="">
             Saved; view update failed
             <Box as="span" css={styles.sep} aria-hidden="true">·</Box>
-            <chakra.button type="button" css={styles.retry} onClick={(event: MouseEvent) => { event.stopPropagation(); retry?.(); }}>
+            <chakra.button type="button" css={styles.link} onClick={(event: MouseEvent) => { event.stopPropagation(); retry?.(); }}>
                 {loadingMessages.retry()}
             </chakra.button>
         </Box>;

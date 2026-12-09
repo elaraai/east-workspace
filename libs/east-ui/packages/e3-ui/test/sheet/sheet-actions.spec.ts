@@ -7,9 +7,12 @@
  * The Sheet's action column (#1474, `Sheet Actions - DX Proposal.md`): the
  * examples; the machine on the wire — `start`, each case's `next`, its take
  * by its type or its `take`, its value type; the cell, its case and value,
- * and the summary; the gate — a row complete, `blocked`, a draft incomplete;
+ * and the summary; the gate over a batch of rows — a row complete, `blocked`,
+ * a draft incomplete, each row's answer in the checks' order, a `blocked` that
+ * throws, a grouped sheet's lines;
  * each case's `updates` over the wire context, the row's cells and the band's;
- * a form's opening value; and every refusal, naming the column and the case.
+ * a form's opening value; the day each function is handed (east-workspace#1915);
+ * and every refusal, naming the column and the case.
  */
 
 import { describe, test } from "node:test";
@@ -20,7 +23,7 @@ import {
     type BlockBuilder, type ValueTypeOf,
 } from "@elaraai/east";
 import { Assert, TestImpl, describeEast } from "@elaraai/east-node-std";
-import { Sheet } from "@elaraai/e3-ui/internal";
+import { Sheet, SheetReadyBatchType } from "@elaraai/e3-ui/internal";
 import * as ex from "./sheet-actions.examples.js";
 
 describeEast("Sheet — action column examples (#1474)", test => {
@@ -57,6 +60,8 @@ const StatusWord = StructType({ word: StringType, label: StringType });
 type Root = ValueTypeOf<typeof Sheet.Types.Root>;
 type Kind = ValueTypeOf<typeof Sheet.Types.ActionKind>;
 type WireContext = ValueTypeOf<typeof Sheet.Types.WireContext>;
+type ReadyBatch = ValueTypeOf<typeof SheetReadyBatchType>;
+type Gate = ValueTypeOf<typeof Sheet.Types.ActionGate>;
 const CrewType = StructType({ key: StringType, label: StringType });
 
 /** The tickets' action column, with any of its config changed. */
@@ -131,6 +136,24 @@ function contextOf(root: Root, index: number, cells?: Map<string, ValueTypeOf<ty
     } as WireContext;
 }
 
+/**
+ * The batch an action column's gate is asked of (east-workspace#1915): a flat sheet's rows, each row's cells as given
+ * where `cells` names its index (else as projected), checking the rows at `indices`, in that order.
+ */
+function batchOf(root: Root, indices: readonly number[], cells: ReadonlyMap<number, Map<string, ValueTypeOf<typeof Sheet.Types.Cell>>> = new Map()): ReadyBatch {
+    const rows = rowsOf(root).map((row, i) => {
+        const own = cells.get(i);
+        return own === undefined ? row : { ...row, cells: own };
+    });
+    return {
+        drafts: new Map(), rows, rowsOffset: 0n, partial: false, today: new Date("2026-11-02T00:00:00Z"),
+        checks: indices.map((i) => ({ index: BigInt(i), line: none, driver: none })),
+    } as ReadyBatch;
+}
+
+/** A batch's answers, in the checks' order. */
+const gatesEqual = equalFor(ArrayType(Sheet.Types.ActionGate));
+
 /** What `build` throws inside a block, as a sheet's factory runs; `""` when it builds. */
 function refusal(build: ($: BlockBuilder<NullType>) => unknown): string {
     try {
@@ -152,6 +175,10 @@ function withAction(column: unknown): string {
 }
 
 const encodeDate = encodeBeast2For(DateTimeType);
+const dateEqual = equalFor(DateTimeType);
+
+/** The day each function is handed beside the wire context (east-workspace#1915): months from the contexts' today, 02 Nov. */
+const DAY = new Date("2026-06-15T00:00:00Z");
 
 describe("the machine on the wire", () => {
     test("start, and each case in the author's order with its words, tone, icon, next and value type", () => {
@@ -232,15 +259,90 @@ describe("the gate: whether a row may act now", () => {
     test("a complete row is open; `blocked` gives its reason; a draft missing a required field names it", () => {
         const root = ticketRoot();
         const kind = kindOf(root, "action");
-        assert.ok(equalFor(Sheet.Types.ActionGate)(kind.gate(contextOf(root, 0)), variant("open", null)));
+        assert.ok(gatesEqual(kind.gate(batchOf(root, [0]), DAY), [variant("open", null)] as Gate[]));
         const noCrew = new Map(rowsOf(root)[0]!.cells);
         noCrew.set("crew", variant("String", ""));
-        assert.ok(equalFor(Sheet.Types.ActionGate)(kind.gate(contextOf(root, 0, noCrew)), variant("blocked", "names no crew")));
+        assert.ok(gatesEqual(kind.gate(batchOf(root, [0], new Map([[0, noCrew]])), DAY), [variant("blocked", "names no crew")] as Gate[]));
         const untitled = new Map(rowsOf(root)[0]!.cells);
         untitled.set("title", variant("Null", null));
-        assert.ok(equalFor(Sheet.Types.ActionGate)(kind.gate(contextOf(root, 0, untitled)), variant("incomplete", ["Ticket"])));
+        assert.ok(gatesEqual(kind.gate(batchOf(root, [0], new Map([[0, untitled]])), DAY), [variant("incomplete", ["Ticket"])] as Gate[]));
+    });
+
+    test("a batch answers each row it checks, in the checks' order; with no `blocked`, each row's own draft decides (east-workspace#1915)", () => {
+        const root = ticketRoot();
+        const kind = kindOf(root, "action");
+        const noCrew = new Map(rowsOf(root)[1]!.cells);
+        noCrew.set("crew", variant("String", ""));
+        assert.ok(gatesEqual(kind.gate(batchOf(root, [1, 0], new Map([[1, noCrew]])), DAY), [variant("blocked", "names no crew"), variant("open", null)] as Gate[]));
+        // Without `blocked`, a row naming no crew is open, and an untitled one still waits on its title.
+        const free = ticketRoot({ action: ticketAction({ blocked: undefined }) });
+        const untitled = new Map(rowsOf(free)[0]!.cells);
+        untitled.set("title", variant("Null", null));
+        const freeNoCrew = new Map(rowsOf(free)[1]!.cells);
+        freeNoCrew.set("crew", variant("String", ""));
+        assert.ok(gatesEqual(kindOf(free, "action").gate(batchOf(free, [0, 1], new Map([[0, untitled], [1, freeNoCrew]])), DAY), [variant("incomplete", ["Ticket"]), variant("open", null)] as Gate[]));
+        assert.ok(gatesEqual(kind.gate(batchOf(root, []), DAY), [] as Gate[]));
+    });
+
+    test("a `blocked` that throws blocks its own row, the error's message its reason, and the other rows answer as they would", () => {
+        const root = ticketRoot({ action: throwingColumn() });
+        const noCrew = new Map(rowsOf(root)[0]!.cells);
+        noCrew.set("crew", variant("String", ""));
+        // The message East throws for the read the rule makes: past the end of the two tickets.
+        const read = East.compile(East.function([ArrayType(OptionType(Ticket))], OptionType(Ticket), (_$, rows) => rows.get(99n)), []);
+        const message = (() => {
+            try { read([none, none]); } catch (e) { return e instanceof Error ? e.message : ""; }
+            return "";
+        })();
+        assert.notEqual(message, "");
+        assert.ok(gatesEqual(kindOf(root, "action").gate(batchOf(root, [0, 1], new Map([[0, noCrew]])), DAY), [variant("blocked", message), variant("open", null)] as Gate[]));
+    });
+
+    test("on a grouped sheet each line's `blocked` reads its place, its group's lines and its group", () => {
+        const fn = East.function([], Sheet.Types.Root, ($) => {
+            const orders = $.const(ORDERS, ArrayType(ex.WorkOrder));
+            return Sheet.Root(orders, {
+                good: Sheet.column.integer(ex.Step, { header: "Good" }),
+                action: Sheet.column.action(ex.Step, ex.StepAction, {
+                    start: ["started"],
+                    blocked: (ctx) => some(East.str`${ctx.index} of ${ctx.rows.size()} in ${ctx.group.match({ some: (_$2, g) => (g as unknown as { name: ReturnType<typeof East.str> }).name, none: () => "no order" })}`),
+                    cases: {
+                        started: { label: "Start", state: "Started", next: ["completed"] },
+                        completed: { label: "Complete", state: "Completed" },
+                        reported: { label: "Report", state: "Reported" },
+                        held: { label: "Hold", state: "Held" },
+                        alerted: { label: "Alert", state: "Alerted" },
+                        verified: { label: "Verify", state: "Verified" },
+                    },
+                }),
+            }, { id: "id", group: Sheet.group(ex.WorkOrder, "steps", { title: "name" }) } as never);
+        });
+        const root = East.compile(fn, [])() as Root;
+        const batch = {
+            drafts: new Map(), rows: rowsOf(root), rowsOffset: 0n, partial: false, today: new Date("2026-11-02T00:00:00Z"),
+            checks: [2n, 0n, 1n].map((line) => ({ index: 0n, line: some(line), driver: none })),
+        } as ReadyBatch;
+        assert.ok(gatesEqual(kindOf(root, "action").gate(batch, DAY), ["2", "0", "1"].map((line) => variant("blocked", `${line} of 3 in Frame assembly`)) as Gate[]));
     });
 });
+
+/** Example 3's tickets' action column, its `blocked` throwing for a ticket that names no crew: it reads a row past the sheet's end. */
+function throwingColumn() {
+    return Sheet.column.action(Ticket, ex.TicketAction, {
+        header: "Action",
+        start: OPEN,
+        blocked: (ctx) => ctx.row.crew.equal("").ifElse(
+            () => ctx.rows.get(99n).match({ some: () => some("past the end"), none: () => some("past the end") }) as never,
+            () => East.value(none, OptionType(StringType)),
+        ),
+        cases: {
+            acknowledged: { label: "Acknowledge", state: "Acknowledged", next: OPEN },
+            deferred: { label: "Defer", state: "Deferred", next: OPEN },
+            handed_over: { label: "Hand over", state: "Handed over", next: OPEN, take: Sheet.action.menu({ of: "crews" }) },
+            closed: { label: "Close", state: "Closed" },
+        },
+    });
+}
 
 describe("each case's updates and initial, over the wire context", () => {
     test("Defer's updates set Due through its column; Hand over's the crew; a case without updates has none", () => {
@@ -248,17 +350,17 @@ describe("each case's updates and initial, over the wire context", () => {
         const [ack, deferred, handed] = kindOf(root, "action").cases;
         assert.equal(ack!.updates.type, "none");
         const until = new Date("2026-11-20T00:00:00Z");
-        const out = deferred!.updates.value!(encodeDate(until), contextOf(root, 0), new Date("2026-11-02T14:02:00Z"));
+        const out = deferred!.updates.value!(encodeDate(until), contextOf(root, 0), new Date("2026-11-02T14:02:00Z"), DAY);
         assert.ok(equalFor(SheetCellsType)(out.row, new Map([["due", variant("DateTime", until)]]) as never));
         assert.equal(out.group.size, 0);
-        const handedOut = handed!.updates.value!(encodeBeast2For(StringType)("swing"), contextOf(root, 0), new Date());
+        const handedOut = handed!.updates.value!(encodeBeast2For(StringType)("swing"), contextOf(root, 0), new Date(), DAY);
         assert.ok(equalFor(SheetCellsType)(handedOut.row, new Map([["crew", variant("String", "swing")]]) as never));
     });
 
     test("a form's initial opens at its value, encoded at the case's type: tomorrow", () => {
         const root = ticketRoot();
         const deferred = kindOf(root, "action").cases[1]!;
-        assert.deepEqual(decodeBeast2For(DateTimeType)(deferred.initial.value!(contextOf(root, 0))), new Date("2026-11-03T00:00:00Z"));
+        assert.deepEqual(decodeBeast2For(DateTimeType)(deferred.initial.value!(contextOf(root, 0), DAY)), new Date("2026-11-03T00:00:00Z"));
     });
 
     test("on a grouped sheet, Complete writes Good and Done on the step and the order's status on its band, read-only as it is", () => {
@@ -298,9 +400,49 @@ describe("each case's updates and initial, over the wire context", () => {
         // WO-1042's step 20, as its line's context.
         const ctx = { drafts: new Map(), rowIndex: 1n, rowId: order.id, offset: 0n, line: some("1"), row: order.lines[1]!.cells, rows, rowsOffset: 0n, partial: false, driver: none, today: new Date("2026-11-02T00:00:00Z") } as WireContext;
         const at = new Date("2026-11-02T14:02:00Z");
-        const out = completed.updates.value!(encodeBeast2For(NullType)(null), ctx, at);
+        const out = completed.updates.value!(encodeBeast2For(NullType)(null), ctx, at, DAY);
         assert.ok(equalFor(SheetCellsType)(out.row, new Map<string, unknown>([["good", variant("Integer", 24n)], ["done", variant("DateTime", at)]]) as never));
         assert.ok(equalFor(SheetCellsType)(out.group, new Map([["action", variant("String", "in_progress")]]) as never));
+    });
+});
+
+/**
+ * Example 3's tickets' action column over the day its functions are handed: a ticket due before the day is blocked,
+ * Defer's form opens at the day after it, and Defer writes the day as Due, whatever was entered.
+ */
+function dayColumn() {
+    return Sheet.column.action(Ticket, ex.TicketAction, {
+        header: "Action",
+        start: OPEN,
+        blocked: (ctx) => ctx.row.due.match({
+            some: (_$, due) => East.less(due, ctx.day).ifElse(() => East.value(some("is past due"), OptionType(StringType)), () => East.value(none, OptionType(StringType))),
+            none: () => East.value(none, OptionType(StringType)),
+        }),
+        cases: {
+            acknowledged: { label: "Acknowledge", state: "Acknowledged", next: OPEN },
+            deferred: {
+                label: "Defer", state: "Deferred", next: OPEN,
+                take: Sheet.action.form({ fields: Sheet.field.date({ label: "Until", precision: "date" }), initial: (ctx) => ctx.day.addDays(1n) }),
+                updates: (_until, ctx) => ({ row: Sheet.patch(Ticket, { due: some(ctx.day) }) }),
+            },
+            handed_over: { label: "Hand over", state: "Handed over", next: OPEN, take: Sheet.action.menu({ of: "crews" }) },
+            closed: { label: "Close", state: "Closed" },
+        },
+    });
+}
+
+describe("the day each function is handed (east-workspace#1915)", () => {
+    test("`blocked`, a form's `initial` and `updates` read the day handed beside the wire context, never today", () => {
+        const root = ticketRoot({ action: dayColumn() });
+        const kind = kindOf(root, "action");
+        const deferred = kind.cases.find((c) => equalFor(StringType)(c.case, "deferred")) ?? assert.fail("no deferred case");
+        // T-301 is due 03 Nov: open at a day before it, blocked at a day after — the contexts' today, 02 Nov, decides neither.
+        assert.ok(gatesEqual(kind.gate(batchOf(root, [0]), new Date("2026-11-01T00:00:00Z")), [variant("open", null)] as Gate[]));
+        assert.ok(gatesEqual(kind.gate(batchOf(root, [0]), new Date("2026-11-04T00:00:00Z")), [variant("blocked", "is past due")] as Gate[]));
+        // Defer's form opens at the day after the day handed, and Defer writes the day as Due, whatever was entered.
+        assert.ok(dateEqual(decodeBeast2For(DateTimeType)(deferred.initial.value!(contextOf(root, 0), DAY)), new Date("2026-06-16T00:00:00Z")));
+        const out = deferred.updates.value!(encodeDate(new Date("2026-12-01T00:00:00Z")), contextOf(root, 0), new Date("2026-11-02T14:02:00Z"), DAY);
+        assert.ok(equalFor(SheetCellsType)(out.row, new Map([["due", variant("DateTime", DAY)]]) as never));
     });
 });
 
@@ -371,11 +513,11 @@ describe("refusals, each naming the column and the case", () => {
     });
 });
 
-test("ActionContext: the row complete, its neighbours Options, a flat sheet's group none", () => {
+test("ActionContext: the row complete, its neighbours Options, a flat sheet's group none, today and the day (east-workspace#1915)", () => {
     assert.ok(isTypeEqual(Sheet.Types.ActionContext(Ticket), StructType({
-        row: Ticket, index: IntegerType, rows: ArrayType(OptionType(Ticket)), group: OptionType(NullType), today: DateTimeType,
+        row: Ticket, index: IntegerType, rows: ArrayType(OptionType(Ticket)), group: OptionType(NullType), today: DateTimeType, day: DateTimeType,
     })));
     assert.ok(isTypeEqual(Sheet.Types.ActionContext(ex.WorkOrder, "steps"), StructType({
-        row: ex.Step, index: IntegerType, rows: ArrayType(OptionType(ex.Step)), group: OptionType(ex.WorkOrder), today: DateTimeType,
+        row: ex.Step, index: IntegerType, rows: ArrayType(OptionType(ex.Step)), group: OptionType(ex.WorkOrder), today: DateTimeType, day: DateTimeType,
     })));
 });

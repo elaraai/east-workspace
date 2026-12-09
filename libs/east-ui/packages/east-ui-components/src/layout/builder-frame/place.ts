@@ -24,6 +24,13 @@
  * moves it between the flow and the overlay; the start pane's state decides
  * how much room the end pane has.
  *
+ * A pane taken to the frame's whole body (`PaneWeight.whole`, a hand test,
+ * 8 Dec 2026) lies over main, so main keeps no room while it does: that pane
+ * stays in the flow — pinned, or as its host sets it — and the other pins
+ * where the first keeps at least its own width beside it, and floats over it
+ * otherwise. A phone's frame has no whole body: there every `auto` pane
+ * overlays, as ever.
+ *
  * Open, a pinned pane is its own width. An overlay pane floats over main from
  * its edge and leaves a strip of main beside it: it is never wider than the
  * frame's width less what the other side keeps in the flow — the other
@@ -50,6 +57,8 @@ export interface PaneWeight {
     readonly rail: number;
     /** Whether it is collapsed now. */
     readonly collapsed: boolean;
+    /** Whether it is taken to the frame's whole body now — open, over main, which then keeps no room. `false` unless given. */
+    readonly whole?: boolean | undefined;
 }
 
 /** Where each of a frame's panes sits; a side without a pane has none. */
@@ -93,6 +102,23 @@ function inFlow(pane: PaneWeight, placement: PanePlacement): number {
 }
 
 /**
+ * Where a pane taken to the whole body and the other pane sit: the first in the flow, as its host sets it — pinned,
+ * unless it set it to overlay; the other as its host sets it, or, `auto`, pinned where the first keeps at least its own
+ * width beside it, else over it.
+ *
+ * @param width - The frame's width, in px
+ * @param own - The pane taken to the whole body
+ * @param other - The pane at the other side, if there is one
+ * @returns The first's place, then the other's
+ */
+function placeBesideWhole(width: number, own: PaneWeight, other: PaneWeight | undefined): readonly [PanePlacement, PanePlacement | undefined] {
+    const ownAt: PanePlacement = own.mode === "overlay" ? "overlay" : "pinned";
+    if (other === undefined) return [ownAt, undefined];
+    if (other.mode !== "auto") return [ownAt, other.mode];
+    return [ownAt, width - other.open - own.open >= 0 ? "pinned" : "overlay"];
+}
+
+/**
  * Where a frame's panes sit — see the module docs.
  *
  * @param width - The frame's width, in px
@@ -103,6 +129,15 @@ function inFlow(pane: PaneWeight, placement: PanePlacement): number {
  */
 export function placePanes(width: number, start: PaneWeight | undefined, end: PaneWeight | undefined, minMain: number = MIN_MAIN): PanePlacements {
     const narrow = width <= NARROW_FRAME;
+    // A pane taken to the whole body lies over main, which keeps no room while it does.
+    if (!narrow && start?.whole === true) {
+        const [own, other] = placeBesideWhole(width, start, end);
+        return { start: own, end: other };
+    }
+    if (!narrow && end?.whole === true) {
+        const [own, other] = placeBesideWhole(width, end, start);
+        return { start: other, end: own };
+    }
     let atStart: PanePlacement | undefined;
     if (start !== undefined) {
         if (start.mode !== "auto") atStart = start.mode;

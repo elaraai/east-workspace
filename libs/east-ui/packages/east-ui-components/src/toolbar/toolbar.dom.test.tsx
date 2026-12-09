@@ -385,6 +385,73 @@ describe("the toolbar's one ladder", () => {
         expect(shown(container)).toEqual(["rail-icon", "seek-icon", "view", "eye", "history"]);
     });
 
+    test("an item holding an open overlay on a rung of the floor holds the row there: nothing beside it unfolds into the room its rung made, at any width, until the overlay closes (east-workspace#1844)", async () => {
+        // The View with a menu's trigger in each form: closed, it holds nothing.
+        const view = (name: string) => <span data-w={30} data-form-name={name}><span data-part="trigger" data-state="closed" /></span>;
+        const list = phoneItems(false).map((it) => (it.key === "view" ? { ...it, forms: [view("view"), view("view-eye")] } : it));
+        const { container } = mount(list, 316);
+        // On the floor: the rail's caret dropped and the eye in the View (34 + 45 + 30 + 136 + 30 = 275).
+        const floored = ["rail-bare", "seek-icon", "view-eye", "history-buttons"];
+        expect(shown(container)).toEqual(floored);
+        const turn = (state: "open" | "closed") => act(async () => {
+            container.querySelector("[data-form-name='view-eye'] [data-part='trigger']")!.setAttribute("data-state", state);
+            await Promise.resolve();
+        });
+        // Its menu opens. Chosen afresh around the held View, the rail's caret fits again (50 + 45 + 30 + 136 + 30 = 291),
+        // which moves the View under its own menu: the row stays the one the menu opened from.
+        await turn("open");
+        expect(shown(container)).toEqual(floored);
+        expect(attr(container, "data-toolbar-state")).toBe("rail=2/3;seek=1/2;view=1/2;eye=1/2;history=1/2");
+        // Room for the whole ladder, then for every form: still that row, while the menu is open.
+        resize(333);
+        expect(shown(container)).toEqual(floored);
+        resize(800);
+        expect(shown(container)).toEqual(floored);
+        // Closed, the row is its width's again, both ways.
+        await turn("closed");
+        expect(shown(container)).toEqual(["rail-live", "seek-box", "view", "eye", "history"]);
+        resize(316);
+        expect(shown(container)).toEqual(floored);
+    });
+
+    /**
+     * A Record's row with its ticked rows' cases (east-workspace#1915): the title shortens (rank 5), Add and Delete fold
+     * to their icons (rank 10), then the cases fold to the first's icon and More (rank 13), a menu's trigger in that form;
+     * the history beside them.
+     */
+    const casesItems = (): ToolbarItem[] => [
+        { key: "title", forms: [form("title", 120), form("title-short", 80)], rank: 5 },
+        { key: "actions", forms: [form("actions", 150), form("actions-icons", 60)], rank: 10 },
+        { key: "cases", forms: [form("cases", 300), <span data-w={60} data-form-name="cases-more"><span data-part="trigger" data-state="closed" /></span>], rank: 13 },
+        { key: "history", side: "end", forms: [form("history", 100)] },
+    ];
+
+    test("an item holding an open overlay on a rung of its ladder makes no room for the rest of the row: nothing unfolds into the room its fold made, though more room unfolds them, until the overlay closes (east-workspace#1915)", async () => {
+        const { container } = mount(casesItems(), 500);
+        // Every step to the cases' applies: 80 + 60 + 60 + 100 + 30 = 330.
+        const folded = ["title-short", "actions-icons", "cases-more", "history"];
+        expect(shown(container)).toEqual(folded);
+        const turn = (state: "open" | "closed") => act(async () => {
+            container.querySelector("[data-form-name='cases-more'] [data-part='trigger']")!.setAttribute("data-state", state);
+            await Promise.resolve();
+        });
+        // More's menu opens. Chosen afresh around the held cases, the title and Add and Delete fit whole again
+        // (120 + 150 + 60 + 100 + 30 = 460), which moves More under its own menu: the row stays the one it opened from.
+        await turn("open");
+        expect(shown(container)).toEqual(folded);
+        expect(attr(container, "data-toolbar-state")).toBe("title=1/2;actions=1/2;cases=1/2;history=0/1");
+        // More room unfolds them around the held cases, as the row's width alone would, and less folds them again.
+        resize(800);
+        expect(shown(container)).toEqual(["title", "actions", "cases-more", "history"]);
+        resize(500);
+        expect(shown(container)).toEqual(folded);
+        // Closed, the row is its width's: the same at 500, and every form at 800.
+        await turn("closed");
+        expect(shown(container)).toEqual(folded);
+        resize(800);
+        expect(shown(container)).toEqual(["title", "actions", "cases", "history"]);
+    });
+
     test("what an item keeps is drawn once whatever form it takes, in no place of the row, and outlives every fold", () => {
         const stage = document.createElement("div");
         let mounts = 0;

@@ -24,6 +24,7 @@
  * | `stamped`, `audit`, a `value` projection, `editable: false` | Read only |
  * | `trace`, `sparkline`, `meter` | Read only — the renderer draws the series with the column's own Trace or Sparkline, the value against its max with its Meter |
  * | `age` | None: it shows no field — the renderer draws its count among the row's facts |
+ * | `button` | None: it shows no field and edits nothing (east-workspace#1915) |
  * | `action` | Its state and summary, its actions taken in the pane (#1474) |
  * | Columns from data | None: the renderer draws each member's cell as a line of its own (#1561) |
  * | No column | By its type, as `Fields.specs` resolves it |
@@ -290,11 +291,11 @@ function formFields(
  * write, whose members' cells alone write them, through the columns' `write`
  * and past their marks' locks.
  */
-function columnFields(metas: readonly SheetColumnMeta[], data: readonly SheetColumnMeta[] = []): { columns: string[]; readonly: string[] } {
+function columnFields(struct: StructType, metas: readonly SheetColumnMeta[], data: readonly SheetColumnMeta[] = []): { columns: string[]; readonly: string[] } {
     const writes = (m: SheetColumnMeta) => m.editable && m.derived === undefined;
     const columns = new Set(metas.filter(writes).flatMap((m) => (m.otherField !== undefined ? [m.field, m.otherField] : [m.field])));
-    // An age column shows no field of the struct: nothing of it to leave as it is.
-    const readonly = new Set([...metas.filter((m) => !writes(m) && m.kind !== "age" && !columns.has(m.field)).map((m) => m.field), ...data.map((m) => m.field)]);
+    // A column on no field of the struct — an age, a button — shows none of it: nothing of it to leave as it is.
+    const readonly = new Set([...metas.filter((m) => !writes(m) && m.field in struct.fields && !columns.has(m.field)).map((m) => m.field), ...data.map((m) => m.field)]);
     return { columns: [...columns], readonly: [...readonly] };
 }
 
@@ -350,7 +351,7 @@ export function buildForms(
     const row = East.value({
         type: toEastTypeValue(bridge.lineType),
         fields: formFields(bridge.lineType, new Map(metas.map((m) => [m.field, m])), hints ?? {}, lineLeave, "fields", named, fromData),
-        ...columnFields(metas, data),
+        ...columnFields(bridge.lineType, metas, data),
         encode: encodeOf(bridge.patchType, bridge.encodePatch),
     }, SheetFormType);
     if (groupHalf === undefined) return East.value({ row, group: none }, SheetFormsType);
@@ -359,7 +360,7 @@ export function buildForms(
     const group = East.value({
         type: toEastTypeValue(groupType),
         fields: formFields(groupType, new Map(groupHalf.cellMetas.map((m) => [m.field, m])), groupHints ?? {}, groupLeave, "groupFields", named, new Map()),
-        ...columnFields(groupHalf.cellMetas),
+        ...columnFields(groupType, groupHalf.cellMetas),
         encode: encodeOf(SheetPatchTypeFor(groupType) as unknown as StructType, buildPatchCells(groupType, groupHalf.cellMetas, {})),
     }, SheetFormType);
     return East.value({ row, group: some(group) }, SheetFormsType);

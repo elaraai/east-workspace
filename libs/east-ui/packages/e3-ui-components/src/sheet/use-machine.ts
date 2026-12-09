@@ -19,7 +19,7 @@ import { sameFolds } from "./persisted.js";
 import { candidateAt, candidateList } from "./candidates.js";
 import { editText, parseCell } from "./parse/index.js";
 import type { SheetEvent, SheetMachineCtx } from "./sheet-state.js";
-import { editsOutOfPlace, keyedCell, stepCell, stepsInPlace } from "./steps.js";
+import { controlOf, editsOutOfPlace, keyedCell, stepCell, stepsInPlace } from "./steps.js";
 import type { SheetSavedView, SheetNarrowing, SheetRootValue, SheetRowValue } from "./values.js";
 import type { SheetDecode } from "./use-decode.js";
 import type { SheetSession } from "./use-session.js";
@@ -49,10 +49,10 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
     sheetBody: SheetBody) {
     const {
         activeView, canInsertRows, columns, declaredNoun, driverColumn, group, hostGrid, narrowing, pagedSource,
-        registers, rowPx, views, viewsRef, words,
+        readOnly, registers, rowPx, views, viewsRef, words,
     } = sheetDecode;
     const {
-        canEdit, dispatchStore, editingState, exhausted, lens, lensDrawn, paging, persist, persistedRef, restored, rows,
+        canEdit, changesOf, dispatchStore, editingState, exhausted, lens, lensDrawn, paging, persist, persistedRef, restored, rows,
         sourceRows, ui,
     } = sheetSession;
     const {
@@ -82,6 +82,8 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
     const lensClearJump = lens.clearJump;
     const jumpTo = lensDrawn ? lensJumpTo : jumpToElement;
     const clearJump = lensDrawn ? lensClearJump : paging.clearJump;
+    // Whether the grid draws a stand-in for columns its host folded away (east-workspace#1844).
+    const folded = useMemo(() => columns.list.some((m) => m.fold !== undefined), [columns]);
     const ctx = useMemo<SheetMachineCtx>(() => ({
         rowCount,
         colCount,
@@ -90,6 +92,9 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
         // Group insertion uses explicit controls; keyboard padding is flat-only. A host's grid draws no padding and adds
         // rows its own way (the Record's Add): ↓ on its last row stays there.
         canAppend: exhausted && canInsertRows && editingState.available && group === undefined && hostGrid === undefined,
+        // A read-only sheet's: a run of the optimiser, or rows standing in, holds edits back for a while, and leaves the
+        // keys the sheet's.
+        writable: !readOnly,
         // A paged sheet's ends (#860): an unloaded run past the row space is a band — under the lens, a stretch it has not
         // read past the rows it draws (#1349).
         edges: pagedSource === undefined ? undefined
@@ -116,7 +121,16 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
         stepAt: hostGrid === undefined ? undefined : (r, c, step) => stepCell(metaAt(r, c), cellAt(r, c), registers, step),
         stepsAt: hostGrid === undefined ? undefined : (r, c) => stepsInPlace(metaAt(r, c)),
         keyAt: hostGrid === undefined ? undefined : (r, c, key) => keyedCell(metaAt(r, c), key, registers),
+        // A cell's control (east-workspace#1915) — a button's, read from its row's rule cells: none on a row added here and
+        // never saved, nor on a band's or a blank's cell.
+        controlAt: (r, c) => {
+            const it = rowAt(r);
+            if (it === undefined || it.kind !== "real") return undefined;
+            return controlOf(metaAt(r, c), it.row.cells, changesOf(it.row.id, it.row)?.added === true);
+        },
         opensAt: hostGrid === undefined ? undefined : (r, c) => editsOutOfPlace(metaAt(r, c), hostGrid),
+        // A fold's stand-in (east-workspace#1844): ⏎, F2 or a double press asks the host for the columns behind it.
+        standsAt: folded ? (r, c) => metaAt(r, c)?.fold !== undefined : undefined,
         previewsHover: hostGrid !== undefined,
         parse: (r, c, text) => {
             const meta = metaAt(r, c);
@@ -149,11 +163,15 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
             if ((it.kind === "real" || it.kind === "blank") && it.group !== undefined) return it.group.number;
             return it.kind === "real" || it.kind === "blank" ? it.position + 1 : r + 1;
         },
-        // A row as the messages name it — worded when they show (#861).
+        // A row as the messages name it — worded when they show (#861); a row its host names, by its name
+        // (east-workspace#1915): a Record's by its title.
         rowRefAt: (r) => {
             const it = rowAt(r);
             const lg = it !== undefined && (it.kind === "real" || it.kind === "blank") ? it.group : undefined;
-            if (lg === undefined) return { line: false, number: it !== undefined && (it.kind === "real" || it.kind === "blank") ? it.position + 1 : r + 1 };
+            if (lg === undefined) {
+                const name = it?.kind === "real" ? hostGrid?.name?.(it.row, columns) : undefined;
+                return { line: false, number: it !== undefined && (it.kind === "real" || it.kind === "blank") ? it.position + 1 : r + 1, name };
+            }
             const title = lg.row.cells.get(TITLE_KEY);
             return { line: true, number: lg.number, title: title !== undefined && title.type === "String" && title.value !== "" ? title.value : undefined, noun: declaredNoun?.singular };
         },
@@ -210,7 +228,7 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
                 group: g.lines.filter((l) => l.subRows.length > 0).map((l) => lineId(g.id, l.key)),
             };
         },
-    }), [rowCount, colCount, lensDrawn, exhausted, canEdit, canInsertRows, editingState.available, group, declaredNoun, columns, rows, rowAt, metaAt, parseCtxFor, candidateCtxFor, cellAt, levelAt, memberAt, words, linkCtxFor, rowOf, idAt, driverColumn, views, narrowing, emptyNarrowing, dirty, rowSpace, body, pagedSource, pagedHead, pagedTail, lensEnds, pageRows, hostGrid, registers, writableAt]);
+    }), [rowCount, colCount, lensDrawn, exhausted, canEdit, canInsertRows, editingState.available, readOnly, group, declaredNoun, columns, rows, rowAt, metaAt, parseCtxFor, candidateCtxFor, cellAt, levelAt, memberAt, words, linkCtxFor, rowOf, idAt, driverColumn, views, narrowing, emptyNarrowing, dirty, rowSpace, body, pagedSource, pagedHead, pagedTail, lensEnds, pageRows, hostGrid, registers, writableAt, folded, changesOf]);
     const ctxRef = useRef(ctx);
     ctxRef.current = ctx;
     const uiRef = useRef(ui);
@@ -221,9 +239,12 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
 
     // The columns the grid draws changed underneath — a phone's frame putting
     // the column it pins first, or back in its place; a column hidden or
-    // shown: the ring, a range, the editor, the hover and the armed fill
-    // follow their COLUMNS, by their keys — an editor left at its index
-    // would write what was typed into the column now there. They follow
+    // shown; columns folded away behind a stand-in, or back from behind it
+    // (east-workspace#1844): the ring, a range, the editor, the hover and
+    // the armed fill follow their COLUMNS, by their keys — an editor left at
+    // its index would write what was typed into the column now there. A
+    // column folded away is stood for by its stand-in, and a stand-in
+    // unfolded by the first of its columns: the ring goes there. They follow
     // before the rows are clamped below, which would otherwise drop an editor
     // past the last column where its own column still stands.
     const seenColumns = useRef(columns);
@@ -233,7 +254,22 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
         if (before === columns) return;
         const at = new Map(columns.list.map((m, c) => [m.key, c] as const));
         if (before.list.length === columns.list.length && before.list.every((m, c) => at.get(m.key) === c)) return;
-        dispatch({ t: "columns.changed", moved: (c) => { const key = before.list[c]?.key; return key === undefined ? null : at.get(key) ?? null; } });
+        // Where each column now behind a stand-in is stood for.
+        const behind = new Map<string, number>();
+        columns.list.forEach((m, c) => { for (const held of m.fold?.columns ?? []) behind.set(held.key, c); });
+        dispatch({
+            t: "columns.changed",
+            moved: (c) => { const key = before.list[c]?.key; return key === undefined ? null : at.get(key) ?? null; },
+            stood: (c) => {
+                const meta = before.list[c];
+                if (meta === undefined) return null;
+                const standIn = behind.get(meta.key);
+                if (standIn !== undefined) return standIn;
+                // A stand-in unfolded: the first of its columns the grid now draws.
+                for (const held of meta.fold?.columns ?? []) { const now = at.get(held.key); if (now !== undefined) return now; }
+                return null;
+            },
+        });
     }, [columns, dispatch]);
 
     // The rows changed underneath: clamp the ring, drop a suggestion whose

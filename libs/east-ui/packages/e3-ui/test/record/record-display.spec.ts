@@ -198,7 +198,7 @@ describe("an action's updates set a trace's series through its cell (T9)", () =>
             drafts: new Map(), rowIndex: 0n, rowId: row.id, offset: 0n, line: none, row: row.cells, rows, rowsOffset: 0n, partial: false, driver: none,
             today: new Date("2026-11-23T00:00:00Z"),
         } as ValueTypeOf<typeof Sheet.Types.WireContext>;
-        const out = replanned.updates.value!(encodeBeast2For(NullType)(null), context, new Date("2026-11-23T09:00:00Z"));
+        const out = replanned.updates.value!(encodeBeast2For(NullType)(null), context, new Date("2026-11-23T09:00:00Z"), new Date("2026-11-23T00:00:00Z"));
         const Cells = DictType(StringType, Sheet.Types.Cell);
         assert.ok(equalFor(Cells)(out.row, new Map([["load", variant("Series", REPLANNED)]]) as never), printFor(Cells)(out.row as never));
         // The cell the action wrote, read back into the row's draft: the load, the new series.

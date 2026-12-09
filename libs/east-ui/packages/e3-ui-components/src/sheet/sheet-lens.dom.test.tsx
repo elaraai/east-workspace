@@ -31,7 +31,7 @@ import { StateImpl, getRegisteredPlatformImplementations } from "@elaraai/east-u
 import { getStore, keptName } from "@elaraai/east-ui-components/internal";
 import * as ex from "@elaraai/e3-ui/examples/sheet/sheet-records";
 import { batchBodyOf, type E3Request } from "../e3-web.test-utils.js";
-import { frameScrolls } from "./frame.test-utils.js";
+import { frameScrolls, offsetOf } from "./frame.test-utils.js";
 import { act, searchRecords, settle, sheetHarness } from "./frame/harness.test-utils.js";
 import { setSheetRowRenderProbe } from "./Rows.js";
 import { LENS_BUDGET } from "./use-lens.js";
@@ -359,6 +359,29 @@ test("PageDown from the last row the lens has read crosses into the stretch past
     await waitFor(() => expect(jobCell(ui, orderAt(next))?.hasAttribute("data-selected")).toBe(true), { timeout: 10_000 });
 });
 
+test("the fill handle's square on the last row the lens has read is whole while the stretch past it is read: the part of it past the row falls on that stretch's band, directly under it (east-workspace#1915)", async () => {
+    const ui = await setup();
+    await waitFor(() => expect(ui.ids()[0]).toBe("JOB-10000"));
+    await settle();
+    const { past, last } = await onTheLastRowRead(ui);
+    fireEvent.mouseUp(window);
+    // A few rows further down: the band of the stretch past the row in view under it.
+    const frame = ui.main().querySelector<HTMLElement>('[data-virtual-rows="bounded"]')!;
+    const pitch = parseFloat(ui.rows()[0]!.style.minHeight);
+    await act(async () => { frame.scrollTop += 4 * pitch; frame.dispatchEvent(new Event("scroll")); });
+    await settle();
+    const row = ui.row(orderAt(last))!;
+    const band = ui.main().querySelector<HTMLElement>('[data-slot="band"]');
+    expect(band, "the band of the stretch past the row").not.toBeNull();
+    expect(offsetOf(band!), "directly under the row").toBe(offsetOf(row) + pitch);
+    expect(row.querySelector('[data-slot="fillHandle"]:not([data-spill])'), "the square on the ring's corner").not.toBeNull();
+    const feet = [...ui.main().querySelectorAll('[data-slot="fillHandle"][data-spill]')];
+    expect(feet).toHaveLength(1);
+    expect(feet[0]!.closest('[data-slot="row"], [data-slot="band"]')).toBe(band);
+    await act(async () => { past.release(); });
+    await settle();
+});
+
 test("another narrowing: its matches alone, one after another at their numbers, nothing between them, and the count line its matches", async () => {
     const ui = await setup();
     await waitFor(() => expect(ui.ids()[0]).toBe("JOB-10000"));
@@ -554,6 +577,53 @@ test("a window landing beside the rows in view draws none of them again: a landi
         expect(drawn.size).toBeGreaterThan(0);
         expect(rendered.length).toBeGreaterThan(0);
         expect(rendered.filter((r) => drawn.has(r))).toEqual([]);
+    } finally {
+        setSheetRowRenderProbe(undefined);
+    }
+});
+
+test("a window landing beside the rows in view draws none of them again with a range of them selected: each holds its share of the selection, and the part of the square past the last row read moves onto the row the landing brings under it (#1398, CL9; east-workspace#1915)", async () => {
+    const isLater = (request: E3Request) => request.kind === "page" && request.dataset === ORDERS && Number(request.query.get("offset") ?? 0) > 0;
+    const later = h.e3.hold(isLater);
+    const ui = await setup();
+    fireEvent.mouseDown(ui.tab("all"), { button: 0 });
+    await settle();
+    await waitFor(() => expect(ui.ids().slice(0, 3)).toEqual(["JOB-10000", "JOB-10001", "JOB-10002"]));
+    // Down to the first segment's last rows, the window after them on the wire below.
+    const frame = ui.main().querySelector<HTMLElement>('[data-virtual-rows="bounded"]')!;
+    const rowPx = parseFloat(ui.row("JOB-10000")!.style.minHeight);
+    await act(async () => { frame.scrollTop = 1000 * rowPx - 2000 + 3 * rowPx; frame.dispatchEvent(new Event("scroll")); });
+    await waitFor(() => expect(ui.row("JOB-10999")).not.toBeNull(), { timeout: 10_000 });
+    await later.holding;
+    await settle();
+    // A range down the Job column to the last row read: its edge, the square on its corner, and the part of the square
+    // past that row on the band of the run under it.
+    fireEvent.mouseDown(jobCell(ui, "JOB-10990")!, { button: 0 });
+    fireEvent.mouseMove(window, { buttons: 1 });
+    fireEvent.mouseEnter(jobCell(ui, "JOB-10999")!);
+    fireEvent.mouseUp(window);
+    await settle();
+    const square = () => ui.main().querySelector('[data-slot="fillHandle"]:not([data-spill])');
+    const feet = () => [...ui.main().querySelectorAll('[data-slot="fillHandle"][data-spill]')].map((foot) => foot.closest('[data-slot="row"], [data-slot="band"]'));
+    expect(ui.row("JOB-10995")!.querySelector('[data-slot="selectionBox"]'), "the range's edge").not.toBeNull();
+    expect(square()?.closest('[data-slot="row"]'), "the square on the range's corner").toBe(ui.row("JOB-10999"));
+    expect(feet().map((item) => item?.getAttribute("data-slot")), "its foot on the run's band").toEqual(["band"]);
+    expect(ui.row("JOB-11000")).toBeNull();
+    const drawn = new Set(ui.rows().map((row) => Number(row.getAttribute("data-row"))));
+    const rendered: number[] = [];
+    setSheetRowRenderProbe((r, copy) => { if (!copy) rendered.push(r); });
+    try {
+        const landed = h.e3.answers(isLater);
+        await act(async () => { later.release(); });
+        await waitFor(() => expect(landed.length).toBeGreaterThan(0), { timeout: 10_000 });
+        await waitFor(() => expect(ui.row("JOB-11000")).not.toBeNull(), { timeout: 10_000 });
+        await settle();
+        // None of the rows that were drawn is drawn again, the range's among them.
+        expect(rendered.length).toBeGreaterThan(0);
+        expect(rendered.filter((r) => drawn.has(r))).toEqual([]);
+        // The square where it was, and its foot on the row the landing brought under it.
+        expect(square()?.closest('[data-slot="row"]'), "the square on the range's corner").toBe(ui.row("JOB-10999"));
+        expect(feet(), "its foot on the row under it").toEqual([ui.row("JOB-11000")]);
     } finally {
         setSheetRowRenderProbe(undefined);
     }

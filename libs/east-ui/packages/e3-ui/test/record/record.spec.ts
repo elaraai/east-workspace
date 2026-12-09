@@ -440,7 +440,8 @@ describe("<Record> refuses", () => {
         const field = RecordPayloadType.fields;
         assert.ok(equalFor(field.title)(payload.title, some("Crew")));
         assert.ok(equalFor(field.noun)(payload.noun, some({ singular: "crew member", plural: "crew members" })));
-        assert.ok(equalFor(field.columnGroups)(payload.columnGroups, [{ label: "Skills", columnKeys: ["inducted", "forklift"] }]));
+        // A viewer may fold it: the page's groups do, unless they say otherwise (`foldable`).
+        assert.ok(equalFor(field.columnGroups)(payload.columnGroups, [{ label: "Skills", columnKeys: ["inducted", "forklift"], foldable: true }]));
         assert.ok(equalFor(field.name)(payload.name, none));
         // Where Autosave begins: off unless its author says, by a literal or an expression data drives.
         assert.equal(payload.autosave, false);
@@ -592,11 +593,12 @@ describe("columns from data", () => {
         const keys = payload.sheet.columns.map((c) => c.key);
         assert.ok(equalFor(Keys)(keys, ["name", "hours:P-100", "hours:P-101", "hours:P-200", "hours:P-900"]), printFor(Keys)(keys));
         const Groups = RecordPayloadType.fields.columnGroups;
+        // Each a viewer may fold: the author's, unless it says otherwise, and every one `groups` makes.
         assert.ok(equalFor(Groups)(payload.columnGroups, [
-            { label: "Who", columnKeys: ["name"] },
-            { label: "Ashgrove", columnKeys: ["hours:P-100", "hours:P-101"] },
-            { label: "Bellmoor", columnKeys: ["hours:P-200"] },
-            { label: "", columnKeys: ["hours:P-900"] },
+            { label: "Who", columnKeys: ["name"], foldable: true },
+            { label: "Ashgrove", columnKeys: ["hours:P-100", "hours:P-101"], foldable: true },
+            { label: "Bellmoor", columnKeys: ["hours:P-200"], foldable: true },
+            { label: "", columnKeys: ["hours:P-900"], foldable: true },
         ]), printFor(Groups)(payload.columnGroups));
     });
 
@@ -614,7 +616,7 @@ describe("columns from data", () => {
         const headers = payload.sheet.columns.map((c) => c.header);
         assert.ok(equalFor(Keys)(headers, ["Shift", "Sat", "Sun", "Mon"]), printFor(Keys)(headers));
         const Groups = RecordPayloadType.fields.columnGroups;
-        assert.ok(equalFor(Groups)(payload.columnGroups, [{ label: "Weekend first", columnKeys: ["week:sat", "week:sun", "week:mon"] }]), printFor(Groups)(payload.columnGroups));
+        assert.ok(equalFor(Groups)(payload.columnGroups, [{ label: "Weekend first", columnKeys: ["week:sat", "week:sun", "week:mon"], foldable: true }]), printFor(Groups)(payload.columnGroups));
         const sat = payload.sheet.columns.find((c) => c.key === "week:sat");
         if (sat === undefined) assert.fail("no column for Saturday");
         assert.ok(equalFor(ColumnType.fields.dataType)(sat.dataType, toEastTypeValue(IntegerType)), printFor(ColumnType.fields.dataType)(sat.dataType));
@@ -953,7 +955,7 @@ describe("a column from data refuses", () => {
         }, STAFF_OPTIONS, { recordKinds: true }), /^Error: Sheet: column "hours" has a `write` returning String — it returns the field's new value, Dict/);
         assert.throws(() => createSheetRootWith(rows, {
             hours: Record.column.quantity(Staff, { each: "projects", read, write, mark: East.function([Hours, StringType], Mark, () => none) as never }),
-        }, STAFF_OPTIONS, { recordKinds: true }), /^Error: Sheet: column "hours" has a `mark` over \(Dict, String\) returning Option<Variant> — it marks a cell over its field "hours" \(Dict\), the member's key \(String\) and the day \(DateTime\), returning Option<Record\.Types\.Mark>/);
+        }, STAFF_OPTIONS, { recordKinds: true }), /^Error: Sheet: column "hours" has a `mark` over \(Dict, String\) returning Option<Variant> — it marks a cell over its field "hours" \(Dict\), the member's key \(String\) and the day \(DateTime\), then the row \(RowType\) where it takes it, returning Option<Record\.Types\.Mark>/);
         assert.throws(() => createSheetRootWith(rows, {
             name: Record.column.title(Staff, { mark: East.function([Staff], Mark, () => none) as never }),
         }, STAFF_OPTIONS, { recordKinds: true }), /^Error: Sheet: column "name" has a `mark` over \(\{ id: String, name: String, hours: Dict \}\) returning Option<Variant> — it marks a cell over the row and the day: an East function from \(RowType, DateTime\) to Option<Record\.Types\.Mark>/);

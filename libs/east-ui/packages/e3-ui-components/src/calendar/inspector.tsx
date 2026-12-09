@@ -24,6 +24,9 @@
  * What is selected is drawn a moment after what selected it (#1594): a drop's event shows on the board and the page paints,
  * then its Details draw in a render of their own, which a pointer's next move can break into, so a form's many fields
  * never hold up the drop itself.
+ *
+ * While a view's head has scrolled wholly out of the pane's body, a compact bar at the body's top says whose form it is —
+ * an event's kind and its title, or how many events the bulk edit is of (east-ui-components' `PinnedBar`, 8 Dec 2026).
  */
 import { memo, useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Box, Button, useSlotRecipe } from "@chakra-ui/react";
@@ -31,6 +34,7 @@ import { BlobType, decodeBeast2For, equalFor, fromEastTypeValue, isValueOf, isVa
 import { Fields, type FieldSpecValue } from "@elaraai/east-ui";
 import { Schedule } from "@elaraai/e3-ui/internal";
 import { BannerView, EastChakraComponent, FieldForm, useFormatters, useTrackedEvaluation, type BuilderFrameDock, type TrackedResult } from "@elaraai/east-ui-components";
+import { PinnedBar } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../shared/bounds.js";
 import { FOCUS_HOME_PROPS, useFocusHome } from "../shared/focus-home.js";
 import { ScheduleInspectorHead } from "../shared/schedule/inspector-head.js";
@@ -266,8 +270,11 @@ function ManyEvents({ events, commands, styles, select, value, shown }: Inspecto
     const lockedCount = events.length - editable.length;
     const items = editable.map(event => event.item);
     const unavailable = editable.length === 0 || editable.some(event => !commands?.editing.available(event.kind.key));
+    const summary = `${events.length} events`;
     return <>
-        <Box css={styles.head} {...FOCUS_HOME_PROPS}><Box css={styles.summary}>{events.length} events</Box></Box>
+        <Box css={styles.head} {...FOCUS_HOME_PROPS}><Box css={styles.summary}>{summary}</Box></Box>
+        {/* While the head has scrolled out of the pane's body, its bar says what the bulk edit is of. */}
+        <PinnedBar title={summary} />
         {events.map(event => <Button key={eventKey(event.item)} size="xs" variant="ghost" data-locked={isLocked(event) ? "" : undefined} onClick={() => select(events.filter(other => other !== event).map(other => ({ kind: other.item.kind, key: other.item.key })))}>{event.item.title} · Remove from selection</Button>)}
         {lockedCount > 0 && <Box css={styles.refusals} data-calendar-inspector-locked="">
             <BannerView status="neutral" title={`${lockedCount} locked: left as they are`} />

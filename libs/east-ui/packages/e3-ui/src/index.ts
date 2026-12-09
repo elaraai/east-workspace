@@ -104,7 +104,8 @@ export {
 // hints, patches and types (`Record.column.*`, `Record.register.*`,
 // `Record.field`, `Record.patch`, `Record.Types`).
 export {
-    Record, type RecordNamespace, type RecordColumnSpec, type RecordColumnGroupInput, type RecordNounInput, type RecordCommon, type RecordTickOptions,
+    Record, type RecordNamespace, type RecordColumnSpec, type RecordColumnGroupInput, type RecordHoldInput, type RecordNounInput, type RecordCommon,
+    type RecordTickOptions,
 } from './record/index.js';
 export { DataManifestType, type DataManifest } from './utils/manifest.js';
 export { deriveManifest, deriveUiAccess, UiAccessType, type UiAccess } from './utils/derive.js';
@@ -282,6 +283,12 @@ export {
 // The handle every builder's `optimise` takes (#1409): any `Func.bind` handle, checked at build;
 // and a request's `slice`, each rail source's narrowing by the source's name (#1622).
 export { OptimisePeriodType, OptimiseSliceType, type OptimiseHandle } from './utils/optimise.js';
+// Items of the app's own in a builder's toolbar (east-workspace#1844): what every builder's `toolbarItems`
+// lists — `Toolbar.button`, `Toolbar.segment`, `Toolbar.component` — and the types a payload carries them as.
+export {
+    Toolbar, ToolbarItemType, ToolbarItemsType, ToolbarOptionType, ToolbarSideType,
+    type ToolbarButtonOptions, type ToolbarComponentOptions, type ToolbarItemDeclaration, type ToolbarItemPlace, type ToolbarSegmentOptions,
+} from './utils/toolbar-items.js';
 
 // e3 `<Ontology>` tag + its types
 export { Ontology } from './runtime/ontology.js';

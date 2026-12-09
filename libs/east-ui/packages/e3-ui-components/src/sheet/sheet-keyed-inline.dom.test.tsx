@@ -54,13 +54,13 @@ const textSheet = East.compile(East.function([], SheetPayloadType, ($) => {
     const jobs = $.const(BY_TEXT, DictType(StringType, JobType));
     const next = $.const(East.function([SetType(StringType)], StringType, (_$, _taken) => "J-0002"));
     const sheet = $.const(createSheetRootWith(jobs, COLUMNS, { newKey: next, blanks: 2n }, { keyOrdered: true, applyKeyed: APPLY_TEXT }));
-    return East.value({ sheet, templates: [], library: [], narrowed: new Map(), inspector: none, optimise: none, history: none, missing: none, vocabulary: { members: none, unassigned: none, source: none, destination: none, wanted: none, actual: none }, autosave: false, searchRecords: true, name: none }, SheetPayloadType);
+    return East.value({ sheet, templates: [], library: [], narrowed: new Map(), inspector: none, optimise: none, history: none, missing: none, vocabulary: { members: none, unassigned: none, source: none, destination: none, wanted: none, actual: none }, autosave: false, searchRecords: true, toolbarItems: [], name: none }, SheetPayloadType);
 }), getRegisteredPlatformImplementations());
 /** The jobs keyed by text, a new row's key a UUID the renderer mints. */
 const mintedSheet = East.compile(East.function([], SheetPayloadType, ($) => {
     const jobs = $.const(BY_TEXT, DictType(StringType, JobType));
     const sheet = $.const(createSheetRootWith(jobs, COLUMNS, { blanks: 2n }, { keyOrdered: true, applyKeyed: APPLY_TEXT }));
-    return East.value({ sheet, templates: [], library: [], narrowed: new Map(), inspector: none, optimise: none, history: none, missing: none, vocabulary: { members: none, unassigned: none, source: none, destination: none, wanted: none, actual: none }, autosave: false, searchRecords: true, name: none }, SheetPayloadType);
+    return East.value({ sheet, templates: [], library: [], narrowed: new Map(), inspector: none, optimise: none, history: none, missing: none, vocabulary: { members: none, unassigned: none, source: none, destination: none, wanted: none, actual: none }, autosave: false, searchRecords: true, toolbarItems: [], name: none }, SheetPayloadType);
 }), getRegisteredPlatformImplementations());
 /** The jobs keyed by number, a new row's key the first number from the keys' count up that none of them is — `3`. */
 const numberSheet = East.compile(East.function([], SheetPayloadType, ($) => {
@@ -73,14 +73,14 @@ const numberSheet = East.compile(East.function([], SheetPayloadType, ($) => {
         return n;
     }));
     const sheet = $.const(createSheetRootWith(jobs, COLUMNS, { newKey: next, blanks: 2n }, { keyOrdered: true, applyKeyed: APPLY_NUMBER }));
-    return East.value({ sheet, templates: [], library: [], narrowed: new Map(), inspector: none, optimise: none, history: none, missing: none, vocabulary: { members: none, unassigned: none, source: none, destination: none, wanted: none, actual: none }, autosave: false, searchRecords: true, name: none }, SheetPayloadType);
+    return East.value({ sheet, templates: [], library: [], narrowed: new Map(), inspector: none, optimise: none, history: none, missing: none, vocabulary: { members: none, unassigned: none, source: none, destination: none, wanted: none, actual: none }, autosave: false, searchRecords: true, toolbarItems: [], name: none }, SheetPayloadType);
 }), getRegisteredPlatformImplementations());
 /** The jobs keyed by number, a new row's key always `10`: one the record holds. */
 const takenSheet = East.compile(East.function([], SheetPayloadType, ($) => {
     const jobs = $.const(BY_NUMBER, DictType(IntegerType, JobType));
     const next = $.const(East.function([SetType(IntegerType)], IntegerType, (_$, _taken) => 10n));
     const sheet = $.const(createSheetRootWith(jobs, COLUMNS, { newKey: next, blanks: 2n }, { keyOrdered: true, applyKeyed: APPLY_NUMBER }));
-    return East.value({ sheet, templates: [], library: [], narrowed: new Map(), inspector: none, optimise: none, history: none, missing: none, vocabulary: { members: none, unassigned: none, source: none, destination: none, wanted: none, actual: none }, autosave: false, searchRecords: true, name: none }, SheetPayloadType);
+    return East.value({ sheet, templates: [], library: [], narrowed: new Map(), inspector: none, optimise: none, history: none, missing: none, vocabulary: { members: none, unassigned: none, source: none, destination: none, wanted: none, actual: none }, autosave: false, searchRecords: true, toolbarItems: [], name: none }, SheetPayloadType);
 }), getRegisteredPlatformImplementations());
 
 const decodeBatch = decodeBeast2For(Editing.Types.ChangeSet(JobType, StringType));

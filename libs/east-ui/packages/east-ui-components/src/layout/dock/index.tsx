@@ -21,6 +21,7 @@ import { FrameDrawer } from "../builder-frame/drawer-context.js";
 import { FrameMenuLayer } from "../builder-frame/frame-layer.js";
 import { pressedOwnRoom } from "../../pointer/own-room.js";
 import { DockTab, type DockTabOpen } from "./tab-context.js";
+import { DockWhole, type DockWholeStep } from "./whole-context.js";
 
 /** The open tab, as storage keeps it. */
 const readDockTab = keptRead.record<{ key: string | undefined }>({ key: keptRead.optional(keptRead.string) });
@@ -147,6 +148,24 @@ export interface DockPaneProps {
     lazy?: boolean | undefined;
     /** Animate the size along the axis. */
     animated?: boolean | undefined;
+    /**
+     * Whether, open, the pane is taken to its host's whole body — `BuilderFrame`'s `whole`, driven by the host (a hand
+     * test, 8 Dec 2026). Its collapse then steps it back to its width, as a press on its row's own room does.
+     */
+    whole?: boolean | undefined;
+    /**
+     * Told as the viewer takes the pane to its host's whole body, or back to its width. Given, the open pane offers the
+     * step: its expand control stays beside its collapse, pointing away from its edge as the rail's does; and, taken there,
+     * what it holds steps it back through {@link DockWhole} — a part that sends the viewer to what the pane covers.
+     */
+    onWholeChange?: ((whole: boolean) => unknown) | undefined;
+    /**
+     * While given, what the open pane shows in its bodies' place: its host's placeholder while the pane's geometry moves
+     * (`BuilderFrame`'s, a hand test, 8 Dec 2026). The open body stays mounted with no height of its own and is laid out
+     * not at all (`data-dock-settling`, `content-visibility: hidden`) — what it holds keeps, and nothing in it hears its
+     * width move until the placeholder goes.
+     */
+    settling?: ReactNode;
 }
 
 /**
@@ -177,6 +196,16 @@ export interface DockPaneProps {
  * whatever the rail's size, open or collapsed (`--dock-rail`, a sidebar's
  * geometry), and the keyboard's focus follows it as it toggles the pane: the
  * control is drawn in the row or on the rail's bar, never the same button.
+ *
+ * Given `onWholeChange`, an open pane offers one more step (a hand test, 8 Dec
+ * 2026): its expand control stays beside its collapse and takes it to its
+ * host's whole body (`whole`), where the collapse — and a press on the row's
+ * own room — steps it back to its width; the keyboard's focus, on the expand
+ * control as it goes, moves to the collapse. Taken there, what it holds steps
+ * it back as its collapse does ({@link DockWhole}): a part that sends the
+ * viewer to what the pane covers — Details' Edit in sheet. While its host gives it a
+ * placeholder (`settling`), the open pane shows that under its row in its
+ * bodies' place, the open body mounted, laid out not at all and of no height.
  *
  * Collapsed state follows the interactive-state pattern: local state seeded
  * from `collapsed` / `defaultCollapsed`, synced when `collapsed` drives it,
@@ -251,6 +280,28 @@ export function DockPane(props: DockPaneProps) {
     }, [collapsedProp, choice, onCollapsedChangeFn]);
 
     const handleToggle = useCallback(() => { setCollapsedState(!collapsed); }, [collapsed, setCollapsedState]);
+    // The step to the host's whole body (a hand test, 8 Dec 2026): offered on an open pane beside its collapse, never in a
+    // phone's drawer, which is a view over the whole builder already. Taken, the collapse steps the pane back to its width,
+    // as a press on its row's own room does.
+    const inDrawer = useContext(FrameDrawer);
+    const onWholeChangeFn = props.onWholeChange;
+    const widens = onWholeChangeFn !== undefined && collapsible && !inDrawer && !collapsed;
+    const whole = widens && props.whole === true;
+    const step = useCallback(() => {
+        if (whole) onWholeChangeFn?.(false);
+        else handleToggle();
+    }, [whole, onWholeChangeFn, handleToggle]);
+    // Taken to the whole body, what the pane holds steps it back as its collapse does (`DockWhole`): a part that sends the
+    // viewer to what the pane covers — Details' Edit in sheet, whose cell is in the grid under it. One object for the pane's
+    // life, read as the pane stands when it is called: taking the pane to the whole body and back draws nothing it holds again.
+    const wholeNow = useRef({ whole, onWholeChange: onWholeChangeFn });
+    wholeNow.current = { whole, onWholeChange: onWholeChangeFn };
+    const [wholeStep] = useState((): DockWholeStep => ({
+        restore: () => {
+            const now = wholeNow.current;
+            if (now.whole) now.onWholeChange?.(false);
+        },
+    }));
     // The control is drawn in the open row, or on the rail's bar: another button each time the pane toggles. Where it
     // had the keyboard's focus as it toggled the pane, the one drawn in its place takes it, so the next press of the key
     // toggles the pane again — once the pane's host has had its say, and only where the focus was left nowhere: a host
@@ -259,9 +310,22 @@ export function DockPane(props: DockPaneProps) {
     const controlRef = useRef<HTMLButtonElement | null>(null);
     const refocus = useRef(false);
     const onControlPress = useCallback((event: MouseEvent<HTMLButtonElement>) => {
-        refocus.current = document.activeElement === event.currentTarget;
-        handleToggle();
-    }, [handleToggle]);
+        // Stepped back from the whole body, the control stays where it is, the focus on it.
+        refocus.current = !whole && document.activeElement === event.currentTarget;
+        step();
+    }, [whole, step]);
+    // The expand control goes from the row as it takes the pane to the whole body: where it had the keyboard's focus, the
+    // collapse — the step back — takes it.
+    const widenFocus = useRef(false);
+    const onWidenPress = useCallback((event: MouseEvent<HTMLButtonElement>) => {
+        widenFocus.current = document.activeElement === event.currentTarget;
+        onWholeChangeFn?.(true);
+    }, [onWholeChangeFn]);
+    useEffect(() => {
+        if (!whole || !widenFocus.current) return;
+        widenFocus.current = false;
+        controlRef.current?.focus({ preventScroll: true });
+    }, [whole]);
     useEffect(() => {
         if (!refocus.current || (collapsedProp !== undefined && collapsedProp !== collapsed)) return;
         refocus.current = false;
@@ -285,10 +349,9 @@ export function DockPane(props: DockPaneProps) {
         if (!pressedOwnRoom(event.currentTarget, event.target)) return;
         // The row's press, never the control's: the focus stays where the viewer has it.
         refocus.current = false;
-        handleToggle();
-    }, [handleToggle]);
+        step();
+    }, [step]);
     // A phone's drawer's head takes no press: its tabs are a finger apart, and a tap between two would close the drawer.
-    const inDrawer = useContext(FrameDrawer);
     const rowToggles = collapsible && !inDrawer;
 
     // The open tab: driven by the host's `tab`, else kept by the structural
@@ -397,7 +460,7 @@ export function DockPane(props: DockPaneProps) {
         : (pointsToStart ? faAnglesUp : faAnglesDown);
 
     const name = label ?? "panel";
-    const ariaLabel = collapsed ? `Expand ${name}` : `Collapse ${name}`;
+    const ariaLabel = collapsed ? `Expand ${name}` : whole ? `Restore ${name} width` : `Collapse ${name}`;
     // The control stands where the rail's does, so it never moves as the pane collapses or expands: on a sidebar
     // pinned to the start, at its open row's start, over the rail's bar; else at the row's end — a sidebar pinned to the
     // end's rail is at its end, and a tray's bar ends its collapsed row.
@@ -418,6 +481,7 @@ export function DockPane(props: DockPaneProps) {
         // A pane that never collapses draws no control, and has no control's side: its row keeps its own inset.
         ...(collapsible ? { "data-dock-control": controlAt } : {}),
         ...(collapsed ? { "data-collapsed": "" } : {}),
+        ...(whole ? { "data-dock-whole": "" } : {}),
     };
     // A sidebar's rail, as wide as its host sets it: what the styles inset the control by, open and collapsed, so it
     // stands at the rail's middle and never moves. A tray's control keeps its bar's own inset; and so does a rail given
@@ -439,6 +503,14 @@ export function DockPane(props: DockPaneProps) {
             <FontAwesomeIcon icon={angles} />
         </chakra.button>
     );
+    // The step to the whole body, beside the collapse while the pane is open and not taken there: pointing away from the
+    // edge it pins to, as the rail's expand control does.
+    const widenLabel = `Expand ${name} to full width`;
+    const widen = widens && !whole ? (
+        <chakra.button type="button" css={styles.toggle} data-dock-widen="" aria-label={widenLabel} title={widenLabel} onClick={onWidenPress}>
+            <FontAwesomeIcon icon={horizontal ? (side === "start" ? faAnglesRight : faAnglesLeft) : (side === "start" ? faAnglesDown : faAnglesUp)} />
+        </chakra.button>
+    ) : null;
 
     // Bodies mount when expanded, or stay mounted (hidden) while collapsed;
     // `lazy` defers until first expand — a pane that never collapses is
@@ -446,6 +518,9 @@ export function DockPane(props: DockPaneProps) {
     // open one shows. The rail and the tab row sit before the panels, so
     // every child is keyed: a toggle keeps the panels mounted.
     const bodyMounted = (!collapsed || keepMounted) && (everExpanded || !lazy || !collapsible);
+    // Under its host's placeholder while its geometry moves: mounted, hidden.
+    const settling = props.settling;
+    const waiting = settling !== undefined && settling !== null && settling !== false;
     const panels = !bodyMounted ? null : tabs.length > 0
         ? tabs.map((tab, index) => (
             <ChakraBox
@@ -456,12 +531,13 @@ export function DockPane(props: DockPaneProps) {
                 id={`${ids}-panel-${index}`}
                 aria-labelledby={`${ids}-tab-${index}`}
                 hidden={collapsed || tab.key !== openTab?.key}
+                data-dock-settling={waiting && tab.key === openTab?.key ? "" : undefined}
             >
                 <DockTab.Provider value={tabOpen(tab.key)}>{tab.body}</DockTab.Provider>
             </ChakraBox>
         ))
         : (
-            <ChakraBox css={styles.body} data-dock-body="" hidden={collapsed}>
+            <ChakraBox css={styles.body} data-dock-body="" hidden={collapsed} data-dock-settling={waiting ? "" : undefined}>
                 {props.body}
             </ChakraBox>
         );
@@ -495,7 +571,7 @@ export function DockPane(props: DockPaneProps) {
                 {horizontal && bar}
                 {rail}
                 {!horizontal && bar}
-                <Fragment key="panels">{panels}</Fragment>
+                <Fragment key="panels"><DockWhole.Provider value={wholeStep}>{panels}</DockWhole.Provider></Fragment>
             </ChakraBox>
         );
     }
@@ -505,6 +581,7 @@ export function DockPane(props: DockPaneProps) {
             <ChakraBox key="header" css={styles.header} data-dock-row="" data-toggles={rowToggles ? "" : undefined}
                 onPointerDownCapture={rowToggles ? onRowDown : undefined} onClick={rowToggles ? onRowPress : undefined}>
                 {collapsible && controlAt === "start" && toggle}
+                {controlAt === "start" && widen}
                 {tabs.length > 0 ? (
                     <ChakraBox ref={rowRef} css={styles.tabs} data-dock-tabs="">
                         <ChakraBox css={styles.tabList} role="tablist" {...(label !== undefined ? { "aria-label": label } : {})}
@@ -567,9 +644,11 @@ export function DockPane(props: DockPaneProps) {
                 ) : label !== undefined ? (
                     <ChakraBox as="span" css={styles.tab} data-selected="">{label}</ChakraBox>
                 ) : null}
+                {controlAt === "end" && widen}
                 {collapsible && controlAt === "end" && toggle}
             </ChakraBox>
-            <Fragment key="panels">{panels}</Fragment>
+            <Fragment key="panels"><DockWhole.Provider value={wholeStep}>{panels}</DockWhole.Provider></Fragment>
+            {waiting && <Fragment key="settling">{settling}</Fragment>}
         </ChakraBox>
     );
 }

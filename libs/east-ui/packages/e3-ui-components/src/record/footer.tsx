@@ -11,7 +11,14 @@
  * and at the right the legend of the register every cycle column names: each
  * member's chip in its look, and its name beside it where it has one — a chip
  * says its label already — or its name alone in the mark look. The shared
- * loading line takes its slot at the trailing end.
+ * loading line takes its slot at the trailing end — and where the Record's day
+ * picker shows a day, the drafts at days it does not show say so there, with a
+ * way to the earliest (east-workspace#1844), over a read in flight, as an
+ * optimiser's run does in the Sheet's: a read's rows say it by their
+ * placeholders. While ticked rows can't act (east-workspace#1915, B5-6), the
+ * line says how many, which and why, and offers to untick exactly those, over
+ * the drafts' line. A failed read keeps the slot, its Retry offered nowhere
+ * else.
  *
  * The rail never wraps and never cuts a word: the legend ends at a whole
  * member, then "…", where the rail is short of room (#1398, CL3) — the "…"
@@ -30,7 +37,7 @@ import { Box } from "@chakra-ui/react";
 import { IntegerType, StringType, equalFor, type ValueTypeOf } from "@elaraai/east";
 import type { RecordSliceBindType } from "@elaraai/east-ui/internal";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
-import { FooterMore, LoadingLine, RecordSliceSaveNotice, footerCut, useFooterFit, useLoadingReveal, useRevealed, useSlotStyles, type SlotStyles } from "@elaraai/east-ui-components/internal";
+import { FooterMore, LoadingLine, RecordSliceSaveNotice, footerCut, useFooterFit, useLoadingReveal, useRevealed, useSlotStyles, type LoadingLineValue, type SlotStyles } from "@elaraai/east-ui-components/internal";
 import { pagedLoadingLine } from "../shared/loading.js";
 import type { SheetLoadingLine } from "../sheet/Footer.js";
 import type { SheetEntries } from "../sheet/index.js";
@@ -172,16 +179,30 @@ export interface RecordFooterProps {
     noun: string;
     /** Ask the source again, when the loading line says it could not be read. */
     onRetry: (() => void) | undefined;
+    /**
+     * What the line says while drafts stand at days the day picker does not show (east-workspace#1844): how many, at
+     * which day or how many days, and the way to the earliest; `undefined` while none does, and for a Record with no
+     * day picker.
+     */
+    drafts?: LoadingLineValue | undefined;
+    /**
+     * What the line says while ticked rows can't act (east-workspace#1915, B5-6): how many, which and why, and the way
+     * to untick exactly those — over the drafts' line; `undefined` while every ticked row can act, and with none ticked.
+     */
+    cantAct?: LoadingLineValue | undefined;
 }
 
 /** Nothing to ask again: a Record whose source gives no Retry. */
 const NO_RETRY = () => undefined;
 
 /** Renders the footer — see the module docs. */
-export const RecordFooter = memo(function RecordFooter({ styles, count, saved, stale, recordSlice, legend, live, refused, band, loading, noun, onRetry }: RecordFooterProps) {
+export const RecordFooter = memo(function RecordFooter({ styles, count, saved, stale, recordSlice, legend, live, refused, band, loading, noun, onRetry, drafts, cantAct }: RecordFooterProps) {
     // The loading line, in the Sheet's words, on the frame's one reveal clock (CL4) — else, alone, a clock of its own.
     const words = useSheetWords();
     const line = useMemo(() => pagedLoadingLine(loading, noun, words.m, words.number, onRetry ?? NO_RETRY), [loading, noun, words, onRetry]);
+    // Ticked rows that can't act, else the drafts at days not shown, over a read in flight — each shows at once, as a
+    // note does; a failure over all of them.
+    const said = line?.kind === "failed" ? line : cantAct ?? drafts ?? line;
     const revealed = useRevealed();
     const alone = useLoadingReveal(revealed === undefined && loading !== undefined && loading.kind !== "failed");
     const shown = revealed ?? alone;
@@ -220,7 +241,7 @@ export const RecordFooter = memo(function RecordFooter({ styles, count, saved, s
             <Box as="span" css={footer.message} data-slot="footerLive" data-echo="" data-footer-live={live === "" ? undefined : ""} data-band={band ? "" : undefined}
                 data-tone={refused ? "refused" : undefined} role="status" aria-live="polite" aria-hidden={band ? true : undefined}
                 title={band && live !== "" ? live : undefined}>{live}</Box>
-            <LoadingLine value={line} shown={shown} form={fit.form} />
+            <LoadingLine value={said} shown={shown} form={fit.form} />
         </Box>
     );
 });

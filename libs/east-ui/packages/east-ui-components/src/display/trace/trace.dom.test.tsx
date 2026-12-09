@@ -375,3 +375,113 @@ describe("Trace's values, where a step has no room for them (east-workspace#1728
         expect(gridOf(container).children[0]!.textContent).toBe("");
     });
 });
+
+describe("Trace's step with no value: a value that is no finite number draws empty (east-workspace#1915)", () => {
+    /** Every step of the grid, in order: one with a value, and one with none. */
+    const stepsOf = (container: HTMLElement) => [...gridOf(container).querySelectorAll<HTMLElement>("[data-level], [data-empty]")];
+    /** What a step shows: its figure, whether it is empty, its level and whether it is predicted. */
+    const shownOf = (container: HTMLElement) => stepsOf(container).map((s) => [s.textContent, s.hasAttribute("data-empty"), s.getAttribute("data-level"), s.hasAttribute("data-predicted")]);
+    const drawn = (tracks: { name: string; values: number[] }[], options: Partial<TraceValue> = {}) => render(
+        <ChakraProvider value={system}>
+            <EastChakraTrace value={traceValue(tracks, options)} storageKey="empty" />
+        </ChakraProvider>,
+    ).container;
+
+    test("a NaN and an infinity each draw a step with no figure, no level and no fill of its own, in its place among the others", () => {
+        const container = drawn([{ name: "A", values: [12, NaN, 13, 18, Infinity, 22, -Infinity] }]);
+        expect(shownOf(container)).toEqual([
+            ["12", false, "0", false], ["", true, null, false], ["13", false, "0", false], ["18", false, "3", false],
+            ["", true, null, false], ["22", false, "4", false], ["", true, null, false],
+        ]);
+        // It holds no figure at all — never "NaN" under a clip — and the grid holds a cell a step, as it did: its stub and seven.
+        expect(stepsOf(container).filter((s) => s.hasAttribute("data-empty")).map((s) => s.children.length)).toEqual([0, 0, 0]);
+        expect(gridOf(container).children.length).toBe(1 + 7);
+        expect(stepsOf(container).map((s) => declaredStyle(s, "background"))).toEqual(Array.from({ length: 7 }, () => undefined));
+    });
+
+    test("a track's range is taken over its finite values alone: a step with no value moves no other step's level", () => {
+        const levels = (container: HTMLElement) => stepsOf(container).filter((s) => !s.hasAttribute("data-empty")).map((s) => [s.textContent, s.getAttribute("data-level")]);
+        const whole = levels(drawn([{ name: "A", values: [12, 14, 13, 18, 20, 22] }]));
+        cleanup();
+        expect(levels(drawn([{ name: "A", values: [12, NaN, 14, 13, Infinity, 18, 20, -Infinity, 22] }]))).toEqual(whole);
+    });
+
+    test("on a domain the steps with a value take their levels on it, as they do beside none", () => {
+        expect(shownOf(drawn([{ name: "A", values: [10, NaN, 30] }, { name: "B", values: [NaN, 40, 60] }], { domain: some({ min: 0, max: 40 }) }))).toEqual([
+            ["10", false, "1", false], ["", true, null, false], ["30", false, "3", false],
+            ["", true, null, false], ["40", false, "4", false], ["60", false, "4", false],
+        ]);
+    });
+
+    test("a track with no finite value draws every step empty, and the track beside it as it would alone", () => {
+        const container = drawn([{ name: "A", values: [NaN, Infinity, NaN] }, { name: "B", values: [1, 2, 3] }]);
+        expect(shownOf(container)).toEqual([
+            ["", true, null, false], ["", true, null, false], ["", true, null, false],
+            ["1", false, "0", false], ["2", false, "2", false], ["3", false, "4", false],
+        ]);
+    });
+
+    test("past the now-line it is no predicted step, whatever the future's style: neither measured nor predicted, and the now-line stands where it stood", () => {
+        const nowLine = (container: HTMLElement) => ([...gridOf(container).children].find((c) => (c as HTMLElement).style.left !== "") as HTMLElement).style.left;
+        const whole = nowLine(drawn([{ name: "A", values: [12, 14, 13, 18, 20, 22] }], { now: some(4n) }));
+        cleanup();
+        for (const future of ["ghost", "hatch", "fade"] as const) {
+            const container = drawn([{ name: "A", values: [12, NaN, 13, 18, NaN, 22] }], { now: some(4n), future: some(variant(future, null)) });
+            expect(shownOf(container), future).toEqual([
+                ["12", false, "0", false], ["", true, null, false], ["13", false, "0", false], ["18", false, "3", false],
+                ["", true, null, false], ["22", false, "2", true],
+            ]);
+            expect(nowLine(container), future).toBe(whole);
+            cleanup();
+        }
+    });
+
+    test("diverging it stands on neither side of the midpoint, and in an author's hue it takes none", () => {
+        const container = drawn([{ name: "X", values: [0, NaN, 10] }], {
+            scale: some(variant("diverge", null)),
+            style: some({ brandColor: some("#123456"), nowLineColor: none, labelWidth: none, plotGutter: none }),
+        });
+        expect(stepsOf(container).map((s) => [s.textContent, s.getAttribute("data-side"), s.getAttribute("data-level"), s.hasAttribute("data-hue")])).toEqual([
+            ["0", "below", "3", true], ["", null, null, false], ["10", "above", "3", false],
+        ]);
+    });
+
+    test("its hover says its label, its track's name and that it holds no value — a label alone on an unnamed track, as a Record's row has it", () => {
+        const days = some(["Dec 4", "Dec 5", "Dec 6"]);
+        expect(stepsOf(drawn([{ name: "Press 2", values: [32, 30, NaN] }], { now: some(2n), axis: days })).map((s) => s.title))
+            .toEqual(["Dec 4 · Press 2 32 · measured", "Dec 5 · Press 2 30 · measured", "Dec 6 · Press 2 · no value"]);
+        cleanup();
+        expect(stepsOf(drawn([{ name: "", values: [32, NaN, 28] }], { axis: days })).map((s) => s.title))
+            .toEqual(["Dec 4 · 32 · measured", "Dec 5 · no value", "Dec 6 · 28 · measured"]);
+        cleanup();
+        // With no label either, the words alone; with a name and no label, the name and the words.
+        expect(stepsOf(drawn([{ name: "", values: [NaN] }, { name: "Press 2", values: [NaN] }])).map((s) => s.title)).toEqual(["no value", "Press 2 · no value"]);
+    });
+
+    test("it counts for none of the longest value's figures: \"NaN\" never sets how wide the values stand", () => {
+        const width = (container: HTMLElement) => gridOf(container).parentElement!.style.getPropertyValue("--t-value-ch");
+        // "8" and "12": two, where "NaN" and "Infinity" would be three and eight.
+        expect(width(drawn([{ name: "A", values: [8, NaN, 12, Infinity] }]))).toBe("2");
+        cleanup();
+        expect(width(drawn([{ name: "A", values: [NaN, NaN] }]))).toBe("0");
+    });
+
+    test("a categorical track keeps its place in the series order on its empty steps, with no level to fill from it", () => {
+        const container = drawn([{ name: "A", values: [1, 2] }, { name: "B", values: [NaN, 2] }], { scale: some(variant("categorical", null)) });
+        expect(stepsOf(container).map((s) => [s.getAttribute("data-series"), s.getAttribute("data-level"), s.hasAttribute("data-empty")]))
+            .toEqual([[null, "0", false], [null, "4", false], ["1", null, true], ["1", "2", false]]);
+    });
+
+    test("the recipe draws it as the paper inside the step's own edge, solid in the strong rule — after a predicted step's rules, so no future's style reaches it", () => {
+        const step = (traceSlotRecipe.base as Readonly<Record<string, Readonly<Record<string, unknown>>>>).step!;
+        expect(step["&[data-empty]"]).toEqual({
+            background: "transparent",
+            backgroundImage: "none",
+            "&::after": { borderStyle: "solid", borderColor: "border.strong" },
+        });
+        const rules = Object.keys(step);
+        expect(rules.indexOf("&[data-empty]")).toBeGreaterThan(rules.indexOf("&[data-predicted]"));
+        // A step is filled only by its level, which an empty one has none of.
+        expect(step["&[data-level]"]).toEqual({ background: "var(--t-fill)" });
+    });
+});

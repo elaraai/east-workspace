@@ -650,7 +650,9 @@ export {
 // (`EditSession.point`, `EditSession.follow`): an entry a gesture moved under
 // another id says where it came from (`EntryUpdate.from`). A host whose own
 // sessions join a collection's history keeps that history itself
-// (`useKeptHistory`, #1673).
+// (`useKeptHistory`, #1673). A collection that shows a conflict where its steps do
+// not say — a cell made from the part, at one day of several — says where in
+// its own words (`HistoryBarProps.conflictPlace`, east-workspace#1915).
 export {
     EditSession,
     EditHistory,
@@ -678,6 +680,8 @@ export {
     editingMessages,
     sessionErrorText,
     type BatchReadiness,
+    type ConflictPlaceOf,
+    type ConflictPlaceWords,
     type DraftedEntry,
     type EditHistoryJoined,
     type EditHistoryOptions,

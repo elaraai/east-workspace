@@ -36,13 +36,32 @@
  * - `sub` — the muted role line.
  * - `count` — how many things this yields, with the `zero` / `narrowed` axes.
  * - `eye` — the on/off affordance, LAST in the row.
+ * - `disclosure` — a group's row's disclosure: its chevron and its label, one
+ *   button that opens and closes the group in the list.
+ * - `flag` — what a row out of sight holds, after its label.
+ * - `control` — a row's control before its eye: a 9px icon in a 24px target,
+ *   the brand on its tint while it is pressed; hollow while what it sets
+ *   waits (`data-waiting`); and, where it keeps out of the way
+ *   (`data-quiet`), drawn only on the row under the pointer or holding the
+ *   focus, and while it is pressed.
+ *
+ * The Record's Columns pane is a Pick list too (east-workspace#1844, A6): its
+ * rows are no buttons — each column's eye is its switch, a group's eye its
+ * checkbox and its label its disclosure — and a group's row (`data-group`)
+ * stands on the canvas, its label in the eyebrow voice, so a group reads apart
+ * from its columns. A group's row holds Fold before its eye (A7), a `control`,
+ * pressed while its group is folded; a column's row holds Hold there
+ * (east-workspace#1915), a quiet `control`, pressed while its column is held
+ * at an end of the grid and hollow, `waits` before it in the `count` voice,
+ * while the frame is too narrow for its hold. The search band and the empty
+ * line are the shared Pick list's (`pick/panel/search.tsx`).
  */
 
 import { defineSlotRecipe } from "@chakra-ui/react";
 
 export const pickPanelSlotRecipe = defineSlotRecipe({
     className: "elara-pick-panel",
-    slots: ["headMeta", "search", "searchPill", "searchInput", "empty", "row", "kind", "text", "label", "sub", "count", "eye"],
+    slots: ["headMeta", "search", "searchPill", "searchInput", "empty", "row", "kind", "text", "label", "sub", "count", "eye", "disclosure", "flag", "control"],
     base: {
         // The header's right-hand count ("2 of 7"). `sliceFrame` has no text
         // slot at this size — its `frameEyebrowMeta` is a flex CONTAINER for
@@ -116,6 +135,12 @@ export const pickPanelSlotRecipe = defineSlotRecipe({
             "[data-phone] &": { _coarse: { minHeight: "44px" } },
             // The switched-off row: one rule, every child follows.
             "&[data-on='false']": { opacity: 0.5 },
+            // A row that is no button — the Columns pane's, whose eye and disclosure are its controls: no pointer of its
+            // own, and the Pick row's 32px line (its rule within it), its controls' 24px targets standing inside it
+            // rather than padded around, which would make it 41.
+            "&:not(button)": { cursor: "default", paddingBlock: "0", minHeight: "32px" },
+            // A group's row: on the canvas, so a group reads apart from its columns.
+            "&[data-group]": { background: "bg.canvas", _hover: { background: "bg.subtle" } },
         },
         // Fixed leading slot — the kind icon. Sized even when empty so a row
         // without an icon still lines its text up with the rows that have one.
@@ -131,6 +156,8 @@ export const pickPanelSlotRecipe = defineSlotRecipe({
             // 12px INSIDE the 14px slot, per the mock. Without this the glyph
             // inherits the body size and overflows the slot it is meant to sit in.
             fontSize: "12px",
+            // A group's: its disclosure's chevron, 8px, as a rail chip's caret.
+            "[data-group] &": { fontSize: "8px" },
         },
         text: {
             display: "flex",
@@ -147,6 +174,8 @@ export const pickPanelSlotRecipe = defineSlotRecipe({
             whiteSpace: "nowrap",
             overflow: "hidden",
             textOverflow: "ellipsis",
+            // A group's: the eyebrow voice, as the grid's group row says it.
+            "[data-group] &": { fontFamily: "mono", fontSize: "label.sm", fontWeight: "semibold", letterSpacing: "label", textTransform: "uppercase" },
         },
         sub: {
             fontFamily: "mono",
@@ -193,6 +222,70 @@ export const pickPanelSlotRecipe = defineSlotRecipe({
             "&[data-on='false']": { color: "fg.muted" },
             /* In a phone's touch-sized row, the size of an icon beside words there (the pane strip's, FR4). */
             "[data-phone] &": { _coarse: { fontSize: "14px" } },
+            // An eye that is its row's control — the Columns pane's: a 24px target around the glyph, which stands where
+            // the Pick panel's does.
+            "&:is(button)": {
+                width: "24px", height: "24px", marginInline: "-6px", padding: "0", justifyContent: "center",
+                borderRadius: "sm", background: "transparent", border: "none", cursor: "pointer",
+                _hover: { background: "bg.subtle" },
+                _focusVisible: { outline: "none", boxShadow: "focus" },
+            },
+            // Off — a column hidden, a group none of whose columns shows — or mixed: a group some of whose columns are.
+            "&[aria-checked=false], &[aria-checked=mixed]": { color: "fg.muted" },
+            // The title's: it names the row, so it is never hidden.
+            "&[aria-disabled=true]": { color: "fg.faint", cursor: "default", _hover: { background: "transparent" } },
+        },
+        // A group's disclosure: its chevron and its label, one button filling the row's room before its count.
+        disclosure: {
+            flex: 1,
+            minWidth: 0,
+            alignSelf: "stretch",
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+            padding: "0",
+            margin: "0",
+            border: "none",
+            background: "transparent",
+            color: "inherit",
+            font: "inherit",
+            textAlign: "left",
+            cursor: "pointer",
+            borderRadius: "sm",
+            _focusVisible: { outline: "none", boxShadow: "focusInset" },
+        },
+        // What a row out of sight holds: ≠ for a conflict, the triangle for an issue — after its label, in the warn's ink.
+        flag: {
+            flex: "none",
+            display: "inline-flex",
+            alignItems: "center",
+            fontSize: "10px",
+            color: "status.warn",
+        },
+        // A row's control before its eye — Fold on a group's row (east-workspace#1844, A7): a 9px icon in a 24px target, as the
+        // eye's is; pressed, the brand on its tint.
+        control: {
+            flex: "none", width: "24px", height: "24px", marginInline: "-6px", padding: "0",
+            display: "inline-flex", alignItems: "center", justifyContent: "center",
+            border: "none", background: "transparent", borderRadius: "sm", fontSize: "9px", color: "fg.subtle", cursor: "pointer",
+            _hover: { background: "bg.subtle", color: "fg" },
+            _focusVisible: { outline: "none", boxShadow: "focus" },
+            "&[aria-pressed=true]": { background: "brandTint", color: "brand.solid" },
+            // Set, and not in force — a hold the frame is too narrow for (east-workspace#1915): still pressed, hollow.
+            "&[aria-pressed=true][data-waiting]": {
+                background: "transparent", boxShadow: "inset 0 0 0 1px {colors.border.strong}", color: "fg.muted",
+                _focusVisible: { boxShadow: "focus" },
+            },
+            // A control that keeps out of the way — Hold on a column's row (east-workspace#1915): drawn on the row under the
+            // pointer or holding the focus — its row its parent — while it is pressed and while its menu is open. It
+            // keeps its place and its tab stop either way, so nothing in the row moves and the keyboard reaches it; a
+            // pointer that cannot hover always has it. The row is named as whatever holds the control: a selector that
+            // began with the pseudo-class would be read as the control's own (`&:hover > &`), and match no row.
+            "&[data-quiet]": {
+                opacity: "0", _coarse: { opacity: "1" },
+                "&[aria-pressed=true], &[aria-expanded=true]": { opacity: "1" },
+                "*:hover > &, *:focus-within > &": { opacity: "1" },
+            },
         },
     },
     variants: {

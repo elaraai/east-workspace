@@ -48,6 +48,11 @@
  * refusal's dismissal — leaves the focus on the heading of the view drawn in
  * its place (`../shared/focus-home.ts`), never on the page's body.
  *
+ * While the head of any view — the drop list's among them — has scrolled wholly
+ * out of the pane's body, a compact bar at the body's top says what the view is
+ * of: the head's eyebrow and its title (east-ui-components' `PinnedBar`,
+ * 8 Dec 2026).
+ *
  * @packageDocumentation
  */
 
@@ -64,7 +69,7 @@ import {
     BannerView, EastChakraComponent, FieldForm, fieldBreachText, fieldFormMessages, getSomeorUndefined, useDropCell, useFormatters, useTrackedEvaluation, type BuilderFrameDock,
     type EditIssue, type FieldFormWords,
 } from "@elaraai/east-ui-components";
-import { Chooser, PlaceholderShape, formatDatePattern } from "@elaraai/east-ui-components/internal";
+import { Chooser, PinnedBar, PlaceholderShape, formatDatePattern } from "@elaraai/east-ui-components/internal";
 import { FOCUS_HOME_PROPS, useFocusHome, viewSubject } from "../shared/focus-home.js";
 import type { PeriodRead } from "../shared/loading.js";
 import { useFieldAsk } from "../shared/schedule/field-ask.js";
@@ -332,6 +337,8 @@ function DropList({ subject, dragging, ...part }: Part & { subject: Grip; draggi
             <Box css={styles.name}>{head.title}</Box>
             {head.meta !== "" && <Box css={styles.when}>{head.meta}</Box>}
         </Box>
+        {/* While the head has scrolled out of the pane's body, its bar says what is dragged or picked. */}
+        <PinnedBar lead={head.eyebrow} title={head.title} />
         <Box css={styles.section} data-allocation-drop-list="">
             {fits.map(fit => <DropRow key={fit.key} {...part} target={{ kind: "resource", resource: fit.key }} rank={fit.rank} name={fit.name} why={fit.why} book={!dragging} />)}
             {head.fits && fits.length === 0 && <Box css={styles.absent} data-allocation-drop-none="">

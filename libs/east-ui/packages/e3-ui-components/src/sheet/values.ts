@@ -11,7 +11,7 @@
  */
 
 import type { ValueTypeOf } from "@elaraai/east";
-import type { Sheet, SheetRowClickType } from "@elaraai/e3-ui/internal";
+import type { Sheet, SheetReadyBatchType, SheetReadyCheckType, SheetRowClickType } from "@elaraai/e3-ui/internal";
 import type { WindowedSourceValue } from "@elaraai/east-ui-components/internal";
 
 /** The decoded Sheet root. */
@@ -64,6 +64,13 @@ export type SheetSelectionValue = ValueTypeOf<typeof Sheet.Types.Selection>;
 export type SheetRowClickValue = ValueTypeOf<typeof SheetRowClickType>;
 /** The wire copilot context. */
 export type SheetContextValue = ValueTypeOf<typeof Sheet.Types.WireContext>;
+/**
+ * A readiness batch (#882) — rows checked over the rows they stand among — as an action column's gate is asked of rows
+ * a batch at a time (east-workspace#1915).
+ */
+export type SheetReadyBatchValue = ValueTypeOf<typeof SheetReadyBatchType>;
+/** One check of a readiness batch: its row's index among the batch's rows, a line's index in its group, its driver. */
+export type SheetReadyCheckValue = ValueTypeOf<typeof SheetReadyCheckType>;
 /** The copilot's row-proposal declaration. */
 export type SheetSuggestValue = ValueTypeOf<typeof Sheet.Types.Suggest>;
 /** One fill provider on the wire — `{ type: "sync" | "async", value }`. */

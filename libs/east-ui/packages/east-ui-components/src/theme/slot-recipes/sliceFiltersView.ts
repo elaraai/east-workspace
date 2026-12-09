@@ -22,6 +22,9 @@
  *     `--paper-3`, mono 10/500 in `--ink-3`) and a chevron 10 in `--ink-4`;
  *   - editor: the open field's, under its row on `--paper-2` over a `--rule`,
  *     its controls 44 tall;
+ *   - line: a host's chip that rides in the rail (east-workspace#1844, A6-11),
+ *     at least 44, padded 0 16, 8 apart, over a `--rule` — the rail's icon slot
+ *     and the chip;
  *   - foot: padded 12 16 (and the safe area), 8 apart, over a
  *     `--rule-strong` — the count mono 11 in `--ink-3`, its number 600 in
  *     ink — then Clear all and Done, 44 each, side by side, Default buttons,
@@ -62,7 +65,7 @@ export const sliceFiltersViewSlotRecipe = defineSlotRecipe({
     slots: [
         "root", "panel", "head", "back", "title", "active", "body",
         "presets", "presetsLabel", "presetsChips", "group", "groupIcon", "groupLabel", "groupCount",
-        "row", "rowLabel", "rowChoice", "applied", "chevron", "editor", "foot", "count", "actions", "action",
+        "row", "rowLabel", "rowChoice", "applied", "chevron", "editor", "line", "foot", "count", "actions", "action",
         "choices", "choice", "choiceBox", "choiceText", "choiceLabel", "choiceHint", "choiceCount", "choiceError",
     ],
     base: {
@@ -143,6 +146,10 @@ export const sliceFiltersViewSlotRecipe = defineSlotRecipe({
                     _hover: { background: "transparent", color: "brandPressed" },
                 },
             },
+        },
+        line: {
+            minHeight: "44px", display: "flex", alignItems: "center", gap: "8px", paddingX: "16px", boxSizing: "border-box",
+            borderBottomWidth: "1px", borderBottomStyle: "solid", borderBottomColor: "border.subtle",
         },
         /* A field's values (SL7): one 44 row each, padded 6 16, 12 apart; `--paper-3` under the pointer. */
         choices: { display: "flex", flexDirection: "column" },

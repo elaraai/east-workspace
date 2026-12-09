@@ -56,6 +56,29 @@ export const traceDomain = example({
 });
 
 // ============================================================================
+// No value — a step whose reading was not taken
+// ============================================================================
+
+export const traceNoValue = example({
+    keywords: ["Trace", "NaN", "no value", "missing", "empty", "gap", "not taken", "reading", "absent", "non-finite", "Infinity", "heatmap", "now", "predicted"],
+    description: "Two presses' daily readings where some were not taken: a value that is no finite number (NaN) draws an empty step in its place — no figure and no fill, told from a low value and from a predicted step — its hover saying it holds no value; the steps after it stay under their days, and the track's range runs over the readings it has",
+    fn: East.function([], UIComponentType, (_$) => {
+        return (
+            <Trace
+                tracks={[
+                    { name: "Press 1", values: [12, 14, NaN, 18, 20, 22] },
+                    { name: "Press 2", values: [40, NaN, 35, 30, NaN, 25] },
+                ]}
+                now={4n}
+                density="comfortable"
+                axis={["Dec 1", "Dec 2", "Dec 3", "Dec 4", "Dec 5", "Dec 6"]}
+            />
+        );
+    }),
+    inputs: [],
+});
+
+// ============================================================================
 // With ChipRail — the cross-component height-match contract
 // ============================================================================
 

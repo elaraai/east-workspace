@@ -219,6 +219,79 @@ describe("Shared time navigation", () => {
         expect(onWeeks.mock.lastCall![0]).toEqual([]); await closed();
         await open(container); unmount(); expect(onWeeks.mock.lastCall![0]).toEqual([]);
     });
+    test("#1844 — a navigator offering its days alone opens on them and draws no Choose by strip; Range is still offered beside them", async () => {
+        const panel = () => popup().querySelector("[data-time-picker]")!.getAttribute("data-time-panel");
+        const days = mount({ panels: ["day"] });
+        await open(days.container);
+        expect(panel()).toBe("day");
+        expect(within(popup()).queryAllByRole("radio")).toEqual([]);
+        await userEvent.setup().keyboard('{Escape}'); await closed();
+        days.unmount();
+        // Beside a range editor: Days and Range, never Weeks.
+        const ranged = mount({ panels: ["day"], rangeEditor: <div>Shared range controls</div> });
+        await open(ranged.container);
+        expect(within(popup()).getByRole("radio", { name: "Days" })).toBeTruthy();
+        expect(within(popup()).getByRole("radio", { name: "Range" })).toBeTruthy();
+        expect(within(popup()).queryByRole("radio", { name: "Weeks" })).toBeNull();
+        await userEvent.setup().keyboard('{Escape}'); await closed();
+        ranged.unmount();
+        // A weekly navigator offering days alone opens on its days: the panel it opens on is one it offers.
+        const weekly = mount({ period: "week", panels: ["day"] });
+        await open(weekly.container);
+        expect(panel()).toBe("day");
+    });
+    test("#1844 — marksAway marks the trigger only while its day is not today, and namesDate names it with that day in every form", () => {
+        const facts = (props: Partial<TimeNavigatorProps>) => {
+            const { container, unmount } = mount(props);
+            const trigger = container.querySelector("[data-time-trigger]")!;
+            const seen = { away: trigger.hasAttribute("data-away"), name: trigger.getAttribute("aria-label") };
+            unmount();
+            return seen;
+        };
+        // On today, whatever its time of day: unmarked, and named with it.
+        expect(facts({ date: Date.UTC(2028, 2, 16, 3), marksAway: true, namesDate: true })).toEqual({ away: false, name: "Choose date, Thu, Mar 16, 2028" });
+        // Away from it, before or after.
+        expect(facts({ marksAway: true, namesDate: true })).toEqual({ away: true, name: "Choose date, Mon, Jan 31, 2028" });
+        expect(facts({ date: Date.UTC(2028, 2, 17), marksAway: true })).toEqual({ away: true, name: "Choose date" });
+        // Its short label and its icon alone keep both.
+        expect(facts({ marksAway: true, namesDate: true, shortLabel: true })).toEqual({ away: true, name: "Choose date, Mon, Jan 31, 2028" });
+        expect(facts({ marksAway: true, namesDate: true, compact: true, compactIcon: true })).toEqual({ away: true, name: "Choose date, Mon, Jan 31, 2028" });
+        // Left out, neither: the trigger every other host has.
+        expect(facts({})).toEqual({ away: false, name: "Choose date" });
+    });
+    test("#1844 — pending draws its dot after the date and before the caret, or beside the icon alone, its words after the trigger's name", () => {
+        const parts = (trigger: Element) => [...trigger.children].map(child => child.hasAttribute("data-time-label") ? "label"
+            : child.hasAttribute("data-time-pending") ? "dot" : child.hasAttribute("data-time-icon") ? "icon" : child.tagName.toLowerCase());
+        const words = "Unsaved changes at days not shown";
+        const full = mount({ namesDate: true, pending: words });
+        const trigger = full.container.querySelector("[data-time-trigger]")!;
+        expect(parts(trigger)).toEqual(["label", "dot", "svg"]);
+        expect(trigger.getAttribute("aria-label")).toBe(`Choose date, Mon, Jan 31, 2028, ${words}`);
+        expect(trigger.querySelector("[data-time-pending]")!.getAttribute("aria-hidden")).toBe("true");
+        full.unmount();
+        const icon = mount({ compact: true, compactIcon: true, pending: words });
+        const iconTrigger = icon.container.querySelector("[data-time-trigger]")!;
+        expect(parts(iconTrigger)).toEqual(["icon", "dot"]);
+        expect(iconTrigger.getAttribute("aria-label")).toBe(`Choose date, ${words}`);
+        icon.unmount();
+        // None: no dot, and the name as it was.
+        const none = mount({ shortLabel: true });
+        expect(parts(none.container.querySelector("[data-time-trigger]")!)).toEqual(["label", "svg"]);
+    });
+    test("#1844 — compactIcon draws the compact trigger as the icon alone, its arrows in the popover's foot; left out, the short label as before", async () => {
+        const icon = mount({ compact: true, compactIcon: true });
+        expect(icon.container.querySelector("[data-time-icon]")).not.toBeNull();
+        expect(icon.container.querySelector("[data-time-label]")).toBeNull();
+        expect(within(icon.container).queryByRole("button", { name: "Next day" })).toBeNull();
+        await open(icon.container);
+        await press(within(popup()).getByRole("button", { name: "Next day" }));
+        expect(icon.onChange.mock.calls).toEqual([[Date.UTC(2028, 1, 1)]]);
+        await closed();
+        icon.unmount();
+        const label = mount({ compact: true });
+        expect(label.container.querySelector("[data-time-icon]")).toBeNull();
+        expect(label.container.querySelector("[data-time-label]")!.textContent).toBe("Jan 31");
+    });
     test("reserves a constant locale-accurate sizer width across single/two-digit days and month boundaries without polluting label text", () => {
         const sizerAndText = (props: Partial<TimeNavigatorProps>, locale = "en-US") => {
             const { container, unmount } = mount(props, locale);

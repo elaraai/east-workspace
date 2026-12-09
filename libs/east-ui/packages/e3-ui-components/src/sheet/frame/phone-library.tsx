@@ -9,8 +9,14 @@
  * tap on an author's card sets it on the selected row or band, as its drop
  * does, its row marked `current` while the target holds it; a tap on a template
  * adds it below the selected row, as its ⏎ does. A tap on a column closes the
- * view and pages the window to it, its eye still hiding it. A tab with nothing
- * to list, whatever its filters, keeps the Library's own empty state.
+ * view and pages the window to it, its eye still hiding it. A group of columns
+ * — the Record's Columns pane's (east-workspace#1844, A6-15) — heads its own on
+ * a row of its own, its count after its label and its eye showing or hiding
+ * them all; no tap goes to a group. Where its host says so the eyes are
+ * switches (`switches`), named alike whatever their state, which `aria-checked`
+ * says — a group's a checkbox, which says `mixed` too — and otherwise buttons
+ * named by what a press does, the Sheet's. A tab with nothing to list,
+ * whatever its filters, keeps the Library's own empty state.
  *
  * @packageDocumentation
  */
@@ -66,6 +72,7 @@ export function PhoneCards({ library, verb, items, children }: PhoneCardsProps) 
 
 /** A column of the phone's Columns tab. */
 export interface PhoneColumn {
+    readonly role: "column";
     key: string;
     header: string;
     /** Its kind, in words. */
@@ -74,24 +81,47 @@ export interface PhoneColumn {
     hidden: boolean;
     /** What its eye says. */
     eye: string;
-    /** The last column shown, whose eye stays. */
-    last: boolean;
+    /** Its eye stays where it is: the last column shown, or one its host never hides. */
+    stays: boolean;
 }
+
+/** A group of columns heading its own in the phone's Columns tab: its eye shows or hides them all. */
+export interface PhoneColumnGroup {
+    readonly role: "group";
+    /** Its id among the groups. */
+    id: string;
+    label: string;
+    /** Its count, in words: `2 of 4`. */
+    count: string;
+    /** Whether it shows every column it holds, none, or some. */
+    eye: "on" | "off" | "mixed";
+    /** What its eye says, whatever its state. */
+    name: string;
+    /** Its eye stays where it is: a press would hide every column shown. */
+    stays: boolean;
+}
+
+/** A row of the phone's Columns tab: a column, or a group of columns heading its own. */
+export type PhoneColumnRow = PhoneColumn | PhoneColumnGroup;
 
 /** Props of {@link PhoneColumns}. */
 export interface PhoneColumnsProps {
-    /** The declared columns, in their order. */
-    columns: readonly PhoneColumn[];
+    /** The declared columns, in their order, each group of them before its own. */
+    columns: readonly PhoneColumnRow[];
     /** The column the sheet pins on a phone, by its key. */
     pin: string | undefined;
     /** Hides a column, or shows it again. */
     onToggle: (key: string) => void;
+    /** Shows a group's columns, or hides them, by the group's id. */
+    onToggleGroup?: ((id: string) => void) | undefined;
+    /** The eyes are switches, each named alike whatever its state, which `aria-checked` says: the Record's (A6-3). */
+    switches?: boolean | undefined;
     /** The Library, drawn on a wider frame. */
     children: ReactNode;
 }
 
 /** The Columns tab in a phone's view — see the module docs. */
-export function PhoneColumns({ columns, pin, onToggle, children }: PhoneColumnsProps) {
+export function PhoneColumns({ columns, pin, onToggle, onToggleGroup, switches, children }: PhoneColumnsProps) {
     const { m } = useSheetWords();
     const phone = useContext(FrameDrawer);
     const styles = useSlotStyles("sheet");
@@ -99,7 +129,7 @@ export function PhoneColumns({ columns, pin, onToggle, children }: PhoneColumnsP
     // The view the list is drawn in, closed by the frame as its collapse closes it.
     const pane = useContext(FramePane);
     if (!phone) return <>{children}</>;
-    const pinned = columns.find((col) => col.key === pin)?.header;
+    const pinned = columns.find((row): row is PhoneColumn => row.role === "column" && row.key === pin)?.header;
     const go = (col: PhoneColumn) => {
         pane?.close();
         if (col.key === pin) return;
@@ -112,19 +142,32 @@ export function PhoneColumns({ columns, pin, onToggle, children }: PhoneColumnsP
     return (
         <Box css={styles.phoneList} data-sheet-phone-list="">
             <Box css={styles.phoneHint} data-sheet-phone-hint="">{m.libraryPhoneColumns({ pinned })}</Box>
-            {columns.map((col) => (
-                <Box key={col.key} css={styles.phoneRow} data-sheet-phone-row={col.key} data-off={col.hidden ? "" : undefined}>
-                    <chakra.button type="button" css={styles.phoneRowMain} aria-label={m.libraryPhoneGo({ header: col.header })} onClick={() => go(col)}>
-                        <Box as="span" css={styles.phoneRowLabel}>{col.header}</Box>
-                        <Box as="span" css={styles.phoneRowMeta}>{m.libraryPhoneKind({ kind: col.kind, pinned: col.key === pin })}</Box>
-                        <FontAwesomeIcon icon={faArrowRight} aria-hidden />
-                    </chakra.button>
-                    <chakra.button type="button" css={styles.phoneRowEye} aria-label={col.eye} title={col.eye} aria-disabled={col.last ? true : undefined} data-sheet-phone-eye=""
-                        onClick={() => { if (!col.last) onToggle(col.key); }}>
-                        <FontAwesomeIcon icon={col.hidden ? faEyeSlash : faEye} aria-hidden />
+            {columns.map((row) => (row.role === "group" ? (
+                <Box key={`group:${row.id}`} css={styles.phoneRow} data-sheet-phone-group={row.id} data-group="" data-off={row.eye === "off" ? "" : undefined}>
+                    <Box css={styles.phoneRowMain}>
+                        <Box as="span" css={styles.phoneRowLabel}>{row.label}</Box>
+                        <Box as="span" css={styles.phoneRowMeta}>{row.count}</Box>
+                    </Box>
+                    <chakra.button type="button" css={styles.phoneRowEye} role="checkbox" aria-checked={row.eye === "mixed" ? "mixed" : row.eye === "on"}
+                        aria-label={row.name} title={row.name} aria-disabled={row.stays ? true : undefined} data-sheet-phone-eye=""
+                        onClick={() => { if (!row.stays) onToggleGroup?.(row.id); }}>
+                        <FontAwesomeIcon icon={row.eye === "off" ? faEyeSlash : faEye} aria-hidden />
                     </chakra.button>
                 </Box>
-            ))}
+            ) : (
+                <Box key={`column:${row.key}`} css={styles.phoneRow} data-sheet-phone-row={row.key} data-off={row.hidden ? "" : undefined}>
+                    <chakra.button type="button" css={styles.phoneRowMain} aria-label={m.libraryPhoneGo({ header: row.header })} onClick={() => go(row)}>
+                        <Box as="span" css={styles.phoneRowLabel}>{row.header}</Box>
+                        <Box as="span" css={styles.phoneRowMeta}>{m.libraryPhoneKind({ kind: row.kind, pinned: row.key === pin })}</Box>
+                        <FontAwesomeIcon icon={faArrowRight} aria-hidden />
+                    </chakra.button>
+                    <chakra.button type="button" css={styles.phoneRowEye} aria-label={row.eye} title={row.eye} aria-disabled={row.stays ? true : undefined} data-sheet-phone-eye=""
+                        {...(switches === true ? { role: "switch", "aria-checked": !row.hidden } : {})}
+                        onClick={() => { if (!row.stays) onToggle(row.key); }}>
+                        <FontAwesomeIcon icon={row.hidden ? faEyeSlash : faEye} aria-hidden />
+                    </chakra.button>
+                </Box>
+            )))}
         </Box>
     );
 }

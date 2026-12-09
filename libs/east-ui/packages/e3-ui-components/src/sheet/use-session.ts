@@ -36,6 +36,8 @@ import { initialSheetStore, sheetStoreReducer } from "./sheet-state.js";
 import { useSheetEditing, type LocalLayer, type SheetRowsRead } from "./use-editing.js";
 import { useCellsFromData } from "./cells-from-data.js";
 import { useEditDay, useSheetDay } from "./day.js";
+import { conflictPlacerOf } from "./conflict-cells.js";
+import { draftDaysOf, useDraftsElsewhere } from "./draft-days.js";
 import { draftChanges, draftPresentation, type DraftPresentation } from "./draft-state.js";
 import { normalizeDraft } from "./draft-values.js";
 import { entryBreaches, sheetBoundsOf, type SheetBreach } from "./bounds.js";
@@ -43,6 +45,7 @@ import { stampLiveExternalLocks, useSheetRecordDriftVersion } from "./lock.js";
 import type { EntryVersion } from "./transactions.js";
 import type { SheetRowValue, SheetRootValue } from "./values.js";
 import type { SheetHost, SheetRowChanges } from "./parts.js";
+import type { SheetConflictPlaceOf } from "./places.js";
 import type { SheetDecode } from "./use-decode.js";
 import { applyLayer } from "./local-rows.js";
 
@@ -185,7 +188,8 @@ export function useSheetSession(value: SheetRootValue, storageKey: string, host:
     const sourcePositions: readonly number[] = inlinePositions ?? (lensDrawn ? lens.positions : paging.positions);
     // Each row's cells from data and every column's marks, read at the day (#1559): over its entry here, over its draft
     // once it has one (the layer, below) — the source's rows carry none of them. The day holds while an edit is open on
-    // the sheet (east-workspace#1746): an editor's text is typed against the cells as its day read them.
+    // the sheet (east-workspace#1746): an editor's text is typed against the cells as its day read them. An action
+    // column's functions are handed the same day (east-workspace#1915, `use-actions.tsx`).
     const landingRoot = useRef<HTMLDivElement | null>(null);
     const day = useEditDay(useSheetDay(value.cellsAt.type === "some"), ui.edit !== null, host.frame ?? landingRoot);
     const fromData = useCellsFromData(value, day, words.m.marksUnread());
@@ -242,8 +246,14 @@ export function useSheetSession(value: SheetRootValue, storageKey: string, host:
     }, [decodedRows, lensDrawn, lens.revision, lens.readBefore, paging.revision, pagesStanding, total, totalRevision]);
     // The inspector's numbers held to bounds (#1585): a changed row's Save waits while one is outside them.
     const bounds = useMemo(() => sheetBoundsOf(host.forms), [host.forms]);
-    const editingState = useSheetEditing(value.editing, pagedSource, sourceRows, sourcePositions, storageKey, loose ? mintLineId : undefined, rowsPart, standingIn, keyHeld, declaredNoun?.singular, day, rowsRead, keys, bounds, windowedSourceOf(value.rows)?.id, host.autosave, entryOf);
+    // Where the host picks the day the sheet reads its cells at, and says where a draft stands at a day it does not show
+    // (east-workspace#1844): each gesture's entries noted at the day it was made at.
+    const notesDays = host.draftDays === true;
+    const editingState = useSheetEditing(value.editing, pagedSource, sourceRows, sourcePositions, storageKey, loose ? mintLineId : undefined, rowsPart, standingIn, keyHeld, declaredNoun?.singular, day, rowsRead, keys, bounds, windowedSourceOf(value.rows)?.id, host.autosave, entryOf, notesDays);
     const session = editingState.session;
+    // The changes drafted at days other than the one shown that it does not show: what the host's picker marks, and its
+    // footer says.
+    const draftsElsewhere = useDraftsElsewhere(value, notesDays, session, editingState.version, day, editingState.moved);
     // A new row given a new key as the drafts carried over, another write having added its own (#1583): the footer says
     // so, once — never again as the sheet mounts over a session that did so before.
     const renumbered = session.renumbered;
@@ -394,11 +404,20 @@ export function useSheetSession(value: SheetRootValue, storageKey: string, host:
         };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- draftVersion tracks changes within the stable transaction session.
     }, [session, draftType, childField, draftVersion, bounds, originalOf]);
+    // Where a conflict stands among the cells from data, as the sheet's own reads place it (east-workspace#1915, B3): the
+    // cells it changes at the day shown, or the day of its entry's drafts it stands at instead — where a field holds its
+    // values by day, its steps name neither.
+    const conflictPlacer = useMemo(() => conflictPlacerOf(value.cellsAt, value.columns, value.editing.draftType), [value.cellsAt, value.columns, value.editing.draftType]);
+    const conflictPlaceOf = useMemo((): SheetConflictPlaceOf | undefined => (conflictPlacer === undefined ? undefined
+        : (held) => conflictPlacer.place(held.sides, held.point, day, draftDaysOf(session, held.id))),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- draftVersion tracks changes within the stable transaction session: the days its drafts were noted at move with it.
+    [conflictPlacer, session, day, draftVersion]);
     // A row's draft presentation, derived once per session change (#858): the
     // gutter's decisions and the row read the same one, and between changes a
     // row keeps it by identity, so its memo holds. Any row's numbers outside
     // their bounds join it (#1585) — a stored row's nobody changed among them —
-    // so its cells wear the warn wash.
+    // so its cells wear the warn wash; and where its conflicts stand among its
+    // cells from data, at the day shown (east-workspace#1915, B3).
     const draftOf = useMemo(() => {
         const byEntry = new Map<string, Map<string | undefined, DraftPresentation>>();
         const formWords = { ...words, m: fieldFormMessages };
@@ -408,6 +427,9 @@ export function useSheetSession(value: SheetRootValue, storageKey: string, host:
             let found = byChild.get(child);
             if (found === undefined) {
                 found = draftPresentation(session, draftType, childField, id, child, readiness, words);
+                const waiting = child === undefined && found.conflicts !== undefined ? session.conflicts.get(id) : undefined;
+                const conflictCells = waiting === undefined ? undefined : conflictPlacer?.cells(waiting, day, draftDaysOf(session, id));
+                if (conflictCells !== undefined) found = { ...found, conflictCells };
                 const held = breachesOf(id);
                 const line = child === undefined ? undefined : held?.lines.findIndex((key) => stringEqual(key, child));
                 const own = held?.breaches.filter((b) => b.line === line) ?? NO_BREACHES;
@@ -420,7 +442,7 @@ export function useSheetSession(value: SheetRootValue, storageKey: string, host:
             return found;
         };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- draftVersion tracks changes within the stable transaction session.
-    }, [session, draftType, childField, readiness, draftVersion, words, breachesOf]);
+    }, [session, draftType, childField, readiness, draftVersion, words, breachesOf, conflictPlacer, day]);
     // What a row's drafts changed against what the record holds (#1531), for a host's rows: derived once per session
     // change and per rows, so between changes a row keeps it by identity and its memo holds.
     const fieldChanges = useMemo(() => draftChanges(draftType), [draftType]);
@@ -456,6 +478,16 @@ export function useSheetSession(value: SheetRootValue, storageKey: string, host:
         };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- draftVersion tracks changes within the stable transaction session; the rows, what a change is read against.
     }, [session, draftVersion, sourceRows, layer, draftType, fieldChanges, fromData]);
+    // A row as the sheet would draw it now, from its version (east-workspace#1915): its wire row, with its cells from data
+    // and its marks read over its draft at the day. What an action taken by its id on a row the sheet no longer draws asks
+    // its lock of and writes over, so no cell read at another day is written as a change; `undefined` for a version that
+    // holds no row.
+    const drawnOf = useCallback((version: EntryVersion): SheetRowValue | undefined => {
+        const wire = version.wire;
+        if (wire === undefined) return undefined;
+        const cells = fromData.held(version);
+        return cells === undefined || Object.is(cells, wire.cells) ? wire : { ...wire, cells };
+    }, [fromData]);
     // Temporary writes within one reducer effect batch; the transaction session
     // publishes the completed gesture and owns the rendered layer thereafter.
     const layerRef = useRef(layer);
@@ -492,8 +524,8 @@ export function useSheetSession(value: SheetRootValue, storageKey: string, host:
     }, [rows, rowsOffset, sourceRows, sourcePositions, decodedRows, paging.failures, lensDrawn]);
     const named: SheetSessionValues = { readiness, rows, sourceRows, storedBreaches };
     return {
-        barClosedAt, canEdit, changesOf, childField, dispatchStore, draftOf, draftType, draftVersion, drafts,
-        editingState, exhausted, foldedOf, folds, geometry, gestureCount, keyHeld, landRef, landing, landingRoot,
+        barClosedAt, canEdit, changesOf, childField, conflictPlaceOf, day, dispatchStore, draftOf, draftType, draftVersion, drafts, draftsElsewhere,
+        drawnOf, editingState, exhausted, foldedOf, folds, geometry, gestureCount, keyHeld, landRef, landing, landingRoot,
         landingStyles, layer, layerRef, lens, lensDrawn, locked, mintAmong, mintLineId, optimiseTypes, optimiseWhole, optimised, pagesReady,
         pagesStandIn, paging, persist, persistedRef, recordGesture, restored, rowsOffset, rowsQuery, run, runLayout,
         session, setBarClosedAt, setLayer, keepOptimised, clearOptimised, standingIn, store, subRowsOpenOf, takenKeys, total, totalRevision, ui,

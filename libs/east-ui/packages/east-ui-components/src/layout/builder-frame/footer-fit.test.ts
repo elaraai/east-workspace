@@ -6,7 +6,8 @@
  * it: the legend whole and in place; the Sheet's hints ending at a whole hint;
  * the line's full text, else its short form, else its dot alone; and only
  * where even that leaves the legend no room, the legend cut to a whole item
- * and the line short.
+ * and the line short — or, where no cut makes room for that, the line's dot
+ * again, never a form found too wide.
  */
 
 import { describe, expect, test } from "vitest";
@@ -97,11 +98,29 @@ describe("the footer's fit (CL3)", () => {
         expect(fitFooter({ ...words, available: 634 })).toEqual({ kept: 5, form: "full" });
     });
 
-    test("hints cut to one keep giving way: then the short form, the dot, and last the short form again", () => {
+    test("hints cut to one keep giving way: then the short form, then the dot, which stays where nothing fits", () => {
         const hints = rail(200, { hints: true, units: [150, 150] });
         // One hint, the …, the short line: 150 + 12 + 70 + 28 = 260 > 200; the dot: 198 ≤ 200.
         expect(fitFooter(hints)).toEqual({ kept: 1, form: "dot" });
-        expect(fitFooter({ ...hints, available: 150 })).toEqual({ kept: 1, form: "short" });
+        // Not even the dot fits beside one hint (198 > 150): the line keeps its narrowest form, never the short one.
+        expect(fitFooter({ ...hints, available: 150 })).toEqual({ kept: 1, form: "dot" });
+    });
+
+    test("where no cut of the legend makes room for the short form, the line keeps its dot, the legend ending where the dot leaves it room", () => {
+        // Five 20px items beside a 300px count. The short form at the legend's fewest, one item and the …:
+        // 300 + 20 + 12 + 70 + 3·14 = 444 > 440. The dot keeps two: 300 + 2·20 + 14 + 12 + 8 + 3·14 = 416; three need 450.
+        const narrow = rail(440, { fixed: [300], units: [20, 20, 20, 20, 20] });
+        expect(fitFooter(narrow)).toEqual({ kept: 2, form: "dot" });
+        // Where a cut does make room for the short form, the cut legend and the short form are still the fit.
+        expect(fitFooter({ ...narrow, available: 444 })).toEqual({ kept: 1, form: "short" });
+    });
+
+    test("a rail whose own items leave the line no room keeps its dot, its narrowest form, never the short one already found too wide", () => {
+        // No legend; a count, a note and a spacer taking the slack, kept whole; a line of full 356 / short 182 / dot 88,
+        // as the Record's rail holds beside drafts at another day: the dot needs 276 + 180 + 0 + 88 + 3·14 = 586.
+        const counts = rail(586, { units: [], fixed: [276, 180, 0], fold: true, line: { full: 356, short: 182, dot: 88 } });
+        expect(fitFooter(counts)).toEqual({ kept: 0, form: "dot" });
+        expect(fitFooter({ ...counts, available: 576 })).toEqual({ kept: 0, form: "dot" });
     });
 
     test("fixed items are never cut: counts and notices stay whole beside the legend", () => {

@@ -30,7 +30,14 @@
  *
  * An item holding an open overlay (a popover or menu hanging from a trigger
  * inside it) keeps its form, and the row folds around it; so does an item an
- * author marks `held`. One marked `foldsLast` keeps its form only while
+ * author marks `held`. Held at a form its steps folded it to, it makes no room
+ * for the rest of the row: the steps below that step's rung which the row's
+ * width alone takes stay applied, so nothing beside it unfolds into the room
+ * its fold made and the row under an open menu is the row it opened from,
+ * while more room unfolds the rest around it as the width says
+ * (east-workspace#1915: the Record's More, its ticked rows' cases folded,
+ * moved under its own menu as Add and Delete unfolded beside it). One marked
+ * `foldsLast` keeps its form only while
  * anything else in the row can fold: the toolbar chooses as though it were
  * held, and where even that row does not fit, chooses again letting it fold
  * on — never back while it is so marked — so the row always fits (the key
@@ -74,7 +81,12 @@
  * applying together as a bundle's steps do (ruled 27 Oct 2026, "Into the View
  * menu") — so the history and Save stay in the row at a phone's width. The
  * rungs are listed apart from the ladder (`data-toolbar-floor`), so the
- * ladder still ends with the history's step.
+ * ladder still ends with the history's step. An item holding an open overlay
+ * on a rung of the floor — the menu of the items its rung took out of the
+ * row, a View listing the eye — holds the row on its floor: every step
+ * ranked below that rung stays applied, the whole ladder among them, at any
+ * width, so nothing beside it unfolds into the room the rung made and the row
+ * under an open menu is the row it opened from (east-workspace#1844).
  */
 
 import { createContext, Fragment, memo, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -82,8 +94,8 @@ import { flushSync } from "react-dom";
 import { Box } from "@chakra-ui/react";
 import { useSlotStyles } from "../theme/slot-styles.js";
 import {
-    FIT_TOLERANCE_PX, FLOOR_RANK, chooseFolds, estimateWidth, foldSequence, formsAt, onLadder, rowWidth as widthOfRow,
-    type FoldItem, type FoldRange,
+    FIT_TOLERANCE_PX, FLOOR_RANK, chooseFolds, estimateWidth, foldSequence, formsAt, heldRung, onLadder, rowWidth as widthOfRow,
+    stepsBelow, stepsTaken, type FoldItem, type FoldRange, type FoldStep,
 } from "./fold.js";
 
 export { FLOOR_RANK } from "./fold.js";
@@ -366,10 +378,11 @@ export const Toolbar = memo(function Toolbar({ items, gap }: ToolbarProps) {
         const applies = (bundle: string) => list.some((it) => chosen.has(it.key) && bundlesOf(it).some((b, i) => b === bundle && formOf(it) > i));
         /**
          * The forms each item is held to — each item that folds last kept to its form, or, `letGo`, to it and every form
-         * it may fold on to — and the bundles every held item holds.
+         * it may fold on to; each holding an open overlay or marked held, unless `direct` is false: the row as though
+         * nothing held it — and the bundles every held item holds.
          */
-        const heldWith = (letGo: boolean): Map<string, FoldRange> => {
-            const held = new Map(holds);
+        const heldWith = (letGo: boolean, direct = true): Map<string, FoldRange> => {
+            const held = new Map<string, FoldRange>(direct ? holds : []);
             for (const it of last) held.set(it.key, { least: formOf(it), most: letGo ? it.forms.length - 1 : formOf(it) });
             // A held item holds its bundles as they stand: each member keeps to the side of its step of one the bundle
             // stands on — past it where the bundle applies, so a member joining the row as it is held joins folded, never
@@ -419,23 +432,47 @@ export const Toolbar = memo(function Toolbar({ items, gap }: ToolbarProps) {
         const gapPx = px(computed.columnGap);
         /**
          * The fewest steps whose row fits, each item held to its range — on the ladder alone, or with the floor's rungs
-         * below it: the forms they give, and whether their row fits.
+         * below it, the first steps `keep` counts of its sequence applied whatever the width: the forms they give, and
+         * whether their row fits.
          */
-        const fold = (held: ReadonlyMap<string, FoldRange>, floor: boolean) => {
+        const fold = (held: ReadonlyMap<string, FoldRange>, floor: boolean, keep?: (sequence: readonly FoldStep[]) => number) => {
             const foldItems = list.map((it) => {
                 const item = foldItemOf(it, held.get(it.key));
                 return floor ? item : onLadder(item);
             });
             const sequence = foldSequence(foldItems);
-            const at = formsAt(foldItems, sequence, chooseFolds(foldItems, sequence, widthOf, available, gapPx));
+            const from = keep === undefined ? 0 : keep(sequence);
+            const at = formsAt(foldItems, sequence, chooseFolds(foldItems, sequence, widthOf, available, gapPx, from));
             return { forms: at, fits: widthOfRow(foldItems, at, widthOf, gapPx) <= available + FIT_TOLERANCE_PX };
         };
+        // The rung the row is held on, the last of them: that of an item holding its form — an overlay open from it, or
+        // marked held — past its first, a step of its ladder or a rung of its floor. A form an item that folds last keeps
+        // is no such hold.
+        let rung: number | undefined;
+        for (const it of list) {
+            const range = holds.get(it.key);
+            const on = range === undefined ? undefined : heldRung(foldItemOf(it, range));
+            if (on !== undefined && (rung === undefined || on > rung)) rung = on;
+        }
+        const at = rung;
+        const onFloor = at !== undefined && at >= FLOOR_RANK;
+        // What a row held on a rung keeps applied whatever its width, lest the rest unfold into the room the rung made
+        // and move the row under the menu that holds it: on its floor, every step ranked below the rung, the whole ladder
+        // among them; on its ladder, the steps below the rung that its width alone takes — chosen as though nothing held
+        // it — so more room still unfolds the rest around the held item, as the SnapGrid's do around its View chip.
+        let keep: ((sequence: readonly FoldStep[]) => number) | undefined;
+        if (at !== undefined && onFloor) keep = (sequence) => stepsBelow(sequence, at);
+        else if (at !== undefined) {
+            const alone = fold(heldWith(false, false), false).forms;
+            keep = (sequence) => stepsTaken(sequence, at, alone);
+        }
         // The items that fold last kept to their forms; where even every other step leaves the row too wide, let fold on.
         // The widths are lower bounds until measured, so a row they say is too wide is: none is let go before it must be.
-        // Where even the whole ladder leaves it too wide, the floor's rungs below it, the fewest that fit.
-        let choice = fold(heldWith(false), false);
-        if (!choice.fits && last.length > 0) choice = fold(heldWith(true), false);
-        if (!choice.fits) choice = fold(heldWith(last.length > 0), true);
+        // Where even the whole ladder leaves it too wide, the floor's rungs below it, the fewest that fit. A row held on a
+        // rung of its floor is chosen with its floor at once.
+        let choice = onFloor ? fold(heldWith(last.length > 0), true, keep) : fold(heldWith(false), false, keep);
+        if (!onFloor && !choice.fits && last.length > 0) choice = fold(heldWith(true), false, keep);
+        if (!onFloor && !choice.fits) choice = fold(heldWith(last.length > 0), true, keep);
         const forms = choice.forms;
         if (list.every((it, i) => formOf(it) === forms[i])) {
             passes.current = 0;

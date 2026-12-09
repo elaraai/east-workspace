@@ -56,10 +56,15 @@ const someoneElse = (c: HTMLElement, name: string) => within(c).getByRole("butto
 /** The crew as e3 holds them now. */
 const crew = () => h.read(ex.recordConflictCrew);
 
-/** A press on an element, the primary button, and what it leads to settled. */
+/**
+ * A press on an element, the primary button, let go where it was pressed — on a cell's value where the cell holds one,
+ * which a press there steps (east-workspace#1915) — and what it leads to settled.
+ */
 async function press(el: Element): Promise<void> {
-    fireEvent.mouseDown(el, { button: 0 });
-    fireEvent.click(el);
+    const at = el.querySelector("[data-step-value]") ?? el;
+    fireEvent.mouseDown(at, { button: 0 });
+    fireEvent.mouseUp(at, { button: 0 });
+    fireEvent.click(at);
     await settle();
 }
 

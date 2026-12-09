@@ -314,7 +314,7 @@ component, nothing in east-ui.
   `count`, when given, follows its name, the Calendar's and the Sheet
   builder's `ROWS 11` — `tab` / `onTabChange`, `icon`, `badge`, `detail`,
   `active`, `size` — 320px by default — `mode`, `collapsed` /
-  `defaultCollapsed` / `onCollapsedChange`, `persist`, `collapsible`), or
+  `defaultCollapsed` / `onCollapsedChange`, `persist`, `collapsible`, `whole`), or
   `{ element }`, placed as it is and pinned at its side (a SnapGrid's East
   `Dock` pane, which draws itself). A pane tab that lists cards is a
   `Library` (`EastChakraLibrary`, `toolbar` on for its search), whose
@@ -411,10 +411,125 @@ component, nothing in east-ui.
   overlaid otherwise, and always at 560px and narrower — the frame's own
   width, not the window's (`placePanes`, a pure function). An `auto` pane
   that starts to overlay closes, and opens again once it is pinned again,
-  unless it was opened or closed meanwhile. A pane that never collapses is
+  unless it was opened or closed meanwhile — or it is the one the viewer has
+  just stepped back from the whole body. A pane that never collapses is
   always pinned. A pane that persists (`persist`) keeps only the viewer's own
   collapse or opening: what the frame does for lack of room is never
   written, so a reload restores the viewer's choice at any width.
+  A pane given `whole` (`BuilderFrameDock.whole`) offers, while open — never
+  in a phone's frame — a control beside its collapse that takes it to the
+  frame's whole body (a hand test, 8 Dec 2026): it lies over main from the
+  other pane's edge to the frame's own edge, the other pane staying live
+  beside it — open, on its rail, or floating — and main inert under it. Main
+  keeps no room while it does: the pane stays in the flow, and the other pins
+  wherever the pane keeps its own width beside it, and floats over it
+  otherwise (`place.ts`' `placePanes`, `PaneWeight.whole`) — so the Columns
+  pane opened beside a whole inspector in a frame too narrow for both beside
+  main sits pinned at the inspector's edge rather than closing it (a showcase
+  spec, 8 Dec 2026). Its collapse, a press on its row's own room, or Esc steps
+  it back (Esc closes a floating other pane first). Stepped back to a width
+  the frame cannot pin it at, it floats there open — the viewer asked for it
+  at its width — as the pane open last, rather than closing as an `auto` pane
+  that starts to overlay for lack of room does.
+  What main holds hears whether such a pane covers it (`FrameMainCovered`,
+  `layout/builder-frame/main-covered.ts`, `./internal`), so a part of main that
+  reads its own width to decide what it shows keeps to what it read while it
+  was seen: the Record's held columns never wait for a wider frame in a main
+  squeezed under the cover, which nobody sees.
+  What the pane holds steps it back through
+  `DockWhole` (`layout/dock/whole-context.ts`, one object for the pane's
+  life, its `restore()` doing nothing at the pane's width) before it sends
+  the viewer to main — Details' Edit in sheet. `DockPane` takes `whole` and
+  `onWholeChange`; its widen control is `data-dock-widen`, labelled
+  `Expand <name> to full width`, and its collapse reads
+  `Restore <name> width` while whole. While a pane's geometry moves
+  (collapse, expand, whole and back, a placement change), its open body is
+  laid out not at all — `data-dock-settling`, `content-visibility: hidden`,
+  no height — under the cold load's bars (`DockPane`'s `settling`
+  placeholder, `data-pane-settle`), until the motion has played and a frame
+  is drawn; jsdom has no animations and draws no placeholder. A pane that
+  moves again meanwhile waits on where it went, never on where it stood: a
+  wait it outran is let go, so a pane the frame floats open for an instant
+  and closes as the frame narrows, opened again from its rail, shows its
+  bodies (`settle.dom.test.tsx`, which gives jsdom an animation API and a
+  frame clock). Main's content
+  is held at the wider of its widths while a pinned pane's width moves
+  (`data-holding`, `--frame-main-hold`), laid out once. (A hand test, 8 Dec
+  2026: on a full page a pane's opening and closing lagged.)
+- **A head's band that pins** (`PinnedBand`, `./internal`; the designer's
+  Details steps card, 8 Dec 2026). The top line of what a pane's body shows
+  — an inspector's eyebrow, its marks and its controls — pins at the body's
+  top as a compact bar while its own place has scrolled wholly out, its title
+  after its lead, and stands in its place again as soon as any of it is in
+  view. It is one element, pinned or not, so its controls keep the keyboard,
+  and it keeps its place in the flow, so nothing moves under it. Whether it is
+  pinned is read where its place ends, against what scrolls it: as it is
+  drawn — so a band drawn over a body scrolled past it already pins before it
+  paints — then by an `IntersectionObserver` rooted there, which speaks once
+  as the place's end mark leaves the body: out of the body, the mark left by
+  its top or by its bottom, and which half of the body it left by is all that
+  is asked, never half a pixel allowed (a bug fixed 8 Dec 2026: a head ending
+  on a half pixel, 100.5px tall, its body scrolled to the next whole pixel,
+  101, was read as not out, and no later scroll said so again, so its bar
+  never pinned; `pinned-band.dom.test.tsx`' half-pixel case, and in a browser
+  the showcase's `inspector-pinned-bar.spec.ts`, which scrolls each body to
+  the first whole pixel past its head). A pane's body that
+  holds one keeps what comes into view clear of it (the `dock` recipe's
+  scroll padding, the band's 37px cover) and draws what it holds in a
+  stacking context of its own; while pinned, the band's own controls are
+  spared that padding, so a Tab onto one scrolls nothing. It pins within the
+  box that holds it, so an inspector's root that holds one grows with what it
+  holds. Its title, and a lead that may run long, are `WordsLine`s
+  (`./internal`): one line that ends at its last whole word and `…`, the
+  words whole in the page and the cut drawn as a clip, measured as the page
+  lays it out (`useMeasureAgain`). Its words — its lead, and its title while
+  pinned — sit in one box (the recipe's `words` slot, `data-pinned-words`)
+  that shares the room its marks and its controls leave: a grid of a column
+  each, no wider than its words (`grid-auto-columns: minmax(0, auto)`), the
+  room dealt evenly and a column that needs less than its share leaving the
+  rest to the other. So both show whole where both fit, and where they do
+  not, the one that needs more than its even share is cut at a whole word.
+  The lead was held to half the bar before, which cut a long lead beside a
+  short title with room to spare (a hand test, 8 Dec 2026: the Sheet's
+  `line 1 of WO-2201 · Kitchen, oak` beside `WO-2201`); the showcase's
+  `inspector-pinned-bar.spec.ts` reads it laid out, all whole where they fit
+  and one within its even share never cut. The Sheet's and the Record's
+  Details draw their head on it; any pane's content can
+  (`pinned-band.dom.test.tsx`, and in a browser the showcase's
+  `record-inspector-whole.spec.ts`). The title under the band is the
+  inspector's shared part `headTitle` (`inspector.ts`), named apart from a
+  builder's own `title`: the Roster and the Calendar draw
+  their inspectors with the Plan's inspector's styles spread over their own
+  builder's recipe (`{ ...builder, ...planInspector }`), where theirs is a
+  line's label, and a shared `title` took its place in the Roster's proposal
+  heading, its group and shift lines and its target lines.
+  `theme/inspector-slots.test.ts` holds the slots the Plan's inspector's
+  recipe shares by name with `rosterBuilder` and `calendar` to the ones their
+  inspectors draw with on purpose.
+- **A head's bar that pins** (`PinnedBar`, beside `PinnedBand` in
+  `layout/pinned-band/`, `./internal`; 8 Dec 2026). The same compact bar for
+  a head that keeps its own look — a schedule builder's, a Flowchart's or a
+  Schematic's — drawn right after the head, taking no room: a mark of no
+  height where the head ends, then an anchor of no height. While the head has
+  scrolled wholly out of its scroll body the anchor stands at the body's top
+  (sticky) and the bar is drawn over it across the body, over what scrolls
+  under it: the head's eyebrow (`lead`, optional) and its title, each one line
+  cut at a whole word (`WordsLine`), its words sharing the bar as a band's
+  do — a copy a screen reader passes over (`aria-hidden`), the head itself
+  still in the page. As soon as any of the head is in view it is gone.
+  Whether it is pinned is read by the band's rule, where the head ends. In a
+  phone's drawer (`FrameDrawer`) it draws nothing, as a band's head there is
+  drawn with none.
+  It carries `data-pinned-band` as a band does, so the pane's body keeps its
+  scroll padding and its stacking context, and the inspector's root that holds
+  it as a direct child grows with what it holds (`inspector.ts`' root,
+  `&:has(> [data-pinned-band])`): a head's bar is drawn as a direct child of
+  its view's root, never inside a wrapper. Its styles are the `pinnedBand`
+  recipe's (`words`, `end`, `anchor`, `bar`, `lead`, `title`). Every
+  e3-ui-components builder's inspector head but the Sheet's and the Record's,
+  which pin the band, draws one (its CLAUDE.md › Frame, editing and narrow
+  content), and in a browser the showcase's `inspector-pinned-bar.spec.ts`
+  reads it on one example of each builder.
 - **The scrim** covers main while an overlay pane is open for lack of room —
   an `auto` pane overlaying, or any overlay pane at 560px and narrower — in
   the theme's `overlay.backdrop`; main takes no pointer, and a tap on the
@@ -586,6 +701,13 @@ component, nothing in east-ui.
   folds what is left around the held one (the Schematic's tools fold to their
   chip beside the box Find's query holds, its View held off, #1404); a bundle
   a member is so kept from crossing is held in turn, so none is split. An
+  item held at a form its steps folded it to — a menu open from its chip —
+  makes no room for the rest of the row: the steps below that step's rung
+  which the row's width alone takes stay applied, so nothing beside it
+  unfolds into the room its fold made and the row under the open menu is the
+  row it opened from; more room unfolds the rest around it, but on a rung of
+  the row's floor, which holds every step below it (east-workspace#1844,
+  #1915). An
   item that joins the row while its bundle is held
   takes the bundle as it stands, folded where the bundle applies, so a
   control appearing beside a held chip never pushes the row past its end (the
@@ -1143,6 +1265,13 @@ field. A text, a choice or a printed value longer than its box ends in an
 ellipsis, its control titled with the whole (#1250). The showcase's
 `inspector-form.spec.ts` measures it in the Sheet's, the Plan's, the
 Flowchart's and the Schematic's inspectors.
+In a pane taken to the frame's whole body (`[data-pane-whole]`,
+`theme/pane-whole.ts`' `IN_WHOLE_PANE` and `WHOLE_PANE_GRID`; a hand test,
+8 Dec 2026), the form lies on a grid of as many columns as its width holds,
+each at least 280px wide and 32px apart: a plain field a cell, a group a
+band across the grid under a rule with its fields on the same columns, a
+line field's label over its choices, a block (a case's fields) a band of
+its own. The showcase's `record-inspector-whole.spec.ts` measures it.
 
 The field a host names (`focus`: an issue gone to, a new row's title) takes
 the keyboard and comes into view whole by the least scroll that shows it —

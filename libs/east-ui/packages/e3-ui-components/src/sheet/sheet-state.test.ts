@@ -8,14 +8,15 @@
  * which needs one as it loads (#1179).
  *
  * The state machine's transition table (Sheet Spec §6.1, §5 rows 13–14):
- * the esc ladder, the commit directions, retained invalid draft input, the printable seed, whole-row deletion.
+ * the esc ladder, the commit directions, retained invalid draft input, the printable seed, whole-row deletion, and a
+ * fill — a paste over a range, the fill handle's drag, ⌘D (east-workspace#1915).
  */
 
 import { describe, test, expect } from "vitest";
 import { variant } from "@elaraai/east";
 import { editUnchanged, initialSheetState, sheetStoreReducer, initialSheetStore, type SheetMachineCtx, type SheetUiState, type SheetEvent, type SheetEffect } from "./sheet-state.js";
 import type { SheetCellValue } from "./values.js";
-import type { SheetNotice } from "./sheet-types.js";
+import { fillRows, fillTargets, type SheetNotice } from "./sheet-types.js";
 import { noticeText, SHEET_WORDS, sheetWords } from "./words.js";
 import { sheetMessages } from "./messages.js";
 import { cell, ctxOf, ekey, key, run } from "./sheet-state.test-utils.js";
@@ -1122,12 +1123,19 @@ describe("a grid a host draws", () => {
         expect(run(pressed.state, [{ t: "cell.down", r: 0, c: 2, shift: true }], ctx).state.selEnd).toEqual({ r: 0, c: 2 });
     });
 
-    test("a cell that steps in place: a press, Space or ⏎ takes its next state, ⇧ the one before, ⌫ a cycle's first, a member's key sets it — never an editor", () => {
+    /** A press on a cell's value — what steps a cell that steps in place — ⇧ held, where asked. */
+    const onValue = (r: number, c: number, shift = false): SheetEvent => ({ t: "cell.down", r, c, shift, value: true });
+    /** A press's release on the cell it pressed. */
+    const released: SheetEvent = { t: "cell.up", inside: true };
+
+    test("a cell that steps in place: a press on its value released on its cell, Space or ⏎ takes its next state, ⇧ the one before, ⌫ a cycle's first, a member's key sets it — never an editor (east-workspace#1915)", () => {
         const ctx = hostCtxOf();
-        const pressed = run(unplaced(), [{ t: "cell.down", r: 1, c: 1, shift: false }], ctx);
-        expect(pressed.state.sel).toEqual({ r: 1, c: 1 });
+        // The press places the ring and holds its step; its release on the cell takes it.
+        const down = run(unplaced(), [onValue(1, 1)], ctx);
+        expect([down.state.sel, writesOf(down)]).toEqual([{ r: 1, c: 1 }, []]);
+        const pressed = run(down.state, [released], ctx);
         expect(writesOf(pressed)).toEqual([stepTo(1, 1, "B")]);
-        expect(writesOf(run(pressed.state, [{ t: "cell.down", r: 1, c: 1, shift: true }], ctx))).toEqual([stepTo(1, 1, "C")]);
+        expect(writesOf(run(pressed.state, [onValue(1, 1, true), released], ctx))).toEqual([stepTo(1, 1, "C")]);
         const at = pressed.state;
         expect(writesOf(run(at, [key(" ")], ctx))).toEqual([stepTo(1, 1, "B")]);
         expect(writesOf(run(at, [key("Enter")], ctx))).toEqual([stepTo(1, 1, "B")]);
@@ -1138,15 +1146,40 @@ describe("a grid a host draws", () => {
         expect(run(at, [key("z")], ctx).effects).toEqual([]);
         for (const e of [key("F2"), key("x"), { t: "cell.dbl", r: 1, c: 1 } as SheetEvent]) expect(run(at, [e], ctx).state.edit).toBeNull();
         // A toggle flips; a cell no gesture may change takes none of it.
-        expect(writesOf(run(at, [{ t: "cell.down", r: 0, c: 3, shift: false }], ctx))).toEqual([stepTo(0, 3, true)]);
+        expect(writesOf(run(at, [onValue(0, 3), released], ctx))).toEqual([stepTo(0, 3, true)]);
         const readOnly = hostCtxOf({ editableAt: () => false });
         expect(writesOf(run(at, [key(" ")], readOnly))).toEqual([]);
-        expect(writesOf(run(at, [{ t: "cell.down", r: 0, c: 1, shift: false }], readOnly))).toEqual([]);
-        // A press that commits an open editor, then steps the cell it lands on, is two undo steps.
+        expect(writesOf(run(at, [onValue(0, 1), released], readOnly))).toEqual([]);
+        // A press that commits an open editor, then steps the cell it lands on, is two undo steps: the commit the press's,
+        // the step its release's — each event's effects one gesture.
         const editing = run(at, [{ t: "cell.down", r: 0, c: 2, shift: false }, key("x")], ctx).state;
-        expect(run(editing, [{ t: "cell.down", r: 0, c: 1, shift: false }], ctx).effects.filter((e) => e.t === "write" || e.t === "gesture.end")).toEqual([
-            { t: "write", r: 0, c: 2, cell: cell("String", "x"), text: "x", follow: true }, { t: "gesture.end" }, stepTo(0, 1, "B"),
-        ]);
+        const committed = run(editing, [onValue(0, 1)], ctx);
+        expect(writesOf(committed)).toEqual([{ t: "write", r: 0, c: 2, cell: cell("String", "x"), text: "x", follow: true }]);
+        expect(writesOf(run(committed.state, [released], ctx))).toEqual([stepTo(0, 1, "B")]);
+    });
+
+    test("a press beside a value places the ring and steps nothing; one on it dragged into another cell, or released elsewhere, steps nothing, and neither does one a lock comes over before its release; ⇧ beside it stretches the range; a quick run of presses on it steps at each (east-workspace#1915)", () => {
+        const ctx = hostCtxOf();
+        const beside = run(unplaced(), [{ t: "cell.down", r: 1, c: 1, shift: false }, released], ctx);
+        expect([beside.state.sel, beside.state.selEnd, beside.state.press, writesOf(beside)]).toEqual([{ r: 1, c: 1 }, null, null, []]);
+        // Dragged into another cell: the range stretches to it, and nothing steps.
+        const dragged = run(unplaced(), [onValue(0, 1), { t: "cell.enter", r: 1, c: 1, dragging: true }, released], ctx);
+        expect([dragged.state.sel, dragged.state.selEnd, writesOf(dragged)]).toEqual([{ r: 0, c: 1 }, { r: 1, c: 1 }, []]);
+        // Released elsewhere: nothing.
+        expect(writesOf(run(unplaced(), [onValue(0, 1), { t: "cell.up", inside: false }], ctx))).toEqual([]);
+        // A lock come over the cell between the press and its release: the ring placed, no step.
+        const held = run(unplaced(), [onValue(0, 1)], ctx).state;
+        expect(writesOf(run(held, [released], hostCtxOf({ editableAt: () => false })))).toEqual([]);
+        // ⇧ beside the value, a ring placed: the range stretches to it, as to any cell.
+        const placed = run(unplaced(), [{ t: "cell.down", r: 0, c: 2, shift: false }, released], ctx).state;
+        const stretched = run(placed, [{ t: "cell.down", r: 1, c: 1, shift: true }], ctx);
+        expect([stretched.state.sel, stretched.state.selEnd, writesOf(stretched)]).toEqual([{ r: 0, c: 2 }, { r: 1, c: 1 }, []]);
+        // A quick run of presses on the value — a double press's second among them — steps at each.
+        const quick = run(unplaced(), [
+            { t: "cell.down", r: 1, c: 1, shift: false, click: true, value: true }, released,
+            { t: "cell.down", r: 1, c: 1, shift: false, click: false, value: true }, released,
+        ], ctx);
+        expect(writesOf(quick)).toEqual([stepTo(1, 1, "B"), stepTo(1, 1, "B")]);
     });
 
     test("a cycle over no members steps nowhere and is no text: no press, double press, key or ⌫ opens an editor or writes, and ⇧ stretches the range to it", () => {
@@ -1209,5 +1242,205 @@ describe("a grid a host draws", () => {
         const set = run(opened, [{ t: "select.set", r: 1, c: 2 }], hostCtxOf());
         expect(set.state).toMatchObject({ sel: { r: 1, c: 2 }, ringless: false });
         expect(set.effects).toEqual([{ t: "scroll.to", r: 1 }]);
+    });
+});
+
+// ── A fill (east-workspace#1915) ───────────────────────────────────────────
+
+describe("a fill (east-workspace#1915)", () => {
+    const cmdD = key("d", { meta: true });
+    /** The ring at `sel`, the range's far corner at `end`. */
+    const ranged = (sel: { r: number; c: number }, end: { r: number; c: number }): SheetUiState => ({ ...initialSheetState(sel), selEnd: end });
+    /** A host that names its rows, as a Record names them by their titles. */
+    const named = ctxOf({ rowRefAt: (r) => ({ line: false, number: r + 1, name: `Press ${r + 1}` }) });
+
+    test("a paste goes over the selection as it stands: the ring's cell, and the range it found — the cell's own where there is none", () => {
+        const at = ranged({ r: 1, c: 0 }, { r: 2, c: 1 });
+        const pasted = run(at, [{ t: "clipboard.paste", text: "x" }]);
+        expect(pasted.effects).toEqual([{ t: "paste", r: 1, c: 0, text: "x", range: { r0: 1, r1: 2, c0: 0, c1: 1 } }]);
+        // The range stays, the ring on its anchor: what was filled stays shown.
+        expect(pasted.state).toMatchObject({ sel: { r: 1, c: 0 }, selEnd: { r: 2, c: 1 } });
+        // An anchor at the range's far corner: the same rectangle.
+        expect(run(ranged({ r: 2, c: 1 }, { r: 1, c: 0 }), [{ t: "clipboard.paste", text: "x" }]).effects)
+            .toEqual([{ t: "paste", r: 2, c: 1, text: "x", range: { r0: 1, r1: 2, c0: 0, c1: 1 } }]);
+        expect(run(initialSheetState({ r: 3, c: 2 }), [{ t: "clipboard.paste", text: "x" }]).effects)
+            .toEqual([{ t: "paste", r: 3, c: 2, text: "x", range: { r0: 3, r1: 3, c0: 2, c1: 2 } }]);
+    });
+
+    test("⌘D copies the range's first row into each row under it, that row named as the messages name it; the range stays, the ring on its anchor", () => {
+        const at = ranged({ r: 0, c: 0 }, { r: 2, c: 1 });
+        const filled = run(at, [cmdD]);
+        expect(filled.effects).toEqual([{ t: "fill.rows", s0: 0, s1: 0, t0: 1, t1: 2, c0: 0, c1: 1, up: false, from: { line: false, number: 1 } }]);
+        expect(filled.state).toMatchObject({ sel: { r: 0, c: 0 }, selEnd: { r: 2, c: 1 }, msg: null });
+        // With caps lock on; and from an anchor at the range's foot, still from its first row.
+        expect(run(at, [key("D", { meta: true })]).effects).toEqual(filled.effects);
+        const foot = run(ranged({ r: 2, c: 1 }, { r: 0, c: 0 }), [cmdD]);
+        expect(foot.effects).toEqual(filled.effects);
+        expect(foot.state).toMatchObject({ sel: { r: 2, c: 1 }, selEnd: { r: 0, c: 0 } });
+        // A host that names its rows: the row by its name.
+        expect(run(at, [cmdD], named).effects).toEqual([{ t: "fill.rows", s0: 0, s1: 0, t0: 1, t1: 2, c0: 0, c1: 1, up: false, from: { line: false, number: 1, name: "Press 1" } }]);
+        // ⇧⌘D and ⌥⌘D are other keys.
+        expect(run(at, [key("d", { meta: true, shift: true })]).effects).toEqual([]);
+        expect(run(at, [key("d", { meta: true, alt: true })]).effects).toEqual([]);
+    });
+
+    test("⌘D drops a pending suggestion, as a paste does", () => {
+        const ctx = suggestCtxOf();
+        const armed = run(initialSheetState({ r: 1, c: 0 }), [{ t: "suggest.ready", anchorId: "b", sugg: suggOn("b", { start: START }) }, key("Tab")], ctx).state;
+        const filled = run({ ...armed, selEnd: { r: 2, c: 1 } }, [cmdD], ctx);
+        expect(filled.effects).toEqual([{ t: "fill.rows", s0: 1, s1: 1, t0: 2, t1: 2, c0: 1, c1: 1, up: false, from: { line: false, number: 2 } }]);
+        expect(filled.state).toMatchObject({ sugg: null, armed: null });
+    });
+
+    test("⌘D on one row — a range one row tall, or a cell — copies the row above into it; on the first row, with none above it, it changes nothing and says nothing, so the key is the browser's", () => {
+        const wide = ranged({ r: 1, c: 0 }, { r: 1, c: 2 });
+        const t = run(wide, [cmdD]);
+        expect(t.effects).toEqual([{ t: "fill.rows", s0: 0, s1: 0, t0: 1, t1: 1, c0: 0, c1: 2, up: false, from: { line: false, number: 1 } }]);
+        expect(t.state).toMatchObject({ sel: wide.sel, selEnd: wide.selEnd, msg: null });
+        expect(run(initialSheetState({ r: 1, c: 1 }), [cmdD], named).effects)
+            .toEqual([{ t: "fill.rows", s0: 0, s1: 0, t0: 1, t1: 1, c0: 1, c1: 1, up: false, from: { line: false, number: 1, name: "Press 1" } }]);
+        for (const first of [initialSheetState({ r: 0, c: 1 }), ranged({ r: 0, c: 0 }, { r: 0, c: 1 })]) {
+            expect(run(first, [cmdD])).toEqual({ state: first, effects: [] });
+        }
+    });
+
+    test("⌘D with nothing to fill changes nothing and says nothing, so the key is the browser's: no ring placed, a sheet that takes no edits, a range of bands alone", () => {
+        const opened = unplaced();
+        expect(run(opened, [cmdD], hostCtxOf())).toEqual({ state: opened, effects: [] });
+        const at = ranged({ r: 0, c: 0 }, { r: 2, c: 1 });
+        const readOnly = run(at, [cmdD], ctxOf({ writable: false }));
+        expect(readOnly.state).toBe(at);
+        expect(readOnly.effects).toEqual([]);
+        // A grouped sheet's bands alone: folded p2's at 4, and p1's at 0.
+        for (const bands of [ranged({ r: 4, c: 0 }, { r: 4, c: 2 }), initialSheetState({ r: 0, c: 2 })]) {
+            const t = run(bands, [cmdD], groupedCtxOf());
+            expect(t.state).toBe(bands);
+            expect(t.effects).toEqual([]);
+        }
+    });
+
+    test("on a grouped sheet a band is neither copied nor filled: the range's first row that is no band is copied, into the rows under it; a row with none under it takes the nearest above it that is no band", () => {
+        const ctx = groupedCtxOf();
+        // From p1's band at 0 to its blank line at 3: its first line, at 1, is copied.
+        expect(run(ranged({ r: 0, c: 2 }, { r: 3, c: 2 }), [cmdD], ctx).effects)
+            .toEqual([{ t: "fill.rows", s0: 1, s1: 1, t0: 2, t1: 3, c0: 2, c1: 2, up: false, from: { line: false, number: 2 } }]);
+        // Down over p2's band at 4: the fill's rows run to it, and its writes pass it by.
+        expect(run(ranged({ r: 1, c: 2 }, { r: 4, c: 2 }), [cmdD], ctx).effects)
+            .toEqual([{ t: "fill.rows", s0: 1, s1: 1, t0: 2, t1: 4, c0: 2, c1: 2, up: false, from: { line: false, number: 2 } }]);
+        // The blank line at 3 with p2's band under it: the line above it, at 2, is copied into it.
+        expect(run(ranged({ r: 3, c: 0 }, { r: 4, c: 0 }), [cmdD], ctx).effects)
+            .toEqual([{ t: "fill.rows", s0: 2, s1: 2, t0: 3, t1: 4, c0: 0, c1: 0, up: false, from: { line: false, number: 3 } }]);
+        // p1's first line, only its band above it: nothing to copy.
+        const first = initialSheetState({ r: 1, c: 2 });
+        expect(run(first, [cmdD], ctx)).toEqual({ state: first, effects: [] });
+    });
+
+    // ── The fill handle's drag ──
+    const start: SheetEvent = { t: "fill.start" };
+    /** The pointer entering a cell, as the drag passes over it. */
+    const over = (r: number, c = 0): SheetEvent => ({ t: "cell.enter", r, c, dragging: false });
+    const letGo: SheetEvent = { t: "fill.end", commit: true };
+    const letGoOf: SheetEvent = { t: "fill.end", commit: false };
+
+    test("the handle's press begins a drag from the selection, over its last row; each cell the pointer enters says its row, the hover held; let go under the selection, the rows dragged over take its rows, the selection to grow over them", () => {
+        const at = { ...ranged({ r: 0, c: 0 }, { r: 1, c: 1 }), hover: { r: 1, c: 1 } };
+        const pressed = run(at, [start]);
+        expect(pressed.state).toMatchObject({ fill: { r: 1 }, sel: at.sel, selEnd: at.selEnd });
+        expect(pressed.effects).toEqual([]);
+        const dragged = run(pressed.state, [over(2, 2), over(3, 2)]);
+        expect(dragged.state).toMatchObject({ fill: { r: 3 }, hover: { r: 1, c: 1 } });
+        expect(fillTargets(dragged.state)).toEqual({ t0: 2, t1: 3, up: false });
+        const filled = run(dragged.state, [letGo]);
+        expect(filled.effects).toEqual([{
+            t: "fill.rows", s0: 0, s1: 1, t0: 2, t1: 3, c0: 0, c1: 1, up: false,
+            from: { line: false, number: 1 }, to: { line: false, number: 2 },
+            grow: { sel: { r: 0, c: 0 }, selEnd: { r: 3, c: 1 } },
+        }]);
+        // The selection grows once the fill has written (the effect's `grow`): until then it holds still.
+        expect(filled.state).toMatchObject({ fill: null, sel: at.sel, selEnd: at.selEnd });
+    });
+
+    test("dragged above the selection, the rows over it take its rows, its last into the row above it; the selection's anchor goes to its edge away from them", () => {
+        const filled = run(ranged({ r: 2, c: 1 }, { r: 3, c: 1 }), [start, over(1), over(0), letGo]);
+        expect(filled.effects).toEqual([{
+            t: "fill.rows", s0: 2, s1: 3, t0: 0, t1: 1, c0: 1, c1: 1, up: true,
+            from: { line: false, number: 3 }, to: { line: false, number: 4 },
+            grow: { sel: { r: 3, c: 1 }, selEnd: { r: 0, c: 1 } },
+        }]);
+    });
+
+    test("what a fill copies where: the source's rows repeated outward in their order, either way; a band neither copied nor filled", () => {
+        expect([...fillRows(0, 1, 2, 6, false, () => false)]).toEqual([[2, 0], [3, 1], [4, 0], [5, 1], [6, 0]]);
+        expect([...fillRows(4, 5, 0, 3, true, () => false)]).toEqual([[3, 5], [2, 4], [1, 5], [0, 4]]);
+        const band = (r: number) => r === 1 || r === 4;
+        expect([...fillRows(0, 2, 3, 6, false, band)]).toEqual([[3, 0], [5, 2], [6, 0]]);
+        expect(fillRows(1, 1, 2, 3, false, band).size).toBe(0);
+    });
+
+    test("let go over the selection, or let go of — Esc, a lost pointer — the drag fills nothing; while it is dragged no other key acts, and Esc's first rung is the drag", () => {
+        const at = initialSheetState({ r: 1, c: 0 });
+        // Down, and back onto the cell it began from.
+        const back = run(at, [start, over(3), over(1), letGo]);
+        expect(back.effects).toEqual([]);
+        expect(back.state).toMatchObject({ fill: null, sel: at.sel, selEnd: null });
+        const dragging = run(at, [start, over(3)]).state;
+        for (const k of [key("ArrowDown"), key("x"), key("Enter"), key("Delete"), cmdD]) {
+            expect(run(dragging, [k])).toEqual({ state: dragging, effects: [] });
+        }
+        for (const end of [[key("Escape"), letGo], [letGoOf]]) {
+            const t = run(dragging, end);
+            expect(t.effects).toEqual([]);
+            expect(t.state.fill).toBeNull();
+        }
+        // A range under the drag stays through its Esc.
+        expect(run(ranged({ r: 0, c: 0 }, { r: 1, c: 0 }), [start, over(3), key("Escape")]).state).toMatchObject({ fill: null, selEnd: { r: 1, c: 0 } });
+    });
+
+    test("a press of a cell or a row's number, a double press, or the selection moved by the host lets the drag go, filling nothing; rows moving under it move it with them", () => {
+        const dragging = run(initialSheetState({ r: 1, c: 0 }), [start, over(3)]).state;
+        const lets: SheetEvent[] = [
+            { t: "cell.down", r: 0, c: 1, shift: false },
+            // A press on the ring's own cell, which moves nothing.
+            { t: "cell.down", r: 1, c: 0, shift: false },
+            { t: "cell.dbl", r: 0, c: 0 },
+            { t: "row.pick", r: 2, shift: false },
+            { t: "select.set", r: 0, c: 0 },
+        ];
+        for (const e of lets) {
+            const t = run(dragging, [e, letGo]);
+            expect(t.state.fill).toBeNull();
+            expect(t.effects.some((fx) => fx.t === "fill.rows")).toBe(false);
+        }
+        // Two rows landed above: the drag goes on over the row it was over, the selection with its row.
+        const six = ctxOf({ rowCount: 6 });
+        const moved = run(dragging, [{ t: "rows.changed", moved: (r) => r + 2 }], six);
+        expect(moved.state).toMatchObject({ fill: { r: 5 }, sel: { r: 3, c: 0 } });
+        expect(run(moved.state, [letGo], six).effects[0]).toMatchObject({ t: "fill.rows", s0: 3, s1: 3, t0: 4, t1: 5 });
+    });
+
+    test("no drag where the handle is not drawn — a sheet that takes no edits, no ring placed, an editor open — and the handle's press is no click on its row", () => {
+        const at = initialSheetState({ r: 1, c: 0 });
+        expect(run(at, [start], ctxOf({ writable: false })).state).toBe(at);
+        const opened = unplaced();
+        expect(run(opened, [start], hostCtxOf()).state).toBe(opened);
+        const editing = run(at, [key("x")]).state;
+        expect(run(editing, [start]).state).toBe(editing);
+        // A press in hand on the cell is let go of as the handle is pressed (east-workspace#1727).
+        const clicked = run(at, [{ t: "cell.down", r: 1, c: 0, shift: false, click: true }, start, { t: "cell.up", inside: true }]);
+        expect(clicked.effects.some((fx) => fx.t === "emit.rowClick")).toBe(false);
+        expect(clicked.state.fill).toEqual({ r: 1 });
+    });
+
+    test("on a grouped sheet a drag neither copies nor fills a band, and a source of bands alone fills nothing", () => {
+        const ctx = groupedCtxOf();
+        // p1's band at 0 and its first line, dragged over its second line and its blank one.
+        expect(run(ranged({ r: 0, c: 2 }, { r: 1, c: 2 }), [start, over(3), letGo], ctx).effects).toEqual([{
+            t: "fill.rows", s0: 0, s1: 1, t0: 2, t1: 3, c0: 2, c1: 2, up: false,
+            from: { line: false, number: 2 }, grow: { sel: { r: 0, c: 2 }, selEnd: { r: 3, c: 2 } },
+        }]);
+        // Folded p2's band alone, dragged up over p1's lines.
+        const bands = run(initialSheetState({ r: 4, c: 0 }), [start, over(2), letGo], ctx);
+        expect(bands.effects).toEqual([]);
+        expect(bands.state.fill).toBeNull();
     });
 });

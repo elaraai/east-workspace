@@ -16,9 +16,13 @@
  *   one folding row, in §7.1's order: the slice's narrowing, the scope badge,
  *   the key search, the grain, the slice's range, the resolution and the
  *   diagnostics; at the row's end the summary, the overlaps chip and the
- *   history item, which leaves its error to the banners. A Plan with none
- *   of them has no toolbar. ⌘Z undoes and ⇧⌘Z or ⌘Y redoes from anywhere in
- *   the frame, never while typing;
+ *   history item, which leaves its error to the banners. The app's own
+ *   items (`toolbarItems`, east-workspace#1844) stand among them — a start
+ *   item leading the row, which has no title, an end item before the Elara
+ *   eye and the history — drawn and folded by the builders' shared part
+ *   (`../../shared/toolbar-items.tsx`). A Plan with none of them has no
+ *   toolbar. ⌘Z undoes and ⇧⌘Z or ⌘Y redoes from anywhere in the frame, never
+ *   while typing;
  * - **the history** (#1194) — one history across `data`'s editing session
  *   and each event kind's, a session per kind over its record: the history
  *   item's Undo and Redo step through the gestures in the order they were
@@ -114,6 +118,7 @@ import type { PlanEventRows } from "../root/events.js";
 import { ROWS_SOURCE, PLAN_ROW_SOURCES, planEventParts, planFollowedSources, planNouns, planPart, planSlices, planWindowParts, type PlanEventPart } from "../root/sources.js";
 import { planEventHiddenSources } from "../find.js";
 import { HideSources, type HiddenPicks, type HiddenSource } from "../../shared/schedule/hidden-pick.js";
+import { useAppToolbar, type AppToolbarValue } from "../../shared/toolbar-items.js";
 import { usePlanToolbarItems } from "../shell/Toolbar.js";
 import { PlanFooter, type PlanSaveNotice } from "../shell/Footer.js";
 import { usePlanCountWithin } from "../shell/within.js";
@@ -186,6 +191,11 @@ const libraryEqual = equalFor(PlanPayloadType.fields.library);
 const landingsEqual = equalFor(PlanPayloadType.fields.landings);
 /** Whether two optimiser bindings are one: the function's name, and the records it lists and reads. */
 const optimiseEqual = equalFor(FuncBindingType);
+
+/** No item of the app's own in the toolbar. */
+const NO_APP_ITEMS: AppToolbarValue = [];
+/** Whether two lists of the app's items are one: their data, and what each does by its IR and what it captures (#809). */
+const appItemsEquivalent = equivalentFor(PlanPayloadType.fields.toolbarItems);
 
 /** No event kind has an event on the canvas. */
 const NO_PATCH_KINDS: ReadonlySet<string> = new Set();
@@ -289,17 +299,19 @@ export interface EastChakraPlanProps {
     canConnect?: PlanCanConnect | undefined;
     /** Hidden picks for the Plan's slice-backed event sources (`HideSources`, #1904). */
     eventPicks?: HiddenPicks | undefined;
+    /** The app's own items in the toolbar (east-workspace#1844) — the payload carries them; none, the Plan's own alone. */
+    toolbarItems?: AppToolbarValue | undefined;
 }
 
 /**
  * Renders the Plan in its frame — see the module docs.
  *
- * @param props - The root, its storage key, the event kinds and where they land, the series they land on, the library's tabs, whether it has its inspector, the event kinds' drop veto, what each source the frame follows shows, whether its Autosave begins on, and whether its toolbar holds Search Records
+ * @param props - The root, its storage key, the event kinds and where they land, the series they land on, the library's tabs, whether it has its inspector, the event kinds' drop veto, what each source the frame follows shows, whether its Autosave begins on, whether its toolbar holds Search Records, and the app's own items in it
  * @returns The Plan, in its frame
  */
 export const EastChakraPlan = memo(function EastChakraPlan({
     value, storageKey, events, kinds, landings: givenLandings, library: given, inspector, followed = NONE_FOLLOWED, optimise, autosave, searchRecords,
-    linkKinds, canConnect, eventPicks,
+    linkKinds, canConnect, eventPicks, toolbarItems,
 }: EastChakraPlanProps) {
     const library = useDataStable(given ?? NO_LIBRARY, libraryEqual);
     const id = getSomeorUndefined(value.id);
@@ -327,7 +339,8 @@ export const EastChakraPlan = memo(function EastChakraPlan({
     });
     return <>{canvas.provide(
         <PlanFrame canvas={canvas} root={value} kinds={kinds ?? NO_KINDS} landings={landings} library={library}
-            inspector={inspector === true} hidden={hidden} onHidden={onHidden} followed={followed} linkKinds={linkKinds ?? NO_LINK_KINDS} />,
+            inspector={inspector === true} hidden={hidden} onHidden={onHidden} followed={followed} linkKinds={linkKinds ?? NO_LINK_KINDS}
+            toolbarItems={toolbarItems ?? NO_APP_ITEMS} />,
     )}</>;
 }, (prev, next) => planRootEqual(prev.value, next.value) && prev.storageKey === next.storageKey
     && (prev.followed ?? NONE_FOLLOWED) === (next.followed ?? NONE_FOLLOWED)
@@ -341,6 +354,7 @@ export const EastChakraPlan = memo(function EastChakraPlan({
     && (prev.landings === next.landings || landingsEqual(prev.landings ?? NO_LANDINGS, next.landings ?? NO_LANDINGS))
     && (prev.linkKinds === next.linkKinds || linkKindsEquivalent(prev.linkKinds ?? NO_LINK_KINDS, next.linkKinds ?? NO_LINK_KINDS))
     && (prev.canConnect === next.canConnect || canConnectEquivalent(optionOf(prev.canConnect), optionOf(next.canConnect)))
+    && (prev.toolbarItems === next.toolbarItems || appItemsEquivalent(prev.toolbarItems ?? NO_APP_ITEMS, next.toolbarItems ?? NO_APP_ITEMS))
     && (prev.library === next.library || libraryEqual(prev.library ?? NO_LIBRARY, next.library ?? NO_LIBRARY)));
 
 /** Props of {@link PlanFrame}. */
@@ -365,6 +379,8 @@ interface PlanFrameProps {
     followed: FollowedSources;
     /** The link kinds (#1541, U10): a selected link of one is removed by Delete, as a selected event is. */
     linkKinds: PlanLinkKinds;
+    /** The app's own items in the toolbar (east-workspace#1844); none, the Plan's own alone. */
+    toolbarItems: AppToolbarValue;
 }
 
 /**
@@ -414,7 +430,7 @@ function useKeptPick(pick: PlanPickValue | undefined, listed: boolean): PlanPick
 }
 
 /** The frame, its regions holding the canvas and its chrome — inside the canvas's contexts. */
-function PlanFrame({ canvas, root, kinds, landings, library, inspector, hidden, onHidden, followed, linkKinds }: PlanFrameProps) {
+function PlanFrame({ canvas, root, kinds, landings, library, inspector, hidden, onHidden, followed, linkKinds, toolbarItems }: PlanFrameProps) {
     planFrameRenderProbe?.();
     const { chrome, main, bound, vars } = canvas;
     const recipe = useSlotRecipe({ key: "plan" });
@@ -443,6 +459,9 @@ function PlanFrame({ canvas, root, kinds, landings, library, inspector, hidden, 
     // The overlaps (#1198): the toolbar's chip, the warn rings, the inspector's banner.
     const overlaps = counts?.overlaps;
     const items = usePlanToolbarItems(chrome, overlaps);
+    // The app's own items in their places (east-workspace#1844): a start item leads the row, which has no title, and an
+    // end item stands before the eye and the history. The Plan's own items themselves while the app gives none.
+    const withApp = useAppToolbar(items, toolbarItems, keys.frame);
     const overlapKeys = useOverlapKeys(overlaps);
     // What is selected, and the selected events, read by a component of their own (#1344).
     const selection = usePlanInspectorSelection(inspector);
@@ -487,8 +506,9 @@ function PlanFrame({ canvas, root, kinds, landings, library, inspector, hidden, 
             }
         }
     }, [controller, onAction, selectedEvents, eventEditing, selectEvents, writable, linkKinds]);
-    // A Plan with no control to show — no slice, no search, no group to fold, no overlaps, no editing — draws no toolbar.
-    const toolbar = items.some((item) => item !== undefined && item !== false) ? items : undefined;
+    // A Plan with no control to show — no slice, no search, no group to fold, no overlaps, no editing, no item of the
+    // app's — draws no toolbar; nor does one with no window, whose frame holds main alone.
+    const toolbar = chrome !== undefined && withApp.some((item) => item !== undefined && item !== null && item !== false) ? withApp : undefined;
     // Each session's banners, in the history's order: `data`'s, then each event kind's, named — then each source the
     // frame follows whose narrowing could not be read, with Retry, and a window that could not be written (#1344).
     const bannerNodes: ReactNode[] = [];
@@ -664,7 +684,8 @@ function PlanPayloadFrame({ value, storageKey }: EastChakraPlanPayloadProps) {
                         <EastChakraPlan value={value.plan} storageKey={storageKey} events={events} kinds={value.events}
                             landings={value.landings} library={value.library} inspector={value.inspector}
                             followed={followed} eventPicks={eventPicks} optimise={getSomeorUndefined(value.optimise)}
-                            autosave={value.settings.autosave} searchRecords={value.settings.searchRecords} linkKinds={value.linkKinds} canConnect={getSomeorUndefined(value.canConnect)} />
+                            autosave={value.settings.autosave} searchRecords={value.settings.searchRecords} linkKinds={value.linkKinds} canConnect={getSomeorUndefined(value.canConnect)}
+                            toolbarItems={value.toolbarItems} />
                     )}
                 </HideSources>
             )}

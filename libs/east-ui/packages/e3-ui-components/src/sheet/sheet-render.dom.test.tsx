@@ -7,13 +7,16 @@
  * A gesture re-renders only the rows it touches (#858): moving the ring, the
  * hover and typing in the editor render the rows they leave and enter, and no
  * other — not the lines of the groups beside them, not a line with sub rows,
- * not a draft row, not a row in a standing range, not the row being edited.
+ * not a draft row, not a row in a standing range, not the row being edited,
+ * and not the row under the ring's, which draws the foot of the fill handle's
+ * square (east-workspace#1915) as the ring moves. The foot falls on whatever
+ * stands directly under the ring's row: a row, or a line's first sub row.
  * Renders are counted with the rows' own probe, so which rows rendered is
  * asserted deterministically. The Plan's #815.
  */
 
 import { describe, test, expect, afterEach, beforeEach } from "vitest";
-import { render, cleanup, fireEvent, act } from "@testing-library/react";
+import { render, cleanup, fireEvent, act, waitFor } from "@testing-library/react";
 import { ChakraProvider } from "@chakra-ui/react";
 import { ArrayType, East, StringType, StructType } from "@elaraai/east";
 import { Sheet, SheetPayloadType } from "@elaraai/e3-ui/internal";
@@ -105,19 +108,30 @@ function mount(value: SheetValue) {
         rendered.length = 0;
         return out;
     };
-    return { ...ui, card, row, cell, input, flush, took };
+    /**
+     * What draws each foot of the fill handle's square — the part of it that reaches past the ring's row onto what stands
+     * under it: a row by its index, any other item of the body by its slot.
+     */
+    const feet = () => [...ui.container.querySelectorAll('[data-slot="fillHandle"][data-spill]')].map((foot) => {
+        const item = foot.closest('[data-slot="row"], [data-slot="subRow"], [data-slot="band"]');
+        return item?.getAttribute("data-slot") === "row" ? Number(item.getAttribute("data-row")) : item?.getAttribute("data-slot") ?? "nowhere";
+    });
+    return { ...ui, card, row, cell, input, flush, took, feet };
 }
 
 describe("a gesture re-renders only the rows it touches (#858)", () => {
-    test("moving the ring renders the row it leaves and the row it enters — a move within a row, that row", () => {
+    test("moving the ring renders the row it leaves and the row it enters — a move within a row, that row — and never the row under it, whose foot of the square moves with it", () => {
         const ui = mount(buildJobs(12));
         fireEvent.mouseDown(ui.cell(2, "task"), { button: 0 });
+        expect(ui.feet()).toEqual([3]);
         ui.took();
         fireEvent.keyDown(ui.card, { key: "ArrowDown" });
         expect(ui.cell(3, "task").hasAttribute("data-selected")).toBe(true);
+        expect(ui.feet()).toEqual([4]);
         expect(ui.took()).toEqual([2, 3]);
         fireEvent.keyDown(ui.card, { key: "ArrowRight" });
         expect(ui.cell(3, "code").hasAttribute("data-selected")).toBe(true);
+        expect(ui.feet()).toEqual([4]);
         expect(ui.took()).toEqual([3]);
     });
 
@@ -190,5 +204,26 @@ describe("a gesture re-renders only the rows it touches (#858)", () => {
         const band2 = ui.container.querySelector('[data-slot="row"][data-band-row][data-row-id="P2"]') as HTMLElement;
         fireEvent.mouseEnter(band2.querySelector('[data-key="$title"]')!);
         expect(ui.took()).toEqual([]);
+    });
+
+    test("the square's foot falls on what stands directly under the ring's row: the next line, its sub rows closed — and with them open, its first sub row, never the line after them", async () => {
+        const ui = mount(buildPlans(3));
+        const [cut1, fit1] = [...ui.container.querySelectorAll(`[data-slot="row"][data-group-id="P1"]`)] as HTMLElement[];
+        const press = () => {
+            fireEvent.mouseDown(cut1!.querySelector('[data-key="task"]')!, { button: 0 });
+            fireEvent.mouseUp(window);
+        };
+        press();
+        expect(cut1!.querySelector('[data-slot="fillHandle"]:not([data-spill])'), "the square on the ring's corner").not.toBeNull();
+        expect(ui.feet()).toEqual([Number(fit1!.getAttribute("data-row"))]);
+        // Its operations open under it: the first stands under the line, and draws the foot — the square whole over it.
+        fireEvent.mouseDown(cut1!.querySelector('[data-slot="subRowChevron"]')!, { button: 0 });
+        fireEvent.mouseUp(window);
+        await waitFor(() => expect(ui.container.querySelectorAll('[data-slot="subRow"]')).toHaveLength(2));
+        press();
+        expect(cut1!.querySelector('[data-slot="fillHandle"]:not([data-spill])'), "the square on the ring's corner").not.toBeNull();
+        expect(ui.feet()).toEqual(["subRow"]);
+        const [first] = [...ui.container.querySelectorAll('[data-slot="subRow"]')];
+        expect(first!.querySelector('[data-slot="fillHandle"][data-spill]'), "the foot on the line's first sub row").not.toBeNull();
     });
 });

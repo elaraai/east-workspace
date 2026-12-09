@@ -11,6 +11,7 @@ describeEast("Trace", (test) => {
     Assert.examples(test, {
         traceBasic: ex.traceBasic,
         traceDomain: ex.traceDomain,
+        traceNoValue: ex.traceNoValue,
         traceWithChipRail: ex.traceWithChipRail,
         traceVariants: ex.traceVariants,
     });
@@ -94,6 +95,17 @@ describeEast("Trace", (test) => {
         $(Assert.equal(domain.max, 40.0));
         const own = $.let(Trace.Root([{ name: "A", values: [1.0] }]));
         $(Assert.equal(own.unwrap().unwrap("Trace").domain.hasTag("none"), true));
+    });
+
+    test("keeps a value that is no finite number in its place: a step with no reading is the renderer's to draw empty (east-workspace#1915)", $ => {
+        const trace = $.let(Trace.Root([{ name: "A", values: [12.0, NaN, 18.0, Infinity] }], { now: 2n }));
+        const values = $.let(trace.unwrap().unwrap("Trace").tracks.get(0n).values);
+
+        $(Assert.equal(values.size(), 4n));
+        $(Assert.equal(values.get(0n), 12.0));
+        $(Assert.equal(values.get(1n), NaN));
+        $(Assert.equal(values.get(2n), 18.0));
+        $(Assert.equal(values.get(3n), Infinity));
     });
 
     // =========================================================================

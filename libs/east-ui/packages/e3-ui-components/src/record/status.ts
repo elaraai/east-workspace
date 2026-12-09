@@ -16,14 +16,25 @@
  *   an Apply once its batch is read back, as the history bar stops saying it
  *   reads it, and a Duplicate, which the Sheet's notice says nothing of (IN7) —
  *   until a gesture or a notice comes after it;
- * - **else how many rows are ticked**, of the rows shown.
+ * - **else how many rows are ticked**, of the rows shown — and, where the
+ *   Record has an action column, how many of them can't act, or that every
+ *   one of them may and no case is offered to them all (east-workspace#1915,
+ *   B5-6, B5-8);
+ * - **else the range of cells that stands** (east-workspace#1915, B1-8): its
+ *   rows by its columns, and — while the grid holds columns at an end — the
+ *   columns of it that have scrolled under them, by header while they are three
+ *   or fewer, by their count past that ({@link rangeText}).
  *
  * What an Apply sends and a Discard drops is tallied before the step is taken
  * ({@link tallyDrafts}): after it the session holds none of it.
  *
- * Of the three, the line says whichever spoke last and still has words
+ * Of the four, the line says whichever spoke last and still has words
  * ({@link useRecordStatusLine}): a notice the Sheet has cleared has none, nor a
- * step a gesture has come after, nor the ticks once none is ticked. Where the
+ * step a gesture has come after, nor the ticks once none is ticked, nor a range
+ * once the ring is back on one cell. A range speaks as it is drawn out, as it
+ * changes and as a column of it goes under the held ones or comes out — but a
+ * gesture that moves the range and has words of its own, as a paste that lands
+ * its block does, is heard over the range it left. Where the
  * words are a notice's that a gesture was refused, the line says them in the
  * danger tone (east-workspace#1709): a change that did not happen is never read
  * as one that did.
@@ -35,6 +46,7 @@ import { useState, useSyncExternalStore } from "react";
 import { StringType, equalFor } from "@elaraai/east";
 import type { EditIssue, HistoryAction } from "@elaraai/east-ui-components";
 import { DRAFT_ISSUE_TEXT, baselineOf, changeCount } from "@elaraai/east-ui-components/internal";
+import type { SheetRangeFacts } from "../sheet/parts.js";
 import type { SheetNotice } from "../sheet/sheet-types.js";
 import type { SheetTransactions } from "../sheet/transactions.js";
 import { noticeText, type SheetWords } from "../sheet/words.js";
@@ -218,6 +230,36 @@ export function recordNoticeText(notice: SheetNotice, words: SheetWords, noun: R
     }
 }
 
+/**
+ * The status line's words for a range of cells that stands (B1-8): its rows by its columns, and the columns of it under
+ * the held ones — by header while they are three or fewer, by their count past that.
+ *
+ * @param range - The range: its rows, its columns and those of them under the held columns
+ * @param words - The Sheet's words: the counts in the viewer's language
+ * @param header - A column's header, by its key
+ * @returns The words
+ */
+export function rangeText(range: SheetRangeFacts, words: SheetWords, header: (key: string) => string): string {
+    const rows = words.number(range.rows);
+    const cols = words.number(range.columns.length);
+    if (range.under.length === 0) return m.rangeSelected({ rows, cols });
+    return m.rangeUnder({ rows, cols, columns: range.under.map(header), count: words.number(range.under.length) });
+}
+
+/**
+ * Whether two readings of the range say the same: the grid makes its reading again as its columns are, the range as it was.
+ *
+ * @param a - One reading
+ * @param b - Another
+ * @returns Whether they hold the same rows, columns and columns under the held ones
+ */
+function sameRange(a: SheetRangeFacts | undefined, b: SheetRangeFacts | undefined): boolean {
+    if (a === b) return true;
+    if (a === undefined || b === undefined) return false;
+    const same = (x: readonly string[], y: readonly string[]): boolean => x.length === y.length && x.every((key, i) => key === y[i]);
+    return a.rows === b.rows && same(a.columns, b.columns) && same(a.under, b.under);
+}
+
 /** When each of the status line's voices last spoke — a count of every time any did — and what it said then. */
 interface StatusOrder {
     /** How many times a voice has spoken. */
@@ -228,6 +270,36 @@ interface StatusOrder {
     step: { seq: number; at: number; gestures: number };
     /** The ticks as last seen, and when they last moved. */
     ticks: { version: number; at: number };
+    /** The range as last seen, and when it last moved: `-1` for none. */
+    range: { of: SheetRangeFacts | undefined; at: number };
+}
+
+/** What the cases on the ticked rows come to (east-workspace#1915, B5-6, B5-8), as the status line says it. */
+export interface RecordTicksOffer {
+    /** How many ticked rows can't act. */
+    readonly cant: number;
+    /** How many cases every ticked row is offered. */
+    readonly common: number;
+}
+
+/**
+ * The status line's words while rows are ticked: how many, of the rows shown — and, where the Record has an action
+ * column, how many of them can't act, else that no case is offered to every one (B5-6, B5-8).
+ *
+ * @param ticked - How many rows are ticked
+ * @param of - How many rows are shown
+ * @param offer - What the cases on them come to; `undefined` where the Record has no action column
+ * @param words - The Sheet's words: the counts in the viewer's language
+ * @param noun - The Record's word for its rows
+ * @returns The words; `undefined` while none is ticked
+ */
+export function ticksText(ticked: number, of: number, offer: RecordTicksOffer | undefined, words: SheetWords, noun: RecordNoun): string | undefined {
+    if (ticked === 0) return undefined;
+    const count = words.number(ticked);
+    const total = words.number(of);
+    if (offer !== undefined && offer.cant > 0) return m.selectedCant({ count, of: total, cant: words.number(offer.cant) });
+    if (offer !== undefined && offer.common === 0) return m.selectedNothing({ count, of: total, noun: noun.singular });
+    return m.selected({ count, of: total });
 }
 
 /** What {@link useRecordStatusLine} reads. */
@@ -244,12 +316,18 @@ export interface RecordStatusInput {
     ticked: number;
     /** How many rows are shown. */
     of: number;
+    /** What the cases on the ticked rows come to (B5-6, B5-8); `undefined` where the Record has no action column. */
+    offer: RecordTicksOffer | undefined;
     /** Every issue holding Apply: what the words of an issue gone to count. */
     issues: readonly EditIssue[];
     /** The Sheet's words. */
     words: SheetWords;
     /** The Record's word for its rows. */
     noun: RecordNoun;
+    /** The range of cells that stands (B1-8); `undefined` with none, and with the ring's cell alone. */
+    range: SheetRangeFacts | undefined;
+    /** A column's header, by its key: what a range's columns under the held ones are named by. */
+    header: (key: string) => string;
 }
 
 /** What the status line says: its words — empty while no voice has any — and whether they say a gesture was refused. */
@@ -262,21 +340,24 @@ export interface RecordStatusLine {
 const SILENT: RecordStatusLine = { text: "", refused: false };
 
 /**
- * The status line's words (FR5): the notice, the step or the ticks — whichever
- * spoke last and still has words — see the module docs.
+ * The status line's words (FR5): the notice, the step, the ticks or the range —
+ * whichever spoke last and still has words — see the module docs.
  *
  * @param input - The voices, and what their words are made of
  * @returns The words, and whether they say a gesture was refused
  */
 export function useRecordStatusLine(input: RecordStatusInput): RecordStatusLine {
-    const { status, notice, gestures, ticks, ticked, of, issues, words, noun } = input;
+    const { status, notice, gestures, ticks, ticked, of, offer, issues, words, noun, range, header } = input;
     const said = useSyncExternalStore(status.subscribe, status.said);
     const version = useSyncExternalStore(ticks.subscribe, ticks.version);
     const [order, setOrder] = useState<StatusOrder>(() => ({
-        n: 0, notice: { of: notice, at: -1 }, step: { seq: said?.seq ?? 0, at: -1, gestures }, ticks: { version, at: -1 },
+        n: 0, notice: { of: notice, at: -1 }, step: { seq: said?.seq ?? 0, at: -1, gestures }, ticks: { version, at: -1 }, range: { of: range, at: -1 },
     }));
     // Each voice that has spoken since the last render, counted as it is read — state the render adjusts, never a ref it writes.
     let next = order;
+    // The range is read first: a gesture that moves it and has words of its own — a paste lands its block and says what
+    // it skipped — is heard over the range it left.
+    if (!sameRange(next.range.of, range)) next = { ...next, n: next.n + 1, range: { of: range, at: range === undefined ? -1 : next.n + 1 } };
     if (!Object.is(next.notice.of, notice)) next = { ...next, n: next.n + 1, notice: { of: notice, at: notice === null ? -1 : next.n + 1 } };
     if (said !== undefined && said.seq !== next.step.seq) next = { ...next, n: next.n + 1, step: { seq: said.seq, at: next.n + 1, gestures } };
     if (version !== next.ticks.version) next = { ...next, n: next.n + 1, ticks: { version, at: next.n + 1 } };
@@ -284,7 +365,8 @@ export function useRecordStatusLine(input: RecordStatusInput): RecordStatusLine 
     const voices: readonly { at: number; text: string | undefined; refused: boolean }[] = [
         { at: next.notice.at, text: notice === null ? undefined : recordNoticeText(notice, words, noun, issues), refused: noticeRefuses(notice) },
         { at: next.step.at, text: said === undefined || gestures !== next.step.gestures ? undefined : stepText(said.step, words, noun), refused: false },
-        { at: next.ticks.at, text: ticked === 0 ? undefined : m.selected({ count: words.number(ticked), of: words.number(of) }), refused: false },
+        { at: next.ticks.at, text: ticksText(ticked, of, offer, words, noun), refused: false },
+        { at: next.range.at, text: range === undefined ? undefined : rangeText(range, words, header), refused: false },
     ];
     let spoken: { at: number; line: RecordStatusLine } | undefined;
     for (const voice of voices) {

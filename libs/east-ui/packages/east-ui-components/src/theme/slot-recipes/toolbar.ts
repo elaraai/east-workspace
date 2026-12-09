@@ -23,15 +23,20 @@
  *   - Gap: `md` 10px (the Plan's band), `lg` 12px, `none` with no padding
  *     either — a phone's row, whose items carry their own (`Mobile Builder
  *     Frame Spec.md` FR2).
+ *   - Action: what a button of the app's own wears over the theme's outline
+ *     button in a builder's row (east-workspace#1844) — the dress a builder's
+ *     own acting buttons wear (`toolbar-row.ts`' `TOOLBAR_ACTION`), so nothing
+ *     marks it as the app's.
  *
  * @packageDocumentation
  */
 
 import { defineSlotRecipe } from "@chakra-ui/react";
+import { TOOLBAR_ACTION } from "../toolbar-row.js";
 
 export const toolbarSlotRecipe = defineSlotRecipe({
     className: "elara-toolbar",
-    slots: ["root", "item"],
+    slots: ["root", "item", "action"],
     base: {
         root: {
             display: "flex",
@@ -58,6 +63,7 @@ export const toolbarSlotRecipe = defineSlotRecipe({
             /* Weighed whole: its content on one line, however much of it the row has let show (`weigh`). */
             "&[data-toolbar-weighing] > *": { width: "max-content", flexWrap: "nowrap" },
         },
+        action: TOOLBAR_ACTION,
     },
     variants: {
         gap: {

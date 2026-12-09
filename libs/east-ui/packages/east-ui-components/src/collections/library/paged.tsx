@@ -49,6 +49,7 @@ import { Toolbar } from "../../toolbar/index.js";
 import { SEARCH_DELAY_MS } from "../../slice/record/index.js";
 import { VirtualRows } from "../virtual-rows.js";
 import { planWindows } from "../paged-window-store.js";
+import { PaneFoot, PaneFootHidden } from "../shared/pane-foot.js";
 import {
     LibraryCard, LibraryEmptyState, LibraryGalleryCard, LibrarySearchBox, librarySearchItem, useLibrarySearchShortcut,
     type LibraryCardExtras, type LibraryEmpty, type LibraryItemValue, type LibraryNarrowing, type LibrarySearchSize,
@@ -459,12 +460,9 @@ function PagedRows<T>({ identity, source, id, item, onOpen, onEnter, gallery, ac
                     }} />
             )}
             {hidden > 0 && (
-                <Box css={styles.footer} data-library-search-hidden="">
-                    <Box as="span" css={styles.hiddenNote}>
-                        {words.number(hidden)} hidden by filter ·{" "}
-                        <Box as="button" css={styles.showAll} onClick={onShowAll}>Show all</Box>
-                    </Box>
-                </Box>
+                <PaneFoot data-library-search-hidden="">
+                    <PaneFootHidden note={`${words.number(hidden)} hidden by filter`} action="Show all" onAction={onShowAll} />
+                </PaneFoot>
             )}
         </>
     );

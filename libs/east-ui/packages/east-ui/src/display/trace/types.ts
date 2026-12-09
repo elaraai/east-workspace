@@ -57,7 +57,7 @@ export type TraceFutureLiteral = "ghost" | "hatch" | "fade";
  * value-encoded steps.
  *
  * @property name - Short stub label shown to the left of the row
- * @property values - One scalar per step; the heat fill normalises across this track's own min/max, or across the Trace's `domain` where it has one
+ * @property values - One scalar per step; the heat fill normalises across this track's own min/max, or across the Trace's `domain` where it has one. A value that is no finite number — `NaN`, an infinity: a reading not taken — draws an empty step in its place (east-workspace#1915), and counts for nothing in the track's min/max
  */
 export const TraceTrackType = StructType({
     name: StringType,
@@ -111,12 +111,16 @@ export type TraceType = typeof TraceType;
  * TypeScript shape for one track at the factory boundary.
  *
  * @property name - Short stub label shown to the left of the row
- * @property values - One scalar per step; the heat fill normalises across this track's own min/max
+ * @property values - One scalar per step; the heat fill normalises across this track's own min/max. A value that is no finite number — `NaN`, an infinity — draws an empty step in its place
  */
 export interface TraceTrack {
     /** Short stub label shown to the left of the row. */
     name: SubtypeExprOrValue<StringType>;
-    /** One scalar per step; the heat fill normalises across this track's own min/max. */
+    /**
+     * One scalar per step; the heat fill normalises across this track's own min/max. A value that is no finite number —
+     * `NaN`, an infinity: a reading not taken — draws an empty step in its place, with no figure and no fill, and
+     * counts for nothing in the min/max.
+     */
     values: SubtypeExprOrValue<ArrayType<FloatType>>;
 }
 

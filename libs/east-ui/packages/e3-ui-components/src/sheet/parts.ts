@@ -6,23 +6,28 @@
 /**
  * What the Sheet's parts place and are handed (SB4): the parts the root builds from one shared state — the toolbar, the
  * grid, the footer, the loading facts, the history, the inspector's reads and gestures — and what a frame hands them: the
- * viewer's hidden columns, the drops, a host's grid and its rows, header, empty state and strip.
+ * viewer's hidden and folded columns, the drops, a host's grid and its rows, header, empty state and strip, the look of
+ * its selection and the coming value of a cell the fill handle's drag would write.
  *
  * @packageDocumentation
  */
 
 import type { ComponentType, MouseEvent, ReactNode, RefObject } from "react";
 import type { SystemStyleObject } from "@chakra-ui/react";
+import type { SortedSet } from "@elaraai/east";
 import type { EditIssue, HistoryAction, LandingAttributes, ToolbarItem } from "@elaraai/east-ui-components";
-import type { PlaceholderKind, SlotStyles } from "@elaraai/east-ui-components/internal";
-import type { SheetColumnIndex, SheetColumnMeta, SheetRegisterIndex } from "./model.js";
-import type { SheetCellRefusalWord } from "./messages.js";
+import type { PlaceholderKind, SliceRailExtra, SlotStyles } from "@elaraai/east-ui-components/internal";
+import type { SheetColumnIndex, SheetColumnMeta, SheetFold, SheetRegisterIndex } from "./model.js";
+import type { SheetOutOfSight } from "./places.js";
+import type { SheetHeld, SheetHeldLayout, SheetHolds } from "./held.js";
+import type { SheetActionCantWord, SheetCellRefusalWord } from "./messages.js";
 import type { LinkEditCtx, SheetNotice } from "./sheet-types.js";
 import type { RefusedTurn } from "./refusal.js";
 import type { EntryVersion, SheetTransactions } from "./transactions.js";
 import type { SheetDropHost } from "./drop.js";
 import type { LinkCellContext } from "./cells/Cell.js";
 import type { SheetActionHost } from "./actions/host.js";
+import type { ActionCase } from "./actions/model.js";
 import type { StripAction, StripModel } from "./Strip.js";
 import type { SheetFooterProps } from "./Footer.js";
 import type { DraftPresentation } from "./draft-state.js";
@@ -30,6 +35,7 @@ import type { SheetToolbarParts } from "./Toolbar.js";
 import type { SheetCellValue, SheetRowValue, SheetSubRowValue } from "./values.js";
 import type { SheetForms } from "./bounds.js";
 import type { SheetOptimiseBound } from "./optimise.js";
+import type { SelectionLook } from "./SelectionLayer.js";
 
 export type Styles = Record<string, Record<string, unknown>>;
 
@@ -156,6 +162,129 @@ export interface SheetEntries {
      * (east-workspace#1738's review).
      */
     renumbered: ReadonlyMap<string, string>;
+    /**
+     * The drafts that stand at days the sheet is not showing (east-workspace#1844): changes made at another day that
+     * its cells at the day shown do not show — how many rows hold them, the days, and the earliest. `undefined` while
+     * none stands, and where the host notes no days ({@link SheetHost.draftDays}).
+     */
+    draftsElsewhere: SheetDraftsElsewhere | undefined;
+    /**
+     * The conflicts still to choose and the issues that fall only in columns the grid leaves out ({@link SheetHost.hidden},
+     * east-workspace#1844 A6-13), and each such column's count: what a host that hides columns flags. Nothing while every
+     * column is drawn. A column folded away behind a stand-in the grid draws ({@link SheetHost.folds}) is in sight there:
+     * its stand-in's cell wears what it holds (A7-5).
+     */
+    outOfSight: SheetOutOfSight;
+    /**
+     * The holds a host asks ({@link SheetHost.held}, east-workspace#1915) as the grid has them at its width: the columns
+     * held at each end, and those waiting for a wider frame. One object while they hold; none in force and none waiting
+     * with no host's holds, on a grid that fits its frame, and on a phone's.
+     */
+    holds: SheetHolds;
+    /**
+     * The range that stands, where it is of more than one cell (east-workspace#1915, B1-8): how many rows it runs over,
+     * its columns by key, in the order drawn, and those of them the scroll has put wholly under the held columns.
+     * `undefined` with no range, and with the ring's cell alone.
+     */
+    range: SheetRangeFacts | undefined;
+    /**
+     * An action taken on rows a host names by their ids (east-workspace#1915, B5) — the Record's, on the rows it ticks —
+     * through the sheet's first action column. `undefined` on a sheet with no action column, and on a grouped sheet, whose
+     * rows are its groups.
+     */
+    actions: SheetEntryActions | undefined;
+    /**
+     * The case whose overlay — its form, or its reasons' menu — hangs open now from the control a host opened it from
+     * through {@link actions}, by its name (east-workspace#1915, B5): the host keeps that control in its place while it
+     * does, and says it is expanded. `undefined` while none does.
+     */
+    actionHeld: string | undefined;
+    /**
+     * The rows from one row to another as the grid draws them, both ends included, in the order from the first to the
+     * second — a flat sheet's rows, a grouped sheet's groups (east-workspace#1915, B5-11): what a host's run of ticks
+     * takes. `undefined` where either is not drawn, or where rows not read — or whose read failed — stand between them,
+     * which rows those are not being known.
+     */
+    between: (from: string, to: string) => readonly string[] | undefined;
+    /**
+     * Puts the ring on a row the grid draws, by its id — a flat sheet's row, a grouped sheet's group's band — at the
+     * ring's column, as a press on the row puts it there: a range let go, an open editor committed, nothing scrolled — the
+     * row is where the host's gesture is — and the keyboard where it is. Nothing for a row the grid does not draw. What a
+     * host's own gesture on a row asks — a Record's box pressed, ticking its row (a hand test, ruled 8 Dec 2026): the ring,
+     * the row's look and the inspector then name one row. Stable.
+     */
+    ring: (id: string) => void;
+}
+
+/**
+ * An action taken on rows a host names by their ids ({@link SheetEntries.actions}, east-workspace#1915, B5): what every
+ * one of them is offered, and which may not act and why; and a case taken on them all as one step of the history — its
+ * form or its reasons asked once, for every row. A row the sheet no longer draws — scrolled out of the rows read, or out
+ * of a narrowing's — acts as the host holds it ({@link SheetEntries.hold}): from its version then, or from its draft
+ * where a gesture has drafted it since. Every route refuses alike: a row that may not take the case takes nothing, and
+ * neither do the others. Stable: the same object while the column holds.
+ */
+export interface SheetEntryActions {
+    /** The action column the cases are taken through: its key, and its header as the grid draws it. */
+    column: { key: string; header: string };
+    /**
+     * What the rows are offered now, by their ids: the cases each row that may act is offered, in the column's order —
+     * every one of them, or, where any row may not act, those the rows that may are all offered, which the host draws
+     * off — and each row that may not act, with why. A row the sheet does not draw is read as the host holds it.
+     */
+    offer: (ids: readonly string[], held?: ReadonlyMap<string, SheetEntryHold>) => SheetEntryOffer;
+    /**
+     * Takes a case with its value on every row, as one step: whether it was taken. Where a row may not take it now —
+     * one that stopped while the case's form was open — nothing is taken, and the footer says which and why. `name`
+     * names the rows in the notice the step leaves — `4 presses`, as the host counts them; absent, a lone row is named
+     * as a refusal names it ({@link SheetEntryOffer.cant}), and several rows in the sheet's words.
+     */
+    take: (ids: readonly string[], held: ReadonlyMap<string, SheetEntryHold> | undefined, c: ActionCase, value: unknown, name?: string) => boolean;
+    /**
+     * Opens a case for the rows, hung from the host's control that asks for it: a button's is taken at once; a form's
+     * fields ask once, headed `name` — `Hold · 6 presses` — its answer taken on every row; and a choice's reasons are a
+     * menu under that head. Absent, a lone row is named as a refusal names it — `Hold · Press 4` — and several rows go
+     * unnamed. Escape, or Cancel, takes nothing.
+     */
+    open: (ids: readonly string[], held: ReadonlyMap<string, SheetEntryHold> | undefined, c: ActionCase, anchor: HTMLElement, name?: string) => void;
+}
+
+/** What rows are offered ({@link SheetEntryActions.offer}): the cases, and each row that may not act, with why. */
+export interface SheetEntryOffer {
+    /** The cases the rows that may act are all offered, in the column's order: none where they share none. */
+    cases: readonly ActionCase[];
+    /**
+     * Each row that may not act, by its id in the order asked: its name, as a refusal names it — as the host names its
+     * rows, a Record's by its title, else by its action column's name rule, its title or its text, else by its id — and
+     * why (B5-6).
+     */
+    cant: readonly { id: string; name: string; why: SheetActionCantWord }[];
+}
+
+/** A standing range of more than one cell, as a host's chrome says it ({@link SheetEntries.range}). */
+export interface SheetRangeFacts {
+    /** How many rows it runs over. */
+    rows: number;
+    /** Its columns, by key, in the order the grid draws them. */
+    columns: readonly string[];
+    /**
+     * Those of its columns that scroll and lie wholly under the columns the grid holds at an end ({@link SheetHost.held}),
+     * in the order drawn: in the range, and not to be seen until the grid scrolls. None where the grid holds none.
+     */
+    under: readonly string[];
+}
+
+/**
+ * The drafts that stand at days a sheet is not showing ({@link SheetEntries.draftsElsewhere}, east-workspace#1844): a
+ * change made at a day its cells read at, that its cells at the day shown do not show.
+ */
+export interface SheetDraftsElsewhere {
+    /** How many rows hold such a change: a row changed at two such days counts once. */
+    count: number;
+    /** The days such changes stand at, each by its start at UTC midnight, in East's order. */
+    days: SortedSet<Date>;
+    /** The day the earliest of them was made at, as the sheet read its cells then: what a way back to them goes to. */
+    earliest: Date;
 }
 
 /** What a host holds of a row to remove it later ({@link SheetEntries.hold}): its version — its draft, its wire row and its place. */
@@ -206,6 +335,16 @@ export interface SheetHost {
      * every declared cell. Hiding every column hides none.
      */
     hidden?: ReadonlySet<string> | undefined;
+    /**
+     * Columns the grid folds away (east-workspace#1844 A7), a viewer's choice as {@link hidden} is: each fold's columns
+     * — those the grid would draw — stand behind one stand-in where the first of them stood, a column of the fold's
+     * width under its header that holds no cell and is never written ({@link SheetColumnMeta.fold}). The ring rests on
+     * it and a range runs across it as on any column; a paste, a fill and a clear leave it, saying so; ⏎, F2 or a
+     * double press on it asks {@link showColumns} for the columns behind it; and Go to on a place behind it asks the
+     * same. A column both hidden and folded is hidden. A host's rows and header draw the stand-in. Kept the same array
+     * while the folds hold: the columns are made again as it moves. Absent, none.
+     */
+    folds?: readonly SheetFold[] | undefined;
     /**
      * What the sheet takes dropped (#1187): the surface its rows register
      * on, a library's templates and an author's cards — and its rows' grips
@@ -282,6 +421,51 @@ export interface SheetHost {
      * (east-workspace#1746). Absent, the frame is the Sheet's own.
      */
     frame?: RefObject<HTMLElement | null> | undefined;
+    /**
+     * Whether the sheet notes the day each change is made at, and says which stand at a day it is not showing
+     * (east-workspace#1844, {@link SheetEntries.draftsElsewhere}) — where its host picks the day its cells are read at,
+     * and a change made at one day stays a draft as the day moves on. The notes are kept beside the drafts through a
+     * reload, and go with them. Absent, off: nothing is noted.
+     */
+    draftDays?: boolean | undefined;
+    /**
+     * Chips of the host's own on the toolbar's rail, after the slices' (east-workspace#1844 A6-9, A6-11): each one's
+     * descriptor and chip, folding into Filters as one line by the rail's ranks — the Record's hidden columns. They
+     * narrow nothing. Kept the same array while they hold: the rail is made again as it moves. Absent, none.
+     */
+    railExtras?: readonly SliceRailExtra[] | undefined;
+    /**
+     * Shows columns the grid leaves out (east-workspace#1844 A6-14, A7-7): Go to — a conflict card's, or an issue's —
+     * on a place in columns none of which the grid draws, hidden or folded away ({@link folds}), asks the host to show
+     * the first, by key, and the cell is gone to once the grid draws it; and ⏎, F2 or a double press on a fold's
+     * stand-in asks for every column behind it. They stay shown. Absent, Go to rings the row's first drawn column
+     * there, and a stand-in opens nothing.
+     */
+    showColumns?: ((keys: readonly string[]) => void) | undefined;
+    /**
+     * Shows a day (east-workspace#1915, B3-5), where the host picks the day the sheet's cells are read at
+     * ({@link draftDays}): Go to on a conflict that stands at a day the sheet is not showing — one inside a field that
+     * holds its values by day, which changes no cell at the day shown — asks the host for that day, and the cell is gone
+     * to once the sheet reads its cells there. A host that leaves the day where it is leaves the conflict where it
+     * stands. Absent, Go to goes to the conflict's row.
+     */
+    showDay?: ((day: Date) => void) | undefined;
+    /**
+     * How the host names a column where a place is named by its steps (east-workspace#1915, B3-3) — a conflict card's
+     * label for a place among the cells from data: the words that lead to the column, outermost first — a Record's
+     * column group's label, then the column's header. Absent, the column's header alone.
+     */
+    columnWords?: ((column: SheetColumnMeta) => readonly string[]) | undefined;
+    /**
+     * Columns a host's grid holds at its two ends as the rest scroll sideways between them (east-workspace#1915): by
+     * key, each side's in the order its holds are kept as the frame narrows, with the least width the scrolling columns
+     * keep ({@link holdsInForce}). Held columns are drawn together at their end, each run in the grid's order, so the
+     * ring, a range, a paste and a fill run across them in the order drawn; a grid that fits its frame holds none, and
+     * a phone's frame holds its pinned column alone. The host's rows and header are told where each stands
+     * ({@link SheetHostLayout.held}) and its chrome which hold and which wait ({@link SheetEntries.holds}). Kept the
+     * same object while the holds asked stand. Absent, or with no host's grid, none.
+     */
+    held?: SheetHeld | undefined;
 }
 
 /**
@@ -353,9 +537,45 @@ export interface SheetHostRowProps {
     linkCtx: (row: SheetRowValue | undefined, meta: SheetColumnMeta) => LinkCellContext | undefined;
     /** What its action cells ask of the sheet; absent with no action column. Stable. */
     actions: SheetActionHost | undefined;
+    /**
+     * Its share of the grid's selection and of the fill handle's drag (east-workspace#1915): the outline of a range over
+     * it, the handle on the corner it ends at, the dashed extent of a drag, the coming value of each cell it fills, and
+     * the foot of the handle on the row above, where it reaches past that row onto this one — drawn by the grid, under
+     * the Sheet's rows and a host's alike. The row places it as its last child, over its own box: `position: relative`,
+     * its rule under it. The same element while its share holds, which draws nothing while it has nothing to draw, so
+     * it moves no row's memo.
+     */
+    layer: ReactNode;
     onCellDown: (r: number, c: number, e: MouseEvent) => void;
     onCellDouble: (r: number, c: number) => void;
     onCellEnter: (r: number, c: number) => void;
+}
+
+/**
+ * A cell the fill handle's drag would write ({@link SheetGridHost.FillPreview}, east-workspace#1915): its row as the
+ * drag would leave it, and its column — what a host draws its coming value from, as its rows draw a cell.
+ */
+export interface SheetFillPreviewProps {
+    /** The sheet recipe's slot styles: what a cell's content draws with. */
+    styles: Styles;
+    /** The row's row-space index. */
+    r: number;
+    /** The row as the drag would leave it: its own cells, each the drag writes holding what it would write. */
+    row: SheetRowValue;
+    /** The cell's column. */
+    column: SheetColumnMeta;
+    /** Its place among the columns the grid draws. */
+    c: number;
+    /** The columns the grid draws. */
+    columns: SheetColumnIndex;
+    /** How the grid lays its rows out: whether the lead has a track — what a cell's padding at the grid's edge follows. */
+    layout: SheetHostLayout;
+    /** The registers, by name. */
+    registers: SheetRegisterIndex;
+    /** The driver column's key: a quantity's unit is its driver member's. */
+    driverColumn: string | undefined;
+    /** A link cell's halves, vocabulary and flags. */
+    linkCtx: (row: SheetRowValue | undefined, meta: SheetColumnMeta) => LinkCellContext | undefined;
 }
 
 /** The header a host draws over its rows ({@link SheetGridHost.Header}, #1531). */
@@ -374,6 +594,18 @@ export interface SheetHostHeaderProps {
     whole: boolean;
     /** A phone's window of columns as it pages (#1536): which are in view; `undefined` off a phone, where every one is. */
     columnWindow: SheetColumnWindow | undefined;
+    /**
+     * The element the grid scrolls in, both ways — what a header whose parts follow the sideways scroll reads it off
+     * (east-workspace#1915: a group's label over the part of its group in view); `null` until the rows are laid out.
+     */
+    frame: HTMLElement | null;
+    /**
+     * The grid's selection layer over the header (east-workspace#1915): what lies on the rule under it, which is the
+     * rule over the body's first row — the top of a square on a top corner of a range beginning there. The header places
+     * it as its last child, over its own box: `position: relative`, its rule under it. The same element while what it
+     * draws holds, which draws nothing while it has nothing to draw.
+     */
+    layer: ReactNode;
 }
 
 /**
@@ -401,6 +633,12 @@ export interface SheetHostLayout {
     phone: boolean;
     /** The width of the column a phone's frame holds at the left, px — the first column; `0` with none (SH4). */
     pinPx: number;
+    /**
+     * Where the columns held at the grid's ends stand (east-workspace#1915, {@link SheetHost.held}): how many of the
+     * columns drawn at each end, and where each sticks. `undefined` while none is held — a grid that fits its frame,
+     * a phone's, and one whose holds all wait.
+     */
+    held: SheetHeldLayout | undefined;
 }
 
 /** What a host shows when the narrowing leaves no row to show ({@link SheetGridHost.Empty}, #1531). */
@@ -476,6 +714,23 @@ export interface SheetGridHost {
      * edits in its cell, as a text does.
      */
     onOpen?: ((r: number, columnKey: string) => void) | undefined;
+    /**
+     * How the footer's messages name a row (east-workspace#1915) — a Record's as its box and its strip name it, by its
+     * title: the row a fill down copies, `Filled down 5×4 from Press 1`. Absent, a row by its number.
+     */
+    name?: ((row: SheetRowValue, columns: SheetColumnIndex) => string) | undefined;
+    /**
+     * The look the grid draws its selection over the host's rows in (east-workspace#1915): `sheet`, the design system's
+     * sheet cell — a range's 1px ink edge on the gridlines — for rows ruled as the Sheet's are; `table`, a range ringed
+     * as one cell is, inside its cells, for rows with no gridlines between their cells. Absent, `table`.
+     */
+    selection?: SelectionLook | undefined;
+    /**
+     * Draws the coming value of a cell the fill handle's drag would write (east-workspace#1915): the cell as the host's
+     * rows draw it, from its row as the drag would leave it. The grid lays it over the cell on the row's paper, every
+     * mark of it muted, and it takes no pointer. Absent, a drag draws its dashed extent alone.
+     */
+    FillPreview?: ComponentType<SheetFillPreviewProps> | undefined;
 }
 
 /** The cell a phone's bottom container edits ({@link SheetHost.cellEditor}). */
@@ -540,7 +795,10 @@ export interface SheetInspectTarget extends SheetInspectPlace {
     presentation: DraftPresentation;
 }
 
-/** What the ring and the range select, as the inspector shows it (SB47–SB51): one place — its target read by {@link SheetInspect.targetAt} — or several rows, or nothing. */
+/**
+ * What the ring and the range select, as the inspector shows it (SB47–SB51): one place — its target read by
+ * {@link SheetInspect.targetAt} — or several rows, or nothing.
+ */
 export type SheetSelected =
     | { kind: "none" }
     | { kind: "one"; place: SheetInspectPlace }
@@ -595,7 +853,10 @@ export interface SheetInspect {
      * Returns why the first cell it left as it was is left, as the footer says it; `undefined` where none was.
      */
     write: (writes: readonly SheetInspectWrite[], joins?: string) => SheetCellRefusalWord | undefined;
-    /** Put the ring on a row's cell under a column the grid shows, and focus the grid; `false` when the grid does not show it. */
+    /**
+     * Put the ring on a row's cell under a column the grid shows — under one a host folds away ({@link SheetHost.folds}),
+     * on its stand-in's, where ⏎ unfolds — and focus the grid; `false` when the grid shows neither.
+     */
     editInSheet: (r: number, key: string) => boolean;
     /** Delete the rows (or lines) from `r0` to `r1`, as ⌫ on them does. */
     remove: (r0: number, r1: number) => void;
@@ -637,4 +898,15 @@ export interface SheetInspect {
     askHidden: (issues: readonly EditIssue[]) => void;
     /** Where an issue's row stands among the rows drawn — a line by its place in its group — or `undefined` where the sheet does not draw it: hidden by the narrowing, or not read yet (#1534). */
     placeOf: (issue: EditIssue) => SheetInspectPlace | undefined;
+    /**
+     * Steps Details to the row before (`-1`) or after (`1`) the one they show (a hand test, 8 Dec 2026): the ring moved
+     * there as ↑ and ↓ move it — a range let go, a run not read yet crossed through its pages — at its column, from the
+     * row Details show. The keyboard stays where it is. Nothing where {@link stepsTo} says no row stands there.
+     */
+    step: (by: -1 | 1) => void;
+    /**
+     * Whether a row stands before and after the one Details show, as ↑ and ↓ reach it — a row, a line, a band, or one a
+     * run not read yet stands for; never a blank, a sub row or a proposal. Neither while they show no one place.
+     */
+    stepsTo: { previous: boolean; next: boolean };
 }

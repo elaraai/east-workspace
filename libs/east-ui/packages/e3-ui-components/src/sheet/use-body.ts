@@ -6,21 +6,22 @@
 /**
  * The body the grid walks — the rows, bands, sub rows, blanks and proposals in order — and its row space, with what a
  * transition asks of a place in it: the item, the column, the cell and the member at a row and column, and the contexts a
- * provider, a check and a parse are given there.
+ * provider, a check and a parse are given there — and an action, over a row the sheet no longer draws — and the
+ * batches of rows an action column's gate is asked of.
  *
  * @packageDocumentation
  */
 
 import { useCallback, useMemo, useRef } from "react";
-import { StringType, equalFor, none, some } from "@elaraai/east";
-import { NEW_LINE_KEY, NULL_CELL, blankIdOf, buildBody, buildLensBody, cellWritable, driverKeyOf, isLooseRow, isRowSpace, lineRowsOf, resolveMember as resolveRegisterMember, segmentOf, withProposals, type LineGroup, type SheetBodyItem, type SheetColumnMeta } from "./model.js";
+import { StringType, encodeBeast2For, equalFor, none, some } from "@elaraai/east";
+import { NEW_LINE_KEY, NULL_CELL, blankIdOf, buildBody, buildLensBody, cellWritable, driverKeyOf, isLooseRow, isRowSpace, lineRowsOf, resolveMember as resolveRegisterMember, segmentOf, withProposals, type LineGroup, type RowSegment, type SheetBodyItem, type SheetColumnMeta } from "./model.js";
 import { lensBodyItems } from "./lens-layout.js";
 import type { CandidateContext } from "./candidates.js";
 import type { ParseContext } from "./parse/index.js";
 import { useSheetLinks } from "./use-links.js";
 import { membershipAt } from "./membership.js";
 import { namesMember } from "./Rows.js";
-import type { SheetCellValue, SheetContextValue, SheetLinkValue, SheetRegisterMemberValue, SheetRowValue } from "./values.js";
+import type { SheetCellValue, SheetContextValue, SheetLinkValue, SheetReadyBatchValue, SheetReadyCheckValue, SheetRegisterMemberValue, SheetRowValue } from "./values.js";
 import type { SheetDecode } from "./use-decode.js";
 import type { SheetSession } from "./use-session.js";
 import { anchorBodyIndex } from "./items.js";
@@ -40,7 +41,7 @@ export function useSheetBody(sheetDecode: SheetDecode, sheetSession: SheetSessio
         allColumns, blanks, columns, driver, driverColumn, group, loose, registers, titleMeta, today, words,
     } = sheetDecode;
     const {
-        editingState, exhausted, foldedOf, lens, lensDrawn, paging, rows, rowsOffset, runLayout, subRowsOpenOf, ui,
+        draftType, editingState, exhausted, foldedOf, lens, lensDrawn, paging, rows, rowsOffset, runLayout, subRowsOpenOf, ui,
     } = sheetSession;
     // What an author's callbacks read the rows over (#1599): each drafted entry's draft and each one a Save landed
     // that the rows have still to read — and, for a row those hold none of, the entry its window was read with (`shown`).
@@ -235,6 +236,70 @@ export function useSheetBody(sheetDecode: SheetDecode, sheetSession: SheetSessio
         return wireContextOf(row, it !== undefined && (it.kind === "real" || it.kind === "group") ? it.residentIndex : rows.length, position, rows, lg);
     }, [rowAt, rows, endPosition, wireContextOf]);
     wireContextForRef.current = wireContextFor;
+    // An action column's gate is asked of rows a batch at a time (east-workspace#1915): the rows at row-space rows, each
+    // a row or a line the grid draws, one batch for each contiguous run of the rows read they stand in — the run each
+    // one's wire context stands among (`wireContextOf`) — so the run crosses the wire and is built once a batch, never
+    // once a row. Each batch names its rows in the order they were asked.
+    const wireBatchesFor = useCallback((rs: readonly number[]): { rs: number[]; batch: SheetReadyBatchValue }[] => {
+        const segments = runLayout.segments;
+        const runs = new Map<number, { seg: RowSegment; rs: number[]; checks: SheetReadyCheckValue[] }>();
+        for (const r of rs) {
+            const it = rowAt(r);
+            if (it === undefined || it.kind !== "real") continue;
+            const seg = segmentOf(segments, it.residentIndex);
+            const driverKey = driverKeyOf(it.row, driverColumn);
+            let run = runs.get(seg.start);
+            if (run === undefined) { run = { seg, rs: [], checks: [] }; runs.set(seg.start, run); }
+            run.rs.push(r);
+            run.checks.push({
+                index: BigInt(it.residentIndex - seg.start),
+                line: it.group !== undefined ? some(BigInt(it.group.index)) : none,
+                driver: driverKey !== undefined ? some(driverKey) : none,
+            });
+        }
+        if (runs.size === 0) return [];
+        // Each row as the grid shows it: the bridge reads the source for none of them.
+        const shownDrafts = shown.over(rows, segments, drafts);
+        const last = segments[segments.length - 1];
+        return [...runs.values()].map(({ seg, rs: at, checks }) => ({
+            rs: at,
+            batch: { drafts: shownDrafts, rows: rows.slice(seg.start, seg === last ? undefined : seg.end), rowsOffset: BigInt(seg.position), partial: !exhausted, today, checks },
+        }));
+    }, [rowAt, rows, runLayout, shown, drafts, driverColumn, exhausted, today]);
+    // A row the sheet no longer draws — scrolled out of the rows read, or out of a narrowing's — that a host acts on by
+    // its id (east-workspace#1915, B5): the wire context over a run of it alone, as a form's `initial` and its `updates`
+    // are given it, and the batch of it alone its action column's gate is asked of. Its draft goes with it — the layer's
+    // where the layer holds one, else the one given, encoded — so the bridge reads the source for nothing; the run being
+    // the row alone, `partial` says other rows stand. Its place in the source is not known: `offset` and `rowsOffset`
+    // name none.
+    const encodeDraft = useMemo(() => encodeBeast2For(draftType), [draftType]);
+    const heldDraftsOf = useCallback((row: SheetRowValue, draft: unknown): Map<string, Uint8Array> => {
+        const own = drafts.has(row.id) || draft === undefined ? undefined : encodeDraft(draft);
+        return own === undefined ? drafts : new Map([[row.id, own]]);
+    }, [drafts, encodeDraft]);
+    const heldBatchOf = useCallback((row: SheetRowValue, draft: unknown): SheetReadyBatchValue => {
+        const driverKey = driverKeyOf(row, driverColumn);
+        return {
+            drafts: heldDraftsOf(row, draft), rows: [row], rowsOffset: 0n, partial: true, today,
+            checks: [{ index: 0n, line: none, driver: driverKey !== undefined ? some(driverKey) : none }],
+        };
+    }, [heldDraftsOf, driverColumn, today]);
+    const heldContextOf = useCallback((row: SheetRowValue, draft: unknown): SheetContextValue => {
+        const driverKey = driverKeyOf(row, driverColumn);
+        return {
+            drafts: heldDraftsOf(row, draft),
+            rowIndex: 0n,
+            rowId: row.id,
+            offset: 0n,
+            line: none,
+            row: row.cells,
+            rows: [row],
+            rowsOffset: 0n,
+            partial: true,
+            driver: driverKey !== undefined ? some(driverKey) : none,
+            today,
+        };
+    }, [heldDraftsOf, driverColumn, today]);
     // The link editor predicts from the column's pending fill (B§4.5).
     const predictedLink = useCallback((r: number, key: string): SheetLinkValue | undefined => {
         const sugg = ui.sugg;
@@ -263,9 +328,9 @@ export function useSheetBody(sheetDecode: SheetDecode, sheetSession: SheetSessio
         };
     }, [rowAt, candidateCtxFor, words, today, wireContextFor, linkVocabularies]);
     return {
-        allowedFor, blankLineRowOf, body, candidateCtxFor, cellAt, colCount, endPosition, idAt, lensEnds, lensLayout,
-        levelAt, linkCellCtx, linkColumns, linkCtxFor, linkVocabularies, memberAt, memberships, metaAt, parseCtxFor,
-        rowAt, rowCount, rowOf, rowSpace, wireContextFor, wireContextOf, writableAt,
+        allowedFor, blankLineRowOf, body, candidateCtxFor, cellAt, colCount, endPosition, heldBatchOf, heldContextOf, idAt, lensEnds,
+        lensLayout, levelAt, linkCellCtx, linkColumns, linkCtxFor, linkVocabularies, memberAt, memberships, metaAt, parseCtxFor,
+        rowAt, rowCount, rowOf, rowSpace, wireBatchesFor, wireContextFor, wireContextOf, writableAt,
     };
 }
 

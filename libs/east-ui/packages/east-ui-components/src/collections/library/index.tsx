@@ -37,6 +37,7 @@ import { EmptyStateView } from "../../feedback/empty-state/index.js";
 import { AvatarFallback } from "../../display/avatar/index.js";
 import { FrameMenuLayer } from "../../layout/builder-frame/frame-layer.js";
 import { useSlotClass } from "../../theme/slot-styles.js";
+import { PaneFoot, PaneFootHidden } from "../shared/pane-foot.js";
 
 const libraryEqual = equivalentFor(Library.Types.Library);
 
@@ -1514,20 +1515,16 @@ function LibraryCore({ value, storageKey, rail, renderMedia, empty, onCardEnter,
                 {pending && <LibraryPendingRows styles={styles} />}
             </Box>
             {(hiddenCount > 0 || (!gallery && addLabel !== undefined)) && (
-                <Box css={styles.footer}>
-                    {hiddenCount > 0 && (
-                        <Box as="span" css={styles.hiddenNote}>
-                            {words.number(hiddenCount)} hidden by filter ·{" "}
-                            <Box as="button" css={styles.showAll} onClick={showAll}>Show all</Box>
-                        </Box>
-                    )}
+                // The shared pane foot: what the search and the filter hide, with Show all, and the add at its end.
+                <PaneFoot>
+                    {hiddenCount > 0 && <PaneFootHidden note={`${words.number(hiddenCount)} hidden by filter`} action="Show all" onAction={showAll} />}
                     {!gallery && addLabel !== undefined && (
                         <Box as="button" css={styles.addAction} onClick={handleAdd} data-library-footer-add="">
                             <FontAwesomeIcon icon={faPlus} />
                             {addLabel}
                         </Box>
                     )}
-                </Box>
+                </PaneFoot>
             )}
         </Box>
     );

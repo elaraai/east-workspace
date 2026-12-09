@@ -6,7 +6,7 @@
 /**
  * Where the view goes: the key search and its jumps, a row the narrowing hides named and gone to, a key's move past the
  * rows read landing once they are, the scroll restored after a remount, a row kept in view through a new narrowing, and an
- * issue's cell gone to.
+ * issue's cell gone to — at the day its conflict stands at, where the sheet's host picks the day.
  *
  * @packageDocumentation
  */
@@ -24,6 +24,7 @@ import { hiddenLine, useHidden } from "../shared/schedule/hidden.js";
 import { useHiddenPick } from "../shared/schedule/hidden-pick.js";
 import { STRING_KEYS, kindKeys } from "../shared/schedule/kind-keys.js";
 import { useSearchRecords, useSeekPlace, type PlacedSource } from "../shared/schedule/search-records.js";
+import { sameDay } from "../shared/schedule/window.js";
 import type { SheetTransactions } from "./transactions.js";
 import type { SheetRootValue } from "./values.js";
 import type { SheetDecode } from "./use-decode.js";
@@ -32,6 +33,7 @@ import type { SheetBody } from "./use-body.js";
 import type { SheetMachine } from "./use-machine.js";
 import type { SheetEffects } from "./use-effects.js";
 import { rowNameOf } from "./local-rows.js";
+import { conflictHeldOf, placeColumns } from "./places.js";
 import { elementOf, elementUnder, keyOfItem, placeOf, rowPositionOf, spanOf } from "./items.js";
 
 export type SheetTransactionsIssue = SheetTransactions["issues"][number];
@@ -80,10 +82,10 @@ const NO_SOURCES: readonly PlacedSource<SheetFound>[] = [];
  */
 export function useSheetJumps(value: SheetRootValue, sheetDecode: SheetDecode, sheetSession: SheetSession,
     sheetBody: SheetBody, sheetMachine: SheetMachine, sheetEffects: SheetEffects) {
-    const { chrome, columns, group, lensWanted, pagedSource, recordRows, rowsPart, rowsWhere, searchRecords, words } = sheetDecode;
+    const { allColumns, chrome, columns, group, lensWanted, pagedSource, recordRows, rowsPart, rowsWhere, searchRecords, showColumns, showDay, words } = sheetDecode;
     const {
-        dispatchStore, lens, lensDrawn, paging, persist, persistedRef, restored, rows, rowsQuery, sourceRows,
-        standingIn,
+        childField, conflictPlaceOf, day, dispatchStore, draftType, lens, lensDrawn, paging, persist, persistedRef, restored, rows, rowsQuery, session,
+        sourceRows, standingIn,
     } = sheetSession;
     const { body, rowSpace } = sheetBody;
     const {
@@ -502,6 +504,18 @@ export function useSheetJumps(value: SheetRootValue, sheetDecode: SheetDecode, s
     }, [body, pagedSource, persist, persistedRef]);
 
     const [pendingIssue, setPendingIssue] = useState<SheetTransactionsIssue | undefined>(undefined);
+    /** The issue gone to whose columns the host was asked to show (A6-14): asked once, so a host that shows none leaves no loop. */
+    const shownFor = useRef<SheetTransactionsIssue | undefined>(undefined);
+    /**
+     * Counts the asks: the effect below runs once more after each, whatever the host did, so an issue whose columns the
+     * host leaves as they are is gone to all the same — never left waiting for the grid's next change.
+     */
+    const [asked, setAsked] = useState(0);
+    /**
+     * A conflict gone to that stands at a day the sheet is not showing (east-workspace#1915, B3-5): the day its host was
+     * asked to show, and — once the sheet shows it — that it does, so the host is asked once and the cell gone to there.
+     */
+    const dayFor = useRef<{ issue: SheetTransactionsIssue; day: Date; shown: boolean } | undefined>(undefined);
     const onIssue = useCallback((issue: SheetTransactionsIssue) => {
         dispatch({ t: "editor.blur" });
         setPendingIssue(issue);
@@ -518,9 +532,43 @@ export function useSheetJumps(value: SheetRootValue, sheetDecode: SheetDecode, s
         const index = issue.row.type === "none" ? body.findIndex(item => (item.kind === "real" || item.kind === "group") && stringEqual(item.row.id, issue.entry))
             : body.findIndex(item => item.kind === "real" && item.group !== undefined && stringEqual(item.group.row.id, issue.entry) && item.group.index === Number(issue.row.value));
         if (index < 0) return;
+        // A conflict that changes no cell at the day shown, and stands at another (east-workspace#1915, B3-5): the host
+        // is asked to show that day, and the issue is gone to again once the sheet reads its cells there (below) — its
+        // cell then ringed, its column shown first where the grid leaves it out. Asked once: a day that shows none of it
+        // after all leaves the conflict to its row.
+        const sought = dayFor.current;
+        const there = sought !== undefined && sought.shown && Object.is(sought.issue, issue);
+        dayFor.current = undefined;
+        const held = showDay === undefined || there ? undefined : conflictHeldOf(session, issue);
+        const elsewhere = held === undefined ? undefined : conflictPlaceOf?.(held)?.elsewhere;
+        if (elsewhere !== undefined && showDay !== undefined) {
+            dayFor.current = { issue, day: elsewhere.day, shown: false };
+            setPendingIssue(undefined);
+            showDay(elsewhere.day);
+            return;
+        }
+        // The columns its place stands in (east-workspace#1844 A6-14, A7-7): a conflict's where its steps fall — a column
+        // from data's at its member, or, where the sheet's reads place it, the cells from data it changes at the day
+        // shown (east-workspace#1915, B3) — any other issue's its field's. Where the grid draws none of them — the viewer
+        // hides every one, or each is folded away — the host is asked to show the first, and the cell is gone to once the
+        // grid draws it: this effect runs again as the columns move, and once more whatever the host did. It stays shown.
+        const places = placeColumns(issue, session, draftType, childField, allColumns, conflictPlaceOf);
+        const drawnPlace = places.find((meta) => columns.byKey.has(meta.key));
+        if (drawnPlace === undefined && places.length > 0 && showColumns !== undefined && !Object.is(shownFor.current, issue)) {
+            shownFor.current = issue;
+            showColumns([places[0]!.key]);
+            setAsked((n) => n + 1);
+            return;
+        }
+        shownFor.current = undefined;
         const r = rowSpace.rowOf[index]!;
         const field = issue.field.type === "some" ? issue.field.value : undefined;
-        const column = field === undefined ? -1 : columns.list.findIndex(col => stringEqual(col.key, field));
+        // A place still behind a fold's stand-in — its host unfolds none — is gone to there.
+        const standIn = drawnPlace !== undefined ? -1
+            : columns.list.findIndex((col) => places.some((meta) => col.fold?.columns.some((held) => stringEqual(held.key, meta.key)) === true));
+        const column = drawnPlace !== undefined ? columns.list.findIndex((col) => stringEqual(col.key, drawnPlace.key))
+            : standIn >= 0 ? standIn
+                : field === undefined ? -1 : columns.list.findIndex(col => stringEqual(col.key, field));
         dispatch({ t: "select.set", r, c: Math.max(0, column) });
         setScrollTarget({ index, align: "auto" });
         // The note names the place as the sheet does: the column by its header, else the row by its first text.
@@ -528,7 +576,20 @@ export function useSheetJumps(value: SheetRootValue, sheetDecode: SheetDecode, s
         dispatchStore({ t: "patch", patch: { msg: { id: "issue", where, issue } } });
         cardRef.current?.focus({ preventScroll: true });
         setPendingIssue(undefined);
-    }, [pendingIssue, body, rowSpace, columns, rows, dispatch, cardRef, dispatchStore, setScrollTarget]);
+    }, [pendingIssue, body, rowSpace, columns, rows, dispatch, cardRef, dispatchStore, setScrollTarget, session, draftType, childField, allColumns, showColumns, asked,
+        conflictPlaceOf, showDay]);
+    // The day a conflict gone to stands at, shown (B3-5): its issue is gone to again, at the cells the day reads. Any
+    // other day the sheet moves to first — the viewer's own step, a host that shows another — lets it go.
+    useEffect(() => {
+        const sought = dayFor.current;
+        if (sought === undefined || sought.shown) return;
+        if (!sameDay(day, sought.day)) {
+            dayFor.current = undefined;
+            return;
+        }
+        dayFor.current = { ...sought, shown: true };
+        setPendingIssue(sought.issue);
+    }, [day]);
     return { goToPlace, issueSought, onAnchorChange, onIssue, pickSearch, restoreAnchor, revealRef, rowsPick, seekPlace };
 }
 

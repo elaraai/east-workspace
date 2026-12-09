@@ -39,7 +39,34 @@
  *   560px and narrower always ({@link placePanes}). The width is the frame's
  *   own, so a frame in a narrow host behaves as on a narrow screen. A pane
  *   that starts to overlay for lack of room closes, and opens again once it
- *   is pinned again, unless it was opened or closed in between.
+ *   is pinned again, unless it was opened or closed in between — or it is
+ *   the one the viewer has just stepped back from the whole body (below);
+ * - **whole** — a pane its host lets take the frame's whole body
+ *   (`BuilderFrameDock.whole`, a hand test, 8 Dec 2026): open, its expand
+ *   control stays beside its collapse and lays it over main, from its edge to
+ *   the other pane's, the toolbar and the footer kept; main is inert under it.
+ *   The other pane stays as it is, live beside it — its rail, or open, pinned
+ *   or floating over it — so what it holds can be taken to it, and its edge
+ *   follows the other pane's as that opens and closes. Main, under it, keeps
+ *   no room while it is there: the other pane pins wherever the pane keeps
+ *   its own width beside it, and floats over it otherwise ({@link placePanes}).
+ *   Its collapse, Esc and a press on its row's own room step it back to its
+ *   width — Esc closing the other pane first where that floats open — and
+ *   stepped back to a width the frame cannot pin it at, it floats there open,
+ *   as the viewer asked, the pane open last. Kept as its collapse is where
+ *   the pane persists; one pane at a time; never on a phone's frame.
+ *
+ * A pane whose geometry moves — opened, taken to the whole body or back, or,
+ * taken there, beside a pane that opens or closes — shows the frame's
+ * placeholder in its bodies' place, the cold load's static bars, until its
+ * motion has played and a frame has been drawn: its bodies stay mounted,
+ * hidden, laid out once at the width they land at, and a field that had the
+ * keyboard has it again (a hand test, 8 Dec 2026: a full page's pane opened a
+ * frame late, its content laid out at every frame of the motion). While a
+ * pinned pane's width moves, what main holds keeps one width — the wider of
+ * main's before and after — main's box clipping it, so it too is laid out
+ * once. A page that cannot tell when a motion has played (no animations, as
+ * jsdom has none) draws no placeholder and holds nothing.
  *
  * A pane that persists keeps only what the viewer chose: its own collapse or
  * opening. What the frame does — a pane closed for lack of room and opened
@@ -117,6 +144,7 @@ import { FrameSessionBand } from "./session-row.js";
 import { escapeTakenWithin, useViewEscape } from "./view-escape.js";
 import { FrameOverlaySlot } from "./overlay-slot.js";
 import { FrameMainLayer } from "./main-layer.js";
+import { FrameMainCovered } from "./main-covered.js";
 import { FrameDrawer } from "./drawer-context.js";
 import { FramePane, type FramePaneHandle } from "./pane-context.js";
 import { FrameBottomPanel } from "./bottom-panel.js";
@@ -166,6 +194,9 @@ const DEFAULT_LOADING_PITCH = 40;
 
 /** How many rows the cold-load skeleton's body draws: enough for a tall host at the smallest pitch; the body clips the rest. */
 const LOADING_ROWS = 40;
+
+/** How many rows a pane's placeholder draws while its geometry moves: enough for a tall pane; its body clips the rest. */
+const SETTLE_ROWS = 24;
 
 /** Props of {@link BuilderFrame}. */
 export interface BuilderFrameProps {
@@ -327,6 +358,13 @@ export interface BuilderFrameDock {
     persist?: "none" | "local" | "session" | undefined;
     /** `false`: it never collapses — no rail, no toggle — and so is always pinned. `true` by default. */
     collapsible?: boolean | undefined;
+    /**
+     * Whether, open, it may take the frame's whole body (a hand test, 8 Dec 2026): its expand control stays beside its
+     * collapse and lays it over main, from its edge to the other pane's, the other pane kept live beside it; its collapse,
+     * Esc and a press on its row's own room step it back to its width. Never on a phone's frame, whose pane is a view over
+     * the builder. `false` by default.
+     */
+    whole?: boolean | undefined;
 }
 
 /** What the frame measured of itself: its width, and each pane's width open (an element pane's as drawn), in px. */
@@ -424,18 +462,48 @@ function usePaneCollapse(key: string, dock: BuilderFrameDock | undefined, onHost
     return { collapsed: dock !== undefined && dock.collapsible !== false && own, persisted: persisted.current, set };
 }
 
+/** A described pane taken to the frame's whole body, as the frame keeps it. */
+interface PaneWhole {
+    /** Whether the viewer has taken it there — kept while it is collapsed, for its next opening. */
+    readonly whole: boolean;
+    /** Takes it there, or back to its width: the viewer's doing, kept where the pane persists. */
+    readonly set: (next: boolean) => void;
+}
+
+/**
+ * Whether a described pane is taken to the frame's whole body (`BuilderFrameDock.whole`, a hand test, 8 Dec 2026): the
+ * viewer's choice, kept as its collapse is where the pane persists — never for a pane that does not offer the step.
+ *
+ * @param key - The pane's storage key
+ * @param dock - The pane, when the frame draws one
+ * @returns The state, and its setter
+ */
+function usePaneWhole(key: string, dock: BuilderFrameDock | undefined): PaneWhole {
+    const offers = dock?.whole === true;
+    const persist = dock?.persist ?? "none";
+    const choice = useMemo(() => !offers || persist === "none" ? undefined
+        : kept(`${key}.dock.whole`, keptFlag, { where: persist === "session" ? "tab" : "browser" }), [key, offers, persist]);
+    const [own, setOwn] = useState<boolean>(() => choice?.read() ?? false);
+    const set = useCallback((next: boolean) => {
+        setOwn(next);
+        choice?.write(next);
+    }, [choice]);
+    return { whole: offers && own, set };
+}
+
 /**
  * A pane as the placement rule weighs it.
  *
  * @param pane - The pane
  * @param open - Its width open (an element pane's as drawn), in px
  * @param collapsed - Whether it is collapsed
+ * @param whole - Whether it is taken to the frame's whole body, open
  * @returns Its weight
  */
-function weightOf(pane: BuilderFramePane | undefined, open: number, collapsed: boolean): PaneWeight | undefined {
+function weightOf(pane: BuilderFramePane | undefined, open: number, collapsed: boolean, whole: boolean): PaneWeight | undefined {
     if (pane === undefined) return undefined;
     if (isElementPane(pane)) return { mode: "pinned", open, rail: open, collapsed: false };
-    return { mode: modeOf(pane), open, rail: RAIL, collapsed };
+    return { mode: modeOf(pane), open, rail: RAIL, collapsed, whole };
 }
 
 /**
@@ -506,6 +574,9 @@ export function BuilderFrame(props: BuilderFrameProps) {
     const belowClosed = useRef(new Set<Side>());
     // The pane opened last: the one kept open when both would overlay open.
     const lastOpened = useRef<Side | undefined>(undefined);
+    // The pane the viewer has just stepped back from the whole body: open where the frame now floats it — the viewer asked
+    // for it at its width, which no narrowing threw over main — and read by the render that step makes alone.
+    const leftWhole = useRef(new Set<Side>());
     const onHost = (side: Side, collapsed: boolean) => {
         autoClosed.current.delete(side);
         belowClosed.current.delete(side);
@@ -514,6 +585,9 @@ export function BuilderFrame(props: BuilderFrameProps) {
     const startCollapse = usePaneCollapse(`${storageKey}.start`, startDock, (collapsed) => onHost("start", collapsed));
     const endCollapse = usePaneCollapse(`${storageKey}.end`, endDock, (collapsed) => onHost("end", collapsed));
     const collapseOf = (side: Side) => (side === "start" ? startCollapse : endCollapse);
+    const startWhole = usePaneWhole(`${storageKey}.start`, startDock);
+    const endWhole = usePaneWhole(`${storageKey}.end`, endDock);
+    const wholeOf = (side: Side) => (side === "start" ? startWhole : endWhole);
     /** A pane collapsed or opened from the pane, by Esc, or by the scrim: the viewer's doing. */
     const toggled = (side: Side, collapsed: boolean) => {
         autoClosed.current.delete(side);
@@ -684,15 +758,38 @@ export function BuilderFrame(props: BuilderFrameProps) {
     }, [footHangs]);
     /** Whether a side's pane is a drawer: a described pane that collapses, on a phone — one that never does stays pinned. */
     const drawn = (side: Side) => phone && dockOf(side) !== undefined && dockOf(side)?.collapsible !== false;
+    // The pane taken to the whole body: open, on a frame wider than a phone's — one at a time.
+    const wholeAt = phone ? undefined : SIDES.find((side) => wholeOf(side).whole && !collapseOf(side).collapsed);
+    /** Takes a pane to the whole body, or back to its width — the viewer's doing; the other pane leaves it. */
+    const setWhole = (side: Side, next: boolean) => {
+        if (next) {
+            for (const other of SIDES) if (other !== side && wholeOf(other).whole) wholeOf(other).set(false);
+        } else if (wholeAt === side) {
+            leftWhole.current.add(side);
+        }
+        wholeOf(side).set(next);
+    };
 
     // ── Where each pane sits, and how wide it is open ───────────────────
-    const startWeight = measured === undefined ? undefined : weightOf(start, measured.start, startCollapse.collapsed);
-    const endWeight = measured === undefined ? undefined : weightOf(end, measured.end, endCollapse.collapsed);
+    const startWeight = measured === undefined ? undefined : weightOf(start, measured.start, startCollapse.collapsed, wholeAt === "start");
+    const endWeight = measured === undefined ? undefined : weightOf(end, measured.end, endCollapse.collapsed, wholeAt === "end");
     const placement: PanePlacements = measured === undefined
         ? unmeasured(start, end)
         : placePanes(measured.width, startWeight, endWeight, minMain);
     // An open overlay pane leaves a strip of main beside it; until the frame has measured itself, a pane is its size.
     const widths: PaneWidths | undefined = measured === undefined ? undefined : paneWidths(measured.width, startWeight, endWeight, placement);
+    /**
+     * How wide a side's pane stands in the flow: its rail while it is collapsed or floats over main, its width while it is
+     * pinned open, an element pane's as drawn — none on a phone, whose panes are views over the builder, nor with no pane.
+     * Where a pane taken to the whole body begins and ends, and what main's width is.
+     */
+    const flowOf = (side: Side): number => {
+        const pane = side === "start" ? start : end;
+        if (pane === undefined || drawn(side)) return 0;
+        if (isElementPane(pane)) return measured?.[side] ?? 0;
+        if (placement[side] === "overlay" || collapseOf(side).collapsed) return RAIL;
+        return pxOf(pane.size ?? DEFAULT_SIZE) ?? measured?.[side] ?? 0;
+    };
     // An `auto` pane that starts to overlay closes; once pinned again, it opens
     // again. Then, on the states as they will stand, one overlay pane is open
     // at a time: the one opened last.
@@ -729,6 +826,11 @@ export function BuilderFrame(props: BuilderFrameProps) {
             const dock = dockOf(side);
             if (dock === undefined || modeOf(dock) !== "auto") continue;
             if (placement[side] === "overlay" && was[side] !== "overlay" && !collapsed[side]) {
+                // Stepped back from the whole body by the viewer to a width the frame floats it at: open, the pane open last.
+                if (leftWhole.current.has(side)) {
+                    lastOpened.current = side;
+                    continue;
+                }
                 autoClosed.current.add(side);
                 collapsed[side] = true;
                 collapseOf(side).set(true, "frame");
@@ -738,14 +840,17 @@ export function BuilderFrame(props: BuilderFrameProps) {
                 collapseOf(side).set(false, "frame");
             }
         }
+        // …but a pane taken to the whole body floats over main alone, and the other may float open over it beside it.
         if (placement.start === "overlay" && placement.end === "overlay" && startDock !== undefined && endDock !== undefined
-            && !collapsed.start && !collapsed.end) {
+            && !collapsed.start && !collapsed.end && wholeAt === undefined) {
             const close: Side = lastOpened.current === "end" ? "start" : "end";
             autoClosed.current.delete(close);
             collapseOf(close).set(true, "frame");
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps -- a change of width, place or a pane's state is what this answers.
     }, [measured?.width, placement.start, placement.end, startCollapse.collapsed, endCollapse.collapsed]);
+    // A step back from the whole body is answered by the render it makes, and by no later one.
+    useLayoutEffect(() => { leftWhole.current.clear(); });
 
     /** The overlay pane that is open, if one is. */
     const openOverlay = SIDES.find((side) => placement[side] === "overlay" && dockOf(side) !== undefined && !collapseOf(side).collapsed);
@@ -811,7 +916,7 @@ export function BuilderFrame(props: BuilderFrameProps) {
         shown: () => {
             const main = mainRef.current?.getBoundingClientRect();
             if (main === undefined) return undefined;
-            const over = (side: Side) => dockOf(side) !== undefined && !drawn(side) && placement[side] === "overlay" && !collapseOf(side).collapsed
+            const over = (side: Side) => dockOf(side) !== undefined && !drawn(side) && (placement[side] === "overlay" || wholeAt === side) && !collapseOf(side).collapsed
                 ? sheetRefs[side].current?.getBoundingClientRect() : undefined;
             return { left: Math.max(main.left, over("start")?.right ?? main.left), top: main.top, right: Math.min(main.right, over("end")?.left ?? main.right), bottom: main.bottom };
         },
@@ -841,14 +946,20 @@ export function BuilderFrame(props: BuilderFrameProps) {
     // takes its own, as it does with the key already handled; so does a layer laid in a region
     // that takes Esc itself and says so (`data-escape-layer`: a Chooser laid in a pane).
     const onKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>) => {
-        if (event.key !== "Escape" || event.defaultPrevented || dragging || openOverlay === undefined) return;
+        if (event.key !== "Escape" || event.defaultPrevented || dragging || (openOverlay === undefined && wholeAt === undefined)) return;
         const region = event.target instanceof Element ? event.target.closest("[data-frame-slot]") : null;
         if (region === null || region.closest("[data-builder-frame]") !== rootRef.current) return;
         if (escapeTakenWithin(event.nativeEvent, region)) return;
         event.preventDefault();
         event.stopPropagation();
-        railFocus.current = openOverlay;
-        toggled(openOverlay, true);
+        // The other pane floating open beside one taken to the whole body closes first: it is over it. Then the pane taken
+        // there steps back to its width.
+        if (openOverlay !== undefined && openOverlay !== wholeAt) {
+            railFocus.current = openOverlay;
+            toggled(openOverlay, true);
+            return;
+        }
+        if (wholeAt !== undefined) setWhole(wholeAt, false);
     };
     // A phone's pane is a view over the builder: Esc closes it wherever the focus is, as the Filters view's does.
     useViewEscape(phone && openOverlay !== undefined && !dragging, () => {
@@ -856,6 +967,100 @@ export function BuilderFrame(props: BuilderFrameProps) {
         railFocus.current = openOverlay;
         toggled(openOverlay, true);
     });
+    // ── A pane's geometry moving: its bodies under the placeholder, main's content laid out once ───────
+    // Where a pane stands, as what moves it: open or not, taken to the whole body or not, how it is placed — and, taken
+    // there, where the other pane's edge is (a hand test, 8 Dec 2026).
+    const geometryOf = (side: Side): string => [collapseOf(side).collapsed, wholeAt === side, placement[side] ?? "",
+        wholeAt === side ? flowOf(side === "start" ? "end" : "start") : ""].join("|");
+    const geometry: Readonly<Record<Side, string>> = { start: geometryOf("start"), end: geometryOf("end") };
+    const geometryNow = useRef(geometry);
+    geometryNow.current = geometry;
+    // Where each pane last came to rest; `undefined` until the frame has measured itself, when it rests where it stands.
+    const [settled, setSettled] = useState<Readonly<Record<Side, string | undefined>>>({ start: undefined, end: undefined });
+    // A page that can tell when a motion has played: jsdom has no animations, and draws no placeholder.
+    const animates = typeof document !== "undefined" && typeof (document.documentElement as { getAnimations?: unknown }).getAnimations === "function";
+    /**
+     * Whether a pane waits under the placeholder: open, and moved since it last came to rest — in the very render that
+     * moves it, so nothing lays its bodies out at their new width before they show (the frame's own measure would).
+     */
+    const settlingOf = (side: Side): boolean => animates && measured !== undefined && !covered && settled[side] !== undefined
+        && settled[side] !== geometry[side] && dockOf(side) !== undefined && !drawn(side) && !collapseOf(side).collapsed;
+    // The control in a pane's body that had the keyboard last: given it again once the pane has come to rest, where its
+    // body going under the placeholder took it.
+    const focusedIn = useRef<Record<Side, HTMLElement | undefined>>({ start: undefined, end: undefined });
+    const waits = useRef<Record<Side, string | undefined>>({ start: undefined, end: undefined });
+    const [mainHold, setMainHold] = useState<number | undefined>(undefined);
+    const holdRuns = useRef(0);
+    const flowWas = useRef<number | undefined>(undefined);
+    // After every render, as the frame's measure is: it sets nothing unless a pane has moved from where it last came to
+    // rest, or what the panes take of the flow has moved — each set compared first with what it sets.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs after every render by design, as above.
+    useLayoutEffect(() => {
+        const root = rootRef.current;
+        if (root === null || measured === undefined || covered) return;
+        // Every motion of these elements played — or cancelled, which ends it as surely.
+        const played = (els: readonly (Element | null)[]) => Promise.all(els.flatMap((el) => (el === null ? [] : el.getAnimations()))
+            .map((motion) => motion.finished.then(() => undefined, () => undefined)));
+        // …and a frame drawn after it: what the pane shows as it lands is painted before its bodies are laid out.
+        const drawnFrame = () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+        for (const side of SIDES) {
+            const now = geometry[side];
+            // At rest where it stands, or brought to rest there at once: a wait for where it stood before waits for nothing,
+            // so the pane coming back there later waits again.
+            if (settled[side] === now) {
+                waits.current[side] = undefined;
+                continue;
+            }
+            // First seen, collapsed — its rail — a phone's view, or on a page that cannot tell a motion has played: at rest.
+            if (!settlingOf(side)) {
+                waits.current[side] = undefined;
+                setSettled((held) => (held[side] === now ? held : { ...held, [side]: now }));
+                continue;
+            }
+            if (waits.current[side] === now) continue;
+            waits.current[side] = now;
+            const sheet = sheetRefs[side].current;
+            const field = focusedIn.current[side];
+            const lost = field !== undefined && sheet !== null && sheet.contains(field)
+                && !field.contains(root.ownerDocument.activeElement) && root.ownerDocument.activeElement === root.ownerDocument.body;
+            void played([slotRefs.start.current, slotRefs.end.current, sheet]).then(drawnFrame).then(() => {
+                // Moved again meanwhile: the wait for where it moved to brings it to rest — and this one waits for nothing
+                // now. Left marked, the pane coming back to where it stood waited on it, and stayed under the placeholder:
+                // the Library a frame narrowed to 600 floated open for an instant and closed, opened again from its rail.
+                if (geometryNow.current[side] !== now) {
+                    if (waits.current[side] === now) waits.current[side] = undefined;
+                    return;
+                }
+                waits.current[side] = undefined;
+                setSettled((held) => (held[side] === now ? held : { ...held, [side]: now }));
+                if (lost) requestAnimationFrame(() => { if (field.isConnected) field.focus({ preventScroll: true }); });
+            });
+        }
+        // Main's width moving with a pinned pane's: what main holds keeps the wider of main's widths until the motion has
+        // played, laid out once.
+        if (!animates) return;
+        const flow = flowOf("start") + flowOf("end");
+        const flowBefore = flowWas.current;
+        flowWas.current = flow;
+        const main = mainRef.current;
+        if (phone || main === null || flowBefore === undefined || Math.abs(flowBefore - flow) <= MOVED_PX) return;
+        const slots = [slotRefs.start.current, slotRefs.end.current];
+        if (!slots.some((slot) => slot !== null && slot.getAnimations().length > 0)) return;
+        const run = ++holdRuns.current;
+        setMainHold(Math.max(main.getBoundingClientRect().width, measured.width - flow));
+        void played(slots).then(() => { if (holdRuns.current === run) setMainHold(undefined); });
+    });
+    /** What a pane shows in its bodies' place while its geometry moves: the cold load's static bars. */
+    const settlePlaceholder = (
+        <Box css={styles.loadingBody} data-pane-settle="" aria-hidden>
+            {Array.from({ length: SETTLE_ROWS }, (_, i) => (
+                <Box key={i} css={styles.loadingRow}>
+                    <Skeleton css={[styles.loadingLine, styles.loadingCell]} /><Skeleton css={[styles.loadingLine, styles.loadingCell]} />
+                </Box>
+            ))}
+        </Box>
+    );
+
     // A tap on the scrim closes the pane; the focus, if it was in the pane, goes back to its rail.
     const onScrim = () => {
         if (openOverlay === undefined) return;
@@ -881,16 +1086,24 @@ export function BuilderFrame(props: BuilderFrameProps) {
         const placedAt = placement[side] ?? "pinned";
         const collapsed = collapseOf(side).collapsed;
         const size = described.size ?? DEFAULT_SIZE;
-        const floating = placedAt === "overlay" && !collapsed;
+        // Taken to the whole body: over main, from its edge to the other pane's, its slot keeping its place in the flow.
+        const wide = wholeAt === side;
+        const floating = placedAt === "overlay" && !collapsed && !wide;
+        // Where it begins and ends, taken there: the other pane's edge, as it stands in the flow (the slot's geometry).
+        const edges = wide ? {
+            "--pane-whole-start": `${side === "end" ? flowOf("start") : 0}px`,
+            "--pane-whole-end": `${side === "start" ? flowOf("end") : 0}px`,
+        } : undefined;
         // Floating, as wide as the placement leaves it room for.
         const sheetWidth = widths?.[side];
         // Off main, toward its own edge, while a drag is under way.
         const aside = floating && dragging ? (side === "start" ? "translateX(-100%)" : "translateX(100%)") : undefined;
         return (
             <Box ref={slotRefs[side]} css={styles.pane} data-frame-slot={side} data-pane-mode={placedAt}
-                data-collapsed={collapsed ? "" : undefined}
-                style={{ width: placedAt === "overlay" || collapsed ? `${RAIL}px` : size }}>
-                <Box ref={sheetRefs[side]} css={styles.sheet} style={floating ? { width: sheetWidth === undefined ? size : `${sheetWidth}px`, transform: aside } : undefined}>
+                data-collapsed={collapsed ? "" : undefined} data-pane-whole={wide ? "" : undefined}
+                style={{ width: placedAt === "overlay" || collapsed ? `${RAIL}px` : size, ...edges } as CSSProperties}>
+                <Box ref={sheetRefs[side]} css={styles.sheet} style={floating ? { width: sheetWidth === undefined ? size : `${sheetWidth}px`, transform: aside } : undefined}
+                    onFocus={(event) => { if (event.target instanceof HTMLElement && event.target.closest("[data-dock-body]") !== null) focusedIn.current[side] = event.target; }}>
                     <FramePane.Provider value={paneHandles[side]}>
                     <DockPane
                         storageKey={`${storageKey}.${side}`}
@@ -910,6 +1123,9 @@ export function BuilderFrame(props: BuilderFrameProps) {
                         onTabChange={described.onTabChange}
                         collapsible={described.collapsible}
                         collapsed={collapsed}
+                        settling={settlingOf(side) ? settlePlaceholder : undefined}
+                        whole={wide}
+                        onWholeChange={described.whole === true ? (next) => setWhole(side, next) : undefined}
                         onCollapsedChange={(next) => {
                             // The viewer's press — its rail's control or its tile, its collapse: no host presses them, opening
                             // a pane from code through `panesRef` (#1585). The control pressed goes with the change, and the
@@ -1030,12 +1246,20 @@ export function BuilderFrame(props: BuilderFrameProps) {
                 {start !== undefined && !drawn("start") && pane("start", start)}
                 {/* The region a read after cold load is in flight for (#1398, CL12): nothing covered, main busy. */}
                 <Box ref={mainRef} css={styles.main} data-frame-slot="main" aria-busy={busy === undefined ? undefined : busy && !covered}
-                    style={footInset > 0 ? { "--builder-foot-inset": `${footInset}px` } as CSSProperties : undefined}>
+                    inert={wholeAt !== undefined ? true : undefined} aria-hidden={wholeAt !== undefined ? true : undefined}
+                    data-holding={mainHold !== undefined ? "" : undefined}
+                    style={footInset > 0 || mainHold !== undefined ? {
+                        ...(footInset > 0 ? { "--builder-foot-inset": `${footInset}px` } : {}),
+                        ...(mainHold !== undefined ? { "--frame-main-hold": `${mainHold}px` } : {}),
+                    } as CSSProperties : undefined}>
+                    {/* Whether a pane taken to the whole body covers main, inert under it: what main holds keeps to what it read while seen. */}
+                    <FrameMainCovered.Provider value={wholeAt !== undefined}>
                     <FrameMainLayer.Provider value={mainLayer}>
                         <FrameOverlaySlot.Provider value={phoneViews === true && !covered ? overlaySlot : null}>
                             <FrameBottomPanel.Provider value={panelOf(mainPanel)}>{children}</FrameBottomPanel.Provider>
                         </FrameOverlaySlot.Provider>
                     </FrameMainLayer.Provider>
+                    </FrameMainCovered.Provider>
                     <Box ref={setMainLayer} css={styles.mainLayer} data-frame-main-layer="" />
                     {scrim && <Box css={styles.scrim} data-scrim="" aria-hidden onClick={onScrim} />}
                 </Box>

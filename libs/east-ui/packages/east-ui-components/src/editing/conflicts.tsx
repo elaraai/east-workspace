@@ -25,6 +25,12 @@
  * the button leaves as the popover closes. A host's banner opens it with its
  * Choose ({@link useConflictsOpener}).
  *
+ * A collection that shows a conflict where its steps do not say — a cell of a
+ * column made from the part, at one day of several — says so itself
+ * ({@link ConflictsControlProps.place}): the part's label in its own words,
+ * what the label ends with where it does not show the place as it stands, and
+ * Go to's words there. The card reads them; it knows no column and no day.
+ *
  * In a phone's row the conflicts have no button of their own
  * ({@link ConflictsControlProps.square}): the Issues square — shown only while
  * an issue, warning or conflict stands, or while the conflicts panel stays open
@@ -139,7 +145,10 @@ export interface ConflictCard {
     readonly issue: EditIssue;
     /** Where it is in its entry: the steps from the entry to the part — for a range, to its first end. */
     readonly at: PatchPath;
-    /** Its item: the entry, as the collection names it, then the steps down to the part's label. */
+    /**
+     * Its item: the entry, as the collection names it, then the steps down to the part's label — or the entry alone,
+     * where its collection says where the conflict is ({@link ConflictPlaceWords}): the label then says all of it.
+     */
     readonly item: string;
     /** It, in words. */
     readonly view: ConflictView;
@@ -149,7 +158,29 @@ export interface ConflictCard {
     readonly said: string | undefined;
     /** Choose it — one step of the history. */
     readonly settle: (choice: ConflictChoice) => boolean;
+    /** What its label ends with, in the warning ink, where its collection does not show its place as it stands ({@link ConflictPlaceWords.notShown}). */
+    readonly notShown?: string | undefined;
+    /** Go to's words, where its collection has its own for it ({@link ConflictPlaceWords.goTo}); the card's own otherwise. */
+    readonly goTo?: string | undefined;
 }
+
+/**
+ * Where a conflict is as its collection shows it, in the collection's words
+ * ({@link ConflictsControlProps.place}): what a card says in place of the
+ * conflict's steps in words — its label these words, and its item its entry
+ * alone, with none of the steps (`Item 1`) after its name.
+ */
+export interface ConflictPlaceWords {
+    /** The part's label, a step at a time — a column's group, the column, the day it is shown at. */
+    readonly label: readonly string[];
+    /** What the label ends with where the collection does not show the place as it stands — `not shown`; `undefined` where it shows it. */
+    readonly notShown?: string | undefined;
+    /** Go to's words there — `Go to Dec 12`; `undefined` for the card's own. */
+    readonly goTo?: string | undefined;
+}
+
+/** How a collection says where a conflict is ({@link ConflictPlaceWords}); `undefined` for a conflict it places by its steps, as the card words them. */
+export type ConflictPlaceOf = (issue: EditIssue, at: PatchPath) => ConflictPlaceWords | undefined;
 
 /**
  * Every conflict a bar's session or history holds, waiting or chosen, each as
@@ -160,12 +191,14 @@ export interface ConflictCard {
  * @param where - How the collection names an issue's place
  * @param item - How the collection names a conflict's item
  * @param value - How the collection writes a value
+ * @param place - How the collection says where a conflict is, where its steps do not
  * @returns The cards
  */
 export function conflictCards<W>(
     held: EditSession<W> | EditHistory<W>, words: EditingWords, where: ((issue: EditIssue) => string) | undefined,
     item: ((issue: EditIssue, at: PatchPath, steps: readonly string[]) => string | undefined) | undefined,
     value: ((issue: EditIssue, at: PatchPath, value: unknown, type: EastType | undefined) => string | undefined) | undefined,
+    place?: ConflictPlaceOf | undefined,
 ): ConflictCard[] {
     const cards: ConflictCard[] = [];
     const history = held instanceof EditHistory ? held : undefined;
@@ -188,7 +221,15 @@ export function conflictCards<W>(
             const view = conflictViewOf(session.draftType, {
                 id, key, keyType: session.keyType, at: point.at, was: values.was, draft: values.draft, source: values.source,
             }, words, valueOf(issue));
-            return { key: `${sessionKey}\u0000${id}\u0000${point.path}`, issue, at: point.at, item: itemOf(issue, view, point.at), view, choice, said: values.said, settle: settleAt(id, [point.path]) };
+            // Where its collection says it is, the label is the collection's words and the item its entry alone: the steps
+            // down to the part — an item of a list by its place — say nothing the label does not.
+            const placed = place?.(issue, point.at);
+            const shown: ConflictView = placed === undefined ? view : { ...view, path: [], label: placed.label };
+            return {
+                key: `${sessionKey}\u0000${id}\u0000${point.path}`, issue, at: point.at, item: itemOf(issue, shown, point.at),
+                view: shown, choice, said: values.said, settle: settleAt(id, [point.path]),
+                notShown: placed?.notShown, goTo: placed?.goTo,
+            };
         };
         // A range's card: each end read from its own conflict — as it read before it was chosen — else from the draft as
         // it stands, which a choice leaves there; chosen once every one of its conflicts is chosen alike.
@@ -325,6 +366,15 @@ export interface ConflictsControlProps<W> {
      * each side; `undefined`, or none given, for the card's own reading.
      */
     value?: ((issue: EditIssue, at: PatchPath, value: unknown, type: EastType | undefined) => string | undefined) | undefined;
+    /**
+     * Where a conflict is as the collection shows it, in its own words — the
+     * label a card shows in place of the steps in words, what it ends with
+     * where the collection does not show the place as it stands, and Go to's
+     * words there; `undefined`, or none given, for a conflict placed by its
+     * steps. The same function while what it says holds: the cards are made
+     * again as it changes.
+     */
+    place?: ConflictPlaceOf | undefined;
     /** Locked while a run of the app's optimiser is out: it opens, and its choices are off. */
     locked: boolean;
     /**
@@ -371,7 +421,7 @@ export interface ConflictsSquare {
  * @param props - The session, the collection's words, and how it goes to and names an issue
  * @returns The button while a conflict waits, or while its popover is open; else nothing
  */
-export function ConflictsControl<W>({ session, words, onIssue, where, item, issueText, value, locked, square, onFocusFallback }: ConflictsControlProps<W>) {
+export function ConflictsControl<W>({ session, words, onIssue, where, item, issueText, value, place, locked, square, onFocusFallback }: ConflictsControlProps<W>) {
     const serial = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
     const { m } = words;
     const bar = useSlotStyles("editHistory");
@@ -475,11 +525,11 @@ export function ConflictsControl<W>({ session, words, onIssue, where, item, issu
             return [];
         }
         const seen = order.current;
-        const all = conflictCards(session, words, where, item, value);
+        const all = conflictCards(session, words, where, item, value, place);
         for (const card of all) if (!seen.has(card.key)) seen.set(card.key, seen.size);
         return all.sort((a, b) => seen.get(a.key)! - seen.get(b.key)!);
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the session is mutable: its serial says it moved
-    }, [open, session, serial, words, where, item, value]);
+    }, [open, session, serial, words, where, item, value, place]);
     const done = cards.length > 0 && cards.every((card) => card.choice !== undefined);
     // The lines a person opened again, once every one was chosen.
     const [reopened, setReopened] = useState<ReadonlySet<string>>(() => new Set());
@@ -634,7 +684,7 @@ export function ConflictsControl<W>({ session, words, onIssue, where, item, issu
                 {card.choice !== undefined && <FontAwesomeIcon icon={faCheck} />}
             </Box>
             <Box as="span" id={itemId} css={styles.item} data-conflict-item="">{card.item}</Box>
-            <chakra.button type="button" css={styles.goTo} data-conflict-go="" onClick={() => goTo(card)}>{m.conflictGoTo()}</chakra.button>
+            <chakra.button type="button" css={styles.goTo} data-conflict-go="" onClick={() => goTo(card)}>{card.goTo ?? m.conflictGoTo()}</chakra.button>
         </Box>
     );
     const cardOf = (card: ConflictCard, index: number) => {
@@ -657,7 +707,13 @@ export function ConflictsControl<W>({ session, words, onIssue, where, item, issu
         return (
             <Box key={card.key} css={styles.card} data-conflict-card="" data-conflict-seq={seq} data-waiting={card.choice === undefined ? "" : undefined} {...track}>
                 {head(card, itemId)}
-                {label.length > 0 && <Box id={labelId} css={styles.label} data-conflict-label="">{label.join(" · ")}</Box>}
+                {label.length > 0 && (
+                    <Box id={labelId} css={styles.label} data-conflict-label="">
+                        {label.join(" · ")}
+                        {/* Not shown as it stands — at another day than the collection shows: said after its place, in the warning ink. */}
+                        {card.notShown !== undefined && <>{" · "}<span data-not-shown="">{card.notShown}</span></>}
+                    </Box>
+                )}
                 <Box role="radiogroup" aria-labelledby={label.length > 0 ? `${itemId} ${labelId}` : itemId} css={styles.choices}>
                     {choiceRow(card, seq, "draft")}
                     {choiceRow(card, seq, "source")}

@@ -59,7 +59,8 @@
  * The rows are the shared virtual rows (`VirtualRows`): only those in view are
  * mounted, however many the drawing holds, and each says where it stands among
  * the rows beside it. Every style is the `schematic` recipe's; the search box
- * and the empty state are the Library's.
+ * and the empty state are the Library's, and the notes under the tree the
+ * shared pane foot's.
  *
  * @packageDocumentation
  */
@@ -71,7 +72,7 @@ import { faAngleRight } from "@fortawesome/free-solid-svg-icons";
 import { StringType, equalFor } from "@elaraai/east";
 import { SCHEMATIC_WINDOW_READ_ROWS } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined, takeKey, useSlicesReactivity, useTrackedEvaluation } from "@elaraai/east-ui-components";
-import { LibraryEmptyState, LibrarySearchBox, SEARCH_DELAY_MS, VirtualRows } from "@elaraai/east-ui-components/internal";
+import { LibraryEmptyState, LibrarySearchBox, PaneFoot, PaneFootNote, SEARCH_DELAY_MS, VirtualRows } from "@elaraai/east-ui-components/internal";
 import { READING } from "./area.js";
 import type { DrawnItem, DrawnZone } from "./canvas/drawn.js";
 import { buildNavTree } from "./canvas/model.js";
@@ -191,7 +192,6 @@ function IndexAreaReader({ area, open, query, onRead, onFailed }: {
  */
 export function SchematicIndexTab({ zones, items, kindName, inView, selected, onReveal, words, area }: SchematicIndexTabProps) {
     const styles = useSlotRecipe({ key: "schematic" })() as unknown as Styles;
-    const library = useSlotRecipe({ key: "library" })() as unknown as Styles;
     const m = words.m;
     const treeId = useId();
     // The one zone open, every zone it is in open with it: a chain, never two.
@@ -444,9 +444,9 @@ export function SchematicIndexTab({ zones, items, kindName, inView, selected, on
                 </Box>
             )}
             {notes.length > 0 && (
-                <Box css={library.footer} data-index-notes="">
-                    {notes.map((note) => <Box key={note} as="span" css={library.hiddenNote} data-index-note="">{note}</Box>)}
-                </Box>
+                <PaneFoot data-index-notes="">
+                    {notes.map((note) => <PaneFootNote key={note} data-index-note="">{note}</PaneFootNote>)}
+                </PaneFoot>
             )}
         </>
     );

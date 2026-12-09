@@ -13,8 +13,9 @@
  * cell puts every member in the strip. The workshop's own rows shorten none,
  * with a tenth to spare: a platform whose text runs wider draws them whole too.
  * A set cell's line is as wide as its cell's room, so members a narrow cell
- * folded show again once a wider one holds them; Details draws every member,
- * on as many lines as they take. In the open editor the members keep one
+ * folded show again once a wider one holds them; Details draws every member
+ * as a tag of the tags it edits the set by (ruled 8 Dec 2026), on as many
+ * lines as they take. In the open editor the members keep one
  * line, scrolling under what is typed, which stays in view, and a chip's ×
  * takes its member out, the editor open on the rest — on a touch screen a
  * 34px target of its own at the chip's end, never over the chip's words. A
@@ -399,26 +400,32 @@ test.describe("A set cell on one line (east-workspace#1741)", () => {
         await input.press("Enter");
         await expect(cell.locator('[data-slot="editor"]')).toHaveCount(0);
         await recordCell(entry, "P-0401", "name").click();
-        const field = entry.locator('[data-frame-slot="end"] [role="tabpanel"]:not([hidden]) [data-inspector-link="certificates"]');
-        await expect(field).toBeVisible();
+        // A set its row writes, its column drawn, is edited in Details as the form's tags (ruled 8 Dec 2026): each member
+        // a tag of the field's control, the field no Edit in sheet.
+        const field = entry.locator('[data-frame-slot="end"] [role="tabpanel"]:not([hidden]) [data-record-details="row"] [data-field="certificates"]');
+        await expect(field.locator('[data-scope="tags-input"][data-part="control"]')).toBeVisible();
+        await expect(field.locator("[data-inspector-edit-in-sheet]")).toHaveCount(0);
         await settled(page);
         const drawn = await field.evaluate((el) => {
-            const line = el.querySelector<HTMLElement>('[data-slot="chipLine"]')!;
-            const box = el.getBoundingClientRect();
-            const chips = [...line.querySelectorAll<HTMLElement>('[data-slot="chip"]')];
-            const boxes = chips.map((chip) => chip.getBoundingClientRect());
-            const words = (chip: HTMLElement) => chip.querySelector<HTMLElement>('[data-slot="chipText"]');
+            const control = el.querySelector<HTMLElement>('[data-scope="tags-input"][data-part="control"]')!;
+            const held = el.getBoundingClientRect();
+            const box = control.getBoundingClientRect();
+            const tags = [...control.querySelectorAll<HTMLElement>('[data-scope="tags-input"][data-part="item-preview"]')];
+            const boxes = tags.map((tag) => tag.getBoundingClientRect());
+            const words = (tag: HTMLElement) => tag.querySelector<HTMLElement>('[data-part="item-text"]');
             return {
-                chips: chips.map((chip) => words(chip)?.textContent ?? ""),
-                more: line.querySelectorAll('[data-slot="chipMore"]').length,
+                tags: tags.map((tag) => words(tag)?.textContent ?? ""),
+                more: el.querySelectorAll('[data-slot="chipMore"]').length,
                 lines: new Set(boxes.map((b) => Math.round(b.top))).size > 1,
-                outside: chips.filter((_, i) => boxes[i]!.left < box.left - 0.5 || boxes[i]!.right > box.right + 0.5).map((chip) => words(chip)?.textContent ?? ""),
-                cut: chips.filter((chip) => { const w = words(chip); return w !== null && w.scrollWidth > w.clientWidth + 0.5; }).map((chip) => words(chip)?.textContent ?? ""),
+                inField: box.left >= held.left - 0.5 && box.right <= held.right + 0.5,
+                outside: tags.filter((_, i) => boxes[i]!.left < box.left - 0.5 || boxes[i]!.right > box.right + 0.5
+                    || boxes[i]!.top < box.top - 0.5 || boxes[i]!.bottom > box.bottom + 0.5).map((tag) => words(tag)?.textContent ?? ""),
+                cut: tags.filter((tag) => { const w = words(tag); return w !== null && w.scrollWidth > w.clientWidth + 0.5; }).map((tag) => words(tag)?.textContent ?? ""),
             };
         });
         expect(drawn).toEqual({
-            chips: ["Forklift", "Confined space", "First aid", "Working at height", "Rigging and slinging", "Welding inspection"],
-            more: 0, lines: true, outside: [], cut: [],
+            tags: ["Forklift", "Confined space", "First aid", "Working at height", "Rigging and slinging", "Welding inspection"],
+            more: 0, lines: true, inField: true, outside: [], cut: [],
         });
         // The row's own cell keeps its one line.
         expect(await faultsOf(entry)).toEqual([]);

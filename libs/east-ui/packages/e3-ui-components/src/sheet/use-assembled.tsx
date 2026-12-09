@@ -12,7 +12,7 @@
  * @packageDocumentation
  */
 
-import { useCallback, useEffect, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, type CSSProperties } from "react";
 import { Box } from "@chakra-ui/react";
 import { optimiseMessages, historyToolbarItem } from "@elaraai/east-ui-components";
 import { VirtualRows } from "@elaraai/east-ui-components/internal";
@@ -34,6 +34,7 @@ import { SheetRow, SheetGroupRow, SheetRetry } from "./Rows.js";
 import { SheetPager, useWindowFirst } from "./Pager.js";
 import { SheetStrip } from "./Strip.js";
 import { layerCounts } from "./local-rows.js";
+import { outOfSightOf } from "./places.js";
 import type { SheetFooterProps } from "./Footer.js";
 import { sheetToolbarRow, useSheetToolbarPartsFor } from "./Toolbar.js";
 import type { SheetRootValue } from "./values.js";
@@ -56,7 +57,7 @@ import type { SheetRows } from "./use-rows.js";
 import type { SheetInspector } from "./use-inspector.js";
 import type { SheetDrops } from "./use-drops.js";
 import type { SheetEntries, SheetHistory, SheetOptimiseParts, SheetParts, SheetRootFacts } from "./parts.js";
-import { dropText } from "./items.js";
+import { anchorBodyIndex, dropText } from "./items.js";
 
 /** The rows' scroll element: sideways as wide as the columns; on a phone, snapping to a column — past a pinned one (SH1.3). */
 const WIDE_ROOT_CSS = { overflowX: "auto" } as const;
@@ -96,13 +97,13 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
     sheetActions: SheetActions, sheetRows: SheetRows, sheetInspector: SheetInspector,
     sheetDrops: SheetDrops): SheetParts {
     const {
-        bandPx, canInsertGroups, canInsertRows, chrome, columns, copilotOn, decodedRows, driverColumn, folded, gridId,
-        gridTemplate, group, gutterPx, hostGrid, hostLayout, keyed, lensWanted, loose, minWidth, narrowing, noun,
-        numberPx, pagedColumns, pagedSource, pagerColumns, phoneColumns, phoneFrame, pinPx, pinned, readOnly, registers,
+        allColumns, bandPx, canInsertGroups, canInsertRows, chrome, columns, copilotOn, decodedRows, driverColumn, folded, gridId,
+        gridTemplate, group, gutterPx, holds, hostGrid, hostLayout, keyed, lensWanted, loose, minWidth, narrowing, noun,
+        numberPx, pagedColumns, pagedSource, pagerColumns, phoneColumns, phoneFrame, pinPx, pinned, railExtras, readOnly, registers,
         rowNumbers, rowPx, rowsPart, setRowNumbers, setViewport, slotPx, viewPx, viewport, words,
     } = sheetDecode;
     const {
-        canEdit, changesOf, draftOf, draftType, draftVersion, editingState, exhausted, gestureCount, keyHeld, landRef,
+        canEdit, changesOf, childField, conflictPlaceOf, draftOf, draftType, draftVersion, draftsElsewhere, editingState, exhausted, gestureCount, keyHeld, landRef,
         landing, landingRoot, landingStyles, layer, lens, lensDrawn, locked, optimiseTypes, optimiseWhole, optimised, paging, rows,
         rowsQuery, run, session, keepOptimised, clearOptimised, sourceRows, standingIn, total, totalRevision, ui,
     } = sheetSession;
@@ -122,16 +123,16 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
         activeCell, ariaRowCount, hint, previewed, ringCol, ringItem, said, strip, suggested, unreadRuns, wr,
     } = sheetRing;
     const {
-        anchorable, headerRef, itemKey, moving, reportRange, revealLine, setNumberProbe, sizeOf, stickyAt, stickyLineAt,
+        anchorable, headerRef, itemKey, moving, range, reportRange, revealLine, setNumberProbe, sizeOf, stickyAt, stickyLineAt,
         stickyLineRef, widest,
     } = sheetScroll;
     const {
         bandMixed, dropOn, foldedInserts, insertActions, insertLayerRef, onSeamLeave, railNouns, rowDrop, rowsNoun,
         seam, seamsOn,
     } = sheetRowParts;
-    const { actionBar, actionOverlayNode, cellEditor } = sheetActions;
-    const { renderRow } = sheetRows;
-    const { addRow, conflictValue, goToIssue, holdRow, inspect, removeRowsById, rowName, rowWhere, versionOf } = sheetInspector;
+    const { actionBar, actionOverlayNode, cellEditor, entryActions, entryHeld } = sheetActions;
+    const { renderRow, headerLayer } = sheetRows;
+    const { addRow, conflictPlace, conflictValue, goToIssue, holdRow, inspect, removeRowsById, ringRow, rowName, rowWhere, versionOf } = sheetInspector;
     const { enter, phoneLibrary } = sheetDrops;
     // ── The app's optimiser's parts (#1409, #1418, east-workspace#1622) ────
     // The eye before the history item, the banner, the footer line and the legend, over the run (`use-session.ts`); the
@@ -212,12 +213,22 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
         // yet typed in holds nothing to save (#1680's review).
         history: !readOnly ? historyToolbarItem({
             session, words, editing: ui.edit !== null && !editUnchanged(ui.edit, ctx), onAction: onHistoryAction, onIssue: goToIssue, where: rowWhere,
-            conflictValue, locked,
+            conflictValue, conflictPlace, locked,
         }) : undefined,
         optimise: optimiseParts.toolbarItem,
         flash,
+        // A host's own chips after the slices', the Record's hidden columns (east-workspace#1844 A6-9).
+        extras: railExtras,
     });
     const toolbar = { items: sheetToolbarRow(toolbarParts), parts: toolbarParts, ref: toolbarRef };
+    // What of the batch falls only in columns the viewer hides (east-workspace#1844 A6-13): the conflicts still to choose
+    // and the issues — Issues' list, which holds no conflict's — that a host hiding columns flags. Nothing while every
+    // column is drawn. A conflict the sheet's reads place among the cells from data falls on the cells it changes at the
+    // day shown (east-workspace#1915, B3): one that stands at another day is in no column here.
+    const issueList = inspect.issues;
+    const outOfSight = useMemo(() => outOfSightOf(session, issueList, allColumns, columns, draftType, childField, conflictPlaceOf),
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- draftVersion tracks changes within the stable transaction session: its conflicts move it.
+        [session, draftVersion, issueList, allColumns, columns, draftType, childField, conflictPlaceOf]);
     // What a host's own chrome counts and changes (#1533). The record's rows and the narrowing's, the drafts applied:
     // each new row one more of both — under the lens a planner's row stands among the narrowing's until the record says
     // otherwise — and each row a draft removes one fewer; a Save's, only while the count was read before it (#1536).
@@ -228,20 +239,54 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
     const recordTotal = decodedRows !== undefined ? rows.length : total === undefined ? undefined : total + ofRecord.added - ofRecord.removed;
     const narrowedCount = !lensDrawn ? undefined : lensMatches ?? lensLayout?.hits;
     const ofNarrowing = narrowedCount === undefined ? undefined : layerCounts(layer, savedFrom, lensMatches !== undefined ? lens.revision : undefined, sourceRows);
-    const entries: SheetEntries = {
+    // The rows from one row to another as the grid draws them (east-workspace#1915, B5-11): a host's run of ticks. A run of
+    // rows not read, or whose read failed, between them leaves which rows stand there unknown; a line, a sub row, a blank
+    // and a proposal are no row a host names.
+    const between = useCallback((from: string, to: string): readonly string[] | undefined => {
+        const a = anchorBodyIndex(body, from);
+        const b = anchorBodyIndex(body, to);
+        if (a < 0 || b < 0) return undefined;
+        const ids: string[] = [];
+        for (let i = Math.min(a, b); i <= Math.max(a, b); i++) {
+            const it = body[i];
+            if (it === undefined || it.kind === "band" || it.kind === "failed") return undefined;
+            if (it.kind === "group" || (it.kind === "real" && it.group === undefined)) ids.push(it.row.id);
+        }
+        return a <= b ? ids : ids.reverse();
+    }, [body]);
+    const entriesWhole = decodedRows !== undefined || (!unreadRuns && (lensDrawn ? lensLayout !== undefined : paging.exhausted));
+    const shownCount = !lensDrawn ? recordTotal : narrowedCount === undefined || ofNarrowing === undefined ? undefined : narrowedCount + ofNarrowing.added - ofNarrowing.removed;
+    const gestures = gestureCount.current;
+    const moved = editingState.moved;
+    const renumbered = editingState.session.renumbered;
+    // One object while what it holds holds, in a context of its own (`index.tsx`): what reads it alone — a host's
+    // Details — draws again only as it moves, never at a hover or the frame's width (a hand test, 8 Dec 2026).
+    const entries = useMemo((): SheetEntries => ({
         rows,
         changes: changesOf,
-        whole: decodedRows !== undefined || (!unreadRuns && (lensDrawn ? lensLayout !== undefined : paging.exhausted)),
-        count: { shown: !lensDrawn ? recordTotal : narrowedCount === undefined || ofNarrowing === undefined ? undefined : narrowedCount + ofNarrowing.added - ofNarrowing.removed, total: recordTotal },
+        whole: entriesWhole,
+        count: { shown: shownCount, total: recordTotal },
         narrowing: rowsQuery,
         notice: ui.msg,
-        gestures: gestureCount.current,
+        gestures,
         add: addRow,
         remove: removeRowsById,
         hold: holdRow,
-        moved: editingState.moved,
-        renumbered: editingState.session.renumbered,
-    };
+        moved,
+        renumbered,
+        draftsElsewhere,
+        outOfSight,
+        // A host's holds as the grid has them at its width, the range that stands, and an action taken on the rows it
+        // names by their ids (east-workspace#1915).
+        holds,
+        range,
+        actions: entryActions,
+        actionHeld: entryHeld,
+        between,
+        // The ring put on a row a host's own gesture names: a Record's box pressed, ticking its row (ruled 8 Dec 2026).
+        ring: ringRow,
+    }), [rows, changesOf, entriesWhole, shownCount, recordTotal, rowsQuery, ui.msg, gestures, addRow, removeRowsById, holdRow, moved, renumbered,
+        draftsElsewhere, outOfSight, holds, range, entryActions, entryHeld, between, ringRow]);
     const root: SheetRootFacts = {
         partial: pagedSource !== undefined && !exhausted,
         copilot: copilotOn,
@@ -281,14 +326,17 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
         ? { at: stickyLineAt, r: rowSpace.rowOf[stickyLineAt] ?? -1, row: stuck.row, lg: stuck.group, hit: stuck.hit, dropRow: dropText(stuck) }
         : undefined;
     const HostHeader = hostGrid?.Header;
+    // Each header lays the grid's selection layer over itself, last (east-workspace#1915): the rule under it is the rule
+    // over the body's first row.
     const header = (
         <Box ref={headerRef} position="relative">
             {HostHeader !== undefined
                 // A host's header (#1531): its column cells are `headerCell`s, as the Sheet's, which a key's reveal reads.
                 ? <HostHeader columns={columns.list} gridTemplate={gridTemplate} layout={hostLayout} rowPx={rowPx} rowIds={rows.map((row) => row.id)} whole={entries.whole}
-                    columnWindow={hostPhone && slotPx > 0 ? { first: windowFirst, inView: phoneColumns, slotPx } : undefined} />
+                    frame={viewport?.frame ?? null}
+                    columnWindow={hostPhone && slotPx > 0 ? { first: windowFirst, inView: phoneColumns, slotPx } : undefined} layer={headerLayer} />
                 : <SheetHeader styles={styles} columns={columns.list} gridTemplate={gridTemplate} picked={wr !== null} foldAll={foldAll} rowNumbers={rowNumbers}
-                    selected={phoneFrame && ui.selEnd === null && (ringItem?.kind === "real" || ringItem?.kind === "group") ? ringCol : undefined} />}
+                    selected={phoneFrame && ui.selEnd === null && (ringItem?.kind === "real" || ringItem?.kind === "group") ? ringCol : undefined} layer={headerLayer} />}
             {stickyItem !== undefined && stickyItem.kind === "group" && group !== undefined && stickyAt !== undefined && (
                 // The band of the group whose lines scroll under the header (G1) — laid over the rows, so the list never moves.
                 // A copy: the band itself is the grid's row (#860).

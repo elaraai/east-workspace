@@ -17,7 +17,11 @@
  * 4. else the dot alone, its full text kept for screen readers — a failure's
  *    floor being the dot and Retry, "● Retry";
  * 5. and where even that leaves the legend no room (a rail under 480px), the
- *    legend ends at a whole item, then "…", and the line shows its short form.
+ *    legend ends at a whole item, then "…", and the line shows its short form;
+ * 6. and where no cut of the legend makes room for that — the items the rail
+ *    keeps whole leave the short form none beside the legend's fewest — the
+ *    dot alone again, the legend ending where the dot leaves it room: never a
+ *    form already found too wide, which runs past the rail's edge.
  *
  * A legend keeps its first item, as the design's, alone on its rail, does; a
  * rail that keeps items of its own whole beside it — the Record's counts —
@@ -29,7 +33,10 @@
  *
  * This is the order of the design's `fitFoot` (`docs/proposals/loading-1398/
  * guidelines/cards/loading-parts.js`), as pure arithmetic over widths the
- * caller measures from the rendered recipe — never widths written here.
+ * caller measures from the rendered recipe — never widths written here. The
+ * design's weighs a legend and the line alone, where its last step always
+ * finds room; step 6 is for a rail whose own items leave it none — the
+ * Record's counts beside a line of drafts at another day (#1844).
  *
  * @packageDocumentation
  */
@@ -131,7 +138,13 @@ export function fitFooter(input: FooterFitInput): FooterFit {
     if (!bad(kept, "full")) return { kept, form: "full" };
     if (!bad(kept, "short")) return { kept, form: "short" };
     if (!bad(kept, "dot")) return { kept, form: "dot" };
-    // Where even the dot leaves the legend no room, the legend ends at a whole item and the line keeps its short form.
-    while (kept > least && bad(kept, "short")) kept -= 1;
-    return { kept, form: "short" };
+    // Where even the dot leaves the legend no room, the legend ends at a whole item and the line keeps its short form —
+    // where some cut of the legend makes room for it.
+    let shortKept = kept;
+    while (shortKept > least && bad(shortKept, "short")) shortKept -= 1;
+    if (!bad(shortKept, "short")) return { kept: shortKept, form: "short" };
+    // Where none does, the line keeps its dot, never a form already found too wide, and the legend ends where the dot
+    // leaves it room.
+    while (kept > least && bad(kept, "dot")) kept -= 1;
+    return { kept, form: "dot" };
 }

@@ -14,11 +14,15 @@
  * typed, pressed or taken away written as the grid writes the cell, one step
  * while it stays open. An editor opened and left as it was is no change: the
  * history's Undo, Discard and Save stay off, as with no editor, and ⏎ writes
- * nothing.
+ * nothing. In Details the set is edited in the same tags editor, the field no
+ * Edit in sheet (a hand test, ruled 8 Dec 2026): a tag typed or taken away
+ * written as the grid writes the cell, each one step, at the inspector's width
+ * and taken to the frame's whole body alike; a member taken away is offered
+ * again, and Esc puts back what is typed, the pane staying whole.
  */
 
 import { describe, expect, test } from "vitest";
-import { act, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { editingMessages } from "@elaraai/east-ui-components";
 import * as ex from "@elaraai/e3-ui/examples/record/record";
@@ -66,6 +70,8 @@ const suggestedIn = (editor: HTMLElement) => {
     expect(editor.querySelector("datalist")).toBeNull();
     return [...editor.querySelectorAll("[data-tags-suggestion]")].map((chip) => chip.textContent);
 };
+/** The members a desktop's tags editor offers in its list under the box, portalled out of the field: none while it is shut. */
+const listed = () => screen.queryAllByRole("option").map((option) => option.textContent);
 
 describe("a set cell's members, edited whole (east-workspace#1741)", () => {
     test("in the open editor each chip's × takes its member out, the editor staying open on the rest; ⏎ writes what is left, and Undo puts it back", async () => {
@@ -174,6 +180,47 @@ describe("a set cell's members, edited whole (east-workspace#1741)", () => {
         } finally {
             restore();
         }
+    });
+
+    test("in Details a set is edited as tags, the field no Edit in sheet: a tag typed or taken away is written as the grid writes the cell, each one step — at the inspector's width and taken to the frame's whole body alike (a hand test, ruled 8 Dec 2026)", async () => {
+        const { container } = await h.mount(ex.recordEveryKind, { storageKey: "set-cell-details" });
+        const user = userEvent.setup();
+        const cell = () => certificates(container, 0);
+        await pressOn(cell());
+        const field = () => slot(container, "end")!.querySelector<HTMLElement>('[role="tabpanel"]:not([hidden]) [data-record-details="row"] [data-field="certificates"]');
+        await waitFor(() => expect(field()).not.toBeNull());
+        const tags = () => [...field()!.querySelectorAll("[data-scope=tags-input][data-part=item-text]")].map((tag) => tag.textContent);
+        expect(tags()).toEqual(["Forklift", "Confined space"]);
+        expect(field()!.querySelector("[data-inspector-edit-in-sheet]")).toBeNull();
+        // Typed as in the cell: `first` is First aid, the candidate it starts.
+        const input = () => field()!.querySelector<HTMLInputElement>("[data-scope=tags-input][data-part=input]")!;
+        await user.click(input());
+        await user.type(input(), "first{Enter}");
+        await settle();
+        await waitFor(() => expect(named(cell())).toEqual(["Forklift", "Confined space", "First aid"]));
+        expect(tags()).toEqual(["Forklift", "Confined space", "First aid"]);
+        // Taken to the whole body: a tag taken away there, the pane staying where it is.
+        const end = slot(container, "end")!;
+        await pressOn(within(end).getByRole("button", { name: "Expand Inspector to full width" }));
+        expect(end.hasAttribute("data-pane-whole")).toBe(true);
+        const forklift = [...field()!.querySelectorAll("[data-scope=tags-input][data-part=item]")]
+            .find((item) => item.querySelector("[data-part=item-text]")?.textContent === "Forklift")!;
+        await act(async () => { fireEvent.click(forklift.querySelector("[data-part=item-delete-trigger]")!); });
+        await settle();
+        await waitFor(() => expect(named(cell())).toEqual(["Confined space", "First aid"]));
+        expect([tags(), end.hasAttribute("data-pane-whole")]).toEqual([["Confined space", "First aid"], true]);
+        // The member taken away is offered again as its words are typed; Esc puts the words back, and the pane stays whole.
+        await user.click(input());
+        await user.keyboard("fork");
+        await waitFor(() => expect(listed()).toEqual(["Forklift"]));
+        await user.keyboard("{Escape}");
+        await settle();
+        expect([listed(), input().value, tags(), end.hasAttribute("data-pane-whole")]).toEqual([[], "", ["Confined space", "First aid"], true]);
+        // Each one step of the history.
+        await pressOn(undoOf(container));
+        expect(named(cell())).toEqual(["Forklift", "Confined space", "First aid"]);
+        await pressOn(undoOf(container));
+        expect(named(cell())).toEqual(["Forklift", "Confined space"]);
     });
 
     test("on a phone an empty set's tags editor holds no tag and suggests every member", async () => {

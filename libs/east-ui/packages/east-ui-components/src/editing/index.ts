@@ -72,7 +72,7 @@ export { HistoryBar, type HistoryAction, type HistoryBarProps } from "./HistoryB
 export { EditingScope, useEditingScope } from "./scope.js";
 export { historyToolbarItem, HISTORY_RANK } from "./history-item.js";
 export { SessionBanners, type SessionBannersProps } from "./banners.js";
-export { useConflictsOpener } from "./conflicts.js";
+export { useConflictsOpener, type ConflictPlaceOf, type ConflictPlaceWords } from "./conflicts.js";
 export { historyShortcut, typedInto, takeKey, composingKey, type HistoryKeyPress, type TakenKey, type ComposedKeyPress } from "./shortcuts.js";
 export {
     editingMessages,

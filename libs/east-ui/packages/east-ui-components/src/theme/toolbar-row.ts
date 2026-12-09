@@ -27,6 +27,11 @@
  * {@link ON_TOOLBAR_LINE}): left on the line they inherit, a row centres them
  * at a fraction of a pixel, above the words of the chips beside them.
  *
+ * An outline button that acts in a row — a builder's own, as the Record's Add
+ * and Delete are, or one of the app's (east-workspace#1844) — wears one dress
+ * over the theme's button ({@link TOOLBAR_ACTION}), so nothing tells whose a
+ * button is.
+ *
  * @packageDocumentation
  */
 
@@ -124,4 +129,21 @@ export const TOOLBAR_WORDS = {
     fontSize: "11.5px",
     whiteSpace: "nowrap",
     ...toolbarControlBox(0),
+} as const;
+
+/**
+ * What an outline button that acts in a toolbar's row wears over the theme's
+ * button or icon button (`variant: "outline"`, `size: "sm"`): its icon the
+ * label's size, and, off, `fg.faint` on the paper with no hover. The Record's
+ * Add and Delete wear it, and so does a button of the app's own in any
+ * builder's row (east-workspace#1844), so the two read as one kind.
+ *
+ * @example
+ * ```ts
+ * const action = TOOLBAR_ACTION; // a slot, laid over the button recipe's styles
+ * ```
+ */
+export const TOOLBAR_ACTION = {
+    "& > svg": fontAwesomeSize("1em"),
+    _disabled: { background: "bg.surface", color: "fg.faint", cursor: "default", _hover: { background: "bg.surface" } },
 } as const;

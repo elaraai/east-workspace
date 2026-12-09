@@ -24,7 +24,8 @@
  *     `railSectionCaption` / `railSectionBody`, its head's `railActiveCount`),
  *     a group's caption over its fields (`railGroupHead` / `railGroupIcon` /
  *     `railGroupLabel`, #1339) and its count at the caption's end
- *     (`railGroupCount`, #1358).
+ *     (`railGroupCount`, #1358), and a host's chip that rides in the rail as
+ *     its one line there (`railLine`, east-workspace#1844).
  *     The standalone `Slice.Rail` stacks its row (`railRow`) over its brush
  *     strip (`brushStack`) and legend in `railStack`.
  *
@@ -44,7 +45,7 @@ export const sliceFrameSlotRecipe = defineSlotRecipe({
         "frameEyebrow", "frameEyebrowControls", "frameEyebrowMeta",
         "frameAffordanceIcon",
         "railCluster", "railAffordance", "railTrigger",
-        "railAccordion", "railAccordionTrigger", "railAccordionLabel", "railAccordionState", "railAccordionContent",
+        "railAccordion", "railAccordionTrigger", "railAccordionLabel", "railAccordionState", "railAccordionContent", "railLine",
         "railGroupHead", "railGroupIcon", "railGroupLabel", "railGroupCount",
         "railSections", "railSection", "railSectionCaption", "railSectionBody", "railActiveCount",
         "railStack", "railRow", "brushStack",
@@ -201,6 +202,10 @@ export const sliceFrameSlotRecipe = defineSlotRecipe({
         // Applied/Selected shares the chip recipe; this slot only places it.
         railAccordionState: { marginLeft: "auto", flexShrink: "0" },
         railAccordionContent: { paddingX: "{spacing.1}", paddingTop: "{spacing.1}", paddingBottom: "{spacing.3}", minWidth: "0", animation: "none" },
+        // A host's chip that rides in the rail, as its one line among the sections (east-workspace#1844, A6-11): the
+        // rail's icon slot, then the chip, on a heading's height.
+        railLine: { display: "flex", alignItems: "center", gap: "{spacing.1.5}", paddingX: "{spacing.1}", paddingY: "{spacing.1}",
+            minHeight: { base: "{sizes.9}", _coarse: "{sizes.11}" }, minWidth: "0" },
         // A group's caption over its fields (#1339): a source of a Slice over
         // several records, then the presets over them — the small mono caps
         // under the fields' own, its icon before it. In a toolbar's row, where

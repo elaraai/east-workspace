@@ -14,7 +14,11 @@
  * next; and no step's value spills past its step: where one has no room on its
  * step none is drawn. The widest real content is among them: a planner's
  * twelve weeks in a 160px column, last year's 52 in 240px — and in a phone's
- * slot, those 52 in some 40px.
+ * slot, those 52 in some 40px. A week with no reading (east-workspace#1915,
+ * Drill 1's W44 and W51) is an empty step among them: at every density it
+ * stands at its own week's place and size, no figure and no fill on it, its
+ * edge solid in the strong rule, and the row's other steps where a row with
+ * every week's stand.
  *
  * Run: `pnpm exec playwright test record-trace`.
  */
@@ -23,6 +27,7 @@ import { expect, type Locator } from "playwright/test";
 import { test } from "./kept-page";
 import { sizeBuilder, visitBuilder } from "./builder-page";
 import { settled } from "./settle";
+import { token } from "./tokens";
 
 const ROUTE = "e3/record/record-display/recordTrace";
 const ROOT = "[data-builder-frame]";
@@ -48,8 +53,14 @@ interface TraceBox {
     /** Its row's top edge, and the top of the row's rule. */
     rowTop: number;
     rule: number;
-    /** Each step: its box, and its value's — `undefined` for a value not drawn. */
-    steps: { top: number; bottom: number; left: number; right: number; value: { left: number; right: number; top: number; bottom: number } | undefined }[];
+    /**
+     * Each step: its box, and its value's — `undefined` for a value not drawn. One with no value (east-workspace#1915)
+     * says so, with what it holds, its fill and its edge as the page draws them.
+     */
+    steps: {
+        top: number; bottom: number; left: number; right: number; value: { left: number; right: number; top: number; bottom: number } | undefined;
+        empty: { children: number; background: string; image: string; edge: string } | undefined;
+    }[];
     /** The now-line's top and bottom, where it has one. */
     now: { top: number; bottom: number } | undefined;
 }
@@ -75,13 +86,20 @@ function measure(entry: Locator): Promise<TraceBox[]> {
                 const s = getComputedStyle(cell);
                 const p = box(part);
                 const grid = part.querySelector<HTMLElement>('[style*="grid-template-columns"]')!;
-                const steps = [...grid.querySelectorAll<HTMLElement>("[data-level]")].map((step) => {
+                const steps = [...grid.querySelectorAll<HTMLElement>("[data-level], [data-empty]")].map((step) => {
                     const b = box(step);
                     const value = step.firstElementChild as HTMLElement | null;
                     const v = value === null ? undefined : box(value);
                     // Drawn: displayed, and standing on its step rather than wrapped under its edge.
                     const drawn = value !== null && getComputedStyle(value).display !== "none" && v !== undefined && v.top < b.bottom - parseFloat(getComputedStyle(step).borderBottomWidth) - 0.5;
-                    return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, value: drawn ? { left: v!.left, right: v!.right, top: v!.top, bottom: v!.bottom } : undefined };
+                    const own = getComputedStyle(step);
+                    const after = getComputedStyle(step, "::after");
+                    return {
+                        top: b.top, bottom: b.bottom, left: b.left, right: b.right, value: drawn ? { left: v!.left, right: v!.right, top: v!.top, bottom: v!.bottom } : undefined,
+                        empty: step.hasAttribute("data-empty")
+                            ? { children: step.children.length, background: own.backgroundColor, image: own.backgroundImage, edge: `${after.borderTopWidth} ${after.borderTopStyle} ${after.borderTopColor}` }
+                            : undefined,
+                    };
                 });
                 const nowLine = [...grid.children].find((child) => (child as HTMLElement).style.left !== "");
                 const n = nowLine === undefined ? undefined : box(nowLine);
@@ -105,14 +123,16 @@ const px = (n: number) => Math.round(n * 64) / 64;
 /**
  * Holds each trace to its cell and its row: inside the cell's paddings, each step the density's height a whole number
  * of pixels under the row's top edge and 2px or more clear of its rule — the now-line inside the row — and each value
- * drawn on its step, or none of the trace's.
+ * drawn on its step, or none of the trace's. A step with no value is held as every step is, and to its own look: nothing
+ * in it, no fill, its edge solid in the strong rule.
  *
  * @param traces - The traces measured
  * @param step - The steps' height, px
  * @param top - How far under the row's top edge they start, px; `undefined` to hold them to a whole pixel alone
  * @param where - What a failure names
+ * @param strong - The strong rule's colour, as the page computes it
  */
-function holds(traces: TraceBox[], step: number, top: number | undefined, where: string): void {
+function holds(traces: TraceBox[], step: number, top: number | undefined, where: string, strong: string): void {
     expect(traces.length, `traces drawn, ${where}`).toBeGreaterThan(0);
     for (const t of traces) {
         const at = `${t.at}, ${where}`;
@@ -131,9 +151,13 @@ function holds(traces: TraceBox[], step: number, top: number | undefined, where:
         }
         // Each step clear of the next: however many share the lane, none stands wider than its track.
         t.steps.slice(1).forEach((s, i) => expect(t.steps[i]!.right <= s.left + 0.25, `${at}: step ${i} over step ${i + 1} ${JSON.stringify([t.steps[i]!.right, s.left])}`).toBe(true));
-        // Every value of the trace drawn, or none: each stands as wide as the longest.
-        const drawn = t.steps.filter((s) => s.value !== undefined).length;
-        expect(drawn === 0 || drawn === t.steps.length, `${at}: ${drawn} of ${t.steps.length} values drawn`).toBe(true);
+        // Every value of the trace drawn, or none: each stands as wide as the longest. A step with no value has none to draw.
+        const valued = t.steps.filter((s) => s.empty === undefined);
+        const drawn = valued.filter((s) => s.value !== undefined).length;
+        expect(drawn === 0 || drawn === valued.length, `${at}: ${drawn} of ${valued.length} values drawn`).toBe(true);
+        for (const s of t.steps) {
+            if (s.empty !== undefined) expect(s.empty, `${at}: a step with no value`).toEqual({ children: 0, background: "rgba(0, 0, 0, 0)", image: "none", edge: `1px solid ${strong}` });
+        }
         if (t.now !== undefined) expect(t.now.top >= t.rowTop - 0.5 && t.now.bottom <= t.rule + 0.5, `${at}: the now-line inside its row`).toBe(true);
     }
 }
@@ -143,6 +167,7 @@ test("each trace at each density: inside its cell, its steps as tall as the row 
     await page.setViewportSize({ width: 2160, height: 1200 });
     const entry = await visitBuilder(page, ROUTE, ROOT, "light");
     await expect(entry.locator('[data-record] [role="grid"]').first()).not.toHaveAttribute("data-phone");
+    const strong = await token(page, "border-strong");
     for (const density of DENSITIES) {
         // The segment's own words, as a person presses it: its radio is the hidden input under them.
         await entry.getByText(density.name, { exact: true }).click();
@@ -150,19 +175,28 @@ test("each trace at each density: inside its cell, its steps as tall as the row 
         await expect(entry.locator('[data-record] [data-slot="row"]').first()).toHaveCSS("height", `${density.row}px`);
         await settled(page);
         const traces = await measure(entry);
-        holds(traces, density.step, density.top, density.name.toLowerCase());
+        holds(traces, density.step, density.top, density.name.toLowerCase(), strong);
         // The widest real content: last year's 52 weeks in 240px, and the planner's twelve in 160px — no value has room.
         const history = traces.find((t) => t.at === "M-01/history")!;
         expect(history.steps.length).toBe(52);
         expect(history.steps.every((s) => s.value === undefined), `M-01/history's values, ${density.name}`).toBe(true);
         expect(traces.find((t) => t.at === "M-02/weeks")!.steps.length).toBe(12);
+        // Drill 1's two weeks with no reading (east-workspace#1915): its twelve steps still, the fourth and the eleventh
+        // empty, each step where Lathe 1's, which has every week, stands — so every week after them is under its own.
+        const gapped = traces.find((t) => t.at === "M-09/load")!;
+        const whole = traces.find((t) => t.at === "M-01/load")!;
+        expect(gapped.steps.map((s) => s.empty !== undefined), `M-09/load's empty steps, ${density.name}`)
+            .toEqual([false, false, false, true, false, false, false, false, false, false, true, false]);
+        expect(gapped.steps.map((s) => [px(s.left), px(s.right)]), `M-09/load's steps' places, ${density.name}`).toEqual(whole.steps.map((s) => [px(s.left), px(s.right)]));
+        expect(whole.steps.every((s) => s.empty === undefined)).toBe(true);
     }
 });
 
 test("each trace in a phone's frame, at 390 and in a 294px parent: inside its cell, its steps a whole number of pixels under the row's edge and clear of its rules, and no value past its step @mobile", async ({ page }) => {
     const entry = await visitBuilder(page, ROUTE, ROOT, "light");
     await expect(entry.locator('[data-record] [role="grid"]').first()).toHaveAttribute("data-phone", "");
-    holds(await measure(entry), 22, undefined, "390");
+    const strong = await token(page, "border-strong");
+    holds(await measure(entry), 22, undefined, "390", strong);
     await sizeBuilder(page, entry, ROOT, 294);
-    holds(await measure(entry), 22, undefined, "294");
+    holds(await measure(entry), 22, undefined, "294", strong);
 });

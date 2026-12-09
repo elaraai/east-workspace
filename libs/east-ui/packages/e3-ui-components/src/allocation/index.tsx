@@ -26,6 +26,12 @@
  * warning in Issues, holding no Save, and a changed one's the refusal its
  * session raises, which holds it.
  *
+ * Its toolbar takes the app's own items (`toolbarItems`, east-workspace#1844)
+ * among its own — a start item leading the row, which has no title, an end
+ * item before the Elara eye and the history, the board's own Publish still
+ * after them — drawn and folded by the builders' shared part
+ * (`../shared/toolbar-items.tsx`).
+ *
  * @packageDocumentation
  */
 
@@ -60,6 +66,7 @@ import { readRowAnchor, type RowAnchor } from "../shared/schedule/row-anchor.js"
 import { useSourceShown } from "../shared/schedule/source-tab.js";
 import { useSourceWindow } from "../shared/schedule/source-window.js";
 import { sourcePart } from "../shared/schedule/visibility.js";
+import { useAppToolbar } from "../shared/toolbar-items.js";
 import { allocationCommands, publishChange, remainderOf } from "./actions.js";
 import { BinFocusContext, type BinFocus } from "./bin-focus.js";
 import { AllocationCards } from "./cards.js";
@@ -775,6 +782,10 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
         optimise: optimiseParts.toolbarItem, optimiseEntry: optimiseParts.entry, locked, issuesFlash: landing.lit && optimised !== undefined,
         focus: focus === undefined ? undefined : { resource: context.resources.get(focus)!, load: loads.get(focus)!, hidden: leftOut(focus) ? whyResource(focus) : undefined },
         onClearFocus: () => { setSelection(undefined); setLink(undefined); setChooser(undefined); }, nouns, search });
+    // The app's own items in their places (east-workspace#1844): a start item leads the row, which has no title, and an
+    // end item stands before the eye and the history — the board's own Publish, which follows the history, still last.
+    // The board's own items themselves while the app gives none.
+    const row = useAppToolbar(toolbar, value.toolbarItems, `${key}.frame`);
     const readOnly = value.settings.readOnly || (current && !editableStatus(heldPeriod.status));
     const notStarted = current && plan.bins.size === 0 && (value.periods.type === "none" || !started(period));
     // A started day with no bins, once read (#1398, CL13): said once, in the Timeline's first row in view — with how to
@@ -797,7 +808,7 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
         data-allocation-readonly={readOnly ? "" : undefined} onPointerDownCapture={dropBinFocus} onKeyDownCapture={dropBinFocus} {...landing.attributes}>
         <AllocationDataReader value={value} day={day} pickerDays={picker} choices={binChoices} onData={setData} />
         <LoadingReveal waiting={line?.kind === "loading"}>
-        <BuilderFrame storageKey={`${key}.frame`} label={value.settings.title} loading={cold} loadingPitch={ROW_H} busy={busy} liveFooter phonePanel toolbar={toolbar}
+        <BuilderFrame storageKey={`${key}.frame`} label={value.settings.title} loading={cold} loadingPitch={ROW_H} busy={busy} liveFooter phonePanel toolbar={row}
             start={start} end={end} panesRef={panes} onKeyDown={event => {
             // The keys, never while typing (A6); each it acts on goes no further than the board (#1398).
             if (event.defaultPrevented || typedInto(event.target)) return;

@@ -6,13 +6,14 @@
 import { memo, useState } from "react";
 import { Box, chakra, useSlotRecipe } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faEye, faEyeSlash, faMagnifyingGlass, faXmark } from "@fortawesome/free-solid-svg-icons";
+import { faEye, faEyeSlash } from "@fortawesome/free-solid-svg-icons";
 import { type ValueTypeOf } from "@elaraai/east";
 import { Pick } from "@elaraai/east-ui/internal";
 import { getSomeorUndefined } from "../../utils";
 import { toFontAwesomeIcon } from "../../display/icon";
 import { useSliceReactivity } from "../../slice/use-slice-reactivity";
 import { useSliceDensity } from "../../slice/density";
+import { PickEmpty, PickSearch } from "./search.js";
 
 /** The decoded `PickPanel` arm — DERIVED from the East type, never mirrored. */
 export type PickPanelValue = ValueTypeOf<typeof Pick.Types.Panel>;
@@ -63,7 +64,8 @@ export const EastChakraPickPanel = memo(function EastChakraPickPanel({ value }: 
     useSliceReactivity(pick.key);
 
     const frame = useSlotRecipe({ key: "sliceFrame" })();
-    const styles = useSlotRecipe({ key: "pickPanel" })({ surface: density === "editor" ? "editor" : "framed" });
+    const surface = density === "editor" ? "editor" : "framed";
+    const styles = useSlotRecipe({ key: "pickPanel" })({ surface });
 
     const hidden = new Set(pick.state.read());
     const items = pick.items;
@@ -115,34 +117,12 @@ export const EastChakraPickPanel = memo(function EastChakraPickPanel({ value }: 
 
     // Always present, not gated on a length threshold: a library is a thing you
     // search, and a control that appears once the data grows past some number
-    // is a surprise rather than a discovery.
-    const search = (
-        <Box css={styles.search} data-slot="pickSearch">
-            <Box as="span" css={[frame.searchPill, styles.searchPill]}>
-                <FontAwesomeIcon icon={faMagnifyingGlass} />
-                <chakra.input
-                    css={styles.searchInput}
-                    value={query}
-                    placeholder={`Search ${noun}`}
-                    aria-label={`Search ${noun}`}
-                    onChange={(e) => setQuery(e.currentTarget.value)}
-                />
-                {q !== "" && (
-                    <chakra.button type="button" css={frame.searchClear}
-                        aria-label="Clear search" onClick={() => setQuery("")}>
-                        <FontAwesomeIcon icon={faXmark} />
-                    </chakra.button>
-                )}
-            </Box>
-        </Box>
-    );
-
+    // is a surprise rather than a discovery. The band and the empty line are the
+    // shared Pick list's (`search.tsx`), which the Record's Columns pane draws too.
     const rows = (
         <>
-            {search}
-            {listed.length === 0 && (
-                <Box css={styles.empty} data-slot="pickEmpty">{`No ${noun} match "${query.trim()}"`}</Box>
-            )}
+            <PickSearch query={query} onQuery={setQuery} label={`Search ${noun}`} surface={surface} />
+            {listed.length === 0 && <PickEmpty surface={surface}>{`No ${noun} match "${query.trim()}"`}</PickEmpty>}
             {listed.map((item: PickItemValue, i: number) => {
                 const on = !hidden.has(item.id);
                 const icon = getSomeorUndefined(item.icon);

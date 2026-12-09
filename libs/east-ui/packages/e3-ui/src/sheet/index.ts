@@ -171,6 +171,9 @@ export {
     type SheetAgeUnitLiteral,
     SheetAuditModeType,
     type SheetAuditModeLiteral,
+    SheetButtonShowsType,
+    type SheetButtonShowsLiteral,
+    SheetButtonKindType,
     SHEET_TITLE_CELL,
     sheetRuleCell,
     SheetGroupCellType,
@@ -270,6 +273,8 @@ export {
     type RecordAgeConfig,
     type RecordAuditConfig,
     type RecordAgeColumn,
+    type RecordButtonConfig,
+    type RecordButtonColumn,
     RECORD_COLUMN_KINDS,
     title as recordTitleColumn,
     person as recordPersonColumn,
@@ -278,6 +283,7 @@ export {
     cycle as recordCycleColumn,
     age as recordAgeColumn,
     audit as recordAuditColumn,
+    button as recordButtonColumn,
 } from "./record-columns.js";
 export {
     type SheetRegisterValue,

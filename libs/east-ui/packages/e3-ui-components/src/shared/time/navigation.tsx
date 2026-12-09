@@ -19,7 +19,12 @@ type Period = TimeResolution;
 type Panel = "day" | "week" | "month" | "year" | "range";
 const NO_DATES: readonly Date[] = [];
 const DAY_WEEK = [{ key: "day", label: "Days" }, { key: "week", label: "Weeks" }] as const;
-const DAY_WEEK_RANGE = [...DAY_WEEK, { key: "range", label: "Range" }] as const;
+const RANGE = { key: "range", label: "Range" } as const;
+const DAY_WEEK_RANGE = [...DAY_WEEK, RANGE] as const;
+/** The day panels a navigator offers where its host names none: Days and Weeks. */
+const DAYS_AND_WEEKS: readonly ("day" | "week")[] = ["day", "week"];
+/** The day panel wanted where it is offered, else the first offered (east-workspace#1844). */
+const offeredPanel = (wanted: "day" | "week", offered: readonly ("day" | "week")[]): "day" | "week" => offered.includes(wanted) ? wanted : offered[0] ?? wanted;
 const firstPanel = (period: Period, initial?: "day" | "week"): Panel => period === "year" ? "year" : period === "month" || period === "quarter" ? "month" : initial ?? (period === "week" ? "week" : "day");
 const monthStart = (date: number) => { const d = new Date(date); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); };
 /** Whether two days, or two weeks' first days, are one: East's own equality (#1650). */
@@ -170,6 +175,32 @@ export interface TimeNavigatorProps {
     rangeEditor?: ReactNode;
     /** Told when Today is pressed, after its date is chosen: a host that shows the time of day brings the now line into view (#1398). */
     onToday?: (() => void) | undefined;
+    /**
+     * The panels the popover offers of its Days and Weeks (east-workspace#1844): a host whose dates are days alone
+     * offers its days alone. With one, and no `rangeEditor`, no Choose by strip is drawn. Days and Weeks where left out.
+     */
+    panels?: readonly ("day" | "week")[] | undefined;
+    /**
+     * Marks the trigger while `date` is not the viewer's today (east-workspace#1844): `data-away` on it, which the
+     * recipe tints. Today is `now`'s day, the clock's where no `now` is given. Unmarked where left out.
+     */
+    marksAway?: boolean | undefined;
+    /**
+     * Names the trigger with the date it shows (east-workspace#1844) — `Choose date, Sat, Dec 12, 2026`, its label then
+     * its full label — so its name says the day in every form, its icon alone among them. Its label alone where left out.
+     */
+    namesDate?: boolean | undefined;
+    /**
+     * Draws the compact form's trigger as the calendar icon alone, as one holding `controls` is (east-workspace#1844):
+     * for a host whose short label tells its row nothing a narrower form needs. Left out, a compact trigger without
+     * `controls` shows its short label.
+     */
+    compactIcon?: boolean | undefined;
+    /**
+     * Says drafts stand at dates the host is not showing (east-workspace#1844): the pending dot in the trigger, and these
+     * words after its name for a screen reader — `Unsaved changes at days not shown`. No dot where left out.
+     */
+    pending?: string | undefined;
 }
 
 /**
@@ -187,16 +218,22 @@ export function setNavigatorStylesProbe(fn: ((styles: object) => void) | undefin
 }
 
 /** One date/range trigger between arrows, with the same Today action in every popup. */
-export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, compact = false, shortLabel = false, stride = 1, step, rangeLabel, rangeSizer, end, label = "Choose date", scope, initialPanel, onWeeks, weekMarker, dayMarker, legend, controls, rangeEditor, onToday }: TimeNavigatorProps) {
+export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, compact = false, shortLabel = false, stride = 1, step, rangeLabel, rangeSizer, end, label = "Choose date", scope, initialPanel, onWeeks, weekMarker, dayMarker, legend, controls, rangeEditor, onToday, panels, marksAway = false, namesDate = false, compactIcon = false, pending }: TimeNavigatorProps) {
     const format = useFormatters();
     const now = useNow(givenNow);
     // Its styles made once for the theme (#1398, CL9): the navigator draws again with every step of its builder's dates.
     const styles = useSlotStyles("timeNavigator");
     navigatorStylesProbe?.(styles);
+    // The day panel it opens on, of those it offers (#1844): its host's, else its period's.
+    const dayInitial = offeredPanel(initialPanel ?? (period === "week" ? "week" : "day"), panels ?? DAYS_AND_WEEKS);
+    const ranged = rangeEditor !== undefined;
+    // The Choose by strip's choices: the day panels offered, then Range where the host gives its editor.
+    const units = useMemo(() => panels === undefined ? (ranged ? DAY_WEEK_RANGE : DAY_WEEK)
+        : [...DAY_WEEK.filter(item => panels.includes(item.key)), ...(ranged ? [RANGE] : [])], [panels, ranged]);
     const [open, setOpen] = useState(false);
     const [month, setMonth] = useState(() => monthStart(date));
-    const [panel, setPanel] = useState<Panel>(firstPanel(period, initialPanel));
-    const [dayPanel, setDayPanel] = useState<"day" | "week">(initialPanel ?? (period === "week" ? "week" : "day"));
+    const [panel, setPanel] = useState<Panel>(firstPanel(period, dayInitial));
+    const [dayPanel, setDayPanel] = useState<"day" | "week">(dayInitial);
     // The panel the viewer chose last, which the popover opens on again (#1740): one choice a navigator, kept while it is mounted.
     const [chosen, setChosen] = useState<"day" | "week" | "range" | undefined>(undefined);
     const current = dayStart(date);
@@ -220,7 +257,7 @@ export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, c
             setMonth(monthStart(date));
             // The panel chosen last, where the period's own first panel is one of the choices: a month's or a year's
             // grid is its period's, whatever was chosen at days.
-            const initial = chosen === "day" || chosen === "week" ? chosen : initialPanel ?? (period === "week" ? "week" : "day");
+            const initial = chosen === "day" || chosen === "week" ? chosen : dayInitial;
             const first = firstPanel(period, initial);
             setDayPanel(initial);
             setPanel(chosen === "range" && rangeEditor !== undefined && (first === "day" || first === "week") ? "range" : first);
@@ -269,9 +306,14 @@ export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, c
         hasRangeLabel: rangeLabel !== undefined,
         rangeSizer,
     });
+    // Where its host asks (#1844): marked away from today, named with its date, its drafts at dates not shown said by a
+    // dot and after its name.
+    const away = marksAway && !sameDate(current, today);
+    const named = [label, ...(namesDate ? [fullLabel] : []), ...(pending === undefined ? [] : [pending])].join(", ");
+    const dot = pending === undefined ? null : <Box as="span" css={styles.pending} aria-hidden="true" data-time-pending="" />;
     const picker = <SliceEditPopover open={open} onOpenChange={changeOpen} label={label}
-        trigger={<Button size="sm" variant="ghost" css={styles.trigger} aria-label={label} title={fullLabel} data-time-trigger="">
-            {compact && controls !== undefined ? <FontAwesomeIcon icon={faCalendarWeek} data-time-icon="" /> : <><Box as="span" css={styles.label} data-time-label="" data-time-sizer={sizerText}>{compact || shortLabel ? shortText : fullLabel}</Box><FontAwesomeIcon icon={faCaretDown} /></>}
+        trigger={<Button size="sm" variant="ghost" css={styles.trigger} aria-label={named} title={fullLabel} data-time-trigger="" data-away={away ? "" : undefined}>
+            {compact && (controls !== undefined || compactIcon) ? <><FontAwesomeIcon icon={faCalendarWeek} data-time-icon="" />{dot}</> : <><Box as="span" css={styles.label} data-time-label="" data-time-sizer={sizerText}>{compact || shortLabel ? shortText : fullLabel}</Box>{dot}<FontAwesomeIcon icon={faCaretDown} /></>}
         </Button>}
         footLeft={compact ? <Box css={styles.footer}>{arrows}</Box> : undefined}
         footActions={<Button size="xs" variant="solid" onClick={() => { choose(today.getTime()); onToday?.(); }}>Today</Button>}>
@@ -281,7 +323,7 @@ export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, c
                 <Button size="xs" variant="ghost" css={styles.heading} aria-label={panel === "year" ? "Choose month" : panel === "month" ? "Choose year" : "Choose month"} onClick={() => setPanel(panel === "month" ? "year" : "month")}>{heading}<FontAwesomeIcon icon={faCaretDown} /></Button>
                 <Button size="xs" variant="ghost" aria-label={`Next ${panel === "year" ? "12 years" : panel === "month" ? "year" : "month"}`} onClick={() => browse(1)}><FontAwesomeIcon icon={faChevronRight} /></Button>
             </Box>}
-            {(panel === "day" || panel === "week" || rangeEditor !== undefined) && <Seg label="Choose by" name="picker-unit" scope={scope} fullWidth items={rangeEditor === undefined ? DAY_WEEK : DAY_WEEK_RANGE} active={panel} onPick={next => { if (next !== "range") setDayPanel(next); setPanel(next); setChosen(next); }} />}
+            {(panel === "day" || panel === "week" || ranged) && units.length > 1 && <Seg label="Choose by" name="picker-unit" scope={scope} fullWidth items={units} active={panel} onPick={next => { if (next !== "range") setDayPanel(next); setPanel(next); setChosen(next); }} />}
             {panel === "range" && rangeEditor}
             {panel === "week" && <Box css={styles.weeks}>{weeks.map(week => <chakra.button key={week.getTime()} type="button" css={styles.week}
                 {...{ [`data-${scope}-picker-week`]: week.toISOString().slice(0, 10) }} data-time-week={week.getTime()}

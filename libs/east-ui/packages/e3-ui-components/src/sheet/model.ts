@@ -8,7 +8,9 @@
  * the renderer walks: the column index, the body (real rows in sheet order,
  * the paged arm's unloaded bands, the blank padding rows), the driver lookup,
  * the cell display helpers, and a cell's mark with the one check of whether
- * a cell takes an edit (#1560).
+ * a cell takes an edit (#1560). A host may fold columns away behind a stand-in
+ * ({@link foldColumns}, east-workspace#1844): one column where they stood,
+ * which holds no cell.
  *
  * On a GROUPED sheet (#740) the body is the groups' BANDS with their lines
  * under them: a line is a `real` item whose row is a pseudo wire row over
@@ -26,7 +28,7 @@
  * @packageDocumentation
  */
 
-import { FloatType, none, printFor, variant } from "@elaraai/east";
+import { FloatType, NullType, fromEastTypeValue, isTypeEqual, none, printFor, some, toEastTypeValue, variant } from "@elaraai/east";
 import { formatDatePattern } from "@elaraai/east-ui-components/internal";
 import { type Formatters, type TickFormatOpt, getSomeorUndefined } from "@elaraai/east-ui-components";
 import type {
@@ -38,12 +40,14 @@ import { blankRowId } from "./sheet-types.js";
 import { DATE_DISPLAY_PATTERN, isWhenLevel, type WhenLevel } from "./parse/date.js";
 import { formatNumberBare } from "./parse/quantity.js";
 import { actionColumnOf } from "./actions/model.js";
+import { optionPayload } from "../query/steps/shape.js";
 
 // ── Columns ───────────────────────────────────────────────────────────────
 
 /**
  * The column kinds: the arms of `SheetColumnKindType`, as the wire's column decodes them — title, person, boolean,
- * toggle, cycle, age, audit, trace, sparkline and meter only a Record draws (#1528, east-workspace#1726).
+ * toggle, cycle, age, audit, trace, sparkline, meter and button only a Record draws (#1528, east-workspace#1726,
+ * east-workspace#1915).
  */
 export type SheetKind = SheetColumnKindValue["type"];
 
@@ -52,8 +56,27 @@ const DEFAULT_WIDTH: Record<SheetKind, number> = {
     text: 200, date: 96, quantity: 112, integer: 72, lookup: 200, reference: 120, enum: 124,
     set: 240, link: 352, stamped: 104, custom: 140, action: 304,
     title: 184, person: 160, boolean: 72, toggle: 80, cycle: 72, age: 92, audit: 232,
-    trace: 240, sparkline: 120, meter: 160,
+    trace: 240, sparkline: 120, meter: 160, button: 112,
 };
+
+/** The noun a count of cells holding a control is said in (east-workspace#1915): `1 action cell`, `2 button cells`. */
+export type SheetControlNoun = "action" | "button";
+
+/**
+ * A cell that holds a control rather than a value a gesture writes (east-workspace#1915): an action cell, whose state
+ * only its actions change (T7), and a button cell, which holds no value at all. A paste passes such a cell by and counts
+ * it in its noun; a fill passes by a cell that holds no value even where it has nothing to change, so its count says it.
+ *
+ * @param kind - The cell's column's kind
+ * @returns The noun its count is said in, and whether the cell holds a value of its own; `undefined` for a cell that holds none
+ */
+export function controlCellOf(kind: SheetKind): { noun: SheetControlNoun; holds: boolean } | undefined {
+    switch (kind) {
+        case "action": return { noun: "action", holds: true };
+        case "button": return { noun: "button", holds: false };
+        default: return undefined;
+    }
+}
 
 /** The copilot latency class of a kind (B§3): deterministic kinds are instant. */
 export function latencyOf(kind: SheetKind): "instant" | "idle" {
@@ -109,6 +132,18 @@ export interface SheetColumnMeta {
     customPrint: SheetCustomKindValue["print"] | undefined;
     /** The raw decoded column (the link kind's declaration rides here for P3). */
     raw: SheetColumnValue;
+    /** A stand-in's: the columns a host folded away behind it ({@link foldColumns}); `undefined` on every declared column. */
+    fold?: SheetStandIn | undefined;
+}
+
+/** What a fold's stand-in stands for ({@link SheetColumnMeta.fold}, east-workspace#1844). */
+export interface SheetStandIn {
+    /** Its fold's id. */
+    id: string;
+    /** What the stand-in is, where the grid says a column's kind: the host's word ({@link SheetFold.kind}). */
+    kind: string;
+    /** The columns folded away behind it, in the grid's order: those the grid would draw were they not folded. */
+    columns: readonly SheetColumnMeta[];
 }
 
 /** The column index — in declaration order, and by key. */
@@ -138,8 +173,14 @@ function levelRule(key: string | undefined): SheetColumnMeta["level"] {
     };
 }
 
-/** Flatten the decoded columns. */
-export function indexColumns(columns: readonly SheetColumnValue[]): SheetColumnIndex {
+/**
+ * Flatten the decoded columns.
+ *
+ * @param columns - The columns, in the order they stand
+ * @param stands - The stand-ins among them, by key, and what each stands for ({@link foldColumns})
+ * @returns The column index
+ */
+export function indexColumns(columns: readonly SheetColumnValue[], stands?: ReadonlyMap<string, SheetStandIn>): SheetColumnIndex {
     const list = columns.map((col): SheetColumnMeta => {
         const kind = col.kind;
         const meta: SheetColumnMeta = {
@@ -165,6 +206,7 @@ export function indexColumns(columns: readonly SheetColumnValue[]): SheetColumnI
             customParse: undefined,
             customPrint: undefined,
             raw: col,
+            fold: stands?.get(col.key),
         };
         // The kind's payload, by its arm — the decoded variant narrows on `type`.
         switch (kind.type) {
@@ -219,6 +261,80 @@ export function parseWidth(raw: string | undefined): number | undefined {
     if (raw === undefined) return undefined;
     const m = /^\s*(\d+(?:\.\d+)?)\s*(px)?\s*$/.exec(raw);
     return m ? Math.round(Number(m[1])) : undefined;
+}
+
+// ── Folded columns (east-workspace#1844) ───────────────────────────────────
+
+/**
+ * Columns a host folds away ({@link foldColumns}): a group of them, behind one stand-in.
+ */
+export interface SheetFold {
+    /** What names the fold among the host's folds: its stand-in's key is made of it ({@link foldKey}). */
+    id: string;
+    /** The stand-in's header: what the columns are together — their group's label. */
+    header: string;
+    /** The columns folded, by key. One a fold before this names stands behind that fold. */
+    columns: readonly string[];
+    /** The stand-in's width, px. */
+    width: number;
+    /** What the stand-in is, where the grid says a column's kind — a phone's list of columns: the host's word. */
+    kind: string;
+}
+
+/** What a stand-in's key begins with: reserved, as {@link TITLE_KEY} is — no row holds a cell under such a key. */
+const FOLD_KEY = "$fold:";
+
+/**
+ * The key of a fold's stand-in.
+ *
+ * @param id - The fold's id
+ * @returns The key its stand-in stands under among the columns drawn
+ */
+export function foldKey(id: string): string {
+    return `${FOLD_KEY}${id}`;
+}
+
+/** The type a stand-in's column declares: it holds no cell, so none. */
+const NO_CELL_TYPE = toEastTypeValue(NullType);
+
+/**
+ * A host's folds over the columns a grid would draw (east-workspace#1844): where the first of a fold's columns stood,
+ * one stand-in — a column of the fold's width under its header, which holds no cell and is never written — and none
+ * of the fold's columns. Every other column stays where it is. A fold none of whose columns is among these stands for
+ * nothing, and makes no stand-in.
+ *
+ * @param columns - The columns the grid would draw, in their order
+ * @param folds - The host's folds
+ * @param all - Every declared column
+ * @returns The columns to draw and what each stand-in among them stands for, for {@link indexColumns}; `undefined`
+ *   where no fold holds any of them
+ */
+export function foldColumns(columns: readonly SheetColumnValue[], folds: readonly SheetFold[] | undefined, all: SheetColumnIndex):
+    { columns: readonly SheetColumnValue[]; stands: ReadonlyMap<string, SheetStandIn> } | undefined {
+    if (folds === undefined || folds.length === 0) return undefined;
+    // The fold each column stands behind: the first to name it.
+    const foldOf = new Map<string, SheetFold>();
+    for (const fold of folds) for (const key of fold.columns) if (!foldOf.has(key)) foldOf.set(key, fold);
+    const out: SheetColumnValue[] = [];
+    const behind = new Map<string, SheetColumnMeta[]>();
+    const stands = new Map<string, SheetStandIn>();
+    for (const col of columns) {
+        const fold = foldOf.get(col.key);
+        const meta = fold === undefined ? undefined : all.byKey.get(col.key);
+        if (fold === undefined || meta === undefined) { out.push(col); continue; }
+        const key = foldKey(fold.id);
+        const held = behind.get(key);
+        if (held !== undefined) { held.push(meta); continue; }
+        const folded = [meta];
+        behind.set(key, folded);
+        stands.set(key, { id: fold.id, kind: fold.kind, columns: folded });
+        // A stamped column, which nothing writes, over no field: no row holds a cell under its key.
+        out.push({
+            key, header: fold.header, sub: none, width: some(`${Math.round(fold.width)}px`), kind: variant("stamped", { owner: none }),
+            dataType: NO_CELL_TYPE, payloadType: NO_CELL_TYPE, editable: false, fill: [], detailCell: none, from: none, mark: none,
+        });
+    }
+    return stands.size === 0 ? undefined : { columns: out, stands };
 }
 
 // ── Grouped rows (#740) ───────────────────────────────────────────────────
@@ -677,6 +793,25 @@ export function cellWritable(meta: Pick<SheetColumnMeta, "editable" | "raw">, ce
 export function takesClear(meta: Pick<SheetColumnMeta, "raw">): boolean {
     const from = getSomeorUndefined(meta.raw.from);
     return from === undefined || from.clears;
+}
+
+/**
+ * Whether a clear empties a column's cells: the cell then holds no value, and
+ * its row saves none. A column from data says so itself (its `from.clears`).
+ * A column over a field does where the field is an Option of a value: its
+ * `dataType`, by East's type equality. An Option of Null is no such field —
+ * it is a variant's two bare cases, the states a cycle steps through, and a
+ * cell over it always holds one of them. On any other field a cleared cell is
+ * one its row still needs.
+ *
+ * @param meta - The column
+ * @returns `true` when a cell of it, cleared, is saved as no value
+ */
+export function clearEmpties(meta: Pick<SheetColumnMeta, "raw">): boolean {
+    const from = getSomeorUndefined(meta.raw.from);
+    if (from !== undefined) return from.clears;
+    const payload = optionPayload(fromEastTypeValue(meta.raw.dataType));
+    return payload !== undefined && !isTypeEqual(payload, NullType);
 }
 
 // ── The body ──────────────────────────────────────────────────────────────

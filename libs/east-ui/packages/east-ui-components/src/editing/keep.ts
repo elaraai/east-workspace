@@ -36,6 +36,11 @@
  * Forgotten, a row put back by Undo since was no draft to keep and was gone
  * with the page, and a change the request had saved came back as unsaved.
  *
+ * A host may keep its own beside them ({@link keptBesideDrafts}), under a name
+ * of its own, gone with them as the keys and the moves are: the Sheet keeps
+ * the day each of its drafts was made at, where its host picks the day its
+ * cells are read at (east-workspace#1844).
+ *
  * @packageDocumentation
  */
 import { useSyncExternalStore } from "react";
@@ -44,7 +49,7 @@ import {
     none, some, toEastTypeValue, type EastType, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import { EditingPlacementType } from "@elaraai/east-ui/internal";
-import { kept, keptBytes, keptFlag, type KeptFailureReason } from "../platform/kept.js";
+import { kept, keptBytes, keptFlag, type Kept, type KeptFailureReason } from "../platform/kept.js";
 import type { EditSession, EntryVersion, KeptEntry, KeptRequest } from "./session.js";
 
 /**
@@ -189,6 +194,44 @@ export function useDraftsKeeping(session: object): DraftsKeeping {
     return useSyncExternalStore(keeping.subscribe, () => keeping.state, () => keeping.state);
 }
 
+/** What is kept beside a session's drafts: the key they are kept under, whether the page restored them, and each host's own value, by its name. */
+interface Beside {
+    readonly key: string;
+    restored: boolean;
+    readonly sides: Map<string, Kept<Uint8Array>>;
+}
+
+const besides = new WeakMap<object, Beside>();
+
+/** The names the drafts keep their own beside them under: a host's value takes none of them. */
+const DRAFTS_OWN = new Set(["held", "stepped", "made", "moved", "request"]);
+
+/**
+ * A value a host keeps beside a session's drafts through a reload, under a name
+ * of its own — written and read by the host, its bytes its own, and gone with
+ * the drafts, as the keys and the moves kept beside them are: what the Sheet
+ * keeps of the day each draft was made at (east-workspace#1844). Kept beside
+ * drafts the page did not restore — none kept, or kept under other schemas —
+ * it is of drafts gone, and is let go as it is first asked for.
+ *
+ * @param session - A session whose drafts are kept ({@link keepDrafts})
+ * @param name - The value's name beside the drafts: the host's own, none of those the drafts keep theirs under
+ * @returns Its handle — the same one each time it is asked for; `undefined` for a session whose drafts are not kept
+ * @throws {Error} For a name the drafts keep their own under
+ */
+export function keptBesideDrafts(session: object, name: string): Kept<Uint8Array> | undefined {
+    if (DRAFTS_OWN.has(name)) throw new Error(`keptBesideDrafts: "${name}" names what the drafts keep beside them — give the host's value a name of its own`);
+    const beside = besides.get(session);
+    if (beside === undefined) return undefined;
+    let side = beside.sides.get(name);
+    if (side === undefined) {
+        side = kept(`${beside.key}:${name}`, keptBytes, { where: "tab" });
+        if (!beside.restored) side.remove();
+        beside.sides.set(name, side);
+    }
+    return side;
+}
+
 /**
  * A session's key among what the tab keeps: its data set, its source and its
  * view — another data set's source of the same name keeps its own.
@@ -244,6 +287,9 @@ function cachedEncoder(type: EastType): (value: unknown) => Uint8Array {
  */
 export function keepDrafts<W>(session: EditSession<W>, key: string, wireType: EastType): void {
     const handle = kept(key, keptBytes, { where: "tab" });
+    // What hosts keep beside the drafts, each under a name of its own (`keptBesideDrafts`).
+    const beside: Beside = { key, restored: false, sides: new Map() };
+    besides.set(session, beside);
     // Beside the drafts, under a key of its own — their own bytes are read by every version that kept them: whether an
     // optimiser's result among them waited for a person's Save.
     const waiting = kept(`${key}:held`, keptFlag, { where: "tab" });
@@ -317,6 +363,7 @@ export function keepDrafts<W>(session: EditSession<W>, key: string, wireType: Ea
             const value = decodeDrafts(stored);
             if (!sameType(value.entryType, types.entryType) || !sameType(value.draftType, types.draftType) || !sameType(value.wireType, types.wireType)) lost = "schema";
             else if (session.restore(value.entries.map(entryOf), waiting.read() === true, stepped.read() === true)) {
+                beside.restored = true;
                 // The keys it made, where the tab kept any: bytes that do not read leave the drafts restored, their new
                 // entries under keys the session no longer knows as its own — a conflict to choose where one is taken.
                 const own = made.read();
@@ -398,6 +445,8 @@ export function keepDrafts<W>(session: EditSession<W>, key: string, wireType: Ea
             moves.write(encodeMoves(new SortedMap([...moved], compareText)));
             lastMoved = moved;
         }
+        // Kept with the drafts, and gone with them: what hosts keep beside them.
+        if (entries.length === 0) for (const side of beside.sides.values()) side.remove();
         // Kept with the drafts, and gone with them: a person's Save, or an Undo of the result, ends the wait with no draft moving.
         if (entries.length > 0 && session.autosaveHeld) waiting.write(true);
         else waiting.remove();

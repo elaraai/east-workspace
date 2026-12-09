@@ -32,17 +32,24 @@
  *   threw over, a max of 0 or below, and a max or a value that is no finite
  *   number, an empty bar, its hover saying why — else the value, the max and
  *   the share;
+ * - **button** (east-workspace#1915, B4) — one control, the design system's
+ *   ghost button at `xs` in the link's ink, its label, its icon or both, or
+ *   the ghost icon button alone, named by its label and the row's; off where
+ *   the app says why, the reason its title; none where the row is left
+ *   without one — no element and no dash. It takes no tab stop: the grid is
+ *   one, and the shared press and ⏎ press it (`data-step-value`);
  * - **an absent value** (C10) — in the column's words, else a dash.
  *
- * A row the record does not hold yet has no age and no audit to show. Every
- * other kind draws as the Sheet's cell content draws it (C11).
+ * A row the record does not hold yet has no age, no audit and no button to
+ * show. Every other kind draws as the Sheet's cell content draws it (C11).
  *
  * @packageDocumentation
  */
 
 import type { CSSProperties, ReactNode } from "react";
-import { Box } from "@chakra-ui/react";
+import { Box, chakra, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import type { IconName } from "@fortawesome/fontawesome-svg-core";
 import { faCheck } from "@fortawesome/free-solid-svg-icons";
 import { FloatType, IntegerType, StringType, defaultValue, equalFor, lessFor, none, some, variant, type ValueTypeOf } from "@elaraai/east";
 import type { DensityLiteral } from "@elaraai/east-ui";
@@ -52,6 +59,7 @@ import { EastChakraSparkline } from "@elaraai/east-ui-components";
 import { EastChakraMeter, EastChakraTrace, formatDatePattern, type MeterValue, type SlotStyles, type TraceValue } from "@elaraai/east-ui-components/internal";
 import type { SheetRowChanges } from "../sheet/index.js";
 import { resolveMember, type SheetColumnIndex, type SheetColumnMeta, type SheetRegisterIndex } from "../sheet/model.js";
+import { buttonControl } from "../sheet/steps.js";
 import type { SheetCellValue, SheetColumnKindValue, SheetRowValue } from "../sheet/values.js";
 import type { SheetWords } from "../sheet/words.js";
 import { ageOf, type RecordTime } from "./clock.js";
@@ -204,10 +212,25 @@ export interface RecordCellView {
     title: string | undefined;
 }
 
+/**
+ * What a button cell's control is drawn with (east-workspace#1915, B4-4): the shared recipes, each with the record
+ * recipe's `press` slot over it — resolved once where the grid resolves its styles, never a cell at a time.
+ */
+export interface RecordPressStyles {
+    /** With a label: the design system's ghost button at `xs`, then `press`. */
+    label: SystemStyleObject[];
+    /** With an icon alone: the ghost icon button at `xs`, then `press`. */
+    icon: SystemStyleObject[];
+}
+
 /** What a cell of a Record's own kind is drawn from. */
 export interface RecordCellInput {
     /** The record recipe's slot styles. */
     styles: SlotStyles;
+    /** What a button cell's control is drawn with. */
+    press: RecordPressStyles;
+    /** The row's name, as its box and the strip name it: what an icon alone's name says after its label. */
+    name: string;
     /** The cell's column. */
     meta: SheetColumnMeta;
     /** The cell's row: its key, and the rule cells an audit reads. */
@@ -379,7 +402,7 @@ export function chipWidths(columns: SheetColumnIndex, registers: SheetRegisterIn
  * @returns What the cell draws and says on hover; `undefined` for a Sheet kind, which the Sheet's cell content draws
  */
 export function recordCell(input: RecordCellInput): RecordCellView | undefined {
-    const { styles, meta, row, cell, registers, changes, time, words, chip, density } = input;
+    const { styles, press, name, meta, row, cell, registers, changes, time, words, chip, density } = input;
     const kind = meta.raw.kind;
     // A chip's least width: its column's widest label, at the chip's own face.
     const chipStyle = { "--record-chip-ch": chip ?? 0 } as CSSProperties;
@@ -426,7 +449,7 @@ export function recordCell(input: RecordCellInput): RecordCellView | undefined {
             const on = cell?.type === "Boolean" && cell.value;
             return {
                 content: (
-                    <Box as="span" css={styles.box} data-slot="box" data-on={on ? "" : undefined} role="checkbox" aria-checked={on} aria-label={meta.header}>
+                    <Box as="span" css={styles.box} data-slot="box" data-step-value="" data-on={on ? "" : undefined} role="checkbox" aria-checked={on} aria-label={meta.header}>
                         {on && <FontAwesomeIcon icon={faCheck} />}
                     </Box>
                 ),
@@ -434,24 +457,24 @@ export function recordCell(input: RecordCellInput): RecordCellView | undefined {
             };
         }
         case "toggle": {
-            if (cell?.type !== "Boolean") return { content: <Box as="span" css={styles.absent} data-slot="absent">{m.absent()}</Box>, title: undefined };
+            if (cell?.type !== "Boolean") return { content: <Box as="span" css={styles.absent} data-slot="absent" data-step-value="">{m.absent()}</Box>, title: undefined };
             const state = cell.value ? kind.value.on : kind.value.off;
             // What the record holds, while a draft changed it.
             const held = changes !== undefined && changes.dirty.has(meta.key) ? changes.held?.get(meta.key) : undefined;
             return {
                 content: kind.value.look.type === "mark"
                     ? (
-                        <Box as="span" css={styles.pips} data-slot="pips" role="img" aria-label={state}>
+                        <Box as="span" css={styles.pips} data-slot="pips" data-step-value="" role="img" aria-label={state}>
                             <Box as="span" css={styles.pip} data-slot="pip" data-on={cell.value ? "" : undefined} />
                         </Box>
                     )
-                    : <Box as="span" css={styles.chip} data-slot="chip" data-look={cell.value ? "heat-4" : "none"} style={chipStyle}>{state}</Box>,
+                    : <Box as="span" css={styles.chip} data-slot="chip" data-step-value="" data-look={cell.value ? "heat-4" : "none"} style={chipStyle}>{state}</Box>,
                 title: m.stateTitle({ header: meta.header, state, was: held?.type === "Boolean" ? (held.value ? kind.value.on : kind.value.off) : undefined }),
             };
         }
         case "cycle": {
             const key = cell?.type === "String" ? cell.value : "";
-            if (key === "") return { content: <Box as="span" css={styles.absent} data-slot="absent">{m.absent()}</Box>, title: undefined };
+            if (key === "") return { content: <Box as="span" css={styles.absent} data-slot="absent" data-step-value="">{m.absent()}</Box>, title: undefined };
             const members = registers.byName.get(kind.value.register) ?? [];
             const at = members.findIndex((member) => stringEqual(member.key, key));
             const member = members[at];
@@ -460,7 +483,7 @@ export function recordCell(input: RecordCellInput): RecordCellView | undefined {
             const held = changes !== undefined && changes.dirty.has(meta.key) ? changes.held?.get(meta.key) : undefined;
             const content = kind.value.look.type === "chip"
                 ? (
-                    <Box as="span" css={styles.chip} data-slot="chip" style={chipStyle}
+                    <Box as="span" css={styles.chip} data-slot="chip" data-step-value="" style={chipStyle}
                         data-look={kind.value.scale ? heatOf(at, members.length) : tone === undefined || tone === "neutral" ? "none" : tone}>
                         {label}
                     </Box>
@@ -468,12 +491,12 @@ export function recordCell(input: RecordCellInput): RecordCellView | undefined {
                 : kind.value.scale
                     // A scale's pips: one for each member after the first, filled up to the cell's.
                     ? (
-                        <Box as="span" css={styles.pips} data-slot="pips" role="img" aria-label={label}>
+                        <Box as="span" css={styles.pips} data-slot="pips" data-step-value="" role="img" aria-label={label}>
                             {members.slice(1).map((_member, j) => <Box key={j} as="span" css={styles.pip} data-slot="pip" data-on={j < at ? "" : undefined} />)}
                         </Box>
                     )
                     : (
-                        <Box as="span" css={styles.mark} data-slot="mark" data-tone={tone ?? "neutral"}>
+                        <Box as="span" css={styles.mark} data-slot="mark" data-step-value="" data-tone={tone ?? "neutral"}>
                             <Box as="span" css={styles.markDot} data-slot="markDot" aria-hidden="true" />
                             <Box as="span" css={styles.markWord} data-slot="markWord">{label}</Box>
                         </Box>
@@ -559,6 +582,30 @@ export function recordCell(input: RecordCellInput): RecordCellView | undefined {
                 : kind.type === "trace" ? undefined
                     : sparklineSays(values, words) ?? getSomeorUndefined(kind.value.absent);
             return { content, title: said };
+        }
+        case "button": {
+            // A row left without one, or one added here and never saved: an empty cell — no element and no dash (B4-8).
+            const control = buttonControl(meta, row.cells, changes?.added === true);
+            if (control === undefined) return { content: null, title: undefined };
+            const label = kind.value.label;
+            const icon = getSomeorUndefined(kind.value.icon);
+            const shows = kind.value.shows.type;
+            // An icon alone, where there is an icon to show: named by its label and the row's, the label its tooltip (B4-5).
+            const alone = shows === "icon" && icon !== undefined;
+            const off = control.state === "off";
+            return {
+                content: (
+                    // Out of the tab order, as every control in the grid is: the grid is one tab stop, and the shared press
+                    // takes it as the cell's value. Off, it says why — never `disabled`, which would take the press away.
+                    <chakra.button type="button" css={alone ? press.icon : press.label} tabIndex={-1} data-step-value="" data-record-press=""
+                        data-icon-only={alone ? "" : undefined} aria-disabled={off ? true : undefined}
+                        aria-label={alone ? m.buttonName({ label, name }) : undefined} title={off ? control.reason : alone ? label : undefined}>
+                        {icon !== undefined && shows !== "label" && <FontAwesomeIcon icon={["fas", icon as IconName]} aria-hidden />}
+                        {!alone && label}
+                    </chakra.button>
+                ),
+                title: undefined,
+            };
         }
         default:
             return undefined;

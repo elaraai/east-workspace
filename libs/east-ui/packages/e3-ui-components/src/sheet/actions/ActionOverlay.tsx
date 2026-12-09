@@ -28,35 +28,34 @@ import type { SheetRegisterIndex } from "../model.js";
 import { verbOf, type ActionCase } from "./model.js";
 import { FIRST_CONTROL, emptyRequired, getAt, setAt } from "./form-check.js";
 
-/** The overlay open on an action cell, as its sheet holds it. */
+/**
+ * The overlay open on an action — a cell's, or one a host opened for the rows it acts on by their ids
+ * (east-workspace#1915, B5) — as it draws: what opened it, and what it lists or asks. The rows it takes on are its
+ * sheet's to hold, by their ids, so a window landing above them never moves it onto another row.
+ */
 export type ActionOverlayState =
     | {
         kind: "menu";
-        r: number;
-        /** The rows it takes on: a range down the column (T8), else the cell's own. */
-        rs: readonly number[];
-        key: string;
         /** The control that opened it, held while it is open. */
         part: "next" | "more";
         anchor: HTMLElement;
         /** The cases it lists: a choice's reasons, or the rest of the offer (M5). */
         cases: readonly ActionCase[];
-        /** How the menu names the row (M5). */
+        /** How the menu names the row (M5), or the rows a host acts on. */
         head: string;
     }
     | {
         kind: "form";
-        r: number;
-        /** The rows it takes on: a range down the column asks once (T8), else the cell's own. */
-        rs: readonly number[];
-        key: string;
         part: "next" | "more";
         anchor: HTMLElement;
         /** The case it asks for. */
         case: ActionCase;
-        /** The value it opens with (F10), decoded; `undefined` for none. */
+        /**
+         * The value it opens with (F10), decoded; `undefined` for none. Over several rows — a range's, or a host's — it is
+         * the value every row would open with, where they agree, and none where they don't: it asks afresh (T8, B5-4).
+         */
         initial: unknown;
-        /** How the row is named in its eyebrow (F4). */
+        /** How the row is named in its eyebrow (F4), or the rows a host acts on. */
         name: string | undefined;
         /** The row's words beside its name (F4). */
         meta: string | undefined;

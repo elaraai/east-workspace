@@ -36,8 +36,10 @@
  * its rows, its narrowing's chrome and its session ({@link SheetRootType}) —
  * beside the templates' cards and seeds, the library's tabs, each source's
  * narrowed keys, the inspector's pane, the record's history, whether its
- * Autosave begins on, whether its toolbar holds Search Records, and the
- * sheet's name. The `Sheet` renderer in `@elaraai/e3-ui-components` draws it.
+ * Autosave begins on, whether its toolbar holds Search Records, the app's own
+ * items in its toolbar (`toolbarItems`, the option every builder takes,
+ * east-workspace#1844) and the sheet's name. The `Sheet` renderer in
+ * `@elaraai/e3-ui-components` draws it.
  *
  * @packageDocumentation
  */
@@ -86,6 +88,7 @@ import { RowInspectorType, rowInspector } from "../utils/row-inspector.js";
 import type { OptimiseHandle } from "../utils/optimise.js";
 import { SheetOptimiseBindingType, sheetOptimiseBinding, type SheetSaves } from "./optimise.js";
 import { VocabularyNounType, vocabularyNoun, vocabularyWord, type VocabularyNoun } from "../utils/vocabulary.js";
+import { ToolbarItemsType, toolbarItemsOf, type ToolbarItemDeclaration } from "../utils/toolbar-items.js";
 
 // ============================================================================
 // The sheet's shared keys
@@ -189,6 +192,7 @@ export const SheetVocabularyType = StructType({
  * @property vocabulary - The app's words for what the sheet draws of its own (#1516)
  * @property autosave - Whether its Autosave begins on
  * @property searchRecords - Whether its toolbar holds Search Records (#1889): off, no key search, over its `rows` source or over rows paged from `record` or `data`
+ * @property toolbarItems - The app's own items in its toolbar (east-workspace#1844), in the order given; none, the sheet's own alone
  * @property name - Names the sheet, when a surface holds two
  */
 export const SheetPayloadType = StructType({
@@ -203,6 +207,7 @@ export const SheetPayloadType = StructType({
     vocabulary: SheetVocabularyType,
     autosave: BooleanType,
     searchRecords: BooleanType,
+    toolbarItems: ToolbarItemsType,
     name: OptionType(StringType),
 });
 
@@ -391,6 +396,18 @@ export interface SheetCommon<L extends StructType, G extends StructType = never>
      * the rail are not the search's, and stay. A literal, or an expression data drives.
      */
     searchRecords?: SubtypeExprOrValue<BooleanType>;
+    /**
+     * Items of the app's own in the toolbar (east-workspace#1844), each declared with `Toolbar.button`,
+     * `Toolbar.segment` or `Toolbar.component` under a key of its own: the option every builder takes. A start item
+     * leads the row, before the sheet's own items; an end item stands after them, before the Elara eye and the history,
+     * which stays last; items at one end keep the order given. Each is drawn with the sheet's own parts and folds with
+     * them — a button to its icon, a segmented choice to a menu chip — after every step of the sheet's own, unless it
+     * gives a `rank`. Where the row still does not fit, the buttons and the choices gather in one More menu before the
+     * history, whose lines do what the controls do, and return to the row as it widens; a phone's row holds them in
+     * More. A sheet with no control of its own — read only, with no slice and no key search — draws its toolbar for
+     * them. Left out, the toolbar is the sheet's own.
+     */
+    toolbarItems?: readonly ToolbarItemDeclaration[];
     /** Names the sheet — needed only when one surface holds two. */
     name?: string;
 }
@@ -420,6 +437,7 @@ type SheetAnyProps = {
     vocabulary?: SheetVocabularyProp;
     autosave?: SubtypeExprOrValue<BooleanType>;
     searchRecords?: SubtypeExprOrValue<BooleanType>;
+    toolbarItems?: unknown;
     name?: string;
     readOnly?: SubtypeExprOrValue<BooleanType> | boolean;
     newRow?: unknown;
@@ -443,18 +461,21 @@ const NarrowedType = DictType(StringType, RowSourceType(ArrayType(StringType)));
  * whole: the sheet over its rows, its templates, its library's tabs, each
  * source's narrowed keys, its inspector pane, the record's history, the
  * missing entry's key, whether its Autosave begins on, whether its toolbar
- * holds Search Records and the sheet's name.
+ * holds Search Records, the app's own items in its toolbar and the sheet's
+ * name.
  *
  * @param props - The sheet's props, as `<Sheet>` takes them
  * @param internal - What only e3-ui's own builders pass: `recordKinds`, for `<Record>`'s columns, and `onTick`, its app's function over the ticked rows' keys
  * @returns An East expression of {@link SheetPayloadType}
- * @throws Error naming the prop and the remedy: rows from both `record` and `data`, or from neither; `entry` or `window` without a record; `id`, `onApply` or `onUpdate` over a record; a `keyField` on a sheet handed no record, beside `entry`, that is no field of the record's entries of its key's type, or that a column writes; a `rowKey` on a sheet handed no record, beside `entry` or `newKey`, that builds no key of the record's key type, or that reads the field `keyField` names; `onViewsChange`, which `views` replaces; `fields` or `groupFields` without an inspector; an `optimise` on a sheet handed no record, or that is not `Func.bind` of a function from `OptimiseRequest()` (`OptimiseRequest({ entry: K })` over one entry's rows) to `OptimiseResult(D)` over the rows the Save reaches (#1409, east-workspace#1622); a `slice` that is not `{ slice: Slice.bindRecords(…) }`, one holding a source nothing names, the rows of its `rows` source beside `data`, `entry` or `window`, `onApply` or `onUpdate` beside them, which `record` replaces, and a `record` whose entries the `rows` source does not page; `affordances` and `persist`, which moved into `slice`; a templates list written in the code or naming no source of the slice, and two naming the same; and everything `Sheet Spec.md` §3.12 and `Sheet Builder Spec.md` §4.3 refuse
+ * @throws Error naming the prop and the remedy: rows from both `record` and `data`, or from neither; `entry` or `window` without a record; `id`, `onApply` or `onUpdate` over a record; a `keyField` on a sheet handed no record, beside `entry`, that is no field of the record's entries of its key's type, or that a column writes; a `rowKey` on a sheet handed no record, beside `entry` or `newKey`, that builds no key of the record's key type, or that reads the field `keyField` names; `onViewsChange`, which `views` replaces; `toolbarItems` that is no list of declared items, or that holds an item with an empty key or two with one key (east-workspace#1844); `fields` or `groupFields` without an inspector; an `optimise` on a sheet handed no record, or that is not `Func.bind` of a function from `OptimiseRequest()` (`OptimiseRequest({ entry: K })` over one entry's rows) to `OptimiseResult(D)` over the rows the Save reaches (#1409, east-workspace#1622); a `slice` that is not `{ slice: Slice.bindRecords(…) }`, one holding a source nothing names, the rows of its `rows` source beside `data`, `entry` or `window`, `onApply` or `onUpdate` beside them, which `record` replaces, and a `record` whose entries the `rows` source does not page; `affordances` and `persist`, which moved into `slice`; a templates list written in the code or naming no source of the slice, and two naming the same; and everything `Sheet Spec.md` §3.12 and `Sheet Builder Spec.md` §4.3 refuse
  * @internal
  */
 export function createSheetPayload(props: { columns: unknown } & { [prop: string]: unknown }, internal: { recordKinds?: boolean; onTick?: unknown } = {}): ExprType<SheetPayloadType> {
     const recordKinds = internal.recordKinds === true ? { recordKinds: true, ...(internal.onTick !== undefined ? { onTick: internal.onTick } : {}) } : {};
-    const { record, entry, window, data, columns, slice, templates, library, fields, groupFields, inspector, optimise, views, vocabulary, autosave, searchRecords, name, keyField, rowKey, ...sheet } = props as SheetAnyProps;
+    const { record, entry, window, data, columns, slice, templates, library, fields, groupFields, inspector, optimise, views, vocabulary, autosave, searchRecords, toolbarItems, name, keyField, rowKey, ...sheet } = props as SheetAnyProps;
     const words = sheetVocabulary(vocabulary);
+    // The app's own items in the toolbar (east-workspace#1844): the option every builder takes, carried as given.
+    const appItems = toolbarItemsOf("Sheet", toolbarItems);
     // The narrowing's props #1345 retired, refused by name for an app that still passes them.
     if (slice instanceof Expr || (slice !== undefined && (typeof slice !== "object" || slice === null || !("slice" in slice)))) {
         throw new Error("Sheet: `slice` takes { slice } — slice={{ slice: Slice.bindRecords(key, { rows }) }}: the bare handle and data={Slice.rows(slice)} are gone, and the sheet reads its rows from the slice's `rows` source");
@@ -559,7 +580,8 @@ export function createSheetPayload(props: { columns: unknown } & { [prop: string
         // is handed. A sheet handed none has no draft to send, and the host's own Save is named in the refusal.
         const own = "onApply" in sheet ? "onApply" as const : "onUpdate" in sheet ? "onUpdate" as const : undefined;
         const parts = {
-            templates: checked, library, sources: sources.names, narrowed, fields, groupFields, inspector, optimise, vocabulary: words, autosave, searchRecords, name,
+            templates: checked, library, sources: sources.names, narrowed, fields, groupFields, inspector, optimise, vocabulary: words, autosave, searchRecords,
+            toolbarItems: appItems, name,
             newRow: sheet.newRow, newGroup: sheet.newGroup, saves: undefined as SheetSaves | undefined, own,
         };
         if (pagesRows) {
@@ -620,7 +642,7 @@ export function createSheetPayload(props: { columns: unknown } & { [prop: string
 /** A `rows` source's part of the slice, as the sheet names the session over the rows its page holds by it: its record's identity. */
 type RecordRowsPart = ExprType<StructType<{ sourceId: StringType }>>;
 
-/** The payload around a built sheet: its templates, its library, each source's narrowed keys, its inspector pane, its history, whether its Autosave begins on, whether its toolbar holds Search Records and its name. */
+/** The payload around a built sheet: its templates, its library, each source's narrowed keys, its inspector pane, its history, whether its Autosave begins on, whether its toolbar holds Search Records, the app's own items in its toolbar and its name. */
 function payloadOf(built: SheetBuild, parts: {
     templates: readonly SheetTemplatesList[];
     library: SheetAnyProps["library"];
@@ -633,6 +655,7 @@ function payloadOf(built: SheetBuild, parts: {
     vocabulary: ValueTypeOf<typeof SheetVocabularyType>;
     autosave: SubtypeExprOrValue<BooleanType> | undefined;
     searchRecords: SubtypeExprOrValue<BooleanType> | undefined;
+    toolbarItems: ExprType<typeof ToolbarItemsType>;
     name: string | undefined;
     newRow: unknown;
     newGroup: unknown;
@@ -655,6 +678,7 @@ function payloadOf(built: SheetBuild, parts: {
         vocabulary: parts.vocabulary,
         autosave: parts.autosave ?? false,
         searchRecords: parts.searchRecords ?? true,
+        toolbarItems: parts.toolbarItems,
         name: parts.name === undefined ? none : some(parts.name),
     }, SheetPayloadType);
 }

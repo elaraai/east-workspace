@@ -11,7 +11,7 @@
  * holds the fragment the recipes spread, the recipe whose controls sit edge
  * to edge to its block axis — the segment strip's segments, which the Plan's
  * 49–55px segments never let a measure tell apart — and the footer line's
- * Retry to its foot.
+ * link, its Retry or its action, to its foot.
  */
 
 import { describe, test, expect } from "vitest";
@@ -56,9 +56,9 @@ describe("coarseHitArea", () => {
         });
     });
 
-    test("the footer's loading line's Retry takes it, rising from the rail's foot — the frame's, which clips (#1398): 6px under its 15px line, centred in the 27px under the rail's rule (#1638)", () => {
-        const retry = builderFooterLineSlotRecipe.base!.retry!;
-        expect((retry as { position?: string }).position).toBe("relative");
-        expect(halo(retry)).toEqual(halo(coarseHitArea({ foot: 6 })));
+    test("the footer's loading line's link — its Retry, a line's action — takes it, rising from the rail's foot — the frame's, which clips (#1398): 6px under its 15px line, centred in the 27px under the rail's rule (#1638)", () => {
+        const link = builderFooterLineSlotRecipe.base!.link!;
+        expect((link as { position?: string }).position).toBe("relative");
+        expect(halo(link)).toEqual(halo(coarseHitArea({ foot: 6 })));
     });
 });

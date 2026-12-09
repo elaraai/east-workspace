@@ -44,6 +44,7 @@ import { SCHEDULE_DEF, type ScheduleResourceKind } from "../schedule/resources.j
 import { ScheduleAllocationKindType, ScheduleAllocationNewBinType, SchedulePeriodsKindType } from "../schedule/types.js";
 import { optimiseBinding, type OptimiseHandle } from "../utils/optimise.js";
 import { recordSources } from "../utils/record-sources.js";
+import { ToolbarItemsType, toolbarItemsOf, type ToolbarItemDeclaration } from "../utils/toolbar-items.js";
 import { firstView, viewsProp, type ViewsProp } from "../utils/views.js";
 import {
     allocationArrivals, allocationArrivalsOf, allocationInitial, allocationLanesOf, allocationResourcesOf, isAllocationArrivals, type AllocationArrivals,
@@ -181,6 +182,7 @@ export type AllocationSettingsType = typeof AllocationSettingsType;
  * @property reference - The reference record the app's check reads (#1551): its rows in a window, through the slice's `reference` source, as bytes beside their type; `none` without one
  * @property columns - The app's bin fields as columns and inspector rows
  * @property rules - The built-in rules
+ * @property toolbarItems - The app's own items in its toolbar (east-workspace#1844), in the order given; none, the board's own alone
  * @property library - The library's tabs, in order
  * @property inspector - Whether the inspector pane shows: the bin kind's own `inspector`, or its form over `fields`, draws in it
  * @property slice - The narrowing's chrome: a Slice over the bins', the lanes', the resources' and the arrivals' records, one rail
@@ -207,6 +209,7 @@ export const AllocationPayloadType = StructType({
     reference: OptionType(ScheduleReferenceType),
     columns: ArrayType(AllocationColumnType),
     rules: T.AllocationRulesType,
+    toolbarItems: ToolbarItemsType,
     library: ArrayType(AllocationLibraryTabType),
     inspector: BooleanType,
     slice: OptionType(RecordSlicesChromeType),
@@ -303,6 +306,17 @@ export interface AllocationProps<R extends EastType = EastType, P extends EastTy
      * else. Omitted, no eye. The board checks the handle at build, naming what it asks and answers.
      */
     optimise?: OptimiseHandle;
+    /**
+     * Items of the app's own in the toolbar (east-workspace#1844), each declared with `Toolbar.button`,
+     * `Toolbar.segment` or `Toolbar.component` under a key of its own: the option every builder takes. A start item
+     * leads the row, before the rail and the board's own items; an end item stands after them, before the Elara eye
+     * and the history — the board's own Publish, which follows the history, stays last; items at one end keep the
+     * order given. Each is drawn with the board's own parts and folds with them — a button to its icon, a segmented
+     * choice to a menu chip — after every step of the board's own, unless it gives a `rank`. Where the row still does
+     * not fit, the buttons and the choices gather in one More menu before the history, whose lines do what the controls
+     * do, and return to the row as it widens; a phone's row holds them in More. Left out, the toolbar is the board's own.
+     */
+    toolbarItems?: readonly ToolbarItemDeclaration[];
     /**
      * The app's issues, after the built-in ones wherever issues show: an East function from `Allocation.Types.CheckContext(R)` to
      * `Array<Allocation.Types.Issue>` — or, beside the slice's `reference` source (#1551), from `Allocation.Types.CheckContext(R, P)`,
@@ -573,7 +587,7 @@ export function allocationOptimiseBinding(optimise: unknown, bins: DictType<East
  *   its `values` returning another struct than the bin kind's own fields; `periods` that is not `Schedule.periods`; a
  *   `fit` that is not `Func.bind` of a function from `FitRequest()` to `FitResult()` over the bins' key type, naming what it
  *   asks and answers (east-workspace#1624, #1709); an `optimise` that is not `Func.bind` of a function from `OptimiseRequest` to `OptimiseResult(D)` over the bins'
- *   record, naming what it asks and answers (#1409, east-workspace#1622); a `views` that lists nothing, names no layout, or leaves out `view.layout`; a `check` of another type; a library tab or a column key listed twice; a label that is empty; the Table's
+ *   record, naming what it asks and answers (#1409, east-workspace#1622); `toolbarItems` that is no list of declared items, or that holds an item with an empty key or two with one key (east-workspace#1844); a `views` that lists nothing, names no layout, or leaves out `view.layout`; a `check` of another type; a library tab or a column key listed twice; a label that is empty; the Table's
  *   bands not starting at 0 and rising within the day; a bins', lanes' or resources' slot named `reference`, and a `check` that
  *   does not go with the slice's reference record (#1551) — a `reference` source and no check, a check over a reference the
  *   slice holds none of, one over the bins alone beside one, or one over another reference row type; and as `Schedule`'s checks, the bin kind's build
@@ -585,6 +599,8 @@ export function createAllocationPayload<R extends EastType, P extends EastType =
     for (const [prop, refusal] of REMOVED) {
         if (given[prop] !== undefined) throw new Error(`Allocation: ${refusal}`);
     }
+    // The app's own items in the toolbar (east-workspace#1844): the option every builder takes, carried as given.
+    const appItems = toolbarItemsOf("Allocation", props.toolbarItems);
     if (given["resources"] instanceof Expr) {
         throw new Error("Allocation: `resources` holds Schedule.resources kinds by slot — the lanes' (the bin kind's `resource.of`) and the resources' " +
             "(its `parts.of`): resources={{ bays: Schedule.resources(rows, { …, offset }), kilns: Schedule.resources(rows, { …, min, max }) }} — " +
@@ -751,6 +767,7 @@ export function createAllocationPayload<R extends EastType, P extends EastType =
             reference: reference === undefined ? none : some(scheduleReference(bound.parts[SCHEDULE_REFERENCE]!, reference, "Allocation")),
             columns,
             rules: { under: props.rules?.under ?? true },
+            toolbarItems: appItems,
             library,
             inspector: props.inspector ?? false,
             slice: narrowing.chrome,

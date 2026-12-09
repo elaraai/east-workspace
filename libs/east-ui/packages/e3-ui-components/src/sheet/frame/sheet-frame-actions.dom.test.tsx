@@ -8,7 +8,8 @@
  * Spec.md`), over e3-ui's action examples on e3 itself
  * (`harness.test-utils.tsx`): each cell draws its state, its summary and the
  * controls of what its row is offered — `start`, else its state's `next` —
- * off while the column's `blocked` says so; a button is taken at once, a
+ * off while the column's `blocked` says so of the rows as drafted, so a step's
+ * draft frees the step after it and its Undo holds it again; a button is taken at once, a
  * choice opens its Menu, a form its Popover of the inspector's own fields;
  * every action is one transaction — its case, the cells its `updates` sets on
  * the row and on its group's band — undone in one step, and saved through the
@@ -142,6 +143,22 @@ test("a step waits for the one before it: its controls are off, and it says why 
     expect(next!.title).not.toBe("");
 });
 
+test("the gate reads the rows as drafted: Complete on step 20 frees step 30 at once, and Undo holds it again (blocked, ST2)", async () => {
+    const { container } = await h.mount(ex.sheetActionsWorkOrders);
+    // WO-1042's step 30 waits for step 20, which is started, not finished.
+    const thirty = () => nextOf(lineCell(container, "WO-1042", "2", "action"))!;
+    const reason = thirty().title;
+    expect([thirty().textContent, thirty().disabled, reason]).toEqual(["Start", true, "waits for 20"]);
+    // Step 20 completed — a draft, nothing saved: step 30 may start.
+    await press(nextOf(lineCell(container, "WO-1042", "1", "action"))!);
+    expect(stateOf(lineCell(container, "WO-1042", "1", "action"))).toBe("completed");
+    expect([thirty().disabled, thirty().title]).toEqual([false, ""]);
+    // Undo: step 20 is started again, and step 30 waits for it again.
+    await press(within(slot(container, "toolbar")!).getByRole("button", { name: "Undo" }));
+    expect(stateOf(lineCell(container, "WO-1042", "1", "action"))).toBe("started");
+    expect([thirty().disabled, thirty().title]).toEqual([true, reason]);
+});
+
 test("Hold ▾ opens a Menu of the reasons; a pick holds the step and writes the order's status on its band, one transaction (P3, M5, M8, T1)", async () => {
     const { container } = await h.mount(ex.sheetActionsWorkOrders);
     const step = lineCell(container, "WO-1042", "1", "action");
@@ -217,6 +234,25 @@ test("a range down the action column takes a case on every row of it, as one tra
     await press(within(slot(container, "toolbar")!).getByRole("button", { name: "Undo" }));
     expect(stateOf(cellOf(container, "T-301", "action"))).toBeUndefined();
     expect(stateOf(cellOf(container, "T-302", "action"))).toBe("acknowledged");
+});
+
+test("a range's form opens on the value every row of it would open with, where they agree, and ⏎ takes it on every row (T8, F10)", async () => {
+    const { container } = await h.mount(ex.sheetActionsTickets);
+    fireEvent.mouseDown(cellOf(container, "T-301", "action"), { button: 0 });
+    fireEvent.mouseDown(cellOf(container, "T-302", "action"), { button: 0, shiftKey: true });
+    await settle();
+    await press(cellOf(container, "T-301", "action").querySelector('[data-slot="actionMore"]')!);
+    await pick(within(document.querySelector<HTMLElement>("[data-sheet-action-menu]")!).getByRole("menuitem", { name: /Defer…/ }));
+    await act(async () => { await new Promise<void>((resolve) => { setTimeout(resolve, 60); }); });
+    await settle();
+    // Each ticket's Defer opens on tomorrow, so the range's does: its date's segments, and no Set in their place.
+    const form = document.querySelector<HTMLElement>("[data-sheet-action-form]")!;
+    expect([form.querySelectorAll("[role=spinbutton]").length, form.querySelector("[data-field-set]")]).toEqual([3, null]);
+    fireEvent.keyDown(form.querySelector<HTMLElement>("[role=spinbutton]")!, { key: "Enter" });
+    await settle();
+    expect([stateOf(cellOf(container, "T-301", "action")), stateOf(cellOf(container, "T-302", "action"))]).toEqual(["deferred", "deferred"]);
+    // Both due the day the form opened at, though they were due on days of their own.
+    expect(cellOf(container, "T-301", "due").textContent).toBe(cellOf(container, "T-302", "due").textContent);
 });
 
 test("a taken action's words tint as a draft until Save (ST3, ST6)", async () => {

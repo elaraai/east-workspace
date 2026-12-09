@@ -10,7 +10,8 @@
  * a row's numbers with east-ui's own parts, over one record of machines. A
  * trace column (east-workspace#1728) draws a row's series as a Trace's one
  * track — its steps coloured by value, a now-line between the weeks worked and
- * the weeks forecast; a sparkline column (east-workspace#1729) as a line or an
+ * the weeks forecast, a week with no reading an empty step in its place
+ * (east-workspace#1915); a sparkline column (east-workspace#1729) as a line or an
  * area across the cell; a meter column (east-workspace#1730) a value against
  * the row's max as a Meter's bar, in the tone the app gives the row. Each sits
  * on its numbers' field, on numbers a `value` derives from other fields, or on
@@ -30,8 +31,8 @@ import e3 from "@elaraai/e3";
 export const PlannedWeek = StructType({ week: StringType, hours: FloatType });
 
 /**
- * A machine of the shop: its name; the hours booked on it a week — eight weeks worked, then four forecast; its weeks as
- * the planner lists them; the pieces it made and the pieces it scrapped, a week each; last year's hours, a week each,
+ * A machine of the shop: its name; the hours booked on it a week — eight weeks worked, then four forecast, a week no
+ * reading gave a number holding `NaN`; its weeks as the planner lists them, those with hours booked; the pieces it made and the pieces it scrapped, a week each; last year's hours, a week each,
  * where it has them; and this week: the hours booked on it and the hours it can run, how much of its time it is
  * running, as a percent, and the good pieces among the pieces it made.
  */
@@ -79,7 +80,8 @@ const MACHINES: readonly { key: string; name: string; load: readonly number[]; o
     // Running at 90% of its time exactly: warned, at it.
     { key: "M-08", name: "Grinder 1", load: [36.5, 35, 33.5, 31, 29.5, 27, 25.5, 23, 21.5, 19, 17.5, 15],
         output: [480, 460, 440, 410, 390, 360, 340, 310, 290, 260, 240, 210], scrap: [5, 6, 7, 9, 11, 13, 16, 19, 22, 26, 30, 35], year: [26, 9, 40], week: [15, 24, 90, 205, 210] },
-    { key: "M-09", name: "Drill 1", load: [16, 18, 16, 18, 16, 18, 16, 18, 16, 18, 16, 18],
+    // Its meter was out in W44, and no forecast was made for W51: no reading either week, `NaN`, and the weeks about them in their places.
+    { key: "M-09", name: "Drill 1", load: [16, 18, 16, NaN, 16, 18, 16, 18, 16, 18, NaN, 18],
         output: [210, 240, 210, 240, 210, 240, 210, 240, 210, 240, 210, 240], scrap: [18, 24, 18, 24, 18, 24, 18, 24, 18, 24, 18, 24], year: "none", week: [18, 40, 45, 236, 240] },
     // Booked to its capacity and running all its time: full, and past neither.
     { key: "M-10", name: "Router 1", load: [28, 26, 30, 32, 34, 30, 28, 26, 24, 22, 20, 18],
@@ -91,12 +93,15 @@ function yearOf(mean: number, swing: number, peak: number): number[] {
     return Array.from({ length: 52 }, (_, w) => Math.round((mean + swing * Math.cos(((w - peak) / 52) * 2 * Math.PI)) * 2) / 2);
 }
 
-/** The machines, as the record holds them: a planned week's hours three quarters of its booked load, to the half hour. */
+/**
+ * The machines, as the record holds them: a planned week's hours three quarters of its booked load, to the half hour —
+ * the planner listing only the weeks with a load booked.
+ */
 function machines(): [string, ValueTypeOf<typeof Machine>][] {
     return MACHINES.map(({ key, name, load, output, scrap, year, week: [booked, capacity, used, good, made] }) => [key, {
         name,
         load: [...load],
-        weeks: load.map((hours, w) => ({ week: LOAD_WEEKS[w]!, hours: Math.round(hours * 0.75 * 2) / 2 })),
+        weeks: load.flatMap((hours, w) => (Number.isFinite(hours) ? [{ week: LOAD_WEEKS[w]!, hours: Math.round(hours * 0.75 * 2) / 2 }] : [])),
         output: [...output],
         scrap: [...scrap],
         history: year === "none" ? none : year === "empty" ? some([]) : some(yearOf(...year)),
@@ -118,8 +123,9 @@ export const recordDisplayMachines = e3.record("record_display_machines", DictTy
 
 export const recordTrace = example({
     keywords: ["Record", "Record.column.trace", "trace", "Trace", "series", "Array<Float>", "heat strip", "now", "now-line", "forecast", "predicted", "measured",
-        "domain", "one scale", "scale", "diverge", "future", "ghost", "axis", "absent", "value", "derived", "read only", "density", "display cell", "#1728"],
-    description: "A Record's trace columns: each row's series drawn with east-ui's Trace, one track across the cell, read only. Load is a machine's hours booked a week — eight worked, then four forecast past the now-line, ghosted — on one scale for every row (`domain: [0, 40]`), diverging about its middle, each step saying its week, its hours and whether it was worked or forecast on hover; a machine booked past 40 takes the top's colour. Hours derives a series from the planner's weeks through `value`; Last year is an Option, a machine with none showing the column's words. The density control steps the rows through comfortable, compact and condensed, the trace's steps standing as tall as each fits, and Details shows each machine's traces read only",
+        "domain", "one scale", "scale", "diverge", "future", "ghost", "axis", "absent", "value", "derived", "read only", "density", "display cell", "#1728",
+        "no value", "NaN", "missing", "gap", "empty step", "not taken", "#1915"],
+    description: "A Record's trace columns: each row's series drawn with east-ui's Trace, one track across the cell, read only. Load is a machine's hours booked a week — eight worked, then four forecast past the now-line, ghosted — on one scale for every row (`domain: [0, 40]`), diverging about its middle, each step saying its week, its hours and whether it was worked or forecast on hover; a machine booked past 40 takes the top's colour; a week no reading gave a number (`NaN`, Drill 1's W44 and W51) draws an empty step in its place — no figure and no fill, its hover saying it holds no value, a copy leaving an empty place for it — so the weeks after it stay under their own. Hours derives a series from the planner's weeks through `value`; Last year is an Option, a machine with none showing the column's words. The density control steps the rows through comfortable, compact and condensed, the trace's steps standing as tall as each fits, and Details shows each machine's traces read only",
     fn: East.function([], UIComponentType, (_$) => (
         <Reactive>{$ => {
             const fleet = $.let(Record.bind(recordDisplayMachines));

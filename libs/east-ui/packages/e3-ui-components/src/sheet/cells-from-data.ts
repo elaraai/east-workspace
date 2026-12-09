@@ -5,7 +5,8 @@
 
 /**
  * A sheet's columns from data, read into its rows (#1559). Each row's cells
- * from data, every column's marks, and each meter's max and tone
+ * from data — and each one's own detail, where its column's `detail` is handed
+ * its member (east-workspace#1915) — every column's marks, and each meter's max and tone
  * (east-workspace#1730) are read by the sheet's `cellsAt` at the day: over the row's entry — the one its window read with it, where the
  * sheet's windows carry theirs (#1599), else as the source holds it (`readEntry`)
  * — and over its draft once a gesture has made one. The source's rows carry none of these
@@ -33,7 +34,7 @@
 import { useMemo } from "react";
 import { encodeBeast2For, fromEastTypeValue, some, variant, type EastType, type ValueTypeOf } from "@elaraai/east";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
-import { SHEET_UNREAD_CELL, type SheetReadFromType } from "@elaraai/e3-ui/internal";
+import { SHEET_UNREAD_CELL, sheetRuleCell, type SheetReadFromType } from "@elaraai/e3-ui/internal";
 import { normalizeDraft } from "./draft-values.js";
 import type { EntryVersion } from "./transactions.js";
 import type { LocalLayer } from "./use-editing.js";
@@ -50,8 +51,37 @@ export interface SheetCellsFromData {
     rows: (rows: readonly SheetRowValue[], positions: readonly number[], entryOf?: (id: string, at: number) => Uint8Array | undefined) => readonly SheetRowValue[];
     /** The session's layer over them, each of its rows with the cells read over its draft. */
     layer: (layer: LocalLayer, entries: ReadonlyMap<string, EntryVersion>, drafts: ReadonlyMap<string, Uint8Array>) => LocalLayer;
-    /** What the record holds of an entry a gesture began from, its cells from data read at the day: what a changed cell is told from. */
+    /**
+     * An entry's version as the sheet would draw it now: its wire row's cells, with its cells from data and its marks
+     * read over its draft at the day. What the record holds of an entry a gesture began from — what a changed cell is
+     * told from — and a row the sheet no longer draws, which an action taken on it by its id writes over
+     * (east-workspace#1915), so no cell read at another day is written as a change.
+     */
     held: (began: EntryVersion) => Cells | undefined;
+}
+
+/**
+ * Makes the reader of a draft's cells from data at any day, bare: what the sheet's `cellsAt` reads over the draft
+ * alone — no row under it, no lock kept, nothing said — for a reader that compares what two drafts read: a change a day
+ * does not show (`draft-days.ts`), the cells a conflict changes (`conflict-cells.ts`).
+ *
+ * @param cellsAt - The sheet's reader of a row's cells at a day
+ * @param draftType - The type of its drafts
+ * @returns The reader: a draft's cells at a day, `undefined` where the read threw or says why it could not read the
+ *   row — or `undefined`, for a sheet that reads nothing at a day
+ */
+export function draftCellsReader(cellsAt: SheetRootValue["cellsAt"], draftType: SheetRootValue["editing"]["draftType"]): ((draft: unknown, day: Date) => Cells | undefined) | undefined {
+    if (cellsAt.type === "none") return undefined;
+    const cellsOf = cellsAt.value;
+    const encodeDraft = encodeBeast2For(draftType) as (draft: unknown) => Uint8Array;
+    return (draft, day) => {
+        try {
+            const read = cellsOf(variant("draft", encodeDraft(draft)), day);
+            return read.get(SHEET_UNREAD_CELL)?.type === "String" ? undefined : read;
+        } catch {
+            return undefined;
+        }
+    };
 }
 
 /** A sheet with nothing to read at the day. */
@@ -71,15 +101,21 @@ export function useCellsFromData(value: SheetRootValue, day: Date, unread: strin
     return useMemo((): SheetCellsFromData => {
         if (cellsAt.type === "none") return NOTHING_READ;
         const cellsOf = cellsAt.value;
-        // The cells a read writes: each column from data's, every column's marks — each mark's two cells — and each meter's
-        // max and tone; the last two over the whole row alone.
+        // The cells a read writes: each column from data's — with its own detail, where the read says one of each member
+        // (east-workspace#1915): the detail cell under the wire column's own key, where a family's one detail, over the
+        // row, is the row's to carry — every column's marks — each mark's two cells — and each meter's max and tone; the
+        // last two over the whole row alone.
         const readKeys = new Set<string>();
         const marks: { readonly words: string; readonly lock: string }[] = [];
         const meters: string[] = [];
         // Each meter's max cell, by its column: where the app's max or tone threw over the row, it holds why.
         const maxes: { readonly column: string; readonly key: string }[] = [];
         for (const column of columns) {
-            if (getSomeorUndefined(column.from) !== undefined) readKeys.add(column.key);
+            if (getSomeorUndefined(column.from) !== undefined) {
+                readKeys.add(column.key);
+                const detail = getSomeorUndefined(column.detailCell);
+                if (detail !== undefined && detail === sheetRuleCell("detail", column.key)) readKeys.add(detail);
+            }
             const mark = getSomeorUndefined(column.mark);
             if (mark !== undefined) { readKeys.add(mark.words); readKeys.add(mark.lock); marks.push(mark); }
             if (column.kind.type === "meter") {

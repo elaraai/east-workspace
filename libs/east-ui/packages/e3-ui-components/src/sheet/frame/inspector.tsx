@@ -16,8 +16,13 @@
  *   through `FieldForm` (the payload's form: a column's kind its field's
  *   editor, a field with no column by its type — and each member of a column
  *   from data a line of its own, its cell, #1561), its sub rows read only, then
- *   Duplicate and Delete. A link or set field shows its halves as the grid
- *   draws them, with Edit in sheet, which puts the ring on its cell (SB48). An
+ *   Duplicate and Delete. A set field the row writes, its column drawn, is
+ *   edited here, its members as tags — the phone's tags editor's
+ *   (`set-tags.tsx`), each change its cell as the set's grammar makes it (a
+ *   hand test, ruled 8 Dec 2026, over SB48). A link field, and a set field
+ *   folded away or hidden, shows its halves as the grid draws them, with Edit
+ *   in sheet, which puts the ring on its cell (SB48) — from an inspector taken
+ *   to the frame's whole body, back at its width first. An
  *   edit is one transaction, as typing in the cell is: a field with a column
  *   is written through its cell — the cells a patch of it sets, or a custom
  *   column's text read by its own parse — and asks the copilot again when its
@@ -57,15 +62,18 @@
  * phone's drawer's among them, over the same reads and writes, the form's own
  * (`useTargetForm`) among them, and names an issue's row in the Issues tab in
  * its own words. Several rows stay the Sheet's; so does a complete row given
- * the author's own Details.
+ * the author's own Details. A place's head and its issues are the parts both
+ * draw (`details-head.tsx`), the head with the steps to the row before and
+ * after where a host offers them (a hand test, 8 Dec 2026): the Record does.
  *
  * @packageDocumentation
  */
 
 import { memo, useCallback, useContext, useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { Box, chakra, useRecipe, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faChevronDown, faLock, faMinus, faPlus } from "@fortawesome/free-solid-svg-icons";
+import { faChevronDown, faMinus, faPlus } from "@fortawesome/free-solid-svg-icons";
 import {
     ArrayType, FloatType, IntegerType, NullType, OptionType, StringType, VariantType, compareFor, decodeBeast2For, defaultValue, encodeBeast2For, equalFor, fromEastTypeValue, isTypeEqual, none, printFor, some,
     toEastTypeValue, variant, type EastType, type StructType, type ValueTypeOf, type option,
@@ -76,7 +84,7 @@ import {
     EastChakraComponent, FieldForm, fieldBreaches, fieldFormMessages, getSomeorUndefined, useDataStable, type BuilderFrameDock, type EditIssue,
     type FieldOption,
 } from "@elaraai/east-ui-components";
-import { FrameDrawer, useSlotStyles } from "@elaraai/east-ui-components/internal";
+import { DockWhole, FrameDrawer, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../../shared/bounds.js";
 import { useSheetInspect, type SheetCellEditorAt, type SheetInspect, type SheetInspectPlace, type SheetInspectTarget, type SheetInspectWrite, type SheetSelected } from "../index.js";
 import { formatTime, splitTimeToken, todayUtc, withTime } from "../parse/date.js";
@@ -87,6 +95,9 @@ import { actionColumnOf } from "../actions/model.js";
 import { setAt } from "../actions/form-check.js";
 import { namesMember } from "../Rows.js";
 import { SetTagsEditor } from "./set-tags.js";
+import { setCellOf, setMembers, setSuggestions, setTags } from "../link/tags.js";
+import type { LinkEditCtx } from "../sheet-types.js";
+import { DetailsHead, DetailsIssues, draftChip } from "./details-head.js";
 import type { SheetValue } from "./index.js";
 
 /**
@@ -109,6 +120,9 @@ type Styles = Record<string, SystemStyleObject>;
 
 const stringEqual = equalFor(StringType);
 const pathEqual = equalFor(ArrayType(StringType));
+
+/** A set's field in Details: its tags, in order — the phone's tags editor's type (`set-tags.tsx`). */
+const TAGS = toEastTypeValue(ArrayType(StringType));
 
 /** The inspector open: the Calendar's 320px (§8). */
 const INSPECTOR_SIZE = "320px";
@@ -406,6 +420,8 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
     const { m } = words;
     const button = useRecipe({ key: "button" });
     const r = target.r;
+    // Taken to the frame's whole body, the pane lies over the grid: Edit in sheet steps it back first (a hand test, 8 Dec 2026).
+    const whole = useContext(DockWhole);
     // A write, and why its cell refused it in the Sheet's words — what the field says under it.
     const write = useCallback((writes: readonly SheetInspectWrite[]): string | undefined => {
         const refused = inspect.write(writes, joins);
@@ -419,6 +435,15 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
         const key = getSomeorUndefined(f.column);
         return key === undefined ? undefined : inspect.columnAt(r, key);
     }, [inspect, r]);
+    // A set the row writes, its column drawn, is edited here (a hand test, ruled 8 Dec 2026, over SB48's Edit in sheet):
+    // its members as tags, as the phone's tags editor holds them (`set-tags.tsx`), each change its cell as the set's
+    // grammar makes it. Its link editor's context is its drawn column's: a set folded away or hidden keeps Edit in sheet.
+    const tagsOf = useCallback((f: FormField): { key: string; ctx: LinkEditCtx } | undefined => {
+        const meta = metaOf(f);
+        if (meta?.kind !== "set" || !inspect.writableAt(r, meta.key)) return undefined;
+        const ctx = inspect.linkAt(r, meta.key);
+        return ctx === undefined ? undefined : { key: meta.key, ctx };
+    }, [metaOf, inspect, r]);
     // The members of the columns from data at this row, each a line of its own (#1561) — but an age's, which shows no field.
     const members = useMemo(() => value.sheet.columns.flatMap((column): SheetColumnMeta[] => {
         if (getSomeorUndefined(column.from) === undefined) return [];
@@ -435,6 +460,11 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
     const specs = useMemo(() => [...form.fields.map((f): FieldSpecValue => {
         const meta = metaOf(f);
         const editor = f.spec.editor;
+        // A set edited here: its tags, the register's members the row is offered and the cell does not hold suggested.
+        const tags = tagsOf(f);
+        if (tags !== undefined) {
+            return { ...f.spec, type: TAGS, optional: false, editor: variant("tags", { options: setSuggestions(tags.ctx, setMembers(inspect.cellAt(r, tags.key))) }) };
+        }
         // Each select its own members at this row, by its path: two fields over one register may be offered different ones.
         if (editor.type === "reference") return { ...f.spec, editor: variant("reference", { of: pathKey(f.spec.path) }) };
         if (meta?.kind === "quantity" && editor.type === "number" && editor.value.unit.type === "none") {
@@ -447,7 +477,7 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
         }
         if (meta?.kind === "stamped" && meta.owner !== undefined && f.spec.help.type === "none") return { ...f.spec, help: some(meta.owner) };
         return f.spec;
-    }), ...members.map((meta) => memberSpec(meta, editorOf(meta)))], [form.fields, metaOf, inspect, r, members, editorOf]);
+    }), ...members.map((meta) => memberSpec(meta, editorOf(meta)))], [form.fields, metaOf, tagsOf, inspect, r, members, editorOf]);
     const columns = useMemo(() => [...form.fields.map((f) => getSomeorUndefined(f.column)), ...members.map((meta) => meta.key)], [form.fields, members]);
 
     // A select's members: its register's, as its column's options rule offers them at this row — a member's line's, its column's.
@@ -481,6 +511,16 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
             const meta = metaOf(f);
             if (meta === undefined) continue;
             const name = f.spec.path[0]!;
+            // A set edited here: its tags, against those the record holds — as it stands on a row no gesture has touched,
+            // and none on a new row, whose every value is a change.
+            if (tagsOf(f) !== undefined) {
+                const cell = inspect.cellAt(r, meta.key);
+                const rowChanges = inspect.changesAt(r);
+                const held = rowChanges === undefined ? cell : rowChanges.added ? undefined : rowChanges.held?.get(meta.key);
+                current[name] = setTags(setMembers(cell));
+                began[name] = setTags(setMembers(held));
+                continue;
+            }
             if (meta.kind === "custom" && f.spec.editor.type === "text") {
                 current[name] = textValue(cellText(inspect.cellAt(r, meta.key), meta, words), f.spec.optional);
                 if (target.baseline === undefined) continue;
@@ -509,7 +549,7 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
             else if (!changes.added) began[meta.key] = valueOf(changes.held?.get(meta.key));
         }
         return { formValue: current, baseline: began };
-    }, [target, form.fields, metaOf, inspect, r, words, members]);
+    }, [target, form.fields, metaOf, tagsOf, inspect, r, words, members]);
 
     const onChange = useCallback((path: readonly string[], next: unknown): string | undefined => {
         // A member's line: its cell, written as typing in it writes it — the column's `write` over the field as drafted
@@ -528,6 +568,9 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
         if (key !== undefined) {
             const meta = inspect.columnAt(r, key);
             if (meta === undefined) return undefined;
+            // A set edited here: the cell its tags make, as the set's grammar makes it, written as the grid writes it.
+            const tags = tagsOf(f);
+            if (tags !== undefined) return write([{ r, cells: new Map([[key, setCellOf(next as readonly string[], inspect.cellAt(r, key), tags.ctx) ?? NULL_CELL]]) }]);
             // A custom column reads its text with its own parse, as typing in its cell does.
             if (meta.kind === "custom") {
                 const text = f.spec.optional ? getSomeorUndefined(next as option<string>) ?? "" : next as string;
@@ -545,7 +588,7 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
         const fieldType = (struct.fields as Record<string, EastType>)[name]!;
         const top = target.value?.[name] ?? defaultValue(fieldType);
         return write([{ r, fields: new Map([[name, setAt(top, path.slice(1), next)]]) }]);
-    }, [byPath, inspect, r, struct, form, encodePatch, target.value, write, memberOf, editorOf]);
+    }, [byPath, inspect, r, struct, form, encodePatch, target.value, write, memberOf, editorOf, tagsOf]);
 
     // A link or set field: its halves as the grid draws them, and Edit in sheet (SB48) — a member's line's too.
     const renderControl = useCallback((spec: FieldSpecValue): ReactNode | undefined => {
@@ -558,6 +601,8 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
         if (key !== undefined && meta !== undefined && spec.editor.type === "readonly" && namesMember(meta)) {
             return <Box css={styles.linkCell} data-inspector-member={key}>{inspect.drawCell(r, key)}</Box>;
         }
+        // A set edited here draws as the form draws its tags.
+        if (f !== undefined && tagsOf(f) !== undefined) return undefined;
         if (key === undefined || meta === undefined || (meta.kind !== "link" && meta.kind !== "set")) return undefined;
         const shown = !hidden.has(key);
         return (
@@ -565,12 +610,17 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
                 <Box css={styles.linkCell}>{inspect.drawCell(r, key)}</Box>
                 <chakra.button type="button" css={button({ variant: "outline", size: "xs" })} disabled={!shown}
                     title={shown ? undefined : m.inspectorHiddenColumn({ header: meta.header })} data-inspector-edit-in-sheet=""
-                    onClick={() => { inspect.editInSheet(r, key); }}>
+                    onClick={() => {
+                        // Over the grid, the pane steps back to its width first — at once, so the cell is one the keyboard
+                        // can go to — and the ring lands where the viewer sees it.
+                        if (whole !== undefined) flushSync(() => { whole.restore(); });
+                        inspect.editInSheet(r, key);
+                    }}>
                     {m.inspectorAction({ action: "editInSheet", header: undefined, withLines: false })}
                 </chakra.button>
             </Box>
         );
-    }, [byPath, inspect, r, hidden, styles, button, m, memberOf]);
+    }, [byPath, inspect, r, hidden, styles, button, m, memberOf, whole, tagsOf]);
 
     return { specs, columns, options, formValue, baseline, onChange, renderControl, struct };
 }
@@ -746,36 +796,14 @@ function TargetView(props: TargetProps) {
     }
     return (
         <Box css={styles.root} data-sheet-inspector={target.kind}>
-            <Box css={styles.head}>
-                <Box css={styles.eyebrow} data-inspector-what="">{whatOf(target, words, noun)}</Box>
-                <Box css={styles.name} data-inspector-id="">{ownId !== undefined ? ownId as string : target.entry}</Box>
-                <Box css={styles.marks} data-writes={writes ? "" : undefined}>
-                    {isNew ? <Box as="span" css={styles.chip} data-state="new">{m.inspectorChip({ state: "new" })}</Box>
-                        : target.presentation.pending ? <Box as="span" css={styles.chip} data-state="pending">{m.inspectorChip({ state: "pending" })}</Box>
-                            : null}
-                    {(target.owned || isLocked) && (
-                        <Box as="span" css={styles.lock} role="img" aria-label={lockLabel} title={lockLabel} data-inspector-lock="">
-                            <FontAwesomeIcon icon={faLock} />
-                        </Box>
-                    )}
-                    {band && target.group !== undefined && (
-                        <Box as="span" css={styles.lock} data-inspector-lines="">
-                            {m.inspectorSection({ section: "lines", n: target.group.lines, count: words.number(target.group.lines) })}
-                        </Box>
-                    )}
-                </Box>
-            </Box>
-            {issues.length > 0 && (
-                <Box css={styles.issues} data-inspector-issues="">
-                    <Box css={styles.sectionHead}>{m.inspectorSection({ section: "issues", n: issues.length, count: words.number(issues.length) })}</Box>
-                    {issues.map((issue) => (
-                        <Box key={issue.key} css={styles.issue}>
-                            {issue.field !== undefined && <Box as="span" css={styles.issueField}>{issue.field}</Box>}
-                            <Box as="span" css={styles.issueText} data-kind={issue.kind}>{issue.text}</Box>
-                        </Box>
-                    ))}
-                </Box>
-            )}
+            <DetailsHead styles={styles} phone={false} what={whatOf(target, words, noun)} name={ownId !== undefined ? ownId as string : target.entry}
+                chip={draftChip(isNew, target.presentation.pending, words)} owned={target.owned || isLocked} ownedWords={lockLabel} writes={writes}
+                marks={band && target.group !== undefined && (
+                    <Box as="span" css={styles.lock} data-inspector-lines="">
+                        {m.inspectorSection({ section: "lines", n: target.group.lines, count: words.number(target.group.lines) })}
+                    </Box>
+                )} />
+            <DetailsIssues styles={styles} words={words} issues={issues} />
             <Box css={styles.fields} data-inspector-fields={own !== undefined ? "custom" : "form"}>
                 {target.value === undefined
                     ? <Box css={styles.emptyHint}>{m.inspectorReading()}</Box>
@@ -861,7 +889,6 @@ function PhoneTarget({ value, words, hidden, styles, inspect, target, form, noun
     const id = ownId ?? target.entry;
     const where = m.inspectorPhoneWhat({ what: target.kind, number: words.number(target.number), noun });
     const eyebrow = [where, actionName, stringEqual(id, title ?? "") ? undefined : id].filter((t): t is string => t !== undefined && t !== "").join(" · ");
-    const chip = isNew ? "new" : target.presentation.pending ? "pending" : undefined;
     // The fields it edits: every field but those the grid alone shows — an action's, which its cases write, among them.
     const specs = useMemo(() => edit.specs.filter((spec) => {
         if (spec.editor.type !== "readonly") return true;
@@ -884,25 +911,9 @@ function PhoneTarget({ value, words, hidden, styles, inspect, target, form, noun
     const lockLabel = target.locked ?? m.inspectorOwned();
     return (
         <Box css={styles.root} data-sheet-inspector={target.kind} data-phone="">
-            <Box css={styles.phoneHead} data-writes={writes ? "" : undefined}>
-                <Box as="span" css={styles.phoneEyebrow} data-inspector-what="">{eyebrow}</Box>
-                <Box as="span" css={styles.phoneName} data-inspector-id="">{title ?? id}</Box>
-                {chip !== undefined && <Box as="span" css={styles.phoneChip} data-state={chip}>{m.inspectorChip({ state: chip })}</Box>}
-                {(target.owned || isLocked) && (
-                    <Box as="span" css={styles.lock} data-inspector-lock=""><FontAwesomeIcon icon={faLock} aria-hidden />{lockLabel}</Box>
-                )}
-            </Box>
-            {issues.length > 0 && (
-                <Box css={styles.issues} data-inspector-issues="">
-                    <Box css={styles.sectionHead}>{m.inspectorSection({ section: "issues", n: issues.length, count: words.number(issues.length) })}</Box>
-                    {issues.map((issue) => (
-                        <Box key={issue.key} css={styles.issue}>
-                            {issue.field !== undefined && <Box as="span" css={styles.issueField}>{issue.field}</Box>}
-                            <Box as="span" css={styles.issueText} data-kind={issue.kind}>{issue.text}</Box>
-                        </Box>
-                    ))}
-                </Box>
-            )}
+            <DetailsHead styles={styles} phone what={eyebrow} name={title ?? id} chip={draftChip(isNew, target.presentation.pending, words)}
+                owned={target.owned || isLocked} ownedWords={lockLabel} writes={writes} />
+            <DetailsIssues styles={styles} words={words} issues={issues} />
             <Box data-inspector-fields="phone">
                 {sections.map((section) => {
                     const spec = section[0]!;
@@ -1006,9 +1017,9 @@ const compareFloats = compareFor(FloatType);
  * Sheet's bottom container shows for the ring's cell — the pane's form at
  * touch size, the field the cell's column writes — or `undefined` where the
  * sheet has no inspector, or its form no field for that column, or a read-only
- * one, and the docked strip shows. A set's field is read only in the form,
- * its members the grid's to edit: on a phone its cell is edited here all the
- * same, in the form's tags editor (east-workspace#1741).
+ * one, and the docked strip shows. A set's field, read only in the payload's
+ * form, is edited here in the form's tags editor, as Details edit it
+ * (east-workspace#1741).
  *
  * @param value - The payload: its inspector's forms
  * @param words - The sheet's words

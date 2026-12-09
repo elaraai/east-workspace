@@ -69,8 +69,9 @@ for (const theme of RECORD_THEMES) {
         const row = open.locator('[data-record-details="row"]');
         await expect(row).toHaveAttribute("data-record-entry", "P-0401");
 
-        // IN2: the head — the eyebrow naming its row, the title in the heading face, no chip while nothing is drafted.
-        const head = await looks(row, { eyebrow: "[data-inspector-what]", name: "[data-inspector-id]", chip: "[data-inspector-id] + * > [data-state]" });
+        // IN2: the head — the eyebrow naming its row, the title in the heading face, no chip among the marks on its band while
+        // nothing is drafted.
+        const head = await looks(row, { eyebrow: "[data-inspector-what]", name: "[data-inspector-id]", chip: "[data-inspector-marks] > [data-state]" });
         expect([head.eyebrow?.text, ...typeOf(head.eyebrow), head.eyebrow?.ink], theme).toEqual(["row 1", t.mono, t.size["label-lg"], "600", 0.18, "uppercase", t.c["fg-subtle"]]);
         expect([head.name?.text, head.name?.family, head.name?.size, head.name?.weight, head.name?.ink], theme).toEqual(["A. Morgan", t.heading, t.size["title-md"], "600", t.c.fg]);
         expect(head.chip, theme).toBeNull();
@@ -105,7 +106,7 @@ for (const theme of RECORD_THEMES) {
         await expect(days).toHaveAttribute("data-dirty", "");
         await expect(days).toHaveCSS("background-color", t.c["brand-tint"]);
         await expect(days).toHaveCSS("box-shadow", await computed(page, "boxShadow", "0 0 0 6px var(--chakra-colors-brand-tint)"));
-        const chip = row.locator('[data-inspector-id] + * > [data-state="pending"]');
+        const chip = row.locator('[data-inspector-marks] > [data-state="pending"]');
         await expect(chip).toHaveText("1 pending");
         await expect(chip).toHaveCSS("background-color", t.c["brand-tint"]);
         await expect(chip).toHaveCSS("color", t.c["brand-solid"]);
@@ -139,10 +140,10 @@ for (const theme of RECORD_THEMES) {
         // AD1: Add opens the new row on Details.
         await entry.locator('[data-frame-slot="toolbar"] [data-record-action="add"]').click();
         const row = open.locator('[data-record-details="row"]');
-        await expect(row.locator('[data-inspector-id] + * > [data-state="new"]')).toHaveText("New");
+        await expect(row.locator('[data-inspector-marks] > [data-state="new"]')).toHaveText("New");
 
         // IN2: a new row's chip, New on the subtle paper in the strong rule; its title a dash while empty.
-        const head = await looks(row, { name: "[data-inspector-id]", chip: '[data-inspector-id] + * > [data-state="new"]' });
+        const head = await looks(row, { name: "[data-inspector-id]", chip: '[data-inspector-marks] > [data-state="new"]' });
         expect(head.name?.text, theme).toBe("—");
         expect([head.chip?.bg, head.chip?.edge, head.chip?.ink], theme).toEqual([t.c["bg-subtle"], t.c["border-strong"], t.c["fg-strong"]]);
 

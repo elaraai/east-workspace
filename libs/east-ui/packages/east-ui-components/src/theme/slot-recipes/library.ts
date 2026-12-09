@@ -56,7 +56,7 @@ export const librarySlotRecipe = defineSlotRecipe({
         "cardSublabel", "cardNote", "cardRemove", "trailing", "statusPill", "glyph",
         "meter", "meterTrack", "meterFill", "meterText",
         "chips", "chip", "dimText",
-        "footer", "hiddenNote", "showAll", "addAction", "ghost",
+        "addAction", "ghost",
         "galleryGrid", "galleryCard", "galleryMedia", "galleryFace", "galleryHead", "galleryTitle",
         "gallerySublabel", "galleryFoot", "galleryByline", "galleryBylineText", "galleryAction",
         "galleryActions", "galleryIcons",
@@ -590,35 +590,10 @@ export const librarySlotRecipe = defineSlotRecipe({
             lineHeight: "1.2",
             color: "fg.subtle",
         },
-        footer: {
-            display: "flex",
-            alignItems: "center",
-            gap: "{spacing.4}",
-            paddingX: "14px",
-            paddingY: "10px",
-            borderTopWidth: "1px",
-            borderTopColor: "border.subtle",
-        },
-        hiddenNote: {
-            /* A query builder's phone tabs say so in their checklist. */
-            "[data-library-phone] &": { display: "none" },
-            fontFamily: "mono",
-            fontSize: "10px",
-            color: "fg.subtle",
-        },
-        showAll: {
-            ...CAPS,
-            letterSpacing: "0.14em",
-            color: "brand.solid",
-            cursor: "pointer",
-            background: "transparent",
-            border: "none",
-            padding: "0",
-            _hover: { color: "brand.fg" },
-        },
-        /* The footer's add, at its end: Font Awesome's plus, then the words
-         * (#1263) — the plus the secondary-fact trigger's icon size, its own
-         * width, not Font Awesome's fixed 1.25em. */
+        /* The add at the end of its foot — the shared pane foot (`paneFoot`),
+         * which draws what the search and the filter hide beside it: Font
+         * Awesome's plus, then the words (#1263) — the plus the secondary-fact
+         * trigger's icon size, its own width, not Font Awesome's fixed 1.25em. */
         addAction: {
             ...CAPS,
             "--fa-width": "auto",

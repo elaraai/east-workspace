@@ -116,7 +116,15 @@
  *     row's layers (the ring, the editor, the sticky gutter) never reach past
  *     it and nothing inside the sheet reaches past the sheet — a drawer or a
  *     dialog that hosts it layers as it always does. Popups (the enum menu)
- *     portal out through Chakra's own layering.
+ *     portal out through Chakra's own layering. The grid's selection
+ *     (east-workspace#1915, the shared `gridSelection` recipe) lies on the
+ *     gridlines, the rules among them: each item draws what lies on its own
+ *     rule — the top of a box beginning on the row under it, and the header
+ *     that over the body's first row, so the header is its layer's box — and
+ *     a sticky gutter, the header's corner among them, covers its stretch of
+ *     its item's rule while the columns scroll under it, in the rule's own
+ *     colour and style, so what lies there passes under it as the cells do.
+ *     A proposal's dashed top is the rule of the item over it.
  *   - Motion, only after a gesture that folds or opens: the
  *     chevron turns (180 ms), the rows slide to their new places (240 ms, the
  *     root's `data-moving`), and the rows it brings into view drop in 6 px
@@ -222,6 +230,26 @@ const STRIP_ROOMS = [31, 35, 37, 41];
 const PHONE_ROW_COLUMN = {
     display: "flex", alignItems: "center", justifyContent: "flex-end", paddingX: "8px",
     position: "static", scrollSnapAlign: "start", borderRightColor: "border.subtle",
+} as const;
+
+/**
+ * A sticky gutter's stretch of its item's rule (east-workspace#1915). The rule under an item — a row's, a band's, a sub
+ * row's, a run's row's, the header's — lies past the gutter's own box, where what scrolls draws on it: a selection's
+ * edge, the fill handle's square. While the columns scroll under the gutter (`data-scrolled-under` on the frame), the
+ * gutter draws its stretch of that rule over them, its right edge's pixel included, in the rule's own colour and style
+ * — a dashed rule's gaps on the gutter's paper — so what lies on the rule passes under the gutter as the cells do. In a
+ * phone's frame nothing draws on the rules, and its Row column is no sticky part.
+ */
+const GUTTER_RULE = {
+    borderBottomWidth: "0",
+    borderBottomStyle: "inherit",
+    borderBottomColor: "inherit",
+    "[data-scrolled-under~=start] &::after": {
+        content: '""', position: "absolute", left: "0", right: "-1px", bottom: "-1px", height: "0",
+        borderBottomWidth: "1px", borderBottomStyle: "inherit", borderBottomColor: "inherit", backgroundColor: "inherit",
+        pointerEvents: "none",
+    },
+    "[data-sheet-card][data-phone] &::after": { content: "none" },
 } as const;
 
 export const sheetSlotRecipe = defineSlotRecipe({
@@ -575,14 +603,17 @@ export const sheetSlotRecipe = defineSlotRecipe({
             alignItems: "center",
             gap: "1",
         },
-        // the header band: 48 px `bg.panel`, `border.strong` below.
+        // the header band: 48 px `bg.panel`, `border.strong` below. The box of the grid's selection layer it lays over
+        // itself, which draws on that rule (east-workspace#1915).
         header: {
             display: "grid",
+            position: "relative",
             background: "bg.panel",
             borderBottomWidth: "1px",
             borderBottomColor: "border.strong",
         },
-        // The gutter's corner — rail · number · actions like every row; the gutters stay put while the grid scrolls sideways.
+        // The gutter's corner — rail · number · actions like every row; the gutters stay put while the grid scrolls sideways,
+        // over the header's selection layer (z 4) as a row's gutter stands over its own (east-workspace#1915).
         headerGutter: {
             // A phone's frame has no gutter (R5).
             "[data-sheet-card][data-phone] &": { display: "none" },
@@ -595,7 +626,8 @@ export const sheetSlotRecipe = defineSlotRecipe({
             borderRightColor: "border.strong",
             position: "sticky",
             left: "0",
-            zIndex: "1",
+            zIndex: "5",
+            ...GUTTER_RULE,
             "& [data-slot=checkbox]": { cursor: "default", background: "bg.panel" },
         },
         headerNumber: {
@@ -683,20 +715,9 @@ export const sheetSlotRecipe = defineSlotRecipe({
             "&:has([data-slot=rowGrip][data-dragging], [data-slot=rowActions][data-dragging])": { boxShadow: "inset 0 0 0 1px var(--chakra-colors-brand-solid)" },
             // an open line's copy under the group's band while its sub rows scroll under it: the band copy's `border.strong` edge, where the sticking stops.
             "&[data-slot=stickyLine]": { borderBottomColor: "border.strong" },
-            "&[data-proposed]": {
-                "&::before": {
-                    content: '""',
-                    position: "absolute",
-                    left: "0",
-                    right: "0",
-                    top: "-1px",
-                    borderTopWidth: "1px",
-                    borderTopStyle: "dashed",
-                    borderTopColor: "border.strong",
-                    pointerEvents: "none",
-                    zIndex: "3",
-                },
-            },
+            // A proposal's dashed top (B§5.2) is the rule of the row over it, a proposal's too: under what the grid's
+            // selection draws on that rule (east-workspace#1915), as every rule is.
+            "&[data-above-proposal]": { borderBottomStyle: "dashed", borderBottomColor: "border.strong" },
         },
         rowBlank: {},
         // the gutter: three columns, three jobs — the number column as wide as
@@ -717,6 +738,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
             background: "bg.surface",
             borderRightWidth: "1px",
             borderRightColor: "border.strong",
+            ...GUTTER_RULE,
             cursor: "pointer",
             userSelect: "none",
             "[data-row]:hover:not([data-drop-active], [data-drop-invalid]) > &": { background: "bg.panel" },
@@ -1554,9 +1576,11 @@ export const sheetSlotRecipe = defineSlotRecipe({
             borderBottomColor: "border.subtle",
         },
         // ── A run of rows not drawn yet (#1398, CL2): the shared `UnloadedRun`, its rows the sheet's own ──
-        // The run's box, the virtual row it is.
+        // The run's box, the virtual row it is. The grid's selection layer over it ends at its last row's rule, which
+        // that row holds, as a row's layer ends at its own (east-workspace#1915).
         run: {
             position: "relative",
+            "& > [data-slot=gridSelection]": { bottom: "1px" },
         },
         // A run's row: a row's surface and its 1 px rule — the pitch includes it, as a row's does — and a grouped run's
         // band on the band's panel.
@@ -1586,6 +1610,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
             borderRightWidth: "1px",
             borderRightStyle: "solid",
             borderRightColor: "border.strong",
+            ...GUTTER_RULE,
             "& > [data-shape]": { gridColumn: "2", justifySelf: "end", marginRight: "10px" },
             // A row number set as the gutter sets it.
             "& > [data-shape=rowNumber]": { fontSize: "11px" },
@@ -1898,6 +1923,8 @@ export const sheetSlotRecipe = defineSlotRecipe({
             background: "bg.surface",
             borderBottomWidth: "1px",
             borderBottomColor: "border.subtle",
+            // A proposal's dashed top (B§5.2), where one stands under it: as a row's (east-workspace#1915).
+            "&[data-above-proposal]": { borderBottomStyle: "dashed", borderBottomColor: "border.strong" },
         },
         // Its gutter: sticky like a line's, on the surface so the tree reads on white — the group's rail through the rail track, the tree and the index in the rest, the gutter edge on its right.
         subRowGutter: {
@@ -1912,6 +1939,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
             background: "bg.surface",
             borderRightWidth: "1px",
             borderRightColor: "border.strong",
+            ...GUTTER_RULE,
             cursor: "default",
             userSelect: "none",
         },
@@ -2072,11 +2100,14 @@ export const sheetSlotRecipe = defineSlotRecipe({
             "&[data-open] svg": { transform: "rotate(90deg)" },
         },
         // ── A phone's Library (`Mobile Sheet Spec.md` SH11): its hint, then a 44px row a card or a column ──
+        // A group of columns heads its own (the Record's Columns pane, east-workspace#1844, A6-15): a 36px row on the
+        // canvas, its label mono 10/600 at 0.14em in capitals, its count after it, and its eye — no tap of its own.
         phoneList: { flex: "1", minHeight: "0", overflowY: "auto", display: "flex", flexDirection: "column" },
         phoneHint: { flex: "none", paddingX: "{spacing.4}", paddingY: "{spacing.3}", fontSize: "body", lineHeight: "1.4", color: "fg.muted", borderBottomWidth: "1px", borderBottomStyle: "solid", borderBottomColor: "border.subtle" },
         phoneRow: {
             flex: "none", minHeight: "44px", display: "flex", alignItems: "stretch", borderBottomWidth: "1px", borderBottomStyle: "solid", borderBottomColor: "border.subtle",
             "&[data-off]": { opacity: "0.6" },
+            "&[data-group]": { minHeight: "36px", background: "bg.canvas" },
         },
         phoneRowMain: {
             flex: "1", minWidth: "0", display: "flex", alignItems: "center", gap: "{spacing.2}", paddingX: "{spacing.4}", border: "none", background: "transparent", textAlign: "left", cursor: "pointer", color: "fg",
@@ -2084,8 +2115,13 @@ export const sheetSlotRecipe = defineSlotRecipe({
             _focusVisible: { outline: "none", boxShadow: "focusInset" },
             "&[aria-disabled=true]": { color: "fg.subtle", cursor: "default", _hover: { background: "transparent" } },
             "& > svg": { flex: "none", fontSize: "12px", color: "fg.subtle" },
+            // A group's head, which no tap goes to: no pointer, no hover.
+            "&:not(button)": { cursor: "default", _hover: { background: "transparent" } },
         },
-        phoneRowLabel: { flex: "1", minWidth: "0", fontSize: "body", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+        phoneRowLabel: {
+            flex: "1", minWidth: "0", fontSize: "body", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+            "[data-group] &": { fontFamily: "mono", fontSize: "label.sm", fontWeight: "600", letterSpacing: "label", textTransform: "uppercase", color: "fg.subtle" },
+        },
         phoneRowMeta: { flex: "none", maxWidth: "50%", fontFamily: "mono", fontSize: "label.md", color: "fg.subtle", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
         phoneRowMark: { flex: "none", fontFamily: "mono", fontSize: "label.md", fontWeight: "600", color: "brand.solid" },
         phoneRowEye: {

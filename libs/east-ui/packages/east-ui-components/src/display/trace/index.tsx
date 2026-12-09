@@ -14,6 +14,13 @@
  * room for the longest of them; where one has not — many steps in a narrow
  * plot gutter — none is, and the steps read as a heat strip, each still saying
  * its value on hover.
+ *
+ * A step whose value is no finite number — NaN, an infinity: a reading not
+ * taken — draws empty (east-workspace#1915): no fill and no figure, the paper
+ * inside the step's own edge, in its place and at its size, so the steps after
+ * it stay under their labels. It is neither measured nor predicted, its hover
+ * says it holds no value, and a track's range is taken over its finite values
+ * alone, so it moves no other step's fill.
  */
 
 import { memo, Fragment, useEffect, useMemo } from "react";
@@ -33,6 +40,9 @@ export type TraceValue = ValueTypeOf<typeof Trace.Types.Trace>;
 
 /** The design system's series order a categorical scale's tracks take, in turn: the brand, then teal, purple, blue and orange. */
 const SERIES = 5;
+
+/** What a step says of itself on hover, after its label and its track's name: whether it was measured or is predicted — or, with no number to show, that it holds no value. */
+const SAYS = { measured: "measured", predicted: "predicted", noValue: "no value" } as const;
 
 export interface EastChakraTraceProps {
     value: TraceValue;
@@ -91,8 +101,9 @@ export const EastChakraTrace = memo(function EastChakraTrace({ value, storageKey
 
     const tracks = value.tracks;
     // The longest value's figures, in characters (east-workspace#1728): each step's value stands that wide, so where one
-    // has no room on its step none has, and none is drawn (the recipe).
-    const valueCh = useMemo(() => tracks.reduce((n, t) => t.values.reduce((m, v) => Math.max(m, words.tick(v).length), n), 0), [tracks, words]);
+    // has no room on its step none has, and none is drawn (the recipe). A step with no value draws no figure, and counts
+    // for none.
+    const valueCh = useMemo(() => tracks.reduce((n, t) => t.values.reduce((m, v) => (Number.isFinite(v) ? Math.max(m, words.tick(v).length) : m), n), 0), [tracks, words]);
     // Tracks share one step grid; size it to the LONGEST track so a longer
     // track can't auto-flow its surplus cells onto a new, stub-less row (#126).
     // Shorter tracks are padded with empty trailing cells (below) so each track
@@ -151,9 +162,11 @@ export const EastChakraTrace = memo(function EastChakraTrace({ value, storageKey
             <ChakraBox css={styles.grid} style={{ gridTemplateColumns: columns, ...gutterGap }} position="relative">
                 {tracks.map((track, ti) => {
                     const values = track.values as unknown as number[];
-                    // The track's own range, or the domain every track shares.
-                    const min = domain?.min ?? Math.min(...values);
-                    const max = domain?.max ?? Math.max(...values);
+                    // The track's own range, over the values that are finite numbers — one step with none moves no other
+                    // step's level — or the domain every track shares.
+                    const finite = values.filter((v) => Number.isFinite(v));
+                    const min = domain?.min ?? Math.min(...finite);
+                    const max = domain?.max ?? Math.max(...finite);
                     const mid = (min + max) / 2;
                     // A categorical track's place in the series order; the first is the brand's own ramp, as the brand scale's.
                     const series = scale === "categorical" ? ti % SERIES : 0;
@@ -162,9 +175,14 @@ export const EastChakraTrace = memo(function EastChakraTrace({ value, storageKey
                             <ChakraBox css={styles.stub} title={track.name}>{track.name}</ChakraBox>
                             {values.map((v, i) => {
                                 const isFuture = now !== undefined && i >= now;
-                                // Its label, its track's name and its value — an unnamed track's value alone — and whether it is measured.
-                                const named = track.name.length === 0 ? words.tick(v) : `${track.name} ${words.tick(v)}`;
-                                const title = `${axis?.[i] ? `${axis[i]} · ` : ""}${named} · ${isFuture ? "predicted" : "measured"}`;
+                                // A step with no value (east-workspace#1915): it draws empty, neither measured nor predicted.
+                                const empty = !Number.isFinite(v);
+                                // Its label, its track's name and its value — an unnamed track's value alone — and whether it is
+                                // measured; with no value, its label, its track's name and that it holds none.
+                                const label = axis?.[i];
+                                const title = empty
+                                    ? [label, track.name, SAYS.noValue].filter((part) => part !== undefined && part !== "").join(" · ")
+                                    : `${label ? `${label} · ` : ""}${track.name.length === 0 ? "" : `${track.name} `}${words.tick(v)} · ${isFuture ? SAYS.predicted : SAYS.measured}`;
                                 // Gutter mode drops the grid column gap for exact
                                 // axis alignment; put the inter-cell space back as a
                                 // symmetric margin so the cell centre stays on-track —
@@ -184,10 +202,12 @@ export const EastChakraTrace = memo(function EastChakraTrace({ value, storageKey
                                 const side = d === undefined ? undefined : d >= 0 ? "above" : "below";
                                 return (
                                     <ChakraBox key={`step.${ti}.${i}`} css={styles.step} style={gap} title={title}
-                                        data-level={level} data-side={side} data-series={series > 0 ? series : undefined}
-                                        data-hue={hue !== undefined && side !== "above" ? "" : undefined}
-                                        data-predicted={isFuture ? "" : undefined}>
-                                        <ChakraBox as="span" css={styles.value}>{words.tick(v)}</ChakraBox>
+                                        data-empty={empty ? "" : undefined}
+                                        data-level={empty ? undefined : level} data-side={empty ? undefined : side}
+                                        data-series={series > 0 ? series : undefined}
+                                        data-hue={!empty && hue !== undefined && side !== "above" ? "" : undefined}
+                                        data-predicted={!empty && isFuture ? "" : undefined}>
+                                        {!empty && <ChakraBox as="span" css={styles.value}>{words.tick(v)}</ChakraBox>}
                                     </ChakraBox>
                                 );
                             })}

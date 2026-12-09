@@ -46,6 +46,7 @@ import { ScheduleClockType, SchedulePeriodsKindType, ScheduleRosterKindType, Sch
 import { OptimisePeriodType, optimiseBinding, type OptimiseHandle } from "../utils/optimise.js";
 import { SCHEDULE_REFERENCE, ScheduleReferenceType, referenceCheckRefusal, referenceRowType, scheduleReference } from "../schedule/reference.js";
 import { recordSources } from "../utils/record-sources.js";
+import { ToolbarItemsType, toolbarItemsOf, type ToolbarItemDeclaration } from "../utils/toolbar-items.js";
 import { firstView, literalViews, viewsProp, type ViewsProp } from "../utils/views.js";
 import { rosterCoverage, rosterWeekHours } from "./coverage.js";
 import { rosterAnswer, rosterFit } from "./fit.js";
@@ -135,6 +136,7 @@ export type RosterOptimiseBindingType = typeof RosterOptimiseBindingType;
  * @property reference - The reference record the app's check reads (#1551): its rows in a window, through the slice's `reference` source, as bytes beside their type; `none` without one
  * @property fit - The app's fit, by its `e3.function`'s name and the records it lists in `drafts` (#1334, east-workspace#1624): who fits a Find fix's need, asked with the Roster's unsaved edits of those records as drafts; `none`, no Find fix is offered
  * @property optimise - The app's optimiser, by its `e3.function`'s name, and whether it takes the duties at the week's edges (#1553): what the Elara eye calls over the week in view, its result one edit of the session; `none`, no eye (#1409)
+ * @property toolbarItems - The app's own items in its toolbar (east-workspace#1844), in the order given; none, the Roster's own alone
  * @property library - The library's tabs, in order
  * @property inspector - Whether the inspector pane shows
  * @property narrowed - Each narrowed source's keys, paged through its part of `slice`: the people, the activities and the patterns that show (#1342)
@@ -162,6 +164,7 @@ export const RosterPayloadType = StructType({
     reference: OptionType(ScheduleReferenceType),
     fit: OptionType(FuncBindingType),
     optimise: OptionType(RosterOptimiseBindingType),
+    toolbarItems: ToolbarItemsType,
     library: ArrayType(RosterLibraryTabType),
     inspector: BooleanType,
     narrowed: StructType({
@@ -305,6 +308,17 @@ export interface RosterProps<R extends EastType = EastType, P extends EastType =
      * type, and checks the handle at build, naming what it asks and answers.
      */
     optimise?: OptimiseHandle;
+    /**
+     * Items of the app's own in the toolbar (east-workspace#1844), each declared with `Toolbar.button`,
+     * `Toolbar.segment` or `Toolbar.component` under a key of its own: the option every builder takes. A start item
+     * leads the row, before the rail and the Roster's own items; an end item stands after them, before the Elara eye
+     * and the history — the Roster's own Publish, which follows the history, stays last; items at one end keep the
+     * order given. Each is drawn with the Roster's own parts and folds with them — a button to its icon, a segmented
+     * choice to a menu chip — after every step of the Roster's own, unless it gives a `rank`. Where the row still does
+     * not fit, the buttons and the choices gather in one More menu before the history, whose lines do what the controls
+     * do, and return to the row as it widens; a phone's row holds them in More. Left out, the toolbar is the Roster's own.
+     */
+    toolbarItems?: readonly ToolbarItemDeclaration[];
     /**
      * The narrowing: one `Slice.bindRecords`, a source per record it narrows — the duty kind's slot (its interval index from the
      * start to the end, its `range` the start field, which the Roster's navigation writes), `targets`, `people` and `activities`,
@@ -616,7 +630,7 @@ export function rosterEdits(
  *   kind with no `group`; `positions` beside a duty kind with no `position` role; `pay` without `currency`; a `pay`, a
  *   or a `check` over another type; a `fit` that is not `Func.bind` of a function from `FitRequest` to `FitResult`
  *   (east-workspace#1624), or an `optimise` that is not `Func.bind` of a function from `OptimiseRequest()` (or
- *   `OptimiseRequest({ edges: true })`, its `key` the duties' key type) to `OptimiseResult(D)` over the duties' record (#1409, east-workspace#1622); a library tab listed twice; a `view.period` its layout does not take, naming each
+ *   `OptimiseRequest({ edges: true })`, its `key` the duties' key type) to `OptimiseResult(D)` over the duties' record (#1409, east-workspace#1622); `toolbarItems` that is no list of declared items, or that holds an item with an empty key or two with one key (east-workspace#1844); a library tab listed twice; a `view.period` its layout does not take, naming each
  *   layout's periods; a `views` that lists nothing, names no layout, or leaves out `view.layout`; a `viewPeriods` that lists nothing, names no period, leaves out `view.period` or leaves a layout offered no period; `Roster.library.patterns()` without `patterns`; a `tileTimes` other than `"always"` or
  *   `"different"`, or a `letters` that is no boolean (#1406); a duty kind whose slot is `reference`, and a `check` that does not
  *   go with the slice's reference record (#1551) — a `reference` source and no check, a check over a reference the slice holds
@@ -629,6 +643,8 @@ export function createRosterPayload<R extends EastType, P extends EastType = nev
     for (const [prop, refusal] of REMOVED) {
         if (given[prop] !== undefined) throw new Error(`Roster: ${refusal}`);
     }
+    // The app's own items in the toolbar (east-workspace#1844): the option every builder takes, carried as given.
+    const appItems = toolbarItemsOf("Roster", props.toolbarItems);
     if (props.inspector !== undefined && typeof props.inspector !== "boolean") {
         throw new Error("Roster: `inspector` is true or false — a duty's own form is the duty kind's `inspector` (Schedule.events(record, { …, inspector })), " +
             "a target's `Roster.targets`' `inspector`");
@@ -796,6 +812,7 @@ export function createRosterPayload<R extends EastType, P extends EastType = nev
             reference: reference === undefined ? none : some(scheduleReference(bound.parts[SCHEDULE_REFERENCE]!, reference, "Roster")),
             fit: fit === undefined ? none : some(fit),
             optimise: optimise === undefined ? none : some(optimise),
+            toolbarItems: appItems,
             library: tabs,
             inspector: props.inspector ?? false,
             narrowed: {

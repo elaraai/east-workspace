@@ -12,8 +12,15 @@
  * closed by what it holds, and what of main the panes leave in view, as the
  * host asks; one overlay open at a time, never so wide that less than 48px of main
  * shows beside it; the scrim exactly when the rule says, and a tap on it
- * closing the pane; an overlay pane on a wide frame over a live main; and an
- * open overlay pane stepping aside while a drag is under way.
+ * closing the pane; an overlay pane on a wide frame over a live main; an
+ * open overlay pane stepping aside while a drag is under way; and a pane taken
+ * to the frame's whole body (a hand test, 8 Dec 2026) — its expand control
+ * beside its collapse, main inert under it — and what main holds told so — and the other pane live beside it,
+ * its edge following that pane's, main keeping no room under it in a frame too
+ * narrow for both panes beside main, stepped back by its collapse, Esc — once
+ * the other pane floating open over it has closed — or a press on its row,
+ * open where the frame then floats it, kept where it persists, and never
+ * offered on a phone.
  *
  * jsdom lays nothing out: the frame's width is laid out here — its root's
  * client rect, and its ResizeObserver told — as the browser would.
@@ -28,6 +35,7 @@ import { DragLayerProvider, useDragSourceItem } from "../../dnd/drag-layer";
 import { pointAt } from "../../testing/drag-layer.js";
 import type { ToolbarItem } from "../../toolbar/index.js";
 import { BuilderFrame, FramePane, type BuilderFrameDock, type BuilderFramePanes, type BuilderFrameProps, type FramePaneHandle } from "./index.js";
+import { FrameMainCovered } from "./main-covered.js";
 import { LoadingLine, type LoadingLineValue } from "./loading-line.js";
 import { keptName } from "../../platform/kept.js";
 
@@ -708,6 +716,12 @@ function PaneParts({ onHandle }: { onHandle: (pane: FramePaneHandle | undefined)
     return <button type="button" onClick={() => pane?.close()}>TO MAIN</button>;
 }
 
+/** A part of main that says whether main is covered by a pane taken to the whole body (`FrameMainCovered`). */
+function MainCovered() {
+    const covered = useContext(FrameMainCovered);
+    return <span data-testid="main-covered">{covered ? "covered" : "seen"}</span>;
+}
+
 // ── A phone's frame (Mobile Builder Frame Spec.md, ruled 3 Nov 2026) ──────────
 
 /** A pane's drawer on a phone. */
@@ -917,5 +931,131 @@ describe("BuilderFrame — a phone's frame (Mobile Builder Frame Spec.md FR1, FR
         mount({ start: library({ collapsible: false }), end: { element: <aside>OWN PANE</aside> } });
         frameAt(390);
         expect([across(), slot("paneStrip")]).toEqual([["start", "main", "end"], null]);
+    });
+});
+
+describe("BuilderFrame — a pane taken to the whole body (a hand test, 8 Dec 2026)", () => {
+    test("open, a pane that offers it keeps its expand control beside its collapse; pressed, the pane lies over main from its edge to the other pane's, main inert and the other pane live, its edge following that pane's; the keyboard on its collapse, which steps it back to its width", async () => {
+        mount({ start: library(), end: properties({ whole: true }), children: <button type="button">IN MAIN</button> });
+        frameAt(1440);
+        expect([paneOf("end"), slot("end").hasAttribute("data-pane-whole")]).toEqual([["pinned", false], false]);
+        // The expand control, then the collapse at the row's end; the pane that offers no such step has none.
+        const controls = () => [...slot("end").querySelectorAll("[data-dock-row] > button")].map((button) => button.getAttribute("aria-label"));
+        expect(controls()).toEqual(["Expand Properties to full width", "Collapse Properties"]);
+        expect(screen.queryByRole("button", { name: "Expand Library to full width" })).toBeNull();
+        await press("Expand Properties to full width");
+        // Over main: its slot keeps its place in the flow, so main never moves under it; main is inert, the Library live.
+        expect([paneOf("end"), slot("end").hasAttribute("data-pane-whole"), slot("end").style.width, sheet("end").style.width]).toEqual([["pinned", false], true, "300px", ""]);
+        expect([slot("main").hasAttribute("inert"), slot("start").hasAttribute("inert"), slot("end").hasAttribute("inert")]).toEqual([true, false, false]);
+        expect([controls(), document.activeElement]).toEqual([["Restore Properties width"], screen.getByRole("button", { name: "Restore Properties width" })]);
+        // From the Library's edge — its 264, open and pinned — to the frame's end; its edge follows the Library's rail as it
+        // collapses, and its width as it opens again, the pane taken there all the while.
+        const edges = () => [slot("end").style.getPropertyValue("--pane-whole-start"), slot("end").style.getPropertyValue("--pane-whole-end")];
+        expect(edges()).toEqual(["264px", "0px"]);
+        await press("Collapse Library");
+        expect([paneOf("start"), edges(), slot("end").hasAttribute("data-pane-whole")]).toEqual([["pinned", true], ["44px", "0px"], true]);
+        await press("Expand Library");
+        expect([paneOf("start"), edges(), slot("end").hasAttribute("data-pane-whole")]).toEqual([["pinned", false], ["264px", "0px"], true]);
+        await press("Restore Properties width");
+        expect([paneOf("end"), slot("end").hasAttribute("data-pane-whole"), slot("main").hasAttribute("inert"), slot("start").hasAttribute("inert")]).toEqual([["pinned", false], false, false, false]);
+        expect(controls()).toEqual(["Expand Properties to full width", "Collapse Properties"]);
+        // …and its collapse collapses it, as ever.
+        await press("Collapse Properties");
+        expect(paneOf("end")).toEqual(["pinned", true]);
+        // The recipe lays the sheet over main, from the pane's edge to the other pane's: jsdom lays nothing out, so the
+        // recipe says it (the showcase measures it).
+        const sheetCss = (system.getSlotRecipe("builderFrame") as { base: { sheet: Record<string, Record<string, unknown>> } }).base.sheet;
+        expect(sheetCss["[data-pane-whole] > &"]).toMatchObject({
+            position: "absolute", top: "0", bottom: "0",
+            insetInlineStart: "var(--pane-whole-start, 0px)", insetInlineEnd: "var(--pane-whole-end, 0px)", transitionProperty: "inset-inline-start, inset-inline-end",
+        });
+        // Nothing of it is held up where no motion can be told to have played: jsdom has no animations, so no placeholder.
+        expect(frame().querySelector("[data-pane-settle]")).toBeNull();
+    });
+
+    test("in a frame too narrow for both panes open beside main, a pane taken to the whole body stays there as the other opens beside it, from that pane's edge — main, under it, keeps no room; stepped back to its width, it floats there open over main rather than closing, the other kept open (a showcase spec, 8 Dec 2026)", async () => {
+        mount({ start: library({ defaultCollapsed: true }), end: properties({ whole: true }) });
+        // At 900 the Properties pin beside main only while the Library is on its rail: open, it would leave main 336.
+        frameAt(900);
+        expect([paneOf("start"), paneOf("end")]).toEqual([["pinned", true], ["pinned", false]]);
+        const edges = () => [slot("end").style.getPropertyValue("--pane-whole-start"), slot("end").style.getPropertyValue("--pane-whole-end")];
+        await press("Expand Properties to full width");
+        expect([slot("end").hasAttribute("data-pane-whole"), edges()]).toEqual([true, ["44px", "0px"]]);
+        // The Library opened: pinned beside it, the pane taken there still, from the Library's edge.
+        await press("Expand Library");
+        expect([paneOf("start"), paneOf("end"), slot("end").hasAttribute("data-pane-whole"), edges(), slot("main").hasAttribute("inert")])
+            .toEqual([["pinned", false], ["pinned", false], true, ["264px", "0px"], true]);
+        // Stepped back: at its width the frame floats it over main, open, the scrim under it; the Library stays open.
+        await press("Restore Properties width");
+        expect([paneOf("start"), paneOf("end"), slot("end").hasAttribute("data-pane-whole"), scrim() !== null, slot("main").hasAttribute("inert")])
+            .toEqual([["pinned", false], ["overlay", false], false, true, false]);
+        // The Library on its rail again: room beside main, and the Properties pin, open.
+        await press("Collapse Library");
+        expect([paneOf("start"), paneOf("end"), scrim()]).toEqual([["pinned", true], ["pinned", false], null]);
+        // Taken there and back where it stays pinned, the step back is spent: the Library opened later closes it for lack
+        // of room, as ever.
+        await press("Expand Properties to full width");
+        await press("Restore Properties width");
+        expect([paneOf("end"), slot("end").hasAttribute("data-pane-whole")]).toEqual([["pinned", false], false]);
+        await press("Expand Library");
+        expect([paneOf("start"), paneOf("end")]).toEqual([["pinned", false], ["overlay", true]]);
+    });
+
+    test("taken to the whole body, a pane leaves the other floating open over it beside it — one overlay pane at a time but for it — and Esc closes that one first, then steps the pane back to its width", async () => {
+        mount({ start: library({ mode: "overlay", defaultCollapsed: true }), end: properties({ mode: "overlay", whole: true }) });
+        frameAt(1200);
+        await press("Expand Properties to full width");
+        expect([paneOf("end"), slot("end").hasAttribute("data-pane-whole"), slot("end").style.getPropertyValue("--pane-whole-start")]).toEqual([["overlay", false], true, "44px"]);
+        // The Library opened from its rail: open over it, the pane taken whole still open.
+        await press("Expand Library");
+        expect([paneOf("start"), paneOf("end"), slot("end").hasAttribute("data-pane-whole")]).toEqual([["overlay", false], ["overlay", false], true]);
+        fireEvent.keyDown(screen.getByRole("tab", { name: "Cards" }), { key: "Escape" });
+        expect([paneOf("start"), paneOf("end"), slot("end").hasAttribute("data-pane-whole")]).toEqual([["overlay", true], ["overlay", false], true]);
+        fireEvent.keyDown(screen.getByRole("button", { name: "Restore Properties width" }), { key: "Escape" });
+        expect([paneOf("end"), slot("end").hasAttribute("data-pane-whole")]).toEqual([["overlay", false], false]);
+    });
+
+    test("Esc steps a pane taken to the whole body back to its width before anything else hears it, and so does a press on its row's own room", async () => {
+        const heard: string[] = [];
+        mount({ end: properties({ whole: true }), onKeyDown: (event) => { heard.push(event.key); }, children: <button type="button">IN MAIN</button> });
+        frameAt(1440);
+        await press("Expand Properties to full width");
+        fireEvent.keyDown(screen.getByRole("button", { name: "Restore Properties width" }), { key: "Escape" });
+        expect([slot("end").hasAttribute("data-pane-whole"), paneOf("end"), heard]).toEqual([false, ["pinned", false], []]);
+        await press("Expand Properties to full width");
+        await act(async () => { fireEvent.click(slot("end").querySelector<HTMLElement>("[data-dock-row]")!); });
+        await told();
+        expect([slot("end").hasAttribute("data-pane-whole"), paneOf("end")]).toEqual([false, ["pinned", false]]);
+    });
+
+    test("what main holds is told whether a pane taken to the whole body covers main (`FrameMainCovered`): not at first, then while the pane is there, and not once it steps back — by its restore control or by Esc", async () => {
+        mount({ start: library(), end: properties({ whole: true }), children: <MainCovered /> });
+        frameAt(1440);
+        const says = () => screen.getByTestId("main-covered").textContent;
+        expect(says()).toBe("seen");
+        await press("Expand Properties to full width");
+        expect([slot("main").hasAttribute("inert"), says()]).toEqual([true, "covered"]);
+        await press("Restore Properties width");
+        expect([slot("main").hasAttribute("inert"), says()]).toEqual([false, "seen"]);
+        await press("Expand Properties to full width");
+        expect(says()).toBe("covered");
+        fireEvent.keyDown(screen.getByRole("button", { name: "Restore Properties width" }), { key: "Escape" });
+        expect([slot("end").hasAttribute("data-pane-whole"), says()]).toEqual([false, "seen"]);
+    });
+
+    test("taken to the whole body, a pane that persists is so after a remount; a phone's frame, whose pane is a view over the builder, offers no such step", async () => {
+        const first = mount({ end: properties({ whole: true, persist: "local" }) });
+        frameAt(1440);
+        await press("Expand Properties to full width");
+        expect(localStorage.getItem(keptName("frame-test.end.dock.whole"))).toBe("true");
+        first.unmount();
+        mount({ end: properties({ whole: true, persist: "local" }) });
+        frameAt(1440);
+        expect(slot("end").hasAttribute("data-pane-whole")).toBe(true);
+        frameAt(390);
+        await act(async () => { fireEvent.click(stripTab("end")); });
+        expect([drawerOf("end").hasAttribute("data-open"), drawerOf("end").hasAttribute("data-pane-whole"),
+            screen.queryByRole("button", { name: "Expand Properties to full width" }), screen.queryByRole("button", { name: "Restore Properties width" })])
+            .toEqual([true, false, null, null]);
     });
 });

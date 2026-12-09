@@ -6,9 +6,10 @@
 /**
  * What an action cell asks of its sheet (#1475): one object every row shares,
  * held still for the sheet's life, so no row renders again for it (#858). A
- * row's offer reads every resident row — its gate sees them all — so an edit
- * anywhere may move it: the host's store says so, and only the action cells,
- * which listen, draw again; every other cell keeps its memo.
+ * row's offer reads every resident row — its gate sees them all, asked of the
+ * rows drawn a batch at a time (east-workspace#1915) — so an edit anywhere may
+ * move it: the host's store says so, and only the action cells, which listen,
+ * draw again; every other cell keeps its memo.
  *
  * @packageDocumentation
  */
@@ -22,7 +23,7 @@ export interface SheetActionHost {
     subscribe: (listener: () => void) => () => void;
     /** Moves whenever the cells should look again. */
     version: () => number;
-    /** A row's offer at an action column, its gate asked over the row's context. */
+    /** A row's offer at an action column, its gate's answer from the batch of rows asked around it (east-workspace#1915). */
     offer: (r: number, key: string) => ActionOffer | undefined;
     /** Whether the cell draws its controls (T9, X4). */
     controls: (r: number, key: string) => boolean;
