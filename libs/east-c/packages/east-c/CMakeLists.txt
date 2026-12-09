@@ -281,6 +281,18 @@ add_executable(test_checked tests/test_checked.c)
 target_link_libraries(test_checked east-c)
 add_test(NAME checked COMMAND test_checked)
 
+# Value limits gate: constructors refuse sizes they cannot represent; vectors
+# and matrices of two element kinds or lengths compare from both sides; a
+# Boolean byte that is neither 0 nor 1 orders as true; a typed variant takes
+# only its type's cases; a wrapper chain that closes on itself is no type; the
+# printers never write past their buffers; and a paged range held by more
+# than 255 others stays held. Some shapes hang rather than fail without their
+# fix, so it carries a timeout. Run under ASan/LSan for the reads it bounds.
+add_executable(test_value_limits tests/test_value_limits.c)
+target_link_libraries(test_value_limits east-c)
+add_test(NAME value_limits COMMAND test_value_limits)
+set_tests_properties(value_limits PROPERTIES TIMEOUT 60)
+
 # type_of_type interning gate (issue #83): east_type_to_value must memoize the
 # type->value conversion so two struct fields sharing one interned EastType*
 # share one EastValue* sub-tree — otherwise the beast2 type-of-type encoding
