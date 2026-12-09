@@ -64,6 +64,10 @@ Install to `~/.local/bin`:
 make install-cli
 ```
 
+## Inputs east-c trusts and inputs it does not
+
+Data that east-c's codecs read (Beast2, JSON, CSV and East text) is validated as it is decoded, and may come from anywhere: a value that does not fit its type, or a blob that is damaged, is refused with an error. A program (East IR) is different. It is produced by East's compilers and runs as a native program does, so east-c checks its structure when it loads and compiles it, but it does not guard against a program written to misbehave. Load IR only from a source you would run code from.
+
 ## Project Structure
 
 | Package | Description |
