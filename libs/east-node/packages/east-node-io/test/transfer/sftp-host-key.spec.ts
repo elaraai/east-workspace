@@ -10,6 +10,8 @@
  * needed, and nothing is exported for other runtimes (these are node:test
  * tests: the server lives in this process). The connector's examples are
  * `sftp.examples.ts`, run against the test SFTP service by `sftp.spec.ts`.
+ * east-py-io's `test_sftp_host_key.py` holds the same cases against a server
+ * of its own.
  *
  * The server is ssh2's: ssh2-sftp-client connects with ssh2, which also serves,
  * so it is resolved from ssh2-sftp-client.
@@ -38,8 +40,10 @@ interface HostKey {
     base64: string;
 }
 
-function hostKey(type: "ed25519" | "ecdsa"): HostKey {
-    const pair = type === "ed25519" ? ssh2.utils.generateKeyPairSync("ed25519") : ssh2.utils.generateKeyPairSync("ecdsa", { bits: 256 });
+function hostKey(type: "ed25519" | "ecdsa" | "rsa"): HostKey {
+    const pair = type === "ed25519" ? ssh2.utils.generateKeyPairSync("ed25519")
+        : type === "ecdsa" ? ssh2.utils.generateKeyPairSync("ecdsa", { bits: 256 })
+        : ssh2.utils.generateKeyPairSync("rsa", { bits: 2048 });
     const [name, base64] = (pair.public as string).split(" ");
     return { private: pair.private, type: name!, base64: base64! };
 }
@@ -47,19 +51,28 @@ function hostKey(type: "ed25519" | "ecdsa"): HostKey {
 /** A host key's fingerprint, as `ssh-keygen -l` prints it. */
 const fingerprint = (key: HostKey) => `SHA256:${createHash("sha256").update(Buffer.from(key.base64, "base64")).digest("base64").replace(/=+$/, "")}`;
 
+/** A host key as a refusal names it: its type and fingerprint. */
+const named = (key: HostKey) => `${key.type} ${fingerprint(key)}`;
+
 /** Text to match as itself in a pattern. */
 const literally = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const ED25519 = hostKey("ed25519");
 const ECDSA = hostKey("ecdsa");
+const RSA = hostKey("rsa");
+/** A key no server here holds. */
+const OTHER = hostKey("ed25519");
 
-/** An SFTP server presenting `keys`, in the order it prefers them, which counts its connections. */
-async function startServer(keys: HostKey[]): Promise<{ close: () => void; port: number; connections: () => number }> {
+/** An SFTP server presenting `keys`, which counts its connections and notes those a client authenticated on. */
+async function startServer(keys: HostKey[]): Promise<{ close: () => void; port: number; connections: () => number; authenticated: () => number[] }> {
     let connections = 0;
+    const authenticated = new Set<number>();
     const server = new ssh2.Server({ hostKeys: keys.map((key) => key.private) }, (client: any) => {
         connections += 1;
+        const connection = connections;
         client.on("error", () => { });
         client.on("authentication", (ctx: any) => {
+            authenticated.add(connection);
             if (ctx.method === "password" && ctx.username === "testuser" && ctx.password === "testpass") ctx.accept();
             else ctx.reject(["password"]);
         });
@@ -70,7 +83,12 @@ async function startServer(keys: HostKey[]): Promise<{ close: () => void; port: 
         });
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    return { close: () => server.close(), port: server.address().port, connections: () => connections };
+    return {
+        close: () => server.close(),
+        port: server.address().port,
+        connections: () => connections,
+        authenticated: () => [...authenticated].sort((a, b) => a - b),
+    };
 }
 
 const connectAndClose = East.asyncFunction([Transfer.SFTP.Types.Config], NullType, ($, config) => {
@@ -87,6 +105,17 @@ const configFor = (port: number, key: option<string>): ValueTypeOf<typeof Transf
     privateKey: none,
     hostKey: key,
 });
+
+/** Runs `connect` against `server`: the connections it made, and those it authenticated on. */
+async function counted(server: Awaited<ReturnType<typeof startServer>>, connect: () => Promise<unknown>): Promise<{ connections: number; authenticated: number[] }> {
+    const before = server.connections();
+    const authenticatedBefore = server.authenticated().length;
+    await connect();
+    return {
+        connections: server.connections() - before,
+        authenticated: server.authenticated().slice(authenticatedBefore).map((connection) => connection - before),
+    };
+}
 
 describe("SFTP connect checks the server's host key", () => {
     let server: Awaited<ReturnType<typeof startServer>>;
@@ -116,15 +145,23 @@ describe("SFTP connect checks the server's host key", () => {
         await rm(home, { recursive: true, force: true });
     });
 
-    test("connects when hostKey is the fingerprint of the key the server presents", async () => {
-        await run(configFor(server.port, some(fingerprint(ED25519))));
+    test("connects when hostKey is the fingerprint of the key the server presents first", async () => {
+        assert.deepEqual(await counted(server, () => run(configFor(server.port, some(fingerprint(ED25519))))), { connections: 1, authenticated: [1] });
     });
 
-    test("refuses a server whose key has another fingerprint than hostKey, naming the one it has", async () => {
-        await assert.rejects(
-            run(configFor(server.port, some(fingerprint(ECDSA)))),
-            new RegExp(`SFTP connection failed: 127\\.0\\.0\\.1:${server.port} presented host key ${literally(fingerprint(ED25519))}, not the hostKey ${literally(fingerprint(ECDSA))}`),
+    test("connects when hostKey is the fingerprint of another of the server's keys, authenticating only on the connect that presents it", async () => {
+        assert.deepEqual(await counted(server, () => run(configFor(server.port, some(fingerprint(ECDSA))))), { connections: 2, authenticated: [2] });
+    });
+
+    test("refuses a hostKey that is none of the server's keys, naming every key it presented, and authenticates on no connection", async () => {
+        let error: unknown;
+        const seen = await counted(server, () => run(configFor(server.port, some(fingerprint(OTHER)))).catch((err: unknown) => { error = err; }));
+        assert.equal(
+            (error as Error | undefined)?.message,
+            `SFTP connection failed: 127.0.0.1:${server.port} presented host keys ${named(ED25519)} and ${named(ECDSA)}, not the hostKey ${fingerprint(OTHER)}`,
         );
+        // A connect for every key, and one that finds the server has no other
+        assert.deepEqual(seen, { connections: 3, authenticated: [] });
     });
 
     test("refuses a hostKey that is not a SHA256 fingerprint, before connecting", async () => {
@@ -156,9 +193,19 @@ describe("SFTP connect checks the server's host key", () => {
     });
 
     test("with hostKey none, asks for the type of key known_hosts lists for the server", async () => {
-        // The server prefers its ed25519 key, which known_hosts does not list
+        // The server holds an ed25519 key, asked for first, which known_hosts does not list
         await knownHosts(`${name()} ${ECDSA.type} ${ECDSA.base64}`);
-        await run(configFor(server.port, none));
+        assert.deepEqual(await counted(server, () => run(configFor(server.port, none))), { connections: 1, authenticated: [1] });
+    });
+
+    test("with hostKey none, asks for the types known_hosts lists in the one order, Ed25519 first, whatever order it lists them in", async () => {
+        // known_hosts lists the server's ECDSA key, then another ed25519 key:
+        // the server is asked for its ed25519 key first, which is not listed
+        await knownHosts(`${name()} ${ECDSA.type} ${ECDSA.base64}`, `${name()} ${OTHER.type} ${OTHER.base64}`);
+        let error: unknown;
+        const seen = await counted(server, () => run(configFor(server.port, none)).catch((err: unknown) => { error = err; }));
+        assert.match(String(error), unlisted());
+        assert.deepEqual(seen, { connections: 1, authenticated: [] });
     });
 
     test("with hostKey none, refuses a key known_hosts lists only for another port, saying how to set hostKey", async () => {
@@ -176,6 +223,32 @@ describe("SFTP connect checks the server's host key", () => {
             run(configFor(server.port, none)),
             new RegExp(`presented host key ${literally(fingerprint(ED25519))}, which .*known_hosts marks @revoked`),
         );
+    });
+});
+
+describe("SFTP connect takes the fingerprint of any of the server's host keys: a server with an Ed25519 and an RSA key", () => {
+    let server: Awaited<ReturnType<typeof startServer>>;
+
+    before(async () => { server = await startServer([RSA, ED25519]); });
+    after(() => { server.close(); });
+
+    test("the Ed25519 key's fingerprint connects, on the first connect", async () => {
+        assert.deepEqual(await counted(server, () => run(configFor(server.port, some(fingerprint(ED25519))))), { connections: 1, authenticated: [1] });
+    });
+
+    test("the RSA key's fingerprint connects, authenticating only on the connect that presents it", async () => {
+        assert.deepEqual(await counted(server, () => run(configFor(server.port, some(fingerprint(RSA))))), { connections: 2, authenticated: [2] });
+    });
+
+    test("the fingerprint of neither is refused naming both, Ed25519 first, and no connection is authenticated on", async () => {
+        let error: unknown;
+        const seen = await counted(server, () => run(configFor(server.port, some(fingerprint(OTHER)))).catch((err: unknown) => { error = err; }));
+        assert.equal(
+            (error as Error | undefined)?.message,
+            `SFTP connection failed: 127.0.0.1:${server.port} presented host keys ${named(ED25519)} and ${named(RSA)}, not the hostKey ${fingerprint(OTHER)}`,
+        );
+        // RSA is asked for last: no connect is left to make after it
+        assert.deepEqual(seen, { connections: 2, authenticated: [] });
     });
 });
 
@@ -229,12 +302,12 @@ describe("SFTP connect tries a failed connect once more, as ssh2-sftp-client did
     before(async () => { server = await startServer([ED25519]); });
     after(() => { server.close(); });
 
-    test("a refused host key fails at once: one attempt, no wait", async () => {
+    test("a refused host key fails at once: no wait, and no connect after the one that finds the server has no other key", async () => {
         const proxy = await startProxy(server.port, 0);
         try {
             const { waits, error } = await countingWaits(() => run(configFor(proxy.port, some(fingerprint(ECDSA)))));
-            assert.match(String(error), /presented host key .*, not the hostKey/);
-            assert.equal(proxy.connections(), 1);
+            assert.match(String(error), new RegExp(`presented host key ${literally(named(ED25519))}, not the hostKey`));
+            assert.equal(proxy.connections(), 2);
             assert.equal(waits, 0);
         } finally {
             proxy.close();

@@ -159,7 +159,7 @@ build:
 | `RedisConfigType` | `host`, `port`, `password: Option<String>`, `db: Option<Integer>`, `keyPrefix: Option<String>` |
 | `MongoConfigType` | `uri`, `database`, `collection` |
 | `S3ConfigType` | `region`, `bucket`, `accessKeyId: Option<String>`, `secretAccessKey: Option<String>`, … |
-| `FtpConfigType` / `SftpConfigType` | `host`, `port`, `user`, `password`, `secure: Boolean` (implicit TLS, the certificate verified) / `host`, `port`, `username`, `password: Option<String>`, `privateKey: Option<String>`, `hostKey: Option<String>` (`some("SHA256:…")`: only the server whose host key has that fingerprint, as `ssh-keygen -lf` prints it; `none`: only one `~/.ssh/known_hosts` lists) |
+| `FtpConfigType` / `SftpConfigType` | `host`, `port`, `user`, `password`, `secure: Boolean` (implicit TLS, the certificate verified) / `host`, `port`, `username`, `password: Option<String>`, `privateKey: Option<String>`, `hostKey: Option<String>` (`some("SHA256:…")`: `hostKey` is the SHA256 fingerprint of any of the server's host keys, as `ssh-keygen -lf` prints it; `none`: only one `~/.ssh/known_hosts` lists) |
 | `XlsxReadOptionsType` · `XmlParseConfigType` · `XmlSerializeConfigType` | `sheetName: Option<String>` · `preserveWhitespace`, `decodeEntities` · `indent: Option<String>`, `includeXmlDeclaration`, `encodeEntities`, `selfClosingTags` |
 | `GzipOptionsType` / `ZipOptionsType` · `ZipEntriesType` / `TarEntriesType` | `level: Option<Integer>` · `Array<{name, data: Blob}>` |
 
