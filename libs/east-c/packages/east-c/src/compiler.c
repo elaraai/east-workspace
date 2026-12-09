@@ -1,6 +1,7 @@
 #include "east/compiler.h"
 #include "east/type_of_type.h"
 #include "east/arena.h"
+#include "east/checked.h"
 #include "east/gc.h"
 #include "east/serialization.h"
 
@@ -126,16 +127,26 @@ static size_t prof_entry_for(const void *key, const char *name, ProfKind kind, i
         }
     }
     if (g_prof_len == g_prof_cap) {
-        size_t cap = g_prof_cap ? g_prof_cap * 2 : 64;
-        EastProfileEntry *grown = realloc(g_prof_entries, cap * sizeof(EastProfileEntry));
-        if (!grown) return SIZE_MAX;
+        /* The index is rebuilt at twice the entry capacity (load <= 1/2).
+         * Both blocks are had before either is changed, so a failure leaves
+         * the entries, the index and its mask as they were, and consistent. */
+        size_t cap = g_prof_cap ? g_prof_cap : 32;
+        size_t slots, bytes;
+        if (!east_size_mul(cap, 2, &cap) || !east_size_mul(cap, 2, &slots) ||
+            !east_size_mul(cap, sizeof(EastProfileEntry), &bytes))
+            return SIZE_MAX;
+        size_t *index = calloc(slots, sizeof(size_t));
+        if (!index) return SIZE_MAX;
+        EastProfileEntry *grown = realloc(g_prof_entries, bytes);
+        if (!grown) {
+            free(index);
+            return SIZE_MAX;
+        }
         g_prof_entries = grown;
         g_prof_cap = cap;
-        /* Rebuild the index at twice the entry capacity (load <= 1/2). */
         free(g_prof_index);
-        g_prof_mask = cap * 2 - 1;
-        g_prof_index = calloc(g_prof_mask + 1, sizeof(size_t));
-        if (!g_prof_index) return SIZE_MAX;
+        g_prof_index = index;
+        g_prof_mask = slots - 1;
         for (size_t e = 0; e < g_prof_len; e++)
             prof_index_insert(g_prof_entries[e].key, e);
     }
@@ -488,12 +499,32 @@ void east_profile_finish(FILE *out)
     east_profile_reset();
 }
 
-/* Lazy IR compilation: convert source_ir EastValue → IRNode body on first use */
-static void east_compile_lazy(EastCompiledFn *fn)
+static char *check_ir(IRNode *node, PlatformRegistry *platform);
+static char *format_error(const char *fmt, ...) EAST_PRINTF_FMT(1, 2);
+
+/* Lazy IR compilation: convert source_ir EastValue → IRNode body on first
+ * use, checked as a compile checks it (check_ir) — a closure decoded from data
+ * is compiled here, and nowhere else. NULL once compiled; else why it cannot
+ * run (malloc'd), and the function stays uncompiled. */
+static char *east_compile_lazy(EastCompiledFn *fn)
 {
-    if (fn->ir || !fn->source_ir) return;
+    if (fn->ir || !fn->source_ir) return NULL;
     IRNode *ir_node = east_ir_from_value(fn->source_ir);
-    if (ir_node && (ir_node->kind == IR_FUNCTION || ir_node->kind == IR_ASYNC_FUNCTION)) {
+    if (!ir_node) {
+        char *why = east_builtin_get_error();
+        return why ? why : strdup("the function's IR does not convert to a program");
+    }
+    char *err = NULL;
+    if (ir_node->kind != IR_FUNCTION && ir_node->kind != IR_ASYNC_FUNCTION) {
+        err = format_error("the function's IR is no Function node");
+    } else {
+        /* Its errors name nodes through the map the closure resolves by. */
+        const EastSourceMap *outer_map = g_current_source_map;
+        if (fn->source_map) g_current_source_map = fn->source_map;
+        err = check_ir(ir_node, fn->platform);
+        g_current_source_map = outer_map;
+    }
+    if (!err) {
         fn->ir = ir_node->data.function.body;
         ir_node_retain(fn->ir);
         if (!fn->scope) {
@@ -504,7 +535,8 @@ static void east_compile_lazy(EastCompiledFn *fn)
             fn->name = strdup(ir_node->data.function.name);
         if (!fn->loc_id) fn->loc_id = ir_node->loc_id;
     }
-    if (ir_node) ir_node_release(ir_node);
+    ir_node_release(ir_node);
+    return err;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1005,17 +1037,23 @@ static inline Environment *frame_for(Environment *parent, IRScope *scope)
 /* The frame for the next iteration of a loop: the previous one, reset, when
  * nothing captured it (a closure is the only thing that can, and holds a
  * reference) or only closures in what it binds did (frame_collect), else a
- * fresh one. `*frame` is NULL before the first pass. */
-static inline void loop_frame(Environment **frame, Environment *parent, IRScope *scope)
+ * fresh one. `*frame` is NULL before the first pass. False when a fresh one
+ * cannot be had: `*frame` is then NULL, and the loop fails. */
+static inline bool loop_frame(Environment **frame, Environment *parent, IRScope *scope)
 {
     if (*frame && (*frame)->ref_count > 1) frame_collect(*frame);
     if (*frame && (*frame)->ref_count == 1) {
         env_reset(*frame);
-        return;
+        return true;
     }
     if (*frame) env_release(*frame);
     *frame = frame_for(parent, scope);
+    return *frame != NULL;
 }
+
+/* What an evaluation that cannot get memory for a frame or a value fails
+ * with. */
+#define EVAL_NO_MEMORY "out of memory"
 
 /* Bind a loop/case/catch variable into the frame: its cell when the frame is
  * scoped, its name otherwise. */
@@ -1135,6 +1173,19 @@ static PagedLoopStep paged_loop_step(EvalResult *body_res, const char *loop_labe
 typedef void (*PagedBindFn)(IRNode *node, Environment *iter_env, EastValue *seg, size_t i,
                             size_t global_index);
 
+/* A paged loop's end, on every path: what it holds let go — the iteration
+ * frame first, which binds the segment's elements — and `r` returned. */
+static EvalResult paged_loop_end(EvalResult r, Environment *iter_env, EastValue *seg,
+                                 Beast2Projection *proj, EastValue *subject)
+{
+    if (iter_env) frame_release(iter_env);
+    if (seg) east_value_release(seg);
+    if (proj) east_beast2_projection_free(proj);
+    paged_iter_unlock(subject);
+    east_value_release(subject);
+    return r;
+}
+
 static EvalResult eval_for_paged(IRNode *node, Environment *env, PlatformRegistry *platform,
                                  BuiltinRegistry *builtins, EastValue *subject, IRNode *body,
                                  const char *loop_label, bool disjoint, PagedBindFn bind)
@@ -1194,49 +1245,35 @@ static EvalResult eval_for_paged(IRNode *node, Environment *env, PlatformRegistr
                            : east_beast2_pages_segment(pages, s);
         }
         g_prof_read_loc = outer_read;
-        if (!seg) {
-            if (proj) east_beast2_projection_free(proj);
-            paged_iter_unlock(subject);
-            east_value_release(subject);
-            return paged_error(node);
-        }
+        /* A segment that does not decode ends the loop; the frame the last
+         * segment's elements were bound in goes with it. */
+        if (!seg) return paged_loop_end(paged_error(node), iter_env, NULL, proj, subject);
+        bool is_dict = disjoint && east_beast2_pages_type(pages)->kind == EAST_TYPE_DICT;
         size_t seg_len =
-            disjoint ? (east_beast2_pages_type(pages)->kind == EAST_TYPE_DICT ? east_dict_len(seg)
-                                                                              : east_set_len(seg))
-                     : east_array_len(seg);
+            disjoint ? (is_dict ? east_dict_len(seg) : east_set_len(seg)) : east_array_len(seg);
+        /* A Set or Dict segment is read in order: its cache is had once, here,
+         * so no element read finds it stale. */
+        if (disjoint && !(is_dict ? east_dict_sync(seg) : east_set_sync(seg)))
+            return paged_loop_end(eval_error_at(node, EVAL_NO_MEMORY), iter_env, seg, proj,
+                                  subject);
         for (size_t i = 0; i < seg_len; i++) {
-            loop_frame(&iter_env, env, loop_scope);
+            if (!loop_frame(&iter_env, env, loop_scope))
+                return paged_loop_end(eval_error_at(node, EVAL_NO_MEMORY), iter_env, seg, proj,
+                                      subject);
             bind(node, iter_env, seg, i, base + i);
             EvalResult body_res = eval_ir(body, iter_env, platform, builtins);
 
             EvalResult out;
             PagedLoopStep step = paged_loop_step(&body_res, loop_label, &out);
-            if (step == PAGED_LOOP_RETURN) {
-                frame_release(iter_env);
-                east_value_release(seg);
-                if (proj) east_beast2_projection_free(proj);
-                paged_iter_unlock(subject);
-                east_value_release(subject);
-                return out;
-            }
-            if (step == PAGED_LOOP_STOP) {
-                frame_release(iter_env);
-                east_value_release(seg);
-                if (proj) east_beast2_projection_free(proj);
-                paged_iter_unlock(subject);
-                east_value_release(subject);
-                return eval_ok(east_null());
-            }
+            if (step == PAGED_LOOP_RETURN) return paged_loop_end(out, iter_env, seg, proj, subject);
+            if (step == PAGED_LOOP_STOP)
+                return paged_loop_end(eval_ok(east_null()), iter_env, seg, proj, subject);
         }
         base += seg_len;
         east_value_release(seg);
     }
 
-    if (iter_env) frame_release(iter_env);
-    if (proj) east_beast2_projection_free(proj);
-    paged_iter_unlock(subject);
-    east_value_release(subject);
-    return eval_ok(east_null());
+    return paged_loop_end(eval_ok(east_null()), iter_env, NULL, proj, subject);
 }
 
 static void paged_bind_array(IRNode *node, Environment *iter_env, EastValue *seg, size_t i,
@@ -1272,6 +1309,60 @@ static bool paged_loop_serves(EastValue *v, EastTypeKind root)
 {
     return v->kind == EAST_VAL_PAGED && v->data.paged.hydrated == NULL &&
            east_beast2_pages_type(v->data.paged.pages)->kind == root;
+}
+
+/* The location stack of a caught error, as the catch's stack variable holds
+ * it: an array of {column, filename, line}. NULL when memory cannot be had. */
+static EastValue *catch_stack_value(const EvalResult *caught)
+{
+    EastType *loc_struct_type = east_struct_type(
+        (const char *[]){"column", "filename", "line"},
+        (EastType *[]){&east_integer_type, &east_string_type, &east_integer_type}, 3);
+    EastValue *stack_arr = loc_struct_type ? east_array_new(loc_struct_type) : NULL;
+    for (size_t i = 0; stack_arr && i < caught->num_locations; i++) {
+        EastLocation *loc = &caught->locations[i];
+        const char *names[] = {"column", "filename", "line"};
+        EastValue *vals[] = {
+            east_integer(loc->column),
+            east_string(loc->filename ? loc->filename : ""),
+            east_integer(loc->line),
+        };
+        EastValue *loc_s =
+            vals[0] && vals[1] && vals[2] ? east_struct_new(names, vals, 3, loc_struct_type) : NULL;
+        if (loc_s) east_array_push(stack_arr, loc_s);
+        if (!loc_s || east_array_len(stack_arr) != i + 1) {
+            east_value_release(stack_arr);
+            stack_arr = NULL;
+        }
+        east_value_release(loc_s);
+        for (int j = 0; j < 3; j++)
+            east_value_release(vals[j]);
+    }
+    return stack_arr;
+}
+
+/* Binds a catch's message and stack variables in its frame; false when
+ * memory for either cannot be had. */
+static bool bind_catch_vars(IRNode *node, Environment *catch_env, const EvalResult *caught)
+{
+    /* Bind the error message as a string value */
+    if (node->data.try_catch.message_var.name && node->data.try_catch.message_var.name[0]) {
+        EastValue *err_val = east_string(caught->error_message ? caught->error_message : "");
+        if (!err_val) return false;
+        bind_var(catch_env, node->data.try_catch.message_slot,
+                 node->data.try_catch.message_var.name, err_val);
+        east_value_release(err_val);
+    }
+
+    /* Bind the location stack as an array of structs */
+    if (node->data.try_catch.stack_var.name && node->data.try_catch.stack_var.name[0]) {
+        EastValue *stack_arr = catch_stack_value(caught);
+        if (!stack_arr) return false;
+        bind_var(catch_env, node->data.try_catch.stack_slot, node->data.try_catch.stack_var.name,
+                 stack_arr);
+        east_value_release(stack_arr);
+    }
+    return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1423,6 +1514,10 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             IRMatchCase *mc = &node->data.match.cases[i];
             if (strcmp(mc->case_name, case_name) == 0) {
                 Environment *match_env = frame_for(env, mc->scope);
+                if (!match_env) {
+                    east_value_release(val);
+                    return eval_error_at(node, EVAL_NO_MEMORY);
+                }
                 if (mc->bind.name && inner) {
                     bind_var(match_env, 0, mc->bind.name, inner);
                 }
@@ -1502,7 +1597,11 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
         arr->iter_lock++;
         Environment *iter_env = NULL;
         for (size_t i = 0; i < len; i++) {
-            loop_frame(&iter_env, env, node->data.for_array.scope);
+            if (!loop_frame(&iter_env, env, node->data.for_array.scope)) {
+                arr->iter_lock--;
+                east_value_release(arr);
+                return eval_error_at(node, EVAL_NO_MEMORY);
+            }
 
             EastValue *elem = east_array_get(arr, i);
             /* the frame retains internally, no extra retain needed */
@@ -1578,10 +1677,20 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
         const char *loop_label = node->data.for_set.label.name;
         bool should_break = false;
 
+        /* The set is read in order: its cache is had once, here, and the
+         * lock below keeps it in step for the whole loop. */
+        if (!east_set_sync(set)) {
+            east_value_release(set);
+            return eval_error_at(node, EVAL_NO_MEMORY);
+        }
         set->iter_lock++;
         Environment *iter_env = NULL;
         for (size_t i = 0; i < len; i++) {
-            loop_frame(&iter_env, env, node->data.for_set.scope);
+            if (!loop_frame(&iter_env, env, node->data.for_set.scope)) {
+                set->iter_lock--;
+                east_value_release(set);
+                return eval_error_at(node, EVAL_NO_MEMORY);
+            }
 
             EastValue *elem = east_set_at(set, i);
             /* the frame retains internally, no extra retain needed */
@@ -1651,10 +1760,19 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
         const char *loop_label = node->data.for_dict.label.name;
         bool should_break = false;
 
+        /* As for a set: the caches are had once, and the lock keeps them. */
+        if (!east_dict_sync(dict)) {
+            east_value_release(dict);
+            return eval_error_at(node, EVAL_NO_MEMORY);
+        }
         dict->iter_lock++;
         Environment *iter_env = NULL;
         for (size_t i = 0; i < len; i++) {
-            loop_frame(&iter_env, env, node->data.for_dict.scope);
+            if (!loop_frame(&iter_env, env, node->data.for_dict.scope)) {
+                dict->iter_lock--;
+                east_value_release(dict);
+                return eval_error_at(node, EVAL_NO_MEMORY);
+            }
 
             EastValue *key = east_dict_key_at(dict, i);
             EastValue *val = east_dict_val_at(dict, i);
@@ -1729,7 +1847,13 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
                 return eval_error_at(node, "out of memory");
             }
             for (size_t i = 0; i < fn->num_params; i++) {
-                fn->param_names[i] = east_strdup(node->data.function.params[i].name);
+                const char *param = node->data.function.params[i].name;
+                fn->param_names[i] = east_strdup(param);
+                if (param && !fn->param_names[i]) {
+                    /* east_compiled_fn_free takes what was set so far. */
+                    east_compiled_fn_free(fn);
+                    return eval_error_at(node, EVAL_NO_MEMORY);
+                }
             }
         } else {
             fn->param_names = NULL;
@@ -1770,6 +1894,10 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
         east_source_map_retain(fn->source_map);
 
         EastValue *fv = east_function_value(fn);
+        if (!fv) {
+            east_compiled_fn_free(fn);
+            return eval_error_at(node, EVAL_NO_MEMORY);
+        }
         return eval_ok(fv);
     }
 
@@ -1813,6 +1941,12 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             }
 
             Environment *call_env = frame_for(env, fnode->data.function.scope);
+            if (!call_env) {
+                for (size_t i = 0; i < nargs; i++)
+                    east_value_release(args[i]);
+                if (heap_args) free(args);
+                return eval_error_at(node, EVAL_NO_MEMORY);
+            }
             size_t nparams = fnode->data.function.num_params;
             for (size_t i = 0; i < nparams && i < nargs; i++)
                 bind_var(call_env, i, fnode->data.function.params[i].name, args[i]);
@@ -1903,7 +2037,13 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
         }
 
         /* Lazy IR conversion for beast2-decoded functions */
-        if (!cfn->ir && cfn->source_ir) east_compile_lazy(cfn);
+        if (!cfn->ir && cfn->source_ir) {
+            char *why = east_compile_lazy(cfn);
+            if (why) {
+                east_value_release(func_val);
+                return eval_error_at_owned(why, node);
+            }
+        }
         if (!cfn->ir) {
             east_value_release(func_val);
             return eval_error_at(node, "function has no IR body");
@@ -1940,6 +2080,13 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
 
         /* Create call environment: captures as parent, then params */
         Environment *call_env = frame_for(cfn->captures, cfn->scope);
+        if (!call_env) {
+            for (size_t i = 0; i < nargs; i++)
+                east_value_release(args[i]);
+            if (heap_args) free(args);
+            east_value_release(func_val);
+            return eval_error_at(node, EVAL_NO_MEMORY);
+        }
         for (size_t i = 0; i < cfn->num_params && i < nargs; i++) {
             bind_var(call_env, i, cfn->param_names[i], args[i]);
         }
@@ -2040,17 +2187,23 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             }
         }
 
-        if (platform->pre_call) {
-            platform->pre_call(platform, node->data.platform.name, node->data.platform.type_params,
-                               node->data.platform.num_type_params);
-        }
-
         /* Collect input types from the arg IR nodes */
         EastType **input_types = NULL;
         if (nargs > 0) {
             input_types = heap_args ? calloc(nargs, sizeof(EastType *)) : inline_types;
+            if (!input_types) {
+                for (size_t i = 0; i < nargs; i++)
+                    east_value_release(args[i]);
+                if (heap_args) free(args);
+                return eval_error_at(node, EVAL_NO_MEMORY);
+            }
             for (size_t i = 0; i < nargs; i++)
                 input_types[i] = node->data.platform.args[i]->type;
+        }
+
+        if (platform->pre_call) {
+            platform->pre_call(platform, node->data.platform.name, node->data.platform.type_params,
+                               node->data.platform.num_type_params);
         }
 
         /* The time inside a platform function is its own entry's, not the
@@ -2214,50 +2367,12 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
         EvalResult try_res = eval_ir(node->data.try_catch.try_body, env, platform, builtins);
         if (try_res.status == EVAL_ERROR) {
             Environment *catch_env = frame_for(env, node->data.try_catch.scope);
-
-            /* Bind the error message as a string value */
-            if (node->data.try_catch.message_var.name && node->data.try_catch.message_var.name[0]) {
-                EastValue *err_val =
-                    east_string(try_res.error_message ? try_res.error_message : "");
-                bind_var(catch_env, node->data.try_catch.message_slot,
-                         node->data.try_catch.message_var.name, err_val);
-                east_value_release(err_val);
-            }
-
-            /* Bind the location stack as an array of structs */
-            if (node->data.try_catch.stack_var.name && node->data.try_catch.stack_var.name[0]) {
-                EastType *loc_struct_type = east_struct_type(
-                    (const char *[]){"column", "filename", "line"},
-                    (EastType *[]){&east_integer_type, &east_string_type, &east_integer_type}, 3);
-                EastType *loc_arr_type = east_array_type(loc_struct_type);
-                EastValue *stack_arr = east_array_new(loc_struct_type);
-
-                for (size_t i = 0; i < try_res.num_locations; i++) {
-                    EastLocation *loc = &try_res.locations[i];
-                    const char *names[] = {"column", "filename", "line"};
-                    EastValue *vals[] = {
-                        east_integer(loc->column),
-                        east_string(loc->filename ? loc->filename : ""),
-                        east_integer(loc->line),
-                    };
-                    EastValue *loc_s = east_struct_new(names, vals, 3, loc_struct_type);
-                    east_array_push(stack_arr, loc_s);
-                    east_value_release(loc_s);
-                    for (int j = 0; j < 3; j++)
-                        east_value_release(vals[j]);
-                }
-
-                bind_var(catch_env, node->data.try_catch.stack_slot,
-                         node->data.try_catch.stack_var.name, stack_arr);
-                east_value_release(stack_arr);
-                east_type_release(loc_arr_type);
-                east_type_release(loc_struct_type);
-            }
-
+            bool bound = catch_env && bind_catch_vars(node, catch_env, &try_res);
             eval_result_free(&try_res);
-
-            result = eval_ir(node->data.try_catch.catch_body, catch_env, platform, builtins);
-            frame_release(catch_env);
+            /* A catch that cannot be entered fails with what it lacked. */
+            result = bound ? eval_ir(node->data.try_catch.catch_body, catch_env, platform, builtins)
+                           : eval_error_at(node, EVAL_NO_MEMORY);
+            if (catch_env) frame_release(catch_env);
         } else {
             result = try_res;
         }
@@ -2410,6 +2525,7 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
         }
 
         EastValue *vec = east_vector_new(elem_type, n);
+        if (!vec) return eval_error_at(node, EVAL_NO_MEMORY);
 
         for (size_t i = 0; i < n; i++) {
             EvalResult item_res = eval_ir(node->data.new_vector.items[i], env, platform, builtins);
@@ -2446,7 +2562,23 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             elem_type = node->type->data.element;
         }
 
+        /* Item i is stored at element i of a rows x cols buffer: a node holds
+         * exactly rows * cols items, as the decoder and ir_new_matrix hold it
+         * to — asserted here too, so no path runs one that breaks it. */
+        size_t cells;
+        if (!east_size_mul(rows, cols, &cells) || cells != n) {
+            char *why = east_strfmt("Matrix data length %zu does not match shape %zu\xc3\x97%zu", n,
+                                    rows, cols);
+            return eval_error_at_owned(
+                why ? why : strdup("Matrix data length does not match shape"), node);
+        }
         EastValue *mat = east_matrix_new(elem_type, rows, cols);
+        if (!mat) {
+            char *why = east_strfmt("Matrix shape %zu\xc3\x97%zu cannot be built: a dimension is "
+                                    "too large, or memory cannot be had",
+                                    rows, cols);
+            return eval_error_at_owned(why ? why : strdup(EVAL_NO_MEMORY), node);
+        }
 
         for (size_t i = 0; i < n; i++) {
             EvalResult item_res = eval_ir(node->data.new_matrix.items[i], env, platform, builtins);
@@ -2572,8 +2704,25 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             east_value_release(val_res.value);
             return paged_error(node);
         }
-        EastValue *v = east_variant_new(node->data.variant.case_name, val_res.value, node->type);
+        /* Built against the node's type, so the value's case name is the
+         * type's own copy and never the IR's, which the value may outlive;
+         * a node with no type has none to give. */
+        const char *case_name = node->data.variant.case_name;
+        EastValue *v = node->type ? east_variant_new(case_name, val_res.value, node->type) : NULL;
         east_value_release(val_res.value);
+        if (!v) {
+            /* east_variant_new refuses a case its type does not have, as
+             * TypeScript does, in TypeScript's words. */
+            EastType *vt = east_type_unwrap_recursive(node->type);
+            if (!vt || vt->kind != EAST_TYPE_VARIANT)
+                return eval_error_at(node, "Variant node must have Variant type");
+            if (east_variant_type_case_idx(vt, case_name) == SIZE_MAX) {
+                char *why =
+                    east_strfmt("Variant type does not have case %s", case_name ? case_name : "");
+                return eval_error_at_owned(why ? why : strdup(EVAL_NO_MEMORY), node);
+            }
+            return eval_error_at(node, EVAL_NO_MEMORY);
+        }
         return eval_ok(v);
     }
 
@@ -2589,8 +2738,41 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
 }
 
 /* ------------------------------------------------------------------ */
-/*  Platform signature validation (east_compile_checked)               */
+/*  The checks a compile makes (east_compile_checked)                  */
 /* ------------------------------------------------------------------ */
+
+/* Every builtin TypeScript declares and the number of arguments it takes,
+ * sorted by name in byte order — generated from libs/east/src/builtins.ts by
+ * scripts/gen-builtin-arity.mjs, never written by hand; the compliance run
+ * fails when it falls behind builtins.ts. */
+static const EastBuiltinArity BUILTIN_ARITY[] = {
+#include "builtin_arity.inc"
+};
+#define BUILTIN_ARITY_COUNT (sizeof(BUILTIN_ARITY) / sizeof(BUILTIN_ARITY[0]))
+
+const EastBuiltinArity *east_builtin_arities(size_t *count_out)
+{
+    if (count_out) *count_out = BUILTIN_ARITY_COUNT;
+    return BUILTIN_ARITY;
+}
+
+/* The table's entry for builtin `name`, by binary search; NULL for a name
+ * builtins.ts declares no builtin by. */
+static const EastBuiltinArity *builtin_arity_of(const char *name)
+{
+    if (!name) return NULL;
+    size_t lo = 0, hi = BUILTIN_ARITY_COUNT;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        int c = strcmp(name, BUILTIN_ARITY[mid].name);
+        if (c == 0) return &BUILTIN_ARITY[mid];
+        if (c < 0)
+            hi = mid;
+        else
+            lo = mid + 1;
+    }
+    return NULL;
+}
 
 /* malloc'd printf. Returns NULL on allocation failure. */
 static char *format_error(const char *fmt, ...)
@@ -2608,21 +2790,52 @@ static char *format_error(const char *fmt, ...)
     return buf;
 }
 
-/* Validate every Platform node against its typed registry entry, in
- * evaluation order. Untyped entries (NULL output_type), generic factories,
- * and unregistered names are skipped — resolution failures stay a runtime
- * concern (optional platforms are legal). Returns a malloc'd error message
- * matching the TS analyzer's text (analyze.ts Platform checks), or NULL. */
-static char *check_platform_types(IRNode *node, PlatformRegistry *platform)
+/* A Function or AsyncFunction node whose type is no function type, in the
+ * TypeScript analyzer's words (analyze.ts: "Expected Function type"). */
+static char *function_type_error(IRNode *node)
+{
+    char loc[512];
+    char *got = node->type ? east_print_type(node->type) : NULL;
+    char *err = format_error("Expected %s type, got %s at %s",
+                             node->kind == IR_ASYNC_FUNCTION ? "AsyncFunction" : "Function",
+                             got ? got : "no type", describe_loc_id(node->loc_id, loc, sizeof loc));
+    free(got);
+    return err;
+}
+
+/* What a compile checks, once per node, in evaluation order — what the
+ * evaluator relies on and never checks per call:
+ *
+ *   - a Builtin node is called with the number of arguments its builtin takes
+ *     (BUILTIN_ARITY), in the TS analyzer's words. A builtin's implementation
+ *     reads its arguments at the positions its signature gives, so with this
+ *     the argument array it is handed is always written that far. A name the
+ *     table does not hold is left to the registry at run time;
+ *   - a Platform node whose registry entry carries a signature (a non-NULL
+ *     output_type) matches it: argument count, argument types, output type,
+ *     in the TS analyzer's words (analyze.ts Platform checks). Untyped
+ *     entries, generic factories and unregistered names have no count the
+ *     registry knows and are skipped — resolution failures stay a runtime
+ *     concern (optional platforms are legal);
+ *   - a Function or AsyncFunction node's type is a function type: a closure
+ *     hands its type on (fn_type) to readers of its inputs and output.
+ *
+ * Returns a malloc'd error message, or NULL. */
+static char *check_ir(IRNode *node, PlatformRegistry *platform)
 {
     if (!node) return NULL;
     char *err = NULL;
     char loc[512];
+    /* A program nested past what the stack holds is refused, as a call
+     * nested too deeply is, rather than overflowing it. */
+    if (east_stack_exhausted())
+        return format_error("the program is nested too deeply to compile at %s",
+                            describe_loc_id(node->loc_id, loc, sizeof loc));
 
     switch (node->kind) {
     case IR_PLATFORM: {
         const char *name = node->data.platform.name;
-        PlatformFunction *pf = platform_registry_lookup(platform, name);
+        PlatformFunction *pf = platform ? platform_registry_lookup(platform, name) : NULL;
         bool typed = pf && pf->output_type;
         size_t nargs = node->data.platform.num_args;
 
@@ -2633,9 +2846,10 @@ static char *check_platform_types(IRNode *node, PlatformRegistry *platform)
         }
         for (size_t i = 0; i < nargs; i++) {
             IRNode *arg = node->data.platform.args[i];
-            err = check_platform_types(arg, platform);
+            err = check_ir(arg, platform);
             if (err) return err;
-            if (typed && arg->type->kind != EAST_TYPE_NEVER &&
+            /* A node with no type (Break, Continue) diverges, as Never does. */
+            if (typed && arg->type && arg->type->kind != EAST_TYPE_NEVER &&
                 !east_type_equal(arg->type, pf->input_types[i])) {
                 char *expected = east_print_type(pf->input_types[i]);
                 char *got = east_print_type(arg->type);
@@ -2671,130 +2885,146 @@ static char *check_platform_types(IRNode *node, PlatformRegistry *platform)
         return NULL;
 
     case IR_LET:
-        return check_platform_types(node->data.let.value, platform);
+        return check_ir(node->data.let.value, platform);
     case IR_ASSIGN:
-        return check_platform_types(node->data.assign.value, platform);
+        return check_ir(node->data.assign.value, platform);
 
     case IR_BLOCK:
         for (size_t i = 0; i < node->data.block.num_stmts; i++) {
-            err = check_platform_types(node->data.block.stmts[i], platform);
+            err = check_ir(node->data.block.stmts[i], platform);
             if (err) return err;
         }
         return NULL;
 
     case IR_IF_ELSE:
-        err = check_platform_types(node->data.if_else.cond, platform);
-        if (!err) err = check_platform_types(node->data.if_else.then_branch, platform);
-        if (!err) err = check_platform_types(node->data.if_else.else_branch, platform);
+        err = check_ir(node->data.if_else.cond, platform);
+        if (!err) err = check_ir(node->data.if_else.then_branch, platform);
+        if (!err) err = check_ir(node->data.if_else.else_branch, platform);
         return err;
 
     case IR_MATCH:
-        err = check_platform_types(node->data.match.expr, platform);
+        err = check_ir(node->data.match.expr, platform);
         if (err) return err;
         for (size_t i = 0; i < node->data.match.num_cases; i++) {
-            err = check_platform_types(node->data.match.cases[i].body, platform);
+            err = check_ir(node->data.match.cases[i].body, platform);
             if (err) return err;
         }
         return NULL;
 
     case IR_WHILE:
-        err = check_platform_types(node->data.while_.cond, platform);
-        if (!err) err = check_platform_types(node->data.while_.body, platform);
+        err = check_ir(node->data.while_.cond, platform);
+        if (!err) err = check_ir(node->data.while_.body, platform);
         return err;
 
     case IR_FOR_ARRAY:
-        err = check_platform_types(node->data.for_array.array, platform);
-        if (!err) err = check_platform_types(node->data.for_array.body, platform);
+        err = check_ir(node->data.for_array.array, platform);
+        if (!err) err = check_ir(node->data.for_array.body, platform);
         return err;
     case IR_FOR_SET:
-        err = check_platform_types(node->data.for_set.set, platform);
-        if (!err) err = check_platform_types(node->data.for_set.body, platform);
+        err = check_ir(node->data.for_set.set, platform);
+        if (!err) err = check_ir(node->data.for_set.body, platform);
         return err;
     case IR_FOR_DICT:
-        err = check_platform_types(node->data.for_dict.dict, platform);
-        if (!err) err = check_platform_types(node->data.for_dict.body, platform);
+        err = check_ir(node->data.for_dict.dict, platform);
+        if (!err) err = check_ir(node->data.for_dict.body, platform);
         return err;
 
     case IR_FUNCTION:
-    case IR_ASYNC_FUNCTION:
-        return check_platform_types(node->data.function.body, platform);
+    case IR_ASYNC_FUNCTION: {
+        /* An As around a Function node leaves the node with the As's type
+         * (type_of_type.c), which may be a Recursive wrapper of a function
+         * type, or for a Function an AsyncFunction one: both stand. */
+        EastType *t = east_type_unwrap_recursive(node->type);
+        bool typed = t && (t->kind == EAST_TYPE_ASYNC_FUNCTION ||
+                           (node->kind == IR_FUNCTION && t->kind == EAST_TYPE_FUNCTION));
+        if (!typed) return function_type_error(node);
+        return check_ir(node->data.function.body, platform);
+    }
 
     case IR_CALL:
     case IR_CALL_ASYNC:
-        err = check_platform_types(node->data.call.func, platform);
+        err = check_ir(node->data.call.func, platform);
         if (err) return err;
         for (size_t i = 0; i < node->data.call.num_args; i++) {
-            err = check_platform_types(node->data.call.args[i], platform);
+            err = check_ir(node->data.call.args[i], platform);
             if (err) return err;
         }
         return NULL;
 
-    case IR_BUILTIN:
+    case IR_BUILTIN: {
+        const EastBuiltinArity *arity = builtin_arity_of(node->data.builtin.name);
+        if (arity && arity->num_args != node->data.builtin.num_args) {
+            return format_error("Builtin function '%s' expects %zu arguments, but got %zu at %s",
+                                node->data.builtin.name, arity->num_args,
+                                node->data.builtin.num_args,
+                                describe_loc_id(node->loc_id, loc, sizeof loc));
+        }
         for (size_t i = 0; i < node->data.builtin.num_args; i++) {
-            err = check_platform_types(node->data.builtin.args[i], platform);
+            err = check_ir(node->data.builtin.args[i], platform);
             if (err) return err;
         }
         return NULL;
+    }
 
     case IR_RETURN:
-        return check_platform_types(node->data.return_.value, platform);
+        return check_ir(node->data.return_.value, platform);
     case IR_ERROR:
-        return check_platform_types(node->data.error.message, platform);
+        return check_ir(node->data.error.message, platform);
 
     case IR_TRY_CATCH:
-        err = check_platform_types(node->data.try_catch.try_body, platform);
-        if (!err) err = check_platform_types(node->data.try_catch.catch_body, platform);
-        if (!err) err = check_platform_types(node->data.try_catch.finally_body, platform);
+        err = check_ir(node->data.try_catch.try_body, platform);
+        if (!err) err = check_ir(node->data.try_catch.catch_body, platform);
+        if (!err) err = check_ir(node->data.try_catch.finally_body, platform);
         return err;
 
     case IR_NEW_ARRAY:
     case IR_NEW_SET:
         for (size_t i = 0; i < node->data.new_collection.num_items; i++) {
-            err = check_platform_types(node->data.new_collection.items[i], platform);
+            err = check_ir(node->data.new_collection.items[i], platform);
             if (err) return err;
         }
         return NULL;
 
     case IR_NEW_DICT:
         for (size_t i = 0; i < node->data.new_dict.num_pairs; i++) {
-            err = check_platform_types(node->data.new_dict.keys[i], platform);
-            if (!err) err = check_platform_types(node->data.new_dict.values[i], platform);
+            err = check_ir(node->data.new_dict.keys[i], platform);
+            if (!err) err = check_ir(node->data.new_dict.values[i], platform);
             if (err) return err;
         }
         return NULL;
 
     case IR_NEW_REF:
-        return check_platform_types(node->data.new_ref.value, platform);
+        return check_ir(node->data.new_ref.value, platform);
 
     case IR_NEW_VECTOR:
         for (size_t i = 0; i < node->data.new_vector.num_items; i++) {
-            err = check_platform_types(node->data.new_vector.items[i], platform);
+            err = check_ir(node->data.new_vector.items[i], platform);
             if (err) return err;
         }
         return NULL;
 
     case IR_NEW_MATRIX:
         for (size_t i = 0; i < node->data.new_matrix.num_items; i++) {
-            err = check_platform_types(node->data.new_matrix.items[i], platform);
+            err = check_ir(node->data.new_matrix.items[i], platform);
             if (err) return err;
         }
         return NULL;
 
     case IR_STRUCT:
         for (size_t i = 0; i < node->data.struct_.num_fields; i++) {
-            err = check_platform_types(node->data.struct_.field_values[i], platform);
+            err = check_ir(node->data.struct_.field_values[i], platform);
             if (err) return err;
         }
         return NULL;
 
     case IR_GET_FIELD:
-        return check_platform_types(node->data.get_field.expr, platform);
+        return check_ir(node->data.get_field.expr, platform);
     case IR_VARIANT:
-        return check_platform_types(node->data.variant.value, platform);
+        return check_ir(node->data.variant.value, platform);
 
     case IR_WRAP_RECURSIVE:
     case IR_UNWRAP_RECURSIVE:
-        return check_platform_types(node->data.recursive.value, platform);
+        return check_ir(node->data.recursive.value, platform);
     }
 
     return NULL;
@@ -2804,24 +3034,29 @@ static char *check_platform_types(IRNode *node, PlatformRegistry *platform)
 /*  Top-level API                                                      */
 /* ------------------------------------------------------------------ */
 
+/* Hands `err` (malloc'd, or NULL when even it could not be had) to the
+ * caller's *error_out, or frees it. NULL, for the caller to return. */
+static EastCompiledFn *compile_refused(char *err, char **error_out)
+{
+    if (error_out)
+        *error_out = err;
+    else
+        free(err);
+    return NULL;
+}
+
 EastCompiledFn *east_compile_checked(IRNode *ir, PlatformRegistry *platform,
                                      BuiltinRegistry *builtins, char **error_out)
 {
     if (error_out) *error_out = NULL;
+    if (!ir) return compile_refused(strdup("there is no program to compile"), error_out);
 
-    if (ir && platform) {
-        char *err = check_platform_types(ir, platform);
-        if (err) {
-            if (error_out)
-                *error_out = err;
-            else
-                free(err);
-            return NULL;
-        }
-    }
+    /* Once per compile, never per call: what the evaluator relies on. */
+    char *err = check_ir(ir, platform);
+    if (err) return compile_refused(err, error_out);
 
     EastCompiledFn *fn = calloc(1, sizeof(EastCompiledFn));
-    if (!fn) return NULL;
+    if (!fn) return compile_refused(strdup(EVAL_NO_MEMORY), error_out);
 
     ir_node_retain(ir);
     fn->ir = ir;
@@ -2847,6 +3082,14 @@ EastCompiledFn *east_compile_fn(IRNode *fn_node, PlatformRegistry *platform,
     if (error_out) *error_out = NULL;
     if (!fn_node || (fn_node->kind != IR_FUNCTION && fn_node->kind != IR_ASYNC_FUNCTION))
         return NULL;
+    /* The node's type is handed on as the compiled function's fn_type, which
+     * its readers read as a function type: it must be one, as TypeScript's
+     * analyzer holds a Function node to (an AsyncFunction node to an async
+     * one). Unlike a nested node's (check_ir), it is not looked through. */
+    EastType *t = fn_node->type;
+    if (!t || !(t->kind == EAST_TYPE_ASYNC_FUNCTION ||
+                (fn_node->kind == IR_FUNCTION && t->kind == EAST_TYPE_FUNCTION)))
+        return compile_refused(function_type_error(fn_node), error_out);
     EastCompiledFn *fn =
         east_compile_checked(fn_node->data.function.body, platform, builtins, error_out);
     if (!fn) return NULL;
@@ -2856,10 +3099,16 @@ EastCompiledFn *east_compile_fn(IRNode *fn_node, PlatformRegistry *platform,
         fn->param_names = calloc(fn->num_params, sizeof(char *));
         if (!fn->param_names) {
             east_compiled_fn_free(fn);
-            return NULL;
+            return compile_refused(strdup(EVAL_NO_MEMORY), error_out);
         }
-        for (size_t i = 0; i < fn->num_params; i++)
-            fn->param_names[i] = strdup(fn_node->data.function.params[i].name);
+        for (size_t i = 0; i < fn->num_params; i++) {
+            const char *param = fn_node->data.function.params[i].name;
+            fn->param_names[i] = param ? strdup(param) : NULL;
+            if (param && !fn->param_names[i]) {
+                east_compiled_fn_free(fn);
+                return compile_refused(strdup(EVAL_NO_MEMORY), error_out);
+            }
+        }
     }
     fn->scope = fn_node->data.function.scope;
     ir_scope_retain(fn->scope);
@@ -2937,7 +3186,10 @@ EvalResult east_call(EastCompiledFn *fn, EastValue **args, size_t num_args)
     }
 
     /* Lazy IR conversion: beast2-decoded functions defer convert_ir to first call */
-    if (!fn->ir && fn->source_ir) east_compile_lazy(fn);
+    if (!fn->ir && fn->source_ir) {
+        char *why = east_compile_lazy(fn);
+        if (why) return eval_error_at_owned(why, NULL);
+    }
     if (!fn->ir) return eval_error("function has no IR body");
 
     /* Save and set current platform/builtins/source_map for nested access */
@@ -2950,18 +3202,22 @@ EvalResult east_call(EastCompiledFn *fn, EastValue **args, size_t num_args)
 
     east_call_depth++;
 
+    EvalResult result;
     Environment *call_env = frame_for(fn->captures, fn->scope);
+    if (call_env) {
+        /* Bind arguments to their parameter cells (or names, for a function
+         * compiled without a scope). The frame retains each value. */
+        for (size_t i = 0; i < fn->num_params && i < num_args; i++) {
+            bind_var(call_env, i, fn->param_names[i], args[i]);
+        }
 
-    /* Bind arguments to their parameter cells (or names, for a function
-     * compiled without a scope). The frame retains each value. */
-    for (size_t i = 0; i < fn->num_params && i < num_args; i++) {
-        bind_var(call_env, i, fn->param_names[i], args[i]);
+        prof_enter(fn->ir, fn->name, fn->loc_id, g_current_source_map, 0);
+        result = eval_ir(fn->ir, call_env, fn->platform, fn->builtins);
+        prof_exit();
+        frame_release(call_env);
+    } else {
+        result = eval_error(EVAL_NO_MEMORY);
     }
-
-    prof_enter(fn->ir, fn->name, fn->loc_id, g_current_source_map, 0);
-    EvalResult result = eval_ir(fn->ir, call_env, fn->platform, fn->builtins);
-    prof_exit();
-    frame_release(call_env);
 
     /* If body returned via IR_RETURN, unwrap to EVAL_OK */
     if (result.status == EVAL_RETURN) {
@@ -2998,7 +3254,12 @@ EastValue *east_foreign_function(EastInvokeFn invoke, void *userdata,
     fn->invoke_userdata = userdata;
     fn->invoke_release = invoke_release;
     fn->fn_type = fn_type; /* borrowed, per struct contract */
-    return east_function_value(fn);
+    EastValue *value = east_function_value(fn);
+    /* Without the value, the function is freed — which hands the userdata to
+     * invoke_release, as the failure above does: on a NULL the userdata is
+     * always released. */
+    if (!value) east_compiled_fn_free(fn);
+    return value;
 }
 
 void east_compiled_fn_free(EastCompiledFn *fn)
