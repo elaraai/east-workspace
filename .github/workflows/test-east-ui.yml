@@ -51,6 +51,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   # The JavaScript every test job runs, compiled once: the IR by tsc, its errors
   # stopping the tests, the renderers with no type-check and no declarations,
@@ -63,6 +66,8 @@ jobs:
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
@@ -182,6 +187,8 @@ jobs:
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
@@ -272,6 +279,8 @@ jobs:
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
@@ -314,6 +323,7 @@ jobs:
           # PRs compare the merge result to its base parent, covering the whole
           # PR. Pushes compare to before, including a push of multiple commits.
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
@@ -470,6 +480,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
@@ -505,6 +517,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
@@ -543,6 +557,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
@@ -608,6 +624,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
@@ -692,6 +710,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
@@ -729,6 +749,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
@@ -755,7 +777,9 @@ jobs:
       # time, about seven minutes a job.
       - name: e3 renderer tests
         working-directory: libs/east-ui
-        run: make test-group GROUP=e3-components SHARD=${{ matrix.shard }}/12 REPORT="$RUNNER_TEMP/renderer-timings-${{ matrix.shard }}.json"
+        env:
+          MATRIX_SHARD: ${{ matrix.shard }}
+        run: make test-group GROUP=e3-components SHARD="$MATRIX_SHARD/12" REPORT="$RUNNER_TEMP/renderer-timings-$MATRIX_SHARD.json"
 
       # Each file's time, which `scripts/vitest-timings.ts` refreshes the
       # shards' split from.
@@ -783,6 +807,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
@@ -845,8 +871,11 @@ jobs:
         working-directory: libs/east-ui
         env:
           RESPONSIVE_REPORT: ${{ runner.temp }}/responsive-timings-${{ matrix.shard }}.json
+          # The shard comes from the selection step's output: a variable here,
+          # never text written into the script.
+          MATRIX_SHARD: ${{ matrix.shard }}
         # The job's list, split by the selection step: no listing of the suite here.
-        run: make test-responsive TEST_LIST="$RUNNER_TEMP/responsive-job-${{ matrix.shard }}.txt"
+        run: make test-responsive TEST_LIST="$RUNNER_TEMP/responsive-job-$MATRIX_SHARD.txt"
 
       - name: Upload test times
         if: always()
