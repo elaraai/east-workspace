@@ -93,6 +93,14 @@ export interface TaskExecuteOptions {
    *  {@link splitScope} is one for every unit of a split task. Runtime-only:
    *  never hashed, never recorded. */
   loopScope?: SplitScope;
+  /** The width of the run the execution is part of: the tasks and units its
+   *  dataflow keeps in flight. A loop runs as one of them, and a task of its
+   *  step whose work is split keeps that many units in flight, as the dataflow
+   *  would for a split task of its own — so a step's fan-out is as wide as the
+   *  run, wherever its units run. A local runner's budget still decides which
+   *  of them spawn here. Absent, a runner keeps as many in flight as it would
+   *  for a task run on its own. Runtime-only: never hashed. */
+  width?: number;
 }
 
 /**

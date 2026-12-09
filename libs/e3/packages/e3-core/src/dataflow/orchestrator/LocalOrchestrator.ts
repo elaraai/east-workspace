@@ -2977,6 +2977,9 @@ export class LocalOrchestrator implements DataflowOrchestrator {
 
     const execOptions: TaskExecuteOptions = {
       taskName,
+      // How wide the run is: a loop is one task of it, and a step's fan-out
+      // is as wide as the run
+      width: options.width ?? DEFAULT_LOOP_WIDTH,
       // A split task its runner takes whole, which the loop asked it once
       ...(whole && { whole: true }),
       // Scoped like the cache bypass in stepPrepareTask: a filtered run forces

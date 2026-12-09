@@ -488,6 +488,45 @@ describe('loop execution', () => {
     assert.deepEqual(units.map(([, task, , total]) => [task, total]), [['scored', 3], ['scored', 3], ['scored', 3], ['scored', 1]]);
   });
 
+  it('keeps as many units of a step\'s split task in flight as the run is wide, and as its pool is when the run does not say', async () => {
+    const batches = e3.input('batches', ArrayType(Integers));
+    const opening = e3.input('opening', IntegerType);
+    const { loop } = await deploy(e3.for('wide', { over: batches, state: opening }, (step) => {
+      const scored = e3.streamTask('scored', { inputs: [e3.forEach(step.item)], output: e3.output.array(IntegerType) },
+        ($, value, emit) => { $(emit(value.add(1n))); });
+      const next = e3.task('next', [step.state, scored.output], East.function([IntegerType, Integers], IntegerType, ($, held, scores) => held.add(scores.sum())));
+      return { state: next.output };
+    }));
+    /** The most units in flight at once in a run of the loop over one batch of
+     *  `items` items, each unit held until the run has had time to start the
+     *  rest of its stage. */
+    const widest = async (items: bigint, width: number | undefined): Promise<number> => {
+      let flying = 0;
+      let most = 0;
+      const batch = Array.from({ length: Number(items) }, (_, at) => BigInt(at) + items * 1000n);
+      const result = await run(loop, [[IntegerType, 0n], [ArrayType(Integers), [batch]]], {
+        ...(width !== undefined && { width }),
+        // A stage's first unit runs alone, to measure it: the rest then start together
+        body: async (request, local) => {
+          if (request.role !== 'unit') return local();
+          flying++;
+          most = Math.max(most, flying);
+          try {
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            return await local();
+          } finally {
+            flying--;
+          }
+        },
+      });
+      assert.equal(result.state, 'success', result.error ?? '');
+      return most;
+    };
+    assert.equal(await widest(9n, 7), 7, 'as wide as the run');
+    // A batch of other items, so none of its units is the first run's
+    assert.equal(await widest(8n, undefined), 4, 'the pool of a task run on its own');
+  });
+
   it('names each step task after its loop where a body runs it, and gives it the loop\'s scope', async () => {
     const { loop } = await deploy(stockLoop());
     const ran: { name: string | undefined; role: string; scope: string | undefined; feeds: boolean | undefined }[] = [];

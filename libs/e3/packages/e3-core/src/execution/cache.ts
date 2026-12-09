@@ -129,6 +129,11 @@ export interface ExecuteOptions {
    *  (`TaskBodyRequest.options`). Runtime-only: never hashed, never
    *  recorded. */
   loopScope?: SplitScope;
+  /** The width of the run the execution is part of
+   *  (`TaskExecuteOptions.width`): the units a task of a loop's step whose
+   *  work is split, and the task that collects a loop's steps, keep in
+   *  flight. Runtime-only: never hashed. */
+  width?: number;
 }
 
 /**

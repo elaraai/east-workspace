@@ -141,6 +141,17 @@ describe('a local run\'s completion lines (#1723)', () => {
     assert.equal(partitionLine('scores', { phase: 'partition', index: 0, total: 48, completed: 0, state: 'started' }), undefined);
   });
 
+  it('say each step of a loop as it ends, and name a unit of a step\'s task after the loop and the task', () => {
+    const step = { phase: 'step', index: 11, total: 96, completed: 12, state: 'completed', cached: false, duration: 3_204.2 } as const;
+    assert.equal(partitionLine('plan', step), '  [STEP] plan 12/96 [3204ms]');
+    assert.equal(partitionLine('plan', { ...step, cached: true, duration: 2 }), '  [STEP] plan 12/96 (cached) [2ms]');
+    assert.equal(partitionLine('plan', { ...step, state: 'started' }), undefined);
+    const unit = { phase: 'partition', index: 2, total: 40, completed: 3, state: 'completed', cached: false, duration: 812, task: 'scored' } as const;
+    assert.equal(partitionLine('plan', unit), '  [PART] plan.scored 3/40 #3 [812ms]');
+    assert.equal(partitionLine('plan', { ...unit, phase: 'merge', total: 2, completed: 1 }), '  [MERGE] plan.scored 1/2 [812ms]');
+    assert.equal(partitionLine('plan', { ...unit, phase: 'combine', total: 2, completed: 1, timing }), `  [COMBINE] plan.scored 1/2 [812ms] — ${timing}`);
+  });
+
   it('say it of a whole task, done or failed', () => {
     const done = { name: 'train', cached: false, state: 'success', duration: 41_870, timing } as const;
     assert.equal(taskResultLine(done), `  [DONE] train [41870ms] — ${timing}`);

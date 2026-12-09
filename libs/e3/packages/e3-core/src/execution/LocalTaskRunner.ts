@@ -318,6 +318,7 @@ export class LocalTaskRunner implements TaskRunner {
       onRequeued: options?.onRequeued,
       extraEnv: options?.extraEnv,
       anyRuntime: options?.anyRuntime,
+      width: options?.width,
       eastCUnusable: this.eastCUnusable,
       ...this.settings,
     }));
@@ -480,8 +481,13 @@ export async function taskExecute(
       options: { ...options, expectedPeakBytes, expectedPeakGuessed: guessed === true, ...(scope !== undefined && { splitScope: scope }) },
       role: 'unit', logicalTaskHash: taskHash, unit: { inputs: unitInputs, merge, own } });
   const staged: ExecuteOptions = { ...options, firstWave: options.firstWave ?? localFirstWave(options) };
+  // A task of a loop's step, and the task that collects a loop's steps, keep
+  // as many units in flight as the run the loop is part of, when its caller
+  // says how wide that is: the dataflow would for a split task of its own. A
+  // split task the dataflow hands over whole keeps the pool it had.
+  const ofLoop = options.loopScope !== undefined || isCollectTask(task);
   const driver = async (): Promise<SplitTaskDriver> => ({
-    width: Math.max(1, options.budget?.cores ?? DEFAULT_POOL_WIDTH),
+    width: Math.max(1, (ofLoop ? options.width : undefined) ?? options.budget?.cores ?? DEFAULT_POOL_WIDTH),
     owner: options.owner === undefined ? await processOwner() : options.owner,
     ...(options.executionAlive !== undefined && { executionAlive: options.executionAlive }),
   });
