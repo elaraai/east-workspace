@@ -84,6 +84,20 @@ one input again by naming it: `./build-fuzz/fuzz/fuzz_json crash-...`.
   keeping goes into `corpus/<target>/` under a name saying what it holds, and
   from then on every pull request replays it.
 
+`fuzz_beast2_auto` explores in fork mode with out-of-memory reports ignored
+(`-fork=1 -ignore_ooms=1 -ignore_timeouts=0`, `-rss_limit_mb=2048` kept).
+beast2 lets a container of zero-width elements — an `Array<Null>`, an array
+of empty structs — hold up to 2^28 of them: the format's own bound, the same
+in every runtime (`ZERO_WIDTH_MAX` in
+`libs/east/src/serialization/beast2/v5/canonical.ts`). An input within that
+bound can ask for gigabytes (C's 2 GiB pointer array), past the RSS limit, so
+a run that stopped on it would find nothing else within seconds. Forked, it
+goes on to find crashes, sanitizer reports, leaks and timeouts, each of which
+still fails the job, and the `oom-*` inputs it writes are uploaded with the
+rest. Whether the bound comes down is the format owner's decision. The replay
+job is unaffected: no such input is in the corpus. The other targets explore
+as above.
+
 ## Seed corpus
 
 `corpus/<target>/` holds, for each target:
