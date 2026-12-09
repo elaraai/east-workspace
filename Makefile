@@ -154,13 +154,22 @@ lint: check-deps
 
 # ── Test Services (Docker) ───────────────────────────────────────────
 
+# Runs a command showing only the last line it prints — or, when it fails, its
+# last 20 — and answers with the command's own status. Piped to `tail`, a
+# command that fails answers with tail's status, and the target passes.
+define last_line
+out=$$($(1) 2>&1); status=$$?; \
+if [ $$status -eq 0 ]; then printf '%s\n' "$$out" | tail -1; else printf '%s\n' "$$out" | tail -20; fi; \
+exit $$status
+endef
+
 ## Start test services (Postgres, MySQL, MongoDB, Redis, MinIO, FTP, SFTP, httpbin)
 services-up:
-	@docker/services/up.sh 2>&1 | tail -1
+	@$(call last_line,docker/services/up.sh)
 
 ## Stop test services
 services-down:
-	@docker compose -f docker/services/docker-compose.yml --profile services down -v 2>&1 | tail -1
+	@$(call last_line,docker compose -f docker/services/docker-compose.yml --profile services down -v)
 
 ## Show test services status
 services-status:
@@ -277,9 +286,9 @@ server-e3-logs:
 ## Export all test IR (required before the east-py, east-c and east-web compliance tests)
 test-export:
 	@echo "Exporting test IR..."
-	@EAST_QUIET=1 $(MAKE) --no-print-directory -C $(CURDIR)/libs/east test-export 2>&1 | tail -1
-	@EAST_QUIET=1 $(MAKE) --no-print-directory -C $(CURDIR)/libs/east-node test-export 2>&1 | tail -1
-	@EAST_QUIET=1 $(MAKE) --no-print-directory -C $(CURDIR)/libs/east-py test-export 2>&1 | tail -1
+	@$(call last_line,EAST_QUIET=1 $(MAKE) --no-print-directory -C $(CURDIR)/libs/east test-export)
+	@$(call last_line,EAST_QUIET=1 $(MAKE) --no-print-directory -C $(CURDIR)/libs/east-node test-export)
+	@$(call last_line,EAST_QUIET=1 $(MAKE) --no-print-directory -C $(CURDIR)/libs/east-py test-export)
 
 # ── Full Test Run ────────────────────────────────────────────────────
 
