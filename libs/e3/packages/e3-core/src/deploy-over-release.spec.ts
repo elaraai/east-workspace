@@ -34,7 +34,7 @@ import { workspaceGetDataset } from './trees.js';
 import { openZip, packageImport } from './package-files.js';
 import { iterateZipEntries } from './zip.js';
 import { repositoryOpen } from './repository-record.js';
-import { workspaceGetPackage, workspaceGetState } from './workspaces.js';
+import { workspaceDeploymentReads, workspaceGetPackage, workspaceGetState } from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
 import { createTempDir, removeTempDir } from './test-helpers.js';
 import { LocalStorage } from './storage/local/index.js';
@@ -140,6 +140,7 @@ describe('a deploy over a workspace a released e3 deployed', () => {
     const bytes = await storage.objects.read(repo, pkg.records.get(released.record)!);
     assert.throws(() => decodeRecordObject(bytes), /the package was exported by an older e3 SDK/);
     assert.equal(decodeDeployedRecordObject(bytes).path, `records/${released.record}`);
+    await workspaceDeploymentReads(storage, repo, released.workspace); // so a deploy over it reads it
     // Its rows read, as the release's stored state, upgraded as this build
     // opened it; the record, through the package, only once a package this
     // build exported is deployed over it

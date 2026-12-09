@@ -255,6 +255,7 @@ export {
   readStateOrThrow,
   workspaceGetPackage,
   workspaceLockStatus,
+  workspaceDeploymentReads,
   workspaceDeploy,
   workspaceExport,
   type WorkspaceCopyOptions,

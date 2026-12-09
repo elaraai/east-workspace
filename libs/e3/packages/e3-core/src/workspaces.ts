@@ -591,6 +591,54 @@ export async function workspaceLockStatus(
 }
 
 /**
+ * Checks that a deploy over a workspace could read what the workspace has
+ * deployed: the package and its record objects, which a deploy reads to carry
+ * the workspace's records forward ({@link workspaceDeploy}). What a platform
+ * asks before it deploys, so that a workspace it cannot carry forward is found
+ * before the deploy is started.
+ *
+ * @remarks
+ * It is the deploy's own read of the deployment, asked for its verdict alone:
+ * it resolves where a deploy would read the deployment, and rejects with the
+ * error a deploy would give where it would not. A workspace that does not
+ * exist, or has nothing deployed, has no deployment to read, so it resolves.
+ * It says nothing of the package a deploy would deploy, nor of what the deploy
+ * would decide for each record; a deploy's `plan` says that.
+ *
+ * It reads only — the workspace's record, the package it names, that package's
+ * record objects and each record's ref — and writes nothing. It takes no lock:
+ * not the workspace's, which a deploy holds exclusively, nor the repository's
+ * running work, so it waits on nothing and holds up nothing. So its answer is
+ * the deployment as it was read: a deploy that lands meanwhile changes what
+ * the next deploy reads, and that deploy reads it again under its own lock.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param name - Workspace name
+ * @throws {InvalidNameError} When the name is no workspace's, as a deploy
+ *   refuses it
+ * @throws {Error} When the workspace's deployment does not read, so a deploy
+ *   over it could not carry its records forward: the deploy's own error,
+ *   naming the workspace and why
+ *
+ * @example
+ * ```ts
+ * import { workspaceDeploymentReads } from '@elaraai/e3-core';
+ *
+ * // Before a deploy is started: rejects as the deploy would
+ * await workspaceDeploymentReads(storage, repo, 'production');
+ * ```
+ */
+export async function workspaceDeploymentReads(
+  storage: StorageBackend,
+  repo: string,
+  name: string,
+): Promise<void> {
+  checkName('workspace', name);
+  await readPriorDeployment(storage, repo, name);
+}
+
+/**
  * How far a deploy has got with one of its `file` sources.
  */
 export interface DeploySourceProgress {
