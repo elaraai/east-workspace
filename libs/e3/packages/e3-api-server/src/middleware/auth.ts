@@ -8,6 +8,7 @@ import * as crypto from 'node:crypto';
 import type { MiddlewareHandler } from 'hono';
 import type { KeyPair } from '../auth/keys.js';
 import type { Identity } from '../identity.js';
+import { sendUnauthorized } from '../unauthorized.js';
 
 // What the middleware sets on a request's context: declared apart from auth,
 // which needs Node, so the routes that read it run anywhere.
@@ -134,17 +135,6 @@ function keyFor(keys: Map<string, crypto.KeyObject>, kid: string | undefined): c
 }
 
 /**
- * The answer to a request the middleware refuses: 401, naming nothing of why
- * beyond the `WWW-Authenticate` challenge (RFC 6750).
- *
- * @param challenge - The challenge: `Bearer` when the request carries no
- *   token, `Bearer error="invalid_token"` when its token is refused
- */
-function unauthorized(challenge: string): Response {
-  return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': challenge } });
-}
-
-/**
  * Create JWT authentication middleware.
  *
  * The middleware:
@@ -154,9 +144,9 @@ function unauthorized(challenge: string): Response {
  *    token (`token_type: 'refresh'`)
  * 4. Sets identity on Hono context (accessible via c.get('identity'))
  *
- * Every request it refuses is answered `401` with the body `Unauthorized` and
- * a `WWW-Authenticate` challenge: `Bearer` when it carries no token, `Bearer
- * error="invalid_token"` when its token is refused.
+ * Every request it refuses is answered by {@link sendUnauthorized}: `401` with
+ * the body `Unauthorized` and a `WWW-Authenticate` challenge, `Bearer` when it
+ * carries no token, `Bearer error="invalid_token"` when its token is refused.
  *
  * @param config - Authentication configuration
  * @returns Hono middleware handler
@@ -221,7 +211,7 @@ export async function createAuthMiddleware(config: AuthConfig): Promise<Middlewa
   return async (c, next) => {
     const authHeader = c.req.header('authorization');
     if (!authHeader?.startsWith('Bearer ')) {
-      return unauthorized('Bearer');
+      return sendUnauthorized('missing_token');
     }
 
     const token = authHeader.slice(7);
@@ -241,7 +231,7 @@ export async function createAuthMiddleware(config: AuthConfig): Promise<Middlewa
       };
     } catch {
       // Why a token is refused is not told to whoever sent it
-      return unauthorized('Bearer error="invalid_token"');
+      return sendUnauthorized('invalid_token');
     }
 
     // Set identity on context for handlers

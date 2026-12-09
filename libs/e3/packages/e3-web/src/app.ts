@@ -37,6 +37,7 @@ import {
   createWorkspaceRoutes,
   e3ErrorHandler,
   loadAccessByRoles,
+  sendUnauthorized,
   type Identity,
   type LoadAccess,
   type OneShotAccess,
@@ -52,10 +53,12 @@ import type { WebTransferBackend } from './transfer/WebTransferBackend.js';
  * The identity is what a server's auth sets on a request's context, and what
  * the routes that answer by who calls read: `oneShotAccessByRoles` grants by
  * its roles, and the record routes commit as it and gate compaction on its
- * roles. A request to a repository whose caller it gives none for is answered
- * 401, as e3-api-server's auth middleware answers a caller it cannot verify:
- * `Unauthorized: Missing Bearer token` with no bearer token, `Unauthorized:
- * Invalid token` with one, and `Unauthorized: <message>` when it throws.
+ * roles. A request to a repository whose caller it gives none for, or for
+ * which it throws, is answered as e3-api-server's auth middleware answers a
+ * caller it cannot verify (`sendUnauthorized`): `401` with the body
+ * `Unauthorized` and the challenge `Bearer` when the request carries no
+ * Bearer token, `Bearer error="invalid_token"` when it carries one, naming
+ * nothing of why.
  *
  * @param request - The request, as the page sent it: its `Authorization`
  *   header among its headers
@@ -151,12 +154,13 @@ export function createWebApp(seams: WebAppSeams): WebApp {
       let identity: Identity | null | undefined;
       try {
         identity = await identify(c.req.raw);
-      } catch (err) {
-        return new Response(`Unauthorized: ${err instanceof Error ? err.message : 'Invalid token'}`, { status: 401 });
+      } catch {
+        // Why it is refused is not told to whoever sent it
+        identity = null;
       }
       if (identity === null || identity === undefined) {
         const bearer = c.req.header('authorization')?.startsWith('Bearer ') === true;
-        return new Response(bearer ? 'Unauthorized: Invalid token' : 'Unauthorized: Missing Bearer token', { status: 401 });
+        return sendUnauthorized(bearer ? 'invalid_token' : 'missing_token');
       }
       c.set('identity', identity);
       await next();
