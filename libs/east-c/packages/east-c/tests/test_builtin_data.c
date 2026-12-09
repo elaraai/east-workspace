@@ -557,6 +557,39 @@ static void test_datetimes(void)
         east_value_release(vals[i]);
 }
 
+/* ------------------------------------------------------------------ */
+/* Patches                                                             */
+/* ------------------------------------------------------------------ */
+
+/* An Array patch's key + offset is taken as the reference takes it, as
+ * Numbers: a sum past an int64 is an index past the array, never one that
+ * wraps back into it. */
+static void test_patches(void)
+{
+    char *err = NULL;
+    EastType *arr_t = east_array_type(&east_integer_type);
+    EastType *tp[] = {arr_t};
+    EastValue *base = east_array_new(&east_integer_type);
+    EastValue *zero = east_integer(0);
+    east_array_push(base, zero);
+    east_array_push(base, zero);
+
+    const char *fn[] = {"key", "offset", "operation"};
+    EastValue *key = east_integer(INT64_MIN), *offset = east_integer(INT64_MIN);
+    EastValue *del = east_variant_new("delete", zero, NULL);
+    EastValue *entry = east_struct_new(fn, (EastValue *[]){key, offset, del}, 3, NULL);
+    EastValue *ops = east_array_new(NULL);
+    east_array_push(ops, entry);
+    EastValue *patch = east_variant_new("patch", ops, NULL);
+    EastValue *r = run_tp("ApplyPatch", tp, 1, (EastValue *[]){base, patch}, 2, &err);
+    CHECK(fails_with(r, err, "Cannot delete at index -18446744073709552000 - array length is 2"),
+          "applyPatch: a key + offset past an int64 deletes nothing");
+
+    EastValue *vals[] = {base, zero, key, offset, del, entry, ops, patch};
+    for (size_t i = 0; i < sizeof vals / sizeof *vals; i++)
+        east_value_release(vals[i]);
+}
+
 int main(void)
 {
     east_type_of_type_init();
@@ -569,6 +602,7 @@ int main(void)
     test_matrices();
     test_integers();
     test_datetimes();
+    test_patches();
 
     free(east_builtin_get_error());
     builtin_registry_free(g_reg);
