@@ -18,8 +18,7 @@
  * changes in the runtime — a wire format, a builtin — was invisible here until
  * a release had already shipped it.
  *
- * That inversion is not the contract the repo offers:
- * `libs/e3/design/e3-environment-granularity.md` records the stance as
+ * That inversion is not the contract the repo offers: its stance is
  * "none — lockstep upgrade", i.e. an old reader is NOT expected to decode a
  * new SDK's bytes. Cross-version behaviour is asserted deliberately and
  * narrowly in `released-runtime-compat.spec.ts`; it does not belong here as an

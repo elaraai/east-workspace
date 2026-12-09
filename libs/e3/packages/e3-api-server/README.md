@@ -649,8 +649,7 @@ does not declare, or an object left out that the repository does not hold,
 A collection is streamed as the splice of its segments. A client whose host
 buffers responses downloads the manifest, the header it names and its segments
 through the objects route and splices them itself, as e3-api-client's
-`datasetGet` does; see
-[`design/e3-data-architecture.md`](https://github.com/elaraai/east-workspace/blob/main/libs/e3/design/e3-data-architecture.md#dataset-download).
+`datasetGet` does.
 
 A batch's body is BEAST2 of its request type, which e3-types declares
 (`dataset-batch`), a run in each a `DatasetRunType`, `{ row, count }`; the
@@ -760,8 +759,6 @@ Values too large to `PUT` inline are staged in parts and committed. The init
 and the commit name the protocol version with `?protocol=3`, and the client's
 release with `&release=`, which decides nothing. A request of another version,
 or none, is refused, naming the server's release, the request's, and the fix.
-The full protocol is in
-[`design/e3-data-architecture.md`](https://github.com/elaraai/east-workspace/blob/main/libs/e3/design/e3-data-architecture.md#dataset-transfer).
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|

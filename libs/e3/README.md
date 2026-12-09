@@ -71,7 +71,6 @@ keep their states and histories.
 
 - [User guide](USAGE.md): the SDK, the CLI and setting up a project.
 - [How runs work](docs/HOW_RUNS_WORK.md): how a run stores and moves large collections, splits and schedules its work, and where records and functions fit.
-- [Design documents](design/): each part of e3 in depth.
 
 ## Claude Code plugin
 

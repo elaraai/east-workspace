@@ -10,5 +10,4 @@ declaring inputs, tasks, dataflows, and UI within an e3 package.
   full concept glossary.
 - [`../../SKILL.md`](../../SKILL.md) — authoring cheat-sheet. **Matches
   the `east:e3` plugin skill — DO NOT EDIT casually.**
-- [`../../design/e3-mvp.md`](../../design/e3-mvp.md) — design spec.
 - [`../../USAGE.md`](../../USAGE.md) — end-user guide.

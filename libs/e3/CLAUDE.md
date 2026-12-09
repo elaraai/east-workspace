@@ -16,7 +16,6 @@ The directory structure is:
  - packages/e3-web - e3 running in a browser (epic #1019): the page's `createWebE3`, the e3 worker's `serveE3` (e3-api-server's portable routes over e3-web's seams), a storage backend (`WebStorage`, `WebStateStore`) over IndexedDB, OPFS and Web Locks, a runner (`WebTaskRunner`) whose units run on a pool of Web Workers, a transfer backend (`WebTransferBackend`), and a Chromium test harness that runs every API suite against it
  - native/e3-job - The Windows job launcher (`e3-job.exe`) e3-core runs each runner through; `make install-job` installs it in a checkout (see its README)
  - test/integration - End-to-end CLI tests
- - design - Design documentation (see design/e3-data-architecture.md for how e3 stores data and runs work)
 
 ## Purpose
 
@@ -45,7 +44,7 @@ An e3 repository holds and manages datasets and East programs, and automatically
  - **task runner** - `TaskRunner` interface in e3-core abstracts task execution; `LocalTaskRunner` spawns local processes, e3-web's `WebTaskRunner` runs units on a pool of Web Workers, `MockTaskRunner` is used in tests
  - **orchestrator** - `DataflowOrchestrator` (e.g. `LocalOrchestrator`) drives a resumable dataflow execution using a pluggable `ExecutionStateStore` (`InMemoryStateStore`, `FileStateStore`)
  - **transfer backend** - `TransferBackend` abstracts large-object upload/download for remote repos (used by API client/server and package/dataset transfer endpoints)
- - **repo manager** - abstraction for repository lifecycle (list, create, delete, status); see design/repo-manager-abstraction.md
+ - **repo manager** - abstraction for repository lifecycle (list, create, delete, status)
 
 ## Commands
 
@@ -76,16 +75,8 @@ Instructions in STANDARDS.md must be followed at all times.
 
 See USAGE.md for how to use e3 as an end user.
 See SKILL.md for the authoring cheat-sheet (matches the `east:e3` skill).
-The interactive terminal UI over a repository is `e3-ui` (libs/east-ui/packages/e3-ui-cli, design in its docs/tui/); the e3 CLI stays non-interactive.
-See design/e3-data-architecture.md for how e3 stores data and runs work, as built: one stored form and one door, the runner protocol, the engine, scheduling on cores and memory, the repository's records, reactive execution with per-dataset refs and version vectors, locks, the API's data contracts, and record migrations.
-See design/e3-execution.md for running a task: execution records and history, stopped executions, split tasks and the budget.
-See design/e3-cli.md for the CLI's design notes.
-See design/e3-dataset-status.md for dataset/task status semantics.
-See design/e3-watch.md for the `e3 watch` file-watching workflow.
-See design/e3-rack-delegation.md for local rack delegation, and design/e3-rack-reconciliation.md for the current-cloud corrections to epic #863.
-See design/e3-ui.md for first-class UI tasks (Data bindings, `e3.ui()`).
-See design/e3-functions.md for named package functions (`e3.function`) and graph-free / one-shot execution.
-See design/repo-manager-abstraction.md and design/task-runner-implementation.md for the storage/execution abstractions.
+The interactive terminal UI over a repository is `e3-ui` (libs/east-ui/packages/e3-ui-cli); the e3 CLI stays non-interactive.
+Design documents are kept outside this repository.
 See ../../docs/conventions/E3_BACKEND_SEAMS.md for the seams every backend implements — the local one, e3-web and e3-cloud — and the portable entries the shared logic is reached through.
 
 You can find the East language implementation at ../east
