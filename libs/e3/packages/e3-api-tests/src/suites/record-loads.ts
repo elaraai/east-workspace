@@ -497,8 +497,10 @@ export function recordLoadTests(setup: TestSetup<TestContext>): void {
       }
       assert.equal(c1.state.type, 'cancelled', `expected running load j1 cancelled, got ${c1.state.type}`);
 
-      // 2. Abort workspaceRecordLoad via AbortSignal during the initial 20s start window ->
-      //    rejects promptly AND sends cancel using pre-minted UUIDv7 id!
+      // 2. Abort workspaceRecordLoad via AbortSignal during the initial start window ->
+      //    rejects promptly AND cancels using the pre-minted UUIDv7 id (even when the
+      //    abort fires while the unabortable start POST is still in flight over WAN
+      //    or on a loaded CI runner).
       const abortId = uuidv7Like(Date.now() + 10);
       const ac = new AbortController();
       const abortTimer = setTimeout(() => ac.abort(new Error('client-abort-test')), 200);
@@ -515,11 +517,23 @@ export function recordLoadTests(setup: TestSetup<TestContext>): void {
         clearTimeout(abortTimer);
       }
 
-      let afterAbort = await workspaceRecordLoadStatus(ctx.config.baseUrl, ctx.repoName, WS, 'orders', abortId, opts, { waitMs: 5_000 });
+      // If the abort raced ahead of the unabortable start POST creating the job,
+      // tolerate transient `execution_not_found` until it lands and settles cancelled.
       const abortDeadline = Date.now() + 15_000;
-      while ((afterAbort.state.type === 'queued' || afterAbort.state.type === 'running') && Date.now() < abortDeadline) {
-        afterAbort = await workspaceRecordLoadStatus(ctx.config.baseUrl, ctx.repoName, WS, 'orders', abortId, opts, { waitMs: 2_000 });
+      let afterAbort: Awaited<ReturnType<typeof workspaceRecordLoadStatus>> | null = null;
+      while (Date.now() < abortDeadline) {
+        try {
+          afterAbort = await workspaceRecordLoadStatus(ctx.config.baseUrl, ctx.repoName, WS, 'orders', abortId, opts, { waitMs: 2_000 });
+          if (afterAbort.state.type !== 'queued' && afterAbort.state.type !== 'running') break;
+        } catch (err) {
+          if (err instanceof ApiError && err.code === 'execution_not_found') {
+            await new Promise((r) => setTimeout(r, 100));
+            continue;
+          }
+          throw err;
+        }
       }
+      assert.ok(afterAbort !== null, `expected aborted load ${abortId} to appear and settle cancelled`);
       assert.equal(afterAbort.state.type, 'cancelled', `aborted load should settle cancelled, got ${afterAbort.state.type}`);
     });
   });

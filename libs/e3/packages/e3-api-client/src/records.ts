@@ -53,6 +53,7 @@ import {
   TransferUploadRequestType,
 } from './types.js';
 import {
+  ApiError,
   AuthError,
   decodeResponse,
   fetchWithAuth,
@@ -251,9 +252,24 @@ async function putObjectParts(
 
 const LOAD_POLL_MIN_MS = 250;
 const LOAD_POLL_MAX_MS = 2_000;
+const LOAD_CANCEL_RETRY_DELAYS_MS = [100, 200, 400, 800, 1_500, 2_000] as const;
 
 function waitParam(ms: number | undefined): string | undefined {
   return ms === undefined ? undefined : String(Math.max(0, Math.trunc(ms)));
+}
+
+function sleepUntilSettled(ms: number, done: Promise<void>): Promise<void> {
+  return new Promise((resolve) => {
+    let finished = false;
+    const finish = (): void => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    void done.then(finish, finish);
+  });
 }
 
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
@@ -473,7 +489,19 @@ export async function workspaceRecordLoadList(
 /**
  * Enqueue a manual composite-record load and wait (long-polling) until it
  * reaches a terminal state. If `options.signal` aborts while running, sends a
- * best-effort cancel before rethrowing the abort error.
+ * best-effort cancel before rethrowing the abort error (and keeps retrying on
+ * `execution_not_found` while the mutating start request is still in flight so
+ * an early abort cannot leave an uncancelled load behind).
+ *
+ * @param url - Base URL of the e3 API server
+ * @param repo - Repository name
+ * @param ws - Workspace name
+ * @param record - Composite record name
+ * @param sourceName - Manual external source name
+ * @param req - Load request (delivery hash, actor, force, verbose)
+ * @param options - Request options including auth token and optional `signal`
+ * @param loadOptions - Optional pre-minted UUIDv7 `id` and `pollWaitMs`
+ * @returns The load's terminal answer
  */
 export async function workspaceRecordLoad(
   url: string,
@@ -492,22 +520,64 @@ export async function workspaceRecordLoad(
   const id = loadOptions.id ?? uuidv7();
   const pollWaitMs = loadOptions.pollWaitMs ?? LOAD_POLL_WAIT_MS;
   const unabortable: RequestOptions = { ...options, signal: undefined };
-  const cancelQuietly = (targetId: string): Promise<void> =>
-    workspaceRecordLoadCancel(url, repo, ws, record, targetId, unabortable).then(() => undefined, () => undefined);
+  const cancelOnce = async (targetId: string): Promise<'accepted' | 'not_found' | 'failed'> => {
+    try {
+      await workspaceRecordLoadCancel(url, repo, ws, record, targetId, unabortable);
+      return 'accepted';
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'execution_not_found') {
+        return 'not_found';
+      }
+      return 'failed';
+    }
+  };
 
-  const starting = workspaceRecordLoadStart(url, repo, ws, record, sourceName, req, options, {
+  // Keep the mutating start POST unabortable (matching keptCall): once sent, the
+  // server may still enqueue the load after a local fetch abort, so letting
+  // `starting` settle lets us observe the real job and guarantee cancellation.
+  const starting = workspaceRecordLoadStart(url, repo, ws, record, sourceName, req, unabortable, {
     waitMs: pollWaitMs,
     id,
   });
+  let startSettled = false;
+  const startDone = starting.then(
+    () => { startSettled = true; },
+    () => { startSettled = true; },
+  );
+
   let answer: RecordLoadAnswer;
   try {
     answer = await untilAborted(starting, signal);
   } catch (err) {
     if (signal?.aborted) {
-      await cancelQuietly(id);
+      let cancelAccepted = false;
+      const first = await cancelOnce(id);
+      if (first === 'accepted') {
+        cancelAccepted = true;
+      } else if (first === 'not_found' && !startSettled) {
+        // The abort raced ahead of the in-flight start POST creating the job on
+        // the server. Retry briefly in the background while `starting` is still
+        // unsettled so the load is cancelled promptly instead of waiting out the
+        // start wait window (during which a short load could commit).
+        void (async () => {
+          for (const delay of LOAD_CANCEL_RETRY_DELAYS_MS) {
+            await sleepUntilSettled(delay, startDone);
+            if (startSettled) return;
+            const retry = await cancelOnce(id);
+            if (retry === 'accepted') {
+              cancelAccepted = true;
+              return;
+            }
+            if (retry !== 'not_found') return;
+          }
+        })();
+      }
       void starting.then((started) => {
-        if (started.state.type === 'queued' || started.state.type === 'running') {
-          return cancelQuietly(started.id);
+        if (
+          (started.state.type === 'queued' || started.state.type === 'running')
+          && (!cancelAccepted || started.id !== id)
+        ) {
+          return cancelOnce(started.id).then(() => undefined);
         }
         return undefined;
       }, () => undefined);
@@ -532,7 +602,7 @@ export async function workspaceRecordLoad(
       }
     } catch (err) {
       if (signal?.aborted) {
-        await cancelQuietly(answer.id);
+        await cancelOnce(answer.id);
       }
       throw err;
     }
