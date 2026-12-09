@@ -1,7 +1,9 @@
 /*
  * Blob builtin functions.
  */
+#include "east/arena.h"
 #include "east/builtins.h"
+#include "east/checked.h"
 #include "east/serialization.h"
 #include "east/values.h"
 #include <stdio.h>
@@ -105,9 +107,25 @@ static EastValue *blob_decode_utf16(EastValue **args, size_t n)
         }
     }
 
+    /* TypeScript decodes with a fatal TextDecoder: a surrogate that is not
+     * half of a pair, or a byte left over after the last code unit, is not
+     * UTF-16, and the blob is refused rather than given a String that is not
+     * UTF-8. */
+    if ((len - start) % 2 != 0) {
+        east_builtin_error("Blob is not valid UTF-16");
+        return NULL;
+    }
     size_t chars = (len - start) / 2;
-    char *buf = malloc(chars * 4 + 1); /* worst case UTF-8 */
-    if (!buf) return east_string("");
+    size_t cap;
+    if (!east_size_mul(chars, 4, &cap) || !east_size_add(cap, 1, &cap)) { /* worst case UTF-8 */
+        east_builtin_error("Invalid string length");
+        return NULL;
+    }
+    char *buf = east_alloc(cap);
+    if (!buf) {
+        east_builtin_error("out of memory");
+        return NULL;
+    }
     size_t out = 0;
     for (size_t i = start; i + 1 < len; i += 2) {
         uint16_t cp;
@@ -118,23 +136,28 @@ static EastValue *blob_decode_utf16(EastValue **args, size_t n)
         }
 
         /* Handle surrogate pairs */
-        if (cp >= 0xD800 && cp <= 0xDBFF && i + 3 < len) {
-            uint16_t lo;
-            if (big_endian) {
-                lo = (uint16_t)((data[i + 2] << 8) | data[i + 3]);
-            } else {
-                lo = (uint16_t)(data[i + 2] | (data[i + 3] << 8));
+        if (cp >= 0xD800 && cp <= 0xDFFF) {
+            uint16_t lo = 0;
+            if (cp <= 0xDBFF && i + 3 < len) {
+                if (big_endian) {
+                    lo = (uint16_t)((data[i + 2] << 8) | data[i + 3]);
+                } else {
+                    lo = (uint16_t)(data[i + 2] | (data[i + 3] << 8));
+                }
             }
-            if (lo >= 0xDC00 && lo <= 0xDFFF) {
-                uint32_t full = 0x10000 + ((uint32_t)(cp - 0xD800) << 10) + (lo - 0xDC00);
-                i += 2; /* skip the low surrogate */
-                /* Encode as 4-byte UTF-8 */
-                buf[out++] = (char)(0xF0 | (full >> 18));
-                buf[out++] = (char)(0x80 | ((full >> 12) & 0x3F));
-                buf[out++] = (char)(0x80 | ((full >> 6) & 0x3F));
-                buf[out++] = (char)(0x80 | (full & 0x3F));
-                continue;
+            if (lo < 0xDC00 || lo > 0xDFFF) {
+                east_free(buf);
+                east_builtin_error("Blob is not valid UTF-16");
+                return NULL;
             }
+            uint32_t full = 0x10000 + ((uint32_t)(cp - 0xD800) << 10) + (lo - 0xDC00);
+            i += 2; /* skip the low surrogate */
+            /* Encode as 4-byte UTF-8 */
+            buf[out++] = (char)(0xF0 | (full >> 18));
+            buf[out++] = (char)(0x80 | ((full >> 12) & 0x3F));
+            buf[out++] = (char)(0x80 | ((full >> 6) & 0x3F));
+            buf[out++] = (char)(0x80 | (full & 0x3F));
+            continue;
         }
 
         if (cp < 0x80) {
@@ -150,7 +173,8 @@ static EastValue *blob_decode_utf16(EastValue **args, size_t n)
     }
     buf[out] = '\0';
     EastValue *result = east_string_len(buf, out);
-    free(buf);
+    east_free(buf);
+    if (!result) east_builtin_error("out of memory");
     return result;
 }
 
@@ -171,9 +195,16 @@ static EastValue *string_encode_utf16(EastValue **args, size_t n)
     size_t len = args[0]->data.string.len;
 
     /* Worst case: BOM (2 bytes) + each UTF-8 char becomes surrogate pair (4 bytes) */
-    size_t max_out = 2 + len * 4;
-    uint8_t *buf = malloc(max_out);
-    if (!buf) return east_blob(NULL, 0);
+    size_t max_out;
+    if (!east_size_mul(len, 4, &max_out) || !east_size_add(max_out, 2, &max_out)) {
+        east_builtin_error("out of memory");
+        return NULL;
+    }
+    uint8_t *buf = east_alloc(max_out);
+    if (!buf) {
+        east_builtin_error("out of memory");
+        return NULL;
+    }
 
     /* Write BOM (UTF-16LE: 0xFF 0xFE) */
     buf[0] = 0xFF;
@@ -223,7 +254,8 @@ static EastValue *string_encode_utf16(EastValue **args, size_t n)
     }
 
     EastValue *result = east_blob(buf, out);
-    free(buf);
+    east_free(buf);
+    if (!result) east_builtin_error("out of memory");
     return result;
 }
 
