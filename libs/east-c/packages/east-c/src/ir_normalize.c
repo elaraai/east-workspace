@@ -453,6 +453,12 @@ static EastValue *norm_entry_array(Norm *n, Fn *fn, EastValue *arr, const char *
         EastValue **vals = calloc(nf, sizeof(EastValue *));
         for (size_t k = 0; k < n_order; k++) {
             size_t idx = field_idx(e, order[k]);
+            /* An entry without the field is no IR's: the value fails to
+             * normalize, and nothing is written outside `vals`. */
+            if (idx == SIZE_MAX) {
+                n->failed = 1;
+                continue;
+            }
             vals[idx] = norm_node(n, fn, e->data.struct_.field_values[idx]);
         }
         for (size_t j = 0; j < nf; j++)
@@ -611,8 +617,15 @@ static EastValue *norm_node(Norm *n, Fn *fn, EastValue *node)
             size_t nf = c->data.struct_.num_fields;
             EastValue **vals = calloc(nf, sizeof(EastValue *));
             size_t mark = fn->n_binds;
-            vals[field_idx(c, "variable")] = bind_variable(n, fn, fld(c, "variable"));
-            vals[field_idx(c, "body")] = norm_node(n, fn, fld(c, "body"));
+            size_t variable = field_idx(c, "variable");
+            size_t body = field_idx(c, "body");
+            /* A case without either field is no IR's, as in norm_entry_array. */
+            if (variable == SIZE_MAX || body == SIZE_MAX) {
+                n->failed = 1;
+            } else {
+                vals[variable] = bind_variable(n, fn, fld(c, "variable"));
+                vals[body] = norm_node(n, fn, fld(c, "body"));
+            }
             fn_restore_binds(fn, mark);
             for (size_t j = 0; j < nf; j++)
                 if (!vals[j]) vals[j] = retained(c->data.struct_.field_values[j]);
