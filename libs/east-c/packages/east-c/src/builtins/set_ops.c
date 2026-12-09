@@ -596,24 +596,23 @@ static EastValue *set_to_dict_impl(EastValue **args, size_t n)
     return result;
 }
 
-static EastValue *set_flatten_to_array_impl(EastValue **args, size_t n)
+/* SetFlattenToArray, ToSet and ToDict: what the callback returns for each
+ * element added to a new collection of `kind` by east_flatten_into — a
+ * Dict's merged through `merge_fn`. */
+static EastValue *set_flatten(EastValue *s, EastValue *fn, EastValueKind kind, EastValue *merge_fn)
 {
-    (void)n;
-    EastValue *s = args[0];
-    EastValue *fn = args[1];
     if (!set_walk_begin(s)) return NULL;
-    EastValue *result = east_array_new(&east_null_type);
+    EastValue *result = east_flatten_result(kind);
+    if (!result) {
+        set_walk_end(s);
+        return NULL;
+    }
     for (size_t i = 0; i < s->data.set.len; i++) {
         EastValue *call_args[] = {east_set_at(s, i)};
         EastValue *mapped = call_fn(fn, call_args, 1);
-        /* An array the callback returned that is read lazily is read whole. */
-        EastValue *arr = mapped ? east_paged_hydrated(mapped) : NULL;
-        if (arr && arr->kind == EAST_VAL_ARRAY) {
-            for (size_t j = 0; j < east_array_len(arr); j++)
-                east_array_push(result, east_array_get(arr, j));
-        }
+        bool ok = mapped && east_flatten_into(result, mapped, merge_fn, call_fn);
         east_value_release(mapped);
-        if (!arr) {
+        if (!ok) {
             east_value_release(result);
             set_walk_end(s);
             return NULL;
@@ -621,60 +620,24 @@ static EastValue *set_flatten_to_array_impl(EastValue **args, size_t n)
     }
     set_walk_end(s);
     return result;
+}
+
+static EastValue *set_flatten_to_array_impl(EastValue **args, size_t n)
+{
+    (void)n;
+    return set_flatten(args[0], args[1], EAST_VAL_ARRAY, NULL);
 }
 
 static EastValue *set_flatten_to_set_impl(EastValue **args, size_t n)
 {
     (void)n;
-    EastValue *s = args[0];
-    EastValue *fn = args[1];
-    if (!set_walk_begin(s)) return NULL;
-    EastValue *result = east_set_new(&east_null_type);
-    for (size_t i = 0; i < s->data.set.len; i++) {
-        EastValue *call_args[] = {east_set_at(s, i)};
-        EastValue *mapped = call_fn(fn, call_args, 1);
-        /* A set the callback returned that is read lazily is read whole; no
-         * callback runs while its elements are inserted. */
-        EastValue *sub = mapped ? east_paged_hydrated(mapped) : NULL;
-        bool ok = sub != NULL;
-        if (ok && sub->kind == EAST_VAL_SET) {
-            ok = set_ready(sub);
-            for (size_t j = 0; ok && j < sub->data.set.len; j++)
-                east_set_insert(result, east_set_at(sub, j));
-        }
-        east_value_release(mapped);
-        if (!ok) {
-            east_value_release(result);
-            set_walk_end(s);
-            return NULL;
-        }
-    }
-    set_walk_end(s);
-    return result;
+    return set_flatten(args[0], args[1], EAST_VAL_SET, NULL);
 }
 
 static EastValue *set_flatten_to_dict_impl(EastValue **args, size_t n)
 {
     (void)n;
-    EastValue *s = args[0];
-    EastValue *fn = args[1];
-    EastValue *merge_fn = args[2];
-    if (!set_walk_begin(s)) return NULL;
-    EastValue *result = east_dict_new(&east_null_type, &east_null_type);
-    for (size_t i = 0; i < s->data.set.len; i++) {
-        EastValue *call_args[] = {east_set_at(s, i)};
-        EastValue *mapped = call_fn(fn, call_args, 1);
-        EastValue *dict = mapped ? east_paged_hydrated(mapped) : NULL;
-        bool ok = dict != NULL && east_dict_merge_into(result, dict, merge_fn, NULL, call_fn);
-        east_value_release(mapped);
-        if (!ok) {
-            east_value_release(result);
-            set_walk_end(s);
-            return NULL;
-        }
-    }
-    set_walk_end(s);
-    return result;
+    return set_flatten(args[0], args[1], EAST_VAL_DICT, args[2]);
 }
 
 static EastValue *set_group_fold_impl(EastValue **args, size_t n)

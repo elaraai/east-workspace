@@ -78,6 +78,22 @@ typedef EastValue *(*EastBuiltinCallFn)(EastValue *fn, EastValue **args, size_t 
 bool east_dict_merge_into(EastValue *into, EastValue *from, EastValue *merge_fn, EastValue *init_fn,
                           EastBuiltinCallFn call);
 
+/* The empty collection of `kind` — an Array, a Set or a Dict — a `flattenTo`
+ * builtin builds its result in (owned), or NULL with "out of memory" posted. */
+EastValue *east_flatten_result(EastValueKind kind);
+
+/* Adds to `into`, the collection a `flattenTo` builtin builds, what its
+ * callback returned for one element, `mapped` (borrowed): read whole when it
+ * is read lazily, then an Array's elements appended to an Array, a Set's
+ * inserted into a Set, a Dict's entries merged into a Dict through `merge_fn`
+ * (east_dict_merge_into, its calls made through `call`). A collection of
+ * another kind adds nothing to an Array or a Set. No callback runs while an
+ * Array's or a Set's elements are added. False, with a builtin error posted,
+ * when `mapped` cannot be read whole, a Set's elements cannot be read in
+ * order, or a merge fails. */
+bool east_flatten_into(EastValue *into, EastValue *mapped, EastValue *merge_fn,
+                       EastBuiltinCallFn call);
+
 /* Option<inner> — `none` of Null, `some` of `inner` — the type an
  * Option-returning builtin's factory stamps its result with. Interned, so it
  * lives as long as the type registry. NULL when the registry cannot take it:

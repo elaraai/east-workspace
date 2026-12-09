@@ -856,13 +856,17 @@ static EastValue *dict_to_dict_impl(EastValue **args, size_t n)
     return result;
 }
 
-static EastValue *dict_flatten_to_array_impl(EastValue **args, size_t n)
+/* DictFlattenToArray, ToSet and ToDict: what the callback returns for each
+ * entry, (value, key), added to a new collection of `kind` by
+ * east_flatten_into — a Dict's merged through `merge_fn`. */
+static EastValue *dict_flatten(EastValue *d, EastValue *fn, EastValueKind kind, EastValue *merge_fn)
 {
-    (void)n;
-    EastValue *d = args[0];
-    EastValue *fn = args[1];
     if (!dict_walk_begin(d)) return NULL;
-    EastValue *result = east_array_new(&east_null_type);
+    EastValue *result = east_flatten_result(kind);
+    if (!result) {
+        dict_walk_end(d);
+        return NULL;
+    }
     for (size_t i = 0; i < d->data.dict.len; i++) {
         EastValue *k, *v;
         EastValue *mapped = NULL;
@@ -870,14 +874,9 @@ static EastValue *dict_flatten_to_array_impl(EastValue **args, size_t n)
             EastValue *call_args[] = {v, k};
             mapped = call_fn(fn, call_args, 2);
         }
-        /* An array the callback returned that is read lazily is read whole. */
-        EastValue *arr = mapped ? east_paged_hydrated(mapped) : NULL;
-        if (arr && arr->kind == EAST_VAL_ARRAY) {
-            for (size_t j = 0; j < east_array_len(arr); j++)
-                east_array_push(result, east_array_get(arr, j));
-        }
+        bool ok = mapped && east_flatten_into(result, mapped, merge_fn, call_fn);
         east_value_release(mapped);
-        if (!arr) {
+        if (!ok) {
             east_value_release(result);
             dict_walk_end(d);
             return NULL;
@@ -885,69 +884,24 @@ static EastValue *dict_flatten_to_array_impl(EastValue **args, size_t n)
     }
     dict_walk_end(d);
     return result;
+}
+
+static EastValue *dict_flatten_to_array_impl(EastValue **args, size_t n)
+{
+    (void)n;
+    return dict_flatten(args[0], args[1], EAST_VAL_ARRAY, NULL);
 }
 
 static EastValue *dict_flatten_to_set_impl(EastValue **args, size_t n)
 {
     (void)n;
-    EastValue *d = args[0];
-    EastValue *fn = args[1];
-    if (!dict_walk_begin(d)) return NULL;
-    EastValue *result = east_set_new(&east_null_type);
-    for (size_t i = 0; i < d->data.dict.len; i++) {
-        EastValue *k, *v;
-        EastValue *mapped = NULL;
-        if (dict_entry_at(d, i, &k, &v)) {
-            EastValue *call_args[] = {v, k};
-            mapped = call_fn(fn, call_args, 2);
-        }
-        /* A set the callback returned that is read lazily is read whole; no
-         * callback runs while its elements are inserted. */
-        EastValue *sub = mapped ? east_paged_hydrated(mapped) : NULL;
-        bool ok = sub != NULL;
-        if (ok && sub->kind == EAST_VAL_SET) {
-            ok = east_set_sync(sub);
-            if (!ok) east_builtin_error("out of memory");
-            for (size_t j = 0; ok && j < sub->data.set.len; j++)
-                east_set_insert(result, east_set_at(sub, j));
-        }
-        east_value_release(mapped);
-        if (!ok) {
-            east_value_release(result);
-            dict_walk_end(d);
-            return NULL;
-        }
-    }
-    dict_walk_end(d);
-    return result;
+    return dict_flatten(args[0], args[1], EAST_VAL_SET, NULL);
 }
 
 static EastValue *dict_flatten_to_dict_impl(EastValue **args, size_t n)
 {
     (void)n;
-    EastValue *d = args[0];
-    EastValue *fn = args[1];
-    EastValue *merge_fn = args[2];
-    if (!dict_walk_begin(d)) return NULL;
-    EastValue *result = east_dict_new(&east_null_type, &east_null_type);
-    for (size_t i = 0; i < d->data.dict.len; i++) {
-        EastValue *k, *v;
-        EastValue *mapped = NULL;
-        if (dict_entry_at(d, i, &k, &v)) {
-            EastValue *call_args[] = {v, k};
-            mapped = call_fn(fn, call_args, 2);
-        }
-        EastValue *sub = mapped ? east_paged_hydrated(mapped) : NULL;
-        bool ok = sub != NULL && east_dict_merge_into(result, sub, merge_fn, NULL, call_fn);
-        east_value_release(mapped);
-        if (!ok) {
-            east_value_release(result);
-            dict_walk_end(d);
-            return NULL;
-        }
-    }
-    dict_walk_end(d);
-    return result;
+    return dict_flatten(args[0], args[1], EAST_VAL_DICT, args[2]);
 }
 
 static EastValue *dict_group_fold_impl(EastValue **args, size_t n)

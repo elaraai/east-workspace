@@ -313,6 +313,42 @@ bool east_dict_merge_into(EastValue *into, EastValue *from, EastValue *merge_fn,
     return true;
 }
 
+EastValue *east_flatten_result(EastValueKind kind)
+{
+    EastValue *result = kind == EAST_VAL_ARRAY ? east_array_new(&east_null_type)
+                        : kind == EAST_VAL_SET ? east_set_new(&east_null_type)
+                                               : east_dict_new(&east_null_type, &east_null_type);
+    if (!result) east_builtin_error("out of memory");
+    return result;
+}
+
+bool east_flatten_into(EastValue *into, EastValue *mapped, EastValue *merge_fn,
+                       EastBuiltinCallFn call)
+{
+    EastValue *from = east_paged_hydrated(mapped);
+    if (!from) return false;
+    switch (into->kind) {
+    case EAST_VAL_ARRAY:
+        if (from->kind == EAST_VAL_ARRAY) {
+            for (size_t j = 0; j < east_array_len(from); j++)
+                east_array_push(into, east_array_get(from, j));
+        }
+        return true;
+    case EAST_VAL_SET:
+        if (from->kind != EAST_VAL_SET) return true;
+        /* Read by position: its elements collected in order once. */
+        if (!east_set_sync(from)) {
+            east_builtin_error("out of memory");
+            return false;
+        }
+        for (size_t j = 0; j < from->data.set.len; j++)
+            east_set_insert(into, east_set_at(from, j));
+        return true;
+    default:
+        return east_dict_merge_into(into, from, merge_fn, NULL, call);
+    }
+}
+
 /* What borrowing walks run on this thread, and the values replaced in a
  * locked collection while they do (east_builtin_keep_replaced): one reference
  * each, let go when the last walk ends. */
