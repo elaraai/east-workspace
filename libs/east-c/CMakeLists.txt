@@ -169,3 +169,11 @@ if(EAST_C_DATASCIENCE)
     add_subdirectory(packages/east-c-datascience)
 endif()
 add_subdirectory(packages/east-c-cli)
+
+# The vendored libraries declared above, linked into every east-c binary,
+# hardened as east-c is (east_c_harden, packages/east-c/CMakeLists.txt).
+foreach(_vendored btreec pcre2-8-static pcre2-posix-static)
+    if(TARGET ${_vendored})
+        east_c_harden(${_vendored})
+    endif()
+endforeach()

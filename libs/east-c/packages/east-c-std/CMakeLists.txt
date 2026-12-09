@@ -115,3 +115,7 @@ if(NOT WIN32 AND CURL_FOUND)
     add_test(NAME std_fetch COMMAND test_fetch)
     set_tests_properties(std_fetch PROPERTIES TIMEOUT 120)
 endif()
+
+# Hardened as east-c is (east_c_harden, packages/east-c/CMakeLists.txt).
+get_property(_east_c_std_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+east_c_harden(${_east_c_std_targets})
