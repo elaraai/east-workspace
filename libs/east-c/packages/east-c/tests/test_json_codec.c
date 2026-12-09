@@ -17,6 +17,9 @@
  *     variant's value before or after its type.
  *   - A string's \u escapes are four hex digits, and its raw bytes are read as
  *     TypeScript's TextDecoder reads them.
+ *   - The encoder writes a value as the kind its type says, a variant under
+ *     its case's name in that type, a container held twice — or by itself —
+ *     as TypeScript's {"$ref"}, and nothing deeper than the decoders read.
  *
  * Run under ASan/LSan for the writes, frees and leaks it bounds.
  */
@@ -593,6 +596,326 @@ static void test_raw_bytes(void)
     expect_string("\"\xE2\x82\\n\"", "\xEF\xBF\xBD\n", 4);
 }
 
+/* ------------------------------------------------------------------ */
+/*  The encoder                                                        */
+/* ------------------------------------------------------------------ */
+
+/* Encodes `value` as `type`, expecting exactly `want` (NULL: a refusal). */
+static void expect_encoded(EastValue *value, EastType *type, const char *want, const char *what)
+{
+    char *json = east_json_encode(value, type);
+    if (want)
+        CHECK(json && strcmp(json, want) == 0, "%s\n  got  %s\n  want %s", what,
+              json ? json : "(refused)", want);
+    else
+        CHECK(json == NULL, "%s is refused (got %s)", what, json ? json : "");
+    free(json);
+}
+
+static EastValue *int_array(const int64_t *items, size_t n)
+{
+    EastValue *arr = east_array_new(&east_integer_type);
+    for (size_t i = 0; arr && i < n; i++) {
+        EastValue *v = east_integer(items[i]);
+        east_array_push(arr, v);
+        east_value_release(v);
+    }
+    return arr;
+}
+
+static void test_encoder_kinds(void)
+{
+    /* A value built as a narrower variant: its index counts that type's
+     * cases, so under the wider type it once named another case, an Array,
+     * and an Integer was read as one. */
+    const char *narrow_cases[] = {"b"};
+    EastType *narrow_types[] = {&east_integer_type};
+    EastType *narrow = east_variant_type(narrow_cases, narrow_types, 1);
+    const char *wide_cases[] = {"a", "b"};
+    EastType *wide_types[] = {east_array_type(&east_integer_type), &east_integer_type};
+    EastType *wide = east_variant_type(wide_cases, wide_types, 2);
+    EastValue *five = east_integer(5);
+    EastValue *b = east_variant_new("b", five, narrow);
+    CHECK(b && b->data.variant.case_idx == 0, "b is case 0 of the narrow type");
+    expect_encoded(b, wide, "{\"type\":\"b\",\"value\":\"5\"}", "a narrower variant");
+    expect_encoded(b, narrow, "{\"type\":\"b\",\"value\":\"5\"}", "the same in its own type");
+    const char *other_cases[] = {"c"};
+    EastType *other = east_variant_type(other_cases, narrow_types, 1);
+    EastValue *c = east_variant_new("c", five, other);
+    expect_encoded(c, wide, NULL, "a variant whose case the type lacks");
+    release_if(b);
+    release_if(c);
+
+    /* Each container read as the kind its type says, or refused. */
+    expect_encoded(five, east_array_type(&east_integer_type), NULL, "an Integer as an Array");
+    expect_encoded(five, east_dict_type(&east_string_type, &east_integer_type), NULL,
+                   "an Integer as a Dict");
+    const char *f_name[] = {"f"};
+    EastType *f_type[] = {&east_integer_type};
+    expect_encoded(five, east_struct_type(f_name, f_type, 1), NULL, "an Integer as a Struct");
+    expect_encoded(five, wide, NULL, "an Integer as a Variant");
+    EastValue *bools = east_vector_new(&east_boolean_type, 3);
+    expect_encoded(bools, east_vector_type(&east_float_type), NULL,
+                   "a Boolean vector as a Float one");
+    expect_encoded(bools, east_vector_type(&east_boolean_type), "[false,false,false]",
+                   "a Boolean vector as itself");
+    release_if(bools);
+    east_value_release(five);
+
+    /* Floats as TypeScript writes them: the range tested before the
+     * conversion, and -0.0 in a vector as anywhere else. */
+    const double floats[] = {1e300, 9007199254740992.0, -9007199254740994.0, 0.5, -0.0, 3.0};
+    EastValue *fv = east_vector_new(&east_float_type, 6);
+    if (fv) memcpy(fv->data.vector.data, floats, sizeof floats);
+    expect_encoded(fv, east_vector_type(&east_float_type),
+                   "[1e+300,9007199254740992,-9007199254740994,0.5,\"-0.0\",3]", "floats");
+    release_if(fv);
+
+    /* A string's escapes, between runs that need none. */
+    EastValue *text = east_string_len("a\"b\\c\n\x01\xC3\xA9z", 10);
+    expect_encoded(text, &east_string_type, "\"a\\\"b\\\\c\\n\\u0001\xC3\xA9z\"", "escapes");
+    release_if(text);
+
+    /* A paged collection is written as the collection it pages. */
+    EastType *set_type = east_set_type(&east_integer_type);
+    EastValue *set = east_set_new(&east_integer_type);
+    for (int i = 0; i < 300; i++) { /* past the small store: a tree, read in order once */
+        EastValue *k = east_integer(299 - i);
+        east_set_insert(set, k);
+        east_value_release(k);
+    }
+    char *eager = east_json_encode(set, set_type);
+    ByteBuffer *blob = east_beast2_encode_paged(set, set_type, EAST_BEAST2_CODEC_NONE);
+    EastValue *paged = NULL;
+    if (blob) {
+        uint8_t *data = malloc(blob->len);
+        if (data) {
+            memcpy(data, blob->data, blob->len);
+            paged = east_beast2_open_paged(data, blob->len, set_type);
+            if (!paged) free(data);
+        }
+        byte_buffer_free(blob);
+    }
+    CHECK(paged && paged->kind == EAST_VAL_PAGED, "the set opens paged");
+    char *lazily = paged ? east_json_encode(paged, set_type) : NULL;
+    CHECK(eager && lazily && strcmp(eager, lazily) == 0, "a paged set is written as the set");
+    CHECK(eager && strncmp(eager, "[\"0\",\"1\",\"2\",", 12) == 0, "in order (%.20s)",
+          eager ? eager : "");
+    free(eager);
+    free(lazily);
+    release_if(paged);
+    release_if(set);
+}
+
+static void test_encoder_references(void)
+{
+    /* TypeScript's own expectations (json.spec.ts): an array shared three
+     * ways is written once, then referred to from each other place. */
+    EastType *strings = east_array_type(&east_string_type);
+    EastType *node = east_recursive_type_new();
+    const char *names[] = {"value", "children", "metadata"};
+    EastType *types[] = {&east_integer_type, east_array_type(node), strings};
+    EastType *node_struct = east_struct_type(names, types, 3);
+    east_recursive_type_set(node, node_struct);
+
+    EastValue *shared = east_array_new(&east_string_type);
+    EastValue *tag1 = east_string("tag1");
+    EastValue *tag2 = east_string("tag2");
+    east_array_push(shared, tag1);
+    east_array_push(shared, tag2);
+    EastValue *leaves[2];
+    for (int i = 0; i < 2; i++) {
+        EastValue *n = east_integer(2 + i);
+        EastValue *none = east_array_new(node);
+        EastValue *fields[] = {n, none, shared};
+        leaves[i] = east_struct_new(names, fields, 3, node_struct);
+        east_value_release(n);
+        east_value_release(none);
+    }
+    EastValue *children = east_array_new(node);
+    east_array_push(children, leaves[0]);
+    east_array_push(children, leaves[1]);
+    EastValue *one = east_integer(1);
+    EastValue *root_fields[] = {one, children, shared};
+    EastValue *root = east_struct_new(names, root_fields, 3, node_struct);
+    const char *want = "{\"value\":\"1\",\"children\":[{\"value\":\"2\",\"children\":[],\"metadata\":"
+                       "[\"tag1\",\"tag2\"]},{\"value\":\"3\",\"children\":[],\"metadata\":{\"$ref\":"
+                       "\"2#0/metadata\"}}],\"metadata\":{\"$ref\":\"1#children/0/metadata\"}}";
+    expect_encoded(root, node, want, "an array shared three ways");
+    /* And read back, the three are one again. */
+    char *json = east_json_encode(root, node);
+    EastValue *back = json ? east_json_decode(json, node) : NULL;
+    CHECK(back && east_value_equal(back, root), "it reads back equal");
+    if (back) {
+        EastValue *kids = field(back, 1);
+        CHECK(kids && field(back, 2) == field(kids->data.array.items[0], 2) &&
+                  field(back, 2) == field(kids->data.array.items[1], 2),
+              "and shared");
+    }
+    release_if(back);
+    free(json);
+    east_value_release(root);
+    east_value_release(one);
+    east_value_release(children);
+    east_value_release(leaves[0]);
+    east_value_release(leaves[1]);
+    east_value_release(tag1);
+    east_value_release(tag2);
+
+    /* Names with "/" and "~" are escaped in a reference (json.spec.ts). */
+    EastType *ints = east_array_type(&east_integer_type);
+    const char *odd_names[] = {"field/with/slashes", "field~with~tildes", "normal", "children"};
+    EastType *odd = east_recursive_type_new();
+    EastType *odd_types[] = {&east_integer_type, &east_integer_type, ints, east_array_type(odd)};
+    EastType *odd_struct = east_struct_type(odd_names, odd_types, 4);
+    east_recursive_type_set(odd, odd_struct);
+    const int64_t three[] = {1, 2, 3};
+    EastValue *normal = int_array(three, 3);
+    EastValue *i1 = east_integer(1), *i2 = east_integer(2), *i42 = east_integer(42),
+              *i99 = east_integer(99);
+    EastValue *leaf_kids = east_array_new(odd);
+    EastValue *leaf_fields[] = {i1, i2, normal, leaf_kids};
+    EastValue *leaf = east_struct_new(odd_names, leaf_fields, 4, odd_struct);
+    EastValue *kids = east_array_new(odd);
+    east_array_push(kids, leaf);
+    EastValue *top_fields[] = {i42, i99, normal, kids};
+    EastValue *top = east_struct_new(odd_names, top_fields, 4, odd_struct);
+    expect_encoded(top, odd,
+                   "{\"field/with/slashes\":\"42\",\"field~with~tildes\":\"99\",\"normal\":"
+                   "[\"1\",\"2\",\"3\"],\"children\":[{\"field/with/slashes\":\"1\","
+                   "\"field~with~tildes\":\"2\",\"normal\":{\"$ref\":\"3#normal\"},"
+                   "\"children\":[]}]}",
+                   "a shared array under a plain name");
+    EastValue *pair_fields[] = {normal, normal};
+    const char *slash_names[] = {"a/b", "c~d"};
+    EastType *slash_types[] = {ints, ints};
+    EastType *slashes = east_struct_type(slash_names, slash_types, 2);
+    EastValue *pair = east_struct_new(slash_names, pair_fields, 2, slashes);
+    expect_encoded(pair, slashes, "{\"a/b\":[\"1\",\"2\",\"3\"],\"c~d\":{\"$ref\":\"1#a~1b\"}}",
+                   "a name with a slash, escaped");
+    release_if(pair);
+    release_if(top);
+    release_if(kids);
+    release_if(leaf);
+    release_if(leaf_kids);
+    release_if(normal);
+    release_if(i1);
+    release_if(i2);
+    release_if(i42);
+    release_if(i99);
+
+    /* A struct held twice holds its array twice: written once, then referred
+     * to — the struct itself never is, as in TypeScript. The array is held by
+     * the struct alone, so only the struct says it is reached twice. */
+    const int64_t two[] = {1, 2};
+    const char *xs_name[] = {"xs"};
+    EastType *xs_type[] = {ints};
+    EastType *holder = east_struct_type(xs_name, xs_type, 1);
+    EastValue *xs = int_array(two, 2);
+    EastValue *xs_fields[] = {xs};
+    EastValue *held = east_struct_new(xs_name, xs_fields, 1, holder);
+    east_value_release(xs);
+    EastType *holders = east_array_type(holder);
+    EastValue *twice = east_array_new(holder);
+    east_array_push(twice, held);
+    east_array_push(twice, held);
+    east_value_release(held);
+    expect_encoded(twice, holders, "[{\"xs\":[\"1\",\"2\"]},{\"xs\":{\"$ref\":\"2#0/xs\"}}]",
+                   "a struct held twice");
+    release_if(twice);
+
+    /* So is a variant: its value is a step named by its case, and a flat
+     * Option's value stands where the Option does. */
+    const char *ab_cases[] = {"a", "b"};
+    EastType *ab_types[] = {ints, &east_integer_type};
+    EastType *ab = east_variant_type(ab_cases, ab_types, 2);
+    const char *opt_cases[] = {"none", "some"};
+    EastType *opt_types[] = {&east_null_type, ints};
+    EastType *opt = east_variant_type(opt_cases, opt_types, 2);
+    struct {
+        EastType *type;
+        const char *want;
+    } variants[] = {
+        {ab, "[{\"type\":\"a\",\"value\":[\"1\",\"2\"]},{\"type\":\"a\",\"value\":{\"$ref\":\"2#0/a\"}}]"},
+        {opt, "[[\"1\",\"2\"],{\"$ref\":\"1#0\"}]"},
+    };
+    for (size_t k = 0; k < 2; k++) {
+        EastType *type = variants[k].type;
+        EastValue *payload = int_array(two, 2);
+        EastValue *v = east_variant_new(type == ab ? "a" : "some", payload, type);
+        east_value_release(payload);
+        EastValue *list = east_array_new(type);
+        east_array_push(list, v);
+        east_array_push(list, v);
+        release_if(v);
+        EastType *list_type = east_array_type(type);
+        expect_encoded(list, list_type, variants[k].want, "a variant held twice");
+        EastValue *read = east_json_decode(variants[k].want, list_type);
+        CHECK(read && east_value_equal(read, list) && read->data.array.len == 2 &&
+                  read->data.array.items[0]->data.variant.value ==
+                      read->data.array.items[1]->data.variant.value,
+              "reads back with its array shared");
+        release_if(read);
+        release_if(list);
+    }
+
+    /* An array that holds itself is written once, its place referred to:
+     * it was once walked until the stack ran out. */
+    EastType *loop = east_recursive_type_new();
+    east_recursive_type_set(loop, east_array_type(loop));
+    EastValue *self = east_array_new(loop);
+    east_array_push(self, self);
+    expect_encoded(self, loop, "[{\"$ref\":\"1#\"}]", "an array that holds itself");
+    EastValue *again = east_json_decode("[{\"$ref\":\"1#\"}]", loop);
+    CHECK(again && again->kind == EAST_VAL_ARRAY && again->data.array.len == 1 &&
+              again->data.array.items[0] == again,
+          "and reads back holding itself");
+    /* Each held twice — by the caller and by itself: dropped both ways. */
+    if (again) {
+        again->data.array.len = 0;
+        east_value_release(again);
+        east_value_release(again);
+    }
+    self->data.array.len = 0;
+    east_value_release(self);
+    east_value_release(self);
+}
+
+/* `depth` arrays, each holding the next, of the type Array of itself. */
+static EastValue *nested(EastType *type, size_t depth)
+{
+    EastValue *inner = east_array_new(type);
+    for (size_t i = 1; inner && i < depth; i++) {
+        EastValue *outer = east_array_new(type);
+        if (!outer) break;
+        east_array_push(outer, inner);
+        east_value_release(inner);
+        inner = outer;
+    }
+    return inner;
+}
+
+static void test_encoder_depth(void)
+{
+    /* Each nesting is two levels — the wrapper and the array — as the
+     * decoders count them: 1,000 fit in 2,048, 1,100 do not. */
+    EastType *loop = east_recursive_type_new();
+    east_recursive_type_set(loop, east_array_type(loop));
+    EastValue *fits = nested(loop, 1000);
+    char *json = fits ? east_json_encode(fits, loop) : NULL;
+    CHECK(json != NULL, "1,000 nested arrays are written");
+    EastValue *back = json ? east_json_decode(json, loop) : NULL;
+    CHECK(back && east_value_equal(back, fits), "and read back");
+    release_if(back);
+    free(json);
+    release_if(fits);
+    EastValue *deep = nested(loop, 1100);
+    json = deep ? east_json_encode(deep, loop) : NULL;
+    CHECK(deep && json == NULL, "1,100 are refused, as no decoder would read them");
+    free(json);
+    release_if(deep);
+}
+
 int main(void)
 {
     test_found_inputs();
@@ -602,6 +925,9 @@ int main(void)
     test_one_acceptance();
     test_strings();
     test_raw_bytes();
+    test_encoder_kinds();
+    test_encoder_references();
+    test_encoder_depth();
     east_type_registry_clear();
     if (failures > 0) {
         fprintf(stderr, "%d failure(s)\n", failures);

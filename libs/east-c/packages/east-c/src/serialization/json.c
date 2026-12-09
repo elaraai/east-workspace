@@ -141,11 +141,17 @@ static char *strbuf_finish(StrBuf *sb)
 /*  JSON string escaping                                               */
 /* ================================================================== */
 
+/* `str` as a JSON string. A run of bytes that need no escape is copied in
+ * one append. */
 static void strbuf_append_json_string(StrBuf *sb, const char *str, size_t len)
 {
     strbuf_append_char(sb, '"');
+    size_t run = 0; /* where the bytes not yet written start */
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)str[i];
+        if (c >= 0x20 && c != '"' && c != '\\') continue;
+        strbuf_append(sb, str + run, i - run);
+        run = i + 1;
         switch (c) {
         case '"':
             strbuf_append_str(sb, "\\\"");
@@ -168,17 +174,15 @@ static void strbuf_append_json_string(StrBuf *sb, const char *str, size_t len)
         case '\t':
             strbuf_append_str(sb, "\\t");
             break;
-        default:
-            if (c < 0x20) {
-                char esc[8];
-                snprintf(esc, sizeof(esc), "\\u%04x", c);
-                strbuf_append_str(sb, esc);
-            } else {
-                strbuf_append_char(sb, (char)c);
-            }
+        default: {
+            char esc[8];
+            snprintf(esc, sizeof(esc), "\\u%04x", c);
+            strbuf_append_str(sb, esc);
             break;
         }
+        }
     }
+    strbuf_append(sb, str + run, len - run);
     strbuf_append_char(sb, '"');
 }
 
@@ -403,312 +407,6 @@ static EastType *json_flat_option_payload(EastType *type)
 }
 
 /* ================================================================== */
-/*  JSON Encoder (type-driven)                                         */
-/* ================================================================== */
-
-static void json_encode_value(StrBuf *sb, EastValue *value, EastType *type);
-
-static void json_encode_value(StrBuf *sb, EastValue *value, EastType *type)
-{
-    if (!value || !type) {
-        strbuf_append_str(sb, "null");
-        return;
-    }
-
-    switch (type->kind) {
-    case EAST_TYPE_NEVER:
-        strbuf_append_str(sb, "null");
-        break;
-
-    case EAST_TYPE_NULL:
-        strbuf_append_str(sb, "null");
-        break;
-
-    case EAST_TYPE_BOOLEAN:
-        strbuf_append_str(sb, value->data.boolean ? "true" : "false");
-        break;
-
-    case EAST_TYPE_INTEGER: {
-        /* Encode integer as JSON string to preserve 64-bit precision */
-        char numbuf[32];
-        snprintf(numbuf, sizeof(numbuf), "\"%lld\"", (long long)value->data.integer);
-        strbuf_append_str(sb, numbuf);
-        break;
-    }
-
-    case EAST_TYPE_FLOAT: {
-        double f = value->data.float64;
-        if (f != f) {
-            /* NaN */
-            strbuf_append_str(sb, "\"NaN\"");
-        } else if (isinf(f)) {
-            strbuf_append_str(sb, f > 0 ? "\"Infinity\"" : "\"-Infinity\"");
-        } else if (f == 0.0 && signbit(f)) {
-            strbuf_append_str(sb, "\"-0.0\"");
-        } else {
-            char numbuf[64];
-            /* If the float is an exact integer in safe range, emit as integer */
-            if (f == (double)(long long)f && f >= -9007199254740992.0 && f <= 9007199254740992.0) {
-                snprintf(numbuf, sizeof(numbuf), "%lld", (long long)f);
-            } else {
-                east_fmt_double(numbuf, sizeof(numbuf), f);
-            }
-            strbuf_append_str(sb, numbuf);
-        }
-        break;
-    }
-
-    case EAST_TYPE_STRING:
-        strbuf_append_json_string(sb, value->data.string.data, value->data.string.len);
-        break;
-
-    case EAST_TYPE_DATETIME: {
-        /* ISO 8601 with milliseconds and +00:00 timezone */
-        int64_t millis = value->data.datetime;
-        int64_t secs = millis / 1000;
-        int64_t ms = millis % 1000;
-        if (ms < 0) {
-            ms += 1000;
-            secs--;
-        }
-
-        /* Convert epoch seconds to date components */
-        /* Using a simple gmtime-style calculation */
-        struct {
-            int year, month, day, hour, min, sec;
-        } dt;
-
-        /* Days from epoch */
-        int64_t days = secs / 86400;
-        int64_t rem = secs % 86400;
-        if (rem < 0) {
-            rem += 86400;
-            days--;
-        }
-
-        dt.hour = (int)(rem / 3600);
-        rem %= 3600;
-        dt.min = (int)(rem / 60);
-        dt.sec = (int)(rem % 60);
-
-        /* Convert days since epoch to year/month/day */
-        /* Algorithm from http://howardhinnant.github.io/date_algorithms.html */
-        int64_t z = days + 719468;
-        int64_t era = (z >= 0 ? z : z - 146096) / 146097;
-        int64_t doe = z - era * 146097;
-        int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-        int64_t y = yoe + era * 400;
-        int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        int64_t mp = (5 * doy + 2) / 153;
-        int64_t d = doy - (153 * mp + 2) / 5 + 1;
-        int64_t m = mp + (mp < 10 ? 3 : -9);
-        y += (m <= 2) ? 1 : 0;
-
-        dt.year = (int)y;
-        dt.month = (int)m;
-        dt.day = (int)d;
-
-        char datebuf[64];
-        snprintf(datebuf, sizeof(datebuf), "\"%04d-%02d-%02dT%02d:%02d:%02d.%03d+00:00\"", dt.year,
-                 dt.month, dt.day, dt.hour, dt.min, dt.sec, (int)ms);
-        strbuf_append_str(sb, datebuf);
-        break;
-    }
-
-    case EAST_TYPE_BLOB: {
-        /* Encode as hex string "0x..." (matches TypeScript East JSON format) */
-        strbuf_append_str(sb, "\"0x");
-        for (size_t i = 0; i < value->data.blob.len; i++) {
-            char hex[3];
-            snprintf(hex, sizeof(hex), "%02x", value->data.blob.data[i]);
-            strbuf_append_str(sb, hex);
-        }
-        strbuf_append_char(sb, '"');
-        break;
-    }
-
-    case EAST_TYPE_ARRAY: {
-        EastType *elem_type = type->data.element;
-        strbuf_append_char(sb, '[');
-        for (size_t i = 0; i < value->data.array.len; i++) {
-            if (i > 0) strbuf_append_char(sb, ',');
-            json_encode_value(sb, value->data.array.items[i], elem_type);
-        }
-        strbuf_append_char(sb, ']');
-        break;
-    }
-
-    case EAST_TYPE_SET: {
-        EastType *elem_type = type->data.element;
-        strbuf_append_char(sb, '[');
-        for (size_t i = 0; i < value->data.set.len; i++) {
-            if (i > 0) strbuf_append_char(sb, ',');
-            json_encode_value(sb, east_set_at(value, i), elem_type);
-        }
-        strbuf_append_char(sb, ']');
-        break;
-    }
-
-    case EAST_TYPE_DICT: {
-        EastType *key_type = type->data.dict.key;
-        EastType *val_type = type->data.dict.value;
-        strbuf_append_char(sb, '[');
-        for (size_t i = 0; i < value->data.dict.len; i++) {
-            if (i > 0) strbuf_append_char(sb, ',');
-            strbuf_append_str(sb, "{\"key\":");
-            json_encode_value(sb, east_dict_key_at(value, i), key_type);
-            strbuf_append_str(sb, ",\"value\":");
-            json_encode_value(sb, east_dict_val_at(value, i), val_type);
-            strbuf_append_char(sb, '}');
-        }
-        strbuf_append_char(sb, ']');
-        break;
-    }
-
-    case EAST_TYPE_STRUCT: {
-        strbuf_append_char(sb, '{');
-        size_t nf = type->data.struct_.num_fields;
-        /* Struct values always have fields in type schema order */
-        for (size_t i = 0; i < nf; i++) {
-            if (i > 0) strbuf_append_char(sb, ',');
-            const char *fname = type->data.struct_.fields[i].name;
-            EastType *ftype = type->data.struct_.fields[i].type;
-            strbuf_append_json_string(sb, fname, strlen(fname));
-            strbuf_append_char(sb, ':');
-            EastValue *fval = (value->kind == EAST_VAL_STRUCT && i < value->data.struct_.num_fields)
-                                  ? value->data.struct_.field_values[i]
-                                  : NULL;
-            json_encode_value(sb, fval, ftype);
-        }
-        strbuf_append_char(sb, '}');
-        break;
-    }
-
-    case EAST_TYPE_VARIANT: {
-        EastType *flat = json_flat_option_payload(type);
-        if (flat) {
-            /* An Option whose payload never encodes as null: none is null and
-             * some is the payload itself, at the Option's own position. */
-            if (strcmp(east_variant_case_name(value), "none") == 0) {
-                strbuf_append_str(sb, "null");
-            } else {
-                json_encode_value(sb, value->data.variant.value, flat);
-            }
-            break;
-        }
-        size_t ci = value->data.variant.case_idx;
-        const char *case_name = east_variant_case_name(value);
-        EastType *case_type =
-            (ci < type->data.variant.num_cases) ? type->data.variant.cases[ci].type : NULL;
-        strbuf_append_str(sb, "{\"type\":");
-        strbuf_append_json_string(sb, case_name, strlen(case_name));
-        strbuf_append_str(sb, ",\"value\":");
-        json_encode_value(sb, value->data.variant.value, case_type);
-        strbuf_append_char(sb, '}');
-        break;
-    }
-
-    case EAST_TYPE_REF:
-        /* Encode as single-element JSON array [value] */
-        strbuf_append_char(sb, '[');
-        json_encode_value(sb, value->data.ref.value, type->data.element);
-        strbuf_append_char(sb, ']');
-        break;
-
-    case EAST_TYPE_VECTOR: {
-        EastType *elem_type = type->data.element;
-        size_t vlen = value->data.vector.len;
-        strbuf_append_char(sb, '[');
-        for (size_t i = 0; i < vlen; i++) {
-            if (i > 0) strbuf_append_char(sb, ',');
-            if (elem_type->kind == EAST_TYPE_FLOAT) {
-                double v = ((double *)value->data.vector.data)[i];
-                char numbuf[64];
-                if (v != v) {
-                    strbuf_append_str(sb, "\"NaN\"");
-                } else if (isinf(v)) {
-                    strbuf_append_str(sb, v > 0 ? "\"Infinity\"" : "\"-Infinity\"");
-                } else {
-                    east_fmt_double(numbuf, sizeof(numbuf), v);
-                    strbuf_append_str(sb, numbuf);
-                }
-            } else if (elem_type->kind == EAST_TYPE_INTEGER) {
-                char numbuf[32];
-                snprintf(numbuf, sizeof(numbuf), "\"%lld\"",
-                         (long long)((int64_t *)value->data.vector.data)[i]);
-                strbuf_append_str(sb, numbuf);
-            } else if (elem_type->kind == EAST_TYPE_BOOLEAN) {
-                bool bv = ((bool *)value->data.vector.data)[i];
-                strbuf_append_str(sb, bv ? "true" : "false");
-            }
-        }
-        strbuf_append_char(sb, ']');
-        break;
-    }
-
-    case EAST_TYPE_MATRIX: {
-        EastType *elem_type = type->data.element;
-        size_t rows = value->data.matrix.rows;
-        size_t cols = value->data.matrix.cols;
-        strbuf_append_char(sb, '[');
-        for (size_t r = 0; r < rows; r++) {
-            if (r > 0) strbuf_append_char(sb, ',');
-            strbuf_append_char(sb, '[');
-            for (size_t c = 0; c < cols; c++) {
-                if (c > 0) strbuf_append_char(sb, ',');
-                size_t idx = r * cols + c;
-                if (elem_type->kind == EAST_TYPE_FLOAT) {
-                    double v = ((double *)value->data.matrix.data)[idx];
-                    char numbuf[64];
-                    if (v != v) {
-                        strbuf_append_str(sb, "\"NaN\"");
-                    } else if (isinf(v)) {
-                        strbuf_append_str(sb, v > 0 ? "\"Infinity\"" : "\"-Infinity\"");
-                    } else {
-                        east_fmt_double(numbuf, sizeof(numbuf), v);
-                        strbuf_append_str(sb, numbuf);
-                    }
-                } else if (elem_type->kind == EAST_TYPE_INTEGER) {
-                    char numbuf[32];
-                    snprintf(numbuf, sizeof(numbuf), "\"%lld\"",
-                             (long long)((int64_t *)value->data.matrix.data)[idx]);
-                    strbuf_append_str(sb, numbuf);
-                } else if (elem_type->kind == EAST_TYPE_BOOLEAN) {
-                    bool bv = ((bool *)value->data.matrix.data)[idx];
-                    strbuf_append_str(sb, bv ? "true" : "false");
-                }
-            }
-            strbuf_append_char(sb, ']');
-        }
-        strbuf_append_char(sb, ']');
-        break;
-    }
-
-    case EAST_TYPE_RECURSIVE:
-        /* Unwrap: encode via the inner node type */
-        if (type->data.recursive.node) {
-            json_encode_value(sb, value, type->data.recursive.node);
-        } else {
-            strbuf_append_str(sb, "null");
-        }
-        break;
-
-    case EAST_TYPE_FUNCTION:
-    case EAST_TYPE_ASYNC_FUNCTION:
-        /* Functions cannot be JSON-encoded */
-        strbuf_append_str(sb, "null");
-        break;
-    }
-}
-
-char *east_json_encode(EastValue *value, EastType *type)
-{
-    StrBuf sb = strbuf_new(256);
-    json_encode_value(&sb, value, type);
-    return strbuf_finish(&sb);
-}
-
-/* ================================================================== */
 /*  Minimal JSON Parser                                                */
 /* ================================================================== */
 
@@ -728,8 +426,11 @@ typedef struct {
     JSkipMemo *memo; /* the decoder's, once a skip has noted anything; else NULL */
 } JsonParser;
 
-/* Maximum jp_decode recursion depth. JSON is an untrusted-input boundary;
- * a deeply nested document must fail cleanly rather than exhaust the C stack. */
+/* Maximum JSON nesting depth, the one bound every reader and the writer here
+ * share (and east-node's reader: json_reader.ts MAX_DEPTH). JSON is an
+ * untrusted-input boundary; a deeply nested document must fail cleanly
+ * rather than exhaust the C stack, and no value is written deeper than it
+ * can be read back. */
 #define JSON_MAX_DEPTH 2048
 
 static void jp_skip_ws(JsonParser *p)
@@ -2610,6 +2311,681 @@ EastValue *east_json_decode_with_error(const char *json, EastType *type, char **
     free(err.message);
     free(err.path);
     return result;
+}
+
+/* ================================================================== */
+/*  JSON Encoder (type-driven)                                         */
+/* ================================================================== */
+
+/*
+ * The type says how each value is written. A container written before —
+ * the same Array, Set, Dict or Ref, by identity — is written as a reference to
+ * where it was, {"$ref": "N#a/b"}, exactly as TypeScript's toJSONFor writes it,
+ * so a value that holds itself is written once and referred to, never walked
+ * for ever. A container reached only once — held by nothing but the one place
+ * the walk reaches it from — cannot be written twice. A value in which every
+ * container is so, the usual case, is written by a walk that builds no path
+ * and remembers nothing; a value in which one is not is written again, whole,
+ * by the walk that does, which still neither looks for nor remembers a
+ * container reached once, and whose path to where it stands is the chain of
+ * its callers' frames, given nodes only when a place is remembered: what the
+ * references cost is paid only where something is shared.
+ *
+ * Each value is written as the kind its type says, checked once per container
+ * (never per scalar). A variant's case is found by its name in the type it is
+ * written as, so a value built as a narrower variant is written under its own
+ * case. Nesting is bounded as the decoders bound it (JSON_MAX_DEPTH, a level
+ * per value and per Recursive wrapper, none for a flat Option's payload), so
+ * nothing written here is deeper than they read. Any failure fails the encode.
+ */
+
+/* Containers written so far, by identity, with where each was written. */
+typedef struct {
+    const EastValue *value; /* NULL: empty */
+    JPathNode *place;
+} JSeenSlot;
+
+/* Where the value being written stands: a step down from the place above
+ * it, held in the frame of the call writing it, so walking down costs a
+ * store per element. A place is given its node only when something written
+ * at or below it is remembered. */
+typedef struct JFrame JFrame;
+struct JFrame {
+    JFrame *up;       /* NULL at the root */
+    const char *name; /* the step's name, or NULL for a position */
+    size_t index;
+    size_t depth;     /* steps from the root */
+    JPathNode *node;  /* this place's node, once it has one */
+};
+
+typedef struct {
+    StrBuf sb;
+    int depth;
+    bool shared;      /* the fast walk met a value held more than once */
+    JPath places;     /* the nodes of places remembered (unindexed) */
+    JSeenSlot *seen;  /* open addressing; a power of two slots, or none */
+    size_t seen_cap;
+    size_t seen_count;
+    JPathNode **chain; /* a reference's target, its steps root first */
+    size_t chain_cap;
+    JFrame **frames;   /* where a reference is written, its steps root first */
+    size_t frames_cap;
+} JsonEncoder;
+
+/* The node of the place `f` is, made — and its parents' — if it has none. */
+static JPathNode *je_place(JsonEncoder *e, JFrame *f)
+{
+    if (f->node) return f->node;
+    JPathNode *parent = je_place(e, f->up); /* the root's node is set from the start */
+    if (!parent) return NULL;
+    JPathStep step = {f->name, f->index, NULL};
+    f->node = jpath_new_node(&e->places, parent, &step);
+    return f->node;
+}
+
+static size_t je_hash(const EastValue *value)
+{
+    uint64_t h = (uint64_t)(uintptr_t)value;
+    h ^= h >> 33;
+    h *= UINT64_C(0xff51afd7ed558ccd);
+    h ^= h >> 33;
+    return (size_t)h;
+}
+
+static JPathNode *je_seen_get(const JsonEncoder *e, const EastValue *value)
+{
+    if (!e->seen_cap) return NULL;
+    size_t mask = e->seen_cap - 1;
+    for (size_t h = je_hash(value) & mask; e->seen[h].value; h = (h + 1) & mask) {
+        if (e->seen[h].value == value) return e->seen[h].place;
+    }
+    return NULL;
+}
+
+static bool je_seen_put(JsonEncoder *e, const EastValue *value, JPathNode *place)
+{
+    if ((e->seen_count + 1) * 2 > e->seen_cap) {
+        size_t cap = 64;
+        if (e->seen_cap && !east_size_mul(e->seen_cap, 2, &cap)) return false;
+        JSeenSlot *table = east_calloc_array(cap, sizeof(JSeenSlot));
+        if (!table) return false;
+        for (size_t i = 0; i < e->seen_cap; i++) {
+            if (!e->seen[i].value) continue;
+            size_t h = je_hash(e->seen[i].value) & (cap - 1);
+            while (table[h].value)
+                h = (h + 1) & (cap - 1);
+            table[h] = e->seen[i];
+        }
+        free(e->seen);
+        e->seen = table;
+        e->seen_cap = cap;
+    }
+    size_t mask = e->seen_cap - 1;
+    size_t h = je_hash(value) & mask;
+    while (e->seen[h].value)
+        h = (h + 1) & mask;
+    e->seen[h] = (JSeenSlot){value, place};
+    e->seen_count++;
+    return true;
+}
+
+/* Writes {"$ref": "N#a/b"} at `at`, naming `target`: N the steps up to the
+ * place the two share, then the target's steps below it, each escaped as RFC
+ * 6901 says — TypeScript's encodeRelativeRef. */
+static bool je_write_ref(JsonEncoder *e, JFrame *at, JPathNode *target)
+{
+    size_t n = target->depth;
+    size_t depth = at->depth;
+    void *grown = e->chain;
+    if (!east_grow(&grown, &e->chain_cap, n ? n : 1, sizeof(JPathNode *))) return false;
+    e->chain = grown;
+    grown = e->frames;
+    if (!east_grow(&grown, &e->frames_cap, depth ? depth : 1, sizeof(JFrame *))) return false;
+    e->frames = grown;
+    for (JPathNode *t = target; t->parent; t = t->parent)
+        e->chain[t->depth - 1] = t;
+    for (JFrame *f = at; f->up; f = f->up)
+        e->frames[f->depth - 1] = f;
+    /* A place shared with the target is one it was written under, so the
+     * frame there still holds the node the target's own path holds. */
+    size_t common = 0;
+    while (common < depth && common < n && e->frames[common]->node == e->chain[common])
+        common++;
+
+    StrBuf ref = strbuf_new(32);
+    char head[32];
+    snprintf(head, sizeof head, "%zu#", depth - common);
+    strbuf_append_str(&ref, head);
+    for (size_t i = common; i < n; i++) {
+        if (i > common) strbuf_append_char(&ref, '/');
+        char buf[24];
+        size_t len;
+        const char *text = jpath_text(e->chain[i]->name, e->chain[i]->index, buf, &len);
+        for (size_t k = 0; k < len; k++) {
+            if (text[k] == '~')
+                strbuf_append_str(&ref, "~0");
+            else if (text[k] == '/')
+                strbuf_append_str(&ref, "~1");
+            else
+                strbuf_append_char(&ref, text[k]);
+        }
+    }
+    size_t ref_len = ref.len;
+    char *ref_text = strbuf_finish(&ref);
+    if (!ref_text) return false;
+    strbuf_append_str(&e->sb, "{\"$ref\":");
+    strbuf_append_json_string(&e->sb, ref_text, ref_len);
+    strbuf_append_char(&e->sb, '}');
+    free(ref_text);
+    return !e->sb.failed;
+}
+
+/* Inlined where it is called, so the walk's body is compiled once for each
+ * walk with what the walk does not do left out, and a value is written in
+ * its container's own loop when it holds no other. */
+#if defined(__GNUC__) || defined(__clang__)
+#define JE_INLINE __attribute__((always_inline)) inline
+#elif defined(_MSC_VER)
+#define JE_INLINE __forceinline
+#else
+#define JE_INLINE inline
+#endif
+
+/* Before a container is written: its kind checked against the type's, a
+ * paged one read whole, and — unless it is reached only once — the
+ * containers written so far searched for it. 1: write it, *value what to
+ * read; 0: it was written before, and a reference to there is written; -1:
+ * fail. `once` says the place it is reached from is written once, so a
+ * container held by nothing else is reached once. The fast walk writes only
+ * such containers, and stops at any other (e->shared). */
+static JE_INLINE int je_container(JsonEncoder *e, EastValue **value, EastValueKind kind, bool once,
+                                  JFrame *at, const bool tracking)
+{
+    EastValue *self = *value;
+    if (self->kind != kind) {
+        if (self->kind != EAST_VAL_PAGED || kind == EAST_VAL_REF) return -1;
+        EastValue *v = east_paged_hydrated(self);
+        if (!v || v->kind != kind) return -1;
+        *value = v;
+    }
+    if (once && self->ref_count == 1) return 1;
+    if (!tracking) {
+        e->shared = true;
+        return -1;
+    }
+    JPathNode *place = je_seen_get(e, self);
+    if (place) return je_write_ref(e, at, place) ? 0 : -1;
+    place = je_place(e, at);
+    if (!place || !je_seen_put(e, self, place)) return -1;
+    return 1;
+}
+
+static void json_write_float(StrBuf *sb, double f)
+{
+    if (f != f) {
+        strbuf_append_str(sb, "\"NaN\"");
+    } else if (isinf(f)) {
+        strbuf_append_str(sb, f > 0 ? "\"Infinity\"" : "\"-Infinity\"");
+    } else if (f == 0.0 && signbit(f)) {
+        strbuf_append_str(sb, "\"-0.0\"");
+    } else {
+        char numbuf[64];
+        /* An integer a double holds exactly is written as one. The range is
+         * tested before the conversion, which is undefined outside it. */
+        if (f >= -9007199254740992.0 && f <= 9007199254740992.0 && f == (double)(long long)f)
+            snprintf(numbuf, sizeof(numbuf), "%lld", (long long)f);
+        else
+            east_fmt_double(numbuf, sizeof(numbuf), f);
+        strbuf_append_str(sb, numbuf);
+    }
+}
+
+static void json_write_integer(StrBuf *sb, int64_t n)
+{
+    /* As a string, to keep all 64 bits */
+    char numbuf[32];
+    snprintf(numbuf, sizeof(numbuf), "\"%lld\"", (long long)n);
+    strbuf_append_str(sb, numbuf);
+}
+
+static void json_write_datetime(StrBuf *sb, int64_t millis)
+{
+    /* ISO 8601 with milliseconds and +00:00 timezone */
+    int64_t secs = millis / 1000;
+    int64_t ms = millis % 1000;
+    if (ms < 0) {
+        ms += 1000;
+        secs--;
+    }
+
+    /* Days from epoch */
+    int64_t days = secs / 86400;
+    int64_t rem = secs % 86400;
+    if (rem < 0) {
+        rem += 86400;
+        days--;
+    }
+    int hour = (int)(rem / 3600);
+    rem %= 3600;
+    int min = (int)(rem / 60);
+    int sec = (int)(rem % 60);
+
+    /* Convert days since epoch to year/month/day */
+    /* Algorithm from http://howardhinnant.github.io/date_algorithms.html */
+    int64_t z = days + 719468;
+    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    int64_t doe = z - era * 146097;
+    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t y = yoe + era * 400;
+    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    int64_t mp = (5 * doy + 2) / 153;
+    int64_t d = doy - (153 * mp + 2) / 5 + 1;
+    int64_t m = mp + (mp < 10 ? 3 : -9);
+    y += (m <= 2) ? 1 : 0;
+
+    char datebuf[64];
+    snprintf(datebuf, sizeof(datebuf), "\"%04d-%02d-%02dT%02d:%02d:%02d.%03d+00:00\"", (int)y,
+             (int)m, (int)d, hour, min, sec, (int)ms);
+    strbuf_append_str(sb, datebuf);
+}
+
+/* The kind of element a vector's or matrix's buffer holds: Integer, Boolean,
+ * or Float for any other element type (values.c sizes it so). */
+static EastTypeKind json_buffer_kind(const EastType *elem_type)
+{
+    if (elem_type && (elem_type->kind == EAST_TYPE_INTEGER || elem_type->kind == EAST_TYPE_BOOLEAN))
+        return elem_type->kind;
+    return EAST_TYPE_FLOAT;
+}
+
+/* Element `i` of a buffer of `kind` elements, as its scalar is written. */
+static void json_write_element(StrBuf *sb, const void *data, size_t i, EastTypeKind kind)
+{
+    if (kind == EAST_TYPE_FLOAT)
+        json_write_float(sb, ((const double *)data)[i]);
+    else if (kind == EAST_TYPE_INTEGER)
+        json_write_integer(sb, ((const int64_t *)data)[i]);
+    else
+        strbuf_append_str(sb, ((const unsigned char *)data)[i] ? "true" : "false");
+}
+
+static void json_write_blob(StrBuf *sb, const uint8_t *data, size_t len)
+{
+    /* Encode as hex string "0x..." (matches TypeScript East JSON format) */
+    strbuf_append_str(sb, "\"0x");
+    for (size_t i = 0; i < len; i++) {
+        char hex[3];
+        snprintf(hex, sizeof(hex), "%02x", data[i]);
+        strbuf_append_str(sb, hex);
+    }
+    strbuf_append_char(sb, '"');
+}
+
+/* A value whose type holds no other value, written; false, nothing written,
+ * for one whose type does. Most of what a document holds is such values, so
+ * each container writes them in its own loop (je_write), with no call. A
+ * value of no type, or of a type with no JSON form, is null. */
+static JE_INLINE bool je_scalar(StrBuf *sb, const EastValue *value, const EastType *type)
+{
+    if (!value || !type) {
+        strbuf_append(sb, "null", 4);
+        return true;
+    }
+    switch (type->kind) {
+    case EAST_TYPE_NEVER:
+    case EAST_TYPE_NULL:
+    case EAST_TYPE_FUNCTION:
+    case EAST_TYPE_ASYNC_FUNCTION:
+        strbuf_append(sb, "null", 4);
+        return true;
+    case EAST_TYPE_BOOLEAN:
+        if (value->data.boolean)
+            strbuf_append(sb, "true", 4);
+        else
+            strbuf_append(sb, "false", 5);
+        return true;
+    case EAST_TYPE_INTEGER:
+        json_write_integer(sb, value->data.integer);
+        return true;
+    case EAST_TYPE_FLOAT:
+        json_write_float(sb, value->data.float64);
+        return true;
+    case EAST_TYPE_STRING:
+        strbuf_append_json_string(sb, value->data.string.data, value->data.string.len);
+        return true;
+    case EAST_TYPE_DATETIME:
+        json_write_datetime(sb, value->data.datetime);
+        return true;
+    case EAST_TYPE_BLOB:
+        json_write_blob(sb, value->data.blob.data, value->data.blob.len);
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* One level down, into a value's children, counted as the decoders count
+ * levels: false when the children would lie deeper than JSON_MAX_DEPTH, which
+ * no decoder reads. Only a value with children goes down, so a scalar costs
+ * no count; e->depth is the level of the value being written, less one. */
+static inline bool je_descend(JsonEncoder *e)
+{
+    if (e->depth + 1 >= JSON_MAX_DEPTH) return false;
+    e->depth++;
+    return true;
+}
+
+static bool je_fast(JsonEncoder *e, EastValue *value, EastType *type);
+static bool je_track(JsonEncoder *e, EastValue *value, EastType *type, bool once, JFrame *at);
+
+/* Whether a type's values may hold others: what je_scalar does not write. */
+static JE_INLINE bool je_holds_others(EastTypeKind kind)
+{
+    switch (kind) {
+    case EAST_TYPE_ARRAY:
+    case EAST_TYPE_SET:
+    case EAST_TYPE_DICT:
+    case EAST_TYPE_STRUCT:
+    case EAST_TYPE_VARIANT:
+    case EAST_TYPE_REF:
+    case EAST_TYPE_VECTOR:
+    case EAST_TYPE_MATRIX:
+    case EAST_TYPE_RECURSIVE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* Writes `value` as `type` where `at` stands. `once`: that place is written
+ * once, so a container nothing else holds is reached once. False for a value
+ * that cannot be written, or that the fast walk stops at; the buffer's own
+ * failure is read once, at the end, since a failed buffer takes nothing
+ * more. */
+static JE_INLINE bool je_write(JsonEncoder *e, EastValue *value, EastType *type, bool once,
+                               JFrame *at, const bool tracking)
+{
+    if (!value || !type || !je_holds_others(type->kind)) return je_scalar(&e->sb, value, type);
+    if (tracking) return je_track(e, value, type, once, at);
+    if (!once) {
+        /* Held twice, it may hold a container reached twice. */
+        e->shared = true;
+        return false;
+    }
+    return je_fast(e, value, type);
+}
+
+/* je_write for a value that holds others, the body of both walks. The fast
+ * walk (tracking false) builds no path and remembers nothing: it writes a
+ * value in which every container, and every struct or variant holding one,
+ * is held once — so nothing in it can be reached twice — and stops at the
+ * first that is not, for the tracking walk to write the value whole. */
+static JE_INLINE bool je_body(JsonEncoder *e, EastValue *value, EastType *type, bool once,
+                              JFrame *at, const bool tracking)
+{
+    StrBuf *sb = &e->sb;
+    switch (type->kind) {
+    case EAST_TYPE_NEVER:
+    case EAST_TYPE_NULL:
+    case EAST_TYPE_BOOLEAN:
+    case EAST_TYPE_INTEGER:
+    case EAST_TYPE_FLOAT:
+    case EAST_TYPE_STRING:
+    case EAST_TYPE_DATETIME:
+    case EAST_TYPE_BLOB:
+    case EAST_TYPE_FUNCTION:
+    case EAST_TYPE_ASYNC_FUNCTION:
+        return je_scalar(sb, value, type);
+
+    case EAST_TYPE_ARRAY: {
+        int r = je_container(e, &value, EAST_VAL_ARRAY, once, at, tracking);
+        if (r <= 0) return r == 0;
+        EastType *elem_type = type->data.element;
+        size_t len = value->data.array.len;
+        if (len > 0 && !je_descend(e)) return false;
+        JFrame elem;
+        if (tracking) elem = (JFrame){at, NULL, 0, at->depth + 1, NULL};
+        strbuf_append_char(sb, '[');
+        for (size_t i = 0; i < len; i++) {
+            if (i > 0) strbuf_append_char(sb, ',');
+            if (tracking) {
+                elem.index = i;
+                elem.node = NULL;
+            }
+            if (!je_write(e, value->data.array.items[i], elem_type, true, &elem, tracking))
+                return false;
+        }
+        strbuf_append_char(sb, ']');
+        if (len > 0) e->depth--;
+        break;
+    }
+
+    case EAST_TYPE_SET: {
+        int r = je_container(e, &value, EAST_VAL_SET, once, at, tracking);
+        if (r <= 0) return r == 0;
+        /* In order once, so each element below is read without a sync. */
+        if (!east_set_sync(value)) return false;
+        EastType *elem_type = type->data.element;
+        size_t len = value->data.set.len;
+        if (len > 0 && !je_descend(e)) return false;
+        JFrame elem;
+        if (tracking) elem = (JFrame){at, NULL, 0, at->depth + 1, NULL};
+        strbuf_append_char(sb, '[');
+        for (size_t i = 0; i < len; i++) {
+            if (i > 0) strbuf_append_char(sb, ',');
+            if (tracking) {
+                elem.index = i;
+                elem.node = NULL;
+            }
+            if (!je_write(e, east_set_at(value, i), elem_type, true, &elem, tracking)) return false;
+        }
+        strbuf_append_char(sb, ']');
+        if (len > 0) e->depth--;
+        break;
+    }
+
+    case EAST_TYPE_DICT: {
+        int r = je_container(e, &value, EAST_VAL_DICT, once, at, tracking);
+        if (r <= 0) return r == 0;
+        if (!east_dict_sync(value)) return false;
+        EastType *key_type = type->data.dict.key;
+        EastType *val_type = type->data.dict.value;
+        size_t len = value->data.dict.len;
+        if (len > 0 && !je_descend(e)) return false;
+        JFrame entry, key, val;
+        if (tracking) {
+            entry = (JFrame){at, NULL, 0, at->depth + 1, NULL};
+            key = (JFrame){&entry, "key", 0, at->depth + 2, NULL};
+            val = (JFrame){&entry, "value", 0, at->depth + 2, NULL};
+        }
+        strbuf_append_char(sb, '[');
+        for (size_t i = 0; i < len; i++) {
+            if (i > 0) strbuf_append_char(sb, ',');
+            if (tracking) {
+                entry.index = i;
+                entry.node = key.node = val.node = NULL;
+            }
+            strbuf_append_str(sb, "{\"key\":");
+            if (!je_write(e, east_dict_key_at(value, i), key_type, true, &key, tracking))
+                return false;
+            strbuf_append_str(sb, ",\"value\":");
+            if (!je_write(e, east_dict_val_at(value, i), val_type, true, &val, tracking))
+                return false;
+            strbuf_append_char(sb, '}');
+        }
+        strbuf_append_char(sb, ']');
+        if (len > 0) e->depth--;
+        break;
+    }
+
+    case EAST_TYPE_STRUCT: {
+        size_t nf = type->data.struct_.num_fields;
+        /* Struct values always have fields in type schema order */
+        if (value->kind != EAST_VAL_STRUCT || value->data.struct_.num_fields != nf) return false;
+        bool fields_once = once && value->ref_count == 1;
+        if (nf > 0 && !je_descend(e)) return false;
+        JFrame field;
+        if (tracking) field = (JFrame){at, NULL, 0, at->depth + 1, NULL};
+        strbuf_append_char(sb, '{');
+        for (size_t i = 0; i < nf; i++) {
+            if (i > 0) strbuf_append_char(sb, ',');
+            const char *fname = type->data.struct_.fields[i].name;
+            strbuf_append_json_string(sb, fname, strlen(fname));
+            strbuf_append_char(sb, ':');
+            if (tracking) {
+                field.name = fname;
+                field.node = NULL;
+            }
+            if (!je_write(e, value->data.struct_.field_values[i], type->data.struct_.fields[i].type,
+                          fields_once, &field, tracking))
+                return false;
+        }
+        strbuf_append_char(sb, '}');
+        if (nf > 0) e->depth--;
+        break;
+    }
+
+    case EAST_TYPE_VARIANT: {
+        if (value->kind != EAST_VAL_VARIANT) return false;
+        bool value_once = once && value->ref_count == 1;
+        EastType *flat = json_flat_option_payload(type);
+        if (flat) {
+            /* An Option whose payload never encodes as null: none is null and
+             * some is the payload itself, at the Option's own position. */
+            if (strcmp(east_variant_case_name(value), "none") == 0) {
+                strbuf_append_str(sb, "null");
+                break;
+            }
+            return je_write(e, value->data.variant.value, flat, value_once, at, tracking);
+        }
+        /* The case by its name in this type: the value's own index counts the
+         * cases of the type it was made as, which may be a narrower one. The
+         * index stands when this type's case there is the value's own tag —
+         * a typed variant's tag is its type's copy of the name — and is
+         * looked up by name otherwise. */
+        size_t ci = value->data.variant.case_idx;
+        if (ci >= type->data.variant.num_cases ||
+            type->data.variant.cases[ci].name != value->data.variant.case_tag)
+            ci = east_variant_type_case_idx(type, east_variant_case_name(value));
+        if (ci == SIZE_MAX) return false;
+        const char *case_name = type->data.variant.cases[ci].name;
+        strbuf_append_str(sb, "{\"type\":");
+        strbuf_append_json_string(sb, case_name, strlen(case_name));
+        strbuf_append_str(sb, ",\"value\":");
+        if (!je_descend(e)) return false;
+        JFrame payload;
+        if (tracking) payload = (JFrame){at, case_name, 0, at->depth + 1, NULL};
+        if (!je_write(e, value->data.variant.value, type->data.variant.cases[ci].type, value_once,
+                      &payload, tracking))
+            return false;
+        e->depth--;
+        strbuf_append_char(sb, '}');
+        break;
+    }
+
+    case EAST_TYPE_REF: {
+        int r = je_container(e, &value, EAST_VAL_REF, once, at, tracking);
+        if (r <= 0) return r == 0;
+        /* Encode as single-element JSON array [value] — one step down, "0",
+         * as TypeScript writes it. */
+        if (!je_descend(e)) return false;
+        JFrame held;
+        if (tracking) held = (JFrame){at, "0", 0, at->depth + 1, NULL};
+        strbuf_append_char(sb, '[');
+        if (!je_write(e, value->data.ref.value, type->data.element, true, &held, tracking))
+            return false;
+        strbuf_append_char(sb, ']');
+        e->depth--;
+        break;
+    }
+
+    case EAST_TYPE_VECTOR: {
+        /* Read as the buffer the vector holds, which must be the type's. */
+        EastTypeKind kind = type->data.element ? type->data.element->kind : EAST_TYPE_NEVER;
+        if (value->kind != EAST_VAL_VECTOR || !json_tensor_elem_size(type->data.element) ||
+            json_buffer_kind(value->data.vector.elem_type) != kind)
+            return false;
+        strbuf_append_char(sb, '[');
+        for (size_t i = 0; i < value->data.vector.len; i++) {
+            if (i > 0) strbuf_append_char(sb, ',');
+            json_write_element(sb, value->data.vector.data, i, kind);
+        }
+        strbuf_append_char(sb, ']');
+        break;
+    }
+
+    case EAST_TYPE_MATRIX: {
+        EastTypeKind kind = type->data.element ? type->data.element->kind : EAST_TYPE_NEVER;
+        if (value->kind != EAST_VAL_MATRIX || !json_tensor_elem_size(type->data.element) ||
+            json_buffer_kind(value->data.matrix.elem_type) != kind)
+            return false;
+        size_t rows = value->data.matrix.rows;
+        size_t cols = value->data.matrix.cols;
+        strbuf_append_char(sb, '[');
+        for (size_t r = 0; r < rows; r++) {
+            if (r > 0) strbuf_append_char(sb, ',');
+            strbuf_append_char(sb, '[');
+            for (size_t c = 0; c < cols; c++) {
+                if (c > 0) strbuf_append_char(sb, ',');
+                json_write_element(sb, value->data.matrix.data, r * cols + c, kind);
+            }
+            strbuf_append_char(sb, ']');
+        }
+        strbuf_append_char(sb, ']');
+        break;
+    }
+
+    case EAST_TYPE_RECURSIVE: {
+        /* Unwrap: encode via the inner node type, a level down as the
+         * decoders count a wrapper */
+        if (!type->data.recursive.node) {
+            strbuf_append_str(sb, "null");
+            break;
+        }
+        if (!je_descend(e)) return false;
+        bool ok = je_write(e, value, type->data.recursive.node, once, at, tracking);
+        e->depth--;
+        return ok;
+    }
+    }
+    return true;
+}
+
+static bool je_fast(JsonEncoder *e, EastValue *value, EastType *type)
+{
+    return je_body(e, value, type, true, NULL, false);
+}
+
+static bool je_track(JsonEncoder *e, EastValue *value, EastType *type, bool once, JFrame *at)
+{
+    return je_body(e, value, type, once, at, true);
+}
+
+char *east_json_encode(EastValue *value, EastType *type)
+{
+    JsonEncoder e;
+    memset(&e, 0, sizeof e);
+    e.sb = strbuf_new(256);
+    jpath_init(&e.places, false);
+    bool ok = je_write(&e, value, type, true, NULL, false);
+    if (!ok && e.shared && !e.sb.failed) {
+        /* Something in it is held more than once: written again, whole, by
+         * the walk that remembers where each such container is written. */
+        e.sb.len = 0;
+        e.sb.data[0] = '\0';
+        e.depth = 0;
+        JFrame root = {NULL, NULL, 0, 0, &e.places.root};
+        ok = je_write(&e, value, type, true, &root, true);
+    }
+    jpath_free(&e.places);
+    free(e.seen);
+    free(e.chain);
+    free(e.frames);
+    if (!ok) {
+        free(e.sb.data);
+        return NULL;
+    }
+    return strbuf_finish(&e.sb);
 }
 
 /* ------------------------------------------------------------------ */
