@@ -57,7 +57,7 @@
     "@elaraai/e3-rack": "workspace:*",
     "@elaraai/e3-types": "workspace:*",
     "commander": "^12.0.0",
-    "esbuild": "^0.27.2"
+    "esbuild": "^0.28.2"
   },
   "peerDependencies": {
     "@elaraai/east": "workspace:*"
