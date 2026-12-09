@@ -297,9 +297,10 @@ static EvalResult json_more(EastValue **args, size_t num_args, EastType **input_
 static EvalResult json_next(EastValue **args, size_t num_args, EastType **input_types,
                             size_t num_input_types, EastType *output_type)
 {
-    (void)num_args;
     (void)input_types;
     (void)num_input_types;
+    if (!east_std_strings(args, num_args, 1))
+        return json_error("json_next", "takes one argument, a reader's handle (a String)");
     JsonHandle *h = json_get(args[0]->data.string.data);
     if (!h) return json_error("json_next", "no open JSON reader for this handle");
     if (!output_type) return json_error("json_next", "the element type is unknown");
@@ -317,9 +318,10 @@ static EvalResult json_next(EastValue **args, size_t num_args, EastType **input_
 static EvalResult json_value(EastValue **args, size_t num_args, EastType **input_types,
                              size_t num_input_types, EastType *output_type)
 {
-    (void)num_args;
     (void)input_types;
     (void)num_input_types;
+    if (!east_std_strings(args, num_args, 2))
+        return json_error("json_value", "takes two arguments, a path and a pointer (Strings)");
     const char *path = args[0]->data.string.data;
     const char *pointer = args[1]->data.string.data;
     if (!output_type) return json_error("json_value", "the value's type is unknown");
@@ -386,7 +388,8 @@ void east_std_register_json(PlatformRegistry *reg)
     east_std_add(reg, "json_more", json_more, false, handle, 1, &east_boolean_type);
     east_std_add(reg, "json_close", json_close, false, handle, 1, &east_null_type);
     /* Generic over T, their output: the registry holds no signature for a
-     * generic, so the compile check cannot see their calls. */
+     * generic, so the compile check cannot see their calls, and each checks
+     * its own arguments (east_std_strings). */
     platform_registry_add_generic(reg, "json_next", json_next_factory, false);
     platform_registry_add_generic(reg, "json_value", json_value_factory, false);
 }

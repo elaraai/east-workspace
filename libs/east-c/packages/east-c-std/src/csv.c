@@ -336,9 +336,10 @@ static EvalResult csv_more_impl(EastValue **args, size_t num_args, EastType **in
 static EvalResult csv_next_impl(EastValue **args, size_t num_args, EastType **input_types,
                                 size_t num_input_types, EastType *output_type)
 {
-    (void)num_args;
     (void)input_types;
     (void)num_input_types;
+    if (!east_std_strings(args, num_args, 1))
+        return csv_error("csv_next", "takes one argument, a reader's handle (a String)");
     CsvHandle *h = csv_get(args[0]);
     if (!h) return csv_error("csv_next", "no open CSV reader for this handle");
     if (!output_type) return csv_error("csv_next", "the row type is unknown");
@@ -417,7 +418,8 @@ void east_std_register_csv(PlatformRegistry *reg)
                  &east_string_type);
     east_std_add(reg, "csv_more", csv_more_impl, false, handle, 1, &east_boolean_type);
     /* Generic over T, its output: the registry holds no signature for a
-     * generic, so the compile check cannot see its calls. */
+     * generic, so the compile check cannot see its calls, and it checks its
+     * own arguments (east_std_strings). */
     platform_registry_add_generic(reg, "csv_next", csv_next_factory, false);
     east_std_add(reg, "csv_close", csv_close_impl, false, handle, 1, &east_null_type);
 }

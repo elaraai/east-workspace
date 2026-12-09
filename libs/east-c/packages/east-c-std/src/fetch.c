@@ -422,8 +422,9 @@ static bool same_origin(const char *a, const char *b)
 }
 
 /* One request to rq->current_url, its answer in *rs. CURLE_OK when it was
- * answered; *redirect_url then holds where a redirect points (curl_free'd by
- * the caller) or NULL, and *location whether it named a Location at all. */
+ * answered; *redirect_url then holds where a redirect points (the caller's,
+ * freed with east_free) or NULL, and *location whether it named a Location
+ * at all. */
 static CURLcode fetch_once(const FetchRequest *rq, FetchResponse *rs, char *errbuf,
                            char **redirect_url, bool *location, bool *no_memory)
 {

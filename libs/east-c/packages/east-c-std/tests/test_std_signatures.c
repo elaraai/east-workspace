@@ -9,7 +9,8 @@
  * hold no signature for; they are listed by name, so a new one fails too.
  *
  * Then the check itself: calls with too few arguments, or arguments of
- * another type, are refused at compile.
+ * another type, are refused at compile; and the generics, whose calls the
+ * compile cannot check, refuse them when they are made.
  */
 #include <east/east.h>
 #include <east/type_of_type.h>
@@ -239,11 +240,56 @@ static void test_calls_are_checked(void)
     platform_registry_release(platform);
 }
 
+/* Each generic, called with no arguments, with one too many, and with an
+ * Integer where it reads a String, refuses the call with its message. */
+static void test_generics_check_their_arguments(void)
+{
+    PlatformRegistry *reg = platform_registry_new();
+    east_std_register_all(reg);
+    static const struct {
+        const char *name;
+        size_t num_args;
+    } generics[] = {{"fs_open_beast", 1}, {"json_next", 1}, {"json_value", 2}, {"csv_next", 1}};
+    EastType *row = east_array_type(&east_integer_type);
+    for (size_t g = 0; g < sizeof generics / sizeof generics[0]; g++) {
+        const char *name = generics[g].name;
+        GenericPlatformFunction *gpf = hashmap_get(reg->generic_functions, name);
+        PlatformFn fn = gpf ? gpf->factory(&row, 1) : NULL;
+        CHECK(fn != NULL, "%s is not registered", name);
+        if (!fn) continue;
+
+        EastValue *seven = east_integer(7), *text = east_string("x");
+        EastValue *wrong[3] = {seven, seven, seven};
+        EastValue *strings[3] = {text, text, text};
+        struct {
+            const char *what;
+            EastValue **args;
+            size_t num_args;
+        } calls[] = {
+            {"no arguments", NULL, 0},
+            {"an Integer", wrong, generics[g].num_args},
+            {"one argument too many", strings, generics[g].num_args + 1},
+        };
+        for (size_t c = 0; c < sizeof calls / sizeof calls[0]; c++) {
+            EvalResult r = fn(calls[c].args, calls[c].num_args, NULL, 0, row);
+            CHECK(r.status == EVAL_ERROR && r.error_message && strstr(r.error_message, name) &&
+                      strstr(r.error_message, "takes"),
+                  "%s with %s: %s", name, calls[c].what,
+                  r.error_message ? r.error_message : "no refusal");
+            eval_result_free(&r);
+        }
+        east_value_release(seven);
+        east_value_release(text);
+    }
+    platform_registry_release(reg);
+}
+
 int main(void)
 {
     east_type_of_type_init();
     test_every_function_has_a_signature();
     test_calls_are_checked();
+    test_generics_check_their_arguments();
     east_type_registry_clear();
     if (failures) {
         fprintf(stderr, "%d failure(s)\n", failures);

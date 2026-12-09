@@ -390,9 +390,10 @@ static uint8_t *fs_map_file(const char *path, size_t *len_out, const char **deta
 static EvalResult fs_open_beast(EastValue **args, size_t num_args, EastType **input_types,
                                 size_t num_input_types, EastType *output_type)
 {
-    (void)num_args;
     (void)input_types;
     (void)num_input_types;
+    if (!east_std_strings(args, num_args, 1))
+        return eval_error("fs_open_beast: takes one argument, a path (a String)");
     const char *path = args[0]->data.string.data;
     /* The evaluator passes the call's resolved output type: T itself. */
     EastType *type = output_type;
@@ -486,6 +487,7 @@ void east_std_register_fs(PlatformRegistry *reg)
     east_std_add(reg, "fs_read_file_bytes", fs_read_file_bytes, false, path, 1, &east_blob_type);
     east_std_add(reg, "fs_write_file_bytes", fs_write_file_bytes, false, path_bytes, 2, null);
     /* Generic over T, its output: the registry holds no signature for a
-     * generic, so the compile check cannot see its calls. */
+     * generic, so the compile check cannot see its calls, and it checks its
+     * own arguments (east_std_strings). */
     platform_registry_add_generic(reg, "fs_open_beast", fs_open_beast_factory, false);
 }

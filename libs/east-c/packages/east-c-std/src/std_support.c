@@ -170,3 +170,11 @@ EvalResult east_std_ok(EastValue *v)
 {
     return v ? eval_ok(v) : eval_error("out of memory");
 }
+
+bool east_std_strings(EastValue *const *args, size_t num_args, size_t n)
+{
+    if (num_args != n || (n > 0 && !args)) return false;
+    for (size_t i = 0; i < n; i++)
+        if (!args[i] || args[i]->kind != EAST_VAL_STRING) return false;
+    return true;
+}

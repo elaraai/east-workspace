@@ -50,4 +50,10 @@ EvalResult east_std_errorf(const char *fmt, ...) EAST_PRINTF_FMT(1, 2);
  * Null. */
 EvalResult east_std_ok(EastValue *v);
 
+/* Whether a call's arguments are `n` Strings. The registry holds no
+ * signature for a generic function, so the compile checks none of its calls:
+ * fs_open_beast, json_next, json_value and csv_next check theirs with this
+ * before they read them. */
+bool east_std_strings(EastValue *const *args, size_t num_args, size_t n);
+
 #endif /* EAST_STD_INTERNAL_H */
