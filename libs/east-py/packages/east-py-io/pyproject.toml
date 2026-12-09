@@ -43,7 +43,11 @@ mongodb = ["motor>=3.6.0"]
 xlsx = ["openpyxl>=3.1.0"]
 xml = ["defusedxml>=0.7.0"]
 ftp = ["aioftp>=0.24.0"]
-sftp = ["asyncssh>=2.18.0"]
+sftp = [
+    "asyncssh>=2.18.0",
+    "cryptography<49 ; platform_machine == 'x86_64' and sys_platform == 'darwin'",
+    "cryptography>=50.0.0 ; platform_machine != 'x86_64' or sys_platform != 'darwin'",
+]
 # Convenience extras
 sql = [
     "apsw>=3.49.0",
@@ -59,6 +63,8 @@ nosql = [
 transfer = [
     "aioftp>=0.24.0",
     "asyncssh>=2.18.0",
+    "cryptography<49 ; platform_machine == 'x86_64' and sys_platform == 'darwin'",
+    "cryptography>=50.0.0 ; platform_machine != 'x86_64' or sys_platform != 'darwin'",
 ]
 format = [
     "openpyxl>=3.1.0",
@@ -78,6 +84,8 @@ all = [
     "defusedxml>=0.7.0",
     "aioftp>=0.24.0",
     "asyncssh>=2.18.0",
+    "cryptography<49 ; platform_machine == 'x86_64' and sys_platform == 'darwin'",
+    "cryptography>=50.0.0 ; platform_machine != 'x86_64' or sys_platform != 'darwin'",
 ]
 dev = [
     "pytest>=8.0.0",
