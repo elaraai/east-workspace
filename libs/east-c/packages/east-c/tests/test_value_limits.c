@@ -9,9 +9,11 @@
  *   - Equality and order of vectors and matrices read both operands by their
  *     own element kind and length: two kinds are unequal and ordered by kind,
  *     never compared by one side's size.
- *   - A Boolean byte that is neither 0 nor 1 (a decoder can copy one off the
- *     wire) is true: equal to every other true, ordered after false, so the
- *     order stays total.
+ *   - A string length no size holds one more than is refused, not wrapped to
+ *     an allocation of nothing.
+ *   - A Boolean byte that is neither 0 nor 1 (a host filling a Boolean
+ *     vector's buffer itself can store one) is true: equal to every other
+ *     true, ordered after false, so the order stays total.
  *   - A typed variant takes only a case of its type, keeping the type's own
  *     copy of the name; the JSON decoder's unknown case is therefore refused.
  *   - A Recursive wrapper chain that closes on itself stands for no type:
@@ -97,6 +99,22 @@ static void test_vector_matrix_sizes(void)
     release_if(v);
 }
 
+static void test_string_sizes(void)
+{
+    /* SIZE_MAX bytes and a terminator: the sum wraps to 0. */
+    EastValue *s = east_string_len("abc", SIZE_MAX);
+    CHECK(s == NULL, "a string whose length and terminator wrap is refused");
+    release_if(s);
+
+    /* A string past the inline bytes still builds, terminated. */
+    char text[200];
+    memset(text, 'x', sizeof text);
+    s = east_string_len(text, sizeof text);
+    CHECK(s && s->data.string.len == sizeof text && s->data.string.data[sizeof text] == '\0',
+          "a long string builds, terminated");
+    release_if(s);
+}
+
 static void test_vector_kinds(void)
 {
     /* Four Boolean bytes 01 01 01 01, and four Integers whose first bytes
@@ -155,7 +173,7 @@ static void test_vector_kinds(void)
     east_value_release(floats);
 }
 
-/* Stores `byte` in a Boolean's storage, as a decoder copying wire bytes can. */
+/* Stores `byte` in a Boolean's storage, as a host filling a buffer can. */
 static void poke(bool *b, unsigned char byte)
 {
     *(unsigned char *)b = byte;
@@ -507,6 +525,7 @@ static void test_shared_paged_owner(void)
 int main(void)
 {
     test_vector_matrix_sizes();
+    test_string_sizes();
     test_vector_kinds();
     test_boolean_bytes();
     test_variant_cases();

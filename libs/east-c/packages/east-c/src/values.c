@@ -296,7 +296,10 @@ EastValue *east_string_len(const char *str, size_t len)
          * bytes. string_is_inline() is what keeps release from freeing it. */
         v->data.string.data = v->data.string.inline_data;
     } else {
-        v->data.string.data = east_alloc(len + 1);
+        /* The bytes and their terminator: a length no size holds one more
+         * than is refused, not wrapped to an allocation of nothing. */
+        size_t bytes;
+        v->data.string.data = east_size_add(len, 1, &bytes) ? east_alloc(bytes) : NULL;
         if (!v->data.string.data) {
             abort_value(v);
             return NULL;
@@ -1501,12 +1504,24 @@ static EastValue *struct_new_impl(const char **names, EastValue **values, size_t
     v->data.struct_.field_names = NULL;
     v->data.struct_.field_values = NULL;
 
-    bool borrow_names = count == 0 || struct_names_match_type(names, count, type);
+    /* The names are borrowed only from a type of exactly these fields. A
+     * struct with no names of its own is read as borrowing its type's, by
+     * index (east_struct_field_name, a GetField node's cache), so one whose
+     * fields are not its type's — none of them, beside a type that has some,
+     * included — keeps its own, an empty list if it has no fields. */
+    bool borrow_names = struct_names_match_type(names, count, type);
+    bool own_names = !borrow_names && (count > 0 || type != NULL);
 
+    if (own_names) {
+        v->data.struct_.field_names = east_alloc_array(count, sizeof(char *));
+        if (!v->data.struct_.field_names) {
+            abort_value(v);
+            return NULL;
+        }
+    }
     if (count > 0) {
         v->data.struct_.field_values = east_alloc_array(count, sizeof(EastValue *));
-        if (!borrow_names) v->data.struct_.field_names = east_alloc_array(count, sizeof(char *));
-        bool ok = v->data.struct_.field_values && (borrow_names || v->data.struct_.field_names);
+        bool ok = v->data.struct_.field_values != NULL;
         /* The names are copied before any value is taken, so a failed copy
          * leaves every value the caller's. */
         size_t copied = 0;
@@ -2009,10 +2024,12 @@ void east_value_release(EastValue *v)
 /*  Structural equality                                                */
 /* ------------------------------------------------------------------ */
 
-/* A Boolean's truth, read as the byte it is stored in. A decoder that copies
- * Vector<Boolean> bytes off the wire can leave one that is neither 0 nor 1,
- * which reads as true everywhere — so equality and order read every nonzero
- * byte as true too, and stay one total order. */
+/* A Boolean's truth, read as the byte it is stored in. Every decoder, builtin
+ * and literal stores 0 or 1, but a host that fills a Vector<Boolean> or
+ * Matrix<Boolean> buffer itself can leave another byte there — east-py copies
+ * a numpy bool buffer as it stands, and a bool view of other bytes holds
+ * them — which reads as true everywhere; so equality and order read every
+ * nonzero byte as true too, and stay one total order. */
 static inline int bool_byte(const bool *b)
 {
     return *(const unsigned char *)b != 0;
