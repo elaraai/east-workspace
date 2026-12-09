@@ -10,10 +10,16 @@ byte. Every blob starts with an 8-byte ASCII magic tag (``E3LGB001``,
 ``E3GMM001``, ``E3CHN001``, ``E3PMC001``) followed by little-endian scalars,
 length-prefixed byte/UTF-8 strings, and packed IEEE-754 ``<f8`` / ``<i8``
 arrays.
+
+A blob comes from outside: every length or count it gives is held to the
+bytes it holds before anything is sliced or shaped from it, and a blob that
+does not hold what its form says is refused with a ``RuntimeError`` naming the
+function, never an uncaught ``struct.error``, ``IndexError`` or ``ValueError``.
 """
 
 from __future__ import annotations
 
+import math
 import struct
 
 import numpy as np
@@ -29,6 +35,12 @@ LEGACY_RETRAIN_MESSAGE = (
     "this model was saved by an earlier release of east-py-datascience, whose "
     "libraries this one cannot read: train it again with this release"
 )
+"""What every reader says of a blob it cannot read as a model of this release.
+
+A portable reader says it of a blob without its magic (a pickle an earlier
+release wrote among them); :func:`east_py_datascience._common.deserialize`
+says it of a pickle it refuses, with the reason after it.
+"""
 
 
 class BlobWriter:
@@ -91,6 +103,10 @@ class BlobReader:
         self._pos = 8
         self._fn = fn
 
+    def corrupt(self, what: str) -> RuntimeError:
+        """The error for a blob whose contents contradict its form: ``what`` says how."""
+        return RuntimeError(f"{self._fn}: corrupted model blob ({what})")
+
     def _take(self, n: int) -> bytes:
         if n < 0 or self._pos + n > len(self._data):
             raise RuntimeError(f"{self._fn}: truncated model blob")
@@ -118,7 +134,10 @@ class BlobReader:
         return self._take(n)
 
     def text(self) -> str:
-        return self.raw_bytes().decode("utf-8")
+        try:
+            return self.raw_bytes().decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise self.corrupt("a string that is not UTF-8") from e
 
     def f64_vec(self) -> np.ndarray:
         n = self.u64()
@@ -126,6 +145,18 @@ class BlobReader:
         if n == 0:
             return np.empty(0, dtype=np.float64)
         return np.frombuffer(raw, dtype="<f8").astype(np.float64, copy=True)
+
+    def f64_array(self, shape: tuple[int, ...], what: str) -> np.ndarray:
+        """An ``f64`` vector shaped ``shape``, refused unless it holds exactly that many values.
+
+        Every dimension is one the blob gave: each must be non-negative and
+        their product the count of values the vector holds, so nothing is
+        shaped beyond what the blob holds.
+        """
+        values = self.f64_vec()
+        if any(d < 0 for d in shape) or values.size != math.prod(shape):
+            raise self.corrupt(f"{what} holds {values.size} values, not the shape {list(shape)}")
+        return values.reshape(shape)
 
     def i64_vec(self) -> np.ndarray:
         n = self.u64()

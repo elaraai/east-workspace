@@ -102,9 +102,9 @@ def decode_gp(blob: EastBlob | bytes, fn: str) -> PortableGP:
     alpha_noise = r.f64()
     y_mean = r.f64()
     y_std = r.f64()
-    X_train = r.f64_vec().reshape(n_samples, n_features)
-    L = r.f64_vec().reshape(n_samples, n_samples)
-    alpha_vec = r.f64_vec()
+    X_train = r.f64_array((n_samples, n_features), "the training inputs")
+    L = r.f64_array((n_samples, n_samples), "the Cholesky factor")
+    alpha_vec = r.f64_array((n_samples,), "the dual coefficients")
     r.finish()
     if alpha_vec.size != n_samples:
         raise RuntimeError(f"{fn}: corrupted GP blob: alpha length {alpha_vec.size} != {n_samples}")

@@ -10,9 +10,11 @@ A blob's ``data`` carries magic ``E3LGB001`` followed by:
   - ``bytes model_text``: LightGBM's native UTF-8 text model (``Booster.model_to_string()`` /
     ``LGBM_BoosterSaveModelToString``)
 
-Blobs written by earlier releases are cloudpickled ``LGBMRegressor`` / ``LGBMClassifier``
-objects (protocol-2+ pickle begins with ``0x80``). Every runner refuses them with the
-same message, naming ``lightgbm_resave`` on the python runner to convert them once.
+Blobs written by earlier releases (1.0.1 to 1.0.128) are cloudpickled ``LGBMRegressor`` /
+``LGBMClassifier`` objects (protocol-2+ pickle begins with ``0x80``). Every runner refuses
+them with the same message, naming ``lightgbm_resave`` on the python runner to convert
+them once; that read goes through :func:`~east_py_datascience._common.deserialize`, and a
+pickle that holds anything but the fitted estimator is refused.
 """
 
 from __future__ import annotations
@@ -22,7 +24,12 @@ from typing import Any
 import numpy as np
 from east.types.values import EastBlob
 
-from east_py_datascience._blob_codec import BlobReader, BlobWriter, has_magic
+from east_py_datascience._blob_codec import (
+    LEGACY_RETRAIN_MESSAGE,
+    BlobReader,
+    BlobWriter,
+    has_magic,
+)
 from east_py_datascience._common import deserialize
 
 LGBM_MAGIC = b"E3LGB001"
@@ -71,16 +78,41 @@ def encode_classifier(model: Any, classes: np.ndarray | None = None) -> EastBlob
     return encode_classifier_text(booster.model_to_string(), cls)
 
 
+def _pickled(blob: EastBlob, fn: str, legacy: bool, estimator: type) -> Any:
+    """The fitted ``estimator`` an earlier release pickled, read only when ``legacy``.
+
+    Every other runner and function refuses a blob without the portable magic
+    naming ``lightgbm_resave``; ``lightgbm_resave`` itself refuses one that is
+    not a pickle, or a pickle that does not hold the fitted estimator.
+    """
+    data = bytes(blob)
+    if not legacy:
+        raise RuntimeError(f"{fn}: {LEGACY_MESSAGE}")
+    if not is_legacy_pickle(data):
+        raise RuntimeError(f"{fn}: {LEGACY_RETRAIN_MESSAGE}")
+    old = deserialize(blob, fn)
+    if not isinstance(old, estimator):
+        raise RuntimeError(f"{fn}: {LEGACY_RETRAIN_MESSAGE} (the blob does not hold a fitted {estimator.__name__})")
+    return old
+
+
+def _booster(model_text: str, fn: str) -> Any:
+    """A LightGBM ``Booster`` from its native model text; refused when LightGBM cannot read it."""
+    import lightgbm as lgb
+
+    try:
+        return lgb.Booster(model_str=model_text)
+    except Exception as e:  # noqa: BLE001 - LightGBM's own wording is the detail
+        raise RuntimeError(f"{fn}: corrupted model blob (LightGBM cannot read its model: {e})") from e
+
+
 def load_regressor(blob: EastBlob, fn: str, legacy: bool = False) -> Any:
     """Load a LightGBM ``Booster`` from an ``E3LGB001`` regressor blob."""
     data = bytes(blob)
     if not has_magic(data, LGBM_MAGIC):
-        if is_legacy_pickle(data):
-            if not legacy:
-                raise RuntimeError(f"{fn}: {LEGACY_MESSAGE}")
-            old = deserialize(blob)
-            return old.booster_ if hasattr(old, "booster_") else old
-        raise RuntimeError(f"{fn}: {LEGACY_MESSAGE}")
+        import lightgbm as lgb
+
+        return _pickled(blob, fn, legacy, lgb.LGBMRegressor).booster_
 
     r = BlobReader(data, LGBM_MAGIC, fn)
     kind = r.u8()
@@ -89,24 +121,17 @@ def load_regressor(blob: EastBlob, fn: str, legacy: bool = False) -> Any:
     r.finish()
     if kind != KIND_REGRESSOR:
         raise RuntimeError(f"{fn}: expected a LightGBM regressor blob")
-
-    import lightgbm as lgb
-
-    return lgb.Booster(model_str=model_text)
+    return _booster(model_text, fn)
 
 
 def load_classifier(blob: EastBlob, fn: str, legacy: bool = False) -> tuple[Any, np.ndarray]:
     """Load ``(Booster, classes)`` from an ``E3LGB001`` classifier blob."""
     data = bytes(blob)
     if not has_magic(data, LGBM_MAGIC):
-        if is_legacy_pickle(data):
-            if not legacy:
-                raise RuntimeError(f"{fn}: {LEGACY_MESSAGE}")
-            old = deserialize(blob)
-            booster = old.booster_ if hasattr(old, "booster_") else old
-            classes = np.asarray(old.classes_, dtype=np.int64)
-            return booster, classes
-        raise RuntimeError(f"{fn}: {LEGACY_MESSAGE}")
+        import lightgbm as lgb
+
+        old = _pickled(blob, fn, legacy, lgb.LGBMClassifier)
+        return old.booster_, np.asarray(old.classes_, dtype=np.int64)
 
     r = BlobReader(data, LGBM_MAGIC, fn)
     kind = r.u8()
@@ -115,10 +140,7 @@ def load_classifier(blob: EastBlob, fn: str, legacy: bool = False) -> tuple[Any,
     r.finish()
     if kind != KIND_CLASSIFIER:
         raise RuntimeError(f"{fn}: expected a LightGBM classifier blob")
-
-    import lightgbm as lgb
-
-    return lgb.Booster(model_str=model_text), classes
+    return _booster(model_text, fn), classes
 
 
 __all__ = [

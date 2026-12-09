@@ -63,7 +63,7 @@ def transform_scaler(blob: EastBlob | bytes, expected_kind: int, X: np.ndarray, 
     r = BlobReader(blob, SCALER_MAGIC, fn)
     kind = r.u8()
     offset = r.f64_vec()
-    scale = r.f64_vec()
+    scale = r.f64_array((offset.size,), "the scale")
     r.finish()
     if kind != expected_kind:
         raise RuntimeError(f"{fn}: scaler blob kind mismatch")
@@ -164,26 +164,14 @@ def decode_gmm(blob: EastBlob | bytes, fn: str) -> PortableGMM:
     converged = r.u8() != 0
     n_iter = r.u64()
     lower_bound = r.f64()
-    weights = r.f64_vec()
-    means = r.f64_vec().reshape(k, d)
-    cov_raw = r.f64_vec()
-    pc_raw = r.f64_vec()
+    # The component count is held to the weights the blob holds, one per
+    # component, before any array is shaped by it
+    weights = r.f64_array((k,), "the weights")
+    means = r.f64_array((k, d), "the means")
+    cov_shape = {"full": (k, d, d), "tied": (d, d), "diag": (k, d), "spherical": (k,)}[cov_type]
+    covariances = r.f64_array(cov_shape, "the covariances")
+    precisions_cholesky = r.f64_array(cov_shape, "the precision factors")
     r.finish()
-
-    covariances: np.ndarray
-    precisions_cholesky: np.ndarray
-    if cov_type == "full":
-        covariances = cov_raw.reshape(k, d, d)
-        precisions_cholesky = pc_raw.reshape(k, d, d)
-    elif cov_type == "tied":
-        covariances = cov_raw.reshape(d, d)
-        precisions_cholesky = pc_raw.reshape(d, d)
-    elif cov_type == "diag":
-        covariances = cov_raw.reshape(k, d)
-        precisions_cholesky = pc_raw.reshape(k, d)
-    else:
-        covariances = cov_raw.reshape(k)
-        precisions_cholesky = pc_raw.reshape(k)
 
     return PortableGMM(
         cov_type=cov_type,
@@ -332,6 +320,10 @@ def predict_regressor_chain(blob: EastBlob | bytes, X: np.ndarray, fn: str) -> n
         )
     children = [r.raw_bytes() for _ in range(n_targets)]
     r.finish()
+    # Every target column is written once: an order that is not a permutation
+    # of the targets would leave columns of the output unwritten
+    if not np.array_equal(np.sort(order), np.arange(n_targets)):
+        raise r.corrupt(f"the target order {order.tolist()} is not an order of {n_targets} targets")
 
     if X.shape[1] != n_features:
         raise RuntimeError(f"{fn}: X has {X.shape[1]} features, expected {n_features}")
@@ -343,7 +335,7 @@ def predict_regressor_chain(blob: EastBlob | bytes, X: np.ndarray, fn: str) -> n
         X_in = X_aug[:, : n_features + idx]
         child_blob = EastBlob(child_bytes)
         if base_type == "xgboost":
-            model = xgb_load_reg(child_blob)
+            model = xgb_load_reg(child_blob, fn)
             pred = np.asarray(model.predict(X_in), dtype=np.float64).ravel()
         elif base_type == "lightgbm":
             booster = lgb_load_reg(child_blob, fn)
