@@ -7,6 +7,7 @@
 
 #include "binary_utils.h"
 
+#include "../cold_path.h"
 #include "east/checked.h"
 
 #include <stdlib.h>
@@ -120,39 +121,59 @@ void write_varint(ByteBuffer *buf, uint64_t val)
     byte_buffer_write_u8(buf, (uint8_t)(val & 0x7F));
 }
 
-/* The varint at data[*offset]. Its tenth byte holds the value's top bit and
- * ends it: one that goes on is refused, as is one holding more than that bit
- * unless `wide_last` — the zig-zag reader's, which takes the top bit and lets
- * the rest go, as it always has. */
-static inline bool varint_read(const uint8_t *data, size_t len, size_t *offset, uint64_t *out,
-                               bool wide_last)
+/* A varint's value as its reader hands it out: as it stands, or, for the
+ * zig-zag reader, mapped back to the signed value it codes:
+ * (raw >> 1) ^ -(raw & 1). */
+static inline uint64_t varint_value(uint64_t raw, bool zigzag)
 {
-    uint64_t result = 0;
-    int shift = 0;
-    size_t pos = *offset;
+    return zigzag ? (raw >> 1) ^ (~(raw & 1) + 1) : raw;
+}
 
-    for (;;) {
-        if (pos >= len) goto refused; /* Truncated: buffer ends mid-varint */
-        uint8_t byte = data[pos++];
-        result |= (uint64_t)(byte & 0x7F) << shift;
-        if ((byte & 0x80) == 0) break;
-        shift += 7;
-        if (shift == 63) {
-            if (pos >= len) goto refused;
-            byte = data[pos++];
-            if ((byte & 0x80) != 0 || (!wide_last && byte > 1)) goto refused;
-            result |= (uint64_t)(byte & 1) << 63;
-            break;
-        }
-    }
-
-    *offset = pos;
-    *out = result;
-    return true;
-refused:
+/* A varint refused: truncated, or past what 64 bits hold. Every later read
+ * from `*offset` fails too. */
+static inline bool varint_refused(size_t len, size_t *offset, uint64_t *out)
+{
     *out = 0;
     *offset = len;
     return false;
+}
+
+/* The tenth byte of a varint whose first nine all go on, at data[pos]: it
+ * holds the value's top bit and ends the varint. One that goes on is refused,
+ * as is one holding more than that bit unless `zigzag` — the zig-zag reader
+ * takes the top bit and lets the rest go, as it always has. Out of line: only
+ * a value of 63 bits or more comes here. */
+static EAST_COLD_PATH bool varint_tenth(const uint8_t *data, size_t len, size_t *offset, size_t pos,
+                                        uint64_t result, uint64_t *out, bool zigzag)
+{
+    if (pos >= len) return varint_refused(len, offset, out); /* Truncated */
+    uint8_t byte = data[pos];
+    if ((byte & 0x80) != 0 || (!zigzag && byte > 1)) return varint_refused(len, offset, out);
+    *offset = pos + 1;
+    *out = varint_value(result | (uint64_t)(byte & 1) << 63, zigzag);
+    return true;
+}
+
+/* The varint at data[*offset], a byte at a time: nine at most here, each with
+ * the one test of whether it goes on, and the tenth, which only the widest
+ * values reach, out of line. The value goes straight to `out`, the caller's:
+ * the reader takes the address of nothing of its own, so it keeps no frame. */
+static inline bool varint_read(const uint8_t *data, size_t len, size_t *offset, uint64_t *out,
+                               bool zigzag)
+{
+    size_t pos = *offset;
+    uint64_t result = 0;
+    for (int shift = 0; shift < 63; shift += 7) {
+        if (pos >= len) return varint_refused(len, offset, out); /* Truncated */
+        uint8_t byte = data[pos++];
+        result |= (uint64_t)(byte & 0x7F) << shift;
+        if (byte < 0x80) {
+            *offset = pos;
+            *out = varint_value(result, zigzag);
+            return true;
+        }
+    }
+    return varint_tenth(data, len, offset, pos, result, out, zigzag);
 }
 
 bool read_varint_checked(const uint8_t *data, size_t len, size_t *offset, uint64_t *out)
@@ -178,12 +199,7 @@ void write_zigzag(ByteBuffer *buf, int64_t val)
 
 bool read_zigzag_checked(const uint8_t *data, size_t len, size_t *offset, int64_t *out)
 {
-    uint64_t raw;
-    if (!varint_read(data, len, offset, &raw, true)) {
-        *out = 0;
-        return false;
-    }
-    /* Decode zigzag: (raw >> 1) ^ -(raw & 1) */
-    *out = (int64_t)((raw >> 1) ^ (~(raw & 1) + 1));
-    return true;
+    /* Read into the caller's value through its unsigned type, which C lets a
+     * signed object be read and written as. */
+    return varint_read(data, len, offset, (uint64_t *)out, true);
 }

@@ -13,6 +13,8 @@
 #ifndef EAST_STACK_GUARD_H
 #define EAST_STACK_GUARD_H
 
+#include "cold_path.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -59,16 +61,6 @@ static inline uintptr_t east_stack_position(void)
     return east_frame_address();
 #endif
 }
-
-/* A function a recursion reaches only off its every level's path — to measure
- * again, or to refuse — kept out of line and out of the way. */
-#if defined(__GNUC__) || defined(__clang__)
-#define EAST_COLD_PATH __attribute__((cold, noinline))
-#elif defined(_MSC_VER)
-#define EAST_COLD_PATH __declspec(noinline)
-#else
-#define EAST_COLD_PATH
-#endif
 
 /* Measures the room again for the stack this call runs on: false when it is
  * spent, as east_stack_exhausted() says. On a stack the guard cannot measure
