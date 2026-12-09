@@ -1,4 +1,5 @@
 #include "east/ir.h"
+#include "east/checked.h"
 #include "east/hashmap.h"
 
 #include <stdlib.h>
@@ -7,6 +8,11 @@
 /* ------------------------------------------------------------------ */
 /*  Internal helpers                                                    */
 /* ------------------------------------------------------------------ */
+
+/* Every builder below fails as a whole: when a copy it makes cannot be had
+ * it releases what it built and returns NULL, and it sets a count only once
+ * the array the count describes is in hand — so no node ever holds a count
+ * without its array, which every walk of the tree indexes unchecked. */
 
 static IRNode *ir_alloc(IRNodeKind kind, EastType *type)
 {
@@ -19,10 +25,26 @@ static IRNode *ir_alloc(IRNodeKind kind, EastType *type)
     return node;
 }
 
-static IRVariable ir_variable_dup(const IRVariable *src)
+/* Drops a node a builder could not complete. */
+static IRNode *ir_abandon(IRNode *node)
+{
+    ir_node_release(node);
+    return NULL;
+}
+
+/* A copy of `s`, or NULL for NULL; *failed set when a copy cannot be had. */
+static char *ir_strdup(const char *s, bool *failed)
+{
+    if (!s) return NULL;
+    char *copy = strdup(s);
+    if (!copy) *failed = true;
+    return copy;
+}
+
+static IRVariable ir_variable_dup(const IRVariable *src, bool *failed)
 {
     IRVariable v;
-    v.name = src->name ? strdup(src->name) : NULL;
+    v.name = ir_strdup(src->name, failed);
     v.mutable = src->mutable;
     v.captured = src->captured;
     v.loc_id = src->loc_id;
@@ -41,23 +63,33 @@ static void ir_label_free(IRLabel *l)
     l->name = NULL;
 }
 
-/* Duplicate an array of IRVariable structs (deep-copies names). */
+/* Duplicate an array of IRVariable structs (deep-copies names). NULL for
+ * none, and NULL when a copy cannot be had — which the builders tell apart
+ * by the count they were given. */
 static IRVariable *ir_variables_dup(const IRVariable *src, size_t count)
 {
     if (count == 0 || !src) return NULL;
-    IRVariable *dst = malloc(count * sizeof(IRVariable));
+    IRVariable *dst = east_alloc_array(count, sizeof(IRVariable));
     if (!dst) return NULL;
+    bool failed = false;
     for (size_t i = 0; i < count; i++) {
-        dst[i] = ir_variable_dup(&src[i]);
+        dst[i] = ir_variable_dup(&src[i], &failed);
+        if (failed) {
+            for (size_t j = 0; j <= i; j++)
+                free(dst[j].name);
+            free(dst);
+            return NULL;
+        }
     }
     return dst;
 }
 
-/* Duplicate an array of IRNode pointers, retaining each. */
+/* Duplicate an array of IRNode pointers, retaining each. NULL for none, and
+ * NULL when the array cannot be had. */
 static IRNode **ir_nodes_dup(IRNode **src, size_t count)
 {
     if (count == 0 || !src) return NULL;
-    IRNode **dst = malloc(count * sizeof(IRNode *));
+    IRNode **dst = east_alloc_array(count, sizeof(IRNode *));
     if (!dst) return NULL;
     for (size_t i = 0; i < count; i++) {
         dst[i] = src[i];
@@ -66,11 +98,12 @@ static IRNode **ir_nodes_dup(IRNode **src, size_t count)
     return dst;
 }
 
-/* Duplicate an array of EastType pointers, retaining each. */
+/* Duplicate an array of EastType pointers, retaining each. NULL for none,
+ * and NULL when the array cannot be had. */
 static EastType **ir_types_dup(EastType **src, size_t count)
 {
     if (count == 0 || !src) return NULL;
-    EastType **dst = malloc(count * sizeof(EastType *));
+    EastType **dst = east_alloc_array(count, sizeof(EastType *));
     if (!dst) return NULL;
     for (size_t i = 0; i < count; i++) {
         dst[i] = src[i];
@@ -92,14 +125,15 @@ IRScope *ir_scope_new(void)
 
 size_t ir_scope_push(IRScope *s, const char *name)
 {
-    if (s->count == s->cap) {
-        size_t cap = s->cap ? s->cap * 2 : 4;
-        char **grown = realloc(s->names, cap * sizeof(char *));
-        if (!grown) return SIZE_MAX;
-        s->names = grown;
-        s->cap = cap;
-    }
-    s->names[s->count] = strdup(name ? name : "");
+    void *names = s->names;
+    size_t cap = s->cap;
+    if (!east_grow(&names, &cap, s->count < 4 ? 4 : s->count + 1, sizeof(char *))) return SIZE_MAX;
+    s->names = names;
+    s->cap = cap;
+    /* A name that cannot be copied takes no cell: the scope stays as it was. */
+    char *copy = strdup(name ? name : "");
+    if (!copy) return SIZE_MAX;
+    s->names[s->count] = copy;
     return s->count++;
 }
 
@@ -151,33 +185,36 @@ IRNode *ir_variable(EastType *type, const char *name, bool mutable, bool capture
 {
     IRNode *n = ir_alloc(IR_VARIABLE, type);
     if (!n) return NULL;
-    n->data.variable.name = name ? strdup(name) : NULL;
+    bool failed = false;
+    n->data.variable.name = ir_strdup(name, &failed);
     n->data.variable.mutable = mutable;
     n->data.variable.captured = captured;
-    return n;
+    return failed ? ir_abandon(n) : n;
 }
 
 IRNode *ir_let(EastType *type, const char *var_name, bool mutable, bool captured, IRNode *value)
 {
     IRNode *n = ir_alloc(IR_LET, type);
     if (!n) return NULL;
-    n->data.let.var.name = var_name ? strdup(var_name) : NULL;
+    bool failed = false;
+    n->data.let.var.name = ir_strdup(var_name, &failed);
     n->data.let.var.mutable = mutable;
     n->data.let.var.captured = captured;
     n->data.let.value = value;
     if (value) ir_node_retain(value);
-    return n;
+    return failed ? ir_abandon(n) : n;
 }
 
 IRNode *ir_assign(EastType *type, const char *name, IRNode *value)
 {
     IRNode *n = ir_alloc(IR_ASSIGN, type);
     if (!n) return NULL;
-    n->data.assign.var.name = name ? strdup(name) : NULL;
+    bool failed = false;
+    n->data.assign.var.name = ir_strdup(name, &failed);
     /* mutable/captured unused for Assign targets; calloc leaves them false */
     n->data.assign.value = value;
     if (value) ir_node_retain(value);
-    return n;
+    return failed ? ir_abandon(n) : n;
 }
 
 IRNode *ir_block(EastType *type, IRNode **stmts, size_t num_stmts)
@@ -185,6 +222,7 @@ IRNode *ir_block(EastType *type, IRNode **stmts, size_t num_stmts)
     IRNode *n = ir_alloc(IR_BLOCK, type);
     if (!n) return NULL;
     n->data.block.stmts = ir_nodes_dup(stmts, num_stmts);
+    if (num_stmts > 0 && !n->data.block.stmts) return ir_abandon(n);
     n->data.block.num_stmts = num_stmts;
     return n;
 }
@@ -208,18 +246,21 @@ IRNode *ir_match(EastType *type, IRNode *expr, IRMatchCase *cases, size_t num_ca
     if (!n) return NULL;
     n->data.match.expr = expr;
     if (expr) ir_node_retain(expr);
-    n->data.match.num_cases = num_cases;
-    if (num_cases > 0 && cases) {
-        n->data.match.cases = calloc(num_cases, sizeof(IRMatchCase));
-        for (size_t i = 0; i < num_cases; i++) {
-            n->data.match.cases[i].case_name =
-                cases[i].case_name ? strdup(cases[i].case_name) : NULL;
-            n->data.match.cases[i].bind = ir_variable_dup(&cases[i].bind);
-            n->data.match.cases[i].body = cases[i].body;
-            if (cases[i].body) ir_node_retain(cases[i].body);
-        }
-    } else {
-        n->data.match.cases = NULL;
+    n->data.match.cases = NULL;
+    if (num_cases == 0 || !cases) return n;
+    IRMatchCase *copies = east_calloc_array(num_cases, sizeof(IRMatchCase));
+    if (!copies) return ir_abandon(n);
+    /* Each case is whole before the count covers it, so a release of the
+     * node frees exactly the cases copied. */
+    n->data.match.cases = copies;
+    for (size_t i = 0; i < num_cases; i++) {
+        bool failed = false;
+        copies[i].case_name = ir_strdup(cases[i].case_name, &failed);
+        copies[i].bind = ir_variable_dup(&cases[i].bind, &failed);
+        copies[i].body = cases[i].body;
+        if (cases[i].body) ir_node_retain(cases[i].body);
+        n->data.match.num_cases = i + 1;
+        if (failed) return ir_abandon(n);
     }
     return n;
 }
@@ -232,8 +273,9 @@ IRNode *ir_while(EastType *type, IRNode *cond, IRNode *body, const char *label)
     if (cond) ir_node_retain(cond);
     n->data.while_.body = body;
     if (body) ir_node_retain(body);
-    n->data.while_.label.name = label ? strdup(label) : NULL;
-    return n;
+    bool failed = false;
+    n->data.while_.label.name = ir_strdup(label, &failed);
+    return failed ? ir_abandon(n) : n;
 }
 
 IRNode *ir_for_array(EastType *type, const char *var, const char *idx, IRNode *array, IRNode *body,
@@ -241,27 +283,29 @@ IRNode *ir_for_array(EastType *type, const char *var, const char *idx, IRNode *a
 {
     IRNode *n = ir_alloc(IR_FOR_ARRAY, type);
     if (!n) return NULL;
-    n->data.for_array.var.name = var ? strdup(var) : NULL;
-    n->data.for_array.index_var.name = idx ? strdup(idx) : NULL;
+    bool failed = false;
+    n->data.for_array.var.name = ir_strdup(var, &failed);
+    n->data.for_array.index_var.name = ir_strdup(idx, &failed);
     n->data.for_array.array = array;
     if (array) ir_node_retain(array);
     n->data.for_array.body = body;
     if (body) ir_node_retain(body);
-    n->data.for_array.label.name = label ? strdup(label) : NULL;
-    return n;
+    n->data.for_array.label.name = ir_strdup(label, &failed);
+    return failed ? ir_abandon(n) : n;
 }
 
 IRNode *ir_for_set(EastType *type, const char *var, IRNode *set, IRNode *body, const char *label)
 {
     IRNode *n = ir_alloc(IR_FOR_SET, type);
     if (!n) return NULL;
-    n->data.for_set.var.name = var ? strdup(var) : NULL;
+    bool failed = false;
+    n->data.for_set.var.name = ir_strdup(var, &failed);
     n->data.for_set.set = set;
     if (set) ir_node_retain(set);
     n->data.for_set.body = body;
     if (body) ir_node_retain(body);
-    n->data.for_set.label.name = label ? strdup(label) : NULL;
-    return n;
+    n->data.for_set.label.name = ir_strdup(label, &failed);
+    return failed ? ir_abandon(n) : n;
 }
 
 IRNode *ir_for_dict(EastType *type, const char *key, const char *val, IRNode *dict, IRNode *body,
@@ -269,14 +313,15 @@ IRNode *ir_for_dict(EastType *type, const char *key, const char *val, IRNode *di
 {
     IRNode *n = ir_alloc(IR_FOR_DICT, type);
     if (!n) return NULL;
-    n->data.for_dict.key.name = key ? strdup(key) : NULL;
-    n->data.for_dict.val.name = val ? strdup(val) : NULL;
+    bool failed = false;
+    n->data.for_dict.key.name = ir_strdup(key, &failed);
+    n->data.for_dict.val.name = ir_strdup(val, &failed);
     n->data.for_dict.dict = dict;
     if (dict) ir_node_retain(dict);
     n->data.for_dict.body = body;
     if (body) ir_node_retain(body);
-    n->data.for_dict.label.name = label ? strdup(label) : NULL;
-    return n;
+    n->data.for_dict.label.name = ir_strdup(label, &failed);
+    return failed ? ir_abandon(n) : n;
 }
 
 static IRNode *ir_function_impl(IRNodeKind kind, EastType *type, IRVariable *captures,
@@ -285,12 +330,14 @@ static IRNode *ir_function_impl(IRNodeKind kind, EastType *type, IRVariable *cap
 {
     IRNode *n = ir_alloc(kind, type);
     if (!n) return NULL;
-    n->data.function.captures = ir_variables_dup(captures, num_captures);
-    n->data.function.num_captures = num_captures;
-    n->data.function.params = ir_variables_dup(params, num_params);
-    n->data.function.num_params = num_params;
     n->data.function.body = body;
     if (body) ir_node_retain(body);
+    n->data.function.captures = ir_variables_dup(captures, num_captures);
+    if (num_captures > 0 && !n->data.function.captures) return ir_abandon(n);
+    n->data.function.num_captures = num_captures;
+    n->data.function.params = ir_variables_dup(params, num_params);
+    if (num_params > 0 && !n->data.function.params) return ir_abandon(n);
+    n->data.function.num_params = num_params;
     return n;
 }
 
@@ -315,6 +362,7 @@ static IRNode *ir_call_impl(IRNodeKind kind, EastType *type, IRNode *func, IRNod
     n->data.call.func = func;
     if (func) ir_node_retain(func);
     n->data.call.args = ir_nodes_dup(args, num_args);
+    if (num_args > 0 && !n->data.call.args) return ir_abandon(n);
     n->data.call.num_args = num_args;
     return n;
 }
@@ -334,14 +382,18 @@ IRNode *ir_platform(EastType *type, const char *name, EastType **type_params, si
 {
     IRNode *n = ir_alloc(IR_PLATFORM, type);
     if (!n) return NULL;
-    n->data.platform.name = name ? strdup(name) : NULL;
+    bool failed = false;
+    n->data.platform.name = ir_strdup(name, &failed);
+    if (failed) return ir_abandon(n);
     n->data.platform.name_hash = hashmap_hash(name);
-    n->data.platform.type_params = ir_types_dup(type_params, num_tp);
-    n->data.platform.num_type_params = num_tp;
-    n->data.platform.args = ir_nodes_dup(args, num_args);
-    n->data.platform.num_args = num_args;
     n->data.platform.is_async = is_async;
     n->data.platform.optional = optional;
+    n->data.platform.type_params = ir_types_dup(type_params, num_tp);
+    if (num_tp > 0 && !n->data.platform.type_params) return ir_abandon(n);
+    n->data.platform.num_type_params = num_tp;
+    n->data.platform.args = ir_nodes_dup(args, num_args);
+    if (num_args > 0 && !n->data.platform.args) return ir_abandon(n);
+    n->data.platform.num_args = num_args;
     return n;
 }
 
@@ -350,11 +402,15 @@ IRNode *ir_builtin(EastType *type, const char *name, EastType **type_params, siz
 {
     IRNode *n = ir_alloc(IR_BUILTIN, type);
     if (!n) return NULL;
-    n->data.builtin.name = name ? strdup(name) : NULL;
+    bool failed = false;
+    n->data.builtin.name = ir_strdup(name, &failed);
+    if (failed) return ir_abandon(n);
     n->data.builtin.name_hash = hashmap_hash(name);
     n->data.builtin.type_params = ir_types_dup(type_params, num_tp);
+    if (num_tp > 0 && !n->data.builtin.type_params) return ir_abandon(n);
     n->data.builtin.num_type_params = num_tp;
     n->data.builtin.args = ir_nodes_dup(args, num_args);
+    if (num_args > 0 && !n->data.builtin.args) return ir_abandon(n);
     n->data.builtin.num_args = num_args;
     return n;
 }
@@ -372,16 +428,18 @@ IRNode *ir_break(const char *label)
 {
     IRNode *n = ir_alloc(IR_BREAK, NULL);
     if (!n) return NULL;
-    n->data.loop_ctrl.label.name = label ? strdup(label) : NULL;
-    return n;
+    bool failed = false;
+    n->data.loop_ctrl.label.name = ir_strdup(label, &failed);
+    return failed ? ir_abandon(n) : n;
 }
 
 IRNode *ir_continue(const char *label)
 {
     IRNode *n = ir_alloc(IR_CONTINUE, NULL);
     if (!n) return NULL;
-    n->data.loop_ctrl.label.name = label ? strdup(label) : NULL;
-    return n;
+    bool failed = false;
+    n->data.loop_ctrl.label.name = ir_strdup(label, &failed);
+    return failed ? ir_abandon(n) : n;
 }
 
 IRNode *ir_error(EastType *type, IRNode *message)
@@ -400,13 +458,14 @@ IRNode *ir_try_catch(EastType *type, IRNode *try_body, const char *message_var,
     if (!n) return NULL;
     n->data.try_catch.try_body = try_body;
     if (try_body) ir_node_retain(try_body);
-    n->data.try_catch.message_var.name = message_var ? strdup(message_var) : NULL;
-    n->data.try_catch.stack_var.name = stack_var ? strdup(stack_var) : NULL;
+    bool failed = false;
+    n->data.try_catch.message_var.name = ir_strdup(message_var, &failed);
+    n->data.try_catch.stack_var.name = ir_strdup(stack_var, &failed);
     n->data.try_catch.catch_body = catch_body;
     if (catch_body) ir_node_retain(catch_body);
     n->data.try_catch.finally_body = finally_body;
     if (finally_body) ir_node_retain(finally_body);
-    return n;
+    return failed ? ir_abandon(n) : n;
 }
 
 static IRNode *ir_new_collection_impl(IRNodeKind kind, EastType *type, IRNode **items,
@@ -415,6 +474,7 @@ static IRNode *ir_new_collection_impl(IRNodeKind kind, EastType *type, IRNode **
     IRNode *n = ir_alloc(kind, type);
     if (!n) return NULL;
     n->data.new_collection.items = ir_nodes_dup(items, num_items);
+    if (num_items > 0 && !n->data.new_collection.items) return ir_abandon(n);
     n->data.new_collection.num_items = num_items;
     return n;
 }
@@ -433,8 +493,20 @@ IRNode *ir_new_dict(EastType *type, IRNode **keys, IRNode **values, size_t num_p
 {
     IRNode *n = ir_alloc(IR_NEW_DICT, type);
     if (!n) return NULL;
-    n->data.new_dict.keys = ir_nodes_dup(keys, num_pairs);
-    n->data.new_dict.values = ir_nodes_dup(values, num_pairs);
+    IRNode **key_copies = ir_nodes_dup(keys, num_pairs);
+    IRNode **value_copies = ir_nodes_dup(values, num_pairs);
+    if (num_pairs > 0 && (!key_copies || !value_copies)) {
+        /* Neither array is the node's yet: give back what each retained. */
+        for (size_t i = 0; key_copies && i < num_pairs; i++)
+            ir_node_release(key_copies[i]);
+        for (size_t i = 0; value_copies && i < num_pairs; i++)
+            ir_node_release(value_copies[i]);
+        free(key_copies);
+        free(value_copies);
+        return ir_abandon(n);
+    }
+    n->data.new_dict.keys = key_copies;
+    n->data.new_dict.values = value_copies;
     n->data.new_dict.num_pairs = num_pairs;
     return n;
 }
@@ -453,15 +525,22 @@ IRNode *ir_new_vector(EastType *type, IRNode **items, size_t num_items)
     IRNode *n = ir_alloc(IR_NEW_VECTOR, type);
     if (!n) return NULL;
     n->data.new_vector.items = ir_nodes_dup(items, num_items);
+    if (num_items > 0 && !n->data.new_vector.items) return ir_abandon(n);
     n->data.new_vector.num_items = num_items;
     return n;
 }
 
 IRNode *ir_new_matrix(EastType *type, IRNode **items, size_t num_items, size_t rows, size_t cols)
 {
+    /* The evaluator stores item i at element i of a rows x cols buffer, so a
+     * node holds exactly rows * cols items; any other count is refused here,
+     * as the IR decoder refuses it. */
+    size_t cells;
+    if (!east_size_mul(rows, cols, &cells) || cells != num_items) return NULL;
     IRNode *n = ir_alloc(IR_NEW_MATRIX, type);
     if (!n) return NULL;
     n->data.new_matrix.items = ir_nodes_dup(items, num_items);
+    if (num_items > 0 && !n->data.new_matrix.items) return ir_abandon(n);
     n->data.new_matrix.num_items = num_items;
     n->data.new_matrix.rows = rows;
     n->data.new_matrix.cols = cols;
@@ -472,17 +551,27 @@ IRNode *ir_struct(EastType *type, char **field_names, IRNode **field_values, siz
 {
     IRNode *n = ir_alloc(IR_STRUCT, type);
     if (!n) return NULL;
-    n->data.struct_.num_fields = num_fields;
-    if (num_fields > 0) {
-        n->data.struct_.field_names = malloc(num_fields * sizeof(char *));
-        for (size_t i = 0; i < num_fields; i++) {
-            n->data.struct_.field_names[i] = field_names[i] ? strdup(field_names[i]) : NULL;
-        }
-        n->data.struct_.field_values = ir_nodes_dup(field_values, num_fields);
-    } else {
-        n->data.struct_.field_names = NULL;
-        n->data.struct_.field_values = NULL;
+    n->data.struct_.field_names = NULL;
+    n->data.struct_.field_values = NULL;
+    if (num_fields == 0) return n;
+    char **names = east_calloc_array(num_fields, sizeof(char *));
+    IRNode **values = ir_nodes_dup(field_values, num_fields);
+    bool failed = !names || !values;
+    for (size_t i = 0; !failed && i < num_fields; i++)
+        names[i] = ir_strdup(field_names[i], &failed);
+    if (failed) {
+        /* Neither array is the node's yet: give back what was copied. */
+        for (size_t i = 0; names && i < num_fields; i++)
+            free(names[i]);
+        for (size_t i = 0; values && i < num_fields; i++)
+            ir_node_release(values[i]);
+        free(names);
+        free(values);
+        return ir_abandon(n);
     }
+    n->data.struct_.field_names = names;
+    n->data.struct_.field_values = values;
+    n->data.struct_.num_fields = num_fields;
     return n;
 }
 
@@ -492,18 +581,20 @@ IRNode *ir_get_field(EastType *type, IRNode *expr, const char *field_name)
     if (!n) return NULL;
     n->data.get_field.expr = expr;
     if (expr) ir_node_retain(expr);
-    n->data.get_field.field_name = field_name ? strdup(field_name) : NULL;
-    return n;
+    bool failed = false;
+    n->data.get_field.field_name = ir_strdup(field_name, &failed);
+    return failed ? ir_abandon(n) : n;
 }
 
 IRNode *ir_variant(EastType *type, const char *case_name, IRNode *value)
 {
     IRNode *n = ir_alloc(IR_VARIANT, type);
     if (!n) return NULL;
-    n->data.variant.case_name = case_name ? strdup(case_name) : NULL;
+    bool failed = false;
+    n->data.variant.case_name = ir_strdup(case_name, &failed);
     n->data.variant.value = value;
     if (value) ir_node_retain(value);
-    return n;
+    return failed ? ir_abandon(n) : n;
 }
 
 IRNode *ir_wrap_recursive(EastType *type, IRNode *value)
