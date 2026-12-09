@@ -13,13 +13,13 @@ dependencies = [
 [tool.uv.sources]
 elaraai-east-py = { workspace = true }
 
-# torch and pytorch-lightning are pinned exactly, the same in `torch`,
-# `lightning` and `all`, at the versions this workspace's lock holds: a project
-# that asks for these extras then locks the torch this release was tested
-# with, which is the torch of the release's py-datascience image, and an
-# environment a rack runs over that image leaves torch to it (#1662). Move a
-# pin with `uv lock --upgrade-package <name>`; scripts/check-version-drift.mjs
-# holds the pins to the lock.
+# torch is pinned exactly, the same in `torch`, `lightning` and `all`, at the
+# version this workspace's lock holds: a project that asks for these extras
+# then locks the torch this release was tested with, which is the torch of the
+# release's py-datascience image, and an environment a rack runs over that
+# image leaves torch to it (#1662). Move a pin with
+# `uv lock --upgrade-package <name>`; scripts/check-version-drift.mjs holds
+# the pins to the lock.
 #
 # xgboost is 3.4.0 or later: its NCCL library is `nvidia-nccl-cu13`, the one
 # torch pins. An earlier xgboost asks for `nvidia-nccl-cu12`, which installs
@@ -34,16 +34,11 @@ elaraai-east-py = { workspace = true }
 [project.optional-dependencies]
 mads = ["PyNomadBBO>=4.4.0"]
 optuna = ["optuna>=4.0.0"]
-simanneal = ["simanneal>=0.5.0"]
 sklearn = [
     "scikit-learn>=1.4.0,<1.6.0",
-    "skl2onnx>=1.17.0",
-    "onnxruntime>=1.18.0",
-    "cloudpickle>=3.0.0",
 ]
 scipy = [
     "scipy>=1.12.0",
-    "cloudpickle>=3.0.0",
 ]
 xgboost = [
     "xgboost>=3.4.0",
@@ -51,14 +46,6 @@ xgboost = [
 ]
 lightgbm = [
     "lightgbm>=4.3.0",
-    "cloudpickle>=3.0.0",
-]
-ngboost = [
-    "ngboost>=0.5.0",
-    "cloudpickle>=3.0.0",
-]
-shap = [
-    "shap>=0.45.0",
     "cloudpickle>=3.0.0",
 ]
 torch = [
@@ -72,14 +59,6 @@ lightning = [
 ]
 gp = [
     "scikit-learn>=1.4.0,<1.6.0",
-    "cloudpickle>=3.0.0",
-]
-mapie = [
-    "mapie>=1.2.0",
-    "cloudpickle>=3.0.0",
-]
-alns = [
-    "alns>=6.0.0",
 ]
 google-or = [
     "ortools>=9.9",
@@ -89,7 +68,6 @@ google-or = [
 pymc = [
     "pymc>=6.3.2",
     "arviz>=1.1.0",
-    "cloudpickle>=3.0.0",
 ]
 causal = [
     "dowhy>=0.12",
@@ -104,18 +82,11 @@ causal = [
 all = [
     "PyNomadBBO>=4.4.0",
     "optuna>=4.0.0",
-    "simanneal>=0.5.0",
     "scikit-learn>=1.4.0,<1.6.0",
-    "skl2onnx>=1.17.0",
-    "onnxruntime>=1.18.0",
     "scipy>=1.12.0",
     "xgboost>=3.4.0",
     "lightgbm>=4.3.0",
-    "ngboost>=0.5.0",
-    "shap>=0.45.0",
     "torch==2.15.0",
-    "mapie>=1.2.0",
-    "alns>=6.0.0",
     "ortools>=9.9",
     "pymc>=6.3.2",
     "arviz>=1.1.0",
@@ -160,11 +131,11 @@ disallow_untyped_defs = false
 
 # External optional dependencies - no stubs or incomplete stubs
 [[tool.mypy.overrides]]
-module = ["numpy", "numpy.*", "scipy", "scipy.*", "sklearn", "sklearn.*", "PyNomad", "optuna", "optuna.*", "simanneal", "skl2onnx", "skl2onnx.*", "onnxruntime", "cloudpickle", "xgboost", "xgboost.*", "lightgbm", "lightgbm.*", "ngboost", "ngboost.*", "shap", "shap.*", "torch", "torch.*", "onnx", "onnx.*", "mapie", "mapie.*", "alns", "alns.*", "ortools", "ortools.*", "pymc", "pymc.*", "arviz", "arviz.*", "pytensor", "pytensor.*", "dowhy", "dowhy.*", "econml", "econml.*", "PyALE", "PyALE.*", "statsmodels", "statsmodels.*", "pandas", "pandas.*", "matplotlib", "matplotlib.*"]
+module = ["numpy", "numpy.*", "scipy", "scipy.*", "sklearn", "sklearn.*", "PyNomad", "optuna", "optuna.*", "cloudpickle", "xgboost", "xgboost.*", "lightgbm", "lightgbm.*", "torch", "torch.*", "ortools", "ortools.*", "pymc", "pymc.*", "arviz", "arviz.*", "pytensor", "pytensor.*", "dowhy", "dowhy.*", "econml", "econml.*", "PyALE", "PyALE.*", "statsmodels", "statsmodels.*", "pandas", "pandas.*", "matplotlib", "matplotlib.*"]
 ignore_missing_imports = true
 
 # Libraries whose public names are assembled at import time (lazy or star
 # re-exports); mypy sees an empty module, so treat them as untyped.
 [[tool.mypy.overrides]]
-module = ["simanneal", "ngboost", "ngboost.*", "shap", "shap.*", "pymc", "pymc.*", "alns", "alns.*"]
+module = ["pymc", "pymc.*"]
 follow_imports = "skip"

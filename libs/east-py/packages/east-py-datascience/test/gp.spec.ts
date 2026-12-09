@@ -10,6 +10,7 @@ import { East, variant } from "@elaraai/east";
 import { describeEast, Assert } from "@elaraai/east-node-std";
 import { GP } from "@elaraai/east-py-datascience";
 import * as ex from "./gp.examples.js";
+import { PORTABLE_FIXTURE, decodeBase64 } from "./fixtures/portable_interchange.js";
 
 describeEast("GP platform functions", (test) => {
 
@@ -271,6 +272,24 @@ describeEast("GP platform functions", (test) => {
         const predictions = $.let(GP.predict(model, X));
 
         $(Assert.equal(predictions.length(), 5n));
+    });
+
+    test("interchange: GP model east-py-datascience trained predicts the same mean and std here", $ => {
+        const model = $.const(variant("gp_regressor", {
+            data: decodeBase64(PORTABLE_FIXTURE.gp.data),
+            n_features: BigInt(PORTABLE_FIXTURE.gp.n_features),
+            kernel_type: PORTABLE_FIXTURE.gp.kernel_type,
+        }), GP.Types.ModelBlobType);
+        const X = $.let(East.Matrix.fromArray(PORTABLE_FIXTURE.gp.X));
+        const mean = $.let(GP.predict(model, X));
+        const predStd = $.let(GP.predictStd(model, X));
+        PORTABLE_FIXTURE.gp.mean.forEach((expected, i) => {
+            $(Assert.less(mean.get(BigInt(i)).subtract(East.value(expected)).abs(), East.value(1e-6)));
+            $(Assert.less(predStd.mean.get(BigInt(i)).subtract(East.value(expected)).abs(), East.value(1e-6)));
+        });
+        PORTABLE_FIXTURE.gp.std.forEach((expected, i) => {
+            $(Assert.less(predStd.std.get(BigInt(i)).subtract(East.value(expected)).abs(), East.value(1e-6)));
+        });
     });
 
     test("error: train shape mismatch", $ => {

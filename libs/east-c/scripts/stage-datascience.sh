@@ -55,22 +55,33 @@ resolve() {
 }
 needed() { readelf -d "$1" | awk '/NEEDED/ { gsub(/[][]/, "", $NF); print $NF }'; }
 
-queue=("$LIB/libeast-c-datascience.so" "$LIB/libeast-c-nn.so")
+# Stage libeast-c-datascience.so's dependencies first (NEVER skip via torch_lib,
+# because libtorch is optional at install time and libtorch 2.15 bundles its own
+# libgomp.so.1 which XGBoost also needs when EAST_LIBTORCH=skip!). Then stage
+# libeast-c-nn.so's non-libtorch dependencies.
 seen=" "
-while [ ${#queue[@]} -gt 0 ]; do
-    f="${queue[0]}"
-    queue=("${queue[@]:1}")
-    for n in $(needed "$f"); do
-        system_lib "$n" && continue
-        torch_lib "$n" && continue
-        case "$seen" in *" $n "*) continue ;; esac
-        seen="$seen$n "
-        if [ ! -e "$LIB/$n" ]; then
-            cp -L "$(resolve "$n")" "$LIB/$n"
-            chmod 755 "$LIB/$n"
-        fi
-        queue+=("$LIB/$n")
+stage_deps() {
+    local skip_torch="$1"
+    shift
+    local queue=("$@")
+    while [ ${#queue[@]} -gt 0 ]; do
+        local f="${queue[0]}"
+        queue=("${queue[@]:1}")
+        for n in $(needed "$f"); do
+            system_lib "$n" && continue
+            if [ "$skip_torch" = "1" ] && torch_lib "$n"; then continue; fi
+            case "$seen" in *" $n "*) continue ;; esac
+            seen="$seen$n "
+            if [ ! -e "$LIB/$n" ]; then
+                cp -L "$(resolve "$n")" "$LIB/$n"
+                chmod 755 "$LIB/$n"
+            fi
+            queue+=("$LIB/$n")
+        done
     done
-done
+}
+
+stage_deps 0 "$LIB/libeast-c-datascience.so"
+stage_deps 1 "$LIB/libeast-c-nn.so"
 
 echo "stage-datascience: $(ls "$LIB" | wc -l) libraries, $(du -sh "$LIB" | cut -f1), at $LIB"

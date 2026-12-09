@@ -729,39 +729,6 @@
       ],
       "imports": [],
       "source": "# The file holds a function's IR: a .beast2 bundle, as TypeScript writes one with\n#   writeFileSync('score.beast2', encodeEastIR(score.toIR()))\n# or the .json / .east a runner's CLI reads. Its signature is read from the IR, and\n# each argument is read against it as a named call's is.\ne3 call . --ir ./score.beast2 '[1.0, 2.0]' 5\ne3 call . -w dev --ir ./score.beast2 @.inputs.sales 5             # a dataset of the workspace\ne3 call . --ir ./score.beast2 --runner east-c --platform none 5   # on east-c, given no platform package\ne3 call https://e3.example.com/repos/acme -w dev --ir ./score.beast2 @.inputs.sales 5\n# --runner east-node|east-c|east-py (east-node by default) loads that runtime's standard\n# platform package. --platform <package>, repeated, names the packages in its place, and\n# --platform none names none: a platform-free call.\n# Through a server the call needs -w and is one of the workspace's one-shot calls, kept and\n# polled as a workspace function's call is, under the grant the server gives you: a reader\n# runs a platform-free call alone, and is refused any other with the server's reason."
-    },
-    {
-      "id": "east-py-datascience:static:nn-builder-python",
-      "skill": "east-py-datascience",
-      "package": "east-py-datascience",
-      "file": "static",
-      "suite": "NeuralNet Python Builder",
-      "test": "Build, initialise, train, and run a modular NeuralNet from Python using NetBuilder, TensorRef operators, train_config, and run_config",
-      "keywords": [
-        "neural network",
-        "NeuralNet",
-        "NetBuilder",
-        "TensorRef",
-        "python",
-        "nn_init",
-        "nn_train",
-        "nn_run",
-        "train_config",
-        "run_config",
-        "rms_norm",
-        "attention",
-        "key_sets",
-        "lr_scale",
-        "grad_accum_steps",
-        "bf16",
-        "NetType"
-      ],
-      "imports": [
-        "from east import coerce_to, variant",
-        "from east.types.types import ArrayType, StringType",
-        "from east_py_datascience.nn import NetBuilder, NnBatchType, nn_init, nn_run, nn_train, run_config, train_config"
-      ],
-      "source": "# Build a modular RMSNorm + residual MLP network in Python using NetBuilder and TensorRef operators.\n# NetBuilder emits plain NetType EastStruct values that run identically on east-py and east-c.\ng = NetBuilder()\n\ndef residual_block(m: NetBuilder):\n    x = m.input('x', rank=2)\n    h = x.rms_norm(8, name='norm')\n    return {'y': x + h.linear(8, 16, name='up').silu().linear(16, 8, name='down').dropout(0.1)}\n\ng.module('block', residual_block)\n\nx = g.input('x', rank=2)\ntarget = g.input('target', rank=2)\nh = g.call('block', 'b0', {'x': x}, training=False, precision='f32').single()\npred = h.linear(8, 1, name='head', lr_scale=2.0)\nloss = ((pred - target) ** 2).reshape(-1).mean(0)\nmae = abs(pred - target).reshape(-1).mean(0)\nnet = g.build({'loss': loss, 'mae': mae, 'pred': pred})\n\nweights = nn_init(net, 7)\ncfg = train_config(\n    loss='loss',\n    validation='loss',\n    metrics={'mae': 'mae'},\n    lr=1e-2,\n    epochs=20,\n    grad_accum_steps=2,\n    schedule=('reduce_on_plateau', {'factor': 0.5, 'patience': 3, 'min_lr': 1e-4}),\n    select='best',\n    precision='bf16',\n    recompute=['block'],\n    device='auto',\n)\nresult = nn_train(net, weights, train_batches, val_batches, cfg)\nout = nn_run(net, result['weights'], eval_batch, coerce_to(['pred'], ArrayType(StringType)), run_config(device='auto', precision='f32'))"
     }
   ]
 }

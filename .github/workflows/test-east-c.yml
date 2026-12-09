@@ -480,15 +480,16 @@ jobs:
         run: |
           npx east-c version -p east-c-datascience | tee version.txt
           grep -q '^  east-c-datascience .* platform functions; OR-Tools 9\.15' version.txt
-          grep -q 'XGBoost 3\.2' version.txt
+          grep -q 'XGBoost 3\.4' version.txt
+          grep -q 'LightGBM 4\.6' version.txt
           grep -q 'libtorch not installed' version.txt
-      - name: GoogleOr and XGBoost suites through the installed package
+      - name: CPU data-science suites through the installed package
         working-directory: smoke
         run: |
           chmod +x ../packed/test_datascience_compliance
           export EAST_C_PACKAGE_PATH="$(npx east-c-datascience path)"
           echo "EAST_C_PACKAGE_PATH=$EAST_C_PACKAGE_PATH"
-          for suite in GoogleOr_platform_functions XGBoost_platform_functions; do
+          for suite in GoogleOr_platform_functions XGBoost_platform_functions LightGBM_platform_functions GP_platform_functions Scipy_platform_functions Sklearn_platform_functions PyMC_platform_functions; do
             echo "── $suite ──"
             ../packed/test_datascience_compliance "../ir/$suite.json"
           done

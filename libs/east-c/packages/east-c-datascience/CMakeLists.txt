@@ -24,6 +24,9 @@ cmake_minimum_required(VERSION 3.24)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+if(POLICY CMP0169)
+    cmake_policy(SET CMP0169 OLD)
+endif()
 
 # ── OR-Tools ──────────────────────────────────────────────────────────
 set(EAST_ORTOOLS_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/../../build-deps/or-tools"
@@ -79,6 +82,98 @@ foreach(_xgb_target objxgboost dmlc)
     endif()
 endforeach()
 
+# ── LightGBM ──────────────────────────────────────────────────────────
+# Static, position independent, built directly from the pinned PyPI sdist
+# archive under third_party/ (which bundles fast_double_parser, fmt and eigen).
+# Declaring the static target here avoids LightGBM's own CMakeLists.txt
+# cmake_minimum_required(3.28) so the AlmaLinux 9 glibc-floor builder (CMake
+# 3.26) compiles cleanly without downloading anything.
+set(EAST_LIGHTGBM_VERSION 4.6.0)
+FetchContent_Declare(
+    lightgbm
+    URL "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lightgbm-${EAST_LIGHTGBM_VERSION}.tar.gz"
+    URL_HASH SHA256=cb1c59720eb569389c0ba74d14f52351b573af489f230032a1c9f314f8bab7fe
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+FetchContent_GetProperties(lightgbm)
+if(NOT lightgbm_POPULATED)
+    FetchContent_Populate(lightgbm)
+endif()
+find_package(OpenMP REQUIRED)
+find_package(Threads REQUIRED)
+add_library(lightgbm STATIC
+    ${lightgbm_SOURCE_DIR}/src/c_api.cpp
+    ${lightgbm_SOURCE_DIR}/src/boosting/boosting.cpp
+    ${lightgbm_SOURCE_DIR}/src/boosting/gbdt.cpp
+    ${lightgbm_SOURCE_DIR}/src/boosting/gbdt_model_text.cpp
+    ${lightgbm_SOURCE_DIR}/src/boosting/gbdt_prediction.cpp
+    ${lightgbm_SOURCE_DIR}/src/boosting/prediction_early_stop.cpp
+    ${lightgbm_SOURCE_DIR}/src/boosting/sample_strategy.cpp
+    ${lightgbm_SOURCE_DIR}/src/io/bin.cpp
+    ${lightgbm_SOURCE_DIR}/src/io/config.cpp
+    ${lightgbm_SOURCE_DIR}/src/io/config_auto.cpp
+    ${lightgbm_SOURCE_DIR}/src/io/dataset.cpp
+    ${lightgbm_SOURCE_DIR}/src/io/dataset_loader.cpp
+    ${lightgbm_SOURCE_DIR}/src/io/file_io.cpp
+    ${lightgbm_SOURCE_DIR}/src/io/json11.cpp
+    ${lightgbm_SOURCE_DIR}/src/io/metadata.cpp
+    ${lightgbm_SOURCE_DIR}/src/io/parser.cpp
+    ${lightgbm_SOURCE_DIR}/src/io/train_share_states.cpp
+    ${lightgbm_SOURCE_DIR}/src/io/tree.cpp
+    ${lightgbm_SOURCE_DIR}/src/metric/dcg_calculator.cpp
+    ${lightgbm_SOURCE_DIR}/src/metric/metric.cpp
+    ${lightgbm_SOURCE_DIR}/src/network/linker_topo.cpp
+    ${lightgbm_SOURCE_DIR}/src/network/linkers_mpi.cpp
+    ${lightgbm_SOURCE_DIR}/src/network/linkers_socket.cpp
+    ${lightgbm_SOURCE_DIR}/src/network/network.cpp
+    ${lightgbm_SOURCE_DIR}/src/objective/objective_function.cpp
+    ${lightgbm_SOURCE_DIR}/src/treelearner/data_parallel_tree_learner.cpp
+    ${lightgbm_SOURCE_DIR}/src/treelearner/feature_histogram.cpp
+    ${lightgbm_SOURCE_DIR}/src/treelearner/feature_parallel_tree_learner.cpp
+    ${lightgbm_SOURCE_DIR}/src/treelearner/gpu_tree_learner.cpp
+    ${lightgbm_SOURCE_DIR}/src/treelearner/gradient_discretizer.cpp
+    ${lightgbm_SOURCE_DIR}/src/treelearner/linear_tree_learner.cpp
+    ${lightgbm_SOURCE_DIR}/src/treelearner/serial_tree_learner.cpp
+    ${lightgbm_SOURCE_DIR}/src/treelearner/tree_learner.cpp
+    ${lightgbm_SOURCE_DIR}/src/treelearner/voting_parallel_tree_learner.cpp
+    ${lightgbm_SOURCE_DIR}/src/utils/openmp_wrapper.cpp
+)
+target_include_directories(lightgbm SYSTEM PUBLIC ${lightgbm_SOURCE_DIR}/include)
+target_include_directories(lightgbm SYSTEM PRIVATE
+    ${lightgbm_SOURCE_DIR}/external_libs/fast_double_parser/include
+    ${lightgbm_SOURCE_DIR}/external_libs/fmt/include
+    ${lightgbm_SOURCE_DIR}/external_libs/eigen)
+target_compile_definitions(lightgbm PRIVATE
+    EIGEN_MPL2_ONLY
+    EIGEN_DONT_PARALLELIZE
+    USE_SOCKET)
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles("#include <xmmintrin.h>\nint main(){int a=0;_mm_prefetch(&a,_MM_HINT_NTA);return 0;}" EAST_LGBM_MM_PREFETCH)
+if(EAST_LGBM_MM_PREFETCH)
+    target_compile_definitions(lightgbm PRIVATE MM_PREFETCH)
+endif()
+check_cxx_source_compiles("#include <mm_malloc.h>\nint main(){char *a=(char*)_mm_malloc(8,16);_mm_free(a);return 0;}" EAST_LGBM_MM_MALLOC)
+if(EAST_LGBM_MM_MALLOC)
+    target_compile_definitions(lightgbm PRIVATE MM_MALLOC)
+endif()
+target_link_libraries(lightgbm PUBLIC OpenMP::OpenMP_CXX Threads::Threads)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(lightgbm PRIVATE -w)
+endif()
+
+# ── LBFGSpp (header-only L-BFGS / L-BFGS-B on Eigen3, MIT) ────────────
+set(EAST_LBFGSPP_VERSION 0.4.0)
+FetchContent_Declare(
+    lbfgspp
+    URL "${CMAKE_CURRENT_SOURCE_DIR}/third_party/LBFGSpp-${EAST_LBFGSPP_VERSION}.tar.gz"
+    URL_HASH SHA256=39c4aaebd8b94ccdc98191d51913a31cddd618cc0869d99f07a4b6da83ca6254
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+FetchContent_GetProperties(lbfgspp)
+if(NOT lbfgspp_POPULATED)
+    FetchContent_Populate(lbfgspp)
+endif()
+
 # ── The libraries ─────────────────────────────────────────────────────
 # libeast-c-datascience is what `-p east-c-datascience` opens. Everything but
 # the C surface (include/) is hidden; east-c's headers are used, its library is
@@ -91,6 +186,12 @@ add_library(east-c-datascience SHARED
     src/google_or_routing.cc
     src/google_or_graph.cc
     src/xgboost.cc
+    src/lightgbm.cc
+    src/gp.cc
+    src/scipy.cc
+    src/sklearn.cc
+    src/sklearn_models.cc
+    src/pymc.cc
     src/nn/nn_stub.cc
     src/register_all.cc
 )
@@ -110,7 +211,8 @@ foreach(_lib east-c-datascience east-c-nn)
     target_compile_definitions(${_lib} PRIVATE
         EAST_DATASCIENCE_VERSION="${EAST_VERSION}"
         EAST_DATASCIENCE_ORTOOLS_VERSION="${ORTOOLS_VERSION}"
-        EAST_DATASCIENCE_XGBOOST_VERSION="${EAST_XGBOOST_VERSION}")
+        EAST_DATASCIENCE_XGBOOST_VERSION="${EAST_XGBOOST_VERSION}"
+        EAST_DATASCIENCE_LIGHTGBM_VERSION="${EAST_LIGHTGBM_VERSION}")
     if(APPLE)
         # The runtime's symbols come from the executable that opens the library.
         target_link_options(${_lib} PRIVATE "LINKER:-undefined,dynamic_lookup")
@@ -122,8 +224,12 @@ foreach(_lib east-c-datascience east-c-nn)
 endforeach()
 target_include_directories(east-c-datascience SYSTEM PRIVATE
     ${xgboost_SOURCE_DIR}/include
-    ${xgboost_SOURCE_DIR}/dmlc-core/include)
-target_link_libraries(east-c-datascience PRIVATE ortools::ortools xgboost ${CMAKE_DL_LIBS})
+    ${xgboost_SOURCE_DIR}/dmlc-core/include
+    ${lightgbm_SOURCE_DIR}/include
+    ${lbfgspp_SOURCE_DIR}/include
+    ${EAST_ORTOOLS_PREFIX}/include/eigen3
+    ${EAST_ORTOOLS_PREFIX}/include)
+target_link_libraries(east-c-datascience PRIVATE ortools::ortools xgboost lightgbm ${CMAKE_DL_LIBS})
 target_link_libraries(east-c-nn PRIVATE ${TORCH_LIBRARIES})
 separate_arguments(EAST_TORCH_CXX_FLAGS UNIX_COMMAND "${TORCH_CXX_FLAGS}")
 target_compile_options(east-c-nn PRIVATE ${EAST_TORCH_CXX_FLAGS})

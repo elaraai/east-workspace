@@ -18,6 +18,7 @@ import * as preproc from "./sklearn.preprocessing.examples.js";
 import * as metrics from "./sklearn.metrics.examples.js";
 import * as splitting from "./sklearn.splitting.examples.js";
 import * as multitarget from "./sklearn.multitarget.examples.js";
+import { PORTABLE_FIXTURE, decodeBase64 } from "./fixtures/portable_interchange.js";
 import * as clustering from "./sklearn.clustering.examples.js";
 
 describeEast("Sklearn platform functions", (test) => {
@@ -975,42 +976,6 @@ describeEast("Sklearn platform functions", (test) => {
         $(Assert.equal(predictions.getRow(0n).length(), 2n));
     });
 
-    test("regressor_chain with ngboost base estimator", $ => {
-        const X = $.let(East.Matrix.fromArray([
-            [1.0, 2.0],
-            [2.0, 3.0],
-            [3.0, 4.0],
-            [4.0, 5.0],
-            [5.0, 6.0],
-        ]));
-        const Y = $.let(East.Matrix.fromArray([
-            [3.0, 2.0],
-            [5.0, 4.0],
-            [7.0, 6.0],
-            [9.0, 8.0],
-            [11.0, 10.0],
-        ]));
-
-        const config = $.let({
-            base_estimator: variant('ngboost', {
-                n_estimators: variant('some', 50n),
-                learning_rate: variant('some', 0.1),
-                minibatch_frac: variant('none', null),
-                col_sample: variant('none', null),
-                random_state: variant('some', 42n),
-                distribution: variant('none', null),
-            }),
-            order: variant('none', null),
-            random_state: variant('some', 42n),
-        });
-
-        const model = $.let(Sklearn.regressorChainTrain(X, Y, config));
-        const predictions = $.let(Sklearn.regressorChainPredict(model, X));
-
-        $(Assert.equal(predictions.rows(), 5n));
-        $(Assert.equal(predictions.getRow(0n).length(), 2n));
-    });
-
     test("regressor_chain with gp base estimator", $ => {
         const X = $.let(East.Matrix.fromArray([
             [1.0, 2.0],
@@ -1855,6 +1820,99 @@ describeEast("Sklearn platform functions", (test) => {
 
         // Well-separated clusters should have a high silhouette score
         $(Assert.greater(score, East.value(0.5)));
+    });
+
+    test("interchange: scalers, encoders, GMM and RegressorChain east-py-datascience fitted answer the same here", $ => {
+        const Xsc = $.let(East.Matrix.fromArray(PORTABLE_FIXTURE.sklearn.X_sc_test));
+
+        const stdSc = $.const(variant("standard_scaler", {
+            onnx: decodeBase64(PORTABLE_FIXTURE.sklearn.standard_scaler.onnx),
+            n_features: BigInt(PORTABLE_FIXTURE.sklearn.standard_scaler.n_features),
+        }), Sklearn.Types.ModelBlobType);
+        const stdOut = $.let(Sklearn.standardScalerTransform(stdSc, Xsc));
+        PORTABLE_FIXTURE.sklearn.standard_scaler.out.forEach((row, r) => {
+            row.forEach((expected, c) => {
+                $(Assert.less(stdOut.get(BigInt(r), BigInt(c)).subtract(East.value(expected)).abs(), East.value(1e-6)));
+            });
+        });
+
+        const mmSc = $.const(variant("min_max_scaler", {
+            onnx: decodeBase64(PORTABLE_FIXTURE.sklearn.min_max_scaler.onnx),
+            n_features: BigInt(PORTABLE_FIXTURE.sklearn.min_max_scaler.n_features),
+        }), Sklearn.Types.ModelBlobType);
+        const mmOut = $.let(Sklearn.minMaxScalerTransform(mmSc, Xsc));
+        PORTABLE_FIXTURE.sklearn.min_max_scaler.out.forEach((row, r) => {
+            row.forEach((expected, c) => {
+                $(Assert.less(mmOut.get(BigInt(r), BigInt(c)).subtract(East.value(expected)).abs(), East.value(1e-6)));
+            });
+        });
+
+        const robSc = $.const(variant("robust_scaler", {
+            onnx: decodeBase64(PORTABLE_FIXTURE.sklearn.robust_scaler.onnx),
+            n_features: BigInt(PORTABLE_FIXTURE.sklearn.robust_scaler.n_features),
+        }), Sklearn.Types.ModelBlobType);
+        const robOut = $.let(Sklearn.robustScalerTransform(robSc, Xsc));
+        PORTABLE_FIXTURE.sklearn.robust_scaler.out.forEach((row, r) => {
+            row.forEach((expected, c) => {
+                $(Assert.less(robOut.get(BigInt(r), BigInt(c)).subtract(East.value(expected)).abs(), East.value(1e-6)));
+            });
+        });
+
+        const le = $.const(variant("label_encoder", {
+            data: decodeBase64(PORTABLE_FIXTURE.sklearn.label_encoder.data),
+            n_classes: BigInt(PORTABLE_FIXTURE.sklearn.label_encoder.n_classes),
+        }), Sklearn.Types.ModelBlobType);
+        const leEnc = $.let(Sklearn.labelEncoderTransform(le, BigInt64Array.from(PORTABLE_FIXTURE.sklearn.label_encoder.input.map(BigInt))));
+        const leDec = $.let(Sklearn.labelEncoderInverseTransform(le, leEnc));
+        PORTABLE_FIXTURE.sklearn.label_encoder.encoded.forEach((expected, i) => {
+            $(Assert.equal(leEnc.get(BigInt(i)), BigInt(expected)));
+        });
+        PORTABLE_FIXTURE.sklearn.label_encoder.decoded.forEach((expected, i) => {
+            $(Assert.equal(leDec.get(BigInt(i)), BigInt(expected)));
+        });
+
+        const oe = $.const(variant("ordinal_encoder", {
+            data: decodeBase64(PORTABLE_FIXTURE.sklearn.ordinal_encoder.data),
+            n_features: BigInt(PORTABLE_FIXTURE.sklearn.ordinal_encoder.n_features),
+        }), Sklearn.Types.ModelBlobType);
+        const oeOut = $.let(Sklearn.ordinalEncoderTransform(oe, East.Matrix.fromArray(PORTABLE_FIXTURE.sklearn.ordinal_encoder.input)));
+        PORTABLE_FIXTURE.sklearn.ordinal_encoder.out.forEach((row, r) => {
+            row.forEach((expected, c) => {
+                $(Assert.less(oeOut.get(BigInt(r), BigInt(c)).subtract(East.value(expected)).abs(), East.value(1e-6)));
+            });
+        });
+
+        const gmm = $.const(variant("gaussian_mixture", {
+            data: decodeBase64(PORTABLE_FIXTURE.sklearn.gmm.data),
+            n_features: BigInt(PORTABLE_FIXTURE.sklearn.gmm.n_features),
+            n_components: BigInt(PORTABLE_FIXTURE.sklearn.gmm.n_components),
+        }), Sklearn.Types.ModelBlobType);
+        const Xgmm = $.let(East.Matrix.fromArray(PORTABLE_FIXTURE.sklearn.gmm.X));
+        const gmmProba = $.let(Sklearn.gmmPredictProba(gmm, Xgmm));
+        const gmmScores = $.let(Sklearn.gmmScoreSamples(gmm, Xgmm));
+        PORTABLE_FIXTURE.sklearn.gmm.proba.forEach((row, r) => {
+            row.forEach((expected, c) => {
+                $(Assert.less(gmmProba.get(BigInt(r), BigInt(c)).subtract(East.value(expected)).abs(), East.value(1e-6)));
+            });
+        });
+        PORTABLE_FIXTURE.sklearn.gmm.scores.forEach((expected, i) => {
+            $(Assert.less(gmmScores.get(BigInt(i)).subtract(East.value(expected)).abs(), East.value(1e-5)));
+        });
+        $(Assert.less(Sklearn.gmmBic(gmm, Xgmm).subtract(East.value(PORTABLE_FIXTURE.sklearn.gmm.bic)).abs(), East.value(1e-4)));
+        $(Assert.less(Sklearn.gmmAic(gmm, Xgmm).subtract(East.value(PORTABLE_FIXTURE.sklearn.gmm.aic)).abs(), East.value(1e-4)));
+
+        const chain = $.const(variant("regressor_chain", {
+            data: decodeBase64(PORTABLE_FIXTURE.sklearn.regressor_chain.data),
+            n_features: BigInt(PORTABLE_FIXTURE.sklearn.regressor_chain.n_features),
+            n_targets: BigInt(PORTABLE_FIXTURE.sklearn.regressor_chain.n_targets),
+            base_estimator_type: PORTABLE_FIXTURE.sklearn.regressor_chain.base_estimator_type,
+        }), Sklearn.Types.ModelBlobType);
+        const chainPred = $.let(Sklearn.regressorChainPredict(chain, East.Matrix.fromArray(PORTABLE_FIXTURE.sklearn.regressor_chain.X)));
+        PORTABLE_FIXTURE.sklearn.regressor_chain.predictions.forEach((row, r) => {
+            row.forEach((expected, c) => {
+                $(Assert.less(chainPred.get(BigInt(r), BigInt(c)).subtract(East.value(expected)).abs(), East.value(1e-5)));
+            });
+        });
     });
 
 }, { exportOnly: true });

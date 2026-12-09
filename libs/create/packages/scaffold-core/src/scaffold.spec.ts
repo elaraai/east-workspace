@@ -139,7 +139,7 @@ test("scaffold e3: a template that carries its release's pins writes them into t
     assert.ok(pyproject.includes("[tool.east-py]"), "the template's own content stays");
     assert.match(pyproject, PINNED_UV_TABLE, "a [tool.uv] table holds the pins block");
     assert.match(pyproject, /"elaraai-east-py==\d[^"]*",/, "the east distributions at the release's version");
-    assert.match(pyproject, /override-dependencies = \[\n {2}"shap>=/, "and the release's overrides");
+    assert.match(pyproject, /override-dependencies = \[/, "and the release's overrides");
     assert.ok(!pyproject.includes("--hash") && !pyproject.includes("# via"), "no hash or note of the pin files");
     assert.ok(!existsSync(join(dir, RELEASE_PINS_FILE)), "the pins are the template's, not the project's");
     const toml = readToml(pyproject) as { tool: { uv: { "constraint-dependencies": string[] } } };

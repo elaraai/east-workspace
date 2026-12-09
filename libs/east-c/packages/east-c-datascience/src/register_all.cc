@@ -14,6 +14,9 @@
 #ifndef EAST_DATASCIENCE_XGBOOST_VERSION
 #define EAST_DATASCIENCE_XGBOOST_VERSION "unknown"
 #endif
+#ifndef EAST_DATASCIENCE_LIGHTGBM_VERSION
+#define EAST_DATASCIENCE_LIGHTGBM_VERSION "unknown"
+#endif
 
 namespace east_ds
 {
@@ -22,6 +25,11 @@ void register_google_or_cpsat(PlatformRegistry *reg);
 void register_google_or_routing(PlatformRegistry *reg);
 void register_google_or_graph(PlatformRegistry *reg);
 void register_xgboost(PlatformRegistry *reg);
+void register_lightgbm(PlatformRegistry *reg);
+void register_gp(PlatformRegistry *reg);
+void register_scipy(PlatformRegistry *reg);
+void register_sklearn(PlatformRegistry *reg);
+void register_pymc(PlatformRegistry *reg);
 void register_nn(PlatformRegistry *reg);
 const std::string &nn_state();
 } // namespace east_ds
@@ -39,6 +47,31 @@ extern "C" void east_datascience_register_xgboost(PlatformRegistry *reg)
     east_ds::register_xgboost(reg);
 }
 
+extern "C" void east_datascience_register_lightgbm(PlatformRegistry *reg)
+{
+    east_ds::register_lightgbm(reg);
+}
+
+extern "C" void east_datascience_register_gp(PlatformRegistry *reg)
+{
+    east_ds::register_gp(reg);
+}
+
+extern "C" void east_datascience_register_scipy(PlatformRegistry *reg)
+{
+    east_ds::register_scipy(reg);
+}
+
+extern "C" void east_datascience_register_sklearn(PlatformRegistry *reg)
+{
+    east_ds::register_sklearn(reg);
+}
+
+extern "C" void east_datascience_register_pymc(PlatformRegistry *reg)
+{
+    east_ds::register_pymc(reg);
+}
+
 extern "C" void east_datascience_register_nn(PlatformRegistry *reg)
 {
     east_ds::register_nn(reg);
@@ -48,6 +81,11 @@ extern "C" void east_datascience_register_all(PlatformRegistry *reg)
 {
     east_datascience_register_google_or(reg);
     east_datascience_register_xgboost(reg);
+    east_datascience_register_lightgbm(reg);
+    east_datascience_register_gp(reg);
+    east_datascience_register_scipy(reg);
+    east_datascience_register_sklearn(reg);
+    east_datascience_register_pymc(reg);
     east_datascience_register_nn(reg);
 }
 
@@ -64,6 +102,11 @@ extern "C" const char *east_datascience_ortools_version(void)
 extern "C" const char *east_datascience_xgboost_version(void)
 {
     return EAST_DATASCIENCE_XGBOOST_VERSION;
+}
+
+extern "C" const char *east_datascience_lightgbm_version(void)
+{
+    return EAST_DATASCIENCE_LIGHTGBM_VERSION;
 }
 
 extern "C" const char *east_datascience_nn_state(void)

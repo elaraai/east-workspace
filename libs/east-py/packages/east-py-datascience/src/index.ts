@@ -9,7 +9,7 @@
  * This package provides data science capabilities for East programs:
  * - MADS: Derivative-free blackbox optimization (PyNomadBBO)
  * - Optuna: Bayesian optimization with TPE sampler
- * - SimAnneal: Discrete optimization with Simulated Annealing
+ * - GoogleOr, XGBoost, LightGBM, GP, Sklearn, Scipy, PyMC, NeuralNet, Causal
  *
  * @packageDocumentation
  */
@@ -92,22 +92,6 @@ export {
     StudyResultType,
     ObjectiveFunctionType,
 } from "./optuna/optuna.js";
-
-// SimAnneal - Discrete optimization
-export {
-    SimAnneal,
-    simanneal_optimize,
-    simanneal_optimize_permutation,
-    simanneal_optimize_subset,
-    SimAnnealTypes,
-    DiscreteStateType,
-    EnergyFunctionType,
-    MoveFunctionType,
-    PermutationEnergyType,
-    SubsetEnergyType,
-    AnnealConfigType,
-    AnnealResultType,
-} from "./simanneal/simanneal.js";
 
 // Sklearn - ML utilities
 export {
@@ -224,39 +208,11 @@ export {
     lightgbm_predict,
     lightgbm_predict_class,
     lightgbm_predict_proba,
+    lightgbm_resave,
     LightGBMTypes,
     LightGBMConfigType,
     LightGBMModelBlobType,
 } from "./lightgbm/lightgbm.js";
-
-// NGBoost - Probabilistic gradient boosting
-export {
-    NGBoost,
-    ngboost_train_regressor,
-    ngboost_predict,
-    ngboost_predict_dist,
-    NGBoostTypes,
-    NGBoostDistributionType,
-    NGBoostConfigType,
-    NGBoostPredictConfigType,
-    NGBoostPredictResultType,
-    NGBoostModelBlobType,
-} from "./ngboost/ngboost.js";
-
-// SHAP - Model explainability
-export {
-    Shap,
-    shap_tree_explainer_create,
-    shap_kernel_explainer_create,
-    shap_compute_values,
-    shap_feature_importance,
-    ShapTypes,
-    ShapResultType,
-    FeatureImportanceType,
-    ShapModelBlobType,
-    AnyModelBlobType,
-    StringVectorType,
-} from "./shap/shap.js";
 
 // GP - Gaussian Process regression
 export {
@@ -304,43 +260,6 @@ export {
     PyMCObservedFitType,
     PyMCModelBlobType,
 } from "./pymc/pymc.js";
-
-// MAPIE - Conformal prediction intervals
-export {
-    MAPIE,
-    mapie_train_conformal_regressor,
-    mapie_train_cqr,
-    mapie_predict_interval,
-    mapie_train_conformal_classifier,
-    mapie_predict_set,
-    MAPIETypes,
-    ConformalMethodType,
-    BaseModelType,
-    MAPIEConfigType,
-    MAPIECQRConfigType,
-    ClassificationMethodType,
-    BaseClassifierType,
-    MAPIEClassifierConfigType,
-    MAPIERegressorBlobType,
-    MAPIEClassifierBlobType,
-    IntervalResultType,
-    PredictionSetResultType,
-} from "./mapie/mapie.js";
-
-// ALNS - Adaptive Large Neighborhood Search
-export {
-    ALNS,
-    alns_optimize,
-    ALNSTypes,
-    SimulatedAnnealingConfigType,
-    RecordToRecordConfigType,
-    AcceptanceCriterionType,
-    RouletteWheelConfigType,
-    OperatorSelectionType,
-    StopCriterionType,
-    ALNSConfigType,
-    ALNSResultType,
-} from "./alns/alns.js";
 
 // Google OR-Tools - Constraint programming, routing, LP, graph algorithms
 export {

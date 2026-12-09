@@ -31,10 +31,8 @@ struct AutocastGuard {
     bool changed_;
 
     AutocastGuard(torch::Device device, std::optional<bool> enable_bf16)
-        : type_(device.type()),
-          prev_enabled_(at::autocast::is_autocast_enabled(type_)),
-          prev_dtype_(at::autocast::get_autocast_dtype(type_)),
-          changed_(enable_bf16.has_value())
+        : type_(device.type()), prev_enabled_(at::autocast::is_autocast_enabled(type_)),
+          prev_dtype_(at::autocast::get_autocast_dtype(type_)), changed_(enable_bf16.has_value())
     {
         if (!changed_) return;
         at::autocast::set_autocast_enabled(type_, *enable_bf16);

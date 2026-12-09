@@ -677,8 +677,8 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
         if (x.size(2) < kn[0] || x.size(3) < kn[1])
             throw bad("the kernel does not fit a spatial size of [" + std::to_string(x.size(2)) +
                       ", " + std::to_string(x.size(3)) + "]");
-        return one(F::max_pool2d(
-            x, F::MaxPool2dFuncOptions({kn[0], kn[1]}).stride({st[0], st[1]})));
+        return one(
+            F::max_pool2d(x, F::MaxPool2dFuncOptions({kn[0], kn[1]}).stride({st[0], st[1]})));
     }
     if (op == "upsample_nearest") {
         Tensor x = g("x");
@@ -689,11 +689,10 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
         Tensor x = g("x");
         if (x.dim() != 3) throw bad("x is [N, C, L]");
         if (x.size(2) < 1) throw bad("the last axis must not be empty");
-        return one(F::interpolate(
-            x, F::InterpolateFuncOptions()
-                   .size(std::vector<int64_t>{x.size(2) * nd.iv("scale")})
-                   .mode(torch::kLinear)
-                   .align_corners(false)));
+        return one(F::interpolate(x, F::InterpolateFuncOptions()
+                                         .size(std::vector<int64_t>{x.size(2) * nd.iv("scale")})
+                                         .mode(torch::kLinear)
+                                         .align_corners(false)));
     }
     if (op == "layer_norm") {
         Tensor x = g("x"), w = opt("weight"), b = opt("bias");
@@ -810,9 +809,9 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
         if (op == "log1mexp") {
             Tensor small = x > -std::log(2.0);
             Tensor neg_one = torch::full_like(x, -1.0);
-            return one(torch::where(
-                small, torch::log(-torch::expm1(torch::where(small, x, neg_one))),
-                torch::log1p(-torch::exp(torch::where(small, neg_one, x)))));
+            return one(torch::where(small,
+                                    torch::log(-torch::expm1(torch::where(small, x, neg_one))),
+                                    torch::log1p(-torch::exp(torch::where(small, neg_one, x)))));
         }
         if (op == "logical_not") return one(torch::logical_not(x));
         if (op == "dropout") {
@@ -931,7 +930,8 @@ Tensor Interpreter::attention_key_sets(const Plan &plan, const Node &nd, const T
         Tensor neg_inf = torch::full({tq, heads}, -INF, scores.options());
         Tensor seg_max = neg_inf.scatter_reduce(0, qi.unsqueeze(-1).expand({-1, heads}),
                                                 scores.detach(), "amax", /*include_self=*/true);
-        Tensor safe_max = torch::where(torch::isneginf(seg_max), torch::zeros_like(seg_max), seg_max);
+        Tensor safe_max =
+            torch::where(torch::isneginf(seg_max), torch::zeros_like(seg_max), seg_max);
         Tensor zeros_s = torch::zeros_like(scores);
         Tensor shifted = torch::where(valid_pair, scores - safe_max.index({qi}), zeros_s);
         Tensor e = torch::where(valid_pair, torch::exp(shifted), zeros_s);
@@ -1054,9 +1054,8 @@ Tensor Interpreter::attention(const Plan &plan, const Node &nd, Env &env)
                                   drop_mode == "fused" ? drop_p : 0.0);
     if (mask == "key_sets") {
         int64_t total = keys.size(0);
-        if (!bias.defined() ||
-            (bias.dim() == 2 && bias.size(0) == total &&
-             (bias.size(1) == heads || bias.size(1) == 1))) {
+        if (!bias.defined() || (bias.dim() == 2 && bias.size(0) == total &&
+                                (bias.size(1) == heads || bias.size(1) == 1))) {
             return attention_key_sets(plan, nd, q, k, v, heads, kv_heads, dh, ptr, keys, scale,
                                       bias, drop_mode, drop_p);
         }
@@ -1075,11 +1074,11 @@ Tensor Interpreter::attention(const Plan &plan, const Node &nd, Env &env)
     }
 
     // Fused SDPA fast path for none/causal with fused dropout and no bias.
-    if ((mask == "none" || mask == "causal") && !bias.defined() && drop_mode == "fused" &&
-        tq > 0 && tk > 0) {
+    if ((mask == "none" || mask == "causal") && !bias.defined() && drop_mode == "fused" && tq > 0 &&
+        tk > 0) {
         if (mask == "causal" && tq != tk) throw bad("a causal mask needs Tq = Tk");
-        Tensor out = at::scaled_dot_product_attention(qh, kh, vh, {}, drop_p, mask == "causal",
-                                                      scale);
+        Tensor out =
+            at::scaled_dot_product_attention(qh, kh, vh, {}, drop_p, mask == "causal", scale);
         return out.transpose(-3, -2).reshape(q.sizes());
     }
 
@@ -1593,15 +1592,15 @@ ValidationOutcome validate(const Plan &plan, const Tensors &weights,
         }
         if (val_op) {
             total_val += scalar_of(values.at(*val_op), "validation", fn);
-            total_val_w += val_w_op ? scalar_of(values.at(*val_w_op), "validation weight", fn) : 1.0;
+            total_val_w +=
+                val_w_op ? scalar_of(values.at(*val_w_op), "validation weight", fn) : 1.0;
         }
         for (const auto &kv : metric_ops) {
             auto &acc = metric_sums[kv.first];
             acc.first += scalar_of(values.at(kv.second.first), "metric '" + kv.first + "'", fn);
-            acc.second += kv.second.second
-                              ? scalar_of(values.at(*kv.second.second),
-                                          "metric '" + kv.first + "' weight", fn)
-                              : 1.0;
+            acc.second += kv.second.second ? scalar_of(values.at(*kv.second.second),
+                                                       "metric '" + kv.first + "' weight", fn)
+                                           : 1.0;
         }
     }
     ValidationOutcome out;
@@ -1648,7 +1647,8 @@ TrainResult train(const Plan &plan, const Tensors &weights, const std::vector<Te
     const std::string *loss_weight_operand = nullptr;
     if (config.loss_weight) {
         loss_weight_operand = plan.output(*config.loss_weight);
-        if (!loss_weight_operand) throw Error(fn + ": unknown output '" + *config.loss_weight + "'");
+        if (!loss_weight_operand)
+            throw Error(fn + ": unknown output '" + *config.loss_weight + "'");
     }
     if (config.validation && !plan.output(*config.validation))
         throw Error(fn + ": unknown output '" + *config.validation + "'");

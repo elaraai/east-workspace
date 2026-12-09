@@ -1,19 +1,20 @@
 ---
 name: east-py-datascience
-description: "Data science and machine learning platform functions for the East language (TypeScript types plus directly callable Python implementations). Use when an East program needs (1) optimization: MADS (derivative-free), Optuna (Bayesian), SimAnneal / ALNS (combinatorial), Scipy, Google OR-Tools (constraint programming, vehicle routing, LP/MIP, graphs); (2) machine learning: XGBoost, LightGBM, NGBoost, Gaussian processes, and neural networks as data with NeuralNet (trained by torch, run by torch or east-c); (3) Bayesian and hierarchical models with PyMC; (4) causal inference with DoWhy, EconML DML and ALE, or one declarative experiment with Causal.experiment (naive vs adjusted effect, overlap, robustness, an honesty verdict); (5) Sklearn preprocessing, metrics and splits, MAPIE conformal intervals, SHAP explanations; (6) calling the east_py_datascience functions from python or an East.function body."
+description: "Data science and machine learning platform functions for the East language (TypeScript types plus directly callable Python implementations, with Google OR-Tools, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, and NeuralNet also running natively on east-c-datascience). Use when an East program needs (1) optimization: MADS (derivative-free), Optuna (Bayesian), Scipy, Google OR-Tools (constraint programming, vehicle routing, LP/MIP with exact duals, graphs); (2) machine learning: XGBoost, LightGBM, Gaussian processes, and neural networks as data with NeuralNet (trained/run by torch or east-c libtorch); (3) Bayesian and hierarchical models with PyMC (PyMC on east-py, native NUTS/HMC on east-c); (4) causal inference with DoWhy, EconML DML and ALE, or one declarative experiment with Causal.experiment (naive vs adjusted effect, overlap, robustness, an honesty verdict); (5) Sklearn preprocessing, metrics, GMM clustering, regressor chains and splits; (6) calling the east_py_datascience functions from python or an East.function body."
 ---
 
 # East Data Science
 
 Data science and machine learning platform functions for East: optimisation,
-ML models, Bayesian and causal inference, preprocessing and
-explainability. This is the platform's **Reason** layer — a model earns its
-place by improving a decision (a forecast or optimisation that feeds a
-`decision`), so wire its outputs toward one. The functions run on the python
-runtime, and the Google OR-Tools, XGBoost and NeuralNet families on the C
-runtime too (`east-c-datascience`, the same names, types and results; the
-networks on libtorch, training included): an e3 task needs a python runner, or
-an east-c runner for those (see Related skills).
+ML models, Bayesian and causal inference, and preprocessing. This is the
+platform's **Reason** layer — a model earns its place by improving a decision
+(a forecast or optimisation that feeds a `decision`), so wire its outputs
+toward one. All functions run on the python runtime, and Google OR-Tools,
+XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, and NeuralNet run natively on the
+C runtime too (`east-c-datascience`, the same names, types, portable model
+blobs and results; the networks on libtorch, training included): an e3 task
+uses an `east-c` runner for those 8 families or an `east-py` runner for all
+families including MADS, Optuna, and Causal (see Related skills).
 
 ## Before writing code — search the example index
 
@@ -62,11 +63,8 @@ export const tune = East.function([], MADS.Types.ResultType, $ => {
 ```
 Task → What do you need?
     │
-    ├─ MADS (derivative-free continuous optimisation) → .optimize(objective, x0, bounds, constraints: Option, config)
-    ├─ Optuna (Bayesian hyperparameter tuning) → .optimize()
-    ├─ SimAnneal (discrete / combinatorial) → .optimize(), .optimizePermutation(), .optimizeSubset()
-    ├─ ALNS (adaptive large neighbourhood search) → .optimize([SolutionType], initial, objective, destroys, repairs, config)
-    │   — generic over the solution type S: define your own struct
+    ├─ MADS (derivative-free continuous optimisation; python-only) → .optimize(objective, x0, bounds, constraints: Option, config)
+    ├─ Optuna (Bayesian hyperparameter tuning; python-only) → .optimize()
     ├─ GoogleOr (OR-Tools; on the python and the C runtimes)
     │   ├─ CP-SAT → .cpsatSolve(), .cpsatSolveAll() · in columns .cpsatSolveColumns() (domains and linear rows as
     │   │   vectors, the other constraint kinds over named variables; values by index)
@@ -77,7 +75,7 @@ Task → What do you need?
     │   │   .linearSolveColumnsWithDuals() (on both python and C runtimes)
     │   └─ Graph → .minCostFlow(), .maxFlow(), .assignment() (dense cost matrix),
     │              .minCostAssignment() (sparse arcs, task capacity, opt-out penalty)
-    ├─ Scipy
+    ├─ Scipy (on the python and the C runtimes; portable E3INT001 / E3KDE001 blobs)
     │   ├─ Optimisation → .optimizeMinimize(), .optimizeMinimizeQuadratic(), .optimizeDualAnnealing()
     │   ├─ Statistics → .statsDescribe(), .statsPearsonr(), .statsSpearmanr(), .statsPercentile(), .statsPercentileOfScore(),
     │   │               .statsIqr(), .statsMedian(), .statsMad(), .statsRobust()
@@ -87,8 +85,9 @@ Task → What do you need?
     ├─ XGBoost (on the python and the C runtimes) → train .trainRegressor(), .trainClassifier(), .trainQuantile() ·
     │            predict .predict(), .predictClass(), .predictProba(), .predictQuantile(), .resave() — a model blob is XGBoost's
     │            own UBJSON model, so one trained on either runtime predicts on the other
-    ├─ LightGBM → train .trainRegressor(), .trainClassifier() · predict .predict(), .predictClass(), .predictProba()
-    ├─ NGBoost (probabilistic boosting) → .trainRegressor() · .predict(), .predictDist()
+    ├─ LightGBM (on the python and the C runtimes) → train .trainRegressor(), .trainClassifier() ·
+    │            predict .predict(), .predictClass(), .predictProba(), .resave() — portable E3LGB001 blob, so one trained
+    │            on either runtime predicts on the other
     ├─ NeuralNet — a network as East data (NetType: inputs, params with decay + lr_scale, modules, nodes, outputs;
     │   the operations of docs/neural-networks.md: gather/take_along/mask_select/mask_indices/repeat/range/searchsorted/
     │   shape_of/scatter_add/scatter_update, embedding_bag/segment ops [float/float64], linear/einsum/conv1d/conv2d/
@@ -105,42 +104,34 @@ Task → What do you need?
     │     .run(net, weights, batch, outputs, config) (f32/bf16) · .importTorch(blob, names) / .exportTorch(weights, names),
     │     each on the python runtime or on east-c (libtorch), CPU or CUDA — prepared form cached by weights identity;
     │     every random draw is a function of the seed, the node and the row's key
-    ├─ GP (Gaussian process regression) → .train() · .predict(), .predictStd()
-    ├─ MAPIE (conformal prediction)
-    │   ├─ Regression → .trainConformalRegressor(), .trainCQR() · classification → .trainConformalClassifier()
-    │   ├─ Predict → .predictInterval(), .predictSet()
-    │   └─ For SHAP → .uncertaintyPredictorRegressor(), .uncertaintyPredictorClassifier()
-    ├─ Sklearn
+    ├─ GP (Gaussian process regression; on the python and the C runtimes; portable E3GPR001 blob) → .train() · .predict(), .predictStd()
+    ├─ Sklearn (on the python and the C runtimes; portable E3SCL001 / E3ENC001 / E3GMM001 / E3CHN001 blobs)
     │   ├─ Splitting → .split() (N-way, stratify, overlap, multi_overlap) · overlap filtering → .overlap()
     │   ├─ Scaling → .standardScalerFit/Transform(), .minMaxScalerFit/Transform(), .robustScalerFit/Transform()
     │   ├─ Encoding → .labelEncoderFit/Transform/InverseTransform(), .ordinalEncoderFit/Transform()
     │   ├─ Class weights → .computeClassWeight()
     │   ├─ Metrics → .computeMetrics(), .computeMetricsMulti() · .computeClassificationMetrics(),
     │   │   .computeClassificationMetricsMulti() · .rocAucScore(), .logLoss(), .confusionMatrix()
-    │   ├─ Multi-target → .regressorChainTrain(), .regressorChainPredict()
+    │   ├─ Multi-target → .regressorChainTrain(), .regressorChainPredict() (over XGBoost, LightGBM, or GP)
     │   └─ GMM clustering → .gmmFit(), .gmmPredict(), .gmmPredictProba(), .gmmScoreSamples(), .gmmSample(), .gmmBic(),
     │       .gmmAic() · .silhouetteScore()
-    ├─ PyMC (Bayesian inference)
+    ├─ PyMC (Bayesian inference; PyMC on python, native C++17 NUTS/HMC on east-c; portable E3PMC001 posterior blob)
     │   ├─ Train → .trainRegression(), .trainHierarchical(), .trainMultiLayer() · predict → .predict(), .predictDistribution()
     │   └─ Posterior → .posteriorSummary(), .posteriorSamples() · diagnostics → .diagnostics(), .posteriorPredictiveCheck()
-    ├─ Causal (one declarative experiment and an honesty verdict) — generic over the row struct: data is an
-    │   Array<Struct> (fields = columns), the row type a type argument, config naming columns by field
-    │   ├─ Did X change Y, and can I trust it? → .experiment([Row], data, config)
-    │   │   (binary treatment; naive vs adjusted effect, confounder balance, propensity overlap, a placebo / E-value
-    │   │   robustness check, and a verdict: causal / modest / adjustment_insufficient / non_identifiable_positivity /
-    │   │   not_estimable; `adjusted` is none when the engine refuses. DoWhy / EconML / PyALE are internal.)
-    │   └─ What real trial would confirm it? → .designValidation([Row], data, config, result, designConfig)
-    │       (a randomised-trial recipe: sample size, split options, match-on categories, power curve, rationale)
-    │   Honesty caveats: `causal` means robust to the observed backdoor set and the refuters that ran — not correctly
-    │   signed, free of reverse causation or of unobserved confounding. overlap.support_strength (refused / thin /
-    │   strong vs config.strong_overlap, default 0.55) tempers thin support to modest; opt-in config.evalue_floor folds
-    │   a weak E-value (risk-ratio scale) into modest; opt-in config.expected_sign flags an implausibly signed effect
-    │   (refutation.expected_sign_ok = some(false), verdict adjustment_insufficient). Clustered designs
-    │   (bootstrap.cluster_column) cluster the placebo and the naive CI too.
-    └─ Shap (explainability)
-        ├─ Create → .treeExplainerCreate() (XGBoost only), .kernelExplainerCreate() (any model)
-        ├─ Compute → .computeValues(), .featureImportance()
-        └─ KernelExplainer takes XGBoost, LightGBM, NGBoost, GP, RegressorChain and MAPIE models
+    └─ Causal (one declarative experiment and an honesty verdict; python-only) — generic over the row struct: data is an
+        Array<Struct> (fields = columns), the row type a type argument, config naming columns by field
+        ├─ Did X change Y, and can I trust it? → .experiment([Row], data, config)
+        │   (binary treatment; naive vs adjusted effect, confounder balance, propensity overlap, a placebo / E-value
+        │   robustness check, and a verdict: causal / modest / adjustment_insufficient / non_identifiable_positivity /
+        │   not_estimable; `adjusted` is none when the engine refuses. DoWhy / EconML / PyALE are internal.)
+        └─ What real trial would confirm it? → .designValidation([Row], data, config, result, designConfig)
+            (a randomised-trial recipe: sample size, split options, match-on categories, power curve, rationale)
+        Honesty caveats: `causal` means robust to the observed backdoor set and the refuters that ran — not correctly
+        signed, free of reverse causation or of unobserved confounding. overlap.support_strength (refused / thin /
+        strong vs config.strong_overlap, default 0.55) tempers thin support to modest; opt-in config.evalue_floor folds
+        a weak E-value (risk-ratio scale) into modest; opt-in config.expected_sign flags an implausibly signed effect
+        (refutation.expected_sign_ok = some(false), verdict adjustment_insufficient). Clustered designs
+        (bootstrap.cluster_column) cluster the placebo and the naive CI too.
 ```
 
 ## Data and Types
@@ -157,7 +148,7 @@ Each module's own types are under `Module.Types.*` — and at the top level
 under a prefixed name (`MADSConfigType`, `XGBoostModelBlobType`, …):
 
 ```typescript
-import { MADS, Optuna, ALNS, Sklearn, XGBoost, ModelBlobType } from "@elaraai/east-py-datascience";
+import { MADS, Optuna, Sklearn, XGBoost, ModelBlobType } from "@elaraai/east-py-datascience";
 
 MADS.Types.BoundsType          // { lower, upper } vectors
 MADS.Types.ConfigType          // every field an Option: some(v) / none
@@ -165,16 +156,14 @@ MADS.Types.ConstraintType      // variant eb / pb over a constraint function
 MADS.Types.ResultType          // { x_best, f_best, success, … }
 Optuna.Types.ParamSpaceType    // one parameter's search space
 Optuna.Types.StudyResultType
-ALNS.Types.ConfigType          // and ALNS.Types.ResultType, over the solution type
 Sklearn.Types.SplitConfigType
 XGBoost.Types.ModelBlobType    // a trained model
 ModelBlobType                  // the union of every library's model blob, for an arbitrary trained model
-                               // (AnyModelBlobType is the SHAP explainer's input union)
 ```
 
-A model blob round-trips: what a train function returns is exactly what the
-predict and explain functions take — store it in a dataset, pass it between
-tasks, or hand it to `Shap`.
+A model blob round-trips across both runtimes: what a train function returns on
+`east-py` or `east-c` is exactly what the predict functions take on either
+runner — store it in a dataset or pass it between tasks.
 
 ## Common patterns
 
@@ -282,8 +271,7 @@ Rules:
   `Platform` nodes; `East.compile(fn, platform=east_py_datascience.platform)`
   runs it (the list the e3 python runner registers).
 - **The generic ones take the type argument first in a body**, as TypeScript
-  reads: `causal_experiment(RowType, rows, config)`,
-  `alns_optimize(SolutionType, initial, objective, destroy, repair, config)`.
+  reads: `causal_experiment(RowType, rows, config)`.
   From python they take the values alone (`causal_experiment(rows, config)`):
   they read the values, not the type.
 - Optional dependencies gate at call time: a function raises
@@ -302,15 +290,15 @@ For the East-value API (eager methods, `coerce_to`, `to_numpy` / `to_torch`,
 
 ## Related skills
 
-- **e3** — required to run these: they need the python runtime, so wrap each
-  call in an `e3.task` with a python runner (`{ runner: { runtime: 'east-py',
-  platforms: ['east-py-datascience'] } }` — the typed runner resolves east-py
-  from the project's `.venv`, no `uv run` wrapper needed). The GoogleOr,
-  XGBoost and NeuralNet families also run on the C runtime (`{ runner: {
-  runtime: 'east-c', platforms: ['east-c-std', 'east-c-datascience'] } }`, the
-  package `@elaraai/east-c-datascience` beside the runner, the networks on
-  libtorch): a task moves by changing its runner and nothing else. Nothing runs
-  on the Node runtime.
+- **e3** — required to run these: wrap each call in an `e3.task` with an
+  `east-c` runner (`{ runner: { runtime: 'east-c', platforms: ['east-c-std',
+  'east-c-datascience'] } }`, via `@elaraai/east-c-datascience`) for the 8
+  native families (GoogleOr, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, and
+  NeuralNet on libtorch), or a python runner (`{ runner: { runtime: 'east-py',
+  platforms: ['east-py-datascience'] } }`) for all families including MADS,
+  Optuna, and Causal. A task moves between runners by changing its runner and
+  nothing else; portable model blobs interchange cleanly between both. Nothing
+  runs on the Node runtime.
 - **east** — the language for objective functions, configs and results.
 - **east-py** — the python runtime: East values as plain python data, eager
   methods, and the `@East.platform_function` on-ramp the direct calls live in.

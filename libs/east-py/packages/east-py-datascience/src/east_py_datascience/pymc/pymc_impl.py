@@ -9,8 +9,6 @@ joint estimation with full posterior analysis using PyMC.
 Uses cloudpickle for model serialization.
 """
 
-from typing import Any
-
 import numpy as np
 from east.runtime.platform import platform_function, platform_functions
 from east.types.types import (
@@ -30,11 +28,15 @@ from east.types.types import (
 from east.types.values import EastArray, EastMatrix, EastStruct, EastVariant, EastVector
 
 from east_py_datascience._common import (
-    deserialize,
     extra_guard,
     option_tag,
     quiet_warnings,
-    serialize,
+)
+from east_py_datascience.pymc._blob import (
+    PortablePyMC,
+    decode_pymc,
+    encode_pymc_idata,
+    encode_pymc_l1_fallback,
 )
 
 # ============================================================================
@@ -489,9 +491,9 @@ def _get_mcmc_config(config):
 # ============================================================================
 
 
-def _flat_draws(idata, name: str) -> np.ndarray:
+def _flat_draws(model: PortablePyMC, name: str) -> np.ndarray:
     """A posterior variable's draws merged across chains: ``(chains * draws, *shape)``."""
-    values = idata.posterior[name].values
+    values = model.variables[name]
     return values.reshape(-1, *values.shape[2:])
 
 
@@ -506,9 +508,9 @@ def _thin_index(total: int, n: int) -> np.ndarray:
     return np.linspace(0, total - 1, n).round().astype(int)
 
 
-def _layer_spec(model_data: dict, layer_name: str | None, func_name: str) -> dict:
+def _layer_spec(model: PortablePyMC, layer_name: str | None, func_name: str) -> dict[str, str]:
     """The multi-layer spec named ``layer_name``, or the first layer."""
-    specs = model_data["layer_specs"]
+    specs = model.layer_specs
     if layer_name is None:
         return specs[0]
     for spec in specs:
@@ -518,48 +520,41 @@ def _layer_spec(model_data: dict, layer_name: str | None, func_name: str) -> dic
 
 
 def _posterior_predictions(
-    model_data: dict, X_np: np.ndarray, layer_name: str | None, n_samples: int, func_name: str
+    model: PortablePyMC, X_np: np.ndarray, layer_name: str | None, n_samples: int, func_name: str
 ) -> np.ndarray:
-    """Per-draw predictions ``(n_draws, n_obs, n_targets)`` for any trained model.
-
-    Up to ``n_samples`` posterior draws are used (thinned evenly). Hierarchical
-    models with per-group coefficients average the groups; an L1-fallback
-    multi-layer model yields its single point estimate.
-    """
-    model_type = model_data["model_type"]
+    """Per-draw predictions ``(n_draws, n_obs, n_targets)`` for any trained model."""
+    model_type = model.model_type
     if model_type == "regression":
-        idata = model_data["idata"]
-        beta = _flat_draws(idata, "beta")
+        beta = _flat_draws(model, "beta")
         keep = _thin_index(beta.shape[0], n_samples)
         preds = np.einsum("of,dft->dot", X_np, beta[keep])
-        if model_data["include_intercept"] and "intercept" in idata.posterior:
-            preds = preds + _flat_draws(idata, "intercept")[keep]  # (draws, 1, targets) broadcasts
+        if model.include_intercept and "intercept" in model.variables:
+            preds = preds + _flat_draws(model, "intercept")[keep]
         return preds
     if model_type == "hierarchical":
-        beta = _flat_draws(model_data["idata"], "beta")
+        beta = _flat_draws(model, "beta")
         beta = beta[_thin_index(beta.shape[0], n_samples)]
-        if model_data.get("pooling", "partial") != "full":
-            beta = beta.mean(axis=1)  # (draws, groups, features, targets) -> average the groups
+        if model.pooling != "full":
+            beta = beta.mean(axis=1)
         return np.einsum("of,dft->dot", X_np, beta)
     if model_type == "multi_layer":
-        parameter = _layer_spec(model_data, layer_name, func_name)["parameter"]
-        if model_data.get("method", "mcmc") == "l1_fallback":
-            return (X_np @ model_data["coefficients"][parameter])[np.newaxis]
-        beta = _flat_draws(model_data["idata"], parameter)
+        parameter = _layer_spec(model, layer_name, func_name)["parameter"]
+        if model.method == "l1_fallback":
+            coef = model.variables[parameter][0, 0]
+            return (X_np @ coef)[np.newaxis]
+        beta = _flat_draws(model, parameter)
         return np.einsum("of,dft->dot", X_np, beta[_thin_index(beta.shape[0], n_samples)])
     raise RuntimeError(f"{func_name}: unknown model type '{model_type}'")
 
 
-def _convergence(idata, name: str) -> tuple[np.ndarray, np.ndarray]:
-    """Per-element ``(rhat, ess)`` of one posterior variable, shaped like the parameter.
-
-    Both come from ArviZ. R-hat needs at least two chains; with one it is
-    undefined and reported as NaN rather than a reassuring 1.0.
-    """
+def _convergence(model: PortablePyMC, name: str) -> tuple[np.ndarray, np.ndarray]:
+    """Per-element ``(rhat, ess)`` of one posterior variable, shaped like the parameter."""
     import arviz as az
 
+    arr = model.variables[name]
+    idata = az.from_dict({"posterior": {name: arr}})
     ess = np.asarray(az.ess(idata, var_names=[name])[name].values, dtype=float)
-    if idata.posterior.sizes["chain"] < 2:
+    if model.n_chains < 2:
         rhat = np.full(ess.shape, np.nan)
     else:
         rhat = np.asarray(az.rhat(idata, var_names=[name])[name].values, dtype=float)
@@ -676,19 +671,19 @@ def pymc_train_regression(
                 return_inferencedata=True,
             )
 
-    model_data = {
-        "idata": idata,
-        "model_type": "regression",
-        "n_features": n_features,
-        "n_targets": n_targets,
-        "include_intercept": include_intercept,
-    }
+    blob = encode_pymc_idata(
+        idata,
+        "regression",
+        include_intercept=include_intercept,
+        n_features=n_features,
+        n_targets=n_targets,
+    )
 
     return EastVariant(
         "pymc_regression",
         EastStruct(
             {
-                "data": serialize(model_data),
+                "data": blob,
                 "n_features": n_features,
                 "n_targets": n_targets,
                 "include_intercept": include_intercept,
@@ -779,7 +774,6 @@ def pymc_train_hierarchical(
     # Group labels become 0..n_groups-1 indices into the group coefficients
     unique_groups, group_idx = np.unique(groups_np, return_inverse=True)
     n_groups = len(unique_groups)
-    group_map = {int(g): i for i, g in enumerate(unique_groups)}
 
     prior_spec = config["prior"].unwrap_or(None)
     likelihood_tag = option_tag(config["likelihood"], "normal")
@@ -828,21 +822,20 @@ def pymc_train_hierarchical(
                 return_inferencedata=True,
             )
 
-    model_data = {
-        "idata": idata,
-        "model_type": "hierarchical",
-        "n_features": n_features,
-        "n_targets": n_targets,
-        "n_groups": n_groups,
-        "group_map": group_map,
-        "pooling": pooling_tag,
-    }
+    blob = encode_pymc_idata(
+        idata,
+        "hierarchical",
+        pooling=pooling_tag,
+        n_features=n_features,
+        n_targets=n_targets,
+        n_groups=n_groups,
+    )
 
     return EastVariant(
         "pymc_hierarchical",
         EastStruct(
             {
-                "data": serialize(model_data),
+                "data": blob,
                 "n_features": n_features,
                 "n_targets": n_targets,
                 "n_groups": n_groups,
@@ -954,22 +947,16 @@ def pymc_train_multi_layer(
     parameter_names = [s["parameter"] for s in layer_specs]
 
     if use_l1_fallback:
-        # Use sklearn MultiTaskLasso as a fast point-estimate fallback
         from sklearn.linear_model import MultiTaskLasso
 
-        model_data: dict[str, Any] = {
-            "model_type": "multi_layer",
-            "method": "l1_fallback",
-            "layer_specs": layer_specs,
-            "coefficients": {},
-            "data_dict_shapes": {k: v.shape for k, v in data_dict.items()},
-        }
+        coefficients: dict[str, np.ndarray] = {}
         for spec in layer_specs:
             X_layer = data_dict[spec["input"]]
             Y_layer = data_dict[spec["output"]]
             lasso = MultiTaskLasso(alpha=fallback_l1_alpha)
             lasso.fit(X_layer, Y_layer)
-            model_data["coefficients"][spec["parameter"]] = lasso.coef_.T  # (n_features, n_targets)
+            coefficients[spec["parameter"]] = lasso.coef_.T  # (n_features, n_targets)
+        blob = encode_pymc_l1_fallback(layer_specs, coefficients)
     else:
         with pm.Model():
             for spec in layer_specs:
@@ -999,19 +986,13 @@ def pymc_train_multi_layer(
                     return_inferencedata=True,
                 )
 
-        model_data = {
-            "idata": idata,
-            "model_type": "multi_layer",
-            "method": "mcmc",
-            "layer_specs": layer_specs,
-            "data_dict_shapes": {k: v.shape for k, v in data_dict.items()},
-        }
+        blob = encode_pymc_idata(idata, "multi_layer", layer_specs=layer_specs)
 
     return EastVariant(
         "pymc_multi_layer",
         EastStruct(
             {
-                "data": serialize(model_data),
+                "data": blob,
                 "layer_names": EastArray(StringType, layer_names),
                 "parameter_names": EastArray(StringType, parameter_names),
             }
@@ -1063,12 +1044,12 @@ def pymc_predict(
     """
     _check_pymc_support()
 
-    model_data = deserialize(model_blob.value["data"])
+    model = decode_pymc(model_blob.value["data"], "pymc_predict")
     X_np = X.to_numpy()
     n_samples_pred = int(config["n_samples"].unwrap_or(100))
     layer_name = config["layer"].unwrap_or(None)
 
-    preds = _posterior_predictions(model_data, X_np, layer_name, n_samples_pred, "pymc_predict")
+    preds = _posterior_predictions(model, X_np, layer_name, n_samples_pred, "pymc_predict")
     return EastMatrix(FloatType, preds.mean(axis=0).astype(np.float64))
 
 
@@ -1111,13 +1092,13 @@ def pymc_predict_distribution(
         NotImplementedError: the ``pymc`` extra is not installed.
     """
     _check_pymc_support()
-    model_data = deserialize(model_blob.value["data"])
+    model = decode_pymc(model_blob.value["data"], "pymc_predict_distribution")
     X_np = X.to_numpy()
     n_samples_pred = int(config["n_samples"].unwrap_or(100))
     layer_name = config["layer"].unwrap_or(None)
 
     preds = _posterior_predictions(
-        model_data, X_np, layer_name, n_samples_pred, "pymc_predict_distribution"
+        model, X_np, layer_name, n_samples_pred, "pymc_predict_distribution"
     )
     # One row per posterior draw, the (obs, target) grid flattened into columns
     return EastMatrix(FloatType, preds.reshape(preds.shape[0], -1).astype(np.float64))
@@ -1155,13 +1136,12 @@ def pymc_posterior_summary(
     """
     _check_pymc_support()
 
-    model_data = deserialize(model_blob.value["data"])
-    model_type = model_data["model_type"]
+    model = decode_pymc(model_blob.value["data"], "pymc_posterior_summary")
 
-    if model_type == "multi_layer" and model_data.get("method") == "l1_fallback":
-        # Return point estimates as summary
+    if model.model_type == "multi_layer" and model.method == "l1_fallback":
         summaries: list[EastStruct] = []
-        for param_name, coef in model_data["coefficients"].items():
+        for param_name, arr in model.variables.items():
+            coef = arr[0, 0]
             n_rows, n_cols = coef.shape
             estimates: list[EastStruct] = []
             for r in range(n_rows):
@@ -1186,13 +1166,12 @@ def pymc_posterior_summary(
             }))
         return EastArray(PyMCParameterSummaryType, summaries)
 
-    idata = model_data["idata"]
     summaries = []
-    for var_name in idata.posterior.data_vars:
-        draws = _flat_draws(idata, var_name)  # (chains * draws, *shape)
+    for var_name in model.variables:
+        draws = _flat_draws(model, var_name)  # (chains * draws, *shape)
         shape = draws.shape[1:]
         with quiet_warnings():
-            rhat, ess = _convergence(idata, var_name)
+            rhat, ess = _convergence(model, var_name)
         n_rows, n_cols = _rows_cols(shape)
 
         estimates = []
@@ -1280,29 +1259,24 @@ def pymc_posterior_samples(
         RuntimeError: ``param_name`` is not present in the model's posterior.
     """
     _check_pymc_support()
-    model_data = deserialize(model_blob.value["data"])
+    model = decode_pymc(model_blob.value["data"], "pymc_posterior_samples")
     param_name = str(param_name)
     n_samples = int(n_samples)
 
-    model_type = model_data["model_type"]
-
-    if model_type == "multi_layer" and model_data.get("method") == "l1_fallback":
-        if param_name in model_data["coefficients"]:
-            coef = model_data["coefficients"][param_name]
-            # Return n_samples identical rows (no posterior variation)
+    if model.model_type == "multi_layer" and model.method == "l1_fallback":
+        if param_name in model.variables:
+            coef = model.variables[param_name][0, 0]
             result = np.tile(coef.ravel(), (n_samples, 1))
             return EastMatrix(FloatType, result.astype(np.float64))
         raise RuntimeError(f"pymc_posterior_samples: parameter '{param_name}' not found")
 
-    idata = model_data["idata"]
-
-    if param_name not in idata.posterior:
+    if param_name not in model.variables:
         raise RuntimeError(
             f"pymc_posterior_samples: parameter '{param_name}' not found in posterior. "
-            f"Available: {list(idata.posterior.data_vars)}"
+            f"Available: {list(model.variables.keys())}"
         )
 
-    flat = _flat_draws(idata, param_name)
+    flat = _flat_draws(model, param_name)
     selected = flat[_thin_index(flat.shape[0], n_samples)]
     # Flatten parameter dims to columns
     return EastMatrix(FloatType, selected.reshape(selected.shape[0], -1).astype(np.float64))
@@ -1346,9 +1320,9 @@ def pymc_diagnostics(
     """
     _check_pymc_support()
 
-    model_data = deserialize(model_blob.value["data"])
+    model = decode_pymc(model_blob.value["data"], "pymc_diagnostics")
 
-    if model_data.get("method") == "l1_fallback":
+    if model.method == "l1_fallback":
         return EastStruct({
             "converged": True,
             "n_divergences": 0,
@@ -1356,22 +1330,17 @@ def pymc_diagnostics(
             "warnings": EastArray(StringType, ["L1 fallback used - no MCMC diagnostics available"]),
         })
 
-    idata = model_data["idata"]
-
-    # Check divergences
-    n_divergences = 0
-    if hasattr(idata, "sample_stats") and "diverging" in idata.sample_stats:
-        n_divergences = int(idata.sample_stats["diverging"].values.sum())
+    n_divergences = model.n_divergences
 
     param_diags: list[EastStruct] = []
     all_converged = True
     warn_messages: list[str] = []
-    if idata.posterior.sizes["chain"] < 2:
+    if model.n_chains < 2:
         warn_messages.append("R-hat is undefined with a single chain; sample at least 2 chains")
 
-    for var_name in idata.posterior.data_vars:
+    for var_name in model.variables:
         with quiet_warnings():
-            rhat, ess = _convergence(idata, var_name)
+            rhat, ess = _convergence(model, var_name)
         rhat_max = _nan_extreme(rhat, np.nanmax)
         ess_min = _nan_extreme(ess, np.nanmin)
 
@@ -1434,14 +1403,14 @@ def pymc_posterior_predictive_check(
         NotImplementedError: the ``pymc`` extra is not installed.
     """
     _check_pymc_support()
-    model_data = deserialize(model_blob.value["data"])
+    model = decode_pymc(model_blob.value["data"], "pymc_posterior_predictive_check")
     X_np = X.to_numpy()
     Y_np = Y_observed.to_numpy()
     n_targets = Y_np.shape[1]
 
     # (draws, obs, targets); a multi-layer model is checked on its first layer
     Y_pred_expanded = _posterior_predictions(
-        model_data, X_np, None, 100, "pymc_posterior_predictive_check"
+        model, X_np, None, 100, "pymc_posterior_predictive_check"
     )
 
     # Compute per-target metrics

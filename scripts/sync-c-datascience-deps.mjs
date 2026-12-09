@@ -21,6 +21,7 @@ import {
   C_DATASCIENCE_PINS,
   cDatasciencePinErrorsFromDisk,
   expectedNativePins,
+  readCmakeLightgbmPin,
   readCmakeXgboostPin,
   readOrtoolsPin,
 } from './lib/c-datascience-pins.mjs';
@@ -28,7 +29,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
 
-const ALL_DEPS = ['libtorch', 'xgboost', 'ortools'];
+const ALL_DEPS = ['libtorch', 'xgboost', 'lightgbm', 'ortools'];
 const LIBTORCH_URL_TEMPLATE =
   'https://download.pytorch.org/libtorch/{variant}/libtorch-shared-with-deps-{version}%2B{variant}.zip';
 
@@ -214,6 +215,78 @@ async function syncXgboost(expected, force) {
   return true;
 }
 
+function fetchJson(url) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { headers: { 'User-Agent': 'east-workspace-sync-c-datascience-deps' } }, (res) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        reject(new Error(`HTTP ${res.statusCode} fetching ${url}`));
+        return;
+      }
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { body += chunk; });
+      res.on('end', () => {
+        try { resolve(JSON.parse(body)); } catch (err) { reject(err); }
+      });
+    });
+    req.on('error', reject);
+  });
+}
+
+async function syncLightgbm(expected, force) {
+  const cmakePath = path.join(repoRoot, C_DATASCIENCE_PINS.cmakeLists);
+  const readmePath = path.join(repoRoot, C_DATASCIENCE_PINS.thirdPartyReadme);
+  const thirdPartyDir = path.join(repoRoot, C_DATASCIENCE_PINS.thirdPartyDir);
+
+  const cmakeText = fs.readFileSync(cmakePath, 'utf8');
+  const current = readCmakeLightgbmPin(cmakeText);
+  const archiveName = `lightgbm-${expected.lightgbm}.tar.gz`;
+  const archivePath = path.join(thirdPartyDir, archiveName);
+
+  if (!force && current.version === expected.lightgbm && fs.existsSync(archivePath)) {
+    console.log(`lightgbm: already aligned at ${expected.lightgbm}`);
+    return false;
+  }
+
+  const meta = await fetchJson(`https://pypi.org/pypi/lightgbm/${expected.lightgbm}/json`);
+  const sdist = (meta.urls ?? []).find((u) => u.packagetype === 'sdist');
+  if (!sdist?.url) {
+    throw new Error(`lightgbm: no sdist found on PyPI for ${expected.lightgbm}`);
+  }
+  console.error(`lightgbm: downloading ${sdist.url}`);
+  const { sha256, bytes } = await streamUrlSha256(sdist.url, archivePath);
+  console.log(`lightgbm: ${expected.lightgbm} — ${(bytes / 1048576).toFixed(2)} MB — ${sha256}`);
+
+  for (const entry of fs.readdirSync(thirdPartyDir)) {
+    if (/^lightgbm-.+\.tar\.gz$/.test(entry) && entry !== archiveName) {
+      fs.rmSync(path.join(thirdPartyDir, entry));
+      console.log(`lightgbm: removed old archive ${entry}`);
+    }
+  }
+
+  let nextCmake = cmakeText.replace(
+    /set\s*\(\s*EAST_LIGHTGBM_VERSION\s+[^\s)]+\s*\)/,
+    `set(EAST_LIGHTGBM_VERSION ${expected.lightgbm})`,
+  );
+  nextCmake = nextCmake.replace(
+    /(FetchContent_Declare\s*\(\s*lightgbm\b[\s\S]*?URL_HASH\s+SHA256=)[0-9a-fA-F]+/,
+    `$1${sha256}`,
+  );
+  if (nextCmake === cmakeText && current.version !== expected.lightgbm) {
+    throw new Error(`failed to update EAST_LIGHTGBM_VERSION / URL_HASH in ${C_DATASCIENCE_PINS.cmakeLists}`);
+  }
+  fs.writeFileSync(cmakePath, nextCmake);
+
+  if (fs.existsSync(readmePath)) {
+    const readmeText = fs.readFileSync(readmePath, 'utf8');
+    const nextRow = `| \`${archiveName}\` | [microsoft/LightGBM ${expected.lightgbm}](${sdist.url}) (the PyPI release sdist, with its bundled \`fast_double_parser\`, \`fmt\` and \`eigen\` headers) | \`${sha256}\` | MIT (\`LICENSE\`) | As a static library, CPU only, with \`-DEAST_C_DATASCIENCE=ON\` |`;
+    const nextReadme = readmeText.replace(/^\| `lightgbm-[^`]+\.tar\.gz` \|.*$/m, nextRow);
+    fs.writeFileSync(readmePath, nextReadme);
+  }
+  return true;
+}
+
 async function syncOrtools(expected, force) {
   const scriptPath = path.join(repoRoot, C_DATASCIENCE_PINS.fetchOrtools);
   const scriptText = fs.readFileSync(scriptPath, 'utf8');
@@ -248,7 +321,7 @@ if (check) {
     console.error('\nRun `make -C libs/east-c sync-datascience-deps` (or `node scripts/sync-c-datascience-deps.mjs`) to sync.');
     process.exit(1);
   }
-  console.log(`OK — east-c-datascience aligned to uv.lock (libtorch ${expected.torch}/${expected.cudaVariant ?? 'cpu'}, xgboost ${expected.xgboost}, ortools ${expected.ortoolsBuild})`);
+  console.log(`OK — east-c-datascience aligned to uv.lock (libtorch ${expected.torch}/${expected.cudaVariant ?? 'cpu'}, xgboost ${expected.xgboost}, lightgbm ${expected.lightgbm}, ortools ${expected.ortoolsBuild})`);
   process.exit(0);
 }
 
@@ -262,6 +335,7 @@ if (expected.errors.length > 0) {
 let changed = false;
 if (targets.includes('libtorch')) changed = (await syncLibtorch(expected, force)) || changed;
 if (targets.includes('xgboost')) changed = (await syncXgboost(expected, force)) || changed;
+if (targets.includes('lightgbm')) changed = (await syncLightgbm(expected, force)) || changed;
 if (targets.includes('ortools')) changed = (await syncOrtools(expected, force)) || changed;
 
 const verify = cDatasciencePinErrorsFromDisk(repoRoot);

@@ -14,6 +14,7 @@ import * as curvefitEx from "./scipy.curvefit.examples.js";
 import * as interpEx from "./scipy.interpolate.examples.js";
 import * as statsEx from "./scipy.stats.examples.js";
 import * as distEx from "./scipy.distribution.examples.js";
+import { PORTABLE_FIXTURE, decodeBase64 } from "./fixtures/portable_interchange.js";
 
 describeEast("Scipy platform functions", (test) => {
 
@@ -438,5 +439,34 @@ describeEast("Scipy platform functions", (test) => {
 
         $(Assert.greater(densities.get(0n), East.value(0.0)));
         $(Assert.greater(densities.get(4n), East.value(0.0)));
+    });
+
+    test("interchange: interp1d and KDE blobs east-py-datascience fitted evaluate the same here", $ => {
+        const interpKind = PORTABLE_FIXTURE.scipy.interp1d.kind === "cubic"
+            ? variant("cubic", null)
+            : PORTABLE_FIXTURE.scipy.interp1d.kind === "quadratic"
+                ? variant("quadratic", null)
+                : variant("linear", null);
+        const interp = $.const(variant("scipy_interp_1d", {
+            data: decodeBase64(PORTABLE_FIXTURE.scipy.interp1d.data),
+            kind: interpKind,
+        }), Scipy.Types.ModelBlobType);
+        const yInterp = $.let(Scipy.interpolate1dPredict(interp, Float64Array.from(PORTABLE_FIXTURE.scipy.interp1d.x_query)));
+        PORTABLE_FIXTURE.scipy.interp1d.y_eval.forEach((expected, i) => {
+            $(Assert.less(yInterp.get(BigInt(i)).subtract(East.value(expected)).abs(), East.value(1e-6)));
+        });
+
+        const kde = $.const(variant("scipy_kde", {
+            data: decodeBase64(PORTABLE_FIXTURE.scipy.kde.data),
+            metadata: {
+                bandwidth: PORTABLE_FIXTURE.scipy.kde.bandwidth,
+                data_min: PORTABLE_FIXTURE.scipy.kde.data_min,
+                data_max: PORTABLE_FIXTURE.scipy.kde.data_max,
+            },
+        }), Scipy.Types.ModelBlobType);
+        const yKde = $.let(Scipy.kdeEvaluate(kde, Float64Array.from(PORTABLE_FIXTURE.scipy.kde.x_query)));
+        PORTABLE_FIXTURE.scipy.kde.y_eval.forEach((expected, i) => {
+            $(Assert.less(yKde.get(BigInt(i)).subtract(East.value(expected)).abs(), East.value(1e-6)));
+        });
     });
 }, { exportOnly: true });

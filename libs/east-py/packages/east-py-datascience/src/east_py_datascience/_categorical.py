@@ -4,8 +4,8 @@
 #
 """Categorical-feature handling shared by the XGBoost-backed modules.
 
-XGBoost (directly, and as a MAPIE base model) takes categorical columns as a
-pandas ``category`` dtype. A config names the categorical column indices and,
+XGBoost takes categorical columns as a pandas ``category`` dtype. A config names
+the categorical column indices and,
 optionally, the number of categories per column: with that count the category
 space is fixed to ``[0, n)`` at training time so prediction sees the same
 space, and an unseen code becomes NaN, which XGBoost routes down its learned

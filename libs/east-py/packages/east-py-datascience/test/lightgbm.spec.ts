@@ -10,6 +10,7 @@ import { East, variant } from "@elaraai/east";
 import { describeEast, Assert } from "@elaraai/east-node-std";
 import { LightGBM } from "@elaraai/east-py-datascience";
 import * as ex from "./lightgbm.examples.js";
+import { PORTABLE_FIXTURE, decodeBase64 } from "./fixtures/portable_interchange.js";
 
 describeEast("LightGBM platform functions", (test) => {
 
@@ -293,5 +294,75 @@ describeEast("LightGBM platform functions", (test) => {
 
         const regressorModel = $.let(LightGBM.trainRegressor(X, y, config));
         $(Assert.throws(LightGBM.predictProba(regressorModel, X), /lightgbm_predict_proba.*Expected lightgbm_classifier.*got lightgbm_regressor/));
+    });
+
+    test("multiclass classifier with non-contiguous class labels works", $ => {
+        const X = $.let(East.Matrix.fromArray([
+            [0.0, 0.0], [0.2, 0.1], [0.1, 0.3], [0.3, 0.2],
+            [5.0, 5.0], [5.2, 5.1], [5.1, 5.3], [5.3, 5.2],
+            [10.0, 0.0], [10.2, 0.1], [10.1, 0.3], [10.3, 0.2],
+        ]));
+        const y = $.let(new BigInt64Array([10n, 10n, 10n, 10n, 20n, 20n, 20n, 20n, 30n, 30n, 30n, 30n]));
+        const config = $.let({
+            n_estimators: variant('some', 50n),
+            max_depth: variant('some', 3n),
+            learning_rate: variant('some', 0.1),
+            num_leaves: variant('some', 15n),
+            min_child_samples: variant('some', 1n),
+            subsample: variant('none', null),
+            colsample_bytree: variant('none', null),
+            reg_alpha: variant('none', null),
+            reg_lambda: variant('none', null),
+            random_state: variant('some', 42n),
+            n_jobs: variant('none', null),
+        });
+
+        const model = $.let(LightGBM.trainClassifier(X, y, config));
+        const resaved = $.let(LightGBM.resave(model));
+        const pred = $.let(LightGBM.predictClass(resaved, X));
+        const proba = $.let(LightGBM.predictProba(resaved, X));
+
+        $(Assert.equal(pred.get(0n), 10n));
+        $(Assert.equal(pred.get(4n), 20n));
+        $(Assert.equal(pred.get(8n), 30n));
+        $(Assert.equal(proba.rows(), 12n));
+        $(Assert.equal(proba.getRow(0n).length(), 3n));
+    });
+
+    test("interchange: LightGBM models east-py-datascience trained predict the same here", $ => {
+        const reg = $.const(variant("lightgbm_regressor", {
+            data: decodeBase64(PORTABLE_FIXTURE.lightgbm.regressor.data),
+            n_features: BigInt(PORTABLE_FIXTURE.lightgbm.regressor.n_features),
+        }), LightGBM.Types.ModelBlobType);
+        const regPred = $.let(LightGBM.predict(reg, East.Matrix.fromArray(PORTABLE_FIXTURE.lightgbm.regressor.X)));
+        PORTABLE_FIXTURE.lightgbm.regressor.predictions.forEach((expected, i) => {
+            $(Assert.less(regPred.get(BigInt(i)).subtract(East.value(expected)).abs(), East.value(1e-6)));
+        });
+
+        const clf = $.const(variant("lightgbm_classifier", {
+            data: decodeBase64(PORTABLE_FIXTURE.lightgbm.classifier.data),
+            n_features: BigInt(PORTABLE_FIXTURE.lightgbm.classifier.n_features),
+            n_classes: BigInt(PORTABLE_FIXTURE.lightgbm.classifier.n_classes),
+        }), LightGBM.Types.ModelBlobType);
+        const Xc = $.let(East.Matrix.fromArray(PORTABLE_FIXTURE.lightgbm.classifier.X));
+        const classes = $.let(LightGBM.predictClass(clf, Xc));
+        const proba = $.let(LightGBM.predictProba(clf, Xc));
+        PORTABLE_FIXTURE.lightgbm.classifier.classes.forEach((expected, i) => {
+            $(Assert.equal(classes.get(BigInt(i)), BigInt(expected)));
+        });
+        PORTABLE_FIXTURE.lightgbm.classifier.probabilities.forEach((row, r) => {
+            row.forEach((expected, c) => {
+                $(Assert.less(proba.get(BigInt(r), BigInt(c)).subtract(East.value(expected)).abs(), East.value(1e-6)));
+            });
+        });
+    });
+
+    test("error: legacy cloudpickle blob is refused naming lightgbm_resave", $ => {
+        const legacy = $.let(variant('lightgbm_regressor', {
+            data: new Uint8Array([0x80, 0x04, 0x95, 0x01, 0x00]),
+            n_features: 2n,
+        }), LightGBM.Types.ModelBlobType);
+        const X = $.let(East.Matrix.fromArray([[1.0, 2.0]]));
+        $(Assert.throws(LightGBM.predict(legacy, X), /lightgbm_predict.*lightgbm_resave/));
     });
 }, { exportOnly: true });

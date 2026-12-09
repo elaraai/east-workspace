@@ -16,6 +16,7 @@
  * [0, n), else missing; and a non-integer value is refused where pandas
  * refuses it.
  */
+#include "internal_models.h"
 #include "value_util.h"
 
 #include <xgboost/c_api.h>
@@ -736,6 +737,38 @@ EvalResult resave(EastValue **args, size_t num_args, EastType *out)
 
 namespace east_ds
 {
+
+std::string xgboost_train_regressor_bytes(const Matrix &Xm, const std::vector<double> &y,
+                                          EastValue *config, const char *fn)
+{
+    Dense X;
+    X.rows = Xm.rows;
+    X.cols = Xm.cols;
+    X.data.assign(Xm.data.begin(), Xm.data.end());
+    check_rows(X, y.size(), fn);
+    std::vector<float> labels(y.begin(), y.end());
+    std::vector<float> weights = sample_weight(config, X.rows, fn);
+    Categorical c = categorical_config(config, fn);
+    encode_categorical(X, c, fn, true);
+    Params p = params(config, fn, false);
+    Booster b = train(X, labels, weights, c, p, "reg:squarederror", {}, fn);
+    return save(b, fn);
+}
+
+std::vector<double> xgboost_predict_bytes(std::string_view raw, const Matrix &Xm, const char *fn)
+{
+    refuse_legacy(raw, fn);
+    Dense X;
+    X.rows = Xm.rows;
+    X.cols = Xm.cols;
+    X.data.assign(Xm.data.begin(), Xm.data.end());
+    Categorical c;
+    Booster b = load(raw, X, fn);
+    size_t columns = 0;
+    std::vector<double> pred = predict(b, X, c, &columns, fn);
+    pred.resize(X.rows);
+    return pred;
+}
 
 void register_xgboost(PlatformRegistry *reg)
 {

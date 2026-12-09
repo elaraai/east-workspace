@@ -19,11 +19,15 @@ from east.types.types import FloatType, OptionType, VectorType
 from east.types.values import EastStruct, EastVariant, EastVector
 
 from east_py_datascience._common import (
-    deserialize,
     expect_case,
     extra_guard,
     option_tag,
-    serialize,
+)
+from east_py_datascience.scipy._blob import (
+    encode_interp_1d,
+    encode_kde,
+    evaluate_interp_1d,
+    evaluate_kde,
 )
 from east_py_datascience.types import (
     CorrelationResultType,
@@ -578,20 +582,16 @@ def scipy_interpolate_1d_fit(
         NotImplementedError: the ``scipy`` extra is not installed.
     """
     _check_scipy_support()
-    from scipy.interpolate import interp1d
-
     x_np = x.to_numpy()
     y_np = y.to_numpy()
 
     kind = option_tag(config["kind"], "linear")
 
-    interp = interp1d(x_np, y_np, kind=kind, fill_value="extrapolate")
-
     return EastVariant(
         "scipy_interp_1d",
         EastStruct(
             {
-                "data": serialize(interp),
+                "data": encode_interp_1d(x_np, y_np, kind),
                 "kind": variant(kind, None, InterpolationKindType),
             }
         ),
@@ -625,11 +625,7 @@ def scipy_interpolate_1d_predict(
         RuntimeError: ``model_blob`` is not tagged ``scipy_interp_1d``.
     """
     payload = expect_case(model_blob, "scipy_interp_1d", "scipy_interpolate_1d_predict")
-
-    interp = deserialize(payload["data"])
-    x_np = x.to_numpy()
-
-    y_np = interp(x_np)
+    y_np = evaluate_interp_1d(payload["data"], x.to_numpy(), "scipy_interpolate_1d_predict")
 
     return EastVector(FloatType, y_np.ravel().astype(np.float64))
 
@@ -1045,7 +1041,7 @@ def scipy_kde_fit(
         "scipy_kde",
         EastStruct(
             {
-                "data": serialize(kde),
+                "data": encode_kde(kde),
                 "metadata": EastStruct(
                     {
                         "bandwidth": float(kde.factor),
@@ -1083,11 +1079,7 @@ def scipy_kde_evaluate(
         RuntimeError: ``model_blob`` is not tagged ``scipy_kde``.
     """
     payload = expect_case(model_blob, "scipy_kde", "scipy_kde_evaluate")
-
-    kde = deserialize(payload["data"])
-    points_np = points.to_numpy()
-
-    densities = kde.evaluate(points_np)
+    densities = evaluate_kde(payload["data"], points.to_numpy(), "scipy_kde_evaluate")
 
     return EastVector(FloatType, densities.ravel().astype(np.float64))
 

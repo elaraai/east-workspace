@@ -111,20 +111,6 @@ Cases: ``scott`` (default), ``silverman``.
 Overridden by a numeric ``bandwidth_scalar`` when both are supplied.
 """
 
-# NGBoost distribution type
-NGBoostDistributionType = VariantType(
-    [
-        ("normal", NullType),
-        ("lognormal", NullType),
-    ]
-)
-"""Parametric output distribution for NGBoost probabilistic regression.
-
-Cases: ``normal`` (default), ``lognormal`` (strictly positive targets).
-"""
-
-
-
 # GMM covariance type
 GMMCovarianceType = VariantType(
     [
@@ -473,37 +459,6 @@ unlimited depth), ``learning_rate`` (default 0.1), ``num_leaves`` (default
 ``n_jobs`` (default -1).
 """
 
-# NGBoost configuration
-NGBoostConfigType = StructType(
-    [
-        ("n_estimators", OptionType(IntegerType)),  # default 500
-        ("learning_rate", OptionType(FloatType)),  # default 0.01
-        ("minibatch_frac", OptionType(FloatType)),  # default 1.0
-        ("col_sample", OptionType(FloatType)),  # default 1.0
-        ("random_state", OptionType(IntegerType)),  # default None
-        ("distribution", OptionType(NGBoostDistributionType)),  # default normal
-    ]
-)
-"""Configuration for NGBoost probabilistic regression.
-
-Fields: ``n_estimators`` (default 500), ``learning_rate`` (default 0.01),
-``minibatch_frac`` (default 1.0), ``col_sample`` (default 1.0),
-``random_state`` (default ``None``), ``distribution`` (default ``normal``).
-"""
-
-# NGBoost prediction configuration
-NGBoostPredictConfigType = StructType(
-    [
-        ("confidence_level", OptionType(FloatType)),  # default 0.95
-    ]
-)
-"""Configuration for NGBoost prediction intervals.
-
-Fields: ``confidence_level`` (default 0.95 - symmetric interval width
-around the point prediction).
-"""
-
-
 # GP configuration
 GPConfigType = StructType(
     [
@@ -548,16 +503,14 @@ RegressorChainBaseConfigType = VariantType(
     [
         ("xgboost", XGBoostConfigType),
         ("lightgbm", LightGBMConfigType),
-        ("ngboost", NGBoostConfigType),
         ("gp", GPConfigType),
     ]
 )
 """Base estimator selector for sklearn ``RegressorChain``.
 
 Cases: ``xgboost`` (``XGBoostConfigType``), ``lightgbm``
-(``LightGBMConfigType``), ``ngboost`` (``NGBoostConfigType``), ``gp``
-(``GPConfigType``). The chosen estimator is fitted independently for
-each output in the chain.
+(``LightGBMConfigType``), ``gp`` (``GPConfigType``). The chosen estimator
+is fitted independently for each output in the chain.
 """
 
 # RegressorChain configuration
@@ -1036,23 +989,6 @@ objective value), ``nfev`` (function evaluations), ``nit``
 string from SciPy).
 """
 
-# NGBoost prediction result (with uncertainty)
-NGBoostPredictResultType = StructType(
-    [
-        ("predictions", VectorType(FloatType)),  # Point predictions (mean)
-        ("std", OptionType(VectorType(FloatType))),  # Standard deviation
-        ("lower", OptionType(VectorType(FloatType))),  # Lower confidence interval
-        ("upper", OptionType(VectorType(FloatType))),  # Upper confidence interval
-    ]
-)
-"""NGBoost prediction result with uncertainty from ``ngboost_predict``.
-
-Fields: ``predictions`` (``Vector<Float>`` - point predictions / mean),
-``std`` (``Option<Vector<Float>>`` - predictive standard deviation),
-``lower`` / ``upper`` (``Option<Vector<Float>>`` - confidence interval
-bounds at the configured ``confidence_level``).
-"""
-
 # XGBoost quantile prediction result
 XGBoostQuantilePredictResultType = StructType(
     [
@@ -1066,69 +1002,6 @@ Fields: ``quantiles`` (``Vector<Float>`` - the quantile levels that were
 predicted), ``predictions`` (``Matrix<Float>`` shape
 ``n_samples x n_quantiles``).
 """
-
-# SHAP values variant type - 2D (regression/binary) or 3D (multi-class)
-ShapValuesType = VariantType(
-    [
-        ("matrix_2d", MatrixType(FloatType)),  # 2D for regression/binary (n_samples x n_features)
-        (
-            "tensor_3d",
-            ArrayType(MatrixType(FloatType)),
-        ),  # 3D for multi-class (n_samples x n_features x n_classes)
-    ]
-)
-"""SHAP attribution values - 2-D for single-output models, 3-D for multi-class.
-
-Cases: ``matrix_2d`` (``Matrix<Float>`` shape ``n_samples x n_features`` -
-regression or binary classification), ``tensor_3d``
-(``Array<Matrix<Float>>`` shape ``n_classes x n_samples x n_features`` -
-multi-class classification).
-"""
-
-# SHAP base value variant type - single (regression/binary) or per-class (multi-class)
-ShapBaseValueType = VariantType(
-    [
-        ("single", FloatType),  # Single base value for regression/binary
-        ("per_class", VectorType(FloatType)),  # Per-class base values for multi-class
-    ]
-)
-"""SHAP expected-value baseline - scalar or per-class.
-
-Cases: ``single`` (``Float`` - regression/binary), ``per_class``
-(``Vector<Float>`` - one baseline value per class for multi-class models).
-"""
-
-# SHAP values result
-ShapResultType = StructType(
-    [
-        ("shap_values", ShapValuesType),  # SHAP values (2D or 3D)
-        ("base_value", ShapBaseValueType),  # Base value(s)
-        ("feature_names", StringVectorType),  # Feature names
-    ]
-)
-"""SHAP explanation result from ``shap_values``.
-
-Fields: ``shap_values`` (2-D or 3-D attributions), ``base_value``
-(model expected output - scalar or per-class), ``feature_names``
-(``Array<String>`` feature labels in column order).
-"""
-
-# Feature importance result
-FeatureImportanceType = StructType(
-    [
-        ("feature_names", StringVectorType),  # Feature names
-        ("importances", VectorType(FloatType)),  # Mean |SHAP| for each feature
-        ("std", OptionType(VectorType(FloatType))),  # Std of |SHAP| for each feature
-    ]
-)
-"""SHAP-based feature importance from ``shap_feature_importance``.
-
-Fields: ``feature_names`` (``Array<String>``), ``importances``
-(``Vector<Float>`` - mean absolute SHAP value per feature),
-``std`` (``Option<Vector<Float>>`` - standard deviation of |SHAP| per
-feature, present when computed).
-"""
-
 
 # GP prediction result (with uncertainty)
 GPPredictResultType = StructType(
@@ -1147,7 +1020,7 @@ Fields: ``mean`` (``Vector<Float>`` - posterior mean per sample), ``std``
 # Model Blob Type
 # ============================================================================
 
-# Standalone model blob types (reused by MAPIE)
+# Standalone model blob types
 XGBoostModelBlobType = VariantType(
     [
         (
@@ -1187,13 +1060,13 @@ XGBoostModelBlobType = VariantType(
         ),
     ]
 )
-"""Serialized XGBoost model blob - reused by MAPIE conformal wrappers.
+"""Serialized XGBoost model blob.
 
 Cases: ``xgboost_regressor`` ``{data, n_features, categorical_features,
 categorical_n}``, ``xgboost_classifier`` ``{data, n_features, n_classes,
 categorical_features, categorical_n}``, ``xgboost_quantile`` ``{data,
 quantiles, n_features, categorical_features, categorical_n}``.
-All ``data`` fields are cloudpickle-serialized.
+All ``data`` fields use XGBoost's portable UBJSON wire format.
 """
 
 LightGBMModelBlobType = VariantType(
@@ -1219,11 +1092,10 @@ LightGBMModelBlobType = VariantType(
         ),
     ]
 )
-"""Serialized LightGBM model blob - reused by MAPIE conformal wrappers.
+"""Serialized LightGBM model blob.
 
 Cases: ``lightgbm_regressor`` ``{data, n_features}``,
 ``lightgbm_classifier`` ``{data, n_features, n_classes}``.
-All ``data`` fields are cloudpickle-serialized.
 """
 
 # Model blob type - each model type has its own variant case
@@ -1353,37 +1225,7 @@ ModelBlobType = VariantType(
                 ]
             ),
         ),
-        # NGBoost models (cloudpickle serialized)
-        (
-            "ngboost_regressor",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("distribution", NGBoostDistributionType),
-                    ("n_features", IntegerType),
-                ]
-            ),
-        ),
-        # SHAP explainers (cloudpickle serialized)
-        (
-            "shap_tree_explainer",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("n_features", IntegerType),
-                ]
-            ),
-        ),
-        (
-            "shap_kernel_explainer",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("n_features", IntegerType),
-                ]
-            ),
-        ),
-        # RegressorChain (cloudpickle serialized)
+        # RegressorChain
         (
             "regressor_chain",
             StructType(
@@ -1394,11 +1236,11 @@ ModelBlobType = VariantType(
                     (
                         "base_estimator_type",
                         StringType,
-                    ),  # "xgboost", "lightgbm", "ngboost", or "gp"
+                    ),  # "xgboost", "lightgbm", or "gp"
                 ]
             ),
         ),
-        # Gaussian Process (cloudpickle serialized)
+        # Gaussian Process
         (
             "gp_regressor",
             StructType(
@@ -1409,7 +1251,7 @@ ModelBlobType = VariantType(
                 ]
             ),
         ),
-        # Gaussian Mixture Model (cloudpickle serialized)
+        # Gaussian Mixture Model
         (
             "gaussian_mixture",
             StructType(
@@ -1422,22 +1264,7 @@ ModelBlobType = VariantType(
         ),
     ]
 )
-"""Unified model blob covering all serializable model types across modules.
-
-Cases: ``standard_scaler`` / ``min_max_scaler`` / ``robust_scaler``
-(ONNX-serialized sklearn scalers, ``{onnx, n_features}``),
-``label_encoder`` / ``ordinal_encoder`` (cloudpickle-serialized sklearn
-encoders), ``scipy_interp_1d`` / ``scipy_kde`` (cloudpickle SciPy objects),
-``xgboost_regressor`` / ``xgboost_classifier`` / ``xgboost_quantile``
-(cloudpickle XGBoost, see ``XGBoostModelBlobType``), ``lightgbm_regressor``
-/ ``lightgbm_classifier`` (cloudpickle LightGBM), ``ngboost_regressor``
-(cloudpickle NGBoost ``{data, distribution, n_features}``),
-``shap_tree_explainer`` / ``shap_kernel_explainer`` (cloudpickle SHAP
-explainers), ``regressor_chain`` (cloudpickle
-RegressorChain ``{data, n_features, n_targets, base_estimator_type}``),
-``gp_regressor`` (cloudpickle GP ``{data, n_features, kernel_type}``),
-``gaussian_mixture`` (cloudpickle GMM ``{data, n_features, n_components}``).
-"""
+"""Unified model blob covering all serializable model types across modules."""
 
 # Per-module narrow model blob types. Each train/create function returns (and
 # each predict function consumes) its own narrow union, matching the TS
@@ -1491,54 +1318,6 @@ Cases: ``scipy_interp_1d`` ``{data, kind}``, ``scipy_kde``
 ``{data, metadata}`` (both cloudpickle-serialized).
 """
 
-
-ShapModelBlobType = VariantType(
-    [
-        (
-            "shap_tree_explainer",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("n_features", IntegerType),
-                ]
-            ),
-        ),
-        (
-            "shap_kernel_explainer",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("n_features", IntegerType),
-                ]
-            ),
-        ),
-    ]
-)
-"""Serialized SHAP explainer blob returned by the SHAP explainer-create functions.
-
-Cases: ``shap_tree_explainer`` ``{data, n_features}``,
-``shap_kernel_explainer`` ``{data, n_features}`` (both cloudpickle-serialized).
-"""
-
-NGBoostModelBlobType = VariantType(
-    [
-        (
-            "ngboost_regressor",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("distribution", NGBoostDistributionType),
-                    ("n_features", IntegerType),
-                ]
-            ),
-        ),
-    ]
-)
-"""Serialized NGBoost model blob returned by ``ngboost_train_regressor``.
-
-Single case ``ngboost_regressor``: ``data`` (cloudpickle), ``distribution``
-(``NGBoostDistributionType``), ``n_features``.
-"""
 
 SklearnModelBlobType = VariantType(
     [
@@ -1595,333 +1374,6 @@ Cases: ``standard_scaler`` / ``min_max_scaler`` / ``robust_scaler``
 ``{data, n_features, n_components}``.
 """
 
-# Serialized base model data inside a MAPIE blob (mirrors mapie.ts
-# MAPIEBaseModelDataType; also defined in mapie_impl for its own blobs).
-MAPIEBaseModelDataType = VariantType(
-    [
-        ("xgboost", XGBoostModelBlobType),
-        ("lightgbm", LightGBMModelBlobType),
-        ("histogram", BlobType),
-    ]
-)
-"""Serialized base-model data inside a MAPIE conformal blob.
-
-Cases: ``xgboost`` (``XGBoostModelBlobType``), ``lightgbm``
-(``LightGBMModelBlobType``), ``histogram`` (bare ``Blob`` for the
-``HistGradientBoosting`` base used by CQR).
-"""
-
-# SHAP TreeExplainer input union - tree-based models plus MAPIE wrappers
-# (mirrors shap.ts TreeModelBlobType). LightGBM is intentionally excluded.
-TreeModelBlobType = VariantType(
-    [
-        (
-            "xgboost_regressor",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("n_features", IntegerType),
-                    ("categorical_features", OptionType(VectorType(IntegerType))),
-                    ("categorical_n", OptionType(VectorType(IntegerType))),
-                ]
-            ),
-        ),
-        (
-            "xgboost_classifier",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("n_features", IntegerType),
-                    ("n_classes", IntegerType),
-                    ("categorical_features", OptionType(VectorType(IntegerType))),
-                    ("categorical_n", OptionType(VectorType(IntegerType))),
-                ]
-            ),
-        ),
-        (
-            "xgboost_quantile",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("quantiles", VectorType(FloatType)),
-                    ("n_features", IntegerType),
-                    ("categorical_features", OptionType(VectorType(IntegerType))),
-                    ("categorical_n", OptionType(VectorType(IntegerType))),
-                ]
-            ),
-        ),
-        (
-            "mapie_split",
-            StructType(
-                [
-                    ("data", MAPIEBaseModelDataType),
-                    ("n_features", IntegerType),
-                    ("confidence_level", FloatType),
-                ]
-            ),
-        ),
-        (
-            "mapie_cross",
-            StructType(
-                [
-                    ("data", MAPIEBaseModelDataType),
-                    ("n_features", IntegerType),
-                    ("confidence_level", FloatType),
-                ]
-            ),
-        ),
-        (
-            "mapie_cqr",
-            StructType(
-                [
-                    ("data", MAPIEBaseModelDataType),
-                    ("n_features", IntegerType),
-                    ("confidence_level", FloatType),
-                ]
-            ),
-        ),
-        (
-            "mapie_classifier",
-            StructType(
-                [
-                    ("data", MAPIEBaseModelDataType),
-                    ("n_features", IntegerType),
-                    ("n_classes", IntegerType),
-                    ("classes", VectorType(IntegerType)),
-                    ("confidence_level", FloatType),
-                ]
-            ),
-        ),
-    ]
-)
-"""SHAP TreeExplainer input union - XGBoost models and MAPIE wrappers with an
-XGBoost base (mirrors shap.ts ``TreeModelBlobType``).
-
-Cases: ``xgboost_regressor`` / ``xgboost_classifier`` / ``xgboost_quantile``
-(cloudpickle XGBoost), ``mapie_split`` / ``mapie_cross`` / ``mapie_cqr`` /
-``mapie_classifier`` (MAPIE conformal wrappers carrying a
-``MAPIEBaseModelDataType``). LightGBM is excluded - use the kernel explainer.
-"""
-
-# SHAP KernelExplainer input union - any supported model (mirrors shap.ts
-# AnyModelBlobType).
-AnyModelBlobType = VariantType(
-    [
-        (
-            "xgboost_regressor",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("n_features", IntegerType),
-                    ("categorical_features", OptionType(VectorType(IntegerType))),
-                    ("categorical_n", OptionType(VectorType(IntegerType))),
-                ]
-            ),
-        ),
-        (
-            "xgboost_classifier",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("n_features", IntegerType),
-                    ("n_classes", IntegerType),
-                    ("categorical_features", OptionType(VectorType(IntegerType))),
-                    ("categorical_n", OptionType(VectorType(IntegerType))),
-                ]
-            ),
-        ),
-        (
-            "xgboost_quantile",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("quantiles", VectorType(FloatType)),
-                    ("n_features", IntegerType),
-                    ("categorical_features", OptionType(VectorType(IntegerType))),
-                    ("categorical_n", OptionType(VectorType(IntegerType))),
-                ]
-            ),
-        ),
-        (
-            "lightgbm_regressor",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("n_features", IntegerType),
-                ]
-            ),
-        ),
-        (
-            "lightgbm_classifier",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("n_features", IntegerType),
-                    ("n_classes", IntegerType),
-                ]
-            ),
-        ),
-        (
-            "ngboost_regressor",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("distribution", NGBoostDistributionType),
-                    ("n_features", IntegerType),
-                ]
-            ),
-        ),
-        (
-            "gp_regressor",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("n_features", IntegerType),
-                    ("kernel_type", StringType),
-                ]
-            ),
-        ),
-        (
-            "standard_scaler",
-            StructType([("onnx", BlobType), ("n_features", IntegerType)]),
-        ),
-        (
-            "min_max_scaler",
-            StructType([("onnx", BlobType), ("n_features", IntegerType)]),
-        ),
-        (
-            "robust_scaler",
-            StructType([("onnx", BlobType), ("n_features", IntegerType)]),
-        ),
-        (
-            "label_encoder",
-            StructType([("data", BlobType), ("n_classes", IntegerType)]),
-        ),
-        (
-            "ordinal_encoder",
-            StructType([("data", BlobType), ("n_features", IntegerType)]),
-        ),
-        (
-            "gaussian_mixture",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("n_features", IntegerType),
-                    ("n_components", IntegerType),
-                ]
-            ),
-        ),
-        (
-            "regressor_chain",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("n_features", IntegerType),
-                    ("n_targets", IntegerType),
-                    ("base_estimator_type", StringType),
-                ]
-            ),
-        ),
-        (
-            "mapie_split",
-            StructType(
-                [
-                    ("data", MAPIEBaseModelDataType),
-                    ("n_features", IntegerType),
-                    ("confidence_level", FloatType),
-                ]
-            ),
-        ),
-        (
-            "mapie_cross",
-            StructType(
-                [
-                    ("data", MAPIEBaseModelDataType),
-                    ("n_features", IntegerType),
-                    ("confidence_level", FloatType),
-                ]
-            ),
-        ),
-        (
-            "mapie_cqr",
-            StructType(
-                [
-                    ("data", MAPIEBaseModelDataType),
-                    ("n_features", IntegerType),
-                    ("confidence_level", FloatType),
-                ]
-            ),
-        ),
-        (
-            "mapie_classifier",
-            StructType(
-                [
-                    ("data", MAPIEBaseModelDataType),
-                    ("n_features", IntegerType),
-                    ("n_classes", IntegerType),
-                    ("classes", VectorType(IntegerType)),
-                    ("confidence_level", FloatType),
-                ]
-            ),
-        ),
-        (
-            "mapie_interval_width",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("n_features", IntegerType),
-                ]
-            ),
-        ),
-        (
-            "mapie_set_size",
-            StructType(
-                [
-                    ("data", BlobType),
-                    ("n_features", IntegerType),
-                ]
-            ),
-        ),
-    ]
-)
-"""SHAP KernelExplainer input union - every supported model type (mirrors
-shap.ts ``AnyModelBlobType``).
-
-Adds NGBoost / GP / sklearn / MAPIE-uncertainty cases on top of the
-tree-based and MAPIE conformal cases, so any trained model can be explained
-model-agnostically via the kernel explainer.
-"""
-
-# TreeExplainer config type - path_dependent (tree structure) or interventional (background data)
-TreeExplainerConfigType = VariantType(
-    [
-        (
-            "path_dependent",
-            StructType(
-                [
-                    ("model", TreeModelBlobType),
-                ]
-            ),
-        ),
-        (
-            "interventional",
-            StructType(
-                [
-                    ("model", TreeModelBlobType),
-                    ("background", MatrixType(FloatType)),
-                ]
-            ),
-        ),
-    ]
-)
-"""SHAP TreeExplainer construction config - chooses attribution method.
-
-Cases: ``path_dependent`` ``{model}`` (uses tree structure for exact
-Shapley values - no background data required), ``interventional``
-``{model, background}`` (uses a background dataset to condition on
-feature absence - recommended when features are correlated).
-"""
-
 __all__ = [
     # Core Types
     "StringVectorType",
@@ -1974,17 +1426,6 @@ __all__ = [
     "XGBoostQuantilePredictResultType",
     # LightGBM Types
     "LightGBMConfigType",
-    # NGBoost Types
-    "NGBoostDistributionType",
-    "NGBoostConfigType",
-    "NGBoostPredictConfigType",
-    "NGBoostPredictResultType",
-    # SHAP Types
-    "ShapValuesType",
-    "ShapBaseValueType",
-    "ShapResultType",
-    "TreeExplainerConfigType",
-    "FeatureImportanceType",
     # RegressorChain Types
     "RegressorChainBaseConfigType",
     "RegressorChainConfigType",
@@ -2012,11 +1453,6 @@ __all__ = [
     "LightGBMModelBlobType",
     "GPModelBlobType",
     "ScipyModelBlobType",
-    "ShapModelBlobType",
-    "NGBoostModelBlobType",
     "SklearnModelBlobType",
-    "MAPIEBaseModelDataType",
-    "TreeModelBlobType",
-    "AnyModelBlobType",
     "ModelBlobType",
 ]

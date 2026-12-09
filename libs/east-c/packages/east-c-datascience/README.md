@@ -7,9 +7,14 @@ specs export run here unchanged.
 
 | Family | Functions | On |
 |---|---|---|
-| Google OR-Tools | `google_or_cpsat_solve`, `google_or_cpsat_solve_all`, `google_or_linear_solve` (Glop, SCIP, HiGHS by the same backend ids), `google_or_routing_solve`, `google_or_min_cost_flow`, `google_or_max_flow`, `google_or_assignment`, `google_or_min_cost_assignment` | OR-Tools' C++ API, the model built straight from the East values |
+| Google OR-Tools | `google_or_cpsat_solve`, `google_or_cpsat_solve_all`, `google_or_cpsat_solve_columns`, `google_or_linear_solve`, `google_or_linear_solve_columns`, `google_or_linear_solve_with_duals`, `google_or_linear_solve_columns_with_duals` (Glop, SCIP, HiGHS by the same backend ids), `google_or_routing_solve`, `google_or_min_cost_flow`, `google_or_max_flow`, `google_or_assignment`, `google_or_min_cost_assignment` | OR-Tools' C++ API (incl. MathOpt for exact LP duals and MIP warm-start hints), the model built straight from the East values |
 | XGBoost | `xgboost_train_regressor`, `xgboost_train_classifier`, `xgboost_train_quantile`, `xgboost_predict`, `xgboost_predict_class`, `xgboost_predict_proba`, `xgboost_predict_quantile`, `xgboost_resave` | XGBoost's C API; the model blob is XGBoost's own UBJSON model, so a model trained on one runner predicts on the other — and a seeded, single-threaded fit writes the same bytes on both. A blob from before the UBJSON form (a cloudpickle) is refused, naming `xgboost_resave`, which rewrites it on the python runner |
-| NeuralNet | `nn_init`, `nn_train`, `nn_run` | The networks east-py-datascience states as data (`libs/east-py/packages/east-py-datascience/docs/neural-networks.md`) on libtorch, PyTorch's C++ library: the same kernels, optimiser and generator as the python interpreter, on the CPU or on CUDA by the libtorch build linked; a network's plan and its weights kept between calls |
+| LightGBM | `lightgbm_train_regressor`, `lightgbm_train_classifier`, `lightgbm_predict`, `lightgbm_predict_class`, `lightgbm_predict_proba`, `lightgbm_resave` | LightGBM's C API (vendored static library, pinned to `uv.lock`); portable `E3LGB001` blob format carrying LightGBM's native model text + class labels so a model trained on either runner predicts on the other. A legacy cloudpickle blob is refused, naming `lightgbm_resave` |
+| GP | `gp_train`, `gp_predict`, `gp_predict_std` | Eigen 3.4 + LBFGSpp (all 6 kernels, analytical log-marginal-likelihood gradients, multi-restart L-BFGS-B); portable `E3GPR001` blob format shared with `east-py` |
+| Scipy | `scipy_stats_describe`, `scipy_stats_pearsonr`, `scipy_stats_spearmanr`, `scipy_stats_percentile`, `scipy_stats_percentileofscore`, `scipy_stats_iqr`, `scipy_stats_median`, `scipy_stats_mad`, `scipy_stats_robust`, `scipy_histogram`, `scipy_kde_fit`, `scipy_kde_evaluate`, `scipy_interpolate_1d_fit`, `scipy_interpolate_1d_predict`, `scipy_curve_fit`, `scipy_optimize_minimize`, `scipy_optimize_minimize_quadratic`, `scipy_optimize_dual_annealing` | Boost.Math + Eigen 3.4 (`LevenbergMarquardt`) + LBFGSpp + East closure callbacks (`east_call`); portable `E3INT001` / `E3KDE001` blobs shared with `east-py` |
+| Sklearn | All 31 functions (`sklearn_split`, `sklearn_overlap`, scalers, encoders, class weights, regression/classification/multi metrics, `sklearn_regressor_chain_*`, `sklearn_gmm_*`, `sklearn_silhouette_score`) | Eigen 3.4 + NumPy-exact `SeedSequence`/`PCG64` splitting; portable `E3SCL001` / `E3ENC001` / `E3GMM001` / `E3CHN001` blobs shared with `east-py` (chaining XGBoost, LightGBM, or GP) |
+| PyMC | `pymc_train_regression`, `pymc_train_hierarchical`, `pymc_train_multi_layer`, `pymc_predict`, `pymc_predict_distribution`, `pymc_posterior_summary`, `pymc_posterior_samples`, `pymc_diagnostics`, `pymc_posterior_predictive_check` | Native C++17 Multinomial NUTS/HMC + dual averaging + windowed Welford diagonal mass matrix + LBFGSpp MAP warm-start + Vehtari (2021) split-rank-normalized R-hat & bulk ESS + MultiTaskLasso L1 fallback; portable `E3PMC001` posterior blob shared with `east-py` |
+| NeuralNet | `nn_init`, `nn_train`, `nn_run`, `nn_import_torch`, `nn_export_torch` | The networks east-py-datascience states as data (`libs/east-py/packages/east-py-datascience/docs/neural-networks.md`) on libtorch, PyTorch's C++ library: the same kernels, optimiser and generator as the python interpreter, on the CPU or on CUDA by the libtorch build linked; a network's plan and its weights kept between calls |
 
 ## Install
 
@@ -21,13 +26,14 @@ The package ships beside the runner, as the runner itself does
   (`fetch-libtorch [--variant cpu|cu128] [--force] [--archive <zip>]`) and
   prints the libraries' directory (`path`).
 - **`@elaraai/east-c-datascience-linux-x64`** — its optional dependency, gated
-  on os/cpu. `lib/` holds `libeast-c-datascience.so` (OR-Tools, XGBoost and
-  the neural-network stubs), `libeast-c-nn.so` (the libtorch half, opened by
+  on os/cpu. `lib/` holds `libeast-c-datascience.so` (Google OR-Tools, XGBoost,
+  LightGBM, GP, Scipy, Sklearn, PyMC and the neural-network stubs),
+  `libeast-c-nn.so` (the libtorch half, opened by
   the first `nn_*` call) and every library they load, built on the runner's
   glibc floor (AlmaLinux 9: glibc 2.34, GCC 11's libstdc++). Its postinstall
   fetches the pinned libtorch into `libtorch/` beside `lib/`, verified by
   SHA-256 (`EAST_LIBTORCH=skip` leaves it out; `EAST_LIBTORCH_VARIANT=cu128`
-  takes the CUDA build). OR-Tools and XGBoost need none of it, and an `nn_*`
+  takes the CUDA build). The 7 CPU families need none of it, and an `nn_*`
   call without it fails naming the fetch.
 
 ```bash
@@ -150,16 +156,23 @@ holds `google_or_linear_solve`'s to that.
 - `src/google_or_*.cc` — the OR-Tools family, one file per solver.
 - `src/xgboost.cc` — the XGBoost family, the categorical encoding and the
   blob forms.
+- `src/lightgbm.cc`, `src/gp.cc`, `src/scipy.cc`, `src/sklearn.cc`,
+  `src/sklearn_models.cc`, `src/pymc.cc` — LightGBM, Gaussian Processes,
+  SciPy stats/optimisation/interpolation/KDE, scikit-learn utilities/GMM/chains,
+  and native C++17 NUTS/HMC PyMC, sharing `src/blob_codec.h` (portable binary
+  model codecs mirroring `east_py_datascience/_blob_codec.py`) and
+  `src/internal_models.h`.
 - `src/nn/` — the neural-network family: `dtype.h` the element types and
   shapes, `plan.h/.cc` a `NetType` value resolved and checked (the twin of
   python's `_plan.py`), `torch_interp.h/.cc` the interpreter of every
   operation on libtorch, the parameter initialisations and the trainer (the
   twins of `_torch.py` and `nn_impl.py`), `nn.cc` the East boundary
-  (`nn_init`, `nn_train`, `nn_run`) and the plan and weight caches — these
-  three in `libeast-c-nn`, the libtorch-linked library; `nn_entry.h` the table
-  it hands over, `nn_stub.cc` the stubs in `libeast-c-datascience` that open
-  it on the first call.
-- `third_party/` — XGBoost's release archive, pinned by SHA-256.
+  (`nn_init`, `nn_train`, `nn_run`, `nn_import_torch`, `nn_export_torch`) and
+  the plan and weight caches — these three in `libeast-c-nn`, the
+  libtorch-linked library; `nn_entry.h` the table it hands over, `nn_stub.cc`
+  the stubs in `libeast-c-datascience` that open it on the first call.
+- `third_party/` — checked-in release archives (XGBoost, LightGBM, LBFGSpp),
+  pinned by SHA-256 and verified against `libs/east-py/uv.lock`.
 - `package.json`, `bin/east-c-datascience.mjs` — the npm package
   `@elaraai/east-c-datascience` and its command; `npm/fetch-libtorch.mjs` the
   libtorch fetch the per-platform package runs at install (and the command

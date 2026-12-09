@@ -15,7 +15,6 @@ from east.runtime.platform import platform_function, platform_functions
 from east.types.types import ArrayType, FloatType, IntegerType, MatrixType, VectorType
 from east.types.values import (
     EastArray,
-    EastBlob,
     EastMatrix,
     EastStruct,
     EastVariant,
@@ -23,11 +22,28 @@ from east.types.values import (
 )
 
 from east_py_datascience._common import (
-    deserialize,
     expect_case,
     extra_guard,
     option_tag,
-    serialize,
+)
+from east_py_datascience.sklearn._blob import (
+    SCALER_MINMAX,
+    SCALER_ROBUST,
+    SCALER_STANDARD,
+    decode_gmm,
+    decode_label_encoder,
+    decode_ordinal_encoder,
+    encode_label_encoder,
+    encode_ordinal_encoder,
+    encode_regressor_chain,
+    encode_scaler,
+    encode_sklearn_gmm,
+    gmm_n_parameters,
+    gmm_predict_proba,
+    gmm_sample,
+    gmm_score_samples,
+    predict_regressor_chain,
+    transform_scaler,
 )
 from east_py_datascience.types import (
     ClassificationMetricResultsType,
@@ -57,37 +73,6 @@ from east_py_datascience.types import (
 )
 
 _check_sklearn_support = extra_guard("sklearn", "sklearn", "scikit-learn")
-
-
-# ============================================================================
-# ONNX Helpers
-# ============================================================================
-
-
-def _sklearn_to_onnx(model, n_features: int) -> EastBlob:
-    """Convert sklearn model to ONNX bytes."""
-    from skl2onnx import convert_sklearn
-    from skl2onnx.common.data_types import FloatTensorType
-
-    initial_type = [("X", FloatTensorType([None, n_features]))]
-    onnx_model = convert_sklearn(model, initial_types=initial_type)
-    return EastBlob(onnx_model.SerializeToString())
-
-
-def _onnx_transform(onnx_blob: EastBlob, X: EastMatrix) -> EastMatrix:
-    """Run transform (e.g., scaler) using ONNX Runtime."""
-    import onnxruntime as ort
-
-    onnx_bytes = bytes(onnx_blob)
-    X_np = X.to_numpy(dtype=np.float32)
-
-    session = ort.InferenceSession(onnx_bytes)
-    input_name = session.get_inputs()[0].name
-
-    outputs = session.run(None, {input_name: X_np})
-    X_transformed = outputs[0]
-
-    return EastMatrix(FloatType, np.atleast_2d(X_transformed).astype(np.float64))
 
 
 # ============================================================================
@@ -699,7 +684,7 @@ def sklearn_standard_scaler_fit(X: EastMatrix) -> EastVariant:
     try:
         scaler = StandardScaler()
         scaler.fit(X_np)
-        onnx_data = _sklearn_to_onnx(scaler, n_features)
+        onnx_data = encode_scaler(SCALER_STANDARD, scaler.mean_, scaler.scale_)
     except Exception as e:
         raise RuntimeError(
             f"sklearn_standard_scaler_fit: Fitting failed with X shape {X_np.shape} - {e}"
@@ -747,7 +732,10 @@ def sklearn_standard_scaler_transform(
     _check_sklearn_support()
     payload = expect_case(model_blob, "standard_scaler", "sklearn_standard_scaler_transform")
 
-    return _onnx_transform(payload["onnx"], X)
+    out = transform_scaler(
+        payload["onnx"], SCALER_STANDARD, X.to_numpy(), "sklearn_standard_scaler_transform"
+    )
+    return EastMatrix(FloatType, np.atleast_2d(out).astype(np.float64))
 
 
 @platform_function(
@@ -784,7 +772,8 @@ def sklearn_min_max_scaler_fit(X: EastMatrix) -> EastVariant:
     try:
         scaler = MinMaxScaler()
         scaler.fit(X_np)
-        onnx_data = _sklearn_to_onnx(scaler, n_features)
+        data_range = np.where(scaler.data_range_ == 0.0, 1.0, scaler.data_range_)
+        onnx_data = encode_scaler(SCALER_MINMAX, scaler.data_min_, data_range)
     except Exception as e:
         raise RuntimeError(
             f"sklearn_min_max_scaler_fit: Fitting failed with X shape {X_np.shape} - {e}"
@@ -832,7 +821,10 @@ def sklearn_min_max_scaler_transform(
     _check_sklearn_support()
     payload = expect_case(model_blob, "min_max_scaler", "sklearn_min_max_scaler_transform")
 
-    return _onnx_transform(payload["onnx"], X)
+    out = transform_scaler(
+        payload["onnx"], SCALER_MINMAX, X.to_numpy(), "sklearn_min_max_scaler_transform"
+    )
+    return EastMatrix(FloatType, np.atleast_2d(out).astype(np.float64))
 
 
 @platform_function(
@@ -869,7 +861,7 @@ def sklearn_robust_scaler_fit(X: EastMatrix) -> EastVariant:
     try:
         scaler = RobustScaler()
         scaler.fit(X_np)
-        onnx_data = _sklearn_to_onnx(scaler, n_features)
+        onnx_data = encode_scaler(SCALER_ROBUST, scaler.center_, scaler.scale_)
     except Exception as e:
         raise RuntimeError(
             f"sklearn_robust_scaler_fit: Fitting failed with X shape {X_np.shape} - {e}"
@@ -917,7 +909,10 @@ def sklearn_robust_scaler_transform(
     _check_sklearn_support()
     payload = expect_case(model_blob, "robust_scaler", "sklearn_robust_scaler_transform")
 
-    return _onnx_transform(payload["onnx"], X)
+    out = transform_scaler(
+        payload["onnx"], SCALER_ROBUST, X.to_numpy(), "sklearn_robust_scaler_transform"
+    )
+    return EastMatrix(FloatType, np.atleast_2d(out).astype(np.float64))
 
 
 @platform_function(
@@ -962,7 +957,7 @@ def sklearn_label_encoder_fit(y: EastVector) -> EastVariant:
         "label_encoder",
         EastStruct(
             {
-                "data": serialize(encoder),
+                "data": encode_label_encoder(encoder.classes_),
                 "n_classes": n_classes,
             }
         ),
@@ -1002,10 +997,13 @@ def sklearn_label_encoder_transform(
     payload = expect_case(model_blob, "label_encoder", "sklearn_label_encoder_transform")
 
     y_np = y.to_numpy()
-    encoder = deserialize(payload["data"])
+    classes = decode_label_encoder(payload["data"], "sklearn_label_encoder_transform")
 
     try:
-        y_encoded = encoder.transform(y_np)
+        idx = np.searchsorted(classes, y_np)
+        if np.any(idx >= len(classes)) or np.any(classes[np.minimum(idx, len(classes) - 1)] != y_np):
+            raise ValueError("y contains previously unseen labels")
+        y_encoded = idx
     except Exception as e:
         raise RuntimeError(
             f"sklearn_label_encoder_transform: Transform failed - {e}"
@@ -1046,10 +1044,12 @@ def sklearn_label_encoder_inverse_transform(
     payload = expect_case(model_blob, "label_encoder", "sklearn_label_encoder_inverse_transform")
 
     y_np = y.to_numpy()
-    encoder = deserialize(payload["data"])
+    classes = decode_label_encoder(payload["data"], "sklearn_label_encoder_inverse_transform")
 
     try:
-        y_original = encoder.inverse_transform(y_np)
+        if np.any((y_np < 0) | (y_np >= len(classes))):
+            raise ValueError("y contains out-of-range class indices")
+        y_original = classes[y_np.astype(np.int64)]
     except Exception as e:
         raise RuntimeError(
             f"sklearn_label_encoder_inverse_transform: Inverse transform failed - {e}"
@@ -1100,7 +1100,7 @@ def sklearn_ordinal_encoder_fit(X: EastMatrix) -> EastVariant:
         "ordinal_encoder",
         EastStruct(
             {
-                "data": serialize(encoder),
+                "data": encode_ordinal_encoder(list(encoder.categories_)),
                 "n_features": n_features,
             }
         ),
@@ -1140,10 +1140,18 @@ def sklearn_ordinal_encoder_transform(
     payload = expect_case(model_blob, "ordinal_encoder", "sklearn_ordinal_encoder_transform")
 
     X_np = X.to_numpy()
-    encoder = deserialize(payload["data"])
+    categories = decode_ordinal_encoder(payload["data"], "sklearn_ordinal_encoder_transform")
 
     try:
-        X_encoded = encoder.transform(X_np)
+        if X_np.shape[1] != len(categories):
+            raise ValueError(f"X has {X_np.shape[1]} features, expected {len(categories)}")
+        X_encoded = np.empty_like(X_np, dtype=np.float64)
+        for j, cats in enumerate(categories):
+            col = X_np[:, j]
+            idx = np.searchsorted(cats, col)
+            if np.any(idx >= len(cats)) or np.any(cats[np.minimum(idx, len(cats) - 1)] != col):
+                raise ValueError(f"Found unknown categories in column {j}")
+            X_encoded[:, j] = idx.astype(np.float64)
     except Exception as e:
         raise RuntimeError(
             f"sklearn_ordinal_encoder_transform: Transform failed - {e}"
@@ -1913,23 +1921,6 @@ def _create_base_estimator(estimator_variant: EastVariant):
             verbosity=-1,
         )
 
-    elif estimator_type == "ngboost":
-        from ngboost import NGBRegressor
-        from ngboost.distns import LogNormal, Normal
-
-        dist_type = option_tag(config["distribution"], "normal")
-        dist = LogNormal if dist_type == "lognormal" else Normal
-
-        return NGBRegressor(
-            n_estimators=int(config["n_estimators"].unwrap_or(500)),
-            learning_rate=float(config["learning_rate"].unwrap_or(0.01)),
-            minibatch_frac=float(config["minibatch_frac"].unwrap_or(1.0)),
-            col_sample=float(config["col_sample"].unwrap_or(1.0)),
-            random_state=config["random_state"].unwrap_or(None),
-            Dist=dist,
-            verbose=False,
-        )
-
     elif estimator_type == "gp":
         from sklearn.gaussian_process import GaussianProcessRegressor
         from sklearn.gaussian_process.kernels import (
@@ -2007,8 +1998,6 @@ def sklearn_regressor_chain_train(
                 for field defaults.
               - ``lightgbm`` (``LightGBMConfigType``) - see LightGBM docs
                 for field defaults.
-              - ``ngboost`` (``NGBoostConfigType``) - see NGBoost docs for
-                field defaults.
               - ``gp`` (``GPConfigType``) - Gaussian Process regressor.
 
             - ``order`` (``Option<Array<Integer>>``): target ordering for
@@ -2064,8 +2053,6 @@ def sklearn_regressor_chain_train(
         random_state = int(random_state)
 
     try:
-        # Create and train chain
-        # Use base_estimator for sklearn <1.6, estimator for sklearn >=1.6
         chain = RegressorChain(
             base_estimator=base_estimator,
             order=order,
@@ -2077,11 +2064,28 @@ def sklearn_regressor_chain_train(
             f"sklearn_regressor_chain_train: Training failed with X shape {X_np.shape} - {e}"
         ) from e
 
+    gp_kernel_type = "rbf"
+    gp_alpha = 1e-10
+    if base_estimator_type == "gp":
+        gp_cfg = base_estimator_variant.value
+        gp_kernel_type = option_tag(gp_cfg["kernel"], "rbf")
+        gp_alpha = float(gp_cfg["alpha"].unwrap_or(1e-10))
+
+    chain_order = [int(i) for i in chain.order_]
+    chain_blob = encode_regressor_chain(
+        base_estimator_type,
+        n_features,
+        chain_order,
+        list(chain.estimators_),
+        gp_kernel_type=gp_kernel_type,
+        gp_alpha=gp_alpha,
+    )
+
     return EastVariant(
         "regressor_chain",
         EastStruct(
             {
-                "data": serialize(chain),
+                "data": chain_blob,
                 "n_features": n_features,
                 "n_targets": n_targets,
                 "base_estimator_type": base_estimator_type,
@@ -2123,10 +2127,10 @@ def sklearn_regressor_chain_predict(
 
     X_np = X.to_numpy()
 
-    chain = deserialize(payload["data"])
-
     try:
-        predictions = chain.predict(X_np)
+        predictions = predict_regressor_chain(
+            payload["data"], X_np, "sklearn_regressor_chain_predict"
+        )
     except Exception as e:
         raise RuntimeError(
             f"sklearn_regressor_chain_predict: Prediction failed with X shape {X_np.shape} - {e}"
@@ -2224,7 +2228,7 @@ def sklearn_gmm_fit(
         "gaussian_mixture",
         EastStruct(
             {
-                "data": serialize(gmm),
+                "data": encode_sklearn_gmm(gmm),
                 "n_features": n_features,
                 "n_components": n_components,
             }
@@ -2263,11 +2267,10 @@ def sklearn_gmm_predict(
     payload = expect_case(model_blob, "gaussian_mixture", "sklearn_gmm_predict")
 
     X_np = X.to_numpy()
-
-    gmm = deserialize(payload["data"])
+    gmm = decode_gmm(payload["data"], "sklearn_gmm_predict")
 
     try:
-        labels = gmm.predict(X_np)
+        labels = np.argmax(gmm_predict_proba(gmm, X_np), axis=1)
     except Exception as e:
         raise RuntimeError(
             f"sklearn_gmm_predict: Prediction failed - {e}"
@@ -2307,11 +2310,10 @@ def sklearn_gmm_predict_proba(
     payload = expect_case(model_blob, "gaussian_mixture", "sklearn_gmm_predict_proba")
 
     X_np = X.to_numpy()
-
-    gmm = deserialize(payload["data"])
+    gmm = decode_gmm(payload["data"], "sklearn_gmm_predict_proba")
 
     try:
-        proba = gmm.predict_proba(X_np)
+        proba = gmm_predict_proba(gmm, X_np)
     except Exception as e:
         raise RuntimeError(
             f"sklearn_gmm_predict_proba: Prediction failed - {e}"
@@ -2351,11 +2353,10 @@ def sklearn_gmm_score_samples(
     payload = expect_case(model_blob, "gaussian_mixture", "sklearn_gmm_score_samples")
 
     X_np = X.to_numpy()
-
-    gmm = deserialize(payload["data"])
+    gmm = decode_gmm(payload["data"], "sklearn_gmm_score_samples")
 
     try:
-        scores = gmm.score_samples(X_np)
+        scores = gmm_score_samples(gmm, X_np)
     except Exception as e:
         raise RuntimeError(
             f"sklearn_gmm_score_samples: Scoring failed - {e}"
@@ -2392,10 +2393,10 @@ def sklearn_gmm_sample(
     _check_sklearn_support()
     payload = expect_case(model_blob, "gaussian_mixture", "sklearn_gmm_sample")
 
-    gmm = deserialize(payload["data"])
+    gmm = decode_gmm(payload["data"], "sklearn_gmm_sample")
 
     try:
-        samples, _ = gmm.sample(int(n_samples))
+        samples = gmm_sample(gmm, int(n_samples))
     except Exception as e:
         raise RuntimeError(
             f"sklearn_gmm_sample: Sampling failed - {e}"
@@ -2437,11 +2438,11 @@ def sklearn_gmm_bic(
     payload = expect_case(model_blob, "gaussian_mixture", "sklearn_gmm_bic")
 
     X_np = X.to_numpy()
-
-    gmm = deserialize(payload["data"])
+    gmm = decode_gmm(payload["data"], "sklearn_gmm_bic")
 
     try:
-        return float(gmm.bic(X_np))
+        ll = float(np.sum(gmm_score_samples(gmm, X_np)))
+        return float(-2.0 * ll + gmm_n_parameters(gmm) * np.log(X_np.shape[0]))
     except Exception as e:
         raise RuntimeError(
             f"sklearn_gmm_bic: BIC computation failed - {e}"
@@ -2481,11 +2482,11 @@ def sklearn_gmm_aic(
     payload = expect_case(model_blob, "gaussian_mixture", "sklearn_gmm_aic")
 
     X_np = X.to_numpy()
-
-    gmm = deserialize(payload["data"])
+    gmm = decode_gmm(payload["data"], "sklearn_gmm_aic")
 
     try:
-        return float(gmm.aic(X_np))
+        ll = float(np.sum(gmm_score_samples(gmm, X_np)))
+        return float(-2.0 * ll + 2.0 * gmm_n_parameters(gmm))
     except Exception as e:
         raise RuntimeError(
             f"sklearn_gmm_aic: AIC computation failed - {e}"

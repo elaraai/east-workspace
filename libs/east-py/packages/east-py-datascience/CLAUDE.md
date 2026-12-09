@@ -37,48 +37,42 @@ See [`../../../../docs/conventions/MAKEFILE_TARGETS.md`](../../../../docs/conven
 
 ### Shared helpers
 
-- `_common.py` — `serialize` / `deserialize` (cloudpickle blobs),
+- `_common.py` — `serialize` / `deserialize` (cloudpickle blobs for `causal` and legacy `resave`),
   `extra_guard` (every module builds its `_check_<lib>_support()` from it),
   `option_tag` / `expect_case` (option and model-blob readers), and
   `quiet_warnings` (scoped `UserWarning` / `FutureWarning` filter for chatty
   fits). Reuse these; do not re-implement them per module.
-- `_categorical.py` — categorical column handling shared by xgboost,
-  lightgbm, mapie and shap (`categorical_config`, `prepare_categorical`,
-  `apply_categorical`).
+- `_blob_codec.py` — portable binary model codec mirroring
+  `east-c-datascience/src/blob_codec.h` (used by LightGBM, GP, Scipy, Sklearn,
+  and PyMC so models trained on either runner predict on the other).
+- `_categorical.py` — categorical column handling shared by xgboost and
+  lightgbm (`categorical_config`, `prepare_categorical`, `apply_categorical`).
 
 ### Optimization
 
-- **MADS** (`mads/`) — derivative-free blackbox optimization (PyNomadBBO).
-- **Optuna** (`optuna/`) — Bayesian optimization with TPE sampler.
-- **SimAnneal** (`simanneal/`) — simulated annealing for discrete optimization.
-- **ALNS** (`alns/`) — adaptive large neighborhood search (generic over solution type).
-- **Scipy** (`scipy/`) — scientific optimization, curve fitting, interpolation, statistics.
-- **GoogleOr** (`google_or/`) — Google OR-Tools — CP-SAT, vehicle routing, LP/MIP, min-cost flow, max flow, assignment.
+- **MADS** (`mads/`) — derivative-free blackbox optimization (PyNomadBBO; Python-only).
+- **Optuna** (`optuna/`) — Bayesian optimization with TPE sampler (Python-only).
+- **Scipy** (`scipy/`) — scientific optimization, curve fitting, interpolation, statistics, KDE (also on `east-c`).
+- **GoogleOr** (`google_or/`) — Google OR-Tools — CP-SAT, vehicle routing, LP/MIP (incl. duals), min-cost flow, max flow, assignment (also on `east-c`).
 
 ### Machine learning
 
-- **XGBoost** (`xgboost/`) — gradient boosting (regression, classification, quantile).
-- **LightGBM** (`lightgbm/`) — fast gradient boosting with leaf-wise growth.
-- **NGBoost** (`ngboost/`) — probabilistic gradient boosting with uncertainty.
+- **XGBoost** (`xgboost/`) — gradient boosting (regression, classification, quantile; UBJSON blobs; also on `east-c`).
+- **LightGBM** (`lightgbm/`) — fast gradient boosting with leaf-wise growth (portable `E3LGB001` blobs; also on `east-c`).
 - **NeuralNet** (`nn/`) — a network as East data (#1357): `types.py` the East types (twins of `src/nn/nn.ts`), `_plan.py` the resolution, element-type inference and refusals of `docs/neural-networks.md` (the specification both runners follow), `_torch.py` the torch interpreter (f32 and f64 element kinds, differentiable; `segments` and `key_sets` attention in memory proportional to the allowed pairs — groups bucketed by length through the fused kernel, listed pairs scored in chunks — the dense path for `none`, `causal` and a bias), `nn_impl.py` the platform functions `nn_init`/`nn_train`/`nn_run` with the plan and weight caches. `tests/nn_families.py` holds the reference families as `NetType` values and as hand-written torch (the ragged transformer, the conditioned U-Net, and three small ones for the selection, grid and rotary operations), `tests/test_nn_reference.py` proves the interpreter against them, and `tests/fixtures/make_nn_reference.py` writes `test/nn.reference.generated.ts` — the families, their weights and torch's outputs as East literals, which `test/nn.spec.ts` holds both runners to. `bench/attention.mjs` measures a masked attention's memory on both runners at the requirements' size (R17); `bench/model.mjs` (with `bench/model_forward.py`) a long-lived model's preparation and per-call cost beyond the forward pass (R24). `tests/fixtures/make_nn_torch_reference.py` writes `test/nn.torch.reference.generated.ts`, a torch-trained state dict both runners import (R28). `tests/fixtures/make_nn_train_reference.py` writes `test/nn.train.reference.generated.ts` — one AdamW step with a weight decay per parameter group from torch's own optimiser, and the weights after an epoch in the seeded shuffle's order — which `test/nn.train.spec.ts` holds both runners to; regenerate it when the trainer's arithmetic changes. Regenerate it when a family, the interpreter's numerics or the init change (`uv run --package elaraai-east-py-datascience python tests/fixtures/make_nn_reference.py`). A change to an operation's semantics is a change to the specification first, then to both interpreters (`east-c-datascience/src/nn/torch_interp.cc`, on libtorch).
-- **GP** (`gp/`) — Gaussian Process regression.
+- **GP** (`gp/`) — Gaussian Process regression (portable `E3GPR001` blobs; also on `east-c`).
 
 ### Bayesian inference
 
-- **PyMC** (`pymc/`) — Bayesian linear regression, hierarchical models, multi-layer joint estimation.
+- **PyMC** (`pymc/`) — Bayesian linear regression, hierarchical models, multi-layer joint estimation (portable `E3PMC001` blobs; native C++17 NUTS/HMC on `east-c`).
 
 ### Causal inference
 
-- **Causal** (`causal/`) — DoWhy backdoor effects + refuters, EconML LinearDML CATE, PyALE dose-response.
+- **Causal** (`causal/`) — DoWhy backdoor effects + refuters, EconML LinearDML CATE, PyALE dose-response (Python-only).
 
 ### ML utilities
 
-- **Sklearn** (`sklearn/`) — preprocessing, metrics, data splitting, regressor chains.
-- **MAPIE** (`mapie/`) — conformal prediction intervals.
-
-### Explainability
-
-- **Shap** (`shap/`) — SHAP values for model interpretation.
+- **Sklearn** (`sklearn/`) — preprocessing, metrics, data splitting, GMM clustering, regressor chains (portable blobs; also on `east-c`).
 
 ## Optional dependencies
 

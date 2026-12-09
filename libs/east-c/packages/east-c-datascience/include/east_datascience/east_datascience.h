@@ -39,6 +39,26 @@ EAST_DS_API void east_datascience_register_google_or(PlatformRegistry *reg);
  * xgboost_predict_proba, xgboost_predict_quantile, xgboost_resave. */
 EAST_DS_API void east_datascience_register_xgboost(PlatformRegistry *reg);
 
+/* LightGBM, the whole family: lightgbm_train_regressor, lightgbm_train_classifier,
+ * lightgbm_predict, lightgbm_predict_class, lightgbm_predict_proba,
+ * lightgbm_resave. */
+EAST_DS_API void east_datascience_register_lightgbm(PlatformRegistry *reg);
+
+/* Gaussian Process regression: gp_train, gp_predict, gp_predict_std. */
+EAST_DS_API void east_datascience_register_gp(PlatformRegistry *reg);
+
+/* SciPy utilities: stats, histogram, KDE, 1-D interpolation, curve_fit and
+ * continuous optimization. */
+EAST_DS_API void east_datascience_register_scipy(PlatformRegistry *reg);
+
+/* scikit-learn utilities: split/overlap, scalers, encoders, metrics, GMM and
+ * RegressorChain. */
+EAST_DS_API void east_datascience_register_sklearn(PlatformRegistry *reg);
+
+/* PyMC Bayesian inference: regression, hierarchical, multi-layer NUTS and
+ * posterior prediction/diagnostics. */
+EAST_DS_API void east_datascience_register_pymc(PlatformRegistry *reg);
+
 /* The neural-network family (#1357): nn_init, nn_train and nn_run, the
  * interpreter of docs/neural-networks.md on libtorch (CPU or CUDA by the
  * build linked). Registered always; the libtorch-linked library beside this
@@ -55,6 +75,7 @@ EAST_DS_API const char *east_datascience_version(void);
 /* The library versions this build links, for `east-c version`. */
 EAST_DS_API const char *east_datascience_ortools_version(void);
 EAST_DS_API const char *east_datascience_xgboost_version(void);
+EAST_DS_API const char *east_datascience_lightgbm_version(void);
 
 /* The neural-network family's state, for `east-c version`: the libtorch it
  * runs on, or why nn_* calls fail. */

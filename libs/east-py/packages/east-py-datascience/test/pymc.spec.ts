@@ -10,6 +10,7 @@ import { East, variant, ArrayType } from "@elaraai/east";
 import { describeEast, Assert } from "@elaraai/east-node-std";
 import { PyMC, PyMCLayerSpecType, PyMCModelBlobType } from "@elaraai/east-py-datascience";
 import * as ex from "./pymc.examples.js";
+import { PORTABLE_FIXTURE, decodeBase64 } from "./fixtures/portable_interchange.js";
 
 /** A pickle that names a module these libraries do not have, as a trace an
  *  earlier release saved names arviz's InferenceData, which arviz 1.x removed. */
@@ -332,6 +333,97 @@ describeEast("PyMC platform functions", (test) => {
     test("error: a model an earlier release saved, whose libraries this one no longer has, is to be trained again", $ => {
         const model = $.let(variant('pymc_regression', { data: unreadable, n_features: 1n, n_targets: 1n, include_intercept: true }), PyMCModelBlobType);
         $(Assert.throws(PyMC.diagnostics(model), /saved by an earlier release of east-py-datascience.*train it again with this release/));
+    });
+
+    test("multi-chain regression with Student-t likelihood and HalfNormal prior converges", $ => {
+        const X = $.let(East.Matrix.fromArray([
+            [1.0],
+            [2.0],
+            [3.0],
+            [4.0],
+            [5.0],
+            [6.0],
+            [7.0],
+            [8.0],
+        ]));
+        const Y = $.let(East.Matrix.fromArray([
+            [3.1],
+            [4.9],
+            [7.2],
+            [8.8],
+            [11.1],
+            [12.9],
+            [15.2],
+            [16.8],
+        ]));
+
+        const config = $.let({
+            prior: variant('some', {
+                distribution: variant('halfnormal', null),
+                params: {
+                    mu: variant('none', null),
+                    sigma: variant('some', East.Matrix.fromArray([[5.0]])),
+                    tau: variant('none', null),
+                    lower: variant('none', null),
+                    upper: variant('none', null),
+                },
+            }),
+            likelihood: variant('some', variant('studentt', null)),
+            include_intercept: variant('some', true),
+            samples: variant('some', 200n),
+            tune: variant('some', 150n),
+            chains: variant('some', 2n),
+            target_accept: variant('some', 0.85),
+        });
+
+        const model = $.let(PyMC.trainRegression(X, Y, config));
+        const diag = $.let(PyMC.diagnostics(model));
+        $(Assert.greaterEqual(diag.parameters.length(), 1n));
+        $(Assert.less(diag.parameters.get(0n).rhat_max, East.value(1.15)));
+        $(Assert.greater(diag.parameters.get(0n).ess_min, East.value(20.0)));
+
+        const preds = $.let(PyMC.predict(model, X, {
+            layer: variant('none', null),
+            n_samples: variant('some', 100n),
+        }));
+        $(Assert.equal(preds.rows(), 8n));
+        $(Assert.less(preds.get(0n, 0n).subtract(East.value(3.0)).abs(), East.value(1.5)));
+        $(Assert.less(preds.get(7n, 0n).subtract(East.value(17.0)).abs(), East.value(1.5)));
+    });
+
+    test("interchange: PyMC posterior east-py-datascience sampled predicts and summarizes the same here", $ => {
+        const model = $.const(variant("pymc_regression", {
+            data: decodeBase64(PORTABLE_FIXTURE.pymc.data),
+            n_features: BigInt(PORTABLE_FIXTURE.pymc.n_features),
+            n_targets: BigInt(PORTABLE_FIXTURE.pymc.n_targets),
+            include_intercept: PORTABLE_FIXTURE.pymc.include_intercept,
+        }), PyMCModelBlobType);
+        const X = $.let(East.Matrix.fromArray(PORTABLE_FIXTURE.pymc.X));
+        const preds = $.let(PyMC.predict(model, X, {
+            layer: variant("none", null),
+            n_samples: variant("some", 40n),
+        }));
+        PORTABLE_FIXTURE.pymc.predictions.forEach((row, r) => {
+            row.forEach((expected, c) => {
+                $(Assert.less(preds.get(BigInt(r), BigInt(c)).subtract(East.value(expected)).abs(), East.value(1e-6)));
+            });
+        });
+        const summary = $.let(PyMC.posteriorSummary(model));
+        $(Assert.equal(summary.length(), BigInt(PORTABLE_FIXTURE.pymc.summary.length)));
+        PORTABLE_FIXTURE.pymc.summary.forEach((expected, i) => {
+            $(Assert.equal(summary.get(BigInt(i)).parameter, East.value(expected.parameter)));
+            $(Assert.less(summary.get(BigInt(i)).estimates.get(0n).mean.subtract(East.value(expected.mean)).abs(), East.value(1e-6)));
+            $(Assert.less(summary.get(BigInt(i)).estimates.get(0n).sd.subtract(East.value(expected.sd)).abs(), East.value(1e-5)));
+        });
+        const diag = $.let(PyMC.diagnostics(model));
+        $(Assert.equal(diag.n_divergences, BigInt(PORTABLE_FIXTURE.pymc.n_divergences)));
+        const betaSamples = $.let(PyMC.posteriorSamples(model, East.value("beta"), 20n));
+        $(Assert.equal(betaSamples.rows(), 20n));
+        PORTABLE_FIXTURE.pymc.beta_samples.forEach((row, r) => {
+            row.forEach((expected, c) => {
+                $(Assert.less(betaSamples.get(BigInt(r), BigInt(c)).subtract(East.value(expected)).abs(), East.value(1e-6)));
+            });
+        });
     });
 
     test("error: shape mismatch", $ => {

@@ -10,7 +10,6 @@ Provides ML and optimization capabilities for East programs running in Python.
 
 from importlib.metadata import PackageNotFoundError, version
 
-from east_py_datascience.alns import alns_impl, alns_optimize
 from east_py_datascience.causal import causal_design_validation, causal_experiment, causal_impl
 from east_py_datascience.google_or import google_or_impl
 
@@ -47,28 +46,13 @@ from east_py_datascience.lightgbm.lightgbm_impl import (
     lightgbm_predict,
     lightgbm_predict_class,
     lightgbm_predict_proba,
+    lightgbm_resave,
     lightgbm_train_classifier,
     lightgbm_train_regressor,
 )
 from east_py_datascience.mads import mads_impl
 from east_py_datascience.mads.mads import (
     mads_optimize,
-)
-from east_py_datascience.mapie import mapie_impl
-from east_py_datascience.mapie.mapie_impl import (
-    mapie_predict_interval,
-    mapie_predict_set,
-    mapie_train_conformal_classifier,
-    mapie_train_conformal_regressor,
-    mapie_train_cqr,
-    mapie_uncertainty_predictor_classifier,
-    mapie_uncertainty_predictor_regressor,
-)
-from east_py_datascience.ngboost import ngboost_impl
-from east_py_datascience.ngboost.ngboost_impl import (
-    ngboost_predict,
-    ngboost_predict_dist,
-    ngboost_train_regressor,
 )
 from east_py_datascience.nn import (
     MultiOutputRef,
@@ -120,19 +104,6 @@ from east_py_datascience.scipy.scipy_impl import (
     scipy_stats_percentileofscore,
     scipy_stats_robust,
     scipy_stats_spearmanr,
-)
-from east_py_datascience.shap import shap_impl
-from east_py_datascience.shap.shap_impl import (
-    shap_compute_values,
-    shap_feature_importance,
-    shap_kernel_explainer_create,
-    shap_tree_explainer_create,
-)
-from east_py_datascience.simanneal import simanneal_impl
-from east_py_datascience.simanneal.simanneal import (
-    simanneal_optimize,
-    simanneal_optimize_permutation,
-    simanneal_optimize_subset,
 )
 from east_py_datascience.sklearn import sklearn_impl
 from east_py_datascience.sklearn.sklearn import (
@@ -227,17 +198,12 @@ except PackageNotFoundError:  # a source checkout that is not installed
 platform = [
     *mads_impl,
     *optuna_impl,
-    *simanneal_impl,
     *sklearn_impl,
     *scipy_impl,
     *xgboost_impl,
     *lightgbm_impl,
-    *ngboost_impl,
     *nn_impl,
-    *shap_impl,
     *gp_impl,
-    *mapie_impl,
-    *alns_impl,
     *google_or_impl,
     *pymc_impl,
     *causal_impl,
@@ -246,7 +212,6 @@ platform = [
 __all__ = [
     # ---------- platform functions ----------
     "__version__",
-    "alns_optimize",
     "assignment",
     "causal_design_validation",
     "causal_experiment",
@@ -259,6 +224,7 @@ __all__ = [
     "lightgbm_predict",
     "lightgbm_predict_class",
     "lightgbm_predict_proba",
+    "lightgbm_resave",
     "lightgbm_train_classifier",
     "lightgbm_train_regressor",
     "linear_solve",
@@ -266,19 +232,9 @@ __all__ = [
     "linear_solve_columns_with_duals",
     "linear_solve_with_duals",
     "mads_optimize",
-    "mapie_predict_interval",
-    "mapie_predict_set",
-    "mapie_train_conformal_classifier",
-    "mapie_train_conformal_regressor",
-    "mapie_train_cqr",
-    "mapie_uncertainty_predictor_classifier",
-    "mapie_uncertainty_predictor_regressor",
     "max_flow",
     "min_cost_assignment",
     "min_cost_flow",
-    "ngboost_predict",
-    "ngboost_predict_dist",
-    "ngboost_train_regressor",
     "MultiOutputRef",
     "NetBuilder",
     "TensorRef",
@@ -320,13 +276,6 @@ __all__ = [
     "scipy_stats_percentileofscore",
     "scipy_stats_robust",
     "scipy_stats_spearmanr",
-    "shap_compute_values",
-    "shap_feature_importance",
-    "shap_kernel_explainer_create",
-    "shap_tree_explainer_create",
-    "simanneal_optimize",
-    "simanneal_optimize_permutation",
-    "simanneal_optimize_subset",
     "sklearn_compute_class_weight",
     "sklearn_compute_classification_metrics",
     "sklearn_compute_classification_metrics_multi",
@@ -368,17 +317,12 @@ __all__ = [
     # Module exports
     "mads_impl",
     "optuna_impl",
-    "simanneal_impl",
     "sklearn_impl",
     "scipy_impl",
     "xgboost_impl",
     "lightgbm_impl",
-    "ngboost_impl",
     "nn_impl",
-    "shap_impl",
     "gp_impl",
-    "mapie_impl",
-    "alns_impl",
     "google_or_impl",
     "pymc_impl",
     "causal_impl",

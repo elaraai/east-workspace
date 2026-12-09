@@ -113,18 +113,36 @@ void read_fields(Node &node, EastValue *p, const std::vector<Field> &fields, con
     }
 }
 
-const std::set<std::string> BINARY = {"add",       "sub",       "mul",         "div",
-                                      "floor_div", "pow",       "remainder",   "maximum",
-                                      "minimum",   "eq",        "ne",          "lt",
-                                      "le",        "gt",        "ge",          "logical_and",
-                                      "logical_or"};
-const std::set<std::string> UNARY = {
-    "neg",      "abs",        "floor",          "ceil",           "round",
-    "exp",      "expm1",      "log",            "log1p",          "sqrt",
-    "erf",      "lgamma",     "softplus",       "sigmoid",        "tanh",
-    "relu",     "silu",       "sin",            "cos",            "is_nan",
-    "is_finite", "normal_cdf", "log_normal_cdf", "normal_quantile", "log1mexp",
-    "logical_not", "stop_gradient"};
+const std::set<std::string> BINARY = {
+    "add", "sub", "mul", "div", "floor_div", "pow", "remainder",   "maximum",   "minimum",
+    "eq",  "ne",  "lt",  "le",  "gt",        "ge",  "logical_and", "logical_or"};
+const std::set<std::string> UNARY = {"neg",
+                                     "abs",
+                                     "floor",
+                                     "ceil",
+                                     "round",
+                                     "exp",
+                                     "expm1",
+                                     "log",
+                                     "log1p",
+                                     "sqrt",
+                                     "erf",
+                                     "lgamma",
+                                     "softplus",
+                                     "sigmoid",
+                                     "tanh",
+                                     "relu",
+                                     "silu",
+                                     "sin",
+                                     "cos",
+                                     "is_nan",
+                                     "is_finite",
+                                     "normal_cdf",
+                                     "log_normal_cdf",
+                                     "normal_quantile",
+                                     "log1mexp",
+                                     "logical_not",
+                                     "stop_gradient"};
 const std::set<std::string> FLOAT_UNARY = {"floor",
                                            "ceil",
                                            "round",
@@ -503,8 +521,8 @@ void check_static(const Plan &plan, const Node &node, const std::string &fn)
         const std::string &dtag = node.s("dropout");
         if ((dtag == "fused" || dtag == "deterministic") &&
             !(node.fv("dropout_p") >= 0.0 && node.fv("dropout_p") < 1.0))
-            throw node_err(fn, node,
-                           "dropout p must be in [0, 1), got " + python_float(node.fv("dropout_p")));
+            throw node_err(
+                fn, node, "dropout p must be in [0, 1), got " + python_float(node.fv("dropout_p")));
     }
     if (op == "dropout" && !(node.fv("p") >= 0.0 && node.fv("p") < 1.0))
         throw node_err(fn, node, "p must be in [0, 1), got " + python_float(node.fv("p")));

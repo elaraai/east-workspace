@@ -7,8 +7,9 @@
  * PyMC Bayesian inference platform functions for East.
  *
  * Provides Bayesian linear regression, hierarchical models, and multi-layer
- * joint estimation with full posterior analysis using PyMC.
- * Uses cloudpickle for model serialization.
+ * joint estimation with full posterior analysis using PyMC (or native NUTS/HMC
+ * on east-c). Uses a portable binary posterior format (E3PMC001) shared across
+ * east-py and east-c.
  *
  * @packageDocumentation
  */

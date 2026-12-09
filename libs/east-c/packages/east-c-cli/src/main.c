@@ -1751,9 +1751,9 @@ static int cmd_version(const char **packages, int num_packages)
                 size_t fn_count =
                     hashmap_count(tmp->functions) + hashmap_count(tmp->generic_functions);
                 printf("  east-c-datascience %s (%zu platform functions; OR-Tools %s, XGBoost "
-                       "%s; %s)\n    %s\n",
+                       "%s, LightGBM %s; %s)\n    %s\n",
                        ds->version(), fn_count, ds->ortools_version(), ds->xgboost_version(),
-                       ds->nn_state(), ds->path);
+                       ds->lightgbm_version(), ds->nn_state(), ds->path);
                 platform_registry_free(tmp);
             } else {
                 printf("  %s: not available\n", packages[i]);

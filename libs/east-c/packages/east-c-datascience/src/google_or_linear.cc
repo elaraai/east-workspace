@@ -468,9 +468,9 @@ MathOptRunOutcome run_mathopt_with_duals(const math_opt::Model &model, bool has_
     return out;
 }
 
-std::unordered_map<size_t, double> sum_linear_terms(EastValue *terms,
-                                                    const std::unordered_map<std::string, size_t> &vidx,
-                                                    const char *fn)
+std::unordered_map<size_t, double>
+sum_linear_terms(EastValue *terms, const std::unordered_map<std::string, size_t> &vidx,
+                 const char *fn)
 {
     std::unordered_map<size_t, double> acc;
     for (size_t j = 0, m = length(terms, fn); j < m; j++) {
@@ -598,7 +598,8 @@ EvalResult linear_solve_with_duals(EastValue **args, size_t num_args, EastType *
             std::string name(as_string(field(h, "var", fn), fn));
             double val = as_float(field(h, "value", fn), fn);
             auto it = vidx.find(name);
-            if (it != vidx.end() && std::isfinite(val)) hint.variable_values[vlist[it->second]] = val;
+            if (it != vidx.end() && std::isfinite(val))
+                hint.variable_values[vlist[it->second]] = val;
         }
         if (!hint.variable_values.empty()) model_params.solution_hints.push_back(std::move(hint));
     }
