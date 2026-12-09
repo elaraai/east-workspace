@@ -184,7 +184,7 @@ docker run --rm -v $(pwd):/workspace ghcr.io/elaraai/east-node \
   npx @elaraai/east-node-cli run program.east
 
 # Run e3 pipelines
-docker run --rm -v $(pwd):/workspace -v ~/.e3:/root/.e3 ghcr.io/elaraai/e3 \
+docker run --rm -v $(pwd):/workspace -v ~/.e3:/home/node/.e3 ghcr.io/elaraai/e3 \
   e3 run my-pipeline
 
 # Interactive shell
