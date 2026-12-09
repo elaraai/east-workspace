@@ -914,7 +914,7 @@ static BuiltinImpl set_first_map_factory(EastType **tp, size_t ntp)
     /* tp = [K, T2]: the result, and its `none`, is an Option<T2>. */
     EAST_TYPE_PARAMS(ntp, 2);
     _option_ctx = east_builtin_option_type(tp[1]);
-    return set_first_map_impl;
+    return _option_ctx ? set_first_map_impl : NULL;
 }
 static BuiltinImpl set_map_reduce_factory(EastType **tp, size_t ntp)
 {

@@ -1800,7 +1800,7 @@ static BuiltinImpl array_try_get_factory(EastType **tp, size_t ntp)
     EAST_TYPE_PARAMS(ntp, 1);
     if (_option_ctx) east_type_release(_option_ctx);
     _option_ctx = east_builtin_option_type(tp[0]);
-    return array_try_get_impl;
+    return _option_ctx ? array_try_get_impl : NULL;
 }
 static BuiltinImpl array_update_factory(EastType **tp, size_t ntp)
 {
@@ -1928,7 +1928,7 @@ static BuiltinImpl array_find_first_factory(EastType **tp, size_t ntp)
     (void)ntp;
     if (_option_ctx) east_type_release(_option_ctx);
     _option_ctx = east_builtin_option_type(&east_integer_type);
-    return array_find_first_impl;
+    return _option_ctx ? array_find_first_impl : NULL;
 }
 static BuiltinImpl array_concat_factory(EastType **tp, size_t ntp)
 {
@@ -1984,7 +1984,7 @@ static BuiltinImpl array_first_map_factory(EastType **tp, size_t ntp)
     EAST_TYPE_PARAMS(ntp, 2);
     if (_option_ctx) east_type_release(_option_ctx);
     _option_ctx = east_builtin_option_type(tp[1]);
-    return array_first_map_impl;
+    return _option_ctx ? array_first_map_impl : NULL;
 }
 static BuiltinImpl array_map_reduce_factory(EastType **tp, size_t ntp)
 {

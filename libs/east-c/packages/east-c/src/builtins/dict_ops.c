@@ -1155,7 +1155,7 @@ static BuiltinImpl dict_try_get_factory(EastType **tp, size_t ntp)
     EAST_TYPE_PARAMS(ntp, 2);
     if (_option_ctx) east_type_release(_option_ctx);
     _option_ctx = east_builtin_option_type(tp[1]); /* tp[0]=K, tp[1]=V */
-    return dict_try_get_impl;
+    return _option_ctx ? dict_try_get_impl : NULL;
 }
 static BuiltinImpl dict_get_or_insert_factory(EastType **tp, size_t ntp)
 {
@@ -1246,7 +1246,7 @@ static BuiltinImpl dict_first_map_factory(EastType **tp, size_t ntp)
     /* tp = [K, V, T2]: the result, and its `none`, is an Option<T2>. */
     EAST_TYPE_PARAMS(ntp, 3);
     _option_ctx = east_builtin_option_type(tp[2]);
-    return dict_first_map_impl;
+    return _option_ctx ? dict_first_map_impl : NULL;
 }
 static BuiltinImpl dict_map_reduce_factory(EastType **tp, size_t ntp)
 {

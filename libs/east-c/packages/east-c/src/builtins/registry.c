@@ -30,7 +30,13 @@ BuiltinRegistry *builtin_registry_new(void)
 {
     BuiltinRegistry *reg = malloc(sizeof(BuiltinRegistry));
     if (!reg) return NULL;
+    /* A registry with no map would take no builtin and answer none: its
+     * set-up fails instead. */
     reg->factories = hashmap_new();
+    if (!reg->factories) {
+        free(reg);
+        return NULL;
+    }
     return reg;
 }
 
@@ -39,7 +45,9 @@ void builtin_registry_register(BuiltinRegistry *reg, const char *name, BuiltinFa
     /* Store factory function pointer as void* in the hashmap. Out of memory,
      * the map stays as it was and the name unbound: a program that calls it
      * fails with the evaluator's unknown-builtin error, and nothing reads a
-     * half-made entry. This function has no result to report it by. */
+     * half-made entry. Its prototype (include/east/builtins.h) gives it no
+     * result to report that by, nor east_register_all_builtins one to fail
+     * the set-up with. */
     if (!hashmap_set(reg->factories, name, (void *)(uintptr_t)factory)) return;
 }
 

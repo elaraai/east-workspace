@@ -80,7 +80,10 @@ bool east_dict_merge_into(EastValue *into, EastValue *from, EastValue *merge_fn,
 
 /* Option<inner> — `none` of Null, `some` of `inner` — the type an
  * Option-returning builtin's factory stamps its result with. Interned, so it
- * lives as long as the type registry. */
+ * lives as long as the type registry. NULL when the registry cannot take it:
+ * a factory whose builtin reads it then gives no implementation, and the
+ * evaluator fails the call as it fails an unknown builtin, rather than the
+ * builtin making a value with no type. */
 static inline EastType *east_builtin_option_type(EastType *inner)
 {
     const char *names[] = {"none", "some"};

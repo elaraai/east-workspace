@@ -77,8 +77,19 @@ static EastValue *beast2_decode_function(const uint8_t *data, size_t len, size_t
             east_value_release(ir_value);
             return NULL;
         }
-        env_set(captures_env, b2_variable_name(cap_var), cap_val);
+        /* env_set has no result: a binding it could not make for want of
+         * memory reads back as something else, and fails the decode rather
+         * than leave the closure a capture short. */
+        const char *cap_name = b2_variable_name(cap_var);
+        env_set(captures_env, cap_name, cap_val);
+        bool bound = env_get(captures_env, cap_name) == cap_val;
         east_value_release(cap_val);
+        if (!bound) {
+            east_builtin_error("beast2: out of memory binding a closure's capture");
+            env_release(captures_env);
+            east_value_release(ir_value);
+            return NULL;
+        }
     }
 
     /* 5. Build EastCompiledFn (IR body set lazily on first east_call); it
