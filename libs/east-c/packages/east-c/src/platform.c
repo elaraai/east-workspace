@@ -35,45 +35,61 @@ void platform_registry_add(PlatformRegistry *reg, const char *name, PlatformFn f
     platform_registry_add_typed(reg, name, fn, is_async, NULL, 0, NULL);
 }
 
+/* A registration replaces one under its name only once the new entry is whole
+ * and the map holds it: the old entry is freed after, never before. When
+ * memory for either cannot be had the earlier registration stands, whole and
+ * still the map's, and the new one is dropped. */
 void platform_registry_add_typed(PlatformRegistry *reg, const char *name, PlatformFn fn,
                                  bool is_async, EastType **input_types, size_t num_input_types,
                                  EastType *output_type)
 {
     if (!reg || !name) return;
-    platform_function_free(hashmap_get(reg->functions, name));
     PlatformFunction *pf = calloc(1, sizeof(PlatformFunction));
     if (!pf) return;
     pf->name = name;
     pf->fn = fn;
     pf->is_async = is_async;
     if (input_types && num_input_types > 0) {
+        /* A signature that cannot be copied is no registration: kept without
+         * its inputs, the entry would claim a function of no arguments. */
         pf->input_types = calloc(num_input_types, sizeof(EastType *));
-        if (pf->input_types) {
-            for (size_t i = 0; i < num_input_types; i++) {
-                pf->input_types[i] = input_types[i];
-                east_type_retain(input_types[i]);
-            }
-            pf->num_input_types = num_input_types;
+        if (!pf->input_types) {
+            free(pf);
+            return;
         }
+        for (size_t i = 0; i < num_input_types; i++) {
+            pf->input_types[i] = input_types[i];
+            east_type_retain(input_types[i]);
+        }
+        pf->num_input_types = num_input_types;
     }
     if (output_type) {
         pf->output_type = output_type;
         east_type_retain(output_type);
     }
-    hashmap_set(reg->functions, name, pf);
+    PlatformFunction *old = hashmap_get(reg->functions, name);
+    if (!hashmap_set(reg->functions, name, pf)) {
+        platform_function_free(pf);
+        return;
+    }
+    platform_function_free(old);
 }
 
 void platform_registry_add_generic(PlatformRegistry *reg, const char *name,
                                    GenericPlatformFactory factory, bool is_async)
 {
     if (!reg || !name) return;
-    free(hashmap_get(reg->generic_functions, name));
     GenericPlatformFunction *gf = calloc(1, sizeof(GenericPlatformFunction));
     if (!gf) return;
     gf->name = name;
     gf->factory = factory;
     gf->is_async = is_async;
-    hashmap_set(reg->generic_functions, name, gf);
+    GenericPlatformFunction *old = hashmap_get(reg->generic_functions, name);
+    if (!hashmap_set(reg->generic_functions, name, gf)) {
+        free(gf);
+        return;
+    }
+    free(old);
 }
 
 PlatformFn platform_registry_get(PlatformRegistry *reg, const char *name, EastType **type_params,
