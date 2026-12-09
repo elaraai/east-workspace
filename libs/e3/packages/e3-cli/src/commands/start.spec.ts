@@ -50,7 +50,7 @@ function endedRun(held: number, last = held): { polls: bigint[]; poll: (since: b
       variant('complete', { task: `t${from + i + 1}`, timestamp: AT, duration: 1, peakBytes: none }));
     return {
       runId: 'run-1', status: variant('completed', null), startedAt: AT, completedAt: some(AT), summary: none,
-      events, nextSeq: BigInt(from + events.length), lastSeq: BigInt(last), budget: none, waiting: [], splits: [],
+      events, nextSeq: BigInt(from + events.length), lastSeq: BigInt(last), budget: none, waiting: [], splits: [], loops: [],
     };
   };
   return { polls, poll };
@@ -87,7 +87,7 @@ describe('followRemoteRun', () => {
       const status = statuses[Math.min(polls++, statuses.length - 1)]!;
       return {
         runId: 'run-1', status, startedAt: AT, completedAt: status.type === 'aborted' ? some(AT) : none, summary: none,
-        events: [], nextSeq: 0n, lastSeq: 0n, budget: none, waiting: [], splits: [],
+        events: [], nextSeq: 0n, lastSeq: 0n, budget: none, waiting: [], splits: [], loops: [],
       };
     };
     const ended = await followRemoteRun(poll, () => false, async () => {});

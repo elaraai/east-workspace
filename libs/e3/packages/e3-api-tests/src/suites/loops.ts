@@ -32,12 +32,11 @@ import {
   taskGet,
   taskLogs,
   workspaceStatus,
-  type DataflowResult,
   type RequestOptions,
 } from '@elaraai/e3-api-client';
 import { TaskInputType, type TreePath } from '@elaraai/e3-types';
 
-import { assertDataflowSucceeded, describeDataflowResult } from '../assertions.js';
+import { assertDataflowSucceeded, describeDataflowResult, ranOf } from '../assertions.js';
 import type { TestContext } from '../context.js';
 import type { TestSetup } from '../setup.js';
 import { templateWorkspace } from '../template.js';
@@ -88,13 +87,6 @@ const printMade = printFor(MadeType);
 /** What each day made, by day. */
 function madeBy(days: [string, number][]): ReturnType<typeof decodeMade> {
   return new SortedMap<string, number>(days, compareFor(StringType));
-}
-
-/** How a run left a task: whether the cache served it. */
-function ranOf(result: DataflowResult, task: string): { cached: boolean } {
-  const ran = result.tasks.find(({ name }) => name === task);
-  if (ran === undefined) assert.fail(`the run names no task ${task}:\n${describeDataflowResult(result)}`);
-  return { cached: ran.cached };
 }
 
 /** How each step of a loop's latest run ended, in order, as its log says it. */

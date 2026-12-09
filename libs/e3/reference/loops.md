@@ -124,6 +124,10 @@ e3 dataset get . dev.plan               # the final state
 e3 dataset get . dev.plan_output        # the collected output
 ```
 
+A poll of the run (`GET …/dataflow/execution`) names each loop in flight in
+`loops`, with the steps that have ended and the steps it may run, and `e3-ui`
+draws it on the loop's row: `plan · 11 of 96 steps`.
+
 Each step task is named `<loop>.<task>` wherever a task is named, so a rack
 policy places it by rule: `e3 rack policy . set 'plan.capacity' rack`, or
 `'plan.*'`. The loop and the task that collects its steps run on the launching

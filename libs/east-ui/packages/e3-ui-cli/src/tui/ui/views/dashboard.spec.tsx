@@ -594,6 +594,32 @@ describe('dashboard model', () => {
         ]);
     });
 
+    test('liveRows: a loop\'s start names how many of its steps have ended, and no other row does', () => {
+        const execution = {
+            state: {
+                status: variant('running', null), startedAt: iso(60_000), completedAt: none, summary: none, events: [], nextSeq: 3n,
+                budget: none, waiting: [], splits: [],
+                loops: [{ task: 'plan', done: 11n, steps: 96n }],
+            },
+            events: [
+                variant('cached', { task: 'ingest', timestamp: iso(60_000) }),
+                variant('start', { task: 'plan', timestamp: iso(58_000) }),
+                variant('start', { task: 'report', timestamp: iso(10_000) }),
+            ],
+            startedAt: iso(60_000),
+            settling: false,
+            stopping: false,
+        } as never as ExecutionData;
+        assert.deepEqual(liveRows(execution, latestPerTask(execution.events), UNICODE).map(r => [r.cell.word, r.task, r.place, r.running]), [
+            ['cached', 'ingest', '', false],
+            ['start', 'plan', '11 of 96 steps', true],
+            ['start', 'report', '', true],
+        ]);
+        // Once the loop has ended its row is its end's, whatever a poll read before still names
+        const ended = { ...execution, events: [...execution.events, variant('complete', { task: 'plan', timestamp: iso(1_000), duration: 57_000, peakBytes: none })] } as never as ExecutionData;
+        assert.deepEqual(liveRows(ended, latestPerTask(ended.events), UNICODE).filter(r => r.task === 'plan').map(r => [r.cell.word, r.place]), [['complete', '']]);
+    });
+
     const dctxOf = (state: TuiState): DashboardCtx => ({ g: UNICODE, now: NOW, columns: state.size.columns, bp: breakpoint(state.size), spinner: 0 });
 
     test('the model is cached on the data, the size and the breakpoint — not the selection, the clock or the spinner', () => {

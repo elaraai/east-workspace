@@ -15,12 +15,13 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import {
   ArrayType, DictType, IntegerType, StringType,
-  East, SortedMap, compareFor, decodeBeast2For, variant,
-  type EastType,
+  East, SortedMap, compareFor, decodeBeast2For, equalFor, printFor, variant,
+  type EastType, type ValueTypeOf,
 } from '@elaraai/east';
 import e3, { type LoopDef } from '@elaraai/e3';
-import { decodeLoopStep, decodeLoopSteps, decodeTaskObject, type PartitionProgress } from '@elaraai/e3-types';
+import { LoopProgressType, decodeLoopStep, decodeLoopSteps, decodeTaskObject, type PartitionProgress } from '@elaraai/e3-types';
 import { LocalOrchestrator } from './local-orchestrator.js';
+import type { ExecutionHandle } from '../dataflow/orchestrator/interfaces.js';
 import { LocalTaskRunner, taskExecute, type ExecuteOptions, type ExecutionResult } from './LocalTaskRunner.js';
 import { isSplitTask } from './engine.js';
 import { MAX_LOOP_STEPS, executeCollectTask, executeLoopTask, isCollectTask, isLoopTask, isStepUnitInputs, type StepTaskExecutor } from './loop.js';
@@ -767,9 +768,16 @@ describe('loop execution', () => {
     await workspaceDeploy(storage, repo, 'ws', 'orch-loop', '1.0.0');
 
     const names: string[] = [];
+    // What the orchestrator says of the run's loops as each step's first task is about to run
+    const LoopsType = ArrayType(LoopProgressType);
+    const reported: ValueTypeOf<typeof LoopsType>[] = [];
+    let handle: ExecutionHandle | undefined;
+    const orchestrator = new LocalOrchestrator();
     const runner = new LocalTaskRunner(repo, undefined, {
-      body: (request, local) => {
-        names.push(request.options.taskName ?? '');
+      body: async (request, local) => {
+        const name = request.options.taskName ?? '';
+        names.push(name);
+        if (name === 'ledger.received' && handle !== undefined) reported.push((await orchestrator.getProgress(handle)).loops ?? []);
         return local();
       },
     });
@@ -778,9 +786,14 @@ describe('loop execution', () => {
       assert.ok(ref?.type === 'value', path);
       return decodeBeast2For(type)(await readDatasetWhole(storage, repo, ref.value.hash));
     };
-    const orchestrator = new LocalOrchestrator();
-    const run1 = await orchestrator.wait(await orchestrator.start(storage, repo, 'ws', { runner }));
+    handle = await orchestrator.start(storage, repo, 'ws', { runner });
+    const run1 = await orchestrator.wait(handle);
     assert.equal(run1.success, true);
+    // A poll of the run names the loop while it runs, and how many of its steps have ended
+    const expected: ValueTypeOf<typeof LoopsType>[] = [[{ task: 'ledger', done: 0n, steps: 2n }], [{ task: 'ledger', done: 1n, steps: 2n }]];
+    assert.ok(equalFor(ArrayType(LoopsType))(reported, expected), printFor(ArrayType(LoopsType))(reported));
+    assert.deepEqual((await orchestrator.getProgress(handle)).loops, [], 'and none once it has ended');
+    handle = undefined;
     // 100 + 5·4 = 120, then + 7·4 = 148
     assert.equal(await read('tasks/ledger/output', IntegerType), 148n);
     assert.deepEqual(await read('tasks/ledger_output/output', Integers), [120n, 148n]);

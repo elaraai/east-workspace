@@ -24,7 +24,7 @@
 
 import { decodeBeast2For, encodeBeast2For, equalFor, IntegerType, lessFor, none, some, StringType, variant } from '@elaraai/east';
 import type {
-  DataflowRun, ExecutionOwner, StageUnit, TaskExecutionRecord, Structure, TaskObject, UnitWait, VersionVector, WorkspaceState,
+  DataflowRun, ExecutionOwner, LoopProgress, StageUnit, TaskExecutionRecord, Structure, TaskObject, UnitWait, VersionVector, WorkspaceState,
 } from '@elaraai/e3-types';
 import { WorkspaceRecordType, decodePackageObject, decodeTaskObject } from '@elaraai/e3-types';
 import type { StorageBackend, LockHandle } from '../../storage/interfaces.js';
@@ -393,6 +393,10 @@ interface RunningExecution {
   runningTasks: Map<string, Promise<void>>;
   /** Split tasks in progress, by name, in the order they started */
   splits: Map<string, SplitRun>;
+  /** Each loop in flight, by name, and how far it is through its steps, as
+   *  its runner last reported it. Kept only while the loop runs: nothing
+   *  stores it. */
+  loops: Map<string, LoopProgress>;
   /** The tasks and units waiting for room in the runner's budget, by the key
    *  each is tracked under in runningTasks. A wait matters only while it
    *  lasts, so nothing stores it. */
@@ -800,6 +804,7 @@ export class LocalOrchestrator implements DataflowOrchestrator {
       stoppedBy: null,
       runningTasks: new Map(),
       splits: new Map(),
+      loops: new Map(),
       waiting: new Map(),
       unitSeq: 0,
       hasFailure: false,
@@ -874,13 +879,14 @@ export class LocalOrchestrator implements DataflowOrchestrator {
    *  which it reads nothing. */
   getProgress(handle: ExecutionHandle): Promise<ExecutionProgress> {
     const execution = this.executions.get(this.executionKey(handle.repo, handle.workspace, handle.id));
-    return Promise.resolve(execution === undefined ? { waiting: [], splits: [] } : this.progressOf(execution));
+    return Promise.resolve(execution === undefined ? { waiting: [], splits: [], loops: [] } : this.progressOf(execution));
   }
 
-  /** A run's waits for room and its split tasks' progress, as the loop holds
-   *  them. */
+  /** A run's waits for room, its split tasks' progress and its loops', as the
+   *  loop holds them. */
   private progressOf(execution: RunningExecution): ExecutionProgress {
     return {
+      loops: [...execution.loops.values()],
       waiting: [...execution.waiting.values()],
       splits: [...execution.splits].map(([task, run]) => {
         const { merge, units } = run.split.stage;
@@ -2991,10 +2997,14 @@ export class LocalOrchestrator implements DataflowOrchestrator {
       onStderr: options.onStderr ? (data) => options.onStderr!(taskName, data) : undefined,
       // Unit progress goes to the caller's callback only. The state records
       // a split task's stages, not each unit: a per-unit state rewrite would
-      // make persistence O(units²) under the orchestrator mutex.
-      onPartitionProgress: options.onPartitionProgress
-        ? (progress) => options.onPartitionProgress!(taskName, progress)
-        : undefined,
+      // make persistence O(units²) under the orchestrator mutex. A loop's
+      // place among its steps is kept in memory while it runs, for a poll.
+      onPartitionProgress: (progress) => {
+        if (progress.phase === 'step') {
+          execution.loops.set(taskName, { task: taskName, done: BigInt(progress.completed), steps: BigInt(progress.total) });
+        }
+        options.onPartitionProgress?.(taskName, progress);
+      },
       // A wait for room is kept, under the task's name, while it lasts.
       onWaiting: (needs) => {
         if (needs === null) execution.waiting.delete(taskName);
@@ -3002,37 +3012,42 @@ export class LocalOrchestrator implements DataflowOrchestrator {
       },
     };
 
-    // Use provided runner if available, otherwise the host's
-    if (options.runner) {
-      const result = await options.runner.execute(storage, prepared.taskHash, prepared.inputHashes, execOptions);
-      return {
-        state: result.state,
-        cached: result.cached,
-        outputHash: result.outputHash,
-        executionId: result.executionId,
-        exitCode: result.exitCode,
-        error: result.error,
-        cancelled: result.cancelled,
-        duration: durationOf(result, startTime),
-        ...(result.peakBytes !== undefined && { peakBytes: result.peakBytes }),
-        ...(result.timing !== undefined && { timing: result.timing }),
-        ...(result.handedBack !== undefined && { handedBack: result.handedBack }),
-      };
-    } else {
-      const result = await this.hostRunner().execute(storage, repo, prepared.taskHash, prepared.inputHashes, execOptions);
-      return {
-        state: result.state,
-        cached: result.cached,
-        outputHash: result.outputHash ?? undefined,
-        executionId: result.executionId,
-        exitCode: result.exitCode ?? undefined,
-        error: result.error ?? undefined,
-        cancelled: result.cancelled,
-        duration: durationOf(result, startTime),
-        ...(result.peakBytes !== undefined && { peakBytes: result.peakBytes }),
-        ...(result.timing !== undefined && { timing: result.timing }),
-        ...(result.handedBack !== undefined && { handedBack: result.handedBack }),
-      };
+    try {
+      // Use provided runner if available, otherwise the host's
+      if (options.runner) {
+        const result = await options.runner.execute(storage, prepared.taskHash, prepared.inputHashes, execOptions);
+        return {
+          state: result.state,
+          cached: result.cached,
+          outputHash: result.outputHash,
+          executionId: result.executionId,
+          exitCode: result.exitCode,
+          error: result.error,
+          cancelled: result.cancelled,
+          duration: durationOf(result, startTime),
+          ...(result.peakBytes !== undefined && { peakBytes: result.peakBytes }),
+          ...(result.timing !== undefined && { timing: result.timing }),
+          ...(result.handedBack !== undefined && { handedBack: result.handedBack }),
+        };
+      } else {
+        const result = await this.hostRunner().execute(storage, repo, prepared.taskHash, prepared.inputHashes, execOptions);
+        return {
+          state: result.state,
+          cached: result.cached,
+          outputHash: result.outputHash ?? undefined,
+          executionId: result.executionId,
+          exitCode: result.exitCode ?? undefined,
+          error: result.error ?? undefined,
+          cancelled: result.cancelled,
+          duration: durationOf(result, startTime),
+          ...(result.peakBytes !== undefined && { peakBytes: result.peakBytes }),
+          ...(result.timing !== undefined && { timing: result.timing }),
+          ...(result.handedBack !== undefined && { handedBack: result.handedBack }),
+        };
+      }
+    } finally {
+      // A loop that has ended, however it ended, is at no step
+      execution.loops.delete(taskName);
     }
   }
 

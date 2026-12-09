@@ -106,6 +106,20 @@ export function describeDataflowResult(result: DataflowResultLike): string {
   return lines.length > 0 ? `${counts}\ntasks:\n${lines.join('\n')}` : counts;
 }
 
+/**
+ * How a run left one of its tasks: whether the cache served it.
+ *
+ * @param result - The run's result
+ * @param task - The task's name
+ * @returns Whether the task's result came from the cache
+ * @throws {AssertionError} When the run names no such task
+ */
+export function ranOf(result: DataflowResultLike, task: string): { cached: boolean } {
+  const ran = result.tasks.find(({ name }) => name === task);
+  if (ran === undefined) assert.fail(`the run names no task ${task}:\n${describeDataflowResult(result)}`);
+  return { cached: ran.cached };
+}
+
 /** A record mutation's result, printed whole. */
 const printMutationResult = printFor(MutationResultType);
 

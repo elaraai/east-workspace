@@ -490,9 +490,9 @@ const POLL_PAGES = 8;
  * Returns the state of the workspace's latest run, as the state store keeps
  * it, and its events past the poll's cursor: the run in flight, whichever
  * process runs it, or the last to end. While the run is in flight, it carries
- * the tasks and units waiting for room and each split task's progress, which
- * the orchestrator running it keeps in memory; and it carries the server's
- * budget when it has one.
+ * the tasks and units waiting for room, each split task's progress and each
+ * loop's, which the orchestrator running it keeps in memory; and it carries
+ * the server's budget when it has one.
  *
  * A run is answered as ended — `completed`, `failed` or `aborted` — only once
  * it has let its workspace go, so a client that polls a run to its end and
@@ -510,9 +510,10 @@ const POLL_PAGES = 8;
  * sequence number of the last event the client has (`since`, 0 for none). The
  * response's `nextSeq` is the cursor past what the poll went through: the API
  * events it served and the events the API does not show between them, or
- * `since` when it went through none. The waits and the split tasks' progress
- * come from the orchestrator's memory, which holds none of a run another
- * process or instance runs.
+ * `since` when it went through none. The waits, the split tasks' progress and
+ * the loops' come from the orchestrator's memory, which holds none of a run
+ * another process or instance runs; an orchestrator that reports no loops
+ * names none.
  *
  * A poll is served at most `limit` events, and never more than
  * {@link DATAFLOW_POLL_EVENTS_MAX}, which is its limit when it names none, so
@@ -628,9 +629,9 @@ export async function getDataflowExecution(
     summary = none;
   }
 
-  // The waits and each split task's progress, while the run is in flight:
-  // nothing stores them, so the orchestrator answers them from its memory
-  // where it runs the run, and has none of a run it does not hold.
+  // The waits, each split task's progress and each loop's, while the run is in
+  // flight: nothing stores them, so the orchestrator answers them from its
+  // memory where it runs the run, and has none of a run it does not hold.
   let live: ExecutionProgress | null = null;
   if (run.status === 'running') {
     try {
@@ -652,6 +653,7 @@ export async function getDataflowExecution(
     budget: budgetView(budget),
     waiting: live?.waiting ?? [],
     splits: live?.splits ?? [],
+    loops: live?.loops ?? [],
   };
 
   return sendSuccess(DataflowExecutionStateType, state);

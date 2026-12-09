@@ -51,7 +51,7 @@ function endedRun(held: number, last = held): { polls: string[]; fetch: typeof g
       runId: 'run-1', status: variant('completed', null), startedAt: AT, completedAt: some(AT),
       summary: some({ executed: BigInt(held), cached: 0n, failed: 0n, skipped: 0n, waiting: 0n, duration: 1_000 }),
       events, nextSeq: BigInt(since + events.length), lastSeq: BigInt(last),
-      budget: none, waiting: [], splits: [],
+      budget: none, waiting: [], splits: [], loops: [],
     });
   }) as typeof globalThis.fetch;
   return { polls, fetch };
@@ -104,14 +104,14 @@ describe('reading a run\'s events', () => {
         return success(ApiDataflowExecutionStateType, {
           runId: 'run-1', status: variant('running', null), startedAt: AT, completedAt: none, summary: none,
           events: [variant('complete', { task: 't5', timestamp: AT, duration: 1, peakBytes: none })],
-          nextSeq: 5n, lastSeq: 5n, budget: none, waiting: [], splits: [],
+          nextSeq: 5n, lastSeq: 5n, budget: none, waiting: [], splits: [], loops: [],
         });
       }
       return success(ApiDataflowExecutionStateType, {
         runId: 'run-1', status: variant('completed', null), startedAt: AT, completedAt: some(AT),
         summary: some({ executed: 6n, cached: 0n, failed: 0n, skipped: 0n, waiting: 0n, duration: 10 }),
         events: [variant('complete', { task: 't6', timestamp: AT, duration: 1, peakBytes: none })],
-        nextSeq: 6n, lastSeq: 6n, budget: none, waiting: [], splits: [],
+        nextSeq: 6n, lastSeq: 6n, budget: none, waiting: [], splits: [], loops: [],
       });
     }) as typeof globalThis.fetch;
 
@@ -140,14 +140,14 @@ describe('reading a run\'s events', () => {
           runId: oldRun, status: variant('completed', null), startedAt: AT, completedAt: some(AT),
           summary: some({ executed: 1n, cached: 0n, failed: 0n, skipped: 0n, waiting: 0n, duration: 5 }),
           events: [variant('complete', { task: 'stale_task', timestamp: AT, duration: 1, peakBytes: none })],
-          nextSeq: 1n, lastSeq: 1n, budget: none, waiting: [], splits: [],
+          nextSeq: 1n, lastSeq: 1n, budget: none, waiting: [], splits: [], loops: [],
         });
       }
       return success(ApiDataflowExecutionStateType, {
         runId: newRun, status: variant('completed', null), startedAt: AT, completedAt: some(AT),
         summary: some({ executed: 1n, cached: 0n, failed: 0n, skipped: 0n, waiting: 0n, duration: 9 }),
         events: [variant('complete', { task: 'fresh_task', timestamp: AT, duration: 1, peakBytes: none })],
-        nextSeq: 1n, lastSeq: 1n, budget: none, waiting: [], splits: [],
+        nextSeq: 1n, lastSeq: 1n, budget: none, waiting: [], splits: [], loops: [],
       });
     }) as typeof globalThis.fetch;
 

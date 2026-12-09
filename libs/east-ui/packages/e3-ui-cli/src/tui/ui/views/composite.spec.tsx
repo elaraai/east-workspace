@@ -234,6 +234,7 @@ describe('composite records & fed loads in the TUI', () => {
             budget: none,
             waiting: [],
             splits: [],
+            loops: [],
         };
         const execData = {
             state: runningState,

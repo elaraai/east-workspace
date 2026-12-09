@@ -2500,6 +2500,18 @@ Each wire changed under this rule, with the kind it is.
     cache alone — a step's record and the outputs only it names, which a run
     computes again — so no gate step ships: a loop's state and its collected
     output are the workspace's datasets, rooted as any task's output is.
+  - **The API's answers.** Neither package-borne nor stored. A task's
+    details hold its body (`TaskDetailsType`'s `body`), so they change with
+    it. And the dataflow poll's answer (`ApiDataflowExecutionStateType`)
+    gains `loops`, after `splits`: each loop in flight, with the steps that
+    have ended and the steps it may run (`LoopProgressType`), which the
+    orchestrator running the run keeps in memory, as it keeps `splits`. An
+    answer of either release does not decode as the other's, and a client
+    refuses a server's answer of the other release, naming both types: `e3`,
+    e3-ui and the server they call are of one release, as they were. A
+    backend's orchestrator reports its loops in `ExecutionProgress.loops`,
+    which is optional: one that reports none answers a poll that names no
+    loop.
   - **In process.** e3-types' `PartitionProgress` gains the phase `step` and
     an optional `task`, a step task's name within its loop, and e3-core's
     `ExecuteOptions` and `TaskExecuteOptions` gain `loopScope` and `width`;

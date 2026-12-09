@@ -37,7 +37,6 @@ import {
   workspaceRecordHistory,
   workspaceRecordMutate,
   workspaceStatus,
-  type DataflowResult,
   type ExecuteResult,
   type FunctionCallRequest,
   type FunctionCallStatus,
@@ -46,7 +45,7 @@ import {
 } from '@elaraai/e3-api-client';
 import { ExecuteResultType, FunctionInputType, TaskInputType, type TreePath } from '@elaraai/e3-types';
 
-import { assertDataflowSucceeded, assertMutationCommitted, describeDataflowResult } from '../assertions.js';
+import { assertDataflowSucceeded, assertMutationCommitted, describeDataflowResult, ranOf } from '../assertions.js';
 import type { TestContext } from '../context.js';
 import type { TestSetup } from '../setup.js';
 import { templateWorkspace } from '../template.js';
@@ -141,13 +140,6 @@ async function hashOf(ctx: TestContext, ws: string, path: TreePath, opts: Reques
 async function save(ctx: TestContext, ws: string, draft: FunctionDraft, opts: RequestOptions): Promise<void> {
   const result = await workspaceRecordMutate(ctx.config.baseUrl, ctx.repoName, ws, draft.record, draft.mutation, { args: draft.args, actor: none, limits: none }, opts);
   assertMutationCommitted(result, `saving ${draft.record}.${draft.mutation}`);
-}
-
-/** How a run left a task: whether the cache served it. */
-function ranOf(result: DataflowResult, task: string): { cached: boolean } {
-  const ran = result.tasks.find(({ name }) => name === task);
-  if (ran === undefined) assert.fail(`the run names no task ${task}:\n${describeDataflowResult(result)}`);
-  return { cached: ran.cached };
 }
 
 /**

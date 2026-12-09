@@ -563,6 +563,7 @@ export {
   DataflowBudgetType,
   UnitWaitType,
   SplitProgressType,
+  LoopProgressType,
   ApiDataflowExecutionStateType,
   DATAFLOW_POLL_EVENTS_MAX,
   // Task Execution History
@@ -671,6 +672,7 @@ export {
   type DataflowBudget,
   type UnitWait,
   type SplitProgress,
+  type LoopProgress,
   type ApiDataflowExecutionState,
   type ExecutionHistoryStatus,
   type ExecutionListItem,

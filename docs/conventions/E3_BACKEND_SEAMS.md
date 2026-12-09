@@ -182,9 +182,13 @@ split task's driver. And for a collect task, how one merge unit runs
 (`UnitExecutor`, `SplitTaskDriver`), as for any split task. A loop and a
 collect task run no program of their own, so a backend that sizes compute by
 the task gives them none; a step's tasks are sized as any task. `LocalTaskRunner`
-and e3-web's `WebTaskRunner` are the two that do so today. The driver's own
-behaviour is e3-core's `execution/loop.spec.ts`; a runner's is e3-web's runner
-cases (`runner-cases.ts`), and a server's the `loops` suite of e3-api-tests.
+and e3-web's `WebTaskRunner` are the two that do so today. A backend's
+orchestrator may say how far each loop of a run in flight is through its steps
+(`ExecutionProgress.loops`, from the `step` reports its runner makes through
+`onPartitionProgress`), which the poll serves; one that says nothing of them
+answers a poll that names no loop. The driver's own behaviour is e3-core's
+`execution/loop.spec.ts`; a runner's is e3-web's runner cases
+(`runner-cases.ts`), and a server's the `loops` suite of e3-api-tests.
 
 **What a poll reads lives in a store, never in a process.** A request may
 reach any instance of a server, so a job's status is its `TransferBackend`

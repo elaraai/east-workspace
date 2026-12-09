@@ -147,7 +147,8 @@ can make in it, and leaves the stock for the next.
 
 To the run, a loop is one task in flight; its step tasks and their units take
 their cores and memory from the budget like anything else. `e3 dataflow run`
-prints `[STEP] plan 12/96` as each step ends. At most 100,000 steps.
+prints `[STEP] plan 12/96` as each step ends, and a poll of the run says how
+many of a loop's steps have ended. At most 100,000 steps.
 
 ## What runs when
 
@@ -196,12 +197,13 @@ the full count.
 - **The API's execution poll** carries the run's events, among them each
   finished task's peak memory and each unit requeued. While the run is in
   flight in the server that serves the poll, it also carries what waits for
-  room and how far each split task has got through its stage, beside the budget
-  in use. Nothing stores those two, so a run another process runs shows neither.
+  room, how far each split task has got through its stage and each loop
+  through its steps, beside the budget in use. Nothing stores those, so a run
+  another process runs shows none of them.
 - **e3-ui** shows them on a workspace's dashboard: the budget in use in the
-  execution panel's header, `forecast · 3 of 8 pieces` on a split task's start,
-  a row for each unit requeued and each task or unit waiting for room, and each
-  task's peak memory. `/run` names the budget the run gets before it starts.
+  execution panel's header, `forecast · 3 of 8 pieces` on a split task's start
+  and `plan · 11 of 96 steps` on a loop's, a row for each unit requeued and
+  each task or unit waiting for room, and each task's peak memory. `/run` names the budget the run gets before it starts.
 
 ## Records
 
