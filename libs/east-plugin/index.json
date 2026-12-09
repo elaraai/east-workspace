@@ -1,8 +1,8 @@
 {
   "version": 2,
   "stats": {
-    "totalEntries": 1517,
-    "totalFiles": 265,
+    "totalEntries": 1521,
+    "totalFiles": 266,
     "packages": {
       "east": 595,
       "east-node-std": 60,
@@ -10,7 +10,7 @@
       "east-py-datascience": 94,
       "east-ui": 329,
       "e3-ui": 320,
-      "e3": 42,
+      "e3": 46,
       "e3-ui-cli": 8,
       "e3-create": 6
     }
@@ -53417,6 +53417,124 @@
         "tsx"
       ],
       "source": "// A support desk page with a row-spanning placement (#1868): open tickets as a 3-column list reaching from row `detail` through row `trend` (`through: some(\"trend\")`), beside the ticket messages table and response times line chart stacked in columns 4 to 12, both following the picked ticket; below 960 px the list drops its row span and stacks in reading order\n// inputs: []\nconst vis = Studio.visual;\n\n/** One support ticket message, with its day, ticket id, subject, priority and response time in minutes. */\nexport const studioSupportTickets = e3.input(\"studio_support_tickets\", ArrayType(StructType({\n    logged_at: DateTimeType, ticket: StringType, subject: StringType, priority: StringType, sender: StringType, response_min: FloatType,\n})), variant(\"value\", [\n    { logged_at: new Date(\"2026-03-16T09:10:00Z\"), ticket: \"T-1042\", subject: \"Refund not received\", priority: \"High\", sender: \"Customer\", response_min: 38.0 },\n    { logged_at: new Date(\"2026-03-16T09:48:00Z\"), ticket: \"T-1042\", subject: \"Refund not received\", priority: \"High\", sender: \"Agent\", response_min: 24.0 },\n    { logged_at: new Date(\"2026-03-17T10:15:00Z\"), ticket: \"T-1043\", subject: \"Password reset link expired\", priority: \"Normal\", sender: \"Customer\", response_min: 44.0 },\n    { logged_at: new Date(\"2026-03-17T11:02:00Z\"), ticket: \"T-1043\", subject: \"Password reset link expired\", priority: \"Normal\", sender: \"Agent\", response_min: 19.0 },\n    { logged_at: new Date(\"2026-03-18T08:30:00Z\"), ticket: \"T-1047\", subject: \"Order arrived damaged\", priority: \"High\", sender: \"Customer\", response_min: 52.0 },\n    { logged_at: new Date(\"2026-03-18T09:20:00Z\"), ticket: \"T-1047\", subject: \"Order arrived damaged\", priority: \"High\", sender: \"Agent\", response_min: 31.0 },\n    { logged_at: new Date(\"2026-03-19T13:05:00Z\"), ticket: \"T-1050\", subject: \"Change delivery address\", priority: \"Low\", sender: \"Customer\", response_min: 28.0 },\n    { logged_at: new Date(\"2026-03-20T14:40:00Z\"), ticket: \"T-1051\", subject: \"Invoice shows wrong total\", priority: \"Normal\", sender: \"Customer\", response_min: 35.0 },\n]));\n\n/** The Support desk page's placements: open tickets down columns 1–3 through row `trend`, beside messages and response times stacked in columns 4–12. */\nconst followTicket = { leader: \"d-tickets\", from: \"ticket\", to: \"ticket\", empty: variant(\"all\", null) } as const;\n\nconst supportDeskCells = [\n    { key: \"d-tickets\", row: \"detail\", through: some(\"trend\"), span: 3n, height: none, align: variant(\"stretch\", null), title: some(\"Open tickets\"),\n        content: vis.of(\"tickets\", vis.list({ item: vis.group(\"ticket\", { sort: \"high\" }), values: [vis.count()] })) },\n    { key: \"d-messages\", row: \"detail\", through: none, span: 9n, height: some(220n), align: variant(\"stretch\", null), title: some(\"Messages\"),\n        content: vis.of(\"tickets\", vis.records({ columns: [\"logged_at\", \"ticket\", \"subject\", \"priority\", \"sender\"], sort: \"logged_at\", descending: true }), { follow: followTicket }) },\n    { key: \"d-response\", row: \"trend\", through: none, span: 9n, height: some(220n), align: variant(\"stretch\", null), title: some(\"Response times\"),\n        content: vis.of(\"tickets\", vis.line({ x: vis.group(\"logged_at\", { bucket: \"day\" }), values: [vis.mean(\"response_min\", { label: \"Response min\" })] }), { follow: followTicket }) },\n];\n\n/** The pages of the support desk project: one page, Support desk, live as it was drafted. */\nexport const studioSupportPages = e3.record(\"studio_support_pages\", Studio.Types.Pages, {\n    initial: Studio.value([\n        {\n            key: { project: \"Support desk\", page: \"Support desk\" },\n            draft: { title: \"Support desk\", cells: supportDeskCells, filters: [] },\n            live: { version: 1n, page: { title: \"Support desk\", cells: supportDeskCells, filters: [] } },\n        },\n    ]),\n    mutations: (mutation) => ({\n        patch: mutation.patch(),\n    }),\n    migrations: (migration) => [\n        migration.rows(\"entry_fields\", Studio.migrations.entryFields),\n        migration.rows(\"entry_published\", Studio.migrations.entryPublished),\n    ],\n});\n\nEast.function([], UIComponentType, (_$) => (\n        <Reactive>{$ => {\n            const pages = $.let(Data.bind(studioSupportPages));\n            const tickets = $.let(Data.bind(studioSupportTickets));\n            return (\n                <Studio.Page pages={pages.read()} components={[]} page={{ project: \"Support desk\", page: \"Support desk\" }}\n                    sources={{\n                        tickets: Studio.source(tickets, {\n                            name: \"Tickets\", icon: \"ticket\", description: \"Support ticket messages and response times\",\n                            fields: {\n                                logged_at: { label: \"Logged\" },\n                                ticket: { label: \"Ticket\" },\n                                subject: { label: \"Subject\" },\n                                priority: { label: \"Priority\" },\n                                sender: { label: \"From\" },\n                                response_min: { label: \"Response min\" },\n                            },\n                        }),\n                    }} />\n            );\n        }}</Reactive>\n    ))"
+    },
+    {
+      "id": "e3:loops.examples.ts:forLoop",
+      "skill": "e3",
+      "package": "e3",
+      "file": "e3/test/integration/src/examples/loops.examples.ts",
+      "suite": "e3.for — a step per item of a collection, each reading the state the step before it left",
+      "test": "Run a step per item of a collection with e3.for, each step reading the state the step before it left: the loop's state is what its last step leaves; a longer collection runs only the new steps",
+      "keywords": [
+        "e3",
+        "for",
+        "loop",
+        "fold",
+        "state",
+        "step",
+        "sequential",
+        "carry",
+        "rolling",
+        "collection"
+      ],
+      "imports": [
+        "import { East, ArrayType, DictType, FloatType, IntegerType, StringType, StructType, variant } from '@elaraai/east';",
+        "import e3 from '@elaraai/e3';",
+        "import { example } from './example.js';"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// Run a step per item of a collection with e3.for, each step reading the state the step before it left: the loop's state is what its last step leaves; a longer collection runs only the new steps\n() => {\n    const StockType = DictType(StringType, FloatType);\n    const DeliveryType = StructType({ part: StringType, quantity: FloatType });\n    const deliveries = e3.input('deliveries', ArrayType(DeliveryType), variant('value', [\n      { part: 'bolt', quantity: 400 }, { part: 'nut', quantity: 250 }, { part: 'bolt', quantity: 100 },\n    ]));\n    const opening = e3.input('opening_stock', StockType, variant('value', new Map([['bolt', 20], ['nut', 5]])));\n    // The body is called once, here: step.state and step.item stand for the\n    // step's values, and the tasks it defines run once per step.\n    const stock = e3.for('stock', { over: deliveries, state: opening }, (step) => {\n      const received = e3.task('received', [step.state, step.item],\n        East.function([StockType, DeliveryType], StockType, ($, held, delivery) => {\n          const next = $.let(held.copy());\n          $(next.insertOrUpdate(delivery.part, delivery.quantity, ($, existing, added) => existing.add(added)));\n          return next;\n        }));\n      return { state: received.output };\n    });\n    // stock.state is a dataset like any task's output: .tasks.stock.output\n    const lines = e3.task('stocked_parts', [stock.state], East.function([StockType], IntegerType, ($, held) => held.size()));\n    return e3.package('stock', '1.0.0', lines);\n  }"
+    },
+    {
+      "id": "e3:loops.examples.ts:forLoopFanOut",
+      "skill": "e3",
+      "package": "e3",
+      "file": "e3/test/integration/src/examples/loops.examples.ts",
+      "suite": "e3.for — a step per item of a collection, each reading the state the step before it left",
+      "test": "A loop whose step fans out: inside each step an e3.forEach stream task runs a unit per line in parallel, and the loop's output kind collects every step's output in step order beside its final state",
+      "keywords": [
+        "e3",
+        "for",
+        "loop",
+        "forEach",
+        "streamTask",
+        "parallel",
+        "fan-out",
+        "step",
+        "output",
+        "collect",
+        "dict",
+        "horizon",
+        "plan"
+      ],
+      "imports": [
+        "import { East, ArrayType, DictType, FloatType, IntegerType, StringType, StructType, variant } from '@elaraai/east';",
+        "import e3 from '@elaraai/e3';",
+        "import { example } from './example.js';"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// A loop whose step fans out: inside each step an e3.forEach stream task runs a unit per line in parallel, and the loop's output kind collects every step's output in step order beside its final state\n() => {\n    const ShiftType = StructType({ day: StringType, hours: FloatType });\n    const LineType = StructType({ rate: FloatType });\n    const shifts = e3.input('shifts', ArrayType(ShiftType), variant('value', [\n      { day: 'mon', hours: 8 }, { day: 'tue', hours: 8 }, { day: 'wed', hours: 4 },\n    ]));\n    const lines = e3.input('lines', DictType(StringType, LineType), variant('value', new Map([\n      ['press', { rate: 40 }], ['lathe', { rate: 25 }],\n    ])));\n    const backlog = e3.input('backlog', FloatType, variant('value', 1200));\n    const plan = e3.for('plan', {\n      over: shifts,\n      state: backlog,\n      // What each step returns as its output is collected by this kind\n      output: e3.output.dict(StringType, FloatType),\n    }, (step) => {\n      // A unit per line, in parallel: what each line can make in the shift\n      const capacity = e3.streamTask('capacity', {\n        inputs: [e3.forEach(lines), step.item],\n        output: e3.output.dict(StringType, FloatType),\n      }, ($, line, shift, emit) => {\n        $(emit(line.key, line.value.rate.multiply(shift.hours)));\n      });\n      // No more than the backlog the step was given\n      const made = e3.task('made', [capacity.output, step.state],\n        East.function([DictType(StringType, FloatType), FloatType], FloatType, ($, byLine, left) => {\n          const total = $.let(0.0);\n          $.for(byLine, ($, units) => { $.assign(total, total.add(units)); });\n          return East.less(total, left).ifElse(() => total, () => left);\n        }));\n      const remaining = e3.task('remaining', [step.state, made.output],\n        East.function([FloatType, FloatType], FloatType, ($, left, units) => left.subtract(units)));\n      const byDay = e3.task('by_day', [step.item, made.output],\n        East.function([ShiftType, FloatType], DictType(StringType, FloatType), ($, shift, units) => new Map([[shift.day, units]])));\n      return { state: remaining.output, output: byDay.output };\n    });\n    // plan.state: the backlog after the last shift (.tasks.plan.output)\n    // plan.output: what each day made (.tasks.plan_output.output)\n    return e3.package('plan', '1.0.0', plan);\n  }"
+    },
+    {
+      "id": "e3:loops.examples.ts:forLoopSharedTask",
+      "skill": "e3",
+      "package": "e3",
+      "file": "e3/test/integration/src/examples/loops.examples.ts",
+      "suite": "e3.for — a step per item of a collection, each reading the state the step before it left",
+      "test": "A task the loop's body defines that reads nothing of the step runs once, as an ordinary task of the package, and every step reads its output; step.index gives a step its position",
+      "keywords": [
+        "e3",
+        "for",
+        "loop",
+        "invariant",
+        "once",
+        "hoist",
+        "setup",
+        "shared",
+        "step.index"
+      ],
+      "imports": [
+        "import { East, ArrayType, DictType, FloatType, IntegerType, StringType, StructType, variant } from '@elaraai/east';",
+        "import e3 from '@elaraai/e3';",
+        "import { example } from './example.js';"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// A task the loop's body defines that reads nothing of the step runs once, as an ordinary task of the package, and every step reads its output; step.index gives a step its position\n() => {\n    const rounds = e3.input('rounds', ArrayType(FloatType), variant('value', [1, 2, 3]));\n    const rates = e3.input('rates', DictType(StringType, FloatType), variant('value', new Map([['press', 40], ['lathe', 25]])));\n    const start = e3.input('start', FloatType, variant('value', 0));\n    const total = e3.for('total', { over: rounds, state: start }, (step) => {\n      // Reads nothing of the step: prepared once, before the first step\n      const best = e3.task('best_rate', [rates], East.function([DictType(StringType, FloatType)], FloatType, ($, all) => {\n        const most = $.let(0.0);\n        $.for(all, ($, rate) => { $.if(East.greater(rate, most), ($) => { $.assign(most, rate); }); });\n        return most;\n      }));\n      const next = e3.task('next', [step.state, step.item, step.index, best.output],\n        East.function([FloatType, FloatType, IntegerType, FloatType], FloatType, ($, held, hours, at, rate) =>\n          held.add(hours.multiply(rate)).add(at.toFloat())));\n      return { state: next.output };\n    });\n    return e3.package('rounds', '1.0.0', total);\n  }"
+    },
+    {
+      "id": "e3:loops.examples.ts:whileLoop",
+      "skill": "e3",
+      "package": "e3",
+      "file": "e3/test/integration/src/examples/loops.examples.ts",
+      "suite": "e3.while — steps while a condition over the state holds, up to a bound",
+      "test": "Run steps while a condition over the state holds with e3.while: the condition is checked before every step, the first too, and max, an Integer dataset, bounds the steps",
+      "keywords": [
+        "e3",
+        "while",
+        "loop",
+        "condition",
+        "converge",
+        "until",
+        "max",
+        "bound",
+        "iterate",
+        "fixed point"
+      ],
+      "imports": [
+        "import { East, ArrayType, DictType, FloatType, IntegerType, StringType, StructType, variant } from '@elaraai/east';",
+        "import e3 from '@elaraai/e3';",
+        "import { example } from './example.js';"
+      ],
+      "languages": [
+        "typescript"
+      ],
+      "source": "// Run steps while a condition over the state holds with e3.while: the condition is checked before every step, the first too, and max, an Integer dataset, bounds the steps\n() => {\n    const SolutionType = StructType({ value: FloatType, residual: FloatType });\n    const initial = e3.input('initial', SolutionType, variant('value', { value: 0, residual: 100 }));\n    const maxRounds = e3.input('max_rounds', IntegerType, variant('value', 50n));\n    const balance = e3.while('balance', {\n      state: initial,\n      // A pure function of the state and the step's index: false ends the loop\n      condition: ($, solution, _round) => East.greater(solution.residual, 0.01),\n      max: maxRounds,\n    }, (step) => {\n      const improved = e3.task('improved', [step.state],\n        East.function([SolutionType], SolutionType, ($, solution) => ({\n          value: solution.value.add(solution.residual.divide(2.0)),\n          residual: solution.residual.divide(2.0),\n        })));\n      return { state: improved.output };\n    });\n    return e3.package('balance', '1.0.0', balance);\n  }"
     },
     {
       "id": "e3:records.examples.ts:recordMutations",
