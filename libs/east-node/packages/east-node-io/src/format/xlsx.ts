@@ -176,6 +176,25 @@ function convertLiteralToCell(value: ValueTypeOf<typeof LiteralValueType>): any 
 }
 
 /**
+ * Reads a date cell's wall-clock time in the local time zone.
+ *
+ * SheetJS gives a date cell as the `Date` whose UTC fields are the cell's
+ * wall-clock time, and stores a written `Date` as its local wall-clock time.
+ * Reading that wall-clock time in the local time zone gives back the instant
+ * a sheet was written with, in any time zone, as SheetJS 0.18 read it.
+ *
+ * @param cell - The date cell's value, as SheetJS reads it
+ * @returns The instant of the cell's wall-clock time in the local time zone
+ * @internal
+ */
+function localDate(cell: Date): Date {
+    return new Date(
+        cell.getUTCFullYear(), cell.getUTCMonth(), cell.getUTCDate(),
+        cell.getUTCHours(), cell.getUTCMinutes(), cell.getUTCSeconds(), cell.getUTCMilliseconds(),
+    );
+}
+
+/**
  * Node.js platform implementation for XLSX operations.
  *
  * Provides the runtime implementations for XLSX read/write operations.
@@ -248,7 +267,7 @@ export const XlsxImpl: PlatformFunction[] = [
                                 row.push(variant('String', cell.v as string));
                                 break;
                             case 'd': // Date
-                                row.push(variant('DateTime', cell.v as Date));
+                                row.push(variant('DateTime', localDate(cell.v as Date)));
                                 break;
                             case 'z': // Stub (blank)
                             case 'e': // Error
