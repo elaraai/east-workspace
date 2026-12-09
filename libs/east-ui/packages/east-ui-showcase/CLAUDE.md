@@ -140,7 +140,7 @@ its portable routes. New dependencies must broaden this mapping first.
 The build records the selected tests and reason in its job summary and build
 artifact. `make select-responsive BASE=<ref> OUTPUT_DIR=<dir>` reproduces the
 selection locally. `make test-responsive TEST_LIST=<dir>/responsive-tests.txt`
-runs it. The job count follows the selection's recorded time, five minutes a
+runs it. The job count follows the selection's recorded time, ten minutes a
 job (at most 24); a documentation-only
 change starts no browser runners. Package checks still run. Workflow dispatch
 is the explicit full-suite escape hatch.
