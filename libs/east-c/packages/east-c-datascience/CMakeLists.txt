@@ -349,3 +349,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         "LINKER:--exclude-libs,libpcre2-8.a:libpcre2-posix.a:libbtreec.a:libminiz.a:libdeflate.a")
 endif()
 add_dependencies(test_datascience_compliance east-c-datascience east-c-nn)
+
+# Hardened as east-c is (east_c_harden, packages/east-c/CMakeLists.txt): the
+# two libraries that are published above all, with the archives built into
+# them (LightGBM here, XGBoost and its dmlc-core in their own directory) and
+# the compliance runner. The libraries a release links prebuilt — OR-Tools,
+# libtorch — are as their own builds made them.
+get_property(_east_c_datascience_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+east_c_harden(${_east_c_datascience_targets})
+foreach(_vendored objxgboost dmlc xgboost)
+    if(TARGET ${_vendored})
+        east_c_harden(${_vendored})
+    endif()
+endforeach()
