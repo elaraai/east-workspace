@@ -105,6 +105,10 @@ export class EligibilityEvaluator {
    * says where its merges run, as it says its size. Its pieces are judged as
    * the task is. The task's verdict is reached once for all its units, so a
    * merge is told apart before it.
+   *
+   * A task of a loop's step is judged as any task is, by its name after the
+   * loop's (`plan.scored`). The task that collects a loop's steps is judged
+   * for its merge units alone, which are all a runner is given of it.
    * @param request - A task or split unit after its cache miss
    * @returns Its eligibility, with a deterministic reason on refusal
    */
@@ -227,9 +231,12 @@ export class EligibilityEvaluator {
       const environment = task.environment.type === 'some' ? task.environment.value : null;
       const tier = await this.route(storage, repo, task.runner, environment, selection.gpu);
       if ('ineligible' in tier) return { eligible: false, reason: tier.ineligible };
-      if (task.body.type !== 'east') return { eligible: false, reason: 'custom-runner' };
+      // A task that collects a loop's steps runs no program of its own: its
+      // merges are a stock runner's, of what its output kind folds with. A
+      // loop has no runner, and is refused above with a command's.
+      if (task.body.type !== 'east' && task.body.type !== 'collect') return { eligible: false, reason: 'custom-runner' };
       if (!selection.allowHostCoupled) {
-        const programs = [task.body.value.program];
+        const programs = task.body.type === 'east' ? [task.body.value.program] : [];
         const output = task.output.kind;
         if (output.type === 'dict' && output.value.merge.type === 'some') programs.push(output.value.merge.value);
         if (output.type === 'fold') programs.push(output.value.combine);

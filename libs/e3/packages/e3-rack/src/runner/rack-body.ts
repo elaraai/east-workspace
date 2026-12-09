@@ -67,7 +67,9 @@ function unitResources(reserve: number, verdict: RackVerdict): RackLeaseResource
  * A unit of a split task names the task's execution it runs in, its scope
  * (`TaskBodyRequest.options.splitScope`), which the hub grants to a rack that
  * keeps what the scope's leases wrote for its later ones: a merge then reads
- * its pieces there rather than over the link. Under a policy that keeps it
+ * its pieces there rather than over the link. A task of a loop's step names
+ * the loop's execution the same way (`options.loopScope`): the state one step
+ * wrote on a rack is read there by the next. Under a policy that keeps it
  * for the session (`keep` `session`), every task and unit names the
  * session's own scope instead (`RackSession.sessionScope`), which feeds the
  * session's later work: a task's output a rack made is read there by the
@@ -134,10 +136,11 @@ export function createRackBody(options: RackDelegationOptions): TaskBodyExecutor
     };
     // The scope its lease names, while it has not ended: the session's own
     // under a policy that keeps it for the session, else, of a unit, the
-    // split task's execution it runs in; a whole task then names none. A
-    // piece whose merges its policy keeps here feeds no later lease: no rack
-    // keeps its output for a merge that runs here
-    const unitScope = request.unit === undefined ? undefined : request.options.splitScope;
+    // split task's execution it runs in, and of a task of a loop's step, the
+    // loop's; any other whole task then names none. A piece whose merges its
+    // policy keeps here feeds no later lease: no rack keeps its output for a
+    // merge that runs here
+    const unitScope = request.unit === undefined ? request.options.loopScope : request.options.splitScope;
     const feedsNoRack = unitScope?.feeds === true && request.unit?.merge === null && request.options.taskName !== undefined
       && delegation.evaluator.keepsMergesHere(request.options.taskName);
     const leaseScope = (): RackLeaseScope | undefined => delegation.keepsSession ? session.sessionScope(!feedsNoRack)

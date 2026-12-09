@@ -206,6 +206,48 @@ it('names each unit\'s split scope to a rack that keeps them, and tells the rack
   assert.deepEqual(f.agent.scopesEnded, [id], 'and only once');
 });
 
+it('leases each task of a loop\'s step under the loop\'s name and one scope for the loop, and the loop itself never', async () => {
+  const f = await fixture(false, { splitScopes: true });
+  const type = ArrayType(IntegerType);
+  const deliveries = e3.input('deliveries', type);
+  const opening = e3.input('opening', IntegerType);
+  const stock = e3.for('stock', { over: deliveries, state: opening }, (step) => {
+    const received = e3.task('received', [step.state, step.item], East.function([IntegerType, IntegerType], IntegerType, ($, held, delivery) => held.add(delivery)));
+    return { state: received.output };
+  });
+  const zip = join(f.home, 'stock.zip');
+  await e3.export(e3.package('stock', '1.0.0', stock), zip);
+  await packageImport(f.storage, f.repo, zip);
+  const hash = (await packageRead(f.storage, f.repo, 'stock', '1.0.0')).tasks.get('stock')!;
+  const inputs = [await datasetWrite(f.storage, f.repo, 100n, IntegerType), await datasetWrite(f.storage, f.repo, [5n, 7n, 11n], type)];
+  const events: RackLeaseEvent[] = [];
+  let ended = false;
+  const pump = async () => {
+    while (!ended) {
+      if (Number((await f.client.status()).capacity.queued) === 0) { await delay(10); continue; }
+      const grant = await f.agent.claim(); assert(grant);
+      events.push(JSON.parse(grant.eventJson) as RackLeaseEvent);
+      const result = await f.agent.execute(grant); assert.equal(result.status, 'success', result.error);
+    }
+  };
+  const [remote] = await Promise.all([f.rack.runner.execute(f.storage, hash, inputs, { taskName: 'stock' }).finally(() => { ended = true; }), pump()]);
+  assert.equal(remote.state, 'success', remote.error);
+  assert.equal(remote.outputHash, await datasetWrite(f.storage, f.repo, 123n, IntegerType));
+  // A step, a lease: its task whole, named after the loop, and nothing of the loop itself
+  assert.deepEqual(events.map((event) => [event.taskName, event.runnerEvent.mode === 'unit']), [['stock.received', false], ['stock.received', false], ['stock.received', false]]);
+  assert(f.placements.every((placement) => placement.where === 'rack' && placement.role === 'task' && placement.taskName === 'stock.received'), JSON.stringify(f.placements));
+  assert.equal(f.budget.peak, 0, 'the loop took nothing of the local budget');
+  // One scope for every step of the loop's execution, each feeding the next
+  const ids = new Set(events.map((event) => event.scope?.id));
+  assert.equal(ids.size, 1, JSON.stringify(events.map((event) => event.scope)));
+  const [id] = ids; assert(id !== undefined);
+  assert(events.every((event) => event.scope?.feeds === true), 'a step feeds the step after it');
+  // The loop ended: the rack is told its scope did
+  assert.deepEqual(await toldEnded(f.agent), [id]);
+  const local = await new LocalTaskRunner(f.repo, f.budget).execute(f.storage, hash, inputs, { force: true });
+  assert.equal(local.state, 'success', local.error); assert.equal(local.outputHash, remote.outputHash, 'placement changes no byte of the output');
+});
+
 it('tells a rack that keeps scopes that a cancelled split task\'s scope ended', async () => {
   smallPieces();
   const f = await fixture(false, { splitScopes: true });
