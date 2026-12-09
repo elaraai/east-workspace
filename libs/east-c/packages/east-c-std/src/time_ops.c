@@ -80,11 +80,23 @@ static EvalResult time_get_timezone_offset(EastValue **args, size_t num_args,
      * the lookup. */
     if (!east_tzfile_name_ok(zone_name, args[1]->data.string.len)) return invalid_zone(zone_name);
 
-#ifdef _WIN32
-    /* Windows' CRT can't resolve IANA zone names, so read the vendored tz
-     * database directly. Unknown zones fall back to UTC, matching POSIX. */
+    /* A name the tz database has no zone for is refused as Intl refuses it,
+     * where the C library would answer UTC for it. The database is the
+     * vendored one on Windows, and $TZDIR or /usr/share/zoneinfo — the one the
+     * C library reads — elsewhere. */
     int64_t offset_minutes = 0;
-    east_tzfile_offset_minutes(zone_name, (int64_t)epoch_sec, &offset_minutes);
+    int found = east_tzfile_offset_minutes(zone_name, (int64_t)epoch_sec, &offset_minutes);
+    if (found == EAST_TZFILE_NO_DATABASE) {
+        const char *base = getenv("TZDIR");
+        return east_std_errorf("Failed to get timezone offset for \"%s\": no time zone database "
+                               "at %s",
+                               zone_name, base && *base ? base : "/usr/share/zoneinfo");
+    }
+    if (found != 0) return invalid_zone(zone_name);
+
+#ifdef _WIN32
+    /* Windows' CRT can't resolve IANA zone names: the vendored database's
+     * answer is the answer. */
     return east_std_ok(east_integer(offset_minutes));
 #else
     /* POSIX: resolve via TZ + the system tz database and read tm_gmtoff,

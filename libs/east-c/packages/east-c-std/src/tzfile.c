@@ -10,6 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef EAST_TZDATA_EMBEDDED
+#include <sys/stat.h>
+#endif
 
 static uint32_t rd_u32(const unsigned char *p)
 {
@@ -187,7 +190,11 @@ int east_tzfile_offset_minutes(const char *zone_name, int64_t epoch_sec, int64_t
     if (snprintf(path, sizeof(path), "%s/%s", base, zone_name) >= (int)sizeof(path)) return -1;
 
     FILE *f = fopen(path, "rb");
-    if (!f) return -1;
+    if (!f) {
+        struct stat st;
+        return stat(base, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR ? -1
+                                                                        : EAST_TZFILE_NO_DATABASE;
+    }
     long sz = -1;
     if (fseek(f, 0, SEEK_END) == 0) sz = ftell(f);
     if (sz < 44 || fseek(f, 0, SEEK_SET) != 0) {

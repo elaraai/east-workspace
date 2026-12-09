@@ -7,6 +7,8 @@
 
 #include "east_std/east_std.h"
 #include "std_internal.h"
+#include <east/arena.h>
+#include <east/checked.h>
 #include <east/values.h>
 #include <east/types.h>
 #include <east/eval_result.h>
@@ -200,6 +202,14 @@ static EvalResult fs_create_directory(EastValue **args, size_t num_args, EastTyp
     return eval_ok(east_null());
 }
 
+#ifndef _WIN32
+/* Two entry names in the order libuv's scandir gives them: by their bytes. */
+static int name_order(const void *a, const void *b)
+{
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+#endif
+
 static EvalResult fs_read_directory(EastValue **args, size_t num_args, EastType **input_types,
                                     size_t num_input_types, EastType *output_type)
 {
@@ -210,29 +220,46 @@ static EvalResult fs_read_directory(EastValue **args, size_t num_args, EastType 
     if (!dir) {
         return fs_error("read directory", path, strerror(errno));
     }
-    EastValue *arr = east_array_new(&east_string_type);
-    if (!arr) {
-        closedir(dir);
-        return fs_error("read directory", path, "out of memory");
-    }
 
+    /* The names, without . and .., in the order Node's readdirSync gives
+     * them: on POSIX libuv's scandir sorts them by their bytes (strcmp), and
+     * on Windows it lists them in the file system's order, as readdir does. */
+    char **names = NULL;
+    size_t count = 0, cap = 0;
+    bool failed = false;
     struct dirent *entry;
-    while ((entry = readdir(dir)) != NULL) {
-        /* Skip . and .. */
-        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
-            continue;
+    while (!failed && (entry = readdir(dir)) != NULL) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+        void *grown = names;
+        char *copy = strdup(entry->d_name);
+        failed = !copy || !east_grow(&grown, &cap, count + 1, sizeof(char *));
+        if (failed) {
+            free(copy);
+        } else {
+            names = grown;
+            names[count++] = copy;
         }
-        /* A name as Node decodes it, held by the array alone once pushed. */
-        EastValue *name = east_std_text(entry->d_name, strlen(entry->d_name), false);
-        if (!name) {
-            east_value_release(arr);
-            closedir(dir);
-            return fs_error("read directory", path, "out of memory");
-        }
-        east_array_push(arr, name);
-        east_value_release(name);
     }
     closedir(dir);
+#ifndef _WIN32
+    if (!failed && count > 1) qsort(names, count, sizeof(char *), name_order);
+#endif
+
+    /* Each name as Node decodes it, held by the array alone once pushed. */
+    EastValue *arr = failed ? NULL : east_array_new(&east_string_type);
+    for (size_t i = 0; i < count; i++) {
+        EastValue *name = arr ? east_std_text(names[i], strlen(names[i]), false) : NULL;
+        if (name) {
+            east_array_push(arr, name);
+            east_value_release(name);
+        } else if (arr) {
+            east_value_release(arr);
+            arr = NULL;
+        }
+        free(names[i]);
+    }
+    east_free(names);
+    if (!arr) return fs_error("read directory", path, "out of memory");
     return eval_ok(arr);
 }
 

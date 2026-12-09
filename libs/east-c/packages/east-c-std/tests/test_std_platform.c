@@ -6,11 +6,14 @@
  *     decoded as Node decodes UTF-8: each maximal ill-formed subsequence is
  *     one U+FFFD, and only a fetch body's byte order mark is dropped;
  *   - fs: a delete, a directory made or a directory read that fails says so;
- *     every entry a directory read lists is held by the array alone;
+ *     every entry a directory read lists is held by the array alone, and on
+ *     POSIX they come in the order Node's readdirSync gives (libuv's, by
+ *     their bytes);
  *   - crypto and random: a negative length, a geometric p outside (0, 1), a
  *     Poisson rate that is not positive and draws no Integer holds are
  *     refused; a range as wide as the Integers stays inside it;
- *   - time: zone names no IANA zone has are refused before any lookup, and
+ *   - time: zone names no IANA zone has are refused before any lookup, a
+ *     name the tz database has no zone for is refused as Node refuses it, and
  *     the TZif reader reads no further than a file's bytes, whatever counts
  *     its header gives;
  *   - fetch: another scheme than http or https, a header that cannot be sent
@@ -220,6 +223,38 @@ static void test_fs(void)
     rmdir("std_platform_dir/a/b");
     rmdir("std_platform_dir/a");
     rmdir("std_platform_dir");
+
+#ifndef _WIN32
+    /* The entries in the order Node's readdirSync lists them on POSIX:
+     * libuv's scandir sorts them by their bytes, whatever order the directory
+     * keeps them in. */
+    static const char *const made[] = {"zeta", "b", "B", "_x", "a", "10", "9", "Ã©"};
+    static const char *const listed[] = {"10", "9", "B", "_x", "a", "b", "zeta", "Ã©"};
+    const size_t entries = sizeof made / sizeof made[0];
+    r = call("fs_create_directory", (EastValue *[]){east_string("std_platform_order")}, 1);
+    eval_result_free(&r);
+    char entry_path[64];
+    for (size_t i = 0; i < entries; i++) {
+        snprintf(entry_path, sizeof entry_path, "std_platform_order/%s", made[i]);
+        CHECK(write_bytes(entry_path, "x", 1), "write failed");
+    }
+    r = call("fs_read_directory", (EastValue *[]){east_string("std_platform_order")}, 1);
+    CHECK(r.status == EVAL_OK && r.value && east_array_len(r.value) == entries,
+          "reading a directory of %zu entries: %s", entries,
+          r.error_message ? r.error_message : "");
+    for (size_t i = 0; r.status == EVAL_OK && i < entries && i < east_array_len(r.value); i++) {
+        EastValue *name = east_array_get(r.value, i);
+        CHECK(string_is(name, listed[i], strlen(listed[i])), "entry %zu is %.*s, not %s", i,
+              (int)name->data.string.len, name->data.string.data, listed[i]);
+    }
+    if (r.status == EVAL_OK) east_value_release(r.value);
+    eval_result_free(&r);
+    for (size_t i = 0; i < entries; i++) {
+        snprintf(entry_path, sizeof entry_path, "std_platform_order/%s", made[i]);
+        remove(entry_path);
+    }
+    rmdir("std_platform_order");
+#endif
 }
 
 static void test_env(void)
@@ -327,12 +362,19 @@ static void test_zone_names(void)
               "zone name %zu is looked up", i);
     }
     CHECK(east_tzfile_name_ok("America/New_York", 16), "an IANA name is refused");
+#ifdef _WIN32
+    /* The embedded database (POSIX looks zones up in TZDIR: test_tzif_reader) */
     EvalResult r =
         call("time_get_timezone_offset", (EastValue *[]){east_datetime(0), east_string("UTC")}, 2);
     CHECK(r.status == EVAL_OK && r.value->data.integer == 0, "UTC: %s",
           r.error_message ? r.error_message : "");
     if (r.status == EVAL_OK) east_value_release(r.value);
     eval_result_free(&r);
+    CHECK(refused_with(call("time_get_timezone_offset",
+                            (EastValue *[]){east_datetime(0), east_string("Nowhere/At_All")}, 2),
+                       "Invalid IANA timezone: \"Nowhere/At_All\""),
+          "a zone the database does not have");
+#endif
 }
 
 /* Appends a big-endian u32. */
@@ -380,6 +422,27 @@ static void test_tzif_reader(void)
     CHECK(east_tzfile_offset_minutes("Good", 0, &minutes) == 0 && minutes == 60,
           "a one-type zone: %lld minutes", (long long)minutes);
 
+    /* Through the platform function: a zone the database has is answered —
+     * by the C library, which reads TZDIR where it is glibc — and one it does
+     * not have is refused as Node refuses it, where the C library would have
+     * answered UTC. */
+#ifdef __GLIBC__
+    EvalResult r =
+        call("time_get_timezone_offset", (EastValue *[]){east_datetime(0), east_string("Good")}, 2);
+    CHECK(r.status == EVAL_OK && r.value->data.integer == 60, "Good: %s",
+          r.error_message ? r.error_message : "");
+    if (r.status == EVAL_OK) east_value_release(r.value);
+    eval_result_free(&r);
+#endif
+    CHECK(refused_with(call("time_get_timezone_offset",
+                            (EastValue *[]){east_datetime(0), east_string("Nowhere/At_All")}, 2),
+                       "Invalid IANA timezone: \"Nowhere/At_All\". Use a valid IANA timezone name"),
+          "a zone the database does not have");
+    CHECK(refused_with(call("time_get_timezone_offset",
+                            (EastValue *[]){east_datetime(0), east_string("Short")}, 2),
+                       "Invalid IANA timezone: \"Short\""),
+          "a zone name with no file");
+
     /* Counts far past the file's bytes, in the v1 block and in the v2 block
      * the v1 one is skipped for: refused without a read outside the file. */
     static const uint32_t huge[3][6] = {
@@ -419,6 +482,13 @@ static void test_tzif_reader(void)
     snprintf(path, sizeof path, "%s/Good", dir);
     remove(path);
     rmdir(dir);
+    /* No database at all: said so, rather than taken for an unknown name. */
+    char message[128];
+    snprintf(message, sizeof message, "no time zone database at %s", dir);
+    CHECK(refused_with(call("time_get_timezone_offset",
+                            (EastValue *[]){east_datetime(0), east_string("Good")}, 2),
+                       message),
+          "a database that is not there");
     unsetenv("TZDIR");
 #endif
 }
