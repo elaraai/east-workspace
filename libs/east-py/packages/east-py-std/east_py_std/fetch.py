@@ -13,8 +13,9 @@ outputs.
 """
 
 import urllib.error
+import urllib.parse
 import urllib.request
-from typing import TypedDict, cast
+from typing import IO, Any, TypedDict, cast
 
 from east.runtime.platform import platform_function, platform_functions
 from east.types.types import (
@@ -119,6 +120,63 @@ decoded response body), ``ok`` (``Boolean`` - ``True`` when
 """
 
 
+# ============================================================================
+# http and https only
+# ============================================================================
+
+
+def _http_request(action: str, url: str, **kwargs: Any) -> urllib.request.Request:
+    """The request for ``url``, refused unless its scheme is http or https.
+
+    urllib would read a ``file:``, ``ftp:`` or ``data:`` URL as well; the
+    TypeScript runtime fetches http and https alone, and so does this one. The
+    refusal is a ``URLError``, as for any URL urllib cannot fetch, worded as
+    the TypeScript runtime words a failed fetch (``Failed to fetch <url>: ...``).
+
+    Args:
+        action: How the failure begins: ``Failed to fetch`` or ``Failed to
+            post to``.
+        url: The URL to request.
+        **kwargs: The rest of ``urllib.request.Request``'s arguments.
+
+    Raises:
+        urllib.error.URLError: The URL's scheme is not http or https.
+        ValueError: ``url`` has no scheme at all (urllib's own refusal).
+    """
+    request = urllib.request.Request(url, **kwargs)
+    if request.type not in ("http", "https"):
+        raise urllib.error.URLError(
+            f"{action} {url}: only http and https URLs are fetched, not {request.type}"
+        )
+    return request
+
+
+class _HttpRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to an http or https URL (urllib would follow one to ftp)."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        scheme = urllib.parse.urlsplit(newurl).scheme.lower()
+        if scheme not in ("http", "https"):
+            fp.close()
+            raise urllib.error.URLError(
+                f"Failed to fetch {req.full_url}: redirected to {newurl}, "
+                f"and only http and https URLs are fetched, not {scheme}"
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+# urllib's default handlers, its redirects held to http and https
+_opener = urllib.request.build_opener(_HttpRedirectHandler)
+
+
 @platform_function(name="fetch_get", inputs=[StringType], output=StringType)
 async def fetch_get(url: str) -> str:
     """Perform an HTTP GET request and return the response body.
@@ -130,14 +188,16 @@ async def fetch_get(url: str) -> str:
         ``String`` (``str``) - UTF-8 decoded response body.
 
     Raises:
-        Exception: If the request fails or the HTTP status is not 2xx.
+        Exception: If the URL is not http or https (before any request), the
+            request fails or the HTTP status is not 2xx.
     """
     import asyncio
 
     loop = asyncio.get_event_loop()
+    request = _http_request("Failed to fetch", url)
 
     def _fetch() -> str:
-        response = urllib.request.urlopen(url)
+        response = _opener.open(request)
         if response.status < 200 or response.status >= 300:
             raise Exception(f"HTTP {response.status}: {response.msg}")
         return response.read().decode("utf-8")
@@ -156,14 +216,16 @@ async def fetch_get_bytes(url: str) -> EastBlob:
         ``Blob`` (``EastBlob``) - raw response body bytes.
 
     Raises:
-        Exception: If the request fails or the HTTP status is not 2xx.
+        Exception: If the URL is not http or https (before any request), the
+            request fails or the HTTP status is not 2xx.
     """
     import asyncio
 
     loop = asyncio.get_event_loop()
+    request = _http_request("Failed to fetch", url)
 
     def _fetch() -> EastBlob:
-        response = urllib.request.urlopen(url)
+        response = _opener.open(request)
         if response.status < 200 or response.status >= 300:
             raise Exception(f"HTTP {response.status}: {response.msg}")
         return EastBlob(response.read())
@@ -185,17 +247,22 @@ async def fetch_post(url: str, body: str) -> str:
         ``String`` (``str``) - UTF-8 decoded response body.
 
     Raises:
-        Exception: If the request fails or the HTTP status is not 2xx.
+        Exception: If the URL is not http or https (before any request), the
+            request fails or the HTTP status is not 2xx.
     """
     import asyncio
 
     loop = asyncio.get_event_loop()
+    req = _http_request(
+        "Failed to post to",
+        url,
+        data=body.encode("utf-8"),
+        headers={"Content-Type": "text/plain"},
+        method="POST",
+    )
 
     def _fetch() -> str:
-        req = urllib.request.Request(
-            url, data=body.encode("utf-8"), headers={"Content-Type": "text/plain"}, method="POST"
-        )
-        response = urllib.request.urlopen(req)
+        response = _opener.open(req)
         if response.status < 200 or response.status >= 300:
             raise Exception(f"HTTP {response.status}: {response.msg}")
         return response.read().decode("utf-8")
@@ -227,41 +294,42 @@ async def fetch_request(config: EastStruct[FetchRequestConfig]) -> EastStruct[Fe
         with lowercase keys), ``body`` (``String``), ``ok`` (``Boolean``).
 
     Raises:
-        Exception: On network-level failure (DNS, connection, timeout).
+        Exception: If the URL is not http or https (before any request), or
+            on network-level failure (DNS, connection, timeout).
     """
     import asyncio
 
     loop = asyncio.get_event_loop()
 
+    # Cast to TypedDict for type inference (workaround until EastStruct.__getitem__ is typed)
+    cfg = cast(FetchRequestConfig, config)
+
+    # Extract config fields
+    url = cfg["url"]
+    method_variant = cast(HttpMethodVariant, cfg["method"])
+    headers_dict = cfg["headers"]
+    body_option = cast(OptionStringVariant, cfg["body"])
+
+    # Convert method variant to string
+    method = method_variant["type"]
+
+    # Convert headers dict to Python dict
+    headers = dict(headers_dict.items())
+
+    # Get body if present
+    data = None
+    if body_option["type"] == "some":
+        body_str = body_option["value"]
+        if body_str is not None:
+            data = body_str.encode("utf-8")
+
+    # Create request
+    req = _http_request("Failed to fetch", url, data=data, headers=headers, method=method)
+
     def _fetch() -> EastStruct[FetchResponse]:
-        # Cast to TypedDict for type inference (workaround until EastStruct.__getitem__ is typed)
-        cfg = cast(FetchRequestConfig, config)
-
-        # Extract config fields
-        url = cfg["url"]
-        method_variant = cast(HttpMethodVariant, cfg["method"])
-        headers_dict = cfg["headers"]
-        body_option = cast(OptionStringVariant, cfg["body"])
-
-        # Convert method variant to string
-        method = method_variant["type"]
-
-        # Convert headers dict to Python dict
-        headers = dict(headers_dict.items())
-
-        # Get body if present
-        data = None
-        if body_option["type"] == "some":
-            body_str = body_option["value"]
-            if body_str is not None:
-                data = body_str.encode("utf-8")
-
-        # Create request
-        req = urllib.request.Request(url, data=data, headers=headers, method=method)
-
         # Execute request
         try:
-            response = urllib.request.urlopen(req)
+            response = _opener.open(req)
             status = response.status
             status_text = response.msg
             body = response.read().decode("utf-8")
