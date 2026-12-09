@@ -54,6 +54,8 @@ interface JwtPayload {
   nbf?: number;
   /** Issued at time (Unix timestamp) */
   iat?: number;
+  /** Token type, as the built-in provider names it (`access` or `refresh`) */
+  token_type?: string;
 }
 
 /**
@@ -86,17 +88,83 @@ interface JwksCache {
 // Cache JWKS for 5 minutes
 const JWKS_CACHE_TTL = 5 * 60 * 1000;
 
+// A token naming a key the cache does not hold fetches the key set again at
+// most once in this long; meanwhile such a token is refused from the cache
+const JWKS_REFETCH_INTERVAL = 30 * 1000;
+
+/**
+ * Fetch a JWKS endpoint's RS256 keys.
+ *
+ * @param jwksUrl - The endpoint
+ * @returns The keys by their `kid`, and when they were fetched
+ * @throws Error when the endpoint does not answer 200
+ */
+async function fetchJwks(jwksUrl: string): Promise<JwksCache> {
+  const response = await fetch(jwksUrl);
+  if (!response.ok) {
+    throw new Error(`Failed to fetch JWKS: ${response.status}`);
+  }
+  const jwks = await response.json() as JwksResponse;
+
+  // Parse keys
+  const keys = new Map<string, crypto.KeyObject>();
+  for (const key of jwks.keys) {
+    if (key.kty === 'RSA' && key.alg === 'RS256') {
+      const publicKey = crypto.createPublicKey({
+        key: {
+          kty: key.kty,
+          n: key.n,
+          e: key.e,
+        },
+        format: 'jwk',
+      });
+      keys.set(key.kid, publicKey);
+    }
+  }
+
+  return { keys, fetchedAt: Date.now() };
+}
+
+/**
+ * The key a token names in a key set: the one of its `kid`, or the first when
+ * it names none.
+ */
+function keyFor(keys: Map<string, crypto.KeyObject>, kid: string | undefined): crypto.KeyObject | undefined {
+  return kid ? keys.get(kid) : keys.values().next().value;
+}
+
+/**
+ * The answer to a request the middleware refuses: 401, naming nothing of why
+ * beyond the `WWW-Authenticate` challenge (RFC 6750).
+ *
+ * @param challenge - The challenge: `Bearer` when the request carries no
+ *   token, `Bearer error="invalid_token"` when its token is refused
+ */
+function unauthorized(challenge: string): Response {
+  return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': challenge } });
+}
+
 /**
  * Create JWT authentication middleware.
  *
  * The middleware:
  * 1. Extracts Bearer token from Authorization header
  * 2. Verifies RS256 signature using the configured public key
- * 3. Validates exp, nbf, iss, and aud claims
+ * 3. Validates exp (required), nbf, iss, and aud claims, and refuses a refresh
+ *    token (`token_type: 'refresh'`)
  * 4. Sets identity on Hono context (accessible via c.get('identity'))
+ *
+ * Every request it refuses is answered `401` with the body `Unauthorized` and
+ * a `WWW-Authenticate` challenge: `Bearer` when it carries no token, `Bearer
+ * error="invalid_token"` when its token is refused.
  *
  * @param config - Authentication configuration
  * @returns Hono middleware handler
+ *
+ * @remarks
+ * With `jwksUrl`, the key set is cached for five minutes. A token naming a key
+ * the cache does not hold fetches the set again at most once every 30
+ * seconds; between those fetches such a token is refused from the cache.
  */
 export async function createAuthMiddleware(config: AuthConfig): Promise<MiddlewareHandler> {
   // Determine key source
@@ -113,52 +181,38 @@ export async function createAuthMiddleware(config: AuthConfig): Promise<Middlewa
     getPublicKey = () => Promise.resolve(publicKey);
   } else if (config.jwksUrl) {
     // Fetch keys from JWKS endpoint
+    const jwksUrl = config.jwksUrl;
     let cache: JwksCache | null = null;
+    // When the key set was last asked for, whether or not the fetch succeeded,
+    // and the fetch in flight, which every request that needs it shares
+    let lastFetchAt = -Infinity;
+    let inflight: Promise<JwksCache> | null = null;
 
     getPublicKey = async (kid?: string) => {
       // Check cache
-      if (cache && Date.now() - cache.fetchedAt < JWKS_CACHE_TTL) {
-        if (kid && cache.keys.has(kid)) {
-          return cache.keys.get(kid)!;
+      const held = cache === null ? undefined : keyFor(cache.keys, kid);
+      if (held !== undefined && cache !== null && Date.now() - cache.fetchedAt < JWKS_CACHE_TTL) {
+        return held;
+      }
+
+      if (inflight === null) {
+        // A key the cache does not hold is fetched for at most once every
+        // JWKS_REFETCH_INTERVAL: between fetches the cache answers
+        if (held === undefined && Date.now() - lastFetchAt < JWKS_REFETCH_INTERVAL) {
+          throw new Error(`Key not found: ${kid ?? 'no keys available'}`);
         }
-        // If no kid specified, return first key
-        if (!kid && cache.keys.size > 0) {
-          return cache.keys.values().next().value!;
-        }
+        lastFetchAt = Date.now();
+        inflight = fetchJwks(jwksUrl).finally(() => {
+          inflight = null;
+        });
       }
+      cache = await inflight;
 
-      // Fetch JWKS
-      const response = await fetch(config.jwksUrl!);
-      if (!response.ok) {
-        throw new Error(`Failed to fetch JWKS: ${response.status}`);
+      const key = keyFor(cache.keys, kid);
+      if (key === undefined) {
+        throw new Error(`Key not found: ${kid ?? 'no keys available'}`);
       }
-      const jwks = await response.json() as JwksResponse;
-
-      // Parse keys
-      const keys = new Map<string, crypto.KeyObject>();
-      for (const key of jwks.keys) {
-        if (key.kty === 'RSA' && key.alg === 'RS256') {
-          const publicKey = crypto.createPublicKey({
-            key: {
-              kty: key.kty,
-              n: key.n,
-              e: key.e,
-            },
-            format: 'jwk',
-          });
-          keys.set(key.kid, publicKey);
-        }
-      }
-
-      cache = { keys, fetchedAt: Date.now() };
-
-      if (kid && keys.has(kid)) {
-        return keys.get(kid)!;
-      }
-      if (!kid && keys.size > 0) {
-        return keys.values().next().value!;
-      }
-      throw new Error(`Key not found: ${kid ?? 'no keys available'}`);
+      return key;
     };
   } else {
     throw new Error('AuthConfig must specify publicKeyPath, jwksUrl, or _internalKeys');
@@ -167,10 +221,11 @@ export async function createAuthMiddleware(config: AuthConfig): Promise<Middlewa
   return async (c, next) => {
     const authHeader = c.req.header('authorization');
     if (!authHeader?.startsWith('Bearer ')) {
-      return new Response('Unauthorized: Missing Bearer token', { status: 401 });
+      return unauthorized('Bearer');
     }
 
     const token = authHeader.slice(7);
+    let identity: Identity;
     try {
       // Extract kid from token header
       const headerB64 = token.split('.')[0];
@@ -179,19 +234,19 @@ export async function createAuthMiddleware(config: AuthConfig): Promise<Middlewa
       const publicKey = await getPublicKey(header.kid);
       const payload = verifyJwt(token, publicKey, config.issuer, config.audience);
 
-      // Set identity on context for handlers
-      const identity: Identity = {
+      identity = {
         sub: payload.sub ?? 'unknown',
         email: payload.email,
         roles: payload.roles ?? [],
       };
-      c.set('identity', identity);
-
-      await next();
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Invalid token';
-      return new Response(`Unauthorized: ${message}`, { status: 401 });
+    } catch {
+      // Why a token is refused is not told to whoever sent it
+      return unauthorized('Bearer error="invalid_token"');
     }
+
+    // Set identity on context for handlers
+    c.set('identity', identity);
+    await next();
   };
 }
 
@@ -203,7 +258,9 @@ export async function createAuthMiddleware(config: AuthConfig): Promise<Middlewa
  * @param expectedIssuer - Expected iss claim
  * @param expectedAudience - Expected aud claim
  * @returns Decoded JWT payload
- * @throws Error if verification fails
+ * @throws Error if verification fails: a token without a numeric `exp`, or
+ *   one whose `token_type` is `refresh`, among them. The message is for the
+ *   server alone; the middleware answers none of it.
  */
 function verifyJwt(
   token: string,
@@ -235,13 +292,22 @@ function verifyJwt(
   // Decode payload
   const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString()) as JwtPayload;
 
-  // Verify time-based claims
+  // Verify time-based claims: a token without an expiry is refused
   const now = Math.floor(Date.now() / 1000);
-  if (payload.exp !== undefined && payload.exp < now) {
+  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) {
+    throw new Error('Token has no expiry');
+  }
+  if (payload.exp < now) {
     throw new Error('Token expired');
   }
   if (payload.nbf !== undefined && payload.nbf > now) {
     throw new Error('Token not yet valid');
+  }
+
+  // A refresh token is exchanged for an access token at the token endpoint,
+  // never presented as one
+  if (payload.token_type === 'refresh') {
+    throw new Error('Refresh token presented as an access token');
   }
 
   // Verify issuer

@@ -80,7 +80,12 @@ export function signJwt(payload: JwtPayload, keys: KeyPair): string {
 
 /**
  * Verify a JWT and return the payload.
- * @throws Error if verification fails
+ *
+ * @param token - The token
+ * @param keys - The key pair whose public key signed it
+ * @returns The token's payload
+ * @throws Error if verification fails: a malformed token, a bad signature, no
+ *   numeric `exp`, an `exp` passed, or an `nbf` still to come
  */
 export function verifyJwt(token: string, keys: KeyPair): JwtPayload {
   const parts = token.split('.');
@@ -101,8 +106,12 @@ export function verifyJwt(token: string, keys: KeyPair): JwtPayload {
   // Decode and validate payload
   const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString()) as JwtPayload;
 
+  // A token without an expiry is refused
   const now = Math.floor(Date.now() / 1000);
-  if (payload.exp !== undefined && payload.exp < now) {
+  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) {
+    throw new Error('Token has no expiry');
+  }
+  if (payload.exp < now) {
     throw new Error('Token expired');
   }
   if (payload.nbf !== undefined && payload.nbf > now) {
