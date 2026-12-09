@@ -37,7 +37,7 @@ rest: the logic, the routes and the tests.
 | Seam | Declared in | What it gives | e3-core's and e3-api-server's | e3-web's |
 |---|---|---|---|---|
 | `StorageBackend` | e3-core `storage/interfaces.ts` | objects, and whether placing one is a link on this machine or a download, and their re-reference; refs, the repository record and the upgrade under way among them; locks (4-level hierarchy: L1 repo → L2 workspace → L3 dataflow → L4 per-source load queue); logs; the repository lifecycle and gc's primitives, for gc beside running work too; dataset refs; the calls of named functions a workspace keeps, each until its `expiresAt` (`calls`, a `FunctionCallStore`), and gc's scan of what a live call names (`RepoStore.gcScanCallRoots`); durable manual composite-record load queues (`loads`, a `RecordLoadStore`), and gc's scan of what live loads name (`RepoStore.gcScanLoadRoots`); the backend's own upgrade steps; the store a repository's dataflow runs keep their state in (`runStates`) | `LocalStorage` (`LocalRecordLoadStore` in `workspaces/<ws>/loads/`), `InMemoryStorage` (`InMemoryRecordLoadStore`) | `WebStorage` (`openWebStorage`): objects as OPFS files, records in IndexedDB (`WebRecordLoadStore` under `load` keys), locks through Web Locks; placing an object is a download |
-| `TaskRunner` | e3-core `execution/interfaces.ts` | runs a task, a unit of a split task, or a detached call; takes a delivered collection in, or a run of its segments, through an intake unit, and says the largest delivery it takes in whole; says whether an execution recorded `running` can still finish | `LocalTaskRunner`, and `MockTaskRunner` for tests | `WebTaskRunner`: every unit on a pool of Web Workers (`UnitPool`), each running east's `executeUnit` |
+| `TaskRunner` | e3-core `execution/interfaces.ts` | runs a task — a loop and the task that collects its steps among them, on the shared loop driver — a unit of a split task, or a detached call; takes a delivered collection in, or a run of its segments, through an intake unit, and says the largest delivery it takes in whole; says whether an execution recorded `running` can still finish | `LocalTaskRunner`, and `MockTaskRunner` for tests | `WebTaskRunner`: every unit on a pool of Web Workers (`UnitPool`), each running east's `executeUnit` |
 | `ExecutionStateStore` | e3-core `dataflow/state-store/interfaces.ts` | a dataflow run's state, and its events kept apart from it — a write of the state appends the run's new ones, a segment at most rewritten, and a poll reads those past its cursor, never the state — and every run of a repository as stored, which an upgrade step rewrites (`readStored`, `writeEvents`) | `FileStateStore`, `InMemoryStateStore`, over the shared segments (`dataflow/state-store/events.ts`) | `WebStateStore`, in IndexedDB, a record per segment |
 | `DataflowOrchestrator` | e3-core `dataflow/orchestrator/interfaces.ts` | starts, polls, cancels and resumes a run | `LocalOrchestrator`, over the storage, state store and runner it is given | `LocalOrchestrator`, as it is: its host's owner is the tab's session |
 | `TransferBackend` | e3-core `transfer/interfaces.ts` | uploads and downloads, an upload's commit (`datasetUploads` for datasets, `objectUploads` — an `ObjectUploadStore` — for unreferenced content-addressed delivery objects), and the jobs that outlast a request: import, export, deploy, gc, split calls; where a call of a named function runs, and what is heard of its end (`functionCalls`, a `FunctionCallDispatch`); and where manual composite-record loads drain their per-source FIFO queues (`recordLoads`, a `RecordLoadDispatch`) | `InMemoryTransferBackend`, the local server's; its calls run in its process (`InProcessFunctionCallDispatch`) and its manual loads drain in its process (`InProcessRecordLoadDispatch`) | `WebTransferBackend`: staging in OPFS (`WebObjectUploadStore`), each job's status a record in IndexedDB; its calls (`InProcessFunctionCallDispatch`) and manual loads (`InProcessRecordLoadDispatch`) run in the e3 worker |
@@ -162,6 +162,29 @@ pieces (`e3.partition`), each piece's unit staging its piece; an intake's
 piece is staged as a blob of its own, as above; and a delivery that cannot be
 cut into pieces is refused above the runner's `wholeIntakeLimit` before any
 unit runs, naming the fix.
+
+**A loop runs on the driver every runner shares.** A task whose body is a
+loop (`e3.for`, `e3.while`), and the task that collects a loop's steps, run on
+e3-core's loop driver (`executeLoopTask`, `executeCollectTask`,
+`execution/loop.ts`, through the portable entry), as a split task runs on the
+engine. The driver reads and writes through the storage interfaces alone — a
+step's record, the list of a loop's steps and the plan pointer that names it
+are objects and refs every store already keeps — so a backend implements no
+store method for it. What a backend's `TaskRunner` does is dispatch: where its
+`execute` tells a split task (`isSplitTask`), it tells a loop (`isLoopTask`)
+and a collect task (`isCollectTask`) first, and hands the driver three things
+of its own. How one task of a step runs (`StepTaskExecutor`): its own
+execution of a task, whole — cache probe, body, and the engine for a task
+whose work is split — under the name, the loop's scope and the force the
+driver gives. Who owns the loop's execution while its steps run, and whether
+an execution recorded `running` can still finish (`LoopDriver`), as it gives a
+split task's driver. And for a collect task, how one merge unit runs
+(`UnitExecutor`, `SplitTaskDriver`), as for any split task. A loop and a
+collect task run no program of their own, so a backend that sizes compute by
+the task gives them none; a step's tasks are sized as any task. `LocalTaskRunner`
+and e3-web's `WebTaskRunner` are the two that do so today. The driver's own
+behaviour is e3-core's `execution/loop.spec.ts`; a runner's is e3-web's runner
+cases (`runner-cases.ts`), and a server's the `loops` suite of e3-api-tests.
 
 **What a poll reads lives in a store, never in a process.** A request may
 reach any instance of a server, so a job's status is its `TransferBackend`

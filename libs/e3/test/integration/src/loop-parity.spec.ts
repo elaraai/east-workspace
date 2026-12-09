@@ -30,14 +30,11 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import e3, { type DatasetDef, type Runner } from '@elaraai/e3';
 import {
-  ArrayType,
-  DictType,
   East,
   FloatType,
   IntegerType,
   SortedMap,
   StringType,
-  StructType,
   compareFor,
   decodeBeast2For,
   encodeBeast2For,
@@ -46,28 +43,16 @@ import {
   printFor,
 } from '@elaraai/east';
 import { LocalStorage, readDatasetWhole, workspaceGetDatasetHash } from '@elaraai/e3-core';
+import { LinesType, MadeType, ShiftsType, halvingLoop, madeOf, planLoop } from '@elaraai/e3-api-tests';
 import { createTestDir, removeTestDir, runE3Command } from './helpers.js';
-
-const ShiftType = StructType({ day: StringType, hours: FloatType });
-const ShiftsType = ArrayType(ShiftType);
-const LineType = StructType({ rate: FloatType });
-const LinesType = DictType(StringType, LineType);
-const MadeType = DictType(StringType, FloatType);
 
 /** `n` shifts, a day each, of eight hours, and four every third day. */
 function shiftsOf(n: number): { day: string; hours: number }[] {
   return Array.from({ length: n }, (_, i) => ({ day: `d${String(i + 1).padStart(2, '0')}`, hours: i % 3 === 2 ? 4 : 8 }));
 }
 
-const LINES = new SortedMap<string, { rate: number }>([['lathe', { rate: 25 }], ['press', { rate: 40 }], ['saw', { rate: 12.5 }]], compareFor(StringType));
+const LINES = [{ name: 'lathe', rate: 25 }, { name: 'press', rate: 40 }, { name: 'saw', rate: 12.5 }];
 const BACKLOG = 3000;
-
-/** What a day makes: what its lines can, and no more than is left. */
-const madeOf = East.function([MadeType, FloatType], FloatType, ($, byLine, left) => {
-  const total = $.let(0.0);
-  $.for(byLine, ($, units) => { $.assign(total, total.add(units)); });
-  return East.less(total, left).ifElse(() => total, () => left);
-});
 
 /** Builds the loop and its one-task equivalents for one stock runner. */
 function parityPackage(name: string, runner: Runner) {
@@ -77,21 +62,7 @@ function parityPackage(name: string, runner: Runner) {
   const start = e3.input('start', IntegerType);
   const most = e3.input('most', IntegerType);
 
-  const plan = e3.for('plan', { over: shifts, state: backlog, output: e3.output.dict(StringType, FloatType), runner }, (step) => {
-    const capacity = e3.streamTask('capacity', {
-      inputs: [e3.forEach(lines), step.item],
-      output: e3.output.dict(StringType, FloatType),
-      runner,
-    }, ($, line, shift, emit) => {
-      $(emit(line.key, line.value.rate.multiply(shift.hours)));
-    });
-    const made = e3.task('made', [capacity.output, step.state], madeOf, { runner });
-    const remaining = e3.task('remaining', [step.state, made.output],
-      East.function([FloatType, FloatType], FloatType, ($, left, units) => left.subtract(units)), { runner });
-    const byDay = e3.task('by_day', [step.item, made.output],
-      East.function([ShiftType, FloatType], MadeType, ($, shift, units) => new Map([[shift.day, units]])), { runner });
-    return { state: remaining.output, output: byDay.output };
-  });
+  const plan = planLoop({ shifts, lines, backlog, runner });
 
   // The same plan as one task: a loop over the shifts inside its program
   const serialState = e3.task('serial_state', [shifts, lines, backlog],
@@ -99,7 +70,7 @@ function parityPackage(name: string, runner: Runner) {
       const left = $.let(opening);
       $.for(allShifts, ($, shift) => {
         const byLine = $.let(new Map(), MadeType);
-        $.for(allLines, ($, line, key) => { $(byLine.insert(key, line.rate.multiply(shift.hours))); });
+        $.for(allLines, ($, line) => { $(byLine.insert(line.name, line.rate.multiply(shift.hours))); });
         $.assign(left, left.subtract(madeOf(byLine, left)));
       });
       return left;
@@ -110,7 +81,7 @@ function parityPackage(name: string, runner: Runner) {
       const days = $.let(new Map(), MadeType);
       $.for(allShifts, ($, shift) => {
         const byLine = $.let(new Map(), MadeType);
-        $.for(allLines, ($, line, key) => { $(byLine.insert(key, line.rate.multiply(shift.hours))); });
+        $.for(allLines, ($, line) => { $(byLine.insert(line.name, line.rate.multiply(shift.hours))); });
         const units = $.const(madeOf(byLine, left));
         $(days.insert(shift.day, units));
         $.assign(left, left.subtract(units));
@@ -119,14 +90,7 @@ function parityPackage(name: string, runner: Runner) {
     }), { runner });
 
   // Halves an amount while it is above ten: its condition runs on any runtime
-  const halving = e3.while('halving', {
-    state: start,
-    condition: ($, amount, _round) => East.greater(amount, 10n),
-    max: most,
-  }, (step) => {
-    const halved = e3.task('halved', [step.state], East.function([IntegerType], IntegerType, ($, amount) => amount.divide(2n)), { runner });
-    return { state: halved.output };
-  });
+  const halving = halvingLoop({ start, most, runner });
 
   return { plan, serialState, serialMade, halving, pkg: e3.package(name, '1.0.0', plan, serialState, serialMade, halving) };
 }

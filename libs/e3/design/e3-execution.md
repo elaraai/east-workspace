@@ -1,6 +1,6 @@
 # Task Execution Design
 
-This document specifies the task execution system for e3, covering single task execution, execution history, tasks whose work is split into pieces, and dataflow DAG orchestration.
+This document specifies the task execution system for e3, covering single task execution, execution history, tasks whose work is split into pieces, loops, and dataflow DAG orchestration.
 
 ## Overview
 
@@ -35,7 +35,7 @@ Executions are stored in `executions/<taskHash>/<inputsHash>/<executionId>/`, on
 executions/
 └── <taskHash>/
     └── <inputsHash>/
-        ├── plan.beast2         # A split task's execution: the $plan of the stage it is in (a String)
+        ├── plan.beast2         # A split task's execution: the $plan of the stage it is in; a loop's: its list of steps (a String)
         └── <executionId>/
             ├── status.beast2   # Execution status (ExecutionStatusType)
             ├── owner.beast2    # The orchestrator that launched the runner (ExecutionOwnerType)
@@ -50,7 +50,7 @@ This organization provides:
 - Natural grouping for `e3 exec list --task <hash>`
 - Simpler GC - can delete all executions when a task is removed
 
-The `plan` record names the `$plan` of the stage a split task's execution is in, from its first stage until the execution ends, when it is removed (see Split Tasks).
+The `plan` record names the `$plan` of the stage a split task's execution is in, from its first stage until the execution ends, when it is removed (see Split Tasks). A loop's execution's names the list of its steps (`$steps`) the same way, from its first step (see Loops).
 
 Every store also indexes the attempts recorded running, which `RefStore.executionListRunning` reads: a task's running attempts, whatever it has run before. The store keeps the index in its own `executionWrite`: a `running` status adds the attempt, and any other status, or the attempt's deletion, takes it out. A local repository keeps an attempt's place at `running/<taskHash>/<inputsHash>.<executionId>.beast2`, an East `null`, written before the `running` status and removed after any other, so the index holds every attempt recorded running; a place a crash left between the two writes is passed over by a read, which reads each named inputs' latest attempt, and taken out by gc's sweep.
 
@@ -73,9 +73,9 @@ Every store indexes each task's runs too — its own attempts, never a split tas
 
 `peakBytes` is the highest peak resident memory a runner process of the execution reached, as the results of its units report it: a unit's, the larger of its run's and its output merge's; a split task's own, the largest of its units'. It is `none` when no runner reported one, as for a command body. The API serves it with each task's status, the peak of the execution the status comes from, and with each attempt a task's execution list names.
 
-`plan` is a split task's: the `$plan` of the last stage it ran, which names the stage before it, and so every unit its output was assembled from (see Split Tasks). It is `none` for any other execution.
+`plan` is a split task's: the `$plan` of the last stage it ran, which names the stage before it, and so every unit its output was assembled from (see Split Tasks). A loop's is the last `$steps` of the list of its steps (see Loops). It is `none` for any other execution.
 
-`unit` says whether the execution is a unit of a split task — a piece, or a merge of the pieces' outputs — rather than a task's own execution. The one unit of a task whose input closes no piece runs under the task's own identity, and is the task's own execution. A unit is an execution of its task's hash, so what lists a task's runs skips units: a task's history (`GET …/tasks/:task/executions`, `e3 task list`) and `executionFindCurrent` read the index of the task's runs, which never holds a unit, and the workspace status passes them over. A unit's own logs open by its reference (`e3 task logs <repo> --execution <task>/<inputs>/<id>`).
+`unit` says whether the execution is a unit of a split task — a piece, or a merge of the pieces' outputs — or a step of a loop, rather than a task's own execution. The one unit of a task whose input closes no piece runs under the task's own identity, and is the task's own execution. A unit is an execution of its task's hash, so what lists a task's runs skips units: a task's history (`GET …/tasks/:task/executions`, `e3 task list`) and `executionFindCurrent` read the index of the task's runs, which never holds a unit, and the workspace status passes them over. A unit's own logs open by its reference (`e3 task logs <repo> --execution <task>/<inputs>/<id>`).
 
 The status is stored state (`docs/conventions/WIRE_MIGRATION.md`), read with `decodeExecutionStatus` in the current form alone. A repository's upgrade steps carry its records into it when an e3 first opens the repository: `execution-stop-reasons` rewrites every record a release before stop reasons wrote, of every case, since a record's beast2 header names the whole status type, and gives a stopped one the reason `unrecorded`; `running-executions-indexed` writes every record recorded `running` again, through its store, which indexes it; and `task-runs-indexed` writes every run's record again, a unit's left as it is, so the store indexes each task's runs. A package import carries a zip's records forward the same way. A record from before repositories recorded their upgrades is refused, saying to re-create the repository.
 
@@ -123,7 +123,7 @@ Whether an execution recorded `running` can still finish is its runner's to say 
 1. **Inputs hash.** `inHash = inputsHash(inputHashes)`.
 2. **Cache.** Unless `force`, `probeExecutionCache` serves the latest attempt for `(taskHash, inHash)` when that attempt is a `success`. A success followed by an attempt that failed or was cancelled is not served, so the task runs again. Only `success` is ever served from the cache. A stale `running` record is repaired `interrupted` on the way (see Stopped Executions).
 3. **Attempt.** A new `executionId` (UUIDv7) names this attempt's directory.
-4. **Task.** The task object is read and decoded (`decodeTaskObject`). One an older SDK exported does not decode, and the execution is recorded `error`, saying to re-export the package. A task whose work is split over its inputs runs on the engine instead (see Split Tasks), each of its units through the steps below.
+4. **Task.** The task object is read and decoded (`decodeTaskObject`). One an older SDK exported does not decode, and the execution is recorded `error`, saying to re-export the package. A task whose work is split over its inputs runs on the engine instead (see Split Tasks), each of its units through the steps below. A loop, and the task that collects its steps, run on the loop driver (see Loops), each task of a step through `taskExecute` itself.
 5. **Scratch.** A scratch directory `e3-exec-<task8>-<in8>-<pid>-<pidStartTime>-<executionId>`, the id's dashes dropped, is created under `<repo>/tmp/scratch`, or under `E3_SCRATCH_DIR` when it is set.
 6. **Inputs** (`marshalInputsToDir`). Each input object is staged as `input-<i>.beast2` without passing through e3's heap: the backend places it (`ObjectStore.materialize`), by a link, a reflink or one kernel copy where its objects are files.
    - A collection stored as a segment manifest is staged as the manifest plus one linked file per segment (`input-<i>.beast2.segments/<hash>.beast2`) for an `east` body on a stock runner, every one of which opens manifests, and spliced into one file for a command, a `customTask`'s or the `custom` runtime's, which reads one ordinary file.
@@ -264,6 +264,65 @@ A record's index builds and its mutations run as tasks e3-core writes from the r
 
 Both are ordinary executions, so a rebuild over an unchanged primary, or a mutation over a state and arguments it has run on before, runs no unit. How a mutation's delta is applied is in `e3-records-storage.md`.
 
+## Loops
+
+A loop (`e3.for`, `e3.while`) is a task whose body is a small dataflow, run once per step, each step reading the state the step before it left (`execution/loop.ts`). It is authored as one declaration and deployed as two task nodes:
+- **the loop**, `<name>`, a task object whose body is `loop` (`LoopBodyType`, `e3-types/src/task.ts`): which of its inputs is the first state, which the collection it runs over (`e3.for`) or its bound (`e3.while`), its condition, the step's tasks, and which of them leaves the next state and the step's part of the collected output. Its output is the state the last step left. It has no runner: it runs no program of its own.
+- **its collect task**, `<name>_output`, for a loop given an output kind: a task object whose body is `collect`, naming the loop's task object and the output's type. Its inputs are the loop's, then the loop's output, so it runs once the loop has; its runner is the one its merges run on.
+
+A step's tasks are ordinary task objects, written with no input or output paths, and the loop's body lists for each where every input comes from (`LoopSourceType`): an input of the loop, the step's state, its item, its index, or the output of a task before it in the step. A task the author's body defined that reads nothing of the step is no step task: it is a task of the package.
+
+### Steps
+
+`executeLoopTask` runs the steps in order. Before the first it reads what the loop runs over: the collection's items, each stored as an object of its own as `e3.forEach`'s are (`collectionItems`, `execution/pieces.ts`), or the bound. Neither may pass `MAX_LOOP_STEPS` (100,000), which is refused as the loop starts, naming the number.
+
+A step is a unit of the loop's task: an execution `(loopTaskHash, inputsHash(['step', state, item?, index?, ...inputs]))`, of the state it runs from, its item, its index when the condition or a step task reads the index, and the loop inputs they read, in input order. The leading `step` keeps it apart from the loop's own execution. Its output is a `$step` object (`LoopStepType`, `e3-types/src/loop.ts`): the state it left, its part of the collected output, and the executions it ran, its condition's first. So a step is found in the cache by what it read, never by its place in the collection: a longer collection runs only the new steps, and a changed item runs from its step on, until a step leaves the state it left before.
+
+For each step the driver probes the cache. A step it holds is taken as it stands. One it does not runs:
+1. **Its condition**, for a loop with one: a task named `$condition` over the state and the index, on east-c — or on east-node, for a local runner whose east-c cannot run (`TaskExecuteOptions.anyRuntime`), since `e3.while` refuses a condition that is async or calls a platform function, so every runtime runs it alike. `false` ends the loop, a success. A step the cache holds ran with its condition true, and the condition reads nothing the step is not found by, so it is not checked again.
+2. **Its tasks**, each as soon as the tasks it reads have succeeded, so independent tasks of a step run at once. Each runs through the runner's own `taskExecute` — cache probe, body, and the engine for a task whose work is split — named `<loop>.<task>`, so it is cached on its own task and inputs: a step that stopped half way is taken up at the task that did not finish.
+3. **Its record**: the `$step` object, and a `success` of the step unit naming it.
+
+The loop ends when it runs out of items, when its condition answers `false`, or at its bound: each a `success` whose output is the very object the last step's task wrote, or, for a loop that ran no step, the state it was given.
+
+### The list of steps
+
+While its steps run, the loop's own execution is recorded `running`, the owner written first, as a split task's is. It keeps a list of its steps, a chain of `$steps` objects (`LoopStepsType`) of at most 128 steps each (`LOOP_STEPS_PER_OBJECT`): the loop's task, its inputs hash, the index of the first step listed, each step's inputs hash, the executions the last step listed has started (`started`: each a task and its inputs hash), and the object before it. The execution's `plan` record names the last object of the chain, which roots the list for GC.
+- A step that runs is listed before anything of it does, and each execution of it — its condition's, each task's — before that runs. So nothing of a loop runs that the list does not name: gc beside a loop in flight keeps every step that finished, and what the step in flight has finished, however long the loop runs and whatever gc's window.
+- A step the cache holds runs nothing, and is listed with the list's next write: before the next execution starts, when its object fills, or as the loop ends. A walk over steps an earlier execution left therefore writes an object for every 128 of them.
+- The loop's `success` names the last object, and the `plan` record is then removed, as it is at a failure and a cancel. A loop handed back keeps it, since a run takes the loop up again.
+
+### The collect task
+
+`executeCollectTask` reads the list the loop's latest `success` over the same inputs names, when that execution left the state the collect task was given, and each step's part from the step's `$step`. When the cache no longer holds that run, or one of its steps, it walks the steps as the loop does instead, each found in the cache or run again, and refuses a walk that ends in another state than the loop left: a step task is then no function of its inputs. The parts are then a split task's to assemble (`SplitTask.open` given parts): an array's concatenated through the door, a set's or a dict's merged over key ranges, a fold's combined, by `merge` units of the collect task with their own `$plan`. No step yields the empty collection or the fold's `zero`. Forcing it assembles again and runs no step.
+
+### What a loop logs, and how it ends
+
+The loop's `stdout.txt` names what it runs over, then each task and each step as its result is known:
+```
+loop steps=<n> over=<path|input-n>
+loop steps<=<max>
+task <k>/<n> <name> <completed|cached|failed|cancelled> task=<hash> inputs=<hash> execution=<id> duration=<ms> peak=<bytes>
+step <k>/<n> <completed|cached> inputs=<hash> execution=<id> state=<hash> duration=<ms>
+step <k>/<n> <failed|cancelled> inputs=<hash> [task=<name>] duration=<ms>
+loop ended at step <k>: <condition false|max reached>
+```
+A loop with a bound shows `<=<max>` for `<n>`. Its execution ends:
+- a step task's failure: `failed` with the task's exit code, or `error`, the message naming the step and the task (`Step 3, task 'made' failed (exit code 1)`);
+- a step task handed back by its runner: `interrupted`, as the task was, so a run takes the loop up again;
+- a collection or bound that cannot be read, or passes the limit: `error`, `Failed to read the loop's steps: …`;
+- an aborted run: `cancelled`, with `e3: cancelled: e3 stopped the loop's steps because the run was aborted`.
+
+A forced loop runs every step, and every task of it, again.
+
+### Drivers
+
+The loop driver is portable (`@elaraai/e3-core/portable`): it reaches storage through the storage interfaces, and is given how a step's task runs (`StepTaskExecutor`), the owner of the loop's execution and the judgement of whether a step recorded running can still finish (`LoopDriver`). `LocalTaskRunner`'s `taskExecute` and e3-web's `WebTaskRunner` dispatch a `loop` and a `collect` body to it, beside `isSplitTask`.
+- **Width.** A loop is one task to the dataflow's loop, one of its `width` in flight, and its steps run inside it. A step's split task runs its units in a pool of its own (`executeSplitTask`), as wide as the run: `ExecuteOptions.width`, which `LocalOrchestrator` sets to its own. Every runner still takes its core from the budget.
+- **Progress.** Each step is reported through `onPartitionProgress` as it starts and as it ends (`phase: 'step'`; the CLI's `[STEP] <loop> <k>/<n>`), and each unit of a step's split task with the task's name within the loop (`PartitionProgress.task`; `[PART] <loop>.<task> …`).
+- **The scope.** Each execution of a loop is a scope (`TaskExecuteOptions.loopScope`), as a split task's is, which every step task is run under: each step reads what the step before it wrote, so a runner whose tasks run on another host may keep a step's state there for the next (e3-rack names it on a step task's lease). It ends as the execution does.
+- **On a rack.** A step task is leased whole, by the rule that matches `<loop>.<task>`; the collect task's merges by the rule that matches `<loop>_output`. The loop and the collect task themselves are never a rack's: they run no program.
+
 ## The Budget
 
 An e3 process has one budget of cores and memory (`execution/budget.ts`), and every runner process it spawns takes from it: a task of the dataflow, a piece or merge unit of a split task, a function call, a mutation, an index build. A server's is shared by every run and every call it serves, since the machine is one; each CLI command that runs units makes its own. A runner holds a core and a memory reservation from just before its spawn until it has exited. Requests are granted first come first served, but one whose memory does not fit yet lets later ones that fit pass for ten seconds, and then holds the line until it fits; one that asks for more memory than the whole budget runs alone. An execution the run aborts while it waits is recorded `cancelled` without a runner ever starting.
@@ -344,12 +403,13 @@ The execution state names the release that wrote it (`release`). `decodeDataflow
 
 ## Garbage Collection Integration
 
-A recorded execution's `success` status is a GC root: the output hash it holds keeps its output object, a unit's among them, and a split task's last `$plan` is one too (`executionStatusRoots`). A `running` status roots the inputs it reads, since a unit reads its inputs' segments as it goes and gc beside running work runs beside it; a merge's `merge` tag names no object, and is passed over. A `running` record whose runner is gone keeps its inputs until it is repaired: by the cache's probe, or by gc's history prune given the runner's judgement. Status, owner and plan records and logs are files, not objects. The `plan` record is a root while it names a plan. GC walks a `$plan`: the task and the plan before it as nodes, each piece's inputs and each group's entries as dataset values (a manifest among them names its segments), and each range as a leaf.
+A recorded execution's `success` status is a GC root: the output hash it holds keeps its output object, a unit's among them, and a split task's last `$plan` is one too, as is the last `$steps` of a loop's list (`executionStatusRoots`). A `running` status roots the inputs it reads, since a unit reads its inputs' segments as it goes and gc beside running work runs beside it; a merge's `merge` tag names no object, and is passed over. A `running` record whose runner is gone keeps its inputs until it is repaired: by the cache's probe, or by gc's history prune given the runner's judgement. Status, owner and plan records and logs are files, not objects. The `plan` record is a root while it names a plan. GC walks a `$plan`: the task and the plan before it as nodes, each piece's inputs and each group's entries as dataset values (a manifest among them names its segments), and each range as a leaf. It walks a `$steps`: the loop's task and the object before it as nodes; and a `$step`: the state it left and its part as dataset values. The executions either names are records, which the history's prune keeps.
 
 **History.** Before it marks, gc prunes the history a repository keeps (`history.ts`). It keeps each workspace's last `keepRuns` runs (10 unless set), every run from the last `keepDays` days (7) and the run its current state came from; every execution those runs used, and every execution a workspace's current state is served from; every execution from the last `keepDays` days; and whatever is running, as the runner that started it judges it, when gc is given its judgement (`executionAlive`). An attempt that cannot finish is recorded `interrupted`, with why and its log's last line saying so, as the cache's probe records one, and is pruned as any attempt that ended. Without a judgement, every attempt recorded running is kept.
 - A task over given inputs that keeps any execution keeps its latest attempt and its latest success, which are what the cache serves from: the dataflow is served the latest success, and a task run on its own the latest attempt when it succeeded. So gc never changes what either serves.
 - The prune decides everything before it deletes anything, in three phases, a unit of work at a time (`pruneStep`). First, what each workspace keeps, a workspace a unit, and then every identity, listed once. Next, each identity — a task over given inputs — decided, its attempts read in one call (`RefStore.executionListAttempts`), a batch of `concurrency` (16) a unit. Last, the deletes, a batch a unit. What a phase decided is kept as the gc run's parts, so a unit is never deleted because the split task naming it was decided in a later batch. gc beside running work runs the units in `trim` steps, each going on until `pruneMs` has passed, having done at least one; gc holding the repository still runs them in one go.
 - A split task's kept success keeps the units its output was assembled from, which its last `$plan` names through the plans before it, and a kept execution that can resume keeps its `plan` record and the units the plan names.
+- A loop's kept success keeps the steps its list names; each step keeps the executions its `$step` names, and one of a split task keeps that task's units as above. A loop in flight keeps its steps the same way through its `plan` record, and with them the executions its step in flight has started (`started`).
 - Every other execution goes, with its status, owner and logs (`RefStore.executionDelete`, `LogStore.remove`), and so do every other run record and the `plan` record of an execution nothing keeps. The mark then roots only what was kept, so the outputs only they kept go in the same sweep.
 - A dry run decides the same, deletes nothing, and sweeps as if it had. gc deletes nothing while it cannot read what a deployed workspace is served from, or what anything it keeps names: a workspace record or dataset ref that does not read, and an object that cannot be read for any reason but its absence, stop it, naming them (`e3-data-architecture.md` §3.11).
 
@@ -357,7 +417,7 @@ A recorded execution's `success` status is a GC root: the output hash it holds k
 
 gc also removes what a local repository keeps beside its objects, in the local `RepoStore`'s sweep (`gcSweepBackend`): a built environment (`envs/<hash>/`) once the mark no longer reaches its spec, and the build directory of a builder that has exited (`envs/<hash>.building-<pid>-<pidStartTime>/`); scratch directories whose owner has exited; staging files (`.partial`s) older than its `minAge`, in the record trees, beside the repository's record at its root, and in `tmp/transfers/`; and, while gc holds the repository still, the places in the index of running attempts at which no attempt is recorded running, which a crash between an attempt's two writes left.
 
-GC dispatches a kind-tagged object — a manifest, a record state, a task object, a unit plan — on its tag, through one table that lists each kind's field names and the objects a value of it names. An object is walked as a kind when its fields begin with the kind's and it carries the kind's tag, so a later version, which appends fields, is walked for the fields this build knows. Every other object is recognised by its current shape exactly, each pinned by a test; an object of an earlier shape, which only an older e3's repository holds, is a leaf. So every object a split task's execution can resume from is kept until the execution ends. After that, a piece or range no plan names is swept, and a later run cuts the same pieces again, with the same hashes, and finds its units in the cache.
+GC dispatches a kind-tagged object — a manifest, a record state, a task object, a unit plan, a loop's step and its list of steps — on its tag, through one table that lists each kind's field names and the objects a value of it names. An object is walked as a kind when its fields begin with the kind's and it carries the kind's tag, so a later version, which appends fields, is walked for the fields this build knows. Every other object is recognised by its current shape exactly, each pinned by a test; an object of an earlier shape, which only an older e3's repository holds, is a leaf. So every object a split task's execution can resume from is kept until the execution ends. After that, a piece or range no plan names is swept, and a later run cuts the same pieces again, with the same hashes, and finds its units in the cache.
 
 gc holding the repository still takes the repository's `#tasks` lock exclusively and every workspace's `#dataflow` lock before marking, and refuses while a run holds one; a dataflow run holds its workspace's `#dataflow` lock, and an ad-hoc `e3 run` holds `#tasks` shared for its execution (and refuses, in turn, while gc holds it). So gc never runs while a split task's pieces or its units' outputs are in use. gc beside running work, behind a retention window, holds no lock (`e3-data-architecture.md` §3.13): what a running execution reads is a root, the `plan` record of a split task in progress roots what its stage reads — its pieces, or the outputs a merge level merges — each unit's `success` roots its output, and an output being stored is younger than the window.
 

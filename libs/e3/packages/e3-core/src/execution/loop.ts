@@ -31,9 +31,12 @@
  * each step is listed before it runs, and each task of it before it runs, and
  * the list is named by the execution's plan pointer, as a split task's stage
  * is. So gc finds every step of a loop in flight, and the tasks its step in
- * flight has finished, however long the loop runs. Its `success` names the
- * same list, and the pointer is then let go. Its output is the state its last
- * step left: the very object that step's task wrote.
+ * flight has finished, however long the loop runs. A step the cache holds
+ * runs nothing, and is listed with the list's next write, so a walk over
+ * steps an earlier execution left writes a list for every 128 of them, not
+ * one a step. Its `success` names the same list, and the pointer is then let
+ * go. Its output is the state its last step left: the very object that
+ * step's task wrote.
  *
  * A step the cache holds ran with its condition true, and a condition is a
  * function of what the step is found by, so a step found there is not checked
@@ -315,10 +318,14 @@ const CONDITION_PLACE = -1;
  * @remarks
  * A step is listed before it runs, and each execution of it — its condition's,
  * each of its tasks' — before that runs, so nothing of a loop runs that the
- * list does not name. The list is a chain of `$steps` objects of at most
- * `LOOP_STEPS_PER_OBJECT` steps each: the last is written again as it grows,
- * and the ones before it stand. What it holds follows from the loop's inputs
- * alone, so the same loop over the same inputs writes the same list.
+ * list does not name. A step the cache holds ran under an earlier execution,
+ * whose own list or age keeps it: it is listed with the list's next write —
+ * before the next execution starts, when its object fills, or as the loop
+ * ends — so a walk over cached steps writes once an object, not once a step.
+ *
+ * The list is a chain of `$steps` objects of at most `LOOP_STEPS_PER_OBJECT`
+ * steps each: the last is written again as it grows, and the ones before it
+ * stand. The steps it holds follow from the loop's inputs alone.
  */
 class StepList {
   /** The steps of the chain's last object, and the index of the first. */
@@ -350,17 +357,35 @@ class StepList {
     return this.head;
   }
 
-  /** Lists a step, before anything of it runs. */
-  begin(step: string): Promise<void> {
+  /** Lists a step that runs, before anything of it does. */
+  async begin(step: string): Promise<void> {
+    await this.add(step);
+    return this.write();
+  }
+
+  /** Lists a step the cache holds, which runs nothing: it is written with the
+   *  list's next write. */
+  async found(step: string): Promise<void> {
+    await this.add(step);
+    this.grown = true;
+  }
+
+  /** Writes what the list holds that no write has covered. */
+  flush(): Promise<void> {
+    return this.grown ? this.write() : this.writing;
+  }
+
+  /** Adds a step after the last, in a new object when the last is full. */
+  private async add(step: string): Promise<void> {
     if (this.steps.length === LOOP_STEPS_PER_OBJECT) {
-      // The last object is full, and stands as it is: a new one names it
+      // The last object is full: written, it stands, and a new one names it
+      await this.flush();
       this.previous = this.head;
       this.from += this.steps.length;
       this.steps = [];
     }
     this.steps.push(step);
     this.started.clear();
-    return this.write();
   }
 
   /** Lists an execution of the step in flight, before it runs. */
@@ -370,7 +395,7 @@ class StepList {
   }
 
   /** Takes the last step listed off the list: the one its condition ended the
-   *  loop before. */
+   *  loop before. The list takes no step after it. */
   async retract(): Promise<void> {
     this.steps.pop();
     this.started.clear();
@@ -399,18 +424,24 @@ class StepList {
     const written = this.writing.then(async () => {
       if (!this.grown) return;
       this.grown = false;
-      const head = await this.storage.objects.write(this.repo, encodeLoopSteps({
-        kind: LOOP_STEPS_KIND,
-        task: this.taskHash,
-        inputs: this.inputs,
-        from: BigInt(this.from),
-        steps: [...this.steps],
-        started: [...this.started].sort(([a], [b]) => a - b).map(([, start]) => start),
-        previous: this.previous === null ? none : some(this.previous),
-      }));
-      await this.storage.refs.executionPlanWrite(this.repo, this.taskHash, this.inputs, head);
-      this.head = head;
-      this.rooted = true;
+      try {
+        const head = await this.storage.objects.write(this.repo, encodeLoopSteps({
+          kind: LOOP_STEPS_KIND,
+          task: this.taskHash,
+          inputs: this.inputs,
+          from: BigInt(this.from),
+          steps: [...this.steps],
+          started: [...this.started].sort(([a], [b]) => a - b).map(([, start]) => start),
+          previous: this.previous === null ? none : some(this.previous),
+        }));
+        await this.storage.refs.executionPlanWrite(this.repo, this.taskHash, this.inputs, head);
+        this.head = head;
+        this.rooted = true;
+      } catch (err) {
+        // What it held is still to write
+        this.grown = true;
+        throw err;
+      }
     });
     // A write that failed fails what waited on it, and the next is tried
     this.writing = written.catch(() => {});
@@ -587,8 +618,6 @@ async function walkSteps(walk: Walk, plan: StepsPlan, each: (step: WalkedStep) =
     const label = `${k + 1}/${shown}`;
     const stepInputs = [STEP_UNIT, from, ...(item === null ? [] : [item]), ...(index === null ? [] : [index]), ...outside.map((at) => inputHashes[at]!)];
     const stepHash = inputsHash(stepInputs);
-    // Listed before anything of it runs
-    await walk.list?.begin(stepHash);
     const started = Date.now();
 
     let left: { readonly state: string; readonly part: string | null; readonly execution: string } | null = null;
@@ -604,6 +633,10 @@ async function walkSteps(walk: Walk, plan: StepsPlan, each: (step: WalkedStep) =
       }
     }
     const cached = left !== null;
+    // A step that runs is listed before anything of it does; one the cache
+    // holds, with the list's next write
+    if (cached) await walk.list?.found(stepHash);
+    else await walk.list?.begin(stepHash);
 
     // A step the cache does not hold runs when its condition holds
     const executions: LoopStepExecution[] = [];
@@ -834,6 +867,7 @@ export async function executeLoopTask(
     await idle();
     // Its success names the list of the steps it ran, by which gc keeps them
     // from then on, and its plan pointer is let go
+    await list.flush();
     const result = await attempt.recordSuccess(end.state, end.peakBytes, undefined, list.named ?? undefined);
     await list.release();
     return result;

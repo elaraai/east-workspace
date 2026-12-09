@@ -56,6 +56,11 @@ export {
   createSlowDiamondPackageZip,
 } from './fixtures.js';
 
+// The loops the loop suites run, for a harness that runs them elsewhere
+export {
+  ShiftType, ShiftsType, LineType, LinesType, MadeType, madeOf, planLoop, halvingLoop, type PlanLoopParts, type HalvingLoopParts,
+} from './loop-fixtures.js';
+
 // CLI utilities
 export {
   runE3Command,
@@ -85,6 +90,7 @@ export { functionTests } from './suites/functions.js';
 export { callTests } from './suites/calls.js';
 export { functionDraftTests } from './suites/function-drafts.js';
 export { indexInputTests } from './suites/index-inputs.js';
+export { loopTests } from './suites/loops.js';
 export { recordTests } from './suites/records.js';
 export { recordLoadTests } from './suites/record-loads.js';
 export { keyedRecordTests } from './suites/records-keyed.js';
@@ -117,6 +123,7 @@ import { functionTests } from './suites/functions.js';
 import { callTests } from './suites/calls.js';
 import { functionDraftTests } from './suites/function-drafts.js';
 import { indexInputTests } from './suites/index-inputs.js';
+import { loopTests } from './suites/loops.js';
 import { recordTests } from './suites/records.js';
 import { recordLoadTests } from './suites/record-loads.js';
 import { keyedRecordTests } from './suites/records-keyed.js';
@@ -152,6 +159,7 @@ export const apiTestSuites: Readonly<Record<string, (setup: TestSetup<TestContex
   calls: callTests,
   functionDrafts: functionDraftTests,
   indexInputs: indexInputTests,
+  loops: loopTests,
   records: recordTests,
   recordLoads: recordLoadTests,
   keyedRecords: keyedRecordTests,

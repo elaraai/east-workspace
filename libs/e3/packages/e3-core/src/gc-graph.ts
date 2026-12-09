@@ -510,8 +510,9 @@ const TAGGED_KINDS: ReadonlyMap<string, TaggedKind> = new Map<string, TaggedKind
     })],
   [LOOP_STEPS_KIND, taggedKind(LoopStepsType, (steps) => {
       // The loop's task, whose step tasks' programs its steps ran, and the
-      // steps before these: a success names only the last. Each step listed is
-      // an execution, by its inputs hash, which names no object.
+      // steps before these: a success names only the last. Each step listed,
+      // and each execution the last has started, is an execution, by its
+      // inputs hash and a task the loop's task names, which names no object.
       const children: { hash: string; kind: GcChildKind }[] = [{ hash: steps.task, kind: 'node' }];
       if (steps.previous.type === 'some') children.push({ hash: steps.previous.value, kind: 'node' });
       return children;

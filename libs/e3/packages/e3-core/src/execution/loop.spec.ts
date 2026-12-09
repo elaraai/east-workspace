@@ -448,6 +448,32 @@ describe('loop execution', () => {
       { width: 1, owner: null, executionAlive: alive });
     let total = 0n;
     await assertOutput(collected, Integers, Array.from({ length: steps }, (_, at) => (total += BigInt(at + 1))));
+
+    // One more item: the 300 steps are found in the cache, and are on the
+    // list — every object of it written — before the new step's tasks start
+    const longer = [inputHashes[0]!, await stored(Integers, Array.from({ length: steps + 1 }, (_, at) => BigInt(at + 1)))];
+    const own = inputsHash(longer);
+    const listed: number[] = [];
+    ran = 0;
+    const watching: StepTaskExecutor = async (stepTask, given, at) => {
+      let count = 0;
+      for (let next = await storage.refs.executionPlanRead(repo, loop, own); next !== null;) {
+        const list = decodeLoopSteps(await storage.objects.read(repo, next));
+        count += list.steps.length;
+        next = list.previous.type === 'some' ? list.previous.value : null;
+      }
+      listed.push(count);
+      return answer(stepTask, given, at);
+    };
+    const found = { cached: 0, ran: 0 };
+    const again = await executeLoopTask(storage, repo, loop, loopTask, longer, identity(longer), {
+      onPartitionProgress: (progress) => {
+        if (progress.phase === 'step' && progress.state === 'completed') found[progress.cached ? 'cached' : 'ran']++;
+      },
+    }, watching, { owner: null, executionAlive: alive });
+    await assertOutput(again, IntegerType, BigInt((steps + 1) * (steps + 2) / 2));
+    assert.deepEqual([ran, listed], [2, [steps + 1, steps + 1]], 'the new step alone ran, with every step before it listed');
+    assert.deepEqual(found, { cached: steps, ran: 1 });
   });
 
   it('runs every step and every task of it again when forced', async () => {
