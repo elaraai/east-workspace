@@ -4,9 +4,14 @@
  * Matrices store homogeneous numeric data in row-major order.
  * data.matrix.data points to a contiguous buffer of (rows * cols) elements.
  */
+#include "east/arena.h"
 #include "east/builtins.h"
+#include "east/checked.h"
 #include "east/compiler.h"
 #include "east/values.h"
+#include "int_wrap.h"
+#include "shape.h"
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,6 +66,26 @@ static void mat_set_elem(EastValue *mat, size_t r, size_t c, EastValue *val)
         ((bool *)mat->data.matrix.data)[idx] = val->data.boolean;
 }
 
+/* The dimensions of MatrixZeros, MatrixOnes and MatrixFill, from Integers. A
+ * negative one fails as TypeScript's typed array does for the length it then
+ * asks for (Number(rows) * Number(cols)). */
+static bool matrix_dims(EastValue **args, size_t *rows, size_t *cols)
+{
+    int64_t r = args[0]->data.integer;
+    int64_t c = args[1]->data.integer;
+    if (r < 0 || c < 0) {
+        east_shape_invalid_length((double)r * (double)c);
+        return false;
+    }
+    if ((uint64_t)r > SIZE_MAX || (uint64_t)c > SIZE_MAX) {
+        east_shape_too_large("Matrix");
+        return false;
+    }
+    *rows = (size_t)r;
+    *cols = (size_t)c;
+    return true;
+}
+
 /* --- implementations --- */
 
 static EastValue *matrix_rows_impl(EastValue **args, size_t n)
@@ -108,7 +133,8 @@ static EastValue *matrix_set_impl(EastValue **args, size_t n)
         return NULL;
     }
     EastType *et = mat->data.matrix.elem_type;
-    EastValue *result = east_matrix_new(et, rows, cols);
+    EastValue *result = east_matrix_new_uninit(et, rows, cols);
+    if (!result) return east_shape_too_large("Matrix");
     memcpy(result->data.matrix.data, mat->data.matrix.data, rows * cols * elem_size(et));
     mat_set_elem(result, (size_t)row, (size_t)col, args[3]);
     return result;
@@ -127,10 +153,12 @@ static EastValue *matrix_get_row_impl(EastValue **args, size_t n)
         return NULL;
     }
     size_t cols = mat->data.matrix.cols;
-    EastValue *vec = east_vector_new(mat->data.matrix.elem_type, cols);
+    EastValue *vec = east_vector_new_uninit(mat->data.matrix.elem_type, cols);
+    if (!vec) return east_shape_too_large("Vector");
     size_t es = elem_size(mat->data.matrix.elem_type);
-    memcpy(vec->data.vector.data, (char *)mat->data.matrix.data + (size_t)row * cols * es,
-           cols * es);
+    if (cols > 0)
+        memcpy(vec->data.vector.data, (char *)mat->data.matrix.data + (size_t)row * cols * es,
+               cols * es);
     return vec;
 }
 
@@ -149,6 +177,7 @@ static EastValue *matrix_get_col_impl(EastValue **args, size_t n)
     size_t rows = mat->data.matrix.rows;
     size_t cols = mat->data.matrix.cols;
     EastValue *vec = east_vector_new(mat->data.matrix.elem_type, rows);
+    if (!vec) return east_shape_too_large("Vector");
     EastType *et = mat->data.matrix.elem_type;
     for (size_t r = 0; r < rows; r++) {
         size_t src_idx = r * cols + (size_t)col;
@@ -167,9 +196,10 @@ static EastValue *matrix_to_vector_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *mat = args[0];
     size_t total = mat->data.matrix.rows * mat->data.matrix.cols;
-    EastValue *vec = east_vector_new(mat->data.matrix.elem_type, total);
+    EastValue *vec = east_vector_new_uninit(mat->data.matrix.elem_type, total);
+    if (!vec) return east_shape_too_large("Vector");
     size_t es = elem_size(mat->data.matrix.elem_type);
-    memcpy(vec->data.vector.data, mat->data.matrix.data, total * es);
+    if (total > 0) memcpy(vec->data.vector.data, mat->data.matrix.data, total * es);
     return vec;
 }
 
@@ -183,7 +213,20 @@ static EastValue *matrix_from_array_with_type(EastValue **args, EastType *et)
     if (rows == 0) return east_matrix_new(et, 0, 0);
     EastValue *first_row = east_array_get(arr, 0);
     size_t cols = east_array_len(first_row);
+    /* Every row as wide as the first, as TypeScript requires before it
+     * copies: nothing is read past a shorter one. */
+    for (size_t r = 1; r < rows; r++) {
+        size_t width = east_array_len(east_array_get(arr, r));
+        if (width != cols) {
+            char msg[160];
+            snprintf(msg, sizeof msg, "Jagged array: row 0 has %zu columns but row %zu has %zu",
+                     cols, r, width);
+            east_builtin_error(msg);
+            return NULL;
+        }
+    }
     EastValue *mat = east_matrix_new(et, rows, cols);
+    if (!mat) return east_shape_too_large("Matrix");
     for (size_t r = 0; r < rows; r++) {
         EastValue *row = east_array_get(arr, r);
         for (size_t c = 0; c < cols; c++) {
@@ -216,18 +259,28 @@ static EastValue *matrix_to_array_impl(EastValue **args, size_t n)
     size_t cols = mat->data.matrix.cols;
     EastType *et = mat->data.matrix.elem_type;
     EastType *arr_et = east_array_type(et);
-    EastValue *result = east_array_new(arr_et);
+    if (!arr_et) return east_shape_too_large("Array");
+    /* Sized up front: one allocation per array, and a row count no memory
+     * can hold fails here rather than after a walk through it. */
+    EastValue *result = east_array_new_with_capacity(arr_et, rows);
+    east_type_release(arr_et);
+    if (!result) return east_shape_too_large("Array");
     for (size_t r = 0; r < rows; r++) {
-        EastValue *row = east_array_new(et);
-        for (size_t c = 0; c < cols; c++) {
+        EastValue *row = east_array_new_with_capacity(et, cols);
+        bool ok = row != NULL;
+        for (size_t c = 0; ok && c < cols; c++) {
             EastValue *elem = mat_get_elem(mat, r, c);
+            ok = elem != NULL;
             east_array_push(row, elem);
             east_value_release(elem);
         }
         east_array_push(result, row);
         east_value_release(row);
+        if (!ok) {
+            east_value_release(result);
+            return east_shape_too_large("Array");
+        }
     }
-    east_type_release(arr_et);
     return result;
 }
 
@@ -237,9 +290,13 @@ static EastValue *matrix_transpose_impl(EastValue **args, size_t n)
     EastValue *mat = args[0];
     size_t rows = mat->data.matrix.rows;
     size_t cols = mat->data.matrix.cols;
-    EastValue *result = east_matrix_new(mat->data.matrix.elem_type, cols, rows);
+    EastValue *result = east_matrix_new_uninit(mat->data.matrix.elem_type, cols, rows);
+    if (!result) return east_shape_too_large("Matrix");
     EastType *et = mat->data.matrix.elem_type;
     size_t es = elem_size(et);
+    /* No element, nothing to walk, however many rows a zero-column matrix
+     * declares. */
+    if (cols == 0) rows = 0;
     for (size_t r = 0; r < rows; r++) {
         for (size_t c = 0; c < cols; c++) {
             size_t src = r * cols + c;
@@ -256,10 +313,10 @@ static EastValue *matrix_transpose_impl(EastValue **args, size_t n)
  * produced a mislabelled Float buffer, exactly like the Vector twins. */
 static EastValue *matrix_zeros_with_type(EastValue **args, EastType *et)
 {
-    size_t rows = (size_t)args[0]->data.integer;
-    size_t cols = (size_t)args[1]->data.integer;
-    EastValue *mat = east_matrix_new(et, rows, cols);
-    memset(mat->data.matrix.data, 0, rows * cols * elem_size(et));
+    size_t rows, cols;
+    if (!matrix_dims(args, &rows, &cols)) return NULL;
+    EastValue *mat = east_matrix_new(et, rows, cols); /* zero-filled */
+    if (!mat) return east_shape_too_large("Matrix");
     return mat;
 }
 static EastValue *matrix_zeros_float(EastValue **args, size_t n)
@@ -280,10 +337,11 @@ static EastValue *matrix_zeros_bool(EastValue **args, size_t n)
 
 static EastValue *matrix_ones_with_type(EastValue **args, EastType *et)
 {
-    size_t rows = (size_t)args[0]->data.integer;
-    size_t cols = (size_t)args[1]->data.integer;
-    size_t count = rows * cols;
-    EastValue *mat = east_matrix_new(et, rows, cols);
+    size_t rows, cols;
+    if (!matrix_dims(args, &rows, &cols)) return NULL;
+    EastValue *mat = east_matrix_new_uninit(et, rows, cols);
+    if (!mat) return east_shape_too_large("Matrix");
+    size_t count = rows * cols; /* fits: the matrix was made */
     if (et->kind == EAST_TYPE_FLOAT) {
         double *data = (double *)mat->data.matrix.data;
         for (size_t i = 0; i < count; i++)
@@ -317,13 +375,15 @@ static EastValue *matrix_ones_bool(EastValue **args, size_t n)
 
 static EastValue *matrix_fill_with_type(EastValue **args, EastType *et)
 {
-    size_t rows = (size_t)args[0]->data.integer;
-    size_t cols = (size_t)args[1]->data.integer;
+    size_t rows, cols;
+    if (!matrix_dims(args, &rows, &cols)) return NULL;
     EastValue *val = args[2];
-    EastValue *mat = east_matrix_new(et, rows, cols);
-    for (size_t r = 0; r < rows; r++)
-        for (size_t c = 0; c < cols; c++)
-            mat_set_elem(mat, r, c, val);
+    EastValue *mat = east_matrix_new_uninit(et, rows, cols);
+    if (!mat) return east_shape_too_large("Matrix");
+    /* Element by element, so a zero-column matrix walks no row. */
+    size_t count = rows * cols; /* fits: the matrix was made */
+    for (size_t i = 0; i < count; i++)
+        mat_set_elem(mat, 0, i, val);
     return mat;
 }
 static EastValue *matrix_fill_float(EastValue **args, size_t n)
@@ -350,6 +410,8 @@ static EastValue *matrix_map_elements_impl(EastValue **args, size_t n)
     size_t rows = mat->data.matrix.rows;
     size_t cols = mat->data.matrix.cols;
     EastValue *result = east_matrix_new(mat->data.matrix.elem_type, rows, cols);
+    if (!result) return east_shape_too_large("Matrix");
+    if (cols == 0) rows = 0; /* no element: no row to walk */
     for (size_t r = 0; r < rows; r++) {
         for (size_t c = 0; c < cols; c++) {
             EastValue *elem = mat_get_elem(mat, r, c);
@@ -385,37 +447,63 @@ static EastValue *matrix_map_rows_impl(EastValue **args, size_t n)
     size_t es = elem_size(et);
 
     /* Collect result row vectors */
-    EastValue **row_vecs = malloc(rows * sizeof(EastValue *));
+    EastValue **row_vecs = east_alloc_array(rows, sizeof(EastValue *));
+    if (!row_vecs) return east_shape_too_large("Matrix");
     size_t result_cols = 0;
-    for (size_t r = 0; r < rows; r++) {
-        EastValue *row_vec = east_vector_new(et, cols);
-        memcpy(row_vec->data.vector.data, (char *)mat->data.matrix.data + r * cols * es, cols * es);
+    size_t done = 0;
+    EastValue *result = NULL;
+    for (; done < rows; done++) {
+        size_t r = done;
+        EastValue *row_vec = east_vector_new_uninit(et, cols);
+        if (!row_vec) {
+            east_shape_too_large("Vector");
+            goto out;
+        }
+        if (cols > 0)
+            memcpy(row_vec->data.vector.data, (char *)mat->data.matrix.data + r * cols * es,
+                   cols * es);
         EastValue *ri = east_integer((int64_t)r);
         EastValue *call_args[] = {row_vec, ri};
         EastValue *result_vec = call_fn(fn, call_args, 2);
-        if (!result_vec) {
-            for (size_t j = 0; j < r; j++)
-                east_value_release(row_vecs[j]);
-            free(row_vecs);
-            east_value_release(row_vec);
-            east_value_release(ri);
-            return NULL;
-        }
-        row_vecs[r] = result_vec;
-        if (r == 0) result_cols = result_vec->data.vector.len;
         east_value_release(row_vec);
         east_value_release(ri);
+        if (!result_vec) goto out;
+        row_vecs[r] = result_vec;
+        if (r == 0) result_cols = result_vec->data.vector.len;
     }
 
-    EastType *ret = (rows > 0 && row_vecs[0]) ? row_vecs[0]->data.vector.elem_type : et;
-    EastValue *result = east_matrix_new(ret, rows, result_cols);
-    size_t res = elem_size(ret);
-    for (size_t r = 0; r < rows; r++) {
-        memcpy((char *)result->data.matrix.data + r * result_cols * res,
-               row_vecs[r]->data.vector.data, result_cols * res);
-        east_value_release(row_vecs[r]);
+    EastType *ret = rows > 0 ? row_vecs[0]->data.vector.elem_type : et;
+    /* Zeroed: as TypeScript's typed array, a row shorter than the first
+     * leaves the rest of its place zero. */
+    result = east_matrix_new(ret, rows, result_cols);
+    if (!result) {
+        east_shape_too_large("Matrix");
+        goto out;
     }
-    free(row_vecs);
+    size_t res = elem_size(ret);
+    size_t total = rows * result_cols; /* fits: the matrix was made */
+    for (size_t r = 0; r < rows; r++) {
+        /* TypeScript writes each row with TypedArray.set at r * width: a
+         * row is copied at its own length, never past it, and one that would
+         * run past the end of the matrix fails as set does. A longer row
+         * that fits runs into the next row's place, which the next row then
+         * writes over, as it does there. */
+        size_t len = row_vecs[r]->data.vector.len;
+        size_t at = r * result_cols;
+        if (len > total - at) {
+            east_builtin_error("offset is out of bounds");
+            east_value_release(result);
+            result = NULL;
+            goto out;
+        }
+        if (len > 0)
+            memcpy((char *)result->data.matrix.data + at * res, row_vecs[r]->data.vector.data,
+                   len * res);
+    }
+out:
+    for (size_t j = 0; j < done; j++)
+        east_value_release(row_vecs[j]);
+    east_free(row_vecs);
     return result;
 }
 
@@ -428,14 +516,23 @@ static EastValue *matrix_to_rows_impl(EastValue **args, size_t n)
     EastType *et = mat->data.matrix.elem_type;
     size_t es = elem_size(et);
     EastType *vec_t = east_vector_type(et);
-    EastValue *result = east_array_new(vec_t);
+    if (!vec_t) return east_shape_too_large("Array");
+    /* Sized up front, as MatrixToArray's is. */
+    EastValue *result = east_array_new_with_capacity(vec_t, rows);
+    east_type_release(vec_t);
+    if (!result) return east_shape_too_large("Array");
     for (size_t r = 0; r < rows; r++) {
-        EastValue *row_vec = east_vector_new(et, cols);
-        memcpy(row_vec->data.vector.data, (char *)mat->data.matrix.data + r * cols * es, cols * es);
+        EastValue *row_vec = east_vector_new_uninit(et, cols);
+        if (!row_vec) {
+            east_value_release(result);
+            return east_shape_too_large("Vector");
+        }
+        if (cols > 0)
+            memcpy(row_vec->data.vector.data, (char *)mat->data.matrix.data + r * cols * es,
+                   cols * es);
         east_array_push(result, row_vec);
         east_value_release(row_vec);
     }
-    east_type_release(vec_t);
     return result;
 }
 
@@ -446,11 +543,26 @@ static EastValue *matrix_from_rows_with_type(EastValue **args, EastType *et)
     if (rows == 0) return east_matrix_new(et, 0, 0);
     EastValue *first = east_array_get(arr, 0);
     size_t cols = first->data.vector.len;
+    /* Every row as wide as the first, as TypeScript requires before it
+     * copies: nothing is read past a shorter one. */
+    for (size_t r = 1; r < rows; r++) {
+        size_t width = east_array_get(arr, r)->data.vector.len;
+        if (width != cols) {
+            char msg[160];
+            snprintf(msg, sizeof msg, "Jagged rows: row 0 has %zu columns but row %zu has %zu",
+                     cols, r, width);
+            east_builtin_error(msg);
+            return NULL;
+        }
+    }
     size_t es = elem_size(et);
-    EastValue *mat = east_matrix_new(et, rows, cols);
-    for (size_t r = 0; r < rows; r++) {
-        EastValue *rv = east_array_get(arr, r);
-        memcpy((char *)mat->data.matrix.data + r * cols * es, rv->data.vector.data, cols * es);
+    EastValue *mat = east_matrix_new_uninit(et, rows, cols);
+    if (!mat) return east_shape_too_large("Matrix");
+    if (cols > 0) {
+        for (size_t r = 0; r < rows; r++) {
+            EastValue *rv = east_array_get(arr, r);
+            memcpy((char *)mat->data.matrix.data + r * cols * es, rv->data.vector.data, cols * es);
+        }
     }
     return mat;
 }
@@ -505,6 +617,7 @@ static EastValue *matrix_scale_impl(EastValue **args, size_t n)
     if (!matrix_require_numeric("MatrixScale", et)) return NULL;
     size_t count = m->data.matrix.rows * m->data.matrix.cols;
     EastValue *result = east_matrix_new_uninit(et, m->data.matrix.rows, m->data.matrix.cols);
+    if (!result) return east_shape_too_large("Matrix");
     if (et->kind == EAST_TYPE_FLOAT) {
         const double *in = (const double *)m->data.matrix.data;
         double *out = (double *)result->data.matrix.data;
@@ -516,7 +629,7 @@ static EastValue *matrix_scale_impl(EastValue **args, size_t n)
         int64_t *out = (int64_t *)result->data.matrix.data;
         int64_t alpha = args[1]->data.integer;
         for (size_t i = 0; i < count; i++)
-            out[i] = in[i] * alpha;
+            out[i] = east_i64_mul(in[i], alpha);
     }
     return result;
 }
@@ -531,6 +644,7 @@ static EastValue *matrix_add_scaled_impl(EastValue **args, size_t n)
     if (!matrix_require_same_dims(a, b)) return NULL;
     size_t count = a->data.matrix.rows * a->data.matrix.cols;
     EastValue *result = east_matrix_new_uninit(et, a->data.matrix.rows, a->data.matrix.cols);
+    if (!result) return east_shape_too_large("Matrix");
     if (et->kind == EAST_TYPE_FLOAT) {
         const double *ad = (const double *)a->data.matrix.data;
         const double *bd = (const double *)b->data.matrix.data;
@@ -544,7 +658,7 @@ static EastValue *matrix_add_scaled_impl(EastValue **args, size_t n)
         int64_t *out = (int64_t *)result->data.matrix.data;
         int64_t alpha = args[2]->data.integer;
         for (size_t i = 0; i < count; i++)
-            out[i] = ad[i] + alpha * bd[i];
+            out[i] = east_i64_add(ad[i], east_i64_mul(alpha, bd[i]));
     }
     return result;
 }
@@ -559,6 +673,7 @@ static EastValue *matrix_mul_elementwise_impl(EastValue **args, size_t n)
     if (!matrix_require_same_dims(a, b)) return NULL;
     size_t count = a->data.matrix.rows * a->data.matrix.cols;
     EastValue *result = east_matrix_new_uninit(et, a->data.matrix.rows, a->data.matrix.cols);
+    if (!result) return east_shape_too_large("Matrix");
     if (et->kind == EAST_TYPE_FLOAT) {
         const double *ad = (const double *)a->data.matrix.data;
         const double *bd = (const double *)b->data.matrix.data;
@@ -570,7 +685,7 @@ static EastValue *matrix_mul_elementwise_impl(EastValue **args, size_t n)
         const int64_t *bd = (const int64_t *)b->data.matrix.data;
         int64_t *out = (int64_t *)result->data.matrix.data;
         for (size_t i = 0; i < count; i++)
-            out[i] = ad[i] * bd[i];
+            out[i] = east_i64_mul(ad[i], bd[i]);
     }
     return result;
 }
@@ -584,6 +699,7 @@ static EastValue *matrix_row_sums_impl(EastValue **args, size_t n)
     size_t rows = m->data.matrix.rows;
     size_t cols = m->data.matrix.cols;
     EastValue *result = east_vector_new_uninit(et, rows);
+    if (!result) return east_shape_too_large("Vector");
     if (et->kind == EAST_TYPE_FLOAT) {
         const double *in = (const double *)m->data.matrix.data;
         double *out = (double *)result->data.vector.data;
@@ -599,7 +715,7 @@ static EastValue *matrix_row_sums_impl(EastValue **args, size_t n)
         for (size_t r = 0; r < rows; r++) {
             int64_t acc = 0;
             for (size_t c = 0; c < cols; c++)
-                acc += in[r * cols + c];
+                acc = east_i64_add(acc, in[r * cols + c]);
             out[r] = acc;
         }
     }
@@ -615,6 +731,7 @@ static EastValue *matrix_col_sums_impl(EastValue **args, size_t n)
     size_t rows = m->data.matrix.rows;
     size_t cols = m->data.matrix.cols;
     EastValue *result = east_vector_new_uninit(et, cols);
+    if (!result) return east_shape_too_large("Vector");
     if (et->kind == EAST_TYPE_FLOAT) {
         const double *in = (const double *)m->data.matrix.data;
         double *out = (double *)result->data.vector.data;
@@ -630,7 +747,7 @@ static EastValue *matrix_col_sums_impl(EastValue **args, size_t n)
         for (size_t c = 0; c < cols; c++) {
             int64_t acc = 0;
             for (size_t r = 0; r < rows; r++)
-                acc += in[r * cols + c];
+                acc = east_i64_add(acc, in[r * cols + c]);
             out[c] = acc;
         }
     }
@@ -654,6 +771,7 @@ static EastValue *matrix_vec_mul_impl(EastValue **args, size_t n)
         return NULL;
     }
     EastValue *result = east_vector_new_uninit(et, rows);
+    if (!result) return east_shape_too_large("Vector");
     if (et->kind == EAST_TYPE_FLOAT) {
         const double *in = (const double *)m->data.matrix.data;
         const double *vd = (const double *)v->data.vector.data;
@@ -671,7 +789,7 @@ static EastValue *matrix_vec_mul_impl(EastValue **args, size_t n)
         for (size_t r = 0; r < rows; r++) {
             int64_t acc = 0;
             for (size_t c = 0; c < cols; c++)
-                acc += in[r * cols + c] * vd[c];
+                acc = east_i64_add(acc, east_i64_mul(in[r * cols + c], vd[c]));
             out[r] = acc;
         }
     }
