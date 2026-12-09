@@ -43,23 +43,46 @@ to the sanitizers in this build.
 
 ## Run
 
-Each target takes the seed corpus in `corpus/<target>/`. Pass a scratch
-directory first, so what the fuzzer finds is written there and the committed
-corpus stays as it is:
+Set `UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`, so an undefined
+behaviour report stops the run as an ASan report does (UBSan otherwise prints
+and goes on).
+
+Replay — every file of a target's corpus run once, nothing explored:
+
+```bash
+./build-fuzz/fuzz/fuzz_json -runs=0 -timeout=25 -rss_limit_mb=2048 fuzz/corpus/json
+```
+
+Explore — mutate the corpus for a while. Pass a scratch directory first, so
+what the fuzzer finds is written there and the committed corpus stays as it
+is:
 
 ```bash
 mkdir -p /tmp/fuzz-json
-./build-fuzz/fuzz/fuzz_json -max_total_time=60 -timeout=25 -rss_limit_mb=2048 \
+./build-fuzz/fuzz/fuzz_json -max_total_time=300 -timeout=25 -rss_limit_mb=2048 \
   /tmp/fuzz-json fuzz/corpus/json
 ```
 
-A sanitizer report or a crash stops the run with a non-zero exit and writes the
-input that caused it (`crash-*`, `leak-*`, `timeout-*`, `oom-*`) to the working
-directory, or to `-artifact_prefix=`. Run one input again by naming it:
-`./build-fuzz/fuzz/fuzz_json crash-...`.
+A sanitizer report, a crash, a leak or a hang stops either with a non-zero
+exit; exploring writes the input that caused it (`crash-*`, `leak-*`,
+`timeout-*`, `oom-*`) to the working directory, or to `-artifact_prefix=`. Run
+one input again by naming it: `./build-fuzz/fuzz/fuzz_json crash-...`.
 
-The CI job (`Fuzz east-c` in `.github/workflows/test-east-c.yml`) runs every
-target for 60 seconds on its corpus and fails on any report.
+## In CI
+
+`.github/workflows/test-east-c.yml` runs the targets in two jobs:
+
+- **Fuzz east-c (replay the corpus)**, on every push and pull request:
+  builds the targets and replays each one's corpus (`-runs=0` over
+  `corpus/<target>/`), so its answer depends on the change alone. Any report
+  fails the job, which names each input that fails, run on its own.
+- **Fuzz east-c (explore)**, nightly on main and when the workflow is run by
+  hand (`workflow_dispatch`), never on a push or a pull request: each target
+  explores for 300 seconds (`-max_total_time`), any report fails the job, and
+  what it found — the inputs that failed and the inputs that reached new code
+  — is uploaded as the `fuzz-east-c-explored` artifact. An input worth
+  keeping goes into `corpus/<target>/` under a name saying what it holds, and
+  from then on every pull request replays it.
 
 ## Seed corpus
 
