@@ -2,15 +2,16 @@
 # Copyright (c) 2025 Elara AI Pty Ltd
 # Licensed under the Business Source License 1.1. See LICENSE.md for details.
 #
-"""Fetch takes http and https URLs alone, as the TypeScript runtime does.
+"""Fetch takes the URLs the TypeScript runtime's fetch takes: http, https and data.
 
-urllib, which the fetch functions request with, reads ``file:``, ``ftp:`` and
-``data:`` URLs too, and follows a redirect to ``ftp:``. Each of the four
-functions refuses a URL of another scheme before any request is made, with a
+urllib, which the fetch functions request with, reads ``file:`` and ``ftp:``
+URLs too, and follows a redirect to ``ftp:``. Each of the four functions
+refuses a URL of another scheme before any request is made, with a
 ``URLError`` worded as the TypeScript runtime words a failed fetch
-(``Failed to fetch <url>: ...``), and follows a redirect only to http or https.
-An ``ftp:`` URL here names a listener on 127.0.0.1 that counts the
-connections it is offered: none is.
+(``Failed to fetch <url>: ...``), and follows a redirect only to http or
+https. A ``data:`` URL is answered as Node's fetch answers it (the values
+below are what it gives). An ``ftp:`` URL here names a listener on 127.0.0.1
+that counts the connections it is offered: none is.
 """
 
 import socket
@@ -107,16 +108,15 @@ def get_config(url: str):
 
 
 def refused(action: str, url: str, scheme: str) -> str:
-    return f"{action} {url}: only http and https URLs are fetched, not {scheme}"
+    return f"{action} {url}: only http, https and data URLs are fetched, not {scheme}"
 
 
-@pytest.mark.parametrize("scheme", ["file", "data", "ftp"])
-async def test_every_fetch_refuses_a_url_that_is_not_http_or_https(tmp_path, ftp, scheme):
+@pytest.mark.parametrize("scheme", ["file", "ftp"])
+async def test_every_fetch_refuses_a_url_that_is_not_http_https_or_data(tmp_path, ftp, scheme):
     secret = tmp_path / "secret.txt"
     secret.write_text("not for fetching")
     url = {
         "file": secret.as_uri(),
-        "data": "data:text/plain,not%20for%20fetching",
         "ftp": f"ftp://127.0.0.1:{ftp.port}/secret.txt",
     }[scheme]
 
@@ -141,10 +141,24 @@ async def test_an_http_url_is_fetched(http):
     assert response["body"] == "ok"
 
 
-async def test_a_redirect_is_followed_only_to_http_or_https(http, ftp):
+async def test_a_data_url_is_fetched_as_nodes_fetch_answers_it():
+    assert await fetch_get("data:,a%20b") == "a b"
+    assert bytes(await fetch_get_bytes("data:text/plain;base64,aGk=")) == b"hi"
+    assert await fetch_post("data:,hi", "ignored") == "hi"
+
+    response = await fetch_request(get_config("data:text/html;charset=utf-8,%3Cb%3E"))
+    assert response["status"] == 200
+    assert response["statusText"] == "OK"
+    assert dict(response["headers"].items()) == {"content-type": "text/html;charset=utf-8"}
+    assert response["body"] == "<b>"
+    assert response["ok"] is True
+
+
+@pytest.mark.parametrize("scheme", ["ftp", "data"])
+async def test_a_redirect_is_followed_only_to_http_or_https(http, ftp, scheme):
     assert await fetch_get(f"{http}/redirect?{http}/ok") == "ok"
 
-    target = f"ftp://127.0.0.1:{ftp.port}/secret.txt"
+    target = {"ftp": f"ftp://127.0.0.1:{ftp.port}/secret.txt", "data": "data:,secret"}[scheme]
     for call in (
         lambda: fetch_get(f"{http}/redirect?{target}"),
         lambda: fetch_get_bytes(f"{http}/redirect?{target}"),
@@ -154,6 +168,6 @@ async def test_a_redirect_is_followed_only_to_http_or_https(http, ftp):
             await call()
         assert raised.value.reason == (
             f"Failed to fetch {http}/redirect?{target}: redirected to {target}, "
-            "and only http and https URLs are fetched, not ftp"
+            f"and only http and https URLs are fetched, not {scheme}"
         )
     assert ftp.connections == 0

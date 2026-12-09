@@ -121,17 +121,18 @@ decoded response body), ``ok`` (``Boolean`` - ``True`` when
 
 
 # ============================================================================
-# http and https only
+# What the TypeScript runtime's fetch fetches: http, https and data
 # ============================================================================
 
 
-def _http_request(action: str, url: str, **kwargs: Any) -> urllib.request.Request:
-    """The request for ``url``, refused unless its scheme is http or https.
+def _request(action: str, url: str, **kwargs: Any) -> urllib.request.Request:
+    """The request for ``url``, refused unless its scheme is http, https or data.
 
-    urllib would read a ``file:``, ``ftp:`` or ``data:`` URL as well; the
-    TypeScript runtime fetches http and https alone, and so does this one. The
-    refusal is a ``URLError``, as for any URL urllib cannot fetch, worded as
-    the TypeScript runtime words a failed fetch (``Failed to fetch <url>: ...``).
+    urllib would read a ``file:`` or ``ftp:`` URL as well; the TypeScript
+    runtime's fetch reads http, https and ``data:`` URLs alone, and so does
+    this one. The refusal is a ``URLError``, as for any URL urllib cannot
+    fetch, worded as the TypeScript runtime words a failed fetch
+    (``Failed to fetch <url>: ...``).
 
     Args:
         action: How the failure begins: ``Failed to fetch`` or ``Failed to
@@ -140,37 +141,53 @@ def _http_request(action: str, url: str, **kwargs: Any) -> urllib.request.Reques
         **kwargs: The rest of ``urllib.request.Request``'s arguments.
 
     Raises:
-        urllib.error.URLError: The URL's scheme is not http or https.
+        urllib.error.URLError: The URL's scheme is not http, https or data.
         ValueError: ``url`` has no scheme at all (urllib's own refusal).
     """
     request = urllib.request.Request(url, **kwargs)
-    if request.type not in ("http", "https"):
+    if request.type not in ("http", "https", "data"):
         raise urllib.error.URLError(
-            f"{action} {url}: only http and https URLs are fetched, not {request.type}"
+            f"{action} {url}: only http, https and data URLs are fetched, not {request.type}"
         )
     return request
 
 
-class _HttpRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Follows a redirect only to an http or https URL (urllib would follow one to ftp)."""
+def _answer(request: urllib.request.Request, response: Any) -> tuple[int, str, dict[str, str]]:
+    """A response's status, reason and headers, the headers' names in lower case.
 
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: IO[bytes],
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        scheme = urllib.parse.urlsplit(newurl).scheme.lower()
-        if scheme not in ("http", "https"):
-            fp.close()
-            raise urllib.error.URLError(
-                f"Failed to fetch {req.full_url}: redirected to {newurl}, "
-                f"and only http and https URLs are fetched, not {scheme}"
-            )
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    urllib answers a ``data:`` URL with no status, no reason and a
+    ``Content-length`` header as well; the TypeScript runtime's fetch answers
+    it with 200 ``OK`` and its media type alone, and so does this.
+    """
+    if request.type == "data":
+        return 200, "OK", {"content-type": response.headers["Content-type"]}
+    return response.status, response.msg, {k.lower(): v for k, v in dict(response.headers).items()}
+
+
+class _HttpRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to an http or https URL, as the TypeScript runtime's fetch does.
+
+    urllib would follow one to ftp, and answers one to another scheme with an
+    ``HTTPError``, which ``fetch_request`` would take for a response; any
+    redirect elsewhere than http or https is refused here, with a ``URLError``.
+    """
+
+    def http_error_302(
+        self, req: urllib.request.Request, fp: IO[bytes], code: int, msg: str, headers: Any
+    ) -> Any:
+        location = headers.get("location") or headers.get("uri")
+        if location is not None:
+            newurl = urllib.parse.urljoin(req.full_url, location)
+            scheme = urllib.parse.urlsplit(newurl).scheme.lower()
+            if scheme not in ("http", "https"):
+                fp.close()
+                raise urllib.error.URLError(
+                    f"Failed to fetch {req.full_url}: redirected to {newurl}, "
+                    f"and only http and https URLs are fetched, not {scheme}"
+                )
+        return super().http_error_302(req, fp, code, msg, headers)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
 # urllib's default handlers, its redirects held to http and https
@@ -188,18 +205,19 @@ async def fetch_get(url: str) -> str:
         ``String`` (``str``) - UTF-8 decoded response body.
 
     Raises:
-        Exception: If the URL is not http or https (before any request), the
-            request fails or the HTTP status is not 2xx.
+        Exception: If the URL is not http, https or data (before any
+            request), the request fails or the HTTP status is not 2xx.
     """
     import asyncio
 
     loop = asyncio.get_event_loop()
-    request = _http_request("Failed to fetch", url)
+    request = _request("Failed to fetch", url)
 
     def _fetch() -> str:
         response = _opener.open(request)
-        if response.status < 200 or response.status >= 300:
-            raise Exception(f"HTTP {response.status}: {response.msg}")
+        status, reason, _ = _answer(request, response)
+        if status < 200 or status >= 300:
+            raise Exception(f"HTTP {status}: {reason}")
         return response.read().decode("utf-8")
 
     return await loop.run_in_executor(None, _fetch)
@@ -216,18 +234,19 @@ async def fetch_get_bytes(url: str) -> EastBlob:
         ``Blob`` (``EastBlob``) - raw response body bytes.
 
     Raises:
-        Exception: If the URL is not http or https (before any request), the
-            request fails or the HTTP status is not 2xx.
+        Exception: If the URL is not http, https or data (before any
+            request), the request fails or the HTTP status is not 2xx.
     """
     import asyncio
 
     loop = asyncio.get_event_loop()
-    request = _http_request("Failed to fetch", url)
+    request = _request("Failed to fetch", url)
 
     def _fetch() -> EastBlob:
         response = _opener.open(request)
-        if response.status < 200 or response.status >= 300:
-            raise Exception(f"HTTP {response.status}: {response.msg}")
+        status, reason, _ = _answer(request, response)
+        if status < 200 or status >= 300:
+            raise Exception(f"HTTP {status}: {reason}")
         return EastBlob(response.read())
 
     return await loop.run_in_executor(None, _fetch)
@@ -247,13 +266,13 @@ async def fetch_post(url: str, body: str) -> str:
         ``String`` (``str``) - UTF-8 decoded response body.
 
     Raises:
-        Exception: If the URL is not http or https (before any request), the
-            request fails or the HTTP status is not 2xx.
+        Exception: If the URL is not http, https or data (before any
+            request), the request fails or the HTTP status is not 2xx.
     """
     import asyncio
 
     loop = asyncio.get_event_loop()
-    req = _http_request(
+    req = _request(
         "Failed to post to",
         url,
         data=body.encode("utf-8"),
@@ -263,8 +282,9 @@ async def fetch_post(url: str, body: str) -> str:
 
     def _fetch() -> str:
         response = _opener.open(req)
-        if response.status < 200 or response.status >= 300:
-            raise Exception(f"HTTP {response.status}: {response.msg}")
+        status, reason, _ = _answer(req, response)
+        if status < 200 or status >= 300:
+            raise Exception(f"HTTP {status}: {reason}")
         return response.read().decode("utf-8")
 
     return await loop.run_in_executor(None, _fetch)
@@ -294,8 +314,8 @@ async def fetch_request(config: EastStruct[FetchRequestConfig]) -> EastStruct[Fe
         with lowercase keys), ``body`` (``String``), ``ok`` (``Boolean``).
 
     Raises:
-        Exception: If the URL is not http or https (before any request), or
-            on network-level failure (DNS, connection, timeout).
+        Exception: If the URL is not http, https or data (before any
+            request), or on network-level failure (DNS, connection, timeout).
     """
     import asyncio
 
@@ -324,26 +344,22 @@ async def fetch_request(config: EastStruct[FetchRequestConfig]) -> EastStruct[Fe
             data = body_str.encode("utf-8")
 
     # Create request
-    req = _http_request("Failed to fetch", url, data=data, headers=headers, method=method)
+    req = _request("Failed to fetch", url, data=data, headers=headers, method=method)
 
     def _fetch() -> EastStruct[FetchResponse]:
         # Execute request
         try:
             response = _opener.open(req)
-            status = response.status
-            status_text = response.msg
+            status, status_text, response_headers = _answer(req, response)
             body = response.read().decode("utf-8")
-            response_headers = dict(response.headers)
         except urllib.error.HTTPError as e:
             status = e.code
             status_text = e.msg
             body = e.read().decode("utf-8") if e.fp else ""
-            response_headers = dict(e.headers)
+            response_headers = {k.lower(): v for k, v in dict(e.headers).items()}
 
         # Convert response headers to EastDict (lowercase keys for consistency)
-        east_headers: EastDict = EastDict(
-            StringType, StringType, {k.lower(): v for k, v in response_headers.items()}
-        )
+        east_headers: EastDict = EastDict(StringType, StringType, response_headers)
 
         # Create response struct (plain dict wrapped in EastStruct)
         return EastStruct(
