@@ -13,6 +13,7 @@
 #include "east/checked.h"
 #include "east/values.h"
 #include "east/serialization.h"
+#include "type_params.h"
 #include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1176,22 +1177,30 @@ static BuiltinImpl string_contains_factory(EastType **tp, size_t ntp)
 }
 static BuiltinImpl print_factory(EastType **tp, size_t ntp)
 {
-    if (ntp > 0 && tp[0]) s_print_east_type = tp[0];
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (!tp[0]) return NULL;
+    s_print_east_type = tp[0];
     return string_print_east_impl;
 }
 static BuiltinImpl parse_factory(EastType **tp, size_t ntp)
 {
-    if (ntp > 0 && tp[0]) s_parse_east_type = tp[0];
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (!tp[0]) return NULL;
+    s_parse_east_type = tp[0];
     return string_parse_east_impl;
 }
 static BuiltinImpl string_print_json_factory(EastType **tp, size_t ntp)
 {
-    if (ntp > 0 && tp[0]) s_print_json_type = tp[0];
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (!tp[0]) return NULL;
+    s_print_json_type = tp[0];
     return string_print_json_impl;
 }
 static BuiltinImpl string_parse_json_factory(EastType **tp, size_t ntp)
 {
-    if (ntp > 0 && tp[0]) s_parse_json_type = tp[0];
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (!tp[0]) return NULL;
+    s_parse_json_type = tp[0];
     return string_parse_json_impl;
 }
 static BuiltinImpl string_print_error_factory(EastType **tp, size_t ntp)

@@ -9,6 +9,7 @@
 #include "east/values.h"
 #include "key_range.h"
 #include "tree.h"
+#include "type_params.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1132,7 +1133,8 @@ static BuiltinImpl dict_has_factory(EastType **tp, size_t ntp)
 #define DICT_KEY_FACTORY(name, impl)                                                               \
     static BuiltinImpl name(EastType **tp, size_t ntp)                                             \
     {                                                                                              \
-        if (ntp > 0 && tp[0]) s_dict_key_type = tp[0];                                             \
+        EAST_TYPE_PARAMS(ntp, 2);                                                                  \
+        s_dict_key_type = tp[0];                                                                   \
         return impl;                                                                               \
     }
 DICT_KEY_FACTORY(dict_get_factory, dict_get_impl)
@@ -1150,8 +1152,9 @@ static BuiltinImpl dict_get_or_default_factory(EastType **tp, size_t ntp)
 }
 static BuiltinImpl dict_try_get_factory(EastType **tp, size_t ntp)
 {
+    EAST_TYPE_PARAMS(ntp, 2);
     if (_option_ctx) east_type_release(_option_ctx);
-    _option_ctx = (ntp > 1) ? east_builtin_option_type(tp[1]) : NULL; /* tp[0]=K, tp[1]=V */
+    _option_ctx = east_builtin_option_type(tp[1]); /* tp[0]=K, tp[1]=V */
     return dict_try_get_impl;
 }
 static BuiltinImpl dict_get_or_insert_factory(EastType **tp, size_t ntp)
@@ -1241,7 +1244,8 @@ static BuiltinImpl dict_filter_map_factory(EastType **tp, size_t ntp)
 static BuiltinImpl dict_first_map_factory(EastType **tp, size_t ntp)
 {
     /* tp = [K, V, T2]: the result, and its `none`, is an Option<T2>. */
-    _option_ctx = ntp > 2 ? east_builtin_option_type(tp[2]) : NULL;
+    EAST_TYPE_PARAMS(ntp, 3);
+    _option_ctx = east_builtin_option_type(tp[2]);
     return dict_first_map_impl;
 }
 static BuiltinImpl dict_map_reduce_factory(EastType **tp, size_t ntp)
@@ -1308,8 +1312,9 @@ static BuiltinImpl dict_group_fold_factory(EastType **tp, size_t ntp)
 static BuiltinImpl dict_to_tree_factory(EastType **tp, size_t ntp)
 {
     /* tp = [K, V, N] */
-    s_dict_tree_key_type = ntp > 0 ? tp[0] : NULL;
-    s_dict_tree_node_type = ntp > 2 ? tp[2] : NULL;
+    EAST_TYPE_PARAMS(ntp, 3);
+    s_dict_tree_key_type = tp[0];
+    s_dict_tree_node_type = tp[2];
     return dict_to_tree_impl;
 }
 
@@ -1324,13 +1329,14 @@ static BuiltinImpl dict_flatten_tree_factory(EastType **tp, size_t ntp)
  * same builtins a Set's are — key_range.h. */
 static BuiltinImpl dict_range_factory(EastType **tp, size_t ntp)
 {
-    return east_key_range_builtin(ntp > 0 ? tp[0] : NULL, ntp > 2 ? tp[2] : NULL,
-                                  ntp > 3 ? tp[3] : NULL);
+    EAST_TYPE_PARAMS(ntp, 4);
+    return east_key_range_builtin(tp[0], tp[2], tp[3]);
 }
 
 static BuiltinImpl dict_prefix_factory(EastType **tp, size_t ntp)
 {
-    return east_key_prefix_builtin(ntp > 0 ? tp[0] : NULL, ntp > 2 ? tp[2] : NULL);
+    EAST_TYPE_PARAMS(ntp, 3);
+    return east_key_prefix_builtin(tp[0], tp[2]);
 }
 
 /* --- registration --- */

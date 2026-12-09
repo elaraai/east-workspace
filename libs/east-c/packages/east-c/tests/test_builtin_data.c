@@ -568,7 +568,8 @@ static void test_patches(void)
 {
     char *err = NULL;
     EastType *arr_t = east_array_type(&east_integer_type);
-    EastType *tp[] = {arr_t};
+    /* [T, P]: ApplyPatch reads T alone, but takes both. */
+    EastType *tp[] = {arr_t, arr_t};
     EastValue *base = east_array_new(&east_integer_type);
     EastValue *zero = east_integer(0);
     east_array_push(base, zero);
@@ -581,7 +582,7 @@ static void test_patches(void)
     EastValue *ops = east_array_new(NULL);
     east_array_push(ops, entry);
     EastValue *patch = east_variant_new("patch", ops, NULL);
-    EastValue *r = run_tp("ApplyPatch", tp, 1, (EastValue *[]){base, patch}, 2, &err);
+    EastValue *r = run_tp("ApplyPatch", tp, 2, (EastValue *[]){base, patch}, 2, &err);
     CHECK(fails_with(r, err, "Cannot delete at index -18446744073709552000 - array length is 2"),
           "applyPatch: a key + offset past an int64 deletes nothing");
 
@@ -654,7 +655,11 @@ static EvalResult replace_and_keep(EastCompiledFn *self, EastValue **args, size_
     } else if (strcmp(rp->how, "ArrayMerge") == 0) {
         r = run(rp->how, (EastValue *[]){rp->target, args[1], with, rp->merge}, 4, &err);
     } else {
-        r = run(rp->how, (EastValue *[]){rp->target, args[1], with}, 3, &err);
+        /* DictUpdate and DictSwap take [K, V]; ArrayUpdate takes none. */
+        EastType *kv[] = {&east_integer_type, &east_string_type};
+        bool dict = strncmp(rp->how, "Dict", 4) == 0;
+        r = run_tp(rp->how, dict ? kv : NULL, dict ? 2 : 0,
+                   (EastValue *[]){rp->target, args[1], with}, 3, &err);
     }
     east_value_release(with);
     east_value_release(r);
@@ -738,6 +743,40 @@ static void test_filter_replacements(void)
     east_value_release(merge);
 }
 
+/* ------------------------------------------------------------------ */
+/* Type parameters                                                     */
+/* ------------------------------------------------------------------ */
+
+/* A factory that reads type parameters takes exactly the count TypeScript's
+ * builtin table gives the builtin, and gives no implementation for any
+ * other — before it reads one. */
+static void test_type_params(void)
+{
+    EastType *t5[] = {&east_integer_type, &east_integer_type, &east_integer_type,
+                      &east_integer_type, &east_integer_type};
+    const struct {
+        const char *name;
+        size_t count;
+    } takes[] = {{"Equal", 1},         {"Print", 1},         {"StringPrintJSON", 1},
+                 {"BlobDecodeCsv", 2}, {"MatrixZeros", 1},   {"VectorMap", 2},
+                 {"ArrayTryGet", 1},   {"ArrayFirstMap", 2}, {"ArrayToTree", 3},
+                 {"SetInsert", 1},     {"SetFirstMap", 2},   {"SetRange", 3},
+                 {"DictGet", 2},       {"DictFirstMap", 3},  {"DictRange", 4},
+                 {"DictPrefix", 3},    {"Diff", 2},          {"ApplyPatch", 2}};
+    for (size_t i = 0; i < sizeof takes / sizeof *takes; i++) {
+        const char *name = takes[i].name;
+        size_t want = takes[i].count;
+        CHECK(builtin_registry_get(g_reg, name, t5, want) != NULL, "%s: %zu taken", name, want);
+        CHECK(builtin_registry_get(g_reg, name, NULL, 0) == NULL, "%s: none refused", name);
+        CHECK(builtin_registry_get(g_reg, name, t5, want - 1) == NULL, "%s: one short refused",
+              name);
+        CHECK(builtin_registry_get(g_reg, name, t5, want + 1) == NULL, "%s: one over refused",
+              name);
+    }
+    /* A builtin that reads none takes whatever it is given. */
+    CHECK(builtin_registry_get(g_reg, "ArraySize", t5, 3) != NULL, "ArraySize: reads none");
+}
+
 int main(void)
 {
     east_type_of_type_init();
@@ -752,6 +791,7 @@ int main(void)
     test_datetimes();
     test_patches();
     test_filter_replacements();
+    test_type_params();
 
     free(east_builtin_get_error());
     builtin_registry_free(g_reg);

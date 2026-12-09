@@ -11,6 +11,7 @@
 #include "east/values.h"
 #include "int_wrap.h"
 #include "shape.h"
+#include "type_params.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1239,7 +1240,8 @@ static EastValue *sparse_filter_gt_impl(EastValue **args, size_t n)
 
 static BuiltinImpl vector_zeros_typed_factory(EastType **tp, size_t ntp)
 {
-    if (ntp >= 1 && tp[0]) {
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (tp[0]) {
         if (tp[0]->kind == EAST_TYPE_INTEGER) return vector_zeros_int;
         if (tp[0]->kind == EAST_TYPE_BOOLEAN) return vector_zeros_bool;
     }
@@ -1248,7 +1250,8 @@ static BuiltinImpl vector_zeros_typed_factory(EastType **tp, size_t ntp)
 
 static BuiltinImpl vector_ones_typed_factory(EastType **tp, size_t ntp)
 {
-    if (ntp >= 1 && tp[0]) {
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (tp[0]) {
         if (tp[0]->kind == EAST_TYPE_INTEGER) return vector_ones_int;
         if (tp[0]->kind == EAST_TYPE_BOOLEAN) return vector_ones_bool;
     }
@@ -1257,7 +1260,8 @@ static BuiltinImpl vector_ones_typed_factory(EastType **tp, size_t ntp)
 
 static BuiltinImpl vector_fill_typed_factory(EastType **tp, size_t ntp)
 {
-    if (ntp >= 1 && tp[0]) {
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (tp[0]) {
         if (tp[0]->kind == EAST_TYPE_INTEGER) return vector_fill_int;
         if (tp[0]->kind == EAST_TYPE_BOOLEAN) return vector_fill_bool;
     }
@@ -1298,7 +1302,8 @@ static BuiltinImpl vector_concat_factory(EastType **tp, size_t ntp)
 }
 static BuiltinImpl vector_from_array_factory(EastType **tp, size_t ntp)
 {
-    if (ntp >= 1 && tp[0]) {
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (tp[0]) {
         if (tp[0]->kind == EAST_TYPE_INTEGER) return vector_from_array_int;
         if (tp[0]->kind == EAST_TYPE_BOOLEAN) return vector_from_array_bool;
     }
@@ -1319,7 +1324,8 @@ static BuiltinImpl vector_to_matrix_factory(EastType **tp, size_t ntp)
 static BuiltinImpl vector_map_factory(EastType **tp, size_t ntp)
 {
     /* tp[0]=input elem, tp[1]=output elem */
-    if (ntp >= 2 && tp[1]) {
+    EAST_TYPE_PARAMS(ntp, 2);
+    if (tp[1]) {
         if (tp[1]->kind == EAST_TYPE_INTEGER) return vector_map_int;
         if (tp[1]->kind == EAST_TYPE_BOOLEAN) return vector_map_bool;
     }

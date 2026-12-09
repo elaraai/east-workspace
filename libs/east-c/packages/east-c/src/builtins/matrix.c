@@ -11,6 +11,7 @@
 #include "east/values.h"
 #include "int_wrap.h"
 #include "shape.h"
+#include "type_params.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -842,7 +843,8 @@ static BuiltinImpl matrix_to_vector_factory(EastType **tp, size_t ntp)
 }
 static BuiltinImpl matrix_from_array_factory(EastType **tp, size_t ntp)
 {
-    if (ntp >= 1 && tp[0]) {
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (tp[0]) {
         if (tp[0]->kind == EAST_TYPE_INTEGER) return matrix_from_array_int;
         if (tp[0]->kind == EAST_TYPE_BOOLEAN) return matrix_from_array_bool;
     }
@@ -862,7 +864,8 @@ static BuiltinImpl matrix_transpose_factory(EastType **tp, size_t ntp)
 }
 static BuiltinImpl matrix_zeros_factory(EastType **tp, size_t ntp)
 {
-    if (ntp >= 1 && tp[0]) {
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (tp[0]) {
         if (tp[0]->kind == EAST_TYPE_INTEGER) return matrix_zeros_int;
         if (tp[0]->kind == EAST_TYPE_BOOLEAN) return matrix_zeros_bool;
     }
@@ -870,7 +873,8 @@ static BuiltinImpl matrix_zeros_factory(EastType **tp, size_t ntp)
 }
 static BuiltinImpl matrix_ones_factory(EastType **tp, size_t ntp)
 {
-    if (ntp >= 1 && tp[0]) {
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (tp[0]) {
         if (tp[0]->kind == EAST_TYPE_INTEGER) return matrix_ones_int;
         if (tp[0]->kind == EAST_TYPE_BOOLEAN) return matrix_ones_bool;
     }
@@ -878,7 +882,8 @@ static BuiltinImpl matrix_ones_factory(EastType **tp, size_t ntp)
 }
 static BuiltinImpl matrix_fill_factory(EastType **tp, size_t ntp)
 {
-    if (ntp >= 1 && tp[0]) {
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (tp[0]) {
         if (tp[0]->kind == EAST_TYPE_INTEGER) return matrix_fill_int;
         if (tp[0]->kind == EAST_TYPE_BOOLEAN) return matrix_fill_bool;
     }
@@ -904,7 +909,8 @@ static BuiltinImpl matrix_to_rows_factory(EastType **tp, size_t ntp)
 }
 static BuiltinImpl matrix_from_rows_factory(EastType **tp, size_t ntp)
 {
-    if (ntp >= 1 && tp[0]) {
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (tp[0]) {
         if (tp[0]->kind == EAST_TYPE_INTEGER) return matrix_from_rows_int;
         if (tp[0]->kind == EAST_TYPE_BOOLEAN) return matrix_from_rows_bool;
     }

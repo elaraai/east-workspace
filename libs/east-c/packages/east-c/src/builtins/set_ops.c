@@ -7,6 +7,7 @@
 #include "east/values.h"
 #include "key_range.h"
 #include "tree.h"
+#include "type_params.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -811,7 +812,8 @@ static BuiltinImpl set_has_factory(EastType **tp, size_t ntp)
 #define SET_ELEM_FACTORY(name, impl)                                                               \
     static BuiltinImpl name(EastType **tp, size_t ntp)                                             \
     {                                                                                              \
-        if (ntp > 0 && tp[0]) s_set_elem_type = tp[0];                                             \
+        EAST_TYPE_PARAMS(ntp, 1);                                                                  \
+        s_set_elem_type = tp[0];                                                                   \
         return impl;                                                                               \
     }
 SET_ELEM_FACTORY(set_insert_factory, set_insert_impl)
@@ -910,7 +912,8 @@ static BuiltinImpl set_filter_map_factory(EastType **tp, size_t ntp)
 static BuiltinImpl set_first_map_factory(EastType **tp, size_t ntp)
 {
     /* tp = [K, T2]: the result, and its `none`, is an Option<T2>. */
-    _option_ctx = ntp > 1 ? east_builtin_option_type(tp[1]) : NULL;
+    EAST_TYPE_PARAMS(ntp, 2);
+    _option_ctx = east_builtin_option_type(tp[1]);
     return set_first_map_impl;
 }
 static BuiltinImpl set_map_reduce_factory(EastType **tp, size_t ntp)
@@ -977,8 +980,9 @@ static BuiltinImpl set_group_fold_factory(EastType **tp, size_t ntp)
 static BuiltinImpl set_to_tree_factory(EastType **tp, size_t ntp)
 {
     /* tp = [K, N] */
-    s_set_tree_key_type = ntp > 0 ? tp[0] : NULL;
-    s_set_tree_node_type = ntp > 1 ? tp[1] : NULL;
+    EAST_TYPE_PARAMS(ntp, 2);
+    s_set_tree_key_type = tp[0];
+    s_set_tree_node_type = tp[1];
     return set_to_tree_impl;
 }
 
@@ -986,13 +990,14 @@ static BuiltinImpl set_to_tree_factory(EastType **tp, size_t ntp)
  * builtins a Dict's are — key_range.h. */
 static BuiltinImpl set_range_factory(EastType **tp, size_t ntp)
 {
-    return east_key_range_builtin(ntp > 0 ? tp[0] : NULL, ntp > 1 ? tp[1] : NULL,
-                                  ntp > 2 ? tp[2] : NULL);
+    EAST_TYPE_PARAMS(ntp, 3);
+    return east_key_range_builtin(tp[0], tp[1], tp[2]);
 }
 
 static BuiltinImpl set_prefix_factory(EastType **tp, size_t ntp)
 {
-    return east_key_prefix_builtin(ntp > 0 ? tp[0] : NULL, ntp > 1 ? tp[1] : NULL);
+    EAST_TYPE_PARAMS(ntp, 2);
+    return east_key_prefix_builtin(tp[0], tp[1]);
 }
 
 /* --- registration --- */

@@ -47,13 +47,28 @@ static const char *DICT_LOCKED = "Cannot modify Dict during iteration";
 /* Running builtins                                                    */
 /* ------------------------------------------------------------------ */
 
+/* How many type parameters a builtin run here takes, as TypeScript's builtin
+ * table gives them: a factory that reads its type parameters takes exactly
+ * that many. The builtins run here that are not listed read none. */
+static size_t type_param_count(const char *name)
+{
+    static const struct {
+        const char *name;
+        size_t count;
+    } takes[] = {{"ArrayFirstMap", 2}, {"SetInsert", 1},  {"SetDelete", 1},  {"SetFirstMap", 2},
+                 {"DictInsert", 2},    {"DictUpdate", 2}, {"DictDelete", 2}, {"DictFirstMap", 3}};
+    for (size_t i = 0; i < sizeof takes / sizeof *takes; i++)
+        if (strcmp(takes[i].name, name) == 0) return takes[i].count;
+    return 0;
+}
+
 /* Runs builtin `name` (every type parameter Integer) over `args`: its
  * result, owned, or NULL with *err the error it posted (owned). */
 static EastValue *run(const char *name, EastValue **args, size_t n, char **err)
 {
     free(east_builtin_get_error());
     *err = NULL;
-    BuiltinImpl impl = builtin_registry_get(g_reg, name, g_int_tp, 3);
+    BuiltinImpl impl = builtin_registry_get(g_reg, name, g_int_tp, type_param_count(name));
     if (!impl) {
         *err = strdup("no such builtin");
         return NULL;

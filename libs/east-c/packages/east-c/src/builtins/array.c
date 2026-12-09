@@ -11,6 +11,7 @@
 #include "east/serialization.h"
 #include "east/values.h"
 #include "tree.h"
+#include "type_params.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1790,8 +1791,9 @@ static BuiltinImpl array_get_or_default_factory(EastType **tp, size_t ntp)
 }
 static BuiltinImpl array_try_get_factory(EastType **tp, size_t ntp)
 {
+    EAST_TYPE_PARAMS(ntp, 1);
     if (_option_ctx) east_type_release(_option_ctx);
-    _option_ctx = (ntp > 0) ? east_builtin_option_type(tp[0]) : NULL;
+    _option_ctx = east_builtin_option_type(tp[0]);
     return array_try_get_impl;
 }
 static BuiltinImpl array_update_factory(EastType **tp, size_t ntp)
@@ -1973,8 +1975,9 @@ static BuiltinImpl array_filter_map_factory(EastType **tp, size_t ntp)
 static BuiltinImpl array_first_map_factory(EastType **tp, size_t ntp)
 {
     /* tp = [T, T2]: the result, and its `none`, is an Option<T2>. */
+    EAST_TYPE_PARAMS(ntp, 2);
     if (_option_ctx) east_type_release(_option_ctx);
-    _option_ctx = (ntp > 1) ? east_builtin_option_type(tp[1]) : NULL;
+    _option_ctx = east_builtin_option_type(tp[1]);
     return array_first_map_impl;
 }
 static BuiltinImpl array_map_reduce_factory(EastType **tp, size_t ntp)
@@ -2040,8 +2043,9 @@ static BuiltinImpl array_group_fold_factory(EastType **tp, size_t ntp)
 static BuiltinImpl array_to_tree_factory(EastType **tp, size_t ntp)
 {
     /* tp = [T, K, N] */
-    s_array_tree_key_type = ntp > 1 ? tp[1] : NULL;
-    s_array_tree_node_type = ntp > 2 ? tp[2] : NULL;
+    EAST_TYPE_PARAMS(ntp, 3);
+    s_array_tree_key_type = tp[1];
+    s_array_tree_node_type = tp[2];
     return array_to_tree_impl;
 }
 static BuiltinImpl array_flatten_tree_factory(EastType **tp, size_t ntp)
@@ -2052,7 +2056,8 @@ static BuiltinImpl array_flatten_tree_factory(EastType **tp, size_t ntp)
 }
 static BuiltinImpl array_encode_csv_factory(EastType **tp, size_t ntp)
 {
-    csv_encode_struct_type_ctx = (ntp > 0) ? tp[0] : NULL;
+    EAST_TYPE_PARAMS(ntp, 2);
+    csv_encode_struct_type_ctx = tp[0];
     return array_encode_csv_impl2;
 }
 

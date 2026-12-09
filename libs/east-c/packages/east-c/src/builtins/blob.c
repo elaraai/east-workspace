@@ -6,6 +6,7 @@
 #include "east/checked.h"
 #include "east/serialization.h"
 #include "east/values.h"
+#include "type_params.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -504,32 +505,38 @@ static BuiltinImpl blob_decode_utf16_factory(EastType **tp, size_t ntp)
 
 static BuiltinImpl blob_encode_beast_factory(EastType **tp, size_t ntp)
 {
-    beast_type_ctx = (ntp > 0) ? tp[0] : NULL;
+    EAST_TYPE_PARAMS(ntp, 1);
+    beast_type_ctx = tp[0];
     return blob_encode_beast;
 }
 static BuiltinImpl blob_decode_beast_factory(EastType **tp, size_t ntp)
 {
-    beast_type_ctx = (ntp > 0) ? tp[0] : NULL;
+    EAST_TYPE_PARAMS(ntp, 1);
+    beast_type_ctx = tp[0];
     return blob_decode_beast;
 }
 static BuiltinImpl blob_encode_beast2_factory(EastType **tp, size_t ntp)
 {
-    beast2_type_ctx = (ntp > 0) ? tp[0] : NULL;
+    EAST_TYPE_PARAMS(ntp, 1);
+    beast2_type_ctx = tp[0];
     return blob_encode_beast2;
 }
 static BuiltinImpl blob_decode_beast2_factory(EastType **tp, size_t ntp)
 {
-    beast2_type_ctx = (ntp > 0) ? tp[0] : NULL;
+    EAST_TYPE_PARAMS(ntp, 1);
+    beast2_type_ctx = tp[0];
     return blob_decode_beast2;
 }
 static BuiltinImpl blob_open_beast2_factory(EastType **tp, size_t ntp)
 {
-    beast2_open_type_ctx = (ntp > 0) ? tp[0] : NULL;
+    EAST_TYPE_PARAMS(ntp, 1);
+    beast2_open_type_ctx = tp[0];
     return blob_open_beast2;
 }
 static BuiltinImpl blob_decode_csv_factory(EastType **tp, size_t ntp)
 {
-    csv_struct_type_ctx = (ntp > 0) ? tp[0] : NULL;
+    EAST_TYPE_PARAMS(ntp, 2);
+    csv_struct_type_ctx = tp[0];
     return blob_decode_csv;
 }
 

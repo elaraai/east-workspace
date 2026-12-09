@@ -12,6 +12,7 @@
 #include "east/serialization.h"
 #include "east/types.h"
 #include "east/values.h"
+#include "type_params.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -1921,28 +1922,32 @@ static EastValue *patch_invert_impl(EastValue **args, size_t n)
 
 static BuiltinImpl diff_factory(EastType **tp, size_t ntp)
 {
-    s_patch_type = (ntp > 0) ? tp[0] : NULL;
-    s_result_patch_type = (ntp > 1) ? tp[1] : NULL;
+    EAST_TYPE_PARAMS(ntp, 2);
+    s_patch_type = tp[0];
+    s_result_patch_type = tp[1];
     return patch_diff_impl;
 }
 
 static BuiltinImpl apply_patch_factory(EastType **tp, size_t ntp)
 {
-    s_patch_type = (ntp > 0) ? tp[0] : NULL;
+    EAST_TYPE_PARAMS(ntp, 2);
+    s_patch_type = tp[0];
     return patch_apply_impl;
 }
 
 static BuiltinImpl compose_patch_factory(EastType **tp, size_t ntp)
 {
-    s_patch_type = (ntp > 0) ? tp[0] : NULL;
-    s_result_patch_type = (ntp > 1) ? tp[1] : NULL;
+    EAST_TYPE_PARAMS(ntp, 2);
+    s_patch_type = tp[0];
+    s_result_patch_type = tp[1];
     return patch_compose_impl;
 }
 
 static BuiltinImpl invert_patch_factory(EastType **tp, size_t ntp)
 {
-    s_patch_type = (ntp > 0) ? tp[0] : NULL;
-    s_result_patch_type = (ntp > 1) ? tp[1] : NULL;
+    EAST_TYPE_PARAMS(ntp, 2);
+    s_patch_type = tp[0];
+    s_result_patch_type = tp[1];
     return patch_invert_impl;
 }
 
