@@ -396,14 +396,21 @@ void east_array_push(EastValue *arr, EastValue *val)
 {
     if (!arr || arr->kind != EAST_VAL_ARRAY) return;
     if (arr->data.array.len >= arr->data.array.cap) {
-        /* Four at first, doubling after; out of memory, the push is lost and
-         * the array stands as it was. */
-        size_t len = arr->data.array.len;
-        void *items = arr->data.array.items;
-        size_t cap = arr->data.array.cap;
-        if (!east_grow(&items, &cap, len < 4 ? 4 : len + 1, sizeof(EastValue *))) return;
+        /* Four at first, doubling after; out of memory, or a size that cannot
+         * be represented, the push is lost and the array stands as it was.
+         * Grown here rather than through east_grow: every array a decode or a
+         * builtin fills grows by this path, a few times each, and the call
+         * through pointers to the capacity costs more than the growth's own
+         * arithmetic. The byte size is still checked (east_size_mul). */
+        size_t old_cap = arr->data.array.cap;
+        size_t new_cap = old_cap > 0 ? old_cap * 2 : 4;
+        size_t bytes;
+        if (new_cap <= old_cap || !east_size_mul(new_cap, sizeof(EastValue *), &bytes)) return;
+        EastValue **items =
+            east_realloc(arr->data.array.items, old_cap * sizeof(EastValue *), bytes);
+        if (!items) return;
         arr->data.array.items = items;
-        arr->data.array.cap = cap;
+        arr->data.array.cap = new_cap;
     }
     if (val) east_value_retain(val);
     arr->data.array.items[arr->data.array.len++] = val;
@@ -1495,6 +1502,32 @@ EastValue *east_struct_new_owned(const char **names, EastValue **values, size_t 
     return struct_new_impl(names, values, count, type, false);
 }
 
+/* Frees a list of `count` field names a struct owns. */
+static void struct_free_names(char **names, size_t count)
+{
+    for (size_t i = 0; i < count; i++)
+        east_free(names[i]);
+    east_free(names);
+}
+
+/* A copy of `names` for a struct to own: `count` copies, an empty list for
+ * none. NULL, with nothing left allocated, when memory cannot be had. Only a
+ * struct whose fields are not its type's comes here; one that borrows its
+ * type's names never does. */
+static char **struct_copy_names(const char **names, size_t count)
+{
+    char **own = east_alloc_array(count, sizeof(char *));
+    if (!own) return NULL;
+    for (size_t i = 0; i < count; i++) {
+        own[i] = east_strdup(names[i]);
+        if (!own[i] && names[i]) {
+            struct_free_names(own, i);
+            return NULL;
+        }
+    }
+    return own;
+}
+
 static EastValue *struct_new_impl(const char **names, EastValue **values, size_t count,
                                   EastType *type, bool retain_values)
 {
@@ -1508,43 +1541,31 @@ static EastValue *struct_new_impl(const char **names, EastValue **values, size_t
      * struct with no names of its own is read as borrowing its type's, by
      * index (east_struct_field_name, a GetField node's cache), so one whose
      * fields are not its type's — none of them, beside a type that has some,
-     * included — keeps its own, an empty list if it has no fields. */
-    bool borrow_names = struct_names_match_type(names, count, type);
-    bool own_names = !borrow_names && (count > 0 || type != NULL);
-
-    if (own_names) {
-        v->data.struct_.field_names = east_alloc_array(count, sizeof(char *));
+     * included — keeps its own, an empty list if it has no fields. The names
+     * are copied before any value is taken, so a failed copy leaves every
+     * value the caller's. */
+    if (!struct_names_match_type(names, count, type) && (count > 0 || type != NULL)) {
+        v->data.struct_.field_names = struct_copy_names(names, count);
         if (!v->data.struct_.field_names) {
             abort_value(v);
             return NULL;
         }
     }
     if (count > 0) {
-        v->data.struct_.field_values = east_alloc_array(count, sizeof(EastValue *));
-        bool ok = v->data.struct_.field_values != NULL;
-        /* The names are copied before any value is taken, so a failed copy
-         * leaves every value the caller's. */
-        size_t copied = 0;
-        for (; ok && !borrow_names && copied < count; copied++) {
-            char *name = east_strdup(names[copied]);
-            v->data.struct_.field_names[copied] = name;
-            ok = name || !names[copied];
-        }
-        if (!ok) {
-            if (v->data.struct_.field_names)
-                for (size_t i = 0; i < copied; i++)
-                    east_free(v->data.struct_.field_names[i]);
-            east_free(v->data.struct_.field_names);
-            east_free(v->data.struct_.field_values);
+        size_t bytes;
+        EastValue **slots =
+            east_size_mul(count, sizeof(EastValue *), &bytes) ? east_alloc(bytes) : NULL;
+        if (!slots) {
+            if (v->data.struct_.field_names) struct_free_names(v->data.struct_.field_names, count);
             v->data.struct_.field_names = NULL;
-            v->data.struct_.field_values = NULL;
             abort_value(v);
             return NULL;
         }
         for (size_t i = 0; i < count; i++) {
-            v->data.struct_.field_values[i] = values[i];
+            slots[i] = values[i];
             if (retain_values && values[i]) east_value_retain(values[i]);
         }
+        v->data.struct_.field_values = slots;
     }
 
     v->data.struct_.type = type;
