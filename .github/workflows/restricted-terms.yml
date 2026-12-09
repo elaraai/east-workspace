@@ -4,8 +4,8 @@ name: Restricted Terms
 # paths — or an issue, comment or review holds a term from the RESTRICTED_TERMS
 # repository secret: one regular expression per line, case-insensitive, "="
 # first for case-sensitive, "#" for a comment. The terms live only in the
-# secret; a failure names where a term was found and which line of the secret
-# it is, never the term.
+# secret; a failure names where a term was found, never the term nor which of
+# the secret's lines it matched.
 #
 # pull_request_target runs this file as main has it, with the secret, for pull
 # requests from forks too. It checks nothing out and runs none of the pull
@@ -42,17 +42,17 @@ jobs:
         with:
           script: |
             const terms = (process.env.TERMS || "").split("\n")
-              .map((line, i) => [i + 1, line.trim()])
-              .filter(([, line]) => line && !line.startsWith("#"))
-              .map(([n, line]) => [n, line.startsWith("=") ? new RegExp(line.slice(1)) : new RegExp(line, "i")]);
+              .map((line) => line.trim())
+              .filter((line) => line && !line.startsWith("#"))
+              .map((line) => line.startsWith("=") ? new RegExp(line.slice(1)) : new RegExp(line, "i"));
             if (terms.length === 0) {
               core.notice("RESTRICTED_TERMS is not set: nothing to check");
               return;
             }
             const hits = new Set();
-            const matching = (text) => terms.filter(([, re]) => re.test(text || "")).map(([n]) => n);
+            const matches = (text) => terms.some((re) => re.test(text || ""));
             const scan = (text, where) => {
-              for (const n of matching(text)) hits.add(`line ${n} of the secret, in ${where}`);
+              if (matches(text)) hits.add(where);
             };
             const { eventName, payload } = context;
             if (eventName === "pull_request_target") {
@@ -65,7 +65,7 @@ jobs:
               const files = await github.paginate(github.rest.pulls.listFiles,
                 { ...context.repo, pull_number: pr.number, per_page: 100 });
               for (const [i, f] of files.entries()) {
-                const pathHit = matching(f.filename).length > 0;
+                const pathHit = matches(f.filename);
                 scan(f.filename, `the path of changed file ${i + 1}`);
                 const added = (f.patch || "").split("\n")
                   .filter((l) => l.startsWith("+") && !l.startsWith("+++")).join("\n");
