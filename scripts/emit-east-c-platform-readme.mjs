@@ -28,11 +28,11 @@ const { target, version, out, package: which } = parseArgs(process.argv.slice(2)
 
 const datascience = `# @elaraai/east-c-datascience-${target}
 
-> east-c-datascience's libraries for \`${target}\` (version ${version}): OR-Tools, XGBoost and the neural networks on libtorch, for the east-c runner.
+> east-c-datascience's libraries for \`${target}\` (version ${version}): OR-Tools, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, MADS (NOMAD 4), Optuna TPE, and the neural networks on libtorch, for the east-c runner.
 
-This package holds \`lib/\`: \`libeast-c-datascience\`, which the \`east-c\` binary opens for \`-p east-c-datascience\`, \`libeast-c-nn\` (the libtorch-linked half, opened by the first \`nn_*\` call) and every library they load. It is published as an **optional dependency** of [\`@elaraai/east-c-datascience\`](https://www.npmjs.com/package/@elaraai/east-c-datascience), gated on the host's \`os\` / \`cpu\`. Install that package beside [\`@elaraai/east-c-cli\`](https://www.npmjs.com/package/@elaraai/east-c-cli) instead, and the \`east-c\` launcher points the binary here.
+This package holds \`lib/\`: \`libeast-c-datascience\`, which the \`east-c\` binary opens for \`-p east-c-datascience\`, \`libnomad\` (NOMAD 4, LGPL-3.0 shared library), \`libeast-c-nn\` (the libtorch-linked half, opened by the first \`nn_*\` call) and every library they load. It is published as an **optional dependency** of [\`@elaraai/east-c-datascience\`](https://www.npmjs.com/package/@elaraai/east-c-datascience), gated on the host's \`os\` / \`cpu\`. Install that package beside [\`@elaraai/east-c-cli\`](https://www.npmjs.com/package/@elaraai/east-c-cli) instead, and the \`east-c\` launcher points the binary here.
 
-libtorch is not in the tarball: the package's postinstall fetches the pinned build into \`libtorch/\` (\`fetch-libtorch.mjs\`, verified by SHA-256; \`EAST_LIBTORCH=skip\` leaves it out), and \`east-c-datascience fetch-libtorch\` does the same later. OR-Tools and XGBoost need none of it.
+libtorch is not in the tarball: the package's postinstall fetches the pinned build into \`libtorch/\` (\`fetch-libtorch.mjs\`, verified by SHA-256; \`EAST_LIBTORCH=skip\` leaves it out), and \`east-c-datascience fetch-libtorch\` does the same later. The 9 CPU families need none of it.
 
 ## Source
 

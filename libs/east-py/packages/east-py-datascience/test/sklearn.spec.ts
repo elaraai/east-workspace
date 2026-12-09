@@ -1915,4 +1915,55 @@ describeEast("Sklearn platform functions", (test) => {
         });
     });
 
+    test("hardened: GMM across all 4 covariance types separates clusters and BIC prefers true K=2", $ => {
+        const X = $.let(East.Matrix.fromArray([
+            // Cluster A around (0, 0)
+            [0.0, 0.0], [0.2, 0.1], [-0.2, -0.1], [0.1, -0.2], [-0.1, 0.2],
+            [0.3, 0.2], [-0.3, -0.2], [0.15, 0.05], [-0.15, -0.05], [0.05, 0.15],
+            // Cluster B around (8, 8)
+            [8.0, 8.0], [8.2, 8.1], [7.8, 7.9], [8.1, 7.8], [7.9, 8.2],
+            [8.3, 8.2], [7.7, 7.8], [8.15, 8.05], [7.85, 7.95], [8.05, 8.15],
+        ]));
+        const covTypes = [
+            variant("full" as const, null),
+            variant("tied" as const, null),
+            variant("diag" as const, null),
+            variant("spherical" as const, null),
+        ];
+        for (const cov of covTypes) {
+            const m2 = $.let(Sklearn.gmmFit(X, {
+                n_components: variant("some", 2n),
+                covariance_type: variant("some", cov),
+                max_iter: variant("some", 200n),
+                n_init: variant("some", 3n),
+                tol: variant("some", 1e-4),
+                reg_covar: variant("some", 1e-6),
+                random_state: variant("some", 42n),
+            }));
+            const labels = $.let(Sklearn.gmmPredict(m2, X));
+            $(Assert.equal(labels.get(0n), labels.get(5n)));
+            $(Assert.equal(labels.get(10n), labels.get(15n)));
+            $(Assert.notEqual(labels.get(0n), labels.get(10n)));
+
+            const proba = $.let(Sklearn.gmmPredictProba(m2, X));
+            $(Assert.less(proba.get(0n, 0n).add(proba.get(0n, 1n)).subtract(1.0).abs(), East.value(1e-6)));
+
+            // Center density must strongly exceed far-away point density
+            const scores = $.let(Sklearn.gmmScoreSamples(m2, East.Matrix.fromArray([[0.0, 0.0], [20.0, -20.0]])));
+            $(Assert.greater(scores.get(0n), scores.get(1n).add(East.value(50.0))));
+
+            // BIC must strongly prefer K=2 over K=1
+            const m1 = $.let(Sklearn.gmmFit(X, {
+                n_components: variant("some", 1n),
+                covariance_type: variant("some", cov),
+                max_iter: variant("some", 200n),
+                n_init: variant("some", 2n),
+                tol: variant("some", 1e-4),
+                reg_covar: variant("some", 1e-6),
+                random_state: variant("some", 42n),
+            }));
+            $(Assert.less(Sklearn.gmmBic(m2, X), Sklearn.gmmBic(m1, X)));
+        }
+    });
+
 }, { exportOnly: true });

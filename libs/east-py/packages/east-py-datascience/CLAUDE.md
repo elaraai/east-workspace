@@ -50,8 +50,8 @@ See [`../../../../docs/conventions/MAKEFILE_TARGETS.md`](../../../../docs/conven
 
 ### Optimization
 
-- **MADS** (`mads/`) — derivative-free blackbox optimization (PyNomadBBO; Python-only).
-- **Optuna** (`optuna/`) — Bayesian optimization with TPE sampler (Python-only).
+- **MADS** (`mads/`) — derivative-free blackbox optimization (NOMAD 4: PyNomadBBO on Python, `libnomad.so` on `east-c`).
+- **Optuna** (`optuna/`) — Bayesian optimization with TPE sampler (Optuna on Python, Parzen-window TPE on `east-c`).
 - **Scipy** (`scipy/`) — scientific optimization, curve fitting, interpolation, statistics, KDE (also on `east-c`).
 - **GoogleOr** (`google_or/`) — Google OR-Tools — CP-SAT, vehicle routing, LP/MIP (incl. duals), min-cost flow, max flow, assignment (also on `east-c`).
 

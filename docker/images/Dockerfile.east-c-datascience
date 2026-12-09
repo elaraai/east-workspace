@@ -1,6 +1,7 @@
 # East C Datascience Runtime (BUSL-1.1)
-# east-c PLUS east-c-datascience: the OR-Tools, XGBoost and neural-network
-# platform functions, as the npm package the runner opens at run time
+# east-c PLUS east-c-datascience: OR-Tools, XGBoost, LightGBM, GP, Scipy,
+# Sklearn, PyMC, MADS (NOMAD 4), Optuna TPE, and neural-network platform
+# functions, as the npm package the runner opens at run time
 # (@elaraai/east-c-datascience), with the pinned libtorch fetched beside it.
 #
 # Built FROM the east-c image as ONE added layer, so registries (ghcr, ECR)

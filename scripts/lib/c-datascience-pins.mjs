@@ -85,6 +85,23 @@ export function readCmakeLightgbmPin(cmakeText) {
 }
 
 /**
+ * Extract the pinned NOMAD version and SHA-256 from east-c-datascience's
+ * `CMakeLists.txt`.
+ *
+ * @param cmakeText - Contents of `CMakeLists.txt`
+ * @returns `{ version, sha256 }` (either field `null` if missing)
+ */
+export function readCmakeNomadPin(cmakeText) {
+  const verMatch = /set\s*\(\s*EAST_NOMAD_VERSION\s+([^\s)]+)\s*\)/.exec(cmakeText);
+  const blockMatch = /FetchContent_Declare\s*\(\s*nomad\b([\s\S]*?)\)/.exec(cmakeText);
+  const hashMatch = blockMatch ? /URL_HASH\s+SHA256=([0-9a-fA-F]+)/.exec(blockMatch[1]) : null;
+  return {
+    version: verMatch ? verMatch[1] : null,
+    sha256: hashMatch ? hashMatch[1].toLowerCase() : null,
+  };
+}
+
+/**
  * Extract `VERSION`, `BUILD`, and `SHA256` from `libs/east-c/scripts/fetch-ortools.sh`.
  *
  * @param scriptText - Contents of `fetch-ortools.sh`
@@ -131,6 +148,7 @@ export function expectedNativePins(lockText, lockLabel = C_DATASCIENCE_PINS.lock
   const torch = singleLocked(lockText, lockLabel, 'torch', errors);
   const xgboost = singleLocked(lockText, lockLabel, 'xgboost', errors);
   const lightgbm = singleLocked(lockText, lockLabel, 'lightgbm', errors);
+  const nomad = singleLocked(lockText, lockLabel, 'pynomadbbo', errors);
   const ortoolsBuild = singleLocked(lockText, lockLabel, 'ortools', errors);
   const ortoolsVersion = ortoolsBuild ? ortoolsReleaseVersion(ortoolsBuild) : null;
   if (ortoolsBuild && !ortoolsVersion) {
@@ -150,7 +168,7 @@ export function expectedNativePins(lockText, lockLabel = C_DATASCIENCE_PINS.lock
     errors.push(`${lockLabel}: holds cuda-toolkit at ${toolkits.join(' and ')}`);
   }
 
-  return { torch, cudaVariant, xgboost, lightgbm, ortoolsBuild, ortoolsVersion, errors };
+  return { torch, cudaVariant, xgboost, lightgbm, nomad, ortoolsBuild, ortoolsVersion, errors };
 }
 
 /**
@@ -167,6 +185,7 @@ export function cDatasciencePinErrors({
   fetchOrtoolsText,
   xgboostArchiveSha256,
   lightgbmArchiveSha256,
+  nomadArchiveSha256,
   paths = C_DATASCIENCE_PINS,
 }) {
   const expected = expectedNativePins(lockText, paths.lock);
@@ -231,7 +250,26 @@ export function cDatasciencePinErrors({
     }
   }
 
-  // ── 4. OR-Tools (fetch-ortools.sh) ───────────────────────────────────
+  // ── 4. NOMAD (CMakeLists.txt + checked-in source archive) ────────────
+  const nomad = readCmakeNomadPin(cmakeText);
+  if (!nomad.version) {
+    errors.push(`${paths.cmakeLists}: missing set(EAST_NOMAD_VERSION ...)`);
+  } else if (expected.nomad && nomad.version !== expected.nomad) {
+    errors.push(`${paths.cmakeLists}: EAST_NOMAD_VERSION is ${nomad.version}, but ${paths.lock} holds pynomadbbo ${expected.nomad}`);
+  }
+  if (!nomad.sha256 || !SHA256_RE.test(nomad.sha256)) {
+    errors.push(`${paths.cmakeLists}: missing or malformed nomad URL_HASH SHA256`);
+  }
+  if (nomad.version) {
+    const archiveRel = `${paths.thirdPartyDir}/nomad-${nomad.version}.tar.gz`;
+    if (nomadArchiveSha256 === null || nomadArchiveSha256 === undefined) {
+      errors.push(`${archiveRel}: checked-in source archive is missing`);
+    } else if (nomad.sha256 && nomadArchiveSha256 !== nomad.sha256) {
+      errors.push(`${archiveRel}: SHA-256 ${nomadArchiveSha256} does not match ${paths.cmakeLists} (${nomad.sha256})`);
+    }
+  }
+
+  // ── 5. OR-Tools (fetch-ortools.sh) ───────────────────────────────────
   const ort = readOrtoolsPin(fetchOrtoolsText);
   if (!ort.version) {
     errors.push(`${paths.fetchOrtools}: missing VERSION=...`);
@@ -285,6 +323,10 @@ export function cDatasciencePinErrorsFromDisk(repoRoot, paths = C_DATASCIENCE_PI
   const lightgbmArchiveSha256 = lgb.version
     ? sha256FileIfExists(path.join(repoRoot, paths.thirdPartyDir, `lightgbm-${lgb.version}.tar.gz`))
     : null;
+  const nomad = readCmakeNomadPin(cmakeText);
+  const nomadArchiveSha256 = nomad.version
+    ? sha256FileIfExists(path.join(repoRoot, paths.thirdPartyDir, `nomad-${nomad.version}.tar.gz`))
+    : null;
   const expected = expectedNativePins(lockText, paths.lock);
   const errors = cDatasciencePinErrors({
     lockText,
@@ -293,6 +335,7 @@ export function cDatasciencePinErrorsFromDisk(repoRoot, paths = C_DATASCIENCE_PI
     fetchOrtoolsText,
     xgboostArchiveSha256,
     lightgbmArchiveSha256,
+    nomadArchiveSha256,
     paths,
   });
   return { errors, expected };

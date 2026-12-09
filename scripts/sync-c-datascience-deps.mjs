@@ -22,6 +22,7 @@ import {
   cDatasciencePinErrorsFromDisk,
   expectedNativePins,
   readCmakeLightgbmPin,
+  readCmakeNomadPin,
   readCmakeXgboostPin,
   readOrtoolsPin,
 } from './lib/c-datascience-pins.mjs';
@@ -29,7 +30,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
 
-const ALL_DEPS = ['libtorch', 'xgboost', 'lightgbm', 'ortools'];
+const ALL_DEPS = ['libtorch', 'xgboost', 'lightgbm', 'nomad', 'ortools'];
 const LIBTORCH_URL_TEMPLATE =
   'https://download.pytorch.org/libtorch/{variant}/libtorch-shared-with-deps-{version}%2B{variant}.zip';
 
@@ -287,6 +288,55 @@ async function syncLightgbm(expected, force) {
   return true;
 }
 
+async function syncNomad(expected, force) {
+  const cmakePath = path.join(repoRoot, C_DATASCIENCE_PINS.cmakeLists);
+  const readmePath = path.join(repoRoot, C_DATASCIENCE_PINS.thirdPartyReadme);
+  const thirdPartyDir = path.join(repoRoot, C_DATASCIENCE_PINS.thirdPartyDir);
+
+  const cmakeText = fs.readFileSync(cmakePath, 'utf8');
+  const current = readCmakeNomadPin(cmakeText);
+  const archiveName = `nomad-${expected.nomad}.tar.gz`;
+  const archivePath = path.join(thirdPartyDir, archiveName);
+
+  if (!force && current.version === expected.nomad && fs.existsSync(archivePath)) {
+    console.log(`nomad: already aligned at ${expected.nomad}`);
+    return false;
+  }
+
+  const url = `https://github.com/bbopt/nomad/archive/refs/tags/v.${expected.nomad}.tar.gz`;
+  console.error(`nomad: downloading ${url}`);
+  const { sha256, bytes } = await streamUrlSha256(url, archivePath);
+  console.log(`nomad: ${expected.nomad} — ${(bytes / 1048576).toFixed(2)} MB — ${sha256}`);
+
+  for (const entry of fs.readdirSync(thirdPartyDir)) {
+    if (/^nomad-.+\.tar\.gz$/.test(entry) && entry !== archiveName) {
+      fs.rmSync(path.join(thirdPartyDir, entry));
+      console.log(`nomad: removed old archive ${entry}`);
+    }
+  }
+
+  let nextCmake = cmakeText.replace(
+    /set\s*\(\s*EAST_NOMAD_VERSION\s+[^\s)]+\s*\)/,
+    `set(EAST_NOMAD_VERSION ${expected.nomad})`,
+  );
+  nextCmake = nextCmake.replace(
+    /(FetchContent_Declare\s*\(\s*nomad\b[\s\S]*?URL_HASH\s+SHA256=)[0-9a-fA-F]+/,
+    `$1${sha256}`,
+  );
+  if (nextCmake === cmakeText && current.version !== expected.nomad) {
+    throw new Error(`failed to update EAST_NOMAD_VERSION / URL_HASH in ${C_DATASCIENCE_PINS.cmakeLists}`);
+  }
+  fs.writeFileSync(cmakePath, nextCmake);
+
+  if (fs.existsSync(readmePath)) {
+    const readmeText = fs.readFileSync(readmePath, 'utf8');
+    const nextRow = `| \`${archiveName}\` | [bbopt/nomad v.${expected.nomad}](${url}) (the upstream release tarball, including \`ext/sgtelib\` and pre-generated \`Attribute/*.hpp\`) | \`${sha256}\` | LGPL-3.0 (\`LICENSE\`) | As a separate shared library (\`libnomad.so\`), dynamically linked for LGPL-3.0 compliance, with \`-DEAST_C_DATASCIENCE=ON\` |`;
+    const nextReadme = readmeText.replace(/^\| `nomad-[^`]+\.tar\.gz` \|.*$/m, nextRow);
+    fs.writeFileSync(readmePath, nextReadme);
+  }
+  return true;
+}
+
 async function syncOrtools(expected, force) {
   const scriptPath = path.join(repoRoot, C_DATASCIENCE_PINS.fetchOrtools);
   const scriptText = fs.readFileSync(scriptPath, 'utf8');
@@ -321,7 +371,7 @@ if (check) {
     console.error('\nRun `make -C libs/east-c sync-datascience-deps` (or `node scripts/sync-c-datascience-deps.mjs`) to sync.');
     process.exit(1);
   }
-  console.log(`OK — east-c-datascience aligned to uv.lock (libtorch ${expected.torch}/${expected.cudaVariant ?? 'cpu'}, xgboost ${expected.xgboost}, lightgbm ${expected.lightgbm}, ortools ${expected.ortoolsBuild})`);
+  console.log(`OK — east-c-datascience aligned to uv.lock (libtorch ${expected.torch}/${expected.cudaVariant ?? 'cpu'}, xgboost ${expected.xgboost}, lightgbm ${expected.lightgbm}, nomad ${expected.nomad}, ortools ${expected.ortoolsBuild})`);
   process.exit(0);
 }
 
@@ -336,6 +386,7 @@ let changed = false;
 if (targets.includes('libtorch')) changed = (await syncLibtorch(expected, force)) || changed;
 if (targets.includes('xgboost')) changed = (await syncXgboost(expected, force)) || changed;
 if (targets.includes('lightgbm')) changed = (await syncLightgbm(expected, force)) || changed;
+if (targets.includes('nomad')) changed = (await syncNomad(expected, force)) || changed;
 if (targets.includes('ortools')) changed = (await syncOrtools(expected, force)) || changed;
 
 const verify = cDatasciencePinErrorsFromDisk(repoRoot);

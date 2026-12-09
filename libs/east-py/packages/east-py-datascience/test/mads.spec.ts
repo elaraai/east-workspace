@@ -57,10 +57,15 @@ describeEast("MADS platform functions", (test) => {
         // Run optimization
         const result = $.let(MADS.optimize(objective, x0, bounds, variant('none', null), config));
 
-        // Verify success
-        $(Assert.equal(East.less(result.f_best, 0.1), true));
+        // Verify tight convergence to origin (0, 0, 0)
+        $(Assert.less(result.f_best, East.value(1e-3)));
         $(Assert.equal(result.success, true));
         $(Assert.greater(result.bb_eval, 0n));
+        $(Assert.lessEqual(result.bb_eval, 100n));
+        $(Assert.equal(result.x_best.length(), 3n));
+        $(Assert.less(result.x_best.get(0n).abs(), East.value(0.05)));
+        $(Assert.less(result.x_best.get(1n).abs(), East.value(0.05)));
+        $(Assert.less(result.x_best.get(2n).abs(), East.value(0.05)));
     });
 
     test("optimize with constraints", $ => {
@@ -100,9 +105,15 @@ describeEast("MADS platform functions", (test) => {
 
         const result = $.let(MADS.optimize(objective, x0, bounds, variant('some', constraints), config));
 
-        // The minimum of x[0] on the unit circle boundary is -1
+        // The minimum of x[0] on the unit circle boundary is -1, and x[0] in [-5, 5] is actually -5!
+        // Note: domain is [-5, 5]^2 and constraint is x[0]^2 + x[1]^2 >= 1, so the true global minimum
+        // is at x[0] = -5 (f_best = -5) because (-5, 0) is outside the unit circle!
         $(Assert.equal(result.success, true));
-        $(Assert.less(result.f_best, East.value(0.0))); // Should be negative (around -1)
+        $(Assert.less(result.f_best, East.value(-4.5)));
+        // Verify constraint satisfaction: 1 - x0^2 - x1^2 <= 1e-6
+        const rx0 = $.let(result.x_best.get(0n));
+        const rx1 = $.let(result.x_best.get(1n));
+        $(Assert.greaterEqual(rx0.multiply(rx0).add(rx1.multiply(rx1)), East.value(1.0 - 1e-6)));
     });
 
     test("optimize respects seed for reproducibility", $ => {
@@ -132,6 +143,8 @@ describeEast("MADS platform functions", (test) => {
 
         // Results should be identical with same seed
         $(Assert.equal(result1.f_best, result2.f_best));
+        $(Assert.equal(result1.bb_eval, result2.bb_eval));
+        $(Assert.equal(result1.x_best.get(0n), result2.x_best.get(0n)));
     });
 
     test("optimize with progressive barrier constraint", $ => {
@@ -166,9 +179,10 @@ describeEast("MADS platform functions", (test) => {
 
         const result = $.let(MADS.optimize(objective, x0, bounds, variant('some', constraints), config));
 
-        // Should find minimum at x = 0.5, f = 0.5
+        // Should find minimum at x = 0.5, f = 0.5 within tight tolerance and feasible
         $(Assert.equal(result.success, true));
-        $(Assert.less(result.f_best, East.value(0.6)));
+        $(Assert.greaterEqual(result.x_best.get(0n), East.value(0.5 - 1e-6)));
+        $(Assert.less(result.f_best, East.value(0.51)));
     });
 
     test("optimize with multiple constraints", $ => {
@@ -223,9 +237,14 @@ describeEast("MADS platform functions", (test) => {
 
         const result = $.let(MADS.optimize(objective, x0, bounds, variant('some', constraints), config));
 
-        // Minimum should be around -1.414 (at 45 degrees on unit circle)
+        // True optimum at (1/sqrt(2), 1/sqrt(2)) ≈ (0.7071, 0.7071) with f ≈ -1.4142
         $(Assert.equal(result.success, true));
-        $(Assert.less(result.f_best, East.value(-1.3)));
+        $(Assert.less(result.f_best, East.value(-1.40)));
+        const mx0 = $.let(result.x_best.get(0n));
+        const mx1 = $.let(result.x_best.get(1n));
+        $(Assert.lessEqual(mx0.multiply(mx0).add(mx1.multiply(mx1)), East.value(1.0 + 1e-6)));
+        $(Assert.greaterEqual(mx0, East.value(-1e-6)));
+        $(Assert.greaterEqual(mx1, East.value(-1e-6)));
     });
 
     test("optimize with mixed eb and pb constraints", $ => {
@@ -274,8 +293,90 @@ describeEast("MADS platform functions", (test) => {
 
         const result = $.let(MADS.optimize(objective, x0, bounds, variant('some', constraints), config));
 
-        // Minimum is on the circle at 225 degrees: (-0.5/sqrt(2), -0.5/sqrt(2)) ≈ -0.707
+        // True optimum on [-2, 2]^2 outside radius 0.5 circle with x0+x1 <= 2 is at (-2, -2) => f = -4.0!
         $(Assert.equal(result.success, true));
-        $(Assert.less(result.f_best, East.value(0.0)));  // Should be negative
+        $(Assert.less(result.f_best, East.value(-3.8)));
+        const ex0 = $.let(result.x_best.get(0n));
+        const ex1 = $.let(result.x_best.get(1n));
+        $(Assert.greaterEqual(ex0.multiply(ex0).add(ex1.multiply(ex1)), East.value(0.25 - 1e-6)));
+        $(Assert.lessEqual(ex0.add(ex1), East.value(2.0 + 1e-6)));
+    });
+
+    test("optimize covers all direction_type variants and mesh size options", $ => {
+        // Shifted 2D quadratic minimum at (0.3, -0.4), f_min = 0
+        const objective = East.function([VectorType(FloatType)], FloatType, ($, x) => {
+            const dx = $.let(x.get(0n).subtract(0.3));
+            const dy = $.let(x.get(1n).add(0.4));
+            return $.return(dx.multiply(dx).add(dy.multiply(dy)));
+        });
+        const x0 = $.let(new Float64Array([-0.5, 0.6]));
+        const bounds = $.let({
+            lower: new Float64Array([-2.0, -2.0]),
+            upper: new Float64Array([2.0, 2.0]),
+        });
+
+        for (const dirTag of ["ortho_2n", "ortho_n_plus_1", "lt_2n", "single"] as const) {
+            const cfg = $.let({
+                max_bb_eval: variant('some', 150n),
+                display_degree: variant('some', 0n),
+                direction_type: variant('some', variant(dirTag, null)),
+                initial_mesh_size: variant('some', 0.25),
+                min_mesh_size: variant('some', 1e-4),
+                seed: variant('some', 7n),
+            });
+            const res = $.let(MADS.optimize(objective, x0, bounds, variant('none', null), cfg));
+            $(Assert.equal(res.success, true));
+            $(Assert.less(res.f_best, East.value(0.02)));
+        }
+    });
+
+    test("optimize minimizes non-convex 2D Rosenbrock", $ => {
+        // Rosenbrock: (1 - x0)^2 + 100 * (x1 - x0^2)^2, global minimum at (1, 1) with f = 0
+        const rosenbrock = East.function([VectorType(FloatType)], FloatType, ($, x) => {
+            const x0 = $.let(x.get(0n));
+            const x1 = $.let(x.get(1n));
+            const t1 = $.let(East.value(1.0).subtract(x0));
+            const t2 = $.let(x1.subtract(x0.multiply(x0)));
+            return $.return(t1.multiply(t1).add(East.value(100.0).multiply(t2.multiply(t2))));
+        });
+        const x0 = $.let(new Float64Array([-0.5, 0.5]));
+        const bounds = $.let({
+            lower: new Float64Array([-2.0, -2.0]),
+            upper: new Float64Array([2.0, 2.0]),
+        });
+        const config = $.let({
+            max_bb_eval: variant('some', 400n),
+            display_degree: variant('some', 0n),
+            direction_type: variant('some', variant('ortho_2n', null)),
+            initial_mesh_size: variant('none', null),
+            min_mesh_size: variant('none', null),
+            seed: variant('some', 42n),
+        });
+        const result = $.let(MADS.optimize(rosenbrock, x0, bounds, variant('none', null), config));
+        $(Assert.equal(result.success, true));
+        $(Assert.less(result.f_best, East.value(0.05)));
+        $(Assert.less(result.x_best.get(0n).subtract(1.0).abs(), East.value(0.25)));
+        $(Assert.less(result.x_best.get(1n).subtract(1.0).abs(), East.value(0.5)));
+    });
+
+    test("optimize propagates errors raised by objective closure", $ => {
+        const boom = East.function([VectorType(FloatType)], FloatType, ($, _x) => {
+            $(Assert.fail("mads_boom_error"));
+            return $.return(0.0);
+        });
+        const x0 = $.let(new Float64Array([0.5]));
+        const bounds = $.let({
+            lower: new Float64Array([-1.0]),
+            upper: new Float64Array([1.0]),
+        });
+        const config = $.let({
+            max_bb_eval: variant('some', 20n),
+            display_degree: variant('some', 0n),
+            direction_type: variant('none', null),
+            initial_mesh_size: variant('none', null),
+            min_mesh_size: variant('none', null),
+            seed: variant('some', 1n),
+        });
+        $(Assert.throws(MADS.optimize(boom, x0, bounds, variant('none', null), config), /mads_boom_error/));
     });
 }, { exportOnly: true });

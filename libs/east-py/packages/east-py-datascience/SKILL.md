@@ -63,8 +63,8 @@ export const tune = East.function([], MADS.Types.ResultType, $ => {
 ```
 Task → What do you need?
     │
-    ├─ MADS (derivative-free continuous optimisation; python-only) → .optimize(objective, x0, bounds, constraints: Option, config)
-    ├─ Optuna (Bayesian hyperparameter tuning; python-only) → .optimize()
+    ├─ MADS (derivative-free continuous optimisation; NOMAD 4 on the python and the C runtimes) → .optimize(objective, x0, bounds, constraints: Option, config)
+    ├─ Optuna (Bayesian hyperparameter tuning; TPE on the python and the C runtimes) → .optimize()
     ├─ GoogleOr (OR-Tools; on the python and the C runtimes)
     │   ├─ CP-SAT → .cpsatSolve(), .cpsatSolveAll() · in columns .cpsatSolveColumns() (domains and linear rows as
     │   │   vectors, the other constraint kinds over named variables; values by index)
@@ -292,13 +292,13 @@ For the East-value API (eager methods, `coerce_to`, `to_numpy` / `to_torch`,
 
 - **e3** — required to run these: wrap each call in an `e3.task` with an
   `east-c` runner (`{ runner: { runtime: 'east-c', platforms: ['east-c-std',
-  'east-c-datascience'] } }`, via `@elaraai/east-c-datascience`) for the 8
-  native families (GoogleOr, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, and
-  NeuralNet on libtorch), or a python runner (`{ runner: { runtime: 'east-py',
-  platforms: ['east-py-datascience'] } }`) for all families including MADS,
-  Optuna, and Causal. A task moves between runners by changing its runner and
-  nothing else; portable model blobs interchange cleanly between both. Nothing
-  runs on the Node runtime.
+  'east-c-datascience'] } }`, via `@elaraai/east-c-datascience`) for the 10
+  native families (GoogleOr, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, MADS,
+  Optuna, and NeuralNet on libtorch — 94/96 platform functions), or a python
+  runner (`{ runner: { runtime: 'east-py', platforms: ['east-py-datascience'] } }`)
+  for all families including Causal. A task moves between runners by changing
+  its runner and nothing else; portable model blobs interchange cleanly between
+  both. Nothing runs on the Node runtime.
 - **east** — the language for objective functions, configs and results.
 - **east-py** — the python runtime: East values as plain python data, eager
   methods, and the `@East.platform_function` on-ramp the direct calls live in.

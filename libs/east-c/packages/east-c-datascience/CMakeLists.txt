@@ -174,6 +174,68 @@ if(NOT lbfgspp_POPULATED)
     FetchContent_Populate(lbfgspp)
 endif()
 
+# ── NOMAD 4 (MADS blackbox optimizer, LGPL-3.0) ────────────────────────
+# Built as its own SHARED library (`libnomad.so`) installed beside
+# `libeast-c-datascience.so` so LGPL-3.0 dynamic-relinking obligations are
+# preserved cleanly, and built single-threaded (no OpenMP) because East
+# objective/constraint closures run on the evaluator's thread. Declaring the
+# shared target here avoids upstream's `cmake_minimum_required(VERSION 3.15...3.15)`
+# (which CMake 4 rejects) and uses the pre-generated Attribute headers shipped
+# in the release tarball.
+set(EAST_NOMAD_VERSION 4.5.1)
+FetchContent_Declare(
+    nomad
+    URL "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nomad-${EAST_NOMAD_VERSION}.tar.gz"
+    URL_HASH SHA256=ce5db6f0db0a410fd80ed251557272472a49efd911274d8a52959f24ed95368c
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+FetchContent_GetProperties(nomad)
+if(NOT nomad_POPULATED)
+    FetchContent_Populate(nomad)
+endif()
+file(GLOB _nomad_sgtelib_srcs CONFIGURE_DEPENDS "${nomad_SOURCE_DIR}/ext/sgtelib/src/*.cpp")
+list(FILTER _nomad_sgtelib_srcs EXCLUDE REGEX "/(sgtelib|sgtelib_predict)\\.cpp$")
+file(GLOB_RECURSE _nomad_core_srcs CONFIGURE_DEPENDS "${nomad_SOURCE_DIR}/src/*.cpp")
+list(FILTER _nomad_core_srcs EXCLUDE REGEX "/(Attribute/WriteAttributeDefinitionFile|Nomad/nomad|Algos/PSDMads/PSDMadsMegaIteration_prev|Algos/Projection)\\.cpp$")
+add_library(nomad SHARED ${_nomad_sgtelib_srcs} ${_nomad_core_srcs})
+target_compile_definitions(nomad PUBLIC USE_SGTELIB)
+target_include_directories(nomad SYSTEM PUBLIC
+    ${nomad_SOURCE_DIR}/src
+    ${nomad_SOURCE_DIR}/src/Attribute
+    ${nomad_SOURCE_DIR}/src/Math
+    ${nomad_SOURCE_DIR}/src/Output
+    ${nomad_SOURCE_DIR}/src/Param
+    ${nomad_SOURCE_DIR}/src/Type
+    ${nomad_SOURCE_DIR}/src/Util
+    ${nomad_SOURCE_DIR}/src/Cache
+    ${nomad_SOURCE_DIR}/src/Eval
+    ${nomad_SOURCE_DIR}/src/Algos
+    ${nomad_SOURCE_DIR}/src/Algos/COOPMads
+    ${nomad_SOURCE_DIR}/src/Algos/CoordinateSearch
+    ${nomad_SOURCE_DIR}/src/Algos/DMultiMads
+    ${nomad_SOURCE_DIR}/src/Algos/DiscoMads
+    ${nomad_SOURCE_DIR}/src/Algos/LatinHypercubeSampling
+    ${nomad_SOURCE_DIR}/src/Algos/Mads
+    ${nomad_SOURCE_DIR}/src/Algos/SimpleMads
+    ${nomad_SOURCE_DIR}/src/Algos/NelderMead
+    ${nomad_SOURCE_DIR}/src/Algos/PhaseOne
+    ${nomad_SOURCE_DIR}/src/Algos/PSDMads
+    ${nomad_SOURCE_DIR}/src/Algos/QPSolverAlgo
+    ${nomad_SOURCE_DIR}/src/Algos/QuadModel
+    ${nomad_SOURCE_DIR}/src/Algos/SgtelibModel
+    ${nomad_SOURCE_DIR}/src/Algos/TemplateAlgo
+    ${nomad_SOURCE_DIR}/src/Algos/SimpleLineSearch
+    ${nomad_SOURCE_DIR}/src/Algos/VNSMads
+    ${nomad_SOURCE_DIR}/ext/sgtelib/src)
+set_target_properties(nomad PROPERTIES
+    OUTPUT_NAME nomad
+    BUILD_RPATH "$ORIGIN"
+    INSTALL_RPATH "$ORIGIN")
+target_link_libraries(nomad PRIVATE OpenMP::OpenMP_CXX)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(nomad PRIVATE -w)
+endif()
+
 # ── The libraries ─────────────────────────────────────────────────────
 # libeast-c-datascience is what `-p east-c-datascience` opens. Everything but
 # the C surface (include/) is hidden; east-c's headers are used, its library is
@@ -192,6 +254,8 @@ add_library(east-c-datascience SHARED
     src/sklearn.cc
     src/sklearn_models.cc
     src/pymc.cc
+    src/mads.cc
+    src/optuna.cc
     src/nn/nn_stub.cc
     src/register_all.cc
 )
@@ -212,7 +276,8 @@ foreach(_lib east-c-datascience east-c-nn)
         EAST_DATASCIENCE_VERSION="${EAST_VERSION}"
         EAST_DATASCIENCE_ORTOOLS_VERSION="${ORTOOLS_VERSION}"
         EAST_DATASCIENCE_XGBOOST_VERSION="${EAST_XGBOOST_VERSION}"
-        EAST_DATASCIENCE_LIGHTGBM_VERSION="${EAST_LIGHTGBM_VERSION}")
+        EAST_DATASCIENCE_LIGHTGBM_VERSION="${EAST_LIGHTGBM_VERSION}"
+        EAST_DATASCIENCE_NOMAD_VERSION="${EAST_NOMAD_VERSION}")
     if(APPLE)
         # The runtime's symbols come from the executable that opens the library.
         target_link_options(${_lib} PRIVATE "LINKER:-undefined,dynamic_lookup")
@@ -229,7 +294,7 @@ target_include_directories(east-c-datascience SYSTEM PRIVATE
     ${lbfgspp_SOURCE_DIR}/include
     ${EAST_ORTOOLS_PREFIX}/include/eigen3
     ${EAST_ORTOOLS_PREFIX}/include)
-target_link_libraries(east-c-datascience PRIVATE ortools::ortools xgboost lightgbm ${CMAKE_DL_LIBS})
+target_link_libraries(east-c-datascience PRIVATE ortools::ortools xgboost lightgbm nomad ${CMAKE_DL_LIBS})
 target_link_libraries(east-c-nn PRIVATE ${TORCH_LIBRARIES})
 separate_arguments(EAST_TORCH_CXX_FLAGS UNIX_COMMAND "${TORCH_CXX_FLAGS}")
 target_compile_options(east-c-nn PRIVATE ${EAST_TORCH_CXX_FLAGS})
@@ -243,7 +308,7 @@ set_target_properties(east-c-nn PROPERTIES
 # the two libraries at <dir>/lib with their installed rpaths;
 # scripts/stage-datascience.sh completes the directory with the OR-Tools
 # libraries they load.
-install(TARGETS east-c-datascience east-c-nn
+install(TARGETS east-c-datascience east-c-nn nomad
         LIBRARY DESTINATION lib
         COMPONENT east-c-datascience)
 

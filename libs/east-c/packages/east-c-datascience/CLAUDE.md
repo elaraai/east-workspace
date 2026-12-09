@@ -1,19 +1,20 @@
 # east-c-datascience
 
 east-py-datascience's platform functions on the C runtime (Google OR-Tools,
-XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, and the neural networks stated
-as data), one family at a time and whole, under
-east-py-datascience's own compliance suites. C++17 over east-c's C API; built
-with `-DEAST_C_DATASCIENCE=ON` as two shared libraries the CLI opens at run
-time (`libeast-c-datascience`; `libeast-c-nn`, the libtorch half), published
-beside the runner as `@elaraai/east-c-datascience` (+ `-linux-x64`).
+XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, MADS, Optuna, and the neural
+networks stated as data — 10 families / 94 platform functions), one family at a
+time and whole, under east-py-datascience's own compliance suites. C++17 over
+east-c's C API; built with `-DEAST_C_DATASCIENCE=ON` as shared libraries the
+CLI opens at run time (`libeast-c-datascience`, `libnomad` for LGPL-3.0 NOMAD,
+and `libeast-c-nn` for the libtorch half), published beside the runner as
+`@elaraai/east-c-datascience` (+ `-linux-x64`).
 
 ## Commands
 
 ```bash
 make fetch-ortools fetch-libtorch             # once: the pinned OR-Tools and libtorch releases
 make build EAST_C_DATASCIENCE=ON              # from libs/east-c
-make test-east-c-datascience                  # all 9 suites (GoogleOr, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, NeuralNet)
+make test-east-c-datascience                  # all 11 suites (GoogleOr, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, MADS, Optuna, NeuralNet)
 make stage-datascience                        # what the npm package ships (build/stage-datascience/lib)
 make check-datascience-floor                  # … every file held to the glibc floor (a build on it: AlmaLinux 9)
 ```
@@ -63,11 +64,13 @@ make check-datascience-floor                  # … every file held to the glibc
   means regenerating `test/nn.reference.generated.ts` there. libtorch is
   pinned at the torch version of `libs/east-py/uv.lock`
   (`scripts/fetch-libtorch.sh`); move both together.
-- **Nothing downloads at build time.** XGBoost, LightGBM and LBFGSpp archives
-  are checked in under `third_party/` with SHA-256 hashes; OR-Tools (which also
-  provides Eigen 3.4 and Boost.Math headers) comes from an install the fetch
-  script pins. Match `libs/east-py/uv.lock`'s versions (`scripts/check-version-drift.mjs`),
-  so a blob written at one runner is read at the other.
+- **Nothing downloads at build time.** XGBoost, LightGBM, LBFGSpp and NOMAD 4
+  archives are checked in under `third_party/` with SHA-256 hashes (NOMAD is
+  built as its own shared library `libnomad.so` for LGPL-3.0 compliance);
+  OR-Tools (which also provides Eigen 3.4 and Boost.Math headers) comes from an
+  install the fetch script pins. Match `libs/east-py/uv.lock`'s versions
+  (`scripts/check-version-drift.mjs`), so both runners run the same native
+  versions and share compatible model blobs.
 
 ## See also
 

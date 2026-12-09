@@ -17,6 +17,9 @@
 #ifndef EAST_DATASCIENCE_LIGHTGBM_VERSION
 #define EAST_DATASCIENCE_LIGHTGBM_VERSION "unknown"
 #endif
+#ifndef EAST_DATASCIENCE_NOMAD_VERSION
+#define EAST_DATASCIENCE_NOMAD_VERSION "unknown"
+#endif
 
 namespace east_ds
 {
@@ -30,6 +33,8 @@ void register_gp(PlatformRegistry *reg);
 void register_scipy(PlatformRegistry *reg);
 void register_sklearn(PlatformRegistry *reg);
 void register_pymc(PlatformRegistry *reg);
+void register_mads(PlatformRegistry *reg);
+void register_optuna(PlatformRegistry *reg);
 void register_nn(PlatformRegistry *reg);
 const std::string &nn_state();
 } // namespace east_ds
@@ -72,6 +77,16 @@ extern "C" void east_datascience_register_pymc(PlatformRegistry *reg)
     east_ds::register_pymc(reg);
 }
 
+extern "C" void east_datascience_register_mads(PlatformRegistry *reg)
+{
+    east_ds::register_mads(reg);
+}
+
+extern "C" void east_datascience_register_optuna(PlatformRegistry *reg)
+{
+    east_ds::register_optuna(reg);
+}
+
 extern "C" void east_datascience_register_nn(PlatformRegistry *reg)
 {
     east_ds::register_nn(reg);
@@ -86,6 +101,8 @@ extern "C" void east_datascience_register_all(PlatformRegistry *reg)
     east_datascience_register_scipy(reg);
     east_datascience_register_sklearn(reg);
     east_datascience_register_pymc(reg);
+    east_datascience_register_mads(reg);
+    east_datascience_register_optuna(reg);
     east_datascience_register_nn(reg);
 }
 
@@ -107,6 +124,11 @@ extern "C" const char *east_datascience_xgboost_version(void)
 extern "C" const char *east_datascience_lightgbm_version(void)
 {
     return EAST_DATASCIENCE_LIGHTGBM_VERSION;
+}
+
+extern "C" const char *east_datascience_nomad_version(void)
+{
+    return EAST_DATASCIENCE_NOMAD_VERSION;
 }
 
 extern "C" const char *east_datascience_nn_state(void)

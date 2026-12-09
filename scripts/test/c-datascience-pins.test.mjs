@@ -10,6 +10,7 @@ import {
   expectedNativePins,
   ortoolsReleaseVersion,
   readCmakeLightgbmPin,
+  readCmakeNomadPin,
   readCmakeXgboostPin,
   readOrtoolsPin,
 } from '../lib/c-datascience-pins.mjs';
@@ -21,6 +22,7 @@ const HEX_B = 'b'.repeat(64);
 const HEX_C = 'c'.repeat(64);
 const HEX_D = 'd'.repeat(64);
 const HEX_E = 'e'.repeat(64);
+const HEX_F = 'f'.repeat(64);
 
 const makeLock = (packages) => 'version = 1\n\n' + Object.entries(packages).flatMap(([name, versions]) =>
   versions.map((version) => `[[package]]\nname = "${name}"\nversion = "${version}"\nsource = { registry = "https://pypi.org/simple" }\n`)).join('\n');
@@ -30,6 +32,7 @@ const goodLock = makeLock({
   'cuda-toolkit': ['13.2.2'],
   xgboost: ['3.4.1'],
   lightgbm: ['4.6.0'],
+  pynomadbbo: ['4.5.1'],
   ortools: ['9.15.6755'],
 });
 
@@ -55,6 +58,12 @@ FetchContent_Declare(
     URL "\${CMAKE_CURRENT_SOURCE_DIR}/third_party/lightgbm-\${EAST_LIGHTGBM_VERSION}.tar.gz"
     URL_HASH SHA256=${HEX_E}
 )
+set(EAST_NOMAD_VERSION 4.5.1)
+FetchContent_Declare(
+    nomad
+    URL "\${CMAKE_CURRENT_SOURCE_DIR}/third_party/nomad-\${EAST_NOMAD_VERSION}.tar.gz"
+    URL_HASH SHA256=${HEX_F}
+)
 `;
 
 const goodOrtools = `#!/usr/bin/env bash
@@ -73,13 +82,14 @@ describe('east-c-datascience native dependency pins against libs/east-py/uv.lock
     assert.equal(ortoolsReleaseVersion('bad'), null);
   });
 
-  it('parses CMakeLists.txt xgboost, lightgbm and fetch-ortools.sh pins', () => {
+  it('parses CMakeLists.txt xgboost, lightgbm, nomad and fetch-ortools.sh pins', () => {
     assert.deepEqual(readCmakeXgboostPin(goodCmake), { version: '3.4.1', sha256: HEX_C });
     assert.deepEqual(readCmakeLightgbmPin(goodCmake), { version: '4.6.0', sha256: HEX_E });
+    assert.deepEqual(readCmakeNomadPin(goodCmake), { version: '4.5.1', sha256: HEX_F });
     assert.deepEqual(readOrtoolsPin(goodOrtools), { version: '9.15', build: '9.15.6755', sha256: HEX_D });
   });
 
-  it('passes when libtorch, xgboost, lightgbm and ortools all match uv.lock', () => {
+  it('passes when libtorch, xgboost, lightgbm, nomad and ortools all match uv.lock', () => {
     const errors = cDatasciencePinErrors({
       lockText: goodLock,
       libtorchPinsText: goodLibtorch,
@@ -87,6 +97,7 @@ describe('east-c-datascience native dependency pins against libs/east-py/uv.lock
       fetchOrtoolsText: goodOrtools,
       xgboostArchiveSha256: HEX_C,
       lightgbmArchiveSha256: HEX_E,
+      nomadArchiveSha256: HEX_F,
     });
     assert.deepEqual(errors, []);
   });
@@ -104,13 +115,14 @@ describe('east-c-datascience native dependency pins against libs/east-py/uv.lock
       fetchOrtoolsText: goodOrtools,
       xgboostArchiveSha256: HEX_C,
       lightgbmArchiveSha256: HEX_E,
+      nomadArchiveSha256: HEX_F,
     });
     assert.equal(errors.length, 2);
     assert.match(errors[0], /libtorch is pinned at 2\.10\.0.*torch 2\.15\.0/);
     assert.match(errors[1], /variant 'cu132'/);
   });
 
-  it('flags xgboost and lightgbm version drift, missing tarball, and SHA-256 mismatch', () => {
+  it('flags xgboost, lightgbm and nomad version drift, missing tarball, and SHA-256 mismatch', () => {
     const oldCmake = goodCmake.replace('3.4.1', '3.2.0');
     assert.match(cDatasciencePinErrors({
       lockText: goodLock,
@@ -119,6 +131,7 @@ describe('east-c-datascience native dependency pins against libs/east-py/uv.lock
       fetchOrtoolsText: goodOrtools,
       xgboostArchiveSha256: HEX_C,
       lightgbmArchiveSha256: HEX_E,
+      nomadArchiveSha256: HEX_F,
     })[0], /EAST_XGBOOST_VERSION is 3\.2\.0.*xgboost 3\.4\.1/);
 
     assert.match(cDatasciencePinErrors({
@@ -128,6 +141,7 @@ describe('east-c-datascience native dependency pins against libs/east-py/uv.lock
       fetchOrtoolsText: goodOrtools,
       xgboostArchiveSha256: null,
       lightgbmArchiveSha256: HEX_E,
+      nomadArchiveSha256: HEX_F,
     })[0], /checked-in source archive is missing/);
 
     assert.match(cDatasciencePinErrors({
@@ -137,6 +151,7 @@ describe('east-c-datascience native dependency pins against libs/east-py/uv.lock
       fetchOrtoolsText: goodOrtools,
       xgboostArchiveSha256: HEX_A,
       lightgbmArchiveSha256: HEX_E,
+      nomadArchiveSha256: HEX_F,
     })[0], /SHA-256 .* does not match/);
 
     assert.match(cDatasciencePinErrors({
@@ -146,7 +161,18 @@ describe('east-c-datascience native dependency pins against libs/east-py/uv.lock
       fetchOrtoolsText: goodOrtools,
       xgboostArchiveSha256: HEX_C,
       lightgbmArchiveSha256: HEX_E,
+      nomadArchiveSha256: HEX_F,
     })[0], /EAST_LIGHTGBM_VERSION is 4\.5\.0.*lightgbm 4\.6\.0/);
+
+    assert.match(cDatasciencePinErrors({
+      lockText: goodLock,
+      libtorchPinsText: goodLibtorch,
+      cmakeText: goodCmake.replace('4.5.1', '4.4.0'),
+      fetchOrtoolsText: goodOrtools,
+      xgboostArchiveSha256: HEX_C,
+      lightgbmArchiveSha256: HEX_E,
+      nomadArchiveSha256: HEX_F,
+    })[0], /EAST_NOMAD_VERSION is 4\.4\.0.*pynomadbbo 4\.5\.1/);
   });
 
   it('flags ortools VERSION and BUILD drift', () => {
@@ -158,6 +184,7 @@ describe('east-c-datascience native dependency pins against libs/east-py/uv.lock
       fetchOrtoolsText: oldOrt,
       xgboostArchiveSha256: HEX_C,
       lightgbmArchiveSha256: HEX_E,
+      nomadArchiveSha256: HEX_F,
     });
     assert.equal(errors.length, 2);
     assert.match(errors[0], /VERSION is 9\.14/);
@@ -171,6 +198,7 @@ describe('east-c-datascience native dependency pins against libs/east-py/uv.lock
       cudaVariant: 'cu132',
       xgboost: '3.4.1',
       lightgbm: '4.6.0',
+      nomad: '4.5.1',
       ortoolsBuild: '9.15.6755',
       ortoolsVersion: '9.15',
       errors: [],

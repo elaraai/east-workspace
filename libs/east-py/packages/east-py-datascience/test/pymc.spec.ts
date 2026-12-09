@@ -442,4 +442,138 @@ describeEast("PyMC platform functions", (test) => {
 
         $(Assert.throws(PyMC.trainRegression(X, Y, config), /pymc_train_regression.*3 samples.*2 samples/));
     });
+
+    test("hardened: regression recovers posterior beta and intercept tightly", $ => {
+        const X = $.let(East.Matrix.fromArray([
+            [1.0], [2.0], [3.0], [4.0], [5.0], [6.0], [7.0], [8.0], [9.0], [10.0],
+        ]));
+        const Y = $.let(East.Matrix.fromArray([
+            [3.05], [4.95], [7.08], [8.92], [11.04], [12.96], [15.05], [16.95], [19.03], [20.97],
+        ]));
+        const model = $.let(PyMC.trainRegression(X, Y, {
+            prior: variant("none", null),
+            likelihood: variant("none", null),
+            include_intercept: variant("some", true),
+            samples: variant("some", 250n),
+            tune: variant("some", 200n),
+            chains: variant("some", 2n),
+            target_accept: variant("some", 0.85),
+        }));
+        const summary = $.let(PyMC.posteriorSummary(model));
+        const betaMean = $.let(summary.get(0n).estimates.get(0n).mean);
+        const intMean = $.let(summary.get(1n).estimates.get(0n).mean);
+        $(Assert.less(betaMean.subtract(East.value(2.0)).abs(), East.value(0.2)));
+        $(Assert.less(intMean.subtract(East.value(1.0)).abs(), East.value(0.5)));
+        const ppc = $.let(PyMC.posteriorPredictiveCheck(model, X, Y));
+        $(Assert.greater(ppc.get(0n).correlation, East.value(0.99)));
+        $(Assert.less(ppc.get(0n).mae, East.value(0.3)));
+        $(Assert.greaterEqual(ppc.get(0n).coverage_95, East.value(0.5)));
+    });
+
+    test("hardened: all prior distributions (lognormal, halfcauchy, exponential, uniform, horseshoe) and poisson likelihood", $ => {
+        const X = $.let(East.Matrix.fromArray([
+            [1.0], [2.0], [3.0], [4.0], [5.0], [6.0],
+        ]));
+        const Y = $.let(East.Matrix.fromArray([
+            [2.1], [3.9], [6.1], [7.9], [10.1], [11.9],
+        ]));
+        const noParams = {
+            mu: variant("none" as const, null),
+            sigma: variant("none" as const, null),
+            tau: variant("none" as const, null),
+            lower: variant("none" as const, null),
+            upper: variant("none" as const, null),
+        };
+        const priors = [
+            { distribution: variant("lognormal" as const, null), params: noParams },
+            { distribution: variant("halfcauchy" as const, null), params: noParams },
+            { distribution: variant("exponential" as const, null), params: { ...noParams, tau: variant("some" as const, 0.5) } },
+            { distribution: variant("uniform" as const, null), params: { ...noParams, lower: variant("some" as const, 1.0), upper: variant("some" as const, 3.0) } },
+            { distribution: variant("horseshoe" as const, null), params: noParams },
+        ];
+        for (const prior of priors) {
+            const m = $.let(PyMC.trainRegression(X, Y, {
+                prior: variant("some", prior),
+                likelihood: variant("none", null),
+                include_intercept: variant("some", false),
+                samples: variant("some", 120n),
+                tune: variant("some", 100n),
+                chains: variant("some", 1n),
+                target_accept: variant("some", 0.85),
+            }));
+            const pred = $.let(PyMC.predict(m, X, { layer: variant("none", null), n_samples: variant("some", 60n) }));
+            $(Assert.less(pred.get(5n, 0n).subtract(East.value(12.0)).abs(), East.value(2.0)));
+        }
+
+        // Poisson likelihood on integer count data y ≈ 3*x
+        const Ycnt = $.let(East.Matrix.fromArray([[3.0], [6.0], [9.0], [12.0], [15.0], [18.0]]));
+        const mPois = $.let(PyMC.trainRegression(X, Ycnt, {
+            prior: variant("some", { distribution: variant("halfnormal", null), params: { ...noParams, sigma: variant("some", East.Matrix.fromArray([[5.0]])) } }),
+            likelihood: variant("some", variant("poisson", null)),
+            include_intercept: variant("some", false),
+            samples: variant("some", 150n),
+            tune: variant("some", 120n),
+            chains: variant("some", 1n),
+            target_accept: variant("some", 0.85),
+        }));
+        const pPois = $.let(PyMC.predict(mPois, X, { layer: variant("none", null), n_samples: variant("some", 60n) }));
+        $(Assert.less(pPois.get(5n, 0n).subtract(East.value(18.0)).abs(), East.value(3.0)));
+    });
+
+    test("hardened: hierarchical pooling modes (none, full) and multi-layer structural mask", $ => {
+        const X = $.let(East.Matrix.fromArray([[1.0], [2.0], [3.0], [1.0], [2.0], [3.0]]));
+        const Y = $.let(East.Matrix.fromArray([[2.0], [4.0], [6.0], [3.0], [6.0], [9.0]]));
+        const groups = $.let(new BigInt64Array([0n, 0n, 0n, 1n, 1n, 1n]));
+
+        for (const pooling of [variant("none" as const, null), variant("full" as const, null)]) {
+            const mh = $.let(PyMC.trainHierarchical(X, Y, groups, {
+                prior: variant("none", null),
+                likelihood: variant("none", null),
+                pooling: variant("some", pooling),
+                samples: variant("some", 100n),
+                tune: variant("some", 80n),
+                chains: variant("some", 1n),
+                target_accept: variant("none", null),
+            }));
+            const ph = $.let(PyMC.predict(mh, X, { layer: variant("none", null), n_samples: variant("some", 50n) }));
+            $(Assert.equal(ph.rows(), 6n));
+            // Average slope across groups is ~2.5, so x=3 predicts near 7.5
+            $(Assert.less(ph.get(2n, 0n).subtract(East.value(7.5)).abs(), East.value(2.5)));
+        }
+
+        // Multi-layer with boolean structural mask zeroing feature 1
+        const X2 = $.let(East.Matrix.fromArray([
+            [1.0, 10.0], [2.0, -5.0], [3.0, 8.0], [4.0, -2.0], [5.0, 4.0],
+        ]));
+        const Y2 = $.let(East.Matrix.fromArray([[2.1], [3.9], [6.1], [7.9], [10.1]]));
+        const ml = $.let(PyMC.trainMultiLayer(
+            [{ name: East.value("X"), data: X2 }, { name: East.value("Y"), data: Y2 }],
+            {
+                layers: [{
+                    name: East.value("l1"),
+                    input: East.value("X"),
+                    output: East.value("Y"),
+                    parameter: East.value("W"),
+                    likelihood: variant("none" as const, null),
+                }],
+                priors: variant("none", null),
+                masks: variant("some", [{
+                    name: East.value("W"),
+                    mask: East.Matrix.fromArray([[true], [false]]),
+                }]),
+                samples: variant("some", 120n),
+                tune: variant("some", 100n),
+                chains: variant("some", 1n),
+                target_accept: variant("none", null),
+                force_full_mcmc: variant("some", true),
+                fallback_l1_alpha: variant("none", null),
+            },
+        ));
+        const mlPred = $.let(PyMC.predict(ml, East.Matrix.fromArray([[3.0, 999.0]]), {
+            layer: variant("some", East.value("l1")),
+            n_samples: variant("some", 60n),
+        }));
+        // Feature 0 weight should be ~2.0, and feature 1=999 must be masked out!
+        $(Assert.less(mlPred.get(0n, 0n).subtract(East.value(6.0)).abs(), East.value(1.5)));
+    });
 }, { exportOnly: true });

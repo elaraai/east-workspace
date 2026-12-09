@@ -24,6 +24,7 @@
 #define mkdir_p(p) _mkdir(p)
 #define setenv_kv(k, v) _putenv_s(k, v)
 #else
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #define mkdir_p(p) mkdir(p, 0755)
@@ -68,7 +69,13 @@ static int copy_file(const char *from, const char *to)
 {
     FILE *in = fopen(from, "rb");
     if (!in) return -1;
+#ifdef _WIN32
     FILE *out = fopen(to, "wb");
+#else
+    int fd = open(to, O_CREAT | O_WRONLY | O_TRUNC, 0755);
+    FILE *out = fd >= 0 ? fdopen(fd, "wb") : NULL;
+    if (!out && fd >= 0) close(fd);
+#endif
     if (!out) {
         fclose(in);
         return -1;
@@ -79,9 +86,6 @@ static int copy_file(const char *from, const char *to)
         fwrite(buf, 1, n, out);
     fclose(in);
     fclose(out);
-#ifndef _WIN32
-    chmod(to, 0755);
-#endif
     return 0;
 }
 
@@ -201,6 +205,9 @@ int main(int argc, char **argv)
           "version did not name OR-Tools:\n%s", out ? out : "(none)");
     CHECK(out && strstr(out, "XGBoost 3."), "version did not name XGBoost:\n%s",
           out ? out : "(none)");
+    CHECK(out && strstr(out, "LightGBM 4."), "version did not name LightGBM:\n%s",
+          out ? out : "(none)");
+    CHECK(out && strstr(out, "NOMAD 4."), "version did not name NOMAD:\n%s", out ? out : "(none)");
     CHECK(out && strstr(out, "libtorch"), "version did not report the libtorch state:\n%s",
           out ? out : "(none)");
     char lib_dir[4096];

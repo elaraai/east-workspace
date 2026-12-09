@@ -687,8 +687,9 @@ void fit_bspline(const std::vector<double> &x, const std::vector<double> &y, int
         for (int i = 2; i <= n - 3; i++)
             t_out[static_cast<size_t>(i + 2)] = x[static_cast<size_t>(i)];
     } else if (k == 2) {
-        // Midpoints of interior intervals (matches scipy _not_a_knot for even k=2)
-        for (int i = 1; i <= n - 2; i++)
+        // Midpoints of interior intervals (matches scipy _not_a_knot for even k=2):
+        // n - 3 interior knots at t[3 .. n-1] = 0.5 * (x[i] + x[i+1]) for i = 1 .. n-3.
+        for (int i = 1; i <= n - 3; i++)
             t_out[static_cast<size_t>(i + 2)] =
                 0.5 * (x[static_cast<size_t>(i)] + x[static_cast<size_t>(i + 1)]);
     }
@@ -861,6 +862,157 @@ OptOutcome run_lbfgs(const ScalarFn &f, const GradFn &grad_f, Eigen::VectorXd x,
     return res;
 }
 
+/* Strong Wolfe line search (Nocedal & Wright Algorithms 3.5 & 3.6), matching
+ * scipy.optimize._linesearch.line_search_wolfe2. */
+bool strong_wolfe_line_search(const ScalarFn &f, const GradFn &grad_f, const Eigen::VectorXd &x,
+                              const Eigen::VectorXd &d, double f0, double g0, double c1, double c2,
+                              double &alpha_out, double &f_out, Eigen::VectorXd &g_out)
+{
+    auto phi = [&](double a, Eigen::VectorXd &g_buf) -> double {
+        Eigen::VectorXd xa = x + a * d;
+        double val = f(xa);
+        if (std::isfinite(val)) grad_f(xa, g_buf);
+        return val;
+    };
+
+    auto zoom = [&](double a_lo, double f_lo, double d_lo, double a_hi, double f_hi) -> bool {
+        Eigen::VectorXd g_j(x.size());
+        for (int it = 0; it < 20; it++) {
+            // Safeguarded quadratic/bisection trial step
+            double a_j = 0.5 * (a_lo + a_hi);
+            double denom = 2.0 * (f_hi - f_lo - d_lo * (a_hi - a_lo));
+            if (std::isfinite(denom) && std::abs(denom) > 1e-15) {
+                double q = a_lo - d_lo * (a_hi - a_lo) * (a_hi - a_lo) / denom;
+                double lo = std::min(a_lo, a_hi);
+                double hi = std::max(a_lo, a_hi);
+                double margin = 0.1 * (hi - lo);
+                if (std::isfinite(q) && q > lo + margin && q < hi - margin) a_j = q;
+            }
+            double f_j = phi(a_j, g_j);
+            if (!std::isfinite(f_j) || f_j > f0 + c1 * a_j * g0 || f_j >= f_lo) {
+                a_hi = a_j;
+                f_hi = f_j;
+            } else {
+                double d_j = g_j.dot(d);
+                if (std::abs(d_j) <= -c2 * g0) {
+                    alpha_out = a_j;
+                    f_out = f_j;
+                    g_out = g_j;
+                    return true;
+                }
+                if (d_j * (a_hi - a_lo) >= 0.0) {
+                    a_hi = a_lo;
+                    f_hi = f_lo;
+                }
+                a_lo = a_j;
+                f_lo = f_j;
+                d_lo = d_j;
+            }
+            if (std::abs(a_hi - a_lo) < 1e-14) break;
+        }
+        // Fallback to best armijo point if zoom exhausted
+        if (a_lo > 0.0 && std::isfinite(f_lo) && f_lo <= f0 + c1 * a_lo * g0) {
+            alpha_out = a_lo;
+            f_out = phi(a_lo, g_out);
+            return std::isfinite(f_out);
+        }
+        return false;
+    };
+
+    double a_prev = 0.0;
+    double f_prev = f0;
+    double d_prev = g0;
+    double a_curr = 1.0;
+    const double a_max = 1e6;
+    Eigen::VectorXd g_curr(x.size());
+
+    for (int i = 0; i < 20; i++) {
+        double f_curr = phi(a_curr, g_curr);
+        if (!std::isfinite(f_curr) || f_curr > f0 + c1 * a_curr * g0 || (i > 0 && f_curr >= f_prev))
+            return zoom(a_prev, f_prev, d_prev, a_curr, f_curr);
+        double d_curr = g_curr.dot(d);
+        if (std::abs(d_curr) <= -c2 * g0) {
+            alpha_out = a_curr;
+            f_out = f_curr;
+            g_out = g_curr;
+            return true;
+        }
+        if (d_curr >= 0.0) return zoom(a_curr, f_curr, d_curr, a_prev, f_prev);
+        a_prev = a_curr;
+        f_prev = f_curr;
+        d_prev = d_curr;
+        a_curr = std::min(a_max, a_curr * 2.0);
+        if (a_curr >= a_max) break;
+    }
+
+    // Armijo backtracking safety net
+    double a = 1.0;
+    for (int ls = 0; ls < 40; ls++) {
+        double f_try = phi(a, g_curr);
+        if (std::isfinite(f_try) && f_try <= f0 + c1 * a * g0) {
+            alpha_out = a;
+            f_out = f_try;
+            g_out = g_curr;
+            return true;
+        }
+        a *= 0.5;
+    }
+    return false;
+}
+
+/* Dense inverse-Hessian BFGS (Nocedal & Wright Algorithm 6.1), matching
+ * scipy.optimize._minimize_bfgs with strong Wolfe line search (c1=1e-4, c2=0.9). */
+OptOutcome run_bfgs(const ScalarFn &f, const GradFn &grad_f, Eigen::VectorXd x, int max_iter,
+                    double tol)
+{
+    const Eigen::Index n = x.size();
+    Eigen::MatrixXd H = Eigen::MatrixXd::Identity(n, n);
+    Eigen::VectorXd g(n), g_new(n);
+    double fx = f(x);
+    grad_f(x, g);
+    int iter = 0;
+    bool converged = g.lpNorm<Eigen::Infinity>() <= tol;
+
+    for (; iter < max_iter && !converged; iter++) {
+        Eigen::VectorXd d = -H * g;
+        double gtd = g.dot(d);
+        if (gtd >= 0.0) {
+            H.setIdentity(n, n);
+            d = -g;
+            gtd = g.dot(d);
+        }
+        double alpha = 1.0, f_new = fx;
+        if (!strong_wolfe_line_search(f, grad_f, x, d, fx, gtd, 1e-4, 0.9, alpha, f_new, g_new))
+            break;
+
+        Eigen::VectorXd s = alpha * d;
+        Eigen::VectorXd y = g_new - g;
+        x += s;
+        fx = f_new;
+        g = g_new;
+        if (g.lpNorm<Eigen::Infinity>() <= tol) {
+            converged = true;
+            iter++;
+            break;
+        }
+
+        double ys = y.dot(s);
+        if (ys > 1e-12 * y.norm() * s.norm()) {
+            double rho = 1.0 / ys;
+            if (iter == 0) {
+                double yy = y.squaredNorm();
+                if (yy > 0.0) H = (ys / yy) * Eigen::MatrixXd::Identity(n, n);
+            }
+            Eigen::MatrixXd I = Eigen::MatrixXd::Identity(n, n);
+            Eigen::MatrixXd V = I - rho * (s * y.transpose());
+            H = V * H * V.transpose() + rho * (s * s.transpose());
+        }
+    }
+    return {x, fx, converged || g.lpNorm<Eigen::Infinity>() <= std::max(1e-4, tol * 10.0), iter};
+}
+
+/* Polak-Ribiere+ nonlinear conjugate gradient with strong Wolfe line search
+ * (c1=1e-4, c2=0.4), matching scipy.optimize._minimize_cg. */
 OptOutcome run_cg(const ScalarFn &f, const GradFn &grad_f, Eigen::VectorXd x, int max_iter,
                   double tol)
 {
@@ -870,7 +1022,7 @@ OptOutcome run_cg(const ScalarFn &f, const GradFn &grad_f, Eigen::VectorXd x, in
     grad_f(x, g);
     Eigen::VectorXd d = -g;
     int iter = 0;
-    bool converged = g.norm() <= tol;
+    bool converged = g.lpNorm<Eigen::Infinity>() <= tol;
 
     for (; iter < max_iter && !converged; iter++) {
         double gtd = g.dot(d);
@@ -878,23 +1030,13 @@ OptOutcome run_cg(const ScalarFn &f, const GradFn &grad_f, Eigen::VectorXd x, in
             d = -g;
             gtd = g.dot(d);
         }
-        double alpha = 1.0;
-        double f_try = fx;
-        bool ls_ok = false;
-        for (int ls = 0; ls < 40; ls++) {
-            Eigen::VectorXd x_try = x + alpha * d;
-            f_try = f(x_try);
-            if (std::isfinite(f_try) && f_try <= fx + 1e-4 * alpha * gtd) {
-                x = x_try;
-                ls_ok = true;
-                break;
-            }
-            alpha *= 0.5;
-        }
-        if (!ls_ok) break;
-        fx = f_try;
-        grad_f(x, g_new);
-        if (g_new.norm() <= tol) {
+        double alpha = 1.0, f_new = fx;
+        if (!strong_wolfe_line_search(f, grad_f, x, d, fx, gtd, 1e-4, 0.4, alpha, f_new, g_new))
+            break;
+        x += alpha * d;
+        fx = f_new;
+        if (g_new.lpNorm<Eigen::Infinity>() <= tol) {
+            g = g_new;
             converged = true;
             iter++;
             break;
@@ -907,7 +1049,7 @@ OptOutcome run_cg(const ScalarFn &f, const GradFn &grad_f, Eigen::VectorXd x, in
     res.x = x;
     res.fun = fx;
     res.nit = iter;
-    res.success = converged || g.norm() <= std::max(1e-4, tol * 10.0);
+    res.success = converged || g.lpNorm<Eigen::Infinity>() <= std::max(1e-4, tol * 10.0);
     return res;
 }
 
@@ -1044,6 +1186,7 @@ OptOutcome dispatch_minimize(const ScalarFn &f, const GradFn &grad_f, const Eige
     if (method == "nelder_mead") return run_nelder_mead(f, x0, max_iter, tol);
     if (method == "powell") return run_powell(f, x0, max_iter, tol);
     if (method == "cg") return run_cg(f, grad_f, x0, max_iter, tol);
+    if (method == "bfgs") return run_bfgs(f, grad_f, x0, max_iter, tol);
     return run_lbfgs(f, grad_f, x0, max_iter, tol);
 }
 

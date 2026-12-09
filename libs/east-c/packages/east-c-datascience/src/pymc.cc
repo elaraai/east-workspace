@@ -588,9 +588,31 @@ NutsResult run_nuts(const LogpGradFn &fn, Eigen::Index dim, const McmcConfig &cf
         constexpr double kappa_da = 0.75;
         int da_step = 0;
 
-        // Windowed Welford variance accumulator for diagonal mass matrix
-        int64_t w_start = std::max<int64_t>(5, cfg.tune / 6);
-        int64_t w_end = std::max<int64_t>(w_start + 5, (cfg.tune * 5) / 6);
+        // Stan / PyMC 3-phase expanding-window mass-matrix adaptation schedule:
+        // Phase I (init_buf): fast step-size only
+        // Phase II (slow windows): doubling Welford variance windows (25, 50, 100, ...)
+        // Phase III (term_buf): fast step-size settling before sampling
+        std::vector<int64_t> slow_window_ends;
+        int64_t w_start = cfg.tune;
+        if (cfg.tune >= 20) {
+            int64_t init_buf = std::min<int64_t>(75, std::max<int64_t>(5, (cfg.tune * 15) / 100));
+            int64_t term_buf = std::min<int64_t>(50, std::max<int64_t>(5, (cfg.tune * 10) / 100));
+            if (init_buf + term_buf + 10 <= cfg.tune) {
+                w_start = init_buf;
+                int64_t slow_end = cfg.tune - term_buf;
+                int64_t win_len =
+                    std::min<int64_t>(25, std::max<int64_t>(10, (slow_end - w_start) / 3));
+                int64_t cur = w_start;
+                while (cur < slow_end) {
+                    int64_t next = cur + win_len;
+                    if (next + win_len * 2 > slow_end) next = slow_end;
+                    slow_window_ends.push_back(next);
+                    cur = next;
+                    win_len *= 2;
+                }
+            }
+        }
+        size_t next_win_idx = 0;
         int64_t wf_n = 0;
         Eigen::VectorXd wf_mean = Eigen::VectorXd::Zero(dim);
         Eigen::VectorXd wf_m2 = Eigen::VectorXd::Zero(dim);
@@ -659,25 +681,33 @@ NutsResult run_nuts(const LogpGradFn &fn, Eigen::Index dim, const McmcConfig &cf
                 log_eps_bar = mk * log_eps + (1.0 - mk) * log_eps_bar;
                 eps = std::clamp(std::exp(log_eps), 1e-6, 5.0);
 
-                if (step >= w_start && step < w_end) {
+                if (next_win_idx < slow_window_ends.size() && step >= w_start &&
+                    step < slow_window_ends[next_win_idx]) {
                     wf_n++;
                     Eigen::VectorXd delta = q - wf_mean;
                     wf_mean += delta / static_cast<double>(wf_n);
                     Eigen::VectorXd delta2 = q - wf_mean;
                     wf_m2.array() += delta.array() * delta2.array();
                 }
-                if (step + 1 == w_end && wf_n >= 5) {
-                    double n_d = static_cast<double>(wf_n);
-                    Eigen::VectorXd var = wf_m2 / (n_d - 1.0);
-                    // Stan shrinkage toward 1e-3
-                    inv_mass = ((n_d / (n_d + 5.0)) * var.array() + (5.0 / (n_d + 5.0)) * 1e-3)
-                                   .cwiseMax(1e-6)
-                                   .cwiseMin(1e6);
-                    eps = find_reasonable_epsilon(fn, q, g, logp, inv_mass, rng);
-                    mu_da = std::log(10.0 * eps);
-                    log_eps_bar = std::log(eps);
-                    H_bar = 0.0;
-                    da_step = 0;
+                if (next_win_idx < slow_window_ends.size() &&
+                    step + 1 == slow_window_ends[next_win_idx]) {
+                    if (wf_n >= 5) {
+                        double n_d = static_cast<double>(wf_n);
+                        Eigen::VectorXd var = wf_m2 / (n_d - 1.0);
+                        // Stan shrinkage toward 1e-3
+                        inv_mass = ((n_d / (n_d + 5.0)) * var.array() + (5.0 / (n_d + 5.0)) * 1e-3)
+                                       .cwiseMax(1e-6)
+                                       .cwiseMin(1e6);
+                        eps = find_reasonable_epsilon(fn, q, g, logp, inv_mass, rng);
+                        mu_da = std::log(10.0 * eps);
+                        log_eps_bar = std::log(eps);
+                        H_bar = 0.0;
+                        da_step = 0;
+                    }
+                    wf_n = 0;
+                    wf_mean.setZero(dim);
+                    wf_m2.setZero(dim);
+                    next_win_idx++;
                 }
                 if (step + 1 == cfg.tune) {
                     eps = std::clamp(std::exp(log_eps_bar), 1e-6, 5.0);
@@ -1555,6 +1585,10 @@ EvalResult train_multi_layer(EastValue **args, size_t num_args, EastType *output
                 for (int64_t d = 0; d < mc.samples; d++) {
                     blk.forward(nuts.chain_q[static_cast<size_t>(c)][static_cast<size_t>(d)], x_buf,
                                 dummy);
+                    if (blk.has_mask) {
+                        for (size_t k = 0; k < blk.elem_count; k++)
+                            x_buf[static_cast<Eigen::Index>(k)] *= blk.mask[k];
+                    }
                     pv.draws.insert(pv.draws.end(), x_buf.data(), x_buf.data() + x_buf.size());
                 }
             }

@@ -218,4 +218,4 @@ if (cDsErrors.length > 0) {
 console.log(`OK — all manifests aligned to ${canonical}`);
 console.log(`     (PEP 440: ${expectedPep440}; plugin: ${pluginVersion})`);
 console.log(`     (extras pinned at their lock's versions: ${PINNED_EXTRAS.flatMap((pinned) => Object.keys(pinned.pins)).join(', ')})`);
-console.log(`     (east-c-datascience pinned to uv.lock: libtorch ${cDsExpected.torch}/${cDsExpected.cudaVariant ?? 'cpu'}, xgboost ${cDsExpected.xgboost}, lightgbm ${cDsExpected.lightgbm}, ortools ${cDsExpected.ortoolsBuild})`);
+console.log(`     (east-c-datascience pinned to uv.lock: libtorch ${cDsExpected.torch}/${cDsExpected.cudaVariant ?? 'cpu'}, xgboost ${cDsExpected.xgboost}, lightgbm ${cDsExpected.lightgbm}, nomad ${cDsExpected.nomad}, ortools ${cDsExpected.ortoolsBuild})`);

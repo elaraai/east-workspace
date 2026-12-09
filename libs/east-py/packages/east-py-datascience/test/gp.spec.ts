@@ -306,4 +306,55 @@ describeEast("GP platform functions", (test) => {
 
         $(Assert.throws(GP.train(X, y, config), /gp_train.*X has 3 samples.*y has 2 samples/));
     });
+
+    test("hardened: all 6 kernels fit accurately and predict well-calibrated midpoint uncertainty", $ => {
+        const Xtr = $.let(East.Matrix.fromArray([
+            [0.0], [1.0], [2.0], [3.0], [4.0], [5.0], [6.0],
+        ]));
+        const ytr = $.let(new Float64Array([0, 1, 2, 3, 4, 5, 6].map(x => Math.sin(x))));
+        const Xmid = $.let(East.Matrix.fromArray([[0.5], [2.5], [4.5]]));
+        const ymid = [Math.sin(0.5), Math.sin(2.5), Math.sin(4.5)];
+
+        const smoothKernels = [
+            variant("rbf" as const, null),
+            variant("matern_1_2" as const, null),
+            variant("matern_3_2" as const, null),
+            variant("matern_5_2" as const, null),
+            variant("rational_quadratic" as const, null),
+        ];
+        for (const k of smoothKernels) {
+            const m = $.let(GP.train(Xtr, ytr, {
+                kernel: variant("some", k),
+                alpha: variant("some", 1e-6),
+                n_restarts_optimizer: variant("some", 2n),
+                normalize_y: variant("some", true),
+                random_state: variant("some", 42n),
+            }));
+            const trPred = $.let(GP.predictStd(m, Xtr));
+            $(Assert.less(trPred.mean.get(2n).subtract(East.value(Math.sin(2))).abs(), East.value(0.05)));
+            $(Assert.less(trPred.std.get(2n), East.value(0.05)));
+
+            const midPred = $.let(GP.predictStd(m, Xmid));
+            ymid.forEach((expected, i) => {
+                $(Assert.less(midPred.mean.get(BigInt(i)).subtract(East.value(expected)).abs(), East.value(0.35)));
+                $(Assert.greater(midPred.std.get(BigInt(i)), trPred.std.get(2n)));
+            });
+        }
+
+        // DotProduct kernel on linear 2D data extrapolates accurately
+        const Xlin = $.let(East.Matrix.fromArray([
+            [1.0, 0.0], [0.0, 1.0], [2.0, 1.0], [1.0, 3.0], [3.0, 2.0],
+        ]));
+        const ylin = $.let(new Float64Array([3.0, 4.0, 8.0, 12.0, 13.0])); // 2*x0 + 3*x1 + 1
+        const mLin = $.let(GP.train(Xlin, ylin, {
+            kernel: variant("some", variant("dot_product", null)),
+            alpha: variant("some", 1e-6),
+            n_restarts_optimizer: variant("some", 1n),
+            normalize_y: variant("some", false),
+            random_state: variant("some", 42n),
+        }));
+        const linPred = $.let(GP.predict(mLin, East.Matrix.fromArray([[4.0, 2.0], [2.0, 5.0]])));
+        $(Assert.less(linPred.get(0n).subtract(East.value(15.0)).abs(), East.value(0.1)));
+        $(Assert.less(linPred.get(1n).subtract(East.value(20.0)).abs(), East.value(0.1)));
+    });
 }, { exportOnly: true });

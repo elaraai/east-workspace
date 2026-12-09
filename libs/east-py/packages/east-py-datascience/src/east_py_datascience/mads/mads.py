@@ -127,11 +127,11 @@ Fields: ``x_best`` (``Vector<Float>`` best feasible point found),
 
 
 def _get_direction_name(direction: EastVariant) -> str:
-    """Get NOMAD direction type string from variant."""
+    """Get NOMAD 4 direction type string from variant."""
     direction_map = {
         "ortho_2n": "ORTHO 2N",
-        "ortho_n_plus_1": "ORTHO N+1",
-        "lt_2n": "LT 2N",
+        "ortho_n_plus_1": "ORTHO N+1 NEG",
+        "lt_2n": "QR 2N",
         "single": "SINGLE",
     }
     return direction_map.get(direction.type, "ORTHO 2N")
@@ -273,14 +273,14 @@ def mads_optimize(
     if direction is not None:
         params.append(f"DIRECTION_TYPE {_get_direction_name(direction)}")
 
-    # Optional mesh sizes
+    # Optional mesh sizes (use '*' so NOMAD applies the scalar across all dimensions)
     mesh_size = config["initial_mesh_size"].unwrap_or(None)
     if mesh_size is not None:
-        params.append(f"INITIAL_MESH_SIZE {mesh_size}")
+        params.append(f"INITIAL_MESH_SIZE * {mesh_size}")
 
     min_mesh = config["min_mesh_size"].unwrap_or(None)
     if min_mesh is not None:
-        params.append(f"MIN_MESH_SIZE {min_mesh}")
+        params.append(f"MIN_MESH_SIZE * {min_mesh}")
 
     # Optional seed
     seed = config["seed"].unwrap_or(None)

@@ -13,7 +13,9 @@ specs export run here unchanged.
 | GP | `gp_train`, `gp_predict`, `gp_predict_std` | Eigen 3.4 + LBFGSpp (all 6 kernels, analytical log-marginal-likelihood gradients, multi-restart L-BFGS-B); portable `E3GPR001` blob format shared with `east-py` |
 | Scipy | `scipy_stats_describe`, `scipy_stats_pearsonr`, `scipy_stats_spearmanr`, `scipy_stats_percentile`, `scipy_stats_percentileofscore`, `scipy_stats_iqr`, `scipy_stats_median`, `scipy_stats_mad`, `scipy_stats_robust`, `scipy_histogram`, `scipy_kde_fit`, `scipy_kde_evaluate`, `scipy_interpolate_1d_fit`, `scipy_interpolate_1d_predict`, `scipy_curve_fit`, `scipy_optimize_minimize`, `scipy_optimize_minimize_quadratic`, `scipy_optimize_dual_annealing` | Boost.Math + Eigen 3.4 (`LevenbergMarquardt`) + LBFGSpp + East closure callbacks (`east_call`); portable `E3INT001` / `E3KDE001` blobs shared with `east-py` |
 | Sklearn | All 31 functions (`sklearn_split`, `sklearn_overlap`, scalers, encoders, class weights, regression/classification/multi metrics, `sklearn_regressor_chain_*`, `sklearn_gmm_*`, `sklearn_silhouette_score`) | Eigen 3.4 + NumPy-exact `SeedSequence`/`PCG64` splitting; portable `E3SCL001` / `E3ENC001` / `E3GMM001` / `E3CHN001` blobs shared with `east-py` (chaining XGBoost, LightGBM, or GP) |
-| PyMC | `pymc_train_regression`, `pymc_train_hierarchical`, `pymc_train_multi_layer`, `pymc_predict`, `pymc_predict_distribution`, `pymc_posterior_summary`, `pymc_posterior_samples`, `pymc_diagnostics`, `pymc_posterior_predictive_check` | Native C++17 Multinomial NUTS/HMC + dual averaging + windowed Welford diagonal mass matrix + LBFGSpp MAP warm-start + Vehtari (2021) split-rank-normalized R-hat & bulk ESS + MultiTaskLasso L1 fallback; portable `E3PMC001` posterior blob shared with `east-py` |
+| PyMC | `pymc_train_regression`, `pymc_train_hierarchical`, `pymc_train_multi_layer`, `pymc_predict`, `pymc_predict_distribution`, `pymc_posterior_summary`, `pymc_posterior_samples`, `pymc_diagnostics`, `pymc_posterior_predictive_check` | Native C++17 Multinomial NUTS/HMC + dual averaging + Stan/PyMC expanding-window diagonal mass matrix + LBFGSpp MAP warm-start + Vehtari (2021) split-rank-normalized R-hat & bulk ESS + MultiTaskLasso L1 fallback; portable `E3PMC001` posterior blob shared with `east-py` |
+| MADS | `mads_optimize` | Upstream NOMAD 4.5.1 (vendored, built as a separate LGPL-3.0 shared library `libnomad.so` dynamically linked beside `libeast-c-datascience.so`), invoking East objective and EB/PB constraint closures via `east_call` |
+| Optuna | `optuna_optimize` | Native C++17 Parzen-window TPE sampler matching Optuna's `TPESampler` (`gamma(n)=min(ceil(0.1*n),25)`, recency weights, truncated Gaussian KDE, discrete bin-integrated integers, Dirichlet categoricals, warm-start enqueuing) via `east_call` |
 | NeuralNet | `nn_init`, `nn_train`, `nn_run`, `nn_import_torch`, `nn_export_torch` | The networks east-py-datascience states as data (`libs/east-py/packages/east-py-datascience/docs/neural-networks.md`) on libtorch, PyTorch's C++ library: the same kernels, optimiser and generator as the python interpreter, on the CPU or on CUDA by the libtorch build linked; a network's plan and its weights kept between calls |
 
 ## Install
@@ -27,13 +29,14 @@ The package ships beside the runner, as the runner itself does
   prints the libraries' directory (`path`).
 - **`@elaraai/east-c-datascience-linux-x64`** — its optional dependency, gated
   on os/cpu. `lib/` holds `libeast-c-datascience.so` (Google OR-Tools, XGBoost,
-  LightGBM, GP, Scipy, Sklearn, PyMC and the neural-network stubs),
+  LightGBM, GP, Scipy, Sklearn, PyMC, MADS, Optuna and the neural-network stubs),
+  `libnomad.so` (upstream NOMAD 4, dynamically linked for LGPL-3.0 compliance),
   `libeast-c-nn.so` (the libtorch half, opened by
   the first `nn_*` call) and every library they load, built on the runner's
   glibc floor (AlmaLinux 9: glibc 2.34, GCC 11's libstdc++). Its postinstall
   fetches the pinned libtorch into `libtorch/` beside `lib/`, verified by
   SHA-256 (`EAST_LIBTORCH=skip` leaves it out; `EAST_LIBTORCH_VARIANT=cu128`
-  takes the CUDA build). The 7 CPU families need none of it, and an `nn_*`
+  takes the CUDA build). The 9 CPU families need none of it, and an `nn_*`
   call without it fails naming the fetch.
 
 ```bash
@@ -157,9 +160,10 @@ holds `google_or_linear_solve`'s to that.
 - `src/xgboost.cc` — the XGBoost family, the categorical encoding and the
   blob forms.
 - `src/lightgbm.cc`, `src/gp.cc`, `src/scipy.cc`, `src/sklearn.cc`,
-  `src/sklearn_models.cc`, `src/pymc.cc` — LightGBM, Gaussian Processes,
-  SciPy stats/optimisation/interpolation/KDE, scikit-learn utilities/GMM/chains,
-  and native C++17 NUTS/HMC PyMC, sharing `src/blob_codec.h` (portable binary
+  `src/sklearn_models.cc`, `src/pymc.cc`, `src/mads.cc`, `src/optuna.cc` —
+  LightGBM, Gaussian Processes, SciPy stats/optimisation/interpolation/KDE,
+  scikit-learn utilities/GMM/chains, native C++17 NUTS/HMC PyMC, NOMAD 4 MADS,
+  and Parzen-window TPE Optuna, sharing `src/blob_codec.h` (portable binary
   model codecs mirroring `east_py_datascience/_blob_codec.py`) and
   `src/internal_models.h`.
 - `src/nn/` — the neural-network family: `dtype.h` the element types and
@@ -171,8 +175,8 @@ holds `google_or_linear_solve`'s to that.
   the plan and weight caches — these three in `libeast-c-nn`, the
   libtorch-linked library; `nn_entry.h` the table it hands over, `nn_stub.cc`
   the stubs in `libeast-c-datascience` that open it on the first call.
-- `third_party/` — checked-in release archives (XGBoost, LightGBM, LBFGSpp),
-  pinned by SHA-256 and verified against `libs/east-py/uv.lock`.
+- `third_party/` — checked-in release archives (XGBoost, LightGBM, LBFGSpp,
+  NOMAD 4), pinned by SHA-256 and verified against `libs/east-py/uv.lock`.
 - `package.json`, `bin/east-c-datascience.mjs` — the npm package
   `@elaraai/east-c-datascience` and its command; `npm/fetch-libtorch.mjs` the
   libtorch fetch the per-platform package runs at install (and the command

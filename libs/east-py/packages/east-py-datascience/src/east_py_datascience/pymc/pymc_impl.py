@@ -966,12 +966,14 @@ def pymc_train_multi_layer(
                 n_targ = Y_layer.shape[1]
 
                 prior_spec = named_priors.get(spec["parameter"])
-                beta = _build_prior(pm, spec["parameter"], prior_spec, shape=(n_feat, n_targ))
-
-                # Apply mask if provided
                 if spec["parameter"] in named_masks:
-                    mask = named_masks[spec["parameter"]]
-                    beta = beta * mask
+                    raw_beta = _build_prior(
+                        pm, f"{spec['parameter']}_raw", prior_spec, shape=(n_feat, n_targ)
+                    )
+                    mask = named_masks[spec["parameter"]].astype(np.float64)
+                    beta = pm.Deterministic(spec["parameter"], raw_beta * mask)
+                else:
+                    beta = _build_prior(pm, spec["parameter"], prior_spec, shape=(n_feat, n_targ))
 
                 mu = pm.math.dot(X_layer, beta)
                 _build_likelihood(pm, f"{spec['name']}_obs", mu, Y_layer, spec["likelihood"])

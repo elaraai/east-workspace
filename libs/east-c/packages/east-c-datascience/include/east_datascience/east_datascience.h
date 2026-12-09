@@ -59,6 +59,12 @@ EAST_DS_API void east_datascience_register_sklearn(PlatformRegistry *reg);
  * posterior prediction/diagnostics. */
 EAST_DS_API void east_datascience_register_pymc(PlatformRegistry *reg);
 
+/* MADS derivative-free blackbox optimization on NOMAD 4 (mads_optimize). */
+EAST_DS_API void east_datascience_register_mads(PlatformRegistry *reg);
+
+/* Optuna-compatible TPE Bayesian optimization (optuna_optimize). */
+EAST_DS_API void east_datascience_register_optuna(PlatformRegistry *reg);
+
 /* The neural-network family (#1357): nn_init, nn_train and nn_run, the
  * interpreter of docs/neural-networks.md on libtorch (CPU or CUDA by the
  * build linked). Registered always; the libtorch-linked library beside this
@@ -76,6 +82,7 @@ EAST_DS_API const char *east_datascience_version(void);
 EAST_DS_API const char *east_datascience_ortools_version(void);
 EAST_DS_API const char *east_datascience_xgboost_version(void);
 EAST_DS_API const char *east_datascience_lightgbm_version(void);
+EAST_DS_API const char *east_datascience_nomad_version(void);
 
 /* The neural-network family's state, for `east-c version`: the libtorch it
  * runs on, or why nn_* calls fail. */

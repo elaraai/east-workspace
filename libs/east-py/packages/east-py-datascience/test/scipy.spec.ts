@@ -469,4 +469,181 @@ describeEast("Scipy platform functions", (test) => {
             $(Assert.less(yKde.get(BigInt(i)).subtract(East.value(expected)).abs(), East.value(1e-6)));
         });
     });
+
+    test("hardened: stats_describe, pearsonr, spearmanr match SciPy exact variance/skew/kurtosis/p_value", $ => {
+        const skewed = $.let(new Float64Array([1.0, 2.0, 2.0, 3.0, 5.0, 8.0, 14.0]));
+        const desc = $.let(Scipy.statsDescribe(skewed));
+        $(Assert.equal(desc.count, 7n));
+        $(Assert.less(desc.mean.subtract(East.value(5.0)).abs(), East.value(1e-12)));
+        $(Assert.less(desc.variance.subtract(East.value(21.333333333333332)).abs(), East.value(1e-9)));
+        $(Assert.less(desc.skewness.subtract(East.value(1.1509981219079997)).abs(), East.value(1e-6)));
+        $(Assert.less(desc.kurtosis.subtract(East.value(0.023193359375000444)).abs(), East.value(1e-6)));
+
+        const x = $.let(new Float64Array([1.0, 2.0, 2.0, 4.0, 5.0, 6.0, 8.0, 9.0]));
+        const y = $.let(new Float64Array([2.1, 3.5, 4.0, 3.8, 7.2, 6.5, 9.1, 8.8]));
+        const pr = $.let(Scipy.statsPearsonr(x, y));
+        $(Assert.less(pr.correlation.subtract(East.value(0.9514678019770985)).abs(), East.value(1e-6)));
+        $(Assert.less(pr.pvalue.subtract(East.value(0.00027547758837142606)).abs(), East.value(1e-6)));
+
+        const sr = $.let(Scipy.statsSpearmanr(x, y));
+        $(Assert.less(sr.correlation.subtract(East.value(0.9101959590540767)).abs(), East.value(1e-6)));
+        $(Assert.less(sr.pvalue.subtract(East.value(0.0016908608862384292)).abs(), East.value(1e-6)));
+    });
+
+    test("hardened: interpolate_1d linear, quadratic, cubic match SciPy exact values", $ => {
+        const ix = $.let(new Float64Array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0]));
+        const iy = $.let(new Float64Array([
+            Math.sin(0), Math.sin(1), Math.sin(2), Math.sin(3), Math.sin(4), Math.sin(5),
+        ]));
+        const xq = $.let(new Float64Array([0.5, 1.5, 2.5, 3.5, 4.5]));
+
+        const lin = $.let(Scipy.interpolate1dPredict(Scipy.interpolate1dFit(ix, iy, { kind: variant("some", variant("linear", null)) }), xq));
+        [0.42073549, 0.87538421, 0.52520872, -0.30784124, -0.85786338].forEach((e, i) => {
+            $(Assert.less(lin.get(BigInt(i)).subtract(East.value(e)).abs(), East.value(1e-6)));
+        });
+
+        const quad = $.let(Scipy.interpolate1dPredict(Scipy.interpolate1dFit(ix, iy, { kind: variant("some", variant("quadratic", null)) }), xq));
+        [0.51401301, 0.98237393, 0.59481704, -0.34960642, -0.95990845].forEach((e, i) => {
+            $(Assert.less(quad.get(BigInt(i)).subtract(East.value(e)).abs(), East.value(1e-5)));
+        });
+
+        const cub = $.let(Scipy.interpolate1dPredict(Scipy.interpolate1dFit(ix, iy, { kind: variant("some", variant("cubic", null)) }), xq));
+        [0.50123033, 0.9883005, 0.59666684, -0.34443418, -0.99522063].forEach((e, i) => {
+            $(Assert.less(cub.get(BigInt(i)).subtract(East.value(e)).abs(), East.value(1e-5)));
+        });
+    });
+
+    test("hardened: curve_fit recovers exact parameters across all curve families and active bounds", $ => {
+        const cfg = $.let({ max_iter: variant("some", 5000n), initial_guess: variant("none", null) });
+        const xs = [0, 1, 2, 3, 4, 5, 6];
+        const x = $.let(new Float64Array(xs));
+
+        // linear: y = 2.5 + 1.5*x
+        const rLin = $.let(Scipy.curveFit(variant("linear", null), x, new Float64Array(xs.map(v => 2.5 + 1.5 * v)), cfg));
+        $(Assert.equal(rLin.success, true));
+        $(Assert.less(rLin.params.get(0n).subtract(East.value(2.5)).abs(), East.value(1e-4)));
+        $(Assert.less(rLin.params.get(1n).subtract(East.value(1.5)).abs(), East.value(1e-4)));
+
+        // exponential_with_offset: y = 3.0 + 7.0 * exp(-0.4 * x)
+        const rExpOff = $.let(Scipy.curveFit(variant("exponential_with_offset", null), x, new Float64Array(xs.map(v => 3.0 + 7.0 * Math.exp(-0.4 * v))), cfg));
+        $(Assert.equal(rExpOff.success, true));
+        $(Assert.less(rExpOff.params.get(0n).subtract(East.value(3.0)).abs(), East.value(1e-2)));
+        $(Assert.less(rExpOff.params.get(1n).subtract(East.value(7.0)).abs(), East.value(1e-2)));
+        $(Assert.less(rExpOff.params.get(2n).subtract(East.value(0.4)).abs(), East.value(1e-2)));
+
+        // exponential_growth: y = 2.0 * exp(0.3 * x)
+        const rExpGr = $.let(Scipy.curveFit(variant("exponential_growth", null), x, new Float64Array(xs.map(v => 2.0 * Math.exp(0.3 * v))), cfg));
+        $(Assert.equal(rExpGr.success, true));
+        $(Assert.less(rExpGr.params.get(0n).subtract(East.value(2.0)).abs(), East.value(1e-2)));
+        $(Assert.less(rExpGr.params.get(1n).subtract(East.value(0.3)).abs(), East.value(1e-2)));
+
+        // logistic: y = 10 / (1 + exp(-1.2 * (x - 3.0)))
+        const rLog = $.let(Scipy.curveFit(variant("logistic", null), x, new Float64Array(xs.map(v => 10.0 / (1.0 + Math.exp(-1.2 * (v - 3.0))))), cfg));
+        $(Assert.equal(rLog.success, true));
+        $(Assert.less(rLog.params.get(0n).subtract(East.value(10.0)).abs(), East.value(0.1)));
+        $(Assert.less(rLog.params.get(1n).subtract(East.value(1.2)).abs(), East.value(0.1)));
+        $(Assert.less(rLog.params.get(2n).subtract(East.value(3.0)).abs(), East.value(0.1)));
+
+        // gompertz: y = 12 * exp(-2.5 * exp(-0.6 * x))
+        const rGomp = $.let(Scipy.curveFit(variant("gompertz", null), x, new Float64Array(xs.map(v => 12.0 * Math.exp(-2.5 * Math.exp(-0.6 * v)))), cfg));
+        $(Assert.equal(rGomp.success, true));
+        $(Assert.greater(rGomp.r_squared, East.value(0.995)));
+        $(Assert.less(rGomp.params.get(0n).subtract(East.value(12.0)).abs(), East.value(0.2)));
+
+        // power_law: y = 3.0 * x^1.5 (x > 0)
+        const xp = [1, 2, 3, 4, 5, 6];
+        const rPow = $.let(Scipy.curveFit(variant("power_law", null), new Float64Array(xp), new Float64Array(xp.map(v => 3.0 * Math.pow(v, 1.5))), cfg));
+        $(Assert.equal(rPow.success, true));
+        $(Assert.less(rPow.params.get(0n).subtract(East.value(3.0)).abs(), East.value(1e-2)));
+        $(Assert.less(rPow.params.get(1n).subtract(East.value(1.5)).abs(), East.value(1e-2)));
+
+        // quadratic & cubic
+        const rQuad = $.let(Scipy.curveFit(variant("quadratic", null), x, new Float64Array(xs.map(v => 1.0 - 2.0 * v + 0.5 * v * v)), cfg));
+        $(Assert.equal(rQuad.success, true));
+        $(Assert.less(rQuad.params.get(0n).subtract(East.value(1.0)).abs(), East.value(1e-3)));
+        $(Assert.less(rQuad.params.get(1n).subtract(East.value(-2.0)).abs(), East.value(1e-3)));
+        $(Assert.less(rQuad.params.get(2n).subtract(East.value(0.5)).abs(), East.value(1e-3)));
+
+        const rCub = $.let(Scipy.curveFit(variant("cubic", null), x, new Float64Array(xs.map(v => 1.0 + 0.5 * v - 0.2 * v * v + 0.1 * v * v * v)), cfg));
+        $(Assert.equal(rCub.success, true));
+        $(Assert.less(rCub.params.get(3n).subtract(East.value(0.1)).abs(), East.value(1e-3)));
+
+        // custom with active parameter bounds: true slope is 3.0, cap upper bound at 2.0
+        const customLin = East.function([FloatType, VectorType(FloatType), VectorType(FloatType)], FloatType, ($, xv, p, _f) => {
+            return $.return(p.get(0n).add(p.get(1n).multiply(xv)));
+        });
+        const rBnd = $.let(Scipy.curveFit(
+            variant("custom", {
+                fn: customLin,
+                n_params: 2n,
+                param_bounds: variant("some", { lower: new Float64Array([0.0, 0.0]), upper: new Float64Array([10.0, 2.0]) }),
+                fixed_params: variant("none", null),
+            }),
+            x,
+            new Float64Array(xs.map(v => 1.0 + 3.0 * v)),
+            { max_iter: variant("some", 5000n), initial_guess: variant("some", new Float64Array([1.0, 1.0])) },
+        ));
+        $(Assert.equal(rBnd.success, true));
+        $(Assert.lessEqual(rBnd.params.get(1n), East.value(2.0001)));
+        $(Assert.greater(rBnd.params.get(1n), East.value(1.95)));
+    });
+
+    test("hardened: optimize_minimize solves 2D Rosenbrock across all 5 methods", $ => {
+        const rosenbrock = East.function([VectorType(FloatType)], FloatType, ($, x) => {
+            const x0 = $.let(x.get(0n));
+            const x1 = $.let(x.get(1n));
+            const t1 = $.let(East.value(1.0).subtract(x0));
+            const t2 = $.let(x1.subtract(x0.multiply(x0)));
+            return $.return(t1.multiply(t1).add(East.value(100.0).multiply(t2.multiply(t2))));
+        });
+        const x0 = $.let(new Float64Array([-1.2, 1.0]));
+
+        const methods = [
+            variant("l_bfgs_b" as const, null),
+            variant("bfgs" as const, null),
+            variant("cg" as const, null),
+            variant("nelder_mead" as const, null),
+            variant("powell" as const, null),
+        ];
+        for (const m of methods) {
+            const res = $.let(Scipy.optimizeMinimize(rosenbrock, x0, {
+                method: variant("some", m),
+                max_iter: variant("some", 2000n),
+                tol: variant("some", 1e-4),
+            }));
+            $(Assert.equal(res.success, true));
+            $(Assert.less(res.fun, East.value(1e-3)));
+            $(Assert.less(res.x.get(0n).subtract(East.value(1.0)).abs(), East.value(0.05)));
+            $(Assert.less(res.x.get(1n).subtract(East.value(1.0)).abs(), East.value(0.05)));
+        }
+    });
+
+    test("hardened: optimize_dual_annealing solves genuinely multi-modal 2D Rastrigin", $ => {
+        const rastrigin = East.function([VectorType(FloatType)], FloatType, ($, x) => {
+            const x0 = $.let(x.get(0n));
+            const x1 = $.let(x.get(1n));
+            const twoPi = $.let(East.value(2.0 * Math.PI));
+            const term0 = $.let(x0.multiply(x0).subtract(East.value(10.0).multiply(twoPi.multiply(x0).cos())));
+            const term1 = $.let(x1.multiply(x1).subtract(East.value(10.0).multiply(twoPi.multiply(x1).cos())));
+            return $.return(East.value(20.0).add(term0).add(term1));
+        });
+        const bounds = $.let({
+            lower: new Float64Array([-5.12, -5.12]),
+            upper: new Float64Array([5.12, 5.12]),
+        });
+        const res = $.let(Scipy.optimizeDualAnnealing(rastrigin, variant("none", null), bounds, {
+            maxfun: variant("none", null),
+            maxiter: variant("some", 500n),
+            initial_temp: variant("none", null),
+            restart_temp_ratio: variant("none", null),
+            visit: variant("none", null),
+            accept: variant("none", null),
+            seed: variant("some", 42n),
+            no_local_search: variant("none", null),
+        }));
+        $(Assert.equal(res.success, true));
+        $(Assert.less(res.fun, East.value(1e-2)));
+        $(Assert.less(res.x.get(0n).abs(), East.value(0.1)));
+        $(Assert.less(res.x.get(1n).abs(), East.value(0.1)));
+    });
 }, { exportOnly: true });

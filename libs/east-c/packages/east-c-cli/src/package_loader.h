@@ -29,6 +29,7 @@ typedef struct {
     const char *(*ortools_version)(void);
     const char *(*xgboost_version)(void);
     const char *(*lightgbm_version)(void);
+    const char *(*nomad_version)(void);
     const char *(*nn_state)(void);
     /* The library's path, as it was opened. */
     const char *path;

@@ -86,8 +86,8 @@ When using a git dependency in `pyproject.toml`:
 
 | Module | Extra | Python Packages | Native `east-c`? |
 |--------|-------|-----------------|------------------|
-| **MADS** | `mads` | PyNomadBBO | Python-only |
-| **Optuna** | `optuna` | optuna | Python-only |
+| **MADS** | `mads` | PyNomadBBO | Yes (NOMAD 4 `libnomad.so`) |
+| **Optuna** | `optuna` | optuna | Yes (Parzen-window TPE) |
 | **Scipy** | `scipy` | scipy | Yes (Boost.Math + Eigen + LBFGSpp) |
 | **GoogleOr** | `google-or` | ortools, scipy (columnar linear model) | Yes (OR-Tools C++ / MathOpt) |
 | **Sklearn** | `sklearn` | scikit-learn | Yes (Eigen + portable blobs) |

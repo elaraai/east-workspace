@@ -365,4 +365,33 @@ describeEast("LightGBM platform functions", (test) => {
         const X = $.let(East.Matrix.fromArray([[1.0, 2.0]]));
         $(Assert.throws(LightGBM.predict(legacy, X), /lightgbm_predict.*lightgbm_resave/));
     });
+
+    test("hardened: regressor with subsample, colsample_bytree, reg_alpha, reg_lambda fits nonlinear curve", $ => {
+        const rows: number[][] = [];
+        const ys: number[] = [];
+        for (let i = 0; i < 32; i++) {
+            const x0 = i * 0.25;
+            const x1 = (i % 4) * 1.0;
+            rows.push([x0, x1]);
+            ys.push(2.0 * x0 + 3.0 * x1);
+        }
+        const X = $.let(East.Matrix.fromArray(rows));
+        const y = $.let(new Float64Array(ys));
+        const m = $.let(LightGBM.trainRegressor(X, y, {
+            n_estimators: variant("some", 60n),
+            num_leaves: variant("some", 8n),
+            max_depth: variant("some", 4n),
+            learning_rate: variant("some", 0.15),
+            min_child_samples: variant("some", 2n),
+            subsample: variant("some", 0.8),
+            colsample_bytree: variant("some", 0.9),
+            reg_alpha: variant("some", 0.1),
+            reg_lambda: variant("some", 0.5),
+            random_state: variant("some", 42n),
+            n_jobs: variant("some", 1n),
+        }));
+        const pred = $.let(LightGBM.predict(m, East.Matrix.fromArray([[1.0, 1.0], [6.0, 2.0]])));
+        $(Assert.less(pred.get(0n).subtract(East.value(5.0)).abs(), East.value(2.5)));
+        $(Assert.less(pred.get(1n).subtract(East.value(18.0)).abs(), East.value(3.0)));
+    });
 }, { exportOnly: true });
