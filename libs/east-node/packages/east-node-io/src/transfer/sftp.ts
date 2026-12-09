@@ -82,6 +82,28 @@ function hostFieldMatches(field: string, name: string): boolean {
 }
 
 /**
+ * How long a failed connect waits before connecting again: ssh2-sftp-client's
+ * own wait (`retry_minTimeout`), which connected again this once by itself.
+ */
+const RECONNECT_DELAY_MS = 25_000;
+
+/**
+ * Whether ssh2-sftp-client would have connected again after this failure, by
+ * its own rule: not when the host is not found, refuses the connection or the
+ * port is bad, the login is refused, or the private key cannot be read. A
+ * refused host key is not asked about: it is final.
+ */
+function reconnects(err: any): boolean {
+    const message: string = err?.message ?? "";
+    return !["ENOTFOUND", "ECONNREFUSED", "ERR_SOCKET_BAD_PORT"].includes(err?.code)
+        && !message.endsWith("All configured authentication methods failed")
+        && !message.startsWith("connect: Cannot parse privateKey");
+}
+
+/** A connect refused because of the server's host key, which no second attempt changes. */
+class HostKeyRefused extends Error { }
+
+/**
  * The host keys the user's known_hosts lists for `name`, and those it marks
  * `@revoked`. Certificate authorities (`@cert-authority`) are not read: a key
  * must be listed itself. A missing file lists none.
@@ -159,6 +181,9 @@ async function knownHostKeys(path: string, name: string): Promise<{ trusted: Buf
  *   (`[host]:port` off port 22) in `~/.ssh/known_hosts`, plainly, hashed or
  *   by a pattern, and not marked `@revoked`. A key that is not is refused with
  *   an error naming the fingerprint it has.
+ * - A connect that fails is tried once more, 25 seconds later, unless the host
+ *   key was refused, `hostKey` is malformed, the host is not found or refuses
+ *   the connection, or the login or private key is refused
  * - Connection is maintained until explicitly closed
  * - All operations are asynchronous (use East.compileAsync)
  */
@@ -435,7 +460,6 @@ export const sftp_close_all = East.asyncPlatform("sftp_close_all", [], NullType)
 export const SftpImpl: PlatformFunction[] = [
     sftp_connect.implement(async (config: ValueTypeOf<typeof SftpConfigType>): Promise<string> => {
         try {
-            const client = new SftpClient();
             const host = config.host;
             const port = Number(config.port);
 
@@ -450,7 +474,7 @@ export const SftpImpl: PlatformFunction[] = [
             const known = expected === undefined ? await knownHostKeys(knownHostsPath, knownName) : undefined;
 
             // The host key the server presented, and whether it was accepted
-            const check: { presented?: Buffer; accepted: boolean } = { accepted: false };
+            const check: { presented: Buffer | undefined; accepted: boolean } = { presented: undefined, accepted: false };
             const connectConfig: SftpClient.ConnectOptions = {
                 host,
                 port,
@@ -462,8 +486,8 @@ export const SftpImpl: PlatformFunction[] = [
                         : known.trusted.some((k) => k.equals(key)) && !known.revoked.some((k) => k.equals(key));
                     return check.accepted;
                 },
-                // A refused host key is final: ssh2-sftp-client would otherwise
-                // connect again 25 seconds later
+                // One attempt: connecting again is decided below, where a
+                // refused host key is known
                 retries: 0,
             };
 
@@ -483,19 +507,38 @@ export const SftpImpl: PlatformFunction[] = [
                 connectConfig.privateKey = config.privateKey.value;
             }
 
-            try {
-                await client.connect(connectConfig);
-            } catch (err: any) {
-                const presented = check.presented;
-                if (presented === undefined || check.accepted) throw err;
-                const fingerprint = fingerprintOf(presented);
-                if (known === undefined) {
-                    throw new Error(`${host}:${port} presented host key ${fingerprint}, not the hostKey ${expected}`);
-                } else if (known.revoked.some((k) => k.equals(presented))) {
-                    throw new Error(`${host}:${port} presented host key ${fingerprint}, which ${knownHostsPath} marks @revoked`);
-                } else {
-                    throw new Error(`${host}:${port} presented host key ${fingerprint}, which ${knownHostsPath} does not list for ${knownName}; to connect, list it there or set hostKey to the server's host key fingerprint (SHA256:<base64>, as ssh-keygen -lf prints it for the server's public host key)`);
+            // One connect: a refused host key fails as HostKeyRefused
+            const attempt = async (): Promise<SftpClient> => {
+                const client = new SftpClient();
+                check.presented = undefined;
+                check.accepted = false;
+                try {
+                    await client.connect(connectConfig);
+                    return client;
+                } catch (err: any) {
+                    const presented = check.presented;
+                    if (presented === undefined || check.accepted) throw err;
+                    const fingerprint = fingerprintOf(presented);
+                    if (known === undefined) {
+                        throw new HostKeyRefused(`${host}:${port} presented host key ${fingerprint}, not the hostKey ${expected}`);
+                    } else if (known.revoked.some((k) => k.equals(presented))) {
+                        throw new HostKeyRefused(`${host}:${port} presented host key ${fingerprint}, which ${knownHostsPath} marks @revoked`);
+                    } else {
+                        throw new HostKeyRefused(`${host}:${port} presented host key ${fingerprint}, which ${knownHostsPath} does not list for ${knownName}; to connect, list it there or set hostKey to the server's host key fingerprint (SHA256:<base64>, as ssh-keygen -lf prints it for the server's public host key)`);
+                    }
                 }
+            };
+
+            // A failed connect is tried once more, after the wait
+            // ssh2-sftp-client used, unless it failed for a reason that
+            // another attempt does not change
+            let client: SftpClient;
+            try {
+                client = await attempt();
+            } catch (err: any) {
+                if (err instanceof HostKeyRefused || !reconnects(err)) throw err;
+                await new Promise((resolve) => setTimeout(resolve, RECONNECT_DELAY_MS));
+                client = await attempt();
             }
 
             return createHandle(client, async () => {

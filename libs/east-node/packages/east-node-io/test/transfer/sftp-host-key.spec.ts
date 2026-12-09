@@ -4,12 +4,12 @@
  */
 
 /**
- * The SFTP connector's host key check, against an SSH server on 127.0.0.1 that
- * this file runs, with host keys made here, and a known_hosts file in a home
- * directory made for each test. No SFTP service is needed, and nothing is
- * exported for other runtimes (these are node:test tests: the server lives in
- * this process). The connector's examples are `sftp.examples.ts`, run against
- * the test SFTP service by `sftp.spec.ts`.
+ * The SFTP connector's host key check, and when it connects again, against an
+ * SSH server on 127.0.0.1 that this file runs, with host keys made here, and a
+ * known_hosts file in a home directory made for each test. No SFTP service is
+ * needed, and nothing is exported for other runtimes (these are node:test
+ * tests: the server lives in this process). The connector's examples are
+ * `sftp.examples.ts`, run against the test SFTP service by `sftp.spec.ts`.
  *
  * The server is ssh2's: ssh2-sftp-client connects with ssh2, which also serves,
  * so it is resolved from ssh2-sftp-client.
@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { connect as connectTcp, createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
@@ -175,5 +176,117 @@ describe("SFTP connect checks the server's host key", () => {
             run(configFor(server.port, none)),
             new RegExp(`presented host key ${literally(fingerprint(ED25519))}, which .*known_hosts marks @revoked`),
         );
+    });
+});
+
+/** How long ssh2-sftp-client waited before connecting again, and so the connector does. */
+const RECONNECT_DELAY_MS = 25_000;
+
+/** A TCP proxy to `port` on 127.0.0.1 that counts the connections it is offered and drops the first `drop` of them. */
+async function startProxy(port: number, drop: number): Promise<{ close: () => void; port: number; connections: () => number }> {
+    let connections = 0;
+    const proxy = createServer((socket) => {
+        connections += 1;
+        socket.on("error", () => { });
+        if (connections <= drop) {
+            socket.destroy();
+            return;
+        }
+        const upstream = connectTcp(port, "127.0.0.1");
+        upstream.on("error", () => socket.destroy());
+        socket.pipe(upstream).pipe(socket);
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    return { close: () => proxy.close(), port: (proxy.address() as AddressInfo).port, connections: () => connections };
+}
+
+/**
+ * Runs `connect` with the connector's wait stubbed: a wait of
+ * RECONNECT_DELAY_MS is counted and passes at once; every other timer runs as
+ * it would.
+ */
+async function countingWaits(connect: () => Promise<unknown>): Promise<{ waits: number; error: unknown }> {
+    const realSetTimeout = globalThis.setTimeout;
+    let waits = 0;
+    globalThis.setTimeout = ((callback: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+        if (ms === RECONNECT_DELAY_MS) {
+            waits += 1;
+            return realSetTimeout(callback, 0, ...args);
+        }
+        return realSetTimeout(callback, ms, ...args);
+    }) as typeof setTimeout;
+    try {
+        const error = await connect().then(() => undefined, (err: unknown) => err);
+        return { waits, error };
+    } finally {
+        globalThis.setTimeout = realSetTimeout;
+    }
+}
+
+describe("SFTP connect tries a failed connect once more, as ssh2-sftp-client did, unless it is final", () => {
+    let server: Awaited<ReturnType<typeof startServer>>;
+
+    before(async () => { server = await startServer([ED25519]); });
+    after(() => { server.close(); });
+
+    test("a refused host key fails at once: one attempt, no wait", async () => {
+        const proxy = await startProxy(server.port, 0);
+        try {
+            const { waits, error } = await countingWaits(() => run(configFor(proxy.port, some(fingerprint(ECDSA)))));
+            assert.match(String(error), /presented host key .*, not the hostKey/);
+            assert.equal(proxy.connections(), 1);
+            assert.equal(waits, 0);
+        } finally {
+            proxy.close();
+        }
+    });
+
+    test("a malformed hostKey fails at once: no attempt, no wait", async () => {
+        const proxy = await startProxy(server.port, 0);
+        try {
+            const { waits, error } = await countingWaits(() => run(configFor(proxy.port, some("SHA256:short"))));
+            assert.match(String(error), /hostKey must be a host key fingerprint/);
+            assert.equal(proxy.connections(), 0);
+            assert.equal(waits, 0);
+        } finally {
+            proxy.close();
+        }
+    });
+
+    test("a refused login fails at once, as ssh2-sftp-client's own rule has it: one attempt, no wait", async () => {
+        const proxy = await startProxy(server.port, 0);
+        try {
+            const config = { ...configFor(proxy.port, some(fingerprint(ED25519))), password: some("not the password") };
+            const { waits, error } = await countingWaits(() => run(config));
+            assert.match(String(error), /All configured authentication methods failed/);
+            assert.equal(proxy.connections(), 1);
+            assert.equal(waits, 0);
+        } finally {
+            proxy.close();
+        }
+    });
+
+    test("a connection the server drops is tried once more after the wait, and connects: two attempts", async () => {
+        const proxy = await startProxy(server.port, 1);
+        try {
+            const { waits, error } = await countingWaits(() => run(configFor(proxy.port, some(fingerprint(ED25519)))));
+            assert.equal(error, undefined);
+            assert.equal(proxy.connections(), 2);
+            assert.equal(waits, 1);
+        } finally {
+            proxy.close();
+        }
+    });
+
+    test("a second dropped connection fails the connect: two attempts, no third", async () => {
+        const proxy = await startProxy(server.port, 2);
+        try {
+            const { waits, error } = await countingWaits(() => run(configFor(proxy.port, some(fingerprint(ED25519)))));
+            assert.match(String(error), /SFTP connection failed/);
+            assert.equal(proxy.connections(), 2);
+            assert.equal(waits, 1);
+        } finally {
+            proxy.close();
+        }
     });
 });
