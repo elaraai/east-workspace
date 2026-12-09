@@ -84,6 +84,11 @@ uint32_t east_beast2_segment_boundary_hash(const uint8_t *bytes, size_t len)
 
 bool east_beast2_segment_is_boundary(uint32_t hash, size_t count, size_t bytes)
 {
+    /* An open segment holds an element at least; with none, the answer is
+     * TypeScript's isSegmentBoundary's — its threshold an infinite one, or
+     * none at all (NaN) when there are no bytes either — and nothing is
+     * divided by the count. */
+    if (count == 0) return bytes > 0;
     uint64_t threshold = ((uint64_t)bytes * B2V5_THRESHOLD_PER_BYTE) / (uint64_t)count;
     if (threshold < B2V5_NARROW_THRESHOLD) threshold = B2V5_NARROW_THRESHOLD;
     /* A quarter of the threshold until the open segment reaches its target,
@@ -168,7 +173,11 @@ size_t east_beast2_segment_starts(EastValue *collection, EastType *type, size_t 
                : type->kind == EAST_TYPE_SET ? collection->data.set.len
                                              : collection->data.dict.len;
     size_t found = 0;
-    bool failed = false;
+    /* A Set's or Dict's elements are read by index: their cache made whole
+     * once. */
+    bool failed = (type->kind == EAST_TYPE_SET && !east_set_sync(collection)) ||
+                  (type->kind == EAST_TYPE_DICT && !east_dict_sync(collection));
+    if (failed) east_builtin_error("beast2 v5: out of memory cutting a collection");
     for (size_t i = 0; i < n && !failed; i++) {
         scratch->len = 0;
         b2v5_enc_ctx_begin_element(&ctx);

@@ -579,8 +579,15 @@ static bool fold_table_ready(Beast2RunSorter *s)
     s->scratch = byte_buffer_new(256);
     s->spilling = byte_buffer_new(256);
     if (!s->table_slots || !s->table_keys || !s->scratch || !s->spilling) {
+        /* Every buffer made goes, so the next add starts from none. */
         free(s->table_slots);
         s->table_slots = NULL;
+        byte_buffer_free(s->table_keys);
+        s->table_keys = NULL;
+        byte_buffer_free(s->scratch);
+        s->scratch = NULL;
+        byte_buffer_free(s->spilling);
+        s->spilling = NULL;
         east_builtin_error("beast2 v5: out of memory building a fold table");
         return false;
     }

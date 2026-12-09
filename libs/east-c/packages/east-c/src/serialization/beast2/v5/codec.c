@@ -11,6 +11,8 @@
 
 #include "internal_v5.h"
 
+#include <limits.h>
+
 /* ================================================================== */
 /*  Encode context — identity map with refcount-1 elision               */
 /* ================================================================== */
@@ -82,11 +84,14 @@ static void enc_map_touch(B2V5EncodeCtx *ctx, int i)
     ctx->touched[ctx->touched_count++] = i;
 }
 
-static void enc_map_grow(B2V5EncodeCtx *ctx)
+/* Doubles the identity map; false, the map as it was, when memory cannot be
+ * had. */
+static bool enc_map_grow(B2V5EncodeCtx *ctx)
 {
+    if (ctx->map && ctx->map_mask > INT_MAX / 2) return false;
     int new_mask = ctx->map ? (ctx->map_mask * 2 + 1) : 63;
     Beast2PtrSlot *slots = calloc((size_t)new_mask + 1, sizeof(Beast2PtrSlot));
-    if (!slots) return;
+    if (!slots) return false;
     /* Every entry moves, so the fills recorded against the old table are
      * recorded again against the new one. */
     ctx->touched_count = 0;
@@ -104,6 +109,7 @@ static void enc_map_grow(B2V5EncodeCtx *ctx)
     }
     ctx->map = slots;
     ctx->map_mask = new_mask;
+    return true;
 }
 
 static int64_t enc_map_find(B2V5EncodeCtx *ctx, EastValue *value)
@@ -118,10 +124,18 @@ static int64_t enc_map_find(B2V5EncodeCtx *ctx, EastValue *value)
     return -1;
 }
 
+/* Records a container's definition. A map that cannot grow fails the encode
+ * (a container left out of it would be written again at its next reference,
+ * and one that holds itself without end), so the map is never more than half
+ * full and a probe always ends at an empty slot. */
 static void enc_map_insert(B2V5EncodeCtx *ctx, EastValue *value, size_t idx)
 {
-    if (!ctx->map || ctx->map_count * 2 >= ctx->map_mask) enc_map_grow(ctx);
-    if (!ctx->map) return; /* OOM: worst case the container re-encodes as NEW */
+    if (ctx->failed) return;
+    if ((!ctx->map || ctx->map_count * 2 >= ctx->map_mask) && !enc_map_grow(ctx)) {
+        east_builtin_error("beast2 v5 encode: out of memory recording a container");
+        ctx->failed = true;
+        return;
+    }
     uint32_t h = b2_hash_ptr((uintptr_t)value);
     int i = (int)(h & (uint32_t)ctx->map_mask);
     while (ctx->map[i].key) {
@@ -787,6 +801,12 @@ void b2v5_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, B2V5En
 
     case EAST_TYPE_SET: {
         if (!b2v5_begin_container(buf, value, ctx)) break;
+        /* The elements are read by index: their cache made whole once. */
+        if (!east_set_sync(value)) {
+            east_builtin_error("beast2 v5 encode: out of memory reading a Set");
+            ctx->failed = true;
+            return;
+        }
         bool outer = b2v5_enter_container(ctx);
         size_t n = value->data.set.len;
         EastType *elem = type->data.element;
@@ -802,6 +822,11 @@ void b2v5_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, B2V5En
 
     case EAST_TYPE_DICT: {
         if (!b2v5_begin_container(buf, value, ctx)) break;
+        if (!east_dict_sync(value)) {
+            east_builtin_error("beast2 v5 encode: out of memory reading a Dict");
+            ctx->failed = true;
+            return;
+        }
         bool outer = b2v5_enter_container(ctx);
         size_t n = value->data.dict.len;
         EastType *kt = type->data.dict.key;
@@ -969,19 +994,15 @@ void b2v5_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, B2V5En
             EastValue *cap_s = cap_var->data.variant.value;
             EastValue *name_v = east_struct_get_field_idx(cap_s, 2); /* name */
             EastValue *type_v = east_struct_get_field_idx(cap_s, 0); /* type */
-            bool is_mutable = false;
-            EastValue *mut_v = east_struct_get_field_idx(cap_s, 3); /* mutable */
-            if (mut_v && mut_v->kind == EAST_VAL_BOOLEAN) is_mutable = mut_v->data.boolean;
 
             const char *cap_name = name_v->data.string.data;
             EastType *cap_type = east_type_from_value(type_v);
 
+            /* The value the variable holds — a frame holds captures unboxed —
+             * under the variable's own type, as TypeScript writes a capture's
+             * value and the decoder binds it. The environment's is borrowed. */
             EastValue *cap_val = env_get(fn->captures, cap_name);
-            if (cap_val && is_mutable && cap_val->kind == EAST_VAL_REF) {
-                EastValue *inner = east_ref_get(cap_val);
-                b2v5_encode_value(buf, inner, cap_type, ctx);
-                east_value_release(inner);
-            } else if (cap_val) {
+            if (cap_val) {
                 b2v5_encode_value(buf, cap_val, cap_type, ctx);
             } else {
                 /* ncaps was already written from the IR's declaration list;
@@ -1017,20 +1038,25 @@ void b2v5_dec_ctx_init(B2V5DecodeCtx *ctx, EastSourceMap *sm)
 void b2v5_dec_ctx_free(B2V5DecodeCtx *ctx)
 {
     free(ctx->defs);
+    free(ctx->def_types);
     free(ctx->def_plans);
     ctx->defs = NULL;
+    ctx->def_types = NULL;
     ctx->def_plans = NULL;
     ctx->def_count = 0;
     ctx->def_cap = 0;
 }
 
-bool b2v5_dec_ctx_push(B2V5DecodeCtx *ctx, EastValue *container)
+bool b2v5_dec_ctx_define(B2V5DecodeCtx *ctx, EastValue *container, EastType *type)
 {
     if (ctx->def_count == ctx->def_cap) {
         size_t new_cap = ctx->def_cap ? ctx->def_cap * 2 : 64;
         EastValue **defs = realloc(ctx->defs, new_cap * sizeof(EastValue *));
         if (!defs) return false;
         ctx->defs = defs;
+        EastType **types = realloc(ctx->def_types, new_cap * sizeof(EastType *));
+        if (!types) return false;
+        ctx->def_types = types;
         if (ctx->proj_active) {
             const void **plans = realloc(ctx->def_plans, new_cap * sizeof(const void *));
             if (!plans) return false;
@@ -1039,8 +1065,15 @@ bool b2v5_dec_ctx_push(B2V5DecodeCtx *ctx, EastValue *container)
         ctx->def_cap = new_cap;
     }
     if (ctx->proj_active) ctx->def_plans[ctx->def_count] = ctx->cur_shape;
+    /* A container inside a key is never named from elsewhere. */
+    ctx->def_types[ctx->def_count] = ctx->key_depth > 0 ? NULL : type;
     ctx->defs[ctx->def_count++] = container;
     return true;
+}
+
+bool b2v5_dec_ctx_push(B2V5DecodeCtx *ctx, EastValue *container)
+{
+    return b2v5_dec_ctx_define(ctx, container, NULL);
 }
 
 /* ================================================================== */
@@ -1075,7 +1108,7 @@ EastValue *b2v5_decode_value(const uint8_t *data, size_t len, size_t *offset, Ea
 /* Read a container tag. Returns 1 and sets *aliased (retained) for REF,
  * 0 for NEW, -1 for corruption (or a projection-shape mismatch). */
 int b2v5_read_container_tag(const uint8_t *data, size_t len, size_t *offset, B2V5DecodeCtx *ctx,
-                            EastValue **aliased)
+                            EastType *type, EastValue **aliased)
 {
     *aliased = NULL;
     if (*offset >= len) return -1;
@@ -1101,8 +1134,22 @@ int b2v5_read_container_tag(const uint8_t *data, size_t len, size_t *offset, B2V
         east_builtin_error(B2V5_PROJ_ALIAS_MSG);
         return -1;
     }
+    /* A Set's element or a Dict's key orders its container: nothing in it
+     * may be a container another path holds, which could change under it. */
+    if (ctx->key_depth > 0) {
+        east_builtin_error("beast2 v5: a Set element or a Dict key names a container defined "
+                           "elsewhere");
+        return -1;
+    }
+    /* The target serves this site only if it was decoded as the type the
+     * site expects: a container of another type would be read as this one. */
     EastValue *target = ctx->defs[def_idx];
     if (!target) return -1;
+    if (!ctx->def_types[def_idx] || !b2_same_type(ctx->def_types[def_idx], type)) {
+        east_builtin_error("beast2 v5: a container back-reference names a container of another "
+                           "type");
+        return -1;
+    }
     east_value_retain(target);
     *aliased = target;
     return 1;
@@ -1134,6 +1181,10 @@ bool b2v5_decode_elements_into(EastValue *container, EastType *container_type, u
                                const uint8_t *data, size_t len, size_t *offset, B2V5DecodeCtx *ctx,
                                B2V5OrderCheck *order)
 {
+    /* Each element costs at least one byte — unless its type is zero-width,
+     * where the bound every reader applies to those holds — so a count the
+     * bytes left cannot hold is refused before anything is built. */
+    if (!b2_container_count_within_bounds(n, container_type, len - *offset)) return false;
     switch (container_type->kind) {
     case EAST_TYPE_ARRAY: {
         EastType *elem = container_type->data.element;
@@ -1148,7 +1199,9 @@ bool b2v5_decode_elements_into(EastValue *container, EastType *container_type, u
     case EAST_TYPE_SET: {
         EastType *elem = container_type->data.element;
         for (uint64_t j = 0; j < n; j++) {
+            ctx->key_depth++;
             EastValue *val = b2v5_decode_value(data, len, offset, elem, ctx);
+            ctx->key_depth--;
             if (!val) return false;
             if (order && !b2v5_order_accept(order, val, false)) {
                 east_value_release(val);
@@ -1163,7 +1216,9 @@ bool b2v5_decode_elements_into(EastValue *container, EastType *container_type, u
         EastType *kt = container_type->data.dict.key;
         EastType *vt = container_type->data.dict.value;
         for (uint64_t j = 0; j < n; j++) {
+            ctx->key_depth++;
             EastValue *k = b2v5_decode_value(data, len, offset, kt, ctx);
+            ctx->key_depth--;
             if (!k) return false;
             if (order && !b2v5_order_accept(order, k, true)) {
                 east_value_release(k);
@@ -1185,6 +1240,36 @@ bool b2v5_decode_elements_into(EastValue *container, EastType *container_type, u
     }
 }
 
+bool b2v5_zero_width_runs(const uint8_t *data, size_t len, size_t *offset, uint64_t held,
+                          bool to_end, EastTypeKind kind, uint64_t *total, bool *ended)
+{
+    uint64_t sum = 0;
+    *ended = false;
+    while (!(to_end && *offset == len)) {
+        uint64_t n;
+        if (!read_varint_checked(data, len, offset, &n)) return false;
+        if (n == 0) {
+            *ended = true;
+            break;
+        }
+        uint64_t room =
+            held + sum < BEAST2_MAX_ZERO_WIDTH_ELEMS ? BEAST2_MAX_ZERO_WIDTH_ELEMS - held - sum : 0;
+        if (n > room) {
+            /* TypeScript's words for the bound (v5/canonical.ts). */
+            east_builtin_error(kind == EAST_TYPE_DICT  ? "beast2 v5: a Dict holds more elements "
+                                                         "than a reader takes"
+                               : kind == EAST_TYPE_SET ? "beast2 v5: a Set holds more elements "
+                                                         "than a reader takes"
+                                                       : "beast2 v5: an Array holds more elements "
+                                                         "than a reader takes");
+            return false;
+        }
+        sum += n;
+    }
+    *total = sum;
+    return true;
+}
+
 /* Decode a NEW container's segment-terminated content into `container`. */
 static bool b2v5_decode_container_content(EastValue *container, EastType *type, const uint8_t *data,
                                           size_t len, size_t *offset, B2V5DecodeCtx *ctx)
@@ -1193,6 +1278,18 @@ static bool b2v5_decode_container_content(EastValue *container, EastType *type, 
     B2V5OrderCheck *op =
         (type->kind == EAST_TYPE_SET || type->kind == EAST_TYPE_DICT) ? &order : NULL;
     bool ok = true;
+    if (b2_container_elements_zero_width(type)) {
+        /* Elements that encode to nothing: the content is its run headers
+         * alone, read whole first, so a malformed or oversized run is
+         * refused before a single element is built, and the elements are
+         * then built in one go. */
+        uint64_t total;
+        bool ended;
+        ok = b2v5_zero_width_runs(data, len, offset, 0, false, type->kind, &total, &ended) &&
+             b2v5_decode_elements_into(container, type, total, data, len, offset, ctx, op);
+        b2v5_order_check_dispose(&order);
+        return ok;
+    }
     for (;;) {
         uint64_t n;
         if (!read_varint_checked(data, len, offset, &n)) {
@@ -1200,12 +1297,8 @@ static bool b2v5_decode_container_content(EastValue *container, EastType *type, 
             break;
         }
         if (n == 0) break;
-        /* Each element costs at least one byte — except for zero-width
-         * element types (Array<Null>), where only the absolute cap applies. */
-        if (!b2_container_count_within_bounds(n, type, len - *offset)) {
-            ok = false;
-            break;
-        }
+        /* Each element costs at least one byte: the run's count is held to
+         * the bytes left by b2v5_decode_elements_into. */
         if (!b2v5_decode_elements_into(container, type, n, data, len, offset, ctx, op)) {
             ok = false;
             break;
@@ -1279,7 +1372,7 @@ static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_
     case EAST_TYPE_SET:
     case EAST_TYPE_DICT: {
         EastValue *aliased;
-        int tag = b2v5_read_container_tag(data, len, offset, ctx, &aliased);
+        int tag = b2v5_read_container_tag(data, len, offset, ctx, type, &aliased);
         if (tag < 0) return NULL;
         if (tag == 1) return aliased;
 
@@ -1296,7 +1389,7 @@ static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_
          * uses the raw value helpers, which the brand does not guard. */
         if (ctx->frozen) east_value_set_frozen(container);
         /* Register at definition start so cycles resolve (create-then-fill). */
-        if (!b2v5_dec_ctx_push(ctx, container)) {
+        if (!b2v5_dec_ctx_define(ctx, container, type)) {
             east_value_release(container);
             return NULL;
         }
@@ -1310,7 +1403,7 @@ static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_
 
     case EAST_TYPE_REF: {
         EastValue *aliased;
-        int tag = b2v5_read_container_tag(data, len, offset, ctx, &aliased);
+        int tag = b2v5_read_container_tag(data, len, offset, ctx, type, &aliased);
         if (tag < 0) return NULL;
         if (tag == 1) return aliased;
 
@@ -1318,7 +1411,7 @@ static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_
         if (!cell) return NULL;
         ctx->weight += B2V5_WEIGHT_NODE;
         if (ctx->frozen) east_value_set_frozen(cell);
-        if (!b2v5_dec_ctx_push(ctx, cell)) {
+        if (!b2v5_dec_ctx_define(ctx, cell, type)) {
             east_value_release(cell);
             return NULL;
         }
@@ -1418,7 +1511,10 @@ static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_
         if (ctx->frozen) east_value_set_frozen(vec);
 
         size_t byte_count = (size_t)vlen * elem_size;
-        memcpy(vec->data.vector.data, data + *offset, byte_count);
+        if (elem_type->kind == EAST_TYPE_BOOLEAN)
+            b2_read_booleans(vec->data.vector.data, data + *offset, byte_count);
+        else if (byte_count)
+            memcpy(vec->data.vector.data, data + *offset, byte_count);
         *offset += byte_count;
         ctx->weight += B2V5_WEIGHT_VECTOR + b2v5_weight_elements(elem_type, (size_t)vlen);
         return vec;
@@ -1449,7 +1545,10 @@ static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_
         if (ctx->frozen) east_value_set_frozen(mat);
 
         size_t byte_count = (size_t)rows * (size_t)cols * elem_size;
-        memcpy(mat->data.matrix.data, data + *offset, byte_count);
+        if (elem_type->kind == EAST_TYPE_BOOLEAN)
+            b2_read_booleans(mat->data.matrix.data, data + *offset, byte_count);
+        else if (byte_count)
+            memcpy(mat->data.matrix.data, data + *offset, byte_count);
         *offset += byte_count;
         ctx->weight +=
             B2V5_WEIGHT_MATRIX + b2v5_weight_elements(elem_type, (size_t)rows * (size_t)cols);
@@ -1478,17 +1577,17 @@ static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_
         EastValue *ir_value = b2v5_decode_value(data, len, offset, east_ir_type, ctx);
         if (!ir_value) return NULL;
 
-        /* 3. Extract capture/param info from the EastValue IR (same field
-         *    indices as the v4 decoder: captures=2, parameters=3; Variable
-         *    name=2, type=0). */
-        EastValue *fn_struct = ir_value->data.variant.value;
-        EastValue *caps_arr = east_struct_get_field_idx(fn_struct, 2);
-        EastValue *params_arr = east_struct_get_field_idx(fn_struct, 3);
-
-        size_t ncaps_ir =
-            (caps_arr && caps_arr->kind == EAST_VAL_ARRAY) ? caps_arr->data.array.len : 0;
-        size_t nparams =
-            (params_arr && params_arr->kind == EAST_VAL_ARRAY) ? params_arr->data.array.len : 0;
+        /* 3. The Function node (AsyncFunction for an async function) whose
+         *    captures and parameters are Variable nodes — checked before any
+         *    part of it is used — and the capture count must be its own. */
+        EastValue *caps_arr, *params_arr;
+        if (!b2_function_ir_parts(ir_value, type->kind == EAST_TYPE_ASYNC_FUNCTION, &caps_arr,
+                                  &params_arr)) {
+            east_value_release(ir_value);
+            return NULL;
+        }
+        size_t ncaps_ir = caps_arr->data.array.len;
+        size_t nparams = params_arr->data.array.len;
 
         uint64_t ncaps;
         if (!read_varint_checked(data, len, offset, &ncaps)) {
@@ -1496,22 +1595,23 @@ static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_
             return NULL;
         }
         if (ncaps != ncaps_ir) {
+            char msg[128];
+            snprintf(msg, sizeof msg, "Capture count mismatch: IR has %zu, data has %llu", ncaps_ir,
+                     (unsigned long long)ncaps);
+            east_builtin_error(msg);
             east_value_release(ir_value);
             return NULL;
         }
 
         /* 4. Decode capture values using types from the EastValue IR. */
         Environment *captures_env = env_new(NULL);
-
+        if (!captures_env) {
+            east_value_release(ir_value);
+            return NULL;
+        }
         for (uint64_t i = 0; i < ncaps; i++) {
             EastValue *cap_var = caps_arr->data.array.items[i];
-            EastValue *cap_s = cap_var->data.variant.value;
-            EastValue *name_v = east_struct_get_field_idx(cap_s, 2);
-            EastValue *type_v = east_struct_get_field_idx(cap_s, 0);
-
-            const char *cap_name = name_v->data.string.data;
-            EastType *cap_type = east_type_from_value(type_v);
-
+            EastType *cap_type = east_type_from_value(b2_variable_type(cap_var));
             EastValue *cap_val = b2v5_decode_value(data, len, offset, cap_type, ctx);
             if (cap_type) east_type_release(cap_type);
             if (!cap_val) {
@@ -1519,40 +1619,24 @@ static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_
                 east_value_release(ir_value);
                 return NULL;
             }
-
-            env_set(captures_env, cap_name, cap_val);
+            env_set(captures_env, b2_variable_name(cap_var), cap_val);
             east_value_release(cap_val);
         }
 
-        /* 5. Extract param names. */
-        char **param_names = nparams > 0 ? calloc(nparams, sizeof(char *)) : NULL;
-        for (size_t i = 0; i < nparams; i++) {
-            EastValue *par_var = params_arr->data.array.items[i];
-            EastValue *par_s = par_var->data.variant.value;
-            EastValue *name_v = east_struct_get_field_idx(par_s, 2);
-            param_names[i] = strdup(name_v->data.string.data);
-        }
-
-        /* 6. Build EastCompiledFn (IR body set lazily on first east_call). */
+        /* 5. Build EastCompiledFn (IR body set lazily on first east_call);
+         *    it owns everything put in it, so one free releases all of it. */
         EastCompiledFn *fn = calloc(1, sizeof(EastCompiledFn));
         if (!fn) {
             env_release(captures_env);
             east_value_release(ir_value);
-            for (size_t i = 0; i < nparams; i++)
-                free(param_names[i]);
-            free(param_names);
             return NULL;
         }
-
         fn->ir = NULL; /* lazy — converted from source_ir on first call */
         fn->captures = captures_env;
-        fn->param_names = param_names;
-        fn->num_params = nparams;
+        fn->source_ir = ir_value;
         fn->platform = east_current_platform();
         if (fn->platform) platform_registry_retain(fn->platform);
         fn->builtins = east_current_builtins();
-        fn->source_ir = ir_value;
-
         /* Share the stream's source map: the closure takes its own reference
          * (released with the function), so it still resolves — and re-encodes
          * — its loc_ids after the decode, reader or pager that read the map
@@ -1560,7 +1644,24 @@ static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_
         fn->source_map = ctx->sm;
         east_source_map_retain(ctx->sm);
 
-        return east_function_value(fn);
+        /* 6. Param names. */
+        fn->param_names = calloc(nparams ? nparams : 1, sizeof(char *));
+        if (!fn->param_names) {
+            east_compiled_fn_free(fn);
+            return NULL;
+        }
+        fn->num_params = nparams;
+        for (size_t i = 0; i < nparams; i++) {
+            fn->param_names[i] = strdup(b2_variable_name(params_arr->data.array.items[i]));
+            if (!fn->param_names[i]) {
+                east_compiled_fn_free(fn);
+                return NULL;
+            }
+        }
+
+        EastValue *result = east_function_value(fn);
+        if (!result) east_compiled_fn_free(fn);
+        return result;
     }
     }
 

@@ -109,8 +109,9 @@ void b2v5_write_frame(ByteBuffer *buf, const uint8_t *logical, size_t logical_le
 /*  Header: type section + source map section (v5/container.c)          */
 /* ================================================================== */
 
-/* Write the v5 type section (well-known on exact match, else structural). */
-void b2v5_write_type_section(ByteBuffer *buf, EastType *type);
+/* Write the v5 type section (well-known on exact match, else structural).
+ * False, with nothing written, when memory cannot be had for it. */
+bool b2v5_write_type_section(ByteBuffer *buf, EastType *type);
 /* Read the v5 type section; returns a retained root type or NULL (error posted). */
 EastType *b2v5_read_type_section(const uint8_t *data, size_t len, size_t *offset);
 
@@ -123,9 +124,15 @@ bool b2v5_read_source_map_section(const uint8_t *data, size_t len, size_t *offse
 
 /* Write stacks [from, to) of sm as an inline delta payload (no length prefix). */
 void b2v5_write_stacks(ByteBuffer *buf, EastSourceMap *sm, size_t from, size_t to);
-/* Append n_new stacks parsed from data to sm (grows the arrays). */
+/* Append n_new stacks parsed from data to sm (grows the arrays). On failure
+ * the stacks parsed whole stay in sm, and nothing of the one cut short. */
 bool b2v5_append_stacks(EastSourceMap *sm, const uint8_t *data, size_t len, size_t *offset,
                         uint64_t n_new);
+
+/* Whether a manifest names an object by what it is: a SHA-256 in 64
+ * lowercase hex digits, and nothing else that could reach a path (manifest.c).
+ * Every reader of a manifest's names holds them to this one rule. */
+bool b2v5_names_sha256(const EastValue *hash);
 
 /* Parsed v5 header. */
 typedef struct {
@@ -306,8 +313,17 @@ bool b2v5_cutter_starts_segment(B2V5Cutter *cut, size_t element_bytes, const uin
 
 typedef struct {
     EastValue **defs; /* decoded containers in definition order (borrowed) */
+    /* The type each definition was decoded as (parallel to `defs`): a REF
+     * resolves only to a definition of the type its site expects. NULL for
+     * one no REF may name — a placeholder, a skipped container, or one inside
+     * a Set's element or a Dict's key. */
+    EastType **def_types;
     size_t def_count;
     size_t def_cap;
+    /* Above 0 while a Set's element or a Dict's key is decoded: it orders its
+     * container, so nothing in it is named from elsewhere, nor names a
+     * container defined elsewhere. */
+    int key_depth;
     EastSourceMap *sm; /* borrowed from the entry point / reader; every decoded
                           closure takes its own reference to it */
     int depth;
@@ -347,6 +363,12 @@ extern const void *const B2V5_PROJ_SKIPPED;
 
 void b2v5_dec_ctx_init(B2V5DecodeCtx *ctx, EastSourceMap *sm);
 void b2v5_dec_ctx_free(B2V5DecodeCtx *ctx);
+/* Registers the next definition, decoded as `type` (a container's own type:
+ * Array, Set, Dict or Ref), for the REFs after it. False when memory cannot
+ * be had. */
+bool b2v5_dec_ctx_define(B2V5DecodeCtx *ctx, EastValue *container, EastType *type);
+/* Registers a definition no REF may name — the segment reader's root
+ * placeholder, which keeps the numbering the writer's. */
 bool b2v5_dec_ctx_push(B2V5DecodeCtx *ctx, EastValue *container);
 
 /* Decode one value from the current logical chunk. Returns a retained value
@@ -409,10 +431,24 @@ static inline size_t b2v5_container_len(const EastValue *c)
     return c->data.dict.len;
 }
 
-/* Read a container tag (v5/codec.c). Returns 1 and sets *aliased (retained)
- * for REF, 0 for NEW, -1 for corruption or a projection-shape mismatch. */
+/* Read the tag of a container whose site expects `type` (v5/codec.c).
+ * Returns 1 and sets *aliased (retained) for a REF to a definition decoded as
+ * `type`, 0 for NEW, -1 for corruption, a REF to a definition of another type
+ * or inside a key, or a projection-shape mismatch. One comparison of interned
+ * types per REF. */
 int b2v5_read_container_tag(const uint8_t *data, size_t len, size_t *offset, B2V5DecodeCtx *ctx,
-                            EastValue **aliased);
+                            EastType *type, EastValue **aliased);
+
+/* The content of a container whose elements encode to no bytes is only its
+ * run headers: varint(n) for each run, then varint(0). Reads them — no
+ * element is built — holding their total to BEAST2_MAX_ZERO_WIDTH_ELEMS from
+ * `held` elements already in the container: *total is what they add, and
+ * *ended says the varint(0) was met. A run header cut short, or a total past
+ * the bound, is refused (false, with the refusal posted for the bound). With
+ * `to_end`, the bytes may end at a run boundary instead of the varint(0) — a
+ * root's runs go on in the next frame. `kind` names the container. */
+bool b2v5_zero_width_runs(const uint8_t *data, size_t len, size_t *offset, uint64_t held,
+                          bool to_end, EastTypeKind kind, uint64_t *total, bool *ended);
 
 /* Running strict-ascent state for Set/Dict content. The wire must hold the
  * canonical value — elements/keys strictly ascending across the container's

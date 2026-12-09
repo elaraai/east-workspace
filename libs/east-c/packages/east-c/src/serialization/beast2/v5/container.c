@@ -129,14 +129,18 @@ static uint64_t b2v5_fnv1a64(const uint8_t *data, size_t len)
     return hash;
 }
 
-/* Encode a type's structural section bytes (the v4 type-table section). */
+/* Encode a type's structural section bytes (the v4 type-table section); NULL
+ * when memory cannot be had for them. */
 static ByteBuffer *b2v5_structural_bytes(EastType *type)
 {
     Beast2FlatTypeTable tt;
     flat_tt_init(&tt);
     size_t root_idx = flat_tt_add_et(&tt, type);
     ByteBuffer *buf = byte_buffer_new(128);
-    if (buf) write_type_table_section(root_idx, &tt, buf);
+    if (buf && !write_type_table_section(root_idx, &tt, buf)) {
+        byte_buffer_free(buf);
+        buf = NULL;
+    }
     flat_tt_free(&tt);
     return buf;
 }
@@ -169,10 +173,10 @@ static B2V5WellKnown *b2v5_well_known_entry(size_t i)
     return e;
 }
 
-void b2v5_write_type_section(ByteBuffer *buf, EastType *type)
+bool b2v5_write_type_section(ByteBuffer *buf, EastType *type)
 {
     ByteBuffer *structural = b2v5_structural_bytes(type);
-    if (!structural) return;
+    if (!structural) return false;
     for (size_t i = 0; i < B2V5_WELL_KNOWN_COUNT; i++) {
         B2V5WellKnown *e = b2v5_well_known_entry(i);
         if (!e || e->bytes->len != structural->len ||
@@ -186,11 +190,12 @@ void b2v5_write_type_section(ByteBuffer *buf, EastType *type)
             hash >>= 8;
         }
         byte_buffer_free(structural);
-        return;
+        return true;
     }
     write_varint(buf, B2V5_TYPE_SECTION_STRUCTURAL);
     byte_buffer_write_bytes(buf, structural->data, structural->len);
     byte_buffer_free(structural);
+    return true;
 }
 
 EastType *b2v5_read_type_section(const uint8_t *data, size_t len, size_t *offset)
@@ -322,25 +327,30 @@ bool b2v5_append_stacks(EastSourceMap *sm, const uint8_t *data, size_t len, size
         /* Each frame needs >= 3 bytes (three varints). */
         if (frame_count > (len - *offset) / 3) return false;
         size_t idx = sm->num_stacks;
-        sm->stack_counts[idx] = (size_t)frame_count;
         if (frame_count > 0) {
-            sm->stacks[idx] = calloc((size_t)frame_count, sizeof(EastLocation));
-            if (!sm->stacks[idx]) return false;
+            /* The stack is built aside and lands only whole: a map's frees
+             * walk its counted stacks, so one cut short would be lost. */
+            EastLocation *stack = calloc((size_t)frame_count, sizeof(EastLocation));
+            if (!stack) return false;
             for (uint64_t j = 0; j < frame_count; j++) {
                 size_t fn_len;
                 char *fn = b2_read_string_varint(data, len, offset, &fn_len);
-                if (!fn) return false;
                 uint64_t line, col;
-                if (!read_varint_checked(data, len, offset, &line) ||
+                if (!fn || !read_varint_checked(data, len, offset, &line) ||
                     !read_varint_checked(data, len, offset, &col)) {
                     free(fn);
+                    for (uint64_t k = 0; k < j; k++)
+                        free(stack[k].filename);
+                    free(stack);
                     return false;
                 }
-                sm->stacks[idx][j].filename = fn;
-                sm->stacks[idx][j].line = (int64_t)line;
-                sm->stacks[idx][j].column = (int64_t)col;
+                stack[j].filename = fn;
+                stack[j].line = (int64_t)line;
+                stack[j].column = (int64_t)col;
             }
+            sm->stacks[idx] = stack;
         }
+        sm->stack_counts[idx] = (size_t)frame_count;
         sm->num_stacks = idx + 1;
     }
     return true;
@@ -492,11 +502,18 @@ int b2v5_read_index(const uint8_t *data, size_t len, B2V5Index *out)
             uint64_t delta, count;
             if (!read_varint_checked(data, footer_start, &offset, &delta)) goto malformed;
             if (!read_varint_checked(data, footer_start, &offset, &count)) goto malformed;
+            /* A segment starts before the index: an offset at or past it —
+             * however large the delta, with no wrap — is refused, as
+             * TypeScript's reader refuses one. */
+            if (delta >= (uint64_t)index_offset - prev) goto malformed;
             prev += (size_t)delta;
-            if (prev >= (size_t)index_offset) goto malformed;
             out->offsets[i] = prev;
+            /* The counts' total is the collection's length: one this runtime
+             * cannot represent describes no segments it could hold. */
+            if ((uint64_t)(size_t)count != count ||
+                !east_size_add(out->total, (size_t)count, &out->total))
+                goto malformed;
             out->counts[i] = (size_t)count;
-            out->total += (size_t)count;
         }
     }
     if (offset != footer_start) goto malformed;
@@ -591,6 +608,14 @@ static ByteBuffer *encode_v5(EastValue *value, EastType *type, int32_t codec_id,
             n = value->data.set.len;
         else
             n = value->data.dict.len;
+        /* A Set's or Dict's elements are read by index: their cache made
+         * whole once. */
+        if ((type->kind == EAST_TYPE_SET && !east_set_sync(value)) ||
+            (type->kind == EAST_TYPE_DICT && !east_dict_sync(value))) {
+            east_builtin_error("beast2 v5 encode: out of memory reading a collection");
+            ctx.failed = true;
+            n = 0;
+        }
         if (n > 0) {
             write_varint(logical, (uint64_t)n);
             /* Aliasing is scoped per root element, as in the streaming
@@ -624,7 +649,8 @@ static ByteBuffer *encode_v5(EastValue *value, EastType *type, int32_t codec_id,
     if (!ctx.failed && !framed) east_builtin_error("beast2 v5 encode: out of memory");
     if (framed) {
         byte_buffer_write_bytes(buf, BEAST2_MAGIC_V5, 8);
-        b2v5_write_type_section(buf, type);
+        if (!b2v5_write_type_section(buf, type))
+            east_builtin_error("beast2 v5 encode: out of memory writing the type section");
         b2v5_write_source_map_section(header_sm ? b2v5_enc_ctx_blob_map(&ctx) : NULL, buf);
         if (!indexed) {
             b2v5_write_frame(buf, framed->data, framed->len, codec_id);
@@ -725,11 +751,18 @@ static EastValue *b2v5_decode_stream(const uint8_t *data, size_t len, B2V5Header
         }
         if (!container) goto done;
         if (ctx.frozen) east_value_set_frozen(container);
-        if (!b2v5_dec_ctx_push(&ctx, container)) {
+        if (!b2v5_dec_ctx_define(&ctx, container, decode_type)) {
             east_value_release(container);
             goto done;
         }
 
+        /* Elements that encode to nothing make the root's content its run
+         * headers alone: those are read whole first, frame after frame, their
+         * total held to the bound every reader applies, and the elements are
+         * built once, after the terminator — so a run cut short, or one too
+         * many, is refused before a single element is built. */
+        bool zero = b2_container_elements_zero_width(decode_type);
+        uint64_t held = 0;
         for (;;) {
             if (b2v5_chunk_exhausted(&frames)) {
                 if (!b2v5_frames_next(&frames)) {
@@ -738,32 +771,52 @@ static EastValue *b2v5_decode_stream(const uint8_t *data, size_t len, B2V5Header
                 }
             }
             uint64_t n;
-            if (!read_varint_checked(frames.chunk, frames.chunk_len, &frames.chunk_off, &n)) {
-                east_value_release(container);
-                goto corrupt;
-            }
-            if (n == 0) break;
-            if (!b2_container_count_within_bounds(n, decode_type,
-                                                  frames.chunk_len - frames.chunk_off)) {
-                east_value_release(container);
-                goto corrupt;
-            }
-            if (seg_count == seg_cap) {
-                size_t new_cap = seg_cap ? seg_cap * 2 : 16;
-                size_t *grown = realloc(seg_counts, new_cap * sizeof(size_t));
-                if (!grown) {
+            bool ended = false;
+            size_t runs_at = frames.chunk_off;
+            if (zero) {
+                if (!b2v5_zero_width_runs(frames.chunk, frames.chunk_len, &frames.chunk_off, held,
+                                          true, decode_type->kind, &n, &ended)) {
                     east_value_release(container);
-                    goto done;
+                    goto corrupt;
                 }
-                seg_counts = grown;
-                seg_cap = new_cap;
+            } else {
+                if (!read_varint_checked(frames.chunk, frames.chunk_len, &frames.chunk_off, &n)) {
+                    east_value_release(container);
+                    goto corrupt;
+                }
+                if (n == 0) break;
             }
-            seg_counts[seg_count++] = (size_t)n;
-            if (!b2v5_decode_elements_into(container, decode_type, n, frames.chunk,
+            /* Each run's count, for the index's (a zero-width frame's runs
+             * read again: they were read whole above, and their elements
+             * are built once every frame's are read). */
+            bool counted = true;
+            for (size_t p = runs_at; counted && p < frames.chunk_off;) {
+                uint64_t run;
+                if (!read_varint_checked(frames.chunk, frames.chunk_len, &p, &run) || run == 0)
+                    break;
+                void *grown = seg_counts;
+                counted = east_grow(&grown, &seg_cap, seg_count + 1, sizeof(size_t));
+                seg_counts = grown;
+                if (counted) seg_counts[seg_count++] = (size_t)run;
+            }
+            if (!counted) {
+                east_value_release(container);
+                goto done;
+            }
+            if (!zero &&
+                !b2v5_decode_elements_into(container, decode_type, n, frames.chunk,
                                            frames.chunk_len, &frames.chunk_off, &ctx, op)) {
                 east_value_release(container);
                 goto corrupt;
             }
+            held += n;
+            if (ended) break;
+        }
+        /* Zero-width elements take no bytes: all of them, built at once. */
+        if (zero && !b2v5_decode_elements_into(container, decode_type, held, frames.chunk,
+                                               frames.chunk_len, &frames.chunk_off, &ctx, op)) {
+            east_value_release(container);
+            goto corrupt;
         }
         if (!b2v5_chunk_exhausted(&frames)) {
             east_value_release(container);

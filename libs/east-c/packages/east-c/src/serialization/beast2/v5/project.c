@@ -76,24 +76,29 @@ static void proj_type_error(const char *what, EastType *wire, EastType *proj)
 
 static void proj_missing_field_error(const char *field, EastType *wire)
 {
+    /* The wire's field names, as many as fit, then ", ..." for the rest: the
+     * appends never pass the buffer, whatever the names' lengths. */
     char fields[320];
     size_t off = 0;
     fields[0] = '\0';
-    for (size_t i = 0; i < wire->data.struct_.num_fields && off + 6 < sizeof(fields); i++) {
-        int wrote = snprintf(fields + off, sizeof(fields) - off, "%s%s", i ? ", " : "",
-                             wire->data.struct_.fields[i].name);
-        if (wrote < 0) break;
-        off += (size_t)wrote;
-        if (off >= sizeof(fields) - 6) {
-            snprintf(fields + off, sizeof(fields) - off, "%s", ", ...");
+    size_t n = wire->data.struct_.num_fields;
+    for (size_t i = 0; i < n; i++) {
+        size_t before = off;
+        east_buf_appendf(fields, sizeof(fields), &off, "%s%s", i ? ", " : "",
+                         wire->data.struct_.fields[i].name);
+        if (off + 6 >= sizeof(fields)) {
+            /* No room for this name and the ellipsis: drop it for that. */
+            off = before;
+            fields[off] = '\0';
+            east_buf_appendf(fields, sizeof(fields), &off, "%s", ", ...");
             break;
         }
     }
-    char msg[512];
-    snprintf(msg, sizeof(msg),
-             "beast2 v5 projection: field '%s' is not in the wire type — wire fields: %s", field,
-             fields);
-    east_builtin_error(msg);
+    char *msg =
+        east_strfmt("beast2 v5 projection: field '%s' is not in the wire type — wire fields: %s",
+                    field, fields);
+    east_builtin_error(msg ? msg : "beast2 v5 projection: a field is not in the wire type");
+    free(msg);
 }
 
 /* Whether `t` contains a Function/AsyncFunction anywhere. Skipping a
@@ -977,6 +982,15 @@ static bool b2v5_skip_inner(const uint8_t *data, size_t len, size_t *offset, Eas
             ok = b2v5_skip_inner(data, len, offset, type->data.element, ctx);
             break;
         }
+        if (b2_container_elements_zero_width(type)) {
+            /* Elements that encode to nothing: skipping them is reading the
+             * run headers, their total held to the bound a decode holds it
+             * to — not a step per element. */
+            uint64_t total;
+            bool ended;
+            ok = b2v5_zero_width_runs(data, len, offset, 0, false, type->kind, &total, &ended);
+            break;
+        }
         ok = true;
         for (;;) {
             uint64_t n;
@@ -1114,7 +1128,7 @@ EastValue *b2v5_decode_value_projected(const uint8_t *data, size_t len, size_t *
     case EAST_TYPE_DICT: {
         ctx->cur_shape = (const void *)node;
         EastValue *aliased;
-        int tag = b2v5_read_container_tag(data, len, offset, ctx, &aliased);
+        int tag = b2v5_read_container_tag(data, len, offset, ctx, node->proj, &aliased);
         if (tag < 0) break;
         if (tag == 1) {
             result = aliased;
@@ -1126,7 +1140,7 @@ EastValue *b2v5_decode_value_projected(const uint8_t *data, size_t len, size_t *
                 : east_dict_new(node->proj->data.dict.key, node->proj->data.dict.value);
         if (!container) break;
         if (ctx->frozen) east_value_set_frozen(container);
-        if (!b2v5_dec_ctx_push(ctx, container)) {
+        if (!b2v5_dec_ctx_define(ctx, container, node->proj)) {
             east_value_release(container);
             break;
         }
@@ -1142,7 +1156,7 @@ EastValue *b2v5_decode_value_projected(const uint8_t *data, size_t len, size_t *
     case EAST_TYPE_REF: {
         ctx->cur_shape = (const void *)node;
         EastValue *aliased;
-        int tag = b2v5_read_container_tag(data, len, offset, ctx, &aliased);
+        int tag = b2v5_read_container_tag(data, len, offset, ctx, node->proj, &aliased);
         if (tag < 0) break;
         if (tag == 1) {
             result = aliased;
@@ -1152,7 +1166,7 @@ EastValue *b2v5_decode_value_projected(const uint8_t *data, size_t len, size_t *
         if (!cell) break;
         ctx->weight += B2V5_WEIGHT_NODE;
         if (ctx->frozen) east_value_set_frozen(cell);
-        if (!b2v5_dec_ctx_push(ctx, cell)) {
+        if (!b2v5_dec_ctx_define(ctx, cell, node->proj)) {
             east_value_release(cell);
             break;
         }
@@ -1187,6 +1201,17 @@ static bool proj_decode_container_content(EastValue *container, const B2V5ProjNo
     B2V5OrderCheck order = {0};
     B2V5OrderCheck *op = node->wire->kind == EAST_TYPE_DICT ? &order : NULL;
     bool ok = true;
+    if (b2_container_elements_zero_width(node->wire)) {
+        /* Elements that encode to nothing: the run headers are read whole
+         * first, their total held to the bound, before any is built. */
+        uint64_t total;
+        bool ended;
+        ok =
+            b2v5_zero_width_runs(data, len, offset, 0, false, node->wire->kind, &total, &ended) &&
+            b2v5_decode_elements_into_projected(container, node, total, data, len, offset, ctx, op);
+        b2v5_order_check_dispose(&order);
+        return ok;
+    }
     for (;;) {
         uint64_t n;
         if (!read_varint_checked(data, len, offset, &n)) {
@@ -1194,10 +1219,7 @@ static bool proj_decode_container_content(EastValue *container, const B2V5ProjNo
             break;
         }
         if (n == 0) break;
-        if (!b2_container_count_within_bounds(n, node->wire, len - *offset)) {
-            ok = false;
-            break;
-        }
+        /* The run's count is held to the bytes left by the call below. */
         if (!b2v5_decode_elements_into_projected(container, node, n, data, len, offset, ctx, op)) {
             ok = false;
             break;
@@ -1211,6 +1233,10 @@ bool b2v5_decode_elements_into_projected(EastValue *container, const B2V5ProjNod
                                          const uint8_t *data, size_t len, size_t *offset,
                                          B2V5DecodeCtx *ctx, B2V5OrderCheck *order)
 {
+    /* The wire's elements are what the bytes pay for: a count they cannot
+     * hold is refused before anything is built, as an unprojected decode
+     * refuses it. */
+    if (!b2_container_count_within_bounds(n, root->wire, len - *offset)) return false;
     switch (root->wire->kind) {
     case EAST_TYPE_ARRAY: {
         const B2V5ProjNode *elem = root->children[0];
@@ -1228,7 +1254,9 @@ bool b2v5_decode_elements_into_projected(EastValue *container, const B2V5ProjNod
         for (uint64_t j = 0; j < n; j++) {
             const void *save = ctx->cur_shape;
             ctx->cur_shape = NULL; /* keys decode wire-shaped */
+            ctx->key_depth++;
             EastValue *k = b2v5_decode_value(data, len, offset, kt, ctx);
+            ctx->key_depth--;
             ctx->cur_shape = save;
             if (!k) return false;
             if (order && !b2v5_order_accept(order, k, true)) {

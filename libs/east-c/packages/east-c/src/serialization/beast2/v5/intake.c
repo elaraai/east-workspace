@@ -38,9 +38,6 @@
 /* The largest zigzag form of a date a JavaScript Date holds: 8.64e15 ms
  * either side of the epoch. */
 #define WALK_DATE_ZIGZAG_MAX 17280000000000000ULL
-/* The most elements a container of zero-width elements holds, as every
- * decoder bounds it (BEAST2_MAX_ZERO_WIDTH_ELEMS). */
-#define WALK_ZERO_WIDTH_MAX ((uint64_t)1 << 28)
 /* JavaScript's Number.MAX_SAFE_INTEGER: the largest length a varint says. */
 #define WALK_SAFE_INTEGER_MAX 9007199254740991ULL
 
@@ -49,10 +46,13 @@ typedef struct {
     EastType **defs; /* the containers defined so far, in definition order */
     size_t n_defs;
     size_t cap;
+    /* How deep the walk is: held to BEAST2_MAX_DEPTH, as a decode of the
+     * same row is, so the walk's own recursion is bounded. */
+    int depth;
     char reason[256]; /* what is wrong, once a walk is refused */
 } Walker;
 
-static bool walk_refuse(Walker *w, const char *fmt, ...)
+static EAST_PRINTF_FMT(2, 3) bool walk_refuse(Walker *w, const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
@@ -251,7 +251,7 @@ static bool walk_run(Walker *w, const uint8_t *d, size_t len, size_t *off, const
     if (*n == 0) return true;
     if (index > 0 && !w->lenient)
         return walk_refuse(w, "%s's elements are not written in one run", noun);
-    if (zero && index + *n > WALK_ZERO_WIDTH_MAX)
+    if (zero && index + *n > BEAST2_MAX_ZERO_WIDTH_ELEMS)
         return walk_refuse(w, "%s holds more elements than a reader takes", noun);
     return true;
 }
@@ -317,7 +317,21 @@ static bool walk_keyed(Walker *w, const uint8_t *d, size_t len, size_t *off, Eas
     return ok;
 }
 
+static bool walk_value_inner(Walker *w, const uint8_t *d, size_t len, size_t *off, EastType *type);
+
+/* One value: refused past the depth a decode of it would refuse, so a
+ * delivery nested deeper is refused rather than walked off the C stack. */
 static bool walk_value(Walker *w, const uint8_t *d, size_t len, size_t *off, EastType *type)
+{
+    if (w->depth >= BEAST2_MAX_DEPTH)
+        return walk_refuse(w, "a value nests deeper than %d levels", BEAST2_MAX_DEPTH);
+    w->depth++;
+    bool ok = walk_value_inner(w, d, len, off, type);
+    w->depth--;
+    return ok;
+}
+
+static bool walk_value_inner(Walker *w, const uint8_t *d, size_t len, size_t *off, EastType *type)
 {
     switch (type->kind) {
     case EAST_TYPE_NEVER:
@@ -442,7 +456,7 @@ typedef struct {
     EastBeast2IntakeStats stats;
 } Intake;
 
-static bool intake_refuse(const char *fmt, ...)
+static EAST_PRINTF_FMT(1, 2) bool intake_refuse(const char *fmt, ...)
 {
     char msg[2048];
     int prefix = snprintf(msg, sizeof(msg), "intake: ");
@@ -619,7 +633,7 @@ static bool intake_segment(Intake *in, size_t n, const uint8_t *logical, size_t 
                            uint64_t count, size_t *end_out)
 {
     in->stats.segments++;
-    if (in->zero_rows && count > WALK_ZERO_WIDTH_MAX)
+    if (in->zero_rows && count > BEAST2_MAX_ZERO_WIDTH_ELEMS)
         return intake_malformed(n, "its element count is more than a reader takes");
 
     size_t off = start;
@@ -633,6 +647,9 @@ static bool intake_segment(Intake *in, size_t n, const uint8_t *logical, size_t 
             canonical = false;
             break;
         }
+        /* A row that encodes to no bytes spans nothing: every one is the
+         * empty row at `start`, added below without a span each. */
+        if (in->zero_rows) continue;
         if (in->n_spans + 3 > in->spans_cap) {
             size_t cap = in->spans_cap ? in->spans_cap * 2 : 3 * 1024;
             size_t *grown = realloc(in->spans, cap * sizeof(size_t));
@@ -645,6 +662,10 @@ static bool intake_segment(Intake *in, size_t n, const uint8_t *logical, size_t 
         in->spans[in->n_spans++] = key_len;
     }
     if (canonical) {
+        if (in->zero_rows) {
+            for (uint64_t i = 0; i < count; i++)
+                if (!intake_add_bytes(in, logical + start, 0, 0)) return false;
+        }
         for (size_t i = 0; i < in->n_spans; i += 3)
             if (!intake_add_bytes(in, logical + in->spans[i], in->spans[i + 1] - in->spans[i],
                                   in->spans[i + 2]))
@@ -765,7 +786,12 @@ static bool intake_v4(Intake *in, const uint8_t *data, size_t len, bool ranged)
         return intake_refuse("the delivery is a version 4 blob that does not decode as its type");
     in->stats.segments = 1;
     in->stats.rewritten = 1;
-    bool ok = true;
+    /* The decode refused a root of any type but the declared one, so the
+     * value is a collection of that kind; its elements are read by index,
+     * their cache made whole once. */
+    bool ok = (in->type->kind != EAST_TYPE_SET || east_set_sync(value)) &&
+              (in->type->kind != EAST_TYPE_DICT || east_dict_sync(value));
+    if (!ok) intake_refuse("the delivery cannot be read: out of memory");
     switch (in->type->kind) {
     case EAST_TYPE_ARRAY:
         for (size_t i = 0; ok && i < value->data.array.len; i++)

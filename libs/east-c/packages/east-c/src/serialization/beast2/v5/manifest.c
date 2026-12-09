@@ -114,7 +114,7 @@ typedef struct {
 } ManifestDir;
 
 /* A name is a SHA-256 in lowercase hex, and nothing else reaches a path. */
-static bool sha256_named(const EastValue *hash)
+bool b2v5_names_sha256(const EastValue *hash)
 {
     if (!hash || hash->kind != EAST_VAL_STRING || hash->data.string.len != 64) return false;
     for (size_t i = 0; i < 64; i++) {
@@ -205,7 +205,7 @@ static bool manifest_dir_open(void *ctx, size_t i, const uint8_t **data, size_t 
     EastValue *entry = east_array_get(east_struct_get_field_idx(dir->manifest, 5), i);
     EastValue *hash = east_struct_get_field_idx(entry, 0);
     char msg[512];
-    if (!sha256_named(hash)) {
+    if (!b2v5_names_sha256(hash)) {
         snprintf(msg, sizeof(msg),
                  "beast2 v5: manifest entry %zu does not name its segment by a SHA-256", i);
         east_builtin_error(msg);
@@ -569,7 +569,11 @@ bool east_beast2_write_manifest_dir_with_source_map(EastValue *value, EastType *
     /* Frames deflate on worker threads, as a paged encode's do; the objects
      * never depend on it. */
     east_beast2_manifest_writer_set_parallel(w, true);
-    bool ok = true;
+    /* A Set's or Dict's elements are read by index: their cache made whole
+     * once. */
+    bool ok = (type->kind != EAST_TYPE_SET || east_set_sync(value)) &&
+              (type->kind != EAST_TYPE_DICT || east_dict_sync(value));
+    if (!ok) east_builtin_error("beast2 v5: out of memory reading a collection");
     switch (type->kind) {
     case EAST_TYPE_ARRAY:
         for (size_t i = 0; ok && i < value->data.array.len; i++)
