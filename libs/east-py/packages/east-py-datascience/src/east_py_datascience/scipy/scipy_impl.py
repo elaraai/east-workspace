@@ -986,6 +986,21 @@ def scipy_histogram(
     )
 
 
+class FixedBandwidth:
+    """A ``gaussian_kde``'s ``covariance_factor`` for an explicit bandwidth factor.
+
+    Returns the factor, as the lambda SciPy installs for a numeric
+    ``bw_method`` does. A class of this module, so a saved KDE refers to it by
+    name rather than holding code; the name is part of the saved form.
+    """
+
+    def __init__(self, factor: float) -> None:
+        self.factor = factor
+
+    def __call__(self) -> float:
+        return self.factor
+
+
 @platform_function(
     name="scipy_kde_fit",
     inputs=[VectorType(FloatType), KdeConfigType],
@@ -1044,6 +1059,10 @@ def scipy_kde_fit(
     weights_np = weights.to_numpy() if weights is not None else None
 
     kde = stats.gaussian_kde(data_np, bw_method=bw_method, weights=weights_np)
+    if bandwidth_scalar is not None:
+        # SciPy keeps an explicit factor as a lambda, which the blob would hold
+        # as code; the same factor as a named object is saved by name
+        kde.covariance_factor = FixedBandwidth(float(bandwidth_scalar))
 
     return EastVariant(
         "scipy_kde",
