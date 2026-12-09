@@ -146,11 +146,14 @@ void write_string_table_section(Beast2StringTableEnc *t, ByteBuffer *buf)
     byte_buffer_free(hdr);
 }
 
-/* Read string table section from data. Caller must call string_table_dec_free.
- * Input bytes are untrusted: all reads are bounds-checked and the declared
- * count is bounded by the bytes remaining in the section. On malformed input,
- * returns an empty table and clamps *offset to len so later reads fail fast. */
-Beast2StringTableDec read_string_table_section(const uint8_t *data, size_t len, size_t *offset)
+/* Read string table section from data into *out, which the caller frees with
+ * string_table_dec_free. Input bytes are untrusted: all reads are
+ * bounds-checked, the declared count is bounded by the bytes remaining in the
+ * section, and the strings fill the section exactly — bytes left over are
+ * refused in TypeScript's words. On malformed input, *out is an empty table,
+ * *offset is clamped to len, and false is returned. */
+bool read_string_table_section(const uint8_t *data, size_t len, size_t *offset,
+                               Beast2StringTableDec *out)
 {
     Beast2StringTableDec t = {NULL, NULL, 0};
     uint64_t header_byte_length;
@@ -173,13 +176,21 @@ Beast2StringTableDec read_string_table_section(const uint8_t *data, size_t len, 
             t.lens[i] = slen;
         }
     }
-    *offset = header_end; /* skip to end of section */
-    return t;
+    if (*offset != header_end) {
+        char msg[96];
+        snprintf(msg, sizeof msg, "String table size mismatch: expected offset %zu, got %zu",
+                 header_end, *offset);
+        east_builtin_error(msg);
+        goto fail;
+    }
+    *out = t;
+    return true;
 
 fail:
     string_table_dec_free(&t);
     *offset = len;
-    return (Beast2StringTableDec){NULL, NULL, 0};
+    *out = (Beast2StringTableDec){NULL, NULL, 0};
+    return false;
 }
 
 void string_table_dec_free(Beast2StringTableDec *t)

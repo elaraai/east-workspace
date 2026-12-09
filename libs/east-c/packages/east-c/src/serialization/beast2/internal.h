@@ -299,7 +299,10 @@ void string_table_enc_init(Beast2StringTableEnc *t);
 void string_table_enc_free(Beast2StringTableEnc *t);
 size_t string_table_enc_add(Beast2StringTableEnc *t, const char *str, size_t len);
 void write_string_table_section(Beast2StringTableEnc *t, ByteBuffer *buf);
-Beast2StringTableDec read_string_table_section(const uint8_t *data, size_t len, size_t *offset);
+/* Reads the string table section into *out; false, *out empty and *offset at
+ * len, when the section does not read or its strings do not fill it. */
+bool read_string_table_section(const uint8_t *data, size_t len, size_t *offset,
+                               Beast2StringTableDec *out);
 void string_table_dec_free(Beast2StringTableDec *t);
 
 /* ================================================================== */
@@ -375,8 +378,10 @@ void type_table_result_free(TypeTableResult *r);
 
 /* Marks `st` failed, and writes nothing, when memory cannot be had. */
 void write_source_map_section(EastSourceMap *sm, Beast2StringTableEnc *st, ByteBuffer *buf);
-EastSourceMap read_source_map_section(const uint8_t *data, size_t len, size_t *offset,
-                                      Beast2StringTableDec *st);
+/* Reads the source map section into *out; false, *out empty and *offset at
+ * len, when the section does not read or its stacks do not fill it. */
+bool read_source_map_section(const uint8_t *data, size_t len, size_t *offset,
+                             Beast2StringTableDec *st, EastSourceMap *out);
 void beast2_source_map_free(EastSourceMap *sm);
 
 
@@ -429,11 +434,13 @@ typedef struct {
     size_t count;
 } Beast2MutableValues;
 
-/* Reads the value table section into a fresh table; an empty one (count 0)
- * when the section holds none, or is malformed (then *offset is len). */
-Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, size_t *offset,
-                                             EastType **types, size_t type_count,
-                                             Beast2StringTableDec *st, bool frozen);
+/* Reads the value table section into a fresh table in *out — an empty one
+ * (count 0) when the section holds none. False, *out empty and *offset at
+ * len, when the section does not read, its rows do not fill it, or a row
+ * does not fill its entry. */
+bool read_value_table_section(const uint8_t *data, size_t len, size_t *offset, EastType **types,
+                              size_t type_count, Beast2StringTableDec *st, bool frozen,
+                              Beast2MutableValues *out);
 /* Releases the table's reference to every row and frees the table. */
 void beast2_mutable_values_free(Beast2MutableValues *mv);
 

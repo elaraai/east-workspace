@@ -914,6 +914,7 @@ static TypeTableResult read_type_table_section_uncached(const uint8_t *data, siz
     uint64_t header_byte_length;
     if (!read_varint_checked(data, len, offset, &header_byte_length)) goto fail;
     if (header_byte_length > len - *offset) goto fail;
+    size_t header_start = *offset;
     size_t header_end = *offset + (size_t)header_byte_length;
 
     uint64_t root_idx;
@@ -1000,11 +1001,16 @@ static TypeTableResult read_type_table_section_uncached(const uint8_t *data, siz
         }
     }
 
+    /* The entries fill the section exactly: bytes left over mean the section
+     * is not the table its length says, and what follows it is not where it
+     * says either. Refused in TypeScript's words, its offsets the section's. */
     if (*offset != header_end) {
-        fprintf(stderr, "beast2: type table size mismatch: expected %zu, got %zu\n", header_end,
-                *offset);
+        char msg[96];
+        snprintf(msg, sizeof msg, "Type table size mismatch: expected offset %zu, got %zu",
+                 (size_t)header_byte_length, *offset - header_start);
+        east_builtin_error(msg);
+        goto fail;
     }
-    *offset = header_end;
 
     /* Validate root index now that entry_count is known */
     if (root_idx >= entry_count) goto fail;
@@ -1088,13 +1094,15 @@ static TypeTableResult read_type_table_section_uncached(const uint8_t *data, siz
     for (size_t i = 0; i < (size_t)entry_count; i++) {
         if (parsed[i].tag == BEAST2_TAG_RECURSIVE) {
             size_t inner_idx = parsed[i].child_indices[0];
-            if (inner_idx == i) {
-                fprintf(stderr, "beast2: ERROR: Recursive entry %zu points to itself!\n", i);
-                goto fail; /* a wrapper with no inner node poisons every consumer */
-            }
-            if (!types[inner_idx]) {
-                fprintf(stderr, "beast2: ERROR: Recursive entry %zu inner %zu is NULL!\n", i,
-                        inner_idx);
+            /* A wrapper with no inner node poisons every consumer. Neither
+             * case is reached — tt_wrapper_chains_end refuses a wrapper that
+             * names itself, and every entry is built above — but a table
+             * that came here would be refused, its reason posted. */
+            if (inner_idx == i || !types[inner_idx]) {
+                char msg[96];
+                snprintf(msg, sizeof msg,
+                         "beast2: the type table's Recursive entry %zu names no type", i);
+                east_builtin_error(msg);
                 goto fail;
             }
             east_recursive_type_set(types[i], types[inner_idx]);

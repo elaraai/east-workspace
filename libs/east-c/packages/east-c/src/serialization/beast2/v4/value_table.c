@@ -468,15 +468,26 @@ static EastValue *vt_read_key(const uint8_t *data, size_t entry_end, size_t *off
     return key;
 }
 
-Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, size_t *offset,
-                                             EastType **types, size_t type_count,
-                                             Beast2StringTableDec *st, bool frozen)
+/* Posts TypeScript's refusal of a value table section its rows do not fill:
+ * the rows end at `got`, the section at `expected`. */
+static void vt_section_size_mismatch(size_t expected, size_t got)
+{
+    char msg[96];
+    snprintf(msg, sizeof msg, "Value table section size mismatch: expected %zu, got %zu", expected,
+             got);
+    east_builtin_error(msg);
+}
+
+bool read_value_table_section(const uint8_t *data, size_t len, size_t *offset, EastType **types,
+                              size_t type_count, Beast2StringTableDec *st, bool frozen,
+                              Beast2MutableValues *out)
 {
     /* Input bytes are untrusted: all reads are bounds-checked, entry extents
-     * are validated against the section, declared element counts are bounded
-     * by the entry's own byte length (each element costs >= 1 byte), and
-     * every table index is range-checked. On malformed input, returns an
-     * empty table and clamps *offset to len so later reads fail fast. */
+     * are validated against the section, which the entries fill exactly,
+     * declared element counts are bounded by the entry's own byte length
+     * (each element costs >= 1 byte), and every table index is range-checked.
+     * On malformed input, *out is an empty table, *offset is clamped to len,
+     * and false is returned. */
     Beast2MutableValues mv = {0};
     size_t *entry_offsets = NULL;
     size_t *entry_lengths = NULL;
@@ -491,8 +502,13 @@ Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, si
     if (!read_varint_checked(data, section_end, offset, &entry_count)) goto fail;
 
     if (entry_count == 0) {
-        *offset = section_end;
-        return mv;
+        if (*offset != section_end) {
+            /* TypeScript's words, which give no offsets here. */
+            east_builtin_error("Value table section size mismatch");
+            goto fail;
+        }
+        *out = mv;
+        return true;
     }
 
     /* Each entry needs >= 2 bytes (length varint + kind tag) */
@@ -579,6 +595,12 @@ Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, si
         entry_offsets[i] = entry_start;
         entry_lengths[i] = (size_t)entry_byte_length;
         *offset = entry_end;
+    }
+
+    /* The rows fill the section exactly, checked before any is filled. */
+    if (*offset != section_end) {
+        vt_section_size_mismatch(section_end, *offset);
+        goto fail;
     }
 
     /* Pass 2: fill elements in REVERSE order (children before parents) */
@@ -688,7 +710,8 @@ Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, si
     free(entry_lengths);
 
     *offset = section_end;
-    return mv;
+    *out = mv;
+    return true;
 
 fail:
     /* A pass-2 failure has a decode context to free as well */
@@ -697,7 +720,8 @@ fail:
     free(entry_offsets);
     free(entry_lengths);
     *offset = len;
-    return (Beast2MutableValues){0};
+    *out = (Beast2MutableValues){0};
+    return false;
 }
 
 void beast2_mutable_values_free(Beast2MutableValues *mv)

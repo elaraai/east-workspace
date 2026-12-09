@@ -95,9 +95,12 @@ static EastValue *beast2_decode_value_inner(const uint8_t *data, size_t len, siz
             uint64_t idx;
             if (!read_varint_checked(data, len, offset, &idx)) return NULL;
             if (idx >= ctx->string_table->count || !ctx->string_table->strings[idx]) {
-                fprintf(stderr,
-                        "beast2: string table index %llu out of bounds (table has %zu entries)\n",
-                        (unsigned long long)idx, ctx->string_table->count);
+                /* TypeScript's words for the refusal. */
+                char msg[96];
+                snprintf(msg, sizeof msg,
+                         "String table index %llu out of bounds (table has %zu entries)",
+                         (unsigned long long)idx, ctx->string_table->count);
+                east_builtin_error(msg);
                 return NULL;
             }
             return east_string_len(ctx->string_table->strings[idx], ctx->string_table->lens[idx]);

@@ -97,24 +97,28 @@ ByteBuffer *east_beast2_v4_encode_full(EastValue *value, EastType *type)
     return buf;
 }
 
-/* Read the source-map section into a fresh heap map holding one reference.
- * Decoded function values take their own reference to it, so the map they
- * resolve against outlives this decode call — the embedded-struct form left
- * every decoded closure pointing into a dead stack frame. NULL on OOM (the
- * decode then proceeds without a map). */
-static EastSourceMap *read_heap_source_map(const uint8_t *data, size_t len, size_t *offset,
-                                           Beast2StringTableDec *st)
+/* Read the source-map section into a fresh heap map holding one reference,
+ * in *out. Decoded function values take their own reference to it, so the
+ * map they resolve against outlives this decode call — the embedded-struct
+ * form left every decoded closure pointing into a dead stack frame. False,
+ * *out untouched, when the section does not read or memory cannot be had for
+ * the map. */
+static bool read_heap_source_map(const uint8_t *data, size_t len, size_t *offset,
+                                 Beast2StringTableDec *st, EastSourceMap **out)
 {
-    EastSourceMap parsed = read_source_map_section(data, len, offset, st);
+    EastSourceMap parsed;
+    if (!read_source_map_section(data, len, offset, st, &parsed)) return false;
     EastSourceMap *sm = east_source_map_new();
     if (!sm) {
         beast2_source_map_free(&parsed);
-        return NULL;
+        east_builtin_error("beast2 v4: out of memory reading the source map");
+        return false;
     }
     sm->stacks = parsed.stacks;
     sm->stack_counts = parsed.stack_counts;
     sm->num_stacks = parsed.num_stacks;
-    return sm;
+    *out = sm;
+    return true;
 }
 
 /* The sections after the type table, read and held for one decode. */
@@ -126,13 +130,17 @@ typedef struct {
 } B2V4Sections;
 
 /* Reads the string table, source map and value table sections at *offset,
- * the type table already in s->tt. */
-static void b2v4_read_sections(const uint8_t *data, size_t len, size_t *offset, B2V4Sections *s,
+ * the type table already in s->tt. False when one does not read: the decode
+ * fails there, whatever a value stream after it would make of the bytes — a
+ * Null root reads none, and would read as null after any section. What was
+ * read is in `s`, for b2v4_sections_free. */
+static bool b2v4_read_sections(const uint8_t *data, size_t len, size_t *offset, B2V4Sections *s,
                                bool frozen)
 {
-    s->st = read_string_table_section(data, len, offset);
-    s->sm = read_heap_source_map(data, len, offset, &s->st);
-    s->mv = read_value_table_section(data, len, offset, s->tt.types, s->tt.count, &s->st, frozen);
+    return read_string_table_section(data, len, offset, &s->st) &&
+           read_heap_source_map(data, len, offset, &s->st, &s->sm) &&
+           read_value_table_section(data, len, offset, s->tt.types, s->tt.count, &s->st, frozen,
+                                    &s->mv);
 }
 
 /* Decodes the value stream at *offset as `type`, against the sections. */
@@ -185,7 +193,10 @@ EastValue *east_beast2_v4_decode_full(const uint8_t *data, size_t len, EastType 
     }
 
     /* 3-5. String table, source map, value table (two-pass) */
-    b2v4_read_sections(data, len, &offset, &s, frozen);
+    if (!b2v4_read_sections(data, len, &offset, &s, frozen)) {
+        b2v4_sections_free(&s);
+        return NULL;
+    }
 
     /* 6. Decode value stream */
     EastValue *result = b2v4_decode_stream(data, len, &offset, type, &s, frozen);
@@ -217,7 +228,10 @@ EastValue *east_beast2_v4_decode_auto(const uint8_t *data, size_t len)
     }
 
     /* 2-4. String table, source map, value table */
-    b2v4_read_sections(data, len, &offset, &s, false);
+    if (!b2v4_read_sections(data, len, &offset, &s, false)) {
+        b2v4_sections_free(&s);
+        return NULL;
+    }
 
     /* 5. Decode value stream using root type */
     EastValue *result = b2v4_decode_stream(data, len, &offset, s.tt.root_type, &s, false);
@@ -246,7 +260,10 @@ IRNode *east_beast2_v4_decode_ir(const uint8_t *data, size_t len, EastValue **ir
         return NULL;
     }
     /* Read the rest (IR arrays are mutable containers in the value table) */
-    b2v4_read_sections(data, len, &offset, &s, false);
+    if (!b2v4_read_sections(data, len, &offset, &s, false)) {
+        b2v4_sections_free(&s);
+        return NULL;
+    }
 
     /* Decode IR as EastValue variant tree */
     EastValue *ir_value = b2v4_decode_stream(data, len, &offset, east_ir_type, &s, false);
