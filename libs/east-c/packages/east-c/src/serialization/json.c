@@ -1368,8 +1368,8 @@ static JRefResult jd_resolve(JDecoder *d, const char *ref, size_t len, EastType 
             for (size_t at = 0;;) {
                 const char *slash = memchr(rest + at, '/', rest_len - at);
                 size_t n = slash ? (size_t)(slash - (rest + at)) : rest_len - at;
-                node = jpath_find(&d->refs, node, component,
-                                  jref_unescape(rest + at, n, component));
+                node =
+                    jpath_find(&d->refs, node, component, jref_unescape(rest + at, n, component));
                 if (!node || !slash) break;
                 at += n + 1;
             }
@@ -1566,8 +1566,8 @@ static EastValue *jd_blob(JDecoder *d)
                 EastValue *value = NULL;
                 if (bytes || n == 0) {
                     for (size_t i = 0; i < n; i++)
-                        bytes[i] = (uint8_t)(jp_hex_digit(hex[2 * i]) << 4 |
-                                             jp_hex_digit(hex[2 * i + 1]));
+                        bytes[i] =
+                            (uint8_t)(jp_hex_digit(hex[2 * i]) << 4 | jp_hex_digit(hex[2 * i + 1]));
                     value = east_blob(bytes, n);
                 }
                 free(bytes);
@@ -1925,12 +1925,12 @@ static EastValue *jd_variant(JDecoder *d, EastType *type, bool refs)
     p->pos++;
     bool has_type = false;
     bool has_value = false;
-    char *tag = NULL;         /* the case named, when "type" is a string */
-    size_t tag_start = 0;     /* where "type"'s value is written */
+    char *tag = NULL;     /* the case named, when "type" is a string */
+    size_t tag_start = 0; /* where "type"'s value is written */
     size_t tag_end = 0;
-    size_t ci = SIZE_MAX;     /* the case it names, when the type has it */
-    size_t value_start = 0;   /* where "value"'s value is written */
-    EastValue *value = NULL;  /* the value, once read as case ci */
+    size_t ci = SIZE_MAX;    /* the case it names, when the type has it */
+    size_t value_start = 0;  /* where "value"'s value is written */
+    EastValue *value = NULL; /* the value, once read as case ci */
     EastValue *result = NULL;
     if (jp_peek(p) != '}') {
         for (;;) {
@@ -2354,21 +2354,21 @@ struct JFrame {
     JFrame *up;       /* NULL at the root */
     const char *name; /* the step's name, or NULL for a position */
     size_t index;
-    size_t depth;     /* steps from the root */
-    JPathNode *node;  /* this place's node, once it has one */
+    size_t depth;    /* steps from the root */
+    JPathNode *node; /* this place's node, once it has one */
 };
 
 typedef struct {
     StrBuf sb;
     int depth;
-    bool shared;      /* the fast walk met a value held more than once */
-    JPath places;     /* the nodes of places remembered (unindexed) */
-    JSeenSlot *seen;  /* open addressing; a power of two slots, or none */
+    bool shared;     /* the fast walk met a value held more than once */
+    JPath places;    /* the nodes of places remembered (unindexed) */
+    JSeenSlot *seen; /* open addressing; a power of two slots, or none */
     size_t seen_cap;
     size_t seen_count;
     JPathNode **chain; /* a reference's target, its steps root first */
     size_t chain_cap;
-    JFrame **frames;   /* where a reference is written, its steps root first */
+    JFrame **frames; /* where a reference is written, its steps root first */
     size_t frames_cap;
 } JsonEncoder;
 
@@ -4329,7 +4329,8 @@ static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_
                 v = -0.0;
             else {
                 char *q = jr_quote(s, slen);
-                jr_fail(r, error_out, "%s is not one of the non-finite float spellings", jr_text(q));
+                jr_fail(r, error_out, "%s is not one of the non-finite float spellings",
+                        jr_text(q));
                 free(q);
                 free(s);
                 break;
@@ -4404,7 +4405,8 @@ static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_
         if (!s) break;
         if (!jr_blob_form(s, slen)) {
             char *q = jr_quote(s, slen);
-            jr_fail(r, error_out, "%s is not East JSON's 0x-prefixed lowercase hex form", jr_text(q));
+            jr_fail(r, error_out, "%s is not East JSON's 0x-prefixed lowercase hex form",
+                    jr_text(q));
             free(q);
             free(s);
             break;
@@ -4685,7 +4687,8 @@ EastJsonReader *east_json_reader_open(const char *data, size_t len, const char *
     const char *pt = pointer ? pointer : "";
     if (pt[0] != '\0' && pt[0] != '/') {
         char *q = jr_quote(pt, strlen(pt));
-        jr_fail(r, error_out, "a JSON Pointer must be empty or start with \"/\", got %s", jr_text(q));
+        jr_fail(r, error_out, "a JSON Pointer must be empty or start with \"/\", got %s",
+                jr_text(q));
         free(q);
         east_json_reader_free(r);
         return NULL;
@@ -4725,7 +4728,8 @@ EastJsonReader *east_json_reader_open(const char *data, size_t len, const char *
         } else {
             char *got = jr_describe(r);
             char *q = jr_quote(segment, strlen(segment));
-            jr_fail(r, error_out, "cannot descend into %s looking for %s", jr_text(got), jr_text(q));
+            jr_fail(r, error_out, "cannot descend into %s looking for %s", jr_text(got),
+                    jr_text(q));
             free(q);
             free(got);
             ok = false;
