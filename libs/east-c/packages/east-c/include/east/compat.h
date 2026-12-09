@@ -523,6 +523,16 @@ void east_set_thread_limit(int threads);
  * the difference across it. */
 long east_resident_kb(void);
 
+/* Opens the file at `path` for writing as fopen(path, mode) does — `mode` is
+ * "w" or "a", with or without "b": truncated or appended to, and created when
+ * it is not there — and on POSIX creates a new file with mode 0644, read and
+ * write for its owner and read for everyone else, before the process's umask,
+ * where fopen would create it with 0666 (src/file_create.c). A file already
+ * there keeps its mode. On Windows it is fopen, which has no such modes. NULL
+ * with errno set as fopen sets it, EINVAL for any other mode, and no
+ * descriptor left open. Every file east-c creates is opened through it. */
+FILE *east_fopen_write(const char *path, const char *mode);
+
 /* Run the program entry point. East evaluation can recurse deeply, so the
  * binary is linked with a large stack reserve (see -Wl,--stack in the east-c
  * CMakeLists); this simply invokes fn on that stack. A worker-thread variant

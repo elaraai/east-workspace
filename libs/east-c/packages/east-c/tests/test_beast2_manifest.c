@@ -5,8 +5,10 @@
  * manifest names every segment by its own — each object is named by its
  * SHA-256, and a directory reads back, lazily through the manifest pager or
  * whole, as the value it was written from; and the merge reads manifest
- * directories and writes one. Run under ASan/LSan for the pager's segment
- * source and the writer's lifetimes, their error paths included.
+ * directories and writes one — on POSIX every file it creates, a blob or a
+ * directory's, with mode 0644 under any umask. Run under ASan/LSan for the
+ * pager's segment source and the writer's lifetimes, their error paths
+ * included.
  */
 
 #include <east/compat.h>
@@ -314,7 +316,7 @@ static void test_recognition(void)
 
 static bool write_bytes(const char *path, const ByteBuffer *bytes)
 {
-    FILE *f = fopen(path, "wb");
+    FILE *f = east_fopen_write(path, "wb");
     if (!f) return false;
     bool ok = fwrite(bytes->data, 1, bytes->len, f) == bytes->len;
     return fclose(f) == 0 && ok;
@@ -550,7 +552,7 @@ static EAST_THREAD_ENTRY host_serve(void *arg)
                  * reads all of it. */
                 char partial[640];
                 snprintf(partial, sizeof(partial), "%s.partial", placing);
-                FILE *f = fopen(partial, "wb");
+                FILE *f = east_fopen_write(partial, "wb");
                 if (f) {
                     fputs(h->refusal, f);
                     bool written = fclose(f) == 0;
@@ -561,7 +563,7 @@ static EAST_THREAD_ENTRY host_serve(void *arg)
             snprintf(from, sizeof(from), "%s/%.*s", h->store, (int)(n - 5), e->d_name);
             snprintf(placing, sizeof(placing), "%s.placing", file);
             ByteBuffer *bytes = read_file(from);
-            FILE *f = bytes ? fopen(placing, "wb") : NULL;
+            FILE *f = bytes ? east_fopen_write(placing, "wb") : NULL;
             if (f) {
                 fwrite(bytes->data, 1, bytes->len, f);
                 fclose(f);
@@ -721,6 +723,65 @@ static void test_refused_segment(void)
     east_value_release(dict);
 }
 
+/* ----- the files a merge creates ------------------------------------------ */
+
+#ifndef _WIN32
+/* The permission bits of the file at `path`, or -1. */
+static int mode_of(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 ? (int)(st.st_mode & 07777) : -1;
+}
+
+/* What a merge writes is no one else's to write: under umask(0) the blob the
+ * emit writer creates, and the manifest and every object the manifest writer
+ * creates, have mode 0644. */
+static void test_created_modes(void)
+{
+    char input[256], blob[256], dir[256], object[512];
+    EastType *type = east_dict_type(&east_string_type, &east_integer_type);
+    EastValue *dict = parity_dict(type, 1000);
+    ByteBuffer *bytes = east_beast2_encode_paged(dict, type, EAST_BEAST2_CODEC_DEFLATE);
+    path_of(input, sizeof(input), "modes-in.beast2");
+    CHECK(bytes && write_bytes(input, bytes), "writing the input failed");
+    byte_buffer_free(bytes);
+
+    mode_t old = umask(0);
+    const char *inputs[1] = {input};
+    path_of(blob, sizeof(blob), "modes-blob.beast2");
+    EastMergeConfig cfg = {.input_paths = inputs, .num_inputs = 1, .output_path = blob};
+    EastMergeStats stats;
+    CHECK(east_merge_blobs(&cfg, &stats), "the merge into a blob failed: %s",
+          east_builtin_get_error());
+    CHECK(mode_of(blob) == 0644, "the emit writer creates mode %o under umask 0, not 644",
+          (unsigned)mode_of(blob));
+
+    path_of(dir, sizeof(dir), "modes-dir.beast2");
+    cfg.output_path = dir;
+    cfg.output_manifest = true;
+    CHECK(east_merge_blobs(&cfg, &stats), "the merge into a directory failed: %s",
+          east_builtin_get_error());
+    umask(old);
+    CHECK(mode_of(dir) == 0644, "the manifest is created mode %o under umask 0, not 644",
+          (unsigned)mode_of(dir));
+    EastValue *manifest = manifest_at(dir);
+    size_t n = manifest ? east_array_len(entries_of(manifest)) : 0;
+    for (size_t i = 0; manifest && i <= n; i++) {
+        /* Entry i's segment, and after the entries the header. */
+        EastValue *hash = i < n ? entry_hash(manifest, i) : east_struct_get_field_idx(manifest, 4);
+        object_path(object, sizeof(object), dir, hash->data.string.data, hash->data.string.len);
+        CHECK(mode_of(object) == 0644, "object %.64s is created mode %o under umask 0, not 644",
+              hash->data.string.data, (unsigned)mode_of(object));
+    }
+    if (manifest) east_value_release(manifest);
+
+    remove_dir(dir);
+    remove(blob);
+    remove(input);
+    east_value_release(dict);
+}
+#endif
+
 int main(void)
 {
     east_type_of_type_init();
@@ -741,6 +802,9 @@ int main(void)
     test_merge_refusals();
     test_fetched_segments();
     test_refused_segment();
+#ifndef _WIN32
+    test_created_modes();
+#endif
     rmdir(g_dir);
 
     platform_registry_free(platform);

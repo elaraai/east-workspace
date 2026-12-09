@@ -22,6 +22,7 @@
  *
  *   seed_values <out dir>
  */
+#include <east/compat.h>
 #include <east/east.h>
 #include <east/type_of_type.h>
 
@@ -44,7 +45,7 @@ static void write_file(const char *dir, const char *name, const char *suffix, co
 {
     char path[1024];
     snprintf(path, sizeof path, "%s/%s%s%s", g_out, dir, name, suffix);
-    FILE *f = fopen(path, "wb");
+    FILE *f = east_fopen_write(path, "wb");
     if (!f) {
         fprintf(stderr, "cannot write %s\n", path);
         g_failures++;

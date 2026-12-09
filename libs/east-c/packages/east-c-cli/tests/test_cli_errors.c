@@ -11,9 +11,13 @@
  *   3. (POSIX) a program read from a pipe, whose size cannot be told;
  *   4. (Linux) an output written to a device that is always full.
  *
+ * And (POSIX) the output `-o` creates is no one else's to write: under
+ * umask(0) its mode is 0644, for a text output and a binary one.
+ *
  * Every case scans the child's output for sanitizer reports (the ASan tree's
  * ctest pass runs this gate with an instrumented CLI).
  */
+#include <east/compat.h>
 #include <east/east.h>
 #include <east/type_of_type.h>
 #include <east/unit.h>
@@ -22,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #ifndef _WIN32
 #include <sys/wait.h>
 #include <unistd.h>
@@ -176,7 +181,7 @@ static bool write_unit(const char *unit_path, const char *program, const char *k
     ByteBuffer *bytes = unit ? east_beast2_encode_full(unit, unit_type) : NULL;
     if (unit) east_value_release(unit);
     if (!bytes) return false;
-    FILE *f = fopen(unit_path, "wb");
+    FILE *f = east_fopen_write(unit_path, "wb");
     bool ok = f && fwrite(bytes->data, 1, bytes->len, f) == bytes->len;
     if (f) ok = fclose(f) == 0 && ok;
     byte_buffer_free(bytes);
@@ -270,6 +275,29 @@ static void test_output_to_a_full_device(const char *cli, const char *fixtures)
 }
 #endif
 
+#ifndef _WIN32
+static void test_output_mode(const char *cli, const char *fixtures)
+{
+    /* The CLI inherits the umask: under 0, what it creates is what it asks
+     * for, which leaves group and others read access alone. */
+    static const char *const outputs[2] = {"cli_errors_mode.json", "cli_errors_mode.beast2"};
+    char cmd[4096];
+    mode_t old = umask(0);
+    for (size_t i = 0; i < 2; i++) {
+        remove(outputs[i]);
+        snprintf(cmd, sizeof(cmd), "\"%s\" run \"%s/zero_param.beast2\" -o %s", cli, fixtures,
+                 outputs[i]);
+        CHECK(run(cmd) == 0, "output mode: run -o %s must exit 0", outputs[i]);
+        struct stat st;
+        int mode = stat(outputs[i], &st) == 0 ? (int)(st.st_mode & 07777) : -1;
+        CHECK(mode == 0644, "output mode: run -o %s creates mode %o under umask 0, not 644",
+              outputs[i], (unsigned)mode);
+        remove(outputs[i]);
+    }
+    umask(old);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     if (argc < 3) {
@@ -284,6 +312,7 @@ int main(int argc, char **argv)
     test_emitted_output_without_parameters(cli, fixtures);
 #ifndef _WIN32
     test_program_from_a_pipe(cli, fixtures);
+    test_output_mode(cli, fixtures);
 #endif
 #ifdef __linux__
     test_output_to_a_full_device(cli, fixtures);

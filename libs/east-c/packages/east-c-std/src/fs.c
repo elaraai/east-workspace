@@ -92,8 +92,12 @@ static EvalResult fs_write_file(EastValue **args, size_t num_args, EastType **in
     size_t len = args[1]->data.string.len;
 
     /* Binary mode: East strings are byte-exact, so no \n -> \r\n translation
-     * (Windows text mode would corrupt the round-trip against the "rb" read). */
-    FILE *f = fopen(path, "wb");
+     * (Windows text mode would corrupt the round-trip against the "rb" read).
+     * A new file is created with mode 0644 before the umask, where Node's
+     * writeFileSync and appendFileSync create one with 0666 — on purpose, so
+     * no file a program writes is writable by others (east_fopen_write); the
+     * append and the byte write below create theirs the same way. */
+    FILE *f = east_fopen_write(path, "wb");
     if (!f) {
         return fs_error("write file", path, strerror(errno));
     }
@@ -112,7 +116,7 @@ static EvalResult fs_append_file(EastValue **args, size_t num_args, EastType **i
     const char *content = args[1]->data.string.data;
     size_t len = args[1]->data.string.len;
 
-    FILE *f = fopen(path, "ab");
+    FILE *f = east_fopen_write(path, "ab");
     if (!f) {
         return fs_error("append to file", path, strerror(errno));
     }
@@ -310,7 +314,7 @@ static EvalResult fs_write_file_bytes(EastValue **args, size_t num_args, EastTyp
     const uint8_t *data = args[1]->data.blob.data;
     size_t len = args[1]->data.blob.len;
 
-    FILE *f = fopen(path, "wb");
+    FILE *f = east_fopen_write(path, "wb");
     if (!f) {
         return fs_error("write file bytes", path, strerror(errno));
     }

@@ -144,7 +144,7 @@ static uint8_t *read_file(const char *path, size_t *len_out)
 static bool write_file(const char *path, const uint8_t *bytes, size_t len)
 {
     char msg[1024];
-    FILE *f = fopen(path, "wb");
+    FILE *f = east_fopen_write(path, "wb");
     if (!f) {
         snprintf(msg, sizeof(msg), "cannot write %s: %s", path, strerror(errno));
         east_builtin_error(msg);

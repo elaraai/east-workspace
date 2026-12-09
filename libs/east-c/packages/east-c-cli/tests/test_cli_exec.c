@@ -134,7 +134,7 @@ static bool copy_tree(const char *from, const char *to)
         } else {
             size_t len = 0;
             uint8_t *bytes = read_file(src, &len);
-            FILE *f = bytes ? fopen(dst, "wb") : NULL;
+            FILE *f = bytes ? east_fopen_write(dst, "wb") : NULL;
             ok = f && fwrite(bytes, 1, len, f) == len;
             if (f) ok = fclose(f) == 0 && ok;
             free(bytes);

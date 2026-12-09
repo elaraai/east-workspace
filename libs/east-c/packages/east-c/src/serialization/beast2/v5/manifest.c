@@ -166,7 +166,7 @@ static bool fetch_segment(const char *path)
     snprintf(want, need, "%s.want", path);
     snprintf(error, need, "%s.error", path);
     bool ok = true;
-    FILE *asked = fopen(want, "ab");
+    FILE *asked = east_fopen_write(want, "ab");
     if (!asked) {
         snprintf(msg, sizeof(msg), "beast2 v5: cannot ask for manifest segment %s: %s", path,
                  strerror(errno));
@@ -380,7 +380,7 @@ Beast2ManifestWriter *east_beast2_manifest_writer_new_with_source_map(
 static bool write_file(const char *path, const uint8_t *bytes, size_t len)
 {
     char msg[512];
-    FILE *f = fopen(path, "wb");
+    FILE *f = east_fopen_write(path, "wb");
     if (!f) {
         snprintf(msg, sizeof(msg), "beast2 v5: cannot write %s: %s", path, strerror(errno));
         east_builtin_error(msg);

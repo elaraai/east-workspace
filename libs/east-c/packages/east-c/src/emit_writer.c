@@ -56,7 +56,7 @@ bool emit_writer_open(EmitWriter *w, EastType *type, const char *path, EastSourc
 {
     memset(w, 0, sizeof(*w));
     w->type = type;
-    w->out = fopen(path, "wb");
+    w->out = east_fopen_write(path, "wb");
     if (!w->out) {
         char msg[1024];
         snprintf(msg, sizeof(msg), "Cannot write file: %s", path);

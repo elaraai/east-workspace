@@ -858,7 +858,7 @@ static void test_long_keys_parity(void)
 
 static bool write_file(const char *path, const ByteBuffer *bytes)
 {
-    FILE *f = fopen(path, "wb");
+    FILE *f = east_fopen_write(path, "wb");
     if (!f) return false;
     bool ok = fwrite(bytes->data, 1, bytes->len, f) == bytes->len;
     return fclose(f) == 0 && ok;

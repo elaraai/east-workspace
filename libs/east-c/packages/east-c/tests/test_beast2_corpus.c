@@ -61,7 +61,7 @@ static ByteBuffer *read_file(const char *path)
 
 static bool write_file(const char *path, const uint8_t *bytes, size_t len)
 {
-    FILE *f = fopen(path, "wb");
+    FILE *f = east_fopen_write(path, "wb");
     if (!f) return false;
     bool ok = fwrite(bytes, 1, len, f) == len;
     return fclose(f) == 0 && ok;

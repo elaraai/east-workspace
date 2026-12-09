@@ -55,7 +55,7 @@ static void put(const char *rel, const char *content)
             *p = '/';
         }
     }
-    FILE *f = fopen(path, "w");
+    FILE *f = east_fopen_write(path, "w");
     if (!f) {
         CHECK(false, "cannot write %s", path);
         return;

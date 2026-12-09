@@ -8,7 +8,8 @@
  *   - fs: a delete, a directory made or a directory read that fails says so;
  *     every entry a directory read lists is held by the array alone, and on
  *     POSIX they come in the order Node's readdirSync gives (libuv's, by
- *     their bytes);
+ *     their bytes); on POSIX a file a write creates has mode 0644 under any
+ *     umask;
  *   - crypto and random: a negative length, a geometric p outside (0, 1), a
  *     Poisson rate that is not positive and draws no Integer holds are
  *     refused; a range as wide as the Integers stays inside it;
@@ -141,7 +142,7 @@ static void test_text_decoding(void)
 /* Writes `len` bytes to `path`. */
 static bool write_bytes(const char *path, const char *bytes, size_t len)
 {
-    FILE *f = fopen(path, "wb");
+    FILE *f = east_fopen_write(path, "wb");
     if (!f) return false;
     bool ok = fwrite(bytes, 1, len, f) == len;
     return fclose(f) == 0 && ok;
@@ -260,6 +261,30 @@ static void test_fs(void)
     rmdir("std_platform_order");
 #endif
 }
+
+#ifndef _WIN32
+/* A file the write functions create is no one else's to write: under
+ * umask(0) its mode is 0644 — Node's would be 0666, a difference east-c makes
+ * on purpose (fs.c). */
+static void test_fs_modes(void)
+{
+    static const char *const fns[] = {"fs_write_file", "fs_append_file", "fs_write_file_bytes"};
+    const char *path = "std_platform_mode.txt";
+    mode_t old = umask(0);
+    for (size_t i = 0; i < sizeof fns / sizeof fns[0]; i++) {
+        remove(path);
+        EastValue *content = i == 2 ? east_blob((const uint8_t *)"x", 1) : east_string("x");
+        EvalResult r = call(fns[i], (EastValue *[]){east_string(path), content}, 2);
+        CHECK(r.status == EVAL_OK, "%s: %s", fns[i], r.error_message ? r.error_message : "");
+        eval_result_free(&r);
+        struct stat st;
+        int mode = stat(path, &st) == 0 ? (int)(st.st_mode & 07777) : -1;
+        CHECK(mode == 0644, "%s creates mode %o under umask 0, not 644", fns[i], (unsigned)mode);
+    }
+    remove(path);
+    umask(old);
+}
+#endif
 
 static void test_env(void)
 {
@@ -585,6 +610,9 @@ int main(void)
 
     test_text_decoding();
     test_fs();
+#ifndef _WIN32
+    test_fs_modes();
+#endif
     test_env();
     test_crypto();
     test_random();

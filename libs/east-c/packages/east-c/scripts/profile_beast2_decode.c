@@ -11,6 +11,7 @@
  * Generate the test files with:
  *   cd libs/east && npx tsx contrib/examples/beast2_v2_benchmark.ts
  */
+#include <east/compat.h>
 #include <east/east.h>
 #include <east/type_of_type.h>
 #include <east/ir.h>
@@ -164,7 +165,7 @@ static int profile_value(const uint8_t *data, long fsize, int iters)
             blob = east_beast2_encode_full(val, decoded_type);
             if (blob) {
                 const char *out_path = "ui_reencoded.beast2";
-                FILE *out = fopen(out_path, "wb");
+                FILE *out = east_fopen_write(out_path, "wb");
                 if (out) {
                     fwrite(blob->data, 1, blob->len, out);
                     fclose(out);
