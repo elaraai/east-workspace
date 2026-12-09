@@ -6,7 +6,8 @@
 /**
  * `e3-api-server` itself: it reports its package's version, refuses to start
  * on authentication flags that do not give one kind of authentication whole,
- * and states the authentication it runs with as it starts.
+ * states the authentication it runs with as it starts, and answers each name
+ * `--allowed-host` gives as well as the loopback names.
  */
 
 import { describe, it } from 'node:test';
@@ -17,18 +18,31 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { repoInit } from '@elaraai/e3-core';
+import { getWithHost } from './loopback.test-utils.js';
 
 const cli = fileURLToPath(new URL('./cli.js', import.meta.url));
 
+/** What `e3-api-server` printed as it started. */
+interface Started {
+  /** The line it states its authentication in */
+  line: string;
+  /** Every line it printed up to it */
+  printed: string;
+  /** The port it listens on */
+  port: number;
+}
+
 /**
  * Starts `e3-api-server` over a fresh repository on a free port, waits for the
- * line it states its authentication in, stops it, and answers that line.
+ * line it states its authentication in, runs the body while it serves, and
+ * stops it.
  *
  * @param args - Flags beyond the repository and the port
  * @param env - Environment beyond the test's own
- * @returns The line, and every line it printed up to it
+ * @param body - What to do while it serves
+ * @returns What the body answers
  */
-async function startupLines(args: string[], env: NodeJS.ProcessEnv = {}): Promise<{ line: string; printed: string }> {
+async function whileServing<T>(args: string[], env: NodeJS.ProcessEnv, body: (started: Started) => Promise<T>): Promise<T> {
   const dir = mkdtempSync(join(tmpdir(), 'e3-api-server-cli-'));
   try {
     assert.equal(repoInit(join(dir, 'repo')).success, true);
@@ -41,14 +55,16 @@ async function startupLines(args: string[], env: NodeJS.ProcessEnv = {}): Promis
     child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
     const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
     try {
-      return await new Promise((resolve, reject) => {
+      const started = await new Promise<Started>((resolve, reject) => {
         child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
           stdout += chunk;
           const line = stdout.split('\n').find((l) => l.startsWith('Authentication: '));
-          if (line !== undefined) resolve({ line, printed: stdout });
+          const listening = /^e3-api-server listening on http:\/\/[^\n]*:(\d+)$/m.exec(stdout);
+          if (line !== undefined && listening !== null) resolve({ line, printed: stdout, port: Number(listening[1]) });
         });
         child.once('exit', (code) => reject(new Error(`e3-api-server exited ${code} before it started:\n${stdout}\n${stderr}`)));
       });
+      return await body(started);
     } finally {
       child.kill('SIGTERM');
       await exited;
@@ -56,6 +72,11 @@ async function startupLines(args: string[], env: NodeJS.ProcessEnv = {}): Promis
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** Starts `e3-api-server` as {@link whileServing} does, and answers what it printed as it started. */
+function startupLines(args: string[], env: NodeJS.ProcessEnv = {}): Promise<Started> {
+  return whileServing(args, env, async (started) => started);
 }
 
 describe('e3-api-server', () => {
@@ -95,5 +116,20 @@ describe('e3-api-server', () => {
   it('states as it starts that it runs the development login', async () => {
     const { line } = await startupLines(['--oidc'], { E3_AUTH_AUTO_APPROVE: '' });
     assert.equal(line, 'Authentication: development login (--oidc) — approves any device code');
+  });
+
+  it('answers each name --allowed-host gives, repeated, as well as the loopback names', async () => {
+    await whileServing(['--allowed-host', 'files.example', '--allowed-host', 'Proxy.Example'], {}, async ({ port }) => {
+      for (const host of ['files.example', `proxy.example:${port}`, `localhost:${port}`]) {
+        assert.equal((await getWithHost(port, '/api/repos', host)).status, 200, host);
+      }
+      assert.equal((await getWithHost(port, '/api/repos', 'other.example')).status, 421);
+    });
+  });
+
+  it('refuses to start on an --allowed-host that names a port', () => {
+    const run = spawnSync(process.execPath, [cli, '--repo', '/nonexistent', '--allowed-host', 'files.example:8443'], { encoding: 'utf8' });
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, /an allowed host is a host name or an IP address with no port, as files\.example, got 'files\.example:8443'/);
   });
 });

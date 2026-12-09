@@ -60,7 +60,8 @@ e3-api-server --repo /path/to/repo --kept-segments 2G
 | `--repo <path>` | Single repository mode - serve one repo at `/repos/default` |
 | `--repos <dir>` | Multi-repo mode - serve repos from subdirectories |
 | `-p, --port <port>` | HTTP port (default: 3000) |
-| `-H, --host <host>` | Bind address (default: localhost). Bound to `localhost`, `127.0.0.1` or `::1`, the server answers only requests whose `Host` names one of those ([Authentication](#authentication)) |
+| `-H, --host <host>` | Bind address (default: localhost). Bound to `localhost`, `127.0.0.1` or `::1`, the server answers only requests whose `Host` names one of those, or an `--allowed-host` ([Authentication](#authentication)) |
+| `--allowed-host <name>` | A name the server answers to as well while bound to a loopback name, such as the `Host` a proxy in front of it forwards: a host name or IP address with no port, compared with no regard to case; repeat it for each name. It has no effect on any other `--host`, which answers every `Host` |
 | `--cors` | Enable CORS for cross-origin requests |
 | `--auth-key <path>` | The public key, a PEM file, that the identity provider's tokens are signed with. Given with `--auth-issuer` and `--auth-audience`, never alone |
 | `--auth-issuer <iss>` | The issuer (`iss`) the tokens must name |
@@ -111,15 +112,22 @@ and download URLs (`/api/uploads`, `/api/downloads`) are capabilities, and
 need no token.
 
 Bound to a loopback name (`localhost`, the default, `127.0.0.1` or `::1`), the
-server answers only requests whose `Host` header names one of those; any
-other, or none, is answered `421 Misdirected Request`. Bound to any other
-address, it checks no `Host`.
+server answers only requests whose `Host` header names one of those, or a name
+`--allowed-host` gives (`allowedHosts`), whatever its port; any other, or
+none, is answered `421 Misdirected Request`. Bound to any other address, it
+checks no `Host`, and `--allowed-host` changes nothing.
 
 The server speaks plain HTTP. Anywhere but loopback, put it behind a proxy
 that terminates TLS, so tokens and data never cross the network in the clear.
-A proxy in front of a server bound to loopback sends it a loopback `Host`
-(`localhost:<port>`), not the name its callers use: nginx does by default, and
-Caddy with `header_up Host {upstream_hostport}`.
+A proxy in front of a server bound to loopback either sends it a loopback
+`Host` (`localhost:<port>`) — nginx does by default, and Caddy with
+`header_up Host {upstream_hostport}` — or forwards the name its callers use,
+which the server is then given with `--allowed-host`:
+
+```bash
+e3-api-server --repos /srv/e3 --auth-key /etc/e3/public.pem --auth-issuer https://issuer.example --auth-audience e3 \
+  --allowed-host e3.example.com
+```
 
 ## Programmatic Usage
 
@@ -216,7 +224,8 @@ interface ServerConfig {
 
   // Server options
   port?: number;            // Default: 3000
-  host?: string;            // Default: 'localhost'; a loopback name answers only a loopback Host
+  host?: string;            // Default: 'localhost'; a loopback name answers only a loopback Host, or an allowed one
+  allowedHosts?: string[];  // Names a loopback-bound server answers to as well, as --allowed-host (a proxy's Host)
   cors?: boolean;           // Enable CORS (default: false)
 
   // Authentication (optional): one of these, or none

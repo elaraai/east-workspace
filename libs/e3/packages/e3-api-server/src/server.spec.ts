@@ -12,15 +12,14 @@
  * `--kept-segments` before it serves anything; the segments a server kept to
  * its own budget go when it stops (#1837). With auth, the repository list
  * needs a token as each repository's routes do; and a server bound to a
- * loopback name answers only requests addressed to one.
+ * loopback name answers only requests addressed to one, or to a name it is
+ * told to answer to as well.
  */
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { request } from 'node:http';
-import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,6 +29,7 @@ import { encodeInSegmentsOf, storeSegmentsOf } from '@elaraai/e3-core/test';
 import { E3_RELEASE, PackageObjectType, RepositoryRecordType, WorkspaceRecordType } from '@elaraai/e3-types';
 import { generateKeyPair, signJwt } from './auth/keys.js';
 import { decodedSegmentStats } from './handlers/segments.js';
+import { getWithHost, statusLineWithoutHost } from './loopback.test-utils.js';
 import { createServer, type ServerConfig } from './server.js';
 
 /** Records that e3 999.0.0 applied an upgrade to the repository this e3 does not know. */
@@ -244,32 +244,8 @@ describe('a server with auth answers its repository list only to a valid token',
   });
 });
 
-/** Asks the server for a path with the given `Host` header, answering its status and body. */
-function getWithHost(port: number, path: string, host: string): Promise<{ status: number; body: string }> {
-  return new Promise((resolve, reject) => {
-    const req = request({ host: '127.0.0.1', port, path, headers: { host } }, (res) => {
-      let body = '';
-      res.setEncoding('utf8');
-      res.on('data', (chunk: string) => { body += chunk; });
-      res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
-      res.on('error', reject);
-    });
-    req.on('error', reject);
-    req.end();
-  });
-}
-
-/** Asks the server for a path in HTTP/1.0 with no `Host` header, answering its status line. */
-function statusLineWithoutHost(port: number, path: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let answer = '';
-    const socket = connect(port, '127.0.0.1', () => socket.write(`GET ${path} HTTP/1.0\r\n\r\n`));
-    socket.setEncoding('utf8');
-    socket.on('data', (chunk: string) => { answer += chunk; });
-    socket.on('end', () => resolve(answer.split('\r\n')[0]!));
-    socket.on('error', reject);
-  });
-}
+/** The body of a request the loopback `Host` check refuses, which names no host. */
+const MISDIRECTED = 'Misdirected Request: this server does not answer requests addressed to this host\n';
 
 describe('a server bound to a loopback name answers only requests addressed to one', () => {
   it('answers a request whose Host is a loopback name', async () => {
@@ -287,7 +263,7 @@ describe('a server bound to a loopback name answers only requests addressed to o
         for (const path of ['/api/repos', '/api/repos/one/status', '/api/downloads/00000000-0000-0000-0000-000000000000']) {
           const { status, body } = await getWithHost(port, path, host);
           assert.equal(status, 421, `${host} ${path}`);
-          assert.equal(body, 'Misdirected Request: this server answers only requests addressed to localhost, 127.0.0.1 or [::1]\n');
+          assert.equal(body, MISDIRECTED);
         }
       }
     });
@@ -299,12 +275,47 @@ describe('a server bound to a loopback name answers only requests addressed to o
     });
   });
 
-  it('checks no Host when bound to any other address', async () => {
-    await withServer({ host: '0.0.0.0' }, async (port) => {
-      for (const host of ['files.example', `files.example:${port}`]) {
+  it('answers a request whose Host is an allowed host, with or without a port, in any case', async () => {
+    await withServer({ host: '127.0.0.1', allowedHosts: ['Files.Example', '[FD00::1]', '192.0.2.7'] }, async (port) => {
+      for (const host of [
+        // (@hono/node-server refuses an upper-case Host that carries a port, 400, before the check)
+        'files.example', `files.example:${port}`, 'FILES.EXAMPLE', '[fd00::1]', `[fd00::1]:${port}`, '192.0.2.7:8443',
+        `localhost:${port}`,
+      ]) {
         const { status } = await getWithHost(port, '/api/repos', host);
         assert.equal(status, 200, host);
       }
     });
+  });
+
+  it('still refuses a request whose Host is neither a loopback name nor an allowed host, 421', async () => {
+    await withServer({ host: '127.0.0.1', allowedHosts: ['files.example'] }, async (port) => {
+      for (const host of ['other.example', `files.example.other.example:${port}`, `sub.files.example:${port}`, '192.0.2.7']) {
+        const { status, body } = await getWithHost(port, '/api/repos', host);
+        assert.equal(status, 421, host);
+        assert.equal(body, MISDIRECTED);
+      }
+      assert.match(await statusLineWithoutHost(port, '/api/repos'), /^HTTP\/1\.[01] 421 /);
+    });
+  });
+
+  it('refuses an allowed host that names a port or is no host name, as the server is made', async () => {
+    for (const allowed of ['files.example:8443', '[fd00::1]:8443', 'files example', '', 'files.example/x']) {
+      await assert.rejects(createServer({ singleRepoPath: '/nonexistent', allowedHosts: [allowed] }), {
+        name: 'RangeError',
+        message: `an allowed host is a host name or an IP address with no port, as files.example, got '${allowed}'`,
+      }, JSON.stringify(allowed));
+    }
+  });
+
+  it('checks no Host when bound to any other address, allowed hosts or none', async () => {
+    for (const allowedHosts of [undefined, ['files.example']]) {
+      await withServer({ host: '0.0.0.0', ...(allowedHosts && { allowedHosts }) }, async (port) => {
+        for (const host of ['files.example', `other.example:${port}`]) {
+          const { status } = await getWithHost(port, '/api/repos', host);
+          assert.equal(status, 200, `${host} with ${JSON.stringify(allowedHosts)}`);
+        }
+      });
+    }
   });
 });

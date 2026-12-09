@@ -5,14 +5,27 @@
  */
 
 import { createRequire } from 'node:module';
-import { Command } from 'commander';
+import { Command, InvalidArgumentError } from 'commander';
 import { parseMemory, resolveBudget, type Budget } from '@elaraai/e3-core';
 import { createServer, type DataflowRunnerFactory } from './server.js';
 import { resolveCallLimits, type CallLimits } from './call-limits.js';
 import { authenticationLine, resolveCliAuth } from './cli-auth.js';
+import { parseAllowedHost } from './loopback.js';
 
 const require = createRequire(import.meta.url);
 const packageJson = require('../../package.json') as { version: string };
+
+/**
+ * Collects each `--allowed-host`, refusing one that is not a host name or an
+ * IP address with no port.
+ */
+function collectAllowedHost(value: string, previous: string[]): string[] {
+  try {
+    return [...previous, parseAllowedHost(value)];
+  } catch (err) {
+    throw new InvalidArgumentError(err instanceof Error ? err.message : String(err));
+  }
+}
 
 const program = new Command();
 
@@ -24,6 +37,7 @@ program
   .option('--repo <path>', 'Path to a single repository (single-repo mode, access via /repos/default)')
   .option('-p, --port <port>', 'HTTP port', '3000')
   .option('-H, --host <host>', 'Bind address', 'localhost')
+  .option('--allowed-host <name>', 'A name the server answers to as well as localhost, 127.0.0.1 and ::1 while bound to one of them, as the Host a proxy in front of it forwards: a host name or IP address with no port, repeated for each name. It has no effect on any other --host, which answers every Host', collectAllowedHost, [] as string[])
   .option('--cors', 'Enable CORS')
   .option('--rack', 'Delegate eligible tasks to the rack enrolled with this machine (needs @elaraai/e3-rack)')
   .option('--oidc', 'Development login: a built-in provider that approves any device code for whoever can reach the server — local use and CI only')
@@ -45,6 +59,7 @@ program
     repo?: string;
     port: string;
     host: string;
+    allowedHost: string[];
     cors?: boolean;
     rack?: boolean;
     oidc?: boolean;
@@ -134,6 +149,7 @@ program
       singleRepoPath: options.repo,
       port,
       host,
+      allowedHosts: options.allowedHost,
       cors: options.cors,
       auth: authentication.type === 'external' ? authentication.auth : undefined,
       oidc: authentication.type === 'oidc' ? authentication.oidc : undefined,
