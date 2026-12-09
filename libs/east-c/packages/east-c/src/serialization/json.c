@@ -31,7 +31,9 @@
 #include "east/serialization.h"
 #include "east/types.h"
 #include "east/values.h"
+#include "hex_digit.h"
 #include "nesting.h"
+#include "value_kind.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -677,22 +679,13 @@ static void jp_skip_noting(JsonParser *p)
     free(open);
 }
 
-/* A hex digit's value, either case; -1 for any other character. */
-static int jp_hex_digit(char c)
-{
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
 /* The four hex digits of a \u escape at s, as a code unit; false unless all
  * four are hex digits, as JSON.parse requires. */
 static bool jp_hex4(const char *s, unsigned int *out)
 {
     unsigned int value = 0;
     for (int i = 0; i < 4; i++) {
-        int digit = jp_hex_digit(s[i]);
+        int digit = east_hex_digit(s[i]);
         if (digit < 0) return false;
         value = value << 4 | (unsigned int)digit;
     }
@@ -1305,7 +1298,7 @@ static bool jref_climb(const char *s, size_t len, size_t depth, size_t *up, bool
     size_t value = 0;
     size_t digits = 0;
     for (; i < len; i++, digits++) {
-        int digit = jp_hex_digit(s[i]);
+        int digit = east_hex_digit(s[i]);
         if (digit < 0 || (size_t)digit >= base) break;
         /* Past `depth` the count only matters for being past it. */
         if (value <= depth) value = value * base + (size_t)digit;
@@ -1560,15 +1553,15 @@ static EastValue *jd_blob(JDecoder *d)
             size_t hex_len = slen - 2;
             bool valid = hex_len % 2 == 0;
             for (size_t i = 0; valid && i < hex_len; i++)
-                valid = jp_hex_digit(hex[i]) >= 0;
+                valid = east_hex_digit(hex[i]) >= 0;
             if (valid) {
                 size_t n = hex_len / 2;
                 uint8_t *bytes = n ? malloc(n) : NULL;
                 EastValue *value = NULL;
                 if (bytes || n == 0) {
                     for (size_t i = 0; i < n; i++)
-                        bytes[i] =
-                            (uint8_t)(jp_hex_digit(hex[2 * i]) << 4 | jp_hex_digit(hex[2 * i + 1]));
+                        bytes[i] = (uint8_t)(east_hex_digit(hex[2 * i]) << 4 |
+                                             east_hex_digit(hex[2 * i + 1]));
                     value = east_blob(bytes, n);
                 }
                 free(bytes);
@@ -1595,20 +1588,14 @@ static bool jd_add(EastValue *coll, EastValue *elem)
         east_array_push(coll, elem);
         return coll->data.array.len > n;
     }
-    size_t n = coll->data.set.len;
-    east_set_insert(coll, elem);
-    return coll->data.set.len > n || east_set_has(coll, elem);
+    return east_codec_set_insert(coll, elem);
 }
 
 /* Sets a decoded entry; false when it could not be had. A key written twice
  * keeps its last value, as TypeScript's map does. */
 static bool jd_put(EastValue *dict, EastValue *key, EastValue *value)
 {
-    size_t n = dict->data.dict.len;
-    east_dict_set(dict, key, value);
-    if (dict->data.dict.len > n) return true;
-    EastValue *now = NULL;
-    return east_dict_find(dict, key, &now) && now == value;
+    return east_codec_dict_set(dict, key, value);
 }
 
 /* A reference standing where a container of `type` may: what it names, a
@@ -4417,7 +4404,8 @@ static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_
         if (bytes) {
             /* jr_blob_form has held every digit to lowercase hex. */
             for (size_t i = 0; i < blob_len; i++)
-                bytes[i] = (uint8_t)(jp_hex_digit(s[2 + i * 2]) << 4 | jp_hex_digit(s[3 + i * 2]));
+                bytes[i] =
+                    (uint8_t)(east_hex_digit(s[2 + i * 2]) << 4 | east_hex_digit(s[3 + i * 2]));
             result = east_blob(bytes, blob_len);
             free(bytes);
         } else {

@@ -18,7 +18,9 @@
 #include "east/types.h"
 #include "east/values.h"
 #include "east_text.h"
+#include "hex_digit.h"
 #include "nesting.h"
+#include "value_kind.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -1228,13 +1230,6 @@ static void tensor_store(void *data, size_t i, EastTypeKind kind, const EastValu
         ((bool *)data)[i] = elem->data.boolean;
 }
 
-static int hex_nibble(char c)
-{
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    return c - 'A' + 10;
-}
-
 /* The value of `n` decimal digits */
 static int dec_digits(const char *s, size_t n)
 {
@@ -1562,9 +1557,10 @@ static EastValue *parse_val_err(Parser *p, EastType *type, ParseErr *err)
             } else {
                 uint8_t *bdata = malloc(blen);
                 if (!bdata) return parse_oom(err, tok);
+                /* The tokenizer took hex digits alone */
                 for (size_t i = 0; i < blen; i++)
-                    bdata[i] = (uint8_t)(hex_nibble(tok->text[i * 2]) << 4 |
-                                         hex_nibble(tok->text[i * 2 + 1]));
+                    bdata[i] = (uint8_t)(east_hex_digit(tok->text[i * 2]) << 4 |
+                                         east_hex_digit(tok->text[i * 2 + 1]));
                 val = east_blob(bdata, blen);
                 free(bdata);
             }
@@ -1653,11 +1649,8 @@ static EastValue *parse_val_err(Parser *p, EastType *type, ParseErr *err)
                     east_value_release(set);
                     return NULL;
                 }
-                /* An element given twice is kept once; one that could not be
-                 * kept is a failure */
-                size_t before = set->data.set.len;
-                east_set_insert(set, elem);
-                bool kept = set->data.set.len != before || east_set_has(set, elem);
+                /* One that could not be kept is a failure */
+                bool kept = east_codec_set_insert(set, elem);
                 east_value_release(elem);
                 if (!kept) {
                     east_value_release(set);
@@ -1755,13 +1748,8 @@ static EastValue *parse_val_err(Parser *p, EastType *type, ParseErr *err)
                 return NULL;
             }
 
-            /* A key given twice takes the later value, as TypeScript's map
-             * does; one that could not be kept is a failure */
-            size_t before = dict->data.dict.len;
-            east_dict_set(dict, k, v);
-            EastValue *held = NULL;
-            bool kept =
-                dict->data.dict.len != before || (east_dict_find(dict, k, &held) && held == v);
+            /* One that could not be kept is a failure */
+            bool kept = east_codec_dict_set(dict, k, v);
             east_value_release(k);
             east_value_release(v);
             if (!kept) {
