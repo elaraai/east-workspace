@@ -20,10 +20,19 @@ on:
       - "libs/east-py/packages/east-py-datascience/**"
       - ".github/workflows/test-east-c.yml"
       - ".github/actions/apt-install/**"
+  # The fuzz targets' exploration (fuzz-explore-east-c), and nothing else:
+  # nightly on main, and by hand.
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A nightly run has a group of its own, so a push to main does not cancel it
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   # Export the compliance IR once. It's plain serialized East IR — identical on
@@ -34,12 +43,17 @@ jobs:
   # them as artifacts.
   export-ir:
     name: Export test IR
+    # Not nightly: the schedule runs the fuzz exploration alone (and the jobs
+    # that need this one skip with it)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
       - name: Use Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: "pnpm"
@@ -50,18 +64,18 @@ jobs:
           make -C libs/east test-export
           make -C libs/east-node test-export-std
           make -C libs/east-py test-export
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ir-east
           path: tmp/east-test-ir/
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ir-std
           path: tmp/east-node-std/
           if-no-files-found: error
       # The data-science suites, which east-c-datascience runs too (below).
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ir-datascience
           path: tmp/east-py-datascience/
@@ -84,7 +98,9 @@ jobs:
         shell: bash
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install build deps (Linux)
         if: runner.os == 'Linux'
@@ -103,13 +119,13 @@ jobs:
 
       - name: Set up MSVC (Windows)
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
 
       # go-httpbin (below) is built with `go install`. ubuntu/windows runners
       # ship Go, but the macOS (arm64) image does not — set it up explicitly
       # on all three for a uniform, pinned toolchain.
       - name: Use Go (for go-httpbin)
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: "1.22"
 
@@ -134,6 +150,13 @@ jobs:
         if: runner.os == 'Linux'
         run: node scripts/check-glibc-floor.mjs libs/east-c/build/packages/east-c-cli/east-c
 
+      # The hardening east_c_harden states — PIE, RELRO, BIND_NOW, a stack that
+      # is not executable, the stack protector, _FORTIFY_SOURCE — held on the
+      # binary, which runs the same without any of it.
+      - name: hardening (Linux)
+        if: runner.os == 'Linux'
+        run: node scripts/check-hardening.mjs libs/east-c/build/packages/east-c-cli/east-c
+
       # The ctest gates (value layout/footprint, recursive-type lifecycle,
       # type-to-value interning, beast2 hardening). They need no exported IR,
       # so they run before the artifacts land — and on every OS, since the
@@ -145,11 +168,11 @@ jobs:
       # IR into build/ (already gitignored, transient — lives with the build
       # output). Relative forward-slash paths work under Git Bash on Windows;
       # an absolute /tmp or drive-letter path would not.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ir-east
           path: libs/east-c/build/ir-east
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ir-std
           path: libs/east-c/build/ir-std
@@ -214,7 +237,7 @@ jobs:
       # allowlisted content is in the tarball, and the launcher resolves the
       # platform package the same way an end-user `npm install` would.
       - name: Use Node.js 22 (npm-launcher smoke)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - name: npm-launcher smoke
@@ -252,23 +275,25 @@ jobs:
     timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install build deps
         uses: ./.github/actions/apt-install
         with:
           packages: cmake build-essential libcurl4-openssl-dev
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: "1.22"
 
       # Where the root paths.mk has `make leak-check-all` read them
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ir-east
           path: tmp/east-test-ir
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ir-std
           path: tmp/east-node-std
@@ -300,6 +325,138 @@ jobs:
           EAST_TEST_IR_DIR: ${{ github.workspace }}/tmp/east-test-ir
         run: ctest --test-dir build-asan --output-on-failure
 
+  # The libFuzzer targets over the decoders that read bytes from outside a
+  # program — beast2, JSON, East text, CSV, beast v1 (libs/east-c/fuzz/README.md)
+  # — under ASan and UBSan. On a push or a pull request they replay their
+  # corpus and explore nothing: every file of fuzz/corpus/<target>/ is run
+  # once, so the job's answer depends on the change alone. A sanitizer report,
+  # a crash, a leak or a hang fails it, naming the input.
+  fuzz-replay-east-c:
+    name: Fuzz east-c (replay the corpus)
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # clang, and the runtimes libFuzzer and the sanitizers link against
+      - name: Install build deps
+        uses: ./.github/actions/apt-install
+        with:
+          packages: cmake ninja-build clang libclang-rt-dev
+
+      - name: Build the fuzz targets
+        working-directory: libs/east-c
+        run: |
+          cmake -S . -B build-fuzz -G Ninja -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DEAST_BUILD_FUZZERS=ON
+          cmake --build build-fuzz --target fuzz_beast2_auto fuzz_beast2_ir fuzz_text \
+            fuzz_json fuzz_csv fuzz_beast2_typed fuzz_beast_v1
+
+      - name: Replay each target's corpus
+        working-directory: libs/east-c
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          status=0
+          for target in beast2_auto beast2_ir text json csv beast2_typed beast_v1; do
+            echo "::group::fuzz_$target"
+            if ! "./build-fuzz/fuzz/fuzz_$target" -runs=0 -timeout=25 -rss_limit_mb=2048 \
+                "fuzz/corpus/$target"; then
+              # The inputs that fail, each run alone
+              for input in "fuzz/corpus/$target"/*; do
+                "./build-fuzz/fuzz/fuzz_$target" -timeout=25 -rss_limit_mb=2048 "$input" \
+                  > /dev/null 2>&1 || echo "::error::fuzz_$target fails on libs/east-c/$input"
+              done
+              status=1
+            fi
+            echo "::endgroup::"
+          done
+          exit $status
+
+  # Exploration: each target mutates its corpus for FUZZ_SECONDS, nightly on
+  # main and when run by hand — never on a push or a pull request, where a new
+  # find would land on whichever change happened to be running. What it finds
+  # (the inputs that failed, and the inputs that reached new code) is kept as
+  # an artifact.
+  fuzz-explore-east-c:
+    name: Fuzz east-c (explore)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # clang, and the runtimes libFuzzer and the sanitizers link against
+      - name: Install build deps
+        uses: ./.github/actions/apt-install
+        with:
+          packages: cmake ninja-build clang libclang-rt-dev
+
+      - name: Build the fuzz targets
+        working-directory: libs/east-c
+        run: |
+          cmake -S . -B build-fuzz -G Ninja -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DEAST_BUILD_FUZZERS=ON
+          cmake --build build-fuzz --target fuzz_beast2_auto fuzz_beast2_ir fuzz_text \
+            fuzz_json fuzz_csv fuzz_beast2_typed fuzz_beast_v1
+
+      # fuzz_beast2_auto explores in fork mode with out-of-memory reports
+      # ignored. beast2 lets a container of zero-width elements (an
+      # Array<Null>, an array of empty structs) hold up to 2^28 of them — the
+      # format's own bound, the same in every runtime (ZERO_WIDTH_MAX in
+      # libs/east/src/serialization/beast2/v5/canonical.ts) — so an input within
+      # it can ask for gigabytes (C's 2 GiB pointer array), past -rss_limit_mb,
+      # and a run that stopped there would find nothing else within seconds.
+      # Forked, it goes on: a crash, a sanitizer report, a leak or a timeout
+      # (-ignore_timeouts=0; fork mode ignores them otherwise) still fails the
+      # step, and the oom-* inputs it writes are uploaded with the rest. The
+      # bound is the format owner's to lower. The replay job is unaffected: no
+      # such input is in the corpus. The other targets run as they did.
+      - name: Explore each target
+        working-directory: libs/east-c
+        env:
+          FUZZ_SECONDS: 300
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          status=0
+          for target in beast2_auto beast2_ir text json csv beast2_typed beast_v1; do
+            echo "::group::fuzz_$target"
+            mkdir -p "build-fuzz/run/$target/corpus" "build-fuzz/run/$target/found"
+            fork=()
+            if [ "$target" = beast2_auto ]; then
+              fork=(-fork=1 -ignore_ooms=1 -ignore_timeouts=0)
+            fi
+            if ! "./build-fuzz/fuzz/fuzz_$target" "${fork[@]}" -max_total_time="$FUZZ_SECONDS" \
+                -timeout=25 -rss_limit_mb=2048 -artifact_prefix="build-fuzz/run/$target/found/" \
+                "build-fuzz/run/$target/corpus" "fuzz/corpus/$target"; then
+              echo "::error::fuzz_$target reported a failure"
+              for found in "build-fuzz/run/$target/found"/*; do
+                [ -f "$found" ] && { echo "$found:"; od -A x -t x1z -v "$found" | head -40; }
+              done
+              status=1
+            fi
+            echo "::endgroup::"
+          done
+          exit $status
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: fuzz-east-c-explored
+          path: |
+            libs/east-c/build-fuzz/run/*/found/
+            libs/east-c/build-fuzz/run/*/corpus/
+          if-no-files-found: ignore
+
   # east-c-datascience: east-py-datascience's platform functions on this
   # runtime (OR-Tools, XGBoost, the neural networks on libtorch), built on
   # request (-DEAST_C_DATASCIENCE=ON) as the libraries the CLI opens at run
@@ -316,21 +473,25 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install build deps
-        run: sudo apt-get update && sudo apt-get install -y cmake build-essential libcurl4-openssl-dev
+        uses: ./.github/actions/apt-install
+        with:
+          packages: cmake build-essential libcurl4-openssl-dev
 
       # The pinned OR-Tools release (some 55 MB), kept between runs.
       - name: Cache OR-Tools
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: libs/east-c/build-deps/or-tools
           key: or-tools-${{ hashFiles('libs/east-c/scripts/fetch-ortools.sh') }}
       - name: Fetch OR-Tools
         run: make -C libs/east-c fetch-ortools
       - name: Cache libtorch
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: libs/east-c/build-deps/libtorch
           key: libtorch-${{ hashFiles('libs/east-c/scripts/libtorch-pins.json') }}
@@ -347,7 +508,7 @@ jobs:
         working-directory: libs/east-c
         run: ctest --test-dir build --output-on-failure
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ir-datascience
           path: tmp/east-py-datascience
@@ -355,8 +516,10 @@ jobs:
       - name: east-c-datascience compliance
         run: make -C libs/east-c test-east-c-datascience test-east-c-datascience-profile
 
+      # setup-uv 7.6 and later fetch uv from Astral's mirror, not GitHub's
+      # releases, whose downloads time out; its cache stays off, as before.
       - name: Install uv (cross-runner interchange)
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           enable-cache: false
 
@@ -395,19 +558,21 @@ jobs:
           dnf install -y --setopt=install_weak_deps=False \
             gcc gcc-c++ cmake make git tar gzip unzip python3 binutils findutils which libcurl-devel
           dnf clean all
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - name: Cache OR-Tools
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: libs/east-c/build-deps/or-tools
           key: or-tools-${{ hashFiles('libs/east-c/scripts/fetch-ortools.sh') }}
       - name: Fetch OR-Tools
         run: make -C libs/east-c fetch-ortools
       - name: Cache libtorch
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: libs/east-c/build-deps/libtorch
           key: libtorch-${{ hashFiles('libs/east-c/scripts/libtorch-pins.json') }}
@@ -426,6 +591,16 @@ jobs:
           node scripts/check-glibc-floor.mjs stage-datascience/lib \
             libs/east-c/build/packages/east-c-cli/east-c \
             libs/east-c/build/packages/east-c-datascience/test_datascience_compliance
+      # The hardening east_c_harden states, held on the libraries the package ships that
+      # are built here, and the binary built beside them: this container's
+      # compiler turns none of it on by default.
+      - name: hardening, the libraries built here and the binary
+        run: >-
+          node scripts/check-hardening.mjs
+          stage-datascience/lib/libeast-c-datascience.so
+          stage-datascience/lib/libeast-c-nn.so
+          stage-datascience/lib/libnomad.so
+          libs/east-c/build/packages/east-c-cli/east-c
       # What publish-c-native and publish-c-datascience pack, and the two meta
       # packages from source (their per-platform optionalDependencies are
       # injected only at publish, so the install below names the four
@@ -448,7 +623,7 @@ jobs:
           ( cd libs/east-c/packages/east-c-datascience && npm pack --pack-destination "$GITHUB_WORKSPACE/packed" )
           cp libs/east-c/build/packages/east-c-datascience/test_datascience_compliance packed/
           ls -la packed
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: east-c-datascience-packed
           path: packed/
@@ -477,12 +652,14 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends libcurl4 ca-certificates
           rm -rf /var/lib/apt/lists/*
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: east-c-datascience-packed
           path: packed
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ir-datascience
           path: ir
@@ -522,7 +699,7 @@ jobs:
             ../packed/test_datascience_compliance "../ir/$suite.json"
           done
       - name: Cache the libtorch archive
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: libtorch-zip
           key: libtorch-zip-${{ hashFiles('libs/east-c/scripts/libtorch-pins.json') }}
@@ -558,12 +735,15 @@ jobs:
 
   lint-east-c:
     name: Lint east-c (clang-format)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # setup-uv 7.6 and later fetch uv from Astral's mirror, not GitHub's
       # releases, whose downloads time out; its cache stays off, as before.
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           enable-cache: false
       - name: Lint
