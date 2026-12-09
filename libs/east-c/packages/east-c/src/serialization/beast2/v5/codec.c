@@ -1087,13 +1087,18 @@ bool b2v5_dec_ctx_push(B2V5DecodeCtx *ctx, EastValue *container)
 static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_t *offset,
                                           EastType *type, B2V5DecodeCtx *ctx);
 
+/* The refusal of a value nested deeper than a decode goes: posted, NULL. Out
+ * of line, so the level every value is decoded through carries no call. */
+static EAST_COLD_PATH EastValue *b2v5_too_deep(void)
+{
+    east_builtin_error(BEAST2_TOO_DEEP_MSG);
+    return NULL;
+}
+
 EastValue *b2v5_decode_value(const uint8_t *data, size_t len, size_t *offset, EastType *type,
                              B2V5DecodeCtx *ctx)
 {
-    if (ctx->depth >= BEAST2_MAX_DEPTH || !east_stack_room_left(&ctx->stack)) {
-        east_builtin_error(BEAST2_TOO_DEEP_MSG);
-        return NULL;
-    }
+    if (ctx->depth >= BEAST2_MAX_DEPTH) return b2v5_too_deep();
     ctx->depth++;
     /* Function subtrees never decode frozen: the IR is stamped in place
      * before compiling, and captured values stay mutable (a closure owns its
@@ -1326,6 +1331,16 @@ static bool b2v5_decode_container_content(EastValue *container, EastType *type, 
     return ok;
 }
 
+/* Whether a value that holds others may be decoded here: the thread's stack
+ * has room for a level more (stack_guard.h), or the refusal is posted.
+ * Checked where a value recurses; a scalar never does, and pays nothing. */
+static inline bool b2v5_stack_room(B2V5DecodeCtx *ctx)
+{
+    if (east_stack_room_left(&ctx->stack)) return true;
+    b2v5_too_deep();
+    return false;
+}
+
 static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_t *offset,
                                           EastType *type, B2V5DecodeCtx *ctx)
 {
@@ -1389,6 +1404,7 @@ static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_
     case EAST_TYPE_ARRAY:
     case EAST_TYPE_SET:
     case EAST_TYPE_DICT: {
+        if (!b2v5_stack_room(ctx)) return NULL;
         EastValue *aliased;
         int tag = b2v5_read_container_tag(data, len, offset, ctx, type, &aliased);
         if (tag < 0) return NULL;
@@ -1420,6 +1436,7 @@ static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_
     }
 
     case EAST_TYPE_REF: {
+        if (!b2v5_stack_room(ctx)) return NULL;
         EastValue *aliased;
         int tag = b2v5_read_container_tag(data, len, offset, ctx, type, &aliased);
         if (tag < 0) return NULL;
@@ -1444,6 +1461,7 @@ static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_
     }
 
     case EAST_TYPE_STRUCT: {
+        if (!b2v5_stack_room(ctx)) return NULL;
         size_t nf = type->data.struct_.num_fields;
         const char *inline_names[B2V5_STRUCT_SCRATCH];
         EastValue *inline_values[B2V5_STRUCT_SCRATCH];
@@ -1491,6 +1509,7 @@ static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_
     }
 
     case EAST_TYPE_VARIANT: {
+        if (!b2v5_stack_room(ctx)) return NULL;
         uint64_t case_idx;
         if (!read_varint_checked(data, len, offset, &case_idx)) return NULL;
         if (case_idx >= type->data.variant.num_cases) return NULL;
@@ -1574,13 +1593,14 @@ static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_
     }
 
     case EAST_TYPE_RECURSIVE:
-        if (type->data.recursive.node) {
+        if (type->data.recursive.node && b2v5_stack_room(ctx)) {
             return b2v5_decode_value(data, len, offset, type->data.recursive.node, ctx);
         }
         return NULL;
 
     case EAST_TYPE_FUNCTION:
     case EAST_TYPE_ASYNC_FUNCTION: {
+        if (!b2v5_stack_room(ctx)) return NULL;
         if (!east_ir_type) east_type_of_type_init();
 
         /* 1. Inline source-map delta. */

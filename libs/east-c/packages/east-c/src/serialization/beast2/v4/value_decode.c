@@ -6,13 +6,28 @@
 static EastValue *beast2_decode_value_inner(const uint8_t *data, size_t len, size_t *offset,
                                             EastType *type, Beast2DecodeCtx *ctx);
 
+/* The refusal of a value nested deeper than a decode goes: posted, NULL. Out
+ * of line, so the level every value is decoded through carries no call. */
+static EAST_COLD_PATH EastValue *beast2_too_deep(void)
+{
+    east_builtin_error(BEAST2_TOO_DEEP_MSG);
+    return NULL;
+}
+
+/* Whether a value that holds others may be decoded here: the thread's stack
+ * has room for a level more (stack_guard.h), or the refusal is posted.
+ * Checked where a value recurses; a scalar never does, and pays nothing. */
+static inline bool beast2_stack_room(Beast2DecodeCtx *ctx)
+{
+    if (east_stack_room_left(&ctx->stack)) return true;
+    beast2_too_deep();
+    return false;
+}
+
 EastValue *beast2_decode_value(const uint8_t *data, size_t len, size_t *offset, EastType *type,
                                Beast2DecodeCtx *ctx)
 {
-    if (ctx->depth >= BEAST2_MAX_DEPTH || !east_stack_room_left(&ctx->stack)) {
-        east_builtin_error(BEAST2_TOO_DEEP_MSG);
-        return NULL;
-    }
+    if (ctx->depth >= BEAST2_MAX_DEPTH) return beast2_too_deep();
     ctx->depth++;
     /* Function subtrees never decode frozen: the IR is stamped in place
      * before compiling, and captured values stay mutable (a closure owns its
@@ -215,6 +230,7 @@ static EastValue *beast2_decode_value_inner(const uint8_t *data, size_t len, siz
     }
 
     case EAST_TYPE_STRUCT: {
+        if (!beast2_stack_room(ctx)) return NULL;
         size_t dedup_start = *offset;
         size_t nf = type->data.struct_.num_fields;
         const char **names = malloc((nf ? nf : 1) * sizeof(char *));
@@ -273,6 +289,7 @@ static EastValue *beast2_decode_value_inner(const uint8_t *data, size_t len, siz
     }
 
     case EAST_TYPE_VARIANT: {
+        if (!beast2_stack_room(ctx)) return NULL;
         size_t dedup_start = *offset;
         uint64_t case_idx;
         if (!read_varint_checked(data, len, offset, &case_idx)) return NULL;
@@ -379,13 +396,14 @@ static EastValue *beast2_decode_value_inner(const uint8_t *data, size_t len, siz
     }
 
     case EAST_TYPE_RECURSIVE:
-        if (type->data.recursive.node) {
+        if (type->data.recursive.node && beast2_stack_room(ctx)) {
             return beast2_decode_value(data, len, offset, type->data.recursive.node, ctx);
         }
         return NULL;
 
     case EAST_TYPE_FUNCTION:
     case EAST_TYPE_ASYNC_FUNCTION:
+        if (!beast2_stack_room(ctx)) return NULL;
         return beast2_decode_function(data, len, offset, type->kind == EAST_TYPE_ASYNC_FUNCTION,
                                       ctx);
     }

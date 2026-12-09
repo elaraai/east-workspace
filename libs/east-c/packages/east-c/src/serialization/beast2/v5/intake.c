@@ -327,12 +327,19 @@ static bool walk_value(Walker *w, const uint8_t *d, size_t len, size_t *off, Eas
 {
     if (w->depth >= BEAST2_MAX_DEPTH)
         return walk_refuse(w, "a value nests deeper than %d levels", BEAST2_MAX_DEPTH);
-    if (!east_stack_room_left(&w->stack))
-        return walk_refuse(w, "a value nests deeper than the thread's stack holds");
     w->depth++;
     bool ok = walk_value_inner(w, d, len, off, type);
     w->depth--;
     return ok;
+}
+
+/* Whether a value that holds others may be walked here: the thread's stack
+ * has room for a level more (stack_guard.h), or the walk is refused. Checked
+ * where a value recurses; a scalar never does, and pays nothing. */
+static inline bool walk_stack_room(Walker *w)
+{
+    return east_stack_room_left(&w->stack) ||
+           walk_refuse(w, "a value nests deeper than the thread's stack holds");
 }
 
 static bool walk_value_inner(Walker *w, const uint8_t *d, size_t len, size_t *off, EastType *type)
@@ -381,6 +388,7 @@ static bool walk_value_inner(Walker *w, const uint8_t *d, size_t len, size_t *of
         return true;
     }
     case EAST_TYPE_ARRAY: {
+        if (!walk_stack_room(w)) return false;
         int tag = walk_container(w, d, len, off, type);
         if (tag <= 0) return tag == 0;
         EastType *element = type->data.element;
@@ -394,6 +402,7 @@ static bool walk_value_inner(Walker *w, const uint8_t *d, size_t len, size_t *of
         }
     }
     case EAST_TYPE_SET: {
+        if (!walk_stack_room(w)) return false;
         int tag = walk_container(w, d, len, off, type);
         if (tag <= 0) return tag == 0;
         return walk_keyed(w, d, len, off, type->data.element, NULL, "a Set",
@@ -401,21 +410,25 @@ static bool walk_value_inner(Walker *w, const uint8_t *d, size_t len, size_t *of
                           "a Set's element does not decode");
     }
     case EAST_TYPE_DICT: {
+        if (!walk_stack_room(w)) return false;
         int tag = walk_container(w, d, len, off, type);
         if (tag <= 0) return tag == 0;
         return walk_keyed(w, d, len, off, type->data.dict.key, type->data.dict.value, "a Dict",
                           "a Dict's keys do not strictly ascend", "a Dict's key does not decode");
     }
     case EAST_TYPE_REF: {
+        if (!walk_stack_room(w)) return false;
         int tag = walk_container(w, d, len, off, type);
         if (tag <= 0) return tag == 0;
         return walk_value(w, d, len, off, type->data.element);
     }
     case EAST_TYPE_STRUCT:
+        if (!walk_stack_room(w)) return false;
         for (size_t i = 0; i < type->data.struct_.num_fields; i++)
             if (!walk_value(w, d, len, off, type->data.struct_.fields[i].type)) return false;
         return true;
     case EAST_TYPE_VARIANT: {
+        if (!walk_stack_room(w)) return false;
         uint64_t tag;
         if (!walk_varint(w, d, len, off, "a Variant's case", &tag)) return false;
         if (tag >= type->data.variant.num_cases)
@@ -425,6 +438,7 @@ static bool walk_value_inner(Walker *w, const uint8_t *d, size_t len, size_t *of
     }
     case EAST_TYPE_RECURSIVE:
         if (!type->data.recursive.node) return walk_refuse(w, "a recursive type holds no type");
+        if (!walk_stack_room(w)) return false;
         return walk_value(w, d, len, off, type->data.recursive.node);
     case EAST_TYPE_FUNCTION:
     case EAST_TYPE_ASYNC_FUNCTION:
