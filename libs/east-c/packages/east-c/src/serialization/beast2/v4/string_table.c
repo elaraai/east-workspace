@@ -146,16 +146,25 @@ void write_string_table_section(Beast2StringTableEnc *t, ByteBuffer *buf)
     byte_buffer_free(hdr);
 }
 
-/* Read string table section from data into *out, which the caller frees with
- * string_table_dec_free. Input bytes are untrusted: all reads are
- * bounds-checked, the declared count is bounded by the bytes remaining in the
- * section, and the strings fill the section exactly — bytes left over are
- * refused in TypeScript's words. On malformed input, *out is an empty table,
- * *offset is clamped to len, and false is returned. */
-bool read_string_table_section(const uint8_t *data, size_t len, size_t *offset,
-                               Beast2StringTableDec *out)
+/* Posts TypeScript's refusal of a string table section its strings do not
+ * fill. Out of line, so the reader's loop carries none of it. */
+static EAST_COLD_PATH void string_table_size_mismatch(size_t expected, size_t got)
 {
-    Beast2StringTableDec t = {NULL, NULL, 0};
+    char msg[96];
+    snprintf(msg, sizeof msg, "String table size mismatch: expected offset %zu, got %zu", expected,
+             got);
+    east_builtin_error(msg);
+}
+
+/* Read string table section from data. Caller must call string_table_dec_free.
+ * Input bytes are untrusted: all reads are bounds-checked, the declared count
+ * is bounded by the bytes remaining in the section, and the strings fill the
+ * section exactly — bytes left over are refused in TypeScript's words. On
+ * malformed input, returns an empty table marked failed and clamps *offset to
+ * len so later reads fail fast. */
+Beast2StringTableDec read_string_table_section(const uint8_t *data, size_t len, size_t *offset)
+{
+    Beast2StringTableDec t = {NULL, NULL, 0, false};
     uint64_t header_byte_length;
     if (!read_varint_checked(data, len, offset, &header_byte_length)) goto fail;
     if (header_byte_length > len - *offset) goto fail;
@@ -169,28 +178,26 @@ bool read_string_table_section(const uint8_t *data, size_t len, size_t *offset,
         t.lens = calloc((size_t)count, sizeof(size_t));
         if (!t.strings || !t.lens) goto fail;
         t.count = (size_t)count;
-        for (size_t i = 0; i < t.count; i++) {
-            size_t slen;
-            t.strings[i] = b2_read_string_varint(data, header_end, offset, &slen);
-            if (!t.strings[i]) goto fail;
-            t.lens[i] = slen;
+        /* Each string's length is read straight into its slot, and the loop
+         * walks the two arrays by pointer: every value it needs then stays in
+         * a register across the read, with the section's end live after it
+         * for the check below. */
+        size_t *lens = t.lens;
+        for (char **s = t.strings, **end = s + t.count; s < end; s++, lens++) {
+            *s = b2_read_string_varint(data, header_end, offset, lens);
+            if (!*s) goto fail;
         }
     }
     if (*offset != header_end) {
-        char msg[96];
-        snprintf(msg, sizeof msg, "String table size mismatch: expected offset %zu, got %zu",
-                 header_end, *offset);
-        east_builtin_error(msg);
+        string_table_size_mismatch(header_end, *offset);
         goto fail;
     }
-    *out = t;
-    return true;
+    return t;
 
 fail:
     string_table_dec_free(&t);
     *offset = len;
-    *out = (Beast2StringTableDec){NULL, NULL, 0};
-    return false;
+    return (Beast2StringTableDec){NULL, NULL, 0, true};
 }
 
 void string_table_dec_free(Beast2StringTableDec *t)

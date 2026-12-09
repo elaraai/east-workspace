@@ -293,16 +293,18 @@ typedef struct {
     char **strings;
     size_t *lens;
     size_t count;
+    /* The section did not read, or its strings did not fill it: the table
+     * is empty, and the decode that read it fails. */
+    bool failed;
 } Beast2StringTableDec;
 
 void string_table_enc_init(Beast2StringTableEnc *t);
 void string_table_enc_free(Beast2StringTableEnc *t);
 size_t string_table_enc_add(Beast2StringTableEnc *t, const char *str, size_t len);
 void write_string_table_section(Beast2StringTableEnc *t, ByteBuffer *buf);
-/* Reads the string table section into *out; false, *out empty and *offset at
+/* Reads the string table section; an empty table marked failed, *offset at
  * len, when the section does not read or its strings do not fill it. */
-bool read_string_table_section(const uint8_t *data, size_t len, size_t *offset,
-                               Beast2StringTableDec *out);
+Beast2StringTableDec read_string_table_section(const uint8_t *data, size_t len, size_t *offset);
 void string_table_dec_free(Beast2StringTableDec *t);
 
 /* ================================================================== */

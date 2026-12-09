@@ -137,8 +137,8 @@ typedef struct {
 static bool b2v4_read_sections(const uint8_t *data, size_t len, size_t *offset, B2V4Sections *s,
                                bool frozen)
 {
-    return read_string_table_section(data, len, offset, &s->st) &&
-           read_heap_source_map(data, len, offset, &s->st, &s->sm) &&
+    s->st = read_string_table_section(data, len, offset);
+    return !s->st.failed && read_heap_source_map(data, len, offset, &s->st, &s->sm) &&
            read_value_table_section(data, len, offset, s->tt.types, s->tt.count, &s->st, frozen,
                                     &s->mv);
 }
