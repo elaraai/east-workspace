@@ -65,7 +65,7 @@
     "@elaraai/e3-types": "workspace:*",
     "@hono/node-server": "^1.13.0",
     "commander": "^12.0.0",
-    "hono": "^4.6.0"
+    "hono": "^4.13.24"
   },
   "peerDependencies": {
     "@elaraai/e3-rack": "workspace:*",

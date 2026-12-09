@@ -60,7 +60,7 @@
     "@elaraai/e3-core": "workspace:*",
     "@elaraai/e3-types": "workspace:*",
     "@elaraai/east-web-std": "workspace:*",
-    "hono": "^4.6.0"
+    "hono": "^4.13.24"
   },
   "peerDependencies": {
     "@elaraai/east": "workspace:*"

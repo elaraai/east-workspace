@@ -189,13 +189,13 @@ importers:
         version: link:../../../east
       '@hono/node-server':
         specifier: ^1.13.0
-        version: 1.19.12(hono@4.12.10)
+        version: 1.19.12(hono@4.13.24)
       commander:
         specifier: ^12.0.0
         version: 12.1.0
       hono:
-        specifier: ^4.6.0
-        version: 4.12.10
+        specifier: ^4.13.24
+        version: 4.13.24
     devDependencies:
       '@elaraai/east-node-cli':
         specifier: workspace:*
@@ -385,10 +385,10 @@ importers:
         version: link:../../../east
       '@hono/node-server':
         specifier: ^1.13.0
-        version: 1.19.12(hono@4.12.10)
+        version: 1.19.12(hono@4.13.24)
       hono:
-        specifier: ^4.6.0
-        version: 4.12.10
+        specifier: ^4.13.24
+        version: 4.13.24
     devDependencies:
       '@elaraai/east-node-cli':
         specifier: workspace:*
@@ -464,8 +464,8 @@ importers:
         specifier: workspace:*
         version: link:../../../east-web/packages/east-web-std
       hono:
-        specifier: ^4.6.0
-        version: 4.12.10
+        specifier: ^4.13.24
+        version: 4.13.24
     devDependencies:
       '@elaraai/e3':
         specifier: workspace:*
@@ -5115,8 +5115,8 @@ packages:
   hoist-non-react-statics@3.3.2:
     resolution: {integrity: sha512-/gGivxi8JPKWNm/W0jSmzcMPpfpPLc3dY/6GxhX2hQ9iGj3aDfklV4ET7NjKpSinLpJ5vafa9iiGIEZg10SfBw==}
 
-  hono@4.12.10:
-    resolution: {integrity: sha512-mx/p18PLy5og9ufies2GOSUqep98Td9q4i/EF6X7yJgAiIopxqdfIO3jbqsi3jRgTgw88jMDEzVKi+V2EF+27w==}
+  hono@4.13.24:
+    resolution: {integrity: sha512-p981GJXImXdtToFBi2P9SiopUeDDqGiFYj/J29F0bNw9QiiTS/pyU5MwA2VhJCOdg0BD9rCamVrxVSv23PxPeg==}
     engines: {node: '>=16.9.0'}
 
   html-encoding-sniffer@6.0.0:
@@ -8035,9 +8035,9 @@ snapshots:
       '@fortawesome/fontawesome-svg-core': 7.2.0
       react: 19.2.4
 
-  '@hono/node-server@1.19.12(hono@4.12.10)':
+  '@hono/node-server@1.19.12(hono@4.13.24)':
     dependencies:
-      hono: 4.12.10
+      hono: 4.13.24
 
   '@humanfs/core@0.19.1': {}
 
@@ -8090,7 +8090,7 @@ snapshots:
 
   '@modelcontextprotocol/sdk@1.29.0(zod@3.25.76)':
     dependencies:
-      '@hono/node-server': 1.19.12(hono@4.12.10)
+      '@hono/node-server': 1.19.12(hono@4.13.24)
       ajv: 8.18.0
       ajv-formats: 3.0.1(ajv@8.18.0)
       content-type: 1.0.5
@@ -8100,7 +8100,7 @@ snapshots:
       eventsource-parser: 3.0.8
       express: 5.2.1
       express-rate-limit: 8.5.2(express@5.2.1)
-      hono: 4.12.10
+      hono: 4.13.24
       jose: 6.2.3
       json-schema-typed: 8.0.2
       pkce-challenge: 5.0.1
@@ -10997,7 +10997,7 @@ snapshots:
     dependencies:
       react-is: 16.13.1
 
-  hono@4.12.10: {}
+  hono@4.13.24: {}
 
   html-encoding-sniffer@6.0.0:
     dependencies:
