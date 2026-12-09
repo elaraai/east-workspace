@@ -124,15 +124,15 @@ describe("a link kind over the app's record: its links, each a row", () => {
         const rows = kind.rows();
         if (rows.type !== "some") assert.fail("a record read whole, within the cap, holds its links");
         assert.ok(equalFor(ArrayType(StringType))([...rows.value.keys()], ["F-1", "F-2"]));
-        assert.ok(rolesEqual(rows.value.get("F-1")!.roles, { from: ref("job", "J-1001"), to: ref("binding", "B-101"), quantity: sheets(12000.0) }));
-        assert.ok(rolesEqual(rows.value.get("F-2")!.roles, { from: ref("binding", "B-101"), to: ref("delivery", "D-101"), quantity: sheets(11500.0) }));
+        assert.ok(rolesEqual(rows.value.get("F-1")!.roles, { from: ref("job", "J-1001"), to: ref("binding", "B-101"), quantity: sheets(12000.0), locked: none }));
+        assert.ok(rolesEqual(rows.value.get("F-2")!.roles, { from: ref("binding", "B-101"), to: ref("delivery", "D-101"), quantity: sheets(11500.0), locked: none }));
         assert.ok(feedEqual(feedOf(rows.value.get("F-1")!.row), FEEDS.get("F-1")!), "beside its row's bytes");
         assert.ok(equalFor(entriesType)(rows.value, rows.value));
     });
 
     test("a drafted link's roles, from its bytes", () => {
         const drafted = feedBytes({ from: variant("job", "J-1002"), to: variant("delivery", "D-102"), sheets: 500.0 });
-        assert.ok(rolesEqual(kind.read(drafted, "F-9"), { from: ref("job", "J-1002"), to: ref("delivery", "D-102"), quantity: sheets(500.0) }));
+        assert.ok(rolesEqual(kind.read(drafted, "F-9"), { from: ref("job", "J-1002"), to: ref("delivery", "D-102"), quantity: sheets(500.0), locked: none }));
     });
 
     test("a new link between two events: its ends written, each to its case, and every other field its type's default", () => {
@@ -201,7 +201,7 @@ describe("a link kind over the app's record: its links, each a row", () => {
         assert.deepEqual([read.editable, read.editing.type], [false, "none"], "bound Data.bind, it is read only");
         const rows = read.rows();
         if (rows.type !== "some") assert.fail("read only, its links are read all the same");
-        assert.ok(rolesEqual(rows.value.get("F-1")!.roles, { from: ref("job", "J-1001"), to: ref("binding", "B-101"), quantity: none }), "with no `quantity`, a link moves none");
+        assert.ok(rolesEqual(rows.value.get("F-1")!.roles, { from: ref("job", "J-1001"), to: ref("binding", "B-101"), quantity: none, locked: none }), "with no `quantity`, a link moves none");
     });
 });
 
@@ -218,8 +218,8 @@ describe("a link's quantity, and its key", () => {
         }).build("flow"));
         const rows = kind.rows();
         if (rows.type !== "some") assert.fail("the flows are read");
-        assert.ok(rolesEqual(rows.value.get("a")!.roles, { from: ref("job", "J-1"), to: ref("job", "J-2"), quantity: none }));
-        assert.ok(rolesEqual(rows.value.get("b")!.roles, { from: ref("job", "J-2"), to: ref("job", "J-3"), quantity: some({ value: 8.0, unit: some("k sheets"), format: none, text: none }) }));
+        assert.ok(rolesEqual(rows.value.get("a")!.roles, { from: ref("job", "J-1"), to: ref("job", "J-2"), quantity: none, locked: none }));
+        assert.ok(rolesEqual(rows.value.get("b")!.roles, { from: ref("job", "J-2"), to: ref("job", "J-3"), quantity: some({ value: 8.0, unit: some("k sheets"), format: none, text: none }), locked: none }));
         assert.deepEqual(kind.ends, { from: ["job"], to: ["job"] });
     });
 

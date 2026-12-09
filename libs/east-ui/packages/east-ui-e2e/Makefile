@@ -17,7 +17,7 @@ PAGE_PORT ?= 4300
 ## steps-<STEPS> unless given.
 STEPS ?= 5000000
 
-.PHONY: help plan-steps plan-number plan-nested studio query page serve-api serve-page
+.PHONY: help plan-steps plan-number plan-nested plan-deep-tree studio query page serve-api serve-page
 
 help:
 	@echo "east-ui-e2e (e3-ui surfaces over a real e3)"
@@ -32,6 +32,11 @@ help:
 	@echo "                               of presses over six years, and n jobs (600,000) on their step rows: a nested"
 	@echo "                               Plan at scale (SEED_FLAGS=\"-j 4\" bounds the runners its seeding starts; a"
 	@echo "                               workspace is seeded once: remove it to make it again, or after a run that failed)"
+	@echo "  plan-deep-tree EVENTS=n GROUPS=g YEARS=y WS=name"
+	@echo "                             - A 6-level flat-node deep tree (Assets/Utilities/Fleet -> Group -> Set -> Resource"
+	@echo "                               -> Telemetry/Work -> Channel/Work type) over 2 composite-ready records with"
+	@echo "                               Plan.series.tree, split-float Plan.band({ lo, hi }), Slice filters across"
+	@echo "                               Assets and sub-parts, and direct Event-ID search"
 	@echo "  studio WS=name             - A page library in place: an author's (?task=studio_library) and a readers'"
 	@echo "                               (?task=studio_readers), over one pages record with an alert set on a page"
 	@echo "  query WS=name              - A query library in place: an author's (?task=query_library) and a readers'"
@@ -95,6 +100,25 @@ $(LAB_DIR)/nested-rows-%.beast2 $(LAB_DIR)/nested-jobs-%.beast2:
 $(LAB_DIR)/steps-%.beast2:
 	mkdir -p $(LAB_DIR)
 	pnpm exec tsx plan-steps/generate.ts $@.part $* && mv $@.part $@
+
+## plan-deep-tree: 6-level deep tree over 2 composite-ready records (`deep_nodes` + `deep_events`).
+EVENTS ?= 1000000
+GROUPS ?= 50
+YEARS ?= 5
+DEEP_KEY := $(EVENTS)-$(GROUPS)-$(YEARS)
+
+plan-deep-tree: $(LAB_DIR)/deep-tree-nodes-$(DEEP_KEY).beast2 $(LAB_DIR)/deep-tree-events-$(DEEP_KEY).beast2
+	pnpm exec e3 repo create $(REPO) --exist-ok
+	pnpm exec e3 workspace deploy $(REPO) $(or $(WS),deep-tree-$(EVENTS)) --from-source plan-deep-tree/package.tsx
+	pnpm exec e3 seed $(REPO) deep_nodes $(LAB_DIR)/deep-tree-nodes-$(DEEP_KEY).beast2 -w $(or $(WS),deep-tree-$(EVENTS)) $(SEED_FLAGS)
+	pnpm exec e3 seed $(REPO) deep_events $(LAB_DIR)/deep-tree-events-$(DEEP_KEY).beast2 -w $(or $(WS),deep-tree-$(EVENTS)) $(SEED_FLAGS)
+	pnpm exec e3 dataflow run $(REPO) $(or $(WS),deep-tree-$(EVENTS))
+
+$(LAB_DIR)/deep-tree-nodes-$(DEEP_KEY).beast2 $(LAB_DIR)/deep-tree-events-$(DEEP_KEY).beast2:
+	mkdir -p $(LAB_DIR)
+	pnpm exec tsx plan-deep-tree/generate.ts $(LAB_DIR)/deep-tree-nodes-$(DEEP_KEY).beast2.part $(LAB_DIR)/deep-tree-events-$(DEEP_KEY).beast2.part $(EVENTS) $(GROUPS) $(YEARS)
+	mv $(LAB_DIR)/deep-tree-nodes-$(DEEP_KEY).beast2.part $(LAB_DIR)/deep-tree-nodes-$(DEEP_KEY).beast2
+	mv $(LAB_DIR)/deep-tree-events-$(DEEP_KEY).beast2.part $(LAB_DIR)/deep-tree-events-$(DEEP_KEY).beast2
 
 page:
 	pnpm exec vite build --outDir $(LAB_DIR)/page --emptyOutDir

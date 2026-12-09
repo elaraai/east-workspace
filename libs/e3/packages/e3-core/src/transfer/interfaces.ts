@@ -13,8 +13,11 @@
  * - S3DynamoTransferBackend (AWS cloud, future)
  */
 
-import type { FunctionCallStatus } from '@elaraai/e3-types';
-import type { DatasetCommitStatus, DatasetUpload, PackageImport, PackageExport, RepoGcJob, SplitCallJob, WorkspaceDeployJob } from './types.js';
+import type { FunctionCallStatus, RecordLoadJob } from '@elaraai/e3-types';
+import type {
+  DatasetCommitStatus, DatasetUpload, ObjectUpload, ObjectUploadCommitStatus,
+  PackageImport, PackageExport, RepoGcJob, SplitCallJob, WorkspaceDeployJob,
+} from './types.js';
 
 // =============================================================================
 // Dataset Upload Store
@@ -109,6 +112,29 @@ export interface DatasetUploadStore {
    * @returns The status, or `null` when no commit of the upload was asked for
    */
   getCommitStatus(id: string): Promise<DatasetCommitStatus | null>;
+}
+
+// =============================================================================
+// Object Upload Store (Staged Manual-Load Deliveries)
+// =============================================================================
+
+/**
+ * Manages staged object uploads for manual composite-record deliveries.
+ *
+ * Unlike {@link DatasetUploadStore}, commits store the verified object or
+ * segmented collection manifest into the repository's object store (under
+ * `withRunningWork` + `touchReachable`) without writing any workspace dataset
+ * ref, returning the stored `deliveryHash` for `RecordLoadStore`.
+ */
+export interface ObjectUploadStore {
+  create(id: string, record: ObjectUpload): Promise<void>;
+  get(id: string): Promise<ObjectUpload | null>;
+  delete(id: string): Promise<void>;
+  createParts(id: string, record: ObjectUpload): Promise<bigint>;
+  getPartBytes(id: string): Promise<bigint | null>;
+  getPartUpload(id: string, record: ObjectUpload, part: number): Promise<DatasetPartUpload>;
+  commit(id: string, record: ObjectUpload): Promise<ObjectUploadCommitStatus>;
+  getCommitStatus(id: string): Promise<ObjectUploadCommitStatus | null>;
 }
 
 // =============================================================================
@@ -354,6 +380,44 @@ export interface FunctionCallDispatch {
 }
 
 // =============================================================================
+// Record Load Dispatch (Per-Source FIFO Drain)
+// =============================================================================
+
+/**
+ * Drains each `(repo, workspace, record, source)` FIFO queue in
+ * `StorageBackend.loads` on the backend's compute, outliving the HTTP request
+ * that enqueued a manual load.
+ */
+export interface RecordLoadDispatch {
+  /**
+   * Kick the FIFO drain for `(repo, workspace, record, source)` and wait up to
+   * `waitMs` for `id` to reach a terminal state.
+   */
+  execute(
+    repo: string,
+    workspace: string,
+    record: string,
+    source: string,
+    id: string,
+    options: { waitMs: number; signal?: AbortSignal },
+  ): Promise<RecordLoadJob | null>;
+
+  /** Wait up to `waitMs` for `id` to reach a terminal state. */
+  wait(
+    repo: string,
+    workspace: string,
+    id: string,
+    options: { waitMs: number; signal?: AbortSignal },
+  ): Promise<RecordLoadJob | null>;
+
+  /** Signal an active worker running `id` in this process to abort promptly. */
+  cancel(repo: string, workspace: string, id: string): Promise<void>;
+
+  /** Stop background timers and abort in-flight local workers on shutdown. */
+  close?(): void;
+}
+
+// =============================================================================
 // Transfer Backend
 // =============================================================================
 
@@ -366,6 +430,7 @@ export interface FunctionCallDispatch {
  */
 export interface TransferBackend {
   readonly datasetUpload: DatasetUploadStore;
+  readonly objectUpload: ObjectUploadStore;
   readonly datasetDownload: DatasetDownloadStore;
   readonly packageImport: PackageImportStore;
   readonly packageExport: PackageExportStore;
@@ -374,4 +439,6 @@ export interface TransferBackend {
   readonly splitCall: SplitCallStore;
   /** Runs the calls of named functions a server files, outliving its requests */
   readonly functionCalls: FunctionCallDispatch;
+  /** Drains per-source FIFO queues of manual composite-record loads */
+  readonly recordLoads: RecordLoadDispatch;
 }

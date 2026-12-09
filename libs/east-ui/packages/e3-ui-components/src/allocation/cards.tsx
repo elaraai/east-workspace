@@ -224,12 +224,13 @@ function ResourceBin({ props, words, resource, mate, row, open, setOpen }: {
         fit={props.fit} words={words.inspector} shown={props.visibleResources} trigger={label => <Button size="xs" variant="outline" title={label} data-allocation-split-open="">Split…</Button>} />;
     // What a run of the optimiser did to the bin (#1409, R7, R17), while it is still the run's draft: its mark, and its provenance on hover.
     const op = draft ? props.optimised?.ops.get(mate.id) : undefined;
-    return <Box css={styles.agendaBin} data-allocation-card-bin={mate.id} data-draft={draft ? "" : undefined} data-conflict={props.conflicted?.(mate.id) === true ? "" : undefined}
-        data-bounds={props.bounded?.(mate.id) === true ? "" : undefined} data-selected={selected ? "" : undefined} data-op={op?.op} data-fill={op === undefined ? undefined : "own"} title={op?.provenance}>
-        <chakra.button ref={given} type="button" css={styles.agendaBinHead} title={mate.tip} aria-pressed={selected} onClick={() => props.select({ type: "bin", id: mate.id })}>
+    const lockedReason = commands.binLocked(mate.id);
+    return <Box css={styles.agendaBin} data-allocation-card-bin={mate.id} data-draft={draft ? "" : undefined} data-locked={lockedReason !== undefined ? "" : undefined} data-conflict={props.conflicted?.(mate.id) === true ? "" : undefined}
+        data-bounds={props.bounded?.(mate.id) === true ? "" : undefined} data-selected={selected ? "" : undefined} data-op={op?.op} data-fill={op === undefined ? undefined : "own"} title={lockedReason ?? op?.provenance}>
+        <chakra.button ref={given} type="button" css={styles.agendaBinHead} title={lockedReason ?? mate.tip} aria-pressed={selected} onClick={() => props.select({ type: "bin", id: mate.id })}>
             <span>{mate.time} · {mate.lane}</span><span>{mate.code}</span><span>{mate.quantity}</span>
         </chakra.button>
-        {props.editable && <Box css={styles.agendaActions}>
+        {props.editable && lockedReason === undefined && <Box css={styles.agendaActions}>
             {reserved ? <>
                 {move}
                 <Button size="xs" variant="outline" title={`Remove the ${one(nouns.reservation)} · the slot becomes free`} onClick={() => commands.remove(mate.id)}>Remove</Button>
@@ -375,10 +376,12 @@ function RowCard({ props, words, row, open, setOpen }: { props: CardsProps; word
         trigger={() => <Button size="xs" variant="outline" title={title}>{label}</Button>} />;
     // What a run of the optimiser did to the row's bin (#1409, R7, R17), while it is still the run's draft: its mark, and its provenance on hover.
     const op = row.bin === undefined || !draft ? undefined : props.optimised?.ops.get(row.bin);
+    const lockedReason = row.bin !== undefined ? commands.binLocked(row.bin) : undefined;
     return <Box css={styles.agendaCard} data-allocation-row-card={row.key} data-kind={row.kind} data-draft={draft ? "" : undefined}
+        data-locked={lockedReason !== undefined ? "" : undefined}
         data-conflict={row.bin !== undefined && props.conflicted?.(row.bin) === true ? "" : undefined}
         data-bounds={row.bin !== undefined && props.bounded?.(row.bin) === true ? "" : undefined} data-selected={selected ? "" : undefined}
-        data-op={op?.op} data-fill={op === undefined ? undefined : "own"} title={op?.provenance}>
+        data-op={op?.op} data-fill={op === undefined ? undefined : "own"} title={lockedReason ?? op?.provenance}>
         <chakra.button ref={given} type="button" css={styles.agendaCardHead} aria-pressed={selected}
             onClick={() => props.select(row.bin !== undefined ? { type: "bin", id: row.bin } : { type: "slot", lane: row.lane, at: row.slotAt.getTime() })}>
             <Box css={styles.agendaCardTitle}>{lane} · {time}</Box>
@@ -387,7 +390,7 @@ function RowCard({ props, words, row, open, setOpen }: { props: CardsProps; word
             {unallocated && <Box css={styles.agendaLine} data-tone="warning">{board.quantity(remainder, unit)} unallocated</Box>}
             <Box as="span" css={styles.agendaStatus} data-status={status}><Box as="span" css={styles.tableStatusDot} />{status === "Reserved" ? nouns.reserved : status}</Box>
         </chakra.button>
-        {props.editable && <Box css={styles.agendaActions}>
+        {props.editable && lockedReason === undefined && <Box css={styles.agendaActions}>
             {row.kind !== "bin" && chooser("arrival", "Book…", undefined, row.kind === "reserved" ? `Book ${a(nouns.arrival)} into the ${one(nouns.reservation)}` : `Book ${a(nouns.arrival)} into ${lane} ${time}`)}
             {row.kind !== "bin" && chooser("resource", "Reserve…", undefined, row.kind === "reserved" ? `Move the ${one(nouns.reservation)} to another ${one(nouns.resource)}` : `Reserve ${a(nouns.resource)}`)}
             {row.kind === "reserved" && row.bin !== undefined

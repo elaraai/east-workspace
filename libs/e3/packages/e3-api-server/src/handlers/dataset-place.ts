@@ -31,7 +31,8 @@ import type { DatasetSegments, StorageBackend } from '@elaraai/e3-core/portable'
 import { sendJsonError } from '../errors.js';
 import { DATASET_BATCH_MAX, runsRefusal, type DatasetBatchLimits } from './dataset-batches.js';
 import {
-  PAGE_BYTE_BUDGET_DEFAULT, PAGE_MAX_LIMIT, cachedSegments, corruptRefusal, indexOf, keysOf, pageError, readDataset, type RowSpan,
+  PAGE_BYTE_BUDGET_DEFAULT, PAGE_MAX_LIMIT, cachedSegments, corruptRefusal, indexOf, keysOf, openIndexReader, pageError, readDataset,
+  type IndexReader, type RowSpan,
 } from './dataset-reads.js';
 import { comparators, DeadlinePassedError, parsers, SegmentCorruptError, segmentForKey } from './segments.js';
 
@@ -139,8 +140,8 @@ export async function placeDatasetRuns(
         segments = [];
         placed = 0;
       } else {
-        const entryKeys = await keysOf(storage, repoPath, index, windowSpans(request.runs, offset, wanted), limits.deadline) as
-          { k: unknown }[];
+        const entryKeys = await keysOf(storage, repoPath, index, windowSpans(request.runs, offset, wanted),
+          { deadline: limits.deadline, partialOnDeadline: false }) as { k: unknown }[];
         // A window is placed whole: a caller sizes its next windows by `placed`.
         if (entryKeys.length < wanted) {
           throw new DeadlinePassedError(`the deadline passed with ${wanted - entryKeys.length} of the window's ${wanted} entries unread`);
@@ -267,7 +268,7 @@ export async function withinDatasetRuns(
         // Each run's first and last entries, every segment they lie in read once (keys only, never covering projections).
         const spans: RowSpan[] = request.runs.flatMap(([row, count]) =>
           count === 1 ? [{ from: row, to: row + 1 }] : [{ from: row, to: row + 1 }, { from: row + count - 1, to: row + count }]);
-        const bounds = await keysOf(storage, repoPath, index, spans, limits.deadline);
+        const bounds = await keysOf(storage, repoPath, index, spans, { deadline: limits.deadline, partialOnDeadline: false });
         if (bounds.length < spans.length) {
           throw new DeadlinePassedError(`the deadline passed with ${spans.length - bounds.length} of the runs' ${spans.length} bounds unread`);
         }
@@ -315,7 +316,7 @@ interface Indexed {
   /** The record's content hash. */
   hash: string;
   /** The index's collection, `Dict<{ik, k}, P>`. */
-  index: DatasetSegments;
+  index: IndexReader;
   /** The record's own collection, its primary — opened only when needed (placement). */
   primary: DatasetSegments | undefined;
   /** The index's entry key type, `{ik, k}`. */
@@ -352,12 +353,18 @@ async function openIndexed(
     const refPath = treePathToRefPath(treePath);
     return pageError('bad_request', `index '${name}' of '${refPath}' is a summary: each entry stands for every row of its key and names none ${unnamed}`);
   }
-  const [index, primary] = needPrimary
-    ? await Promise.all([
-      cachedSegments(storage, repoPath, resolved.manifest),
-      cachedSegments(storage, repoPath, resolved.primary),
-    ])
-    : [await cachedSegments(storage, repoPath, resolved.manifest), undefined];
+  let index: IndexReader;
+  let primary: DatasetSegments | undefined;
+  try {
+    [index, primary] = needPrimary
+      ? await Promise.all([
+        openIndexReader(storage, repoPath, resolved),
+        cachedSegments(storage, repoPath, resolved.primary),
+      ])
+      : [await openIndexReader(storage, repoPath, resolved), undefined];
+  } catch (err) {
+    return corruptRefusal(err, 'dataset_not_canonical');
+  }
   const entryKeyType = segmentKeyTypeOf(resolved.collectionType)!;
   return { hash: dataset.hash, index, primary, entryKeyType };
 }

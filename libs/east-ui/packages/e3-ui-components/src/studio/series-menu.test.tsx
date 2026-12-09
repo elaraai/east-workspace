@@ -105,13 +105,14 @@ describe("<Studio.Builder> — combo series well & SeriesMenu (#1873)", () => {
         const { container, was } = await mountCombo();
         await select(container, "c-combo");
 
-        // Series pill shows value name and mark chip.
+        // Series pill shows value name and mark chip on one line when there is no note.
         const pill0 = () => pills(container)[0]!;
         expect([
+            pill0().hasAttribute("data-pill-stacked"),
             pill0().querySelector("[data-pill-name]")?.textContent,
             pill0().querySelector("[data-pill-chip]")?.textContent,
             pill0().querySelector("[data-pill-meta]")?.textContent,
-        ]).toEqual(["Revenue", "Line", undefined]);
+        ]).toEqual([false, "Revenue", "Line", undefined]);
 
         // Open its SeriesMenu.
         await pressOn(pill0().querySelector("[data-pill-open]")!);
@@ -134,20 +135,22 @@ describe("<Studio.Builder> — combo series well & SeriesMenu (#1873)", () => {
         await pressOn(within(menu().querySelector<HTMLElement>('[data-seg-strip="mark"]')!).getByRole("button", { name: "Band" }));
         expect(styleFields(seriesStyle())).toEqual(["color", "fill", "curve"]);
         expect([
+            pill0().hasAttribute("data-pill-stacked"),
             pill0().hasAttribute("data-missing"),
             pill0().hasAttribute("data-needs-high"),
             pill0().querySelector("[data-pill-meta]")?.textContent,
             well(container, "series").querySelector("[data-well-needs-high]")?.textContent,
-        ]).toEqual([true, true, "needs high", "Revenue is a band with no High field — pick one in its menu."]);
+        ]).toEqual([true, true, true, "needs high", "Revenue is a band with no High field — pick one in its menu."]);
 
         // Pick High = Units: clears the mark and well alert.
         await pressOn(menu().querySelector("[data-series-high]")!);
         await pressOn(screen.getByRole("option", { name: "Units" }));
         expect([
+            pill0().hasAttribute("data-pill-stacked"),
             pill0().hasAttribute("data-missing"),
             pill0().hasAttribute("data-needs-high"),
             well(container, "series").querySelector("[data-well-needs-high]"),
-        ]).toEqual([false, false, null]);
+        ]).toEqual([false, false, false, null]);
 
         // Switch to Line (keeping High stored behind the scenes), set Right axis, In legend off, colour series.3, dash dashed, width 3.
         await pressOn(within(menu().querySelector<HTMLElement>('[data-seg-strip="mark"]')!).getByRole("button", { name: "Line" }));
@@ -169,7 +172,7 @@ describe("<Studio.Builder> — combo series well & SeriesMenu (#1873)", () => {
         await user.type(widthInput(), "3{Enter}");
         await settle();
 
-        expect(pill0().querySelector("[data-pill-meta]")?.textContent).toBe("right · dashed");
+        expect([pill0().hasAttribute("data-pill-stacked"), pill0().querySelector("[data-pill-meta]")?.textContent]).toEqual([true, "right · dashed"]);
 
         // Undo takes back width=3, then Set width=0.5, then dash=dashed — each in ONE step; Redo brings them back.
         await press("Undo");
@@ -179,7 +182,7 @@ describe("<Studio.Builder> — combo series well & SeriesMenu (#1873)", () => {
         await press("Redo");
         await press("Redo");
         await press("Redo");
-        expect(pill0().querySelector("[data-pill-meta]")?.textContent).toBe("right · dashed");
+        expect([pill0().hasAttribute("data-pill-stacked"), pill0().querySelector("[data-pill-meta]")?.textContent]).toEqual([true, "right · dashed"]);
 
         await press("Save");
         expect(await commits()).toEqual(["patch", ...was]);

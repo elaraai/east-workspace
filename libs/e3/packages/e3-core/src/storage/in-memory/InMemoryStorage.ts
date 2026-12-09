@@ -4,7 +4,7 @@
  */
 
 import { readFile, writeFile } from 'node:fs/promises';
-import { encodeBeast2For, none, variant } from '@elaraai/east';
+import { encodeBeast2For, none, some, variant } from '@elaraai/east';
 import { ExecutionStatusType, decodeExecutionStatus } from '@elaraai/e3-types';
 import { computeHash } from '../../objects.js';
 import { ExecutionCorruptError, ObjectNotFoundError, RepoNotFoundError, DatasetRefConflictError, checkHash, checkId, checkName, checkPageLimit } from '../../errors.js';
@@ -17,6 +17,7 @@ import type {
   RefStore,
   DatasetRefStore,
   GcObjectEntry,
+  LockAcquireOptions,
   LockService,
   LockHandle,
   LockOperation,
@@ -31,6 +32,7 @@ import { InMemoryStateStore } from '../../dataflow/state-store/InMemoryStateStor
 import type { ExecutionStateStore } from '../../dataflow/state-store/interfaces.js';
 import { InMemoryRepoStore, type InMemoryRepositoryRecords } from './InMemoryRepoStore.js';
 import { InMemoryFunctionCallStore } from './InMemoryFunctionCallStore.js';
+import { InMemoryRecordLoadStore } from './InMemoryRecordLoadStore.js';
 
 /** An object as the in-memory store holds it: its bytes, when it was last
  *  written or re-referenced, and gc's unreachable note, when one stands. */
@@ -56,6 +58,8 @@ class InMemoryObjectStore implements ObjectStore {
 
   private objects = new Map<string, Map<string, HeldObject>>();
 
+  constructor(private readonly now: () => number = Date.now) {}
+
   private getRepoObjects(repo: string): Map<string, HeldObject> {
     let repoObjects = this.objects.get(repo);
     if (!repoObjects) {
@@ -67,7 +71,7 @@ class InMemoryObjectStore implements ObjectStore {
 
   async write(repo: string, data: Uint8Array): Promise<string> {
     const hash = computeHash(data);
-    this.getRepoObjects(repo).set(hash, { data, writtenAt: Date.now(), unreachableSince: null });
+    this.getRepoObjects(repo).set(hash, { data, writtenAt: this.now(), unreachableSince: null });
     return hash;
   }
 
@@ -81,7 +85,7 @@ class InMemoryObjectStore implements ObjectStore {
     return hashes.map((hash) => {
       const object = repoObjects.get(hash);
       if (object === undefined) return false;
-      object.writtenAt = Date.now();
+      object.writtenAt = this.now();
       object.unreachableSince = null;
       return true;
     });
@@ -313,6 +317,7 @@ class InMemoryRefStore implements RefStore, InMemoryRepositoryRecords {
     private readonly datasets: InMemoryDatasetRefStore,
     private readonly revisions: InMemoryRevisions,
     private readonly calls: InMemoryFunctionCallStore,
+    private readonly loads: InMemoryRecordLoadStore,
   ) {}
 
   private getPackages(repo: string): Map<string, string> {
@@ -485,6 +490,7 @@ class InMemoryRefStore implements RefStore, InMemoryRepositoryRecords {
     }
     this.runStates.removeWorkspace(repo, name);
     this.calls.removeWorkspace(repo, name);
+    this.loads.removeWorkspace(repo, name);
     this.revisions.dropWorkspace(repo, name);
   }
 
@@ -837,6 +843,20 @@ class InMemoryLockService implements LockService, InMemoryRepositoryRecords {
   // What each exclusive holder last reported of its progress
   private progress = new Map<string, LockProgress>();
 
+  constructor(
+    private readonly now: () => number = Date.now,
+    private readonly ttlMs?: number,
+  ) {}
+
+  /** Evicts an exclusive lock whose simulated lease TTL has expired. */
+  private pruneExpired(key: string): void {
+    const held = this.exclusiveLocks.get(key);
+    if (held !== undefined && held.expiresAt.type === 'some' && held.expiresAt.value.getTime() <= this.now()) {
+      this.exclusiveLocks.delete(key);
+      this.progress.delete(key);
+    }
+  }
+
   /** A lock's key, its resource refused when it cannot be one path segment,
    *  as every lock service refuses it. */
   private makeLockKey(repo: string, resource: string): string {
@@ -848,21 +868,26 @@ class InMemoryLockService implements LockService, InMemoryRepositoryRecords {
     repo: string,
     resource: string,
     operation: LockOperation,
-    options?: { wait?: boolean; timeout?: number; mode?: 'shared' | 'exclusive' }
+    options?: LockAcquireOptions
   ): Promise<LockHandle | null> {
+    checkName('lock', resource);
+    const signal = options?.signal;
+    if (signal?.aborted) throw lockAbortReason(signal);
     // A waiting acquire polls until the lock is free or its time is up, as the
     // local service's does, with the same default timeout.
-    const deadline = Date.now() + (options?.wait === true ? (options.timeout ?? 30_000) : 0);
+    const deadline = this.now() + (options?.wait === true ? (options.timeout ?? 30_000) : 0);
     for (;;) {
+      if (signal?.aborted) throw lockAbortReason(signal);
       const handle = this.tryAcquire(repo, resource, operation, options?.mode ?? 'exclusive');
-      if (handle !== null || Date.now() >= deadline) return handle;
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      if (handle !== null || this.now() >= deadline) return handle;
+      await sleepAbortable(10, signal);
     }
   }
 
   /** Takes the lock if it is free in `mode`, or returns null. */
   private tryAcquire(repo: string, resource: string, operation: LockOperation, mode: 'shared' | 'exclusive'): LockHandle | null {
     const key = this.makeLockKey(repo, resource);
+    this.pruneExpired(key);
 
     if (mode === 'shared') {
       // Shared mode: fail if exclusive lock is held
@@ -898,12 +923,13 @@ class InMemoryLockService implements LockService, InMemoryRepositoryRecords {
         return null;
       }
 
-      const now = new Date();
+      const nowMs = this.now();
+      const now = new Date(nowMs);
       const state: LockState = {
         holder: variant('process', { pid: BigInt(process.pid), bootId: 'in-memory', startTime: 0n, command: 'test' }),
         operation,
         acquiredAt: now,
-        expiresAt: none,
+        expiresAt: this.ttlMs !== undefined ? some(new Date(nowMs + this.ttlMs)) : none,
       };
       this.exclusiveLocks.set(key, state);
 
@@ -911,24 +937,29 @@ class InMemoryLockService implements LockService, InMemoryRepositoryRecords {
       return {
         resource,
         report: async (progress: LockProgress) => {
-          if (!released) this.progress.set(key, progress);
+          if (!released && Object.is(this.exclusiveLocks.get(key), state)) this.progress.set(key, progress);
         },
         release: async () => {
           if (released) return;
           released = true;
-          this.progress.delete(key);
-          this.exclusiveLocks.delete(key);
+          if (Object.is(this.exclusiveLocks.get(key), state)) {
+            this.progress.delete(key);
+            this.exclusiveLocks.delete(key);
+          }
         },
       };
     }
   }
 
   async getState(repo: string, resource: string): Promise<LockState | null> {
-    return this.exclusiveLocks.get(this.makeLockKey(repo, resource)) ?? null;
+    const key = this.makeLockKey(repo, resource);
+    this.pruneExpired(key);
+    return this.exclusiveLocks.get(key) ?? null;
   }
 
   async getProgress(repo: string, resource: string): Promise<LockProgress | null> {
     const key = this.makeLockKey(repo, resource);
+    this.pruneExpired(key);
     return this.exclusiveLocks.has(key) ? this.progress.get(key) ?? null : null;
   }
 
@@ -954,6 +985,30 @@ class InMemoryLockService implements LockService, InMemoryRepositoryRecords {
     this.sharedLockCounts.clear();
     this.progress.clear();
   }
+}
+
+/** Error reason to throw when an AbortSignal aborts a lock acquisition. */
+function lockAbortReason(signal: AbortSignal): unknown {
+  if (signal.reason !== undefined) return signal.reason;
+  const error = new Error('aborted while waiting for the lock');
+  error.name = 'AbortError';
+  return error;
+}
+
+/** Sleep that rejects immediately when `signal` aborts, cleaning up both timer and listener. */
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(lockAbortReason(signal));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(lockAbortReason(signal!));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 /**
@@ -1194,27 +1249,31 @@ export class InMemoryStorage implements StorageBackend {
   public readonly repos: InMemoryRepoStore;
   public readonly datasets: InMemoryDatasetRefStore;
   public readonly calls: InMemoryFunctionCallStore;
+  public readonly loads: InMemoryRecordLoadStore;
   /** Every repository's runs' states, in one store */
   private readonly states: InMemoryStateStore;
   /** The revision tokens the writes of records move */
   private readonly revisions: InMemoryRevisions;
 
   /**
-   * @param options - `upgrades`: the backend's own upgrades, for a test of
-   *   what an open does with a backend's steps
+   * @param options - `upgrades`: the backend's own upgrades; `now`: optional clock
+   *   returning epoch milliseconds (default `Date.now`); `lockTtlMs`: optional
+   *   simulated exclusive lock lease TTL in milliseconds
    */
-  constructor(options: { upgrades?: RepositoryUpgrade[] } = {}) {
+  constructor(options: { upgrades?: RepositoryUpgrade[]; now?: () => number; lockTtlMs?: number } = {}) {
+    const now = options.now ?? Date.now;
     this.upgrades = options.upgrades ?? [];
-    this.objects = new InMemoryObjectStore();
+    this.objects = new InMemoryObjectStore(now);
     this.states = new InMemoryStateStore();
     this.revisions = new InMemoryRevisions();
     this.datasets = new InMemoryDatasetRefStore(this.revisions);
-    this.calls = new InMemoryFunctionCallStore();
-    this.refs = new InMemoryRefStore(this.states, this.datasets, this.revisions, this.calls);
-    this.locks = new InMemoryLockService();
+    this.calls = new InMemoryFunctionCallStore(now);
+    this.loads = new InMemoryRecordLoadStore(now);
+    this.refs = new InMemoryRefStore(this.states, this.datasets, this.revisions, this.calls, this.loads);
+    this.locks = new InMemoryLockService(now, options.lockTtlMs);
     this.logs = new InMemoryLogStore();
-    this.repos = new InMemoryRepoStore(this.refs, this.datasets, this.calls, this.objects, this.upgrades,
-      [this.refs, this.datasets, this.logs, this.locks, this.states, this.calls]);
+    this.repos = new InMemoryRepoStore(this.refs, this.datasets, this.calls, this.loads, this.states, this.objects, this.upgrades,
+      [this.refs, this.datasets, this.logs, this.locks, this.states, this.calls, this.loads]);
   }
 
   /**
@@ -1247,5 +1306,6 @@ export class InMemoryStorage implements StorageBackend {
     this.datasets.clear();
     this.states.clear();
     this.calls.clear();
+    this.loads.clear();
   }
 }

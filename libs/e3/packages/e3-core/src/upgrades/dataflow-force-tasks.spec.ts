@@ -13,10 +13,12 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeBeast2For, equalFor, isTypeValueEqual, printFor, toEastTypeValue } from '@elaraai/east';
+import { decodeBeast2For, equalFor, none, printFor, some } from '@elaraai/east';
 import { DataflowExecutionStateType, dataflowForce, decodeDataflowExecutionState } from '@elaraai/e3-types';
 import { InMemoryStorage } from '../storage/in-memory/InMemoryStorage.js';
 import { DataflowStateBeforeForceTasksType, DataflowStateWithForceTasksType, dataflowForceTasks } from './dataflow-force-tasks.js';
+import { DataflowStateWithAlignBarrierType, dataflowAlignBarrier } from './dataflow-align-barrier.js';
+import { dataflowGraphLoads } from './dataflow-graph-loads.js';
 
 /** A run release 1.0.79 stored in workspace `ws` of `repo`, forcing no task:
  *  task `double` completed, `sum` split, and seven events. */
@@ -55,24 +57,43 @@ describe('dataflow-force-tasks', () => {
     assert.deepEqual([state.release, state.workspace, state.force], ['1.0.79', 'ws', false]);
   });
 
-  it('writes this release\'s form', () => {
-    assert.ok(isTypeValueEqual(toEastTypeValue(DataflowStateWithForceTasksType), toEastTypeValue(DataflowExecutionStateType)),
-      'the execution state\'s type changed: its form is the next upgrade\'s to carry, from this one\'s frozen form');
-  });
-
-  it('carries a run an earlier release stored into this release\'s form, forcing none of its tasks', async () => {
+  it('carries a run an earlier release stored into the form that forces tasks, and the next step carries it into this release\'s form', async () => {
     const storage = new InMemoryStorage();
     const earlier = decodeBeast2For(DataflowStateBeforeForceTasksType)(STATE_1_0_79);
     const store = storage.runStates('repo');
-    await store.create({ ...earlier, force: dataflowForce(false) });
+    const carried = {
+      ...earlier,
+      force: dataflowForce(false),
+      graph: earlier.graph.type === 'some'
+        ? some({ tasks: earlier.graph.value.tasks.map((t) => ({ ...t, load: none })) })
+        : none,
+      alignBarrier: new Map(),
+      pinnedOutputs: new Map(),
+      alignStalls: 0n,
+      loadFeeds: new Map(),
+    };
+    await store.create(carried);
     const [stored] = await store.readStored('repo');
     assert.ok(stored !== undefined && stored.workspace === 'ws', 'the store holds the run');
     await stored.replace(STATE_1_0_79);
     await assert.rejects(store.read('repo', 'ws', earlier.id), /written by e3 1\.0\.79/, 'before the upgrade, the run does not read');
 
     assert.equal(await dataflowForceTasks.apply(storage, 'repo', null, Date.now() + 60_000), null, 'a part with time to spare does the step whole');
+    const [afterForce] = await store.readStored('repo');
+    assert.ok(afterForce !== undefined && equalFor(DataflowStateWithForceTasksType)(
+      decodeBeast2For(DataflowStateWithForceTasksType)(afterForce.bytes),
+      { ...earlier, force: dataflowForce(false) },
+    ), 'it is stored in the form the step writes');
+
+    assert.equal(await dataflowAlignBarrier.apply(storage, 'repo', null, Date.now() + 60_000), null, 'the align-barrier step, whole');
+    const [afterAlign] = await store.readStored('repo');
+    assert.ok(afterAlign !== undefined && equalFor(DataflowStateWithAlignBarrierType)(
+      decodeBeast2For(DataflowStateWithAlignBarrierType)(afterAlign.bytes),
+      { ...earlier, force: dataflowForce(false), alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n },
+    ), 'it is stored in the form align-barrier writes');
+
+    assert.equal(await dataflowGraphLoads.apply(storage, 'repo', null, Date.now() + 60_000), null, 'the next step, whole');
     const read = await store.read('repo', 'ws', earlier.id);
-    const carried = { ...earlier, force: dataflowForce(false) };
     assert.ok(read !== null && equalFor(DataflowExecutionStateType)(read, carried),
       `the run reads as it was, forcing none: ${read === null ? 'none' : printFor(DataflowExecutionStateType)(read)}`);
     const [rewritten] = await store.readStored('repo');

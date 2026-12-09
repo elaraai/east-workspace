@@ -131,3 +131,45 @@ export const TransferDoneResponseType = VariantType({
   processing: OptionType(IntakeFileType),
 });
 export type TransferDoneResponse = ValueTypeOf<typeof TransferDoneResponseType>;
+
+/**
+ * Object upload init response for staged manual-load deliveries (which store
+ * an object or collection manifest without writing any workspace dataset ref).
+ *
+ * - `completed`: Delivery already exists (dedup) and is reachable — returns the
+ *   stored object/manifest `hash` and `size` ready to pass as `deliveryHash`
+ * - `upload_parts`: Client sends parts to `GET …/upload/<id>/parts/<n>` then
+ *   commits via `POST …/upload/<id>`
+ */
+export const ObjectUploadInitResponseType = VariantType({
+  completed: StructType({
+    hash: StringType,
+    size: IntegerType,
+  }),
+  upload_parts: StructType({
+    id: StringType,
+    partBytes: IntegerType,
+  }),
+});
+export type ObjectUploadInitResponse = ValueTypeOf<typeof ObjectUploadInitResponseType>;
+
+/**
+ * Object upload commit / poll response.
+ *
+ * - `completed`: Hash verified, delivery stored (collection split into segments),
+ *   returns the stored object/manifest `hash` and `size`
+ * - `error`: Verification, intake, or type failure
+ * - `processing`: Server is still verifying or taking in the delivery; poll
+ *   `GET …/upload/<id>` until `completed` or `error`
+ */
+export const ObjectUploadDoneResponseType = VariantType({
+  completed: StructType({
+    hash: StringType,
+    size: IntegerType,
+  }),
+  error: StructType({
+    message: StringType,
+  }),
+  processing: OptionType(IntakeFileType),
+});
+export type ObjectUploadDoneResponse = ValueTypeOf<typeof ObjectUploadDoneResponseType>;

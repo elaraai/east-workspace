@@ -99,7 +99,7 @@ export async function seedCommand(
     // before the commit roots them.
     const intake = intakeReporter(createProgress());
     const sources = { count: 1, bytes: (await stat(path)).size };
-    const { adopted, outcome } = await withRunningWork(storage, location.path, async () => {
+    const { adopted, outcome } = await withRunningWork(storage, location.path, async (tasksLock) => {
       const adopted = await adoptFileReported(intake, storage, location.path, path, resolved.refPath, sources,
         { declared: { subject: `record '${record}'`, type: resolved.type }, runner });
 
@@ -110,6 +110,7 @@ export async function seedCommand(
         target: { state: adopted.hash, applied: resolved.migrations.map((step) => step.name) },
         actor: actor(),
         args: [encodeString(path)],
+        tasksLock,
       });
       return { adopted, outcome };
     });

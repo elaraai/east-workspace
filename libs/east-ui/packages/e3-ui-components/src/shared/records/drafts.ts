@@ -143,6 +143,8 @@ export class RecordDrafts {
     private readonly change: (before: option<unknown>, after: option<unknown>) => unknown;
     /** A row's patch, where it is present before and after: what the maintenance follows. */
     private readonly rowPatch: (before: unknown, after: unknown) => unknown;
+    /** Value equality on `Option<Row>`, for silent carry-over when a background commit bumps revision without moving this row. */
+    private readonly heldEqual: (a: option<unknown>, b: option<unknown>) => boolean;
 
     /**
      * @param binding - The record's indexed binding
@@ -152,9 +154,11 @@ export class RecordDrafts {
     constructor(private readonly binding: RecordDraftsBinding, private readonly session: RecordDraftsSession) {
         if (session.keyType === undefined) throw new Error("A record's drafts are a keyed source's: its session names no key");
         const row: EastType = session.entryType;
-        this.apply = applyFor(OptionType(row)) as (held: option<unknown>, patch: unknown) => option<unknown>;
-        this.change = diffFor(OptionType(row)) as (before: option<unknown>, after: option<unknown>) => unknown;
+        const optRow = OptionType(row);
+        this.apply = applyFor(optRow) as (held: option<unknown>, patch: unknown) => option<unknown>;
+        this.change = diffFor(optRow) as (before: option<unknown>, after: option<unknown>) => unknown;
         this.rowPatch = diffFor(row) as (before: unknown, after: unknown) => unknown;
+        this.heldEqual = equalFor(optRow) as (a: option<unknown>, b: option<unknown>) => boolean;
     }
 
     /**
@@ -178,18 +182,40 @@ export class RecordDrafts {
         const revision = this.binding.revision();
         if (revision.type === "none") return this.reading(drafts);
         // At the revision the drafts began from, each row is the session's own original; at a later one, read by key.
-        let rows: readonly option<unknown>[] | undefined;
+        const entries = [...drafts.entries];
+        let fetchedByIndex: Map<number, option<unknown>> | undefined;
         if (drafts.revision === undefined || !stringEqual(drafts.revision, revision.value)) {
             const batches = recordSliceBatchesOf(this.binding);
             if (batches === undefined) {
                 throw new Error("A record's drafts read each drafted row at the record's revision, and this binding's runtime reads no rows by key");
             }
-            const read = batches.rowsAll([...drafts.entries.values()].map((entry) => entry.key));
-            if (read.type === "none") return this.reading(drafts);
-            rows = read.value;
+            const keyedIndexes: number[] = [];
+            const keyedValues: unknown[] = [];
+            entries.forEach(([, entry], i) => {
+                if (entry.key !== undefined) {
+                    keyedIndexes.push(i);
+                    keyedValues.push(entry.key);
+                }
+            });
+            if (keyedValues.length > 0) {
+                let read: option<readonly option<unknown>[]>;
+                try {
+                    read = batches.rowsAll(keyedValues);
+                } catch {
+                    return this.reading(drafts);
+                }
+                if (read.type === "none") return this.reading(drafts);
+                fetchedByIndex = new Map();
+                keyedIndexes.forEach((entryIdx, j) => { fetchedByIndex!.set(entryIdx, read.value[j]!); });
+            }
         }
-        [...drafts.entries].forEach(([id, entry], i) => {
-            answer.set(id, this.previewed(entry, revision.value, rows === undefined ? entry.before : rows[i]!, maintain));
+        entries.forEach(([id, entry], i) => {
+            if (entry.key === undefined) {
+                answer.set(id, { key: entry.key, state: "previewed", changes: NOTHING });
+                return;
+            }
+            const held = fetchedByIndex === undefined ? entry.before : (fetchedByIndex.get(i) ?? none);
+            answer.set(id, this.previewed(entry, revision.value, held, maintain));
         });
         return answer;
     }
@@ -225,8 +251,16 @@ export class RecordDrafts {
      */
     private previewed(entry: DraftedEntry<unknown>, revision: string, held: option<unknown>, maintain: Readonly<Record<string, IndexMaintenance>>): PreviewedRow {
         const kept = this.previews.get(entry);
-        // The same row read, or the session's own original: what it was previewed over.
-        if (kept !== undefined && stringEqual(kept.revision, revision) && Object.is(kept.held, held)) return kept.row;
+        if (kept !== undefined) {
+            // The same row read, or the session's own original: what it was previewed over.
+            if (stringEqual(kept.revision, revision) && Object.is(kept.held, held)) return kept.row;
+            // Background revision bump (e.g. a composite external source sync or an unrelated row edit)
+            // left this drafted row equal by value: silently advance the kept preview without re-running maintenance.
+            if (Object.is(kept.held, held) || this.heldEqual(kept.held, held)) {
+                this.previews.set(entry, { revision, held, row: kept.row });
+                return kept.row;
+            }
+        }
         let next: option<unknown>;
         try {
             next = this.apply(held, this.change(entry.before, entry.after));

@@ -425,5 +425,44 @@ describe('a replica of a selection', { concurrency: false }, () => {
       await replicaCreate(storage, replica, 'ws', description, asked);
       assert.ok(asked.asked.includes(below), 'an origin that gives it makes the replica, having read it');
     });
+
+    it('accepts allowlisted $ record slots ($schema, $idem, $load.<src>.commit) and refuses unknown $ slots', async (t) => {
+      const { storage, origin, replica, description } = await described(t);
+      const [path, ref] = [...description.datasets].find(([, each]) => each.type === 'value')!;
+      assert.ok(ref.type === 'value');
+      const objects = originObjects(storage, origin, description);
+
+      // Unknown $ slot must be rejected
+      const badDatasets = new Map(description.datasets).set(path, variant('value', {
+        hash: ref.value.hash,
+        versions: new Map([['$unknown_slot', 'anything']]),
+      }));
+      await assert.rejects(
+        replicaCreate(storage, replica, 'ws-bad', { ...description, datasets: badDatasets }, objects),
+        /\$unknown_slot|version vector|SHA-256/i,
+      );
+
+      // Invalid $load.<src>.commit non-hash must be rejected
+      const badLoadHash = new Map(description.datasets).set(path, variant('value', {
+        hash: ref.value.hash,
+        versions: new Map([['$load.erp.commit', 'not-a-hash']]),
+      }));
+      await assert.rejects(
+        replicaCreate(storage, replica, 'ws-bad-load', { ...description, datasets: badLoadHash }, objects),
+        /SHA-256/i,
+      );
+
+      // Allowlisted $schema, $idem, and valid $load.erp.commit are accepted
+      const goodDatasets = new Map(description.datasets).set(path, variant('value', {
+        hash: ref.value.hash,
+        versions: new Map([
+          ['$schema', 'm1,m2'],
+          ['$idem', `abcd=${'a'.repeat(64)}`],
+          ['$load.erp.commit', 'b'.repeat(64)],
+        ]),
+      }));
+      await replicaCreate(storage, replica, 'ws-good', { ...description, datasets: goodDatasets }, objects);
+      assert.ok(await storage.refs.workspaceRead(replica, 'ws-good') !== null);
+    });
   });
 });

@@ -366,11 +366,14 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
         words: { previous: rm.detailsStep({ by: "previous" }), next: rm.detailsStep({ by: "next" }) },
         focus: stepFocus,
     }), [step, stepsTo, stepFocus]);
+    // A locked row says so where an owned one does, in its lock's own words (#1560).
+    const isLocked = target.locked !== undefined;
+    const lockLabel = target.locked ?? m.inspectorOwned();
     return (
         <Box css={styles.root} data-sheet-inspector={target.kind} data-record-details="row" data-record-entry={target.entry} data-phone={phone ? "" : undefined}>
             {/* A Record that takes edits keeps its chip's row while there is none (#1584): the first edit's chip moves nothing. */}
-            <DetailsHead styles={styles} phone={phone} what={whatOf(target, words, noun)} name={heading} chip={chip} owned={target.owned}
-                ownedWords={m.inspectorOwned()} writes={!readOnly} steps={steps} />
+            <DetailsHead styles={styles} phone={phone} what={whatOf(target, words, noun)} name={heading} chip={chip} owned={target.owned || isLocked}
+                ownedWords={lockLabel} writes={!readOnly} steps={steps} />
             <DetailsIssues styles={styles} words={words} issues={issues} />
             <Box css={styles.fields} data-inspector-fields={own !== undefined ? "custom" : "form"}>
                 {target.value === undefined
@@ -378,7 +381,7 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
                     : own !== undefined
                         ? <EastChakraComponent value={own} storageKey={`${keys.frame}.inspector`} />
                         : <FieldForm specs={specs} value={edit.formValue} baseline={edit.baseline} options={edit.options} onChange={edit.onChange}
-                            takesUnset readOnly={!inspect.writable} renderControl={renderControl} lines={lines} issues={named} focus={focusKey} breaches={breaches} />}
+                            takesUnset readOnly={!inspect.writable || isLocked} renderControl={renderControl} lines={lines} issues={named} focus={focusKey} breaches={breaches} />}
             </Box>
             {facts.length > 0 && (
                 <Box css={record.facts} data-record-facts="">
@@ -401,7 +404,7 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
                         </chakra.button>
                     )}
                     {capabilities.removeRows && (
-                        <chakra.button type="button" css={gesture} disabled={!inspect.can.removeRows}
+                        <chakra.button type="button" css={gesture} disabled={!inspect.can.removeRows || isLocked}
                             data-inspector-action="delete" onClick={onDelete}>
                             {m.inspectorAction({ action: "delete", header: undefined, withLines: false })}
                         </chakra.button>

@@ -50,7 +50,7 @@ export function recordHandle<T extends EastType>(type: T, value: ValueTypeOf<T>,
             ? { patch: East.function([PatchType(type)], FuncDraftType, (_$2, change) => ({ record: name, mutation: "patch", args: [East.Blob.encodeBeast(change as never, "v2")] })) }
             : {},
         start: East.function([], NullType, (_$2) => null),
-        binding: { name, mutations: patch ? ["patch"] : [] },
+        binding: { name, mutations: patch ? ["patch"] : [], sources: [] },
     }) as never);
 }
 

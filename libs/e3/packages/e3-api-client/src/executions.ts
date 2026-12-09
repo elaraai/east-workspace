@@ -5,10 +5,11 @@
 
 import { IntegerType, NullType, OptionType, StringType, equalFor, lessFor, none, printFor, some, variant } from '@elaraai/east';
 import { dataflowForce } from '@elaraai/e3-types';
-import type { TaskLogChunk, DataflowBudget, DataflowGraph, DataflowResult, DataflowExecutionState, TaskExecutionResult } from './types.js';
+import type { TaskLogChunk, DataflowBudget, DataflowGraph, DataflowResult, DataflowStartResult, DataflowExecutionState, TaskExecutionResult } from './types.js';
 import {
   TaskLogChunkType,
   DataflowRequestType,
+  DataflowStartResultType,
   DataflowGraphType,
   DataflowBudgetType,
   DataflowExecutionStateType,
@@ -43,7 +44,9 @@ export interface DataflowPollOptions {
 /**
  * Start dataflow execution on a workspace (non-blocking).
  *
- * Returns immediately after spawning execution in background.
+ * Returns immediately with either `started` (a fresh run was started) or
+ * `handed` (a healthy whole-workspace run was already active and was durably
+ * woken before returning; follow it from `since`).
  * Use dataflowExecutePoll() to poll for progress.
  *
  * @remarks
@@ -57,6 +60,7 @@ export interface DataflowPollOptions {
  * @param workspace - Workspace name
  * @param dataflowOptions - Execution options
  * @param options - Request options including auth token
+ * @returns Whether a fresh run started or work was handed off to an active run
  * @throws {ApiError} On application-level errors
  * @throws {AuthError} On 401 Unauthorized
  */
@@ -66,13 +70,13 @@ export async function dataflowExecuteLaunch(
   workspace: string,
   dataflowOptions: DataflowOptions = {},
   options: RequestOptions
-): Promise<void> {
+): Promise<DataflowStartResult> {
   const maxRetries = 5;
   const baseDelay = 200;
 
   for (let attempt = 0; ; attempt++) {
     try {
-      await retryingRefusal('workspace_locked', () => post(
+      return await retryingRefusal('workspace_locked', () => post(
         url,
         verboseQuery(`/repos/${encodeURIComponent(repo)}/workspaces/${encodeURIComponent(workspace)}/dataflow`, options),
         {
@@ -80,10 +84,9 @@ export async function dataflowExecuteLaunch(
           filter: dataflowOptions.filter != null ? some(dataflowOptions.filter) : none,
         },
         DataflowRequestType,
-        NullType,
+        DataflowStartResultType,
         options
       ), options);
-      return;
     } catch (err) {
       // A refusal that names a wait has been waited out already.
       if (err instanceof ApiError && err.code === 'workspace_locked' && err.retryAfterMs === undefined && attempt < maxRetries) {
@@ -222,17 +225,31 @@ export async function dataflowExecute(
 ): Promise<DataflowResult> {
   const { pollInterval = 500, timeout = 300000 } = pollOptions;
 
-  // Start execution
-  await dataflowExecuteLaunch(url, repo, workspace, dataflowOptions, options);
+  // Start execution (or hand off to an active whole-workspace reactive run)
+  const started = await dataflowExecuteLaunch(url, repo, workspace, dataflowOptions, options);
 
   // Poll until complete, each poll served the events since the one before. A
   // poll is served at most DATAFLOW_POLL_EVENTS_MAX of them: one that left
   // some is followed at once, so the result has every event of the run.
   const startTime = Date.now();
   const events: DataflowExecutionState['events'] = [];
-  let since = 0n;
+  let followedRunId = started.value.runId;
+  let since = started.type === 'handed' ? started.value.since : 0n;
   while (Date.now() - startTime < timeout) {
     const state = await dataflowExecutePoll(url, repo, workspace, { since }, options);
+    if (!sameRun(state.runId, followedRunId)) {
+      if (runBefore(state.runId, followedRunId)) {
+        // Stale prior run still visible while newly started `followedRunId`
+        // has not landed in the state store yet: wait and poll again without
+        // regressing `followedRunId`.
+        await new Promise(r => setTimeout(r, pollInterval));
+        continue;
+      }
+      followedRunId = state.runId;
+      since = 0n;
+      events.length = 0;
+      continue;
+    }
     events.push(...state.events);
     const moved = seqBefore(since, state.nextSeq);
     since = state.nextSeq;
@@ -413,6 +430,8 @@ const STOPPING_POLL_MAX_MS = 2_000;
 
 /** Whether two runs are one, by their ids. */
 const sameRun = equalFor(StringType);
+/** Whether one UUIDv7 run id precedes another chronologically. */
+const runBefore = lessFor(StringType);
 
 /**
  * How {@link dataflowCancel} follows the run it cancelled until it has

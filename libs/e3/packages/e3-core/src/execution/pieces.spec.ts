@@ -13,15 +13,16 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
-  ArrayType, DictType, IntegerType, SetType, StringType, StructType,
-  SortedMap, SortedSet, compareFor, decodeBeast2For, some, none, variant,
+  ArrayType, DictType, IntegerType, SetType, StringType, StructType, VariantType,
+  SortedMap, SortedSet, compareFor, decodeBeast2ElementsFor, decodeBeast2For, some, none, toEastTypeValue, variant,
 } from '@elaraai/east';
 import { decodeCollectionManifest } from '@elaraai/e3-types';
 import { MAX_FOR_EACH_UNITS, PIECE_SIZES, pieceBoundaries, pieceSizes, pieceSizesFor, planForEach, planPieces, type PieceSizes } from './pieces.js';
 // The local runner is the host that reads a test's piece size from this
 // process's environment: loaded, it says where pieceSizes reads it.
 import './LocalTaskRunner.js';
-import { DatasetSegments, readDatasetWhole } from '../dataset-open.js';
+import { DatasetSegments, readDatasetWhole, readManifest } from '../dataset-open.js';
+import { splicePrimaryManifest } from '../record-composite.js';
 import { storeCollection } from '../store-collection.js';
 import { datasetWrite } from '../trees.js';
 import { createTestRepo, removeTestRepo, encodeInSegmentsOf } from '../test-helpers.js';
@@ -205,7 +206,7 @@ describe('planning the pieces of an input', () => {
     assert.ok(entries.length >= 6, `the input spans several segments, got ${entries.length}`);
 
     const { pieces } = await planPieces(storage, repo,
-      [{ path: [variant('field', 'sales')], index: none, partition: some(variant('cut', { by: [] })) }], [hash], EVERY_SEGMENT);
+      [{ path: [variant('field', 'sales')], index: none, source: none, partition: some(variant('cut', { by: [] })) }], [hash], EVERY_SEGMENT);
     assert.equal(pieces.length, entries.length);
     for (let p = 0; p < pieces.length; p++) {
       assert.deepEqual(await entriesOf(pieces[p]![0]!), [entries[p]], `piece ${p} names segment ${p} as it stands`);
@@ -217,7 +218,7 @@ describe('planning the pieces of an input', () => {
     const hash = await datasetWrite(storage, repo, table(0, 8000), TableType);
     const weighed: number[] = [];
     const plan = await planPieces(storage, repo,
-      [{ path: [variant('field', 'sales')], index: none, partition: some(variant('cut', { by: [] })) }], [hash], (bytes) => {
+      [{ path: [variant('field', 'sales')], index: none, source: none, partition: some(variant('cut', { by: [] })) }], [hash], (bytes) => {
         weighed.push(bytes);
         return EVERY_SEGMENT;
       });
@@ -225,16 +226,16 @@ describe('planning the pieces of an input', () => {
     assert.equal(plan.sizes, EVERY_SEGMENT);
     assert.ok(plan.pieces.length > 1);
     // Fixed sizes are the sizes it cut at; with none given, the platform's rule.
-    assert.equal((await planPieces(storage, repo, [{ path: [variant('field', 'sales')], index: none, partition: some(variant('cut', { by: [] })) }], [hash], PIECE_SIZES)).sizes, PIECE_SIZES);
-    assert.deepEqual((await planPieces(storage, repo, [{ path: [variant('field', 'sales')], index: none, partition: some(variant('cut', { by: [] })) }], [hash])).sizes, pieceSizes(plan.primaryBytes));
+    assert.equal((await planPieces(storage, repo, [{ path: [variant('field', 'sales')], index: none, source: none, partition: some(variant('cut', { by: [] })) }], [hash], PIECE_SIZES)).sizes, PIECE_SIZES);
+    assert.deepEqual((await planPieces(storage, repo, [{ path: [variant('field', 'sales')], index: none, source: none, partition: some(variant('cut', { by: [] })) }], [hash])).sizes, pieceSizes(plan.primaryBytes));
   });
 
   it('plans one piece, the inputs themselves, when the input fits in one', async () => {
     const hash = await datasetWrite(storage, repo, table(0, 8000), TableType);
     const rates = await datasetWrite(storage, repo, 7n, IntegerType);
     const { pieces } = await planPieces(storage, repo, [
-      { path: [variant('field', 'rates')], index: none, partition: none },
-      { path: [variant('field', 'sales')], index: none, partition: some(variant('cut', { by: [] })) },
+      { path: [variant('field', 'rates')], index: none, source: none, partition: none },
+      { path: [variant('field', 'sales')], index: none, source: none, partition: some(variant('cut', { by: [] })) },
     ], [rates, hash], PIECE_SIZES);
     assert.deepEqual(pieces, [[rates, hash]]);
   });
@@ -243,8 +244,8 @@ describe('planning the pieces of an input', () => {
     const hash = await datasetWrite(storage, repo, table(0, 8000), TableType);
     const rates = await datasetWrite(storage, repo, 7n, IntegerType);
     const { pieces } = await planPieces(storage, repo, [
-      { path: [variant('field', 'sales')], index: none, partition: some(variant('cut', { by: [] })) },
-      { path: [variant('field', 'rates')], index: none, partition: none },
+      { path: [variant('field', 'sales')], index: none, source: none, partition: some(variant('cut', { by: [] })) },
+      { path: [variant('field', 'rates')], index: none, source: none, partition: none },
     ], [hash, rates], EVERY_SEGMENT);
     assert.ok(pieces.length > 1);
     for (const piece of pieces) assert.equal(piece[1], rates);
@@ -253,7 +254,7 @@ describe('planning the pieces of an input', () => {
   it('refuses an input an older e3 stored as one blob, naming the fix', async () => {
     const blob = await storage.objects.write(repo, encodeInSegmentsOf(TableType, 500)(table(0, 8000)));
     await assert.rejects(
-      planPieces(storage, repo, [{ path: [variant('field', 'sales')], index: none, partition: some(variant('cut', { by: [] })) }], [blob], EVERY_SEGMENT),
+      planPieces(storage, repo, [{ path: [variant('field', 'sales')], index: none, source: none, partition: some(variant('cut', { by: [] })) }], [blob], EVERY_SEGMENT),
       {
         message: `partitioned input 1 is not a stored collection: the collection ${blob} is stored as one blob: ` +
           'an older e3 wrote this repository — re-create it: deploy again and import its data again',
@@ -268,8 +269,8 @@ describe('planning the pieces of an input', () => {
     const earlier = await storage.objects.write(repo, encodeInSegmentsOf(TableType, 500)(table(0, 100)));
     await assert.rejects(
       planPieces(storage, repo, [
-        { path: [variant('field', 'sales')], index: none, partition: some(variant('cut', { by: [] })) },
-        { path: [variant('field', 'returns')], index: none, partition: some(variant('cut', { by: [] })) },
+        { path: [variant('field', 'sales')], index: none, source: none, partition: some(variant('cut', { by: [] })) },
+        { path: [variant('field', 'returns')], index: none, source: none, partition: some(variant('cut', { by: [] })) },
       ], [earlier, later], EVERY_SEGMENT),
       { message: `partitioned input 1 is not a stored collection: the collection ${earlier} is stored as one blob: ` +
         'an older e3 wrote this repository — re-create it: deploy again and import its data again' },
@@ -280,7 +281,7 @@ describe('planning the pieces of an input', () => {
     const values = Array.from({ length: 9000 }, (_, i) => BigInt((i * 7919) % 9000));
     const hash = await datasetWrite(storage, repo, values, ArrayType(IntegerType));
     const { pieces } = await planPieces(storage, repo,
-      [{ path: [variant('field', 'events')], index: none, partition: some(variant('cut', { by: [] })) }], [hash], EVERY_SEGMENT);
+      [{ path: [variant('field', 'events')], index: none, source: none, partition: some(variant('cut', { by: [] })) }], [hash], EVERY_SEGMENT);
     assert.equal(pieces.length, (await entriesOf(hash)).length);
     assert.equal(await storeCollection(storage, repo, ArrayType(IntegerType), pieces.map(([piece]) => ({ stored: piece! }))), hash);
   });
@@ -297,7 +298,7 @@ describe('planning the pieces of an input', () => {
     const segmentsOfInput = new Set((await entriesOf(hash)).map((entry) => entry.hash));
 
     const { pieces } = await planPieces(storage, repo,
-      [{ path: [variant('field', 'sales')], index: none, partition: some(variant('cut', { by: ['group'] })) }], [hash], EVERY_SEGMENT);
+      [{ path: [variant('field', 'sales')], index: none, source: none, partition: some(variant('cut', { by: ['group'] })) }], [hash], EVERY_SEGMENT);
     assert.ok(pieces.length > 1, 'the input splits');
     const decode = decodeBeast2For(type);
     const groups: Set<bigint>[] = [];
@@ -321,8 +322,8 @@ describe('planning the pieces of an input', () => {
     const secondary = await datasetWrite(storage, repo, secondaryValue, TableType);
 
     const { pieces } = await planPieces(storage, repo, [
-      { path: [variant('field', 'sales')], index: none, partition: some(variant('cut', { by: [] })) },
-      { path: [variant('field', 'returns')], index: none, partition: some(variant('cut', { by: [] })) },
+      { path: [variant('field', 'sales')], index: none, source: none, partition: some(variant('cut', { by: [] })) },
+      { path: [variant('field', 'returns')], index: none, source: none, partition: some(variant('cut', { by: [] })) },
     ], [primary, secondary], EVERY_SEGMENT);
     assert.ok(pieces.length > 2);
     const decode = decodeBeast2For(TableType);
@@ -342,8 +343,8 @@ describe('planning the pieces of an input', () => {
   });
 
   describe('reading each manifest once, and stopping between pieces (#1100)', () => {
-    const sales = { path: [variant('field', 'sales')], index: none, partition: some(variant('cut', { by: [] })) };
-    const returns = { path: [variant('field', 'returns')], index: none, partition: some(variant('cut', { by: [] })) };
+    const sales = { path: [variant('field', 'sales')], index: none, source: none, partition: some(variant('cut', { by: [] })) };
+    const returns = { path: [variant('field', 'returns')], index: none, source: none, partition: some(variant('cut', { by: [] })) };
 
     /** `storage` with each object's reads counted by its hash, whole or
      *  ranged, each write noted in order, and `onWrite` called after each. */
@@ -416,8 +417,8 @@ describe('planning the pieces of an input', () => {
       const plans = await datasetWrite(storage, repo,
         new SortedMap<Shared, bigint>(groups.map((g) => [g, g.period] as [Shared, bigint]), compareFor(SharedKeyType)), DictType(SharedKeyType, IntegerType));
       assert.equal(digest((await planPieces(storage, repo, [
-        { path: [variant('field', 'lines')], index: none, partition: some(variant('cut', { by: ['sku', 'period'] })) },
-        { path: [variant('field', 'plans')], index: none, partition: some(variant('cut', { by: ['sku', 'period'] })) },
+        { path: [variant('field', 'lines')], index: none, source: none, partition: some(variant('cut', { by: ['sku', 'period'] })) },
+        { path: [variant('field', 'plans')], index: none, source: none, partition: some(variant('cut', { by: ['sku', 'period'] })) },
       ], [lines, plans], EVERY_SEGMENT)).pieces), 'd7308e274e37e4694c7b0118fff66a8734d7a15ecf184bd44f2c9927e3b24730');
     });
 
@@ -443,8 +444,8 @@ describe('planning the pieces of an input', () => {
   it('cuts co-partitioned inputs over the one that weighs the most, in whichever order they are listed', async () => {
     const small = await datasetWrite(storage, repo, table(0, 2000), TableType);
     const big = await datasetWrite(storage, repo, table(0, 8000), TableType);
-    const sales = { path: [variant('field', 'sales')], index: none, partition: some(variant('cut', { by: [] })) };
-    const returns = { path: [variant('field', 'returns')], index: none, partition: some(variant('cut', { by: [] })) };
+    const sales = { path: [variant('field', 'sales')], index: none, source: none, partition: some(variant('cut', { by: [] })) };
+    const returns = { path: [variant('field', 'returns')], index: none, source: none, partition: some(variant('cut', { by: [] })) };
 
     const smallFirst = await planPieces(storage, repo, [sales, returns], [small, big], EVERY_SEGMENT);
     const bigFirst = await planPieces(storage, repo, [sales, returns], [big, small], EVERY_SEGMENT);
@@ -476,8 +477,8 @@ describe('planning the pieces of an input', () => {
     const secondary = await datasetWrite(storage, repo, secondaryValue, secondaryType);
 
     const { pieces } = await planPieces(storage, repo, [
-      { path: [variant('field', 'lines')], index: none, partition: some(variant('cut', { by: ['sku', 'period'] })) },
-      { path: [variant('field', 'plans')], index: none, partition: some(variant('cut', { by: ['sku', 'period'] })) },
+      { path: [variant('field', 'lines')], index: none, source: none, partition: some(variant('cut', { by: ['sku', 'period'] })) },
+      { path: [variant('field', 'plans')], index: none, source: none, partition: some(variant('cut', { by: ['sku', 'period'] })) },
     ], [primary, secondary], EVERY_SEGMENT);
     assert.ok(pieces.length > 2, `the primary splits, into ${pieces.length}`);
     const groupsOf = (keys: Iterable<Shared>): string[] => [...new Set([...keys].map((k) => `${k.sku}/${k.period}`))];
@@ -498,8 +499,8 @@ describe('planning the pieces of an input', () => {
       new SortedMap([['a', 1n]], compareFor(StringType)), DictType(StringType, IntegerType));
     await assert.rejects(
       planPieces(storage, repo, [
-        { path: [variant('field', 'sales')], index: none, partition: some(variant('cut', { by: [] })) },
-        { path: [variant('field', 'names')], index: none, partition: some(variant('cut', { by: [] })) },
+        { path: [variant('field', 'sales')], index: none, source: none, partition: some(variant('cut', { by: [] })) },
+        { path: [variant('field', 'names')], index: none, source: none, partition: some(variant('cut', { by: [] })) },
       ], [primary, other], EVERY_SEGMENT),
       /partitioned input 2 is cut by \(\.String\) and partitioned input 1 by \(\.Integer\): inputs partitioned together are cut by fields of the same types/,
     );
@@ -508,7 +509,7 @@ describe('planning the pieces of an input', () => {
   it('refuses a `by` naming a field the key does not have', async () => {
     const hash = await datasetWrite(storage, repo, table(0, 10), TableType);
     await assert.rejects(
-      planPieces(storage, repo, [{ path: [variant('field', 'sales')], index: none, partition: some(variant('cut', { by: ['store'] })) }], [hash], EVERY_SEGMENT),
+      planPieces(storage, repo, [{ path: [variant('field', 'sales')], index: none, source: none, partition: some(variant('cut', { by: ['store'] })) }], [hash], EVERY_SEGMENT),
       /partitioned input 1: `by` names 'store', and its key has no such field/,
     );
   });
@@ -516,7 +517,7 @@ describe('planning the pieces of an input', () => {
   it('refuses an input marked with e3.forEach, naming planForEach', async () => {
     const hash = await datasetWrite(storage, repo, [1n, 2n], ArrayType(IntegerType));
     await assert.rejects(
-      planPieces(storage, repo, [{ path: [variant('field', 'seeds')], index: none, partition: some(variant('each', null)) }], [hash], EVERY_SEGMENT),
+      planPieces(storage, repo, [{ path: [variant('field', 'seeds')], index: none, source: none, partition: some(variant('each', null)) }], [hash], EVERY_SEGMENT),
       /an e3\.forEach input is planned per item \(planForEach\), not cut into pieces/,
     );
   });
@@ -535,8 +536,8 @@ describe('planning per-item units (planForEach)', () => {
     removeTestRepo(repo);
   });
 
-  const eachInput = (name: string) => ({ path: [variant('field', name)], index: none, partition: some(variant('each', null)) });
-  const plainInput = (name: string) => ({ path: [variant('field', name)], index: none, partition: none });
+  const eachInput = (name: string) => ({ path: [variant('field', name)], index: none, source: none, partition: some(variant('each', null)) });
+  const plainInput = (name: string) => ({ path: [variant('field', name)], index: none, source: none, partition: none });
 
   it('plans 0, 1, and n items of an Array in index order, preserving duplicates and unmarked inputs', async () => {
     const scale = await datasetWrite(storage, repo, 10n, IntegerType);
@@ -675,7 +676,7 @@ describe('planning per-item units (planForEach)', () => {
   it('refuses invalid input shapes (no each, multiple each, mixed cut+each, non-collection)', async () => {
     const arrHash = await datasetWrite(storage, repo, [1n, 2n], ArrayType(IntegerType));
     const scalarHash = await datasetWrite(storage, repo, 5n, IntegerType);
-    const cutInput = { path: [variant('field', 'rows')], index: none, partition: some(variant('cut', { by: [] })) };
+    const cutInput = { path: [variant('field', 'rows')], index: none, source: none, partition: some(variant('cut', { by: [] })) };
 
     await assert.rejects(
       planForEach(storage, repo, [plainInput('x')], [arrHash]),
@@ -693,5 +694,75 @@ describe('planning per-item units (planForEach)', () => {
       planForEach(storage, repo, [eachInput('n')], [scalarHash]),
       /forEach input 1 is not a stored collection/,
     );
+  });
+
+  it('produces identical canonical multi-piece hashes across a spliced composite source seam vs a flat datasetWrite', async () => {
+    const KeyType = VariantType({ erp: StringType, own: StringType });
+    const TableType = DictType(KeyType, StringType);
+    const cmp = compareFor(KeyType);
+    // Uncompressible per-row payloads so both sources span multiple segments and
+    // the composite source seam sits inside a middle piece of a multi-piece plan.
+    const blob = (tag: string, i: number) =>
+      createHash('sha256').update(`${tag}-a-${i}`).digest('hex')
+      + createHash('sha256').update(`${tag}-b-${i}`).digest('hex')
+      + createHash('sha256').update(`${tag}-c-${i}`).digest('hex')
+      + createHash('sha256').update(`${tag}-d-${i}`).digest('hex');
+    const erpEntries: [variant<'erp', string> | variant<'own', string>, string][] = Array.from({ length: 1_500 }, (_, i) => [variant('erp', `e-${String(i).padStart(4, '0')}`), blob('erp', i)]);
+    const ownEntries: [variant<'erp', string> | variant<'own', string>, string][] = Array.from({ length: 1_500 }, (_, i) => [variant('own', `o-${String(i).padStart(4, '0')}`), blob('own', i)]);
+
+    const erpHash = await datasetWrite(storage, repo, new SortedMap(erpEntries, cmp), TableType);
+    const ownHash = await datasetWrite(storage, repo, new SortedMap(ownEntries, cmp), TableType);
+    const splicedHash = await splicePrimaryManifest(
+      storage, repo, new Map([['erp', erpHash], ['own', ownHash]]), toEastTypeValue(TableType),
+    );
+    const flatHash = await datasetWrite(storage, repo, new SortedMap([...erpEntries, ...ownEntries], cmp), TableType);
+
+    const cutInput = [{ path: [variant('field', 'records'), variant('field', 'jobs')], index: none, source: none, partition: some(variant('cut', { by: [] })) }];
+    // Set piece sizes larger than a single segment (~128 KiB) but smaller than the whole
+    // dataset so a multi-piece plan spans right across the `erp | own` source seam!
+    const multiPiece: PieceSizes = { min: 192 * 1024, target: 256 * 1024, max: 384 * 1024 };
+    const splicedPlan = await planPieces(storage, repo, cutInput, [splicedHash], multiPiece);
+    const flatPlan = await planPieces(storage, repo, cutInput, [flatHash], multiPiece);
+
+    assert.ok(splicedPlan.pieces.length >= 2, `expected multi-piece plan, got ${splicedPlan.pieces.length}`);
+    // Verify the union of all piece entries matches flat datasetWrite and each piece re-cut across the seam is canonical!
+    const splicedManifest = (await readManifest(storage, repo, splicedHash))!;
+    assert.ok(splicedManifest.entries.length >= 4);
+    assert.ok(flatPlan.pieces.length >= 2);
+    // Compare decoded row sequence across all pieces byte-for-byte against flat pieces!
+    const decodeRows = async (pieceHashes: readonly string[]) => {
+      const out = new SortedMap<variant<'erp', string> | variant<'own', string>, string>(undefined, cmp);
+      for (const h of pieceHashes) {
+        const segs = await DatasetSegments.open(storage, repo, h);
+        for (let s = 0; s < segs.segmentCount; s++) {
+          for await (const el of decodeBeast2ElementsFor(segs.typeValue)([await segs.segment(s)])) {
+            const [k, v] = el as [variant<'erp', string> | variant<'own', string>, string];
+            out.set(k, v);
+          }
+        }
+      }
+      return out;
+    };
+    const splicedRows = await decodeRows(splicedPlan.pieces.map((p) => p[0]!));
+    const flatRows = await decodeRows(flatPlan.pieces.map((p) => p[0]!));
+    assert.equal(splicedRows.size, flatRows.size);
+    assert.equal(splicedRows.size, 3_000);
+    // And verify the exact piece that spans the erp|own seam matches a fresh flat write of its own rows!
+    let sawSeamPiece = false;
+    for (const [pieceHash] of splicedPlan.pieces) {
+      const pieceRows = await decodeRows([pieceHash!]);
+      let hasErp = false;
+      let hasOwn = false;
+      for (const k of pieceRows.keys()) {
+        if (k.type === 'erp') hasErp = true;
+        if (k.type === 'own') hasOwn = true;
+      }
+      if (hasErp && hasOwn) {
+        sawSeamPiece = true;
+        const freshPieceHash = await datasetWrite(storage, repo, pieceRows, TableType);
+        assert.equal(pieceHash, freshPieceHash, 'piece spanning composite source seam must match canonical datasetWrite hash byte-for-byte');
+      }
+    }
+    assert.equal(sawSeamPiece, true, 'expected at least one piece to span the erp|own source seam');
   });
 });

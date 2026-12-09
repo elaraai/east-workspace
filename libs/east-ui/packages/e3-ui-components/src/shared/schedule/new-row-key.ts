@@ -21,9 +21,11 @@
  * @packageDocumentation
  */
 
-import type { EastTypeValue, option } from "@elaraai/east";
+import { StringType, equalFor, type EastTypeValue, type option } from "@elaraai/east";
 import type { ScheduleChange, ScheduleEditing } from "./editing.js";
 import { kindKeys } from "./kind-keys.js";
+
+const stringEqual = equalFor(StringType);
 
 /** A kind, as a new row of it is keyed: its name, its record's key type, and the app's rule for a new key, where it gives one. */
 export interface NewRowKeyKind {
@@ -33,6 +35,8 @@ export interface NewRowKeyKind {
     readonly keyType: EastTypeValue;
     /** The app's rule for a new row's key (`newKey`). */
     readonly newKey: option<unknown>;
+    /** Single solution source name of a composite record, when it has exactly one. */
+    readonly solutionSource?: option<string> | undefined;
 }
 
 /** How a kind keys the rows it adds (see the module docs). */
@@ -56,9 +60,15 @@ export type NewRowKey =
  * @param builds - Whether it builds a row's key from the row: its `rowKey`
  * @returns The rule
  */
-export function newRowKeyRule(kind: Pick<NewRowKeyKind, "keyType" | "newKey">, builds: boolean): NewRowKeyRule {
+export function newRowKeyRule(kind: Pick<NewRowKeyKind, "keyType" | "newKey" | "solutionSource">, builds: boolean): NewRowKeyRule {
     if (builds) return "built";
     if (kind.newKey.type === "some" || kind.keyType.type === "Integer") return "session";
+    if (kind.solutionSource?.type === "some" && kind.keyType.type === "Variant") {
+        const solution = kind.solutionSource.value;
+        const inner = (kind.keyType.value as readonly { readonly name: string; readonly type: EastTypeValue }[])
+            .find((c) => stringEqual(c.name, solution))?.type;
+        if (inner?.type === "String" || inner?.type === "Integer") return "session";
+    }
     const keys = kindKeys(kind.keyType);
     return keys.text ? "text" : keys.typed ? "placeholder" : "none";
 }

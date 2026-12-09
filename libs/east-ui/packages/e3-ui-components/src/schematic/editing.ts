@@ -76,7 +76,7 @@
  * @packageDocumentation
  */
 
-import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { StringType, equalFor, some, variant, type EastTypeValue, type ValueTypeOf, type option } from "@elaraai/east";
 import type { EditingReadinessType, RecordSliceBindType } from "@elaraai/east-ui/internal";
 import type { EditHistory, LandedEntry, Origin } from "@elaraai/east-ui-components";
@@ -362,6 +362,7 @@ export function useSchematicEditing(value: SchematicValue, storageKey: string, r
                 // keeps what each Save landed, drawn until the window is read again.
                 out.push({
                     key: kind.key, name: kind.name, editing: kind.editing.value, entries: kind.entries, newKey: kind.newKey, ready, fields: kind.fields,
+                    locked: kind.locked, externalSources: kind.externalSources, solutionSource: kind.solutionSource,
                     drawsLanded: areas.has(kind.key),
                 });
             }
@@ -370,6 +371,7 @@ export function useSchematicEditing(value: SchematicValue, storageKey: string, r
                 out.push({
                     key: detailsKey(kind.key), name: `${kind.name} details`, editing: details.editing.value, entries: details.entries,
                     ready: waiting(details.ready, () => READY), fields: details.fields,
+                    locked: details.locked, externalSources: details.externalSources, solutionSource: details.solutionSource,
                 });
             }
         }
@@ -387,10 +389,11 @@ export function useSchematicEditing(value: SchematicValue, storageKey: string, r
         return out;
     }, [kinds]);
     // The windows of the kinds read by area as they stand when a gesture or a Save reads them, and the Backlog's pages.
+    // Updated synchronously during render so first-render lock/read lookups never lag behind a landing window.
     const windowsNow = useRef(windows);
-    useLayoutEffect(() => { windowsNow.current = windows; }, [windows]);
+    windowsNow.current = windows;
     const pagedNow = useRef(paged);
-    useLayoutEffect(() => { pagedNow.current = paged; }, [paged]);
+    pagedNow.current = paged;
     // The rows each kind read through its source last held, whatever revision they were read at.
     const lastRows = useRef(new Map<string, ReadonlyMap<string, { readonly row: Uint8Array }>>());
     // A kind read through its source: the rows its source's read holds, kept at the revision they were read at — a

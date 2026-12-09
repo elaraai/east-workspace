@@ -34,7 +34,7 @@ import { usePlanElementSelect } from "./element-select.js";
 import { usePlanElementOverlap } from "./element-overlap.js";
 import { usePlanElementBounded, usePlanElementConflicted, usePlanElementDrafted } from "./element-draft.js";
 import { usePlanElementOp } from "./element-optimise.js";
-import { chipName } from "../a11y.js";
+import { chipName, lockedTipFor } from "../a11y.js";
 import { statusAttributes } from "../../shared/status.js";
 import type { PlanRowId } from "../model.js";
 import { usePlanWords } from "../words.js";
@@ -67,10 +67,11 @@ function CardChip({ chip, left, width, rowKey, rowId, styles, ctx, move }: {
     const scale = usePlanScale();
     const words = usePlanWords();
     const slot = useSlotClass();
+    const isLocked = chip.locked?.type === "some";
     // A locked chip takes no move (#1541, U9).
-    const movable = useMemo<PlanMovable | undefined>(() => (move !== undefined && !chip.locked
+    const movable = useMemo<PlanMovable | undefined>(() => (move !== undefined && !isLocked
         ? { rowKey, key: chip.key, label: chip.label, kind: "chip", span: { start: chip.from, end: chip.to }, items: move.items, resize: move.resize }
-        : undefined), [move, rowKey, chip]);
+        : undefined), [move, rowKey, chip, isLocked]);
     const icon = chip.icon.type === "some" ? chip.icon.value : undefined;
     const ref = variant("chip", { row: rowId, chip: chip.key }) as PlanElementRefValue;
     // An event's chip selects its event (#1197); any other chip, its row.
@@ -95,8 +96,8 @@ function CardChip({ chip, left, width, rowKey, rowId, styles, ctx, move }: {
             data-chip={chip.key}
             // Its label hides sooner beside an icon (#1264).
             data-icon={icon !== undefined ? "" : undefined}
-            data-locked={chip.locked ? "" : undefined}
-            data-plan-note={chip.locked ? words.m.lockedTip() : undefined}
+            data-locked={isLocked ? "" : undefined}
+            data-plan-note={lockedTipFor(chip.locked, words)}
             data-overlap={overlap ? "" : undefined}
             data-draft={drafted ? "" : undefined}
             data-conflict={conflict ? "" : undefined}

@@ -15,7 +15,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { printJq, variant } from "@elaraai/east";
+import { StringType, compareFor, printJq, variant } from "@elaraai/east";
 import { Studio } from "@elaraai/e3-ui";
 import { formatters } from "@elaraai/east-ui-components";
 import { queryWords } from "../../query/model/words.js";
@@ -145,5 +145,16 @@ describe("deckModel", () => {
             ["Northwind", [130, 130, "130.00"]],
             ["Summit", [90, 130, "90.00"]],
         ]);
+    });
+
+    it("orders deck cards A to Z by formatted label when sort is label, before slicing top N", async () => {
+        const natural = await modelOf(v.of("orders", v.deck({ item: v.group("ordered_at", { bucket: "month", sort: "natural" }), values: [v.sum("revenue")] })));
+        const byLabel = await modelOf(v.of("orders", v.deck({ item: v.group("ordered_at", { bucket: "month", sort: "label" }), values: [v.sum("revenue")] })));
+        const sortedTitles = [...cardsOf(natural).map((c) => c.title)].sort(compareFor(StringType));
+        expect(cardsOf(byLabel).map((c) => c.title)).toEqual(sortedTitles);
+        expect(cardsOf(byLabel).map((c) => c.title)).not.toEqual(cardsOf(natural).map((c) => c.title));
+
+        const topTwo = await modelOf(v.of("orders", v.deck({ item: v.group("ordered_at", { bucket: "month", sort: "label", top: 2n }), values: [v.sum("revenue")] })));
+        expect(cardsOf(topTwo).map((c) => c.title)).toEqual(sortedTitles.slice(0, 2));
     });
 });

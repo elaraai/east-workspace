@@ -171,6 +171,8 @@ export interface PlanNestedLead {
     readonly since: (from: number) => PlanNestedMoved | undefined;
     /** Whether a read is in flight: what stands was read before it. */
     readonly reading: boolean;
+    /** Row keys covered by this read (used by `Plan.series.tree` to avoid a blank frame before newly expanded rows fetch their nested tiles). */
+    readonly covered: ReadonlySet<string>;
 }
 
 // ============================================================================
@@ -423,6 +425,16 @@ export interface PlanNestedArgs {
     readonly resolution: PlanResolution | undefined;
     /** Each drafted row's Save, previewed (#1437): what it changes in the index, put into what is held. */
     readonly previews?: ReadonlyMap<string, PreviewedRow> | undefined;
+    /**
+     * Optional record primary-key resolver (`Plan.series.tree`): when it returns a record key for `row`,
+     * the nested series lookup queries that top-level record entry directly (`keys = []`) instead of `row.id.value.path`.
+     */
+    readonly recordKeyOf?: ((row: PlanRowValue) => string | undefined) | undefined;
+    /**
+     * Optional predicate (`Plan.series.tree`) returning `true` for currently expanded group rows whose
+     * collapsed-only `summary` heat strip is hidden so `wantedCells` skips wasted summary fetches for open groups.
+     */
+    readonly isExpandedGroup?: ((rowKey: string) => boolean) | undefined;
 }
 
 /** The levels a subtotal is kept at: a tile's, from the index's tile up. */
@@ -513,22 +525,28 @@ function wantedCells(args: PlanNestedArgs, lit: Literals, capped: ReadonlySet<st
     // What one row wants: its own items, and what it derives from the rows beneath it.
     const want = (row: PlanRowValue): void => {
         if (row.id.type !== "entry") return;
-        const [id, ...keys] = row.id.value.path;
+        const treeRecordKey = args.recordKeyOf?.(row);
+        const id = treeRecordKey ?? row.id.value.path[0];
+        const keys = treeRecordKey !== undefined ? [] : row.id.value.path.slice(1);
         const leaves = id === undefined ? undefined : lit.row(id);
         if (leaves === undefined) return;
         const series = row.id.value.series;
+        // Expanded group rows hide their collapsed-only summary heat strip, so skip fetching their own strip tiles.
+        const skipOwnStrip = row.kind.type === "group" && args.isExpandedGroup?.(row.key) === true;
         // Its own items, a level at a time — past the cap its totals.
-        seam.uses.forEach((use, u) => {
-            if (!stringEqual(use.series, series)) return;
-            if (capped.has(places[u]!)) {
-                if (totalsRun !== undefined) add("totals", u, row, leaves, keys, variant("totals", null), summary!, totalsRun.from, totalsRun.to);
-                return;
-            }
-            for (const at of use.levels) {
-                const run = runs.get(at.type as RecordTile);
-                if (run !== undefined) add("items", u, row, leaves, keys, variant("items", null), run.level, run.from, run.to);
-            }
-        });
+        if (!skipOwnStrip) {
+            seam.uses.forEach((use, u) => {
+                if (!stringEqual(use.series, series)) return;
+                if (capped.has(places[u]!)) {
+                    if (totalsRun !== undefined) add("totals", u, row, leaves, keys, variant("totals", null), summary!, totalsRun.from, totalsRun.to);
+                    return;
+                }
+                for (const at of use.levels) {
+                    const run = runs.get(at.type as RecordTile);
+                    if (run !== undefined) add("items", u, row, leaves, keys, variant("items", null), run.level, run.from, run.to);
+                }
+            });
+        }
         // As a parent whose row derives its numbers from its children's: its subtotals, or its subtree's items — past the
         // cap its subtree's totals.
         const children = index.children.get(row.key) ?? [];
@@ -595,6 +613,7 @@ interface Read {
     readonly parents: PlanParentSubtotals;
     readonly notices: readonly PlanNestedNotice[];
     readonly resolution: PlanResolution | undefined;
+    readonly covered: ReadonlySet<string>;
     /** What the cells were made from, by path: what tells which rows two reads draw differently (#1438). */
     readonly basis: ReadBasis;
 }
@@ -658,12 +677,20 @@ function sameParents(a: PlanParentSubtotals, b: PlanParentSubtotals): boolean {
 /** Whether two places are one: the same names, in order. */
 const samePlace = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((name, i) => stringEqual(name, b[i]!));
 
+/** Whether two row-key sets hold the exact same keys. */
+function sameKeySet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+    if (a.size !== b.size) return false;
+    for (const k of a) if (!b.has(k)) return false;
+    return true;
+}
+
 /**
  * Whether two reads draw the same — their notices at the same resolution too, which the canvas acts on only at theirs
  * (#1799). Two with none are the same at any: a new read for a new resolution alone would read every window again.
  */
 function sameRead(a: Read, b: Read): boolean {
     return blobEqual(a.cells, b.cells) && shadingEqual(a.shading, b.shading) && sameParents(a.parents, b.parents)
+        && sameKeySet(a.covered, b.covered)
         && a.notices.length === b.notices.length && (a.notices.length === 0 || a.resolution === b.resolution) && a.notices.every((n, i) => {
             const m = b.notices[i]!;
             return n.items === m.items && n.shades.length === m.shades.length && n.shades.every((tile, t) => tile === m.shades[t])
@@ -755,6 +782,46 @@ interface Totals {
 }
 
 /**
+ * Ranks a nested series use's shade kind so multi-use series (e.g. split-float
+ * `Plan.band({ lo, hi })` paired with a `mean` line on one chart) pick the
+ * representative central summary (`mean`/`sum`) over boundary uses (`min`/`max`)
+ * rather than mixing their totals.
+ *
+ * @param shade - The use's declared shade kind
+ * @returns Higher rank for preferred representative shade uses
+ */
+export function shadeUsePriority(shade: Use["shade"]): number {
+    if (shade.type === "fold") {
+        const fold = shade.value.type;
+        if (fold === "mean" || fold === "sum") return 3;
+        return 2;
+    }
+    return 1;
+}
+
+/**
+ * Selects the single representative use index from a multi-use series's per-use
+ * totals map (preferring `mean`/`sum` over `min`/`max` and `count`/`booked`) so
+ * distinct places such as `dailyMin`, `dailyMax`, and `dailyMean` are never
+ * merged into one bucket.
+ *
+ * @param uses - The nested seam's declared uses
+ * @param useIndexes - Use indexes that produced totals for a series
+ * @returns Winning use index, or `undefined` when empty
+ */
+export function selectPrimaryShadeUse(uses: readonly Pick<Use, "shade">[], useIndexes: Iterable<number>): number | undefined {
+    let bestUseIndex: number | undefined;
+    let bestRank = -1;
+    for (const u of useIndexes) {
+        const use = uses[u];
+        if (use === undefined) continue;
+        const rank = shadeUsePriority(use.shade);
+        if (rank > bestRank) { bestRank = rank; bestUseIndex = u; }
+    }
+    return bestUseIndex;
+}
+
+/**
  * One row's shading over the buckets: the totals of the summary tiles inside
  * each bucket — a tile that divides the bucket lies wholly inside it — as the
  * share booked, how many items touch it, or their values folded. For a count
@@ -773,11 +840,13 @@ export function nestedShadesOf(tiles: ReadonlyMap<number, Totals>, buckets: read
         let max = -Infinity;
         let last: number | undefined;
         let lastAt = -Infinity;
+        let valueCount = 0;
         for (const [at, t] of tiles) {
             if (at < start || at >= end) continue;
             count += t.count;
             ms += t.ms;
             if (t.values !== undefined) {
+                valueCount += t.count;
                 sum += t.values.sum;
                 min = Math.min(min, t.values.min);
                 max = Math.max(max, t.values.max);
@@ -797,7 +866,11 @@ export function nestedShadesOf(tiles: ReadonlyMap<number, Totals>, buckets: read
             continue;
         }
         const fold = shade.value.type;
-        const value = fold === "count" ? count : fold === "sum" ? sum : fold === "mean" ? sum / count : fold === "min" ? min : fold === "max" ? max : last;
+        if (fold !== "count" && valueCount === 0) {
+            out.push({ at: new Date(start), value: none });
+            continue;
+        }
+        const value = fold === "count" ? count : fold === "sum" ? sum : fold === "mean" ? sum / valueCount : fold === "min" ? min : fold === "max" ? max : last;
         out.push({ at: new Date(start), value: value === undefined || !Number.isFinite(value) ? none : some(value) });
     }
     return out;
@@ -1150,15 +1223,15 @@ class NestedCellsReader {
         }
         const parents: PlanParentSubtotals = new Map([...byRow].map(([key, uses]) => [key, [...uses].sort(([a], [b]) => a - b).map(([, series]) => series)] as const));
         // The rows past the cap: their totals at the period read, or the hatch where the index keeps them at none that divides the bucket.
-        const shades = new Map<string, Map<string, Map<number, Totals>>>();
-        const series = new Map<string, Use>();
+        // Keep totals separate per `(series, use)` so multi-use series (e.g. split band `{ lo, hi }` + `mean` line) never sum distinct places into one bucket.
+        const shadesByUse = new Map<string, Map<number, Map<string, Map<number, Totals>>>>();
         for (const cell of cells) {
             if (cell.kind !== "totals" || cell.row.id.type !== "entry") continue;
-            const use = args.seam.uses[cell.use]!;
             const key = cell.row.id.value.series;
-            series.set(key, use);
-            let rows = shades.get(key);
-            if (rows === undefined) { rows = new Map(); shades.set(key, rows); }
+            let byUse = shadesByUse.get(key);
+            if (byUse === undefined) { byUse = new Map(); shadesByUse.set(key, byUse); }
+            let rows = byUse.get(cell.use);
+            if (rows === undefined) { rows = new Map(); byUse.set(cell.use, rows); }
             const path = pathOf(cell.row as PlanRowValue & { readonly id: { readonly type: "entry" } });
             let tiles = rows.get(path);
             if (tiles === undefined) { tiles = new Map(); rows.set(path, tiles); }
@@ -1176,8 +1249,11 @@ class NestedCellsReader {
         }
         const buckets = args.buckets ?? [];
         const shading = new SortedMap<string, SortedMap<string, Shade[]>>([], compareString);
-        for (const [key, rows] of shades) {
-            const use = series.get(key)!;
+        for (const [key, byUse] of shadesByUse) {
+            const bestUseIndex = selectPrimaryShadeUse(args.seam.uses, byUse.keys());
+            if (bestUseIndex === undefined) continue;
+            const use = args.seam.uses[bestUseIndex]!;
+            const rows = byUse.get(bestUseIndex)!;
             shading.set(key, new SortedMap([...rows].map(([path, tiles]) => [path, nestedShadesOf(tiles, buckets, use.shade)] as const), compareString));
         }
         // A place past the cap no totals shade at this resolution: its rows hatched, and the notice — the rows laid out, and the pinned.
@@ -1205,8 +1281,10 @@ class NestedCellsReader {
             }
         }
         this.shadedRows = shadedRows;
+        const covered = new Set<string>();
+        for (const cell of cells) covered.add(cell.row.key);
         return {
-            cells: bytes, shading: shading as unknown as PlanNestedShadingValue, parents, notices, resolution: args.resolution,
+            cells: bytes, shading: shading as unknown as PlanNestedShadingValue, parents, notices, resolution: args.resolution, covered,
             basis: { previews: args.previews, items: own, subtree, paths },
         };
     }
@@ -1244,13 +1322,13 @@ export interface PlanNestedFailure {
  */
 export function usePlanNestedCells(args: PlanNestedArgs): PlanNestedCells {
     const [reader] = useState(() => new NestedCellsReader());
-    const { seam, visible, index, view, range, buckets, resolution, previews } = args;
+    const { seam, visible, index, view, range, buckets, resolution, previews, recordKeyOf, isExpandedGroup } = args;
     const from = range?.from.getTime();
     const to = range?.to.getTime();
     const read = useCallback(() => reader.read({
-        seam, visible, index, view, buckets, resolution, previews,
+        seam, visible, index, view, buckets, resolution, previews, recordKeyOf, isExpandedGroup,
         range: from === undefined || to === undefined ? undefined : { from: new Date(from), to: new Date(to) },
-    }), [reader, seam, visible, index, view, buckets, resolution, previews, from, to]);
+    }), [reader, seam, visible, index, view, buckets, resolution, previews, recordKeyOf, isExpandedGroup, from, to]);
     const { result } = useTrackedEvaluation(read);
     const last = useRef<{ read: Read; lead: PlanNestedLead } | undefined>(undefined);
     const waited = useRef(NOTHING_WAITING);
@@ -1260,7 +1338,7 @@ export function usePlanNestedCells(args: PlanNestedArgs): PlanNestedCells {
     // earlier one from these, whichever of them the canvas was handed.
     const [steps] = useState(() => new NestedMovedSteps());
     const source = seam.source;
-    const refills = seam.refill.type === "some";
+    const refills = seam.refill.type === "some" || recordKeyOf !== undefined;
     return useMemo((): PlanNestedCells => {
         if (!result.ok) console.error("[Plan] the rows' nested series could not be read:", result.error);
         const pending = result.ok && isWaiting(result.value) ? result.value.waiting : NOTHING_WAITING;
@@ -1335,6 +1413,10 @@ export interface PlanNestedReaderProps {
     onFailure: (failure: PlanNestedFailure | undefined) => void;
     /** Where the span of the collections the series read, and the read of what those shown hold in each period, go (#1438): called only when they move. */
     onSpan: (span: PlanNestedSpanRead | typeof SPAN_READING | undefined) => void;
+    /** Optional record primary-key resolver (`Plan.series.tree`) for flat-node `nestedSeries` lookups. */
+    recordKeyOf?: ((row: PlanRowValue) => string | undefined) | undefined;
+    /** Optional predicate (`Plan.series.tree`) returning `true` for expanded group rows whose summary strip is hidden. */
+    isExpandedGroup?: ((rowKey: string) => boolean) | undefined;
 }
 
 /**
@@ -1345,7 +1427,7 @@ export interface PlanNestedReaderProps {
  * @param props - What it reads over, and where it goes
  * @returns Nothing: it reads
  */
-export function PlanNestedReader({ seam, visible, index, scale, views, session, onLead, onWaiting, onFailure, onSpan }: PlanNestedReaderProps): null {
+export function PlanNestedReader({ seam, visible, index, scale, views, session, onLead, onWaiting, onFailure, onSpan, recordKeyOf, isExpandedGroup }: PlanNestedReaderProps): null {
     const view = useSyncExternalStore(views.subscribe, views.get);
     const rawRange = useMemo(() => eventReadRange(scale), [scale]);
     const range = useMemo(
@@ -1355,7 +1437,7 @@ export function PlanNestedReader({ seam, visible, index, scale, views, session, 
     const buckets = useMemo(() => (scale === undefined || rawRange === undefined ? undefined : bucketsOver(scale, rawRange.from, rawRange.to)), [scale, rawRange]);
     const handle = indexedBindingOf(seam.source)?.handle;
     const previews = useRecordDrafts(session === undefined ? undefined : handle, session);
-    const { lead, waiting, failure } = usePlanNestedCells({ seam, visible, index, view, range, buckets, resolution: scale?.resolution, previews });
+    const { lead, waiting, failure } = usePlanNestedCells({ seam, visible, index, view, range, buckets, resolution: scale?.resolution, previews, recordKeyOf, isExpandedGroup });
     const reported = useRef<PlanNestedCells>({ lead: undefined, waiting: NOTHING_WAITING, failure: undefined });
     useLayoutEffect(() => {
         const was = reported.current;
@@ -1984,14 +2066,20 @@ function rowsByEntry(blocks: readonly PlanWireBlock[]): ReadonlyMap<string, Entr
  * @param now - The new folds
  * @returns The rows cut; `undefined` where the walk makes the entry
  */
-function cutEntry(rows: EntryRows, levels: PlanNestedLevels, was: PlanNestedFoldsValue, now: PlanNestedFoldsValue): EntryCut | undefined {
+function cutEntry(
+    rows: EntryRows,
+    levels: PlanNestedLevels,
+    was: PlanNestedFoldsValue,
+    now: PlanNestedFoldsValue,
+    fixedHeaders?: readonly PlanWireRow[],
+): EntryCut | undefined {
     const out: (readonly PlanWireRow[])[] = [];
     for (const block of rows) {
         if (block.length === 0) {
             out.push(block);
             continue;
         }
-        const cut = planNestedCut(block, levels, was, now);
+        const cut = planNestedCut(block, levels, was, now, fixedHeaders);
         if (cut.type === "make") return undefined;
         out.push(cut.rows);
     }
@@ -2031,7 +2119,9 @@ function entryCutOf(blocks: readonly PlanWireBlock[], entry: string, was: PlanFo
     const held = byEntry.get(entry);
     if (held !== undefined && sameFolding(held.was, was) && sameFolding(held.now, now)) return held.cut;
     const rows = rowsByEntry(blocks).get(entry);
-    const cut = rows === undefined ? undefined : cutEntry(rows, levels(), foldsValueOf(was), foldsValueOf(now));
+    const fixedHeaders = rows === undefined ? undefined : blocks.filter((b) => b.fixed).flatMap((b) => b.rows);
+    const cut = rows === undefined ? undefined
+        : cutEntry(rows, levels(), foldsValueOf(was), foldsValueOf(now), fixedHeaders !== undefined && fixedHeaders.length > 0 ? fixedHeaders : undefined);
     byEntry.set(entry, { was, now, cut });
     return cut;
 }
@@ -2096,9 +2186,40 @@ function foldedEntries(blocks: readonly PlanWireBlock[], entries: ReadonlySet<st
         for (const key of new Set([...was.overrides.keys(), ...now.overrides.keys()])) {
             if (was.overrides.get(key) === now.overrides.get(key)) continue;
             const id = rowIdOfKey(key);
-            const entry = id?.type === "entry" ? id.value.path[0] : undefined;
-            if (id === undefined || entry === undefined || out.has(entry) || !entries.has(entry)) continue;
-            if (blocks.some((block) => block.rows.some((row) => rowIdEqual(row.id, id)))) out.add(entry);
+            if (id === undefined) continue;
+            if (id.value.path.length > 0) {
+                const entry = id.value.path[0]!;
+                if (out.has(entry) || !entries.has(entry)) continue;
+                if (blocks.some((block) => block.rows.some((row) => rowIdEqual(row.id, id)))) out.add(entry);
+            } else if (id.type === "section") {
+                const fixedRows = blocks.filter((b) => b.fixed).flatMap((b) => b.rows);
+                if (!fixedRows.some((row) => rowIdEqual(row.id, id))) continue;
+                const affected: PlanWireRow["id"][] = [id];
+                let grew = true;
+                while (grew) {
+                    grew = false;
+                    for (const row of fixedRows) {
+                        if (row.parent.type !== "some") continue;
+                        const parentId = row.parent.value;
+                        if (affected.some((a) => rowIdEqual(a, parentId))
+                            && !affected.some((a) => rowIdEqual(a, row.id))) {
+                            affected.push(row.id);
+                            grew = true;
+                        }
+                    }
+                }
+                for (const block of blocks) {
+                    if (block.fixed) continue;
+                    for (const row of block.rows) {
+                        if (row.parent.type !== "some") continue;
+                        const parentId = row.parent.value;
+                        if (affected.some((a) => rowIdEqual(a, parentId))) {
+                            const entry = entryOfRow(row);
+                            if (entry !== undefined && entries.has(entry)) out.add(entry);
+                        }
+                    }
+                }
+            }
         }
     }
     for (const [from, to] of [[was.through, now.through], [now.through, was.through]] as const) {
@@ -2125,8 +2246,10 @@ function staleEntries(blocks: readonly PlanWireBlock[], entries: ReadonlySet<str
 
 /** The entries a window holds, by their keys — the first key of each row's path — in its order, worked out once a window. */
 function entriesHeld(kept: NestedKept): ReadonlySet<string> {
-    return kept.entries ??= new Set(kept.blocks.flatMap((block) => block.rows.flatMap((row) => (row.id.type === "entry" && row.id.value.path.length > 0
-        ? [row.id.value.path[0]!] : []))));
+    return kept.entries ??= new Set(kept.blocks.flatMap((block) => (block.fixed ? [] : block.rows.flatMap((row) => {
+        const entry = entryOfRow(row);
+        return entry !== undefined ? [entry] : [];
+    }))));
 }
 
 /**
@@ -2157,7 +2280,7 @@ function rowsAnEntry(ahead: ReadonlyMap<string, NestedAhead>): number | undefine
     let rows = 0;
     let entries = 0;
     for (const piece of new Set(ahead.values())) {
-        rows += rowsIn(piece.blocks);
+        rows += piece.blocks.reduce((n, block) => n + (block.fixed ? 0 : block.rows.length), 0);
         entries += piece.entries.size;
     }
     return entries === 0 ? undefined : rows / entries;

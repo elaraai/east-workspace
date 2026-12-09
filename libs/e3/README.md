@@ -52,7 +52,7 @@ my-repo/                      # e3 repository directory
 ├── objects/                  # Content-addressable storage
 │   └── ab/cd1234...beast2    # IR, values, segments, manifests, commits
 ├── packages/                 # Package refs
-├── workspaces/               # Each workspace's state, dataset refs and latest run's state
+├── workspaces/               # Each workspace's state, dataset refs, manual load jobs (`loads/`), and latest run's state
 ├── dataflows/                # Each workspace's runs
 ├── executions/               # Execution records and logs: the execution cache
 ├── adoptions/                # The manifest each adopted delivery became

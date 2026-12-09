@@ -184,17 +184,17 @@ export function indexInputTests(setup: TestSetup<TestContext>): void {
       const base = ctx.config.baseUrl;
 
       const alone = await workspaceFunctionDescribe(base, ctx.repoName, ws, 'jobs_on_press', opts);
-      assert.ok(equalFor(DeclaredType)(alone.inputs, [{ path: JOBS_PATH, index: some('by_press') }]),
+      assert.ok(equalFor(DeclaredType)(alone.inputs, [{ path: JOBS_PATH, index: some('by_press'), source: none }]),
         `jobs_on_press reads ${printFor(DeclaredType)(alone.inputs)}`);
       assert.deepEqual(alone.drafts, ['jobs'], 'and may be passed drafts of the record its index is over');
       const beside = await workspaceFunctionDescribe(base, ctx.repoName, ws, 'hours_on_press', opts);
-      assert.ok(equalFor(DeclaredType)(beside.inputs, [{ path: JOBS_PATH, index: some('by_press') }, { path: JOBS_PATH, index: none }]),
+      assert.ok(equalFor(DeclaredType)(beside.inputs, [{ path: JOBS_PATH, index: some('by_press'), source: none }, { path: JOBS_PATH, index: none, source: none }]),
         `hours_on_press reads ${printFor(DeclaredType)(beside.inputs)}`);
 
       const task = await taskGet(base, ctx.repoName, ws, 'watched_jobs', opts);
       assert.ok(equalFor(TaskInputsType)(task.inputs, [
-        { path: JOBS_PATH, index: some('by_press'), partition: none },
-        { path: WATCHED_PATH, index: none, partition: none },
+        { path: JOBS_PATH, index: some('by_press'), source: none, partition: none },
+        { path: WATCHED_PATH, index: none, source: none, partition: none },
       ]), `watched_jobs reads ${printFor(TaskInputsType)(task.inputs)}`);
     });
 

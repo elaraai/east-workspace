@@ -11,7 +11,7 @@
 
 import { variant } from '@elaraai/east';
 import {
-  LocalTaskRunner, syncDescribe,
+  LocalTaskRunner, syncDescribe, withSharedWorkspaceLock,
   type Budget, type DetachedCallExecutor, type LocalTaskRunnerOptions, type ReplicaRun, type StorageBackend, type TaskBodyExecutor, type TaskRunner,
 } from '@elaraai/e3-core';
 import type { SyncDescription } from '@elaraai/e3-types';
@@ -49,6 +49,9 @@ export interface OpenRackRunOptions {
   readonly open: (description: SyncDescription, verdicts: ReadonlyMap<string, RackVerdict>) => Promise<PlacedRun>;
   /** Told where each granted task ran: on the run's rack, or here */
   readonly onPlacement?: (event: RackPlacementEvent) => void;
+  /** Called when an `unknown` answer hands a previously-placed non-split task
+   *  off to `inner`, so shared placement tallies avoid double-counting. */
+  readonly onHandOffToInner?: (taskName: string) => void;
   /** The body for everything the rack's run is not granted */
   readonly inner?: TaskBodyExecutor;
   /** The executor of a detached call, which no rack's run is granted */
@@ -106,17 +109,25 @@ export async function openRackRun(options: OpenRackRunOptions): Promise<RackRunH
   });
   let run: PlacedRun | undefined;
   try {
-    const selection = await rackRunSelection(storage, repoPath, workspace, {
-      evaluator: new EligibilityEvaluator(policy),
-      hostBound: hostBound(settings ?? {}, undefined),
-      ...(options.tiers !== undefined && { tiers: options.tiers }),
-      ...(options.force !== undefined && { force: options.force }),
-      ...(options.filter !== undefined && { filter: options.filter }),
+    // Hold the shared workspace lock across `rackRunSelection + syncDescribe`
+    // so concurrent edits cannot tear the predicted edge values against the
+    // described workspace snapshot and silently drop rack grants.
+    const described = await withSharedWorkspaceLock(storage, repoPath, workspace, undefined, async (lock, tasksLock) => {
+      const selection = await rackRunSelection(storage, repoPath, workspace, {
+        evaluator: new EligibilityEvaluator(policy),
+        hostBound: hostBound(settings ?? {}, undefined),
+        ...(options.tiers !== undefined && { tiers: options.tiers }),
+        ...(options.force !== undefined && { force: options.force }),
+        ...(options.filter !== undefined && { filter: options.filter }),
+      });
+      if (selection.tasks.length === 0) return null;
+      const description = await syncDescribe(storage, repoPath, workspace, variant('partial', {
+        tasks: [...selection.tasks], binds: { paths: [], functions: [], records: [], pages: [] }, records: [],
+      }), { values: selection.values, lock, tasksLock });
+      return { selection, description };
     });
-    if (selection.tasks.length === 0) return here('the rack policy selects no task the cache does not answer');
-    const description = await syncDescribe(storage, repoPath, workspace, variant('partial', {
-      tasks: [...selection.tasks], binds: { paths: [], functions: [], records: [], pages: [] }, records: [],
-    }), { values: selection.values });
+    if (described === null) return here('the rack policy selects no task the cache does not answer');
+    const { selection, description } = described;
     run = await options.open(description, selection.verdicts);
     // The rack's run forces what the run forces of what it was granted
     const named = Array.isArray(options.force) ? options.force : null;
@@ -130,6 +141,7 @@ export async function openRackRun(options: OpenRackRunOptions): Promise<RackRunH
       retryTaskFailuresLocally: policy.retryTaskFailuresLocally,
       ...(options.inner !== undefined && { inner: options.inner }),
       ...(options.onPlacement !== undefined && { onPlacement: options.onPlacement, placedOn: () => granted.placedOn?.() }),
+      ...(options.onHandOffToInner !== undefined && { onHandOffToInner: options.onHandOffToInner }),
     });
     return {
       runner: new LocalTaskRunner(repoPath, budget, { ...settings, body, ...(options.detached !== undefined && { detached: options.detached }) }),

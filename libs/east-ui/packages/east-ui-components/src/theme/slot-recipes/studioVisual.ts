@@ -51,6 +51,22 @@ const HEAD_ROOMS = [HEAD_ROOM, HEAD_ROOM_TOUCH] as const;
 const KPI_AT_20 = "@container (max-width: 143.98px)";
 const KPI_AT_16 = "@container (max-width: 110.98px)";
 
+/**
+ * Default inner height bound for auto-height scrollable visuals (decks, tables,
+ * lists) when their placement has no explicit height: `400px` minus the `2px`
+ * top/bottom border of the framed snap-grid cell (`[data-frame]`), so the
+ * outer tile lands on an exact `400 px` matching the `400 px` Layout preset
+ * (`10 × HEIGHT_STEP`) with no 2 px step when toggling `Auto` ↔ `400 px`.
+ */
+const AUTO_SCROLL_HEIGHT = "calc(400px - 2px)";
+
+/**
+ * Only bound a scrollable visual tile once it actually renders a scrolling data
+ * body — non-data states (`WellsEmpty`, `NoRows`, `VisualLoading`, prompts and
+ * errors) stay snug instead of expanding to `AUTO_SCROLL_HEIGHT`.
+ */
+const SCROLL_BODY = "&[data-scrollable]:has([data-deck-cards], [data-table-scroll], [data-virtual-rows], [data-studio-list])";
+
 export const studioVisualSlotRecipe = defineSlotRecipe({
     className: "elara-studio-visual",
     slots: [
@@ -62,8 +78,66 @@ export const studioVisualSlotRecipe = defineSlotRecipe({
         "bell", "alerts", "alertStatus", "alertNow", "alertNowHead", "alertNowLabel", "alertTable", "alertFoot",
     ],
     base: {
-        /* A visual's tile: its eyebrow strip over its body, filling the frame, edge to edge. */
-        tile: { display: "flex", flexDirection: "column", minWidth: "0", minHeight: "0", height: "100%" },
+        /* A visual's tile: its eyebrow strip over its body, filling the frame, edge to edge.
+           An auto-height scrollable visual (deck, table, list) drawing data caps itself at `AUTO_SCROLL_HEIGHT`
+           so long collections scroll inside the tile instead of expanding to full content height;
+           when `align="stretch"` on a multi-column row or filling last row, it acts as a bounded least-height
+           flex item so it stretches to match a taller sibling or leftover frame height without leaving dead space
+           (note: standard CSS cannot simultaneously clamp intrinsic content below 400 px and stretch past it, so
+           non-last stacked phone tiles and dropped-reach cells use `maxHeight` so short tiles stay snug). */
+        tile: {
+            display: "flex", flexDirection: "column", minWidth: "0", minHeight: "0", height: "100%",
+            [SCROLL_BODY]: {
+                /* Page (Studio.Page / Preview) — top & center stay snug up to 400 px and scroll past it. */
+                "[data-snap-grid-cell][data-auto-height]:not([data-snap-grid-reach]):not([data-align='stretch']) > &": {
+                    maxHeight: AUTO_SCROLL_HEIGHT,
+                },
+                /* Page — stretch caps standalone rows at 400 px while stretching to taller siblings / fillLastRow. */
+                "[data-snap-grid-cell][data-auto-height]:not([data-snap-grid-reach])[data-align='stretch'] > &": {
+                    flex: "1 1 0", minHeight: AUTO_SCROLL_HEIGHT,
+                },
+                /* Page under 480 px (single-column phone stack) — non-last stretched tiles have no sibling or fillLastRow,
+                   so cap with `maxHeight` so short tiles stay snug while long ones still scroll. */
+                "[data-snap-grid-row]:not([data-snap-grid-last]) > [data-snap-grid-cell][data-auto-height][data-align='stretch'] > &": {
+                    "@container (max-width: 479.98px)": { flex: "1 1 auto", minHeight: "0", maxHeight: AUTO_SCROLL_HEIGHT },
+                },
+                "[data-snap-grid-row][data-snap-grid-last] > [data-snap-grid-cell][data-auto-height][data-align='stretch']:not(:last-of-type) > &": {
+                    "@container (max-width: 479.98px)": { flex: "1 1 auto", minHeight: "0", maxHeight: AUTO_SCROLL_HEIGHT },
+                },
+                "[data-snap-grid-run]:not([data-snap-grid-last]) > [data-snap-grid-cell][data-auto-height][data-align='stretch'] > &": {
+                    "@container (max-width: 479.98px)": { flex: "1 1 auto", minHeight: "0", maxHeight: AUTO_SCROLL_HEIGHT },
+                },
+                "[data-snap-grid-run] > [data-snap-grid-cell][data-auto-height][data-align='stretch']:not(:last-of-type) > &": {
+                    "@container (max-width: 479.98px)": { flex: "1 1 auto", minHeight: "0", maxHeight: AUTO_SCROLL_HEIGHT },
+                },
+                /* Page under 960 px — reaching cells drop their row span and flow normally; cap with `maxHeight` so
+                   short reaching lists (e.g. Support desk tickets) stay snug while long ones scroll. */
+                "[data-snap-grid-cell][data-auto-height][data-snap-grid-reach] > &": {
+                    "@container (max-width: 959.98px)": { maxHeight: AUTO_SCROLL_HEIGHT },
+                },
+                /* Desktop / Tablet builder canvas (SnapGridTileBox). */
+                "[data-snap-grid-canvas] [data-snap-grid-tile]:not([data-align='stretch']) > [data-auto-height] > &": {
+                    maxHeight: AUTO_SCROLL_HEIGHT,
+                },
+                "[data-snap-grid-canvas]:not([data-stacked]) [data-snap-grid-tile][data-align='stretch'] > [data-auto-height] > &": {
+                    flex: "1 1 0", minHeight: AUTO_SCROLL_HEIGHT,
+                },
+                "[data-snap-grid-canvas][data-stacked] [data-snap-grid-tile][data-align='stretch'] > [data-auto-height] > &": {
+                    maxHeight: AUTO_SCROLL_HEIGHT,
+                },
+                "[data-snap-grid-canvas][data-stacked] [data-snap-grid-last] > [data-snap-grid-tile][data-align='stretch']:last-of-type > [data-auto-height] > &": {
+                    flex: "1 1 0", minHeight: AUTO_SCROLL_HEIGHT, maxHeight: "none",
+                },
+                /* Phone builder canvas (SnapGridPhoneCanvas): non-last tiles stay snug up to 400 px; the last stretched
+                   tile keeps flex fill when the page is shorter than the phone viewport. */
+                "[data-snap-grid-tile] > [data-snap-grid-phone-frame][data-auto-height] > &": {
+                    maxHeight: AUTO_SCROLL_HEIGHT,
+                },
+                "[data-snap-grid-last] > [data-snap-grid-tile][data-align='stretch'] > [data-snap-grid-phone-frame][data-auto-height] > &": {
+                    flex: "1 1 0", minHeight: AUTO_SCROLL_HEIGHT, maxHeight: "none",
+                },
+            },
+        },
         /* The eyebrow strip: 36 on `--paper-2` over a `--rule`, padded 0 20. A pixel of padding over its row balances
            the rule under it (#1638), as a builder's toolbar does: its row is centred in an even 34px, so its 24px menu
            stands 6px under the strip's top edge and its words 12px. Centred in the 35px over the rule, as the mock
@@ -128,7 +202,7 @@ export const studioVisualSlotRecipe = defineSlotRecipe({
             "&[data-flush]": { padding: "0", gap: "0" },
         },
         /* A visual's body: its part, then its note. */
-        root: { display: "flex", flexDirection: "column", gap: "{spacing.2}", minWidth: "0", minHeight: "0", height: "100%" },
+        root: { display: "flex", flexDirection: "column", gap: "{spacing.2}", flex: "1", minWidth: "0", minHeight: "0", height: "100%" },
         /* A line over a chart's plot that says what its axes are, where a legend would sit: mono 10.5 / 500 `--ink-4` on
            the legend's 13px line, 12 over the plot with the body's gap; one line, as the legend's is, ended in an ellipsis
            where its tile is too narrow for it, its whole on hover (#1692). */
@@ -142,7 +216,7 @@ export const studioVisualSlotRecipe = defineSlotRecipe({
         note: PAGE_RANGE,
         /* A table, taking the room its foot leaves — the footer band's (`pageFoot`): where its page stands, and its pages;
            a wide one scrolls inside it (TBL-5). */
-        table: { flex: "1", minWidth: "0", minHeight: "0", display: "flex", flexDirection: "column" },
+        table: { flex: "1", minWidth: "0", minHeight: "0", display: "flex", flexDirection: "column", "& > *": { flex: "1 1 auto", minHeight: "0" } },
         /* A KPI (KPI-1, KPI-3): its number's row, its goal's bar, its trend and its annotation, 8 apart, each gone with its well.
            Its width is what its number's size answers (#1692). */
         kpi: { display: "flex", flexDirection: "column", gap: "{spacing.2}", minWidth: "0", containerType: "inline-size" },

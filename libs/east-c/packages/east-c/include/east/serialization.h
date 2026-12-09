@@ -13,6 +13,10 @@ char *east_json_encode(EastValue *value, EastType *type);
 EastValue *east_json_decode(const char *json, EastType *type);
 // JSON decode with detailed error message (caller frees *error_out on failure)
 EastValue *east_json_decode_with_error(const char *json, EastType *type, char **error_out);
+// Shared RFC 3339 date-time parser (UTC epoch ms in 0001..9999; 0 on success).
+// With allow_missing_offset=true, timezone-less timestamps default to UTC (+00:00).
+int east_json_parse_datetime_ex(const char *s, size_t len, bool allow_missing_offset,
+                                int64_t *epoch_ms_out);
 
 /* ------------------------------------------------------------------ */
 /*  Strict streaming JSON reader                                       */
@@ -908,10 +912,33 @@ EastValue *east_beast_decode(const uint8_t *data, size_t len, EastType *type);
 // CSV serialization
 // config may be NULL for defaults, or an EastValue struct with Option fields
 char *east_csv_encode(EastValue *array, EastType *type, EastValue *config);
+// Length-explicit CSV encode with detailed error message (embedded-NUL safe;
+// caller frees returned buffer or *error_out on failure)
+char *east_csv_encode_len_with_error(EastValue *array, EastType *type, EastValue *config,
+                                     size_t *len_out, char **error_out);
 EastValue *east_csv_decode(const char *csv, EastType *type, EastValue *config);
 // CSV decode with detailed error message (caller frees *error_out on failure)
 EastValue *east_csv_decode_with_error(const char *csv, EastType *type, EastValue *config,
                                       char **error_out);
+// Length-explicit CSV decode (embedded-NUL safe; caller frees *error_out on failure)
+EastValue *east_csv_decode_len_with_error(const char *csv, size_t len, EastType *type,
+                                          EastValue *config, char **error_out);
+
+/* ------------------------------------------------------------------ */
+/*  Streaming CSV reader                                               */
+/* ------------------------------------------------------------------ */
+/* Pull reader over a CSV byte buffer (e.g. an mmap'd file), decoding one
+ * typed Struct row per east_csv_reader_next call in O(single row) memory.
+ * The reader BORROWS `data`: the caller keeps the bytes alive and unchanged
+ * until east_csv_reader_free. */
+typedef struct EastCsvReader EastCsvReader;
+
+EastCsvReader *east_csv_reader_open(const char *data, size_t len, EastType *row_type,
+                                    EastValue *config, char **error_out);
+bool east_csv_reader_more(EastCsvReader *r);
+EastValue *east_csv_reader_next(EastCsvReader *r, char **error_out);
+EastType *east_csv_reader_row_type(const EastCsvReader *r);
+void east_csv_reader_free(EastCsvReader *r);
 
 // East text format. A string escapes only `\` and `"`, and a quoted identifier
 // only `\` and `` ` ``; every other character is written as itself, as every

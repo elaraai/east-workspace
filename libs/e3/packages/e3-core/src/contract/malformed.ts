@@ -22,6 +22,9 @@ export const MALFORMED_NAMES: Readonly<Record<NamedKind, readonly string[]>> = {
   'package': ['', '..', '../pkg'],
   'package version': ['', '..', '1/0'],
   'lock': ['', '..', 'a/b'],
+  'record': ['', '..', '../rec'],
+  'source': ['', '..', 'a/b'],
+  'upload id': ['', '..', '../up'],
 };
 
 /** Strings that are no SHA-256 in lowercase hex: one that is no hash, one in

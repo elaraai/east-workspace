@@ -129,7 +129,7 @@ export class RepositoryUpgradePendingError extends E3Error {
 
 /** The kinds of hash and id, whose refusal names its form rather than a name. */
 const IDENTIFIER_KINDS: ReadonlySet<NamedKind | IdentifierKind> = new Set<IdentifierKind>([
-  'object hash', 'task hash', 'inputs hash', 'execution id', 'run id', 'gc run id', 'call id',
+  'object hash', 'task hash', 'inputs hash', 'execution id', 'run id', 'gc run id', 'call id', 'load id',
 ]);
 
 /**
@@ -619,6 +619,16 @@ export class DataflowSupersededError extends E3Error {
 export class PermissionDeniedError extends E3Error {
   constructor(public readonly path: string) {
     super(`Permission denied: '${path}'`);
+  }
+}
+
+/** Thrown by {@link RecordLoadStore.enqueue} when a live load with the same id already exists. */
+export class RecordLoadExistsError extends E3Error {
+  constructor(
+    public readonly workspace: string,
+    public readonly id: string,
+  ) {
+    super(`workspace '${workspace}' keeps a load ${id} already`);
   }
 }
 

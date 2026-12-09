@@ -467,6 +467,7 @@ export function transferStagingDir(repoPath: string): string {
  * @returns The absolute staging path: `<repo>/tmp/transfers/<id>.beast2.partial`
  */
 export function transferStagingPath(repoPath: string, id: string): string {
+  checkName('upload id', id);
   return path.join(transferStagingDir(repoPath), `${id}.beast2.partial`);
 }
 

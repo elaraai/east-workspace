@@ -18,12 +18,16 @@
 
 import { afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { DateTimeType, StringType, encodeBeast2For, equalFor, none, printFor, some, variant } from '@elaraai/east';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { DateTimeType, IntegerType, StringType, StructType, encodeBeast2For, equalFor, none, printFor, some, variant } from '@elaraai/east';
+import e3 from '@elaraai/e3';
 import { LockStateType } from '@elaraai/e3-types';
 import {
   WorkspaceLockError,
   computeHash,
   lockStateToHolderInfo,
+  packageImport,
   repoGc,
   workspaceCreate,
   workspaceDeploy,
@@ -31,6 +35,13 @@ import {
   workspaceSetDataset,
   type DatasetUpload,
 } from '@elaraai/e3-core/portable';
+import {
+  OBJECT_UPLOAD_META_TYPE,
+  OBJECT_UPLOAD_ROWS_TYPE,
+  createTempDir,
+  objectUploadStoreTests,
+  removeTempDir,
+} from '@elaraai/e3-core/test';
 import { AdapterClosedError, type BlobKey, type BlobsAdapter, type ByteSource, type RecordKey } from '../storage/adapters.js';
 import { MemoryBlobs, MemoryFiles, MemoryLockSpace, MemoryRecordStore, openMemoryRecords, type MemoryLocks } from '../storage/memory.js';
 import { WebStorage } from '../storage/WebStorage.js';
@@ -659,5 +670,113 @@ describe('WebTransferBackend', () => {
     assert.ok(stats?.type === 'some', `gc succeeded: ${job?.status.error.type === 'some' ? job.status.error.value : ''}`);
     assert.equal(stats.value.deletedExecutions, 1n, 'the attempt no tab owns went');
     assert.deepEqual(await tab.storage.refs.executionListIds(REPO, task, inputs), []);
+  });
+});
+
+describe('WebObjectUploadStore contract', () => {
+  objectUploadStoreTests(async (t) => {
+    const tab = await openTab(newOrigin(), { partBytes: 256 });
+    const tempDir = createTempDir();
+    t.after(async () => {
+      await tab.close();
+      removeTempDir(tempDir);
+    });
+    await tab.storage.repos.create(REPO);
+    const RowType = StructType({ name: StringType });
+    const orders = e3.recordComposite('orders', RowType, {
+      sources: (source) => ({
+        erp: source.loadDiff(IntegerType, OBJECT_UPLOAD_ROWS_TYPE, ($, rows, emit) => {
+          $.for(rows, ($, row) => {
+            $(emit(row.id, { name: row.name }));
+          });
+        }),
+        meta: source.loadDiff(StringType, OBJECT_UPLOAD_META_TYPE, ($, doc, emit) => {
+          $(emit('meta', { name: doc.note }));
+        }),
+      }),
+    });
+    const zipPath = join(tempDir, 'orders-1.0.0.zip');
+    await e3.export(e3.package('orders-pkg', '1.0.0', orders), zipPath);
+    const zipBytes = readFileSync(zipPath);
+    await packageImport(tab.storage, REPO, {
+      size: zipBytes.byteLength,
+      read: (offset, length) => Promise.resolve(zipBytes.subarray(offset, offset + length)),
+    });
+    await workspaceCreate(tab.storage, REPO, WORKSPACE);
+    await workspaceDeploy(tab.storage, REPO, WORKSPACE, 'orders-pkg', '1.0.0');
+    return {
+      storage: tab.storage,
+      repo: REPO,
+      repoName: REPO,
+      workspace: WORKSPACE,
+      store: tab.transfer.objectUpload,
+      async writeParts(id, record, parts) {
+        const partBytes = Number((await tab.transfer.objectUpload.getPartBytes(id))!);
+        const total = parts.reduce((acc, p) => acc + p.byteLength, 0);
+        const merged = new Uint8Array(total);
+        let off = 0;
+        for (const p of parts) {
+          merged.set(p, off);
+          off += p.byteLength;
+        }
+        const count = Math.max(1, Math.ceil(total / partBytes));
+        for (let part = 1; part <= count; part++) {
+          const start = (part - 1) * partBytes;
+          const end = Math.min(total, start + partBytes);
+          await tab.transfer.objectUpload.stagePart(id, record.repo, part, merged.subarray(start, end));
+        }
+      },
+    };
+  });
+
+  it('rejects corrupt/type-mismatched BEAST2 without writing into storage.objects and sweeps expired/abandoned object uploads', async () => {
+    const origin = newOrigin();
+    const tab1 = await openTab(origin, { partBytes: 256, retention: { recordMs: 40, intervalMs: 20 } });
+    const tempDir = createTempDir();
+    try {
+      await tab1.storage.repos.create(REPO);
+      const RowType = StructType({ name: StringType });
+      const orders = e3.recordComposite('orders', RowType, {
+        sources: (source) => ({
+          meta: source.loadDiff(StringType, OBJECT_UPLOAD_META_TYPE, ($, doc, emit) => {
+            $(emit('meta', { name: doc.note }));
+          }),
+        }),
+      });
+      const zipPath = join(tempDir, 'orders-web-1.0.0.zip');
+      await e3.export(e3.package('orders-web', '1.0.0', orders), zipPath);
+      const zipBytes = readFileSync(zipPath);
+      await packageImport(tab1.storage, REPO, {
+        size: zipBytes.byteLength,
+        read: (offset, length) => Promise.resolve(zipBytes.subarray(offset, offset + length)),
+      });
+      await workspaceCreate(tab1.storage, REPO, WORKSPACE);
+      await workspaceDeploy(tab1.storage, REPO, WORKSPACE, 'orders-web', '1.0.0');
+
+      // 1. Corrupt non-BEAST2 bytes matching claimed SHA-256 must fail BEFORE writing any object.
+      const garbage = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x00, 0x01, 0x02, 0x03]);
+      const garbageHash = computeHash(garbage);
+      const badId = crypto.randomUUID();
+      const badRec = { repo: REPO, workspace: WORKSPACE, record: 'orders', source: 'meta', hash: garbageHash, size: BigInt(garbage.byteLength) };
+      await tab1.transfer.objectUpload.create(badId, badRec);
+      await tab1.transfer.objectUpload.createParts(badId, badRec);
+      await tab1.transfer.objectUpload.stagePart(badId, REPO, 1, garbage);
+      const badStatus = await tab1.transfer.objectUpload.commit(badId, badRec);
+      assert.equal(badStatus.type, 'failed');
+      assert.equal(await tab1.storage.objects.exists(REPO, garbageHash), false, 'invalid BEAST2 must never be stored in objects');
+
+      // 2. Uncommitted staged upload past retention is swept together with its staged blobs.
+      await tab1.transfer.start();
+      const staleId = crypto.randomUUID();
+      const staleRec = { repo: REPO, workspace: WORKSPACE, record: 'orders', source: 'meta', hash: garbageHash, size: BigInt(garbage.byteLength) };
+      await tab1.transfer.objectUpload.create(staleId, staleRec);
+      await tab1.transfer.objectUpload.createParts(staleId, staleRec);
+      await tab1.transfer.objectUpload.stagePart(staleId, REPO, 1, garbage);
+      await until(async () => ((await tab1.transfer.objectUpload.get(staleId)) === null ? true : null), 'stale object upload to be swept', 5_000);
+      assert.deepEqual(await stagedBy(origin, staleId), [], 'staged parts must be swept with expired object upload');
+    } finally {
+      await tab1.close();
+      removeTempDir(tempDir);
+    }
   });
 });

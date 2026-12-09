@@ -182,8 +182,8 @@ const STATE_1_0_79 = Buffer.from(
 );
 
 /** The release 1.0.79 state as release 1.0.85 writes it: `force` names the
- *  tasks the run forces, `double`. */
-const STATE = Buffer.from(
+ *  tasks the run forces, `double`. Carried forward by `dataflow-align-barrier`. */
+const STATE_1_0_85 = Buffer.from(
   'iUVhc3QNCgUAsgspKgEFAAoACAMDYWxsAgRub25lAgV0YXNrcwMIAgRub25lAgRzb21lAAkFBG5hbWUABGhhc2gABmlucHV0' +
   'cwMGb3V0cHV0AAlkZXBlbmRzT24DCgYJAQV0YXNrcwcIAgRub25lAgRzb21lCAQIAgRub25lAgRzb21lCgIIAgRub25lAgRz' +
   'b21lDAgCBG5vbmUCBHNvbWUBCQIKaW5wdXRzSGFzaAALZXhlY3V0aW9uSWQACAIEbm9uZQIEc29tZQ8JCwRuYW1lAAZzdGF0' +
@@ -212,6 +212,72 @@ const STATE = Buffer.from(
   'base64',
 );
 
+/** The release 1.0.85 state as written by `dataflow-align-barrier`: adds
+ *  `alignBarrier`, `pinnedOutputs`, and `alignStalls`, before `load` and
+ *  `loadFeeds` (`dataflow-graph-loads`). */
+const STATE_1_0_122_ALIGN = Buffer.from(
+  'iUVhc3QNCgUAiwwtLgEFAAoACAMDYWxsAgRub25lAgV0YXNrcwMIAgRub25lAgRzb21lAAkFBG5hbWUABGhhc2gABmlucHV0' +
+  'cwMGb3V0cHV0AAlkZXBlbmRzT24DCgYJAQV0YXNrcwcIAgRub25lAgRzb21lCAQIAgRub25lAgRzb21lCgIIAgRub25lAgRz' +
+  'b21lDAgCBG5vbmUCBHNvbWUBCQIKaW5wdXRzSGFzaAALZXhlY3V0aW9uSWQACAIEbm9uZQIEc29tZQ8JCwRuYW1lAAZzdGF0' +
+  'dXMABmNhY2hlZAsKb3V0cHV0SGFzaAUFZXJyb3IFCGV4aXRDb2RlDQlzdGFydGVkQXQOC2NvbXBsZXRlZEF0DghkdXJhdGlv' +
+  'bg0EcGxhbgUJZXhlY3V0aW9uEAsAEQsAAAsAEwkDA3NlcQwJdGltZXN0YW1wAQZyZWFzb24FCQgDc2VxDAl0aW1lc3RhbXAB' +
+  'B3N1Y2Nlc3MKCGV4ZWN1dGVkDAZjYWNoZWQMBmZhaWxlZAwHc2tpcHBlZAwIZHVyYXRpb24MCQQDc2VxDAl0aW1lc3RhbXAB' +
+  'C2V4ZWN1dGlvbklkAAp0b3RhbFRhc2tzDAkFA3NlcQwJdGltZXN0YW1wAQRwYXRoAAxwcmV2aW91c0hhc2gAB25ld0hhc2gA' +
+  'CQcDc2VxDAl0aW1lc3RhbXABBHRhc2sABmNhY2hlZAoKb3V0cHV0SGFzaAAIZHVyYXRpb24MCXBlYWtCeXRlcw0JBANzZXEM' +
+  'CXRpbWVzdGFtcAEEdGFzawAMY29uZmxpY3RQYXRoAAkGA3NlcQwJdGltZXN0YW1wAQR0YXNrAAVlcnJvcgUIZXhpdENvZGUN' +
+  'CGR1cmF0aW9uDAkEA3NlcQwJdGltZXN0YW1wAQR0YXNrAAZyZWFzb24ACQUDc2VxDAl0aW1lc3RhbXABBHRhc2sABWxldmVs' +
+  'DAZsZXZlbHMMCQYDc2VxDAl0aW1lc3RhbXABBHRhc2sABWxldmVsDAZsZXZlbHMMBXVuaXRzDAkDA3NlcQwJdGltZXN0YW1w' +
+  'AQR0YXNrAAkEA3NlcQwJdGltZXN0YW1wAQR0YXNrAAVjYXVzZQAJBANzZXEMCXRpbWVzdGFtcAEEdGFzawAGcGllY2VzDAkC' +
+  'BWxldmVsDAZsZXZlbHMMCAIEbm9uZQIEc29tZSIJAwVtZXJnZSMFaW5kZXgMBXVuaXRzDAgDBmJ1ZGdldAIDY2FwAgdtYWNo' +
+  'aW5lAgkHA3NlcQwJdGltZXN0YW1wAQR0YXNrAAR1bml0JAZyZWFzb24lBHBlYWsMCHJlc2VydmVzDAgPE2V4ZWN1dGlvbl9j' +
+  'YW5jZWxsZWQVE2V4ZWN1dGlvbl9jb21wbGV0ZWQWEWV4ZWN1dGlvbl9zdGFydGVkFw1pbnB1dF9jaGFuZ2VkGA50YXNrX2Nv' +
+  'bXBsZXRlZBkNdGFza19kZWZlcnJlZBoLdGFza19mYWlsZWQbEHRhc2tfaW52YWxpZGF0ZWQcFHRhc2tfbWVyZ2VfY29tcGxl' +
+  'dGVkHRJ0YXNrX21lcmdlX3N0YXJ0ZWQeCnRhc2tfcmVhZHkfDHRhc2tfc2tpcHBlZCAKdGFza19zcGxpdCEMdGFza19zdGFy' +
+  'dGVkHw11bml0X3JlcXVldWVkJgonCQIGdnZIYXNoAAtjb250ZW50SGFzaAALACkJAgRoYXNoAAh2ZXJzaW9ucxMLACsJGgdy' +
+  'ZWxlYXNlAAJpZAAEcmVwbwAJd29ya3NwYWNlAAlzdGFydGVkQXQBBWZvcmNlBAZmaWx0ZXIFBWdyYXBoCQlncmFwaEhhc2gF' +
+  'BXRhc2tzEghleGVjdXRlZAwGY2FjaGVkDAZmYWlsZWQMB3NraXBwZWQMBnN0YXR1cwALY29tcGxldGVkQXQOBWVycm9yBQ52' +
+  'ZXJzaW9uVmVjdG9ycxQNaW5wdXRTbmFwc2hvdBMPdGFza091dHB1dFBhdGhzAwpyZWV4ZWN1dGVkDAZldmVudHMoCGV2ZW50' +
+  'U2VxDAxhbGlnbkJhcnJpZXIqDXBpbm5lZE91dHB1dHMsC2FsaWduU3RhbGxzDAEAAfUGnAJjN9Qz0DM0MlIxMLQ0SDRIMtC1' +
+  'AAJdcwMDIAtEADEcsBSlFuQzlRc3PDl96n0aEwMjW0p+aVJOKgMDIwMTlO2QSCFgYOTUy8wrKC0p1qtg4NUrSSzOLtaD2cNc' +
+  'XJrrkEIhYGBEM5YLygUajuQnBrifoBRncn5uQU5qSWoKIwOjQzKFABhoFz6DwpFxQfMZECUBNDSJQkBMNBqCAhGEuTPz4guK' +
+  '8tOLUouLQd5l/DAJ5BAggynVFOh7oBB7UWleXmZeOkgaOWIc0igEQONRIwE5DoD2MjFBEhlx6ZKXBRKU0IhiYYMEKSwqKY4r' +
+  'CcaGhoYEXg5IAIHCjocLwWbh4zmwCMZhYGJhACqeBtIxjZGTb8ImmAwTExMDHzggAQ==',
+  'base64',
+);
+
+/** The current release form: adds `DataflowGraphTask.load` and
+ *  `DataflowExecutionState.loadFeeds` (`dataflow-graph-loads`). */
+const STATE = Buffer.from(
+  'iUVhc3QNCgUAvAwvMAEFAAoACAMDYWxsAgRub25lAgV0YXNrcwMIAgRub25lAgRzb21lAAkCBnJlY29yZAAGc291cmNlAAgC' +
+  'BG5vbmUCBHNvbWUGCQYEbmFtZQAEaGFzaAAGaW5wdXRzAwZvdXRwdXQACWRlcGVuZHNPbgMEbG9hZAcKCAkBBXRhc2tzCQgC' +
+  'BG5vbmUCBHNvbWUKBAgCBG5vbmUCBHNvbWUMAggCBG5vbmUCBHNvbWUOCAIEbm9uZQIEc29tZQEJAgppbnB1dHNIYXNoAAtl' +
+  'eGVjdXRpb25JZAAIAgRub25lAgRzb21lEQkLBG5hbWUABnN0YXR1cwAGY2FjaGVkDQpvdXRwdXRIYXNoBQVlcnJvcgUIZXhp' +
+  'dENvZGUPCXN0YXJ0ZWRBdBALY29tcGxldGVkQXQQCGR1cmF0aW9uDwRwbGFuBQlleGVjdXRpb24SCwATCwAACwAVCQMDc2Vx' +
+  'Dgl0aW1lc3RhbXABBnJlYXNvbgUJCANzZXEOCXRpbWVzdGFtcAEHc3VjY2VzcwwIZXhlY3V0ZWQOBmNhY2hlZA4GZmFpbGVk' +
+  'Dgdza2lwcGVkDghkdXJhdGlvbg4JBANzZXEOCXRpbWVzdGFtcAELZXhlY3V0aW9uSWQACnRvdGFsVGFza3MOCQUDc2VxDgl0' +
+  'aW1lc3RhbXABBHBhdGgADHByZXZpb3VzSGFzaAAHbmV3SGFzaAAJBwNzZXEOCXRpbWVzdGFtcAEEdGFzawAGY2FjaGVkDApv' +
+  'dXRwdXRIYXNoAAhkdXJhdGlvbg4JcGVha0J5dGVzDwkEA3NlcQ4JdGltZXN0YW1wAQR0YXNrAAxjb25mbGljdFBhdGgACQYD' +
+  'c2VxDgl0aW1lc3RhbXABBHRhc2sABWVycm9yBQhleGl0Q29kZQ8IZHVyYXRpb24OCQQDc2VxDgl0aW1lc3RhbXABBHRhc2sA' +
+  'BnJlYXNvbgAJBQNzZXEOCXRpbWVzdGFtcAEEdGFzawAFbGV2ZWwOBmxldmVscw4JBgNzZXEOCXRpbWVzdGFtcAEEdGFzawAF' +
+  'bGV2ZWwOBmxldmVscw4FdW5pdHMOCQMDc2VxDgl0aW1lc3RhbXABBHRhc2sACQQDc2VxDgl0aW1lc3RhbXABBHRhc2sABWNh' +
+  'dXNlAAkEA3NlcQ4JdGltZXN0YW1wAQR0YXNrAAZwaWVjZXMOCQIFbGV2ZWwOBmxldmVscw4IAgRub25lAgRzb21lJAkDBW1l' +
+  'cmdlJQVpbmRleA4FdW5pdHMOCAMGYnVkZ2V0AgNjYXACB21hY2hpbmUCCQcDc2VxDgl0aW1lc3RhbXABBHRhc2sABHVuaXQm' +
+  'BnJlYXNvbicEcGVhaw4IcmVzZXJ2ZXMOCA8TZXhlY3V0aW9uX2NhbmNlbGxlZBcTZXhlY3V0aW9uX2NvbXBsZXRlZBgRZXhl' +
+  'Y3V0aW9uX3N0YXJ0ZWQZDWlucHV0X2NoYW5nZWQaDnRhc2tfY29tcGxldGVkGw10YXNrX2RlZmVycmVkHAt0YXNrX2ZhaWxl' +
+  'ZB0QdGFza19pbnZhbGlkYXRlZB4UdGFza19tZXJnZV9jb21wbGV0ZWQfEnRhc2tfbWVyZ2Vfc3RhcnRlZCAKdGFza19yZWFk' +
+  'eSEMdGFza19za2lwcGVkIgp0YXNrX3NwbGl0Iwx0YXNrX3N0YXJ0ZWQhDXVuaXRfcmVxdWV1ZWQoCikJAgZ2dkhhc2gAC2Nv' +
+  'bnRlbnRIYXNoAAsAKwkCBGhhc2gACHZlcnNpb25zFQsALQkbB3JlbGVhc2UAAmlkAARyZXBvAAl3b3Jrc3BhY2UACXN0YXJ0' +
+  'ZWRBdAEFZm9yY2UEBmZpbHRlcgUFZ3JhcGgLCWdyYXBoSGFzaAUFdGFza3MUCGV4ZWN1dGVkDgZjYWNoZWQOBmZhaWxlZA4H' +
+  'c2tpcHBlZA4Gc3RhdHVzAAtjb21wbGV0ZWRBdBAFZXJyb3IFDnZlcnNpb25WZWN0b3JzFg1pbnB1dFNuYXBzaG90FQ90YXNr' +
+  'T3V0cHV0UGF0aHMDCnJlZXhlY3V0ZWQOBmV2ZW50cyoIZXZlbnRTZXEODGFsaWduQmFycmllciwNcGlubmVkT3V0cHV0cy4L' +
+  'YWxpZ25TdGFsbHMOCWxvYWRGZWVkcxYBAAH5BqACYzfUM9AzNDJSMTC0NEg0SDLQtQACXXMDAyALRAAxHLAUpRbkM5UXNzw5' +
+  'fep9GhMDI1tKfmlSTioDAyMDE5TtkEghYGDk1MvMKygtKdarYODVK0kszi7Wg9nDwFxcmuuQQiFgYEQzlwvKBRqO5CkggPkK' +
+  'SnEm5+cW5KSWpKYwMjA6JFMIgMF24TMoJBkXNJ8BURJAQ5MoBMREpCEoFEGYOzMvvqAoP70otbgY5F3GD5NADgEymFJNgb4H' +
+  'CrEXleblZealg4MDKWoc0igEQONRYwE5EoD2MjFBkhlxKZOXBRKU0IhiYYMEKSwuKY4rCcaGhoYEXg5IAIHCjocLwWbh4zmw' +
+  'CMZhYGJhACqeBtIxjZGTb8ImmAwTExMDHzggGRgA',
+  'base64',
+);
+
 const NEW_FORM = 'a change to the execution state\'s type is a new form: ship a repository upgrade step that carries a repository\'s states into it, move this state to the refusals, and add one the new form writes';
 
 describe('decodeDataflowExecutionState', () => {
@@ -227,7 +293,12 @@ describe('decodeDataflowExecutionState', () => {
   it('reads a state in this release\'s form', () => {
     assert.doesNotThrow(() => decodeDataflowExecutionState(STATE), NEW_FORM);
     const state = decodeDataflowExecutionState(STATE);
-    assert.equal(state.release, '1.0.85');
+    assert.equal(state.release, '1.0.122');
+    assert.equal(state.alignBarrier.size, 0);
+    assert.equal(state.pinnedOutputs.size, 0);
+    assert.equal(state.alignStalls, 0n);
+    assert.equal(state.loadFeeds.size, 0);
+    assert.ok(state.graph.type === 'some' && state.graph.value.tasks.every((t) => t.load.type === 'none'));
     const forced = variant('tasks', ['double']);
     assert.ok(equalFor(DataflowForceType)(state.force, forced), `it forces double, not ${printFor(DataflowForceType)(state.force)}`);
     assert.deepEqual(state.tasks.get('sum')!.plan, some('e5'));
@@ -245,10 +316,18 @@ describe('decodeDataflowExecutionState', () => {
     });
   });
 
-  it('refuses a state an earlier release wrote, which a repository upgrade carries forward: release 1.0.79\'s Boolean force', () => {
+  it('refuses a state an earlier release wrote, which a repository upgrade carries forward: 1.0.79, 1.0.85, and pre-load 1.0.122', () => {
     assert.throws(
       () => decodeDataflowExecutionState(STATE_1_0_79),
       { message: `the execution state was written by e3 1.0.79, in a form this e3, ${E3_RELEASE}, does not read — re-create the repository: deploy again and import its data again` },
+    );
+    assert.throws(
+      () => decodeDataflowExecutionState(STATE_1_0_85),
+      { message: `the execution state was written by e3 1.0.85, in a form this e3, ${E3_RELEASE}, does not read — re-create the repository: deploy again and import its data again` },
+    );
+    assert.throws(
+      () => decodeDataflowExecutionState(STATE_1_0_122_ALIGN),
+      { message: `the execution state was written by e3 1.0.122, in a form this e3, ${E3_RELEASE}, does not read — re-create the repository: deploy again and import its data again` },
     );
   });
 

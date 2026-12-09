@@ -371,7 +371,8 @@ function BinDetails({ id, bin, ...part }: Part & { id: string; bin: Bin }) {
     const { args, styles, words } = part;
     const { context, held, domain, commands, issues, day, plan, fit } = args;
     const nouns = words.nouns;
-    const editable = commands.canEdit();
+    const binLock = commands.binLocked(id);
+    const editable = commands.canEdit() && binLock === undefined;
     const committed = held?.bins.get(id);
     const draft = committed === undefined || !domain.sameBin(committed, bin);
     const parts = partsOf(bin);
@@ -381,7 +382,8 @@ function BinDetails({ id, bin, ...part }: Part & { id: string; bin: Bin }) {
     const code = binCode(context, bin, nouns);
     const arrival = bin.arrival.type === "some" ? context.arrivals.get(bin.arrival.value) : undefined;
     const refused = refusalsOf(args, id);
-    const banners = [...refused.banners, ...bannersOf({ issues, bin: { id, code }, resources: at, day, words })];
+    const lockBanner: InspectorBanner[] = binLock === undefined ? [] : [{ status: "neutral", title: binLock, text: "It can't be moved, changed or deleted." }];
+    const banners = [...lockBanner, ...refused.banners, ...bannersOf({ issues, bin: { id, code }, resources: at, day, words })];
     // Its connector's question (A23, F1): asked as the bin was selected; its answer ranks the other gaps (A59).
     const asked = placeAsk(plan, { kind: "port", bin: id });
     const alternatives = alternativesOf(asked === undefined ? undefined : fit.answer(asked.ask), current, context);
@@ -444,7 +446,7 @@ function BinSection({ id, bin, committed, refused, breaches, ...part }: Part & {
     const { args, styles, words } = part;
     const { value, slots, plan, commands, day, context, shown } = args;
     const nouns = words.nouns;
-    const editable = commands.canEdit();
+    const editable = commands.canEdit() && commands.binLocked(id) === undefined;
     const form = value.bin.kind.inspector.type === "some" ? value.bin.kind.inspector.value : undefined;
     // Its lane's slots, in time order, and the one it is in.
     const laneSlots = useCallback((lane: string) => slots.filter(s => s.lane === lane), [slots]);
@@ -558,7 +560,7 @@ function RowFields({ args, id, bin, committed, refused, breaches }: Part & {
         return value.bin.kind.fields.filter(spec => quantity === undefined || !keyEqual(spec.path[0]!, quantity));
     }, [value.bin.kind]);
     if (specs.length === 0) return null;
-    return <FieldForm specs={specs} value={bin.row} baseline={committed?.row ?? {}} onChange={onChange} readOnly={!commands.canEdit()} issues={refused} focus={focus}
+    return <FieldForm specs={specs} value={bin.row} baseline={committed?.row ?? {}} onChange={onChange} readOnly={!commands.canEdit() || commands.binLocked(id) !== undefined} issues={refused} focus={focus}
         breaches={breaches} />;
 }
 
@@ -592,7 +594,7 @@ function CustomBin({ args, styles, id, bin, form, words }: Part & { id: string; 
     const read = useCallback(() => form(bytes, write), [form, bytes, write]);
     const { result } = useTrackedEvaluation(read);
     if (!result.ok) return <Box role="alert" css={styles.error}>The {one(words.nouns.bin)} form could not be rendered.</Box>;
-    return <chakra.fieldset css={styles.edits} disabled={!commands.canEdit()} data-allocation-bin-form="">
+    return <chakra.fieldset css={styles.edits} disabled={!commands.canEdit() || commands.binLocked(id) !== undefined} data-allocation-bin-form="">
         <Box css={styles.custom}><EastChakraComponent value={result.value} storageKey={`${storageKey}.inspector.bin.${id}`} /></Box>
     </chakra.fieldset>;
 }
@@ -644,7 +646,7 @@ function AssignedTo({ id, bin, current, at, breaches, ...part }: Part & {
     const { args, styles, words, horizonEnd } = part;
     const { commands, context, fit, chooser, setChooser, day } = args;
     const nouns = words.nouns;
-    const editable = commands.canEdit();
+    const editable = commands.canEdit() && commands.binLocked(id) === undefined;
     // Its resource field is off, its Chooser closed, while main is retained (CL8).
     const open = chooser === id && editable && !args.retained;
     // The question the Table's resource cell asks (A48): the bin placed with what its link carries.
@@ -721,7 +723,7 @@ function AssignedTo({ id, bin, current, at, breaches, ...part }: Part & {
  */
 function Parts({ args, styles, words, id, bin, remainder, breaches }: Part & { id: string; bin: Bin; remainder: number; breaches: "warn" | "error" }) {
     const { context, commands, held } = args;
-    const editable = commands.canEdit();
+    const editable = commands.canEdit() && commands.binLocked(id) === undefined;
     const code = binCode(context, bin, words.nouns);
     const keys = useMemo(() => [...bin.parts.keys()], [bin.parts]);
     // Each part's field: its resource's name, from none to what it holds and the remainder together.
@@ -818,7 +820,8 @@ function ReservationDetails({ id, bin, ...part }: Part & { id: string; bin: Bin 
     const { args, styles, words } = part;
     const { commands, fit, plan, held, context, day, domain, shown, drag } = args;
     const nouns = words.nouns;
-    const editable = commands.canEdit();
+    const binLock = commands.binLocked(id);
+    const editable = commands.canEdit() && binLock === undefined;
     const committed = held?.bins.get(id);
     const refused = refusalsOf(args, id);
     const form = args.value.bin.kind.inspector.type === "some" ? args.value.bin.kind.inspector.value : undefined;
@@ -866,8 +869,8 @@ function ReservationDetails({ id, bin, ...part }: Part & { id: string; bin: Bin 
         <ScheduleInspectorHead styles={styles} kind={{ name: committed === undefined ? `New ${one(nouns.reservation)}` : `${nouns.reserved} slot`, icon: "bookmark" }}
             title={`${words.lane(bin.lane)} · ${timeText(bin.at)}`} when={name === undefined ? `${nouns.reserved} · no ${one(nouns.arrival)} yet` : `${nouns.reserved} on ${name} · no ${one(nouns.arrival)} yet`}
             status={statusOf(status)} pending={status.pending} home />
-        {/* Its refusals holding Save (#1525), over what it holds. */}
-        <Banners styles={styles} banners={refused.banners} />
+        {/* Its lock and refusals holding Save (#1525), over what it holds. */}
+        <Banners styles={styles} banners={[...(binLock === undefined ? [] : [{ status: "neutral" as const, title: binLock, text: "It can't be moved, changed or deleted." }]), ...refused.banners]} />
         {/* Off while main is retained (CL8), as a bin's fields are. */}
         <chakra.fieldset css={[styles.edits, styles.fields]} disabled={args.retained} data-allocation-reservation="">
             <Box css={styles.sectionHead}>{nouns.reservation.one}</Box>
@@ -1018,7 +1021,7 @@ function IssueItem({ args, styles, words, issue }: Part & { issue: Issue }) {
     const fix = issue.fix.type === "some" ? issue.fix.value : undefined;
     // The bin a fix opens the resource Chooser of: its own, or the one a resource's issue names to move.
     const chosen = fix?.type === "move" ? fix.value : fix?.type === "choose" && issue.bin.type === "some" ? issue.bin.value : undefined;
-    const choose = chosen !== undefined && commands.canEdit() && plan.bins.has(chosen) ? () => { args.inspect({ type: "bin", id: chosen }); args.setChooser(chosen); } : undefined;
+    const choose = chosen !== undefined && commands.canEdit() && commands.binLocked(chosen) === undefined && plan.bins.has(chosen) ? () => { args.inspect({ type: "bin", id: chosen }); args.setChooser(chosen); } : undefined;
     // Find a fit (A74): a Partly allocated issue's fix, and a Not linked one's beside its Choose, while the bin has some unallocated.
     // It edits nothing, so a day that takes no edit offers it too.
     const named = issue.bin.type === "some" ? plan.bins.get(issue.bin.value) : undefined;

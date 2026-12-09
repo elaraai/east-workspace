@@ -21,10 +21,12 @@
 import {
   ArrayType, BooleanType, DateTimeType, DictType, EastTypeType, FloatType, FunctionType, IntegerType, NullType,
   OptionType, PatchType, RecursiveType, StringType, StructType, VariantType,
-  decodeBeast2For, dictPatchOpsType, setPatchOpsType, toEastTypeValue, variant,
+  decodeBeast2For, dictPatchOpsType, isTypeValueStructurallyEqual, setPatchOpsType, toEastTypeValue, variant,
   type EastType, type EastTypeValue, type PatchTypeOf, type ValueTypeOf,
 } from '@elaraai/east';
 import { RunnerType } from './runner.js';
+import { TreePathType } from './structure.js';
+import { TaskPartitionType } from './task.js';
 
 /**
  * A single commit in a record's history.
@@ -646,9 +648,73 @@ export function decodeMigrationObject(data: Uint8Array): MigrationObject {
 }
 
 /**
+ * Hard cap on sources per composite record.
+ *
+ * Strictly below half of `e3-api-server`'s 64-entry manifest cache so no
+ * single composite index read can thrash the server's manifest cache.
+ */
+export const MAX_COMPOSITE_SOURCES = 16;
+
+/** Source name identifier pattern (never contains `.`, so `<record>.<source>`
+ *  splits uniquely at `lastIndexOf('.')`). */
+export const COMPOSITE_SOURCE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * How an external source of a composite record loads its rows.
+ *
+ * @property deliveryType - The East type of the delivery payload (or fed dataset)
+ * @property feed - Dataset path of the upstream dataflow producer (`some(path)`)
+ *   for fed sources, or `none` for manual `e3 load` sources
+ * @property bodyIr - Hash of the author's pure load function IR bundle
+ * @property primaryIr - Hash of the Stage 1 primary build program IR bundle
+ *   (`(deliveryPiece, oldSourcePiece, emit) => Null`), emitting
+ *   `(variant(source, id), row)` into the per-source primary manifest
+ * @property deltaIr - Hash of the small-delivery incremental delta program IR
+ *   bundle (`(delivery, oldSource, emit) => Null`), or empty string when unused
+ * @property partition - Optional `cut` partition specification for Stage 1
+ * @property runner - Author-chosen runtime the load runs on
+ */
+export const RecordSourceLoadType = StructType({
+  deliveryType: EastTypeType,
+  feed: OptionType(TreePathType),
+  bodyIr: StringType,
+  primaryIr: StringType,
+  deltaIr: StringType,
+  partition: OptionType(TaskPartitionType),
+  runner: RunnerType,
+});
+export type RecordSourceLoadType = typeof RecordSourceLoadType;
+export type RecordSourceLoad = ValueTypeOf<typeof RecordSourceLoadType>;
+
+/**
+ * Ownership kind of one source within a composite record:
+ * - `mutations` — internal solution source writable by the record's mutations
+ * - `load` — external source writable only by its declared load
+ */
+export const RecordSourceKindType = VariantType({
+  mutations: NullType,
+  load: RecordSourceLoadType,
+});
+export type RecordSourceKindType = typeof RecordSourceKindType;
+export type RecordSourceKind = ValueTypeOf<typeof RecordSourceKindType>;
+
+/**
+ * One source declared on a composite record: its per-source key type `K_s`
+ * (wrapped under `variant(sourceName, id)` in the composite primary key) and
+ * its ownership kind (`mutations` or `load`).
+ */
+export const RecordSourceObjectType = StructType({
+  keyType: EastTypeType,
+  kind: RecordSourceKindType,
+});
+export type RecordSourceObjectType = typeof RecordSourceObjectType;
+export type RecordSourceObject = ValueTypeOf<typeof RecordSourceObjectType>;
+
+/**
  * Record object stored in the object store, referenced by name from
  * `PackageObject.records`. Carries the record's dataset path, its mutations,
- * its secondary indexes and its migration chain.
+ * its secondary indexes, its migration chain, and (for composite records) its
+ * declared sources.
  */
 export const RecordObjectType = StructType({
   /** refPath of the record's dataset, e.g. `records/orders`. */
@@ -661,6 +727,9 @@ export const RecordObjectType = StructType({
    *  unique on the record, and its MigrationObject hash. Empty when the
    *  record declares none. */
   migrations: ArrayType(StructType({ name: StringType, migration: StringType })),
+  /** Declared sources for a composite record (`name -> RecordSourceObject`);
+   *  empty for a plain single-source record. */
+  sources: DictType(StringType, RecordSourceObjectType),
 });
 export type RecordObjectType = typeof RecordObjectType;
 export type RecordObject = ValueTypeOf<typeof RecordObjectType>;
@@ -727,28 +796,87 @@ export type RecordState = ValueTypeOf<typeof RecordStateType>;
 
 /** The record state's field names, in wire order — read from the type itself
  *  so the recognizer and the type cannot drift. */
-const RECORD_STATE_FIELDS: readonly string[] =
-  (toEastTypeValue(RecordStateType).value as { name: string }[]).map((f) => f.name);
+const RECORD_STATE_TYPE_VALUE = toEastTypeValue(RecordStateType);
 
 /**
  * Whether a decoded object is a record's `$record` state.
  *
  * @remarks
- * Matched on the exact field set plus the tag, as every object recognizer is:
- * a record's own state is an arbitrary user struct flowing through the same
- * dispatch, and misreading one as a state table would probe its fields as
- * object hashes.
+ * Matched on exact structural East type equality against {@link RecordStateType}
+ * plus the tag, so an arbitrary user struct whose fields happen to share names
+ * with `$record` is never misread as a state table.
  *
  * @param typeValue - the object's decoded root type
  * @param value - the decoded value, when the tag is to be checked too
  * @returns whether the object is a record state
  */
 export function isRecordStateType(typeValue: EastTypeValue, value?: unknown): boolean {
-  if (typeValue.type !== 'Struct') return false;
-  const fields = typeValue.value as { name: string }[];
-  if (fields.length !== RECORD_STATE_FIELDS.length
-    || !fields.every((f, i) => f.name === RECORD_STATE_FIELDS[i])) return false;
+  if (!isTypeValueStructurallyEqual(typeValue, RECORD_STATE_TYPE_VALUE)) return false;
   return value === undefined || (value as RecordState | null)?.kind === RECORD_STATE_KIND;
+}
+
+/** The `kind` tag a composite record's state envelope always carries (even
+ *  with zero secondary indexes), keeping per-source primary and index
+ *  manifests independent across commits. */
+export const COMPOSITE_RECORD_STATE_KIND = '$composite_record';
+
+/**
+ * Per-index state inside a `$composite_record` envelope.
+ *
+ * @property index - `RecordIndexObject` hash this index was built under
+ * @property sources - Per-source standard `Dict<{ ik, k }, P>` CollectionManifest
+ *   hashes keyed by source name (`k = CompositeKeyType` for entry indexes;
+ *   `k = NullType` for summary indexes)
+ * @property merged - Present (`some(hash)`) ONLY for summary indexes
+ *   (`summary`, `totals`, `_span`): materialized globally-merged
+ *   `Dict<{ ik, k: Null }, RecordSummaryTotalsType>` manifest. `none` for all
+ *   9 entry index kinds (virtually merged on read).
+ */
+export const CompositeRecordIndexStateType = StructType({
+  index: StringType,
+  sources: DictType(StringType, StringType),
+  merged: OptionType(StringType),
+});
+export type CompositeRecordIndexStateType = typeof CompositeRecordIndexStateType;
+export type CompositeRecordIndexState = ValueTypeOf<typeof CompositeRecordIndexStateType>;
+
+/**
+ * A composite record's state envelope (`$composite_record`): always stored
+ * (even when the record declares zero indexes) so per-source primary manifests
+ * survive every commit, rollback, compaction, and GC pass independently.
+ */
+export const CompositeRecordStateType = StructType({
+  /** Always {@link COMPOSITE_RECORD_STATE_KIND}. */
+  kind: StringType,
+  /** Zero-copy spliced CollectionManifest hash of `Dict<CompositeKeyType, RowType>`. */
+  primary: StringType,
+  /** Per-source primary CollectionManifest hashes (`Dict<CompositeKeyType, RowType>`,
+   *  holding only rows whose variant tag equals the source name). */
+  sources: DictType(StringType, StringType),
+  /** Index name -> per-source manifests and optional materialized summary merge. */
+  indexes: DictType(StringType, CompositeRecordIndexStateType),
+});
+export type CompositeRecordStateType = typeof CompositeRecordStateType;
+export type CompositeRecordState = ValueTypeOf<typeof CompositeRecordStateType>;
+
+const COMPOSITE_RECORD_STATE_TYPE_VALUE = toEastTypeValue(CompositeRecordStateType);
+
+/**
+ * Whether a decoded object is a composite record's `$composite_record` state.
+ *
+ * @remarks
+ * Matched on exact structural East type equality against
+ * {@link CompositeRecordStateType} plus the tag, so an arbitrary user struct
+ * sharing field names with `$composite_record` is never misread as a composite
+ * state envelope.
+ *
+ * @param typeValue - the object's decoded root type
+ * @param value - the decoded value, when the tag is to be checked too
+ * @returns whether the object is a composite record state
+ */
+export function isCompositeRecordStateType(typeValue: EastTypeValue, value?: unknown): boolean {
+  if (!isTypeValueStructurallyEqual(typeValue, COMPOSITE_RECORD_STATE_TYPE_VALUE)) return false;
+  return value === undefined || (value as CompositeRecordState | null)?.kind === COMPOSITE_RECORD_STATE_KIND;
 }
 
 /**
@@ -843,15 +971,26 @@ export interface DeltaTarget {
 export const DELTA_CONFLICT = '$conflict';
 
 /**
+ * The case of a composite record's mutation delta that says a mutation
+ * attempted to write an external source: its key names the refused message
+ * (including the source name), and its op is Null.
+ *
+ * Checked strictly before {@link DELTA_CONFLICT} so an invalid write to an
+ * external source always returns `invalid` rather than a retryable `conflict`.
+ */
+export const DELTA_EXTERNAL = '$external';
+
+/**
  * The type of a mutation delta: every target's changes in ONE sorted
  * collection.
  *
  * @remarks
  * One variant case per target — `primary` plus one per declared index, which
- * is why `primary` is a reserved index name — and {@link DELTA_CONFLICT}, which
- * sorts first. Canonical order puts every target's ops in one contiguous run,
- * in that target's own key order, so the apply takes the delta one target at
- * a time, a segment at a time, and a delta is a pageable collection like any
+ * is why `primary` is a reserved index name — and {@link DELTA_CONFLICT} (plus
+ * {@link DELTA_EXTERNAL} for composite records), which sort before every
+ * identifier target. Canonical order puts every target's ops in one contiguous
+ * run, in that target's own key order, so the apply takes the delta one target
+ * at a time, a segment at a time, and a delta is a pageable collection like any
  * other.
  *
  * Derived on demand and never stored as a type: a delta blob is
@@ -859,11 +998,19 @@ export const DELTA_CONFLICT = '$conflict';
  * declarations.
  *
  * @param targets - the primary and each index, in canonical case order
+ * @param options - pass `{ externalRefusal: true }` for composite records
  * @returns `Dict<DeltaKey, DeltaOp>`
  */
-export function mutationDeltaType(targets: readonly DeltaTarget[]): DictType<VariantType<Record<string, EastType>>, VariantType<Record<string, EastType>>> {
+export function mutationDeltaType(
+  targets: readonly DeltaTarget[],
+  options?: { readonly externalRefusal?: boolean },
+): DictType<VariantType<Record<string, EastType>>, VariantType<Record<string, EastType>>> {
   const keys: Record<string, EastType> = { [DELTA_CONFLICT]: StringType };
   const ops: Record<string, EastType> = { [DELTA_CONFLICT]: NullType };
+  if (options?.externalRefusal === true) {
+    keys[DELTA_EXTERNAL] = StringType;
+    ops[DELTA_EXTERNAL] = NullType;
+  }
   for (const target of targets) {
     keys[target.name] = target.keyType;
     ops[target.name] = target.summary === true ? RecordSummaryOpType : patchOpsType(target.collectionType);

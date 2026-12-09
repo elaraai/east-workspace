@@ -201,6 +201,8 @@ describe('the area index on the real runners', () => {
     const ref = await storage.datasets.read(repo, ws, 'records/racks');
     assert.ok(ref && ref.type === 'value');
     const held = await readRecordState(storage, repo, ref.value.hash);
+    assert.notStrictEqual(held.kind, 'composite');
+    if (held.kind === 'composite') throw new Error('expected plain record state');
     return { primary: held.primary, indexes: Object.fromEntries(INDEXES.map((name) => [name, held.indexes.get(name)!.manifest])) };
   }
 

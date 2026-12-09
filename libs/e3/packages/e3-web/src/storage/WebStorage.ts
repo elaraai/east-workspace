@@ -73,8 +73,10 @@ import {
   executionRoots,
   isObjectHash,
   isUuidv7,
+  loadRoots,
   newRepositoryRecord,
   packageRoots,
+  runStateRoots,
   workspaceRoots,
   type BatchResult,
   type DatasetRefStore,
@@ -84,6 +86,7 @@ import {
   type GcObjectEntry,
   type GcObjectScanResult,
   type GcRootScanResult,
+  type LockAcquireOptions,
   type LockHandle,
   type LockOperation,
   type LockService,
@@ -98,12 +101,13 @@ import {
   type RepositoryUpgrade,
   type StorageBackend,
 } from '@elaraai/e3-core/portable';
-import type { BlobKey, BlobsAdapter, FilesAdapter, LocksAdapter, RecordKey, RecordsAdapter, RecordsRead, RecordsTransaction } from './adapters.js';
+import type { BlobKey, BlobsAdapter, FilesAdapter, LockRequest, LocksAdapter, RecordKey, RecordsAdapter, RecordsRead, RecordsTransaction } from './adapters.js';
 import { openIndexedDbRecords } from './indexeddb.js';
 import { MemoryBlobs, MemoryFiles, MemoryLockSpace, openMemoryRecords } from './memory.js';
 import { OpfsBlobs, OpfsFiles, opfsDirectory } from './opfs.js';
 import { recordKeys } from './record-keys.js';
 import { WebFunctionCallStore } from './WebFunctionCallStore.js';
+import { WebRecordLoadStore } from './WebRecordLoadStore.js';
 import { WebStateStore } from './WebStateStore.js';
 import { openWebLocks } from './web-locks.js';
 
@@ -125,7 +129,7 @@ function blobKey(repo: string, blob: string): BlobKey {
 // =============================================================================
 
 /** The kinds of record a transfer backend over a `WebStorage` keeps. */
-export type TransferKind = 'upload' | 'download' | 'import' | 'export' | 'deploy' | 'gc' | 'split';
+export type TransferKind = 'upload' | 'object-upload' | 'download' | 'import' | 'export' | 'deploy' | 'gc' | 'split';
 
 /**
  * The key of each record a transfer backend over a `WebStorage` keeps, in its
@@ -678,6 +682,8 @@ class WebRefStore implements RefStore {
       tx.deletePrefix([...recordKeys.kind(repo, 'state'), name]);
       tx.deletePrefix([...recordKeys.kind(repo, 'event'), name]);
       tx.deletePrefix([...recordKeys.kind(repo, 'call'), name]);
+      tx.deletePrefix([...recordKeys.kind(repo, 'load'), name]);
+      tx.delete(recordKeys.wake(repo, name));
     });
   }
 
@@ -977,13 +983,16 @@ class WebLockService implements LockService {
     repo: string,
     resource: string,
     operation: LockOperation,
-    options?: { wait?: boolean; timeout?: number; mode?: 'shared' | 'exclusive' },
+    options?: LockAcquireOptions,
   ): Promise<LockHandle | null> {
     checkName('lock', resource);
     const mode = options?.mode ?? 'exclusive';
     // A waiting acquire waits 30 s unless told otherwise, as every service's does.
-    const wait = options?.wait === true ? { wait: true, timeout: options.timeout ?? 30_000 } : {};
-    const hold = await this.locks.acquire(this.nameOf(repo, resource), mode, wait);
+    const request: LockRequest = {
+      ...(options?.wait === true && { wait: true, timeout: options.timeout ?? 30_000 }),
+      ...(options?.signal !== undefined && { signal: options.signal }),
+    };
+    const hold = await this.locks.acquire(this.nameOf(repo, resource), mode, request);
     if (hold === null) return null;
     if (mode === 'shared') {
       // A shared holder's report is not kept: progress is the exclusive holder's.
@@ -1299,6 +1308,8 @@ class WebRepoStore implements RepoStore {
     private readonly refs: RefStore,
     private readonly datasets: DatasetRefStore,
     private readonly calls: WebFunctionCallStore,
+    private readonly loads: WebRecordLoadStore,
+    private readonly states: ExecutionStateStore,
     private readonly upgrades: readonly RepositoryUpgrade[],
   ) {}
 
@@ -1383,6 +1394,14 @@ class WebRepoStore implements RepoStore {
 
   async gcScanCallRoots(repo: string, _cursor?: unknown): Promise<GcRootScanResult> {
     return { roots: await callRoots(this.refs, this.calls, repo) };
+  }
+
+  async gcScanLoadRoots(repo: string, _cursor?: unknown): Promise<GcRootScanResult> {
+    return { roots: await loadRoots(this.refs, this.loads, repo) };
+  }
+
+  async gcScanRunStateRoots(repo: string, _cursor?: unknown): Promise<GcRootScanResult> {
+    return { roots: await runStateRoots(this.states, repo) };
   }
 
   /** A page of the catalogue, a thousand objects at a time; the cursor is the
@@ -1581,6 +1600,7 @@ class WebRepoStore implements RepoStore {
     // The calls whose lifetimes have ended, which every read already leaves
     // out: no objects, so they count as nothing gc frees
     await this.calls.sweepExpired(repo, dryRun);
+    await this.loads.sweepExpired(repo, dryRun);
     return { deletedPartials, skippedYoung };
   }
 }
@@ -1637,6 +1657,8 @@ export class WebStorage implements StorageBackend {
   readonly datasets: DatasetRefStore;
   /** The calls of named functions each repository keeps, in the same records */
   readonly calls: WebFunctionCallStore;
+  /** Manual composite-record load queues each repository keeps, in the same records */
+  readonly loads: WebRecordLoadStore;
   /** Every repository's runs' states, in the same records */
   private readonly states: WebStateStore;
 
@@ -1651,8 +1673,9 @@ export class WebStorage implements StorageBackend {
     this.logs = new WebLogStore(records);
     this.datasets = new WebDatasetRefStore(records);
     this.calls = new WebFunctionCallStore(records);
-    this.repos = new WebRepoStore(records, blobs, this.refs, this.datasets, this.calls, this.upgrades);
+    this.loads = new WebRecordLoadStore(records);
     this.states = new WebStateStore(records);
+    this.repos = new WebRepoStore(records, blobs, this.refs, this.datasets, this.calls, this.loads, this.states, this.upgrades);
   }
 
   /**

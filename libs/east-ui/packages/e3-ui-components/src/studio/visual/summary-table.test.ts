@@ -15,7 +15,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { none, printJq, some, variant } from "@elaraai/east";
+import { StringType, compareFor, none, printJq, some, variant } from "@elaraai/east";
 import { Studio } from "@elaraai/e3-ui";
 import { formatters, type TableRootValue } from "@elaraai/east-ui-components";
 import { queryWords } from "../../query/model/words.js";
@@ -173,5 +173,51 @@ describe("summaryModel", () => {
         const amount = some(variant("number", { minimumFractionDigits: none, maximumFractionDigits: some(2n), signDisplay: none }));
         const cents = some(variant("number", { minimumFractionDigits: some(2n), maximumFractionDigits: some(2n), signDisplay: none }));
         expect(model.table.columns.map((c) => [c.header, c.format])).toEqual([[some("Region"), none], [some("Orders"), amount], [some("Average revenue AUD"), cents]]);
+    });
+
+    it("orders 1-group and 2-group summaries by formatted label (A to Z) and tie-breaks high/low by East key order", async () => {
+        // One group by month: natural is Jul, Aug, Sep; label ("A to Z") is Aug, Jul, Sep.
+        const natural = await modelOf(v.of("orders", v.summary({ rows: [v.group("ordered_at", { bucket: "month", sort: "natural" })], values: [v.sum("revenue")], total: false })));
+        const byLabel = await modelOf(v.of("orders", v.summary({ rows: [v.group("ordered_at", { bucket: "month", sort: "label" })], values: [v.sum("revenue")], total: false })));
+        const naturalLabels = rowsOf(natural.table, 0).map(([label]) => label as string);
+        const labelLabels = rowsOf(byLabel.table, 0).map(([label]) => label as string);
+        expect(labelLabels).not.toEqual(naturalLabels);
+        expect(labelLabels).toEqual([...naturalLabels].sort(compareFor(StringType)));
+
+        // Two groups: region → customer ordered by count (high) tie-breaks equal counts in East key order.
+        const twoGroup = await modelOf(v.of("orders", v.summary({
+            rows: [v.group("region", { sort: "natural" }), v.group("customer", { sort: "high" })],
+            values: [v.count()],
+            total: false,
+        })));
+        // Under SA, Northwind (1 order in SA) and Summit (1 order in SA) tie on count=1 → Northwind before Summit.
+        const labels = rowsOf(twoGroup.table, 0).map(([label]) => label as string);
+        const saIdx = labels.indexOf("SA");
+        expect(labels.slice(saIdx + 1, saIdx + 3)).toEqual(["Northwind", "Summit"]);
+
+        // Paged & topped summary with sort="label" over months cuts top/Other and pages in A-to-Z label order
+        // (Aug 2026, Jul 2026 kept; Sep 2026 folded into Other), not chronological order.
+        const toppedLabel = await modelOf(v.of("orders", v.summary({
+            rows: [v.group("ordered_at", { bucket: "month", sort: "label", top: 2n })],
+            values: [v.sum("revenue")],
+            total: false,
+        })));
+        expect(rowsOf(toppedLabel.table, 1)).toEqual([
+            [labelLabels[0], 0, float(100)],
+            [labelLabels[1], 0, float(150)],
+            ["Other", 0, float(20)],
+        ]);
+
+        const page1 = await modelOf(v.of("orders", v.summary({
+            rows: [v.group("ordered_at", { bucket: "month", sort: "label" })],
+            values: [v.sum("revenue")],
+            total: false,
+        })), { offset: 0, size: 2 });
+        const page2 = await modelOf(v.of("orders", v.summary({
+            rows: [v.group("ordered_at", { bucket: "month", sort: "label" })],
+            values: [v.sum("revenue")],
+            total: false,
+        })), { offset: 2, size: 2 });
+        expect([...rowsOf(page1.table, 0).map(([l]) => l), ...rowsOf(page2.table, 0).map(([l]) => l)]).toEqual(labelLabels);
     });
 });

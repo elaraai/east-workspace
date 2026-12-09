@@ -66,6 +66,47 @@ describe('the adapters in memory', () => {
   });
   describe('locks', () => {
     for (const adapterCase of locksContract) it(adapterCase.name, () => runAdapterCase(adapterCase, locks));
+
+    it('releases a granted waiter hold if close() or signal.abort() races before microtask resume', async () => {
+      // Race A: close() fires synchronously after hold1.release() grants session 2
+      const space = new MemoryLockSpace();
+      const s1 = await space.open();
+      const s2 = await space.open();
+      const s3 = await space.open();
+      try {
+        const h1 = await s1.acquire('res', 'exclusive');
+        assert.ok(h1 !== null);
+        const p2 = s2.acquire('res', 'exclusive', { wait: true });
+        // Release synchronously grants waiter inside space.process(), queuing
+        // p2's resume microtask; close() runs BEFORE that microtask!
+        void h1.release();
+        await s2.close();
+        assert.equal(await p2, null, 'closed session returns null instead of leaking hold');
+        const h3 = await s3.acquire('res', 'exclusive');
+        assert.ok(h3 !== null, 'third session acquires cleanly without deadlock');
+        await h3.release();
+
+        // Race B: signal.abort() fires synchronously after h1b.release() grants waiter
+        const s4 = await space.open();
+        try {
+          const h1b = await s1.acquire('res2', 'exclusive');
+          assert.ok(h1b !== null);
+          const ac = new AbortController();
+          const p4 = s4.acquire('res2', 'exclusive', { wait: true, signal: ac.signal });
+          void h1b.release();
+          ac.abort(new Error('late-abort'));
+          await assert.rejects(p4, /late-abort/);
+          const h3b = await s3.acquire('res2', 'exclusive');
+          assert.ok(h3b !== null, 'aborted waiter releases hold cleanly');
+          await h3b.release();
+        } finally {
+          await s4.close();
+        }
+      } finally {
+        await s1.close();
+        await s3.close();
+      }
+    });
   });
   describe('files', () => {
     for (const adapterCase of filesContract) it(adapterCase.name, () => runAdapterCase(adapterCase, files));

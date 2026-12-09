@@ -120,6 +120,7 @@ async function heldValue(
   const held = await storage.datasets.read(repo, ws, input);
   if (held === null || held.type === 'unassigned') return { kind: 'package' };
   if (prior.sources.has(input)) return { kind: 'file' };
+  if (held.type === 'value' && held.value.versions.has('$userSet')) return { kind: 'set', ref: held };
   return sameValue(held, prior.data.refs.get(input) ?? variant('unassigned', null)) ? { kind: 'package' } : { kind: 'set', ref: held };
 }
 

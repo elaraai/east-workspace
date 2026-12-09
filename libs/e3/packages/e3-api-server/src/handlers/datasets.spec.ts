@@ -1012,6 +1012,7 @@ describe('a summary index (#1039)', () => {
       form: variant('summary', { mergeIr: '1'.repeat(64) }),
     }));
     const held = await readRecordState(storage, REPO, ref.value.hash);
+    assert.ok(held.kind === 'plain');
     const state = await writeRecordState(storage, REPO, {
       primary: held.primary, indexes: new Map([...held.indexes, ['by_press_week', { manifest, index: summary }]]),
     });
@@ -2292,7 +2293,9 @@ describe('a batch read given a deadline (#1836)', () => {
 
   /** The rows each segment of a record index's collection ends before. */
   async function indexCumulative(storage: InMemoryStorage, state: string, index: string): Promise<number[]> {
-    return cumulativeOf(storage, (await readRecordState(storage, REPO, state)).indexes.get(index)!.manifest);
+    const read = await readRecordState(storage, REPO, state);
+    assert.ok(read.kind === 'plain');
+    return cumulativeOf(storage, read.indexes.get(index)!.manifest);
   }
 
   /** Every watched object read exactly once, over every request so far. */

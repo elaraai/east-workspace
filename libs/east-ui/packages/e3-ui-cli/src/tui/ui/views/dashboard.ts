@@ -29,20 +29,23 @@
  * @packageDocumentation
  */
 
-import { StringType, equalFor, some } from '@elaraai/east';
-import type { DataflowEvent, DeployProgress, LockStatus, RecordCommitInfo, WorkspaceStatusResult } from '@elaraai/e3-api-client';
-import type { RackPlacementRecord, RackPlacementTask } from '@elaraai/e3-cli/internal';
+import { IntegerType, StringType, equalFor, lessFor } from '@elaraai/east';
+import type { DataflowEvent, LockStatus, RecordCommitInfo, WorkspaceStatusResult } from '@elaraai/e3-api-client';
+import type { RackPlacementRecord } from '@elaraai/e3-cli/internal';
 import type { WorkspaceState } from '@elaraai/e3-types';
 import type { Glyphs } from '../../render/glyphs.js';
 import { breakpoint, columnPlan, scrollIntoView, type Breakpoint, type ColumnSpec } from '../../render/layout.js';
-import { agoShort, compareInstants, formatDuration, formatInt, formatSize, hashShort, padEnd, padStart, timeAgo } from '../../render/text.js';
+import { agoShort, formatDuration, formatInt, formatSize, hashShort, padEnd, padStart, timeAgo } from '../../render/text.js';
 import type { Tone } from '../../render/theme.js';
-import type { DataState, ExecutionData, NavOp, TuiState } from '../../state/actions.js';
+import { loadOfTask, type DataState, type ExecutionData, type NavOp, type TuiState } from '../../state/actions.js';
 import { layoutOf, registerListModel } from '../../model/index.js';
 import { datasetEntries } from '../../model/catalogue.js';
 import {
-    datasetStatusCell, eventCell, executionDuration, executionStatusCell, intakeCell, placementPlace, placementWord, rackLineText, rackWaitCell, recordDeployCell,
-    splitPlace, statusText, taskStatusCell, unitPlace, waitCell, type StatusCell,
+    currentPlaces, eventRow, isExecutionLive, isSettling, isStopping, latestPerTask, liveRows, opensLogs, runProgress, sameRunId, stepPhaseOf,
+    type FeedRow, type Places, type StepPhase,
+} from '../../model/execution.js';
+import {
+    datasetStatusCell, executionDuration, executionStatusCell, placementPlace, placementWord, rackLineText, statusText, taskStatusCell,
 } from '../../model/status.js';
 import { registerViewHooks, type Controller } from '../../controller.js';
 import { isRunLive, lockHolderText } from '../../data/dataflow.js';
@@ -50,9 +53,14 @@ import { recordEntries } from '../../data/records.js';
 import type { Hit, Pane } from '../frame.js';
 import { b, blank, d, lineWidth, lrLine, t, type Line, type RenderCtx } from '../lines.js';
 import { centredBlock, sectionLine, tableLine, tablePlan, withScrollbar, type TableRow } from '../shell/widgets.js';
+import { deployLines, deployOf, deployProgressOf } from './dashboard-deploy.js';
 import { registerView } from './index.js';
 
+export { currentPlaces, latestPerTask, liveRows, type FeedRow, type Places, type StepPhase };
+
 type TaskInfo = WorkspaceStatusResult['tasks'][number];
+const sameString = equalFor(StringType);
+const lessInt = lessFor(IntegerType);
 
 /** What the column builder needs from the render context. */
 export interface DashboardCtx {
@@ -105,7 +113,7 @@ function lowerFirst(text: string): string {
  */
 export function dashboardTitle(state: TuiState, ws: string, ctx: RenderCtx): Line {
     const g = ctx.g;
-    const info = (state.data.workspaces ?? []).find(w => w.name === ws);
+    const info = (state.data.workspaces ?? []).find(w => sameString(w.name, ws));
     const wsState = state.data.workspaceState[ws];
     const status = state.data.status[ws]?.result;
     const deploying = deployOf(state.data.lock[ws]);
@@ -136,86 +144,6 @@ export function dashboardTitle(state: TuiState, ws: string, ctx: RenderCtx): Lin
     }
     right.push(t(' '));
     return lrLine([t(' '), b(ws)], right, ctx.layout.columns);
-}
-
-// ---------------------------------------------------------------------------
-// A deploy in progress
-// ---------------------------------------------------------------------------
-
-/** The lock, when a deploy holds the workspace; null otherwise. */
-function deployOf(lock: LockStatus | null | undefined): LockStatus | null {
-    return lock !== undefined && lock !== null && lock.state.operation.type === 'deployment' ? lock : null;
-}
-
-/** How far a deploy says it has got, once it has reported. */
-function deployProgressOf(lock: LockStatus): DeployProgress | null {
-    return lock.progress.type === 'some' && lock.progress.value.type === 'deployment' ? lock.progress.value.value : null;
-}
-
-/**
- * The DEPLOY header's right side — what the deploy is doing and how far it has
- * got: `◔ TAKING IN · 2 of 6 files · 134.9 of 202.4 MB · 14.3 MB/s · ~5.2s left`
- * while its files come in, then `◔ MIGRATING` or `◔ BUILDING INDEXES` while a
- * record's step runs, and `◔ FINISHING` once its files and records are done.
- *
- * @param progress - What the deploy last reported
- * @param dctx - The dashboard context
- * @returns The spans
- */
-function deployPhase(progress: DeployProgress, dctx: DashboardCtx): Line {
-    const { sep, quarter } = dctx.g;
-    const files = progress.files;
-    const done = files.filter(file => file.step.type === 'done').length;
-    const total = files.reduce((sum, file) => sum + Number(file.total), 0);
-    const plural = `${files.length} file${files.length === 1 ? '' : 's'}`;
-    if (done < files.length) {
-        // The bytes past their hash: a file taking in, and every file in.
-        const moved = files.reduce((sum, file) => sum + (file.step.type === 'done' ? Number(file.total) : file.step.type === 'taking_in' ? Number(file.bytes) : 0), 0);
-        // `134.9 of 202.4 MB`: the unit once when both share it.
-        const whole = formatSize(total);
-        const part = formatSize(moved);
-        const unit = whole.slice(whole.indexOf(' '));
-        const seconds = (dctx.now - progress.startedAt.getTime()) / 1000;
-        const rate = seconds > 0 ? moved / seconds : 0;
-        const pace = rate > 0 ? ` ${sep} ${formatSize(rate)}/s ${sep} ~${formatDuration(((total - moved) / rate) * 1000)} left` : '';
-        return [b(`${quarter} TAKING IN`, 'info'), d(` ${sep} ${done} of ${plural} ${sep} ${part.endsWith(unit) ? part.slice(0, -unit.length) : part} of ${whole}${pace}`)];
-    }
-    const running = progress.records.find(record => record.step.type === 'migrating' || record.step.type === 'indexing')?.step.type;
-    const head = running === 'migrating' ? 'MIGRATING' : running === 'indexing' ? 'BUILDING INDEXES' : 'FINISHING';
-    return [b(`${quarter} ${head}`, 'info'), ...(files.length > 0 ? [d(` ${sep} took in ${plural} ${sep} ${formatSize(total)}`)] : [])];
-}
-
-/**
- * The column while a deploy holds the workspace: the DEPLOY header, then the
- * normal screen's tables by type — INPUTS, a row per file source the deploy
- * takes in, and RECORDS, a row per record it deploys — each row with the step
- * the deploy is at with it.
- *
- * @param lock - The deploy's lock
- * @param dctx - The dashboard context
- * @returns The lines
- */
-function deployLines(lock: LockStatus, dctx: DashboardCtx): Line[] {
-    const g = dctx.g;
-    const width = dctx.columns - 1;
-    const progress = deployProgressOf(lock);
-    if (progress === null) return [lrLine([t(' '), b('DEPLOY')], [b(`${g.quarter} STARTING`, 'info'), t(' ')], width)];
-    const lines: Line[] = [lrLine([t(' '), b('DEPLOY')], [...deployPhase(progress, dctx), t(' ')], width)];
-    const table = (title: string, kind: 'deployInputs' | 'deployRecords', rows: TableRow[]): void => {
-        if (rows.length === 0) return;
-        const plan = tablePlan(columnPlan(kind, dctx.bp), rows, width);
-        lines.push(blank(width), sectionLine(title, '', width), tableLine(plan, null, false, width, g), ...rows.map(row => tableLine(plan, row, false, width, g)));
-    };
-    table('INPUTS', 'deployInputs', progress.files.map(file => {
-        const cell = intakeCell(file, g);
-        return { cells: { name: file.path.split('/').pop() ?? file.path, status: { text: statusText(cell, ' '), tone: cell.tone }, size: formatSize(Number(file.total)) } };
-    }));
-    table('RECORDS', 'deployRecords', progress.records.map(record => {
-        const cell = recordDeployCell(record, g);
-        const path = record.plan.record;
-        return { cells: { name: path.split('/').pop() ?? path, status: { text: statusText(cell), tone: cell.tone }, indexes: record.indexes.length > 0 ? record.indexes.join(', ') : '—' } };
-    }));
-    return lines;
 }
 
 // ---------------------------------------------------------------------------
@@ -318,174 +246,17 @@ function countsLines(status: WorkspaceStatusResult, dctx: DashboardCtx): Line[] 
 // The model
 // ---------------------------------------------------------------------------
 
-/**
- * The latest event of each task, in order of first appearance. A unit's
- * requeue is not a task's event, so it never stands for its task.
- *
- * @param events - The execution's events
- * @returns One event per task
- */
-export function latestPerTask(events: readonly DataflowEvent[]): DataflowEvent[] {
-    const order: string[] = [];
-    const latest = new Map<string, DataflowEvent>();
-    for (const event of events) {
-        if (event.type === 'requeued') continue;
-        const task = event.value.task;
-        if (!latest.has(task)) order.push(task);
-        latest.set(task, event);
-    }
-    return order.map(task => latest.get(task)!);
-}
-
-/** Whether an execution is live (running, launched and not yet seen running, or being stopped). */
-function isLive(execution: ExecutionData | undefined): boolean {
-    return execution !== undefined && (execution.state?.status.type === 'running' || execution.settling || execution.stopping);
-}
-
-/** Whether an event's row opens the task's logs. */
-function opensLogs(event: DataflowEvent): boolean {
-    return event.type === 'failed' || event.type === 'error';
-}
-
-/** Whether two run ids name the same run. */
-const sameRun = equalFor(StringType);
-
-/** Each task's entry of a rack run's placement record, by its name. */
-export type Places = ReadonlyMap<string, RackPlacementTask>;
-
-/** Whether an entry is a whole task queued for a rack: its wait has a row of its own, and its STATUS reads `queued`. */
-function queuedWhole(entry: RackPlacementTask | undefined): entry is RackPlacementTask & { where: { type: 'queued' } } {
-    return entry !== undefined && entry.units.type === 'none' && entry.where.type === 'queued';
-}
-
-/**
- * Where each task of a rack run is, as the dashboard draws it: the run's
- * placement record's entries, less the waits the run's own newer word shows
- * are over. The record is written at most twice a second and read once a
- * second, so it can lag the run's events and its tasks' statuses. A task
- * waits for no rack once it has ended (its latest event is no start), while
- * its status says it is in progress, after the run, and while the run is
- * stopping, which starts nothing more: such a task waiting whole has no
- * entry, and such a split task's units count none queued.
- *
- * @param record - The run's placement record, or null for none
- * @param waits - Whether a wait can still stand: the run is live and not stopping
- * @param latest - Each task's latest event
- * @param statuses - Each task's status
- * @returns The entries, by task
- */
-export function currentPlaces(record: RackPlacementRecord | null, waits: boolean, latest: ReadonlyMap<string, DataflowEvent>,
-    statuses: ReadonlyMap<string, TaskInfo['status']>): Places {
-    const places = new Map<string, RackPlacementTask>();
-    for (const entry of record?.tasks ?? []) {
-        const event = latest.get(entry.task);
-        const over = !waits || (event !== undefined && event.type !== 'start');
-        if (queuedWhole(entry)) {
-            if (over || statuses.get(entry.task)?.type === 'in-progress') continue;
-        } else if (over && entry.units.type === 'some' && Number(entry.units.value.queued) > 0) {
-            places.set(entry.task, { ...entry, units: some({ ...entry.units.value, queued: 0n }) });
-            continue;
-        }
-        places.set(entry.task, entry);
-    }
-    return places;
-}
-
-/**
- * A row of the execution panel: a task's latest event, a unit requeued, or a
- * task or unit waiting for room in the server's budget.
- *
- * @property cell - The glyph, tone and word, and the detail at the row's right
- * @property task - The task
- * @property place - After the task's name: the unit, or a split task's progress (`piece 5 of 8`); `''` for none
- * @property timestamp - When it happened, or began
- * @property running - Whether it is a running task's start, whose right shows the spinner and its age
- * @property logs - Whether `⏎` opens the task's logs
- */
-export interface FeedRow {
-    cell: StatusCell;
-    task: string;
-    place: string;
-    timestamp: Date;
-    running: boolean;
-    logs: boolean;
-}
-
-/** An event's row, with nothing after the task's name. */
-function eventRow(event: DataflowEvent, g: Glyphs): FeedRow {
-    const cell = eventCell(event, g);
-    return { cell, task: cell.task, place: '', timestamp: cell.timestamp, running: event.type === 'start', logs: opensLogs(event) };
-}
-
-/**
- * The rows of the live panel, in the order each happened or began: each
- * task's latest event, a split task's start naming its progress, and, in a
- * rack run, where the task is; each unit's latest requeue; each task or unit
- * waiting for room, whose wait takes the place of the start of a task that
- * waits whole; and each task waiting whole for a rack with room, whose wait
- * takes the place of its start too.
- *
- * @param execution - The execution
- * @param latest - Each task's latest event
- * @param g - The glyph set
- * @param places - Where each task of the run is, by its rack run's placement record ({@link currentPlaces}): none for a run without one
- * @param racks - The record's racks, whose free resources a wait for a rack says
- * @returns The rows
- */
-export function liveRows(execution: ExecutionData, latest: readonly DataflowEvent[], g: Glyphs, places: Places = new Map(),
-    racks: RackPlacementRecord['racks'] = []): FeedRow[] {
-    const state = execution.state;
-    const budget = state !== null && state.budget.type === 'some' ? state.budget.value : null;
-    const waiting = state?.waiting ?? [];
-    const splits = new Map((state?.splits ?? []).map(split => [split.task, split] as const));
-    const waitsWhole = new Set(waiting.filter(wait => wait.unit.type === 'none').map(wait => wait.task));
-    const rows: FeedRow[] = [];
-    for (const event of latest) {
-        if (event.type === 'start' && (waitsWhole.has(event.value.task) || queuedWhole(places.get(event.value.task)))) continue;
-        const split = event.type === 'start' ? splits.get(event.value.task) : undefined;
-        const entry = places.get(event.value.task);
-        const place = [split === undefined ? '' : splitPlace(split, g.sep), entry === undefined ? '' : placementPlace(entry, g.sep)].filter(part => part !== '');
-        rows.push({ ...eventRow(event, g), place: place.join(` ${g.sep} `) });
-    }
-    // A unit requeued more than once shows its latest.
-    const requeues = new Map<string, FeedRow>();
-    for (const event of execution.events) {
-        if (event.type !== 'requeued') continue;
-        const place = unitPlace(event.value.unit, g.sep);
-        requeues.set(`${event.value.task} ${place}`, { ...eventRow(event, g), place });
-    }
-    rows.push(...requeues.values());
-    for (const wait of waiting) {
-        rows.push({
-            cell: waitCell(wait, budget, g),
-            task: wait.task,
-            place: wait.unit.type === 'some' ? unitPlace(wait.unit.value, g.sep) : '',
-            timestamp: wait.since,
-            running: false,
-            logs: false,
-        });
-    }
-    // A task waiting whole for a rack, while it has not ended
-    const ended = new Set(latest.filter(event => event.type !== 'start').map(event => event.value.task));
-    for (const entry of places.values()) {
-        if (!queuedWhole(entry) || ended.has(entry.task)) continue;
-        const queued = entry.where.value;
-        rows.push({ cell: rackWaitCell(queued, g, racks), task: entry.task, place: '', timestamp: queued.since, running: false, logs: false });
-    }
-    return rows.sort((a, c) => compareInstants(a.timestamp, c.timestamp));
-}
-
-/** A task's row: the cells that follow from the data, and what the `SIZE · LAST RUN` cell is stamped from per frame. */
+/** A task's (or fed load's) row: the cells that follow from the data, and the unified phase stamped per frame. */
 export interface TaskRowModel {
     task: TaskInfo;
-    /** The cells the data decides (`size` is stamped at render — it carries the clock and the spinner while the task runs). */
+    /** The cells the data decides (`size` is stamped at render — it carries the clock and the spinner while the step runs). */
     cells: TableRow['cells'];
     /** The output's size text (`12.1 MB` / `—`). */
     size: string;
-    /** The task's latest dataflow event, if any. */
-    event: DataflowEvent | undefined;
-    /** While a rack run is live, where its placement record says the task is. */
-    place: RackPlacementTask | undefined;
+    /** Unified phase across regular tasks, fed loads and live rack placement. */
+    phase: StepPhase;
+    /** Whether this step is a fed composite record load. */
+    isLoad: boolean;
 }
 
 /** A record's row: the cells the data decides, and the newest commit the `LAST COMMIT` cell is stamped from per frame. */
@@ -527,10 +298,12 @@ export interface RecordRowModel {
  */
 export interface DashboardModel {
     status: WorkspaceStatusResult | undefined;
+    deploying: LockStatus | null;
     placeholder: Line[];
     counts: Line[];
     execution: ExecutionData | undefined;
     live: boolean;
+    hasLoads: boolean;
     done: number;
     feed: FeedRow[];
     rack: string[];
@@ -564,6 +337,7 @@ interface DashboardKey {
     placement: RackPlacementRecord | null | undefined;
     datasets: DataState['datasets'][string] | undefined;
     taskList: DataState['taskList'][string] | undefined;
+    graph: DataState['graph'][string] | undefined;
     records: DataState['records'][string] | undefined;
     columns: number;
     bp: Breakpoint;
@@ -573,9 +347,9 @@ interface DashboardKey {
 let cached: { key: DashboardKey; model: DashboardModel } | null = null;
 
 function sameKey(a: DashboardKey, b: DashboardKey): boolean {
-    return a.ws === b.ws && a.status === b.status && a.statusError === b.statusError && a.workspaceState === b.workspaceState
-        && a.lock === b.lock && a.execution === b.execution && a.placement === b.placement && a.datasets === b.datasets && a.taskList === b.taskList
-        && a.records === b.records && a.columns === b.columns && a.bp === b.bp && a.g === b.g;
+    return sameString(a.ws, b.ws) && Object.is(a.status, b.status) && a.statusError === b.statusError && Object.is(a.workspaceState, b.workspaceState)
+        && Object.is(a.lock, b.lock) && Object.is(a.execution, b.execution) && Object.is(a.placement, b.placement) && Object.is(a.datasets, b.datasets) && Object.is(a.taskList, b.taskList)
+        && Object.is(a.graph, b.graph) && Object.is(a.records, b.records) && a.columns === b.columns && a.bp === b.bp && a.g === b.g;
 }
 
 /**
@@ -602,6 +376,7 @@ export function dashboardModel(state: TuiState, ws: string, dctx: DashboardCtx):
         placement: state.data.placement[ws],
         datasets: state.data.datasets[ws],
         taskList: state.data.taskList[ws],
+        graph: state.data.graph[ws],
         records: state.data.records[ws],
         columns: dctx.columns,
         bp: dctx.bp,
@@ -620,7 +395,7 @@ function buildModel(state: TuiState, ws: string, dctx: DashboardCtx, key: Dashbo
     const status = key.status;
     const execution = key.execution;
     const empty: DashboardModel = {
-        status, placeholder: [], counts: [], execution, live: false, done: 0, feed: [], rack: [], latest: new Map(),
+        status, deploying: null, placeholder: [], counts: [], execution, live: false, hasLoads: false, done: 0, feed: [], rack: [], latest: new Map(),
         taskPlan: [], tasks: [], inputPlan: [], inputs: [], inputNames: [], recordPlan: [], records: [], recordNames: [],
         rows: [], total: 0, panelAt: 0, tasksAt: 0, inputsAt: 0, recordsAt: -1,
     };
@@ -629,7 +404,7 @@ function buildModel(state: TuiState, ws: string, dctx: DashboardCtx, key: Dashbo
     const deploying = deployOf(key.lock);
     if (deploying !== null) {
         const placeholder = deployLines(deploying, dctx);
-        return { ...empty, status: undefined, placeholder, total: placeholder.length };
+        return { ...empty, status: undefined, deploying, placeholder, total: placeholder.length };
     }
     if (status === undefined) {
         const placeholder: Line[] = [];
@@ -642,20 +417,21 @@ function buildModel(state: TuiState, ws: string, dctx: DashboardCtx, key: Dashbo
         }
         return { ...empty, placeholder, total: placeholder.length };
     }
-    // The dataset map and the latest event per task: once per build, shared by every row.
+    // The dataset map and the latest event per step: once per build, shared by every row.
     const entries = datasetEntries(state, ws);
-    const latestEvents = latestPerTask(execution?.events ?? []);
+    const settling = isSettling(execution);
+    const live = isExecutionLive(execution);
+    const latestEvents = settling ? [] : latestPerTask(execution?.events ?? []);
     const latest = new Map(latestEvents.map(e => [e.value.task, e] as const));
-    const live = isLive(execution);
-    // A rack run's placement record, drawn only for the run it names
+    // A rack run's placement record, drawn only for the run it names (and never while settling a newly launched run)
     const runId = execution?.state?.runId;
-    const record = key.placement !== undefined && key.placement !== null && runId !== undefined && sameRun(key.placement.runId, runId) ? key.placement : null;
+    const record = !settling && key.placement !== undefined && key.placement !== null && runId !== undefined && sameRunId(key.placement.runId, runId) ? key.placement : null;
     // Its entries, less the waits the run's own events and statuses show are over
-    const places = currentPlaces(record, live && execution?.stopping !== true, latest, new Map(status.tasks.map(task => [task.name, task.status] as const)));
+    const places = currentPlaces(record, live && !settling && !isStopping(execution), latest, new Map(status.tasks.map(task => [task.name, task.status] as const)));
     const racks = record?.racks ?? [];
-    // A requeue is a unit's, and ends no task.
-    const done = execution === undefined ? 0 : execution.events.filter(e => e.type !== 'start' && e.type !== 'requeued').length;
-    const feed = execution === undefined || execution.state === null ? []
+    const knownTasks = new Set(status.tasks.map(task => task.name));
+    const { done } = runProgress(execution, status.tasks.length, latestEvents, knownTasks);
+    const feed = settling || execution === undefined || execution.state === null ? []
         : live ? liveRows(execution, latestEvents, g, places, racks).slice(-MAX_EVENT_ROWS)
         : latestEvents.filter(opensLogs).map(event => {
             const row = eventRow(event, g);
@@ -663,28 +439,36 @@ function buildModel(state: TuiState, ws: string, dctx: DashboardCtx, key: Dashbo
             return place === undefined ? row : { ...row, place: placementPlace(place, g.sep) };
         });
     const rack = record === null ? [] : rackLineText(record, live, g.sep, places.values());
+    const arrow = g.right === '→' ? '→' : '->';
+    let hasLoads = false;
     const tasks: TaskRowModel[] = status.tasks.map(task => {
+        const load = loadOfTask(state, ws, task.name);
+        if (load !== null) hasLoads = true;
         const cell = taskStatusCell(task.status, g);
         // The reason / pid / cached detail lives in the last column; only a failure's exit code / message stays inline.
         const bare = task.status.type !== 'failed' && task.status.type !== 'error';
         const inputs = task.inputs.filter(p => p.startsWith('.inputs.')).map(p => p.slice('.inputs.'.length));
+        const inputText = inputs.length > 0 ? inputs.join(', ')
+            : load !== null ? (task.inputs.filter(p => p.startsWith('.records.')).join(', ') || '—')
+            : '—';
         const entry = entries.get(task.output);
         // While a rack run is live, a task waiting whole for a rack reads `queued`: its status finds no
         // running attempt before a rack claims it. One whose own status or events say it has moved on has
         // no such entry ({@link currentPlaces}).
-        const place = live ? places.get(task.name) : undefined;
+        const place = live && !settling ? places.get(task.name) : undefined;
+        const phase = stepPhaseOf(task, latest.get(task.name), place);
         return {
             task,
-            event: latest.get(task.name),
-            place,
-            size: entry?.size != null ? formatSize(entry.size) : '—',
+            phase,
+            isLoad: load !== null,
+            size: load !== null ? '—' : (entry?.size != null ? formatSize(entry.size) : '—'),
             cells: {
                 name: task.name,
-                status: queuedWhole(place) ? { text: `${g.half} queued`, tone: 'warn' as const }
+                status: phase.kind === 'queued-rack' ? { text: `${g.half} queued`, tone: 'warn' as const }
                     : { text: bare ? `${cell.glyph} ${cell.word}` : statusText(cell), tone: cell.tone },
                 dependsOn: task.dependsOn.length > 0 ? task.dependsOn.join(', ') : '—',
-                inputs: inputs.length > 0 ? inputs.join(', ') : '—',
-                output: entry?.type ?? '—',
+                inputs: inputText,
+                output: load !== null ? `${arrow} .records.${load.record}` : (entry?.type ?? '—'),
                 peak: task.peakBytes.type === 'some' ? formatSize(Number(task.peakBytes.value)) : '—',
             },
         };
@@ -753,7 +537,7 @@ function buildModel(state: TuiState, ws: string, dctx: DashboardCtx, key: Dashbo
         line += records.length;
     }
     return {
-        ...empty, counts, live, done, feed, rack, latest, taskPlan, tasks, inputPlan, inputs, inputNames, recordPlan, records, recordNames,
+        ...empty, counts, live, hasLoads, done, feed, rack, latest, taskPlan, tasks, inputPlan, inputs, inputNames, recordPlan, records, recordNames,
         rows, total: line, panelAt, tasksAt, inputsAt, recordsAt,
     };
 }
@@ -775,12 +559,15 @@ function executionLines(model: DashboardModel, sel: DashboardRow | undefined, dc
     let right: Line;
     if (execution === undefined) {
         right = [d('…')];
+    } else if (isSettling(execution)) {
+        title = 'EXECUTION';
+        const head = isStopping(execution) ? b(`${g.square} STOPPING`, 'warn') : b(`${g.quarter} STARTING`, 'info');
+        right = [head, d(` ${sep} ${spin}`)];
     } else if (execution.state === null) {
-        right = execution.settling ? [b(`${g.quarter} STARTING`, 'info'), d(` ${sep} ${spin}`)] : [d(`${g.empty} never run ${sep} r run`)];
-        if (execution.settling) title = 'EXECUTION';
+        right = [d(`${g.empty} never run ${sep} r run`)];
     } else if (model.live) {
         title = 'EXECUTION';
-        const head = execution.stopping ? b(`${g.square} STOPPING`, 'warn') : b(`${g.quarter} RUNNING`, 'info');
+        const head = isStopping(execution) ? b(`${g.square} STOPPING`, 'warn') : b(`${g.quarter} RUNNING`, 'info');
         // What the server's budget holds now, where it has one: `memory 9.4 of 14 GB`, the unit once when both share it.
         const budget = execution.state.budget.type === 'some' ? execution.state.budget.value : null;
         let room = '';
@@ -791,7 +578,8 @@ function executionLines(model: DashboardModel, sel: DashboardRow | undefined, dc
             room = ` ${sep} cores ${budget.coresInUse} of ${budget.cores} ${sep} memory ${inUse.endsWith(unit) ? inUse.slice(0, -unit.length) : inUse} of ${memory}`;
         }
         const age = ` ${sep} started ${timeAgo(execution.state.startedAt, dctx.now)}`;
-        const count = ` ${sep} ${model.done} of ${tasksTotal} tasks`;
+        const noun = model.hasLoads ? 'steps' : 'tasks';
+        const count = ` ${sep} ${model.done} of ${tasksTotal} ${noun}`;
         const end = ` ${sep} ${spin}`;
         // Short of room, the run's age gives way to the budget (each feed row carries its own age), then the budget to the age.
         const detail = [age + count + room, count + room, age + count].find(text => lineWidth([t(` ${title} `), head, t(`${text}${end} `)]) <= width) ?? age + count;
@@ -804,7 +592,7 @@ function executionLines(model: DashboardModel, sel: DashboardRow | undefined, dc
             const s = state.summary.value;
             detail += ` ${sep} ${formatDuration(executionDuration(state) ?? s.duration)} ${sep} executed ${s.executed} ${sep} cached ${s.cached} ${sep} failed ${s.failed} ${sep} skipped ${s.skipped}`;
             // The tasks the run left waiting on an input nothing has set, when it left any
-            if (s.waiting > 0n) detail += ` ${sep} waiting ${s.waiting}`;
+            if (lessInt(0n, s.waiting)) detail += ` ${sep} waiting ${s.waiting}`;
         }
         right = [b(`${cell.glyph} ${cell.word}`, cell.tone), d(detail)];
     }
@@ -816,7 +604,7 @@ function executionLines(model: DashboardModel, sel: DashboardRow | undefined, dc
     }
     const shown = model.feed.slice(0, MAX_EVENT_ROWS);
     for (const row of shown) {
-        const selected = row.logs && sel?.kind === 'logs' && sel.name === row.task;
+        const selected = row.logs && sel?.kind === 'logs' && sameString(sel.name, row.task);
         const left: Line = [
             t(' '),
             selected ? b(g.sel, 'brand') : t(' '),
@@ -839,25 +627,22 @@ function executionLines(model: DashboardModel, sel: DashboardRow | undefined, dc
     return lines;
 }
 
-/** The `SIZE · LAST RUN` cell of a task row: while a rack run is live, a task in progress or waiting for a rack says where it is (`⠸ 30s · rack-a`). */
-function lastRunText(task: TaskInfo, event: DataflowEvent | undefined, size: string, place: RackPlacementTask | undefined, dctx: DashboardCtx): string {
+/** The `SIZE · LAST RUN` cell of a step row from its unified {@link StepPhase}. */
+function lastRunText(phase: StepPhase, size: string, dctx: DashboardCtx): string {
     const g = dctx.g;
     const spin = g.spinner[dctx.spinner % g.spinner.length]!;
-    if (place !== undefined && (task.status.type === 'in-progress' || queuedWhole(place))) {
-        const since = task.status.type === 'in-progress' && task.status.value.startedAt.type === 'some' ? task.status.value.startedAt.value
-            : event?.type === 'start' ? event.value.timestamp
-            : place.where.type === 'fell_back' ? null : place.where.value.since;
-        return `${spin} ${since !== null ? ageBare(since, dctx.now) : 'running'} ${g.sep} ${placementWord(place)}`;
-    }
-    switch (task.status.type) {
-        case 'in-progress': {
-            const since = task.status.value.startedAt.type === 'some' ? task.status.value.startedAt.value : event?.type === 'start' ? event.value.timestamp : null;
-            return `${spin} ${since !== null ? ageBare(since, dctx.now) : 'running'}`;
+    switch (phase.kind) {
+        case 'queued-rack':
+            return `${spin} ${phase.since !== null ? ageBare(phase.since, dctx.now) : 'running'} ${g.sep} ${placementWord(phase.place)}`;
+        case 'running': {
+            const age = `${spin} ${phase.since !== null ? ageBare(phase.since, dctx.now) : 'running'}`;
+            return phase.place !== undefined ? `${age} ${g.sep} ${placementWord(phase.place)}` : age;
         }
         case 'waiting':
-            return `— ${g.sep} ${lowerFirst(task.status.value.reason)}`;
-        default: {
-            const run = event === undefined ? (task.status.type === 'ready' ? 'never' : '—')
+            return `— ${g.sep} ${lowerFirst(phase.reason)}`;
+        case 'settled': {
+            const event = phase.event;
+            const run = event === undefined ? (phase.status.type === 'ready' ? 'never' : '—')
                 : event.type === 'complete' || event.type === 'failed' ? formatDuration(event.value.duration)
                 : event.type === 'cached' ? 'cached'
                 : event.type === 'error' ? 'error'
@@ -891,12 +676,15 @@ export function dashboardLines(model: DashboardModel, dctx: DashboardCtx, sel: n
     const width = dctx.columns - 1;
     const first = Math.max(0, top);
     const end = Math.min(model.total, first + visible);
-    if (model.status === undefined) return model.placeholder.slice(first, end);
+    if (model.status === undefined) {
+        const lines = model.deploying !== null ? deployLines(model.deploying, dctx) : model.placeholder;
+        return lines.slice(first, end);
+    }
     const selected = model.rows[Math.max(0, Math.min(sel, model.rows.length - 1))];
     const panel = executionLines(model, selected, dctx);
-    const taskSel = selected?.kind === 'task' ? model.tasks.findIndex(row => row.task.name === selected.name) : -1;
-    const inputSel = selected?.kind === 'input' ? model.inputNames.indexOf(selected.name) : -1;
-    const recordSel = selected?.kind === 'record' ? model.recordNames.indexOf(selected.name) : -1;
+    const taskSel = selected?.kind === 'task' ? model.tasks.findIndex(row => sameString(row.task.name, selected.name)) : -1;
+    const inputSel = selected?.kind === 'input' ? model.inputNames.findIndex(name => sameString(name, selected.name)) : -1;
+    const recordSel = selected?.kind === 'record' ? model.recordNames.findIndex(name => sameString(name, selected.name)) : -1;
     const tasksFirst = model.tasksAt + 2;
     const inputsFirst = model.inputsAt + 2;
     const recordsFirst = model.recordsAt + 2;
@@ -911,7 +699,7 @@ export function dashboardLines(model: DashboardModel, dctx: DashboardCtx, sel: n
         else if (i < model.inputsAt - 1) {
             const row = model.tasks[i - tasksFirst];
             if (row === undefined) out.push([t('  '), d('no tasks')]);
-            else out.push(tableLine(model.taskPlan, { cells: { ...row.cells, size: lastRunText(row.task, row.event, row.size, row.place, dctx) } }, i - tasksFirst === taskSel, width, g));
+            else out.push(tableLine(model.taskPlan, { cells: { ...row.cells, size: lastRunText(row.phase, row.size, dctx) } }, i - tasksFirst === taskSel, width, g));
         }
         else if (i < model.inputsAt) out.push(blank(width));
         else if (i === model.inputsAt) out.push(sectionLine('INPUTS', '', width));

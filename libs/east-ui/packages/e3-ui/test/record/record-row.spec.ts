@@ -53,7 +53,7 @@ function cellsAtOf(root: Root): (from: ValueTypeOf<typeof SheetReadFromType>, da
 
 /** A gesture's wire row: the cells it holds, under the row's id. */
 function wireRow(id: string, cells: ValueTypeOf<typeof Cells>): Uint8Array {
-    return encodeRow({ id, owned: false, cells, lines: [], band: none, subRows: [] });
+    return encodeRow({ id, owned: false, locked: none, cells, lines: [], band: none, subRows: [] });
 }
 
 // ── The example: its page, and its functions over a press ──

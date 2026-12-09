@@ -32,6 +32,7 @@ const details: DetailsRoles = {
     meter: some({ value: 7.4, max: 8.0 }),
     metric: some("7.4 kW"),
     sublabel: some("from the loads"),
+    locked: none,
 };
 
 describe("an entity's id", () => {

@@ -10,7 +10,7 @@
  */
 
 import { some } from '@elaraai/east';
-import type { DataflowExecutionState, TaskState } from '../types.js';
+import type { AlignBarrierEntry, DataflowExecutionState, PinnedOutput, TaskState } from '../types.js';
 
 /**
  * Copies a run's state, sharing nothing the loop changes in place: what a
@@ -43,6 +43,21 @@ export function cloneExecutionState(state: DataflowExecutionState): DataflowExec
     versionVectors.set(k, new Map(v));
   }
 
+  const alignBarrier = new Map<string, AlignBarrierEntry>();
+  for (const [k, entry] of state.alignBarrier) {
+    alignBarrier.set(k, { ...entry });
+  }
+
+  const pinnedOutputs = new Map<string, PinnedOutput>();
+  for (const [k, pinned] of state.pinnedOutputs) {
+    pinnedOutputs.set(k, { hash: pinned.hash, versions: new Map(pinned.versions) });
+  }
+
+  const loadFeeds = new Map<string, Map<string, string>>();
+  for (const [k, v] of state.loadFeeds) {
+    loadFeeds.set(k, new Map(v));
+  }
+
   return {
     ...state,
     startedAt: new Date(state.startedAt.getTime()),
@@ -52,5 +67,8 @@ export function cloneExecutionState(state: DataflowExecutionState): DataflowExec
     versionVectors,
     inputSnapshot: new Map(state.inputSnapshot),
     taskOutputPaths: [...state.taskOutputPaths],
+    alignBarrier,
+    pinnedOutputs,
+    loadFeeds,
   } as DataflowExecutionState;
 }

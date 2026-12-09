@@ -18,7 +18,7 @@
 import { describe, test, expect } from "vitest";
 import { some, none, variant } from "@elaraai/east";
 import {
-    canvasRowsOf, deriveLinkFamily, derivePlan, indexRows, keyAcrossBlocks, restUi, rowHeight, rowIdOfKey, rowKeyOf, pxOf,
+    canvasRowsOf, deriveLinkFamily, derivePlan, indexRows, isGroupGrainTop, keyAcrossBlocks, restUi, rowHeight, rowIdOfKey, rowKeyOf, pxOf,
     skeletonHeight, toCanvasRows, visibleRows, windowRestHeight, windowSkeleton,
     HEAT_ROW_H, ROW_H, ROW_H_STACKED, GROUP_STRIP_H, GROUP_H, STRIP_H,
     type PlanLinkValue, type PlanRowValue, type PlanWireBlock, type PlanWireRow, type SkeletonUi, type VisibleRow,
@@ -511,6 +511,18 @@ describe("the row stream (#822)", () => {
             wire("q", spanKind, { collapsed: false }),
         ]));
         expect([...index.initiallyCollapsed]).toEqual([rowKey("p")]);
+    });
+
+    test("isGroupGrainTop targets root entry groups and direct entry groups under top-level sections, never section headers or leaf rows", () => {
+        const secId = variant("section", { series: "assets", path: [] }) as PlanWireRow["id"];
+        const groupKind: PlanWireRow["kind"] = variant("group", { summary: none });
+        const secRow: PlanWireRow = { ...wire("sec", groupKind), id: secId, parent: none };
+        const memberGroup: PlanWireRow = { ...wire("g0", groupKind), parent: some(secId) };
+        const memberLeaf: PlanWireRow = { ...wire("r0", spanKind), parent: some(secId) };
+        const rows = toCanvasRows([secRow, memberGroup, memberLeaf]);
+        expect(isGroupGrainTop(rows[0]!)).toBe(false);
+        expect(isGroupGrainTop(rows[1]!)).toBe(true);
+        expect(isGroupGrainTop(rows[2]!)).toBe(false);
     });
 });
 

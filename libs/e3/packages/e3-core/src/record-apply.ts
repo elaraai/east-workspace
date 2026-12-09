@@ -44,7 +44,13 @@ import {
   variant,
   type EastTypeValue,
 } from '@elaraai/east';
-import { DELTA_CONFLICT, type RecordSummaryOp, type RecordSummaryTotals } from '@elaraai/e3-types';
+import {
+  DELTA_CONFLICT,
+  DELTA_EXTERNAL,
+  type CompositeRecordIndexState,
+  type RecordSummaryOp,
+  type RecordSummaryTotals,
+} from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, readInOrder } from './concurrency.js';
 import { DatasetSegments } from './dataset-open.js';
 import { storeCollection, type CollectionSource } from './store-collection.js';
@@ -94,6 +100,15 @@ export class SummaryIntegrityError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'SummaryIntegrityError';
+  }
+}
+
+/** A mutation delta attempted to write to an external (load-only) source of a
+ *  composite record: refused immediately as `invalid` (never retried as a conflict). */
+export class ExternalSourceWriteError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ExternalSourceWriteError';
   }
 }
 
@@ -182,6 +197,10 @@ export async function applyDeltaEntries(
   entries: Iterable<DeltaEntry> | AsyncIterable<DeltaEntry>,
 ): Promise<Map<string, string>> {
   const cursor = new DeltaCursor(inOrder(entries));
+  // Drain all leading `$`-prefixed refusal markers before opening any target:
+  // `$conflict` sorts ASCII-before `$external`, so draining all control entries
+  // guarantees `ExternalSourceWriteError` always takes precedence over `DeltaConflictError`.
+  await checkLeadingRefusals(cursor);
   // Each target's write, in the delta's order. A target is written while the
   // next takes its ops: the cursor is a target's until it has taken its last
   // (#1573), and every write has ended before the apply returns or throws.
@@ -190,7 +209,6 @@ export async function applyDeltaEntries(
   const writes: Array<{ target: string; written: Promise<string> }> = [];
   try {
     for (let entry = await cursor.peek(); entry !== undefined; entry = await cursor.peek()) {
-      if (entry.target === DELTA_CONFLICT) throw new DeltaConflictError(entry.key as string);
       const hash = targets.get(entry.target);
       if (hash === undefined) {
         throw new Error(
@@ -209,6 +227,507 @@ export async function applyDeltaEntries(
   const written = new Map<string, string>();
   for (const write of writes) written.set(write.target, await write.written);
   return written;
+}
+
+/** Drains all leading `$`-prefixed control entries from a delta stream, raising
+ *  {@link ExternalSourceWriteError} ahead of {@link DeltaConflictError}. */
+async function checkLeadingRefusals(cursor: DeltaCursor): Promise<void> {
+  let externalMsg: string | undefined;
+  let conflictMsg: string | undefined;
+  for (let entry = await cursor.peek(); entry !== undefined && entry.target.startsWith('$'); entry = await cursor.peek()) {
+    if (entry.target === DELTA_EXTERNAL) externalMsg ??= entry.key as string;
+    else if (entry.target === DELTA_CONFLICT) conflictMsg ??= entry.key as string;
+    else throw new Error(`the mutation delta names unknown control target '${entry.target}'`);
+    cursor.take();
+  }
+  if (externalMsg !== undefined) throw new ExternalSourceWriteError(externalMsg);
+  if (conflictMsg !== undefined) throw new DeltaConflictError(conflictMsg);
+}
+
+/** Bounded async queue feeding one per-source `applyTarget` consumer during
+ *  streaming composite delta demuxing. Backpressures at `capacity` entries and
+ *  wakes immediately on consumer failure so producers never deadlock. */
+class BoundedAsyncQueue<T> implements AsyncIterable<T> {
+  private readonly items: T[] = [];
+  private closed = false;
+  private failure: unknown;
+  private hasFailure = false;
+  private waitingPop: ((result: IteratorResult<T>) => void) | undefined;
+  private waitingPopReject: ((err: unknown) => void) | undefined;
+  private waitingPush: (() => void) | undefined;
+  private waitingPushReject: ((err: unknown) => void) | undefined;
+
+  constructor(private readonly capacity: number) {}
+
+  async push(item: T): Promise<void> {
+    if (this.hasFailure) throw this.failure;
+    if (this.closed) return;
+    if (this.waitingPop !== undefined) {
+      const resolve = this.waitingPop;
+      this.waitingPop = undefined;
+      this.waitingPopReject = undefined;
+      resolve({ value: item, done: false });
+      return;
+    }
+    this.items.push(item);
+    if (this.items.length >= this.capacity) {
+      await new Promise<void>((resolve, reject) => {
+        this.waitingPush = resolve;
+        this.waitingPushReject = reject;
+      });
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+    if (this.waitingPop !== undefined) {
+      const resolve = this.waitingPop;
+      this.waitingPop = undefined;
+      this.waitingPopReject = undefined;
+      resolve({ value: undefined as unknown as T, done: true });
+    }
+    if (this.waitingPush !== undefined) {
+      const resolve = this.waitingPush;
+      this.waitingPush = undefined;
+      this.waitingPushReject = undefined;
+      resolve();
+    }
+  }
+
+  fail(err: unknown): void {
+    if (this.hasFailure) return;
+    this.hasFailure = true;
+    this.failure = err;
+    this.closed = true;
+    this.items.length = 0;
+    if (this.waitingPopReject !== undefined) {
+      const reject = this.waitingPopReject;
+      this.waitingPop = undefined;
+      this.waitingPopReject = undefined;
+      reject(err);
+    }
+    if (this.waitingPushReject !== undefined) {
+      const reject = this.waitingPushReject;
+      this.waitingPush = undefined;
+      this.waitingPushReject = undefined;
+      reject(err);
+    }
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<T> {
+    return {
+      next: (): Promise<IteratorResult<T>> => {
+        if (this.items.length > 0) {
+          const value = this.items.shift()!;
+          if (this.waitingPush !== undefined && this.items.length < this.capacity) {
+            const resolve = this.waitingPush;
+            this.waitingPush = undefined;
+            this.waitingPushReject = undefined;
+            resolve();
+          }
+          return Promise.resolve({ value, done: false });
+        }
+        if (this.hasFailure) return Promise.reject(this.failure);
+        if (this.closed) return Promise.resolve({ value: undefined as unknown as T, done: true });
+        return new Promise<IteratorResult<T>>((resolve, reject) => {
+          this.waitingPop = resolve;
+          this.waitingPopReject = reject;
+        });
+      },
+    };
+  }
+}
+
+/** Composite record state inputs accepted by {@link applyCompositeDelta}. */
+export interface CompositeDeltaState {
+  /** Source name -> per-source primary manifest hash. */
+  readonly sources: ReadonlyMap<string, string>;
+  /** Index name -> composite index state (`sources` + optional `merged`). */
+  readonly indexes: ReadonlyMap<string, CompositeRecordIndexState>;
+}
+
+/** Touched manifest hashes returned by {@link applyCompositeDelta}. */
+export interface CompositeDeltaResult {
+  /** Source name -> updated per-source primary manifest hash (touched sources only). */
+  readonly sources: Map<string, string>;
+  /** Index name -> updated per-source manifests and (for summaries) updated `merged`. */
+  readonly indexes: Map<string, { readonly sources: Map<string, string>; readonly merged?: string }>;
+}
+
+/**
+ * Apply a composite mutation or single-source external load delta to a
+ * composite record's per-source primary and index manifests (plus `merged`
+ * for summary indexes).
+ *
+ * @remarks
+ * Never opens or rewrites any untouched or external source's segments:
+ * - `'primary'` ops are demuxed by `key.type` into `state.sources.get(s)`.
+ * - Entry index ops (`merged.type === 'none'`) are demuxed by `key.k.type`
+ *   into `state.indexes.get(idx).sources.get(s)`.
+ * - Summary index ops (`merged.type === 'some'`) carry `{ ik, k: sourceName }`,
+ *   updating each touched `sources.get(s)` under `{ ik, k: null }` AND folding
+ *   the combined net delta across all touched sources into `merged` in one
+ *   single `addToTotals` pass (preventing cross-source intermediate overflow
+ *   false positives and deleting from `merged` only when combined `count === 0n`).
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param state - Composite record state (`sources` and `indexes`)
+ * @param deltaHash - Content hash of the delta collection manifest
+ * @param allowedSources - Source names permitted to be written by this delta
+ * @returns Updated manifest hashes for every touched source and index
+ * @throws {ExternalSourceWriteError} When the delta emits `$external` or names a disallowed source
+ * @throws {DeltaConflictError} When the delta emits `$conflict` or an op disagrees with stored rows
+ * @throws {SummaryIntegrityError} When a summary total violates bounds
+ */
+export async function applyCompositeDelta(
+  storage: StorageBackend,
+  repo: string,
+  state: CompositeDeltaState,
+  deltaHash: string,
+  allowedSources: ReadonlySet<string>,
+): Promise<CompositeDeltaResult> {
+  return applyCompositeDeltaEntries(storage, repo, state, deltaEntries(storage, repo, deltaHash), allowedSources);
+}
+
+/**
+ * Apply a composite delta given as its entries ({@link applyCompositeDelta}).
+ */
+export async function applyCompositeDeltaEntries(
+  storage: StorageBackend,
+  repo: string,
+  state: CompositeDeltaState,
+  entries: Iterable<DeltaEntry> | AsyncIterable<DeltaEntry>,
+  allowedSources: ReadonlySet<string>,
+): Promise<CompositeDeltaResult> {
+  const cursor = new DeltaCursor(inOrder(entries));
+  await checkLeadingRefusals(cursor);
+
+  const updatedSources = new Map<string, string>();
+  const updatedIndexes = new Map<string, { readonly sources: Map<string, string>; readonly merged?: string }>();
+
+  const checkAllowed = (src: string): void => {
+    if (!allowedSources.has(src)) {
+      throw new ExternalSourceWriteError(`cannot mutate external source '${src}'`);
+    }
+    if (!state.sources.has(src)) {
+      throw new Error(`the mutation delta names unknown source '${src}'`);
+    }
+  };
+
+  for (let entry = await cursor.peek(); entry !== undefined; entry = await cursor.peek()) {
+    const target = entry.target;
+    if (target === 'primary') {
+      // Variant keys order strictly by source tag first, so each source's
+      // primary ops form one contiguous run.
+      const primaryWrites: Array<{ source: string; written: Promise<string> }> = [];
+      const queues = new Map<string, BoundedAsyncQueue<DeltaEntry>>();
+      try {
+        while (true) {
+          const cur = await cursor.peek();
+          if (cur === undefined || cur.target !== 'primary') break;
+          if (!isVariant(cur.key)) {
+            throw new Error(`composite primary delta key is not a Variant`);
+          }
+          const src = cur.key.type;
+          checkAllowed(src);
+          let queue = queues.get(src);
+          if (queue === undefined) {
+            const q = new BoundedAsyncQueue<DeltaEntry>(OPS_AHEAD);
+            queues.set(src, q);
+            const segs = await DatasetSegments.open(storage, repo, state.sources.get(src)!);
+            const write = applyTarget(storage, repo, `primary:${src}`, segs, new DeltaCursor(q[Symbol.asyncIterator]()));
+            write.written.catch((err: unknown) => { q.fail(err); });
+            primaryWrites.push({ source: src, written: write.written });
+            queue = q;
+          }
+          await queue.push({ target: `primary:${src}`, key: cur.key, op: cur.op });
+          cursor.take();
+        }
+        for (const q of queues.values()) q.close();
+        for (const w of primaryWrites) {
+          updatedSources.set(w.source, await w.written);
+        }
+      } catch (err) {
+        for (const q of queues.values()) q.fail(err);
+        await Promise.allSettled(primaryWrites.map((w) => w.written));
+        throw err;
+      }
+      continue;
+    }
+
+    const indexState = state.indexes.get(target);
+    if (indexState === undefined) {
+      throw new Error(
+        `the mutation delta names target '${target}', which this record does not hold` +
+        ` — it has primary${state.indexes.size > 0 ? `, ${[...state.indexes.keys()].join(', ')}` : ''}`,
+      );
+    }
+
+    if (indexState.merged.type === 'none') {
+      // Entry index: entries sorted by `(ik, k)` where `k = variant(src, id)`.
+      // Demux into one bounded queue per touched source while preserving exact ascending order per source.
+      const sourceWrites: Array<{ source: string; written: Promise<string> }> = [];
+      const queues = new Map<string, BoundedAsyncQueue<DeltaEntry>>();
+      try {
+        while (true) {
+          const cur = await cursor.peek();
+          if (cur === undefined || cur.target !== target) break;
+          const compositeKey = (cur.key as { readonly ik: unknown; readonly k: unknown }).k;
+          if (!isVariant(compositeKey)) {
+            throw new Error(`composite entry index '${target}' delta key.k is not a Variant`);
+          }
+          const src = compositeKey.type;
+          checkAllowed(src);
+          const sourceManifest = indexState.sources.get(src);
+          if (sourceManifest === undefined) {
+            throw new Error(`composite index '${target}' holds no manifest for source '${src}'`);
+          }
+          let queue = queues.get(src);
+          if (queue === undefined) {
+            const q = new BoundedAsyncQueue<DeltaEntry>(OPS_AHEAD);
+            queues.set(src, q);
+            const segs = await DatasetSegments.open(storage, repo, sourceManifest);
+            const write = applyTarget(storage, repo, target, segs, new DeltaCursor(q[Symbol.asyncIterator]()));
+            write.written.catch((err: unknown) => { q.fail(err); });
+            sourceWrites.push({ source: src, written: write.written });
+            queue = q;
+          }
+          await queue.push(cur);
+          cursor.take();
+        }
+        for (const q of queues.values()) q.close();
+        const writtenSources = new Map<string, string>();
+        for (const w of sourceWrites) {
+          writtenSources.set(w.source, await w.written);
+        }
+        updatedIndexes.set(target, { sources: writtenSources });
+      } catch (err) {
+        for (const q of queues.values()) q.fail(err);
+        await Promise.allSettled(sourceWrites.map((w) => w.written));
+        throw err;
+      }
+      continue;
+    }
+
+    // Summary index: entries carry `{ ik, k: sourceName }` sorted by `ik` then `sourceName`.
+    // Stream each source's `{ ik, k: null }` op into `sources.get(src)` AND fold consecutive
+    // sources sharing the same `ik` into one net `{ ik, k: null }` op for `merged`.
+    const mergedSegs = await DatasetSegments.open(storage, repo, indexState.merged.value);
+    const mergedKeyType = segmentKeyTypeOf(mergedSegs.typeValue);
+    if (mergedKeyType === null || mergedKeyType.type !== 'Struct') {
+      throw new Error(`composite summary index '${target}' has unexpected key type '${mergedKeyType?.type ?? 'none'}'`);
+    }
+    const ikField = mergedKeyType.value.find((f) => f.name === 'ik');
+    if (ikField === undefined) {
+      throw new Error(`composite summary index '${target}' key struct lacks 'ik' field`);
+    }
+    const ikCompare = compareFor(ikField.type as never) as (a: unknown, b: unknown) => number;
+
+    const sourceWrites: Array<{ source: string; written: Promise<string> }> = [];
+    const queues = new Map<string, BoundedAsyncQueue<DeltaEntry>>();
+    // Lazy-spawn `mergedWrite` on first non-zero net tile so net-zero deltas never rewrite `merged`.
+    let mergedQueue: BoundedAsyncQueue<DeltaEntry> | undefined;
+    let mergedWrite: { written: Promise<string> } | undefined;
+
+    let hasCurIk = false;
+    let curIk: unknown;
+    let netCount = 0n;
+    let netMs = 0n;
+    const flushNet = async (): Promise<void> => {
+      if (!hasCurIk) return;
+      if (netCount !== 0n || netMs !== 0n) {
+        if (mergedQueue === undefined) {
+          const q = new BoundedAsyncQueue<DeltaEntry>(OPS_AHEAD);
+          const w = applyTarget(storage, repo, target, mergedSegs, new DeltaCursor(q[Symbol.asyncIterator]()));
+          w.written.catch((err: unknown) => { q.fail(err); });
+          mergedQueue = q;
+          mergedWrite = w;
+        }
+        await mergedQueue.push({ target, key: { ik: curIk, k: null }, op: variant('add', { count: netCount, ms: netMs }) });
+      }
+      hasCurIk = false;
+      netCount = 0n;
+      netMs = 0n;
+    };
+
+    try {
+      while (true) {
+        const cur = await cursor.peek();
+        if (cur === undefined || cur.target !== target) break;
+        const entryKey = cur.key as { readonly ik: unknown; readonly k: unknown };
+        const src = entryKey.k;
+        if (typeof src !== 'string') {
+          throw new Error(`composite summary index '${target}' delta key.k must be a source name string`);
+        }
+        checkAllowed(src);
+        const sourceManifest = indexState.sources.get(src);
+        if (sourceManifest === undefined) {
+          throw new Error(`composite summary index '${target}' holds no manifest for source '${src}'`);
+        }
+        const op = cur.op as RecordSummaryOp;
+        if (op.type !== 'add') {
+          throw new SummaryIntegrityError(`${target}: summary delta carries unexpected op '${String((cur.op as { type?: unknown }).type)}'`);
+        }
+        let queue = queues.get(src);
+        if (queue === undefined) {
+          const q = new BoundedAsyncQueue<DeltaEntry>(OPS_AHEAD);
+          queues.set(src, q);
+          const segs = await DatasetSegments.open(storage, repo, sourceManifest);
+          const write = applyTarget(storage, repo, target, segs, new DeltaCursor(q[Symbol.asyncIterator]()));
+          write.written.catch((err: unknown) => { q.fail(err); });
+          sourceWrites.push({ source: src, written: write.written });
+          queue = q;
+        }
+        await queue.push({ target, key: { ik: entryKey.ik, k: null }, op });
+        if (!hasCurIk) {
+          hasCurIk = true;
+          curIk = entryKey.ik;
+          netCount = op.value.count;
+          netMs = op.value.ms;
+        } else if (ikCompare(curIk, entryKey.ik) === 0) {
+          netCount += op.value.count;
+          netMs += op.value.ms;
+        } else {
+          await flushNet();
+          hasCurIk = true;
+          curIk = entryKey.ik;
+          netCount = op.value.count;
+          netMs = op.value.ms;
+        }
+        cursor.take();
+      }
+      await flushNet();
+      for (const q of queues.values()) q.close();
+      mergedQueue?.close();
+
+      const writtenSources = new Map<string, string>();
+      for (const w of sourceWrites) {
+        writtenSources.set(w.source, await w.written);
+      }
+      const nextMerged = mergedWrite !== undefined ? await mergedWrite.written : indexState.merged.value;
+      updatedIndexes.set(target, {
+        sources: writtenSources,
+        merged: nextMerged,
+      });
+    } catch (err) {
+      for (const q of queues.values()) q.fail(err);
+      mergedQueue?.fail(err);
+      await Promise.allSettled([
+        ...sourceWrites.map((w) => w.written),
+        ...(mergedWrite !== undefined ? [mergedWrite.written] : []),
+      ]);
+      throw err;
+    }
+  }
+
+  return { sources: updatedSources, indexes: updatedIndexes };
+}
+
+/**
+ * Re-applies only the summary index arms of a composite delta (folded across
+ * touched sources into net `{ ik, k: null }` ops) directly onto fresh `merged`
+ * manifests. Used during fast CAS rebase of a sparse `mutation.patch()` when a
+ * concurrent external source load landed mid-save.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param mergedTargets - Summary index name -> latest `merged` manifest hash
+ * @param deltaHash - Content hash of the already-computed composite delta
+ * @returns Summary index name -> rebased `merged` manifest hash
+ */
+export async function applyCompositeSummaryMergedDelta(
+  storage: StorageBackend,
+  repo: string,
+  mergedTargets: ReadonlyMap<string, string>,
+  deltaHash: string,
+): Promise<Map<string, string>> {
+  if (mergedTargets.size === 0) return new Map();
+  const cursor = new DeltaCursor(deltaEntries(storage, repo, deltaHash));
+  await checkLeadingRefusals(cursor);
+
+  const results = new Map<string, string>();
+  for (let entry = await cursor.peek(); entry !== undefined; entry = await cursor.peek()) {
+    const target = entry.target;
+    const latestMerged = mergedTargets.get(target);
+    if (latestMerged === undefined) {
+      // Skip non-summary targets (primary, entry indexes, untouched summaries).
+      while (true) {
+        const cur = await cursor.peek();
+        if (cur === undefined || cur.target !== target) break;
+        cursor.take();
+      }
+      continue;
+    }
+    const mergedSegs = await DatasetSegments.open(storage, repo, latestMerged);
+    const mergedKeyType = segmentKeyTypeOf(mergedSegs.typeValue);
+    if (mergedKeyType === null || mergedKeyType.type !== 'Struct') {
+      throw new Error(`composite summary index '${target}' has unexpected key type`);
+    }
+    const ikField = mergedKeyType.value.find((f) => f.name === 'ik');
+    if (ikField === undefined) {
+      throw new Error(`composite summary index '${target}' key struct lacks 'ik' field`);
+    }
+    const ikCompare = compareFor(ikField.type as never) as (a: unknown, b: unknown) => number;
+    let mergedQueue: BoundedAsyncQueue<DeltaEntry> | undefined;
+    let mergedWrite: { written: Promise<string> } | undefined;
+    let hasCurIk = false;
+    let curIk: unknown;
+    let netCount = 0n;
+    let netMs = 0n;
+    const flushNet = async (): Promise<void> => {
+      if (!hasCurIk) return;
+      if (netCount !== 0n || netMs !== 0n) {
+        if (mergedQueue === undefined) {
+          const q = new BoundedAsyncQueue<DeltaEntry>(OPS_AHEAD);
+          const w = applyTarget(storage, repo, target, mergedSegs, new DeltaCursor(q[Symbol.asyncIterator]()));
+          w.written.catch((err: unknown) => { q.fail(err); });
+          mergedQueue = q;
+          mergedWrite = w;
+        }
+        await mergedQueue.push({ target, key: { ik: curIk, k: null }, op: variant('add', { count: netCount, ms: netMs }) });
+      }
+      hasCurIk = false;
+      netCount = 0n;
+      netMs = 0n;
+    };
+    try {
+      while (true) {
+        const cur = await cursor.peek();
+        if (cur === undefined || cur.target !== target) break;
+        const entryKey = cur.key as { readonly ik: unknown; readonly k: unknown };
+        const op = cur.op as RecordSummaryOp;
+        if (op.type !== 'add') {
+          throw new SummaryIntegrityError(`${target}: summary delta carries unexpected op '${String((cur.op as { type?: unknown }).type)}'`);
+        }
+        if (!hasCurIk) {
+          hasCurIk = true;
+          curIk = entryKey.ik;
+          netCount = op.value.count;
+          netMs = op.value.ms;
+        } else if (ikCompare(curIk, entryKey.ik) === 0) {
+          netCount += op.value.count;
+          netMs += op.value.ms;
+        } else {
+          await flushNet();
+          hasCurIk = true;
+          curIk = entryKey.ik;
+          netCount = op.value.count;
+          netMs = op.value.ms;
+        }
+        cursor.take();
+      }
+      await flushNet();
+      mergedQueue?.close();
+      const written = mergedWrite !== undefined ? await mergedWrite.written : latestMerged;
+      results.set(target, written);
+    } catch (err) {
+      mergedQueue?.fail(err);
+      if (mergedWrite !== undefined) await Promise.allSettled([mergedWrite.written]);
+      throw err;
+    }
+  }
+  return results;
 }
 
 /** A delta's entries as the cursor takes them, held or read. */

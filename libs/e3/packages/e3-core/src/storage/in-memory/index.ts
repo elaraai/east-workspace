@@ -12,3 +12,4 @@
 export { InMemoryStorage } from './InMemoryStorage.js';
 export { InMemoryRepoStore } from './InMemoryRepoStore.js';
 export { InMemoryFunctionCallStore } from './InMemoryFunctionCallStore.js';
+export { InMemoryRecordLoadStore } from './InMemoryRecordLoadStore.js';

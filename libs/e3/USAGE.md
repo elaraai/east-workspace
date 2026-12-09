@@ -716,7 +716,7 @@ after.
 Dataset paths use the flat form `<ws>.<name>`. The CLI resolves `<name>` against the workspace's inputs and task outputs automatically — no `.tasks.X.output` or `.inputs.X` ceremony.
 
 ```bash
-e3 dataset get <repo> <ws.name> [-f east|json|beast2]
+e3 dataset get <repo> <ws.name> [-f east|json|beast2] [-o <path>]   # Print or stream to file in O(1) RAM
 e3 dataset set <repo> <ws.name> <file> [--type <spec>] [--type-file <path>]
 e3 dataset set <repo> <ws.name> --from-file <path.beast2> [-j <n>] [--memory <size>]   # Take a beast2 file in as the value
 e3 dataset list <repo> <ws> [-l]                 # List paths (with -l for type/status/size table)
@@ -767,8 +767,10 @@ refused — and `-w` names the workspace that holds it. Read its state with
 
 ```bash
 e3 mutate <repo> <record.mutation> [args...] -w <ws> [-v]    # Apply a mutation; args are .east literals or .beast2/.json/.east files
+e3 load <repo> <record.source> [file|-|@<dataset>] -w <ws> [--from-file <path.beast2>] [--hash <sha256>] [--no-wait] [--force] [-j <n>] [--memory <size>] [-v] [--json]   # Load a manual delivery into a composite record source via its FIFO queue
 e3 seed <repo> <record> <file.beast2> -w <ws> [-j <n>] [--memory <size>]   # Commit a record's first state from a beast2 file, as its $init (a record declared with no initial value; local repositories)
 e3 history <repo> <record> -w <ws> [--limit <n>] [--from <hash>] [--delta]   # The commit chain, newest first (--delta: local repositories)
+e3 verify <repo> <record> -w <ws> [--structural|--segments|--equivalence] [--history-limit <n>] [--json]   # 3-tier streaming record integrity check (local repositories)
 e3 reindex <repo> <record> -w <ws> [--index <name>]          # Rebuild an index from the record (every one by default)
 e3 compact <repo> <record> -w <ws>                           # Collapse the history to a $compact root; the state is kept
 ```

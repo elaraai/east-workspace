@@ -187,7 +187,7 @@ describe("each member's detail read at the day, beside its cell", () => {
         const shown = cellsAt(entryOf(PRESS_2), MONDAY);
         const encodeRow = encodeBeast2For(Sheet.Types.Row);
         const typed = decodeBeast2For(PressDraft)(PRESSES.editing.decode(
-            encodeRow({ id: "P-02", owned: false, cells: new Map<string, CellValue>([...shown, ["densities:m", variant("Float", 1.5)]]), lines: [], band: none, subRows: [] }),
+            encodeRow({ id: "P-02", owned: false, locked: none, cells: new Map<string, CellValue>([...shown, ["densities:m", variant("Float", 1.5)]]), lines: [], band: none, subRows: [] }),
             some(encodePressDraft(base)), none, MONDAY));
         assert.ok(equalFor(PressDraft)(typed, {
             ...base, densities: variant("value", new Map([...PRESS_2.densities, ["m", { value: 1.5, taken: MONDAY }]])),

@@ -249,7 +249,7 @@ export function helpColumns(tab: HelpTab): HelpColumn[] {
                         ['gg  G', 'top / bottom'],
                         ['n  N', 'next / prev match'],
                         ['s', 'save .beast2'],
-                        ['1 2', 'State History'],
+                        ['1 2 3', 'State · History · Sources (composite)'],
                         ['tab  ⇧tab', 'next / prev tab'],
                     ],
                 },

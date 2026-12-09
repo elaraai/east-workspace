@@ -51,6 +51,7 @@ function runningState(repo: string, id: string): DataflowExecutionState {
     }]]),
     executed: 0n, cached: 0n, failed: 0n, skipped: 0n, status: 'running', completedAt: none, error: none,
     versionVectors: new Map(), inputSnapshot: new Map(), taskOutputPaths: [], reexecuted: 0n, events: [], eventSeq: 0n,
+    alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n, loadFeeds: new Map(),
   };
 }
 
@@ -96,7 +97,7 @@ export function executionStateStoreTests(setup: ExecutionStateStoreSetup): void 
       const id = uuidv7();
       const state: DataflowExecutionState = {
         release: E3_RELEASE, id, repo, workspace: 'ws', startedAt: new Date('2026-09-28T00:00:00.000Z'), force: dataflowForce(false), filter: none,
-        graph: some({ tasks: [{ name: 'etl', hash: 'a'.repeat(64), inputs: ['.inputs.sales'], output: '.tasks.etl.output', dependsOn: [] }] }),
+        graph: some({ tasks: [{ name: 'etl', hash: 'a'.repeat(64), inputs: ['.inputs.sales'], output: '.tasks.etl.output', dependsOn: [], load: none }] }),
         graphHash: none,
         tasks: new Map([['etl', {
           name: 'etl', status: 'pending', cached: none, outputHash: none, error: none, exitCode: none,
@@ -106,6 +107,7 @@ export function executionStateStoreTests(setup: ExecutionStateStoreSetup): void 
         versionVectors: new Map([['.inputs.sales', new Map([['.inputs.sales', 'b'.repeat(64)]])]]),
         inputSnapshot: new Map([['.inputs.sales', 'b'.repeat(64)]]), taskOutputPaths: ['.tasks.etl.output'], reexecuted: 0n,
         events: [], eventSeq: 0n,
+        alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n, loadFeeds: new Map(),
       };
       await store.create(state);
 
@@ -125,6 +127,7 @@ export function executionStateStoreTests(setup: ExecutionStateStoreSetup): void 
         graph: none, graphHash: none, tasks: new Map(), executed: 0n, cached: 0n, failed: 0n, skipped: 0n,
         status: 'running', completedAt: none, error: none, versionVectors: new Map(), inputSnapshot: new Map(),
         taskOutputPaths: [], reexecuted: 0n, events: [], eventSeq: 0n,
+        alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n, loadFeeds: new Map(),
       });
       assert.equal(await store.read(repo, 'ws', uuidv7()), null);
       assert.equal(await store.read(repo, 'other', id), null);
@@ -141,6 +144,7 @@ export function executionStateStoreTests(setup: ExecutionStateStoreSetup): void 
         graph: none, graphHash: none, tasks: new Map(), executed: 1n, cached: 0n, failed: 0n, skipped: 0n,
         status: 'completed', completedAt: some(new Date()), error: none, versionVectors: new Map(), inputSnapshot: new Map(),
         taskOutputPaths: [], reexecuted: 0n, events: [], eventSeq: 0n,
+        alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n, loadFeeds: new Map(),
       };
       await store.create(earlier);
       await store.create({ ...earlier, id: second, status: 'running', completedAt: none, executed: 0n });
@@ -268,6 +272,7 @@ export function executionStateStoreTests(setup: ExecutionStateStoreSetup): void 
         graph: none, graphHash: none, tasks: new Map(), executed: 0n, cached: 0n, failed: 0n, skipped: 0n,
         status: 'running', completedAt: none, error: none, versionVectors: new Map(), inputSnapshot: new Map(),
         taskOutputPaths: [], reexecuted: 0n, events: [], eventSeq: 0n,
+        alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n, loadFeeds: new Map(),
       });
       await store.updateStatus(repo, 'ws', id, 'failed', { error: 'etl failed', summary: { executed: 3, cached: 2, failed: 1, skipped: 4 } });
 
@@ -301,6 +306,7 @@ export function executionStateStoreTests(setup: ExecutionStateStoreSetup): void 
         ]),
         executed: 0n, cached: 0n, failed: 0n, skipped: 0n, status: 'running', completedAt: none, error: none,
         versionVectors: new Map(), inputSnapshot: new Map(), taskOutputPaths: [], reexecuted: 0n, events: [], eventSeq: 0n,
+        alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n, loadFeeds: new Map(),
       });
       await store.updateTaskStatus(repo, 'ws', id, 'ran', 'completed', { cached: false, outputHash: 'c'.repeat(64), duration: 120 });
       await store.updateTaskStatus(repo, 'ws', id, 'served', 'completed', { cached: true, outputHash: 'd'.repeat(64) });
@@ -407,6 +413,7 @@ export function executionStateStoreTests(setup: ExecutionStateStoreSetup): void 
         graph: none, graphHash: none, tasks: new Map(), executed: 0n, cached: 0n, failed: 0n, skipped: 0n,
         status: 'completed', completedAt: some(new Date()), error: none, versionVectors: new Map(), inputSnapshot: new Map(),
         taskOutputPaths: [], reexecuted: 0n, events: [started(1n)], eventSeq: 1n,
+        alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n, loadFeeds: new Map(),
       });
       await store.delete(repo, 'ws', uuidv7());
       assert.equal((await store.read(repo, 'ws', id))?.id, id, 'deleting another id leaves the run');
@@ -415,6 +422,8 @@ export function executionStateStoreTests(setup: ExecutionStateStoreSetup): void 
       assert.equal(await store.read(repo, 'ws', id), null);
       assert.equal(await store.readLatest(repo, 'ws'), null);
       assertEvents(await store.getEventsSince(repo, 'ws', id, 0), [], 'its events go with it');
+      // Updating a deleted/non-existent run must fail rather than resurrecting it
+      await assert.rejects(store.update(runningState(repo, id)), /not found/);
     });
 
     it('holds each run\'s state as stored, and stores what a replace gives in its place, whatever the run\'s status: what an upgrade reads and writes', async (t) => {
@@ -456,6 +465,8 @@ export function executionStateStoreTests(setup: ExecutionStateStoreSetup): void 
         await assert.rejects(store.readLatest(repo, workspace), refused);
         await assert.rejects(store.readLatestSummary(repo, workspace), refused);
         await assert.rejects(store.update(state), refused);
+        await assert.rejects(store.wake(repo, workspace), refused);
+        await assert.rejects(store.readWake(repo, workspace), refused);
         await assert.rejects(store.updateTaskStatus(repo, workspace, id, 'etl', 'completed'), refused);
         await assert.rejects(store.updateStatus(repo, workspace, id, 'completed'), refused);
         await assert.rejects(store.recordEvent(repo, workspace, id, variant('task_started', { seq: 1n, timestamp: new Date(), task: 'etl' })), refused);
@@ -478,19 +489,65 @@ export function executionStateStoreTests(setup: ExecutionStateStoreSetup): void 
         executed: 0n, cached: 0n, failed: 0n, skipped: 0n, status: 'running', completedAt: none, error: none,
         versionVectors: new Map([['.x', new Map([['.x', 'hash-1']])]]), inputSnapshot: new Map([['.input', 'hash-1']]),
         taskOutputPaths: ['.output'], reexecuted: 0n, events: [], eventSeq: 0n,
+        alignBarrier: new Map([['.input', { vvHash: 'vv-1', contentHash: 'c-1' }]]),
+        pinnedOutputs: new Map([['.output', { hash: 'o-1', versions: new Map([['.input', 'vv-1']]) }]]),
+        alignStalls: 1n,
+        loadFeeds: new Map([['orders.erp', new Map([['.inputs.erp', 'e-1']])]]),
       });
 
       const changed = (await store.read(repo, 'ws', id))!;
       changed.versionVectors.get('.x')!.set('.y', 'leaked');
       changed.inputSnapshot.set('.leaked', 'bad');
       changed.taskOutputPaths.push('.leaked');
+      changed.alignBarrier.set('.input', { vvHash: 'vv-leaked', contentHash: 'c-leaked' });
+      changed.pinnedOutputs.get('.output')!.versions.set('.input', 'vv-leaked');
+      changed.loadFeeds.get('orders.erp')!.set('.inputs.erp', 'e-leaked');
       (changed.tasks.get('etl') as { status: string }).status = 'completed';
 
       const again = (await store.read(repo, 'ws', id))!;
       assert.equal(again.versionVectors.get('.x')!.has('.y'), false);
       assert.equal(again.inputSnapshot.has('.leaked'), false);
       assert.deepEqual(again.taskOutputPaths, ['.output']);
+      assert.deepEqual(again.alignBarrier.get('.input'), { vvHash: 'vv-1', contentHash: 'c-1' });
+      assert.equal(again.pinnedOutputs.get('.output')!.versions.get('.input'), 'vv-1');
+      assert.equal(again.loadFeeds.get('orders.erp')!.get('.inputs.erp'), 'e-1');
       assert.equal(again.tasks.get('etl')?.status, 'pending');
+    });
+
+    it('tracks a workspace\'s durable wake counter and guards conditional update with expectedWake', async (t) => {
+      const { store, repo } = await setup(t);
+      assert.equal(await store.readWake(repo, 'ws'), 0n, 'a fresh workspace starts at wake 0');
+      assert.equal(await store.wake(repo, 'ws'), 1n);
+      assert.equal(await store.wake(repo, 'ws'), 2n);
+      assert.equal(await store.readWake(repo, 'ws'), 2n);
+      assert.equal(await store.readWake(repo, 'other'), 0n, 'wakes are isolated per workspace');
+
+      const id = uuidv7();
+      const state = runningState(repo, id);
+      await store.create(state);
+
+      // Update succeeds when expectedWake matches current wake counter
+      assert.equal(await store.update({ ...state, executed: 1n, events: [started(1n)], eventSeq: 1n }, { expectedWake: 2n }), 'applied');
+      assert.equal((await store.read(repo, 'ws', id))?.executed, 1n);
+      assertEvents(await store.getEventsSince(repo, 'ws', id, 0), [started(1n)], 'events appended when expectedWake matched');
+
+      // Concurrent wake invalidates expectedWake -> 'wake_changed', leaving state & events untouched
+      assert.equal(await store.wake(repo, 'ws'), 3n);
+      assert.equal(
+        await store.update({ ...state, status: 'completed', executed: 2n, completedAt: some(new Date()), events: [started(2n)], eventSeq: 2n }, { expectedWake: 2n }),
+        'wake_changed',
+      );
+      const stillRunning = await store.read(repo, 'ws', id);
+      assert.equal(stillRunning?.status, 'running', 'state stayed running on wake_changed');
+      assert.equal(stillRunning?.executed, 1n);
+      assertEvents(await store.getEventsSince(repo, 'ws', id, 0), [started(1n)], 'events not appended on wake_changed');
+
+      // Retrying with the fresh wake counter lands
+      assert.equal(
+        await store.update({ ...state, status: 'completed', executed: 2n, completedAt: some(new Date()), events: [started(2n)], eventSeq: 2n }, { expectedWake: 3n }),
+        'applied',
+      );
+      assert.equal((await store.read(repo, 'ws', id))?.status, 'completed');
     });
   });
 }

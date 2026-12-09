@@ -16,6 +16,7 @@ import type {
   GcObjectEntry,
   GcObjectScanResult,
   GcRootScanResult,
+  RecordLoadStore,
   RefStore,
   RepositoryUpgrade,
 } from '../interfaces.js';
@@ -26,7 +27,8 @@ import {
   checkId,
   checkName,
 } from '../../errors.js';
-import { callRoots, executionRoots, packageRoots, workspaceRoots } from '../../gc-roots.js';
+import { callRoots, executionRoots, loadRoots, packageRoots, runStateRoots, workspaceRoots } from '../../gc-roots.js';
+import type { ExecutionStateStore } from '../../dataflow/state-store/interfaces.js';
 import { newRepositoryRecord } from '../../repository-record.js';
 
 /**
@@ -123,6 +125,8 @@ export class InMemoryRepoStore implements RepoStore {
     private readonly refs: RefStore,
     private readonly datasets: DatasetRefStore,
     private readonly calls: FunctionCallStore,
+    private readonly loads: RecordLoadStore & { sweepExpired?(repo: string, dryRun: boolean): number },
+    private readonly states: ExecutionStateStore,
     private readonly objects: InMemoryObjectCatalogue,
     private readonly upgrades: readonly RepositoryUpgrade[],
     private readonly records: readonly InMemoryRepositoryRecords[],
@@ -242,6 +246,14 @@ export class InMemoryRepoStore implements RepoStore {
     return { roots: await callRoots(this.refs, this.calls, repo) };
   }
 
+  async gcScanRunStateRoots(repo: string, _cursor?: unknown): Promise<GcRootScanResult> {
+    return { roots: await runStateRoots(this.states, repo) };
+  }
+
+  async gcScanLoadRoots(repo: string, _cursor?: unknown): Promise<GcRootScanResult> {
+    return { roots: await loadRoots(this.refs, this.loads, repo) };
+  }
+
   async gcScanObjects(repo: string, _cursor?: string): Promise<GcObjectScanResult> {
     return { objects: this.objects.gcEntries(repo) };
   }
@@ -279,8 +291,8 @@ export class InMemoryRepoStore implements RepoStore {
     }
   }
 
-  async gcSweepBackend(_repo: string, _reachable: ReadonlySet<string>, _options: GcBackendSweepOptions): Promise<GcBackendSweepResult> {
-    // Nothing is kept beside the objects and records
+  async gcSweepBackend(repo: string, _reachable: ReadonlySet<string>, options: GcBackendSweepOptions): Promise<GcBackendSweepResult> {
+    this.loads.sweepExpired?.(repo, options.dryRun);
     return { deletedPartials: 0, skippedYoung: 0 };
   }
 

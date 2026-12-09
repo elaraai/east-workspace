@@ -38,7 +38,7 @@ const editing = East.function([], Sheet.Types.Root, ($) => {
 type JobValue = { id: string; qty: bigint; bay: string };
 /** A job's row as the sheet draws it: its quantity alone. */
 const rowOf = (job: JobValue): SheetRowValue => ({
-    id: job.id, owned: false, cells: new Map([["qty", variant("Integer", job.qty)]]), lines: [], band: none, subRows: [],
+    id: job.id, owned: false, locked: none, cells: new Map([["qty", variant("Integer", job.qty)]]), lines: [], band: none, subRows: [],
 });
 const A: JobValue = { id: "a", qty: 1n, bay: "North" };
 const B: JobValue = { id: "b", qty: 2n, bay: "South" };

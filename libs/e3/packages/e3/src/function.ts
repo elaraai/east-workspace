@@ -35,7 +35,7 @@ import type { DatasetDef, DataTreeDef, FunctionDef, InputDef, RecordDef, StreamI
 import { DEFAULT_RUNNER, runnerToVariant, type FunctionRunner } from './runner.js';
 import { isRecord } from './record.js';
 import { refusePartitioned, type InputExprs } from './task.js';
-import { inputDataset, inputType, withIndexReaders } from './index-input.js';
+import { bindInputParams, expandedInputCount, expandedInputs, inputDataset } from './index-input.js';
 
 /** The expression a function's body receives for each argument. */
 type ArgExprs<T extends readonly EastType[]> = {
@@ -289,13 +289,13 @@ export function function_(
   }
   const drafts = draftedRecords(`e3.function '${name}'`, spec.drafts ?? [], inputs);
 
-  // East gives the body an expression of each parameter's type: the inputs',
-  // in the spec's order, then the arguments'.
-  const body = third as ($: BlockBuilder<EastType>, ...params: Expr[]) => unknown;
-  const parameters: EastType[] = [...inputs.map(inputType), ...spec.args];
+  // East gives the body an expression of each expanded parameter's type:
+  // the inputs' (with composite entry indexes expanded per source), then the arguments'.
+  const body = third as ($: BlockBuilder<EastType>, ...params: unknown[]) => unknown;
+  const parameters: EastType[] = [...expandedInputs(inputs).map((e) => e.type), ...spec.args];
   const bodyFn = spec.async === true
-    ? East.asyncFunction(parameters, spec.output, ($, ...params) => body($, ...withIndexReaders(inputs, params)) as never)
-    : East.function(parameters, spec.output, ($, ...params) => body($, ...withIndexReaders(inputs, params)) as never);
+    ? East.asyncFunction(parameters, spec.output, ($, ...params) => body($, ...bindInputParams(inputs, params)) as never)
+    : East.function(parameters, spec.output, ($, ...params) => body($, ...bindInputParams(inputs, params)) as never);
   return define(name, bodyFn, inputs, drafts, spec.runner, spec.environment);
 }
 
@@ -367,7 +367,7 @@ function define(
     body: eastIR,
     inputs,
     drafts,
-    argTypes: fnType.inputs.slice(inputs.length),
+    argTypes: fnType.inputs.slice(expandedInputCount(inputs)),
     outputType: fnType.output,
     runner: resolved,
     environment,

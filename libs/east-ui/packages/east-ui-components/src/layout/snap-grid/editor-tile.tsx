@@ -32,7 +32,7 @@ import type { SnapGridWords } from "./messages.js";
 import { ALWAYS_STACKED, useTileGrows } from "./tile-grows.js";
 import { SNAP_GRID_COLUMNS, type SnapGridPlace, type SnapGridTile } from "./model.js";
 import type { SnapGridEditorCell } from "./index.js";
-import { LEAST_HEIGHT, frameHeight } from "./natural.js";
+import { AUTO_HEIGHT, LEAST_HEIGHT, frameHeight } from "./natural.js";
 import { InsertLine, type SnapGridStyles } from "./editor-cells.js";
 import { runMarks, runPlace } from "./run.js";
 
@@ -141,7 +141,8 @@ export const SnapGridTileBox = memo(function SnapGridTileBox(p: TileProps) {
     // Stacked, as a phone shows the page, its height gives way to what it holds, as the page's own tile does there.
     const grows = useTileGrows<HTMLDivElement>(p.stacked ? height ?? undefined : undefined, ALWAYS_STACKED);
     // A stretched tile is as tall as its row: its height is the least it takes. One that reaches is as tall as its lines.
-    const held = frameHeight(place?.reaches === true ? undefined : p.stacked ? grows.height : height, cell.align.type === "stretch");
+    const effective = place?.reaches === true ? undefined : p.stacked ? grows.height : height;
+    const held = frameHeight(effective, cell.align.type === "stretch");
     const { onResizeStart, onRemove, onDuplicate, onEdit, onSelect } = p;
     return (
         <Box
@@ -165,7 +166,9 @@ export const SnapGridTileBox = memo(function SnapGridTileBox(p: TileProps) {
             data-draggable={drag !== undefined ? "" : undefined}
             onClick={(e: ReactMouseEvent) => { e.stopPropagation(); onSelect(key); }}
         >
-            <Box ref={grows.ref} css={styles.frame} style={held.style} data-frame={cell.frame ? "" : undefined} {...(held.least ? { [LEAST_HEIGHT]: "" } : {})}>
+            <Box ref={grows.ref} css={styles.frame} style={held.style} data-frame={cell.frame ? "" : undefined}
+                {...(effective == null && place?.reaches !== true ? { [AUTO_HEIGHT]: "" } : {})}
+                {...(held.least ? { [LEAST_HEIGHT]: "" } : {})}>
                 {p.renderContent !== undefined ? p.renderContent(cell)
                     : cell.content !== undefined ? <EastChakraComponent value={cell.content} storageKey={`${p.storageKey}.${cell.key}`} />
                         : null}

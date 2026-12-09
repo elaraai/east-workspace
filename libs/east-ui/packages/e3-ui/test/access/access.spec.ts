@@ -18,7 +18,7 @@ import {
     decodeBeast2For, encodeBeast2For, equalFor, printFor, toEastTypeValue, variant, type IR,
 } from "@elaraai/east";
 import { type TreePath } from "@elaraai/e3-types";
-import { input, record } from "@elaraai/e3";
+import { input, record, recordComposite } from "@elaraai/e3";
 import { Button, Reactive, Text, UIComponentType } from "@elaraai/east-ui/internal";
 import {
     Data, DataBindHandleType, Decision, DecisionType, JudgementsType, Record, UiAccessType, deriveUiAccess, type UiAccess,
@@ -97,7 +97,7 @@ describe("deriveUiAccess", () => {
         const string = toEastTypeValue(StringType);
         assertAccess(accessOf(ui), {
             writes: [],
-            records: [{ name: "plans", mutations: [{ name: "reassign", argTypes: [string, string] }], indexes: ["by_owner"] }],
+            records: [{ name: "plans", mutations: [{ name: "reassign", argTypes: [string, string] }], indexes: ["by_owner"], sources: [] }],
         });
     });
 
@@ -112,7 +112,7 @@ describe("deriveUiAccess", () => {
             })));
             const expected: UiAccess = {
                 writes: [],
-                records: [{ name: "plans", mutations: [], indexes: ["by_owner", "by_title"] }],
+                records: [{ name: "plans", mutations: [], indexes: ["by_owner", "by_title"], sources: [] }],
             };
             const ir = ui.toIR().ir;
             assertAccess(deriveUiAccess(ir), expected);
@@ -126,7 +126,7 @@ describe("deriveUiAccess", () => {
             const paged = $.let(Data.bindPaged(plans));
             return Text.Root(East.print(paged.page(0n, 10n).hasTag("some")));
         })));
-        assertAccess(accessOf(ui), { writes: [], records: [{ name: "plans", mutations: [], indexes: [] }] });
+        assertAccess(accessOf(ui), { writes: [], records: [{ name: "plans", mutations: [], indexes: [], sources: [] }] });
     });
 });
 
@@ -253,5 +253,63 @@ describe("deriveUiAccess: the IR it reads", () => {
         assert.equal(built.writes.length, 1, printAccess(built));
         assert.equal(built.records.length, 1, printAccess(built));
         assertAccess(deriveUiAccess(decoded), built);
+    });
+});
+
+describe("deriveUiAccess: composite record sources", () => {
+    const Delivery = StructType({ id: StringType, title: StringType });
+    const compositeOrders = recordComposite("composite_orders", Plan, {
+        sources: (source) => ({
+            erp: source.load(StringType, ArrayType(Delivery), ($, rows, _cur, emit) => {
+                $.for(rows, ($, r) => { $(emit.set(r.id, { title: r.title, owner: "erp" })); });
+            }),
+            own: source.mutations(StringType),
+        }),
+        indexes: (index) => ({
+            by_owner: index.on(["owner"]),
+        }),
+        mutations: (mutation) => ({
+            patch: mutation.patch(),
+        }),
+    });
+
+    test("extracts composite record sources in canonical order and preserves them across Beast2 IR round-trip", () => {
+        const ui = East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+            const bound = $.let(Record.bind(compositeOrders));
+            const paged = $.let(Data.bindPaged(compositeOrders, { index: "by_owner" }));
+            $(paged.page(0n, 10n));
+            return Text.Root(East.print(bound.read()));
+        })));
+        const ir = ui.toIR().ir;
+        const access = deriveUiAccess(ir);
+        assert.equal(access.records.length, 1);
+        assert.equal(access.records[0]!.name, "composite_orders");
+        assert.deepEqual(access.records[0]!.indexes, ["by_owner"]);
+        assert.deepEqual(
+            access.records[0]!.sources.map((s) => ({ name: s.name, external: s.external })),
+            [
+                { name: "erp", external: true },
+                { name: "own", external: false },
+            ],
+        );
+        const decoded = decodeBeast2For(IRType)(encodeBeast2For(IRType)(ir)) as IR;
+        assertAccess(deriveUiAccess(decoded), access);
+    });
+
+    test("refuses conflicting composite source metadata for the same record in one UI", () => {
+        const altComposite = recordComposite("composite_orders", Plan, {
+            sources: (source) => ({
+                own: source.mutations(StringType),
+            }),
+            mutations: (mutation) => ({
+                patch: mutation.patch(),
+            }),
+        });
+        const ui = East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+            const a = $.let(Record.bind(compositeOrders));
+            const b = $.let(Record.bind(altComposite));
+            return Text.Root(East.str`${East.print(a.read())}:${East.print(b.read())}`);
+        })));
+        assert.throws(() => deriveUiAccess(ui.toIR().ir), /conflicting source declarations for record 'composite_orders'/);
     });
 });

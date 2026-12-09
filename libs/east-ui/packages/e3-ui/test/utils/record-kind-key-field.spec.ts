@@ -42,7 +42,7 @@ const racksHandle = recordHandle(Racks, RACKS, "spec_racks");
 /** The racks' kind, built as a builder builds one: told its key field, or told none. */
 const racksKind = (config: object, omitted: readonly string[] = []) => East.compile(East.function([], RackKind, ($) => {
     const handle = $.let(racksHandle());
-    const bound: KindBinding = { form: "record", handle: handle as unknown as ExprType<EastType>, keyType: StringType, rowType: Rack };
+    const bound: KindBinding = { form: "record", handle: handle as unknown as ExprType<EastType>, keyType: StringType, rowType: Rack, sources: [] };
     return recordSide(bound, undefined, undefined, config as never, omitted, "Spec.racks") as never;
 }), []);
 

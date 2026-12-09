@@ -310,11 +310,57 @@ describe("what a window kept asks the seam's refill for (#1438)", () => {
         expect(nestedRefillPlan(index, moveOf([["h1", "l1", "p1"]]), true)).toEqual(nestedRefillPlan(index, moveOf([["h1", "l1", "p1"]])));
     });
 
-    test("a window holding a row no refill names — a section's, or a second row of one id — is made whole", () => {
-        const section = [{ ...WINDOW[0]!, rows: [...WINDOW[0]!.rows, row(variant("section", { series: "s", path: [] }) as unknown as PlanRowId, "Section")] }];
-        expect(nestedRefillPlan(nestedWindowIndex(section), moveOf([["h1"]]))).toEqual({ kind: "whole" });
+    test("a window holding a section row stays refilliable (sections are skipped, and parent linkage across an inner section is preserved); a second row of one id is made whole", () => {
+        const topSec = [{ fixed: true, parent: none, charts: none, rows: [row(variant("section", { series: "s", path: [] }) as unknown as PlanRowId, "Section")] }, ...WINDOW];
+        const topIdx = nestedWindowIndex(topSec);
+        expect(topIdx.named).toBe(true);
+        expect(nestedRefillPlan(topIdx, moveOf([["h1"]])).kind).toBe("refill");
+
+        // H1: parent entry whose ONLY direct children are inner section headers still records hasChildren = true
+        const H_ONLY_SEC = entry("halls", "h1");
+        const INNER_SEC = variant("section", { series: "telemetry", path: ["h1"] }) as unknown as PlanRowId;
+        const innerSecWindow: readonly PlanWireBlock[] = [{
+            fixed: false, parent: none, charts: none,
+            rows: [row(H_ONLY_SEC, "Hall 1"), row(INNER_SEC, "Telemetry", H_ONLY_SEC)],
+        }];
+        const innerIdx = nestedWindowIndex(innerSecWindow);
+        expect(innerIdx.named).toBe(true);
+        const innerPlan = nestedRefillPlan(innerIdx, moveOf([["h1"]]));
+        expect(innerPlan.kind).toBe("refill");
+        if (innerPlan.kind === "refill") {
+            expect(innerPlan.refill.rows.get("halls")?.get(text("h1"))).toBe(true);
+        }
+
         const twice = [WINDOW[0]!, { ...WINDOW[1]!, rows: [row(T1, "Table 1"), row(T1, "Table 1 again")] }];
         expect(nestedRefillPlan(nestedWindowIndex(twice), moveOf([["h2"]]))).toEqual({ kind: "whole" });
+    });
+
+    test("nestedGrafted preserves fixed section header blocks verbatim (L1) and preserves sibling inner section identity without collision (H2)", () => {
+        const fixedBlock: PlanWireBlock = {
+            fixed: true, parent: none, charts: none,
+            rows: [row(variant("section", { series: "assets", path: [] }) as unknown as PlanRowId, "Assets")],
+        };
+        const telSec = row(variant("section", { series: "telemetry", path: ["h1"] }) as unknown as PlanRowId, "Telemetry", H1);
+        const workSec = row(variant("section", { series: "work", path: ["h1"] }) as unknown as PlanRowId, "Work", H1);
+        const heldBlocks: readonly PlanWireBlock[] = [
+            fixedBlock,
+            { fixed: false, parent: none, charts: none, rows: [WINDOW[0]!.rows[0]!, telSec, workSec, WINDOW[0]!.rows.at(-1)!] },
+        ];
+        // Fresh graft returns equal copies of fixedBlock + h1's rows (including both sibling inner sections)
+        const telCopy = { ...telSec };
+        const workCopy = { ...workSec };
+        const madeBlocks: readonly PlanWireBlock[] = [
+            { ...fixedBlock, rows: [{ ...fixedBlock.rows[0]! }] },
+            { fixed: false, parent: none, charts: none, rows: [{ ...WINDOW[0]!.rows[0]! }, telCopy, workCopy] },
+        ];
+        const grafted = nestedGrafted(heldBlocks, new Set(["h1"]), madeBlocks);
+        expect(grafted).toBeDefined();
+        // L1: fixed block kept verbatim (same reference)
+        expect(grafted![0]).toBe(fixedBlock);
+        // H2: equal sibling inner sections each matched by (type, series, path) so original references stay intact
+        expect(grafted![1]!.rows[1]).toBe(telSec);
+        expect(grafted![1]!.rows[2]).toBe(workSec);
+        expect(grafted).toBe(heldBlocks);
     });
 });
 

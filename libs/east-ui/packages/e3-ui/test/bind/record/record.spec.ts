@@ -779,3 +779,81 @@ describeEast("Record — manifest derivation", (test) => {
         assert.deepEqual(dashboard.role.value!.records, ["counter"]);
     });
 }, { platformFns: TestImpl });
+
+describe("Record.bind & Record.onApply/toDraft — composite records", () => {
+    const Order = StructType({ code: StringType, title: StringType });
+    const Delivery = StructType({ id: StringType, title: StringType });
+    const compositeOrders = e3.recordComposite("composite_orders_bind", Order, {
+        sources: (source) => ({
+            erp: source.load(StringType, ArrayType(Delivery), ($, rows, _cur, emit) => {
+                $.for(rows, ($, r) => { $(emit.set(r.id, { code: r.id, title: r.title })); });
+            }),
+            own: source.mutations(StringType),
+        }),
+        mutations: (mutation) => ({
+            patch: mutation.patch(),
+        }),
+    });
+
+    const CompositeKey = compositeOrders.type.key;
+    const CompositeBatch = Editing.Types.ChangeSet(Order, CompositeKey);
+
+    hostTest("exposes canonical composite sources on binding and accepts solution-source keyField K_s", () => {
+        const saveType = typeOf(($) => {
+            const h = $.let(Record.bind(compositeOrders));
+            return Record.onApply(h, { keyed: true, keyField: "code" });
+        });
+        assert.ok(isSaveOver(saveType, CompositeBatch));
+        const draftType = typeOf(($) => {
+            const h = $.let(Record.bind(compositeOrders));
+            return Record.toDraft(h, { keyed: true, keyField: "code" });
+        });
+        assert.ok(isTypeEqual(draftType, FunctionType([CompositeBatch], RecordToDraftResultType)));
+    });
+
+    hostTest("early-refuses patches targeting external composite sources in Record.toDraft without touching network, and unwraps keyField K_s on solution inserts", () => {
+        const fn = East.function([CompositeBatch], RecordToDraftResultType, ($, batch) => {
+            const h = $.let(Record.bind(compositeOrders));
+            const toDraft = $.const(Record.toDraft(h, { keyed: true, keyField: "code" }));
+            return toDraft(batch);
+        });
+        const run = East.compile(fn, refusingPlatform);
+        const change = diffFor(OptionType(Order));
+
+        const erpRes = run({
+            requestId: "",
+            base: variant("revision", "r0"),
+            label: "Edit ERP",
+            changes: [{
+                id: '.erp "ORD-1"',
+                patch: change(some({ code: "ORD-1", title: "Before" }), some({ code: "ORD-1", title: "After" })),
+                place: none,
+            }],
+        });
+        assert.equal(erpRes.type, "rejected");
+        if (erpRes.type === "rejected") {
+            assert.equal(erpRes.value.length, 1);
+            assert.match(erpRes.value[0]!.message, /Cannot edit external source 'erp'/);
+        }
+
+        const ownRes = run({
+            requestId: "",
+            base: variant("revision", "r0"),
+            label: "Add own",
+            changes: [{
+                id: '.own "PLAN-1"',
+                patch: change(none, some({ code: "", title: "New" })),
+                place: some(variant("keyOrder", null)),
+            }],
+        });
+        assert.equal(ownRes.type, "draft");
+        if (ownRes.type === "draft") {
+            const decodedPatch = decodeBeast2For(PatchType(compositeOrders.type))(ownRes.value.args[0]!);
+            const expected = diffFor(compositeOrders.type)(
+                new SortedMap([], compareFor(CompositeKey)),
+                new SortedMap([[variant("own", "PLAN-1"), { code: "PLAN-1", title: "New" }]], compareFor(CompositeKey)),
+            );
+            assert.ok(equalFor(PatchType(compositeOrders.type))(decodedPatch, expected), "keyField receives unwrapped K_s ('PLAN-1'), not outer Variant");
+        }
+    });
+});

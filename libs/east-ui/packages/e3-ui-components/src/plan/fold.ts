@@ -12,9 +12,9 @@
  * on a MONTH axis — it shows one element whose value is its members' fold
  * (`sum` / `mean` / `min` / `max` / `last` / `count`), never the members piled
  * into one column. Every kind that places values by bucket folds alike: heat,
- * weight and segment cells, table numerals, and a chart's line, area and
- * column layers (scatter and band layers draw every point, as does a line or
- * an area whose fold is `none`).
+ * weight and segment cells, table numerals, and a chart's line, area, column
+ * and band layers (scatter layers draw every point, as does a line or an area
+ * whose fold is `none`).
  *
  * A fold keeps what it does not change. A bucket with ONE member keeps that
  * member as it is — its own instant, label and text — unless the fold is
@@ -45,6 +45,7 @@ type TableCellValue = ValueTypeOf<typeof Plan.Types.TableCell>;
 type TableSeriesValue = ValueTypeOf<typeof Plan.Types.TableSeries>;
 type ChartLayerValue = ValueTypeOf<typeof Plan.Types.ChartLayer>;
 type ChartPointValue = ValueTypeOf<typeof Plan.Types.ChartPoint>;
+type ChartBandPointValue = Extract<ChartLayerValue, { type: "band" }>["value"]["points"][number];
 
 /** A line's or an area's fold, as its tag — a fold, or `none`, every point kept (`PlanLineFoldType`, derived from
  *  the layer's East type, never mirrored). */
@@ -382,9 +383,41 @@ export function foldChartPoints(
 }
 
 /**
+ * Fold a band layer's envelope points — each bucket's envelope spans the minimum lower bound and maximum upper bound
+ * across finite `(lo, hi)` pairs (a point with a non-finite bound is a gap; a bucket of gaps stays one). Inverted
+ * pairs (`lo > hi`) are normalized before taking min/max. A single-member bucket keeps its point as it is, and when
+ * every bucket holds one member the original array is returned unchanged.
+ *
+ * @param points - The band points
+ * @param period - The canvas's period
+ * @param ordinal - The ordinal axis's value → index map, when the axis is ordinal
+ * @returns The folded points — `points` itself when nothing folds
+ */
+export function foldChartBandPoints(
+    points: ChartBandPointValue[],
+    period: PlanPeriod | undefined,
+    ordinal: ReadonlyMap<string, number> | undefined,
+): ChartBandPointValue[] {
+    const groups = bucketGroups(points, (p) => p.t, period, ordinal);
+    if (groups.every((g) => g.members.length <= 1)) return points;
+    return groups.map((g): ChartBandPointValue => {
+        if (g.members.length === 1) return g.members[0]!;
+        const lows: number[] = [];
+        const highs: number[] = [];
+        for (const p of g.members) {
+            if (!Number.isFinite(p.lo) || !Number.isFinite(p.hi)) continue;
+            lows.push(Math.min(p.lo, p.hi));
+            highs.push(Math.max(p.lo, p.hi));
+        }
+        if (lows.length === 0) return { t: g.at, lo: NaN, hi: NaN };
+        return { t: g.at, lo: minOf(lows), hi: maxOf(highs) };
+    });
+}
+
+/**
  * Fold a chart row's layers — its line, area and column layers each by its
- * own fold, a line or an area whose fold is `none` as it is; scatter, band and
- * reference layers as they are.
+ * own fold, a line or an area whose fold is `none` as it is; band layers by
+ * their `(min(lo), max(hi))` envelope; scatter and reference layers as they are.
  *
  * @param layers - The layers
  * @param period - The canvas's period
@@ -417,7 +450,13 @@ export function foldChartLayers(
                 changed = true;
                 return variant("column", { ...layer.value, points });
             }
-            case "scatter": case "band": case "refLine": case "refBand": case "refDot":
+            case "band": {
+                const points = foldChartBandPoints(layer.value.points, period, ordinal);
+                if (Object.is(points, layer.value.points)) return layer;
+                changed = true;
+                return variant("band", { ...layer.value, points });
+            }
+            case "scatter": case "refLine": case "refBand": case "refDot":
                 return layer;
         }
     });

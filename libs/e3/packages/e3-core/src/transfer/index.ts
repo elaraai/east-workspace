@@ -9,6 +9,10 @@ export {
   type DatasetUpload,
   DatasetCommitStatusType,
   type DatasetCommitStatus,
+  ObjectUploadType,
+  type ObjectUpload,
+  ObjectUploadCommitStatusType,
+  type ObjectUploadCommitStatus,
   PackageImportType,
   PackageImportProgressType,
   PackageImportStatusType,
@@ -32,6 +36,7 @@ export {
 export {
   type DatasetPartUpload,
   type DatasetUploadStore,
+  type ObjectUploadStore,
   type DatasetDownloadStore,
   type PackageImportStore,
   type PackageExportStore,
@@ -39,6 +44,7 @@ export {
   type RepoGcStore,
   type SplitCallStore,
   type FunctionCallDispatch,
+  type RecordLoadDispatch,
   type TransferBackend,
 } from './interfaces.js';
 
@@ -55,6 +61,14 @@ export {
   InProcessFunctionCallDispatch,
   type InProcessFunctionCallDispatchOptions,
 } from './in-process-calls.js';
+
+export {
+  DEFAULT_LOAD_LEASE_MS,
+  DEFAULT_LOAD_HEARTBEAT_MS,
+  DEFAULT_LOAD_CANCEL_POLL_MS,
+  InProcessRecordLoadDispatch,
+  type InProcessRecordLoadDispatchOptions,
+} from './in-process-loads.js';
 
 // Shared processing handlers
 export {

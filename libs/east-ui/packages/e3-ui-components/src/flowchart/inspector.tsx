@@ -109,7 +109,7 @@ import {
 } from "@elaraai/east";
 import { Fields, type FieldSpecValue } from "@elaraai/east-ui/internal";
 import {
-    EastChakraComponent, FieldForm, fieldFormMessages, getSomeorUndefined, type BuilderFrameDock, type FieldFormWords, type FieldOption,
+    BannerView, EastChakraComponent, FieldForm, fieldFormMessages, getSomeorUndefined, type BuilderFrameDock, type FieldFormWords, type FieldOption,
 } from "@elaraai/east-ui-components";
 import { FrameDrawer, PinnedBar } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../shared/bounds.js";
@@ -528,10 +528,11 @@ function useRowState(editing: FlowchartEditing, sort: FlowchartSort, kind: AnyKi
 function useSide(props: ViewProps, sort: FlowchartSort, key: string, what: string) {
     const { value, editing, held, act, edit } = props;
     const kind = kindOf(value, sort);
-    const writes = kind !== undefined && editing.editable(sort);
-    const available = writes && editing.available(sort);
     const rows: ReadonlyMap<string, { readonly row: Uint8Array }> | undefined = held[sort];
     const state = useRowState(editing, sort, kind, key, rows?.get(key)?.row);
+    const lockedReason = editing.schedule.locked(sort, key, state.bytes);
+    const writes = kind !== undefined && editing.editable(sort) && lockedReason === undefined;
+    const available = writes && editing.available(sort);
     const [refused, bump] = useRefused();
     // A field's edit refused shows what the row holds again: saying why under the field, or with nothing to say, the
     // form drawn again.
@@ -557,7 +558,7 @@ function useSide(props: ViewProps, sort: FlowchartSort, key: string, what: strin
     // The field an issue gone to names, from the toolbar or from Issues: it takes the keyboard, the inspector opened at
     // Details.
     const focus = useFieldAsk(sort, key);
-    return { kind, writes, available, state, onField, own, refused, bump, breaches, issues, focus };
+    return { kind, writes, available, lockedReason, state, onField, own, refused, bump, breaches, issues, focus };
 }
 
 /**
@@ -815,6 +816,11 @@ function StateView(props: RowViewProps) {
         <Box css={styles.root} data-flowchart-inspector="state">
             <Head styles={styles} words={words} what={m.inspectorWhat({ what: "row", kind: value.states.name, name: at })} name={label}
                 chips={side.state.chip === undefined ? [] : [side.state.chip]} writes={side.writes} />
+            {side.lockedReason !== undefined && (
+                <Box css={styles.section} data-inspector-locked="">
+                    <BannerView status="neutral" title={side.lockedReason} description="It can't be moved, changed or deleted." />
+                </Box>
+            )}
             <FlowchartPaneReads styles={styles} kind={props.details.states} at={at} words={words} />
             <Edits styles={styles} available={side.available} actions={actions}>
                 <RowFields styles={styles} side={side} storageKey={`${storageKey}.inspector.states`} roles={(
@@ -910,6 +916,11 @@ function LinkView(props: RowViewProps) {
         <Box css={styles.root} data-flowchart-inspector="transition">
             <Head styles={styles} words={words} what={m.inspectorWhat({ what: "row", kind: name, name: endsOf(roles) })}
                 name={`${stateName(model, roles.from)} → ${stateName(model, roles.to)}`} chips={chips} writes={side.writes} />
+            {side.lockedReason !== undefined && (
+                <Box css={styles.section} data-inspector-locked="">
+                    <BannerView status="neutral" title={side.lockedReason} description="It can't be moved, changed or deleted." />
+                </Box>
+            )}
             <FlowchartPaneReads styles={styles} kind={props.details.transitions} at={at} words={words} />
             <Edits styles={styles} available={side.available} actions={actions}>
                 <RowFields styles={styles} side={side} storageKey={`${storageKey}.inspector.transitions`} roles={(
@@ -977,6 +988,11 @@ function DecisionView(props: RowViewProps) {
         <Box css={styles.root} data-flowchart-inspector="decision">
             <Head styles={styles} words={words} what={m.inspectorWhat({ what: "row", kind: name, name: trigger.letter })}
                 name={trigger.label.length === 0 ? undefined : trigger.label} chips={side.state.chip === undefined ? [] : [side.state.chip]} writes={side.writes} />
+            {side.lockedReason !== undefined && (
+                <Box css={styles.section} data-inspector-locked="">
+                    <BannerView status="neutral" title={side.lockedReason} description="It can't be moved, changed or deleted." />
+                </Box>
+            )}
             <Edits styles={styles} available={side.available} actions={actions}>
                 <RowFields styles={styles} side={side} storageKey={`${storageKey}.inspector.decisions`} roles={(
                     <Box css={styles.roleForms} data-inspector-form="roles">
@@ -1029,6 +1045,11 @@ function LaneView(props: RowViewProps) {
         <Box css={styles.root} data-flowchart-inspector="lane">
             <Head styles={styles} words={words} what={m.inspectorWhat({ what: "row", kind: name, name: laneLabel(model, at) })} name={undefined}
                 chips={side.state.chip === undefined ? [] : [side.state.chip]} writes={side.writes} />
+            {side.lockedReason !== undefined && (
+                <Box css={styles.section} data-inspector-locked="">
+                    <BannerView status="neutral" title={side.lockedReason} description="It can't be moved, changed or deleted." />
+                </Box>
+            )}
             <Edits styles={styles} available={side.available} actions={actions}>
                 <RowFields styles={styles} side={side} storageKey={`${storageKey}.inspector.lanes`} roles={(
                     <Box css={styles.roleForms} data-inspector-form="roles">
@@ -1052,7 +1073,17 @@ function SeveralView(props: ViewProps & { readonly picked: readonly string[] }) 
     const { picked, styles, words, value, model, editing, act, edit, reveal } = props;
     const m = words.m;
     const lanes = getSomeorUndefined(value.lanes);
-    const writes = editing.editable("states");
+    const unlocked = useMemo(() => picked.filter((key) => {
+        if (!props.rows.keys.states.isKey(key)) return true;
+        if (editing.schedule.externalLock("states", key) !== undefined) return false;
+        const found = props.rows.states.find((row) => stringEqual(row.key, key));
+        if (found !== undefined) return found.roles.locked.type !== "some";
+        return editing.schedule.locked("states", key) === undefined;
+        // `editing.version` moves when drafts or live external-source drift change.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }), [picked, props.rows.states, props.rows.keys.states, editing, editing.version]);
+    const lockedCount = picked.length - unlocked.length;
+    const writes = editing.editable("states") && unlocked.length > 0;
     const specs = useMemo(() => Fields.specs(MoveForm, {
         lane: Fields.reference({ of: "lanes", label: m.inspectorField({ field: "moveTo", name: (lanes?.name ?? "").toLocaleLowerCase(words.locale) }) }),
     }), [m, lanes, words.locale]);
@@ -1062,10 +1093,10 @@ function SeveralView(props: ViewProps & { readonly picked: readonly string[] }) 
     }), [model.lanes, keys]);
     const [refused, bump] = useRefused();
     const onChange = useCallback((_path: readonly string[], next: unknown): string | undefined => {
-        const done = edit("moveStates", (holding) => moveStates(holding, picked, next as string));
+        const done = edit("moveStates", (holding) => moveStates(holding, unlocked, next as string));
         if (done === false) bump();
         return done === true || done === false ? undefined : done;
-    }, [edit, picked, bump]);
+    }, [edit, unlocked, bump]);
     // The lane they share, when they do.
     const held = picked.map((key) => model.nodesByKey.get(key)?.lane);
     const first = held[0];
@@ -1075,7 +1106,7 @@ function SeveralView(props: ViewProps & { readonly picked: readonly string[] }) 
     const summary = m.inspectorWhat({ what: "several", n, count: words.number(n), name: value.states.name.toLocaleLowerCase(words.locale) });
     const actions = !writes ? undefined : (
         <Action action="delete" words={words} onClick={() => {
-            if (act("deleteStates", (holding) => deleteStates(holding, picked)) !== undefined) reveal(null);
+            if (act("deleteStates", (holding) => deleteStates(holding, unlocked)) !== undefined) reveal(null);
         }} />
     );
     return (
@@ -1084,6 +1115,11 @@ function SeveralView(props: ViewProps & { readonly picked: readonly string[] }) 
                 <Box css={styles.summary} data-inspector-several="">{summary}</Box>
             </Box>
             <PinnedBar title={summary} />
+            {lockedCount > 0 && (
+                <Box css={styles.section} data-inspector-locked="">
+                    <BannerView status="neutral" title={`${words.number(lockedCount)} locked: left as they are`} />
+                </Box>
+            )}
             {(lanes !== undefined || actions !== undefined) && (
                 <Edits styles={styles} available={writes && editing.available("states")} actions={actions}>
                     {lanes !== undefined && (

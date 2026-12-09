@@ -173,6 +173,7 @@ describe('the interval index on the real runners', () => {
     const ref = await storage.datasets.read(repo, ws, 'records/events');
     assert.ok(ref && ref.type === 'value');
     const held = await readRecordState(storage, repo, ref.value.hash);
+    if (held.kind === 'composite') throw new Error(`${ws}: events is unexpectedly composite`);
     return { primary: held.primary, indexes: Object.fromEntries(INDEXES.map((name) => [name, held.indexes.get(name)!.manifest])) };
   }
 

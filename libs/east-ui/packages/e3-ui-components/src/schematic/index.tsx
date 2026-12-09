@@ -1008,6 +1008,29 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
     // A kind takes a drop while its session takes an edit and nothing the canvas draws is retained (#1398, CL8).
     const takesEdit = editing.available;
     const untyped = editing.untyped;
+    // The inspected entity's stored rows (declared here so `lockedOf` can also use them synchronously).
+    const [inspectedRows, setInspectedRows] = useState<SchematicInspectedRows>(NO_INSPECTED_ROWS);
+    // Whether a row is locked against writes (composite external source or author `locked` predicate).
+    // Resolves encoded row bytes across window, whole-read held rows, paged backlog/index, off-window selection, and inspected rows.
+    const lockedOf = useCallback((ref: SchematicRef, bytes?: Uint8Array): string | undefined => {
+        const resolved = bytes
+            ?? data.windows.get(ref.kind)?.rows.get(ref.key)?.row
+            ?? data.held.get(ref.kind)?.get(ref.key)?.row
+            ?? kindRows.rowOf(ref.kind, ref.key)?.row
+            ?? selectedRows.bytes.get(entityId(ref))
+            ?? (inspectedRows.ref !== undefined && stringEqual(inspectedRows.ref.kind, ref.kind) && stringEqual(inspectedRows.ref.key, ref.key) && inspectedRows.row.state === "held" ? inspectedRows.row.row : undefined);
+        return editing.schedule.locked(ref.kind, ref.key, resolved);
+    }, [editing.schedule, data.windows, data.held, kindRows, selectedRows.bytes, inspectedRows]);
+    const lockedRows = useMemo((): ReadonlySet<string> => {
+        if (value.readOnly) return NOTHING_SELECTED;
+        const out = new Set<string>();
+        for (const entity of [...inspectorDrawn.items, ...inspectorDrawn.zones, ...inspectorDrawn.links, ...inspectorDrawn.nets]) {
+            if (lockedOf(entity.ref) !== undefined) out.add(entity.key);
+        }
+        return out;
+        // `editing.version` and `data.revisions` move when stored rows or drafts change.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [value.readOnly, inspectorDrawn, lockedOf, editing.version, data.revisions]);
     const dropContext = useCallback((): SchematicDropContext => ({
         extent: value.extent,
         kinds: dropKinds,
@@ -1015,7 +1038,8 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
         untyped,
         nameOf: (ref) => names.get(entityId(ref)),
         zoneAt: (point) => zoneHolding(hosts, point.x, point.y)?.label,
-    }), [value.extent, dropKinds, takesEdit, untyped, names, hosts]);
+        locked: lockedOf,
+    }), [value.extent, dropKinds, takesEdit, untyped, names, hosts, lockedOf]);
     const recordDrop = useCallback((edits: readonly SchematicEdit[], label: string) => recordMoves(edits, "drop", label) !== undefined, [recordMoves]);
     // What the canvas has selected, each entity by its reference: what a card's ⏎ drops on.
     const selectedRefs = useCallback((): SchematicRef[] => [...selection].flatMap((id) => { const ref = refOfId(id); return ref === undefined ? [] : [ref]; }), [selection]);
@@ -1039,7 +1063,7 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
     const library = useSchematicLibrary({
         value, zones: shownZones, items: shownItems, backlog, backlogNarrowing, backlogPages: backlogPaged, indexArea, layers: layerValues, layerCounts, layerView,
         onLayerView: setLayerView,
-        inView, selected: selection, onReveal: reveal, keys, words, followed, picked, onPick, enter: drop.enter, narrow, off: offKinds,
+        inView, selected: selection, onReveal: reveal, keys, words, followed, picked, onPick, enter: drop.enter, narrow, off: offKinds, locked: lockedOf,
     });
 
     // ── The drawing's counts and saves: the inspector's Details, with nothing selected (#1391) ──
@@ -1179,7 +1203,6 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
         [placing, selection, leg, entities]);
     const inspected = useDataStable(inspectedNow, inspectedEqual);
     const inspectedRef = inspected.view === "entity" || inspected.view === "leg" ? inspected.ref : undefined;
-    const [inspectedRows, setInspectedRows] = useState<SchematicInspectedRows>(NO_INSPECTED_ROWS);
     // Its rows in flight: what the frame's reveal waits on too, so its placeholders show by the same clock (#1398, CL4).
     const inspectorReading = inspectedRows.ref !== undefined && (inspectedRows.row.state === "reading" || inspectedRows.details?.state === "reading");
     // Its open tab, kept per viewer; Enter, or a double-click on an entity, opens Details — the pane too, collapsed.
@@ -1250,7 +1273,7 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
         value, inspected, rows: inspectedRows, drawn: inspectorDrawn, names, listed, editing: inspectorEditing, counts, records, issues, unchecked,
         waiting: waitingRefs, picks, goToWaiting, ask: askField, zoneAt, reveal: revealEntity, refuse: setRefusal, keyRefused, select: selectEntity,
         tab: inspectorTab.tab, onTab: onInspectorTab, storageKey: keys.frame, words,
-        narrow, veto, linkKind: connectKind, onLinkKind: pickConnectKind, connectValues, place,
+        narrow, veto, linkKind: connectKind, onLinkKind: pickConnectKind, connectValues, place, locked: lockedOf,
     });
 
     return (
@@ -1283,7 +1306,7 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
                     liveFooter
                     onKeyDown={onKeyDown}
                 >
-                    <SchematicCanvas ref={canvasRef} value={value} data={drawing} layers={layers} narrowing={canvasNarrowing} conflicted={conflicted} bounded={bounded} tool={held.tool} linkKind={held.link}
+                    <SchematicCanvas ref={canvasRef} value={value} data={drawing} layers={layers} narrowing={canvasNarrowing} conflicted={conflicted} bounded={bounded} lockedRows={lockedRows} tool={held.tool} linkKind={held.link}
                         words={words} editing={canvasEditing} onRefused={setRefusal} onAction={refusal === undefined ? undefined : dropRefusal}
                         onSelection={onSelection} onOpen={value.inspector ? openDetails : undefined}
                         onZoneInView={listsIndex ? setInView : undefined} drop={drop.canvas} connectValues={connectValues}

@@ -19,16 +19,28 @@
  * fixes what it decodes to.
  */
 
-import { decodeBeast2For } from '@elaraai/east';
+import { StringType, compareFor, decodeBeast2For } from '@elaraai/east';
 import {
+  COMPOSITE_SOURCE_NAME,
   WorkspaceRecordType,
-  type PackageObject,
-  type TaskObject,
+  decodeRecordIndexObject,
+  decodeRecordObject,
   decodeTaskObject,
+  type PackageObject,
+  type RecordObject,
+  type RecordSourceLoad,
+  type TaskObject,
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import { hashMemo, storageMemoKey } from './memo.js';
 import { packageObjectRead, packageRead } from './packages.js';
+import { buildSummaryMergeTask } from './record-composite.js';
+import {
+  resolveLoadDeltaTask,
+  resolveLoadIndexTaskHash,
+  resolveLoadStage1Task,
+} from './record-load.js';
+import { keptObject } from './records.js';
 import {
   TaskNotFoundError,
   WorkspaceNotFoundError,
@@ -80,6 +92,8 @@ export async function taskObjectRead(storage: StorageBackend, repo: string, hash
  */
 export function taskObjectsForget(): void {
   taskObjects.clear();
+  loadTasks.clear();
+  recordStage23Hashes.clear();
 }
 
 // =============================================================================
@@ -234,8 +248,180 @@ export async function workspaceListTaskObjects(
 }
 
 /**
+ * A composite record external load task resolved by `<record>.<source>` name.
+ * Holds the deterministic Stage 1 (`primaryIr`) task, optional small-delivery
+ * `deltaIr` task, and `allTaskHashes` (Stage 1 + delta + Stage 2 index builds +
+ * Stage 3 summary merges) so workspace-scoped execution/log lookups find
+ * whichever stage ran or failed.
+ */
+export interface WorkspaceLoadTask {
+  readonly name: string;
+  readonly recordName: string;
+  readonly sourceName: string;
+  readonly load: RecordSourceLoad;
+  readonly stage1: { readonly taskHash: string; readonly mode: 'replace' | 'patch'; readonly task: TaskObject };
+  readonly delta: { readonly taskHash: string; readonly task: TaskObject } | null;
+  readonly allTaskHashes: readonly string[];
+}
+
+const compareString = compareFor(StringType);
+const loadTasks = hashMemo<WorkspaceLoadTask>(TASK_OBJECTS_KEPT);
+const recordStage23Hashes = hashMemo<readonly string[]>(TASK_OBJECTS_KEPT);
+
+async function resolveRecordStage23TaskHashes(
+  storage: StorageBackend,
+  repo: string,
+  recHash: string,
+  recObj: RecordObject,
+): Promise<readonly string[]> {
+  const key = storageMemoKey(storage, repo, recHash);
+  const cached = recordStage23Hashes.get(key);
+  if (cached !== undefined) return cached;
+
+  const hashes: string[] = [];
+  const seen = new Set<string>();
+  const add = (h: string): void => {
+    if (!seen.has(h)) {
+      seen.add(h);
+      hashes.push(h);
+    }
+  };
+  const indexEntries = [...recObj.indexes].sort(([a], [b]) => compareString(a, b));
+  const sourceCount = recObj.sources.size;
+  for (const [, idxHash] of indexEntries) {
+    const indexObj = await keptObject(storage, repo, idxHash, decodeRecordIndexObject);
+    add(resolveLoadIndexTaskHash(indexObj));
+    if (indexObj.form.type === 'summary') {
+      for (let k = 2; k <= sourceCount; k++) {
+        add(buildSummaryMergeTask(indexObj, k).taskHash);
+      }
+    }
+  }
+  recordStage23Hashes.set(key, hashes);
+  return hashes;
+}
+
+/**
+ * Resolve a composite external load task (`<record>.<source>`) from an already-
+ * decoded {@link PackageObject}, memoized per `(storage, repo, recHash, sourceName)`.
+ *
+ * @internal
+ */
+export async function resolvePackageLoadTask(
+  storage: StorageBackend,
+  repo: string,
+  pkg: PackageObject,
+  taskName: string,
+): Promise<WorkspaceLoadTask | null> {
+  const dot = taskName.lastIndexOf('.');
+  if (dot <= 0 || dot === taskName.length - 1) return null;
+  const recordName = taskName.slice(0, dot);
+  const sourceName = taskName.slice(dot + 1);
+  if (!COMPOSITE_SOURCE_NAME.test(sourceName)) return null;
+  const recHash = pkg.records.get(recordName);
+  if (recHash === undefined) return null;
+
+  const memoKey = storageMemoKey(storage, repo, recHash, sourceName);
+  const cached = loadTasks.get(memoKey);
+  if (cached !== undefined) return cached;
+
+  const recObj = await keptObject(storage, repo, recHash, decodeRecordObject);
+  const src = recObj.sources.get(sourceName);
+  if (src?.kind.type !== 'load') return null;
+  const load = src.kind.value;
+  const stage1 = await resolveLoadStage1Task(storage, repo, sourceName, load);
+  const delta = resolveLoadDeltaTask(load);
+  const stage23 = await resolveRecordStage23TaskHashes(storage, repo, recHash, recObj);
+  const allSet = new Set<string>([stage1.taskHash]);
+  if (delta !== null) allSet.add(delta.taskHash);
+  for (const h of stage23) allSet.add(h);
+  const resolved: WorkspaceLoadTask = {
+    name: taskName,
+    recordName,
+    sourceName,
+    load,
+    stage1,
+    delta,
+    allTaskHashes: [...allSet],
+  };
+  loadTasks.set(memoKey, resolved);
+  return resolved;
+}
+
+/**
+ * Resolve `taskName` in a workspace to its task object hash(es) WITHOUT
+ * reading the `TaskObject` for regular tasks (preserving zero-object-read
+ * behavior for `listExecutions` and `namedExecution`).
+ *
+ * @internal
+ */
+export async function workspaceResolveTaskHashes(
+  storage: StorageBackend,
+  repo: string,
+  ws: string,
+  taskName: string,
+  options?: { readonly includeLoadStages?: boolean },
+): Promise<{ readonly kind: 'task'; readonly hashes: readonly [string] } | { readonly kind: 'load'; readonly hashes: readonly string[] }> {
+  const pkg = await getWorkspacePackageObject(storage, repo, ws);
+  const hash = pkg.tasks.get(taskName);
+  if (hash !== undefined) {
+    return { kind: 'task', hashes: [hash] };
+  }
+  const loadTask = await resolvePackageLoadTask(storage, repo, pkg, taskName);
+  if (loadTask !== null) {
+    const hashes = options?.includeLoadStages
+      ? loadTask.allTaskHashes
+      : [loadTask.stage1.taskHash, ...(loadTask.delta !== null ? [loadTask.delta.taskHash] : [])];
+    return { kind: 'load', hashes };
+  }
+  throw new TaskNotFoundError(taskName);
+}
+
+/**
+ * Resolve `taskName` in a workspace in a single workspace/package read,
+ * distinguishing regular package tasks from composite external load tasks
+ * (`<record>.<source>`).
+ *
+ * @internal
+ */
+export async function workspaceResolveTask(
+  storage: StorageBackend,
+  repo: string,
+  ws: string,
+  taskName: string,
+): Promise<{ readonly kind: 'task'; readonly value: WorkspaceTask } | { readonly kind: 'load'; readonly value: WorkspaceLoadTask }> {
+  const pkg = await getWorkspacePackageObject(storage, repo, ws);
+  const hash = pkg.tasks.get(taskName);
+  if (hash !== undefined) {
+    return { kind: 'task', value: { name: taskName, hash, task: await taskObjectRead(storage, repo, hash) } };
+  }
+  const loadTask = await resolvePackageLoadTask(storage, repo, pkg, taskName);
+  if (loadTask !== null) {
+    return { kind: 'load', value: loadTask };
+  }
+  throw new TaskNotFoundError(taskName);
+}
+
+/**
+ * Resolve a composite record external load task by its `<record>.<source>`
+ * name in a workspace, or `null` when `taskName` is a regular task or not a
+ * composite external load source.
+ */
+export async function workspaceFindLoadTask(
+  storage: StorageBackend,
+  repo: string,
+  ws: string,
+  taskName: string,
+): Promise<WorkspaceLoadTask | null> {
+  const pkg = await getWorkspacePackageObject(storage, repo, ws);
+  if (pkg.tasks.has(taskName)) return null;
+  return resolvePackageLoadTask(storage, repo, pkg, taskName);
+}
+
+/**
  * Find a task in a workspace: its hash and its task object, the workspace's
- * record read once and its package decoded once.
+ * record read once and its package decoded once. Resolves both regular package
+ * tasks and composite record external load tasks (`<record>.<source>`).
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -255,15 +441,21 @@ export async function workspaceFindTask(
   const pkg = await getWorkspacePackageObject(storage, repo, ws);
   const hash = pkg.tasks.get(taskName);
 
-  if (!hash) {
-    throw new TaskNotFoundError(taskName);
+  if (hash !== undefined) {
+    return { name: taskName, hash, task: await taskObjectRead(storage, repo, hash) };
   }
 
-  return { name: taskName, hash, task: await taskObjectRead(storage, repo, hash) };
+  const loadTask = await resolvePackageLoadTask(storage, repo, pkg, taskName);
+  if (loadTask !== null) {
+    return { name: taskName, hash: loadTask.stage1.taskHash, task: loadTask.stage1.task };
+  }
+
+  throw new TaskNotFoundError(taskName);
 }
 
 /**
- * Get task hash from a workspace.
+ * Get task hash from a workspace. Resolves both regular package tasks and
+ * composite record external load tasks (`<record>.<source>`).
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -283,11 +475,16 @@ export async function workspaceGetTaskHash(
   const pkg = await getWorkspacePackageObject(storage, repo, ws);
   const taskHash = pkg.tasks.get(taskName);
 
-  if (!taskHash) {
-    throw new TaskNotFoundError(taskName);
+  if (taskHash !== undefined) {
+    return taskHash;
   }
 
-  return taskHash;
+  const loadTask = await resolvePackageLoadTask(storage, repo, pkg, taskName);
+  if (loadTask !== null) {
+    return loadTask.stage1.taskHash;
+  }
+
+  throw new TaskNotFoundError(taskName);
 }
 
 /**

@@ -5,7 +5,7 @@
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import type { StorageBackend, ObjectStore, RefStore, LockService, LogStore, RepoStore, DatasetRefStore, FunctionCallStore, RepositoryUpgrade } from '../interfaces.js';
+import type { StorageBackend, ObjectStore, RefStore, LockService, LogStore, RepoStore, DatasetRefStore, FunctionCallStore, RecordLoadStore, RepositoryUpgrade } from '../interfaces.js';
 import type { ExecutionStateStore } from '../../dataflow/state-store/interfaces.js';
 import { FileStateStore } from '../../dataflow/state-store/FileStateStore.js';
 import { LocalObjectStore } from './LocalObjectStore.js';
@@ -15,6 +15,7 @@ import { LocalLogStore } from './LocalLogStore.js';
 import { LocalRepoStore } from './LocalRepoStore.js';
 import { LocalDatasetRefStore } from './LocalDatasetRefStore.js';
 import { LocalFunctionCallStore } from './LocalFunctionCallStore.js';
+import { LocalRecordLoadStore } from './LocalRecordLoadStore.js';
 import { LOCAL_REPOSITORY_UPGRADES } from './upgrades.js';
 import { RepoNotFoundError } from '../../errors.js';
 
@@ -75,6 +76,10 @@ export class LocalStorage implements StorageBackend {
    *  directory (`workspaces/<ws>/calls/<id>.beast2`) */
   public readonly calls: FunctionCallStore;
 
+  /** Durable per-source FIFO queue and history for manual composite-record loads
+   *  (`workspaces/<ws>/loads/<id>.beast2`) */
+  public readonly loads: RecordLoadStore;
+
   /**
    * Create a new LocalStorage instance.
    *
@@ -90,7 +95,9 @@ export class LocalStorage implements StorageBackend {
     this.datasets = new LocalDatasetRefStore();
     const calls = new LocalFunctionCallStore();
     this.calls = calls;
-    this.repos = new LocalRepoStore(reposDir ?? null, this.refs, this.datasets, calls);
+    const loads = new LocalRecordLoadStore(this.locks);
+    this.loads = loads;
+    this.repos = new LocalRepoStore(reposDir ?? null, this.refs, this.datasets, calls, loads, (repo) => this.runStates(repo));
   }
 
   /**
@@ -101,7 +108,7 @@ export class LocalStorage implements StorageBackend {
    * @returns The repository's run state store
    */
   runStates(repo: string): ExecutionStateStore {
-    return new FileStateStore(path.join(repo, 'workspaces'));
+    return new FileStateStore(path.join(repo, 'workspaces'), this.locks, repo);
   }
 
   /**

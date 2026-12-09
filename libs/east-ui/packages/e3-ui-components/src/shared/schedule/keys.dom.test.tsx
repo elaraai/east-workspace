@@ -128,7 +128,7 @@ const RackSide = StructType({ ...KindSideFields });
 /** The racks' side of a kind, told the field its rows hold their key in. */
 const racksSide = East.function([], RackSide, ($) => {
     const handle = $.let(Record.bind(racks));
-    const bound: KindBinding = { form: "record", handle: handle as unknown as ExprType<EastType>, keyType: StringType, rowType: Rack };
+    const bound: KindBinding = { form: "record", handle: handle as unknown as ExprType<EastType>, keyType: StringType, rowType: Rack, sources: [] };
     return recordSide(bound, undefined, undefined, { keyField: "code" } as never, [], "Spec.racks") as never;
 });
 /**
@@ -146,7 +146,7 @@ const shownSide = East.function([], StructType({ ...KindSideFields }), ($) => {
         });
         return East.str`T-${most.add(1n)}`;
     }));
-    const bound: KindBinding = { form: "record", handle: handle as unknown as ExprType<EastType>, keyType: StringType, rowType: Job };
+    const bound: KindBinding = { form: "record", handle: handle as unknown as ExprType<EastType>, keyType: StringType, rowType: Job, sources: [] };
     return recordSide(bound, entries as unknown as ExprType<EastType>, entries as unknown as ExprType<EastType>, { newKey } as never, [], "Spec.shown") as never;
 });
 

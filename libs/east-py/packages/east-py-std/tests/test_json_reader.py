@@ -451,7 +451,7 @@ def test_a_quoted_value_is_clipped_at_200_code_points():
 def test_refuses_invalid_utf8_rather_than_repairing_it(tmp_path):
     """Node used to substitute U+FFFD, east-c to pass the bytes through."""
     path = tmp_path / "invalid-utf8.json"
-    for raw in (b"\xff", b"\xc0\x80", b"\xed\xa0\x80", b"\xf4\x90\x80\x80"):
+    for raw in (b"\xff", b"\xc0\x80", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"\xc2a\x80"):
         path.write_bytes(b'{"v":"a' + raw + b'b"}')
         reader = JsonReader.open_value_file(str(path), "")
         try:

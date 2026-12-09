@@ -267,7 +267,7 @@ export function functionTests(setup: TestSetup<TestContext>): void {
       assert.equal(sig.argTypes.length, 2);
 
       const quote = await functionDescribe(ctx.config.baseUrl, ctx.repoName, PKG, VERSION, 'quote', opts);
-      assert.ok(equalFor(DeclaredType)(quote.inputs, [{ path: VALUE_PATH, index: none }, { path: PRICES_PATH, index: none }]),
+      assert.ok(equalFor(DeclaredType)(quote.inputs, [{ path: VALUE_PATH, index: none, source: none }, { path: PRICES_PATH, index: none, source: none }]),
         `quote reads ${printFor(DeclaredType)(quote.inputs)}`);
       assert.deepEqual(quote.argTypes.map((type) => type.type), ['String']);
       assert.equal(quote.outputType.type, 'Integer');

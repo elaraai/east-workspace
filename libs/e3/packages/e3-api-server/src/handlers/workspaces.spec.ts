@@ -64,7 +64,7 @@ async function seedIndexedPackage(storage: InMemoryStorage): Promise<string> {
     form: variant('entries', null),
   }));
   const record = await storage.objects.write(REPO, encodeBeast2For(RecordObjectType)({
-    path: 'records/plans', mutations: new Map(), indexes: new Map([['by_value', index]]), migrations: [],
+    path: 'records/plans', mutations: new Map(), indexes: new Map([['by_value', index]]), migrations: [], sources: new Map(),
   }));
   const structure = variant('struct', new Map([
     ['records', variant('struct', new Map([
@@ -251,6 +251,7 @@ describe('deploy route', () => {
       filter: none, graph: none, graphHash: none, tasks: new Map(), executed: 0n, cached: 0n, failed: 0n, skipped: 0n, status: 'cancelled',
       completedAt: some(new Date(Date.now() + 1_000)), error: none, versionVectors: new Map(), inputSnapshot: new Map(), taskOutputPaths: [],
       reexecuted: 0n, events: [], eventSeq: 0n,
+      alignBarrier: new Map(), pinnedOutputs: new Map(), alignStalls: 0n, loadFeeds: new Map(),
     });
 
     const response = await app.request(`/api/repos/r/workspaces/${WS}/deploy`, {

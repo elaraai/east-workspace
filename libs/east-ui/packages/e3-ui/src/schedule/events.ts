@@ -128,7 +128,10 @@ import {
 import { EventStateType, TimeStepType, type UIComponentType } from "@elaraai/east-ui";
 import { EditingDraftFieldType, EditingReadinessType, Fields, FieldSpecType, TickFormatType, type FieldHints, type RecordSliceConfigType } from "@elaraai/east-ui/internal";
 import type { PlanDrawLiteral } from "../plan/types.js";
-import { checkMadeKeys, checkOneKeyRule, keyBuilderOf, newKeyOf, type KindKeyBuilder, type KindRowKeys } from "../utils/record-kind.js";
+import {
+    checkMadeKeys, checkOneKeyRule, keyBuilderOf, lockedBatchOf, lockedEvalOf, newKeyOf, normalizeLockedAccessor,
+    type KindKeyBuilder, type KindLockedAccessor, type KindRowKeys,
+} from "../utils/record-kind.js";
 import { holdsCase } from "../utils/cases.js";
 import { RowInspectorType, rowInspector } from "../utils/row-inspector.js";
 import { scheduleAccessor } from "./accessor.js";
@@ -138,7 +141,7 @@ import { SCHEDULE_TEMPLATES, checkedTemplates, templateValues, widenDuration, ty
 import { SCHEDULE_DEF } from "./resources.js";
 import { SCHEDULE_EVENT_CAP, scheduleCopyOf, scheduleRecordCount, scheduleRecordWindow, type ScheduleCopy, type ScheduleKindPart } from "./record-window.js";
 import { keyFieldHints, scheduleRecordSession } from "./session.js";
-import type { RecordKeyField } from "../bind/record.js";
+import { recordExternalSourcesOf, recordSourcesOf, resolvedSolutionSource, type RecordKeyField } from "../bind/record.js";
 import { checkEntries, checkIndexWindow, keyText, optionOf, scheduleBacklogWindow, scheduleDayCount, scheduleDayWindow, typeText } from "./window.js";
 import { scheduleNewValues, type ScheduleNewValues } from "./values.js";
 import {
@@ -412,7 +415,7 @@ export interface ScheduleEventsBase<K extends EastType, R extends StructType, F 
      * drawing the kind from the copies a series index holds (#1725), it is given each event's copy, as the event is
      * drawn, and reads only the fields the copy holds. Worked out from the row and its key alone, as a `title` is.
      */
-    locked?: (row: ExprType<R>, key: ExprType<K>) => SubtypeExprOrValue<BooleanType>;
+    locked?: KindLockedAccessor<R, K>;
     /**
      * A paged read of a day index over the record (`Data.bindPaged(record, {
      * index, join: true })`), keyed by `Schedule.days`: the kind's events over
@@ -1148,10 +1151,13 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
     // The hours a duty counts, reified once and called per row.
     const hoursOf = config.hours === undefined ? undefined : scheduleAccessor(rowType, keyType, FloatType, config.hours,
         (returns) => `${where}: \`hours\` returns a Float, the hours a duty counts — and this one returns ${returns}`);
-    // The app's own lock on an event (#1541, U9), reified once and called per row: by the Plan's item, and by the
-    // check every builder's recorder asks.
-    const lockedOf = config.locked === undefined ? undefined : scheduleAccessor(rowType, keyType, BooleanType, config.locked as never,
-        (returns) => `${where}: \`locked\` answers whether the event is held where it is, a Boolean — and this one returns ${returns}`);
+    // The app's own lock on an event (#1541, U9), reified once and called per row: by every view's item, and by the
+    // check every builder's recorder asks. Accepts `Option<String>` (reason) or `Boolean`.
+    const sources = recordSourcesOf(record);
+    const externalSources = recordExternalSourcesOf(record);
+    const solutionSource = resolvedSolutionSource(DictType(keyType, rowType), sources)?.name;
+    const lockedOf = config.locked === undefined ? undefined : normalizeLockedAccessor(rowType, keyType, where, config.locked);
+    const rowLockedEval = lockedEvalOf(keyType, rowType, externalSources, lockedOf);
     // The removed verdict, named (#1260) — a plain JS caller would otherwise lose it silently.
     if ("review" in (config as object)) {
         throw new Error(`${where}: \`review\` is removed (#1260) — a Plan approves and rejects nothing: its changes are drafts of its session, saved together`);
@@ -2285,8 +2291,17 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
         const drawnRef = copy === undefined ? refOf : keyFieldRef(resource, copy.type);
         const drawnTitle = copy === undefined || titleOf === undefined ? titleOf : overCopy(copy, StringType, config.title as never, "title",
             (returns) => `${where}: \`title\` returns a String, the event's title — and this one returns ${returns}`);
-        const drawnLocked = copy === undefined || lockedOf === undefined ? lockedOf : overCopy(copy, BooleanType, config.locked as never, "locked",
-            (returns) => `${where}: \`locked\` answers whether the event is held where it is, a Boolean — and this one returns ${returns}`);
+        const drawnUserLocked = copy === undefined || lockedOf === undefined ? lockedOf : (() => {
+            try {
+                return normalizeLockedAccessor(copy.type, keyType, where, config.locked);
+            } catch (err) {
+                if (err instanceof Error && err.message.startsWith(`${where}:`)) throw err;
+                throw new Error(`${where}: \`locked\` is given each event's copy, what the series index "${copy.index}" holds of it ` +
+                    `(${Object.keys(copy.type.fields).join(", ")}), and reading it failed — read only the fields the copy holds: ` +
+                    `${err instanceof Error ? err.message : String(err)}`, { cause: err });
+            }
+        })();
+        const drawnLocked = copy === undefined ? rowLockedEval : lockedEvalOf(keyType, copy.type, externalSources, drawnUserLocked);
         // One event, as every view draws it.
         const itemOf = once(East.function([drawn.entryType as typeof EntryRowType], ScheduleItemType, ($, entry) => {
             const row = entry.row;
@@ -2364,6 +2379,10 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 const titleFn = $.const(drawnTitle);
                 return titleFn(row, entry.key);
             })();
+            const locked = drawnLocked === undefined ? East.value(none, OptionType(StringType)) : (() => {
+                const lockFn = $.const(drawnLocked);
+                return lockFn(row, entry.key);
+            })();
             return East.value({
                 kind: slot,
                 key: entry.id,
@@ -2375,6 +2394,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 minutes,
                 length,
                 due,
+                locked,
             } as never, ScheduleItemType);
         }));
         // One event of a row read whole, as the build draws it: its copy's, for a build drawing from copies (#1725).
@@ -2507,26 +2527,9 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 });
             });
         })();
-        // The author's lock (#1541, U9), one answer per entry, in order, over the row a gesture finds: every builder's
-        // recorder asks it. A rule that throws holds nothing: its event is taken as not locked. A build drawing its events
-        // from copies asks it of the row's copy, as the event is drawn (#1725).
-        const locked = drawnLocked === undefined ? undefined : East.function([ArrayType(ScheduleReadyEntryType)], ArrayType(BooleanType), ($, batch) => {
-            const held = $.const(drawnLocked);
-            const parse = $.const(keyOf);
-            const copyOf = drawn.of === undefined ? undefined : $.const(drawn.of);
-            return batch.map(($2, item) => {
-                const result = $2.let(false, BooleanType);
-                $2.try(($3) => {
-                    if (copyOf === undefined) {
-                        $3.assign(result, held(item.entry.decodeBeast(rowType, "v2"), parse(item.id)));
-                    } else {
-                        const key = $3.const(parse(item.id));
-                        $3.assign(result, held(copyOf(key, item.entry.decodeBeast(rowType, "v2")), key));
-                    }
-                }).catch(() => {});
-                return result;
-            });
-        });
+        // Fail-closed lock check (#1541, U9 + composite external sources): composite external sources are checked
+        // strictly BEFORE row decode / user callback, and any parse, decode, or callback throw fails closed.
+        const locked = lockedBatchOf(keyType, rowType, externalSources, drawnUserLocked, drawn.of);
         // The shared session over the record (`session.ts`): whole-entry drafts, keyed batches, Save through the
         // patch door; its base the record's snapshot, or for a kind read a window at a time (#1199) its revision.
         const { editing, entries: entriesSeam } = session.build();
@@ -2546,6 +2549,8 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
             write,
             ready: ready === undefined ? none : some(ready),
             locked: locked === undefined ? none : some(locked),
+            externalSources: East.value([...externalSources], ArrayType(StringType)),
+            solutionSource: solutionSource === undefined ? none : some(solutionSource),
             editing,
             entries: entriesSeam,
             newKey: newKey === undefined ? none : some(newKey),
@@ -2602,9 +2607,11 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                     $2.for(held, ($3, row, key) => {
                         const start = $3.const(fieldOf(row, startField) as unknown as ExprType<DateTimeType>);
                         const end = $3.const(fieldOf(row, endField) as unknown as ExprType<DateTimeType>);
+                        const lockFn = rowLockedEval === undefined ? undefined : $3.const(rowLockedEval);
                         $3.if(East.less(start, to).and(() => East.greater(end, from).or(() => East.greaterEqual(start, from))), ($4) => {
                             const id = $4.const(text(key));
-                            $4(out.insert(id, East.value({ roles: roles(row, id), row: East.Blob.encodeBeast(row, "v2") } as never, EntryType)));
+                            const entryLocked = lockFn === undefined ? East.value(none, OptionType(StringType)) : lockFn(row, key);
+                            $4(out.insert(id, East.value({ roles: roles(row, id), row: East.Blob.encodeBeast(row, "v2"), locked: entryLocked } as never, EntryType)));
                         });
                     });
                     $2.assign(result, East.value(some(out), RowsType));
@@ -2699,7 +2706,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                     throw new Error(`${where}: the Roster reads a duty's \`start\` and \`end\`; this kind is one instant (\`at\`) — give \`start\` and \`end\` in its place`);
                 }
                 if (optional) throw new Error(`${where}: a duty has its times — \`start\` and \`end\` are DateTime fields, not Options`);
-                checkMadeKeys({ form: "record", keyType }, keyBuilt !== undefined || newKey !== undefined, where, "duties", "the Roster makes one");
+                checkMadeKeys({ form: "record", keyType, sources }, keyBuilt !== undefined || newKey !== undefined, where, "duties", "the Roster makes one");
                 if (shiftField === undefined || groupField === undefined) {
                     throw new Error(`${where}: the Roster places a duty by its \`shift\` and its \`group\` — give both`);
                 }
@@ -2827,7 +2834,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 if (!instantKind) {
                     throw new Error(`${where}: the Allocation's bins are an instant kind: give \`at\` in place of \`start\` and \`end\``);
                 }
-                checkMadeKeys({ form: "record", keyType }, keyBuilt !== undefined || newKey !== undefined, where, "bins", "the Allocation makes one");
+                checkMadeKeys({ form: "record", keyType, sources }, keyBuilt !== undefined || newKey !== undefined, where, "bins", "the Allocation makes one");
                 if (resource === undefined) throw new Error(`${where}: the Allocation books a bin into a lane, its \`resource\` — give it`);
                 if (resource.shape !== "key" || resource.optional) {
                     throw new Error(`${where}: the Allocation books each bin into one lane — \`resource\` names a String field, a key of the lanes' kind, ` +
@@ -2934,7 +2941,6 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 const planItemOf = once(East.function([parts.drawn.entryType as typeof EntryRowType], PlanEventItemType, ($, entry) => {
                     const make = $.const(parts.itemOf);
                     const item = $.const(make(entry));
-                    const held = parts.locked === undefined ? undefined : $.const(parts.locked);
                     const row = entry.row;
                     const read = item as unknown as Record<string, ExprType<EastType>>;
                     return East.value({
@@ -2949,8 +2955,6 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                         // A variant's lane is its case, by name.
                         lane: laneField === undefined ? none
                             : some(laneCases === undefined ? fieldOf(row, laneField) : (fieldOf(row, laneField) as unknown as { getTag(): ExprType<StringType> }).getTag()),
-                        // The app's own lock on it (#1541, U9), read with the event: none where the kind gives no rule.
-                        locked: held === undefined ? false : held(row, entry.key),
                         // The row beneath its resource it is on (#1541, U1): that row's key, as its row's path ends in it.
                         child: child === undefined ? none
                             : !child.optional ? some(childSegment!(fieldOf(row, child.field)))

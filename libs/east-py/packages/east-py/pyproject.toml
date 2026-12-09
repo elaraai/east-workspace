@@ -1,6 +1,6 @@
 [project]
 name = "elaraai-east-py"
-version = "1.0.122"
+version = "1.0.125"
 description = "Python runtime for the East programming language"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -122,7 +122,9 @@ module = [
     "east.runtime._compiler_eastc",
     "east.serialization._beast2_eastc",
     "east.serialization._json_eastc",
+    "east.serialization._json_reader_eastc",
     "east.serialization._csv_eastc",
+    "east.serialization._csv_reader_eastc",
     "east.serialization._east_text_eastc",
 ]
 ignore_missing_imports = true

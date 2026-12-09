@@ -447,6 +447,7 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
             data-incomplete={props.draft?.incomplete ? "" : undefined}
             data-refused={props.refused}
             data-owned={row?.owned ? "" : undefined}
+            data-locked={row !== undefined && row.locked.type === "some" ? "" : undefined}
             data-anchor={hasFills ? "" : undefined}
             data-first={first ? "" : undefined}
             data-group-id={group?.row.id}
@@ -772,7 +773,7 @@ export const SheetProposalRow = memo(function SheetProposalRow(props: SheetPropo
     const { styles, columns, registers, driverColumn, gridTemplate, rowPx, index, number, cells, meta, picked, linkCtx } = props;
     // The suggestion's words (#861).
     const { m } = useSheetWords();
-    const pseudo: SheetRowValue = { id: "", owned: false, cells: cells as Map<string, SheetCellValue>, lines: [], band: none, subRows: [] };
+    const pseudo: SheetRowValue = { id: "", owned: false, locked: none, cells: cells as Map<string, SheetCellValue>, lines: [], band: none, subRows: [] };
     const driverKey = driverKeyOf(pseudo, driverColumn);
     const pick = (e: MouseEvent) => { if (e.button !== 0) return; e.preventDefault(); e.stopPropagation(); props.onPick(index); };
     return (
@@ -1164,6 +1165,7 @@ export const SheetGroupRow = memo(function SheetGroupRow(props: SheetGroupRowPro
             data-row-id={row.id}
             data-folded={folded ? "" : undefined}
             data-owned={row.owned ? "" : undefined}
+            data-locked={row.locked.type === "some" ? "" : undefined}
             data-first={first ? "" : undefined}
             data-picked={picked ? "" : undefined}
             role="row"

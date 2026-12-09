@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ArrayType, DictType, East, IntegerType, SortedMap, compareFor, none, variant } from '@elaraai/east';
+import { ArrayType, DictType, East, IntegerType, SortedMap, StringType, StructType, compareFor, none, variant } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import type { SyncDescription } from '@elaraai/e3-types';
 import {
@@ -24,7 +24,7 @@ import {
   type ExecutionIds, type ExecutionResult, type ReplicaRun, type StorageBackend, type TaskBodyRequest, type TaskExecuteOptions, type TaskResult,
 } from '@elaraai/e3-core';
 import { DEFAULT_RACK_POLICY, setMode, type RackPolicy } from '../routing/policy.js';
-import type { EligibilityEvaluator } from '../routing/eligibility.js';
+import { EligibilityEvaluator } from '../routing/eligibility.js';
 import { openRackRun } from './rack-run.js';
 import { createRackRunBody } from './run-body.js';
 import { rackRunSelection } from './selection.js';
@@ -78,6 +78,8 @@ interface RigOptions {
   readonly run?: () => ReplicaRun;
   /** The body for what the rack's run is not granted */
   readonly inner?: (request: TaskBodyRequest, local: (ids?: ExecutionIds) => Promise<ExecutionResult>) => Promise<ExecutionResult>;
+  /** Receives placement events from openRackRun */
+  readonly onPlacement?: (event: RackPlacementEvent) => void;
 }
 
 /** An origin with a package deployed and a replica repository beside it. */
@@ -126,6 +128,7 @@ async function rig(pkg: Pkg, options: RigOptions = {}) {
       ...(start.force !== undefined && { force: start.force }),
       ...(start.filter !== undefined && { filter: start.filter }),
       ...(options.inner !== undefined && { inner: options.inner }),
+      ...(options.onPlacement !== undefined && { onPlacement: options.onPlacement }),
     });
     let mostInFlight = 0;
     let watching = true;
@@ -467,5 +470,171 @@ describe('a run a rack\'s run runs part of', { concurrency: false }, () => {
     }, () => { throw new Error('should not run locally'); });
     assert.equal(aborted.cancelled, true);
     assert.deepEqual(events, []);
+  });
+
+  it('falls back via planHere (routing units through inner) for a split task returning unknown, and via inner with freshIds for a non-split task', async () => {
+    const pieceBytes = process.env.E3_TEST_PIECE_BYTES;
+    process.env.E3_TEST_PIECE_BYTES = '64';
+    cleanup.push(() => {
+      if (pieceBytes === undefined) delete process.env.E3_TEST_PIECE_BYTES;
+      else process.env.E3_TEST_PIECE_BYTES = pieceBytes;
+      return Promise.resolve();
+    });
+    const Rows = DictType(IntegerType, IntegerType);
+    const rows = e3.input('rows', Rows, variant('value', new SortedMap(
+      Array.from({ length: 800 }, (_, i) => [BigInt(i), BigInt(i)] as [bigint, bigint]), compareFor(IntegerType))));
+    const total = e3.streamTask('total', {
+      inputs: [e3.partition(rows)],
+      output: e3.output.fold(IntegerType, { zero: 0n, combine: (_$, a, b) => a.add(b) }),
+    }, ($, rows, emit) => {
+      $.for(rows, ($, value) => {
+        $(emit(value));
+      });
+    });
+    const report = e3.task('report', [total.output], add);
+    const seenInner: Array<{ role: string; taskName: string | undefined; executionId: string }> = [];
+    const r = await rig(e3.package('flow', '1.0.0', rows, total, report), {
+      run: () => ({
+        grant: () => Promise.resolve(),
+        ask: () => Promise.resolve({ kind: 'unknown' as const }),
+        cancel: () => Promise.resolve(),
+      }),
+      inner: (request, local) => {
+        seenInner.push({ role: request.role, taskName: request.options.taskName, executionId: request.ids.executionId });
+        return local();
+      },
+    });
+    const { status } = await r.runOnce();
+    assert.equal(status.state, 'completed');
+    assert.ok(await r.outputOf('total') !== null, 'split task output produced via planHere');
+    assert.ok(await r.outputOf('report') !== null, 'non-split task output produced via inner');
+
+    // Split task `total` MUST NOT be passed to `inner` as role='task'; instead
+    // `planHere` runs and routes every piece/merge unit through `inner` as role='unit'.
+    assert.equal(seenInner.some((e) => e.taskName === 'total' && e.role === 'task'), false, 'split task never passed whole to inner');
+    assert.ok(seenInner.some((e) => e.taskName === 'total' && e.role === 'unit'), 'split task units routed through inner');
+
+    // Non-split task `report` MUST route through `inner` as role='task' with freshIds
+    // distinct from the interrupted attempt.
+    assert.ok(seenInner.some((e) => e.taskName === 'report' && e.role === 'task'), 'non-split task routed through inner');
+    assert.deepEqual(await r.attempts('report'), ['interrupted', 'success'], 'non-split fallback used freshIds, preserving interrupted attempt');
+    assert.deepEqual(await r.attempts('total'), ['interrupted', 'success'], 'split fallback used freshIds, preserving interrupted attempt');
+  });
+
+  it('runs a split task\'s units strictly locally on handed-back (bypassing inner), and suppresses bogus local fallback placement on split unknown', async () => {
+    const pieceBytes = process.env.E3_TEST_PIECE_BYTES;
+    process.env.E3_TEST_PIECE_BYTES = '64';
+    cleanup.push(() => {
+      if (pieceBytes === undefined) delete process.env.E3_TEST_PIECE_BYTES;
+      else process.env.E3_TEST_PIECE_BYTES = pieceBytes;
+      return Promise.resolve();
+    });
+    const Rows = DictType(IntegerType, IntegerType);
+    const rows = e3.input('rows', Rows, variant('value', new SortedMap(
+      Array.from({ length: 800 }, (_, i) => [BigInt(i), BigInt(i)] as [bigint, bigint]), compareFor(IntegerType))));
+    const total = e3.streamTask('total', {
+      inputs: [e3.partition(rows)],
+      output: e3.output.fold(IntegerType, { zero: 0n, combine: (_$, a, b) => a.add(b) }),
+    }, ($, rows, emit) => {
+      $.for(rows, ($, value) => {
+        $(emit(value));
+      });
+    });
+
+    // 1. handed-back on split task MUST NOT route units back into `inner`
+    const handedInner: string[] = [];
+    const rHanded = await rig(e3.package('flow', '1.0.0', rows, total), {
+      run: () => ({
+        grant: () => Promise.resolve(),
+        ask: () => Promise.resolve({ kind: 'handed-back' as const, reason: 'oom' }),
+        cancel: () => Promise.resolve(),
+      }),
+      inner: (request, local) => {
+        handedInner.push(`${request.role}:${request.options.taskName ?? ''}`);
+        return local();
+      },
+    });
+    const { status: handedStatus } = await rHanded.runOnce();
+    assert.equal(handedStatus.state, 'completed');
+    assert.deepEqual(handedInner, [], 'handed-back split task must run all units strictly locally without invoking inner');
+
+    // 2. unknown on split task with inner MUST NOT emit bogus where='local' fallback:rack.unknown placement
+    const splitEvents: RackPlacementEvent[] = [];
+    const rUnknown = await rig(e3.package('flow', '1.0.0', rows, total), {
+      run: () => ({
+        grant: () => Promise.resolve(),
+        ask: () => Promise.resolve({ kind: 'unknown' as const }),
+        cancel: () => Promise.resolve(),
+      }),
+      inner: (_request, local) => local(),
+      onPlacement: (event) => { splitEvents.push(event); },
+    });
+    const { status: unknownStatus } = await rUnknown.runOnce();
+    assert.equal(unknownStatus.state, 'completed');
+    assert.equal(
+      splitEvents.some((e) => e.kind === 'placed' && e.where === 'local' && e.reason === 'fallback:rack.unknown'),
+      false,
+      'split task unknown routing units through inner must not emit bogus local fallback placement',
+    );
+  });
+
+  it('rackRunSelection excludes fed load nodes and tasks downstream of unanswered fed loads, and allows them once answered', async () => {
+    const RowType = StructType({ amount: IntegerType });
+    const FeedRow = StructType({ id: StringType, amount: IntegerType });
+    const FeedArr = ArrayType(FeedRow);
+
+    const scale = e3.input('scale', IntegerType, variant('value', 5n));
+    const extract = e3.task(
+      'extract_erp',
+      [scale],
+      East.function([IntegerType], FeedArr, (_$, s) => [{ id: 'a', amount: s.multiply(2n) }]),
+    );
+    const orders = e3.recordComposite('orders', RowType, {
+      sources: (source) => ({
+        erp: source.loadDiff(StringType, extract, ($, rows, emit) => {
+          $.for(rows, ($, row) => { $(emit(row.id, { amount: row.amount })); });
+        }),
+        own: source.mutations(StringType),
+      }),
+      initial: { own: new Map() },
+      mutations: (m) => ({ patch: m.patch() }),
+    });
+    const report = e3.task(
+      'report',
+      [orders],
+      East.function([orders.type], IntegerType, ($, rows) => {
+        const sum = $.let(0n);
+        $.for(rows, ($, row) => { $.assign(sum, sum.add(row.amount)); });
+        return sum;
+      }),
+    );
+
+    const r = await rig(e3.package('flow', '1.0.0', report, orders), {
+      run: () => ({
+        grant: () => Promise.resolve(),
+        ask: () => Promise.resolve({ kind: 'unknown' as const }),
+        cancel: () => Promise.resolve(),
+      }),
+    });
+
+    // Before first run: `orders.erp` is unanswered -> rackRunSelection MUST select ONLY `extract_erp`
+    // (excluding BOTH `orders.erp` load node AND downstream `report`!)
+    const selBefore = await rackRunSelection(r.storage, r.origin, 'dev', {
+      evaluator: new EligibilityEvaluator(AUTO),
+      hostBound: false,
+    });
+    assert.deepEqual(selBefore.tasks, ['extract_erp'], 'only upstream extract_erp may be selected before fed load runs');
+
+    // Run dataflow to populate `orders.erp` and `report`
+    const { status } = await r.runOnce();
+    assert.equal(status.state, 'completed');
+
+    // Now force ONLY `report` while `orders.erp` IS answered/up-to-date -> `report` CAN be selected!
+    const selForced = await rackRunSelection(r.storage, r.origin, 'dev', {
+      evaluator: new EligibilityEvaluator(AUTO),
+      hostBound: false,
+      force: ['report'],
+    });
+    assert.deepEqual(selForced.tasks, ['report'], 'report is eligible for rack selection once orders.erp is answered');
   });
 });

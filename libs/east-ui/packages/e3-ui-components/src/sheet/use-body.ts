@@ -25,6 +25,7 @@ import type { SheetCellValue, SheetContextValue, SheetLinkValue, SheetReadyBatch
 import type { SheetDecode } from "./use-decode.js";
 import type { SheetSession } from "./use-session.js";
 import { anchorBodyIndex } from "./items.js";
+import { rowLockReason } from "./lock.js";
 
 const stringEqual = equalFor(StringType);
 
@@ -138,9 +139,14 @@ export function useSheetBody(sheetDecode: SheetDecode, sheetSession: SheetSessio
     const levelAt = useCallback((r: number, meta: SheetColumnMeta) => (meta.kind === "date" && meta.level !== undefined ? meta.level(cellsAt(r)) : undefined), [cellsAt]);
     /** Whether the cell at a row and column takes an edit (#1560): the one check every gesture asks, so none misses a lock. */
     const writableAt = useCallback((r: number, c: number): boolean => {
+        const it = rowAt(r);
+        if (it !== undefined) {
+            if ((it.kind === "real" || it.kind === "group") && rowLockReason(it.row) !== undefined) return false;
+            if ((it.kind === "real" || it.kind === "blank") && it.group !== undefined && rowLockReason(it.group.row) !== undefined) return false;
+        }
         const meta = metaAt(r, c);
         return meta !== undefined && cellWritable(meta, cellsAt(r));
-    }, [metaAt, cellsAt]);
+    }, [rowAt, metaAt, cellsAt]);
     /** The register member a cell holds the key of (#1536) — the one its label shows for, as the cell draws it. */
     const memberAt = useCallback((r: number, c: number): SheetRegisterMemberValue | undefined => {
         const meta = metaAt(r, c);

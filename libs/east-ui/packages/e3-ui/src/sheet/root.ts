@@ -16,6 +16,7 @@
  */
 
 import {
+    type BlockBuilder,
     type EastType,
     type ExprType,
     type StructType,
@@ -32,12 +33,15 @@ import {
     OptionType,
     SetType,
     StringType,
+    equalFor,
     isTypeEqual,
     printType,
     toEastTypeValue,
     some,
     none,
+    variant,
 } from "@elaraai/east";
+import { externalLockReasonOf, resolvedSolutionSource, type RecordBindingSource } from "../bind/record.js";
 
 import { DensityType, StatusValueType } from "@elaraai/east-ui";
 import {
@@ -85,7 +89,7 @@ import type { SheetAnyOptions, SheetEntriesOptions, SheetGroupedOptions, SheetIn
 import { buildSheetEditing } from "./editing-bridge.js";
 import { unsettableFields } from "./fields.js";
 import { orderedRowSource, type OrderedRowSource } from "../utils/ordered-source.js";
-import { scheduleLastKey, keyOfText } from "../schedule/window.js";
+import { scheduleLastKey, scheduleLastKeyInCase, keyOfText } from "../schedule/window.js";
 import { checkOneKeyRule, newKeyOf } from "../utils/record-kind.js";
 
 /**
@@ -128,6 +132,8 @@ export interface SheetInternalOptions {
      * the rows' keys and handed the ticked rows' ids read back as their keys. `<Record>`'s build alone passes it.
      */
     onTick?: unknown;
+    /** Composite sources declared on the bound record (`[]` for plain records). */
+    recordSources?: readonly RecordBindingSource[] | undefined;
 }
 
 /** A whole-value bind handle (`State.bind` / `Data.bind`) over `Array<R>` — accepted as `data`; `R` a row struct, or an entry `Sheet.Types.Entry(P, "lines")` (#846). */
@@ -436,9 +442,13 @@ function buildSheet(
     // from the keys taken (`newKey`).
     checkOneKeyRule("Sheet", { rowKey: internal.rowKey, newKey: opts.newKey });
     const decided = opts.newKey !== undefined || internal.rowKey !== undefined;
+    const recordSources = internal.recordSources ?? [];
+    const solutionSource = keyType !== undefined ? resolvedSolutionSource(DictType(keyType, groupType), recordSources) : undefined;
+    const externalSources = recordSources.filter((s) => s.external).map((s) => s.name);
+    const autoKeyType = solutionSource !== undefined ? solutionSource.keyType : keyType;
     // How the app decides a new entry's key, as a refusal says it: a sheet over a record may build it from the entry.
     const decide = `${internal.applyKeyed !== undefined ? `\`rowKey\`, building a new ${entry}'s key from the ${entry}, or ` : ""}\`newKey\`, an East function from the keys taken to a new one`;
-    if (keyType !== undefined && keyType.type !== "String" && keyType.type !== "Integer" && !decided
+    if (keyType !== undefined && autoKeyType?.type !== "String" && autoKeyType?.type !== "Integer" && !decided
         && (groupDecl === undefined ? adds("insertRows") : adds("insertGroups"))) {
         throw new Error(
             `Sheet: the ${entry}s are keyed by ${printType(keyType)}, and a new ${entry}'s key is made only for a String key or an Integer one — ` +
@@ -453,14 +463,63 @@ function buildSheet(
     // 1. An index's window ends at the last of its own order, and a narrowing at the last it keeps: neither says the
     // record's largest key, so a sheet that adds rows over one takes the app's `newKey`.
     const unsaid = incoming.kind === "ordered" ? "an index's window" : incoming.kind === "paged" && incoming.query ? "a narrowing" : undefined;
-    if (keyType?.type === "Integer" && !decided && unsaid !== undefined
+    const plainIntegerKey = keyType?.type === "Integer";
+    const caseIntegerKey = solutionSource !== undefined && solutionSource.keyType.type === "Integer";
+    if ((plainIntegerKey || caseIntegerKey) && !decided && unsaid !== undefined
         && (groupDecl === undefined ? adds("insertRows") : adds("insertGroups"))) {
         throw new Error(
-            `Sheet: the ${entry}s are keyed by Integer and read through ${unsaid}, which can't say the record's largest key — a new ${entry}'s is one past it — ` +
+            `Sheet: the ${entry}s are keyed by ${plainIntegerKey ? "Integer" : printType(keyType!)} and read through ${unsaid}, which can't say the record's largest key — a new ${entry}'s is one past it — ` +
             `pass ${decide}, or \`edits={{ ${groupDecl === undefined ? "insertRows" : "insertGroups"}: false }}\``,
         );
     }
-    const integerKey = decided || keyType?.type !== "Integer" || unsaid !== undefined ? undefined : (() => {
+    const integerKey = decided || (!plainIntegerKey && !caseIntegerKey) || unsaid !== undefined ? undefined : (() => {
+        if (caseIntegerKey && keyType !== undefined && keyType.type === "Variant") {
+            const caseName = solutionSource!.name;
+            const stringEqual = equalFor(StringType);
+            const lastKey = incoming.kind === "paged"
+                ? scheduleLastKeyInCase(incoming.source as unknown as ExprType<EastType>, keyType, caseName)
+                : undefined;
+            return East.function([SetType(StringType)], StringType, ($, taken) => {
+                const largest = $.let(0n, IntegerType);
+                $.for(taken, ($2, id) => {
+                    const parsed = $2.const(id.parse(keyType));
+                    $2.match(parsed as never, Object.fromEntries(
+                        Object.keys(keyType.cases as Record<string, EastType>).map((name) => [
+                            name,
+                            stringEqual(name, caseName)
+                                ? ($3: BlockBuilder<EastType>, inner: ExprType<IntegerType>) => {
+                                    $3.if(East.less(largest, inner), ($4) => { $4.assign(largest, inner); });
+                                }
+                                : () => {},
+                        ]),
+                    ) as never);
+                });
+                if (lastKey !== undefined) {
+                    const last = $.const(lastKey);
+                    $.match(last(), {
+                        some: ($2, read) => {
+                            $2.match(read, {
+                                some: ($3, text) => {
+                                    const parsed = $3.const(text.parse(keyType));
+                                    $3.match(parsed as never, Object.fromEntries(
+                                        Object.keys(keyType.cases as Record<string, EastType>).map((name) => [
+                                            name,
+                                            stringEqual(name, caseName)
+                                                ? ($4: BlockBuilder<EastType>, inner: ExprType<IntegerType>) => {
+                                                    $4.if(East.less(largest, inner), ($5) => { $5.assign(largest, inner); });
+                                                }
+                                                : () => {},
+                                        ]),
+                                    ) as never);
+                                },
+                            });
+                        },
+                        none: ($2) => { $2.error("the record's last key is still being read — try again in a moment"); },
+                    });
+                }
+                return East.print(East.value(variant(caseName, largest.add(1n)) as never, keyType));
+            });
+        }
         // The record's own entries, paged, end at its largest key.
         const lastKey = incoming.kind === "paged"
             ? scheduleLastKey(incoming.source as unknown as ExprType<EastType>, IntegerType)
@@ -769,6 +828,20 @@ function buildSheet(
     const ownedAccessor = opts.owned;
     const ownedFn = East.function([rowType], BooleanType, (_$, r) =>
         ownedAccessor !== undefined ? ownedAccessor(r as ExprType<StructType>) : East.value(false, BooleanType));
+    const lockedAccessor = opts.locked;
+    const userLockedFn = lockedAccessor === undefined ? undefined : East.function([rowType], OptionType(StringType), ($2, r) => {
+        const raw = lockedAccessor(r as ExprType<StructType>);
+        const rawExpr = East.value(raw as SubtypeExprOrValue<EastType>) as ExprType<EastType>;
+        const rawType = Expr.type(rawExpr as unknown as Expr) as EastType;
+        if (rawType.type === "Boolean") {
+            return (rawExpr as ExprType<BooleanType>).ifElse(
+                () => East.value(some("Locked"), OptionType(StringType)),
+                () => East.value(none, OptionType(StringType)),
+            );
+        }
+        return rawExpr as unknown as ExprType<OptionType<StringType>>;
+    });
+    const extLockFn = keyType !== undefined ? externalLockReasonOf(keyType, externalSources) : undefined;
     const groupBridge = bridge.group;
     const subAccessor = groupDecl?.config.sub;
     const foldedAccessor = groupDecl?.config.folded;
@@ -779,10 +852,29 @@ function buildSheet(
     const rowOf = East.function([rowType, StringType], SheetRowType, ($, r, id) => {
         const ownedOf = $.const(ownedFn);
         const owned = $.let(ownedOf(r), BooleanType);
+        // Fail-closed unified per-row lock: external composite source check runs STRICTLY BEFORE any user try/catch.
+        const locked = $.let(none, OptionType(StringType));
+        if (extLockFn !== undefined && keyType !== undefined) {
+            const extOf = $.const(extLockFn);
+            $.assign(locked, some(East.value("Locked: key check failed", StringType)));
+            $.try(($2) => {
+                const parsed = $2.const((keyType.type === "String" ? id : id.parse(keyType)) as ExprType<EastType>, keyType);
+                $2.assign(locked, extOf(parsed));
+            }).catch(() => {});
+        }
+        if (userLockedFn !== undefined) {
+            const userLockOf = $.const(userLockedFn);
+            $.if(locked.hasTag("none"), ($2) => {
+                $2.assign(locked, some(East.value("Locked: lock check failed", StringType)));
+                $2.try(($3) => {
+                    $3.assign(locked, userLockOf(r));
+                }).catch(() => {});
+            });
+        }
         if (groupBridge === undefined) {
             const project = $.const(bridge.projectRow);
             const subRowsOf = $.const(bridge.projectSubRows);
-            return $.let({ id, owned, cells: project(r as ExprType<StructType>), lines: [], band: none, subRows: subRowsOf(r as ExprType<StructType>) }, SheetRowType);
+            return $.let({ id, owned, locked, cells: project(r as ExprType<StructType>), lines: [], band: none, subRows: subRowsOf(r as ExprType<StructType>) }, SheetRowType);
         }
         const cellsOf = $.const(groupBridge.projectGroupCells);
         const linesOf = $.const(groupBridge.projectLines);
@@ -790,13 +882,13 @@ function buildSheet(
         const foldedOf = $.const(foldedFn);
         if (!loose) {
             const g = r as ExprType<StructType>;
-            return $.let({ id, owned, cells: cellsOf(g), lines: linesOf(g), band: some({ sub: subOf(g), folded: foldedOf(g) }), subRows: [] }, SheetRowType);
+            return $.let({ id, owned, locked, cells: cellsOf(g), lines: linesOf(g), band: some({ sub: subOf(g), folded: foldedOf(g) }), subRows: [] }, SheetRowType);
         }
         const project = $.const(bridge.projectRow);
         const subRowsOf = $.const(bridge.projectSubRows);
         return (r as unknown as ExprType<VariantType<{ group: StructType; row: StructType }>>).match({
-            group: ($2, g) => $2.let({ id, owned, cells: cellsOf(g), lines: linesOf(g), band: some({ sub: subOf(g), folded: foldedOf(g) }), subRows: [] }, SheetRowType),
-            row: ($2, l) => $2.let({ id, owned, cells: project(l), lines: [], band: none, subRows: subRowsOf(l) }, SheetRowType),
+            group: ($2, g) => $2.let({ id, owned, locked, cells: cellsOf(g), lines: linesOf(g), band: some({ sub: subOf(g), folded: foldedOf(g) }), subRows: [] }, SheetRowType),
+            row: ($2, l) => $2.let({ id, owned, locked, cells: project(l), lines: [], band: none, subRows: subRowsOf(l) }, SheetRowType),
         });
     });
     // A stored entry beside the rows made from it (#1599), as `editing.readEntry` answers one: its id, and its bytes at
@@ -858,7 +950,7 @@ function buildSheet(
         ...(ordered !== undefined && opts.onApply !== undefined ? { onApply: undefined, applyKeyed: opts.onApply } : {}),
         ...(internal.applyKeyed !== undefined ? { applyKeyed: internal.applyKeyed } : {}),
         ...(internal.sourceId !== undefined ? { sourceId: internal.sourceId } : {}),
-        unsettable, keyField, rowKey: internal.rowKey,
+        unsettable, keyField, rowKey: internal.rowKey, recordSources,
     }, rowOf as unknown as ExprType<FunctionType<[EastType, StringType], typeof SheetRowType>>, driver?.column);
     // The group declaration on the wire (#740).
     const groupValue = groupBridge !== undefined && groupDecl !== undefined && cellMetas !== undefined

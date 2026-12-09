@@ -63,7 +63,7 @@ import type { PlanMovable } from "../edit/store.js";
 import type { PlanBucket } from "../scale.js";
 import type { PlanInstantValue } from "../instant.js";
 import { appendAll } from "../reductions.js";
-import { tileName } from "../a11y.js";
+import { lockedTipFor, tileName } from "../a11y.js";
 import { statusAttributes } from "../../shared/status.js";
 import type { PlanRowId } from "../model.js";
 import { usePlanWords } from "../words.js";
@@ -131,11 +131,12 @@ function EventChip({ ev, styles, rowKey, rowId, ctx, bucket, lane, move, folded,
     const op = usePlanElementOp(ev.key);
     const optimised = drafted ? op : undefined;
     const label = ev.label.type === "some" ? ev.label.value : undefined;
+    const isLocked = ev.locked?.type === "some";
     // A tile has one instant — its extent is that instant twice.
     // A locked tile takes no move (#1541, U9).
-    const movable = useMemo<PlanMovable | undefined>(() => (move !== undefined && !ev.locked
+    const movable = useMemo<PlanMovable | undefined>(() => (move !== undefined && !isLocked
         ? { rowKey, key: ev.key, label: label ?? ev.key, kind: "tile", span: { start: ev.at, end: ev.at }, items: move.items, resize: false, lane: getSomeorUndefined(ev.lane) }
-        : undefined), [move, rowKey, ev, label]);
+        : undefined), [move, rowKey, ev, label, isLocked]);
     const { handle, carried } = usePlanMovable(movable);
     const icon = ev.icon.type === "some" ? ev.icon.value : undefined;
     const stateKey = runStateKey(ev.state);
@@ -174,8 +175,8 @@ function EventChip({ ev, styles, rowKey, rowId, ctx, bucket, lane, move, folded,
             data-fill={optimised !== undefined ? "own" : undefined}
             title={optimised?.provenance}
             data-folded={folded ? "" : undefined}
-            data-locked={ev.locked ? "" : undefined}
-            data-plan-note={ev.locked ? words.m.lockedTip() : undefined}
+            data-locked={isLocked ? "" : undefined}
+            data-plan-note={lockedTipFor(ev.locked, words)}
             data-pulse={ev.animation.type === "some" && ev.animation.value.type === "pulse" ? "" : undefined}
             // A tile fills its slot across (#1735); stretched down, its lane's room, 2px inside its rules — never in a
             // strip, where it is the `tile[data-ctx]` 7px mark (#591).

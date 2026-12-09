@@ -16,7 +16,7 @@
 
 import { describe, test, expect } from "vitest";
 import { none, some, variant } from "@elaraai/east";
-import { bucketGroups, foldChartPoints, foldHeatArm, foldNumbers, foldSegmentCells, foldTableCells, foldWeightCells } from "./fold.js";
+import { bucketGroups, foldChartBandPoints, foldChartLayers, foldChartPoints, foldHeatArm, foldNumbers, foldSegmentCells, foldTableCells, foldWeightCells } from "./fold.js";
 import { planScale } from "./scale.js";
 import type { PlanInstantValue } from "./instant.js";
 import { PLAN_WORDS } from "./words.js";
@@ -141,5 +141,50 @@ describe("the per-kind folds", () => {
     test("a line or an area that keeps every point (`none`) hands back the very points at a coarser period — four weeks and a gap in one month, each where it is", () => {
         const points = [...WEEKS, t("2026-07-29T06:00:00")].map((at, i) => ({ t: at, y: i === 4 ? Number.NaN : i }));
         expect(foldChartPoints(points, "none", MONTH, undefined)).toBe(points);
+    });
+
+    test("band points fold to the [min(lo), max(hi)] envelope, normalize inverted pairs, drop partial NaN points atomically, and preserve single-point identity", () => {
+        // Single point per bucket returns exact identity
+        const single = [{ t: WEEKS[0]!, lo: 10, hi: 20 }];
+        expect(foldChartBandPoints(single, MONTH, undefined)).toBe(single);
+
+        // Multiple weekly points in July fold to [min(lo), max(hi)], normalizing inverted pairs and dropping partial NaN
+        const mixed = [
+            { t: WEEKS[0]!, lo: 12, hi: 18 },
+            { t: WEEKS[1]!, lo: 25, hi: 9 }, // inverted -> [9, 25]
+            { t: WEEKS[2]!, lo: Number.NaN, hi: 99 }, // partial NaN -> dropped atomically
+            { t: WEEKS[3]!, lo: 14, hi: 21 },
+        ];
+        expect(foldChartBandPoints(mixed, MONTH, undefined)).toEqual([{ t: JUL, lo: 9, hi: 25 }]);
+
+        // Bucket of all gaps stays a gap
+        const allGaps = WEEKS.map((at) => ({ t: at, lo: Number.NaN, hi: Number.NaN }));
+        const foldedGaps = foldChartBandPoints(allGaps, MONTH, undefined);
+        expect(foldedGaps).toHaveLength(1);
+        expect(Number.isNaN(foldedGaps[0]!.lo)).toBe(true);
+        expect(Number.isNaN(foldedGaps[0]!.hi)).toBe(true);
+
+        // foldChartLayers folds band layers alongside line layers
+        const layers = [
+            variant("band", {
+                points: mixed,
+                axis: variant("left", null),
+                style: {
+                    label: some("Range"), color: none, curve: none, width: none, dash: none,
+                    dots: false, fillOpacity: none, opacity: none, size: none, stack: none,
+                    legend: true, tooltip: true, order: none,
+                },
+            }),
+        ];
+        const foldedLayers = foldChartLayers(layers, MONTH, undefined);
+        expect(foldedLayers).not.toBe(layers);
+        expect(foldedLayers[0]!.type).toBe("band");
+        if (foldedLayers[0]!.type === "band") {
+            expect(foldedLayers[0]!.value.points).toEqual([{ t: JUL, lo: 9, hi: 25 }]);
+        }
+
+        // Stack-safe on 100,000 points in one bucket
+        const huge = Array.from({ length: 100_000 }, (_, i) => ({ t: WEEKS[0]!, lo: i, hi: i + 10 }));
+        expect(foldChartBandPoints(huge, MONTH, undefined)).toEqual([{ t: WEEKS[0]!, lo: 0, hi: 100_009 }]);
     });
 });

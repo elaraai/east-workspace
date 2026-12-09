@@ -100,6 +100,8 @@ export interface PlanNavSource {
     chartsExpanded: ReadonlySet<RowKey>;
     /** The row focus, if any — its strips return on Enter. */
     focusCtx: PlanFocusCtx | undefined;
+    /** Optional structural parent keys (`Plan.series.tree`) for collapsed containers whose children are unloaded. */
+    hasChildren?: ReadonlySet<RowKey> | undefined;
 }
 
 /**
@@ -114,7 +116,8 @@ export function planNavItems(src: PlanNavSource): PlanNavItem[] {
         // A row a links focus gathers stands under its role's band, and opens nothing: its subtree is the others'.
         const parent = v.gathered !== undefined ? focusBandKey(v.gathered.role)
             : v.row.parent.type === "some" ? rowItemKey(v.row.parent.value) : undefined;
-        const nests = v.gathered === undefined && (src.index.children.get(v.row.key)?.length ?? 0) > 0;
+        const nests = v.gathered === undefined
+            && ((src.index.children.get(v.row.key)?.length ?? 0) > 0 || src.hasChildren?.has(v.row.key) === true);
         const role = planRowRole(v, src.focusCtx, false);
         // A strip is the way back from a row focus — its click returns, and it has no caret.
         if (role === "pinned" || role === "ctx") {

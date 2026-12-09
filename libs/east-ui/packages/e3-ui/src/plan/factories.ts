@@ -596,21 +596,81 @@ export function createScatter<R extends EastType, K extends PlanAxisKindLiteral,
     return valuesLayerUse("scatter", values, channels);
 }
 
+/** Split-series input for {@link createBand}: two scalar value series (lower and upper edges) joined by instant. */
+export interface PlanBandPairInput<
+    R extends EastType,
+    K extends PlanAxisKindLiteral,
+    UL,
+    UH,
+> {
+    /** Lower edge values (`Plan.values(field, (v) => ({ y: v }))`). */
+    lo: PlanValuesInput<R, PlanChartPointLook, K, UL>;
+    /** Upper edge values (`Plan.values(field, (v) => ({ y: v }))`). */
+    hi: PlanValuesInput<R, PlanChartPointLook, K, UH>;
+}
+
+/** Zips two `PlanChartPointType` arrays (low edge, high edge) by matching instant into `PlanChartBandPointType[]`. */
+const ZIP_BAND_POINTS = East.function(
+    [ArrayType(PlanChartPointType), ArrayType(PlanChartPointType)],
+    ArrayType(PlanChartBandPointType),
+    ($, loPoints, hiPoints) => {
+        const hiByInstant = $.let(new Map(), DictType(PlanInstantType, FloatType));
+        $.for(hiPoints, ($2, p) => {
+            $2(hiByInstant.insert(p.t, p.y));
+        });
+        const out = $.let([], ArrayType(PlanChartBandPointType));
+        $.for(loPoints, ($2, p) => {
+            $2.match(hiByInstant.tryGet(p.t), {
+                some: ($3, hi) => {
+                    $3(out.pushLast(East.value({ t: p.t, lo: p.y, hi }, PlanChartBandPointType)));
+                },
+            });
+        });
+        return out;
+    },
+);
+
 /**
  * A chart row's filled range over a row's values — a low and a high edge at
- * each value's instant (#1436): every point drawn where it is.
+ * each value's instant (#1436). Accepts either a single read returning `{ lo, hi }`
+ * (`Plan.values(field, (v) => ({ lo, hi }))`) or a pair of scalar float series
+ * (`{ lo: Plan.values(loField, ...), hi: Plan.values(hiField, ...) }`) so each
+ * edge rides its own numeric `nestedSeries.values()` collection with exact summary
+ * tile aggregation (`min` / `max`).
  *
  * @typeParam R - The entry type
  * @typeParam K - The axis kind the values' key rides
  * @typeParam U - What it reads
- * @param values - `Plan.values(field, (v) => ({ lo, hi }))`
+ * @param values - `Plan.values(field, (v) => ({ lo, hi }))` or `{ lo, hi }` paired `Plan.values` reads
  * @param channels - `axis`, and how it draws ({@link PlanLayerChannels})
  * @returns The layer, for a chart series' `layers`
  */
-export function createBand<R extends EastType, K extends PlanAxisKindLiteral, U>(
-    values: PlanValuesInput<R, PlanChartBandLook, K, U>, channels?: PlanLayerChannels,
-): PlanValuesUse<"layer", R, K, U> {
-    return valuesLayerUse("band", values, channels);
+export function createBand<R extends EastType, K extends PlanAxisKindLiteral, U = unknown, UL = never, UH = never>(
+    values: PlanValuesInput<R, PlanChartBandLook, K, U> | PlanBandPairInput<R, K, UL, UH>,
+    channels?: PlanLayerChannels,
+): PlanValuesUse<"layer", R, K, [UL] extends [never] ? U : UL & UH> {
+    if (values !== null && typeof values === "object" && "lo" in values && "hi" in values) {
+        const pair = values as { readonly lo: unknown; readonly hi: unknown };
+        const loRead = planReadOf(pair.lo);
+        const hiRead = planReadOf(pair.hi);
+        if (loRead === undefined || loRead.kind !== "values" || hiRead === undefined || hiRead.kind !== "values") {
+            throw new Error("Plan.band({ lo, hi }) takes two Plan.values reads: { lo: Plan.values(minField, (v) => ({ y: v })), hi: Plan.values(maxField, (v) => ({ y: v })) }");
+        }
+        return planUse({
+            makes: "layer",
+            read: loRead,
+            second: hiRead,
+            cell: "point",
+            fold: "min",
+            secondFold: "max",
+            rollup: false,
+            wrap: (loPoints, hiPoints) => valuesLayer("band", ZIP_BAND_POINTS(
+                loPoints as ExprType<ArrayType<PlanChartPointType>>,
+                hiPoints as ExprType<ArrayType<PlanChartPointType>>,
+            ), channels ?? {}),
+        }) as unknown as PlanValuesUse<"layer", R, K, [UL] extends [never] ? U : UL & UH>;
+    }
+    return valuesLayerUse("band", values as PlanValuesInput<R, PlanChartBandLook, K, U>, channels) as unknown as PlanValuesUse<"layer", R, K, [UL] extends [never] ? U : UL & UH>;
 }
 
 /**

@@ -42,12 +42,12 @@
  * @packageDocumentation
  */
 
-import { NullType, decodeBeast2For, fromEastTypeValue, toEastTypeValue, variant, type EastType, type EastTypeValue } from '@elaraai/east';
+import { NullType, StringType, decodeBeast2For, equalFor, fromEastTypeValue, toEastTypeValue, variant, type EastType, type EastTypeValue } from '@elaraai/east';
 import type { DatasetPageWindow } from '@elaraai/e3-api-client';
 import { indexWindowType } from '@elaraai/e3-types';
 import { ValueTree } from '@elaraai/east-ui';
-import { findKeyInline, pruneRetainedPages, type DatasetKeyMatchRange, type DatasetKeyQuery, type ValueTreePagedRow } from '@elaraai/east-ui/internal';
-import { apiCode, describeError, treePathOf, type Api } from '../api.js';
+import { expandKeyQueries, findKeyInline, findKeysInline, pruneRetainedPages, type DatasetKeyMatchRange, type DatasetKeyQuery, type ValueTreePagedRow } from '@elaraai/east-ui/internal';
+import { apiCode, describeError, isApiCode, treePathOf, type Api } from '../api.js';
 import { applyAnchor, captureAnchor, collectionKeys, isCollectionType, keyTypeOf, splitSource, viewDataset } from '../model/tree.js';
 import type { DatasetData, DatasetMode } from '../state/actions.js';
 import type { Store } from '../state/store.js';
@@ -185,6 +185,11 @@ export interface DatasetLoaderDeps {
     retryAfterMs?: number | undefined;
 }
 
+/** A key-search result: one range, plus disjoint runs when a bare-text Variant query fans out across cases. */
+export interface DatasetKeyFindResult extends DatasetKeyMatchRange {
+    readonly runs?: readonly { readonly row: number; readonly count: number }[] | undefined;
+}
+
 /** The dataset loader. */
 export interface DatasetLoader {
     /** Polls the status and (re)loads the content on a new hash (`force` also past a pending edit's conflict). */
@@ -202,7 +207,7 @@ export interface DatasetLoader {
     /** `⏎ load whole value` on a not-indexed collection. */
     loadWhole(ws: string, path: string): Promise<void>;
     /** Locates a key query: server-side for a paged value, in memory for an inline one. */
-    findKey(ws: string, path: string, query: DatasetKeyQuery): Promise<DatasetKeyMatchRange>;
+    findKey(ws: string, path: string, query: DatasetKeyQuery): Promise<DatasetKeyFindResult>;
     /** The stored bytes, a chunk at a time (`/save`). */
     bytes(ws: string, path: string): Promise<AsyncIterable<Uint8Array>>;
     /** Drops the caches, the windows and the in-flight bookkeeping. */
@@ -216,9 +221,31 @@ interface CachedPage { chunks: PageChunk[] }
 /** The pages a shown dataset wants. */
 interface PageWindow { hash: string; first: number; last: number }
 
+const sameString = equalFor(StringType);
+const sameHash = (a: string | null | undefined, b: string | null | undefined): boolean =>
+    a == null || b == null ? a == null && b == null : sameString(a, b);
 const yieldToRender = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
 const chunkRows = (entry: CachedPage): number => entry.chunks.reduce((n, c) => n + c.count, 0);
 const sameList = (a: readonly number[], b: readonly number[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/** Combines non-empty key-search ranges sorted by row into one result, preserving disjoint runs. */
+function combineRuns(hits: readonly DatasetKeyMatchRange[], fallbackRow: number): DatasetKeyFindResult {
+    const sorted = hits.filter(h => h.found && h.count > 0).sort((a, b) => a.row - b.row);
+    if (sorted.length === 0) return { found: false, row: fallbackRow, count: 0 };
+    const merged: { row: number; count: number }[] = [];
+    for (const h of sorted) {
+        const last = merged[merged.length - 1];
+        if (last !== undefined && h.row <= last.row + last.count) {
+            const end = Math.max(last.row + last.count, h.row + h.count);
+            last.count = end - last.row;
+        } else {
+            merged.push({ row: h.row, count: h.count });
+        }
+    }
+    if (merged.length === 1) return { found: true, row: merged[0]!.row, count: merged[0]!.count };
+    const count = merged.reduce((sum, r) => sum + r.count, 0);
+    return { found: true, row: merged[0]!.row, count, runs: merged };
+}
 
 /**
  * Creates the loader.
@@ -259,7 +286,7 @@ export function createDatasetLoader(deps: DatasetLoaderDeps): DatasetLoader {
     const setMode = (ws: string, path: string, hash: string, mode: DatasetMode): void => {
         const s = store.getState();
         const d = s.data.dataset[ws]?.[path];
-        if (d === undefined || d.hash !== hash) return;
+        if (d === undefined || !sameHash(d.hash, hash)) return;
         const anchor = captureAnchor(s, ws, path);
         store.dispatch({ type: 'data/datasetMode', ws, path, mode });
         if (anchor !== null) {
@@ -316,7 +343,7 @@ export function createDatasetLoader(deps: DatasetLoaderDeps): DatasetLoader {
             setMode(ws, path, hash, { kind: 'not-indexed', loadable: (d?.size ?? 0) <= WHOLE_LIMIT });
         } else if (code === 'dataset_too_large') {
             setMode(ws, path, hash, { kind: 'too-large' });
-        } else if (d?.mode.kind === 'paged' && d.hash === hash) {
+        } else if (d?.mode.kind === 'paged' && sameHash(d.hash, hash)) {
             deps.log?.(`dataset ${ws}${path} page ${page} failed: ${describeError(err)}`);
             // A failing server is not hammered: the page waits out the hold,
             // then the window's next move or the hold's end asks again. The
@@ -380,17 +407,17 @@ export function createDatasetLoader(deps: DatasetLoaderDeps): DatasetLoader {
             // The window moved on while the page was in flight: its bytes are
             // cached for a return; nothing is materialized for a page nobody shows.
             const w = windows.get(datasetKey(ws, path));
-            if (w === undefined || w.hash !== hash || page < w.first || page > w.last) return;
+            if (w === undefined || !sameHash(w.hash, hash) || page < w.first || page > w.last) return;
             await yieldToRender();
             const rows = await materializePage(type, entry, start, want, current(ws, path)?.index);
             const d = current(ws, path);
-            if (d === undefined || d.hash !== hash || d.mode.kind !== 'paged') return;
+            if (d === undefined || !sameHash(d.hash, hash) || d.mode.kind !== 'paged') return;
             const after = windows.get(datasetKey(ws, path));
             const pages = new Map(d.mode.pages);
             pages.set(page, rows);
-            const kept = after !== undefined && after.hash === hash ? pruneRetainedPages(pages, after.first, after.last, MAX_RETAINED_PAGES) : pages;
+            const kept = after !== undefined && sameHash(after.hash, hash) ? pruneRetainedPages(pages, after.first, after.last, MAX_RETAINED_PAGES) : pages;
             const next: PagedMode = { ...d.mode, pages: kept, loading: [] };
-            if (after !== undefined && after.hash === hash) next.loading = wantedMissing(after, next);
+            if (after !== undefined && sameHash(after.hash, hash)) next.loading = wantedMissing(after, next);
             setMode(ws, path, hash, next);
         } catch (err) {
             pageFailure(ws, path, hash, page, err);
@@ -405,7 +432,7 @@ export function createDatasetLoader(deps: DatasetLoaderDeps): DatasetLoader {
         const api = deps.api();
         const w = windows.get(datasetKey(ws, path));
         const d = current(ws, path);
-        if (api === null || w === undefined || d === undefined || d.hash !== w.hash || d.type === null || d.mode.kind !== 'paged') return;
+        if (api === null || w === undefined || d === undefined || !sameHash(d.hash, w.hash) || d.type === null || d.mode.kind !== 'paged') return;
         const running = inflightOf(ws, path, w.hash);
         const now = clock();
         let soonestHold = Infinity;
@@ -470,7 +497,20 @@ export function createDatasetLoader(deps: DatasetLoaderDeps): DatasetLoader {
             const api = deps.api();
             if (api === null) return;
             const source = splitSource(path);
-            const status = await api.datasetGetStatus(ws, treePathOf(source.path));
+            let status;
+            try {
+                status = await api.datasetGetStatus(ws, treePathOf(source.path));
+            } catch (err) {
+                if (isApiCode(err, 'dataset_not_found')) {
+                    const msg = describeError(err);
+                    const prev = current(ws, path);
+                    if (prev?.mode.kind !== 'error' || prev.mode.message !== msg) {
+                        store.dispatch({ type: 'data/dataset', ws, path, data: { status: null, hash: null, type: null, size: 0, mode: { kind: 'error', message: msg }, forced: false } });
+                    }
+                    return;
+                }
+                throw err;
+            }
             const hash = status.hash.type === 'some' ? status.hash.value : null;
             const size = status.size.type === 'some' ? Number(status.size.value) : 0;
             let type = status.type;
@@ -480,7 +520,7 @@ export function createDatasetLoader(deps: DatasetLoaderDeps): DatasetLoader {
             if (source.index !== null) {
                 const name = source.path.replace(/^\.records\./, '');
                 const signature = store.getState().data.records[ws]?.[name]?.signature ?? await api.recordDescribe(ws, name);
-                const declared = signature.indexes.find(i => i.name === source.index);
+                const declared = signature.indexes.find(i => sameString(i.name, source.index!));
                 const window = declared === undefined ? null : indexWindowTypeOf(status.type, declared.keyType, declared.valueType, declared.summary);
                 if (declared === undefined || window === null) {
                     store.dispatch({ type: 'data/dataset', ws, path, data: { status, hash, type, size, mode: { kind: 'error', message: `${name} has no index ${source.index}` }, forced: false } });
@@ -491,15 +531,15 @@ export function createDatasetLoader(deps: DatasetLoaderDeps): DatasetLoader {
                 index = { name: source.index, keyType: declared.keyType, join: !declared.summary && declared.valueType.type === 'Null' };
             }
             const before = current(ws, path);
-            if (!force && before !== undefined && before.status !== null && before.hash === hash && before.mode.kind !== 'error') {
+            if (!force && before !== undefined && before.status !== null && sameHash(before.hash, hash) && before.mode.kind !== 'error') {
                 if (before.size !== size) store.dispatch({ type: 'data/dataset', ws, path, data: { ...before, status, size } });
                 return;
             }
             // A value that changed on the server under a pending edit: keep the base
             // the ops were made against and raise the conflict; `/reload` replays them.
             const edit = store.getState().edit;
-            if (!force && edit !== null && edit.ws === ws && edit.path === path && edit.ops.length > 0 && hash !== edit.baseHash) {
-                if (edit.conflict !== hash) store.dispatch({ type: 'edit/set', edit: { ...edit, conflict: hash } });
+            if (!force && edit !== null && edit.ws === ws && edit.path === path && edit.ops.length > 0 && !sameHash(hash, edit.baseHash)) {
+                if (!sameHash(edit.conflict, hash)) store.dispatch({ type: 'edit/set', edit: { ...edit, conflict: hash } });
                 return;
             }
             const base: DatasetData = { status, hash, type, size, mode: { kind: 'loading' }, forced: false, ...(index !== undefined && { index }) };
@@ -564,16 +604,42 @@ export function createDatasetLoader(deps: DatasetLoaderDeps): DatasetLoader {
             const api = deps.api();
             const d = current(ws, path);
             if (api === null || d === undefined || d.type === null) return notFound;
+            const searchKeyType = d.index?.keyType ?? keyTypeOf(d.type);
+            const parts = searchKeyType !== null ? expandKeyQueries(searchKeyType, query) : [query];
+            if (parts.length === 0) return notFound;
             if (d.mode.kind === 'paged') {
                 if (d.hash === null) return notFound;
-                const r = await api.datasetFindKey(ws, treePathOf(splitSource(path).path), { ...query, hash: d.hash, ...(d.index !== undefined && { index: d.index.name }) });
-                return { found: r.found, row: r.row, count: r.count };
+                const datasetPath = treePathOf(splitSource(path).path);
+                const runPaged = async (pinHash: string, indexName: string | undefined): Promise<DatasetKeyFindResult> => {
+                    const opts = { hash: pinHash, ...(indexName !== undefined && { index: indexName }) };
+                    if (parts.length === 1) {
+                        const r = await api.datasetFindKey(ws, datasetPath, { ...parts[0]!, ...opts });
+                        return { found: r.found, row: r.row, count: r.count };
+                    }
+                    const results = await Promise.all(parts.map(part => api.datasetFindKey(ws, datasetPath, { ...part, ...opts })));
+                    return combineRuns(results, results[0]?.row ?? 0);
+                };
+                try {
+                    return await runPaged(d.hash, d.index?.name);
+                } catch (err) {
+                    if (apiCode(err) !== 'dataset_hash_mismatch') throw err;
+                    deps.log?.(`dataset ${ws}${path} findKey: hash mismatch — refetching status and retrying`);
+                    await loader.tick(ws, path);
+                    const refreshed = current(ws, path);
+                    if (refreshed?.mode.kind === 'paged' && refreshed.hash !== null && !sameHash(refreshed.hash, d.hash)) {
+                        return runPaged(refreshed.hash, refreshed.index?.name);
+                    }
+                    throw err;
+                }
             }
             if (d.mode.kind === 'inline') {
                 const keyType = keyTypeOf(d.type);
                 const keys = collectionKeys(d.type, d.mode.value);
                 if (keyType === null || keys === null) return notFound;
-                return findKeyInline(keyType, keys, query);
+                if (parts.length === 1) return findKeyInline(keyType, keys, parts[0]!);
+                const runs = findKeysInline(keyType, keys, query);
+                const fallbackRow = runs.length === 0 ? findKeyInline(keyType, keys, parts[0]!).row : runs[0]!.row;
+                return combineRuns(runs, fallbackRow);
             }
             return notFound;
         },

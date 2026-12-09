@@ -32,6 +32,7 @@ import type { SheetRowParts } from "./use-row-parts.js";
 import type { SheetInspector } from "./use-inspector.js";
 import type { SheetPhoneLibrary } from "./parts.js";
 import { mintLineKey } from "./local-rows.js";
+import { rowLockReason } from "./lock.js";
 
 const stringEqual = equalFor(StringType);
 
@@ -84,10 +85,14 @@ export function useSheetDrops(sheetDecode: SheetDecode, sheetSession: SheetSessi
         writable: canEdit && editingState.available,
         can: { insertRows: canInsertRows, insertGroups: canInsertGroups, moveRows: capabilities.moveRows.type, moveGroups: capabilities.moveGroups },
         columnAt: (band, key) => (band ? group?.cells.get(key) : allColumns.byKey.get(key)),
-        // A card's cell on the row it lands on: its column writes, and no mark there locks it (#1560).
+        // A card's cell on the row it lands on: its row is not locked, its column writes, and no mark there locks it (#1560).
         writableAt: (r, band, key) => {
             const meta = band ? group?.cells.get(key) : allColumns.byKey.get(key);
             const it = rowAt(r);
+            if (it !== undefined) {
+                if ((it.kind === "real" || it.kind === "group") && rowLockReason(it.row) !== undefined) return false;
+                if ((it.kind === "real" || it.kind === "blank") && it.group !== undefined && rowLockReason(it.group.row) !== undefined) return false;
+            }
             return meta !== undefined && cellWritable(meta, it !== undefined && (it.kind === "real" || it.kind === "group") ? it.row.cells : undefined);
         },
         anchorFor,
@@ -171,6 +176,7 @@ export function useSheetDrops(sheetDecode: SheetDecode, sheetSession: SheetSessi
             case "set": {
                 const item = rowAt(plan.r);
                 if (item === undefined || (item.kind !== "real" && item.kind !== "group") || plan.card.sets.size === 0) return false;
+                if (rowLockReason(item.row) !== undefined || (item.kind === "real" && rowLockReason(item.group?.row) !== undefined)) return false;
                 gestureEvents.current = [];
                 let recorded = false;
                 try {
@@ -193,6 +199,7 @@ export function useSheetDrops(sheetDecode: SheetDecode, sheetSession: SheetSessi
                 return true;
             }
             case "moveEntry": {
+                if (rowLockReason(versionOf(plan.id)?.wire) !== undefined) return false;
                 const placement: Placement = some(variant("ordered", plan.to === "end" ? variant("end", null) : variant(plan.to.side, plan.to.anchor)));
                 const recorded = recordEdits("move", new Map([[plan.id, (version: EntryVersion): EntryVersion => ({ ...version, place: placement })]]));
                 if (recorded) pendingInsertFocus.current = { id: plan.id, edit: false };
@@ -203,6 +210,7 @@ export function useSheetDrops(sheetDecode: SheetDecode, sheetSession: SheetSessi
                 const source = versionOf(from.group);
                 const at = source?.wire?.lines.findIndex((line) => line.key === from.key) ?? -1;
                 if (source === undefined || source.wire === undefined || at < 0) return false;
+                if (rowLockReason(source.wire) !== undefined) return false;
                 const edits = new Map<string, DraftEdit>();
                 let key = from.key;
                 if (to.group === from.group) {
@@ -221,7 +229,7 @@ export function useSheetDrops(sheetDecode: SheetDecode, sheetSession: SheetSessi
                     const target = versionOf(to.group)?.wire;
                     const outer = (draftType.type === "Variant" ? (source.draft as ValueTypeOf<typeof draftType> | undefined)?.value : source.draft) as Record<string, unknown> | undefined;
                     const kid = childField === undefined ? undefined : (outer?.[childField] as unknown[] | undefined)?.[at];
-                    if (target === undefined || kid === undefined) return false;
+                    if (target === undefined || kid === undefined || rowLockReason(target) !== undefined) return false;
                     key = mintLineKey(target);
                     const moved: SheetLineValue = { ...source.wire.lines[at]!, key };
                     edits.set(from.group, (version) => withLines(version, (lines, kids) => {

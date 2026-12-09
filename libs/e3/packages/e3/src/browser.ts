@@ -33,6 +33,9 @@ export type {
   OutputDef,
   PartitionDef,
   RecordDef,
+  RecordSourceDef,
+  RecordSourceLoadDef,
+  RecordSourceMutationsDef,
   SetOutputDef,
   StreamInputDef,
   TaskDef,
@@ -56,9 +59,14 @@ export { runnerToVariant, DEFAULT_RUNNER, DEFAULT_RECORD_RUNNER } from './runner
 // in-memory East IR; only `export_`/`sha256` touch node:fs, and are omitted).
 export { input, inputsTree } from './input.js';
 export { record, recordsTree } from './record.js';
+export { recordComposite, isCompositeRecord, compositeSourceNames, compositeSolutionSources, compositeExternalSources } from './record-composite.js';
+export type {
+  CompositeRecordConfig, CompositeRecordDef, CompositeMutationContext, CompositeInitialOf, CompositeKeyOf, SolutionKeyOf,
+  SourceBuilder, SourceDeliverySpec, SourceDraft, SourceLoadDiffFn, SourceLoadEmit, SourceLoadFn, SourceLoadOptions, SourceReadHandle, SourcesOf,
+} from './record-composite.js';
 export { mutation } from './mutation.js';
 export { task, customTask, streamTask, partition, forEach, tasksTree } from './task.js';
-export type { ForEachItemType, StreamTaskSpec } from './task.js';
+export type { ForEachItemType, StreamTaskSpec, TaskSpec } from './task.js';
 export { output } from './output.js';
 export { function_ } from './function.js';
 export { package_ as package } from './package.js';

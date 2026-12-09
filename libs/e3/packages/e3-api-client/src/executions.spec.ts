@@ -12,9 +12,9 @@
 
 import { describe, it, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { NullType, encodeBeast2For, none, some, variant, type EastType, type ValueTypeOf } from '@elaraai/east';
-import { ApiDataflowExecutionStateType, BEAST2_CONTENT_TYPE, DATAFLOW_POLL_EVENTS_MAX, ResponseType } from '@elaraai/e3-types';
-import { dataflowEventsRemain, dataflowExecute } from './executions.js';
+import { encodeBeast2For, none, some, variant, type EastType, type ValueTypeOf } from '@elaraai/east';
+import { ApiDataflowExecutionStateType, BEAST2_CONTENT_TYPE, DATAFLOW_POLL_EVENTS_MAX, DataflowStartResultType, ResponseType } from '@elaraai/e3-types';
+import { dataflowEventsRemain, dataflowExecute, dataflowExecuteLaunch } from './executions.js';
 
 const BASE = 'https://e3.test';
 const AT = new Date('2026-10-04T00:00:00.000Z');
@@ -37,7 +37,9 @@ function endedRun(held: number, last = held): { polls: string[]; fetch: typeof g
   const polls: string[] = [];
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
-    if ((init?.method ?? 'GET') === 'POST' && url.pathname === '/api/repos/r/workspaces/ws/dataflow') return success(NullType, null, 202);
+    if ((init?.method ?? 'GET') === 'POST' && url.pathname === '/api/repos/r/workspaces/ws/dataflow') {
+      return success(DataflowStartResultType, variant('started', { runId: 'run-1' }), 202);
+    }
     if (url.pathname !== '/api/repos/r/workspaces/ws/dataflow/execution') return new Response(`unexpected ${url.href}`, { status: 500 });
     polls.push(url.search);
     if (polls.length > 10) return new Response('the client polled on past the run\'s end', { status: 500 });
@@ -86,5 +88,72 @@ describe('reading a run\'s events', () => {
     const result = await dataflowExecute(BASE, 'r', 'ws', {}, { token: null, fetch: server.fetch });
     assert.equal(result.tasks.length, 5);
     assert.deepEqual(server.polls, ['?since=0', '?since=5']);
+  });
+
+  it('starts polling from since when launch hands off to an active run, and resets cursor if a newer run follows', async () => {
+    const polls: string[] = [];
+    let pollIdx = 0;
+    const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if ((init?.method ?? 'GET') === 'POST' && url.pathname === '/api/repos/r/workspaces/ws/dataflow') {
+        return success(DataflowStartResultType, variant('handed', { runId: 'run-1', since: 4n }), 202);
+      }
+      polls.push(url.search);
+      pollIdx++;
+      if (pollIdx === 1) {
+        return success(ApiDataflowExecutionStateType, {
+          runId: 'run-1', status: variant('running', null), startedAt: AT, completedAt: none, summary: none,
+          events: [variant('complete', { task: 't5', timestamp: AT, duration: 1, peakBytes: none })],
+          nextSeq: 5n, lastSeq: 5n, budget: none, waiting: [], splits: [],
+        });
+      }
+      return success(ApiDataflowExecutionStateType, {
+        runId: 'run-1', status: variant('completed', null), startedAt: AT, completedAt: some(AT),
+        summary: some({ executed: 6n, cached: 0n, failed: 0n, skipped: 0n, waiting: 0n, duration: 10 }),
+        events: [variant('complete', { task: 't6', timestamp: AT, duration: 1, peakBytes: none })],
+        nextSeq: 6n, lastSeq: 6n, budget: none, waiting: [], splits: [],
+      });
+    }) as typeof globalThis.fetch;
+
+    const launch = await dataflowExecuteLaunch(BASE, 'r', 'ws', {}, { token: null, fetch });
+    assert.deepEqual(launch, variant('handed', { runId: 'run-1', since: 4n }));
+
+    const result = await dataflowExecute(BASE, 'r', 'ws', {}, { token: null, fetch }, { pollInterval: 1 });
+    assert.equal(result.success, true);
+    assert.deepEqual(polls, ['?since=4', '?since=5']);
+    assert.deepEqual(result.tasks.map((t) => t.name), ['t5', 't6']);
+  });
+
+  it('waits past a stale older runId visible on early polls without regressing followedRunId', async () => {
+    const oldRun = '01950000-0000-7000-8000-000000000001';
+    const newRun = '01950000-0000-7000-8000-000000000002';
+    let pollIdx = 0;
+    const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if ((init?.method ?? 'GET') === 'POST' && url.pathname === '/api/repos/r/workspaces/ws/dataflow') {
+        return success(DataflowStartResultType, variant('started', { runId: newRun }), 202);
+      }
+      pollIdx++;
+      if (pollIdx === 1) {
+        // Stale prior completed run still visible before newRun lands in stateStore
+        return success(ApiDataflowExecutionStateType, {
+          runId: oldRun, status: variant('completed', null), startedAt: AT, completedAt: some(AT),
+          summary: some({ executed: 1n, cached: 0n, failed: 0n, skipped: 0n, waiting: 0n, duration: 5 }),
+          events: [variant('complete', { task: 'stale_task', timestamp: AT, duration: 1, peakBytes: none })],
+          nextSeq: 1n, lastSeq: 1n, budget: none, waiting: [], splits: [],
+        });
+      }
+      return success(ApiDataflowExecutionStateType, {
+        runId: newRun, status: variant('completed', null), startedAt: AT, completedAt: some(AT),
+        summary: some({ executed: 1n, cached: 0n, failed: 0n, skipped: 0n, waiting: 0n, duration: 9 }),
+        events: [variant('complete', { task: 'fresh_task', timestamp: AT, duration: 1, peakBytes: none })],
+        nextSeq: 1n, lastSeq: 1n, budget: none, waiting: [], splits: [],
+      });
+    }) as typeof globalThis.fetch;
+
+    const result = await dataflowExecute(BASE, 'r', 'ws', {}, { token: null, fetch }, { pollInterval: 1 });
+    assert.equal(result.success, true);
+    assert.equal(pollIdx, 2, 'must wait for newRun instead of accepting stale oldRun');
+    assert.deepEqual(result.tasks.map((t) => t.name), ['fresh_task']);
   });
 });

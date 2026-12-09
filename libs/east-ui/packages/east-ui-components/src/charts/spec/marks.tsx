@@ -59,6 +59,17 @@ function anchorFor(a: Anchor | undefined): "start" | "middle" | "end" {
     });
 }
 
+/**
+ * Effective SVG `text-anchor` for a text mark: explicit anchor when supplied;
+ * otherwise `"end"` for negative values on a horizontal frame so the label sits
+ * clear of the bar's left tip instead of painting across it.
+ */
+export function textAnchorFor(value: ValueTypeOf<typeof T.Text>, horizontal: boolean): "start" | "middle" | "end" {
+    const explicit = getSomeorUndefined(value.anchor);
+    if (explicit !== undefined) return anchorFor(explicit);
+    return horizontal && value.point.value < 0 ? "end" : "start";
+}
+
 // ── low-level leaf marks (escape hatch; read scales from context) ───────────
 
 export function LinePathMark({ value, dot }: { value: ValueTypeOf<typeof T.LinePath>; dot?: boolean }): ReactNode {
@@ -83,18 +94,28 @@ export function AreaMark({ value }: { value: ValueTypeOf<typeof T.Area> }): Reac
         </>
     );
 }
+/** Clamp a value mapped through a measure scale into the scale's pixel range so out-of-domain bars stay within the plot and collapse cleanly to zero size. */
+const clampToScale = (scale: YScale, v: number): number => {
+    const [a, b] = scale.range() as [number, number];
+    const lo = Math.min(a, b);
+    const hi = Math.max(a, b);
+    return Math.min(hi, Math.max(lo, scale(v)));
+};
+
 export function BarsMark({ value }: { value: ValueTypeOf<typeof T.Bars> }): ReactNode {
-    const { cx, cxKey, bandWidth, y, innerH, horizontal, style } = useScales();
+    const { cx, cxKey, bandWidth, y, horizontal, style } = useScales();
     const baseFill = style.color(value.fill);
     const op = getSomeorUndefined(value.fillOpacity) ?? 1;
     if (horizontal) {
-        // #249 — bars grow along x from the plot's left edge; the y band
+        // #249 — bars grow along x from the clamped zero baseline; the y band
         // carries the coordinate (see BarSeries for the mirrored geometry).
         const bar = barSlots(bandWidth, 1, true);
-        return <>{value.points.map((p, i) => { const pc = getSomeorUndefined(p.color); const fill = pc !== undefined ? style.color(pc) : baseFill; return <Bar key={i} x={0} y={cxKey(xKeyOf(p.x)) + bar.start} width={Math.max(0, y(p.value))} height={bar.size} fill={fill} fillOpacity={op} rx={style.barRadius} />; })}</>;
+        const zero = clampToScale(y, 0);
+        return <>{value.points.map((p, i) => { const x1 = clampToScale(y, p.value); const pc = getSomeorUndefined(p.color); const fill = pc !== undefined ? style.color(pc) : baseFill; return <Bar key={i} x={Math.min(zero, x1)} y={cxKey(xKeyOf(p.x)) + bar.start} width={Math.abs(x1 - zero)} height={bar.size} fill={fill} fillOpacity={op} rx={style.barRadius} />; })}</>;
     }
     const bar = barSlots(bandWidth, 1, false);
-    return <>{value.points.map((p, i) => { const top = y(p.value); const pc = getSomeorUndefined(p.color); const fill = pc !== undefined ? style.color(pc) : baseFill; return <Bar key={i} x={cx(p) + bar.start} y={top} width={bar.size} height={Math.max(0, innerH - top)} fill={fill} fillOpacity={op} />; })}</>;
+    const zero = clampToScale(y, 0);
+    return <>{value.points.map((p, i) => { const top = clampToScale(y, p.value); const pc = getSomeorUndefined(p.color); const fill = pc !== undefined ? style.color(pc) : baseFill; return <Bar key={i} x={cx(p) + bar.start} y={Math.min(zero, top)} width={bar.size} height={Math.abs(zero - top)} fill={fill} fillOpacity={op} />; })}</>;
 }
 export function PointsMark({ value }: { value: ValueTypeOf<typeof T.Points> }): ReactNode {
     const cx = useCx(); const { y, style } = useScales();
@@ -136,12 +157,15 @@ export function SeriesMarks({ value }: { value: SeriesMark }): ReactNode {
         return [lo, hi];
     };
 
-    return <>{data.map((s: Series, i: number) => match(value.mark, {
-        line: () => <LineSeries key={s.key} series={s} yScale={yScale} layer={layer} />,
-        bar: () => <Group key={s.key}><BarSeries series={s} index={i} count={stacked ? 1 : count} stacked={stacked} bounds={p => boundsFor(i, p)} yScale={yScale} layer={layer} /></Group>,
-        area: () => <Group key={s.key}><AreaSeries series={s} bounds={p => boundsFor(i, p)} yScale={yScale} layer={layer} /></Group>,
-        scatter: () => <Group key={s.key}><ScatterSeries series={s} yScale={yScale} layer={layer} /></Group>,
-    }))}</>;
+    return <>{data.map((s: Series, i: number) => {
+        const rk = `${i}:${s.key}`;
+        return match(value.mark, {
+            line: () => <LineSeries key={rk} series={s} yScale={yScale} layer={layer} />,
+            bar: () => <Group key={rk}><BarSeries series={s} index={i} count={stacked ? 1 : count} stacked={stacked} bounds={p => boundsFor(i, p)} yScale={yScale} layer={layer} /></Group>,
+            area: () => <Group key={rk}><AreaSeries series={s} bounds={p => boundsFor(i, p)} yScale={yScale} layer={layer} /></Group>,
+            scatter: () => <Group key={rk}><ScatterSeries series={s} yScale={yScale} layer={layer} /></Group>,
+        });
+    })}</>;
 }
 function LineSeries({ series, yScale, layer }: { series: Series; yScale: YScale; layer: LayerStyle }): ReactNode {
     const cx = useCx(); const { marking, style } = useScales();
@@ -163,7 +187,7 @@ function LineSeries({ series, yScale, layer }: { series: Series; yScale: YScale;
     );
 }
 function BarSeries({ series, index, count, stacked, bounds, yScale, layer }: { series: Series; index: number; count: number; stacked: boolean; bounds: (p: Point) => [number, number]; yScale: YScale; layer: LayerStyle }): ReactNode {
-    const { cx, cxKey, bandWidth, innerH, horizontal, marking, style } = useScales(); const seriesFill = style.color(series.color);
+    const { cx, cxKey, bandWidth, horizontal, marking, style } = useScales(); const seriesFill = style.color(series.color);
     const op = layer.fillOpacity ?? 1;
     // A per-point colour (a per-category fill) wins over the series colour; a bar the host leaves unmarked while it
     // marks another is the muted mark (#1673).
@@ -174,16 +198,17 @@ function BarSeries({ series, index, count, stacked, bounds, yScale, layer }: { s
     };
     if (horizontal) {
         // #249 — the mirror of the vertical geometry: bars grow along x from
-        // the plot's left edge (the measure scale's zero-anchored min) and the
-        // y band carries the category; `yScale` here is the measure → screen-x
-        // scale, and stacked segments span [lo, hi] along it.
+        // the clamped zero baseline and the y band carries the category;
+        // `yScale` here is the measure → screen-x scale, and stacked segments
+        // span [lo, hi] along it.
         // The bars at a category: at most 12px thick, side by side about its centre (`bars.ts`).
         const bar = barSlots(bandWidth, count, true);
         const barTop = (p: Point) => cxKey(xKeyOf(p.x)) + bar.start + (stacked ? 0 : index) * bar.slot;
         if (stacked) {
-            return <>{series.points.map((p, i) => { const [lo, hi] = bounds(p); const x0 = yScale(lo); const x1 = yScale(hi); return <Bar key={i} x={Math.min(x0, x1)} y={barTop(p)} width={Math.abs(x1 - x0)} height={bar.size} {...look(p)} fillOpacity={op} rx={style.barRadius} />; })}</>;
+            return <>{series.points.map((p, i) => { const [lo, hi] = bounds(p); const x0 = clampToScale(yScale, lo); const x1 = clampToScale(yScale, hi); return <Bar key={i} x={Math.min(x0, x1)} y={barTop(p)} width={Math.abs(x1 - x0)} height={bar.size} {...look(p)} fillOpacity={op} rx={style.barRadius} />; })}</>;
         }
-        return <>{series.points.map((p, i) => <Bar key={i} x={0} y={barTop(p)} width={Math.max(0, yScale(p.value))} height={bar.size} {...look(p)} fillOpacity={op} rx={style.barRadius} />)}</>;
+        const zero = clampToScale(yScale, 0);
+        return <>{series.points.map((p, i) => { const x1 = clampToScale(yScale, p.value); return <Bar key={i} x={Math.min(zero, x1)} y={barTop(p)} width={Math.abs(x1 - zero)} height={bar.size} {...look(p)} fillOpacity={op} rx={style.barRadius} />; })}</>;
     }
     // The columns at an x: at most 18px wide, side by side about its centre, square (`bars.ts`).
     const bar = barSlots(bandWidth, count, false);
@@ -192,9 +217,10 @@ function BarSeries({ series, index, count, stacked, bounds, yScale, layer }: { s
         // `Math.min` + `Math.abs` so a NEGATIVE stack (hi < lo ⇒ yScale(hi) below
         // yScale(lo)) still draws — a bare `bot - top` goes negative and the bar
         // collapses to zero height (mirrors the horizontal path above).
-        return <>{series.points.map((p, i) => { const [lo, hi] = bounds(p); const top = yScale(hi); const bot = yScale(lo); return <Bar key={i} x={barLeft(p)} y={Math.min(top, bot)} width={bar.size} height={Math.abs(bot - top)} {...look(p)} fillOpacity={op} />; })}</>;
+        return <>{series.points.map((p, i) => { const [lo, hi] = bounds(p); const top = clampToScale(yScale, hi); const bot = clampToScale(yScale, lo); return <Bar key={i} x={barLeft(p)} y={Math.min(top, bot)} width={bar.size} height={Math.abs(bot - top)} {...look(p)} fillOpacity={op} />; })}</>;
     }
-    return <>{series.points.map((p, i) => { const top = yScale(p.value); return <Bar key={i} x={barLeft(p)} y={top} width={bar.size} height={Math.max(0, innerH - top)} {...look(p)} fillOpacity={op} />; })}</>;
+    const zero = clampToScale(yScale, 0);
+    return <>{series.points.map((p, i) => { const top = clampToScale(yScale, p.value); return <Bar key={i} x={barLeft(p)} y={Math.min(zero, top)} width={bar.size} height={Math.abs(zero - top)} {...look(p)} fillOpacity={op} />; })}</>;
 }
 function AreaSeries({ series, bounds, yScale, layer }: { series: Series; bounds: (p: Point) => [number, number]; yScale: YScale; layer: LayerStyle }): ReactNode {
     const cx = useCx(); const { marking, style } = useScales();
@@ -235,10 +261,10 @@ export function BandAreaMark({ value }: { value: ValueTypeOf<typeof T.BandArea> 
     const yScale: YScale = sideOf(value) === "right" && y2 ? y2 : y;
     const curve = curveFor(getSomeorUndefined(value.curve));
     const op = getSomeorUndefined(value.fillOpacity) ?? 0.25;
-    return <>{value.data.map((s: BandSeries) => {
+    return <>{value.data.map((s: BandSeries, i: number) => {
         const fill = style.color(s.color);
         const cx = (p: ValueTypeOf<typeof T.BandPoint>) => cxKey(xKeyOf(p.x));
-        return <Area key={s.key} data={s.points} x={cx} y0={p => yScale(p.low)} y1={p => yScale(p.high)} curve={curve} fill={fill} fillOpacity={op} stroke="transparent" />;
+        return <Area key={`${i}:${s.key}`} data={s.points} x={cx} y0={p => yScale(p.low)} y1={p => yScale(p.high)} curve={curve} fill={fill} fillOpacity={op} stroke="transparent" />;
     })}</>;
 }
 
@@ -330,7 +356,7 @@ export function RuleMark({ value }: { value: ValueTypeOf<typeof T.Rule> }): Reac
 export function TextMark({ value }: { value: ValueTypeOf<typeof T.Text> }): ReactNode {
     const cx = useCx(); const { y, cxKey, horizontal, style } = useScales();
     const fill = getSomeorUndefined(value.fill);
-    const anchor = anchorFor(getSomeorUndefined(value.anchor));
+    const anchor = textAnchorFor(value, horizontal);
     // Every numeral of a chart is tabular (the chart rules).
     const css = { fontFamily: style.font, fontSize: getSomeorUndefined(value.fontSize) !== undefined ? `${getSomeorUndefined(value.fontSize)}px` : style.labelSize, fill: fill ? style.color(fill) : style.labelColor, fontVariantNumeric: "tabular-nums" as const };
     const weight = getSomeorUndefined(value.fontWeight) ?? 500;

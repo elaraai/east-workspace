@@ -189,6 +189,14 @@ export const MIGRATION_PURITY = {
   platform: 'a migration runs again in every workspace that has not applied it, a piece at a time, so a platform call makes the migrated record depend on where and when it ran.',
 };
 
+/** Why a composite record's external load function may be neither async nor
+ *  reach a platform function: it runs inside TaskRunner over partitioned pieces
+ *  and is content-addressed / cached by its inputs. */
+export const LOAD_PURITY = {
+  async: 'an async function implies platform IO, and a composite load runs deterministically inside TaskRunner over partitioned pieces.',
+  platform: 'a composite load is cached by content hash and may re-run on retries, so a platform call makes the loaded source non-deterministic.',
+};
+
 /** Refuses an index function whose parameters are not the record's entry. */
 export function checkEntryParams(constructor: IndexConstructor, name: string, role: string, keyType: EastType, valueType: EastType, inputs: readonly EastType[]): void {
   if (inputs.length !== 2 || !sameEastType(keyType, inputs[0]!) || !sameEastType(valueType, inputs[1]!)) {

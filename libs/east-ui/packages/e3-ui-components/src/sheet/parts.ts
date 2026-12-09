@@ -773,6 +773,8 @@ export interface SheetInspectPlace {
     group: { title: string | undefined; lines: number } | undefined;
     /** Owned upstream: its stamped cells are read only. */
     owned: boolean;
+    /** Locked whole — external composite source or app lock predicate: its reason string, or `undefined` when unlocked. */
+    locked?: string | undefined;
     /** The read-only rows under it (#844). */
     subRows: readonly SheetSubRowValue[];
 }

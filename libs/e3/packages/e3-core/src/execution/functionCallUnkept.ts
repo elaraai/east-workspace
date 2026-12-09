@@ -24,9 +24,9 @@ import { variant } from '@elaraai/east';
 import type { CallArg, ExecuteResult, FunctionCallRequest } from '@elaraai/e3-types';
 import { withSharedWorkspaceLock } from '../records.js';
 import { withRunningWork } from '../running-work.js';
-import type { StorageBackend } from '../storage/interfaces.js';
+import type { LockHandle, StorageBackend } from '../storage/interfaces.js';
 import { workspaceFunctionResolve } from './functionCall.js';
-import { callDraftsRead, checkCallDrafts, draftedInputs, layAndStage, type StagedCallArg } from './functionDrafts.js';
+import { callDraftsRead, checkCallDrafts, draftedInputs, draftedRecordMeta, layAndStage, type StagedCallArg } from './functionDrafts.js';
 import type { TaskRunner } from './interfaces.js';
 import { detachedToExecuteResult, invalidExecuteResult, pinCallArguments } from './oneShot.js';
 
@@ -47,6 +47,8 @@ export interface FunctionCallUnkeptOptions {
   /** Stops its function's run: a rack's runner then leaves its lease. Its
    *  drafts' laying is never stopped. */
   readonly signal?: AbortSignal;
+  /** Externally-held shared tasks lock (`TASKS_LOCK`) to reuse without re-acquiring. */
+  readonly tasksLock?: LockHandle;
 }
 
 /**
@@ -125,7 +127,7 @@ export async function functionCallUnkept(
   const { limits, verbose } = options;
   const deadline = now() + limits.timeoutMs;
 
-  const call = async (): Promise<ExecuteResult> => {
+  const call = async (heldTasksLock?: LockHandle): Promise<ExecuteResult> => {
     // Resolved, checked and pinned as one workspace's, as a Save reads it
     const started = await withSharedWorkspaceLock(storage, repo, workspace, undefined, async () => {
       const { pkg, fn } = await workspaceFunctionResolve(storage, repo, workspace, fnName);
@@ -134,17 +136,19 @@ export async function functionCallUnkept(
       }
       const drafted = await checkCallDrafts(storage, repo, workspace, pkg, fn, request.drafts);
       if ('invalid' in drafted) return invalidExecuteResult(drafted.invalid);
+      const recordMeta = drafted.length > 0 ? await draftedRecordMeta(storage, repo, pkg, drafted) : undefined;
       const pinned = await pinCallArguments(storage, repo, workspace, request.args, { inputs: fn.inputs });
       if (!('args' in pinned)) return pinned;
-      return { fn, drafted, pinned };
-    });
+      return { fn, drafted, recordMeta, pinned };
+    }, heldTasksLock);
     if (!('fn' in started)) return started;
-    const { fn, drafted, pinned } = started;
+    const { fn, drafted, recordMeta, pinned } = started;
 
     const count = fn.inputs.length;
     const staged = await layAndStage(storage, runner, repo, {
       // An input of a drafted record at the state its drafts are laid over
       inputs: draftedInputs(pinned.inputs.slice(0, count), drafted.map(({ path, base }) => ({ path, hash: base }))),
+      declaredInputs: fn.inputs,
       args: stagedArgs(request.args, pinned.inputs.slice(count)),
       drafted,
       drafts: request.drafts,
@@ -153,21 +157,25 @@ export async function functionCallUnkept(
       timeoutMs: BigInt(limits.timeoutMs),
       maxLogBytes: limits.maxLogBytes,
       ...(verbose !== undefined && { verbose }),
+      ...(recordMeta !== undefined && { recordMeta }),
       now,
     });
     const read = callDraftsRead(drafted);
     switch (staged.kind) {
-      case 'ended':
+      case 'ended': {
+        const endRead = staged.end.outcome.type === 'invalid'
+          ? { inputs: [], drafts: [] }
+          : { inputs: staged.read, drafts: read };
         return {
           outcome: staged.end.outcome,
           stdout: '',
           stderr: staged.end.stderr,
           stdoutTruncated: false,
           stderrTruncated: staged.end.stderrTruncated,
-          inputs: staged.read,
-          drafts: read,
+          ...endRead,
           draftEnd: staged.end.draftEnd,
         };
+      }
       case 'staged': {
         const result = detachedToExecuteResult(await (options.functionRunner ?? runner).runDetached({
           bodyIr: await storage.objects.read(repo, fn.bodyIr),
@@ -191,7 +199,9 @@ export async function functionCallUnkept(
     }
   };
   // The states its drafts leave are named by nothing until its function has read them
-  return request.drafts.length > 0 ? withRunningWork(storage, repo, call) : call();
+  return request.drafts.length > 0
+    ? withRunningWork(storage, repo, (tasksLock) => call(tasksLock), options.tasksLock)
+    : call(options.tasksLock);
 }
 
 /**

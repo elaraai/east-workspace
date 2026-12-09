@@ -974,7 +974,9 @@ function OneEvent({ event, landings, keys, words, styles, counts, chrome, select
     const editing = chrome?.events;
     // A locked event takes none (#1541, U9): its form is read only, and Duplicate — whose copy its kind's rule would
     // hold too — and Delete are off.
-    const writable = writableFor([event], editing, chrome?.writable === true) && !item.locked;
+    const lockedReason = item.locked.type === "some" ? item.locked.value : editing?.externalLock(kind.key, item.key);
+    const isLocked = lockedReason !== undefined;
+    const writable = writableFor([event], editing, chrome?.writable === true) && !isLocked;
     // What its gestures ask as they land — this render's — so the kind's own inspector, handed `update`, is not made
     // again as the edits turn off and on.
     const writes = useRef(writable);
@@ -1120,9 +1122,11 @@ function OneEvent({ event, landings, keys, words, styles, counts, chrome, select
                     onSelect={chrome.selectEvents} />
             )}
             {/* That it is locked (#1541, U9): why its form is read only and its gestures off. */}
-            {item.locked && (
+            {isLocked && (
                 <Box css={styles.locked} data-inspector-locked="">
-                    <BannerView status="neutral" icon={LOCK_ICON} title={m.inspectorLocked()} description={m.inspectorLockedDetail()} />
+                    <BannerView status="neutral" icon={LOCK_ICON}
+                        title={stringEqual(lockedReason, "") || stringEqual(lockedReason, "Locked") ? m.inspectorLocked() : lockedReason}
+                        description={m.inspectorLockedDetail()} />
                 </Box>
             )}
             {/* Over its form, as the Calendar's inspector shows an event's: each refusal's field by its form's label. */}
@@ -1172,7 +1176,7 @@ function OneEvent({ event, landings, keys, words, styles, counts, chrome, select
                 )}
                 <Box css={styles.actions} data-inspector-actions="">
                     <DuplicateButton css={button({ variant: "outline", size: "xs" })} label={m.inspectorAction({ action: "duplicate" })}
-                        refusal={duplicateRefusal([event], editing, writable, item.locked, m)}
+                        refusal={duplicateRefusal([event], editing, writable, isLocked, m)}
                         onClick={() => { if (writes.current) duplicateEvents([event], editing, chrome, selection.row); }} />
                     <chakra.button type="button" css={button({ variant: "outline", size: "xs" })} data-inspector-action="delete"
                         onClick={() => { if (writes.current) deleteEvents([event], editing, chrome, links); }}>
@@ -1278,9 +1282,13 @@ interface SeveralProps extends BodyProps {
 function SeveralEvents({ events: selected, kinds, landings, words, styles, chrome, selection, links }: SeveralProps) {
     const { m } = words;
     const button = useRecipe({ key: "button" });
+    const editing = chrome?.events;
+    const eventLocked = useCallback((event: InspectedEvent): boolean => (
+        event.item.locked.type === "some" || editing?.externalLock(event.kind.key, event.item.key) !== undefined
+    ), [editing]);
     // The events a gesture reaches (#1541, U9): those not locked. A locked one is listed and counted with the rest, and
     // every gesture — the bulk edit, a shift, Duplicate, Delete — leaves it as it is.
-    const events = useMemo(() => selected.filter((event) => !event.item.locked), [selected]);
+    const events = useMemo(() => selected.filter((event) => !eventLocked(event)), [selected, eventLocked]);
     const locked = selected.length - events.length;
     // The resources the events are on, by name: resident row, else their parent entries' derived rows, else read by key (#1199, #1541, #1815).
     const entryKeysText = useMemo(() => {
@@ -1298,7 +1306,6 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
     const named = useMemo(() => resourcesNamed(events.map((e) => getSomeorUndefined(e.item.resource))), [events]);
     const names = usePlanResourceNames(chrome?.inspect, named, entryRows);
     // Its edits (#1194): steps of the Plan's one history, on while the canvas takes a write and every selected kind a gesture.
-    const editing = chrome?.events;
     const writable = writableFor(events, editing, chrome?.writable === true);
     // Each kind's count, in the kinds' order: of every event selected.
     const counted = kinds
@@ -1452,15 +1459,18 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
             </Box>
             <PinnedBar title={summary} />
             <Box as="ul" css={styles.list} data-inspector-list="">
-                {selected.map((event) => (
-                    <Box as="li" key={event.key} css={styles.listItem} data-inspector-event={event.key} data-locked={event.item.locked ? "" : undefined}>
-                        <FontAwesomeIcon icon={["fas", (event.item.locked ? LOCK_ICON.name : event.kind.icon) as IconName]} />
-                        <Box css={styles.listText}>
-                            <Box as="span" css={styles.listTitle}>{event.item.title}</Box>
-                            <Box as="span" css={styles.listWhen}>{whenText(event.item, event.kind.instant, words, chrome?.scale)}</Box>
+                {selected.map((event) => {
+                    const itemLocked = eventLocked(event);
+                    return (
+                        <Box as="li" key={event.key} css={styles.listItem} data-inspector-event={event.key} data-locked={itemLocked ? "" : undefined}>
+                            <FontAwesomeIcon icon={["fas", (itemLocked ? LOCK_ICON.name : event.kind.icon) as IconName]} />
+                            <Box css={styles.listText}>
+                                <Box as="span" css={styles.listTitle}>{event.item.title}</Box>
+                                <Box as="span" css={styles.listWhen}>{whenText(event.item, event.kind.instant, words, chrome?.scale)}</Box>
+                            </Box>
                         </Box>
-                    </Box>
-                ))}
+                    );
+                })}
             </Box>
             {/* How many are locked (#1541, U9), which no gesture below reaches. */}
             {locked > 0 && (
@@ -1493,7 +1503,7 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
                         refusal={duplicateRefusal(events, editing, writable, events.length === 0 && locked > 0, m)}
                         onClick={() => { if (writable) duplicateEvents(events, editing, chrome, selection.row); }} />
                     <chakra.button type="button" css={button({ variant: "outline", size: "xs" })} data-inspector-action="delete"
-                        onClick={() => { if (writable) deleteEvents(events, editing, chrome, links, selected.filter((event) => event.item.locked)); }}>
+                        onClick={() => { if (writable) deleteEvents(events, editing, chrome, links, selected.filter(eventLocked)); }}>
                         {m.inspectorAction({ action: "delete" })}
                     </chakra.button>
                 </Box>
@@ -1532,12 +1542,14 @@ function OneLink({ link, words, styles, chrome }: OneLinkProps) {
     const { kind } = link;
     // Its edits: steps of the Plan's one history, on while the canvas takes a write and its kind's record a gesture.
     const editing = chrome?.events;
-    const writable = linksWritable([link], editing, chrome?.writable === true);
-    const writes = useRef(writable);
-    writes.current = writable;
     const quantity = getSomeorUndefined(link.quantity);
     // Its row, held by its data: a read that brings the same row again draws nothing new.
     const row = useDataStable(link.row, blobEqual);
+    const lockedReason = editing?.locked(kind.key, link.id, row);
+    const isLocked = lockedReason !== undefined;
+    const writable = linksWritable([link], editing, chrome?.writable === true) && !isLocked;
+    const writes = useRef(writable);
+    writes.current = writable;
     const value = useMemo(() => rowCodec(kind.rowType).decode(row), [kind.rowType, row]);
     // What its record holds: what a drafted field is tinted against — a new link's every field, against nothing.
     const drafted = editing?.draftsOf(kind.key).has(link.id) === true;
@@ -1567,6 +1579,13 @@ function OneLink({ link, words, styles, chrome }: OneLinkProps) {
     return (
         <Box css={styles.root} data-plan-inspector="link">
             <ScheduleInspectorHead styles={styles} kind={kind} title={m.linkEnds({ from: link.from, to: link.to })} when={null} home />
+            {isLocked && (
+                <Box css={styles.locked} data-inspector-locked="">
+                    <BannerView status="neutral" icon={LOCK_ICON}
+                        title={stringEqual(lockedReason, "") || stringEqual(lockedReason, "Locked") ? m.inspectorLocked() : lockedReason}
+                        description={m.inspectorLockedDetail()} />
+                </Box>
+            )}
             {refusals.length > 0 && (
                 <Box css={styles.refusals} data-inspector-refusals="">
                     <BannerView status="warning" title={m.inspectorRefusals()} description={refusalsText(refusals, kind.fields)} />
@@ -1605,7 +1624,12 @@ function SeveralLinks({ links, words, styles, chrome }: SeveralLinksProps) {
     const { m } = words;
     const button = useRecipe({ key: "button" });
     const editing = chrome?.events;
-    const writable = linksWritable(links, editing, chrome?.writable === true);
+    const linkLocked = useCallback((link: PlanInspectedLink): boolean => (
+        editing?.locked(link.kind.key, link.id, link.row) !== undefined
+    ), [editing]);
+    const editableLinks = useMemo(() => links.filter((link) => !linkLocked(link)), [links, linkLocked]);
+    const locked = links.length - editableLinks.length;
+    const writable = linksWritable(editableLinks, editing, chrome?.writable === true);
     const writes = useRef(writable);
     writes.current = writable;
     // How many are selected: the head's summary, and its bar's title while the head has scrolled out of the pane's body.
@@ -1617,20 +1641,28 @@ function SeveralLinks({ links, words, styles, chrome }: SeveralLinksProps) {
             </Box>
             <PinnedBar title={summary} />
             <Box as="ul" css={styles.list} data-inspector-list="">
-                {links.map((link) => (
-                    <Box as="li" key={link.key} css={styles.listItem} data-inspector-link={link.key}>
-                        <FontAwesomeIcon icon={["fas", link.kind.icon as IconName]} />
-                        <Box css={styles.listText}>
-                            <Box as="span" css={styles.listTitle}>{m.linkEnds({ from: link.from, to: link.to })}</Box>
-                            <Box as="span" css={styles.listWhen}>{link.kind.name}</Box>
+                {links.map((link) => {
+                    const itemLocked = linkLocked(link);
+                    return (
+                        <Box as="li" key={link.key} css={styles.listItem} data-inspector-link={link.key} data-locked={itemLocked ? "" : undefined}>
+                            <FontAwesomeIcon icon={["fas", (itemLocked ? LOCK_ICON.name : link.kind.icon) as IconName]} />
+                            <Box css={styles.listText}>
+                                <Box as="span" css={styles.listTitle}>{m.linkEnds({ from: link.from, to: link.to })}</Box>
+                                <Box as="span" css={styles.listWhen}>{link.kind.name}</Box>
+                            </Box>
                         </Box>
-                    </Box>
-                ))}
+                    );
+                })}
             </Box>
+            {locked > 0 && (
+                <Box css={styles.locked} data-inspector-locked="">
+                    <BannerView status="neutral" icon={LOCK_ICON} title={m.inspectorLockedCount({ n: locked, count: words.number(locked) })} />
+                </Box>
+            )}
             <chakra.fieldset css={styles.edits} disabled={!writable} data-inspector-edits="">
                 <Box css={styles.actions} data-inspector-actions="">
                     <chakra.button type="button" css={button({ variant: "outline", size: "xs" })} data-inspector-action="delete"
-                        onClick={() => { if (writes.current) deleteLinks(links, editing, chrome); }}>
+                        onClick={() => { if (writes.current) deleteLinks(editableLinks, editing, chrome); }}>
                         {m.inspectorAction({ action: "delete" })}
                     </chakra.button>
                 </Box>

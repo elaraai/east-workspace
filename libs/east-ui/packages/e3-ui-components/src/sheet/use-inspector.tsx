@@ -13,7 +13,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
-import { StringType, equalFor, printFor, some, variant, type EastType, type PatchPath, type ValueTypeOf, type option } from "@elaraai/east";
+import { StringType, equalFor, none, printFor, some, variant, type EastType, type PatchPath, type ValueTypeOf, type option } from "@elaraai/east";
 import { SheetDraftFieldType } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined, type ConflictPlaceOf, type EditIssue } from "@elaraai/east-ui-components";
 import { baselineOf, changeCount, kindOfIssue } from "@elaraai/east-ui-components/internal";
@@ -47,6 +47,7 @@ import type { SheetActions } from "./use-actions.js";
 import type { SheetDuplicateOptions, SheetInspect, SheetInspectPlace, SheetInspectTarget, SheetInspectWrite, SheetRowChanges, SheetSelected } from "./parts.js";
 import { mintLineKey, rowNameOf } from "./local-rows.js";
 import { conflictHeldOf } from "./places.js";
+import { externalLockForSheetId, rowLockReason } from "./lock.js";
 
 const stringEqual = equalFor(StringType);
 
@@ -188,6 +189,7 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
             number: lg !== undefined ? lg.number : it.position + 1,
             group: groupRow !== undefined ? { title: title !== undefined && title.type === "String" && title.value !== "" ? title.value : undefined, lines: groupRow.lines.length } : undefined,
             owned: (groupRow ?? it.row).owned,
+            locked: rowLockReason(groupRow ?? it.row) ?? rowLockReason(it.row),
             subRows: lg !== undefined ? lg.row.lines[lg.index]?.subRows ?? [] : it.row.subRows,
         };
     }, [rowAt]);
@@ -245,6 +247,11 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
         for (const w of writes) {
             const it = rowAt(w.r);
             if (it === undefined || (it.kind !== "real" && it.kind !== "group")) continue;
+            const rowLocked = rowLockReason(it.row) ?? (it.kind === "real" ? rowLockReason(it.group?.row) : undefined);
+            if (rowLocked !== undefined) {
+                refused ??= { why: "locked", words: rowLocked };
+                continue;
+            }
             const keys: string[] = [];
             // The one check each cell asks, as the grid's gestures do: a cell its mark locks takes nothing, one whose column
             // has no blank — a column from data's value that is no option — no clear, and a column from data no text it
@@ -367,6 +374,7 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
                     // A line: its copy just after it in its group.
                     if (!canInsertRows) continue;
                     const g0 = groupOf(lg.row);
+                    if (rowLockReason(g0) !== undefined) continue;
                     const index = g0.lines.findIndex((line) => stringEqual(line.key, lg.key));
                     const source = structOf(versionOf(lg.row.id), lg.key);
                     if (index < 0 || source === undefined) continue;
@@ -396,7 +404,7 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
                 const version = versionOf(it.row.id);
                 if (version?.draft === undefined) continue;
                 const id = mintAmong(takenKeys());
-                let copy: SheetRowValue = { ...it.row, id, owned: false, lines: [], cells: blanked(it.row.cells) };
+                let copy: SheetRowValue = { ...it.row, id, owned: false, locked: none, lines: [], cells: blanked(it.row.cells) };
                 for (const line of it.row.lines) copy = { ...copy, lines: [...copy.lines, { ...line, key: mintLineKey(copy) }] };
                 events.push(variant("insert", { afterRowId: some(it.row.id), row: copy, source: typed }));
                 first ??= { id };
@@ -423,12 +431,12 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
     }, [canEdit, editingState.available, value.editing.idField, takenKeys, mintAmong, failed, rowAt, canInsertRows, canInsertGroups, structOf, versionOf, loose, mintLineId, draftType, childField, recordGesture, layerRef, pendingInsertFocus]);
     const addLine = useCallback((bandR: number) => {
         const it = rowAt(bandR);
-        if (it === undefined || it.kind !== "group") return;
+        if (it === undefined || it.kind !== "group" || rowLockReason(it.row) !== undefined) return;
         insertWhenClosed({ kind: "row", anchor: { entry: it.row.id, tail: true, side: "before" } });
     }, [rowAt, insertWhenClosed]);
     const removeGroup = useCallback((bandR: number) => {
         const it = rowAt(bandR);
-        if (it === undefined || it.kind !== "group" || !canEdit || !editingState.available || !capabilities.removeGroups) return;
+        if (it === undefined || it.kind !== "group" || rowLockReason(it.row) !== undefined || !canEdit || !editingState.available || !capabilities.removeGroups) return;
         gestureEvents.current = [];
         const base = layerRef.current;
         const next: LocalLayer = { ...base, removed: new Set([...base.removed, it.row.id]) };
@@ -461,8 +469,14 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
      */
     const executeRemoval = (ids: readonly string[], held?: ReadonlyMap<string, EntryVersion>) => {
         if (!canEdit || !editingState.available || !capabilities.removeRows) return;
-        const drawn = new Set(rows.map((row) => row.id));
-        const gone = ids.filter((id) => drawn.has(id) || held?.has(id) === true);
+        const drawn = new Map(rows.map((row) => [row.id, row] as const));
+        const gone = ids.filter((id) => {
+            const visible = drawn.get(id);
+            const offPage = held?.get(id);
+            if (visible === undefined && offPage === undefined) return false;
+            if (rowLockReason(visible) !== undefined || rowLockReason(offPage?.wire) !== undefined) return false;
+            return externalLockForSheetId(value.editing, id) === undefined;
+        });
         if (gone.length === 0) return;
         gestureEvents.current = [];
         const base = layerRef.current;
@@ -531,7 +545,9 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
     const inspectWritableAt = useCallback((r: number, key: string): boolean => {
         const it = rowAt(r);
         const meta = columnAt(r, key);
-        return meta !== undefined && it !== undefined && (it.kind === "real" || it.kind === "group") && cellWritable(meta, it.row.cells);
+        if (it === undefined || (it.kind !== "real" && it.kind !== "group")) return false;
+        if (rowLockReason(it.row) !== undefined || (it.kind === "real" && rowLockReason(it.group?.row) !== undefined)) return false;
+        return meta !== undefined && cellWritable(meta, it.row.cells);
     }, [rowAt, columnAt]);
     // What a row's drafts changed, as the grid tints its cells by it: a line's and a band's are their group's.
     const changesAt = useCallback((r: number): SheetRowChanges | undefined => {

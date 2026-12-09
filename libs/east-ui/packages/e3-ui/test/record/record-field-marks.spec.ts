@@ -148,7 +148,7 @@ describe("a struct's fields marked each by its own answer", () => {
     test("an edit of one column is written through the struct, the mark standing by: the hours a job took typed in, and cleared", () => {
         const encodeRow = encodeBeast2For(Sheet.Types.Row);
         const decode = (id: string, cells: ValueTypeOf<typeof Cells>, base: JobDraftValue): JobDraftValue => decodeBeast2For(JobDraft)(
-            JOBS.editing.decode(encodeRow({ id, owned: false, cells, lines: [], band: none, subRows: [] }), some(encodeBeast2For(JobDraft)(base)), none, MONDAY));
+            JOBS.editing.decode(encodeRow({ id, owned: false, locked: none, cells, lines: [], band: none, subRows: [] }), some(encodeBeast2For(JobDraft)(base)), none, MONDAY));
         const typed = decode("J-101", new Map<string, CellValue>([...cellsAt(entryOf(BROCHURE), MONDAY), ["hours:actual", variant("Float", 7.0)]]), lifted(BROCHURE));
         assert.ok(equalFor(JobDraft)(typed, { ...lifted(BROCHURE), hours: variant("value", { planned: 6.0, actual: some(7.0) }) }), printFor(JobDraft)(typed));
         const cleared = decode("J-102", new Map<string, CellValue>([...cellsAt(entryOf(CATALOGUE), MONDAY), ["hours:actual", NULL]]), lifted(CATALOGUE));

@@ -81,10 +81,10 @@ import {
 import { scheduleNewValues, type ScheduleNewValues } from "../schedule/values.js";
 import { checkEntries, optionOf, typeText } from "../schedule/window.js";
 import {
-    accessorRole, called, checkMadeKeys, fieldTypeOf, keyBuilderOf, kindBinding, kindSourceRows, kindWholeRows, linkEndFields, linkEndsWriter, readOf, recordSide,
+    accessorRole, called, checkMadeKeys, fieldTypeOf, keyBuilderOf, kindBinding, kindLockEval, kindSourceRows, kindWholeRows, linkEndFields, linkEndsWriter, readOf, recordSide,
     roleField, rowWith, rowsReadOf,
     storedRows, valuesTypeOf,
-    type KindAccessor as Accessor, type KindBinding, type KindKeyBuilder, type KindRowInspector as RowInspector, type KindRowKeys, type RecordSide,
+    type KindAccessor as Accessor, type KindBinding, type KindKeyBuilder, type KindLockedAccessor, type KindRowInspector as RowInspector, type KindRowKeys, type RecordSide,
 } from "../utils/record-kind.js";
 import { checkedSchematicTemplates, isSchematicTemplates, type SchematicTemplates } from "./templates.js";
 import { templateValues } from "../schedule/templates.js";
@@ -326,6 +326,8 @@ export interface SchematicDetailsConfig<R extends StructType, SF extends string 
     sublabel?: Accessor<R, StringType, K>;
     /** Hints for the inspector's form over the details row (`Fields`). */
     fields?: FieldHints<R["fields"]>;
+    /** The app's lock on a details row, over the row and its key: `some(reason)` or `true` locks it fail-closed. */
+    locked?: KindLockedAccessor<R, K>;
     /** The details' own Details in the inspector, in place of their form. */
     inspector?: RowInspector<R>;
     /** A paged read of the details record's own entries, when they are editable and their kind is read through its source. */
@@ -380,11 +382,13 @@ export function schematicDetails<R extends StructType, SF extends ScheduleStatus
     const meter = accessorRole(bound.keyType, rowType, where, "meter", SchematicMeterType, "a Schematic.Types.Meter, { value, max }", config.meter);
     const metric = accessorRole(bound.keyType, rowType, where, "metric", OptionType(StringType), "an Option of a String", config.metric);
     const sublabel = accessorRole(bound.keyType, rowType, where, "sublabel", StringType, "a String", config.sublabel);
+    const lockEval = kindLockEval(bound, where, config.locked);
     const rolesOf = East.function([rowType, bound.keyType], SchematicDetailsRolesType, ($, row, key) => East.value({
         status: statusShown($, status, row),
         meter: called($, meter, row, key, (m) => some(m), none),
         metric: called($, metric, row, key, (m) => m, none),
         sublabel: called($, sublabel, row, key, (s) => some(s), none),
+        locked: called($, lockEval, row, key, (l) => l, none),
     } as never, SchematicDetailsRolesType)) as unknown as ExprType<FunctionType<[EastType, EastType], EastType>>;
     return {
         [SCHEMATIC_DEF]: "details",
@@ -653,6 +657,7 @@ export function schematicItems<R extends StructType, X extends SchematicPlaceFie
     const keyBuilt = keyBuilderOf(bound.keyType, rowType, where, "an item", config.rowKey, config.keyField);
 
     // One item's roles, from its row and its key.
+    const lockEval = kindLockEval(bound, where, config.locked);
     const rolesOf = East.function([rowType, bound.keyType], SchematicItemType, ($, row, key) => {
         const PointOption = OptionType(SchematicPointType);
         let position: unknown;
@@ -687,6 +692,7 @@ export function schematicItems<R extends StructType, X extends SchematicPlaceFie
             color: called($, colorOf, row, key, (c) => c, none),
             weight: called($, weightOf, row, key, (w) => w, none),
             fillOpacity: called($, fillOf, row, key, (f) => f, none),
+            locked: called($, lockEval, row, key, (l) => l, none),
         } as never, SchematicItemType);
     }) as unknown as ExprType<FunctionType<[EastType, EastType], EastType>>;
 
@@ -860,6 +866,7 @@ export function schematicZones<R extends StructType, K extends EastType = String
     const weightOf = accessorRole(bound.keyType, rowType, where, "weight", OptionType(FloatType), "an Option of a Float", config.weight);
     const details = detailsOf(config.details, [], where, bound.keyType);
 
+    const lockEval = kindLockEval(bound, where, config.locked);
     const rolesOf = East.function([rowType, bound.keyType], SchematicZoneType, ($, row, key) => East.value({
         x: fieldOf(row, xField), y: fieldOf(row, yField), width: fieldOf(row, widthField), height: fieldOf(row, heightField),
         label: labelField !== undefined ? fieldOf(row, labelField) : called($, labelOf, row, key, (l) => l, ""),
@@ -870,6 +877,7 @@ export function schematicZones<R extends StructType, K extends EastType = String
         color: called($, colorOf, row, key, (c) => c, none),
         fillOpacity: called($, fillOf, row, key, (f) => f, none),
         weight: called($, weightOf, row, key, (w) => w, none),
+        locked: called($, lockEval, row, key, (l) => l, none),
     } as never, SchematicZoneType)) as unknown as ExprType<FunctionType<[EastType, EastType], EastType>>;
 
     return {
@@ -1061,6 +1069,7 @@ export function schematicLinks<R extends StructType, FF extends SchematicEndFiel
     const fromRef = keyFieldRef(from, rowType);
     const toRef = keyFieldRef(to, rowType);
 
+    const lockEval = kindLockEval(bound, where, config.locked);
     const rolesOf = East.function([rowType, bound.keyType], SchematicLinkType, ($, row, key) => {
         const fromOf = $.const(fromRef);
         const toOf = $.const(toRef);
@@ -1068,6 +1077,7 @@ export function schematicLinks<R extends StructType, FF extends SchematicEndFiel
             from: fromOf(row as never).unwrap(),
             to: toOf(row as never).unwrap(),
             ...edgeShown($, edge, row, key),
+            locked: called($, lockEval, row, key, (l) => l, none),
         } as never, SchematicLinkType);
     }) as unknown as ExprType<FunctionType<[EastType, EastType], EastType>>;
 
@@ -1262,10 +1272,12 @@ export function schematicNets<R extends StructType, SRC extends SchematicMembers
             ? (held as unknown as ExprType<SetType<EastType>>).toArray((_$, key) => ref(key))
             : (held as unknown as ExprType<ArrayType<EastType>>).map((_$, key) => ref(key));
     };
+    const lockEval = kindLockEval(bound, where, config.locked);
     const rolesOf = East.function([rowType, bound.keyType], SchematicNetType, ($, row, key) => East.value({
         sources: membersOf(sources, row),
         destinations: membersOf(destinations, row),
         ...edgeShown($, edge, row, key),
+        locked: called($, lockEval, row, key, (l) => l, none),
     } as never, SchematicNetType)) as unknown as ExprType<FunctionType<[EastType, EastType], EastType>>;
 
     // A side's field value from its members; `none` when one is of another slot, or — keyed by another type than String —

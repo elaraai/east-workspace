@@ -32,6 +32,7 @@ import type { SheetBody } from "./use-body.js";
 import type { SheetMachine } from "./use-machine.js";
 import type { CellWrite, SheetWrites } from "./use-writes.js";
 import type { SheetCopilot } from "./use-copilot.js";
+import { rowLockReason } from "./lock.js";
 
 /**
  * Whether ⌘F and ⌘/ in the grid have somewhere to go in its toolbar as it is laid out now — where the `focus.search`
@@ -109,12 +110,16 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
         setScrollTargetState((was) => ({ ...target, nonce: (was?.nonce ?? 0) + (fresh ? 1 : 0) }));
     }, []);
     /**
-     * Why a cell takes no edit: it stands for columns folded away (east-workspace#1844); a mark's lock, in its words;
-     * else its column is read only.
+     * Why a cell takes no edit: it stands for columns folded away (east-workspace#1844); its row's lock, or its group's,
+     * in the lock's words; a mark's lock, in its words; else its column is read only.
      */
     const lockedAt = useCallback((r: number, meta: SheetColumnMeta): SheetCellRefusalWord => {
         if (meta.fold !== undefined) return { why: "folded", header: meta.header };
         const it = rowAt(r);
+        const rowLocked = it !== undefined && (it.kind === "real" || it.kind === "group")
+            ? rowLockReason(it.row) ?? (it.kind === "real" ? rowLockReason(it.group?.row) : undefined)
+            : it?.kind === "blank" ? rowLockReason(it.group?.row) : undefined;
+        if (rowLocked !== undefined) return { why: "locked", words: rowLocked };
         const mark = markOf(meta, it?.kind === "real" || it?.kind === "group" ? it.row.cells : undefined);
         return mark?.lock === true ? { why: "locked", words: mark.words } : { why: "readOnly", header: meta.header };
     }, [rowAt]);

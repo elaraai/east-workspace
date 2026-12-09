@@ -34,6 +34,7 @@ function recordSig(name: string, mutations: { name: string; argTypes: EastType[]
     return {
         name,
         mutations: mutations.map(m => ({ name: m.name, argTypes: m.argTypes.map(t => toEastTypeValue(t)) })),
+        sources: [],
     } as unknown as RecordSignature;
 }
 

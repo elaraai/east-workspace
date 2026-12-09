@@ -14,15 +14,17 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  East, IntegerType, PatchType, SortedMap, StringType, compareFor, decodeBeast2For, encodeBeast2For, encodeEastIR, variant,
+  East, IntegerType, PatchType, SortedMap, StringType, compareFor, decodeBeast2, decodeBeast2For, encodeBeast2For, encodeBeast2PagedFor, encodeEastIR, printFor, variant,
   type PatchTypeOf, type ValueTypeOf,
 } from '@elaraai/east';
 
 import type { TestContext } from '../context.js';
 import type { TestSetup } from '../setup.js';
+import { ApiError, datasetGetStatus, recordLoadUpload } from '@elaraai/e3-api-client';
 import { removeWorkspaceAfter, runE3Command, writeCliCredentials } from '../cli.js';
 import {
   createPackageZip, createFunctionPackageZip, createDraftsPackageZip, createKeyedRecordPackageZip, createMigrationPackageZip,
+  createCompositeLoadPackageZip, CompositeDeliveryArrayType,
   DraftJobsType, PlansType,
 } from '../fixtures.js';
 
@@ -479,6 +481,180 @@ export function cliTests(
         assert.match(result.stderr, /p-11/, 'the key that disagreed crosses the API to the caller');
         assert.match(result.stderr, /re-read it and resubmit/);
         assert.doesNotMatch(result.stderr, /try again/, 'the same write would disagree again');
+      });
+    });
+
+    describe('load & dataset get -o commands', { concurrency: false }, () => {
+      it('loads manual deliveries over remote API (--from-file, .json, --no-wait), refuses fed/own & matches host reader LoadAccess, and streams dataset get -o', async (t) => {
+        const ctx = await withCli(t);
+        const { remoteUrl, workDir } = ctx;
+        const env = getCredentialsEnv();
+        const zipPath = await createCompositeLoadPackageZip(ctx.tempDir, 'load-cli-pkg', '1.0.0');
+        const wsName = `load-cli-ws-${Date.now()}`;
+        removeAfter(t, remoteUrl, wsName);
+
+        for (const cmd of [
+          ['package', 'import', remoteUrl, zipPath],
+          ['workspace', 'create', remoteUrl, wsName],
+          ['workspace', 'deploy', remoteUrl, wsName, 'load-cli-pkg@1.0.0'],
+        ]) {
+          const res = await runE3Command(cmd, workDir, { env });
+          assert.strictEqual(res.exitCode, 0, `${cmd.join(' ')} failed: ${res.stderr}`);
+        }
+
+        // 1. --from-file (.beast2 streaming upload + manual FIFO load)
+        const b2Path = join(workDir, 'erp.beast2');
+        writeFileSync(b2Path, encodeBeast2PagedFor(CompositeDeliveryArrayType)([
+          { id: 'r1', qty: 15n, group: 'west' },
+          { id: 'r2', qty: 25n, group: 'east' },
+        ]));
+        const loaded1 = await runE3Command(['load', remoteUrl, 'orders.erp', '-w', wsName, '--from-file', b2Path, '--json'], workDir, { env });
+        assert.strictEqual(loaded1.exitCode, 0, `load --from-file failed: ${loaded1.stderr}`);
+        const parsed1 = JSON.parse(loaded1.stdout) as { id: string; state: string; commitHash: string };
+        assert.strictEqual(parsed1.state, 'committed');
+
+        // 2. .json, .csv, .east, stdin (-), positional .beast2, @.inputs.erp_feed, --hash, and --no-wait
+        const jsonPath = join(workDir, 'erp2.json');
+        writeFileSync(jsonPath, JSON.stringify([{ id: 'r1', qty: '99', group: 'west' }]));
+        const loaded2 = await runE3Command(['load', remoteUrl, 'orders.erp', '-w', wsName, jsonPath, '--json'], workDir, { env });
+        assert.strictEqual(loaded2.exitCode, 0, `load .json failed: ${loaded2.stderr}`);
+        assert.strictEqual((JSON.parse(loaded2.stdout) as { state: string }).state, 'committed');
+
+        const csvPath = join(workDir, 'erp3.csv');
+        writeFileSync(csvPath, 'id,qty,group\nr1,55,csv-grp\n');
+        const loadedCsv = await runE3Command(['load', remoteUrl, 'orders.erp', '-w', wsName, csvPath, '--json'], workDir, { env });
+        assert.strictEqual(loadedCsv.exitCode, 0, `load .csv failed: ${loadedCsv.stderr}`);
+        assert.strictEqual((JSON.parse(loadedCsv.stdout) as { state: string }).state, 'committed');
+
+        const eastPath = join(workDir, 'erp4.east');
+        writeFileSync(eastPath, printFor(CompositeDeliveryArrayType)([{ id: 'r1', qty: 77n, group: 'east-grp' }]));
+        const loadedEast = await runE3Command(['load', remoteUrl, 'orders.erp', '-w', wsName, eastPath, '--json'], workDir, { env });
+        assert.strictEqual(loadedEast.exitCode, 0, `load .east failed: ${loadedEast.stderr}`);
+        assert.strictEqual((JSON.parse(loadedEast.stdout) as { state: string }).state, 'committed');
+
+        const loadedStdin = await runE3Command(['load', remoteUrl, 'orders.erp', '-w', wsName, '-', '--json'], workDir, {
+          env,
+          input: JSON.stringify([{ id: 'r1', qty: '88', group: 'stdin-grp' }]),
+        });
+        assert.strictEqual(loadedStdin.exitCode, 0, `load stdin failed: ${loadedStdin.stderr}`);
+        assert.strictEqual((JSON.parse(loadedStdin.stdout) as { state: string }).state, 'committed');
+
+        // Positional .beast2 (without --from-file)
+        const loadedPosB2 = await runE3Command(['load', remoteUrl, 'orders.erp', '-w', wsName, b2Path, '--json'], workDir, { env });
+        assert.strictEqual(loadedPosB2.exitCode, 0, `load positional .beast2 failed: ${loadedPosB2.stderr}`);
+        assert.strictEqual((JSON.parse(loadedPosB2.stdout) as { state: string }).state, 'committed');
+
+        // @.inputs.erp_feed (canonical path syntax!)
+        const feedEastPath = join(workDir, 'erp-feed.east');
+        writeFileSync(feedEastPath, printFor(CompositeDeliveryArrayType)([{ id: 'r1', qty: 99n, group: 'west' }]));
+        const feedSet = await runE3Command(['dataset', 'set', remoteUrl, `${wsName}.erp_feed`, feedEastPath], workDir, { env });
+        assert.strictEqual(feedSet.exitCode, 0, `dataset set erp_feed failed: ${feedSet.stderr}`);
+        const loadedAt = await runE3Command(['load', remoteUrl, 'orders.erp', '-w', wsName, '@.inputs.erp_feed', '--json'], workDir, { env });
+        assert.strictEqual(loadedAt.exitCode, 0, `load @.inputs.erp_feed failed: ${loadedAt.stderr}`);
+        assert.strictEqual((JSON.parse(loadedAt.stdout) as { state: string }).state, 'committed');
+
+        // --no-wait returns immediately on remote repos
+        const noWait = await runE3Command(['load', remoteUrl, 'orders.erp', '-w', wsName, jsonPath, '--no-wait', '--json'], workDir, { env });
+        assert.strictEqual(noWait.exitCode, 0, `load --no-wait failed: ${noWait.stderr}`);
+        const parsedNoWait = JSON.parse(noWait.stdout) as { id: string; state: string };
+        assert.ok(['queued', 'running', 'noop', 'committed'].includes(parsedNoWait.state), `unexpected --no-wait state: ${parsedNoWait.state}`);
+
+        // --hash loads directly from a stored object hash (using erp_feed's stored hash)
+        const feedStatus = await datasetGetStatus(
+          ctx.config.baseUrl, ctx.repoName, wsName, [variant('field', 'inputs'), variant('field', 'erp_feed')], await ctx.opts(),
+        );
+        assert.strictEqual(feedStatus.hash.type, 'some');
+        const loadedHash = await runE3Command(['load', remoteUrl, 'orders.erp', '-w', wsName, '--hash', feedStatus.hash.value, '--json'], workDir, { env });
+        assert.strictEqual(loadedHash.exitCode, 0, `load --hash failed: ${loadedHash.stderr}`);
+        assert.ok(['noop', 'committed'].includes((JSON.parse(loadedHash.stdout) as { state: string }).state));
+
+        // Failing load exits non-zero in both text mode and --json mode
+        const failJson = join(workDir, 'fail.json');
+        writeFileSync(failJson, JSON.stringify([{ id: 'bad', qty: '-1', group: 'x' }]));
+        const failedText = await runE3Command(['load', remoteUrl, 'orders.fail_src', '-w', wsName, failJson], workDir, { env });
+        assert.notStrictEqual(failedText.exitCode, 0);
+        assert.match(failedText.stderr, /simulated load transform failure/);
+        const failedJson = await runE3Command(['load', remoteUrl, 'orders.fail_src', '-w', wsName, failJson, '--json'], workDir, { env });
+        assert.notStrictEqual(failedJson.exitCode, 0);
+        assert.strictEqual((JSON.parse(failedJson.stdout) as { state: string }).state, 'failed');
+
+        // Remote budget flags (-j / --memory) are refused
+        const remoteBudgetRefused = await runE3Command(['load', remoteUrl, 'orders.erp', '-w', wsName, jsonPath, '-j', '2'], workDir, { env });
+        assert.notStrictEqual(remoteBudgetRefused.exitCode, 0);
+
+        // 3. Refuses fed & solution sources, and matches host LoadAccess for reader
+        const fedRefused = await runE3Command(['load', remoteUrl, 'orders.fed_src', '-w', wsName, jsonPath], workDir, { env });
+        assert.notStrictEqual(fedRefused.exitCode, 0);
+        assert.match(fedRefused.stderr, /fed by the dataflow/i);
+
+        const ownRefused = await runE3Command(['load', remoteUrl, 'orders.own', '-w', wsName, jsonPath], workDir, { env });
+        assert.notStrictEqual(ownRefused.exitCode, 0);
+        assert.match(ownRefused.stderr, /solution mutation source/i);
+
+        const reader = await ctx.readerOpts();
+        let readerWrites: boolean;
+        try {
+          await recordLoadUpload(
+            ctx.config.baseUrl, ctx.repoName, wsName, 'orders', 'erp',
+            encodeBeast2PagedFor(CompositeDeliveryArrayType)([{ id: 'r1', qty: 99n, group: 'west' }]),
+            reader,
+          );
+          readerWrites = true;
+        } catch (err) {
+          if (!(err instanceof ApiError && err.code === 'permission_denied')) throw err;
+          readerWrites = false;
+        }
+        const readerEnv = {
+          ...env,
+          ...writeCliCredentials(join(workDir, 'reader-load-creds.json'), ctx.config.baseUrl, await ctx.config.getReaderToken(ctx.repoName)),
+        };
+        const readerLoad = await runE3Command(['load', remoteUrl, 'orders.erp', '-w', wsName, jsonPath, '--json'], workDir, { env: readerEnv });
+        if (readerWrites) {
+          assert.strictEqual(readerLoad.exitCode, 0, `reader load failed: ${readerLoad.stderr}`);
+          assert.ok(['noop', 'committed'].includes((JSON.parse(readerLoad.stdout) as { state: string }).state));
+        } else {
+          assert.notStrictEqual(readerLoad.exitCode, 0);
+          assert.match(readerLoad.stderr, /Permission denied/i);
+        }
+
+        // 4. Remote e3 dataset get -o streams O(1) RAM .beast2 + json to disk (and overwrites existing file)
+        const outB2 = join(workDir, 'remote-orders.beast2');
+        writeFileSync(outB2, 'stale-placeholder');
+        const getB2 = await runE3Command(['dataset', 'get', remoteUrl, `${wsName}.orders`, '-o', outB2], workDir, { env });
+        assert.strictEqual(getB2.exitCode, 0, `dataset get -o failed: ${getB2.stderr}`);
+        assert.strictEqual(getB2.stdout, '');
+        const decoded = decodeBeast2(readFileSync(outB2));
+        const map = decoded.value as Map<{ type: string; value: string }, { qty: bigint; group: string }>;
+        const byKey = new Map([...map.entries()].map(([k, v]) => [`${k.type}:${k.value}`, v]));
+        assert.strictEqual(byKey.get('erp:r1')?.qty, 99n);
+        assert.strictEqual(byKey.get('own:init-1')?.qty, 1n);
+
+        const outJson = join(workDir, 'remote-orders.json');
+        const getJson = await runE3Command(['dataset', 'get', remoteUrl, `${wsName}.orders`, '-f', 'json', '-o', outJson], workDir, { env });
+        assert.strictEqual(getJson.exitCode, 0, `dataset get -f json -o failed: ${getJson.stderr}`);
+        assert.match(readFileSync(outJson, 'utf-8'), /99/);
+
+        // 5. Local repo synchronous `e3 load` (including @.inputs.erp_feed and --no-wait refusal)
+        const localRepo = join(workDir, 'local-load-repo');
+        const localFeedPath = join(workDir, 'local-feed.east');
+        writeFileSync(localFeedPath, printFor(CompositeDeliveryArrayType)([{ id: 'loc1', qty: 123n, group: 'local' }]));
+        for (const cmd of [
+          ['repo', 'create', localRepo],
+          ['package', 'import', localRepo, zipPath],
+          ['workspace', 'create', localRepo, 'main'],
+          ['workspace', 'deploy', localRepo, 'main', 'load-cli-pkg@1.0.0'],
+          ['dataset', 'set', localRepo, 'main.erp_feed', localFeedPath],
+        ]) {
+          const r = await runE3Command(cmd, workDir, { env });
+          assert.strictEqual(r.exitCode, 0, `local ${cmd.join(' ')} failed: ${r.stderr}`);
+        }
+        const localNoWait = await runE3Command(['load', localRepo, 'orders.erp', '-w', 'main', jsonPath, '--no-wait'], workDir, { env });
+        assert.notStrictEqual(localNoWait.exitCode, 0);
+        assert.match(localNoWait.stderr, /--no-wait is only supported for remote repositories/);
+
+        const localLoad = await runE3Command(['load', localRepo, 'orders.erp', '-w', 'main', '@.inputs.erp_feed', '--json'], workDir, { env });
+        assert.strictEqual(localLoad.exitCode, 0, `local load @.inputs.erp_feed failed: ${localLoad.stderr}`);
+        assert.strictEqual((JSON.parse(localLoad.stdout) as { state: string }).state, 'committed');
       });
     });
   });

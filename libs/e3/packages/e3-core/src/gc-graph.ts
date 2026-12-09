@@ -13,8 +13,8 @@
  * classified from its head. Both reach storage only through its interfaces.
  */
 
-import { decodeBeast2, readBeast2Type, toEastTypeValue, type EastType, type EastTypeValue, type ValueTypeOf } from '@elaraai/east';
-import { COLLECTION_MANIFEST_KIND, CollectionManifestType, EnvironmentSpecType, FunctionObjectType, MigrationObjectType, MutationObjectType, PackageObjectType, RECORD_STATE_KIND, RecordCommitType, RecordIndexObjectType, RecordObjectType, RecordStateType, TASK_OBJECT_KIND, TaskObjectType, UNIT_PLAN_KIND, UnitPlanType, environmentSpecObjectHashes, type DataRef, type EnvironmentSpec, type FunctionObject, type MigrationObject, type MutationObject, type PackageObject, type RecordCommit, type RecordIndexObject, type RecordObject } from '@elaraai/e3-types';
+import { decodeBeast2, isTypeValueStructurallyEqual, readBeast2Type, toEastTypeValue, type EastType, type EastTypeValue, type ValueTypeOf } from '@elaraai/east';
+import { COLLECTION_MANIFEST_KIND, COMPOSITE_RECORD_STATE_KIND, CollectionManifestType, CompositeRecordStateType, EnvironmentSpecType, FunctionObjectType, MigrationObjectType, MutationObjectType, PackageObjectType, RECORD_STATE_KIND, RecordCommitType, RecordIndexObjectType, RecordObjectType, RecordStateType, TASK_OBJECT_KIND, TaskObjectType, UNIT_PLAN_KIND, UnitPlanType, environmentSpecObjectHashes, type DataRef, type EnvironmentSpec, type FunctionObject, type MigrationObject, type MutationObject, type PackageObject, type RecordCommit, type RecordIndexObject, type RecordObject } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, TOUCH_BATCH, eachAtMost } from './concurrency.js';
 import { GcReadError, ObjectNotFoundError } from './errors.js';
 import type { StorageBackend } from './storage/interfaces.js';
@@ -322,30 +322,53 @@ function messageOf(err: unknown): string {
 // For Struct: type.type === "Struct", type.value is Array<{ name: string, type: EastTypeValue }>
 // For Variant: type.type === "Variant", type.value is Array<{ name: string, type: EastTypeValue }>
 
-/** A type's struct field names or variant case names, in wire order. */
-function namesOf(type: EastType): readonly string[] {
-  return (toEastTypeValue(type).value as { name: string }[]).map((f) => f.name);
+type StructFieldSpec = { readonly name: string; readonly type: EastTypeValue };
+
+/** A struct type's field names and East types, in wire order. */
+function structFieldsOf(type: EastType): readonly StructFieldSpec[] {
+  return toEastTypeValue(type).value as readonly StructFieldSpec[];
+}
+
+/** A variant type's case names, in wire order. */
+function variantNamesOf(type: EastType): readonly string[] {
+  return (toEastTypeValue(type).value as { name: string }[]).map((c) => c.name);
 }
 
 /**
- * Whether a decoded type is a struct whose fields are exactly `fields`, in
- * order: how an object without a kind tag is recognised, by its current shape
- * alone.
+ * Whether a decoded type is a struct whose fields match `expected` in exact
+ * wire order AND structural East field type: prevents benign or crafted user
+ * structs that merely share field names from crashing GC traversal.
  */
-function isStructOf(type: EastTypeValue, fields: readonly string[]): boolean {
+function isStructOf(type: EastTypeValue, expected: readonly StructFieldSpec[]): boolean {
   if (type.type !== 'Struct') return false;
-  const names = type.value.map((f) => f.name);
-  return names.length === fields.length && names.every((name, i) => name === fields[i]);
+  if (type.value.length !== expected.length) return false;
+  for (let i = 0; i < expected.length; i++) {
+    const actual = type.value[i]!;
+    const spec = expected[i]!;
+    if (actual.name !== spec.name || !isTypeValueStructurallyEqual(actual.type, spec.type)) return false;
+  }
+  return true;
 }
 
-const PACKAGE_OBJECT_FIELDS = namesOf(PackageObjectType);
-const FUNCTION_OBJECT_FIELDS = namesOf(FunctionObjectType);
-const RECORD_OBJECT_FIELDS = namesOf(RecordObjectType);
-const RECORD_INDEX_OBJECT_FIELDS = namesOf(RecordIndexObjectType);
-const MUTATION_OBJECT_FIELDS = namesOf(MutationObjectType);
-const MIGRATION_OBJECT_FIELDS = namesOf(MigrationObjectType);
-const RECORD_COMMIT_FIELDS = namesOf(RecordCommitType);
-const ENVIRONMENT_SPEC_CASES = namesOf(EnvironmentSpecType);
+/** Whether `type` is a struct whose leading fields match `prefix` in exact name AND structural type. */
+function hasStructPrefix(type: EastTypeValue, prefix: readonly StructFieldSpec[]): boolean {
+  if (type.type !== 'Struct' || type.value.length < prefix.length) return false;
+  for (let i = 0; i < prefix.length; i++) {
+    const actual = type.value[i]!;
+    const spec = prefix[i]!;
+    if (actual.name !== spec.name || !isTypeValueStructurallyEqual(actual.type, spec.type)) return false;
+  }
+  return true;
+}
+
+const PACKAGE_OBJECT_FIELDS = structFieldsOf(PackageObjectType);
+const FUNCTION_OBJECT_FIELDS = structFieldsOf(FunctionObjectType);
+const RECORD_OBJECT_FIELDS = structFieldsOf(RecordObjectType);
+const RECORD_INDEX_OBJECT_FIELDS = structFieldsOf(RecordIndexObjectType);
+const MUTATION_OBJECT_FIELDS = structFieldsOf(MutationObjectType);
+const MIGRATION_OBJECT_FIELDS = structFieldsOf(MigrationObjectType);
+const RECORD_COMMIT_FIELDS = structFieldsOf(RecordCommitType);
+const ENVIRONMENT_SPEC_CASES = variantNamesOf(EnvironmentSpecType);
 
 /** Whether a decoded type is an EnvironmentSpec: a variant of exactly its
  *  cases, in order. */
@@ -357,9 +380,9 @@ function isEnvironmentSpecShape(type: EastTypeValue): boolean {
 
 /** A kind of object that names other objects and carries a `kind` tag. */
 interface TaggedKind {
-  /** The kind's field names, in wire order. A later version appends fields,
-   *  so its names begin with these. */
-  readonly fields: readonly string[];
+  /** The kind's field descriptors (name + structural type), in wire order.
+   *  A later version appends fields, so its prefix matches these. */
+  readonly fields: readonly StructFieldSpec[];
   /** The objects a value of the kind names, and how each is treated. */
   readonly children: (value: unknown) => { hash: string; kind: GcChildKind }[];
 }
@@ -367,15 +390,15 @@ interface TaggedKind {
 /**
  * A tagged kind, from its type and what a value of it names.
  *
- * @param type - The kind's type, whose field names a value's begin with
+ * @param type - The kind's type, whose field names and types a value's begin with
  * @param children - What a value of the kind names
  * @returns The kind
  */
 function taggedKind<T extends EastType>(type: T, children: (value: ValueTypeOf<T>) => { hash: string; kind: GcChildKind }[]): TaggedKind {
-  // The mark gives a kind only a value decoded under a type whose fields begin
-  // with the kind's and whose `kind` is its tag: a value of the kind, for every
-  // field this build knows.
-  return { fields: namesOf(type), children: (value) => children(value as ValueTypeOf<T>) };
+  // The mark gives a kind only a value decoded under a type whose leading
+  // fields match both the kind's names and structural East types, and whose
+  // `kind` is its tag.
+  return { fields: structFieldsOf(type), children: (value) => children(value as ValueTypeOf<T>) };
 }
 
 /**
@@ -409,6 +432,24 @@ const TAGGED_KINDS: ReadonlyMap<string, TaggedKind> = new Map<string, TaggedKind
         { hash: entry.index, kind: 'node' },
       ]),
     ])],
+  [COMPOSITE_RECORD_STATE_KIND, taggedKind(CompositeRecordStateType, (state) => {
+      const children: { hash: string; kind: GcChildKind }[] = [
+        { hash: state.primary, kind: 'value' },
+      ];
+      for (const sourceHash of state.sources.values()) {
+        children.push({ hash: sourceHash, kind: 'value' });
+      }
+      for (const entry of state.indexes.values()) {
+        children.push({ hash: entry.index, kind: 'node' });
+        for (const sourceIndexHash of entry.sources.values()) {
+          children.push({ hash: sourceIndexHash, kind: 'value' });
+        }
+        if (entry.merged.type === 'some') {
+          children.push({ hash: entry.merged.value, kind: 'value' });
+        }
+      }
+      return children;
+    })],
   [TASK_OBJECT_KIND, taggedKind(TaskObjectType, (task) => {
       // The program or the command IR, and what the output folds with: every
       // one an IR blob or a value, which name nothing.
@@ -450,20 +491,19 @@ const TAGGED_KINDS: ReadonlyMap<string, TaggedKind> = new Map<string, TaggedKind
 ]);
 
 /**
- * The tag of the kind an object of this type may be: the kind whose fields
- * its fields begin with. Only the `kind` the object carries, read once it is
- * decoded, makes it one.
- *
- * @param type - The object's root type
- * @returns The tag, or `null` when the type is no tagged kind's
+ * Whether a decoded struct type begins with the field list of any registered
+ * tagged kind. Used on the header probe to decide whether the object must be
+ * read whole; once decoded, {@link extractChildren} dispatches strictly by
+ * `(value as { kind?: unknown }).kind` and verifies that kind's field prefix
+ * so tagged kinds whose field names share a prefix (such as `$record` and
+ * `$composite_record`) can never collide.
  */
-function taggedKindOf(type: EastTypeValue): string | null {
-  if (type.type !== 'Struct') return null;
-  const names = type.value.map(f => f.name);
-  for (const [tag, kind] of TAGGED_KINDS) {
-    if (kind.fields.length <= names.length && kind.fields.every((name, i) => name === names[i])) return tag;
+function hasTaggedKindShape(type: EastTypeValue): boolean {
+  if (type.type !== 'Struct') return false;
+  for (const kind of TAGGED_KINDS.values()) {
+    if (hasStructPrefix(type, kind.fields)) return true;
   }
-  return null;
+  return false;
 }
 
 /**
@@ -489,7 +529,7 @@ function isTreeObjectShape(type: EastTypeValue): boolean {
  * it whole: every shape {@link extractChildren} traverses.
  */
 function isStructuralShape(t: EastTypeValue): boolean {
-  return taggedKindOf(t) !== null || isStructOf(t, PACKAGE_OBJECT_FIELDS) || isStructOf(t, FUNCTION_OBJECT_FIELDS)
+  return hasTaggedKindShape(t) || isStructOf(t, PACKAGE_OBJECT_FIELDS) || isStructOf(t, FUNCTION_OBJECT_FIELDS)
     || isStructOf(t, RECORD_OBJECT_FIELDS) || isStructOf(t, MUTATION_OBJECT_FIELDS) || isEnvironmentSpecShape(t)
     || isStructOf(t, RECORD_COMMIT_FIELDS) || isTreeObjectShape(t) || isStructOf(t, RECORD_INDEX_OBJECT_FIELDS)
     || isStructOf(t, MIGRATION_OBJECT_FIELDS);
@@ -506,11 +546,17 @@ function extractChildren(
 ): { hash: string; kind: GcChildKind }[] {
   const children: { hash: string; kind: GcChildKind }[] = [];
 
-  // A kind-tagged object dispatches on its tag. A struct of a tagged kind's
-  // shape carrying another tag is a user value, and a leaf.
-  const tag = taggedKindOf(t);
-  if (tag !== null) {
-    return (value as { kind?: unknown }).kind === tag ? TAGGED_KINDS.get(tag)!.children(value) : children;
+  // A kind-tagged object dispatches directly on its `kind` tag and validates
+  // that its struct fields begin with that kind's declared fields. A struct of
+  // a tagged kind's shape carrying another tag is a user value, and a leaf.
+  if (t.type === 'Struct') {
+    const tag = (value as { kind?: unknown }).kind;
+    if (typeof tag === 'string') {
+      const kind = TAGGED_KINDS.get(tag);
+      if (kind !== undefined && hasStructPrefix(t, kind.fields)) {
+        return kind.children(value);
+      }
+    }
   }
 
   if (isStructOf(t, PACKAGE_OBJECT_FIELDS)) {
@@ -553,6 +599,17 @@ function extractChildren(
     }
     for (const step of rec.migrations) {
       children.push({ hash: step.migration, kind: 'node' });
+    }
+    for (const source of rec.sources.values()) {
+      if (source.kind.type === 'load') {
+        children.push(
+          { hash: source.kind.value.bodyIr, kind: 'leaf' },
+          { hash: source.kind.value.primaryIr, kind: 'leaf' },
+        );
+        if (source.kind.value.deltaIr !== '') {
+          children.push({ hash: source.kind.value.deltaIr, kind: 'leaf' });
+        }
+      }
     }
     return children;
   }

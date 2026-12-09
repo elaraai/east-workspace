@@ -12,10 +12,20 @@
  * that finds the same roots.
  */
 
-import { decodeBeast2For } from '@elaraai/east';
-import { WorkspaceRecordType, executionStatusRoots, functionCallRoots } from '@elaraai/e3-types';
+import { StringType, compareFor, decodeBeast2For } from '@elaraai/east';
+import {
+  WorkspaceRecordType,
+  decodeDataflowExecutionState,
+  executionStatusRoots,
+  functionCallRoots,
+  recordLoadRoots,
+  type DataflowExecutionState,
+} from '@elaraai/e3-types';
 import { refPathToKeypath } from './dataset-refs.js';
-import type { DatasetRefStore, FunctionCallStore, RefStore } from './storage/interfaces.js';
+import type { ExecutionStateStore } from './dataflow/state-store/interfaces.js';
+import type { DatasetRefStore, FunctionCallStore, RecordLoadStore, RefStore } from './storage/interfaces.js';
+
+const compareRunId = compareFor(StringType);
 
 /** The calls a scan of a workspace's kept calls reads at a time. */
 const CALL_ROOTS_PAGE = 500;
@@ -129,6 +139,80 @@ export async function callRoots(refs: RefStore, calls: FunctionCallStore, repo: 
       for (const job of page.calls) roots.push(...functionCallRoots(job));
       before = page.next;
     } while (before !== undefined);
+  }
+  return roots;
+}
+
+/**
+ * Object hashes rooted by unexpired manual composite-record load jobs across
+ * every workspace (`deliveryHash`, plus committed state/commit hashes).
+ *
+ * @param refs - Ref store listing the repository's workspaces
+ * @param loads - The repository's manual load store
+ * @param repo - Repository identifier
+ * @returns Root hashes
+ */
+export async function loadRoots(refs: RefStore, loads: RecordLoadStore, repo: string): Promise<string[]> {
+  const roots: string[] = [];
+  for (const workspace of await refs.workspaceList(repo)) {
+    let before: string | undefined;
+    do {
+      const page = await loads.list(repo, workspace, { limit: CALL_ROOTS_PAGE, ...(before !== undefined && { before }) });
+      for (const job of page.loads) roots.push(...recordLoadRoots(job));
+      before = page.next;
+    } while (before !== undefined);
+  }
+  return roots;
+}
+
+/**
+ * What each active (`running`) dataflow execution state names: its stored
+ * graph object (`graphHash`), any split-task `$plan` or completed task output,
+ * and every object hash pinned in `alignBarrier` or `pinnedOutputs`.
+ *
+ * @remarks
+ * Protects hashes referenced by an active run's coordinated alignment barrier
+ * or pinned non-regressing outputs from being swept by retention-window GC or
+ * `$compact` while barred tasks are still reading them.
+ *
+ * @param states - The repository's execution state store
+ * @param repo - Repository identifier
+ * @returns The root object hashes
+ */
+export async function runStateRoots(states: ExecutionStateStore, repo: string): Promise<string[]> {
+  // Select only each workspace's latest run (highest UUIDv7 id) so superseded
+  // crashed 'running' runs on multi-run stores never pin objects forever, and
+  // fail closed on unreadable run states consistent with workspaceRoots.
+  const latestByWorkspace = new Map<string, DataflowExecutionState>();
+  for (const stored of await states.readStored(repo)) {
+    let state: DataflowExecutionState;
+    try {
+      state = decodeDataflowExecutionState(stored.bytes);
+    } catch (err) {
+      throw new Error(
+        `gc sweeps nothing while it cannot read run state for workspace '${stored.workspace}': ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    const prev = latestByWorkspace.get(stored.workspace);
+    if (prev === undefined || compareRunId(prev.id, state.id) < 0) {
+      latestByWorkspace.set(stored.workspace, state);
+    }
+  }
+
+  const roots: string[] = [];
+  for (const state of latestByWorkspace.values()) {
+    if (state.status !== 'running') continue;
+    if (state.graphHash.type === 'some' && state.graphHash.value.length > 0) roots.push(state.graphHash.value);
+    for (const task of state.tasks.values()) {
+      if (task.plan.type === 'some' && task.plan.value.length > 0) roots.push(task.plan.value);
+      if (task.outputHash.type === 'some' && task.outputHash.value.length > 0) roots.push(task.outputHash.value);
+    }
+    for (const entry of state.alignBarrier.values()) {
+      if (entry.contentHash.length > 0) roots.push(entry.contentHash);
+    }
+    for (const pinned of state.pinnedOutputs.values()) {
+      if (pinned.hash.length > 0) roots.push(pinned.hash);
+    }
   }
   return roots;
 }

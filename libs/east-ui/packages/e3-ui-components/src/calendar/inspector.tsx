@@ -199,14 +199,19 @@ function OneEvent({ event, value, shown, styles, commands, storageKey, range, ov
     const fieldWords = useCalendarFieldWords(value);
     // A reference field to the paged resource kind chooses by key, through the kind's own paged read (#1424).
     const chooser = useCalendarChooser();
-    const fieldsReadOnly = commands === undefined || !commands.editing.available(kind.key);
+    const lockedReason = item.locked.type === "some" ? item.locked.value : commands?.editing.externalLock(kind.key, item.key);
+    const isLocked = lockedReason !== undefined;
+    const fieldsReadOnly = commands === undefined || !commands.editing.available(kind.key) || isLocked;
     const renderReference = useCallback((spec: FieldSpecValue) => {
         if (chooser === undefined || spec.editor.type !== "reference" || spec.editor.value.of !== chooser.paged.kind) return undefined;
         const held = referenced([spec], row)[0];
         return <PagedChooser chooser={chooser} chosen={held?.key} readOnly={fieldsReadOnly}
             onPick={key => onField(spec.path, spec.optional ? some(key) : key)} />;
     }, [chooser, row, fieldsReadOnly, onField]);
-    const update = useCallback((bytes: Uint8Array): null => { commands?.editing.record([{ kind: kind.key, id: item.key, row: bytes }], "typed", `Edit ${item.title}`); return null; }, [commands, kind.key, item]);
+    const update = useCallback((bytes: Uint8Array): null => {
+        if (!isLocked) commands?.editing.record([{ kind: kind.key, id: item.key, row: bytes }], "typed", `Edit ${item.title}`);
+        return null;
+    }, [commands, kind.key, item, isLocked]);
     const own = useMemo(() => {
         if (commands === undefined || kind.inspector.type === "none") return undefined;
         try { return { value: kind.inspector.value(event.row, update) }; }
@@ -234,6 +239,9 @@ function OneEvent({ event, value, shown, styles, commands, storageKey, range, ov
         {peers.length > 0 && <Box css={styles.section} data-calendar-inspector-overlaps=""><Box css={styles.detail}>Overlaps {peers.length} event{peers.length === 1 ? "" : "s"}</Box>
             {peers.map(peer => <Button key={eventKey(peer)} size="xs" variant="ghost" onClick={() => select([{ kind: peer.kind, key: peer.key }])}>{peer.title}</Button>)}
         </Box>}
+        {isLocked && <Box css={styles.refusals} data-calendar-inspector-locked="">
+            <BannerView status="neutral" title={lockedReason} description="It can't be moved, changed or deleted." />
+        </Box>}
         {/* Each field it names by its form's label, as the Roster's, the Allocation's and the Plan's do. In its section, as
             the Plan's: standing alone in the pane's column, the banner was squeezed to its least height, its lines run out under it. */}
         {issues.length > 0 && <Box css={styles.refusals} data-calendar-inspector-refusals="">
@@ -242,7 +250,7 @@ function OneEvent({ event, value, shown, styles, commands, storageKey, range, ov
         <Box css={styles.fields}><Box css={styles.sectionHead}>Schedule</Box>
         <FieldForm specs={roleSpecs} words={fieldWords} value={row} baseline={baseline} options={options} onChange={onField} readOnly={fieldsReadOnly} renderControl={chooser === undefined ? undefined : renderReference}
             issues={refused} focus={focus} breaches={breaches} />
-        {commands !== undefined && start !== undefined && end !== undefined && <PlacementFields source={{ kind, item }} value={value} shown={shown} readOnly={!commands.editing.available(kind.key)}
+        {commands !== undefined && start !== undefined && end !== undefined && <PlacementFields source={{ kind, item }} value={value} shown={shown} readOnly={fieldsReadOnly}
             placement={{ start, end, resource: item.resource }} onChange={at => commands.place({ kind, item }, at)} />}
         {commands === undefined && <Box css={styles.detail}>{start !== undefined ? `${format.dateTime(start)} – ${end !== undefined ? format.dateTime(end) : ""}` : value.vocabulary.unscheduled}</Box>}
         </Box>
@@ -257,18 +265,25 @@ function OneEvent({ event, value, shown, styles, commands, storageKey, range, ov
 }
 function ManyEvents({ events, commands, styles, select, value, shown }: InspectorArgs & { events: Inspected[] }) {
     const [error, setError] = useState<string>();
-    const items = events.map(event => event.item);
+    const isLocked = (event: Inspected) => event.item.locked.type === "some" || commands?.editing.externalLock(event.kind.key, event.item.key) !== undefined;
+    const editable = events.filter((event) => !isLocked(event));
+    const lockedCount = events.length - editable.length;
+    const items = editable.map(event => event.item);
+    const unavailable = editable.length === 0 || editable.some(event => !commands?.editing.available(event.kind.key));
     const summary = `${events.length} events`;
     return <>
         <Box css={styles.head} {...FOCUS_HOME_PROPS}><Box css={styles.summary}>{summary}</Box></Box>
         {/* While the head has scrolled out of the pane's body, its bar says what the bulk edit is of. */}
         <PinnedBar title={summary} />
-        {events.map(event => <Button key={eventKey(event.item)} size="xs" variant="ghost" onClick={() => select(events.filter(other => other !== event).map(other => ({ kind: other.item.kind, key: other.item.key })))}>{event.item.title} · Remove from selection</Button>)}
-        {commands !== undefined && <Box css={styles.bulk}><Box css={styles.sectionHead}>Bulk edit</Box><BulkFields events={events} value={value} shown={shown} commands={commands} onEdit={() => setError(undefined)} /></Box>}
+        {events.map(event => <Button key={eventKey(event.item)} size="xs" variant="ghost" data-locked={isLocked(event) ? "" : undefined} onClick={() => select(events.filter(other => other !== event).map(other => ({ kind: other.item.kind, key: other.item.key })))}>{event.item.title} · Remove from selection</Button>)}
+        {lockedCount > 0 && <Box css={styles.refusals} data-calendar-inspector-locked="">
+            <BannerView status="neutral" title={`${lockedCount} locked: left as they are`} />
+        </Box>}
+        {commands !== undefined && editable.length > 0 && <Box css={styles.bulk}><Box css={styles.sectionHead}>Bulk edit</Box><BulkFields events={editable} value={value} shown={shown} commands={commands} onEdit={() => setError(undefined)} /></Box>}
         {commands !== undefined && <Box css={styles.actions}>
-            {[-24, -1, 1, 24].map(hours => <Button key={hours} size="xs" variant="outline" disabled={events.some(event => !commands.editing.available(event.kind.key))} onClick={() => setError(commands.move(items, hours * 3_600_000))}>{hours > 0 ? "+" : ""}{hours} h</Button>)}
-            <Button size="xs" variant="outline" disabled={events.some(event => !commands.editing.available(event.kind.key))} onClick={() => setError(commands.duplicate(items))}>Duplicate selected</Button>
-            <Button size="xs" variant="outline" disabled={events.some(event => !commands.editing.available(event.kind.key))} onClick={() => commands.remove(items)}>Delete selected</Button>
+            {[-24, -1, 1, 24].map(hours => <Button key={hours} size="xs" variant="outline" disabled={unavailable} onClick={() => setError(commands.move(items, hours * 3_600_000))}>{hours > 0 ? "+" : ""}{hours} h</Button>)}
+            <Button size="xs" variant="outline" disabled={unavailable} onClick={() => setError(commands.duplicate(items))}>Duplicate selected</Button>
+            <Button size="xs" variant="outline" disabled={unavailable} onClick={() => commands.remove(events.map(event => event.item))}>Delete selected</Button>
         </Box>}
         {error !== undefined && <Box role="alert" css={styles.error}>{error}</Box>}
     </>;

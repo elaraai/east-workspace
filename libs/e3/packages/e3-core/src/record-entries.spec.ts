@@ -229,6 +229,7 @@ describe('the entries index on the real runners', () => {
       const ref = await storage.datasets.read(repo, ws, `records/${name}`);
       assert.ok(ref && ref.type === 'value', `${ws}: records/${name} holds a value`);
       const record = await readRecordState(storage, repo, ref.value.hash);
+      if (record.kind === 'composite') throw new Error(`${ws}: ${name} is unexpectedly composite`);
       held[`${name} primary`] = record.primary;
       for (const index of INDEXES.filter((i) => i.record === name)) {
         const built = record.indexes.get(index.name);

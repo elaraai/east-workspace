@@ -155,7 +155,7 @@ import {
     type ScheduleInstantValue, type ScheduleRange,
 } from "../../shared/schedule/instant.js";
 import { meetsInstantWindow } from "../../shared/schedule/window.js";
-import { usePlanCells, type PlanCellSpanStore, type PlanCellsArgs } from "./cells.js";
+import { usePlanCells, type PlanCellSpanStore, type PlanCellsArgs, type PlanTreePagedCells } from "./cells.js";
 import { landingRowId, landingRowSeries, type PlanLandingValue } from "./landings.js";
 import { REFILLS_FOLLOWED, graftedFrom, ownRefresh, ownSnapshot, refilledFrom, usePagedWrapper, wrappedRows } from "./wrapped-source.js";
 
@@ -223,6 +223,33 @@ function placedUnder(blocks: readonly PlanWireBlock[], landings: readonly PlanLa
     for (const block of blocks) {
         for (const row of block.rows) if (row.id.type === "entry" && series.has(row.id.value.series)) periodPlaced.set(row.kind, period);
     }
+}
+
+/**
+ * Places the event kinds' latest read into a slice of `Plan.series.tree` wire rows
+ * (marking `placedPeriodOf` on landing rows so stepped periods wait cleanly).
+ *
+ * @param rows - Wire rows of one tree node or lane window
+ * @param events - The Plan's event seam and landings
+ * @param lead - The latest event read
+ * @param hidden - Hidden Series tab ids
+ * @returns The wire rows with events / shading joined in
+ */
+export function placeTreeWireRows(
+    rows: readonly PlanWireRow[],
+    events: PlanEventRows,
+    lead: PlanEventLead,
+    hidden: readonly string[],
+): readonly PlanWireRow[] {
+    if (rows.length === 0) return rows;
+    const series = landingRowSeries(events.landings);
+    if (!rows.some((r) => r.id.type === "entry" && series.has(r.id.value.series))) return rows;
+    const placed = lead.placed ?? NOTHING_PLACED;
+    const shading = lead.shading ?? NO_SHADING;
+    const blocks: PlanWireBlock[] = [{ fixed: false, parent: none, charts: none, rows: [...rows] }];
+    const joined = events.seam.place(blocks, placed, shading, [...hidden], false);
+    placedUnder(joined, events.landings, lead.period);
+    return joined[0]?.rows ?? rows;
 }
 
 /**
@@ -908,6 +935,8 @@ export interface PlanEventsReaderProps {
     placings: PlanEventPlacings;
     /** Where the events go: called only when they move. */
     onLead: (lead: PlanEventLead) => void;
+    /** Resident tree rows when the Plan uses `Plan.series.tree` (replaces flat `source.page` reads). */
+    treePaged?: PlanTreePagedCells | undefined;
 }
 
 /**
@@ -929,13 +958,13 @@ export interface PlanEventsReaderProps {
  * @returns Nothing: it reads
  */
 export function PlanEventsReader({
-    events, scale, hidden, drafts, kinds, rows, windowEntries, parts, links, spans, opening, editing, placings, onLead,
+    events, scale, hidden, drafts, kinds, rows, windowEntries, parts, links, spans, opening, editing, placings, onLead, treePaged,
 }: PlanEventsReaderProps): null {
     const span = useSyncExternalStore(spans.subscribe, spans.get) ?? opening;
     const range = eventReadRange(scale);
     // The reader decides every kind (#1039): one it reads by its cells, and every other, counted before one of its events is read.
     const cells = usePlanCells({
-        kinds, landings: events?.landings ?? [], rows, windowEntries, parts, scale, range, drafts, hidden: hidden ?? NONE_HIDDEN, span, links, editing,
+        kinds, landings: events?.landings ?? [], rows, windowEntries, parts, scale, range, drafts, hidden: hidden ?? NONE_HIDDEN, span, links, editing, treePaged,
     });
     const lead = usePlanEventPlaced(events, scale, hidden, drafts, cells, kinds, placings);
     // What the canvas holds: no events until the first read lands.

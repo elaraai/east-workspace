@@ -21,6 +21,7 @@ import { DEFAULT_BLANKS, DEFAULT_GUTTER_PX, TITLE_KEY, cellWritable, densityOf, 
 import { keyOrderOf } from "./key-order.js";
 import { narrowingOf, sheetViewsEqual } from "./view-state.js";
 import { givenKeys } from "../shared/given-keys.js";
+import { caseKeys } from "../shared/case-keys.js";
 import { sourcePart } from "../shared/schedule/visibility.js";
 import { todayUtc } from "./parse/date.js";
 import { SheetRefused } from "./creation.js";
@@ -315,10 +316,23 @@ export function useSheetDecode(value: SheetRootValue, host: SheetHost) {
     // refuses the gesture. Its session makes every new row's key by it (#1583, `use-session.ts`), and holds the key as
     // its own: the sheet keeps none.
     const newKeyFn = useMemo(() => getSomeorUndefined(value.newKey), [value.newKey]);
-    const keys = useMemo(() => (newKeyFn === undefined ? MADE_UP : givenKeys(newKeyFn, (why) => {
+    const solutionSource = getSomeorUndefined(value.editing.solutionSource);
+    const editingKeyType = getSomeorUndefined(value.editing.keyType);
+    const hasRowKey = value.editing.rowKey.type === "some";
+    const defaultKeys = useMemo(() => {
+        if (hasRowKey || solutionSource === undefined || editingKeyType === undefined || editingKeyType.type !== "Variant") {
+            return MADE_UP;
+        }
+        const cases = editingKeyType.value as { name: string; type: { type: string } }[];
+        const solCase = cases.find((c) => stringEqual(c.name, solutionSource));
+        return solCase !== undefined && solCase.type.type === "String"
+            ? caseKeys(solutionSource, editingKeyType, MADE_UP)
+            : MADE_UP;
+    }, [hasRowKey, solutionSource, editingKeyType]);
+    const keys = useMemo(() => (newKeyFn === undefined ? defaultKeys : givenKeys(newKeyFn, (why) => {
         if ("taken" in why) throw new SheetRefused({ id: "keyTaken", key: why.taken });
         throw new SheetRefused({ id: "keyFailed", reason: why.failed instanceof Error ? why.failed.message : String(why.failed) });
-    })), [newKeyFn]);
+    })), [newKeyFn, defaultKeys]);
     const makeKey = useCallback((known: KnownKeys): string => keys.make(known, undefined, undefined)!, [keys]);
     // The controlled selection follows the host's DATA: a closure-only change
     // must not snap the ring back to it.

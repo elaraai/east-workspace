@@ -3,12 +3,12 @@
  * Licensed under BSL 1.1. See LICENSE for details.
  */
 
-import { ArrayType, none, some, variant } from '@elaraai/east';
+import { ArrayType, StringType, compareFor, none, some, variant } from '@elaraai/east';
 import type { ExecutionStatus } from '@elaraai/e3-types';
 import {
   workspaceListTaskObjects,
   workspaceFindTask,
-  workspaceGetTaskHash,
+  workspaceResolveTaskHashes,
 } from '@elaraai/e3-core/portable';
 import type { StorageBackend } from '@elaraai/e3-core/portable';
 import { sendSuccess, sendError } from '../beast2.js';
@@ -191,6 +191,8 @@ function toExecutionListItem(inputsHash: string, executionId: string, status: Ex
  * @param page - The run the page begins before, if any, and the most it holds
  * @returns The page, or the error
  */
+const compareString = compareFor(StringType);
+
 export async function listExecutions(
   storage: StorageBackend,
   repoPath: string,
@@ -199,10 +201,19 @@ export async function listExecutions(
   page: { before?: string; limit: number },
 ): Promise<Response> {
   try {
-    const taskHash = await workspaceGetTaskHash(storage, repoPath, workspace, taskName);
-    const runs = await storage.refs.executionListRuns(repoPath, taskHash, page);
+    const resolved = await workspaceResolveTaskHashes(storage, repoPath, workspace, taskName);
+    if (resolved.kind === 'task') {
+      const runs = await storage.refs.executionListRuns(repoPath, resolved.hashes[0], page);
+      return sendSuccess(ArrayType(ExecutionListItemType),
+        runs.map(({ inputsHash, executionId, status }) => toExecutionListItem(inputsHash, executionId, status)));
+    }
+    const pages = await Promise.all(resolved.hashes.map((th) => storage.refs.executionListRuns(repoPath, th, page)));
+    const merged = pages
+      .flat()
+      .sort((a, b) => compareString(b.executionId, a.executionId))
+      .slice(0, page.limit);
     return sendSuccess(ArrayType(ExecutionListItemType),
-      runs.map(({ inputsHash, executionId, status }) => toExecutionListItem(inputsHash, executionId, status)));
+      merged.map(({ inputsHash, executionId, status }) => toExecutionListItem(inputsHash, executionId, status)));
   } catch (err) {
     return sendError(ArrayType(ExecutionListItemType), errorToVariant(err));
   }

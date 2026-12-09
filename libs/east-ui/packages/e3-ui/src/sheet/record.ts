@@ -46,7 +46,7 @@ import {
     type SubtypeExprOrValue,
 } from "@elaraai/east";
 import { resolveRowSource } from "@elaraai/east-ui/internal";
-import { Record, checkRecordKeyField } from "../bind/record.js";
+import { Record, checkRecordKeyField, externalSourceOf, recordSourcesOf, type RecordBindingSource } from "../bind/record.js";
 import type { SheetSaves } from "./optimise.js";
 import type { SheetInternalOptions } from "./root.js";
 
@@ -156,30 +156,24 @@ export interface SheetRailRecord {
     applyKeyed: unknown;
     /** What that Save writes: the record, and its own entries by key — what the sheet's optimiser is held to. */
     saves: SheetSaves;
+    /** Composite sources declared on the bound record (`[]` for plain records). */
+    recordSources: readonly RecordBindingSource[];
 }
 
-/**
- * The record a sheet over a rail's `rows` source is handed, and its Apply
- * (east-workspace#1622, rule 5): the source pages the record's rows, and the
- * sheet commits them through the record itself, by key — as `<Sheet record>`
- * does, and as every builder commits the records it is handed.
- *
- * @param record - The record, `Record.bind(record), its record declaring patch: mutation.patch()`; a `Dict`
- * @param rows - The rows the `rows` source's page holds, a pinned source (`recordBaseSource`)
- * @param keyField - The field of the record's entries that holds each one's key, where one does
- * @returns The keyed Apply, and what it writes
- * @throws Error naming the prop and the remedy: a record that is not a Dict or is not bound with its patch mutation, one whose entries the `rows` source does not page, and a `keyField` that is no field of the entries of the key's type
- * @internal
- */
 export function railRecord(record: unknown, rows: ExprType<EastType>, keyField?: string): SheetRailRecord {
     const { handle, recordType, name } = boundRecord(record);
-    if (keyField !== undefined) checkRecordKeyField("Sheet", recordType, keyField);
+    const recordSources = recordSourcesOf(handle as unknown as ExprType<EastType>);
+    if (keyField !== undefined) checkRecordKeyField("Sheet", recordType, keyField, recordSources);
     const { served, entries } = servedOf(rows, recordType);
     if (!entries) {
         throw new Error(`Sheet: \`record\` holds ${printType(recordType)}, and \`slice\`'s \`rows\` source pages ${served === undefined ? "no collection" : printType(served)} — ` +
             "a sheet saves the rows it reads: hand it the record its `rows` source reads");
     }
-    return { applyKeyed: Record.onApply(handle as never, { keyed: true, keyField } as never), saves: { record: name, rows: recordType, entry: undefined } };
+    return {
+        applyKeyed: Record.onApply(handle as never, { keyed: true, keyField } as never),
+        saves: { record: name, rows: recordType, entry: undefined },
+        recordSources,
+    };
 }
 
 /** A row type's identity field, checked: a String field of a row struct, or of every arm of an entry of groups and loose rows. */
@@ -204,18 +198,19 @@ export function recordRows(record: unknown, options: SheetRecordRowsOptions<East
     const { handle, recordType, name } = boundRecord(record);
     const keyType = recordType.key as EastType;
     const entryType = recordType.value as EastType;
+    const recordSources = recordSourcesOf(handle as unknown as ExprType<EastType>);
 
     const keyField = options.keyField;
     if (options.entry === undefined) {
         // The record's entries are the rows (SB13), committed by key (SB16).
-        if (keyField !== undefined) checkRecordKeyField("Sheet", recordType, keyField);
+        if (keyField !== undefined) checkRecordKeyField("Sheet", recordType, keyField, recordSources);
         const applyKeyed = Record.onApply(handle as never, { keyed: true, keyField } as never);
         const saves: SheetSaves = { record: name, rows: recordType, entry: undefined };
         if (options.window === undefined) {
             return {
                 data: handle,
                 options: {},
-                internal: { keyOrdered: true, applyKeyed, sourceId: name, keyField },
+                internal: { keyOrdered: true, applyKeyed, sourceId: name, keyField, recordSources },
                 saves,
                 missing: East.value(none, OptionType(StringType)),
             };
@@ -229,7 +224,7 @@ export function recordRows(record: unknown, options: SheetRecordRowsOptions<East
         return {
             data: window,
             options: {},
-            internal: { applyKeyed, keyField },
+            internal: { applyKeyed, keyField, recordSources },
             saves,
             missing: East.value(none, OptionType(StringType)),
         };
@@ -262,6 +257,10 @@ export function recordRows(record: unknown, options: SheetRecordRowsOptions<East
     });
     const onApply = Record.onApply(handle as never, { entry: key, get, set, idField: id } as never);
     const held = handle.read().tryGet(key);
+    const extFn = externalSourceOf(keyType, recordSources.filter((s) => s.external).map((s) => s.name));
+    const entryReadOnly = extFn === undefined
+        ? held.hasTag("none")
+        : held.hasTag("none").or(() => extFn(key).hasTag("some"));
     // A String key is its own text; any other key its `.east` printing.
     const keyText = keyType.type === "String" ? key as ExprType<StringType> : East.print(key);
     return {
@@ -269,8 +268,8 @@ export function recordRows(record: unknown, options: SheetRecordRowsOptions<East
             some: (_$, entry) => (entry as unknown as Record<string, ExprType<EastType>>)[rows]!,
             none: (_$) => East.value([], rowsType),
         }),
-        options: { id, onApply, readOnly: held.hasTag("none") },
-        internal: { sourceId: East.str`${name}#${keyText}` },
+        options: { id, onApply, readOnly: entryReadOnly },
+        internal: { sourceId: East.str`${name}#${keyText}`, recordSources },
         // The Save reaches the entry's rows, which the optimiser's patch is of by their identity field.
         saves: { record: name, rows: DictType(StringType, element), entry: keyType, key },
         missing: held.match({

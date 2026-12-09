@@ -386,11 +386,11 @@ describe("a kind drawn from the copies of its events its series index holds (#17
         const jobs = jobsOf(payload);
         const held = await heldJobs();
         const items = jobs.planItems(asTimeInstant(FIRST), asTimeInstant(at("2026-10-10T00:00:00Z")), NO_DRAFTS, cellsOf(held, ["W-0001", "W-0003", "W-0004"], tileOf));
-        assert.deepEqual(items.type === "some" ? items.value.map((item) => [item.key, item.locked]) : [], [["W-0001", true], ["W-0003", true], ["W-0004", false]]);
+        assert.deepEqual(items.type === "some" ? items.value.map((item) => [item.key, item.locked.type === "some"]) : [], [["W-0001", true], ["W-0003", true], ["W-0004", false]]);
         // A gesture's recorder asks it of each row it finds, drawn as its tile first.
         const lock = jobs.locked.type === "some" ? jobs.locked.value : assert.fail("expected the kind's lock");
         const row = encodeBeast2For(PrintJob);
-        assert.deepEqual(lock([{ id: "W-0002", entry: row(held.get("W-0002")!) }, { id: "W-0005", entry: row(held.get("W-0005")!) }]), [true, false]);
+        assert.deepEqual(lock([{ id: "W-0002", entry: row(held.get("W-0002")!) }, { id: "W-0005", entry: row(held.get("W-0005")!) }]).map((r) => r.type === "some"), [true, false]);
     });
 
     test("refused where a role names a field its tile does not hold, or a lock reads one, each naming the tile's fields", async () => {

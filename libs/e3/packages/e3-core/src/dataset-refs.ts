@@ -10,10 +10,12 @@
  * and input change detection for the reactive execution loop.
  */
 
-import { variant, printIdentifier } from '@elaraai/east';
+import { variant, printIdentifier, equalFor, StringType } from '@elaraai/east';
 import { type DataRef, type Structure, type VersionVector, type DatasetRef } from '@elaraai/e3-types';
 import { treeWrite } from './trees.js';
 import type { StorageBackend } from './storage/interfaces.js';
+
+const sameHash = equalFor(StringType);
 
 // =============================================================================
 // Version Vector Operations
@@ -36,8 +38,11 @@ export function checkVersionConsistency(
 
   for (const vv of inputVectors) {
     for (const [path, hash] of vv) {
+      // Strictly ignore `$`-prefixed record metadata slots; only `.` dataset
+      // keypaths participate in version-vector provenance.
+      if (!path.startsWith('.')) continue;
       const existing = merged.get(path);
-      if (existing !== undefined && existing !== hash) {
+      if (existing !== undefined && !sameHash(existing, hash)) {
         return { consistent: false, conflictPath: path };
       }
       merged.set(path, hash);
@@ -60,6 +65,7 @@ export function mergeVersionVectors(vectors: VersionVector[]): VersionVector {
   const merged = new Map<string, string>();
   for (const vv of vectors) {
     for (const [path, hash] of vv) {
+      if (!path.startsWith('.')) continue;
       merged.set(path, hash);
     }
   }
@@ -119,6 +125,27 @@ export function keypathToRefPath(keypath: string): string {
 export function refPathToKeypath(refPath: string): string {
   const segments = refPath.split('/').filter(s => s);
   return segments.map(s => '.' + printIdentifier(s)).join('');
+}
+
+/**
+ * Atomically read a root input dataset ref once and extract both its
+ * version-vector hash (`vvHash`: commit hash for records, value hash for plain
+ * inputs) and its snapshotted content object hash (`contentHash`).
+ *
+ * Returns `null` when the dataset ref is missing or not a `'value'` ref.
+ */
+export async function readInputRefSnapshot(
+  storage: StorageBackend,
+  repo: string,
+  ws: string,
+  keypath: string,
+): Promise<{ vvHash: string; contentHash: string } | null> {
+  const ref = await storage.datasets.read(repo, ws, keypathToRefPath(keypath));
+  if (!ref || ref.type !== 'value') return null;
+  return {
+    vvHash: ref.value.versions.get(keypath) ?? ref.value.hash,
+    contentHash: ref.value.hash,
+  };
 }
 
 /**
@@ -191,7 +218,7 @@ export async function detectInputChanges(
   // Check for changes in current snapshot vs previous
   for (const [path, newHash] of currentSnapshot) {
     const prevHash = previousSnapshot.get(path) ?? null;
-    if (prevHash !== newHash) {
+    if (prevHash === null || !sameHash(prevHash, newHash)) {
       changes.push({ path, previousHash: prevHash, newHash });
     }
   }

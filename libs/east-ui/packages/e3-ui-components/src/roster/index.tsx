@@ -502,7 +502,10 @@ function RosterFrame(props: FrameProps) {
             const now = latestRun.current;
             // The duties the answer must leave, as the session holds them now, for an optimiser that takes the edges (#1553).
             const fixed = !edgesForm || now.reach === undefined ? undefined
-                : rosterFixed({ stored: now.stored, drafts: now.drafts, period: now.asked, reach: now.reach, types: optimiseTypes });
+                : rosterFixed({
+                    stored: now.stored, drafts: now.drafts, period: now.asked, reach: now.reach, types: optimiseTypes,
+                    locked: editing === undefined ? undefined : (id, bytes) => editing.schedule.locked(source.duty.kind.key, id, bytes),
+                });
             return rosterOptimiseRequest(now.asked, optimiseSlice(source.slice.type === "some" ? source.slice.value : undefined), n, fixed);
         }, landKey: week,
     });

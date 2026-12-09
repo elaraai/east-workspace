@@ -32,7 +32,7 @@
  * @packageDocumentation
  */
 
-import { StringType, printFor } from "@elaraai/east";
+import { StringType, equalFor, printFor } from "@elaraai/east";
 import { editingMessages, type EditingMessages, type EditingWords } from "@elaraai/east-ui-components";
 import { withArticle as aNoun } from "../shared/article.js";
 import { pagedLoadingMessages, type PagedLoadingMessages } from "../shared/loading.js";
@@ -91,7 +91,8 @@ export type FlowchartDropRefusalWord =
     | { readonly why: "onto"; readonly lands: FlowchartLandsWord }
     | { readonly why: "readOnly" | "busy"; readonly kind: string }
     | { readonly why: "untyped"; readonly kind: string; readonly type: string }
-    | { readonly why: "placeholder"; readonly kind: string };
+    | { readonly why: "placeholder"; readonly kind: string }
+    | { readonly why: "locked"; readonly reason: string };
 
 /**
  * Why a gesture records nothing (#1549), as the footer says it: the row
@@ -109,7 +110,8 @@ export type FlowchartRefusalWord =
     | { readonly refusal: "placeholder"; readonly sort: FlowchartSort }
     | { readonly refusal: "untyped"; readonly sort: FlowchartSort; readonly type: string }
     | { readonly refusal: "unkeyed"; readonly sort: FlowchartSort }
-    | { readonly refusal: "unheld"; readonly name: string; readonly by: FlowchartSort; readonly why: "filtered" | "scoped" | "busy" };
+    | { readonly refusal: "unheld"; readonly name: string; readonly by: FlowchartSort; readonly why: "filtered" | "scoped" | "busy" }
+    | { readonly refusal: "locked"; readonly sort: FlowchartSort; readonly name: string; readonly reason: string };
 
 /**
  * What the inspector shows, in its head and on its rail: one row, by its
@@ -617,6 +619,7 @@ export function flowchartMessagesOf(nouns: FlowchartNouns): FlowchartMessages {
                 case "busy": return `${capital(kindPlural(p.kind))} take no edit now`;
                 case "untyped": return keysUntyped(p.kind, p.type);
                 case "placeholder": return `Type the new ${p.kind}'s key first`;
+                case "locked": return equalFor(StringType)(p.reason, "") || equalFor(StringType)(p.reason, "Locked") ? "Locked" : p.reason;
             }
         },
         dropCanvas: () => "the canvas",
@@ -665,6 +668,7 @@ export function flowchartMessagesOf(nouns: FlowchartNouns): FlowchartMessages {
                     case "scoped": return `${p.name} isn't changed: ${unheldByScopeText(kindPlural(ONE[p.by]))}`;
                     case "busy": return `${p.name} isn't changed: ${kindPlural(ONE[p.by])} that may name it take no edit now — try again in a moment`;
                 }
+                case "locked": return `${capital(aNoun(ONE[p.sort]))} ${p.name} is locked${equalFor(StringType)(p.reason, "") || equalFor(StringType)(p.reason, "Locked") ? "" : `: ${p.reason}`}`;
             }
         },
         inspectorLaneStates: ({ n, count, name }) => (n === 0 ? `Holds no ${name}` : `Holds ${count} ${counted(n, name)}`),

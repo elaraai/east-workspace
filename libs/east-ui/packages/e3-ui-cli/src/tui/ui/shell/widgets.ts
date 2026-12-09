@@ -164,7 +164,7 @@ export function tabStripHits(name: string, tabs: string[], g: Glyphs): { index: 
     void g;
     let x = 1 + displayWidth(name) + 3;
     return tabs.map((label, i) => {
-        const w = 2 + displayWidth(`${i + 1} ${label}`) + 2;
+        const w = 1 + displayWidth(`${i + 1} ${label}`) + 1;
         const hit = { index: i, x0: x, x1: x + w };
         x += w + (i < tabs.length - 1 ? 1 : 0);
         return hit;

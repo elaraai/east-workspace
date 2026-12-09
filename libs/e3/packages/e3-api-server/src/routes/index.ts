@@ -38,4 +38,15 @@ export {
   type CallRoutesOptions,
 } from './calls.js';
 export { createWorkspaceRecordRoutes, type RecordRoutesOptions } from './records.js';
+export {
+  createWorkspaceRecordLoadRoutes,
+  allowEveryLoad,
+  loadAccessByRoles,
+  DEFAULT_LOAD_WINDOW_MS,
+  DEFAULT_LOAD_POLL_WAIT_MS,
+  type LoadAction,
+  type LoadTarget,
+  type LoadAccess,
+  type RecordLoadRoutesOptions,
+} from './record-loads.js';
 export { badQuery, wholeQuery, pathsQuery, type QueryLeast } from './query.js';

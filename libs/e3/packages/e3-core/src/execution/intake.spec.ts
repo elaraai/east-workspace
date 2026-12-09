@@ -90,6 +90,7 @@ describe('a local intake', () => {
     repos: storage.repos,
     datasets: storage.datasets,
     calls: storage.calls,
+    loads: storage.loads,
     runStates: (at) => storage.runStates(at),
     validateRepository: (at) => storage.validateRepository(at),
   });

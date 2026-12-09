@@ -21,11 +21,12 @@ import { sendSuccess } from '../beast2.js';
 import { sendJsonError, sendRouteError } from '../errors.js';
 import { DatasetStatusDetailType, ListEntryType, type ListEntry, type DatasetStatusDetail } from '../types.js';
 import {
-  PAGE_BYTE_BUDGET_DEFAULT, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT, cachedSegments, collectionOf, corruptRefusal, elementsOf, indexOf,
-  openForRead, openTarget, pageError, pinnedCacheControl, readDataset, rowsByKey, searchTarget, type PinnedCache,
+  PAGE_BYTE_BUDGET_DEFAULT, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT, VirtualCompositeIndex, cachedSegments, collectionOf, corruptRefusal, elementsOf,
+  indexOf, locateAllIn, openForRead, openIndexReader, openTarget, pageError, pinnedCacheControl, readDataset, rowsByKey, searchTarget,
+  type IndexReader, type PinnedCache,
 } from './dataset-reads.js';
 import { decodedSegments, encoders } from './segments.js';
-import { compileKeySearch, locateAll, type KeySearchQuery, type Located } from './key-search.js';
+import { compileKeySearch, type KeySearchQuery, type Located } from './key-search.js';
 
 export { PAGE_BYTE_BUDGET_DEFAULT, type PinnedCache } from './dataset-reads.js';
 
@@ -463,12 +464,18 @@ async function indexPage(
   // A joined page carries whole rows, so its budget is the PRIMARY's average
   // row size, not the index entry's — a covering page of the same limit is far
   // smaller and is clamped on its own terms.
-  const [index, primary] = window.join === true
-    ? await Promise.all([
-      cachedSegments(storage, repoPath, resolved.manifest),
-      cachedSegments(storage, repoPath, resolved.primary),
-    ])
-    : [await cachedSegments(storage, repoPath, resolved.manifest), null];
+  let index: IndexReader;
+  let primary: DatasetSegments | null;
+  try {
+    [index, primary] = window.join === true
+      ? await Promise.all([
+        openIndexReader(storage, repoPath, resolved),
+        cachedSegments(storage, repoPath, resolved.primary),
+      ])
+      : [await openIndexReader(storage, repoPath, resolved), null];
+  } catch (err) {
+    return corruptRefusal(err, 'dataset_not_canonical');
+  }
   const totalElements = index.elementCount;
   const perRow = (primary !== null && primary.elementCount > 0 ? primary.bytes / primary.elementCount : 0)
     + (totalElements > 0 ? index.bytes / totalElements : 1);
@@ -482,7 +489,8 @@ async function indexPage(
   let windowValue: { ik: unknown; key: unknown; value: unknown; row: option<unknown> }[];
   try {
     const entries = (offset < totalElements
-      ? await elementsOf(storage, repoPath, index, [{ from: offset, to: Math.min(offset + limit, totalElements) }])
+      ? await elementsOf(storage, repoPath, index, [{ from: offset, to: Math.min(offset + limit, totalElements) }],
+        index instanceof VirtualCompositeIndex ? { byteBudget } : undefined)
       : []) as [{ ik: unknown; k: unknown }, unknown][];
     const rows = primary !== null
       ? await rowsByKey(storage, repoPath, primary, entries.map(([entry]) => entry.k))
@@ -586,7 +594,7 @@ export async function findDatasetKey(
 
     let located: Located[];
     try {
-      located = await locateAll(storage, repoPath, segments, search.bounds);
+      located = await locateAllIn(storage, repoPath, segments, search.bounds);
     } catch (err) {
       return corruptRefusal(err, 'dataset_not_canonical');
     }

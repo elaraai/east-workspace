@@ -125,8 +125,8 @@ export interface ScheduleCaseKindBase<K extends EastType, R extends StructType, 
     child?: { field: FieldName<R>; of: string };
     /** Whether two of its events on one resource at once are a conflict (`"warn"`, the default) or run in parallel. */
     overlaps?: ScheduleOverlapsLiteral;
-    /** The app's own lock on one event, of the row, its key and the case's value: `true` holds it where it is. */
-    locked?: ScheduleCaseAccessor<K, R, V, BooleanType>;
+    /** The app's own lock on one event, of the row, its key and the case's value: `some(reason)` or `true` holds it where it is. */
+    locked?: ScheduleCaseAccessor<K, R, V, OptionType<StringType>> | ScheduleCaseAccessor<K, R, V, BooleanType>;
     /** Hints for the inspector's form over this case's own value — a struct case's a hint per field. */
     fields?: V extends NullType ? never : FieldHint<V>;
     /** The kind's own inspector for one event: an East function over the event's row and a writer of the edited row. */
@@ -215,8 +215,8 @@ export interface ScheduleKindsShared<K extends EastType, R extends StructType> e
     lane?: ScheduleLaneField<R>;
     /** Whether two events of a kind on one resource at once are a conflict. */
     overlaps?: ScheduleOverlapsLiteral;
-    /** The app's own lock on an event, where a kind gives none of its own: `true` holds it where it is. */
-    locked?: (row: ExprType<R>, key: ExprType<K>) => SubtypeExprOrValue<BooleanType>;
+    /** The app's own lock on an event, where a kind gives none of its own: `some(reason)` or `true` holds it where it is. */
+    locked?: (row: ExprType<R>, key: ExprType<K>) => SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
 }
 
 /** The record's own options, given in `shared` alone: its session holds them for every kind of it. */

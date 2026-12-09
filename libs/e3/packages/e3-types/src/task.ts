@@ -51,11 +51,21 @@ export type TaskPartition = ValueTypeOf<typeof TaskPartitionType>;
 /**
  * How a split task's work is split over an input:
  * - `cut`: byte-range pieces (`e3.partition`), grouped by `by`
+ * - `cut_case`: byte-range pieces over a single `Variant` case of a composite
+ *   record source (`Dict<Variant<...>, Row>`), unwrapping `key.value` for `by`
  * - `each`: one unit per collection item (`e3.forEach`), passing the unwrapped
  *   element (`T` / `K`) or entry (`{ key: K, value: V }`)
  */
+export const TaskSplitCaseType = StructType({
+  by: ArrayType(StringType),
+  case: StringType,
+});
+export type TaskSplitCaseType = typeof TaskSplitCaseType;
+export type TaskSplitCase = ValueTypeOf<typeof TaskSplitCaseType>;
+
 export const TaskSplitType = VariantType({
   cut: TaskPartitionType,
+  cut_case: TaskSplitCaseType,
   each: NullType,
 });
 export type TaskSplitType = typeof TaskSplitType;
@@ -70,13 +80,17 @@ export type TaskSplit = ValueTypeOf<typeof TaskSplitType>;
  *   name on the record: the body is given the index's entries,
  *   `Dict<{ ik, k }, P>`, at the state the record holds. `none` for the dataset
  *   itself
- * @property partition - How the work may be split over the input (`cut` for
- *   byte-range pieces, `each` for one unit per collection item); `none` for
- *   one every unit reads whole, as an index always is
+ * @property source - For a composite record's entry index (or per-source load
+ *   input), the source name whose manifest this parameter reads; `none` for
+ *   plain records, composite primaries, and composite summary indexes
+ * @property partition - How the work may be split over the input (`cut` /
+ *   `cut_case` for byte-range pieces, `each` for one unit per collection item);
+ *   `none` for one every unit reads whole, as an index always is
  */
 export const TaskInputType = StructType({
   path: TreePathType,
   index: OptionType(StringType),
+  source: OptionType(StringType),
   partition: OptionType(TaskSplitType),
 });
 export type TaskInputType = typeof TaskInputType;

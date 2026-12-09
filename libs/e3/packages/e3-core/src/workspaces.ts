@@ -22,7 +22,7 @@
  * root entry's.
  */
 
-import { decodeBeast2For, encodeBeast2For, variant, none, some, StringType, type EastTypeValue } from '@elaraai/east';
+import { compareFor, decodeBeast2For, encodeBeast2For, variant, none, some, StringType, type EastTypeValue } from '@elaraai/east';
 import {
   E3_RELEASE, ExecutionStatusType, PackageObjectType, WorkspaceRecordType, decodePackageObject, decodeRecordObject, isCollectionRoot,
 } from '@elaraai/e3-types';
@@ -53,7 +53,51 @@ import { buildDeployIndexes, commitDeployIndexes, commitDeployRecords, recordLea
 import { planRecordDeployments, recordDeployCommits, runRecordMigrations, type PriorDeployment } from './record-deploy.js';
 import { planInputDeployments, refsKeepingInputs } from './input-deploy.js';
 import { restoreCachedOutputs, type OutputsKept } from './dataflow.js';
-import { withRunningWork } from './running-work.js';
+import { TASKS_LOCK, withRunningWork } from './running-work.js';
+
+const compareWorkspaceName = compareFor(StringType);
+
+/** Error reason to throw when an AbortSignal aborts a lock wait. */
+function copyAbortReason(signal: AbortSignal): unknown {
+  if (signal.reason !== undefined) return signal.reason;
+  const error = new Error('aborted while waiting for workspace copy locks');
+  error.name = 'AbortError';
+  return error;
+}
+
+/** Abortable sleep for workspace copy contention backoff. */
+function sleepCopyAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(copyAbortReason(signal));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(copyAbortReason(signal!));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Options for {@link workspaceCopy}.
+ */
+export interface WorkspaceCopyOptions {
+  /** Wait for contending locks instead of failing immediately (releasing held locks on contention before retrying). Default: false */
+  wait?: boolean;
+  /** Maximum milliseconds to wait when `wait` is true. Default: 30000 */
+  timeout?: number;
+  /** Optional cancellation signal while waiting for locks. */
+  signal?: AbortSignal;
+  /**
+   * Allow copying a source workspace while a dataflow run is active in it.
+   * When `false` (default), `workspaceCopy` acquires `${from}#dataflow` at L3
+   * to guarantee snapshot consistency between inputs and task outputs.
+   */
+  allowActiveDataflow?: boolean;
+}
 
 /**
  * List workspace names.
@@ -343,6 +387,7 @@ export async function workspaceCopy(
   repo: string,
   from: string,
   to: string,
+  options: WorkspaceCopyOptions = {},
 ): Promise<void> {
   // Checked before a lock is taken, as every lock's resource is: a lock's
   // name may hold the `#` and `~` no workspace's may.
@@ -350,49 +395,121 @@ export async function workspaceCopy(
   checkName('workspace', to);
   if (from === to) throw new InvalidNameError('workspace', to, 'is the workspace copied: a workspace cannot be copied onto itself');
 
-  const target = await storage.locks.acquire(repo, to, variant('workspace_copy', null));
-  if (target === null) {
-    const state = await storage.locks.getState(repo, to);
-    throw new WorkspaceLockError(to, state ? lockStateToHolderInfo(state) : undefined);
-  }
-  try {
-    const source = await storage.locks.acquire(repo, from, variant('workspace_copy', null), { mode: 'shared' });
-    if (source === null) {
-      const state = await storage.locks.getState(repo, from);
-      throw new WorkspaceLockError(from, state ? lockStateToHolderInfo(state) : undefined);
-    }
-    try {
-      await withRunningWork(storage, repo, async () => {
-        const record = await storage.refs.workspaceRead(repo, from);
-        if (record === null) throw new WorkspaceNotFoundError(from);
-        const deployed = decodeBeast2For(WorkspaceRecordType)(record);
-        const refs = await storage.datasets.readAll(repo, from);
+  const signal = options.signal;
+  if (signal?.aborted) throw copyAbortReason(signal);
 
-        // Every ref the target's name holds goes, a workspace's or those a
-        // copy cut short left, and then a workspace's record, its runs with it.
-        await storage.datasets.removeAll(repo, to);
-        if (await storage.refs.workspaceRead(repo, to) !== null) {
-          await storage.refs.workspaceRemove(repo, to);
-          // What the store's removal left for its sweep — the runs of the
-          // workspace replaced, say — goes now, as a removal's does: a copy
-          // has no job to leave it to.
-          for (let cursor: string | undefined; ;) {
-            const batch = await storage.refs.workspaceSweep(repo, cursor);
-            if (batch.status === 'done') break;
-            cursor = batch.cursor;
-          }
-        }
-        await eachAtMost([...refs], OBJECT_CONCURRENCY, ([path, ref]) => storage.datasets.write(repo, to, path, ref));
-        // The record last, as a deploy writes it: a copy cut short leaves no
-        // workspace that reads as whole.
-        await storage.refs.workspaceWrite(repo, to, encodeBeast2For(WorkspaceRecordType)(
-          deployed.type === 'some' ? some({ ...deployed.value, currentRunId: none }) : none));
-      });
-    } finally {
-      await source.release();
+  // Strict 4-level lock hierarchy:
+  // L1: TASKS_LOCK (shared)
+  // L2: [from (shared), to (exclusive)] in canonical compareFor(StringType) order
+  // L3: from#dataflow (exclusive) unless allowActiveDataflow === true
+  // Never hold L1 + min(ws) across a wait on max(ws) or L3: release and retry on contention.
+  const firstIsSource = compareWorkspaceName(from, to) <= 0;
+  const first = firstIsSource
+    ? { ws: from, mode: 'shared' as const }
+    : { ws: to, mode: 'exclusive' as const };
+  const second = firstIsSource
+    ? { ws: to, mode: 'exclusive' as const }
+    : { ws: from, mode: 'shared' as const };
+
+  const deadline = Date.now() + (options.wait === true ? (options.timeout ?? 30_000) : 0);
+  const acquireOpts = signal !== undefined ? { signal } : {};
+
+  let tasksLock: LockHandle | null = null;
+  let firstLock: LockHandle | null = null;
+  let secondLock: LockHandle | null = null;
+  let sourceDataflowLock: LockHandle | null = null;
+
+  const releaseAll = async (): Promise<void> => {
+    const held = [sourceDataflowLock, secondLock, firstLock, tasksLock];
+    sourceDataflowLock = null;
+    secondLock = null;
+    firstLock = null;
+    tasksLock = null;
+    for (const handle of held) {
+      if (handle !== null) await handle.release().catch(() => {});
     }
+  };
+
+  for (;;) {
+    if (signal?.aborted) throw copyAbortReason(signal);
+    try {
+      tasksLock = await storage.locks.acquire(repo, TASKS_LOCK, variant('dataflow', null), { mode: 'shared', ...acquireOpts });
+      if (tasksLock === null) {
+        if (options.wait === true && Date.now() < deadline) {
+          await sleepCopyAbortable(Math.min(50 * (0.5 + Math.random()), Math.max(1, deadline - Date.now())), signal);
+          continue;
+        }
+        throw new Error('a garbage collection or an upgrade holds this repository — retry when it finishes');
+      }
+
+      firstLock = await storage.locks.acquire(repo, first.ws, variant('workspace_copy', null), { mode: first.mode, ...acquireOpts });
+      if (firstLock === null) {
+        await releaseAll();
+        if (options.wait === true && Date.now() < deadline) {
+          await sleepCopyAbortable(Math.min(50 * (0.5 + Math.random()), Math.max(1, deadline - Date.now())), signal);
+          continue;
+        }
+        const state = await storage.locks.getState(repo, first.ws);
+        throw new WorkspaceLockError(first.ws, state ? lockStateToHolderInfo(state) : undefined);
+      }
+
+      secondLock = await storage.locks.acquire(repo, second.ws, variant('workspace_copy', null), { mode: second.mode, ...acquireOpts });
+      if (secondLock === null) {
+        await releaseAll();
+        if (options.wait === true && Date.now() < deadline) {
+          await sleepCopyAbortable(Math.min(50 * (0.5 + Math.random()), Math.max(1, deadline - Date.now())), signal);
+          continue;
+        }
+        const state = await storage.locks.getState(repo, second.ws);
+        throw new WorkspaceLockError(second.ws, state ? lockStateToHolderInfo(state) : undefined);
+      }
+
+      if (options.allowActiveDataflow !== true) {
+        sourceDataflowLock = await storage.locks.acquire(repo, `${from}#dataflow`, variant('workspace_copy', null), acquireOpts);
+        if (sourceDataflowLock === null) {
+          await releaseAll();
+          if (options.wait === true && Date.now() < deadline) {
+            await sleepCopyAbortable(Math.min(50 * (0.5 + Math.random()), Math.max(1, deadline - Date.now())), signal);
+            continue;
+          }
+          const state = await storage.locks.getState(repo, `${from}#dataflow`);
+          throw new WorkspaceLockError(from, state ? lockStateToHolderInfo(state) : undefined);
+        }
+      }
+      break;
+    } catch (err) {
+      await releaseAll();
+      throw err;
+    }
+  }
+
+  try {
+    const record = await storage.refs.workspaceRead(repo, from);
+    if (record === null) throw new WorkspaceNotFoundError(from);
+    const deployed = decodeBeast2For(WorkspaceRecordType)(record);
+    const refs = await storage.datasets.readAll(repo, from);
+
+    // Every ref the target's name holds goes, a workspace's or those a
+    // copy cut short left, and then a workspace's record, its runs with it.
+    await storage.datasets.removeAll(repo, to);
+    if (await storage.refs.workspaceRead(repo, to) !== null) {
+      await storage.refs.workspaceRemove(repo, to);
+      // What the store's removal left for its sweep — the runs of the
+      // workspace replaced, say — goes now, as a removal's does: a copy
+      // has no job to leave it to.
+      for (let cursor: string | undefined; ;) {
+        const batch = await storage.refs.workspaceSweep(repo, cursor);
+        if (batch.status === 'done') break;
+        cursor = batch.cursor;
+      }
+    }
+    await eachAtMost([...refs], OBJECT_CONCURRENCY, ([path, ref]) => storage.datasets.write(repo, to, path, ref));
+    // The record last, as a deploy writes it: a copy cut short leaves no
+    // workspace that reads as whole.
+    await storage.refs.workspaceWrite(repo, to, encodeBeast2For(WorkspaceRecordType)(
+      deployed.type === 'some' ? some({ ...deployed.value, currentRunId: none }) : none));
   } finally {
-    await target.release();
+    await releaseAll();
   }
 }
 
@@ -602,6 +719,12 @@ export interface WorkspaceDeployOptions {
    * will acquire and release a lock internally.
    */
   lock?: LockHandle;
+  /**
+   * External shared tasks lock (`TASKS_LOCK`) acquired ahead of `lock` under
+   * the global L1 -> L2 lock hierarchy. If provided, workspaceDeploy reuses it
+   * without re-acquiring `TASKS_LOCK`.
+   */
+  tasksLock?: LockHandle;
   /**
    * Whether this deploy reads the package's `file` sources and adopts them.
    *
@@ -827,81 +950,79 @@ export async function workspaceDeployWith(
   // refuse a malformed one, if at all, as a lock's.
   checkName('workspace', name);
 
-  // Acquire lock if not provided externally
-  const externalLock = options.lock;
-  let lock: LockHandle | null = externalLock ?? null;
-  if (!lock) {
-    lock = await storage.locks.acquire(repo, name, variant('deployment', null));
+  // Strict L1 -> L2 hierarchy: acquire TASKS_LOCK (shared) BEFORE the exclusive
+  // workspace lock for real deploys (plans write nothing and need no L1 hold).
+  const runUnderLock = async (): Promise<void> => {
+    const externalLock = options.lock;
+    let lock: LockHandle | null = externalLock ?? null;
     if (!lock) {
-      const state = await storage.locks.getState(repo, name);
-      throw new WorkspaceLockError(name, state ? lockStateToHolderInfo(state) : undefined);
-    }
-  }
-  try {
-    // Resolve package hash and read package object
-    const packageHash = await packageResolve(storage, repo, pkgName, pkgVersion);
-    const pkg = await packageRead(storage, repo, pkgName, pkgVersion);
-
-    // Decide what happens to each record BEFORE any destructive write, so a
-    // refused redeploy leaves the workspace fully intact rather than
-    // half-wiped with a torn state/data-dir mismatch.
-    const prior = await readPriorDeployment(storage, repo, name);
-    const deployments = await planRecordDeployments(
-      storage, repo, pkg, packageHash, prior, options.schema ?? 'migrate', options.allowDropRecords ?? false,
-    );
-    for (const deployment of deployments) options.onRecordPlan?.(deployment.plan);
-    // Each input someone set is read now, under the lock, before the wipe
-    // below takes the workspace's refs with it.
-    const inputs = await planInputDeployments(
-      storage, repo, name, pkg, prior?.package ?? null, options.inputs ?? 'keep-edited', options.resolveFileSources ?? true,
-    );
-    for (const input of inputs) options.onInputPlan?.(input.plan);
-    const refusals = deployments.flatMap(({ plan }) =>
-      plan.action.type === 'refused' ? [{ record: plan.record, reason: plan.action.value.reason }] : []);
-    if (refusals.length > 0 && options.plan !== true) throw new RecordDeployRefusedError(refusals);
-
-    // The state each record holds once the refs are written, which its
-    // indexes are built over: the package's initial value for a record minted
-    // or reset, the workspace's for one kept, and its last step's for one
-    // migrated. A plan migrates nothing: a migrated record's state is not
-    // stored yet (`null`), and names no index, so a plan says every index the
-    // package declares is built, as the deploy will build them — whether or
-    // not the package declares an initial value.
-    const deploymentAt = new Map(deployments.map((deployment) => [deployment.path, deployment]));
-    const stateOf = (migrated: ReadonlyMap<string, ReadonlyArray<{ state: string }>>) => (path: string): string | null | undefined => {
-      const deployment = deploymentAt.get(path);
-      if (deployment === undefined) return undefined;
-      switch (deployment.plan.action.type) {
-        case 'keep': return deployment.prior!.hash;
-        case 'migrate': return migrated.get(path)?.at(-1)?.state ?? null;
-        case 'mint': case 'reset': return deployment.initial;
-        default: return undefined;
+      lock = await storage.locks.acquire(repo, name, variant('deployment', null));
+      if (!lock) {
+        const state = await storage.locks.getState(repo, name);
+        throw new WorkspaceLockError(name, state ? lockStateToHolderInfo(state) : undefined);
       }
-    };
-    if (options.plan === true) {
-      await buildDeployIndexes(storage, repo, pkg, stateOf(new Map()), undefined, options.onRecordIndex, true);
-      return;
     }
+    try {
+      // Resolve package hash and read package object
+      const packageHash = await packageResolve(storage, repo, pkgName, pkgVersion);
+      const pkg = await packageRead(storage, repo, pkgName, pkgVersion);
 
-    // A path-initialised input whose delivery is missing or has drifted
-    // follows the same rule as a record: every file source is validated here,
-    // before the wipe.
-    const sourceFiles = validateDatasetSources(
-      pkg, options.sourceWarning, options.resolveFileSources ?? true, files,
-    );
-    if (options.runner === undefined) {
-      for (const [refPath, { declared }] of sourceFiles) {
-        if (isCollectionRoot(declared.type)) {
-          throw new Error(`input '${refPath.split('/').pop() ?? refPath}': a collection delivery is taken in by intake units, and the deploy was given no runner to run them`);
+      // Decide what happens to each record BEFORE any destructive write, so a
+      // refused redeploy leaves the workspace fully intact rather than
+      // half-wiped with a torn state/data-dir mismatch.
+      const prior = await readPriorDeployment(storage, repo, name);
+      const deployments = await planRecordDeployments(
+        storage, repo, pkg, packageHash, prior, options.schema ?? 'migrate', options.allowDropRecords ?? false,
+      );
+      for (const deployment of deployments) options.onRecordPlan?.(deployment.plan);
+      // Each input someone set is read now, under the lock, before the wipe
+      // below takes the workspace's refs with it.
+      const inputs = await planInputDeployments(
+        storage, repo, name, pkg, prior?.package ?? null, options.inputs ?? 'keep-edited', options.resolveFileSources ?? true,
+      );
+      for (const input of inputs) options.onInputPlan?.(input.plan);
+      const refusals = deployments.flatMap(({ plan }) =>
+        plan.action.type === 'refused' ? [{ record: plan.record, reason: plan.action.value.reason }] : []);
+      if (refusals.length > 0 && options.plan !== true) throw new RecordDeployRefusedError(refusals);
+
+      // The state each record holds once the refs are written, which its
+      // indexes are built over: the package's initial value for a record minted
+      // or reset, the workspace's for one kept, and its last step's for one
+      // migrated. A plan migrates nothing: a migrated record's state is not
+      // stored yet (`null`), and names no index, so a plan says every index the
+      // package declares is built, as the deploy will build them — whether or
+      // not the package declares an initial value.
+      const deploymentAt = new Map(deployments.map((deployment) => [deployment.path, deployment]));
+      const stateOf = (migrated: ReadonlyMap<string, ReadonlyArray<{ state: string }>>) => (path: string): string | null | undefined => {
+        const deployment = deploymentAt.get(path);
+        if (deployment === undefined) return undefined;
+        switch (deployment.plan.action.type) {
+          case 'keep': return deployment.prior!.hash;
+          case 'migrate': return migrated.get(path)?.at(-1)?.state ?? null;
+          case 'mint': case 'reset': return deployment.initial;
+          default: return undefined;
+        }
+      };
+      if (options.plan === true) {
+        await buildDeployIndexes(storage, repo, pkg, stateOf(new Map()), undefined, options.onRecordIndex, true);
+        return;
+      }
+
+      // A path-initialised input whose delivery is missing or has drifted
+      // follows the same rule as a record: every file source is validated here,
+      // before the wipe.
+      const sourceFiles = validateDatasetSources(
+        pkg, options.sourceWarning, options.resolveFileSources ?? true, files,
+      );
+      if (options.runner === undefined) {
+        for (const [refPath, { declared }] of sourceFiles) {
+          if (isCollectionRoot(declared.type)) {
+            throw new Error(`input '${refPath.split('/').pop() ?? refPath}': a collection delivery is taken in by intake units, and the deploy was given no runner to run them`);
+          }
         }
       }
-    }
 
-    // The tasks lock is held from the first object this deploy writes — an
-    // adopted delivery's segments, an index build's output — to the last ref
-    // that names one, since until then nothing roots them against a sweep.
-    const deployLock = lock;
-    await withRunningWork(storage, repo, async () => {
+      const deployLock = lock;
       // Adopt every validated delivery into the object store, still before
       // the wipe. Objects are repo-wide and content-addressed, so this is safe
       // and idempotent whatever follows (an object no ref names is gc's to
@@ -1025,12 +1146,18 @@ export async function workspaceDeployWith(
         // its own from then on.
         await reports.settle();
       }
-    });
-  } finally {
-    // Only release the lock if we acquired it internally
-    if (!externalLock) {
-      await lock.release();
+    } finally {
+      // Only release the lock if we acquired it internally
+      if (!externalLock) {
+        await lock.release();
+      }
     }
+  };
+
+  if (options.plan === true) {
+    await runUnderLock();
+  } else {
+    await withRunningWork(storage, repo, runUnderLock, options.tasksLock);
   }
 }
 
@@ -1248,7 +1375,16 @@ async function readPriorDeployment(
   for (const recObj of recordObjects) {
     const ref = await storage.datasets.read(repo, ws, recObj.path);
     const type = recordLeafType(priorPkg.data.structure, recObj.path);
-    if (ref && ref.type === 'value' && type) records.set(recObj.path, { ref: ref.value, type });
+    if (ref && ref.type === 'value' && type) {
+      records.set(recObj.path, {
+        ref: ref.value,
+        type,
+        ...(recObj.sources.size > 0 && {
+          sources: new Set(recObj.sources.keys()),
+          sourceObjects: new Map(recObj.sources),
+        }),
+      });
+    }
   }
   return { packageHash: record.value.packageHash, package: priorPkg, records };
 }
@@ -1274,6 +1410,8 @@ export interface WorkspaceExportOptions {
   onProgress?: (progress: { objectsProcessed: number }) => Promise<void>;
   /** External workspace lock. If not provided, an exclusive lock will be acquired internally. */
   lock?: LockHandle;
+  /** External shared tasks lock (`TASKS_LOCK`) acquired ahead of `lock` under the L1 -> L2 lock hierarchy. */
+  tasksLock?: LockHandle;
   /**
    * Aborting it stops the export once the entry it is writing is written: it
    * throws an `ExportStoppedError` holding the checkpoint it resumes from. A
@@ -1350,7 +1488,7 @@ export async function workspaceExport(
   // lock taken: a lock's name may hold the `#` and `~` no workspace's may.
   checkName('workspace', name);
   const sink = zipSinkOf(destination, 'export');
-  return withRunningWork(storage, repo, () => exportWorkspace(storage, repo, name, sink, outputName, version, options));
+  return withRunningWork(storage, repo, () => exportWorkspace(storage, repo, name, sink, outputName, version, options), options?.tasksLock);
 }
 
 /** The export of {@link workspaceExport}, holding the repository's running
@@ -1397,7 +1535,13 @@ async function exportWorkspace(
   for (const refPath of refList) {
     const ref = await storage.datasets.read(repo, name, refPath);
     if (ref) {
-      workspaceRefs.set(refPath, ref);
+      if (ref.type === 'value' && ref.value.versions.has('$userSet')) {
+        const stripped = new Map(ref.value.versions);
+        stripped.delete('$userSet');
+        workspaceRefs.set(refPath, variant('value', { hash: ref.value.hash, versions: stripped }));
+      } else {
+        workspaceRefs.set(refPath, ref);
+      }
     }
   }
 

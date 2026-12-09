@@ -14,11 +14,14 @@ import assert from 'node:assert';
 import { existsSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { DictType, IntegerType, StringType, StructType, SEGMENT_RULE_KEYED, encodeBeast2For, fromEastTypeValue, variant, some, none, toEastTypeValue } from '@elaraai/east';
-import { PackageObjectType, PackageDataType, TASK_OBJECT_KIND, TaskObjectType, DataRefType, RecordCommitType, RecordIndexObjectType, RecordObjectType, MigrationObjectType, MutationObjectType, EnvironmentSpecType, COLLECTION_MANIFEST_KIND, CollectionManifestType, RECORD_STATE_KIND, RecordStateType, UNIT_PLAN_KIND, UnitPlanType, WorkspaceRecordType, encodeCollectionManifest, encodeUnitPlan } from '@elaraai/e3-types';
+import { PackageObjectType, PackageDataType, TASK_OBJECT_KIND, TaskObjectType, DataRefType, RecordCommitType, RecordIndexObjectType, RecordObjectType, MigrationObjectType, MutationObjectType, EnvironmentSpecType, COLLECTION_MANIFEST_KIND, CollectionManifestType, COMPOSITE_RECORD_STATE_KIND, CompositeRecordStateType, RECORD_STATE_KIND, RecordStateType, UNIT_PLAN_KIND, UnitPlanType, WorkspaceRecordType, encodeCollectionManifest, encodeUnitPlan } from '@elaraai/e3-types';
 import type { PackageObject, TaskObject } from '@elaraai/e3-types';
 import { gcTests } from './contract/index.js';
 import { GcReadError } from './errors.js';
 import { repoGc, markReachable, sweepBatch } from './gc.js';
+import { runStateRoots } from './gc-roots.js';
+import { InMemoryStateStore } from './dataflow/state-store/InMemoryStateStore.js';
+import { E3_RELEASE, dataflowForce } from '@elaraai/e3-types';
 import { executionPath, packageStagingPath, transferStagingPath } from './storage/local/localHelpers.js';
 import { objectWrite } from './storage/local/LocalObjectStore.js';
 import { sweepEnvironments } from './execution/environment.js';
@@ -301,7 +304,7 @@ describe('gc', () => {
         kind: TASK_OBJECT_KIND,
         body: variant('command', { commandIr: irHash }),
         runner: variant('custom', { command: [] }),
-        inputs: [{ path: [variant('field', 'x')], index: none, partition: none }],
+        inputs: [{ path: [variant('field', 'x')], index: none, source: none, partition: none }],
         output: { path: [variant('field', 'y')], kind: variant('value', null) },
         role: variant('data', null),
         environment: none,
@@ -355,7 +358,7 @@ describe('gc', () => {
         kind: TASK_OBJECT_KIND,
         body: variant('command', { commandIr: irHash }),
         runner: variant('custom', { command: [] }),
-        inputs: [{ path: [variant('field', 'x')], index: none, partition: none }],
+        inputs: [{ path: [variant('field', 'x')], index: none, source: none, partition: none }],
         output: { path: [variant('field', 'y')], kind: variant('value', null) },
         role: variant('data', null),
         environment: some(envHash),
@@ -389,7 +392,7 @@ describe('gc', () => {
         kind: TASK_OBJECT_KIND,
         body: variant('command', { commandIr: 'c'.repeat(64) }),
         runner: variant('custom', { command: [] }),
-        inputs: [{ path: [variant('field', 'x')], index: none, partition: none }],
+        inputs: [{ path: [variant('field', 'x')], index: none, source: none, partition: none }],
         output: { path: [variant('field', 'y')], kind: variant('value', null) },
         role: variant('data', null),
         environment: some(envHash),
@@ -422,7 +425,7 @@ describe('gc', () => {
         kind: TASK_OBJECT_KIND,
         body: variant('command', { commandIr: 'c'.repeat(64) }),
         runner: variant('custom', { command: [] }),
-        inputs: [{ path: [variant('field', 'x')], index: none, partition: none }],
+        inputs: [{ path: [variant('field', 'x')], index: none, source: none, partition: none }],
         output: { path: [variant('field', 'y')], kind: variant('value', null) },
         role: variant('data', null),
         environment: some(envHash),
@@ -618,7 +621,7 @@ describe('gc', () => {
             kind: TASK_OBJECT_KIND,
             body: variant('command', { commandIr: irHash }),
             runner: variant('custom', { command: [] }),
-            inputs: [{ path: [variant('field', 'x')], index: none, partition: none }],
+            inputs: [{ path: [variant('field', 'x')], index: none, source: none, partition: none }],
             output: { path: [variant('field', 'y')], kind: variant('value', null) },
             role: variant('data', null),
             environment: none,
@@ -658,7 +661,7 @@ describe('gc', () => {
             kind: TASK_OBJECT_KIND,
             body: variant('command', { commandIr: irHash }),
             runner: variant('custom', { command: [] }),
-            inputs: [{ path: [variant('field', 'x')], index: none, partition: none }],
+            inputs: [{ path: [variant('field', 'x')], index: none, source: none, partition: none }],
             output: { path: [variant('field', 'y')], kind: variant('value', null) },
             role: variant('data', null),
             environment: none,
@@ -856,7 +859,7 @@ describe('gc', () => {
       const root = 'real-record'.padEnd(64, '0');
       const objects = new Map([
         [root, encodeBeast2For(RecordObjectType)({
-          path: 'records/counts', mutations: new Map(), indexes: new Map(),
+          path: 'records/counts', mutations: new Map(), indexes: new Map(), sources: new Map(),
           migrations: [{ name: 'repair', migration: VALUE_STEP }, { name: 'relabel', migration: ROWS_STEP }],
         })],
         [VALUE_STEP, encodeBeast2For(MigrationObjectType)({ form: variant('value', null), from: counts, to: counts, bodyIr: VALUE_BODY, programIr: '', runner })],
@@ -974,7 +977,7 @@ describe('gc', () => {
       kind: TASK_OBJECT_KIND,
       body: variant('east', { program: PROGRAM }),
       runner: variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }),
-      inputs: [{ path: [variant('field', 'x')], index: none, partition: some(variant('cut', { by: ['k'] })) }],
+      inputs: [{ path: [variant('field', 'x')], index: none, source: none, partition: some(variant('cut', { by: ['k'] })) }],
       output: { path: [variant('field', 'y')], kind: variant('fold', { zero: ZERO, combine: COMBINE }) },
       role: variant('data', null),
       environment: some(ENV),
@@ -1242,6 +1245,154 @@ describe('gc', () => {
 
       const reachable = await markReachable(trace(objects), new Set([root]));
       assert.deepStrictEqual([...reachable], [root]);
+    });
+  });
+
+  describe('runStateRoots', () => {
+    it('roots only each workspace\'s latest run (reclaiming superseded crashed running runs) and fails closed on corrupt bytes', async () => {
+      const store = new InMemoryStateStore();
+      const base = {
+        release: E3_RELEASE,
+        repo: 'repo',
+        workspace: 'main',
+        startedAt: new Date(1000),
+        force: dataflowForce(false),
+        filter: none,
+        graph: none,
+        graphHash: none,
+        tasks: new Map(),
+        executed: 0n,
+        cached: 0n,
+        failed: 0n,
+        skipped: 0n,
+        completedAt: none,
+        error: none,
+        versionVectors: new Map(),
+        inputSnapshot: new Map(),
+        taskOutputPaths: [],
+        reexecuted: 0n,
+        events: [],
+        eventSeq: 0n,
+        alignBarrier: new Map(),
+        pinnedOutputs: new Map(),
+        alignStalls: 0n,
+        loadFeeds: new Map(),
+      };
+      // Superseded older crashed 'running' run holding an old barrier hash
+      await store.create({
+        ...base,
+        id: '01900000-0000-7000-8000-000000000001',
+        status: 'running',
+        alignBarrier: new Map([['.inputs.x', { vvHash: '1'.repeat(64), contentHash: '1'.repeat(64) }]]),
+      });
+      // Newer completed run supersedes it -> older crashed run's barrier hash must NOT remain rooted
+      await store.create({
+        ...base,
+        id: '01900000-0000-7000-8000-000000000002',
+        status: 'completed',
+        completedAt: some(new Date(2000)),
+      });
+      assert.deepStrictEqual(await runStateRoots(store, 'repo'), []);
+
+      // Corrupt run state bytes must fail closed instead of silently skipping
+      const [stored] = await store.readStored('repo');
+      assert.ok(stored !== undefined);
+      await stored.replace(new Uint8Array([0xff, 0x00, 0x42]));
+      await assert.rejects(runStateRoots(store, 'repo'), /gc sweeps nothing while it cannot read run state/);
+    });
+  });
+
+  describe('composite records GC reachability and prefix collision safety', () => {
+    const trace = (objects: Map<string, Uint8Array>) =>
+      async (h: string): Promise<Uint8Array | null> => objects.get(h) ?? null;
+
+    it('traverses $composite_record primary, sources, per-source indexes, merged summary, and RecordObject.sources load IRs', async () => {
+      const PRIMARY = '1'.repeat(64);
+      const SRC_ERP = '2'.repeat(64);
+      const SRC_OWN = '3'.repeat(64);
+      const IDX_OBJ = '4'.repeat(64);
+      const IDX_KEY_IR = '41'.padEnd(64, '0');
+      const IDX_BUILD_IR = '42'.padEnd(64, '0');
+      const IDX_MERGE_IR = '43'.padEnd(64, '0');
+      const IDX_ERP = '5'.repeat(64);
+      const IDX_OWN = '6'.repeat(64);
+      const IDX_MERGED = '7'.repeat(64);
+      const LOAD_BODY = '8'.repeat(64);
+      const LOAD_PRIMARY = '9'.repeat(64);
+      const LOAD_DELTA = 'a'.repeat(64);
+      const STATE_ROOT = 'b'.repeat(64);
+      const REC_ROOT = 'c'.repeat(64);
+      const runner = variant('east_node', { platforms: [], decode: variant('lazy', null) });
+
+      const objects = new Map<string, Uint8Array>([
+        [IDX_OBJ, encodeBeast2For(RecordIndexObjectType)({
+          keyIr: IDX_KEY_IR,
+          multi: true,
+          valueIr: none,
+          keyType: toEastTypeValue(StringType),
+          valueType: toEastTypeValue(IntegerType),
+          buildIr: IDX_BUILD_IR,
+          runner,
+          form: variant('summary', { mergeIr: IDX_MERGE_IR }),
+        })],
+        [STATE_ROOT, encodeBeast2For(CompositeRecordStateType)({
+          kind: COMPOSITE_RECORD_STATE_KIND,
+          primary: PRIMARY,
+          sources: new Map([['erp', SRC_ERP], ['own', SRC_OWN]]),
+          indexes: new Map([['totals', {
+            index: IDX_OBJ,
+            sources: new Map([['erp', IDX_ERP], ['own', IDX_OWN]]),
+            merged: some(IDX_MERGED),
+          }]]),
+        })],
+        [REC_ROOT, encodeBeast2For(RecordObjectType)({
+          path: 'records/jobs',
+          mutations: new Map(),
+          indexes: new Map(),
+          migrations: [],
+          sources: new Map([
+            ['erp', {
+              keyType: toEastTypeValue(StringType),
+              kind: variant('load', {
+                deliveryType: toEastTypeValue(StringType),
+                feed: none,
+                bodyIr: LOAD_BODY,
+                primaryIr: LOAD_PRIMARY,
+                deltaIr: LOAD_DELTA,
+                partition: none,
+                runner,
+              }),
+            }],
+            ['own', { keyType: toEastTypeValue(StringType), kind: variant('mutations', null) }],
+          ]),
+        })],
+      ]);
+
+      const stateReachable = await markReachable(trace(objects), new Set([STATE_ROOT]));
+      for (const h of [STATE_ROOT, PRIMARY, SRC_ERP, SRC_OWN, IDX_OBJ, IDX_KEY_IR, IDX_BUILD_IR, IDX_MERGE_IR, IDX_ERP, IDX_OWN, IDX_MERGED]) {
+        assert.ok(stateReachable.has(h), `$composite_record must keep ${h} reachable`);
+      }
+
+      const recReachable = await markReachable(trace(objects), new Set([REC_ROOT]));
+      for (const h of [REC_ROOT, LOAD_BODY, LOAD_PRIMARY, LOAD_DELTA]) {
+        assert.ok(recReachable.has(h), `RecordObject.sources must keep ${h} reachable`);
+      }
+    });
+
+    it('does not confuse a plain user struct carrying a different kind value with $composite_record', async () => {
+      const FAKE_CHILD = 'f'.repeat(64);
+      const ROOT = 'e'.repeat(64);
+      const objects = new Map<string, Uint8Array>([
+        [ROOT, encodeBeast2For(CompositeRecordStateType)({
+          kind: '$not_composite',
+          primary: FAKE_CHILD,
+          sources: new Map([['a', FAKE_CHILD]]),
+          indexes: new Map(),
+        })],
+      ]);
+      const reachable = await markReachable(trace(objects), new Set([ROOT]));
+      assert.ok(reachable.has(ROOT));
+      assert.ok(!reachable.has(FAKE_CHILD), 'non-$composite_record kind tag must not be traversed');
     });
   });
 });

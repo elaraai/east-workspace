@@ -734,7 +734,7 @@ export function useAuthorDetails({ value, pane, inspect, target, form, struct }:
     // The row held by its data: a gesture elsewhere never calls the author's function again.
     const complete = useDataStable(target.complete, rowEqual);
     const update = useCallback((bytes: Uint8Array): null => {
-        if (complete === undefined) return null;
+        if (complete === undefined || target.locked !== undefined) return null;
         const edited = codec.decode(bytes) as Record<string, unknown>;
         const before = complete as Record<string, unknown>;
         const columns = new Set(form.columns);
@@ -754,7 +754,7 @@ export function useAuthorDetails({ value, pane, inspect, target, form, struct }:
         const write: SheetInspectWrite = { r: target.r, cells, fields };
         inspect.write([write]);
         return null;
-    }, [complete, codec, equals, form, idField, inspect, target.r]);
+    }, [complete, codec, equals, form, idField, inspect, target.locked, target.r]);
     return useMemo(() => {
         if (band || author === undefined || complete === undefined) return undefined;
         try {
@@ -785,6 +785,8 @@ function TargetView(props: TargetProps) {
 
     const subRows = target.subRows;
     const can = inspect.can;
+    const isLocked = target.locked !== undefined;
+    const lockLabel = target.locked ?? m.inspectorOwned();
     // A sheet that takes edits keeps its chip's row while there is none (#1584): the first edit's chip moves nothing.
     const writes = !(getSomeorUndefined(value.sheet.readOnly) ?? false) && value.sheet.editing.onApply.type === "some";
     // In a phone's drawer (SH12): its head, each field a section of its own at touch size, and its gestures at 44.
@@ -795,7 +797,7 @@ function TargetView(props: TargetProps) {
     return (
         <Box css={styles.root} data-sheet-inspector={target.kind}>
             <DetailsHead styles={styles} phone={false} what={whatOf(target, words, noun)} name={ownId !== undefined ? ownId as string : target.entry}
-                chip={draftChip(isNew, target.presentation.pending, words)} owned={target.owned} ownedWords={m.inspectorOwned()} writes={writes}
+                chip={draftChip(isNew, target.presentation.pending, words)} owned={target.owned || isLocked} ownedWords={lockLabel} writes={writes}
                 marks={band && target.group !== undefined && (
                     <Box as="span" css={styles.lock} data-inspector-lines="">
                         {m.inspectorSection({ section: "lines", n: target.group.lines, count: words.number(target.group.lines) })}
@@ -808,7 +810,7 @@ function TargetView(props: TargetProps) {
                     : own !== undefined
                         ? <EastChakraComponent value={own} storageKey={`${keys.frame}.inspector`} />
                         : <FieldForm specs={edit.specs} value={edit.formValue} baseline={edit.baseline} options={edit.options}
-                            onChange={edit.onChange} takesUnset readOnly={!inspect.writable} renderControl={edit.renderControl} breaches={breaches} />}
+                            onChange={edit.onChange} takesUnset readOnly={!inspect.writable || isLocked} renderControl={edit.renderControl} breaches={breaches} />}
             </Box>
             {subRows.length > 0 && (
                 <Box css={styles.subRows} data-inspector-sub-rows="">
@@ -828,7 +830,7 @@ function TargetView(props: TargetProps) {
             )}
             <Box css={styles.actions} data-inspector-actions="">
                 {band && (
-                    <chakra.button type="button" css={button({ variant: "outline", size: "xs" })} disabled={!can.insertRows}
+                    <chakra.button type="button" css={button({ variant: "outline", size: "xs" })} disabled={!can.insertRows || isLocked}
                         data-inspector-action="addLine" onClick={() => inspect.addLine(target.r)}>
                         {m.inspectorAction({ action: "addLine", header: undefined, withLines: false })}
                     </chakra.button>
@@ -837,7 +839,7 @@ function TargetView(props: TargetProps) {
                     data-inspector-action="duplicate" onClick={() => inspect.duplicate([target.r])}>
                     {m.inspectorAction({ action: "duplicate", header: undefined, withLines: band })}
                 </chakra.button>
-                <chakra.button type="button" css={button({ variant: "outline", size: "xs" })} disabled={band ? !can.removeGroups : !can.removeRows}
+                <chakra.button type="button" css={button({ variant: "outline", size: "xs" })} disabled={(band ? !can.removeGroups : !can.removeRows) || isLocked}
                     data-inspector-action="delete" onClick={() => { if (band) inspect.removeGroup(target.r); else inspect.remove(target.r, target.r); }}>
                     {m.inspectorAction({ action: "delete", header: undefined, withLines: band })}
                 </chakra.button>
@@ -905,10 +907,12 @@ function PhoneTarget({ value, words, hidden, styles, inspect, target, form, noun
         return out;
     }, [specs]);
     const can = inspect.can;
+    const isLocked = target.locked !== undefined;
+    const lockLabel = target.locked ?? m.inspectorOwned();
     return (
         <Box css={styles.root} data-sheet-inspector={target.kind} data-phone="">
             <DetailsHead styles={styles} phone what={eyebrow} name={title ?? id} chip={draftChip(isNew, target.presentation.pending, words)}
-                owned={target.owned} ownedWords={m.inspectorOwned()} writes={writes} />
+                owned={target.owned || isLocked} ownedWords={lockLabel} writes={writes} />
             <DetailsIssues styles={styles} words={words} issues={issues} />
             <Box data-inspector-fields="phone">
                 {sections.map((section) => {
@@ -916,7 +920,7 @@ function PhoneTarget({ value, words, hidden, styles, inspect, target, form, noun
                     const f = byPath.get(pathKey(spec.path));
                     const key = f === undefined ? undefined : getSomeorUndefined(f.column);
                     return <PhoneField key={pathKey(spec.path)} words={words} hidden={hidden} styles={styles} bar={bar} inspect={inspect} r={r} columnKey={key} spec={spec} section={section} edit={edit} value={value}
-                        breaches={breaches} />;
+                        breaches={breaches} locked={isLocked} />;
                 })}
             </Box>
             {target.subRows.length > 0 && (
@@ -932,7 +936,7 @@ function PhoneTarget({ value, words, hidden, styles, inspect, target, form, noun
             )}
             <Box css={styles.phoneActions} data-inspector-actions="">
                 {band && (
-                    <chakra.button type="button" css={[button({ variant: "outline", size: "md" }), styles.phoneButton]} disabled={!can.insertRows}
+                    <chakra.button type="button" css={[button({ variant: "outline", size: "md" }), styles.phoneButton]} disabled={!can.insertRows || isLocked}
                         data-inspector-action="addLine" onClick={() => inspect.addLine(r)}>
                         {m.inspectorAction({ action: "addLine", header: undefined, withLines: false })}
                     </chakra.button>
@@ -941,7 +945,7 @@ function PhoneTarget({ value, words, hidden, styles, inspect, target, form, noun
                     data-inspector-action="duplicate" onClick={() => inspect.duplicate([r])}>
                     {m.inspectorAction({ action: "duplicate", header: undefined, withLines: band })}
                 </chakra.button>
-                <chakra.button type="button" css={[button({ variant: "outline", size: "md" }), styles.phoneButton]} disabled={band ? !can.removeGroups : !can.removeRows}
+                <chakra.button type="button" css={[button({ variant: "outline", size: "md" }), styles.phoneButton]} disabled={(band ? !can.removeGroups : !can.removeRows) || isLocked}
                     data-inspector-action="delete" onClick={() => { if (band) inspect.removeGroup(r); else inspect.remove(r, r); }}>
                     {m.inspectorAction({ action: "delete", header: undefined, withLines: band })}
                 </chakra.button>
@@ -966,10 +970,12 @@ interface PhoneFieldProps {
     edit: ReturnType<typeof useTargetForm>;
     /** The tone a bound the row breaks is said in (#1585). */
     breaches: "warn" | "error";
+    /** Whether the target row is locked whole. */
+    locked: boolean;
 }
 
 /** One field of a phone's Details (SH12): a section of its own, its label over its name, then its control at touch size. */
-function PhoneField({ words, styles, bar, inspect, r, columnKey, spec, section, edit, breaches }: PhoneFieldProps) {
+function PhoneField({ words, styles, bar, inspect, r, columnKey, spec, section, edit, breaches, locked }: PhoneFieldProps) {
     const dirty = useDirty(spec, edit.formValue, edit.baseline);
     const meta = columnKey === undefined ? undefined : inspect.columnAt(r, columnKey);
     const header = meta?.header ?? spec.label;
@@ -989,7 +995,7 @@ function PhoneField({ words, styles, bar, inspect, r, columnKey, spec, section, 
                     ? <TouchControl inspect={inspect} words={words} bar={bar} r={r} columnKey={columnKey} spec={spec} header={header} dirty={dirty} joins={undefined}
                         breaches={breaches} />
                     : <FieldForm specs={section} value={edit.formValue} baseline={edit.baseline} options={edit.options}
-                        onChange={edit.onChange} takesUnset readOnly={!inspect.writable} renderControl={edit.renderControl} breaches={breaches} />}
+                        onChange={edit.onChange} takesUnset readOnly={!inspect.writable || locked} renderControl={edit.renderControl} breaches={breaches} />}
         </Box>
     );
 }
@@ -1107,7 +1113,7 @@ function CellEditorField({ value, words, hidden, styles, bar, inspect, target, f
     const edit = useTargetForm({ value, words, hidden, styles, inspect, target, form, joins });
     const spec = edit.specs.find((s) => stringEqual(pathKey(s.path), pathKey(field.spec.path))) ?? field.spec;
     const specs = useMemo(() => [spec], [spec]);
-    const writable = inspect.writable;
+    const writable = inspect.writable && target.locked === undefined;
     const dirty = useDirty(spec, edit.formValue, edit.baseline);
     // A bound the row breaks (#1585), said in the tone its Save stands in, as Details says it.
     const breaches = targetBreachTone(targetIssues(target, inspect, form, words));
@@ -1175,7 +1181,7 @@ function TouchControl({ inspect, words, bar, r, columnKey, spec, header, dirty, 
     const { m } = words;
     const kind = touchKind(inspect, r, columnKey, spec);
     const cell = inspect.cellAt(r, columnKey);
-    const writable = inspect.writable;
+    const writable = inspect.writable && inspect.writableAt(r, columnKey);
     const fieldType = useMemo(() => fromEastTypeValue(spec.type) as EastType, [spec.type]);
     const writeCell = useCallback((next: SheetCellValue) => inspect.write([{ r, cells: new Map([[columnKey, next]]) }], joins), [inspect, r, columnKey, joins]);
     const writeText = useCallback((text: string) => inspect.write([{ r, texts: new Map([[columnKey, text]]) }], joins), [inspect, r, columnKey, joins]);

@@ -379,6 +379,10 @@ export interface LockRequest {
   /** When waiting, how long to wait, in milliseconds: unset, until the lock
    *  is free. A lock that can be taken at once is taken whatever this is. */
   readonly timeout?: number;
+  /** Cancellation signal: if already aborted, or if it aborts while waiting,
+   *  `acquire` rejects with `signal.reason` (or an `AbortError`) and removes
+   *  any queued waiter immediately. */
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -414,13 +418,14 @@ export interface LocksAdapter {
    *
    * @param name - The lock's name
    * @param mode - How to hold it
-   * @param options - Whether to wait for it, and how long
+   * @param options - Whether to wait for it, how long, and an optional abort signal
    * @returns The hold, or `null` when the lock was not taken: at once, or in
    *   the time given, or before the session closed
    * @throws {AdapterClosedError} When the session is closed
    * @throws {TypeError} When the mode is neither `exclusive` nor `shared`
    * @throws {RangeError} When the timeout is not a whole number of
    *   milliseconds, zero or more
+   * @throws When `options.signal` is aborted (`signal.reason` or an `AbortError`)
    */
   acquire(name: string, mode: LockMode, options?: LockRequest): Promise<LockHold | null>;
 
@@ -710,6 +715,17 @@ export function checkLockRequest(mode: LockMode, options: LockRequest): void {
   if (timeout !== undefined && !(Number.isSafeInteger(timeout) && timeout >= 0)) {
     throw new RangeError(`a lock's timeout is a whole number of milliseconds, zero or more, not ${timeout}`);
   }
+}
+
+/**
+ * The error reason thrown when an `AbortSignal` aborts a lock acquisition:
+ * `signal.reason`, or an `AbortError` when `signal.reason` is undefined.
+ */
+export function lockAbortReason(signal: AbortSignal): unknown {
+  if (signal.reason !== undefined) return signal.reason;
+  const error = new Error('aborted while waiting for the lock');
+  error.name = 'AbortError';
+  return error;
 }
 
 /**

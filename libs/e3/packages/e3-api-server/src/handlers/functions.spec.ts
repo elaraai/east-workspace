@@ -97,7 +97,7 @@ async function seedPackage(storage: InMemoryStorage): Promise<void> {
   const bodyIrHash = await storage.objects.write(REPO, encodeInt(0n)); // stand-in IR blob
   const fnObject = (inputs: typeof N_PATH[], drafts: string[] = []) => ({
     bodyIr: bodyIrHash,
-    inputs: inputs.map((path) => ({ path, index: none })),
+    inputs: inputs.map((path) => ({ path, index: none, source: none })),
     drafts,
     argTypes: [toEastTypeValue(IntegerType)],
     outputType: toEastTypeValue(IntegerType),
@@ -144,9 +144,9 @@ describe('function handlers', () => {
     assert.equal(double!.inputs.length, 0);
     assert.deepEqual(double!.drafts, []);
     assert.equal(double!.outputType.type, 'Integer');
-    assert.deepEqual(planned!.inputs, [{ path: JOBS_PATH, index: none }]);
+    assert.deepEqual(planned!.inputs, [{ path: JOBS_PATH, index: none, source: none }]);
     assert.deepEqual(planned!.drafts, ['jobs']);
-    assert.deepEqual(scaled!.inputs, [{ path: N_PATH, index: none }]);
+    assert.deepEqual(scaled!.inputs, [{ path: N_PATH, index: none, source: none }]);
     assert.deepEqual(scaled!.drafts, [], 'an input is read as stored: only a listed record takes a draft');
     assert.equal(scaled!.argTypes.length, 1);
   });
@@ -354,9 +354,10 @@ describe('draft access', () => {
       mutations: new Map([['add', await reducer([toEastTypeValue(IntegerType)])], ['reset', await reducer([])]]),
       indexes: new Map(),
       migrations: [],
+      sources: new Map(),
     }));
     const planned = await storage.objects.write(REPO, encodeBeast2For(FunctionObjectType)({
-      bodyIr: ir, inputs: [{ path: JOBS_PATH, index: none }], drafts: ['jobs'], argTypes: [], outputType: toEastTypeValue(IntegerType), runner: STOCK, environment: none,
+      bodyIr: ir, inputs: [{ path: JOBS_PATH, index: none, source: none }], drafts: ['jobs'], argTypes: [], outputType: toEastTypeValue(IntegerType), runner: STOCK, environment: none,
     }));
     const structure = variant('struct', new Map([
       ['records', variant('struct', new Map([

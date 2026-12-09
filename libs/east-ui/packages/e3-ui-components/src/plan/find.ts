@@ -39,14 +39,16 @@ import {
     isValueOf, none, printFor, some, variant, type EastType, type StructType, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import type { PlanEventItemType, PlanPayloadType } from "@elaraai/e3-ui/internal";
-import { RecordSliceWhereType, recordSliceBase, recordSliceChoicesOf, recordSliceScoped, standingFields } from "@elaraai/east-ui/internal";
+import { RecordSliceWhereType, recordSliceBase, recordSliceChoicesOf, recordSliceScoped, standingFields, type RecordSliceChoiceType } from "@elaraai/east-ui/internal";
 import type { KeySearchSource } from "@elaraai/east-ui-components";
 import { awaitTracked, recordSlicePage, recordSlicePosition, recordSliceRows } from "@elaraai/east-ui-components/internal";
+import { indexedBindingOf } from "../platform/indexed-paged.js";
 import type { PlanController, PlanRowTarget } from "./controller/index.js";
 import { rowKeyOf, type PlanRowIndex, type PlanRowValue } from "./model.js";
 import type { RowKey } from "./plan-state.js";
 import { drawSeries, landingResourceOf, landingRowId, type PlanLandingValue } from "./root/landings.js";
 import type { PlanEventPart, PlanSourcePart } from "./root/sources.js";
+import type { PlanTreeSeamValue, TreeJumpResult } from "./root/tree.js";
 import type { PlanWindowPart } from "./root/window.js";
 import { holdsElement } from "./rows/element-select.js";
 import type { PlanScale } from "./scale.js";
@@ -597,6 +599,10 @@ export interface PlanRowsFindProps {
     readonly words: PlanWords;
     /** Says why a pick could not go to its row; `undefined` as the next begins. */
     readonly onError: (words: string | undefined) => void;
+    /** Active `Plan.series.tree` seam when the Plan uses a flat parent-keyed tree (drives 1-RTT `jumpToPath`). */
+    readonly treeSeam?: PlanTreeSeamValue | undefined;
+    /** Tree jump action from `usePlanTree` (resolves ancestors and pins target windows in minimal RTT waves). */
+    readonly treeJump?: ((ancestorIds: readonly string[], nextWhere?: ReadonlyMap<string, ValueTypeOf<typeof RecordSliceChoiceType>>) => Promise<TreeJumpResult>) | undefined;
 }
 
 const NO_EVENT_KINDS: readonly PlanEventKindValue[] = [];
@@ -613,10 +619,11 @@ const NO_EVENT_PICKS: HiddenPicks = new Map();
 export function usePlanRowsFind({
     part, keys, pick, kinds = NO_EVENT_KINDS, eventParts = NO_EVENT_PARTS, eventPicks = NO_EVENT_PICKS,
     landings = NO_LANDINGS, editing, heldCells, scale, moveWindow, indexRef, clear, controller, words, onError,
+    treeSeam, treeJump,
 }: PlanRowsFindProps): KeySearchSource | undefined {
-    const latest = useRef({ part, keys, pick, landings, editing, heldCells, scale, moveWindow, indexRef, clear, controller, words, onError, eventPicks });
+    const latest = useRef({ part, keys, pick, landings, editing, heldCells, scale, moveWindow, indexRef, clear, controller, words, onError, eventPicks, treeSeam, treeJump });
     useLayoutEffect(() => {
-        latest.current = { part, keys, pick, landings, editing, heldCells, scale, moveWindow, indexRef, clear, controller, words, onError, eventPicks };
+        latest.current = { part, keys, pick, landings, editing, heldCells, scale, moveWindow, indexRef, clear, controller, words, onError, eventPicks, treeSeam, treeJump };
     });
 
     const eventGroups = useMemo(() => groupPlanEventSources(kinds, eventParts), [kinds, eventParts]);
@@ -787,6 +794,38 @@ export function usePlanRowsFind({
         return false;
     };
 
+    /** Resolves a `Plan.series.tree` node's logical ancestor path, clears conflicting `rows` filters if needed, and executes minimal-RTT `jumpToPath`. */
+    const jumpToTreeNode = async (
+        entryId: string,
+        entryKey: unknown,
+        turn: PickTurn,
+    ): Promise<boolean> => {
+        const { part: source, pick: rowsPick, clear: clearing, controller: ctrl, treeSeam: seam, treeJump: jump } = latest.current;
+        if (source === undefined || seam === undefined || jump === undefined) return false;
+        const binding = indexedBindingOf(seam.source);
+        if (binding === undefined) return false;
+        // Clear any viewer choices on `rows` that might hide the target node (preserving #1621 page scope).
+        const hasViewerChoices = rowsPick.where !== undefined && recordSliceChoicesOf(source, rowsPick.where).size > 0;
+        let nextWhere = rowsPick.where ?? recordSliceBase(source);
+        if (hasViewerChoices) {
+            if (!clearing(hiddenOf([{ pick: rowsPick, id: entryId }]) ?? [{ pick: rowsPick, answer: undefined }])) return false;
+            nextWhere = recordSliceBase(source);
+        }
+        const fetched = await awaitTracked(() => recordSliceRows(source, [entryKey]));
+        if (!turn.current()) return true;
+        const stored = fetched[0];
+        if (stored === undefined || stored.type !== "some") return false;
+        const bytes = encodeBeast2For(binding.row)(stored.value as never);
+        const rendered = seam.render([{ id: entryId, entry: bytes }], new Uint8Array(0), new SortedMap([], compareString), new SortedMap([], compareString));
+        const ancestorIds = rendered[0]?.path;
+        if (ancestorIds === undefined || ancestorIds.length === 0) return false;
+        const res = await jump(ancestorIds, nextWhere);
+        if (!turn.current()) return true;
+        if (res.targetRowKey === undefined) return false;
+        ctrl.revealTreeTarget(res.ancestorRowKeys, res.targetRowKey);
+        return true;
+    };
+
     /** Goes to a found top-level row, nested child row, or event (#1513, #1904). */
     const goTo = (found: Found<PlanFoundItem>, turn: PickTurn) => {
         const { onError: say } = latest.current;
@@ -794,7 +833,10 @@ export function usePlanRowsFind({
         const item = found.item;
 
         if (item.kind === "row") {
-            void jumpToEntry(item.id, item.key, turn).catch((error: unknown) => {
+            const run = latest.current.treeSeam !== undefined && latest.current.treeJump !== undefined
+                ? jumpToTreeNode(item.id, item.key, turn)
+                : jumpToEntry(item.id, item.key, turn);
+            void run.catch((error: unknown) => {
                 if (turn.current()) latest.current.onError(error instanceof Error ? error.message : latest.current.words.m.keySearchUnplaced());
             });
             return;
@@ -851,6 +893,50 @@ export function usePlanRowsFind({
             };
             const eventElKey = printEventRef({ kind: item.eventKind.key, key: item.item.key });
             const residentRows = rowsRef?.current?.rows ?? [];
+
+            // `Plan.series.tree` fast path (H6): derive ancestor logical IDs via `eventAncestors` (or standing path),
+            // clear conflicting viewer filters on `rows`, batch-fetch missing ancestors + lane positions, shift axis window, and select event.
+            const { treeSeam: seam, treeJump: jump, pick: rowsPick } = latest.current;
+            if (seam !== undefined && jump !== undefined && item.item.start.type !== "none") {
+                const resolver = seam.eventAncestors.get(item.eventKind.key);
+                let ancestorIds: readonly string[] | undefined;
+                if (resolver !== undefined && item.rowBytes !== undefined) {
+                    try {
+                        ancestorIds = resolver(item.rowBytes);
+                    } catch {
+                        ancestorIds = undefined;
+                    }
+                }
+                if ((ancestorIds === undefined || ancestorIds.length === 0) && item.item.resource.type === "some") {
+                    const { kind: rSlot, key: rKey } = item.item.resource.value;
+                    const childKey = item.item.child.type === "some" ? item.item.child.value : undefined;
+                    const childOf = item.eventKind.child.type === "some" ? item.eventKind.child.value.of : undefined;
+                    const targetLanding = (childKey !== undefined && childOf !== undefined
+                        ? curLandings.find((l) => stringEqual(l.key, childOf))
+                        : undefined) ?? curLandings.find((l) => stringEqual(l.key, rSlot));
+                    if (targetLanding !== undefined) {
+                        const under = extractStandingUnder(item.eventKind, item.part, targetLanding, item.rowObj, rowsKeys);
+                        if (under !== undefined && under.length > 0) {
+                            ancestorIds = childKey !== undefined ? [...under, rKey, childKey] : [...under, rKey];
+                        }
+                    }
+                }
+                if (ancestorIds !== undefined && ancestorIds.length > 0) {
+                    let nextWhere = rowsPart !== undefined ? (rowsPick.where ?? recordSliceBase(rowsPart)) : undefined;
+                    if (rowsPart !== undefined && rowsPick.where !== undefined && recordSliceChoicesOf(rowsPart, rowsPick.where).size > 0) {
+                        if (!clearing([{ pick: rowsPick, answer: undefined }])) return;
+                        nextWhere = recordSliceBase(rowsPart);
+                    }
+                    const res = await jump(ancestorIds, nextWhere);
+                    if (!turn.current()) return;
+                    if (res.targetRowKey !== undefined) {
+                        shiftWindow();
+                        ctrl.revealTreeTarget(res.ancestorRowKeys, res.targetRowKey, [eventElKey]);
+                        return;
+                    }
+                }
+            }
+
             const resolved = resolveEventRowTarget({
                 eventKind: item.eventKind,
                 item: item.item,

@@ -184,7 +184,7 @@ export interface PlanNestedWindowIndex {
     readonly parents: ReadonlySet<string>;
     /** The texts of the one-key paths the window's rows start with: the entries of the rows' source it holds. */
     readonly tops: ReadonlySet<string>;
-    /** Whether every row is an entry's, and no two share an id: what a refill names its rows by. */
+    /** Whether no two entry rows share an id (section headers are skipped by refills): what a refill names its rows by. */
     readonly named: boolean;
 }
 
@@ -208,7 +208,12 @@ export function nestedWindowIndex(blocks: readonly PlanWireBlock[]): PlanNestedW
     let named = true;
     blocks.forEach((block, b) => {
         block.rows.forEach((row, r) => {
-            if (row.id.type !== "entry") { named = false; return; }
+            // Record parent entry linkage even when the child is an inner section header, so a parent whose only
+            // direct children are inner sections keeps `hasChildren = true` across refills.
+            if (row.parent.type === "some" && row.parent.value.type === "entry") {
+                parents.add(rowName(row.parent.value.value.series, printPath(row.parent.value.value.path)));
+            }
+            if (row.id.type !== "entry") return;
             const { series, path } = row.id.value;
             const text = printPath(path);
             const name = rowName(series, text);
@@ -225,9 +230,6 @@ export function nestedWindowIndex(blocks: readonly PlanWireBlock[]): PlanNestedW
                 let top = topOf.get(first);
                 if (top === undefined) { top = printPath([first]); topOf.set(first, top); }
                 tops.add(top);
-            }
-            if (row.parent.type === "some" && row.parent.value.type === "entry") {
-                parents.add(rowName(row.parent.value.value.series, printPath(row.parent.value.value.path)));
             }
         });
     });
@@ -402,10 +404,11 @@ export function nestedPatched(blocks: readonly PlanWireBlock[], index: PlanNeste
     return { blocks: out, replaced };
 }
 
-/** The entry a row stands in: the first key of its path; `undefined` for a row that is no entry's. */
-export const entryOfRow = (row: PlanWireRow): string | undefined => (row.id.type === "entry" ? row.id.value.path[0] : undefined);
-/** An entry's row's place in its window, as {@link PlanNestedWindowIndex.parents} names one: its series' key and its path's text. */
-const nameOfRow = (row: PlanWireRow): string => (row.id.type === "entry" ? rowName(row.id.value.series, printPath(row.id.value.path)) : "");
+const printRowId = printFor(Plan.Types.RowId);
+/** The entry a row stands in: the first key of its path; `undefined` for a top-level section or row that is no entry's. */
+export const entryOfRow = (row: PlanWireRow): string | undefined => (row.id.value.path.length > 0 ? row.id.value.path[0] : undefined);
+/** A row's identity key within an entry's graft (distinguishing sibling inner sections at one path). */
+const nameOfRow = (row: PlanWireRow): string => printRowId(row.id);
 
 /**
  * A window's blocks with some of its entries' rows made again (#1847, see the module docs): a fold opened or closed, or
@@ -426,6 +429,9 @@ export function nestedGrafted(blocks: readonly PlanWireBlock[], entries: Readonl
     const asked = (entry: string | undefined): entry is string => entry !== undefined && entries.has(entry);
     let refused = false;
     const out = blocks.map((block, b) => {
+        // Fixed header blocks (top-level sections) carry no entry rows and stay unchanged verbatim across grafts.
+        if (block.fixed !== made[b]!.fixed) { refused = true; return block; }
+        if (block.fixed) return block;
         // The graft's rows of each entry, in the order it made them.
         const fresh = new Map<string, PlanWireRow[]>();
         for (const row of made[b]!.rows) {

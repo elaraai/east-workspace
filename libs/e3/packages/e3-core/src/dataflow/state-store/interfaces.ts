@@ -64,8 +64,25 @@ export interface ExecutionStatusDetails {
  *   not final, so this write, built on an older one, was not taken. Only a
  *   store a run's writers share across processes refuses: one process's writes
  *   of a run are one writer's, made in order, and never refuse each other.
+ * - `wake_changed`: the caller passed `expectedWake` to `update`, and the
+ *   workspace's durable wake generation moved since the caller read it — an
+ *   input write or handed-off start arrived after the caller's final scan, so
+ *   nothing was written and the caller must stay alive and re-scan.
  */
-export type StateWriteOutcome = 'applied' | 'dropped' | 'refused';
+export type StateWriteOutcome = 'applied' | 'dropped' | 'refused' | 'wake_changed';
+
+/**
+ * Conditional options for {@link ExecutionStateStore.update}.
+ */
+export interface StateUpdateOptions {
+  /**
+   * When set, atomically requires the workspace's durable wake generation
+   * ({@link ExecutionStateStore.readWake}) to still equal `expectedWake` at
+   * write time. If it changed, nothing is written (and no events are appended)
+   * and `update` returns `'wake_changed'`.
+   */
+  readonly expectedWake?: bigint;
+}
 
 /**
  * A run's state as a store holds it, in whatever form the release that wrote
@@ -188,10 +205,33 @@ export interface ExecutionStateStore {
    * Implementations may optimize by only writing changed fields.
    *
    * @param state - The updated execution state (contains repo and workspace)
-   * @returns How the store took it: `dropped` once the run has ended, its
-   *   events with it
+   * @param options - Optional conditional write options (`expectedWake`)
+   * @returns How the store took it: `dropped` once the run has ended,
+   *   `wake_changed` if `options.expectedWake` no longer matches, its events
+   *   with it
    */
-  update(state: DataflowExecutionState): Promise<StateWriteOutcome>;
+  update(state: DataflowExecutionState, options?: StateUpdateOptions): Promise<StateWriteOutcome>;
+
+  /**
+   * Atomically advance the workspace's durable wake generation, signalling any
+   * running dataflow that a new input edit or handed-off start arrived.
+   *
+   * @param repo - Repository identifier
+   * @param workspace - Workspace name
+   * @returns The new monotonic wake generation (`>= 1n`)
+   * @throws {InvalidNameError} When `workspace` is not a valid workspace name
+   */
+  wake(repo: string, workspace: string): Promise<bigint>;
+
+  /**
+   * Read the workspace's current durable wake generation (`0n` if never woken).
+   *
+   * @param repo - Repository identifier
+   * @param workspace - Workspace name
+   * @returns Current wake generation
+   * @throws {InvalidNameError} When `workspace` is not a valid workspace name
+   */
+  readWake(repo: string, workspace: string): Promise<bigint>;
 
   /**
    * Update a task's status within an execution.

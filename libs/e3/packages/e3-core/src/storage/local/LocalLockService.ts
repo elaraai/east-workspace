@@ -35,10 +35,34 @@ import {
 import { WorkspaceLockError, checkName, lockStateToHolderInfo, type LockHolderInfo } from '../../errors.js';
 import { getBootId, getPidStartTime, isProcessAlive } from '../../execution/processHelpers.js';
 import { atomicWriteFile, isTransientFsError, readReplacedFile } from './localHelpers.js';
-import type { LockHandle, LockService } from '../interfaces.js';
+import type { LockAcquireOptions, LockHandle, LockService } from '../interfaces.js';
 
 /** Sleep helper for bounded filesystem-operation backoff. */
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Error reason to throw when an AbortSignal aborts a lock acquisition. */
+function lockAbortReason(signal: AbortSignal): unknown {
+  if (signal.reason !== undefined) return signal.reason;
+  const error = new Error('aborted while waiting for the lock');
+  error.name = 'AbortError';
+  return error;
+}
+
+/** Sleep that rejects immediately when `signal` aborts, cleaning up both timer and listener. */
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(lockAbortReason(signal));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(lockAbortReason(signal!));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 /** Errno codes meaning the volume genuinely cannot hardlink (as opposed to a
  *  transient Windows sharing violation). Only these demote to the O_EXCL
@@ -178,6 +202,8 @@ export interface AcquireLockOptions {
   timeout?: number;
   /** Lock mode. Default: 'exclusive' */
   mode?: 'shared' | 'exclusive';
+  /** Optional cancellation signal. Aborting rejects with `signal.reason` (or `AbortError`). */
+  signal?: AbortSignal;
 }
 
 // =============================================================================
@@ -491,6 +517,11 @@ export async function acquireWorkspaceLock(
   operation: LockOperation,
   options: AcquireLockOptions = {}
 ): Promise<WorkspaceLockHandle> {
+  // Validate the resource name first so malformed names always throw InvalidNameError.
+  checkName('lock', resource);
+  const signal = options.signal;
+  if (signal?.aborted) throw lockAbortReason(signal);
+
   const isShared = options.mode === 'shared';
   const deadline = Date.now() + (options.wait ? (options.timeout ?? 30000) : 0);
 
@@ -499,15 +530,28 @@ export async function acquireWorkspaceLock(
     : () => tryExclusiveOnce(repoPath, resource, operation);
 
   let taken = await tryOnce();
+  if (taken !== null && signal?.aborted) {
+    await unlinkWithRetry(taken.lockPath);
+    await removeIfEmpty(path.dirname(taken.lockPath));
+    throw lockAbortReason(signal);
+  }
 
   while (taken === null && Date.now() < deadline) {
+    if (signal?.aborted) throw lockAbortReason(signal);
     // Jitter the poll so a herd of losers released together don't re-stampede
     // the create in lock-step (which on Windows maximises sharing-violation churn).
-    await sleep(POLL_INTERVAL_MS * (0.5 + Math.random()));
+    const delay = Math.min(POLL_INTERVAL_MS * (0.5 + Math.random()), Math.max(1, deadline - Date.now()));
+    await sleepAbortable(delay, signal);
     taken = await tryOnce();
+    if (taken !== null && signal?.aborted) {
+      await unlinkWithRetry(taken.lockPath);
+      await removeIfEmpty(path.dirname(taken.lockPath));
+      throw lockAbortReason(signal);
+    }
   }
 
   if (taken === null) {
+    if (signal?.aborted) throw lockAbortReason(signal);
     const existingState = await readLockState(workspaceLockPath(repoPath, resource));
     const holderInfo = existingState ? lockStateToHolderInfo(existingState) : undefined;
     throw new WorkspaceLockError(resource, holderInfo);
@@ -589,13 +633,14 @@ export class LocalLockService implements LockService {
     repo: string,
     resource: string,
     operation: LockOperation,
-    options?: { wait?: boolean; timeout?: number; mode?: 'shared' | 'exclusive' }
+    options?: LockAcquireOptions
   ): Promise<LockHandle | null> {
     try {
       const handle = await acquireWorkspaceLock(repo, resource, operation, {
         wait: options?.wait ?? false,
         timeout: options?.timeout,
         mode: options?.mode ?? 'exclusive',
+        signal: options?.signal,
       });
       return { resource, release: () => handle.release(), report: (progress) => handle.report(progress) };
     } catch (err) {

@@ -46,7 +46,9 @@ import {
     StringType,
     StructType,
     VariantType,
+    compareFor,
     dictPatchOpsType,
+    equalFor,
     isTypeEqual,
     none,
     printType,
@@ -56,12 +58,16 @@ import {
     type EastType,
     type ExprType,
     type SubtypeExprOrValue,
+    type ValueTypeOf,
 } from '@elaraai/east';
 import { DatasetStatusType, MutationResultType, RecordCommitInfoType, type TreePath } from '@elaraai/e3-types';
 import { Editing } from '@elaraai/east-ui';
 import { EditingSaveTypeFor, EditingToDraftResultTypeFor } from '@elaraai/east-ui/internal';
 import type { RecordDef, MutationDef } from '@elaraai/e3';
+import { compositeSourceNames, isCompositeRecord } from '@elaraai/e3/browser';
 import { FuncDraftType } from './func.js';
+
+const compareString = compareFor(StringType);
 
 // ============================================================================
 // Status + error + descriptor types
@@ -122,15 +128,34 @@ export const RecordErrorType = StructType({
 export type RecordErrorType = typeof RecordErrorType;
 
 /**
+ * Descriptor for one declared source of a composite record binding.
+ *
+ * @property name - Source name (a case of the composite key Variant)
+ * @property external - `true` for load-driven external sources (read-only to UI/mutations), `false` for solution sources
+ */
+export const RecordBindingSourceType = StructType({
+    name:     StringType,
+    external: BooleanType,
+});
+
+/** Type representing the {@link RecordBindingSourceType} structure. */
+export type RecordBindingSourceType = typeof RecordBindingSourceType;
+
+/** Decoded value of {@link RecordBindingSourceType}. */
+export type RecordBindingSource = ValueTypeOf<typeof RecordBindingSourceType>;
+
+/**
  * Descriptor for a record binding — carried on the handle's `binding` field
  * for inspector surfaces.
  *
  * @property name - The bound record's name in the deployed package
  * @property mutations - The mutation names this binding exposes
+ * @property sources - Declared composite sources in canonical name order (`[]` for plain records)
  */
 export const RecordBindingType = StructType({
     name:      StringType,
     mutations: ArrayType(StringType),
+    sources:   ArrayType(RecordBindingSourceType),
 });
 
 /** Type representing the {@link RecordBindingType} structure. */
@@ -219,9 +244,17 @@ export type RecordOutcomeType = typeof RecordOutcomeType;
  *   (e.g. from a Run button) to drive that run. Always returns null.
  * @property binding - Descriptor for this binding — see {@link RecordBindingType}.
  */
+/** Canonical sorted copy of composite source descriptors. */
+function canonicalSources(sources: readonly RecordBindingSource[]): RecordBindingSource[] {
+    return [...sources]
+        .map((s) => ({ name: s.name, external: s.external }))
+        .sort((a, b) => compareString(a.name, b.name));
+}
+
 export const RecordBindHandleType = <T extends EastType, M extends Record<string, EastType[]>>(
     stateType: T,
     mutations: M,
+    sources?: readonly RecordBindingSource[],
 ) => {
     // The writes' fields as lists, in order: an object would list a mutation named like an integer first (#1574)
     const mutateFields: (readonly [string, EastType])[] = [
@@ -244,6 +277,11 @@ export const RecordBindHandleType = <T extends EastType, M extends Record<string
         commitFields.push([name, AsyncFunctionType([StringType, ...argTypes], RecordOutcomeType)]);
         draftFields.push([name, FunctionType(argTypes, FuncDraftType)]);
     }
+    const orderedSources = sources && sources.length > 0 ? canonicalSources(sources) : undefined;
+    const sourcesMarker = orderedSources === undefined ? undefined : StructType({
+        external: StructType(orderedSources.filter((s) => s.external).map((s): readonly [string, EastType] => [s.name, NullType])),
+        solution: StructType(orderedSources.filter((s) => !s.external).map((s): readonly [string, EastType] => [s.name, NullType])),
+    });
     return StructType({
         read:    FunctionType([], stateType),
         status:  FunctionType([], DatasetStatusType),
@@ -253,6 +291,7 @@ export const RecordBindHandleType = <T extends EastType, M extends Record<string
         draft:   StructType(draftFields),
         start:   FunctionType([], NullType),
         binding: RecordBindingType,
+        ...(sourcesMarker !== undefined ? { sources: sourcesMarker } : {}),
     });
 };
 
@@ -326,7 +365,7 @@ export type BoundRecord<
 export const recordBindPlatformFn = East.genericPlatform(
     "record_bind",
     ["H"],
-    [StringType],
+    [StringType, ArrayType(RecordBindingSourceType)],
     "H",
     { optional: true },
 );
@@ -527,12 +566,147 @@ function bindRecord(record: RecordDef<EastType>, names?: readonly string[]): unk
     });
     const mutMap: Record<string, EastType[]> = {};
     for (const m of mutations) mutMap[m.name] = [...m.argTypes];
-    const handleType = RecordBindHandleType(record.type, mutMap);
-    // The record name must be a single literal Value IR node — the only shape
-    // manifest derivation (`derive.ts`) handles. `record.name` is a static JS
-    // string at IR-build time, so this holds by construction.
+    const sources: RecordBindingSource[] = isCompositeRecord(record)
+        ? compositeSourceNames(record).map((name) => ({
+            name,
+            external: record.sources[name]!.kind === "load",
+        }))
+        : [];
+    const handleType = RecordBindHandleType(record.type, mutMap, sources);
+    // The record name and sources must be literal Value IR nodes — the only shape
+    // manifest/access derivation (`derive.ts`) handles. Both come from static
+    // SDK definitions at IR-build time, so this holds by construction.
     const nameValue = East.value(record.name, StringType);
-    return recordBindPlatformFn([handleType], nameValue);
+    const sourcesValue = East.value(sources, ArrayType(RecordBindingSourceType));
+    return recordBindPlatformFn([handleType], nameValue, sourcesValue);
+}
+
+// ============================================================================
+// Composite record source inspection & fail-closed external refusal helpers
+// ============================================================================
+
+/**
+ * Recovers the declared composite sources from a `Record.bind` handle's East
+ * type (surviving `$.const` / `$.let` and helper boundaries). Returns `[]` for
+ * plain records.
+ *
+ * @param handle - A `Record.bind` handle expression
+ * @returns Canonical sorted source descriptors, or `[]` for plain records
+ * @internal
+ */
+export function recordSourcesOf(handle: unknown): readonly RecordBindingSource[] {
+    if (!(handle instanceof Expr)) return [];
+    const type = Expr.type(handle as unknown as Expr) as EastType;
+    if (type.type !== "Struct") return [];
+    const marker = (type.fields as Record<string, EastType | undefined>)["sources"];
+    if (marker?.type !== "Struct") return [];
+    const ext = (marker.fields as Record<string, EastType | undefined>)["external"];
+    const sol = (marker.fields as Record<string, EastType | undefined>)["solution"];
+    if (ext?.type !== "Struct" || sol?.type !== "Struct") return [];
+    const result: RecordBindingSource[] = [];
+    for (const name of Object.keys(ext.fields)) result.push({ name, external: true });
+    for (const name of Object.keys(sol.fields)) result.push({ name, external: false });
+    result.sort((a, b) => compareString(a.name, b.name));
+    return result;
+}
+
+/**
+ * External source names of a bound composite record handle, in canonical order
+ * (`[]` for plain records).
+ *
+ * @internal
+ */
+export function recordExternalSourcesOf(handle: unknown): readonly string[] {
+    return recordSourcesOf(handle).filter((s) => s.external).map((s) => s.name);
+}
+
+/**
+ * The single solution source of a composite record, when it declares exactly
+ * one non-external source whose case exists on the record's Variant key.
+ *
+ * @internal
+ */
+export interface ResolvedSolutionSource {
+    readonly name: string;
+    readonly keyType: EastType;
+}
+
+/**
+ * Resolves the single solution source of a composite record, or `undefined`
+ * for plain records or composites with 0 or 2+ solution sources.
+ *
+ * @internal
+ */
+export function resolvedSolutionSource(
+    recordType: DictType<EastType, EastType>,
+    sources: readonly RecordBindingSource[],
+): ResolvedSolutionSource | undefined {
+    if (sources.length === 0 || recordType.key.type !== "Variant") return undefined;
+    const solution = sources.filter((s) => !s.external);
+    if (solution.length !== 1) return undefined;
+    const name = solution[0]!.name;
+    const keyType = (recordType.key.cases as Record<string, EastType | undefined>)[name];
+    return keyType !== undefined ? { name, keyType } : undefined;
+}
+
+/** Canonical human-readable lock reason for an external composite source. */
+export function externalLockMessage(sourceName: string): string {
+    return `Managed by external source "${sourceName}"`;
+}
+
+/**
+ * Builds the pure East function `(key: K) -> Option<String>` returning
+ * `some(sourceName)` when `key` belongs to one of `externalSources`, else
+ * `none`. Returns `undefined` when `externalSources` is empty (emitting zero
+ * extra IR for plain records).
+ *
+ * @internal
+ */
+export function externalSourceOf(
+    keyType: EastType,
+    externalSources: readonly string[],
+): ExprType<FunctionType<[EastType], OptionType<StringType>>> | undefined {
+    if (externalSources.length === 0 || keyType.type !== "Variant") return undefined;
+    const external = new Set(externalSources);
+    return East.function([keyType], OptionType(StringType), ($, key) => {
+        const found = $.let(none, OptionType(StringType));
+        $.match(key as never, Object.fromEntries(
+            Object.keys(keyType.cases as Record<string, EastType>).map((name) => [
+                name,
+                external.has(name)
+                    ? ($2: BlockBuilder<EastType>) => { $2.assign(found, some(East.value(name, StringType))); }
+                    : () => {},
+            ]),
+        ) as never);
+        return found;
+    }) as unknown as ExprType<FunctionType<[EastType], OptionType<StringType>>>;
+}
+
+/**
+ * Builds the pure East function `(key: K) -> Option<String>` returning
+ * `some(externalLockMessage(sourceName))` for external sources and `none` for
+ * solution sources. Returns `undefined` when `externalSources` is empty.
+ *
+ * @internal
+ */
+export function externalLockReasonOf(
+    keyType: EastType,
+    externalSources: readonly string[],
+): ExprType<FunctionType<[EastType], OptionType<StringType>>> | undefined {
+    if (externalSources.length === 0 || keyType.type !== "Variant") return undefined;
+    const external = new Set(externalSources);
+    return East.function([keyType], OptionType(StringType), ($, key) => {
+        const reason = $.let(none, OptionType(StringType));
+        $.match(key as never, Object.fromEntries(
+            Object.keys(keyType.cases as Record<string, EastType>).map((name) => [
+                name,
+                external.has(name)
+                    ? ($2: BlockBuilder<EastType>) => { $2.assign(reason, some(East.value(externalLockMessage(name), StringType))); }
+                    : () => {},
+            ]),
+        ) as never);
+        return reason;
+    }) as unknown as ExprType<FunctionType<[EastType], OptionType<StringType>>>;
 }
 
 // ============================================================================
@@ -562,15 +736,18 @@ export interface RecordApplyOptions<F extends string = string> {
     keyField?: F;
 }
 
+type VariantCaseTypes<K extends EastType> = K extends VariantType<infer C> ? C[keyof C] : never;
+
 /**
- * The fields of a record's entry that are of its key type: what `keyField`
- * may name ({@link RecordApplyOptions}).
+ * The fields of a record's entry that are of its key type (or, for a composite
+ * record with a single solution source `s`, its inner key type `K_s`): what
+ * `keyField` may name ({@link RecordApplyOptions}).
  *
  * @typeParam K - The record's key type
  * @typeParam V - The record's entry type
  */
 export type RecordKeyField<K extends EastType, V extends EastType> = V extends StructType
-    ? { [F in keyof V["fields"] & string]: V["fields"][F] extends K ? F : never }[keyof V["fields"] & string]
+    ? { [F in keyof V["fields"] & string]: V["fields"][F] extends K | VariantCaseTypes<K> ? F : never }[keyof V["fields"] & string]
     : never;
 
 /**
@@ -604,24 +781,48 @@ export interface RecordApplyInsideOptions<K extends EastType, V extends EastType
     current?: SubtypeExprOrValue<FunctionType<[], OptionType<V>>>;
 }
 
+/** How a validated `keyField` relates to the record's primary key. */
+export type RecordKeyFieldMode =
+    | { readonly kind: "whole" }
+    | { readonly kind: "case"; readonly source: string; readonly keyType: EastType };
+
 /**
  * Checks a record's key field: the field of its entries that holds each one's
  * key ({@link RecordApplyOptions}), as every builder that takes one checks it.
  *
+ * For a composite record with a single solution source `s`, accepts a field
+ * matching either the full composite key `K` or the solution source's inner
+ * key `K_s` (unwrapping `variant(s, inner) -> inner` on write for `s` rows).
+ *
  * @param label - Who is asked, for the refusal (`Record.onApply`, `Sheet`)
  * @param recordType - The record's type
  * @param keyField - The field named
+ * @param sources - Declared composite sources, when known from the bound handle
+ * @returns Whether the field holds the whole key or the resolved solution source's inner key
  * @throws {Error} Naming the field: the entries are no struct, hold no such field, or hold one of another type than the key
  * @internal
  */
-export function checkRecordKeyField(label: string, recordType: DictType<EastType, EastType>, keyField: string): void {
+export function checkRecordKeyField(
+    label: string,
+    recordType: DictType<EastType, EastType>,
+    keyField: string,
+    sources?: readonly RecordBindingSource[],
+): RecordKeyFieldMode {
     const entryType = recordType.value;
     const held = entryType.type === "Struct" ? (entryType.fields as Record<string, EastType | undefined>)[keyField] : undefined;
-    if (held === undefined || !isTypeEqual(held, recordType.key)) {
-        throw new Error(
-            `${label}: \`keyField\` names the field of an entry that holds its key, a ${printType(recordType.key)} as the key is — ` +
-            `"${keyField}" is ${held === undefined ? "not a field" : `a ${printType(held)} field`} of ${printType(entryType)}`);
+    if (held !== undefined && isTypeEqual(held, recordType.key)) {
+        return { kind: "whole" };
     }
+    const solution = sources !== undefined ? resolvedSolutionSource(recordType, sources) : undefined;
+    if (held !== undefined && solution !== undefined && isTypeEqual(held, solution.keyType)) {
+        return { kind: "case", source: solution.name, keyType: solution.keyType };
+    }
+    const expected = solution !== undefined
+        ? `${printType(recordType.key)} (or ${printType(solution.keyType)} for solution source "${solution.name}")`
+        : `${printType(recordType.key)} as the key is`;
+    throw new Error(
+        `${label}: \`keyField\` names the field of an entry that holds its key, a ${expected} — ` +
+        `"${keyField}" is ${held === undefined ? "not a field" : `a ${printType(held)} field`} of ${printType(entryType)}`);
 }
 
 /** A bound record whose state is keyed, `Dict<K, V>` — what an Apply writes by key. */
@@ -809,6 +1010,9 @@ function checkWrite(
             `${mutation}: mutation.patch() among the mutations it declares`);
     }
     const planType = writePlanType(recordType);
+    const sources = recordSourcesOf(handle as unknown as ExprType<EastType>);
+    const externalNames = sources.filter((s) => s.external).map((s) => s.name);
+    const extFn = externalSourceOf(recordType.key, externalNames);
 
     if ("entry" in options) {
         const entryType = recordType.value;
@@ -854,44 +1058,58 @@ function checkWrite(
             const key = $.const(entryKey);
             const lastRead = current === undefined ? undefined : $.const(current as ExprType<FunctionType<[], OptionType<EastType>>>);
             const planned = $.let(variant("conflict", []), planType);
-            $.match(batch.base, {
-                revision: ($) => {
-                    $.assign(planned, variant("rejected", [{ entry: "", row: none, field: none,
-                        message: "Rows inside a record entry are checked against the rows the edit began from — a snapshot, never a revision" }]));
-                },
-                snapshot: ($, rows) => {
-                    $.match(lastRead === undefined ? read().tryGet(key) : lastRead(), {
-                        none: ($) => {
-                            $.assign(planned, variant("conflict", [{ entry: "", row: none, field: none,
-                                message: East.str`The entry was removed since this edit began${changedBy()}` }]));
-                        },
-                        some: ($, current) => {
-                            $.match(applyRows(rows, batch, none), {
-                                conflict: ($, issues) => { $.assign(planned, variant("conflict", issues)); },
-                                applied: ($, next) => {
-                                    const now = $.const(rowsOf(current));
-                                    // Moved since the edit began — unless to this very edit's
-                                    // rows, which a retry after an unanswered write finds.
-                                    $.if(East.notEqual(now, rows).and(() => East.notEqual(now, next)), ($) => {
-                                        $.assign(planned, variant("conflict", [{ entry: "", row: none, field: none,
-                                            message: East.str`The entry changed since this edit began${changedBy()}` }]));
-                                    }).else(($) => {
-                                        // The entry before and after the edit, each alone in a record:
-                                        // their diff reaches the entry's rows and nothing else.
-                                        const before = $.let(new Map(), recordType);
-                                        $(before.insert(key, withRows(current, rows)));
-                                        const after = $.let(new Map(), recordType);
-                                        $(after.insert(key, withRows(current, next)));
-                                        // It changes the record unless the entry holds these rows already:
-                                        // a batch of no change, or one a write before this has landed.
-                                        $.assign(planned, variant("write", { patch: East.diff(before, after), changes: East.notEqual(now, next) }));
-                                    });
-                                },
-                            });
-                        },
-                    });
-                },
-            });
+            const applyInside = ($b: BlockBuilder<WritePlanType>) => {
+                $b.match(batch.base, {
+                    revision: ($r) => {
+                        $r.assign(planned, variant("rejected", [{ entry: "", row: none, field: none,
+                            message: "Rows inside a record entry are checked against the rows the edit began from — a snapshot, never a revision" }]));
+                    },
+                    snapshot: ($s, rows) => {
+                        $s.match(lastRead === undefined ? read().tryGet(key) : lastRead(), {
+                            none: ($n) => {
+                                $n.assign(planned, variant("conflict", [{ entry: "", row: none, field: none,
+                                    message: East.str`The entry was removed since this edit began${changedBy()}` }]));
+                            },
+                            some: ($c, current) => {
+                                $c.match(applyRows(rows, batch, none), {
+                                    conflict: ($cf, issues) => { $cf.assign(planned, variant("conflict", issues)); },
+                                    applied: ($a, next) => {
+                                        const now = $a.const(rowsOf(current));
+                                        // Moved since the edit began — unless to this very edit's
+                                        // rows, which a retry after an unanswered write finds.
+                                        $a.if(East.notEqual(now, rows).and(() => East.notEqual(now, next)), ($m) => {
+                                            $m.assign(planned, variant("conflict", [{ entry: "", row: none, field: none,
+                                                message: East.str`The entry changed since this edit began${changedBy()}` }]));
+                                        }).else(($w) => {
+                                            // The entry before and after the edit, each alone in a record:
+                                            // their diff reaches the entry's rows and nothing else.
+                                            const before = $w.let(new Map(), recordType);
+                                            $w(before.insert(key, withRows(current, rows)));
+                                            const after = $w.let(new Map(), recordType);
+                                            $w(after.insert(key, withRows(current, next)));
+                                            // It changes the record unless the entry holds these rows already:
+                                            // a batch of no change, or one a write before this has landed.
+                                            $w.assign(planned, variant("write", { patch: East.diff(before, after), changes: East.notEqual(now, next) }));
+                                        });
+                                    },
+                                });
+                            },
+                        });
+                    },
+                });
+            };
+            if (extFn !== undefined) {
+                const ext = $.const(extFn);
+                $.match(ext(key), {
+                    some: ($e, src) => {
+                        $e.assign(planned, variant("rejected", [{ entry: "", row: none, field: none,
+                            message: East.str`Cannot edit external source '${src}'` }]));
+                    },
+                    none: ($e) => { applyInside($e); },
+                });
+            } else {
+                applyInside($);
+            }
             return planned;
         }) as unknown as RecordPlan;
         return { mutation, batchType, drafts, keyOf: undefined, plan };
@@ -900,12 +1118,32 @@ function checkWrite(
     const keyType = recordType.key;
     const entryType = recordType.value as StructType<Record<never, never>>;
     const keyField = "keyField" in options ? options.keyField : undefined;
-    if (keyField !== undefined) checkRecordKeyField(`Record.${what}`, recordType, keyField);
-    // An entry as it is saved under a key: its key field holding that key.
-    const underKey = keyField === undefined ? undefined : East.function([keyType, entryType], entryType, (_$, key, entry) => {
-        const drafted = entry as unknown as Record<string, ExprType<EastType>>;
-        return Object.fromEntries(Object.keys(entryType.fields).map((field) => [field, field === keyField ? key : drafted[field]!])) as never;
-    });
+    const keyFieldMode = keyField === undefined ? undefined : checkRecordKeyField(`Record.${what}`, recordType, keyField, sources);
+    // An entry as it is saved under a key: its key field holding that key
+    // (or, for a composite's single solution source `s`, the unwrapped inner key `K_s`).
+    const underKey = keyField === undefined || keyFieldMode === undefined ? undefined
+        : keyFieldMode.kind === "whole"
+            ? East.function([keyType, entryType], entryType, (_$, key, entry) => {
+                const drafted = entry as unknown as Record<string, ExprType<EastType>>;
+                return Object.fromEntries(Object.keys(entryType.fields).map((field) => [field, field === keyField ? key : drafted[field]!])) as never;
+            })
+            : East.function([keyType, entryType], entryType, ($, key, entry) => {
+                const drafted = entry as unknown as Record<string, ExprType<EastType>>;
+                const out = $.let(entry, entryType);
+                $.match(key as never, Object.fromEntries(
+                    Object.keys((keyType as VariantType).cases as Record<string, EastType>).map((name) => [
+                        name,
+                        equalFor(StringType)(name, keyFieldMode.source)
+                            ? ($2: BlockBuilder<EastType>, inner: ExprType<EastType>) => {
+                                $2.assign(out, Object.fromEntries(
+                                    Object.keys(entryType.fields).map((field) => [field, field === keyField ? inner : drafted[field]!]),
+                                ) as never);
+                            }
+                            : () => {},
+                    ]),
+                ) as never);
+                return out;
+            });
     const batchType = "keyed" in options && options.keyed === true
         ? Editing.Types.ChangeSet(entryType, keyType)
         : Editing.Types.ChangeSet(entryType);
@@ -917,32 +1155,53 @@ function checkWrite(
     const plan = East.function([batchType], planType, ($, batch) => {
         const keyFrom = $.const(keyOf);
         const keyed = underKey === undefined ? undefined : $.const(underKey);
+        const ext = extFn === undefined ? undefined : $.const(extFn);
         // Each change is its entry's insert, update or delete, restated by key.
         // The values and entry patches are the batch's own, carrying what each
         // entry was when the edit began, which the record checks.
         const ops = $.let(new Map(), DictType(keyType, dictPatchOpsType(entryType)));
-        $.for(batch.changes, ($, change) => {
-            const key = $.const(keyFrom(change.id));
-            $.match(change.patch, {
-                replace: ($, swap) => {
-                    $.match(swap.after, {
-                        some: ($, after) => {
-                            $.match(swap.before, {
+        const refused = ext === undefined ? undefined : $.let([], ArrayType(Editing.Types.Issue));
+        const applyChange = ($c: BlockBuilder<WritePlanType>, key: ExprType<EastType>, change: typeof batch.changes extends ExprType<ArrayType<infer E>> ? ExprType<E> : never) => {
+            $c.match(change.patch, {
+                replace: ($r, swap) => {
+                    $r.match(swap.after, {
+                        some: ($a, after) => {
+                            $a.match(swap.before, {
                                 // A new entry holds the key it is saved under, which its session may have made again since it was drafted.
-                                none: ($) => { $(ops.insert(key, variant("insert", keyed === undefined ? after : keyed(key, after)))); },
-                                some: ($, before) => { $(ops.insert(key, variant("update", East.diff(before, after)))); },
+                                none: ($n) => { $n(ops.insert(key, variant("insert", keyed === undefined ? after : keyed(key, after)))); },
+                                some: ($u, before) => { $u(ops.insert(key, variant("update", East.diff(before, after)))); },
                             });
                         },
-                        none: ($) => {
-                            $.match(swap.before, { some: ($, before) => { $(ops.insert(key, variant("delete", before))); } });
+                        none: ($d) => {
+                            $d.match(swap.before, { some: ($b, before) => { $b(ops.insert(key, variant("delete", before))); } });
                         },
                     });
                 },
-                patch: ($, entry) => {
-                    $.match(entry, { some: ($, update) => { $(ops.insert(key, variant("update", update))); } });
+                patch: ($p, entry) => {
+                    $p.match(entry, { some: ($u, update) => { $u(ops.insert(key, variant("update", update))); } });
                 },
             });
+        };
+        $.for(batch.changes, ($, change) => {
+            const key = $.const(keyFrom(change.id));
+            if (ext !== undefined && refused !== undefined) {
+                $.match(ext(key), {
+                    some: ($e, src) => {
+                        $e(refused.pushLast({ entry: change.id, row: none, field: none, message: East.str`Cannot edit external source '${src}'` }));
+                    },
+                    none: ($e) => { applyChange($e, key, change); },
+                });
+            } else {
+                applyChange($, key, change);
+            }
         });
+        if (refused !== undefined) {
+            const planned = $.let(variant("write", { patch: variant("patch", ops), changes: ops.size().greater(0n) }), planType);
+            $.if(refused.size().greater(0n), ($r) => {
+                $r.assign(planned, variant("rejected", refused));
+            });
+            return planned;
+        }
         return $.let(variant("write", { patch: variant("patch", ops), changes: ops.size().greater(0n) }), planType);
     }) as unknown as RecordPlan;
     // Over the record's own entries the patch is the batch's alone: the record is not read.

@@ -283,6 +283,15 @@ function refusalWord(refusal: FlowchartRefusal, holding: FlowchartHolding): Flow
         }
     };
     if (refusal.refusal === "unheld") return { refusal: "unheld", name: nameOf(), by: refusal.by, why: refusal.why };
+    if (refusal.refusal === "locked") {
+        if (refusal.sort === "transitions") {
+            const roles = [...rows.transitions, ...holding.hidden].find((row) => stringEqual(row.key, key))?.roles
+                ?? (waiting?.sort === "transitions" ? waiting.roles : undefined);
+            const name = roles === undefined ? key : `${stateName(roles.from)} → ${stateName(roles.to)}`;
+            return { refusal: "locked", sort: "transitions", name, reason: refusal.reason };
+        }
+        return { refusal: "locked", sort: refusal.sort, name: nameOf(), reason: refusal.reason };
+    }
     if (refusal.sort !== "transitions") return { refusal: "taken", sort: refusal.sort, name: nameOf() };
     const roles = [...rows.transitions, ...holding.hidden].find((row) => stringEqual(row.key, key))?.roles
         ?? (waiting?.sort === "transitions" ? waiting.roles : undefined);
@@ -400,6 +409,20 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
     // A gesture refused, a pick that could not clear the rail's choices: the footer's line says why.
     const [notice, setNotice] = useState<string | undefined>(undefined);
 
+    const isLocked = useCallback((sort: FlowchartSort, key: string): string | undefined => {
+        if (!rowKeys[sort].isKey(key)) return undefined;
+        const ext = editing.schedule.externalLock(sort, key);
+        if (ext !== undefined) return ext;
+        const rows = sort === "lanes" ? drafted.rows.lanes ?? [] : drafted.rows[sort];
+        const found = rows.find((row) => stringEqual(row.key, key));
+        if (found !== undefined) return found.roles.locked.type === "some" ? found.roles.locked.value : undefined;
+        if (sort === "transitions") {
+            const hidden = drafted.hidden.find((row) => stringEqual(row.key, key));
+            if (hidden !== undefined) return hidden.roles.locked.type === "some" ? hidden.roles.locked.value : undefined;
+        }
+        return editing.schedule.locked(sort, key);
+    }, [rowKeys, editing, drafted.rows, drafted.hidden]);
+
     // ── The gestures: each one step of the history ─────────────────────
     const holding = useMemo((): FlowchartHolding => ({
         model, rows: drafted.rows, hidden: drafted.hidden, waiting: drafted.waiting,
@@ -419,14 +442,16 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
             return sourceUnheld(part, value.narrowed.type === "dim") ?? (editing.available(sort) ? undefined : "busy");
         },
         created: (sort, key) => editing.drafts[sort].get(key)?.created === true,
-    }), [model, drafted, editing, value.narrowed, chrome]);
+        isLocked,
+    }), [model, drafted, editing, value.narrowed, chrome, isLocked]);
     const context = useMemo((): FlowchartDropContext => ({
         model,
         editable: (sort) => editing.editable(sort),
         available: (sort) => editing.available(sort),
         kindName: (sort) => kindName(sort).toLocaleLowerCase(words.locale),
         untyped: (sort) => editing.untyped(sort),
-    }), [model, editing, kindName, words.locale]);
+        locked: isLocked,
+    }), [model, editing, kindName, words.locale, isLocked]);
     // The latest render's, as a gesture reads them when it is made: set once the render commits, never as it renders.
     const latest = useRef<Latest>({ holding, selection, context });
     useLayoutEffect(() => { latest.current = { holding, selection, context }; });
@@ -485,7 +510,7 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
             off: keysOff,
             addLane: lanes ? () => { act("addLane", (h) => addLane(h, (n) => m.newLane({ n, count: number(n) }))); } : undefined,
             renameLane: lanes ? (key, label) => { act("renameLane", (h) => renameLane(h, key, label)); } : undefined,
-            deleteLane: lanes ? (key) => { act("deleteLane", (h) => deleteLane(h, key)); } : undefined,
+            deleteLane: lanes ? (key) => act("deleteLane", (h) => deleteLane(h, key)) !== undefined : undefined,
             addState: states ? (band, key, label) => {
                 const made = act("addState", (h) => addState(h, band, typed ? key : undefined, label));
                 const added = made?.key ?? key;
@@ -495,7 +520,7 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
             stateKeyTaken: typed ? (key) => editing.taken("states", key) : undefined,
             renameState: states ? (key, label) => { act("renameState", (h) => renameState(h, key, label)); } : undefined,
             moveStates: states ? (keys, band, at) => { act("moveStates", (h) => moveStates(h, keys, band, at)); } : undefined,
-            deleteStates: states ? (keys) => { act("deleteStates", (h) => deleteStates(h, keys)); } : undefined,
+            deleteStates: states ? (keys) => act("deleteStates", (h) => deleteStates(h, keys)) !== undefined : undefined,
             connect: transitions ? (from, to) => {
                 const made = act("connect", (h) => connect(h, from, to));
                 if (made?.key !== undefined) revealSelection({ kind: "link", key: made.key }, false);
@@ -505,8 +530,8 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
             repeated: transitions ? (key) => {
                 setNotice(m.gestureRefused(refusalWord({ refusal: "taken", sort: "transitions", key }, latest.current.holding)));
             } : undefined,
-            deleteLink: transitions ? (key) => { act("deleteLink", (h) => deleteLink(h, key)); } : undefined,
-            deleteDecision: decisions ? (key) => { act("deleteDecision", (h) => deleteDecision(h, key)); } : undefined,
+            deleteLink: transitions ? (key) => act("deleteLink", (h) => deleteLink(h, key)) !== undefined : undefined,
+            deleteDecision: decisions ? (key) => act("deleteDecision", (h) => deleteDecision(h, key)) !== undefined : undefined,
         };
     }, [edits, editable, editing, act, m, number, revealSelection, keysOff, rowKeys]);
 
@@ -731,6 +756,20 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
         return out;
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the sessions are mutable: the history's version says they moved
     }, [sessions, historyVersion]);
+    const locked = useMemo(() => {
+        const states = new Set<string>();
+        for (const row of drafted.rows.states) if (isLocked("states", row.key) !== undefined) states.add(row.key);
+        const lanes = new Set<string>();
+        for (const row of drafted.rows.lanes ?? []) if (isLocked("lanes", row.key) !== undefined) lanes.add(row.key);
+        const transitions = new Set<string>();
+        for (const row of drafted.rows.transitions) if (isLocked("transitions", row.key) !== undefined) transitions.add(row.key);
+        const decisions = new Set<string>();
+        for (const row of drafted.rows.decisions) if (isLocked("decisions", row.key) !== undefined) decisions.add(row.key);
+        return states.size === 0 && lanes.size === 0 && transitions.size === 0 && decisions.size === 0
+            ? undefined : { states, lanes, transitions, decisions };
+        // `historyVersion` moves when drafts, landed rows, or live record external-source drift change.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [drafted.rows, isLocked, historyVersion]);
     const saves = useLastSaves(value, words);
     const start = useFlowchartLibrary({ value, keys, words, enter: drop.enter, followed, narrow, off: keysOff });
     const end = flowchartInspectorPane({
@@ -810,7 +849,7 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
                     onKeyDown={onKeyDown}
                 >
                     <FlowchartCanvasView ref={canvasRef} canvas={value.canvas} model={model} details={detailsModel} orientation={orientation} reveal={reveal} conflicted={conflicted}
-                        bounded={breaches.states}
+                        bounded={breaches.states} locked={locked}
                         edit={canvasEdits} drop={drop.canvas} selection={selection} onSelect={setSelected} words={words} storageKey={storageKey}
                         onElement={onCanvasElement} failure={failure} onZoomRange={setZoomRange} />
                 </BuilderFrame>

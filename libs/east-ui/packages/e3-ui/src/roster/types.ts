@@ -21,6 +21,7 @@ import {
 import { RecordCommitInfoType } from "@elaraai/e3-types";
 import { ColorTokenType, StatusTokenType } from "@elaraai/east-ui";
 import { EditingType } from "@elaraai/east-ui/internal";
+import { KindLockedType } from "../utils/record-kind.js";
 import { RowInspectorType } from "../utils/row-inspector.js";
 import {
     ScheduleClockType, ScheduleEntriesType, ScheduleFitType, ScheduleNewKeyType, SchedulePeriodStatusType, ScheduleRefusalType, ScheduleRosterRolesType,
@@ -532,7 +533,7 @@ export type RosterTargetRolesType = typeof RosterTargetRolesType;
  * @property roles - Its roles
  * @property row - Its row, as bytes at the row type
  */
-export const RosterTargetEntryType = StructType({ roles: RosterTargetRolesType, row: BlobType });
+export const RosterTargetEntryType = StructType({ roles: RosterTargetRolesType, row: BlobType, locked: OptionType(StringType) });
 export type RosterTargetEntryType = typeof RosterTargetEntryType;
 /**
  * The app's targets, closed (`Roster.targets`): its record of targets, a row
@@ -556,6 +557,9 @@ export const RosterTargetsKindType = StructType({
     entries: OptionType(ScheduleEntriesType),
     newKey: OptionType(ScheduleNewKeyType),
     rowKey: OptionType(FunctionType([BlobType], StringType)),
+    locked: OptionType(KindLockedType),
+    externalSources: ArrayType(StringType),
+    solutionSource: OptionType(StringType),
     rows: FunctionType([DateTimeType, DateTimeType], OptionType(DictType(StringType, RosterTargetEntryType))),
     read: FunctionType([BlobType], RosterTargetRolesType),
     needed: FunctionType([BlobType, FloatType], FloatType),

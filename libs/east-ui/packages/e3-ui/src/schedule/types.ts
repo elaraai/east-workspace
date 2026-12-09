@@ -214,6 +214,7 @@ export const ScheduleItemType = StructType({
     minutes: IntegerType,
     length: FloatType,
     due: OptionType(DateTimeType),
+    locked: OptionType(StringType),
 });
 
 /** Type representing {@link ScheduleItemType}. */
@@ -463,7 +464,9 @@ export const ScheduleKindType = StructType({
     unscheduled: FunctionType([ScheduleInstantType, ScheduleInstantType, ScheduleDraftsType, ScheduleCellReadType], OptionType(ArrayType(ScheduleItemType))),
     write: FunctionType([ArrayType(ScheduleWriteType)], ArrayType(OptionType(BlobType))),
     ready: OptionType(FunctionType([ArrayType(ScheduleReadyEntryType)], ArrayType(EditingReadinessType))),
-    locked: OptionType(FunctionType([ArrayType(ScheduleReadyEntryType)], ArrayType(BooleanType))),
+    locked: OptionType(FunctionType([ArrayType(ScheduleReadyEntryType)], ArrayType(OptionType(StringType)))),
+    externalSources: ArrayType(StringType),
+    solutionSource: OptionType(StringType),
     editing: EditingType,
     entries: OptionType(ScheduleEntriesType),
     newKey: OptionType(ScheduleNewKeyType),
@@ -535,7 +538,6 @@ export const PlanEventItemType = StructType({
     state: EventStateType,
     quantity: OptionType(PlanQuantityType),
     lane: OptionType(StringType),
-    locked: BooleanType,
     child: OptionType(StringType),
 });
 
@@ -670,7 +672,7 @@ export type ScheduleRosterNewDutyType = typeof ScheduleRosterNewDutyType;
  * @property roles - Its roles
  * @property row - Its row, as bytes at the row type
  */
-export const ScheduleRosterEntryType = StructType({ roles: ScheduleRosterRolesType, row: BlobType });
+export const ScheduleRosterEntryType = StructType({ roles: ScheduleRosterRolesType, row: BlobType, locked: OptionType(StringType) });
 
 /** Type representing {@link ScheduleRosterEntryType}. */
 export type ScheduleRosterEntryType = typeof ScheduleRosterEntryType;
@@ -758,7 +760,7 @@ export type ScheduleAllocationNewBinType = typeof ScheduleAllocationNewBinType;
  * @property roles - Its roles
  * @property row - Its row, as bytes at the row type
  */
-export const ScheduleAllocationEntryType = StructType({ roles: ScheduleAllocationRolesType, row: BlobType });
+export const ScheduleAllocationEntryType = StructType({ roles: ScheduleAllocationRolesType, row: BlobType, locked: OptionType(StringType) });
 
 /** Type representing {@link ScheduleAllocationEntryType}. */
 export type ScheduleAllocationEntryType = typeof ScheduleAllocationEntryType;

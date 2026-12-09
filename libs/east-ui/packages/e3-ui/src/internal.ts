@@ -58,6 +58,8 @@ export {
 export {
     RecordMutateStatusType,
     RecordErrorType,
+    RecordBindingSourceType,
+    type RecordBindingSource,
     RecordBindingType,
     RecordBindHandleType,
     RecordOutcomeType,
@@ -67,8 +69,16 @@ export {
     type RecordApplyOptions,
     type RecordApplyInsideOptions,
     type RecordKeyField,
+    type RecordKeyFieldMode,
+    type ResolvedSolutionSource,
     recordBindPlatformFn,
     RecordBindPrimitives,
+    recordSourcesOf,
+    recordExternalSourcesOf,
+    resolvedSolutionSource,
+    externalLockMessage,
+    externalSourceOf,
+    externalLockReasonOf,
 } from './bind/record.js';
 // The Record: `<Record>` with its namespace, the payload the renderer takes
 // through the `Record` carrier, and the types a Record is written with.
@@ -457,6 +467,7 @@ export {
     type PlanLinkInput,
     type PlanIconInput,
     type PlanLayerChannels,
+    type PlanBandPairInput,
     type PlanChartLayerInput,
     type PlanChartAxisInput,
     type PlanHeatCellsOptions,
@@ -485,6 +496,10 @@ export {
     type PlanSectionSeriesConfig,
     type PlanViewsSeriesConfig,
     type PlanResourcesSeriesConfig,
+    type PlanTreeSeriesConfig,
+    type PlanTreeHierarchyLevelConfig,
+    type PlanTreeFacetConfig,
+    type PlanTreeLandingChildConfig,
     type PlanLanding,
     type PlanKindsCase,
     type PlanKindsCaseOptions,
@@ -558,6 +573,14 @@ export {
     planNestedShadedRows,
 } from './plan/nested-read.js';
 export { planNestedCut, type PlanCutReason, type PlanCutRow, type PlanNestedCut } from './plan/nested-cut.js';
+// Parent-keyed flat-node deep tree (`Plan.series.tree`): wire seam and node output types for `PlanTreeDriver`.
+export {
+    PLAN_TREE_LANE_PAGE_SIZE,
+    PlanTreeFacetType,
+    PlanTreeHierarchyLevelType,
+    PlanTreeNodeOutputType,
+    PlanTreeSeamType,
+} from './plan/tree-read.js';
 // A canvas's series as the functions its rows are made by (#1541, #1438, #1847): every row of a collection by their
 // emitters, and by their one walk every row, the rows a refill names or the rows under the page's folds, what is hidden
 // left out of each.
@@ -917,7 +940,7 @@ export { scheduleNumberText } from './schedule/words.js';
 // and one entry of a record read by its key, through its own entries.
 export {
     SCHEDULE_INDEX_PAGE, ScheduleKeyReadType, checkEntries, checkIndexWindow, joinRefusal, optionOf, scheduleBacklogWindow, scheduleDayWindow,
-    scheduleEntryByKey, scheduleLastKey, type ScheduleWindowProp,
+    scheduleEntryByKey, scheduleLastKey, scheduleLastKeyInCase, type ScheduleWindowProp,
 } from './schedule/window.js';
 export { SchedulePatchTypeFor, schedulePatch, type SchedulePatchInput, type SchedulePatchOf } from './schedule/patch.js';
 // A row's fields written by their paths (#1390), through a variant's case too (#1549): the setters an inspector's edit

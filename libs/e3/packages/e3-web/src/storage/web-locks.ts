@@ -18,7 +18,7 @@
  * @packageDocumentation
  */
 
-import { AdapterClosedError, checkLockRequest, type LockHold, type LockMode, type LockRequest, type LocksAdapter } from './adapters.js';
+import { AdapterClosedError, checkLockRequest, lockAbortReason, type LockHold, type LockMode, type LockRequest, type LocksAdapter } from './adapters.js';
 
 /**
  * How {@link openWebLocks} opens a session.
@@ -173,6 +173,8 @@ export class WebLocks implements LocksAdapter {
   async acquire(name: string, mode: LockMode, options: LockRequest = {}): Promise<LockHold | null> {
     this.assertOpen();
     checkLockRequest(mode, options);
+    const callerSignal = options.signal;
+    if (callerSignal?.aborted) throw lockAbortReason(callerSignal);
     const lock = namedLockName(this.prefix, name);
     const previous = this.made.get(lock) ?? Promise.resolve();
     let madeIt!: () => void;
@@ -182,19 +184,37 @@ export class WebLocks implements LocksAdapter {
     this.made.set(lock, made);
     try {
       await previous;
+      if (callerSignal?.aborted) throw lockAbortReason(callerSignal);
       if (this.closed) return null;
+      // Web Locks forbids passing `signal` alongside `ifAvailable: true`, so
+      // `ifAvailable` probes without a signal and checks `callerSignal` around it.
       const tried = await take(this.manager, lock, mode, { ifAvailable: true });
-      if (tried !== null) return await this.keep(tried);
+      if (tried !== null) {
+        if (callerSignal?.aborted) {
+          await tried.release();
+          throw lockAbortReason(callerSignal);
+        }
+        return await this.keep(tried);
+      }
       if (options.wait !== true) return null;
-      const signal = options.timeout === undefined
-        ? this.closing.signal
-        : AbortSignal.any([this.closing.signal, AbortSignal.timeout(options.timeout)]);
+      const signals: AbortSignal[] = [this.closing.signal];
+      if (options.timeout !== undefined) signals.push(AbortSignal.timeout(options.timeout));
+      if (callerSignal !== undefined) signals.push(callerSignal);
+      const signal = signals.length === 1 ? this.closing.signal : AbortSignal.any(signals);
       // The request that waits is made here, so the next request of the
       // session for this name is made after it, and queues behind it.
       const waiting = take(this.manager, lock, mode, { signal });
       madeIt();
       const held = await waiting;
-      return held === null ? null : await this.keep(held);
+      if (held === null) {
+        if (callerSignal?.aborted) throw lockAbortReason(callerSignal);
+        return null;
+      }
+      if (callerSignal?.aborted) {
+        await held.release();
+        throw lockAbortReason(callerSignal);
+      }
+      return await this.keep(held);
     } finally {
       madeIt();
       if (this.made.get(lock) === made) this.made.delete(lock);

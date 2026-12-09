@@ -31,7 +31,7 @@ import {
     type RowModel,
     type ValueTreePaging,
 } from '@elaraai/east-ui/internal';
-import type { DatasetData, TreeUi, TuiState, View } from '../state/actions.js';
+import { loadOfTask, type DatasetData, type TreeUi, type TuiState, type View } from '../state/actions.js';
 
 /** Whether a dataset root type pages (Array / Set / Dict). */
 export function isCollectionType(type: EastTypeValue): boolean {
@@ -111,10 +111,13 @@ export function splitSource(source: string): { path: string; index: string | nul
     return at === -1 ? { path: source, index: null } : { path: source.slice(0, at), index: source.slice(at + 1) };
 }
 
-/** The dataset a view shows, if any. */
+/** The dataset a view shows, if any (a composite load step has no `.tasks.<name>.output`). */
 export function viewDataset(state: TuiState): { ws: string; path: string; editable: boolean } | null {
     const v = state.view;
-    if (v.kind === 'task' && v.tab === 'output') return { ws: v.ws, path: `.tasks.${v.task}.output`, editable: false };
+    if (v.kind === 'task' && v.tab === 'output') {
+        if (loadOfTask(state, v.ws, v.task) !== null) return null;
+        return { ws: v.ws, path: `.tasks.${v.task}.output`, editable: false };
+    }
     if (v.kind === 'input') return { ws: v.ws, path: `.inputs.${v.name}`, editable: true };
     if (v.kind === 'record' && v.tab === 'state') return { ws: v.ws, path: recordSource(v.name, v.index), editable: false };
     return null;

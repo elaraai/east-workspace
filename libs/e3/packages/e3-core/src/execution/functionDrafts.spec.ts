@@ -317,11 +317,11 @@ describe('a call\'s drafts', () => {
       // What e3.function refuses to declare, another exporter could write
       const pkg = await packageRead(storage, REPO, 'drafts', '1.0.0');
       const add = (record: string): FunctionDraft[] => [draft(record, 'add', encodeInt(1n))];
-      assert.deepEqual(await checkCallDrafts(storage, REPO, WS, pkg, { inputs: [{ path: TALLY, index: none }], drafts: ['ghost'] }, add('ghost')),
+      assert.deepEqual(await checkCallDrafts(storage, REPO, WS, pkg, { inputs: [{ path: TALLY, index: none, source: none }], drafts: ['ghost'] }, add('ghost')),
         { invalid: 'draft ghost.add (1 of 1): record \'ghost\' not found' });
-      assert.deepEqual(await checkCallDrafts(storage, REPO, WS, pkg, { inputs: [{ path: JOBS, index: none }], drafts: ['tally'] }, add('tally')),
+      assert.deepEqual(await checkCallDrafts(storage, REPO, WS, pkg, { inputs: [{ path: JOBS, index: none, source: none }], drafts: ['tally'] }, add('tally')),
         { invalid: 'draft tally.add (1 of 1): the function reads no input of record \'tally\'' });
-      assert.deepEqual(await checkCallDrafts(storage, REPO, WS, pkg, { inputs: [{ path: JOBS, index: none }], drafts: ['jobs'] }, []), [],
+      assert.deepEqual(await checkCallDrafts(storage, REPO, WS, pkg, { inputs: [{ path: JOBS, index: none, source: none }], drafts: ['jobs'] }, []), [],
         'a call that passes none drafts none');
     });
 
@@ -1002,7 +1002,10 @@ describe('a call\'s drafts, on the real runner', () => {
       'the body reads the rows with every draft laid');
     const drafted = ended.job!.call.inputs[0]!.hash;
     assert.ok(sameRead(ended.result!.drafts, [{ record: 'plans', commit: stood.commit }]));
-    const index = await DatasetSegments.open(storage, repo, (await readRecordState(storage, repo, drafted)).indexes.get('by_status')!.manifest);
+    const draftedState = await readRecordState(storage, repo, drafted);
+    assert.notEqual(draftedState.kind, 'composite');
+    if (draftedState.kind === 'composite') assert.fail('expected plain record state');
+    const index = await DatasetSegments.open(storage, repo, draftedState.indexes.get('by_status')!.manifest);
     assert.equal(index.elementCount, 3, 'the drafted state\'s index holds the drafts: a row gone, a row added');
 
     // Nothing is saved

@@ -274,6 +274,7 @@ export function sheetRuleCell(rule: "level" | "actual" | "detail" | "summary" | 
 export const SheetRowType = StructType({
     id:      StringType,
     owned:   BooleanType,
+    locked:  OptionType(StringType),
     cells:   DictType(StringType, SheetCellType),
     lines:   ArrayType(SheetLineType),
     band:    OptionType(SheetBandType),

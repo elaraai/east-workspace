@@ -12,6 +12,7 @@
  * @packageDocumentation
  */
 
+import { StringType, equalFor } from '@elaraai/east';
 import type { Key } from 'ink';
 import { describeError, type Api } from './api.js';
 import { cancelRun, startRun } from './data/dataflow.js';
@@ -28,7 +29,7 @@ import { recordSource } from './model/tree.js';
 import type { Glyphs } from './render/glyphs.js';
 import type { Size } from './render/layout.js';
 import type { Tone } from './render/theme.js';
-import { RECORD_TABS, inputView, isLogTab, recordView, taskTabsOf, taskView, type Action, type RecordTab, type TaskTab, type TuiState, type View } from './state/actions.js';
+import { inputView, isLogTab, loadOfTask, recordTabsOf, recordView, taskTabsOf, taskView, type Action, type RecordTab, type TaskTab, type TuiState, type View } from './state/actions.js';
 import { dirtyCount } from './state/reducer.js';
 import type { Persister } from './state/persist.js';
 import { repoEntry } from './state/persist.js';
@@ -125,6 +126,7 @@ export interface Controller {
 }
 
 let toastSeq = 0;
+const sameString = equalFor(StringType);
 
 /** Rows one wheel report scrolls (design §13). */
 const WHEEL_ROWS = 3;
@@ -185,7 +187,7 @@ export function createController(deps: ControllerDeps): Controller {
                     : v.kind === 'record' ? (v.tab === 'state' ? 'tree' : 'list')
                     : 'none',
                 editable: v.kind === 'input',
-                tabs: v.kind === 'task' ? taskTabsOf(s, v.ws, v.task).length : v.kind === 'record' ? RECORD_TABS.length : v.kind === 'help' ? HELP_TABS.length : 0,
+                tabs: v.kind === 'task' ? taskTabsOf(s, v.ws, v.task).length : v.kind === 'record' ? recordTabsOf(s, v.ws, v.name).length : v.kind === 'help' ? HELP_TABS.length : 0,
                 pendingKey: s.pendingKey,
             };
             const action = resolveKey(input, key, ctx);
@@ -234,15 +236,19 @@ export function createController(deps: ControllerDeps): Controller {
             dispatch(push ? { type: 'view/push', view } : { type: 'view/set', view });
             remember(view);
         },
-        openTask(ws, task, tab = 'output') {
+        openTask(ws, task, tab) {
             const s = state();
+            const load = loadOfTask(s, ws, task);
+            const effective: TaskTab = load !== null
+                ? (tab === undefined || tab === 'output' || tab === 'reads' ? 'stdout' : tab)
+                : (tab ?? 'output');
             const v = s.view;
-            if (v.kind === 'task' && v.ws === ws && v.task === task) {
-                dispatch({ type: 'task/tab', tab });
+            if (v.kind === 'task' && sameString(v.ws, ws) && sameString(v.task, task)) {
+                dispatch({ type: 'task/tab', tab: effective });
                 return;
             }
-            controller.navigate(taskView(ws, task, tab), inWorkspace(v));
-            restoreTree(controller, ws, `.tasks.${task}.output`);
+            controller.navigate(taskView(ws, task, effective), inWorkspace(v));
+            if (load === null) restoreTree(controller, ws, `.tasks.${task}.output`);
         },
         openInput(ws, name) {
             const v = state().view;
@@ -251,7 +257,7 @@ export function createController(deps: ControllerDeps): Controller {
         },
         openRecord(ws, name, tab = 'state') {
             const v = state().view;
-            if (v.kind === 'record' && v.ws === ws && v.name === name) {
+            if (v.kind === 'record' && sameString(v.ws, ws) && sameString(v.name, name)) {
                 dispatch({ type: 'record/tab', tab });
                 return;
             }
@@ -325,9 +331,11 @@ export function createController(deps: ControllerDeps): Controller {
                 if (s.view.kind === 'help') {
                     dispatch({ type: 'help/tab', tab: HELP_TABS[action.index]?.tab ?? 'everywhere' });
                 } else if (s.view.kind === 'task') {
-                    dispatch({ type: 'task/tab', tab: taskTabsOf(s, s.view.ws, s.view.task)[action.index] ?? 'output' });
+                    const tabs = taskTabsOf(s, s.view.ws, s.view.task);
+                    dispatch({ type: 'task/tab', tab: tabs[action.index] ?? tabs[0] ?? 'output' });
                 } else if (s.view.kind === 'record') {
-                    dispatch({ type: 'record/tab', tab: RECORD_TABS[action.index] ?? 'state' });
+                    const tabs = recordTabsOf(s, s.view.ws, s.view.name);
+                    dispatch({ type: 'record/tab', tab: tabs[action.index] ?? tabs[0] ?? 'state' });
                 }
                 return;
             }
@@ -341,7 +349,8 @@ export function createController(deps: ControllerDeps): Controller {
                     const tabs = taskTabsOf(s, s.view.ws, s.view.task);
                     dispatch({ type: 'task/tab', tab: tabs[wrap(Math.max(0, tabs.indexOf(s.view.tab)), tabs.length)]! });
                 } else if (s.view.kind === 'record') {
-                    dispatch({ type: 'record/tab', tab: RECORD_TABS[wrap(Math.max(0, RECORD_TABS.indexOf(s.view.tab)), RECORD_TABS.length)]! });
+                    const tabs = recordTabsOf(s, s.view.ws, s.view.name);
+                    dispatch({ type: 'record/tab', tab: tabs[wrap(Math.max(0, tabs.indexOf(s.view.tab)), tabs.length)]! });
                 }
                 return;
             }
@@ -401,10 +410,15 @@ export function createController(deps: ControllerDeps): Controller {
                 }
                 if (item !== undefined && item.kind !== 'command' && item.kind !== 'flag' && parseCommand(s.command.text).ok) {
                     const parsed = parseCommand(s.command.text);
-                    // `/task fore` with a highlighted row opens the row, not the literal.
-                    if (parsed.ok && 'target' in parsed.command && item.insert !== s.command.text) {
-                        void controller.execute(item.insert);
-                        return;
+                    // `/task fore`, `/logs orders.` or `/runs orders.` with a highlighted row opens the row, not the literal.
+                    if (parsed.ok) {
+                        const completable = 'target' in parsed.command
+                            || parsed.command.name === 'runs'
+                            || (parsed.command.name === 'logs' && parsed.command.stream === undefined);
+                        if (completable && item.insert !== s.command.text) {
+                            void controller.execute(item.insert);
+                            return;
+                        }
                     }
                 }
                 void controller.execute(s.command.text);
@@ -424,7 +438,7 @@ export function createController(deps: ControllerDeps): Controller {
         if (v.kind === 'repos' || v.kind === 'workspaces' || v.kind === 'dashboard') return v.list.top;
         if (v.kind === 'task') return v.tab === 'runs' ? v.runs.top : v.tab === 'reads' ? v.reads.top : v.tree.top;
         if (v.kind === 'input') return v.tree.top;
-        if (v.kind === 'record') return v.tab === 'history' ? v.history.top : v.tree.top;
+        if (v.kind === 'record') return v.tab === 'history' ? v.history.top : v.tab === 'sources' ? v.sources.top : v.tree.top;
         return 0;
     };
 

@@ -25,7 +25,7 @@
  */
 
 import {
-    compareFor, keyAtOrPast, keyLeafAt, keyLeaves, none, parseFor, printFor, some, StringType, variant,
+    compareFor, equalFor, isVariant, keyAtOrPast, keyLeafAt, keyLeaves, none, parseFor, printFor, some, StringType, variant,
     type EastTypeValue, type KeyLeaf, type ValueTypeOf,
 } from "@elaraai/east";
 import type { SeekQueryType } from "../../contracts/source.js";
@@ -116,15 +116,54 @@ function splitTopLevel(text: string): string[] {
 }
 
 /**
+ * A variant key type's cases in canonical East order (ascending by case name),
+ * or null for non-variant keys.
+ *
+ * @param keyType - The collection's Dict key / Set element type
+ * @returns The ordered cases, or null
+ */
+export function variantKeyCases(keyType: EastTypeValue): { name: string; type: EastTypeValue }[] | null {
+    if (keyType.type !== "Variant") return null;
+    const cases = casesInOrder(keyType);
+    return cases.length > 0 ? cases : null;
+}
+
+/** Whether a type is `Option<String>` (`Variant<{ none: Null, some: String }>`). */
+function isOptionStringType(keyType: EastTypeValue): boolean {
+    if (keyType.type !== "Variant") return false;
+    const cases = keyType.value as { name: string; type: EastTypeValue }[];
+    return cases.length === 2
+        && cases.some((c) => equalString(c.name, "none") && c.type.type === "Null")
+        && cases.some((c) => equalString(c.name, "some") && c.type.type === "String");
+}
+
+/**
+ * The cases of a Variant key whose payload is `String`, in canonical East
+ * order — the cases a bare-text search fans out across.
+ *
+ * @param keyType - The collection's Dict key / Set element type
+ * @returns The `String`-keyed cases in ascending case-name order (empty for non-Variant keys)
+ */
+export function variantStringCases(keyType: EastTypeValue): { name: string; type: EastTypeValue }[] {
+    const cases = variantKeyCases(keyType);
+    if (cases === null) return [];
+    return cases.filter((c) => c.type.type === "String");
+}
+
+/**
  * The human key signature for placeholders and parse hints.
  *
  * @param keyType - The collection's Dict key / Set element type
- * @returns `(name: Kind, …)` for struct keys, else the kind name
+ * @returns `(name: Kind, …)` for struct keys, `case: Kind | …` for variant keys, else the kind name
  */
 export function keySignature(keyType: EastTypeValue): string {
     const fields = structKeyFields(keyType);
-    if (fields === null) return keyType.type;
-    return `(${fields.map((f) => `${f.name}: ${f.type.type}`).join(", ")})`;
+    if (fields !== null) return `(${fields.map((f) => `${f.name}: ${f.type.type}`).join(", ")})`;
+    const cases = variantKeyCases(keyType);
+    if (cases !== null) {
+        return cases.map((c) => c.type.type === "Null" ? c.name : `${c.name}: ${keySignature(c.type)}`).join(" | ");
+    }
+    return keyType.type;
 }
 
 /**
@@ -146,21 +185,185 @@ export function keySignature(keyType: EastTypeValue): string {
  * @param text - The raw search input
  * @returns The query to send, or the hint to display
  */
-export function parseKeyInput(keyType: EastTypeValue, text: string): ParsedKeyInput {
-    const bounds = splitRange(text);
-    if (bounds !== null) return parseRangeInput(keyType, bounds);
-    const fields = structKeyFields(keyType);
-    if (fields === null) {
-        if (keyType.type === "String") {
-            const literal = text.trim().startsWith('"') ? parseFor(StringType)(text) : null;
-            return literal?.success === true
-                ? { kind: "query", query: { key: printFor(StringType)(literal.value) } }
-                : { kind: "query", query: { prefix: text } };
-        }
-        const parsed = parseFor(keyType)(text);
-        if (!parsed.success) return { kind: "hint", hint: `Key is ${keyType.type}` };
-        return { kind: "query", query: { key: printFor(keyType)(parsed.value as never) } };
+/** Checks whether `raw` (starting with `"`) is a truly unclosed quoted prefix (no unescaped closing `"` inside). */
+function parseUnclosedQuotedPrefix(raw: string): string | null {
+    // Attempt parsing raw + `"` with East's String parser: if it parses cleanly AND raw has no unescaped closing `"`,
+    // then it is a well-formed unclosed string literal (handling \n, \t, \", \\ accurately without accepting trailing junk).
+    let escaped = false;
+    for (let i = 1; i < raw.length; i++) {
+        const ch = raw[i]!;
+        if (escaped) { escaped = false; continue; }
+        if (ch === "\\") { escaped = true; continue; }
+        if (ch === '"') return null; // closed quote with trailing junk
     }
+    if (escaped) return null; // trailing lone backslash mid-escape
+    const parsed = parseFor(StringType)(`${raw}"`);
+    return parsed.success ? parsed.value : null;
+}
+
+/**
+ * Parses the payload portion of a case-scoped Variant search (`case:rest`,
+ * `.case rest`, `.case(rest)`, or `.case("prefix"`).
+ */
+function parseVariantCaseRest(
+    keyType: EastTypeValue,
+    caseName: string,
+    caseType: EastTypeValue,
+    rest: string,
+    unclosed: boolean,
+): ParsedKeyInput {
+    const caseLit = printString(caseName);
+    if (rest === "") {
+        if (caseType.type === "Null") {
+            return { kind: "query", query: { key: printFor(keyType)(variant(caseName, null) as never) } };
+        }
+        return { kind: "query", query: { fields: [caseLit] } };
+    }
+    if (caseType.type === "Null") {
+        return { kind: "hint", hint: `${caseName} takes no value — key is ${keySignature(keyType)}` };
+    }
+    if (caseType.type === "String") {
+        if (rest.startsWith('"')) {
+            const parsed = parseFor(StringType)(rest);
+            if (parsed.success) {
+                if (unclosed) {
+                    return { kind: "query", query: { fields: [caseLit], prefix: parsed.value } };
+                }
+                return { kind: "query", query: { key: printFor(keyType)(variant(caseName, parsed.value) as never) } };
+            }
+            const unclosedPrefix = parseUnclosedQuotedPrefix(rest);
+            if (unclosedPrefix !== null) {
+                return { kind: "query", query: { fields: [caseLit], prefix: unclosedPrefix } };
+            }
+            return { kind: "hint", hint: `${caseName} is String — key is ${keySignature(keyType)}` };
+        }
+        return { kind: "query", query: { fields: [caseLit], prefix: rest } };
+    }
+    if (caseType.type === "Struct") {
+        const inner = parseStructInput(caseType, rest);
+        if (inner.kind === "hint") {
+            return { kind: "hint", hint: `${caseName}: ${inner.hint}` };
+        }
+        const q = inner.query;
+        if ("key" in q) {
+            const parsed = parseFor(caseType)(q.key);
+            if (!parsed.success) return { kind: "hint", hint: `${caseName} is ${keySignature(caseType)}` };
+            return { kind: "query", query: { key: printFor(keyType)(variant(caseName, parsed.value) as never) } };
+        }
+        if ("fields" in q) {
+            return {
+                kind: "query",
+                query: q.prefix !== undefined
+                    ? { fields: [caseLit, ...q.fields], prefix: q.prefix }
+                    : { fields: [caseLit, ...q.fields] },
+            };
+        }
+        if ("prefix" in q) {
+            return { kind: "query", query: { fields: [caseLit], prefix: q.prefix } };
+        }
+        return { kind: "hint", hint: `Key is ${keySignature(keyType)}` };
+    }
+    if (isOptionStringType(caseType)) {
+        if (rest.startsWith(".")) {
+            const parsed = parseFor(caseType)(rest);
+            if (parsed.success) {
+                return { kind: "query", query: { key: printFor(keyType)(variant(caseName, parsed.value) as never) } };
+            }
+            return { kind: "hint", hint: `${caseName} is ${keySignature(caseType)} — key is ${keySignature(keyType)}` };
+        }
+        if (rest.startsWith('"')) {
+            const parsed = parseFor(StringType)(rest);
+            if (parsed.success) {
+                if (unclosed) {
+                    return { kind: "query", query: { fields: [caseLit], prefix: parsed.value } };
+                }
+                return { kind: "query", query: { key: printFor(keyType)(variant(caseName, some(parsed.value)) as never) } };
+            }
+            const unclosedPrefix = parseUnclosedQuotedPrefix(rest);
+            if (unclosedPrefix !== null) {
+                return { kind: "query", query: { fields: [caseLit], prefix: unclosedPrefix } };
+            }
+            return { kind: "hint", hint: `${caseName} is ${keySignature(caseType)} — key is ${keySignature(keyType)}` };
+        }
+        return { kind: "query", query: { fields: [caseLit], prefix: rest } };
+    }
+    const parsed = parseFor(caseType)(rest);
+    if (!parsed.success) {
+        return { kind: "hint", hint: `${caseName} is ${keySignature(caseType)} — key is ${keySignature(keyType)}` };
+    }
+    return { kind: "query", query: { key: printFor(keyType)(variant(caseName, parsed.value) as never) } };
+}
+
+/** Parses non-range search text for a Variant key. */
+function parseVariantInput(keyType: EastTypeValue, text: string): ParsedKeyInput {
+    const cases = variantKeyCases(keyType)!;
+    const byName = new Map(cases.map((c) => [c.name, c.type]));
+    const trimmed = text.trim();
+
+    // 1. Exact `.east` literal (`.erp "ORD-1"`, `.unit`, `.own 42`).
+    if (trimmed.startsWith(".")) {
+        const parsed = parseFor(keyType)(trimmed);
+        if (parsed.success) {
+            return { kind: "query", query: { key: printFor(keyType)(parsed.value as never) } };
+        }
+        const dotMatch = /^\.([A-Za-z_][A-Za-z0-9_]*)(.*)$/s.exec(trimmed);
+        if (dotMatch !== null) {
+            const caseName = dotMatch[1]!;
+            const caseType = byName.get(caseName);
+            if (caseType !== undefined) {
+                const tail = dotMatch[2]!.trim();
+                if (tail === "") {
+                    return parseVariantCaseRest(keyType, caseName, caseType, "", false);
+                }
+                if (tail.startsWith("(")) {
+                    const closed = tail.endsWith(")");
+                    const inner = (closed ? tail.slice(1, -1) : tail.slice(1)).trim();
+                    return parseVariantCaseRest(keyType, caseName, caseType, inner, !closed);
+                }
+                return parseVariantCaseRest(keyType, caseName, caseType, tail, false);
+            }
+            return { kind: "hint", hint: `Unknown case "${caseName}" — key is ${keySignature(keyType)}` };
+        }
+    }
+
+    // 2. Case-scoped shorthand `case:value` / `case:prefix` / `case:`.
+    const colonMatch = /^([A-Za-z_][A-Za-z0-9_]*):(.*)$/s.exec(trimmed);
+    if (colonMatch !== null) {
+        const caseName = colonMatch[1]!;
+        const caseType = byName.get(caseName);
+        if (caseType !== undefined) {
+            return parseVariantCaseRest(keyType, caseName, caseType, colonMatch[2]!.trim(), false);
+        }
+    }
+
+    // 3. Bare text: fan out across `String`-keyed cases (or `Option<String>`).
+    const isOptStr = isOptionStringType(keyType);
+    const strCases = variantStringCases(keyType);
+    if (isOptStr || strCases.length > 0) {
+        let prefix = text;
+        if (trimmed.startsWith('"')) {
+            const parsed = parseFor(StringType)(trimmed);
+            if (parsed.success) {
+                prefix = parsed.value;
+            } else {
+                const unclosedPrefix = parseUnclosedQuotedPrefix(trimmed);
+                if (unclosedPrefix === null) {
+                    return { kind: "hint", hint: `Key is ${keySignature(keyType)}` };
+                }
+                prefix = unclosedPrefix;
+            }
+        }
+        if (!isOptStr && strCases.length === 1) {
+            return { kind: "query", query: { fields: [printString(strCases[0]!.name)], prefix } };
+        }
+        return { kind: "query", query: { prefix } };
+    }
+    return { kind: "hint", hint: `Key is ${keySignature(keyType)}` };
+}
+
+/** Parses non-range search text for a Struct key. */
+function parseStructInput(keyType: EastTypeValue, text: string): ParsedKeyInput {
+    const fields = structKeyFields(keyType)!;
     if (text.trimStart().startsWith("(")) {
         const parsed = parseFor(keyType)(text);
         if (!parsed.success) return { kind: "hint", hint: `Key is ${keySignature(keyType)}` };
@@ -198,6 +401,27 @@ export function parseKeyInput(keyType: EastTypeValue, text: string): ParsedKeyIn
     return { kind: "query", query: { fields: exact } };
 }
 
+export function parseKeyInput(keyType: EastTypeValue, text: string): ParsedKeyInput {
+    const bounds = splitRange(text);
+    if (bounds !== null) return parseRangeInput(keyType, bounds);
+    const fields = structKeyFields(keyType);
+    if (fields === null) {
+        if (keyType.type === "String") {
+            const literal = text.trim().startsWith('"') ? parseFor(StringType)(text) : null;
+            return literal?.success === true
+                ? { kind: "query", query: { key: printFor(StringType)(literal.value) } }
+                : { kind: "query", query: { prefix: text } };
+        }
+        if (variantKeyCases(keyType) !== null) {
+            return parseVariantInput(keyType, text);
+        }
+        const parsed = parseFor(keyType)(text);
+        if (!parsed.success) return { kind: "hint", hint: `Key is ${keyType.type}` };
+        return { kind: "query", query: { key: printFor(keyType)(parsed.value as never) } };
+    }
+    return parseStructInput(keyType, text);
+}
+
 /**
  * Splits `from..to` at the top level, or `null` when the text names no range.
  *
@@ -205,7 +429,10 @@ export function parseKeyInput(keyType: EastTypeValue, text: string): ParsedKeyIn
  * `..` is the range operator the search chrome types; either side may be
  * empty, which is an open end, though not both. Scanned with the same
  * string/bracket awareness as {@link splitTopLevel}, so a `..` inside a quoted
- * value is just text.
+ * value or parenthesized payload (`.erp("a..b")`) is just text. When `..` is
+ * immediately followed by a Variant literal's leading dot (`.erp("a")...own("b")`
+ * or `...own("b")`), the first two dots are the operator and the third dot
+ * stays with `to`.
  */
 function splitRange(text: string): { from: string; to: string } | null {
     let inString = false;
@@ -219,7 +446,7 @@ function splitRange(text: string): { from: string; to: string } | null {
         }
         if (ch === '"') inString = true;
         else if (ch === "(" || ch === "[" || ch === "{") depth++;
-        else if (ch === ")" || ch === "]" || ch === "}") depth--;
+        else if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
         else if (ch === "." && depth === 0 && text[i + 1] === ".") {
             return { from: text.slice(0, i), to: text.slice(i + 2) };
         }
@@ -227,14 +454,69 @@ function splitRange(text: string): { from: string; to: string } | null {
     return null;
 }
 
+/** Parses one Variant bound literal — `.east` syntax, `.case(payload)`, `case:payload`, or bare `.case` / `case:` (least value of that case). */
+function parseVariantBound(keyType: EastTypeValue, raw: string, fallbackCase?: string): { literal: string; caseName: string } | null {
+    const trimmed = raw.trim();
+    const cases = variantKeyCases(keyType);
+    if (cases === null) return null;
+    const byName = new Map(cases.map((c) => [c.name, c.type]));
+    const parsed = parseFor(keyType)(trimmed);
+    if (parsed.success) {
+        const val = parsed.value as variant<string, unknown>;
+        return { literal: printFor(keyType)(val as never), caseName: val.type };
+    }
+    const buildPayload = (caseName: string, caseType: EastTypeValue, body: string): { literal: string; caseName: string } | null => {
+        const b = body.trim();
+        if (b === "") {
+            const least = leastValue(caseType);
+            if (least === undefined) return null;
+            const lit = literalOf(keyType, variant(caseName, least.value));
+            return lit === undefined ? null : { literal: lit, caseName };
+        }
+        if (caseType.type === "String" && !b.startsWith('"')) {
+            return { literal: printFor(keyType)(variant(caseName, b) as never), caseName };
+        }
+        const inner = parseFor(caseType)(b);
+        if (!inner.success) return null;
+        return { literal: printFor(keyType)(variant(caseName, inner.value) as never), caseName };
+    };
+    const dotParen = /^\.([A-Za-z_][A-Za-z0-9_]*)\((.*)\)$/s.exec(trimmed);
+    if (dotParen !== null) {
+        const caseName = dotParen[1]!;
+        const caseType = byName.get(caseName);
+        if (caseType === undefined) return null;
+        return buildPayload(caseName, caseType, dotParen[2]!);
+    }
+    const dotSpace = /^\.([A-Za-z_][A-Za-z0-9_]*)(?:\s+(.*))?$/s.exec(trimmed);
+    if (dotSpace !== null) {
+        const caseName = dotSpace[1]!;
+        const caseType = byName.get(caseName);
+        if (caseType === undefined) return null;
+        return buildPayload(caseName, caseType, dotSpace[2] ?? "");
+    }
+    const colon = /^([A-Za-z_][A-Za-z0-9_]*):(.*)$/s.exec(trimmed);
+    if (colon !== null) {
+        const caseName = colon[1]!;
+        const caseType = byName.get(caseName);
+        if (caseType === undefined) return null;
+        return buildPayload(caseName, caseType, colon[2]!);
+    }
+    if (fallbackCase !== undefined) {
+        const caseType = byName.get(fallbackCase);
+        if (caseType !== undefined) return buildPayload(fallbackCase, caseType, trimmed);
+    }
+    return null;
+}
+
 /** One side of a range as `.east` literals of the key's leading leaves, or
  *  `null` when a segment does not parse. */
-function parseBound(leaves: readonly KeyLeaf[], text: string): string[] | null {
+function parseBound(leaves: readonly KeyLeaf[], text: string, fallbackCase?: string): { literals: string[]; caseName?: string } | null {
     const trimmed = text.trim();
-    if (trimmed === "") return [];
+    if (trimmed === "") return { literals: [] };
     const segments = splitTopLevel(trimmed);
     if (segments.length > leaves.length) return null;
     const literals: string[] = [];
+    let matchedCase: string | undefined;
     for (let i = 0; i < segments.length; i++) {
         const leaf = leaves[i]!;
         const raw = segments[i]!.trim();
@@ -242,11 +524,18 @@ function parseBound(leaves: readonly KeyLeaf[], text: string): string[] | null {
             literals.push(printFor(StringType)(raw));
             continue;
         }
+        if (leaf.type.type === "Variant") {
+            const vb = parseVariantBound(leaf.type, raw, i === 0 ? fallbackCase : undefined);
+            if (vb === null) return null;
+            literals.push(vb.literal);
+            if (i === 0) matchedCase = vb.caseName;
+            continue;
+        }
         const parsed = parseFor(leaf.type)(raw);
         if (!parsed.success) return null;
         literals.push(printFor(leaf.type)(parsed.value as never));
     }
-    return literals;
+    return matchedCase === undefined ? { literals } : { literals, caseName: matchedCase };
 }
 
 /** The hint for a range the key's leading leaves cannot take. It names the
@@ -260,11 +549,14 @@ function rangeHint(leaves: readonly KeyLeaf[]): string {
  *  range open at both ends names no run, so it is a hint as well. */
 function parseRangeInput(keyType: EastTypeValue, bounds: { from: string; to: string }): ParsedKeyInput {
     const leaves = keyLeaves(keyType);
-    const from = parseBound(leaves, bounds.from);
-    const to = parseBound(leaves, bounds.to);
-    if (from === null || to === null || (from.length === 0 && to.length === 0)) {
+    const fromParsed = parseBound(leaves, bounds.from);
+    if (fromParsed === null) return { kind: "hint", hint: rangeHint(leaves) };
+    const toParsed = parseBound(leaves, bounds.to, fromParsed.caseName);
+    if (toParsed === null || (fromParsed.literals.length === 0 && toParsed.literals.length === 0)) {
         return { kind: "hint", hint: rangeHint(leaves) };
     }
+    const from = fromParsed.literals;
+    const to = toParsed.literals;
     return {
         kind: "query",
         query: from.length === 0 ? { to } : to.length === 0 ? { from } : { from, to },
@@ -351,23 +643,94 @@ export function keyRangePredicates(keyType: EastTypeValue, query: DatasetKeyQuer
             return { lower: (k) => lead(k) >= 0, upper: (k) => lead(k) > 0 };
         }
         const prefixIdx = values.length;
-        if (prefixIdx >= meta.length || meta[prefixIdx]!.type.type !== "String") return MATCH_NOTHING;
-        const prefixName = meta[prefixIdx]!.name;
+        const prefixField = prefixIdx < meta.length ? meta[prefixIdx]! : undefined;
+        if (prefixField === undefined) return MATCH_NOTHING;
+        const prefixOpt = isOptionStringType(prefixField.type);
+        if (prefixField.type.type !== "String" && !prefixOpt) return MATCH_NOTHING;
+        const prefixName = prefixField.name;
         const prefixCmp = cmps[prefixIdx]!;
+        const targetVal: unknown = prefixOpt ? some(prefix) : prefix;
         return {
             lower: (k) => {
                 const c = lead(k);
-                return c !== 0 ? c > 0 : prefixCmp((k as Record<string, unknown>)[prefixName], prefix) >= 0;
+                return c !== 0 ? c > 0 : prefixCmp((k as Record<string, unknown>)[prefixName], targetVal) >= 0;
             },
             upper: (k) => {
                 const c = lead(k);
                 if (c !== 0) return c > 0;
-                const field = (k as Record<string, unknown>)[prefixName] as string;
-                return prefixCmp(field, prefix) > 0 && !field.startsWith(prefix);
+                const field = (k as Record<string, unknown>)[prefixName];
+                if (prefixCmp(field, targetVal) <= 0) return false;
+                if (!prefixOpt) return !(field as string).startsWith(prefix);
+                return !(isVariant(field) && equalString(field.type, "some") && (field.value as string).startsWith(prefix));
             },
         };
     }
-    // Leading fields are a Struct key's, as the server refuses them of any other.
+    if (keyType.type === "Variant") {
+        const cases = variantKeyCases(keyType);
+        if (cases === null) return MATCH_NOTHING;
+        const literals = "fields" in query ? query.fields : [];
+        const prefix = "prefix" in query ? query.prefix : undefined;
+        if (literals.length === 0) {
+            if (prefix === undefined) return MATCH_NOTHING;
+            if (isOptionStringType(keyType)) {
+                const cmp = compareFor(keyType);
+                const target = some(prefix);
+                return {
+                    lower: (k) => cmp(k, target) >= 0,
+                    upper: (k) => {
+                        if (cmp(k, target) <= 0) return false;
+                        return !(isVariant(k) && equalString(k.type, "some") && (k.value as string).startsWith(prefix));
+                    },
+                };
+            }
+            const stringCases = variantStringCases(keyType);
+            if (stringCases.length === 1) {
+                return keyRangePredicates(keyType, { fields: [printString(stringCases[0]!.name)], prefix });
+            }
+            return MATCH_NOTHING;
+        }
+        const parsedCase = parseFor(StringType)(literals[0]!);
+        if (!parsedCase.success) return MATCH_NOTHING;
+        const caseName = parsedCase.value;
+        const caseEntry = cases.find((c) => equalString(c.name, caseName));
+        if (caseEntry === undefined) return MATCH_NOTHING;
+        const caseOrder = (k: unknown): number => compareString((k as variant<string, unknown>).type, caseName);
+        const rest = literals.slice(1);
+        if (rest.length === 0 && prefix === undefined) {
+            return { lower: (k) => caseOrder(k) >= 0, upper: (k) => caseOrder(k) > 0 };
+        }
+        if (caseEntry.type.type === "Struct") {
+            const inner = keyRangePredicates(
+                caseEntry.type,
+                prefix !== undefined ? { fields: rest, prefix } : { fields: rest },
+            );
+            if (inner === null) return MATCH_NOTHING;
+            return {
+                lower: (k) => {
+                    const c = caseOrder(k);
+                    return c !== 0 ? c > 0 : inner.lower((k as variant<string, unknown>).value);
+                },
+                upper: (k) => {
+                    const c = caseOrder(k);
+                    return c !== 0 ? c > 0 : inner.upper((k as variant<string, unknown>).value);
+                },
+            };
+        }
+        if (rest.length > 0 || prefix === undefined) return MATCH_NOTHING;
+        const inner = keyRangePredicates(caseEntry.type, { prefix });
+        if (inner === null) return MATCH_NOTHING;
+        return {
+            lower: (k) => {
+                const c = caseOrder(k);
+                return c !== 0 ? c > 0 : inner.lower((k as variant<string, unknown>).value);
+            },
+            upper: (k) => {
+                const c = caseOrder(k);
+                return c !== 0 ? c > 0 : inner.upper((k as variant<string, unknown>).value);
+            },
+        };
+    }
+    // Leading fields are a Struct or Variant key's, as the server refuses them of any other.
     if ("fields" in query && query.fields.length > 0) return MATCH_NOTHING;
     if (!("prefix" in query) || query.prefix === undefined || keyType.type !== "String") return MATCH_NOTHING;
     const prefix = query.prefix;
@@ -376,6 +739,44 @@ export function keyRangePredicates(keyType: EastTypeValue, query: DatasetKeyQuer
         lower: (k) => cmp(k, prefix) >= 0,
         upper: (k) => cmp(k, prefix) > 0 && !(k as string).startsWith(prefix),
     };
+}
+
+/**
+ * Expands a search query into one or more single-interval wire queries.
+ *
+ * @remarks
+ * Every query is already one contiguous interval except a bare-text `{ prefix }`
+ * over a non-Option `Variant` key, which fans out across each `String`-keyed
+ * case in canonical case-name order (`{ fields: [print(case)], prefix }`).
+ *
+ * @param keyType - The collection's Dict key / Set element type
+ * @param query - The parsed query
+ * @returns One or more contiguous queries in canonical key order (empty when no case accepts the prefix)
+ */
+export function expandKeyQueries(keyType: EastTypeValue, query: DatasetKeyQuery): DatasetKeyQuery[] {
+    if (keyType.type === "Variant" && !("fields" in query) && "prefix" in query && query.prefix !== undefined && !isOptionStringType(keyType)) {
+        return variantStringCases(keyType).map((c) => ({ fields: [printString(c.name)], prefix: query.prefix! }));
+    }
+    return [query];
+}
+
+/**
+ * Locates all match ranges of a query over already-decoded keys in canonical
+ * order — returning multiple disjoint ranges when a bare-text query fans out
+ * across multiple `String`-keyed Variant cases.
+ *
+ * @param keyType - The collection's Dict key / Set element type
+ * @param keys - The decoded keys in canonical (iteration) order
+ * @param query - The wire query
+ * @returns Every non-empty match range in canonical key order
+ */
+export function findKeysInline(keyType: EastTypeValue, keys: readonly unknown[], query: DatasetKeyQuery): DatasetKeyMatchRange[] {
+    const out: DatasetKeyMatchRange[] = [];
+    for (const part of expandKeyQueries(keyType, query)) {
+        const at = findKeyInline(keyType, keys, part);
+        if (at.found && at.count > 0) out.push(at);
+    }
+    return out;
 }
 
 /**
@@ -501,6 +902,9 @@ export function keyQueryRange(keyType: EastTypeValue, query: DatasetKeyQuery): K
     }
     const literals = "fields" in query ? query.fields : [];
     const prefix = query.prefix;
+    if (keyType.type === "Variant") {
+        return variantQueryRange(keyType, literals, prefix);
+    }
     if (keyType.type !== "Struct") {
         if (literals.length > 0 || prefix === undefined || keyType.type !== "String") return null;
         return { from: [printString(prefix)], to: optionalLiteral(prefixEnd(prefix)) };
@@ -516,17 +920,178 @@ export function keyQueryRange(keyType: EastTypeValue, query: DatasetKeyQuery): K
     }
     const leading = printLeaves(leaves, values);
     if (prefix === undefined) return { from: leading, to: exactRunEnd(leaves, values) };
-    if (fields[literals.length]?.type.type !== "String") return null;
+    const nextField = fields[literals.length];
+    if (nextField === undefined) return null;
+    const isOpt = isOptionStringType(nextField.type);
+    if (nextField.type.type !== "String" && !isOpt) return null;
     const after = prefixEnd(prefix);
+    const printNext = isOpt
+        ? (s: string) => printFor(nextField.type)(some(s) as never)
+        : printString;
     return {
-        from: [...leading, printString(prefix)],
+        from: [...leading, printNext(prefix)],
         // Every String the prefix starts: the keys end with the leading values'.
-        to: after !== undefined ? [...leading, printString(after)] : exactRunEnd(leaves, values),
+        to: after !== undefined ? [...leading, printNext(after)] : exactRunEnd(leaves, values),
     };
+}
+
+/**
+ * Restates a search query as one or more half-open flattened-leaf ranges —
+ * fanning out a bare-text query across every `String`-keyed case of a `Variant`
+ * key.
+ *
+ * @param keyType - The collection's Dict key / Set element type
+ * @param query - The query, as {@link parseKeyInput} makes it
+ * @returns The ranges in canonical key order, or `null` when no key matches
+ */
+export function keyQueryRanges(keyType: EastTypeValue, query: DatasetKeyQuery): KeyQueryRange[] | null {
+    const expanded = expandKeyQueries(keyType, query);
+    if (expanded.length === 0) return null;
+    const ranges: KeyQueryRange[] = [];
+    for (const part of expanded) {
+        const range = keyQueryRange(keyType, part);
+        if (range !== null) ranges.push(range);
+    }
+    return ranges.length > 0 ? ranges : null;
+}
+
+/** The upper bound ending all keys of `caseName`: the next case at its least value, or open end if last. */
+function nextCaseBound(keyType: EastTypeValue, caseName: string): string[] | undefined {
+    const cases = casesInOrder(keyType);
+    const idx = cases.findIndex((c) => equalString(c.name, caseName));
+    const next = cases[idx + 1];
+    if (next === undefined) return undefined;
+    const least = leastValue(next.type);
+    const lit = least === undefined ? undefined : literalOf(keyType, variant(next.name, least.value));
+    if (lit === undefined) {
+        throw new Error(`A search of Variant keys in case '${caseName}' ends at the next case '${next.name}', and East writes no least value of '${next.name}' (${next.type.type}): search a range of them instead (from..to)`);
+    }
+    return [lit];
+}
+
+/** Computes a single contiguous {@link KeyQueryRange} for `fields` / `prefix` over a `Variant` key. */
+function variantQueryRange(keyType: EastTypeValue, literals: readonly string[], prefix: string | undefined): KeyQueryRange | null {
+    const cases = variantKeyCases(keyType);
+    if (cases === null) return null;
+    if (literals.length === 0) {
+        if (prefix === undefined) return null;
+        if (isOptionStringType(keyType)) {
+            const after = prefixEnd(prefix);
+            return {
+                from: [printFor(keyType)(some(prefix) as never)],
+                to: after !== undefined ? [printFor(keyType)(some(after) as never)] : undefined,
+            };
+        }
+        const stringCases = variantStringCases(keyType);
+        if (stringCases.length === 1) {
+            return variantQueryRange(keyType, [printString(stringCases[0]!.name)], prefix);
+        }
+        return null;
+    }
+    const parsedCase = parseFor(StringType)(literals[0]!);
+    if (!parsedCase.success) return null;
+    const caseName = parsedCase.value;
+    const caseEntry = cases.find((c) => equalString(c.name, caseName));
+    if (caseEntry === undefined) return null;
+    const rest = literals.slice(1);
+    const wrap = (val: unknown): string => printFor(keyType)(variant(caseName, val) as never);
+
+    if (rest.length === 0 && prefix === undefined) {
+        const least = leastValue(caseEntry.type);
+        const fromLit = least === undefined ? undefined : literalOf(keyType, variant(caseName, least.value));
+        if (fromLit === undefined) {
+            const idx = cases.findIndex((c) => equalString(c.name, caseName));
+            if (idx === 0) return { from: [], to: nextCaseBound(keyType, caseName) };
+            throw new Error(`A search of Variant keys in case '${caseName}' needs its least value, and East writes none for ${caseEntry.type.type}: search a range of them instead (from..to)`);
+        }
+        return { from: [fromLit], to: nextCaseBound(keyType, caseName) };
+    }
+    if (caseEntry.type.type === "Struct") {
+        const innerFields = caseEntry.type.value as { name: string; type: EastTypeValue }[];
+        if (rest.length > innerFields.length) return null;
+        const innerVals: unknown[] = [];
+        for (let j = 0; j < rest.length; j++) {
+            const parsed = parseFor(innerFields[j]!.type)(rest[j]!);
+            if (!parsed.success) return null;
+            innerVals.push(parsed.value);
+        }
+        const buildStruct = (lead: readonly unknown[]): Record<string, unknown> | undefined => {
+            const out: Record<string, unknown> = {};
+            for (let j = 0; j < innerFields.length; j++) {
+                const field = innerFields[j]!;
+                if (j < lead.length) {
+                    out[field.name] = lead[j];
+                } else {
+                    const least = leastValue(field.type);
+                    if (least === undefined) return undefined;
+                    out[field.name] = least.value;
+                }
+            }
+            return out;
+        };
+        const endAfterLead = (lead: readonly unknown[]): string[] | undefined => {
+            for (let i = lead.length - 1; i >= 0; i--) {
+                const after = valueAfter(innerFields[i]!.type, lead[i]);
+                if (after === "last") continue;
+                if (after !== "unwritable") {
+                    const nextStruct = buildStruct([...lead.slice(0, i), after.value]);
+                    const lit = nextStruct === undefined ? undefined : literalOf(keyType, variant(caseName, nextStruct));
+                    if (lit !== undefined) return [lit];
+                }
+                throw new Error(`A search of Variant case '${caseName}' ends where '${innerFields[i]!.name}' changes, and East writes no next value for it: search a range of them instead (from..to)`);
+            }
+            return nextCaseBound(keyType, caseName);
+        };
+        if (prefix === undefined) {
+            const fromStruct = buildStruct(innerVals);
+            if (fromStruct === undefined) {
+                throw new Error(`A search of Variant case '${caseName}' needs a least value for its trailing fields, and East writes none for one of them: search a range of them instead (from..to)`);
+            }
+            return { from: [wrap(fromStruct)], to: endAfterLead(innerVals) };
+        }
+        const prefixField = innerFields[innerVals.length];
+        if (prefixField === undefined) return null;
+        const opt = isOptionStringType(prefixField.type);
+        if (prefixField.type.type !== "String" && !opt) return null;
+        const fromPrefixVal: unknown = opt ? some(prefix) : prefix;
+        const fromStruct = buildStruct([...innerVals, fromPrefixVal]);
+        if (fromStruct === undefined) {
+            throw new Error(`A search of Variant case '${caseName}' needs a least value for its trailing fields, and East writes none for one of them: search a range of them instead (from..to)`);
+        }
+        const after = prefixEnd(prefix);
+        let to: string[] | undefined;
+        if (after !== undefined) {
+            const toStruct = buildStruct([...innerVals, opt ? some(after) : after]);
+            if (toStruct === undefined) {
+                throw new Error(`A search of Variant case '${caseName}' needs a least value for its trailing fields, and East writes none for one of them: search a range of them instead (from..to)`);
+            }
+            to = [wrap(toStruct)];
+        } else {
+            to = endAfterLead(innerVals);
+        }
+        return { from: [wrap(fromStruct)], to };
+    }
+    if (rest.length > 0 || prefix === undefined) return null;
+    if (caseEntry.type.type === "String") {
+        const after = prefixEnd(prefix);
+        return {
+            from: [wrap(prefix)],
+            to: after !== undefined ? [wrap(after)] : nextCaseBound(keyType, caseName),
+        };
+    }
+    if (isOptionStringType(caseEntry.type)) {
+        const after = prefixEnd(prefix);
+        return {
+            from: [wrap(some(prefix))],
+            to: after !== undefined ? [wrap(some(after))] : nextCaseBound(keyType, caseName),
+        };
+    }
+    return null;
 }
 
 const printString = printFor(StringType);
 const compareString = compareFor(StringType);
+const equalString = equalFor(StringType);
 const MAX_INTEGER = (1n << 63n) - 1n;
 const MIN_INTEGER = -(1n << 63n);
 /** The last millisecond a JavaScript Date holds. */
@@ -671,7 +1236,7 @@ function valueAfter(type: EastTypeValue, value: unknown): ValueAfter {
         case "Variant": {
             const cases = casesInOrder(type);
             const held = value as variant<string, unknown>;
-            const at = cases.findIndex((c) => c.name === held.type);
+            const at = cases.findIndex((c) => equalString(c.name, held.type));
             const after = valueAfter(cases[at]!.type, held.value);
             if (after === "unwritable") return after;
             if (after !== "last") return { value: variant(held.type, after.value) };

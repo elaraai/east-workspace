@@ -34,6 +34,7 @@ import {
   compareKeys,
   copyBytes,
   isUnder,
+  lockAbortReason,
   readChunkOf,
   type BlobInfo,
   type BlobKey,
@@ -647,27 +648,45 @@ export class MemoryLocks implements LocksAdapter {
   async acquire(name: string, mode: LockMode, options: LockRequest = {}): Promise<LockHold | null> {
     this.assertOpen();
     checkLockRequest(mode, options);
+    const signal = options.signal;
+    if (signal?.aborted) throw lockAbortReason(signal);
     const lock = namedLock(name);
     if (this.space.take(lock, mode)) return this.hold(lock, mode);
     if (options.wait !== true) return null;
-    const granted = await new Promise<boolean>((resolve) => {
+    const granted = await new Promise<boolean>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
+      const onAbort = (): void => {
+        clearTimeout(timer);
+        if (this.space.dequeue(lock, waiter)) reject(lockAbortReason(signal!));
+      };
       const waiter: Waiter = {
         mode,
         session: this.session,
         answer: (answer) => {
           clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
           resolve(answer);
         },
       };
       this.space.enqueue(lock, waiter);
+      signal?.addEventListener('abort', onAbort, { once: true });
       if (options.timeout !== undefined) {
         timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
           if (this.space.dequeue(lock, waiter)) resolve(false);
         }, options.timeout);
       }
     });
-    return granted ? this.hold(lock, mode) : null;
+    if (!granted) return null;
+    if (this.closed) {
+      this.space.release(lock, mode);
+      return null;
+    }
+    if (signal?.aborted) {
+      this.space.release(lock, mode);
+      throw lockAbortReason(signal);
+    }
+    return this.hold(lock, mode);
   }
 
   /** A hold of a lock the space has granted this session. */

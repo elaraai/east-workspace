@@ -93,6 +93,19 @@ export {
 // Record mutations and history, under the host's deadline and history page
 export { createWorkspaceRecordRoutes, type RecordRoutesOptions } from './routes/records.js';
 
+// Manual composite-record delivery uploads and per-source FIFO load queues
+export {
+  createWorkspaceRecordLoadRoutes,
+  allowEveryLoad,
+  loadAccessByRoles,
+  DEFAULT_LOAD_WINDOW_MS,
+  DEFAULT_LOAD_POLL_WAIT_MS,
+  type LoadAction,
+  type LoadTarget,
+  type LoadAccess,
+  type RecordLoadRoutesOptions,
+} from './routes/record-loads.js';
+
 // What a route reads from a query — a window's offset and limit, the dataset
 // paths a status names — and the 400 that refuses one: what a host's own
 // routes read and refuse with, so they answer as upstream's do
