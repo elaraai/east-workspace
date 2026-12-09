@@ -595,7 +595,8 @@ def test_east_c_trained_blobs_decode_and_predict_in_east_py(tmp_path: Path) -> N
 
     ir_path = tmp_path / "train_all.json"
     out_path = tmp_path / "models.json"
-    ir_path.write_bytes(b'{"ir":' + encode_json_for(IRType)(_train_all_models._east_ir) + b"}")
+    # The program as IR JSON itself: the one form every runner reads from a .json file
+    ir_path.write_bytes(encode_json_for(IRType)(_train_all_models._east_ir))
 
     env = dict(os.environ, EAST_C_PACKAGE_PATH=str(ds_dir))
     proc = subprocess.run(
