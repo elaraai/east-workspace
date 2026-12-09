@@ -26,27 +26,21 @@
 
 void flat_tt_init(Beast2FlatTypeTable *t)
 {
-    t->count = 0;
+    memset(t, 0, sizeof(*t));
     t->capacity = 32;
     t->entries = calloc(32, sizeof(Beast2FlatEntry));
     t->et_map_mask = 63;
-    t->et_map_count = 0;
     t->et_map = calloc(64, sizeof(Beast2PtrSlot));
     t->etv_map_mask = 63;
-    t->etv_map_count = 0;
     t->etv_map = calloc(64, sizeof(Beast2PtrSlot));
     t->content_map_mask = 63;
-    t->content_map_count = 0;
     t->content_map = calloc(64, sizeof(Beast2PtrSlot));
-    t->wrappers = NULL;
-    t->wrapper_idx = NULL;
-    t->wrapper_count = 0;
-    t->wrapper_cap = 0;
+    t->failed = !t->entries || !t->et_map || !t->etv_map || !t->content_map;
 }
 
 void flat_tt_free(Beast2FlatTypeTable *t)
 {
-    for (size_t i = 0; i < t->count; i++) {
+    for (size_t i = 0; t->entries && i < t->count; i++) {
         free(t->entries[i].params);
     }
     free(t->entries);
@@ -57,20 +51,27 @@ void flat_tt_free(Beast2FlatTypeTable *t)
     free(t->wrapper_idx);
 }
 
-static size_t flat_tt_allocate(Beast2FlatTypeTable *t)
+/* A fresh entry's index in *idx; false (the table failed) when memory cannot
+ * be had for it. */
+static bool flat_tt_allocate(Beast2FlatTypeTable *t, size_t *idx)
 {
     if (t->count >= t->capacity) {
-        size_t old_cap = t->capacity;
-        t->capacity *= 2;
-        t->entries = realloc(t->entries, t->capacity * sizeof(Beast2FlatEntry));
-        memset(&t->entries[old_cap], 0, (t->capacity - old_cap) * sizeof(Beast2FlatEntry));
+        void *grown = t->entries;
+        size_t cap = t->capacity;
+        if (!east_grow(&grown, &cap, t->count + 1, sizeof(Beast2FlatEntry))) {
+            t->failed = true;
+            return false;
+        }
+        t->entries = grown;
+        t->capacity = cap;
     }
-    size_t idx = t->count++;
-    t->entries[idx] = (Beast2FlatEntry){0, NULL, 0};
-    return idx;
+    *idx = t->count++;
+    t->entries[*idx] = (Beast2FlatEntry){0, NULL, 0};
+    return true;
 }
 
-/* Helper: write a varint to a temp buffer, return the bytes */
+/* Helper: write a varint to a temp buffer, return the bytes (NULL when memory
+ * cannot be had) */
 static uint8_t *varint_bytes(uint64_t val, size_t *out_len)
 {
     uint8_t tmp[10];
@@ -82,27 +83,38 @@ static uint8_t *varint_bytes(uint64_t val, size_t *out_len)
         n++;
     } while (val > 0);
     uint8_t *result = malloc(n);
+    if (!result) return NULL;
     memcpy(result, tmp, n);
     *out_len = n;
     return result;
 }
 
-/* Helper: concatenate params into a single buffer */
+/* Helper: concatenate params into a single buffer (NULL when memory cannot be
+ * had) */
 static uint8_t *concat_params(ByteBuffer *b)
 {
-    uint8_t *result = malloc(b->len);
+    uint8_t *result = malloc(b->len ? b->len : 1);
+    if (!result) return NULL;
     memcpy(result, b->data, b->len);
     return result;
 }
 
 /* ---- EastType* pointer hash map ---- */
 
-static void flat_tt_et_grow(Beast2FlatTypeTable *t)
+/* The maps below grow before they are 70% full; one that cannot grow fails
+ * the table, and an insert then adds nothing, so a probe always meets an
+ * empty slot. */
+
+static bool flat_tt_et_grow(Beast2FlatTypeTable *t)
 {
     int old_cap = t->et_map_mask + 1;
     int new_cap = old_cap * 2;
     int new_mask = new_cap - 1;
-    Beast2PtrSlot *new_map = calloc(new_cap, sizeof(Beast2PtrSlot));
+    Beast2PtrSlot *new_map = calloc((size_t)new_cap, sizeof(Beast2PtrSlot));
+    if (!new_map) {
+        t->failed = true;
+        return false;
+    }
     for (int i = 0; i < old_cap; i++) {
         if (t->et_map[i].key != 0) {
             uint32_t h = b2_hash_ptr(t->et_map[i].key) & (uint32_t)new_mask;
@@ -114,10 +126,12 @@ static void flat_tt_et_grow(Beast2FlatTypeTable *t)
     free(t->et_map);
     t->et_map = new_map;
     t->et_map_mask = new_mask;
+    return true;
 }
 
 int flat_tt_et_find(Beast2FlatTypeTable *t, EastType *type)
 {
+    if (!t->et_map) return -1;
     uintptr_t key = (uintptr_t)type;
     uint32_t h = b2_hash_ptr(key) & (uint32_t)t->et_map_mask;
     for (;;) {
@@ -129,7 +143,8 @@ int flat_tt_et_find(Beast2FlatTypeTable *t, EastType *type)
 
 static void flat_tt_et_add(Beast2FlatTypeTable *t, EastType *type, size_t idx)
 {
-    if (t->et_map_count * 10 >= (t->et_map_mask + 1) * 7) flat_tt_et_grow(t);
+    if (t->failed) return;
+    if (t->et_map_count * 10 >= (t->et_map_mask + 1) * 7 && !flat_tt_et_grow(t)) return;
     uintptr_t key = (uintptr_t)type;
     uint32_t h = b2_hash_ptr(key) & (uint32_t)t->et_map_mask;
     while (t->et_map[h].key != 0)
@@ -141,12 +156,16 @@ static void flat_tt_et_add(Beast2FlatTypeTable *t, EastType *type, size_t idx)
 
 /* ---- EastValue* pointer hash map ---- */
 
-static void flat_tt_etv_grow(Beast2FlatTypeTable *t)
+static bool flat_tt_etv_grow(Beast2FlatTypeTable *t)
 {
     int old_cap = t->etv_map_mask + 1;
     int new_cap = old_cap * 2;
     int new_mask = new_cap - 1;
-    Beast2PtrSlot *new_map = calloc(new_cap, sizeof(Beast2PtrSlot));
+    Beast2PtrSlot *new_map = calloc((size_t)new_cap, sizeof(Beast2PtrSlot));
+    if (!new_map) {
+        t->failed = true;
+        return false;
+    }
     for (int i = 0; i < old_cap; i++) {
         if (t->etv_map[i].key != 0) {
             uint32_t h = b2_hash_ptr(t->etv_map[i].key) & (uint32_t)new_mask;
@@ -158,10 +177,12 @@ static void flat_tt_etv_grow(Beast2FlatTypeTable *t)
     free(t->etv_map);
     t->etv_map = new_map;
     t->etv_map_mask = new_mask;
+    return true;
 }
 
 int flat_tt_etv_find(Beast2FlatTypeTable *t, EastValue *val)
 {
+    if (!t->etv_map) return -1;
     uintptr_t key = (uintptr_t)val;
     uint32_t h = b2_hash_ptr(key) & (uint32_t)t->etv_map_mask;
     for (;;) {
@@ -173,7 +194,8 @@ int flat_tt_etv_find(Beast2FlatTypeTable *t, EastValue *val)
 
 static void flat_tt_etv_add(Beast2FlatTypeTable *t, EastValue *val, size_t idx)
 {
-    if (t->etv_map_count * 10 >= (t->etv_map_mask + 1) * 7) flat_tt_etv_grow(t);
+    if (t->failed) return;
+    if (t->etv_map_count * 10 >= (t->etv_map_mask + 1) * 7 && !flat_tt_etv_grow(t)) return;
     uintptr_t key = (uintptr_t)val;
     uint32_t h = b2_hash_ptr(key) & (uint32_t)t->etv_map_mask;
     while (t->etv_map[h].key != 0)
@@ -192,12 +214,16 @@ static uintptr_t flat_tt_content_key(uint8_t tag, const uint8_t *params, size_t 
     return (uintptr_t)(hash_byte_range(params, len, (uintptr_t)tag) | 1u);
 }
 
-static void flat_tt_content_grow(Beast2FlatTypeTable *t)
+static bool flat_tt_content_grow(Beast2FlatTypeTable *t)
 {
     int old_cap = t->content_map_mask + 1;
     int new_cap = old_cap * 2;
     int new_mask = new_cap - 1;
-    Beast2PtrSlot *new_map = calloc(new_cap, sizeof(Beast2PtrSlot));
+    Beast2PtrSlot *new_map = calloc((size_t)new_cap, sizeof(Beast2PtrSlot));
+    if (!new_map) {
+        t->failed = true;
+        return false;
+    }
     for (int i = 0; i < old_cap; i++) {
         if (t->content_map[i].key != 0) {
             uint32_t h = (uint32_t)t->content_map[i].key & (uint32_t)new_mask;
@@ -209,6 +235,7 @@ static void flat_tt_content_grow(Beast2FlatTypeTable *t)
     free(t->content_map);
     t->content_map = new_map;
     t->content_map_mask = new_mask;
+    return true;
 }
 
 /* The index of the entry with exactly these bytes, or -1. */
@@ -230,7 +257,9 @@ static int flat_tt_content_find(Beast2FlatTypeTable *t, uintptr_t key, uint8_t t
 
 static void flat_tt_content_add(Beast2FlatTypeTable *t, uintptr_t key, size_t idx)
 {
-    if (t->content_map_count * 10 >= (t->content_map_mask + 1) * 7) flat_tt_content_grow(t);
+    if (t->failed) return;
+    if (t->content_map_count * 10 >= (t->content_map_mask + 1) * 7 && !flat_tt_content_grow(t))
+        return;
     uint32_t h = (uint32_t)key & (uint32_t)t->content_map_mask;
     while (t->content_map[h].key != 0)
         h = (h + 1) & (uint32_t)t->content_map_mask;
@@ -243,10 +272,17 @@ static void flat_tt_content_add(Beast2FlatTypeTable *t, uintptr_t key, size_t id
 
 static void flat_tt_wrapper_push(Beast2FlatTypeTable *t, EastType *wrapper, size_t idx)
 {
+    if (t->failed) return;
     if (t->wrapper_count >= t->wrapper_cap) {
         size_t new_cap = t->wrapper_cap ? t->wrapper_cap * 2 : 4;
-        t->wrappers = realloc(t->wrappers, new_cap * sizeof(EastType *));
-        t->wrapper_idx = realloc(t->wrapper_idx, new_cap * sizeof(size_t));
+        EastType **wrappers = realloc(t->wrappers, new_cap * sizeof(EastType *));
+        if (wrappers) t->wrappers = wrappers;
+        size_t *wrapper_idx = wrappers ? realloc(t->wrapper_idx, new_cap * sizeof(size_t)) : NULL;
+        if (wrapper_idx) t->wrapper_idx = wrapper_idx;
+        if (!wrappers || !wrapper_idx) {
+            t->failed = true;
+            return;
+        }
         t->wrapper_cap = new_cap;
     }
     t->wrappers[t->wrapper_count] = wrapper;
@@ -272,21 +308,101 @@ static size_t flat_tt_commit(Beast2FlatTypeTable *t, EastType *type, uint8_t tag
         if (pb) byte_buffer_free(pb);
         return (size_t)existing;
     }
-    size_t idx = flat_tt_allocate(t);
+    size_t idx;
+    if (!flat_tt_allocate(t, &idx)) {
+        if (pb) byte_buffer_free(pb);
+        return 0;
+    }
     if (flat_tt_et_find(t, type) < 0) flat_tt_et_add(t, type, idx);
     t->entries[idx].tag = tag;
     if (pb) {
         t->entries[idx].params = concat_params(pb);
-        t->entries[idx].params_len = pb->len;
+        if (t->entries[idx].params) {
+            t->entries[idx].params_len = pb->len;
+        } else {
+            t->failed = true;
+        }
         byte_buffer_free(pb);
     }
     flat_tt_content_add(t, key, idx);
     return idx;
 }
 
+/* An entry's parameter buffer; NULL, the table failed, when memory cannot be
+ * had for it. */
+static ByteBuffer *flat_tt_params(Beast2FlatTypeTable *t, size_t cap)
+{
+    ByteBuffer *pb = byte_buffer_new(cap);
+    if (!pb) t->failed = true;
+    return pb;
+}
+
+/* The indices of `n` child types, added in order; NULL, the table failed,
+ * when memory cannot be had or a child cannot be added. */
+static size_t *flat_tt_add_children(Beast2FlatTypeTable *t, size_t n,
+                                    EastType *(*child)(EastType *, size_t), EastType *type)
+{
+    size_t *indices = east_alloc_array(n, sizeof(size_t));
+    if (!indices) {
+        t->failed = true;
+        return NULL;
+    }
+    for (size_t i = 0; i < n && !t->failed; i++)
+        indices[i] = flat_tt_add_et(t, child(type, i));
+    if (t->failed) {
+        free(indices);
+        return NULL;
+    }
+    return indices;
+}
+
+static EastType *field_child(EastType *type, size_t i)
+{
+    return type->data.struct_.fields[i].type;
+}
+
+static EastType *case_child(EastType *type, size_t i)
+{
+    return type->data.variant.cases[i].type;
+}
+
+static EastType *input_child(EastType *type, size_t i)
+{
+    return type->data.function.inputs[i];
+}
+
+/* A Struct's or Variant's entry: its member count, then each member's name
+ * and index. */
+static size_t flat_tt_add_members(Beast2FlatTypeTable *t, EastType *type,
+                                  const EastTypeField *members, size_t n,
+                                  EastType *(*child)(EastType *, size_t), uint8_t tag)
+{
+    size_t *indices = flat_tt_add_children(t, n, child, type);
+    if (!indices) return 0;
+    ByteBuffer *pb = flat_tt_params(t, 64);
+    if (!pb) {
+        free(indices);
+        return 0;
+    }
+    write_varint(pb, n);
+    for (size_t i = 0; i < n; i++) {
+        const char *name = members[i].name;
+        size_t name_len = strlen(name);
+        write_varint(pb, name_len);
+        byte_buffer_write_bytes(pb, (const uint8_t *)name, name_len);
+        write_varint(pb, indices[i]);
+    }
+    free(indices);
+    return flat_tt_commit(t, type, tag, pb);
+}
 
 size_t flat_tt_add_et(Beast2FlatTypeTable *t, EastType *type)
 {
+    if (t->failed) return 0;
+    if (!type) {
+        t->failed = true;
+        return 0;
+    }
     /* Check pointer dedup */
     int existing = flat_tt_et_find(t, type);
     if (existing >= 0) return (size_t)existing;
@@ -302,11 +418,17 @@ size_t flat_tt_add_et(Beast2FlatTypeTable *t, EastType *type)
                 return t->wrapper_idx[i];
             }
         }
-        size_t idx = flat_tt_allocate(t);
+        size_t idx;
+        if (!flat_tt_allocate(t, &idx)) return 0;
         flat_tt_et_add(t, type, idx);
         size_t inner_idx = flat_tt_add_et(t, type->data.recursive.node);
+        if (t->failed) return 0;
         size_t len;
         uint8_t *p = varint_bytes(inner_idx, &len);
+        if (!p) {
+            t->failed = true;
+            return 0;
+        }
         t->entries[idx].tag = BEAST2_TAG_RECURSIVE;
         t->entries[idx].params = p;
         t->entries[idx].params_len = len;
@@ -323,7 +445,8 @@ size_t flat_tt_add_et(Beast2FlatTypeTable *t, EastType *type)
         type->kind == EAST_TYPE_REF || type->kind == EAST_TYPE_VECTOR ||
         type->kind == EAST_TYPE_MATRIX) {
         size_t elem_idx = flat_tt_add_et(t, type->data.element);
-        ByteBuffer *pb = byte_buffer_new(8);
+        ByteBuffer *pb = t->failed ? NULL : flat_tt_params(t, 8);
+        if (!pb) return 0;
         write_varint(pb, elem_idx);
         return flat_tt_commit(t, type, BEAST2_TAG_FOR_KIND[type->kind], pb);
     }
@@ -332,58 +455,34 @@ size_t flat_tt_add_et(Beast2FlatTypeTable *t, EastType *type)
     if (type->kind == EAST_TYPE_DICT) {
         size_t key_idx = flat_tt_add_et(t, type->data.dict.key);
         size_t val_idx = flat_tt_add_et(t, type->data.dict.value);
-        ByteBuffer *pb = byte_buffer_new(16);
+        ByteBuffer *pb = t->failed ? NULL : flat_tt_params(t, 16);
+        if (!pb) return 0;
         write_varint(pb, key_idx);
         write_varint(pb, val_idx);
         return flat_tt_commit(t, type, BEAST2_TAG_DICT, pb);
     }
 
     /* Struct */
-    if (type->kind == EAST_TYPE_STRUCT) {
-        size_t nf = type->data.struct_.num_fields;
-        size_t *field_indices = malloc(nf * sizeof(size_t));
-        for (size_t i = 0; i < nf; i++)
-            field_indices[i] = flat_tt_add_et(t, type->data.struct_.fields[i].type);
-        ByteBuffer *pb = byte_buffer_new(64);
-        write_varint(pb, nf);
-        for (size_t i = 0; i < nf; i++) {
-            const char *name = type->data.struct_.fields[i].name;
-            size_t name_len = strlen(name);
-            write_varint(pb, name_len);
-            byte_buffer_write_bytes(pb, (const uint8_t *)name, name_len);
-            write_varint(pb, field_indices[i]);
-        }
-        free(field_indices);
-        return flat_tt_commit(t, type, BEAST2_TAG_STRUCT, pb);
-    }
+    if (type->kind == EAST_TYPE_STRUCT)
+        return flat_tt_add_members(t, type, type->data.struct_.fields,
+                                   type->data.struct_.num_fields, field_child, BEAST2_TAG_STRUCT);
 
     /* Variant */
-    if (type->kind == EAST_TYPE_VARIANT) {
-        size_t nc = type->data.variant.num_cases;
-        size_t *case_indices = malloc(nc * sizeof(size_t));
-        for (size_t i = 0; i < nc; i++)
-            case_indices[i] = flat_tt_add_et(t, type->data.variant.cases[i].type);
-        ByteBuffer *pb = byte_buffer_new(64);
-        write_varint(pb, nc);
-        for (size_t i = 0; i < nc; i++) {
-            const char *name = type->data.variant.cases[i].name;
-            size_t name_len = strlen(name);
-            write_varint(pb, name_len);
-            byte_buffer_write_bytes(pb, (const uint8_t *)name, name_len);
-            write_varint(pb, case_indices[i]);
-        }
-        free(case_indices);
-        return flat_tt_commit(t, type, BEAST2_TAG_VARIANT, pb);
-    }
+    if (type->kind == EAST_TYPE_VARIANT)
+        return flat_tt_add_members(t, type, type->data.variant.cases, type->data.variant.num_cases,
+                                   case_child, BEAST2_TAG_VARIANT);
 
     /* Function / AsyncFunction */
     if (type->kind == EAST_TYPE_FUNCTION || type->kind == EAST_TYPE_ASYNC_FUNCTION) {
         size_t ni = type->data.function.num_inputs;
-        size_t *input_indices = malloc(ni * sizeof(size_t));
-        for (size_t i = 0; i < ni; i++)
-            input_indices[i] = flat_tt_add_et(t, type->data.function.inputs[i]);
+        size_t *input_indices = flat_tt_add_children(t, ni, input_child, type);
+        if (!input_indices) return 0;
         size_t output_idx = flat_tt_add_et(t, type->data.function.output);
-        ByteBuffer *pb = byte_buffer_new(16);
+        ByteBuffer *pb = t->failed ? NULL : flat_tt_params(t, 16);
+        if (!pb) {
+            free(input_indices);
+            return 0;
+        }
         write_varint(pb, ni);
         for (size_t i = 0; i < ni; i++)
             write_varint(pb, input_indices[i]);
@@ -478,6 +577,9 @@ void east_beast2_type_cache_clear(void)
     g_named_ids = NULL;
     g_named_ids_len = 0;
     g_named_ids_cap = 0;
+    /* The zero-width answers name types by pointer, and the types go with
+     * the registry this clear is part of. */
+    b2_zero_width_memo_clear();
 }
 
 /* Registers `digest` under `id`, aborting if another digest has it. */
@@ -513,8 +615,14 @@ int64_t east_type_structural_id(EastType *type)
     flat_tt_init(&table);
     size_t root = flat_tt_add_et(&table, type);
     ByteBuffer *section = byte_buffer_new(256);
-    write_type_table_section(root, &table, section);
+    bool written = section && write_type_table_section(root, &table, section);
     flat_tt_free(&table);
+    if (!written) {
+        /* Memory could not be had for the table: no id, and none kept, so a
+         * later call tries again. */
+        byte_buffer_free(section);
+        return -1;
+    }
     uint8_t digest[EAST_SHA256_DIGEST_SIZE];
     east_sha256(section->data, section->len, digest);
     byte_buffer_free(section);
@@ -615,6 +723,144 @@ TypeTableResult read_type_table_section(const uint8_t *data, size_t len, size_t 
     return result;
 }
 
+/* Whether a walk over the table's types stays within BEAST2_MAX_DEPTH: every
+ * walker over a type — equality, printing, a type's value, a type table of
+ * its own — recurses as deep as the type nests, stopping only at a recursive
+ * wrapper already on its path. A non-wrapper entry names only entries before
+ * it or wrappers (one naming a later non-wrapper is refused here, as the
+ * build below would refuse it), so the depth down to the first wrapper is one
+ * pass; a walk then enters each wrapper at most once, going at most as deep
+ * as its body before the next. So the deepest walk is no deeper than the
+ * deepest entry plus every wrapper's body, which is what is held to the
+ * bound — TypeScript's reader, whose reconstruction recurses the same way,
+ * refuses a table deeper than its stack. Linear in the table; false, with the
+ * refusal posted, past the bound, and false for a forward reference. */
+static bool tt_depth_within_bound(const ParsedEntry *parsed, size_t count)
+{
+    size_t *depth = east_alloc_array(count, sizeof(size_t));
+    if (!depth) return false;
+    size_t deepest = 0;
+    bool ok = true;
+    for (size_t i = 0; ok && i < count; i++) {
+        size_t d = 0;
+        if (parsed[i].tag != BEAST2_TAG_RECURSIVE) {
+            for (size_t j = 0; j < parsed[i].num_children; j++) {
+                size_t c = parsed[i].child_indices[j];
+                if (parsed[c].tag == BEAST2_TAG_RECURSIVE) {
+                    if (d < 1) d = 1;
+                } else if (c < i) {
+                    if (d < depth[c]) d = depth[c];
+                } else {
+                    ok = false; /* names itself or a later entry, not through a wrapper */
+                    break;
+                }
+            }
+        }
+        depth[i] = d + 1;
+        if (depth[i] > deepest) deepest = depth[i];
+    }
+    size_t total = deepest;
+    for (size_t i = 0; ok && i < count && total <= BEAST2_MAX_DEPTH; i++) {
+        if (parsed[i].tag != BEAST2_TAG_RECURSIVE) continue;
+        size_t node = parsed[i].child_indices[0];
+        total += 1 + (parsed[node].tag == BEAST2_TAG_RECURSIVE ? 1 : depth[node]);
+    }
+    free(depth);
+    if (ok && total > BEAST2_MAX_DEPTH) {
+        char msg[128];
+        snprintf(msg, sizeof msg, "beast2: the type table's types nest deeper than %d",
+                 BEAST2_MAX_DEPTH);
+        east_builtin_error(msg);
+        ok = false;
+    }
+    return ok;
+}
+
+/* Whether no chain of Recursive wrappers, each the next one's node, comes
+ * back round to a wrapper on it: such a wrapper stands for no type
+ * (east_type_unwrap_recursive), as one whose node is itself does. Each
+ * wrapper is followed once. */
+static bool tt_wrapper_chains_end(const ParsedEntry *parsed, size_t count)
+{
+    /* 0: not looked at, 1: on the chain being followed, 2: reaches a type */
+    uint8_t *state = east_calloc_array(count, 1);
+    size_t *chain = east_alloc_array(count, sizeof(size_t));
+    bool ok = state && chain;
+    for (size_t i = 0; ok && i < count; i++) {
+        if (parsed[i].tag != BEAST2_TAG_RECURSIVE || state[i]) continue;
+        size_t n = 0;
+        size_t at = i;
+        while (parsed[at].tag == BEAST2_TAG_RECURSIVE && state[at] == 0) {
+            state[at] = 1;
+            chain[n++] = at;
+            at = parsed[at].child_indices[0];
+        }
+        if (parsed[at].tag == BEAST2_TAG_RECURSIVE && state[at] == 1) ok = false;
+        for (size_t k = 0; k < n; k++)
+            state[chain[k]] = 2;
+    }
+    free(state);
+    free(chain);
+    return ok;
+}
+
+/* The members of a Struct or Variant entry, or the inputs of a Function: a
+ * fresh array of the types the entry's children name, its first `n`; NULL
+ * when memory cannot be had. */
+static EastType **tt_child_types(const ParsedEntry *entry, EastType **types, size_t n)
+{
+    EastType **out = east_alloc_array(n, sizeof(EastType *));
+    if (!out) return NULL;
+    for (size_t j = 0; j < n; j++)
+        out[j] = types[entry->child_indices[j]];
+    return out;
+}
+
+/* The compound type an entry spells, from the types its children already
+ * are; NULL when a constructor fails or memory cannot be had. */
+static EastType *tt_build_compound(const ParsedEntry *entry, EastType **types)
+{
+    uint8_t tag = entry->tag;
+    switch (tag) {
+    case BEAST2_TAG_ARRAY:
+        return east_array_type(types[entry->child_indices[0]]);
+    case BEAST2_TAG_SET:
+        return east_set_type(types[entry->child_indices[0]]);
+    case BEAST2_TAG_REF:
+        return east_ref_type(types[entry->child_indices[0]]);
+    case BEAST2_TAG_VECTOR:
+        return east_vector_type(types[entry->child_indices[0]]);
+    case BEAST2_TAG_MATRIX:
+        return east_matrix_type(types[entry->child_indices[0]]);
+    case BEAST2_TAG_DICT:
+        return east_dict_type(types[entry->child_indices[0]], types[entry->child_indices[1]]);
+    case BEAST2_TAG_STRUCT:
+    case BEAST2_TAG_VARIANT: {
+        size_t n = entry->num_children;
+        EastType **members = tt_child_types(entry, types, n);
+        if (!members) return NULL;
+        EastType *built = tag == BEAST2_TAG_STRUCT
+                              ? east_struct_type((const char **)entry->names, members, n)
+                              : east_variant_type((const char **)entry->names, members, n);
+        free(members);
+        return built;
+    }
+    case BEAST2_TAG_FUNCTION:
+    case BEAST2_TAG_ASYNC_FN: {
+        size_t ni = entry->num_children - 1;
+        EastType **inputs = tt_child_types(entry, types, ni);
+        if (!inputs) return NULL;
+        EastType *output = types[entry->child_indices[ni]];
+        EastType *built = tag == BEAST2_TAG_FUNCTION ? east_function_type(inputs, ni, output)
+                                                     : east_async_function_type(inputs, ni, output);
+        free(inputs);
+        return built;
+    }
+    default:
+        return NULL;
+    }
+}
+
 static TypeTableResult read_type_table_section_uncached(const uint8_t *data, size_t len,
                                                         size_t *offset)
 {
@@ -637,10 +883,10 @@ static TypeTableResult read_type_table_section_uncached(const uint8_t *data, siz
     if (!read_varint_checked(data, header_end, offset, &root_idx)) goto fail;
     if (!read_varint_checked(data, header_end, offset, &entry_count)) goto fail;
 
-    if (entry_count == 0) {
-        *offset = header_end;
-        return result;
-    }
+    /* A table names its root among its entries, so one with none names no
+     * type — TypeScript's reader refuses it (its root index is out of
+     * range), and no writer writes one. */
+    if (entry_count == 0) goto fail;
 
     /* Each entry occupies at least 1 byte (its tag) */
     if (entry_count > header_end - *offset) goto fail;
@@ -726,15 +972,21 @@ static TypeTableResult read_type_table_section_uncached(const uint8_t *data, siz
     /* Validate root index now that entry_count is known */
     if (root_idx >= entry_count) goto fail;
 
+    /* Nothing below — nor any walk over the types built — may recurse deeper
+     * than the bound, and no wrapper chain may close on itself. */
+    if (!tt_depth_within_bound(parsed, (size_t)entry_count)) goto fail;
+    if (!tt_wrapper_chains_end(parsed, (size_t)entry_count)) goto fail;
+
     /* Phase 2: Reconstruct EastType* array */
     types = calloc((size_t)entry_count, sizeof(EastType *));
     if (!types) goto fail;
 
     /* First pass: allocate Recursive wrappers and primitive singletons */
     for (size_t i = 0; i < (size_t)entry_count; i++) {
-        if (parsed[i].tag == BEAST2_TAG_RECURSIVE)
+        if (parsed[i].tag == BEAST2_TAG_RECURSIVE) {
             types[i] = east_recursive_type_new();
-        else if (parsed[i].tag <= BEAST2_TAG_NEVER) {
+            if (!types[i]) goto fail;
+        } else if (parsed[i].tag <= BEAST2_TAG_NEVER) {
             /* Map tag → primitive singleton */
             static EastType *primitives[8];
             static int prim_init = 0;
@@ -765,72 +1017,16 @@ static TypeTableResult read_type_table_section_uncached(const uint8_t *data, siz
             if (!types[parsed[i].child_indices[j]]) goto fail;
         }
 
-        uint8_t tag = parsed[i].tag;
-        if (tag == BEAST2_TAG_ARRAY) {
-            types[i] = east_array_type(types[parsed[i].child_indices[0]]);
-        } else if (tag == BEAST2_TAG_SET) {
-            types[i] = east_set_type(types[parsed[i].child_indices[0]]);
-        } else if (tag == BEAST2_TAG_REF) {
-            types[i] = east_ref_type(types[parsed[i].child_indices[0]]);
-        } else if (tag == BEAST2_TAG_VECTOR) {
-            types[i] = east_vector_type(types[parsed[i].child_indices[0]]);
-        } else if (tag == BEAST2_TAG_MATRIX) {
-            types[i] = east_matrix_type(types[parsed[i].child_indices[0]]);
-        } else if (tag == BEAST2_TAG_DICT) {
-            types[i] = east_dict_type(types[parsed[i].child_indices[0]],
-                                      types[parsed[i].child_indices[1]]);
-        } else if (tag == BEAST2_TAG_STRUCT) {
-            size_t nf = parsed[i].num_children;
-            const char **names = malloc(nf * sizeof(char *));
-            EastType **field_types = malloc(nf * sizeof(EastType *));
-            for (size_t j = 0; j < nf; j++) {
-                names[j] = parsed[i].names[j];
-                field_types[j] = types[parsed[i].child_indices[j]];
-            }
-            types[i] = east_struct_type(names, field_types, nf);
-            free(names);
-            free(field_types);
-        } else if (tag == BEAST2_TAG_VARIANT) {
-            size_t nc = parsed[i].num_children;
-            /* A variant's tags are its cases' places in East's order, which
-             * the table lists them in: one listing them otherwise — as a
-             * TypeScript East before #1574 wrote a case named like an integer
-             * — is refused, as east_variant_type would sort it into a type
-             * whose tags name other cases. */
-            if (!east_variant_cases_in_order((const char *const *)parsed[i].names, nc)) goto fail;
-            const char **names = malloc(nc * sizeof(char *));
-            EastType **case_types = malloc(nc * sizeof(EastType *));
-            for (size_t j = 0; j < nc; j++) {
-                names[j] = parsed[i].names[j];
-                case_types[j] = types[parsed[i].child_indices[j]];
-            }
-            types[i] = east_variant_type(names, case_types, nc);
-            free(names);
-            free(case_types);
-        } else if (tag == BEAST2_TAG_FUNCTION) {
-            size_t ni = parsed[i].num_children - 1;
-            EastType **inputs = malloc(ni * sizeof(EastType *));
-            for (size_t j = 0; j < ni; j++) {
-                inputs[j] = types[parsed[i].child_indices[j]];
-                east_type_retain(inputs[j]);
-            }
-            EastType *output = types[parsed[i].child_indices[ni]];
-            east_type_retain(output);
-            types[i] = east_function_type(inputs, ni, output);
-            free(inputs);
-        } else if (tag == BEAST2_TAG_ASYNC_FN) {
-            size_t ni = parsed[i].num_children - 1;
-            EastType **inputs = malloc(ni * sizeof(EastType *));
-            for (size_t j = 0; j < ni; j++) {
-                inputs[j] = types[parsed[i].child_indices[j]];
-                east_type_retain(inputs[j]);
-            }
-            EastType *output = types[parsed[i].child_indices[ni]];
-            east_type_retain(output);
-            types[i] = east_async_function_type(inputs, ni, output);
-            free(inputs);
-        }
-
+        /* A variant's tags are its cases' places in East's order, which the
+         * table lists them in: one listing them otherwise — as a TypeScript
+         * East before #1574 wrote a case named like an integer — is refused,
+         * as east_variant_type would sort it into a type whose tags name
+         * other cases. */
+        if (parsed[i].tag == BEAST2_TAG_VARIANT &&
+            !east_variant_cases_in_order((const char *const *)parsed[i].names,
+                                         parsed[i].num_children))
+            goto fail;
+        types[i] = tt_build_compound(&parsed[i], types);
         if (!types[i]) goto fail; /* constructor failed (OOM) */
     }
 
@@ -842,7 +1038,15 @@ static TypeTableResult read_type_table_section_uncached(const uint8_t *data, siz
      * built in the second pass still hold the stale wrapper pointer via
      * their internal data.function.output / data.struct_.fields[i].type
      * etc. We track which indices had their Recursive replaced so we can
-     * rebuild stale compounds in pass 4. */
+     * rebuild stale compounds in pass 4.
+     *
+     * A wrapper whose node is itself a wrapper — a chain, which TypeScript
+     * writes for RecursiveType(self => RecursiveType(...)) — is left as it
+     * is built, not interned: interning compares it with every recursive
+     * type interned before it, the links of a chain each a level deeper, so
+     * a table of N links would take time growing as N^4. The wrapper at the
+     * chain's end, whose node is a type, is interned as any other; a type
+     * holding a link is compared by structure wherever it is compared. */
     bool any_rec_replaced = false;
     for (size_t i = 0; i < (size_t)entry_count; i++) {
         if (parsed[i].tag == BEAST2_TAG_RECURSIVE) {
@@ -861,6 +1065,7 @@ static TypeTableResult read_type_table_section_uncached(const uint8_t *data, siz
              * and the wrapper will also release it during its own cleanup.
              * The extra retain balances the table's release. */
             east_type_retain(types[inner_idx]);
+            if (parsed[inner_idx].tag == BEAST2_TAG_RECURSIVE) continue; /* a chain's link */
             EastType *interned = east_recursive_type_intern(types[i]);
             if (interned != types[i]) {
                 /* Intern returned a pre-existing canonical — the wrapper we
@@ -894,71 +1099,13 @@ static TypeTableResult read_type_table_section_uncached(const uint8_t *data, siz
                 continue; /* primitives and recursives are canonical */
 
             EastType *old = types[i];
-            EastType *rebuilt = NULL;
+            EastType *rebuilt = tt_build_compound(&parsed[i], types);
+            if (!rebuilt) goto fail; /* constructor failed (OOM) */
 
-            if (tag == BEAST2_TAG_ARRAY) {
-                rebuilt = east_array_type(types[parsed[i].child_indices[0]]);
-            } else if (tag == BEAST2_TAG_SET) {
-                rebuilt = east_set_type(types[parsed[i].child_indices[0]]);
-            } else if (tag == BEAST2_TAG_REF) {
-                rebuilt = east_ref_type(types[parsed[i].child_indices[0]]);
-            } else if (tag == BEAST2_TAG_VECTOR) {
-                rebuilt = east_vector_type(types[parsed[i].child_indices[0]]);
-            } else if (tag == BEAST2_TAG_MATRIX) {
-                rebuilt = east_matrix_type(types[parsed[i].child_indices[0]]);
-            } else if (tag == BEAST2_TAG_DICT) {
-                rebuilt = east_dict_type(types[parsed[i].child_indices[0]],
-                                         types[parsed[i].child_indices[1]]);
-            } else if (tag == BEAST2_TAG_STRUCT) {
-                size_t nf = parsed[i].num_children;
-                const char **names = malloc(nf * sizeof(char *));
-                EastType **field_types = malloc(nf * sizeof(EastType *));
-                for (size_t j = 0; j < nf; j++) {
-                    names[j] = parsed[i].names[j];
-                    field_types[j] = types[parsed[i].child_indices[j]];
-                }
-                rebuilt = east_struct_type(names, field_types, nf);
-                free(names);
-                free(field_types);
-            } else if (tag == BEAST2_TAG_VARIANT) {
-                size_t nc = parsed[i].num_children;
-                const char **names = malloc(nc * sizeof(char *));
-                EastType **case_types = malloc(nc * sizeof(EastType *));
-                for (size_t j = 0; j < nc; j++) {
-                    names[j] = parsed[i].names[j];
-                    case_types[j] = types[parsed[i].child_indices[j]];
-                }
-                rebuilt = east_variant_type(names, case_types, nc);
-                free(names);
-                free(case_types);
-            } else if (tag == BEAST2_TAG_FUNCTION) {
-                size_t ni = parsed[i].num_children - 1;
-                EastType **inputs = malloc(ni * sizeof(EastType *));
-                for (size_t j = 0; j < ni; j++) {
-                    inputs[j] = types[parsed[i].child_indices[j]];
-                    east_type_retain(inputs[j]);
-                }
-                EastType *output = types[parsed[i].child_indices[ni]];
-                east_type_retain(output);
-                rebuilt = east_function_type(inputs, ni, output);
-                free(inputs);
-            } else if (tag == BEAST2_TAG_ASYNC_FN) {
-                size_t ni = parsed[i].num_children - 1;
-                EastType **inputs = malloc(ni * sizeof(EastType *));
-                for (size_t j = 0; j < ni; j++) {
-                    inputs[j] = types[parsed[i].child_indices[j]];
-                    east_type_retain(inputs[j]);
-                }
-                EastType *output = types[parsed[i].child_indices[ni]];
-                east_type_retain(output);
-                rebuilt = east_async_function_type(inputs, ni, output);
-                free(inputs);
-            }
-
-            if (rebuilt && rebuilt != old) {
+            if (rebuilt != old) {
                 east_type_release(old);
                 types[i] = rebuilt;
-            } else if (rebuilt) {
+            } else {
                 /* rebuilt == old: the constructor returned the existing
                  * pointer (already canonical). Constructors retain on
                  * success, so release the extra retain. */
@@ -1018,9 +1165,14 @@ size_t flat_tt_add_etv(Beast2FlatTypeTable *t, EastValue *etv)
 }
 
 /* Write type table section: [varint header_len] [varint root_idx] [varint count] [entries...] */
-void write_type_table_section(size_t root_idx, Beast2FlatTypeTable *t, ByteBuffer *buf)
+bool write_type_table_section(size_t root_idx, Beast2FlatTypeTable *t, ByteBuffer *buf)
 {
+    if (t->failed) return false;
     ByteBuffer *hdr = byte_buffer_new(256);
+    if (!hdr) {
+        t->failed = true;
+        return false;
+    }
     write_varint(hdr, root_idx);
     write_varint(hdr, t->count);
     for (size_t i = 0; i < t->count; i++) {
@@ -1031,4 +1183,5 @@ void write_type_table_section(size_t root_idx, Beast2FlatTypeTable *t, ByteBuffe
     write_varint(buf, hdr->len);
     byte_buffer_write_bytes(buf, hdr->data, hdr->len);
     byte_buffer_free(hdr);
+    return true;
 }

@@ -30,6 +30,7 @@ void beast2_vt_init(Beast2ValueTable *vt)
     vt->map_mask = 63;
     vt->map_count = 0;
     vt->map = calloc(64, sizeof(Beast2PtrSlot));
+    vt->failed = !vt->entries || !vt->map;
 }
 
 void beast2_vt_free(Beast2ValueTable *vt)
@@ -44,12 +45,18 @@ void beast2_vt_free(Beast2ValueTable *vt)
 /*  Identity map: EastValue* → table index                             */
 /* ================================================================== */
 
-static void vt_map_grow(Beast2ValueTable *vt)
+/* The map grows before it is 70% full; one that cannot grow fails the
+ * table, and nothing more is added, so a probe always meets an empty slot. */
+static bool vt_map_grow(Beast2ValueTable *vt)
 {
     int old_cap = vt->map_mask + 1;
     int new_cap = old_cap * 2;
     int new_mask = new_cap - 1;
     Beast2PtrSlot *new_map = calloc((size_t)new_cap, sizeof(Beast2PtrSlot));
+    if (!new_map) {
+        vt->failed = true;
+        return false;
+    }
     for (int i = 0; i < old_cap; i++) {
         if (vt->map[i].key != 0) {
             uint32_t h = b2_hash_ptr(vt->map[i].key) & (uint32_t)new_mask;
@@ -61,10 +68,12 @@ static void vt_map_grow(Beast2ValueTable *vt)
     free(vt->map);
     vt->map = new_map;
     vt->map_mask = new_mask;
+    return true;
 }
 
 int beast2_vt_find(Beast2ValueTable *vt, EastValue *value)
 {
+    if (!vt->map) return -1;
     uintptr_t key = (uintptr_t)value;
     uint32_t h = b2_hash_ptr(key) & (uint32_t)vt->map_mask;
     for (;;) {
@@ -74,9 +83,9 @@ int beast2_vt_find(Beast2ValueTable *vt, EastValue *value)
     }
 }
 
-static void vt_map_add(Beast2ValueTable *vt, EastValue *value, size_t idx)
+static bool vt_map_add(Beast2ValueTable *vt, EastValue *value, size_t idx)
 {
-    if (vt->map_count * 10 >= (vt->map_mask + 1) * 7) vt_map_grow(vt);
+    if (vt->map_count * 10 >= (vt->map_mask + 1) * 7 && !vt_map_grow(vt)) return false;
     uintptr_t key = (uintptr_t)value;
     uint32_t h = b2_hash_ptr(key) & (uint32_t)vt->map_mask;
     while (vt->map[h].key != 0)
@@ -84,19 +93,29 @@ static void vt_map_add(Beast2ValueTable *vt, EastValue *value, size_t idx)
     vt->map[h].key = key;
     vt->map[h].idx = idx;
     vt->map_count++;
+    return true;
 }
 
-static void vt_add_entry(Beast2ValueTable *vt, uint8_t kind, EastType *type, EastValue *value)
+/* Adds an entry; false (the table failed) when memory cannot be had. */
+static bool vt_add_entry(Beast2ValueTable *vt, uint8_t kind, EastType *type, EastValue *value)
 {
+    if (vt->failed) return false;
     if (vt->count >= vt->capacity) {
-        vt->capacity *= 2;
-        vt->entries = realloc(vt->entries, vt->capacity * sizeof(Beast2VTEntry));
+        void *grown = vt->entries;
+        size_t cap = vt->capacity;
+        if (!east_grow(&grown, &cap, vt->count + 1, sizeof(Beast2VTEntry))) {
+            vt->failed = true;
+            return false;
+        }
+        vt->entries = grown;
+        vt->capacity = cap;
     }
+    if (!vt_map_add(vt, value, vt->count)) return false;
     size_t idx = vt->count++;
     vt->entries[idx].kind = kind;
     vt->entries[idx].type = type;
     vt->entries[idx].value = value;
-    vt_map_add(vt, value, idx);
+    return true;
 }
 
 /* ================================================================== */
@@ -108,12 +127,12 @@ static void vt_walk(Beast2ValueTable *vt, EastValue *value, EastType *type,
 
 static void vt_walk(Beast2ValueTable *vt, EastValue *value, EastType *type, Beast2FlatTypeTable *tt)
 {
-    if (!value || !type) return;
+    if (!value || !type || vt->failed) return;
 
     switch (type->kind) {
     case EAST_TYPE_ARRAY: {
         if (beast2_vt_find(vt, value) >= 0) return;
-        vt_add_entry(vt, VT_TAG_ARRAY, type, value);
+        if (!vt_add_entry(vt, VT_TAG_ARRAY, type, value)) return;
         EastType *elem = type->data.element;
         for (size_t i = 0; i < value->data.array.len; i++)
             vt_walk(vt, value->data.array.items[i], elem, tt);
@@ -121,7 +140,12 @@ static void vt_walk(Beast2ValueTable *vt, EastValue *value, EastType *type, Beas
     }
     case EAST_TYPE_SET: {
         if (beast2_vt_find(vt, value) >= 0) return;
-        vt_add_entry(vt, VT_TAG_SET, type, value);
+        if (!vt_add_entry(vt, VT_TAG_SET, type, value)) return;
+        /* The elements are read by index: their cache made whole once. */
+        if (!east_set_sync(value)) {
+            vt->failed = true;
+            return;
+        }
         EastType *elem = type->data.element;
         for (size_t i = 0; i < value->data.set.len; i++)
             vt_walk(vt, east_set_at(value, i), elem, tt);
@@ -129,7 +153,11 @@ static void vt_walk(Beast2ValueTable *vt, EastValue *value, EastType *type, Beas
     }
     case EAST_TYPE_DICT: {
         if (beast2_vt_find(vt, value) >= 0) return;
-        vt_add_entry(vt, VT_TAG_DICT, type, value);
+        if (!vt_add_entry(vt, VT_TAG_DICT, type, value)) return;
+        if (!east_dict_sync(value)) {
+            vt->failed = true;
+            return;
+        }
         EastType *kt = type->data.dict.key;
         EastType *vt_type = type->data.dict.value;
         for (size_t i = 0; i < value->data.dict.len; i++) {
@@ -140,7 +168,7 @@ static void vt_walk(Beast2ValueTable *vt, EastValue *value, EastType *type, Beas
     }
     case EAST_TYPE_REF: {
         if (beast2_vt_find(vt, value) >= 0) return;
-        vt_add_entry(vt, VT_TAG_REF, type, value);
+        if (!vt_add_entry(vt, VT_TAG_REF, type, value)) return;
         vt_walk(vt, value->data.ref.value, type->data.element, tt);
         return;
     }
@@ -155,7 +183,13 @@ static void vt_walk(Beast2ValueTable *vt, EastValue *value, EastType *type, Beas
         return;
     }
     case EAST_TYPE_VARIANT: {
-        size_t ci = value->data.variant.case_idx;
+        /* The case is the one the encoder writes: found by its tag in the
+         * type being written (a variant made under a narrower type holds
+         * its index in that one), the stored index only for a value with
+         * no tag (value_encode.c). */
+        const char *tag = value->data.variant.case_tag;
+        size_t ci = tag ? east_variant_type_case_idx(type, tag) : SIZE_MAX;
+        if (ci == SIZE_MAX) ci = value->data.variant.case_idx;
         if (ci < type->data.variant.num_cases)
             vt_walk(vt, value->data.variant.value, type->data.variant.cases[ci].type, tt);
         return;
@@ -177,7 +211,8 @@ static void vt_walk(Beast2ValueTable *vt, EastValue *value, EastType *type, Beas
             /* Walk IR value tree — IR-internal arrays are mutable containers */
             if (!east_ir_type) east_type_of_type_init();
             vt_walk(vt, fn->source_ir, east_ir_type, tt);
-            /* Walk capture values */
+            /* Walk capture values: each the value its variable holds, under
+             * the variable's own type, as the encoder writes it. */
             EastValue *fn_struct = fn->source_ir->data.variant.value;
             EastValue *caps_arr = east_struct_get_field_idx(fn_struct, 2); /* captures */
             size_t ncaps =
@@ -187,20 +222,9 @@ static void vt_walk(Beast2ValueTable *vt, EastValue *value, EastType *type, Beas
                 EastValue *cap_s = cap_var->data.variant.value;
                 EastValue *type_v = east_struct_get_field_idx(cap_s, 0); /* type */
                 EastValue *name_v = east_struct_get_field_idx(cap_s, 2); /* name */
-                bool is_mutable = false;
-                EastValue *mut_v = east_struct_get_field_idx(cap_s, 3); /* mutable */
-                if (mut_v && mut_v->kind == EAST_VAL_BOOLEAN) is_mutable = mut_v->data.boolean;
-
-                const char *cap_name = name_v->data.string.data;
                 EastType *cap_type = east_type_from_value(type_v);
-                EastValue *cap_val = env_get(fn->captures, cap_name);
-                if (cap_val && is_mutable && cap_val->kind == EAST_VAL_REF) {
-                    EastValue *inner = east_ref_get(cap_val);
-                    vt_walk(vt, inner, cap_type, tt);
-                    east_value_release(inner);
-                } else if (cap_val) {
-                    vt_walk(vt, cap_val, cap_type, tt);
-                }
+                EastValue *cap_val = env_get(fn->captures, name_v->data.string.data);
+                if (cap_val) vt_walk(vt, cap_val, cap_type, tt);
                 if (cap_type) east_type_release(cap_type);
             }
         }
@@ -239,12 +263,20 @@ static void vt_encode_elem(ByteBuffer *buf, EastValue *value, EastType *type, Be
 
 void write_value_table_section(Beast2ValueTable *vt, Beast2EncodeCtx *ctx, ByteBuffer *buf)
 {
+    if (vt->failed) return;
     ByteBuffer *section = byte_buffer_new(256);
+    ByteBuffer *entry = byte_buffer_new(64);
+    if (!section || !entry) {
+        byte_buffer_free(section);
+        byte_buffer_free(entry);
+        vt->failed = true;
+        return;
+    }
     write_varint(section, vt->count);
 
     for (size_t i = 0; i < vt->count; i++) {
         Beast2VTEntry *e = &vt->entries[i];
-        ByteBuffer *entry = byte_buffer_new(64);
+        entry->len = 0;
 
         /* kind tag */
         byte_buffer_write_u8(entry, e->kind);
@@ -269,6 +301,10 @@ void write_value_table_section(Beast2ValueTable *vt, Beast2EncodeCtx *ctx, ByteB
             write_varint(entry, elem_idx);
             size_t count = value->data.set.len;
             write_varint(entry, count);
+            if (!east_set_sync(value)) {
+                vt->failed = true;
+                break;
+            }
             for (size_t j = 0; j < count; j++)
                 vt_encode_elem(entry, east_set_at(value, j), elem, ctx);
             break;
@@ -282,6 +318,10 @@ void write_value_table_section(Beast2ValueTable *vt, Beast2EncodeCtx *ctx, ByteB
             write_varint(entry, vi);
             size_t count = value->data.dict.len;
             write_varint(entry, count);
+            if (!east_dict_sync(value)) {
+                vt->failed = true;
+                break;
+            }
             for (size_t j = 0; j < count; j++) {
                 vt_encode_elem(entry, east_dict_key_at(value, j), kt, ctx);
                 vt_encode_elem(entry, east_dict_val_at(value, j), vt_t, ctx);
@@ -296,22 +336,126 @@ void write_value_table_section(Beast2ValueTable *vt, Beast2EncodeCtx *ctx, ByteB
             break;
         }
         }
+        if (vt->failed) break;
 
         /* Write entry_byte_length + entry data */
         write_varint(section, entry->len);
         byte_buffer_write_bytes(section, entry->data, entry->len);
-        byte_buffer_free(entry);
     }
+    byte_buffer_free(entry);
 
     /* Write section_byte_length + section data */
-    write_varint(buf, section->len);
-    byte_buffer_write_bytes(buf, section->data, section->len);
+    if (!vt->failed) {
+        write_varint(buf, section->len);
+        byte_buffer_write_bytes(buf, section->data, section->len);
+    }
     byte_buffer_free(section);
+}
+
+/* ================================================================== */
+/*  Naming a row                                                       */
+/* ================================================================== */
+
+EastValue *beast2_take_row(Beast2DecodeCtx *ctx, uint64_t idx, EastType *type)
+{
+    Beast2MutableValues *mv = ctx->rows;
+    if (!mv || idx >= mv->count || !mv->values[idx]) {
+        /* An out-of-range table ref is corruption, not a null (#287). */
+        east_builtin_error("beast2 v4: a container names a row the value table does not hold");
+        return NULL;
+    }
+    uint8_t kind;
+    EastType *first;
+    EastType *second = NULL;
+    switch (type ? type->kind : EAST_TYPE_NEVER) {
+    case EAST_TYPE_ARRAY:
+        kind = VT_TAG_ARRAY;
+        first = type->data.element;
+        break;
+    case EAST_TYPE_SET:
+        kind = VT_TAG_SET;
+        first = type->data.element;
+        break;
+    case EAST_TYPE_DICT:
+        kind = VT_TAG_DICT;
+        first = type->data.dict.key;
+        second = type->data.dict.value;
+        break;
+    case EAST_TYPE_REF:
+        kind = VT_TAG_REF;
+        first = type->data.element;
+        break;
+    default:
+        east_builtin_error("beast2 v4: a row is named where no container is");
+        return NULL;
+    }
+    /* A row is named only as the type it is — the kind and element types
+     * its own header gives it — so no container is read as another type. */
+    if (mv->kinds[idx] != kind || !b2_same_type(mv->first[idx], first) ||
+        (kind == VT_TAG_DICT && !b2_same_type(mv->second[idx], second))) {
+        char msg[128];
+        snprintf(msg, sizeof msg,
+                 "beast2 v4: the value table's row %llu is not of the type it is named as",
+                 (unsigned long long)idx);
+        east_builtin_error(msg);
+        return NULL;
+    }
+    /* A Set's element or a Dict's key orders its container, so a row it
+     * names must be full when it is inserted — the second pass fills the
+     * rows after the one it is filling first — and named nowhere else,
+     * where a change would reorder it under the set. */
+    if (ctx->key_depth > 0 ? mv->named[idx] != 0 || idx <= ctx->filling : mv->named[idx] == 2) {
+        char msg[160];
+        snprintf(msg, sizeof msg,
+                 "beast2 v4: the value table's row %llu is a Set's element or a Dict's key "
+                 "named elsewhere too, or before it is read",
+                 (unsigned long long)idx);
+        east_builtin_error(msg);
+        return NULL;
+    }
+    mv->named[idx] = ctx->key_depth > 0 ? 2 : 1;
+    east_value_retain(mv->values[idx]);
+    return mv->values[idx];
 }
 
 /* ================================================================== */
 /*  Read value table section (two-pass)                                */
 /* ================================================================== */
+
+/* Whether a row of `kind` holding `count` elements fits the bytes left in its
+ * entry: each element costs at least one byte — a Dict's pair, unless its key
+ * and value both cost none — and elements that cost none are bounded by
+ * BEAST2_MAX_ZERO_WIDTH_ELEMS, as in v5. */
+static bool vt_count_fits(uint64_t count, EastType *first, EastType *second, bool dict,
+                          size_t bytes_left)
+{
+    bool zero = b2_type_is_zero_width(first) && (!dict || b2_type_is_zero_width(second));
+    return count <= (zero ? BEAST2_MAX_ZERO_WIDTH_ELEMS : (uint64_t)bytes_left);
+}
+
+/* An element of a row: a container it names by index, or a value read in
+ * place. NULL, with the decode failed, when it does not read. */
+static EastValue *vt_read_element(const uint8_t *data, size_t entry_end, size_t *off,
+                                  EastType *type, Beast2DecodeCtx *dctx)
+{
+    if (type && (type->kind == EAST_TYPE_ARRAY || type->kind == EAST_TYPE_SET ||
+                 type->kind == EAST_TYPE_DICT || type->kind == EAST_TYPE_REF)) {
+        uint64_t idx;
+        if (!read_varint_checked(data, entry_end, off, &idx)) return NULL;
+        return beast2_take_row(dctx, idx, type);
+    }
+    return beast2_decode_value(data, entry_end, off, type, dctx);
+}
+
+/* A Set's element or a Dict's key: an element read as a key. */
+static EastValue *vt_read_key(const uint8_t *data, size_t entry_end, size_t *off, EastType *type,
+                              Beast2DecodeCtx *dctx)
+{
+    dctx->key_depth++;
+    EastValue *key = vt_read_element(data, entry_end, off, type, dctx);
+    dctx->key_depth--;
+    return key;
+}
 
 Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, size_t *offset,
                                              EastType **types, size_t type_count,
@@ -325,6 +469,8 @@ Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, si
     Beast2MutableValues mv = {0};
     size_t *entry_offsets = NULL;
     size_t *entry_lengths = NULL;
+    bool pass2 = false;
+    Beast2DecodeCtx dctx;
 
     uint64_t section_byte_length;
     if (!read_varint_checked(data, len, offset, &section_byte_length)) goto fail;
@@ -341,13 +487,21 @@ Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, si
     /* Each entry needs >= 2 bytes (length varint + kind tag) */
     if (entry_count > (section_end - *offset) / 2) goto fail;
 
-    mv.count = (size_t)entry_count;
-    mv.values = calloc(mv.count, sizeof(EastValue *));
+    size_t rows = (size_t)entry_count;
+    mv.values = calloc(rows, sizeof(EastValue *));
+    mv.kinds = calloc(rows, 1);
+    mv.first = calloc(rows, sizeof(EastType *));
+    mv.second = calloc(rows, sizeof(EastType *));
+    mv.named = calloc(rows, 1);
 
     /* Track entry offsets and byte lengths for two-pass decode */
-    entry_offsets = calloc(mv.count, sizeof(size_t));
-    entry_lengths = calloc(mv.count, sizeof(size_t));
-    if (!mv.values || !entry_offsets || !entry_lengths) goto fail;
+    entry_offsets = calloc(rows, sizeof(size_t));
+    entry_lengths = calloc(rows, sizeof(size_t));
+    if (!mv.values || !mv.kinds || !mv.first || !mv.second || !mv.named || !entry_offsets ||
+        !entry_lengths)
+        goto fail;
+    /* Only once every array is there: the release walks `count` rows. */
+    mv.count = rows;
 
     /* Pass 1: pre-allocate empty containers, skip element data */
     for (size_t i = 0; i < mv.count; i++) {
@@ -357,27 +511,25 @@ Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, si
         if (entry_byte_length == 0 || entry_byte_length > section_end - entry_start) goto fail;
         size_t entry_end = entry_start + (size_t)entry_byte_length;
         uint8_t kind_tag = data[(*offset)++];
+        mv.kinds[i] = kind_tag;
 
         switch (kind_tag) {
-        case VT_TAG_ARRAY: {
-            uint64_t eidx, count;
-            if (!read_varint_checked(data, entry_end, offset, &eidx)) goto fail;
-            if (!read_varint_checked(data, entry_end, offset, &count)) goto fail;
-            EastType *etype = (eidx < type_count) ? types[eidx] : NULL;
-            /* Each element costs >= 1 byte in the entry payload — unless the
-             * element type encodes to nothing at all (Array<Null>), where the
-             * byte bound says nothing and a fixed cap is the only guard. */
-            if (!b2_count_within_bounds(count, etype, entry_end - *offset)) goto fail;
-            mv.values[i] = east_array_new_with_capacity(etype, (size_t)count);
-            break;
-        }
+        case VT_TAG_ARRAY:
         case VT_TAG_SET: {
             uint64_t eidx, count;
             if (!read_varint_checked(data, entry_end, offset, &eidx)) goto fail;
             if (!read_varint_checked(data, entry_end, offset, &count)) goto fail;
             EastType *etype = (eidx < type_count) ? types[eidx] : NULL;
-            if (!b2_count_within_bounds(count, etype, entry_end - *offset)) goto fail;
-            mv.values[i] = east_set_new_with_capacity(etype, (size_t)count);
+            mv.first[i] = etype;
+            /* Each element costs >= 1 byte in the entry payload — unless the
+             * element type encodes to nothing at all (Array<Null>), where the
+             * byte bound says nothing and a fixed cap is the only guard. Such
+             * a row is given room only as its elements are read, so the
+             * bytes pay for what is set aside. */
+            if (!vt_count_fits(count, etype, NULL, false, entry_end - *offset)) goto fail;
+            size_t room = b2_type_is_zero_width(etype) ? 0 : (size_t)count;
+            mv.values[i] = kind_tag == VT_TAG_ARRAY ? east_array_new_with_capacity(etype, room)
+                                                    : east_set_new_with_capacity(etype, room);
             break;
         }
         case VT_TAG_DICT: {
@@ -387,16 +539,19 @@ Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, si
             if (!read_varint_checked(data, entry_end, offset, &count)) goto fail;
             EastType *ktype = (kidx < type_count) ? types[kidx] : NULL;
             EastType *vtype = (vidx < type_count) ? types[vidx] : NULL;
-            /* A Dict pair costs >= 1 byte only if key or value is non-empty. */
-            if (!b2_count_within_bounds(count, ktype, entry_end - *offset) &&
-                !b2_count_within_bounds(count, vtype, entry_end - *offset))
-                goto fail;
-            mv.values[i] = east_dict_new_with_capacity(ktype, vtype, (size_t)count);
+            mv.first[i] = ktype;
+            mv.second[i] = vtype;
+            /* A Dict pair costs >= 1 byte unless its key and value both cost
+             * none. */
+            if (!vt_count_fits(count, ktype, vtype, true, entry_end - *offset)) goto fail;
+            bool zero = b2_type_is_zero_width(ktype) && b2_type_is_zero_width(vtype);
+            mv.values[i] = east_dict_new_with_capacity(ktype, vtype, zero ? 0 : (size_t)count);
             break;
         }
         case VT_TAG_REF: {
             uint64_t inner_idx;
             if (!read_varint_checked(data, entry_end, offset, &inner_idx)) goto fail;
+            mv.first[i] = (inner_idx < type_count) ? types[inner_idx] : NULL;
             mv.values[i] = east_ref_new(east_null());
             break;
         }
@@ -416,45 +571,33 @@ Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, si
     }
 
     /* Pass 2: fill elements in REVERSE order (children before parents) */
-    Beast2DecodeCtx dctx;
     beast2_dec_ctx_init(&dctx);
+    pass2 = true;
     dctx.string_table = st;
     dctx.global_types = types;
     dctx.global_type_table_size = type_count;
-    dctx.mutable_values = mv.values;
-    dctx.mutable_values_count = mv.count;
+    dctx.rows = &mv;
     dctx.frozen = frozen;
 
-    for (int64_t i = (int64_t)mv.count - 1; i >= 0; i--) {
+    for (size_t i = mv.count; i-- > 0;) {
         size_t off = entry_offsets[i];
         size_t entry_end = entry_offsets[i] + entry_lengths[i];
         uint8_t kind_tag = data[off++];
+        dctx.filling = i;
 
         switch (kind_tag) {
         case VT_TAG_ARRAY: {
             uint64_t elem_type_idx, count;
-            if (!read_varint_checked(data, entry_end, &off, &elem_type_idx)) goto fail2;
-            if (!read_varint_checked(data, entry_end, &off, &count)) goto fail2;
-            EastType *elem_type = (elem_type_idx < type_count) ? types[elem_type_idx] : NULL;
+            if (!read_varint_checked(data, entry_end, &off, &elem_type_idx)) goto fail;
+            if (!read_varint_checked(data, entry_end, &off, &count)) goto fail;
+            EastType *elem_type = mv.first[i];
             EastValue *arr = mv.values[i];
             for (uint64_t j = 0; j < count; j++) {
-                EastValue *elem;
-                if (elem_type &&
-                    (elem_type->kind == EAST_TYPE_ARRAY || elem_type->kind == EAST_TYPE_SET ||
-                     elem_type->kind == EAST_TYPE_DICT || elem_type->kind == EAST_TYPE_REF)) {
-                    uint64_t idx;
-                    if (!read_varint_checked(data, entry_end, &off, &idx)) goto fail2;
-                    /* An out-of-range table ref is corruption, not a null (#287). */
-                    if (idx >= mv.count || !mv.values[idx]) goto fail2;
-                    elem = mv.values[idx];
-                    east_value_retain(elem);
-                } else {
-                    elem = beast2_decode_value(data, entry_end, &off, elem_type, &dctx);
-                }
+                EastValue *elem = vt_read_element(data, entry_end, &off, elem_type, &dctx);
                 /* A failed element decode MUST fail the whole decode — skipping
                  * it silently truncates the array AND leaves `off` desynced,
                  * corrupting everything after it (#287). */
-                if (!elem) goto fail2;
+                if (!elem) goto fail;
                 east_array_push(arr, elem);
                 east_value_release(elem);
             }
@@ -462,24 +605,13 @@ Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, si
         }
         case VT_TAG_SET: {
             uint64_t elem_type_idx, count;
-            if (!read_varint_checked(data, entry_end, &off, &elem_type_idx)) goto fail2;
-            if (!read_varint_checked(data, entry_end, &off, &count)) goto fail2;
-            EastType *elem_type = (elem_type_idx < type_count) ? types[elem_type_idx] : NULL;
+            if (!read_varint_checked(data, entry_end, &off, &elem_type_idx)) goto fail;
+            if (!read_varint_checked(data, entry_end, &off, &count)) goto fail;
+            EastType *elem_type = mv.first[i];
             EastValue *set = mv.values[i];
             for (uint64_t j = 0; j < count; j++) {
-                EastValue *elem;
-                if (elem_type &&
-                    (elem_type->kind == EAST_TYPE_ARRAY || elem_type->kind == EAST_TYPE_SET ||
-                     elem_type->kind == EAST_TYPE_DICT || elem_type->kind == EAST_TYPE_REF)) {
-                    uint64_t idx;
-                    if (!read_varint_checked(data, entry_end, &off, &idx)) goto fail2;
-                    if (idx >= mv.count || !mv.values[idx]) goto fail2;
-                    elem = mv.values[idx];
-                    east_value_retain(elem);
-                } else {
-                    elem = beast2_decode_value(data, entry_end, &off, elem_type, &dctx);
-                }
-                if (!elem) goto fail2; /* silent skip = truncation + desync (#287) */
+                EastValue *elem = vt_read_key(data, entry_end, &off, elem_type, &dctx);
+                if (!elem) goto fail; /* silent skip = truncation + desync (#287) */
                 east_set_insert(set, elem);
                 east_value_release(elem);
             }
@@ -487,46 +619,19 @@ Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, si
         }
         case VT_TAG_DICT: {
             uint64_t key_type_idx, val_type_idx, count;
-            if (!read_varint_checked(data, entry_end, &off, &key_type_idx)) goto fail2;
-            if (!read_varint_checked(data, entry_end, &off, &val_type_idx)) goto fail2;
-            if (!read_varint_checked(data, entry_end, &off, &count)) goto fail2;
-            EastType *key_type = (key_type_idx < type_count) ? types[key_type_idx] : NULL;
-            EastType *val_type = (val_type_idx < type_count) ? types[val_type_idx] : NULL;
+            if (!read_varint_checked(data, entry_end, &off, &key_type_idx)) goto fail;
+            if (!read_varint_checked(data, entry_end, &off, &val_type_idx)) goto fail;
+            if (!read_varint_checked(data, entry_end, &off, &count)) goto fail;
+            EastType *key_type = mv.first[i];
+            EastType *val_type = mv.second[i];
             EastValue *dict = mv.values[i];
             for (uint64_t j = 0; j < count; j++) {
-                EastValue *k, *v;
-                if (key_type &&
-                    (key_type->kind == EAST_TYPE_ARRAY || key_type->kind == EAST_TYPE_SET ||
-                     key_type->kind == EAST_TYPE_DICT || key_type->kind == EAST_TYPE_REF)) {
-                    uint64_t idx;
-                    if (!read_varint_checked(data, entry_end, &off, &idx)) goto fail2;
-                    if (idx >= mv.count || !mv.values[idx]) goto fail2;
-                    k = mv.values[idx];
-                    east_value_retain(k);
-                } else {
-                    k = beast2_decode_value(data, entry_end, &off, key_type, &dctx);
-                }
-                if (!k) goto fail2; /* silent skip = truncation + desync (#287) */
-                if (val_type &&
-                    (val_type->kind == EAST_TYPE_ARRAY || val_type->kind == EAST_TYPE_SET ||
-                     val_type->kind == EAST_TYPE_DICT || val_type->kind == EAST_TYPE_REF)) {
-                    uint64_t idx;
-                    if (!read_varint_checked(data, entry_end, &off, &idx)) {
-                        east_value_release(k);
-                        goto fail2;
-                    }
-                    if (idx >= mv.count || !mv.values[idx]) {
-                        east_value_release(k);
-                        goto fail2;
-                    }
-                    v = mv.values[idx];
-                    east_value_retain(v);
-                } else {
-                    v = beast2_decode_value(data, entry_end, &off, val_type, &dctx);
-                }
+                EastValue *k = vt_read_key(data, entry_end, &off, key_type, &dctx);
+                if (!k) goto fail; /* silent skip = truncation + desync (#287) */
+                EastValue *v = vt_read_element(data, entry_end, &off, val_type, &dctx);
                 if (!v) {
                     east_value_release(k);
-                    goto fail2;
+                    goto fail;
                 }
                 east_dict_set(dict, k, v);
                 east_value_release(k);
@@ -536,23 +641,10 @@ Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, si
         }
         case VT_TAG_REF: {
             uint64_t inner_type_idx;
-            if (!read_varint_checked(data, entry_end, &off, &inner_type_idx)) goto fail2;
-            EastType *inner_type = (inner_type_idx < type_count) ? types[inner_type_idx] : NULL;
-            EastValue *ref = mv.values[i];
-            EastValue *inner;
-            if (inner_type &&
-                (inner_type->kind == EAST_TYPE_ARRAY || inner_type->kind == EAST_TYPE_SET ||
-                 inner_type->kind == EAST_TYPE_DICT || inner_type->kind == EAST_TYPE_REF)) {
-                uint64_t idx;
-                if (!read_varint_checked(data, entry_end, &off, &idx)) goto fail2;
-                if (idx >= mv.count || !mv.values[idx]) goto fail2;
-                inner = mv.values[idx];
-                east_value_retain(inner);
-            } else {
-                inner = beast2_decode_value(data, entry_end, &off, inner_type, &dctx);
-            }
-            if (!inner) goto fail2; /* silent skip = truncation + desync (#287) */
-            east_ref_set(ref, inner);
+            if (!read_varint_checked(data, entry_end, &off, &inner_type_idx)) goto fail;
+            EastValue *inner = vt_read_element(data, entry_end, &off, mv.first[i], &dctx);
+            if (!inner) goto fail; /* silent skip = truncation + desync (#287) */
+            east_ref_set(mv.values[i], inner);
             east_value_release(inner);
             break;
         }
@@ -561,7 +653,7 @@ Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, si
         /* A well-formed entry is consumed EXACTLY — leftover (or overrun)
          * bytes mean the element stream desynced from the declared layout,
          * which is corruption even when every element "decoded" (#287). */
-        if (off != entry_end) goto fail2;
+        if (off != entry_end) goto fail;
     }
 
     beast2_dec_ctx_free(&dctx);
@@ -571,10 +663,9 @@ Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, si
     *offset = section_end;
     return mv;
 
-fail2:
-    /* Pass-2 failure: the decode context exists and must be freed */
-    beast2_dec_ctx_free(&dctx);
 fail:
+    /* A pass-2 failure has a decode context to free as well */
+    if (pass2) beast2_dec_ctx_free(&dctx);
     beast2_mutable_values_free(&mv);
     free(entry_offsets);
     free(entry_lengths);
@@ -589,6 +680,9 @@ void beast2_mutable_values_free(Beast2MutableValues *mv)
         if (mv->values[i]) east_value_release(mv->values[i]);
     }
     free(mv->values);
-    mv->values = NULL;
-    mv->count = 0;
+    free(mv->kinds);
+    free(mv->first);
+    free(mv->second);
+    free(mv->named);
+    memset(mv, 0, sizeof(*mv));
 }

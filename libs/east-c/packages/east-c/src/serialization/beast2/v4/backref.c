@@ -23,19 +23,13 @@ void beast2_enc_ctx_free(Beast2EncodeCtx *ctx)
 
 void beast2_dec_ctx_init(Beast2DecodeCtx *ctx)
 {
+    memset(ctx, 0, sizeof(*ctx));
+    /* The dedup table is a cache: without room for it (NULL), nothing is
+     * deduplicated, and the decode is otherwise the same. */
     ctx->dedup_mask = 4095;
-    ctx->dedup_count = 0;
     ctx->dedup_slots = calloc((size_t)(ctx->dedup_mask + 1), sizeof(Beast2DedupSlot));
-    ctx->dedup_hits = 0;
-    ctx->dedup_misses = 0;
-    ctx->dedup_bytes_hashed = 0;
-    ctx->global_types = NULL;
-    ctx->global_type_table_size = 0;
-    ctx->string_table = NULL;
-    ctx->mutable_values = NULL;
-    ctx->mutable_values_count = 0;
-    ctx->source_map = NULL;
-    ctx->depth = 0;
+    /* No row is being filled: the rows' second pass sets it. */
+    ctx->filling = SIZE_MAX;
 #ifdef BEAST2_PROFILE_DEDUP
     ctx->type_stats_mask = 255;
     ctx->type_stats_count = 0;

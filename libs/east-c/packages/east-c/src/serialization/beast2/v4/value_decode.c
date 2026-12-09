@@ -23,6 +23,104 @@ EastValue *beast2_decode_value(const uint8_t *data, size_t len, size_t *offset, 
     return result;
 }
 
+/* A function value: its IR, then its captures. The IR must be the Function
+ * node (AsyncFunction for an async function) whose captures and parameters
+ * are Variable nodes — checked before any part of it is used — and the
+ * capture count must be the IR's. */
+static EastValue *beast2_decode_function(const uint8_t *data, size_t len, size_t *offset,
+                                         bool async, Beast2DecodeCtx *ctx)
+{
+    /* 1. Decode IR as regular EastValue variant tree (unified decoder) */
+    if (!east_ir_type) east_type_of_type_init();
+
+    EastValue *ir_value = beast2_decode_value(data, len, offset, east_ir_type, ctx);
+    if (!ir_value) return NULL;
+
+    /* 2. Capture/param info straight from the EastValue IR (the IRNode is
+     *    built at the first east_call). */
+    EastValue *caps_arr, *params_arr;
+    if (!b2_function_ir_parts(ir_value, async, &caps_arr, &params_arr)) {
+        east_value_release(ir_value);
+        return NULL;
+    }
+    size_t ncaps_ir = caps_arr->data.array.len;
+    size_t nparams = params_arr->data.array.len;
+
+    /* 3. Read capture count and validate */
+    uint64_t ncaps;
+    if (!read_varint_checked(data, len, offset, &ncaps)) {
+        east_value_release(ir_value);
+        return NULL;
+    }
+    if (ncaps != ncaps_ir) {
+        char msg[128];
+        snprintf(msg, sizeof msg, "Capture count mismatch: IR has %zu, data has %llu", ncaps_ir,
+                 (unsigned long long)ncaps);
+        east_builtin_error(msg);
+        east_value_release(ir_value);
+        return NULL;
+    }
+
+    /* 4. Decode capture values using types from the EastValue IR */
+    Environment *captures_env = env_new(NULL);
+    if (!captures_env) {
+        east_value_release(ir_value);
+        return NULL;
+    }
+    for (uint64_t i = 0; i < ncaps; i++) {
+        EastValue *cap_var = caps_arr->data.array.items[i];
+        EastType *cap_type = east_type_from_value(b2_variable_type(cap_var));
+        EastValue *cap_val = beast2_decode_value(data, len, offset, cap_type, ctx);
+        if (cap_type) east_type_release(cap_type);
+        if (!cap_val) {
+            env_release(captures_env);
+            east_value_release(ir_value);
+            return NULL;
+        }
+        env_set(captures_env, b2_variable_name(cap_var), cap_val);
+        east_value_release(cap_val);
+    }
+
+    /* 5. Build EastCompiledFn (IR body set lazily on first east_call); it
+     *    owns everything put in it, so one free releases all of it. */
+    EastCompiledFn *fn = calloc(1, sizeof(EastCompiledFn));
+    if (!fn) {
+        env_release(captures_env);
+        east_value_release(ir_value);
+        return NULL;
+    }
+    fn->ir = NULL; /* lazy — converted from source_ir on first call */
+    fn->captures = captures_env;
+    fn->source_ir = ir_value;
+    fn->platform = east_current_platform();
+    if (fn->platform) platform_registry_retain(fn->platform);
+    fn->builtins = east_current_builtins();
+    /* Share the decode's source map: the closure takes its own reference
+     * (released with the function), so it can resolve — and re-encode —
+     * its loc_ids after the decode that read the map has been torn down. */
+    fn->source_map = ctx->source_map;
+    east_source_map_retain(fn->source_map);
+
+    /* 6. Param names */
+    fn->param_names = calloc(nparams ? nparams : 1, sizeof(char *));
+    if (!fn->param_names) {
+        east_compiled_fn_free(fn);
+        return NULL;
+    }
+    fn->num_params = nparams;
+    for (size_t i = 0; i < nparams; i++) {
+        fn->param_names[i] = strdup(b2_variable_name(params_arr->data.array.items[i]));
+        if (!fn->param_names[i]) {
+            east_compiled_fn_free(fn);
+            return NULL;
+        }
+    }
+
+    EastValue *result = east_function_value(fn);
+    if (!result) east_compiled_fn_free(fn);
+    return result;
+}
+
 static EastValue *beast2_decode_value_inner(const uint8_t *data, size_t len, size_t *offset,
                                             EastType *type, Beast2DecodeCtx *ctx)
 {
@@ -92,25 +190,21 @@ static EastValue *beast2_decode_value_inner(const uint8_t *data, size_t len, siz
 
     case EAST_TYPE_ARRAY:
     case EAST_TYPE_SET:
-    case EAST_TYPE_DICT: {
-        /* v4: mutable containers are read as varint(value_table_index) */
-        if (ctx->mutable_values) {
-            uint64_t idx;
-            if (!read_varint_checked(data, len, offset, &idx)) return NULL;
-            if (idx < ctx->mutable_values_count && ctx->mutable_values[idx]) {
-                east_value_retain(ctx->mutable_values[idx]);
-                return ctx->mutable_values[idx];
-            }
-            return NULL;
-        }
-        return NULL;
+    case EAST_TYPE_DICT:
+    case EAST_TYPE_REF: {
+        /* v4: mutable containers are read as varint(value_table_index), a
+         * row the position names as the type it is (beast2_take_row). */
+        if (!ctx->rows) return NULL;
+        uint64_t idx;
+        if (!read_varint_checked(data, len, offset, &idx)) return NULL;
+        return beast2_take_row(ctx, idx, type);
     }
 
     case EAST_TYPE_STRUCT: {
         size_t dedup_start = *offset;
         size_t nf = type->data.struct_.num_fields;
-        const char **names = malloc(nf * sizeof(char *));
-        EastValue **values = malloc(nf * sizeof(EastValue *));
+        const char **names = malloc((nf ? nf : 1) * sizeof(char *));
+        EastValue **values = malloc((nf ? nf : 1) * sizeof(EastValue *));
         if (!names || !values) {
             free(names);
             free(values);
@@ -159,7 +253,7 @@ static EastValue *beast2_decode_value_inner(const uint8_t *data, size_t len, siz
         free(names);
         free(values);
 #ifndef BEAST2_NO_DEDUP
-        beast2_dedup_add(ctx, dedup_hash, dedup_start, dedup_len, type, result);
+        if (result) beast2_dedup_add(ctx, dedup_hash, dedup_start, dedup_len, type, result);
 #endif
         return result;
     }
@@ -196,22 +290,9 @@ static EastValue *beast2_decode_value_inner(const uint8_t *data, size_t len, siz
         EastValue *result = east_variant_new_idx((size_t)case_idx, case_value, type);
         east_value_release(case_value);
 #ifndef BEAST2_NO_DEDUP
-        beast2_dedup_add(ctx, dedup_hash, dedup_start, dedup_len, type, result);
+        if (result) beast2_dedup_add(ctx, dedup_hash, dedup_start, dedup_len, type, result);
 #endif
         return result;
-    }
-
-    case EAST_TYPE_REF: {
-        /* v4: mutable containers are read as varint(value_table_index) */
-        if (ctx->mutable_values) {
-            uint64_t idx;
-            if (!read_varint_checked(data, len, offset, &idx)) return NULL;
-            if (idx < ctx->mutable_values_count && ctx->mutable_values[idx]) {
-                east_value_retain(ctx->mutable_values[idx]);
-                return ctx->mutable_values[idx];
-            }
-        }
-        return NULL;
     }
 
     case EAST_TYPE_VECTOR: {
@@ -240,7 +321,10 @@ static EastValue *beast2_decode_value_inner(const uint8_t *data, size_t len, siz
         if (ctx->frozen) east_value_set_frozen(vec);
 
         size_t byte_count = (size_t)vlen * elem_size;
-        memcpy(vec->data.vector.data, data + *offset, byte_count);
+        if (elem_type->kind == EAST_TYPE_BOOLEAN)
+            b2_read_booleans(vec->data.vector.data, data + *offset, byte_count);
+        else if (byte_count)
+            memcpy(vec->data.vector.data, data + *offset, byte_count);
         *offset += byte_count;
         return vec;
     }
@@ -272,7 +356,10 @@ static EastValue *beast2_decode_value_inner(const uint8_t *data, size_t len, siz
         if (ctx->frozen) east_value_set_frozen(mat);
 
         size_t byte_count = (size_t)rows * (size_t)cols * elem_size;
-        memcpy(mat->data.matrix.data, data + *offset, byte_count);
+        if (elem_type->kind == EAST_TYPE_BOOLEAN)
+            b2_read_booleans(mat->data.matrix.data, data + *offset, byte_count);
+        else if (byte_count)
+            memcpy(mat->data.matrix.data, data + *offset, byte_count);
         *offset += byte_count;
         return mat;
     }
@@ -284,99 +371,9 @@ static EastValue *beast2_decode_value_inner(const uint8_t *data, size_t len, siz
         return NULL;
 
     case EAST_TYPE_FUNCTION:
-    case EAST_TYPE_ASYNC_FUNCTION: {
-        /* 1. Decode IR as regular EastValue variant tree (unified decoder) */
-        if (!east_ir_type) east_type_of_type_init();
-
-        EastValue *ir_value = beast2_decode_value(data, len, offset, east_ir_type, ctx);
-        if (!ir_value) return NULL;
-
-        /* 2. Extract capture/param info directly from EastValue IR
-         *    (defer IRNode conversion to first east_call for speed).
-         *    Function struct fields: type=0, loc_id=1, captures=2, parameters=3, body=4
-         *    Variable struct fields: type=0, loc_id=1, name=2, mutable=3, captured=4 */
-        EastValue *fn_struct = ir_value->data.variant.value;
-        EastValue *caps_arr = east_struct_get_field_idx(fn_struct, 2);
-        EastValue *params_arr = east_struct_get_field_idx(fn_struct, 3);
-
-        size_t ncaps_ir =
-            (caps_arr && caps_arr->kind == EAST_VAL_ARRAY) ? caps_arr->data.array.len : 0;
-        size_t nparams =
-            (params_arr && params_arr->kind == EAST_VAL_ARRAY) ? params_arr->data.array.len : 0;
-
-        /* 3. Read capture count and validate */
-        uint64_t ncaps;
-        if (!read_varint_checked(data, len, offset, &ncaps)) {
-            east_value_release(ir_value);
-            return NULL;
-        }
-        if (ncaps != ncaps_ir) {
-            east_value_release(ir_value);
-            return NULL;
-        }
-
-        /* 4. Decode capture values using types from the EastValue IR */
-        Environment *captures_env = env_new(NULL);
-
-        for (uint64_t i = 0; i < ncaps; i++) {
-            EastValue *cap_var = caps_arr->data.array.items[i];
-            EastValue *cap_s = cap_var->data.variant.value;
-            EastValue *name_v = east_struct_get_field_idx(cap_s, 2);
-            EastValue *type_v = east_struct_get_field_idx(cap_s, 0);
-
-            const char *cap_name = name_v->data.string.data;
-            EastType *cap_type = east_type_from_value(type_v);
-
-            EastValue *cap_val = beast2_decode_value(data, len, offset, cap_type, ctx);
-            if (cap_type) east_type_release(cap_type);
-            if (!cap_val) {
-                env_release(captures_env);
-                east_value_release(ir_value);
-                return NULL;
-            }
-
-            env_set(captures_env, cap_name, cap_val);
-            east_value_release(cap_val);
-        }
-
-        /* 5. Extract param names */
-        char **param_names = nparams > 0 ? calloc(nparams, sizeof(char *)) : NULL;
-        for (size_t i = 0; i < nparams; i++) {
-            EastValue *par_var = params_arr->data.array.items[i];
-            EastValue *par_s = par_var->data.variant.value;
-            EastValue *name_v = east_struct_get_field_idx(par_s, 2);
-            param_names[i] = strdup(name_v->data.string.data);
-        }
-
-        /* 6. Build EastCompiledFn (IR body set lazily on first east_call) */
-        EastCompiledFn *fn = calloc(1, sizeof(EastCompiledFn));
-        if (!fn) {
-            env_release(captures_env);
-            east_value_release(ir_value);
-            for (size_t i = 0; i < nparams; i++)
-                free(param_names[i]);
-            free(param_names);
-            return NULL;
-        }
-
-        fn->ir = NULL; /* lazy — converted from source_ir on first call */
-        fn->captures = captures_env;
-        fn->param_names = param_names;
-        fn->num_params = nparams;
-        fn->platform = east_current_platform();
-        if (fn->platform) platform_registry_retain(fn->platform);
-        fn->builtins = east_current_builtins();
-        fn->source_ir = ir_value;
-
-        /* Share the decode's source map: the closure takes its own reference
-         * (released with the function), so it can resolve — and re-encode —
-         * its loc_ids after the decode that read the map has been torn down. */
-        fn->source_map = ctx->source_map;
-        east_source_map_retain(fn->source_map);
-
-        EastValue *result = east_function_value(fn);
-        return result;
-    }
+    case EAST_TYPE_ASYNC_FUNCTION:
+        return beast2_decode_function(data, len, offset, type->kind == EAST_TYPE_ASYNC_FUNCTION,
+                                      ctx);
     }
 
     return NULL;

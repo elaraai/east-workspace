@@ -11,6 +11,7 @@
 
 #include "east/serialization.h"
 #include "../binary_utils.h"
+#include "east/checked.h"
 #include "east/types.h"
 #include "east/values.h"
 #include "east/compiler.h"
@@ -57,8 +58,9 @@ extern const uint8_t BEAST2_MAGIC[8];
 extern const uint8_t BEAST2_MAGIC_V5[8];
 extern const uint8_t BEAST2_FOOTER_MAGIC_V5[8];
 
-/* Maximum value-decode recursion depth (untrusted input may nest
- * Struct/Variant/Recursive arbitrarily deep) */
+/* Maximum recursion depth over untrusted input: a decoded value's nesting
+ * (Struct/Variant/Recursive may nest arbitrarily deep), the delivery walker's,
+ * and how deep a walk over a type a blob's type table spells can go. */
 #define BEAST2_MAX_DEPTH 8192
 
 /* ================================================================== */
@@ -120,17 +122,46 @@ static inline uint32_t b2_hash_ptr(uintptr_t p)
 void b2_write_float64_le(ByteBuffer *buf, double val);
 double b2_read_float64_le(const uint8_t *data, size_t *offset);
 
+/* A Struct's answer to b2_type_is_zero_width (tags.c): worked out once per
+ * type, without recursion, and kept until the type registry is cleared;
+ * false when memory for that cannot be had. */
+bool b2_struct_is_zero_width(const EastType *type);
+/* Forgets b2_struct_is_zero_width's answers (called with the type registry's
+ * clear, which frees the types they name). */
+void b2_zero_width_memo_clear(void);
+
 /* True when a value of `type` encodes to ZERO bytes (Null, Never, and
- * aggregates built only from those). Container decoders bound a declared
+ * structs built only from those). Container decoders bound a declared
  * element count by the bytes remaining — "every element costs >= 1 byte" —
  * which is false for these types and would reject a legitimate blob
- * (e.g. Array<Null>, which TS encodes and decodes happily). */
-bool b2_type_is_zero_width(const EastType *type);
+ * (e.g. Array<Null>, which TS encodes and decodes happily). Answered in
+ * place for every kind but a Struct, so the check a container makes costs a
+ * comparison or two. */
+static inline bool b2_type_is_zero_width(const EastType *type)
+{
+    if (!type) return false;
+    if (type->kind == EAST_TYPE_NULL || type->kind == EAST_TYPE_NEVER) return true;
+    return type->kind == EAST_TYPE_STRUCT && b2_struct_is_zero_width(type);
+}
 
-/* Absolute element-count cap applied when the element type is zero-width and
- * the byte-length bound therefore says nothing. Keeps a tiny malformed blob
- * from requesting an astronomically large allocation. */
+/* The most elements one container of zero-width elements holds, in all its
+ * runs together — TypeScript's BEAST2_ZERO_WIDTH_MAX (v5/canonical.ts), which
+ * every reader applies: such an element costs no bytes, so the bytes left
+ * bound nothing. */
 #define BEAST2_MAX_ZERO_WIDTH_ELEMS ((uint64_t)1 << 28)
+
+/* Whether the elements of a container of `container_type` encode to no bytes:
+ * an Array's or Set's element type, or a Dict's key AND value types. */
+static inline bool b2_container_elements_zero_width(const EastType *container_type)
+{
+    if (!container_type) return false;
+    if (container_type->kind == EAST_TYPE_DICT)
+        return b2_type_is_zero_width(container_type->data.dict.key) &&
+               b2_type_is_zero_width(container_type->data.dict.value);
+    if (container_type->kind == EAST_TYPE_ARRAY || container_type->kind == EAST_TYPE_SET)
+        return b2_type_is_zero_width(container_type->data.element);
+    return false;
+}
 
 /* Is a declared element `count` plausible given `bytes_remaining`?  Non-empty
  * element types cost >= 1 byte each; zero-width ones cost nothing, so they
@@ -138,25 +169,67 @@ bool b2_type_is_zero_width(const EastType *type);
 static inline bool b2_count_within_bounds(uint64_t count, const EastType *elem_type,
                                           size_t bytes_remaining)
 {
+    /* Within both bounds, as almost every count is: which applies is moot. */
+    if (count <= (uint64_t)bytes_remaining && count <= BEAST2_MAX_ZERO_WIDTH_ELEMS) return true;
     if (b2_type_is_zero_width(elem_type)) return count <= BEAST2_MAX_ZERO_WIDTH_ELEMS;
     return count <= (uint64_t)bytes_remaining;
 }
 
-/* The same bound for a whole container type: an Array/Set passes on its
- * element type, a Dict on EITHER half (only one of key/value need carry
- * bytes). Every site that reads a v5 segment count must use this — the root
- * segment loop and the streaming reader as much as the nested-value decoder,
- * since a root Array<Null> reaches only the first of those. */
+/* The same bound for a whole container type: a pair of a Dict costs no bytes
+ * only when its key and its value both cost none. Every site that reads a v5
+ * segment count must use this — the root segment loop and the streaming
+ * reader as much as the nested-value decoder, since a root Array<Null> reaches
+ * only the first of those. */
 static inline bool b2_container_count_within_bounds(uint64_t count, const EastType *container_type,
                                                     size_t bytes_remaining)
 {
+    /* Within both bounds, as almost every count is: which applies is moot. */
+    if (count <= (uint64_t)bytes_remaining && count <= BEAST2_MAX_ZERO_WIDTH_ELEMS) return true;
     if (!container_type) return count <= (uint64_t)bytes_remaining;
-    if (container_type->kind == EAST_TYPE_DICT) {
-        return b2_count_within_bounds(count, container_type->data.dict.key, bytes_remaining) ||
-               b2_count_within_bounds(count, container_type->data.dict.value, bytes_remaining);
-    }
-    return b2_count_within_bounds(count, container_type->data.element, bytes_remaining);
+    if (b2_container_elements_zero_width(container_type))
+        return count <= BEAST2_MAX_ZERO_WIDTH_ELEMS;
+    return count <= (uint64_t)bytes_remaining;
 }
+
+/* Copies the `n` Boolean bytes of a Vector or Matrix into its storage, each
+ * stored as 0 or 1: a byte that is not 0 is true, as a lone Boolean's is (and
+ * as TypeScript reads one), so no decoded Boolean holds any other byte. Every
+ * writer writes 0 or 1, which one vectorised read of the bytes finds; the
+ * copy is then a plain one, and only bytes some other writer left are
+ * rewritten one by one. */
+static inline void b2_read_booleans(bool *dst, const uint8_t *src, size_t n)
+{
+    uint8_t seen = 0;
+    for (size_t i = 0; i < n; i++)
+        seen |= src[i];
+    if (seen <= 1) {
+        if (n) memcpy(dst, src, n);
+        return;
+    }
+    for (size_t i = 0; i < n; i++)
+        dst[i] = src[i] != 0;
+}
+
+/* Whether a container decoded as `held` may stand where `wanted` is expected:
+ * the same interned type — one pointer comparison, as almost always — or,
+ * for two pointers to one type (a recursive type named apart), equal by
+ * structure. */
+static inline bool b2_same_type(EastType *held, EastType *wanted)
+{
+    return held == wanted || (held && wanted && east_type_equal(held, wanted));
+}
+
+/* Whether the IR value a decoded function carries is one a function value
+ * can be made from: the Function node (the AsyncFunction node when `async`)
+ * whose captures and parameters are each a Variable node. On success sets
+ * *captures and *parameters to its two arrays (borrowed). False, with the
+ * refusal posted, for anything else — before any field of it is used. */
+bool b2_function_ir_parts(EastValue *ir_value, bool async, EastValue **captures,
+                          EastValue **parameters);
+/* A Variable node's name and its type value (borrowed); the node is one
+ * b2_function_ir_parts accepted. */
+const char *b2_variable_name(EastValue *variable);
+EastValue *b2_variable_type(EastValue *variable);
 
 /* ================================================================== */
 /*  String Table (string_table.c)                                       */
@@ -176,6 +249,9 @@ typedef struct {
     size_t *lens;
     size_t ordered_count;
     size_t ordered_cap;
+    /* Memory could not be had for a string or the table: what the table
+     * writes is short, and the encode that built it fails. */
+    bool failed;
 } Beast2StringTableEnc;
 
 typedef struct {
@@ -229,6 +305,10 @@ typedef struct {
     size_t *wrapper_idx;
     size_t wrapper_count;
     size_t wrapper_cap;
+    /* Memory could not be had for an entry or a map: the table is short, and
+     * whatever writes it fails (write_type_table_section and the encoders
+     * check it). */
+    bool failed;
 } Beast2FlatTypeTable;
 
 typedef struct {
@@ -238,13 +318,18 @@ typedef struct {
     size_t count;
 } TypeTableResult;
 
+/* A table that could not be built leaves t->failed set (flat_tt_init included,
+ * whose maps are then absent): every other call is then a no-op answering 0,
+ * and write_type_table_section writes nothing. */
 void flat_tt_init(Beast2FlatTypeTable *t);
 void flat_tt_free(Beast2FlatTypeTable *t);
 int flat_tt_et_find(Beast2FlatTypeTable *t, EastType *type);
 size_t flat_tt_add_et(Beast2FlatTypeTable *t, EastType *type);
 int flat_tt_etv_find(Beast2FlatTypeTable *t, EastValue *val);
 size_t flat_tt_add_etv(Beast2FlatTypeTable *t, EastValue *etv);
-void write_type_table_section(size_t root_idx, Beast2FlatTypeTable *t, ByteBuffer *buf);
+/* False, with nothing written, when the table failed or memory could not be
+ * had for the section. */
+bool write_type_table_section(size_t root_idx, Beast2FlatTypeTable *t, ByteBuffer *buf);
 TypeTableResult read_type_table_section(const uint8_t *data, size_t len, size_t *offset);
 void type_table_result_free(TypeTableResult *r);
 
@@ -253,6 +338,7 @@ void type_table_result_free(TypeTableResult *r);
 /* ================================================================== */
 
 
+/* Marks `st` failed, and writes nothing, when memory cannot be had. */
 void write_source_map_section(EastSourceMap *sm, Beast2StringTableEnc *st, ByteBuffer *buf);
 EastSourceMap read_source_map_section(const uint8_t *data, size_t len, size_t *offset,
                                       Beast2StringTableDec *st);
@@ -283,6 +369,9 @@ typedef struct {
     Beast2PtrSlot *map;
     int map_mask;
     int map_count;
+    /* Memory could not be had for an entry or the map: the table is short,
+     * and the encode that built it fails. */
+    bool failed;
 } Beast2ValueTable;
 
 void beast2_vt_init(Beast2ValueTable *vt);
@@ -293,15 +382,24 @@ int beast2_vt_find(Beast2ValueTable *vt, EastValue *value);
 
 /* Write value table section — declared after Beast2EncodeCtx (see below) */
 
-/* Read value table section (two-pass decode). Populates ctx->mutable_values. */
+/* The value table's rows, read in two passes. Each row is named — by the
+ * value stream or by another row — only as the type it is: its kind, and its
+ * element (key, value, inner) types. */
 typedef struct {
-    EastValue **values; /* pre-allocated mutable containers by index */
+    EastValue **values; /* the containers by row, each holding the table's reference */
+    uint8_t *kinds;     /* each row's kind tag (VT_TAG_*) */
+    EastType **first;   /* an Array's or Set's element, a Dict's key, a Ref's inner type */
+    EastType **second;  /* a Dict's value type */
+    uint8_t *named;     /* how a row was named so far: 0 not yet, 1 as a value, 2 as a key */
     size_t count;
 } Beast2MutableValues;
 
+/* Reads the value table section into a fresh table; an empty one (count 0)
+ * when the section holds none, or is malformed (then *offset is len). */
 Beast2MutableValues read_value_table_section(const uint8_t *data, size_t len, size_t *offset,
                                              EastType **types, size_t type_count,
                                              Beast2StringTableDec *st, bool frozen);
+/* Releases the table's reference to every row and frees the table. */
 void beast2_mutable_values_free(Beast2MutableValues *mv);
 
 /* ================================================================== */
@@ -319,7 +417,8 @@ typedef struct {
     EastSourceMap *source_map;
 } Beast2EncodeCtx;
 
-/* Write value table section (needs Beast2EncodeCtx) */
+/* Write value table section (needs Beast2EncodeCtx). Marks `vt` failed, and
+ * writes nothing, when memory cannot be had. */
 void write_value_table_section(Beast2ValueTable *vt, Beast2EncodeCtx *ctx, ByteBuffer *buf);
 
 /* Value dedup: identical byte ranges (under the same type) produce the same
@@ -347,9 +446,16 @@ typedef struct {
     size_t global_type_table_size;
     /* String table for decoding */
     Beast2StringTableDec *string_table;
-    /* v4 mutable values (decoded from value table section) */
-    EastValue **mutable_values;
-    size_t mutable_values_count;
+    /* v4: the value table's rows (NULL when the blob holds none). A row is
+     * taken through beast2_take_row, never read directly. */
+    Beast2MutableValues *rows;
+    /* Above 0 while a Set's element or a Dict's key is read: a row it names
+     * is a key's, which must be full before it is inserted and named
+     * nowhere else. */
+    int key_depth;
+    /* The row the value table's second pass is filling: the rows after it
+     * are full already. */
+    size_t filling;
     /* v4 source map for loc_id resolution */
     EastSourceMap *source_map;
     /* Recursion depth of beast2_decode_value (guards C stack exhaustion
@@ -377,6 +483,13 @@ void beast2_enc_ctx_free(Beast2EncodeCtx *ctx);
 
 void beast2_dec_ctx_init(Beast2DecodeCtx *ctx);
 void beast2_dec_ctx_free(Beast2DecodeCtx *ctx);
+
+/* The value table's row `idx`, retained, named at a position of `type` (an
+ * Array, Set, Dict or Ref type): NULL, with the refusal posted, when there is
+ * no such row, the row is not of the position's type, or it is named both as
+ * a Set's element or Dict's key and anywhere else, or as a key before it is
+ * full (value_table.c). One comparison of interned types per name. */
+EastValue *beast2_take_row(Beast2DecodeCtx *ctx, uint64_t idx, EastType *type);
 
 /* ================================================================== */
 /*  Dedup helpers (dedup.c)                                             */

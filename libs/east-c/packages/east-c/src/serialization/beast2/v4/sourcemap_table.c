@@ -24,6 +24,10 @@
 void write_source_map_section(EastSourceMap *sm, Beast2StringTableEnc *st, ByteBuffer *buf)
 {
     ByteBuffer *hdr = byte_buffer_new(256);
+    if (!hdr) {
+        st->failed = true;
+        return;
+    }
 
     if (!sm || sm->num_stacks <= 1) {
         /* Empty or only sentinel — write stack_count = 0 */

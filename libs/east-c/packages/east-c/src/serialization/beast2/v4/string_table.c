@@ -20,6 +20,7 @@ void string_table_enc_init(Beast2StringTableEnc *t)
     t->ordered_cap = 64;
     t->strings = malloc(64 * sizeof(char *));
     t->lens = malloc(64 * sizeof(size_t));
+    t->failed = !t->slots || !t->strings || !t->lens;
 }
 
 void string_table_enc_free(Beast2StringTableEnc *t)
@@ -41,12 +42,18 @@ static uint32_t hash_string_bytes(const char *str, size_t len)
     return h ? h : 1; /* 0 reserved for empty slot */
 }
 
-static void string_table_enc_grow(Beast2StringTableEnc *t)
+/* Doubles the slots; false, the table failed and as it was, when memory
+ * cannot be had. */
+static bool string_table_enc_grow(Beast2StringTableEnc *t)
 {
     int old_cap = t->mask + 1;
     int new_cap = old_cap * 2;
     int new_mask = new_cap - 1;
-    Beast2StrEncSlot *new_slots = calloc(new_cap, sizeof(Beast2StrEncSlot));
+    Beast2StrEncSlot *new_slots = calloc((size_t)new_cap, sizeof(Beast2StrEncSlot));
+    if (!new_slots) {
+        t->failed = true;
+        return false;
+    }
     for (int i = 0; i < old_cap; i++) {
         if (t->slots[i].hash != 0) {
             uint32_t h = t->slots[i].hash & (uint32_t)new_mask;
@@ -58,11 +65,14 @@ static void string_table_enc_grow(Beast2StringTableEnc *t)
     free(t->slots);
     t->slots = new_slots;
     t->mask = new_mask;
+    return true;
 }
 
-/* Add a string, returns its index. Deduplicates by content. */
+/* Add a string, returns its index. Deduplicates by content. A table that
+ * cannot take it is marked failed, and 0 returned. */
 size_t string_table_enc_add(Beast2StringTableEnc *t, const char *str, size_t len)
 {
+    if (t->failed) return 0;
     uint32_t hash = hash_string_bytes(str, len);
     uint32_t h = hash & (uint32_t)t->mask;
     for (;;) {
@@ -76,7 +86,7 @@ size_t string_table_enc_add(Beast2StringTableEnc *t, const char *str, size_t len
     }
     /* Add new entry */
     if (t->count * 10 >= (t->mask + 1) * 7) {
-        string_table_enc_grow(t);
+        if (!string_table_enc_grow(t)) return 0;
         /* Re-find empty slot after grow */
         h = hash & (uint32_t)t->mask;
         while (t->slots[h].hash != 0)
@@ -84,11 +94,23 @@ size_t string_table_enc_add(Beast2StringTableEnc *t, const char *str, size_t len
     }
     size_t idx = t->ordered_count;
     if (idx >= t->ordered_cap) {
-        t->ordered_cap *= 2;
-        t->strings = realloc(t->strings, t->ordered_cap * sizeof(char *));
-        t->lens = realloc(t->lens, t->ordered_cap * sizeof(size_t));
+        size_t cap = t->ordered_cap * 2;
+        char **strings = realloc(t->strings, cap * sizeof(char *));
+        if (strings) t->strings = strings;
+        size_t *lens = strings ? realloc(t->lens, cap * sizeof(size_t)) : NULL;
+        if (lens) t->lens = lens;
+        if (!strings || !lens) {
+            t->failed = true;
+            return 0;
+        }
+        t->ordered_cap = cap;
     }
-    t->strings[idx] = malloc(len + 1);
+    char *copy = malloc(len + 1);
+    if (!copy) {
+        t->failed = true;
+        return 0;
+    }
+    t->strings[idx] = copy;
     memcpy(t->strings[idx], str, len);
     t->strings[idx][len] = '\0';
     t->lens[idx] = len;
@@ -99,10 +121,16 @@ size_t string_table_enc_add(Beast2StringTableEnc *t, const char *str, size_t len
     return idx;
 }
 
-/* Write string table section: [varint header_len] [varint count] [entries...] */
+/* Write string table section: [varint header_len] [varint count] [entries...].
+ * A failed table, or one memory cannot be had to write, writes nothing and
+ * stays (or is marked) failed. */
 void write_string_table_section(Beast2StringTableEnc *t, ByteBuffer *buf)
 {
-    ByteBuffer *hdr = byte_buffer_new(256);
+    ByteBuffer *hdr = t->failed ? NULL : byte_buffer_new(256);
+    if (!hdr) {
+        t->failed = true;
+        return;
+    }
     write_varint(hdr, t->ordered_count);
     for (size_t i = 0; i < t->ordered_count; i++) {
         write_varint(hdr, t->lens[i]);
