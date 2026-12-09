@@ -14,10 +14,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
-  ArrayType, BooleanType, DictType, East, FloatType, IntegerType, StringType, StructType, decodeEastIR, equalFor, isTypeValueEqual,
+  ArrayType, BooleanType, DictType, East, FloatType, FunctionType, IntegerType, StringType, StructType, decodeEastIR, equalFor, isTypeValueEqual,
   none, printFor, some, toEastTypeValue, variant, type EastType,
 } from '@elaraai/east';
 import { LoopBodyType, TaskInputType, decodeTaskObject, pathToString, type LoopBody, type TaskObject } from '@elaraai/e3-types';
+import { export_ } from './export.js';
 import { index } from './index-input.js';
 import { input } from './input.js';
 import { for_, while_ } from './loop.js';
@@ -26,7 +27,7 @@ import { package_ } from './package.js';
 import { record } from './record.js';
 import { customTask, forEach, partition, streamTask, task } from './task.js';
 import { exportedPackage } from './test-helpers.js';
-import type { LoopBodyDef, TaskDef } from './types.js';
+import type { DatasetDef, LoopBodyDef, TaskDef } from './types.js';
 
 /** Whether two East types are the same type. */
 const sameType = (a: EastType, b: EastType): boolean => isTypeValueEqual(toEastTypeValue(a), toEastTypeValue(b));
@@ -320,6 +321,24 @@ describe('e3.for', () => {
       }), /^Error: e3\.for 'plan': its step holds the ui task 'view' — a step's tasks are data tasks: read the loop's state or its output in a ui task outside it$/);
     });
 
+    it('a step\'s dataset another loop\'s body was handed, whatever the other loop is named', () => {
+      for (const other of ['stock', 'plan']) {
+        // What the other loop's body was handed, kept past it
+        const handed: { state?: DatasetDef<typeof StockType> } = {};
+        for_(other, { over: shifts, state: opening }, (step) => {
+          handed.state = step.state;
+          const left = task('left', [step.state, step.item], keep);
+          return { state: left.output };
+        });
+        assert.throws(() => for_('plan', { over: shifts, state: opening }, (step) => {
+          const left = task('left', [handed.state!, step.item], keep);
+          return { state: left.output };
+        }), other === 'plan'
+          ? /^Error: e3\.for 'plan': task 'left' reads the step's state of another loop named 'plan' — a step's datasets are read inside the body they were handed to$/
+          : /^Error: e3\.for 'plan': task 'left' reads the step's state of loop 'stock' — a step's datasets are read inside the body they were handed to$/);
+      }
+    });
+
     it('the custom runtime for its collected output\'s merges', () => {
       assert.throws(() => for_('plan', { over: shifts, state: opening, output: output.array(StringType), runner: { runtime: 'custom', command: ['run'] } }, (step) => {
         const left = task('left', [step.state, step.item], keep);
@@ -579,6 +598,28 @@ describe('e3.export of a loop', () => {
     assert.strictEqual(check({ residual: 1.0, value: 0.0 }, 3n), true);
     assert.strictEqual(check({ residual: 1.0, value: 0.0 }, 10n), false);
     assert.strictEqual(check({ residual: 0.1, value: 0.0 }, 0n), false);
+  });
+
+  it('refuses a while loop whose condition reaches a platform function through a function it imports', async () => {
+    const SolutionType = StructType({ residual: FloatType, value: FloatType });
+    const initial = input('initial', SolutionType);
+    const maxRounds = input('max_rounds', IntegerType, variant('value', 200n));
+    // A function another package exports, which reads the clock
+    const now = East.platform('time_now', [], IntegerType);
+    const manifest = East.exportFunctions('clock', '1.0.0', { rounds: East.function([], IntegerType, (_$) => now()) }, { providers: { time_now: 'east-node-std' } });
+    const rounds = East.importFunction('clock', 'rounds', FunctionType([], IntegerType));
+    // Where the loop is declared the import is unresolved, and is let through
+    const balance = while_('balance', {
+      state: initial,
+      condition: ($, _solution, round) => East.less(round, rounds()),
+      max: maxRounds,
+    }, (step) => {
+      const improved = task('improved', [step.state], East.function([SolutionType], SolutionType, ($, solution) => solution));
+      return { state: improved.output };
+    });
+    // The export embeds the function, and checks the condition again
+    await assert.rejects(export_(package_('clocked', '1.0.0', balance), path.join(tempDir, 'clocked.zip'), { functions: [manifest] }),
+      /^Error: e3\.while 'balance': its condition must not call platform functions \(found 'time_now'\) — a condition is a function of the state and the step's index alone/);
   });
 
   it('writes the same task objects each time it exports a loop', async () => {

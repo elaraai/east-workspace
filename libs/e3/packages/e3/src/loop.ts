@@ -23,14 +23,14 @@
  */
 
 import type { ArrayType, BlockBuilder, DictType, EastType, ExprType, SetType, SubtypeExprOrValue } from '@elaraai/east';
-import { BooleanType, East, IntegerType, isTypeValueEqual, printType, toEastTypeValue, variant } from '@elaraai/east';
+import { BooleanType, East, IntegerType, printType, variant } from '@elaraai/east';
 import { pathToString } from '@elaraai/e3-types';
 import type {
   DatasetDef, InputDef, LoopBodyDef, LoopDef, LoopSourceDef, LoopStepTaskDef, OutputDef, StepDatasetDef, StreamInputDef, TaskDef,
 } from './types.js';
 import { collectDeps, createOutputDataset, createTaskTree, task, type ForEachItemType } from './task.js';
 import { expandedInputs, inputDataset, inputName } from './index-input.js';
-import { checkPure } from './record-guards.js';
+import { checkPure, sameEastType } from './record-guards.js';
 import { DEFAULT_RECORD_RUNNER, DEFAULT_RUNNER, type Runner } from './runner.js';
 
 /** A collection a loop runs a step per item of. */
@@ -41,8 +41,10 @@ type StepCollection = ArrayType<EastType> | SetType<EastType> | DictType<EastTyp
 const CONDITION_TASK = '$condition';
 
 /** Why a loop's condition may be neither async nor reach a platform function:
- *  the steps a loop runs must follow from its inputs alone. */
-const CONDITION_PURITY = {
+ *  the steps a loop runs must follow from its inputs alone. `e3.while` checks
+ *  the condition as it is declared, and `e3.export` again once the functions
+ *  it imports are embedded in it. */
+export const CONDITION_PURITY = {
   async: 'an async function implies platform IO, and the steps a loop runs must follow from its state alone, whenever and wherever it runs.',
   platform: 'a condition is a function of the state and the step\'s index alone, so a platform call would make the number of steps depend on where and when the loop ran.',
 };
@@ -159,11 +161,6 @@ function producerOf(dataset: DatasetDef): TaskDef | undefined {
   return undefined;
 }
 
-/** Whether two East types are one type. */
-function sameType(a: EastType, b: EastType): boolean {
-  return isTypeValueEqual(toEastTypeValue(a), toEastTypeValue(b));
-}
-
 /** What names an input among a loop's own: a dataset's path, or an index's
  *  record's with the index's name. */
 function inputKey(input: InputDef): string {
@@ -178,6 +175,8 @@ interface LoopParts {
   readonly state: DatasetDef;
   readonly over: DatasetDef | null;
   readonly max: DatasetDef | null;
+  /** The datasets the body was handed: this loop's step's, and no other's. */
+  readonly step: ReadonlySet<DatasetDef>;
   readonly condition: TaskDef | null;
   readonly output: OutputDef | undefined;
   readonly runner: Runner | undefined;
@@ -207,7 +206,7 @@ function buildLoop(parts: LoopParts): LoopDef {
     throw new Error(`${where}: its body returns the dataset that is the next state — return { state: <a task's output> }`);
   }
   const nextState = result.state;
-  if (!sameType(nextState.type, parts.state.type)) {
+  if (!sameEastType(nextState.type, parts.state.type)) {
     throw new Error(
       `${where}: the state its body returns is ${printType(nextState.type)}, and the state it was given, '${parts.state.name}', is ` +
       `${printType(parts.state.type)} — the next step is given what this one returns, so they are one type`
@@ -227,7 +226,7 @@ function buildLoop(parts: LoopParts): LoopDef {
       throw new Error(`${where}: it collects an output, so its body returns the step's — return { state, output: <a task's output> }`);
     }
     stepOutput = result.output;
-    if (!sameType(stepOutput.type, outputKind.type as EastType)) {
+    if (!sameEastType(stepOutput.type, outputKind.type as EastType)) {
       throw new Error(
         `${where}: the output its body returns is ${printType(stepOutput.type)}, and its output kind collects ${printType(outputKind.type as EastType)} — ` +
         `each step returns a part of that type, and the parts combine as the kind says`
@@ -238,12 +237,14 @@ function buildLoop(parts: LoopParts): LoopDef {
     throw new Error(`${where}: the custom runtime runs only a program that returns its output, and a collected output's parts are merged — use a stock runtime (east-node, east-py, east-c)`);
   }
 
-  // Whether a dataset is one of this loop's step's, and whether a task reads
-  // anything of the step: itself, or through a task that does.
+  // Whether a dataset is one of this loop's step's — one its body was handed,
+  // whatever another loop is named — and whether a task reads anything of the
+  // step: itself, or through a task that does.
   const ownStep = (dataset: DatasetDef, reader: string): StepDatasetDef['step'] | undefined => {
     const step = stepOf(dataset);
-    if (step !== undefined && step.loop !== name) {
-      throw new Error(`${where}: ${reader} reads the step's ${step.slot} of loop '${step.loop}' — a step's datasets are read inside the body they were handed to`);
+    if (step !== undefined && !parts.step.has(dataset)) {
+      const other = step.loop === name ? `another loop named '${name}'` : `loop '${step.loop}'`;
+      throw new Error(`${where}: ${reader} reads the step's ${step.slot} of ${other} — a step's datasets are read inside the body they were handed to`);
     }
     return step;
   };
@@ -526,7 +527,8 @@ export function for_<Over extends StepCollection, S extends EastType, O extends 
   };
   const result = body(step as unknown as ForStep<S, Over>);
   return buildLoop({
-    what: 'e3.for', name, state: spec.state, over: spec.over, max: null, condition: null, output: spec.output, runner: spec.runner, result,
+    what: 'e3.for', name, state: spec.state, over: spec.over, max: null, step: new Set<DatasetDef>(Object.values(step)), condition: null,
+    output: spec.output, runner: spec.runner, result,
   }) as LoopDef<S, O extends OutputDef ? O['type'] : undefined>;
 }
 
@@ -578,7 +580,7 @@ export function while_<S extends EastType, O extends OutputDef | undefined = und
   const where = `e3.while '${name}'`;
   checkDataset(where, 'state', spec.state);
   checkDataset(where, 'max', spec.max);
-  if (!sameType(spec.max.type, IntegerType)) {
+  if (!sameEastType(spec.max.type, IntegerType)) {
     throw new Error(`${where}: max is the most steps it runs, an Integer dataset, and '${inputName(spec.max)}' is ${printType(spec.max.type)}`);
   }
   if (typeof spec.condition !== 'function') {
@@ -593,6 +595,7 @@ export function while_<S extends EastType, O extends OutputDef | undefined = und
   const condition = task(CONDITION_TASK, [step.state, step.index], conditionFn, { runner: DEFAULT_RECORD_RUNNER });
   const result = body(step as WhileStep<S>);
   return buildLoop({
-    what: 'e3.while', name, state: spec.state, over: null, max: spec.max, condition, output: spec.output, runner: spec.runner, result,
+    what: 'e3.while', name, state: spec.state, over: null, max: spec.max, step: new Set<DatasetDef>(Object.values(step)), condition,
+    output: spec.output, runner: spec.runner, result,
   }) as LoopDef<S, O extends OutputDef ? O['type'] : undefined>;
 }

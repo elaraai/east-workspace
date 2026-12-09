@@ -26,6 +26,7 @@ import { readDatasetFileHeader } from './dataset-file.js';
 import type { AsyncIRBundle, IRBundle, LoopSourceDef, LoopStepTaskDef, PackageDef, PackageItem, TaskDef } from './types.js';
 import { INDEX_PURITY, LOAD_PURITY, MIGRATION_PURITY, MUTATION_PURITY, bundleOf, checkPureIR } from './record-guards.js';
 import { expandedInputs } from './index-input.js';
+import { CONDITION_PURITY } from './loop.js';
 import { compositeSourceNames, isCompositeRecord } from './record-composite.js';
 import { runnerProvides, runnerToVariant, type Runner } from './runner.js';
 import { captureEnvironment, captureAutoEnvironment, type BuiltSdists, type CaptureEvent } from './environment-capture.js';
@@ -257,11 +258,13 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
   // tasks are written the same way, as task objects of their own whose inputs
   // and output name no dataset: the loop gives each its inputs, and takes its
   // output. Each task's hash is kept by its definition, since the task that
-  // collects a loop's steps names the loop's.
+  // collects a loop's steps names the loop's. A loop's condition is checked
+  // pure again here, once the functions it imports are embedded in it: the
+  // check `e3.while` made let an import through, unresolved.
   const written = new Map<TaskDef, string>();
-  const writeTask = (item: TaskDef, owner: string, label: string, step: boolean): string => {
+  const writeTask = (item: TaskDef, owner: string, label: string, step: boolean, purity?: { async: string; platform: string }): string => {
     const irObject = (bundle: IRBundle | AsyncIRBundle): string =>
-      addObject(zipfile, Buffer.from(encodeEastIR(link(bundle, owner, item.runner))));
+      addObject(zipfile, Buffer.from(encodeEastIR(link(bundle, owner, item.runner, purity))));
 
     let outputKind: TaskOutputKind;
     const kind = item.outputKind;
@@ -290,17 +293,17 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
         break;
       case 'loop': {
         const loop = item.body.loop;
-        const stepTask = (each: LoopStepTaskDef): LoopStepTask => ({
+        const stepTask = (each: LoopStepTaskDef, owner = stepOwner(item, each), purity?: { async: string; platform: string }): LoopStepTask => ({
           name: each.name,
-          task: writeTask(each.task, stepOwner(item, each), `${item.name}.${each.name}`, true),
+          task: writeTask(each.task, owner, `${item.name}.${each.name}`, true, purity),
           inputs: each.inputs.map(loopSource),
         });
         body = variant('loop', {
           state: BigInt(loop.state),
           over: loop.over === null ? none : some(BigInt(loop.over)),
           max: loop.max === null ? none : some(BigInt(loop.max)),
-          condition: loop.condition === null ? none : some(stepTask(loop.condition)),
-          tasks: loop.tasks.map(stepTask),
+          condition: loop.condition === null ? none : some(stepTask(loop.condition, `e3.while '${item.name}': its condition`, CONDITION_PURITY)),
+          tasks: loop.tasks.map((each) => stepTask(each)),
           next: BigInt(loop.next),
           part: loop.part === null ? none : some(BigInt(loop.part)),
         });
