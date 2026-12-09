@@ -45,7 +45,7 @@
     "@xyflow/react": "^12.10.1",
     "cytoscape": "^3.30.0",
     "cytoscape-cose-bilkent": "^4.1.0",
-    "eslint": "^9.34.0",
+    "eslint": "^9.39.5",
     "eslint-plugin-react-hooks": "^5.0.0",
     "fast-glob": "^3.3.3",
     "highlight.js": "^11.10.0",
