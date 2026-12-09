@@ -1,5 +1,6 @@
 set(EAST_C_SOURCES
     src/arena.c
+    src/checked.c
     src/cgroup_quota.c
     src/cpu_count.c
     src/resident.c
@@ -269,6 +270,16 @@ add_executable(test_hashmap_churn tests/test_hashmap_churn.c)
 target_link_libraries(test_hashmap_churn east-c)
 add_test(NAME hashmap_churn COMMAND test_hashmap_churn)
 set_tests_properties(hashmap_churn PROPERTIES TIMEOUT 60)
+
+# Checked sizes gate: the helpers every allocation size, growth and formatted
+# write goes through (checked.h) — products and sums that do not fit, a zero
+# count, growth that leaves the old block whole, a heap string sized to its
+# text, an append that never passes its buffer — and the atomic operations
+# at the widths the runtime uses them on (compat.h's MSVC mappings, which the
+# Windows job runs).
+add_executable(test_checked tests/test_checked.c)
+target_link_libraries(test_checked east-c)
+add_test(NAME checked COMMAND test_checked)
 
 # type_of_type interning gate (issue #83): east_type_to_value must memoize the
 # type->value conversion so two struct fields sharing one interned EastType*

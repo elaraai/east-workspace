@@ -1,5 +1,6 @@
 #include "east/env.h"
 #include "east/arena.h"
+#include "east/checked.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -18,7 +19,11 @@ Environment *env_new(Environment *parent)
 Environment *env_new_scoped(Environment *parent, IRScope *scope)
 {
     size_t cells = scope ? scope->count : 0;
-    Environment *env = east_calloc(1, sizeof(Environment) + cells * sizeof(EastValue *));
+    size_t bytes;
+    if (!east_size_mul(cells, sizeof(EastValue *), &bytes) ||
+        !east_size_add(bytes, sizeof(Environment), &bytes))
+        return NULL;
+    Environment *env = east_calloc(1, bytes);
     if (!env) return NULL;
     env->scope = scope;
     if (scope) ir_scope_retain(scope);
@@ -81,7 +86,11 @@ static void overflow_set(Environment *env, const char *name, EastValue *value)
     }
     EastValue *old = (EastValue *)hashmap_get(env->overflow, name);
     if (value) east_value_retain(value);
-    hashmap_set(env->overflow, name, value);
+    if (!hashmap_set(env->overflow, name, value)) {
+        /* Out of memory: the binding stands as it was. */
+        if (value) east_value_release(value);
+        return;
+    }
     if (old) east_value_release(old);
 }
 
