@@ -259,6 +259,250 @@ static void test_blobs(void)
     east_value_release(blob);
 }
 
+/* ------------------------------------------------------------------ */
+/* Prints                                                              */
+/* ------------------------------------------------------------------ */
+
+/* A printer that gives nothing fails the print: never the text "null" for
+ * JSON, never the empty text for East text. A value nested past the shared
+ * depth bound is one the JSON encoder refuses. */
+static void test_prints(void)
+{
+    char *err = NULL;
+    EastType *rec = east_recursive_type_new();
+    EastType *arr = rec ? east_array_type(rec) : NULL;
+    CHECK(rec && arr, "prints: a recursive type builds");
+    if (!rec || !arr) return;
+    east_recursive_type_set(rec, arr);
+    EastValue *v = east_array_new(rec);
+    for (int i = 0; v && i < 1500; i++) {
+        EastValue *outer = east_array_new(rec);
+        if (outer) east_array_push(outer, v);
+        east_value_release(v);
+        v = outer;
+    }
+    CHECK(v != NULL, "prints: a deep value builds");
+    if (!v) return;
+    EastType *tp[] = {rec};
+    EastValue *r = run_tp("StringPrintJSON", tp, 1, (EastValue *[]){v}, 1, &err);
+    bool refused = r == NULL && err && strcmp(err, "Failed to print JSON") == 0;
+    bool written =
+        r && r->kind == EAST_VAL_STRING && r->data.string.len > 0 && r->data.string.data[0] == '[';
+    CHECK(refused || written, "printJSON: a deep value is written or refused, never \"null\" (%s)",
+          err ? err : (r && r->kind == EAST_VAL_STRING ? r->data.string.data : "?"));
+    east_value_release(r);
+    free(err);
+    r = run_tp("Print", tp, 1, (EastValue *[]){v}, 1, &err);
+    refused = r == NULL && err && strcmp(err, "Failed to print value") == 0;
+    written = r && r->kind == EAST_VAL_STRING && r->data.string.len > 0;
+    CHECK(refused || written, "print: a deep value is written or refused, never empty");
+    east_value_release(r);
+    free(err);
+    east_value_release(v);
+}
+
+/* ------------------------------------------------------------------ */
+/* Matrices and vectors                                                */
+/* ------------------------------------------------------------------ */
+
+static EastValue *floats(size_t n, double first)
+{
+    EastValue *v = east_vector_new(&east_float_type, n);
+    for (size_t i = 0; v && i < n; i++)
+        ((double *)v->data.vector.data)[i] = first + (double)i;
+    return v;
+}
+
+static bool floats_are(EastValue *m, const double *want, size_t n)
+{
+    if (!m || m->kind != EAST_VAL_MATRIX || m->data.matrix.rows * m->data.matrix.cols != n)
+        return false;
+    for (size_t i = 0; i < n; i++)
+        if (((double *)m->data.matrix.data)[i] != want[i]) return false;
+    return true;
+}
+
+/* MatrixMapRows' callback: row r of the result is the vector of widths[r]
+ * elements 10r+1, 10r+2, .... */
+static const size_t *g_widths;
+
+static EvalResult rows_of_widths(EastCompiledFn *self, EastValue **args, size_t n)
+{
+    (void)self;
+    (void)n;
+    int64_t r = args[1]->data.integer;
+    EastValue *row = floats(g_widths[r], 10.0 * (double)r + 1.0);
+    return row ? eval_ok(row) : eval_error("out of memory");
+}
+
+static void test_matrices(void)
+{
+    char *err = NULL;
+    EastValue *r;
+    EastType *float_tp[] = {&east_float_type};
+
+    /* Rows of different widths are refused as TypeScript refuses them,
+     * before anything is copied from a shorter row. */
+    {
+        EastValue *outer = east_array_new(east_array_type(&east_float_type));
+        EastValue *wide = east_array_new(&east_float_type),
+                  *narrow = east_array_new(&east_float_type);
+        EastValue *x = east_float(1.0);
+        east_array_push(wide, x);
+        east_array_push(wide, x);
+        east_array_push(narrow, x);
+        east_array_push(outer, wide);
+        east_array_push(outer, narrow);
+        r = run_tp("MatrixFromArray", float_tp, 1, (EastValue *[]){outer}, 1, &err);
+        CHECK(fails_with(r, err, "Jagged array: row 0 has 2 columns but row 1 has 1"),
+              "fromArray: a ragged row is refused");
+        east_value_release(x);
+        east_value_release(wide);
+        east_value_release(narrow);
+        east_value_release(outer);
+
+        EastValue *rows = east_array_new(east_vector_type(&east_float_type));
+        EastValue *two = floats(2, 1.0), *none = floats(0, 0.0);
+        east_array_push(rows, two);
+        east_array_push(rows, none);
+        r = run_tp("MatrixFromRows", float_tp, 1, (EastValue *[]){rows}, 1, &err);
+        CHECK(fails_with(r, err, "Jagged rows: row 0 has 2 columns but row 1 has 0"),
+              "fromRows: a ragged row is refused");
+        east_value_release(two);
+        east_value_release(none);
+        east_value_release(rows);
+    }
+
+    /* MatrixMapRows writes each row as TypeScript's TypedArray.set does,
+     * at r * (the first row's width): a shorter row at its own length, the
+     * rest of its place zero; a longer one into the next row's place; one
+     * past the end of the matrix refused. */
+    {
+        EastValue *m = east_matrix_new(&east_float_type, 3, 1);
+        EastValue *fn = east_foreign_function(rows_of_widths, NULL, NULL, NULL);
+        static const size_t shorter[] = {3, 1, 2};
+        g_widths = shorter;
+        r = run_tp("MatrixMapRows", float_tp, 1, (EastValue *[]){m, fn}, 2, &err);
+        static const double shorter_want[] = {1, 2, 3, 11, 0, 0, 21, 22, 0};
+        CHECK(floats_are(r, shorter_want, 9), "mapRows: a shorter row is copied at its length");
+        east_value_release(r);
+        free(err);
+        static const size_t longer[] = {1, 2, 1};
+        g_widths = longer;
+        r = run_tp("MatrixMapRows", float_tp, 1, (EastValue *[]){m, fn}, 2, &err);
+        static const double longer_want[] = {1, 11, 21};
+        CHECK(floats_are(r, longer_want, 3), "mapRows: a longer row runs into the next's place");
+        east_value_release(r);
+        free(err);
+        static const size_t past_end[] = {1, 1, 2};
+        g_widths = past_end;
+        r = run_tp("MatrixMapRows", float_tp, 1, (EastValue *[]){m, fn}, 2, &err);
+        CHECK(fails_with(r, err, "offset is out of bounds"),
+              "mapRows: a row past the end of the matrix is refused");
+        east_value_release(fn);
+        east_value_release(m);
+    }
+
+    /* Dimensions: a negative one fails as a typed array's length does; a
+     * shape no matrix can have fails, never a matrix walked row by row. */
+    {
+        EastValue *neg = east_integer(-1), *two = east_integer(2), *zero = east_integer(0);
+        EastValue *huge = east_integer(INT64_MAX), *one = east_float(1.0);
+        r = run_tp("MatrixZeros", float_tp, 1, (EastValue *[]){neg, two}, 2, &err);
+        CHECK(fails_with(r, err, "Invalid typed array length: -2"), "zeros: a negative dimension");
+        r = run_tp("MatrixOnes", float_tp, 1, (EastValue *[]){two, neg}, 2, &err);
+        CHECK(fails_with(r, err, "Invalid typed array length: -2"), "ones: a negative dimension");
+        r = run_tp("MatrixFill", float_tp, 1, (EastValue *[]){huge, zero, one}, 3, &err);
+        CHECK(fails_with(r, err, "Matrix too large"), "fill: rows no matrix can have");
+        r = run_tp("MatrixZeros", float_tp, 1, (EastValue *[]){zero, huge}, 2, &err);
+        CHECK(fails_with(r, err, "Matrix too large"), "zeros: columns no matrix can have");
+        r = run_tp("MatrixFill", float_tp, 1, (EastValue *[]){two, zero, one}, 3, &err);
+        CHECK(r && r->data.matrix.rows == 2 && r->data.matrix.cols == 0, "fill: 2 rows of none");
+        east_value_release(r);
+        free(err);
+        east_value_release(neg);
+        east_value_release(two);
+        east_value_release(zero);
+        east_value_release(huge);
+        east_value_release(one);
+    }
+
+    /* Vectors: a negative length, and a reshape whose product is the
+     * length only through negative or wrapping factors, are refused. */
+    {
+        EastValue *v = floats(4, 1.0);
+        EastValue *neg = east_integer(-3), *m1 = east_integer(-1), *m4 = east_integer(-4);
+        EastValue *two = east_integer(2), *half = east_integer(INT64_MIN / 2);
+        r = run_tp("VectorZeros", float_tp, 1, (EastValue *[]){neg}, 1, &err);
+        CHECK(fails_with(r, err, "Invalid typed array length: -3"), "vector zeros: negative");
+        r = run_tp("VectorFill", float_tp, 1, (EastValue *[]){neg, two}, 2, &err);
+        CHECK(fails_with(r, err, "Invalid typed array length: -3"), "vector fill: negative");
+        r = run("VectorToMatrix", (EastValue *[]){v, m1, m4}, 3, &err);
+        CHECK(fails_with(r, err, "Cannot reshape vector of length 4 to matrix -1\xC3\x97-4"),
+              "toMatrix: negative factors are refused");
+        r = run("VectorToMatrix", (EastValue *[]){v, half, two}, 3, &err);
+        CHECK(fails_with(r, err, "Cannot reshape vector of length 4 to matrix "),
+              "toMatrix: a product that wraps is refused");
+        r = run("VectorToMatrix", (EastValue *[]){v, two, two}, 3, &err);
+        CHECK(r && r->kind == EAST_VAL_MATRIX && r->data.matrix.rows == 2, "toMatrix: 2x2");
+        east_value_release(r);
+        free(err);
+        east_value_release(v);
+        east_value_release(neg);
+        east_value_release(m1);
+        east_value_release(m4);
+        east_value_release(two);
+        east_value_release(half);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Integers                                                            */
+/* ------------------------------------------------------------------ */
+
+static int64_t int_of(const char *name, EastValue **args, size_t n)
+{
+    char *err = NULL;
+    EastValue *r = run(name, args, n, &err);
+    int64_t out = r && r->kind == EAST_VAL_INTEGER ? r->data.integer : 0x5EED;
+    east_value_release(r);
+    free(err);
+    return out;
+}
+
+/* Integer arithmetic wraps at 64 bits, as TypeScript's BigInt.asIntN(64,
+ * ...) wraps it, and |INT64_MIN| is taken as BigInt takes it. */
+static void test_integers(void)
+{
+    EastValue *max = east_integer(INT64_MAX), *min = east_integer(INT64_MIN);
+    EastValue *one = east_integer(1), *three = east_integer(3), *e64 = east_integer(64);
+    EastValue *two = east_integer(2);
+    CHECK(int_of("IntegerAdd", (EastValue *[]){max, one}, 2) == INT64_MIN, "add wraps");
+    CHECK(int_of("IntegerSubtract", (EastValue *[]){min, one}, 2) == INT64_MAX, "subtract wraps");
+    CHECK(int_of("IntegerMultiply", (EastValue *[]){max, two}, 2) == -2, "multiply wraps");
+    CHECK(int_of("IntegerNegate", (EastValue *[]){min}, 1) == INT64_MIN, "negate wraps");
+    CHECK(int_of("IntegerAbs", (EastValue *[]){min}, 1) == INT64_MIN, "abs wraps");
+    /* 3^64 mod 2^64, as a signed 64-bit value */
+    CHECK(int_of("IntegerPow", (EastValue *[]){three, e64}, 2) == 0x7932278C797EBD01LL,
+          "pow wraps");
+    /* |INT64_MIN| is 2^63, as the reference takes it in BigInt: 63 halvings. */
+    CHECK(int_of("IntegerLog", (EastValue *[]){min, two}, 2) == 63, "log of INT64_MIN");
+
+    EastValue *v = east_vector_new(&east_integer_type, 2);
+    ((int64_t *)v->data.vector.data)[0] = INT64_MAX;
+    ((int64_t *)v->data.vector.data)[1] = 1;
+    CHECK(int_of("VectorSum", (EastValue *[]){v}, 1) == INT64_MIN, "vector sum wraps");
+    CHECK(int_of("VectorDot", (EastValue *[]){v, v}, 2) == 2, "vector dot wraps");
+    east_value_release(v);
+
+    east_value_release(max);
+    east_value_release(min);
+    east_value_release(one);
+    east_value_release(three);
+    east_value_release(e64);
+    east_value_release(two);
+}
+
 int main(void)
 {
     east_type_of_type_init();
@@ -267,6 +511,9 @@ int main(void)
 
     test_strings();
     test_blobs();
+    test_prints();
+    test_matrices();
+    test_integers();
 
     free(east_builtin_get_error());
     builtin_registry_free(g_reg);

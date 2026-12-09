@@ -165,14 +165,12 @@ static EastValue *string_concat(EastValue **args, size_t n)
     size_t alen = args[0]->data.string.len;
     const char *b = args[1]->data.string.data;
     size_t blen = args[1]->data.string.len;
-    size_t total = alen + blen;
-    char *buf = malloc(total + 1);
-    if (!buf) return east_string("");
-    memcpy(buf, a, alen);
-    memcpy(buf + alen, b, blen);
-    buf[total] = '\0';
-    EastValue *result = east_string_len(buf, total);
-    free(buf);
+    /* Both are held, so their lengths sum below their bytes; a result that
+     * cannot be had fails rather than reading as the empty string. */
+    EastValue *result = string_uninit(alen + blen);
+    if (!result) return NULL;
+    memcpy(result->data.string.data, a, alen);
+    memcpy(result->data.string.data + alen, b, blen);
     return result;
 }
 
@@ -972,10 +970,16 @@ static EastValue *string_print_east_impl(EastValue **args, size_t n)
 {
     (void)n;
     size_t len = 0;
+    /* A printer that gives nothing fails the print: it is never the empty
+     * text. */
     char *text = east_print_value_len(args[0], s_print_east_type, &len);
-    if (!text) return east_string("");
+    if (!text) {
+        east_builtin_error("Failed to print value");
+        return NULL;
+    }
     EastValue *result = east_string_len(text, len);
     free(text);
+    if (!result) east_builtin_error("out of memory");
     return result;
 }
 
@@ -1007,10 +1011,18 @@ static _Thread_local EastType *s_print_json_type = NULL;
 static EastValue *string_print_json_impl(EastValue **args, size_t n)
 {
     (void)n;
+    /* The encoder gives nothing for a value it cannot write — one whose kind
+     * is not its type's, one nested past the shared depth bound, memory it
+     * could not have — and posts no reason: the print fails, never reading
+     * as the text "null". */
     char *json = east_json_encode(args[0], s_print_json_type);
-    if (!json) return east_string("null");
+    if (!json) {
+        east_builtin_error("Failed to print JSON");
+        return NULL;
+    }
     EastValue *result = east_string(json);
     free(json);
+    if (!result) east_builtin_error("out of memory");
     return result;
 }
 
