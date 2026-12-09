@@ -11,18 +11,21 @@
  */
 import { variant, some, none, type ValueTypeOf } from "@elaraai/east";
 import { describeEast, Assert } from "@elaraai/east-node-std";
-import { NeuralNet, NetType, NnBatchType, NnWeightsType, NnRunConfigType, NnTrainConfigType } from "@elaraai/east-py-datascience";
+import { NeuralNet, NetType, NnBatchType, NnValueType, NnWeightsType, NnRunConfigType, NnTrainConfigType } from "@elaraai/east-py-datascience";
 import * as ex from "./nn.examples.js";
 import * as ref from "./nn.reference.generated.js";
 import * as train from "./nn.train.reference.generated.js";
 
 type Config = ValueTypeOf<typeof NnTrainConfigType>;
 type Net = ValueTypeOf<typeof NetType>;
+type NnValue = ValueTypeOf<typeof NnValueType>;
 type ParamSpec = ValueTypeOf<typeof NeuralNet.Types.NnParamSpecType>;
 
 /** A configuration from the defaults: AdamW at `lr`, no decay, constant, f32, the CPU, seed 1. */
 const config = (over: Partial<Config> & { loss: string }): Config => ({
+    loss_weight: none,
     validation: none,
+    metrics: new Map(),
     optimizer: variant("adamw", { lr: 0.1, beta1: 0.9, beta2: 0.999, eps: 1e-8, weight_decay: 0.0 }),
     schedule: variant("constant", null),
     clip_norm: none,
@@ -30,6 +33,8 @@ const config = (over: Partial<Config> & { loss: string }): Config => ({
     shuffle: false,
     epochs: 1n,
     patience: none,
+    select: variant("best", null),
+    grad_accum_steps: 1n,
     precision: variant("f32", null),
     seed: 1n,
     device: variant("cpu", null),
@@ -41,10 +46,10 @@ const config = (over: Partial<Config> & { loss: string }): Config => ({
 /** y = x·w (+ b) through a linear layer, the loss the mean squared error; `vsum` its sum, `w` a rank-0 weight input. */
 const regression = (bias: boolean, extra: Net["nodes"] = [], outputs: [string, string][] = []): Net => {
     const params: [string, ParamSpec][] = [
-        ["weight", { shape: [1n, 1n], init: variant("constant", 0.0), trainable: true, decay: 1.0 }],
-        ["frozen", { shape: [1n], init: variant("constant", 7.0), trainable: false, decay: 1.0 }],
+        ["weight", { shape: [1n, 1n], init: variant("constant", 0.0), trainable: true, decay: 1.0, lr_scale: 1.0 }],
+        ["frozen", { shape: [1n], init: variant("constant", 7.0), trainable: false, decay: 1.0, lr_scale: 1.0 }],
     ];
-    if (bias) params.push(["b", { shape: [1n], init: variant("zeros", null), trainable: true, decay: 0.0 }]);
+    if (bias) params.push(["b", { shape: [1n], init: variant("zeros", null), trainable: true, decay: 0.0, lr_scale: 1.0 }]);
     return {
     inputs: new Map([
         ["x", { dtype: variant("float", null), rank: 2n }],
@@ -72,7 +77,7 @@ const sample = (xs: number[], targets: number[], weight: number): ValueTypeOf<ty
 ]);
 
 describeEast("NeuralNet training", test => {
-    Assert.examples(test, { nnTrain: ex.nnTrain });
+    Assert.examples(test, { nnTrain: ex.nnTrain, nnModularTrain: ex.nnModularTrain });
 
     test("nn_train minimises the loss, keeps a history and stops early on patience", $ => {
         const net = $.let(regression(true), NetType);
@@ -199,7 +204,7 @@ describeEast("NeuralNet training", test => {
         const weighted = $.let(NeuralNet.train(net, NeuralNet.init(net, 0n), [batch], [small, large],
             $.let(config({ loss: "loss", validation: some({ value: "vsum", weight: some("w") }), epochs: 2n }), NnTrainConfigType)));
         // what each validation batch answers on the epoch's weights
-        const runCfg = $.let({ device: variant("cpu", null), seed: 1n, training: false }, NnRunConfigType);
+        const runCfg = $.let(NeuralNet.runConfig({ device: "cpu", seed: 1n }), NnRunConfigType);
         const vsum = (b: typeof small) => $.let(NeuralNet.run(net, weighted.weights, b, ["vsum"], runCfg).get("vsum").unwrap("float").data.get(0n));
         const s = vsum(small), l = vsum(large);
         const last = $.let(weighted.history.get(1n).validation.unwrap());
@@ -251,5 +256,333 @@ describeEast("NeuralNet training", test => {
             const b = $.let(recomputed.weights.get(name).data);
             $(Assert.lessEqual(a.map(($, v, i) => v.subtract(b.get(i)).abs()).max(), 1e-5));
         }
+    });
+
+    // ========================================================================
+    // R31–R44 + log1mexp backward fix
+    // ========================================================================
+
+    test("R31: per-parameter lr_scale scales each AdamW group's effective learning rate under schedules", $ => {
+        // Three identical scalar parameters starting at 0, minimising (w1 - 2)^2 + (w2 - 2)^2 + (w0 - 2)^2:
+        // w1 has lr_scale 1.0, w2 has lr_scale 2.0 (moves twice as far on step 1!), w0 has lr_scale 0.0 (stays at 0!)
+        const net = $.let(NeuralNet.build(g => {
+            const target = g.input("target", 1);
+            const w1 = g.param("w1", [1], { init: { constant: 0.0 }, decay: 0.0, lrScale: 1.0 });
+            const w2 = g.param("w2", [1], { init: { constant: 0.0 }, decay: 0.0, lrScale: 2.0 });
+            const w0 = g.param("w0", [1], { init: { constant: 0.0 }, decay: 0.0, lrScale: 0.0 });
+            const e1 = g.sub(w1, target), e2 = g.sub(w2, target), e0 = g.sub(w0, target);
+            const sq = g.add(g.add(g.mul(e1, e1), g.mul(e2, e2)), g.mul(e0, e0));
+            return { loss: g.mean(sq, 0) };
+        }), NetType);
+        const b = $.let(new Map([["target", variant("float", { shape: [1n], data: new Float64Array([2.0]) })]]), NnBatchType);
+        const cfg = $.let(NeuralNet.trainConfig({
+            loss: "loss", lr: 0.1, epochs: 3, device: "cpu",
+            schedule: { warmup_cosine: { warmupSteps: 1, minLr: 0.01, unit: "epoch" } },
+        }), NnTrainConfigType);
+        const res = $.let(NeuralNet.train(net, NeuralNet.init(net, 0n), [b], [], cfg));
+        // Reference: same warmup_cosine schedule at 2x base lr and 2x minLr -> w1 at 2x lr must equal w2 at 1x lr * (lr_scale=2.0)
+        const cfg2x = $.let(NeuralNet.trainConfig({
+            loss: "loss", lr: 0.2, epochs: 3, device: "cpu",
+            schedule: { warmup_cosine: { warmupSteps: 1, minLr: 0.02, unit: "epoch" } },
+        }), NnTrainConfigType);
+        const res2x = $.let(NeuralNet.train(net, NeuralNet.init(net, 0n), [b], [], cfg2x));
+        const v0 = $.let(res.weights.get("w0").data.get(0n));
+        const v1 = $.let(res.weights.get("w1").data.get(0n));
+        const v2 = $.let(res.weights.get("w2").data.get(0n));
+        const v1At2x = $.let(res2x.weights.get("w1").data.get(0n));
+        // w0 stays exact 0; w2 (lr_scale=2.0 under lr=0.1) matches w1 (lr_scale=1.0 under lr=0.2) to 1e-6
+        $(Assert.equal(v0, 0.0));
+        $(Assert.greater(v1, 0.1));
+        $(Assert.greater(v2, v1));
+        $(Assert.lessEqual(v2.subtract(v1At2x).abs(), 1e-6));
+        // Negative lr_scale is refused
+        const bad = $.let(NeuralNet.build(g => {
+            const p = g.param("p", [1], { init: "zeros", lrScale: -1.0 });
+            return { loss: g.mean(p, 0) };
+        }), NetType);
+        $(Assert.throws(NeuralNet.init(bad, 0n), /lr_scale must not be negative/));
+    });
+
+    test("R32 backward: key_sets sparse bias with -inf masking and attention dropout train with finite gradients", $ => {
+        const net = $.let(NeuralNet.build(g => {
+            const x = g.input("x", 2);
+            const ptr = g.input("ptr", 1, "integer");
+            const keys = g.input("keys", 1, "integer");
+            const bias = g.input("bias", 2);
+            const target = g.input("target", 2);
+            const q = g.linear(x, 4, 4, { name: "q", bias: false });
+            const k = g.linear(x, 4, 4, { name: "k", bias: false });
+            const v = g.linear(x, 4, 4, { name: "v", bias: false });
+            const a = g.attention(q, k, v, 2, { mask: { key_sets: { ptr, keys } }, bias, dropout: { deterministic: 0.1 } });
+            const err = g.sub(a, target);
+            return { loss: g.mean(g.reshape(g.mul(err, err), [-1]), 0) };
+        }), NetType);
+        const b = $.let(new Map<string, NnValue>([
+            ["x", variant("float", { shape: [3n, 4n], data: new Float64Array([1, 0, -1, 0.5, 0.2, 1, 0.3, -0.4, -0.5, 0.2, 1, 0.1]) })],
+            ["ptr", variant("integer", { shape: [4n], data: new BigInt64Array([0n, 2n, 4n, 4n]) })],
+            ["keys", variant("integer", { shape: [4n], data: new BigInt64Array([0n, 1n, 0n, 2n]) })],
+            // Pair 1 masked on head 0 (-inf), both pairs of query 1 masked on head 1 (-inf), query 2 empty!
+            ["bias", variant("float", { shape: [4n, 2n], data: new Float64Array([0.1, 0.2, -Infinity, 0.3, 0.2, -Infinity, -0.1, -Infinity]) })],
+            ["target", variant("float", { shape: [3n, 4n], data: new Float64Array([0.5, -0.5, 0.2, 0.1, -0.2, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]) })],
+        ]), NnBatchType);
+        const cfg = $.let(NeuralNet.trainConfig({ loss: "loss", lr: 0.05, epochs: 8, device: "cpu", seed: 3 }), NnTrainConfigType);
+        const res = $.let(NeuralNet.train(net, NeuralNet.init(net, 2n), [b], [], cfg));
+        $(Assert.less(res.history.get(7n).loss, res.history.get(0n).loss));
+        // All weights remain finite (no NaN poisoning from -inf masking!)
+        const qMax = $.let(res.weights.get("q_weight").data.map(($, v) => v.abs()).max());
+        $(Assert.less(qMax, 100.0));
+    });
+
+    test("R33 backward: rms_norm trains cleanly in f32 and bf16", $ => {
+        const net = $.let(NeuralNet.build(g => {
+            const x = g.input("x", 2), target = g.input("target", 2);
+            const h = g.rmsNorm(x, 4, { name: "rn" });
+            const err = g.sub(h, target);
+            return { loss: g.mean(g.reshape(g.mul(err, err), [-1]), 0) };
+        }), NetType);
+        const b = $.let(new Map([
+            ["x", variant("float", { shape: [2n, 4n], data: new Float64Array([1, 2, 3, 4, -1, 0.5, 2, -2]) })],
+            ["target", variant("float", { shape: [2n, 4n], data: new Float64Array([2, 2, 2, 2, -2, 0.5, 2, -2]) })],
+        ]), NnBatchType);
+        for (const precision of ["f32", "bf16"] as const) {
+            const cfg = $.let(NeuralNet.trainConfig({ loss: "loss", lr: 0.1, epochs: 15, precision, device: "cpu" }), NnTrainConfigType);
+            const res = $.let(NeuralNet.train(net, NeuralNet.init(net, 0n), [b], [], cfg));
+            $(Assert.less(res.history.get(14n).loss, res.history.get(0n).loss));
+        }
+    });
+
+    test("R34: call.training overrides training mode per call site in nn_train (including under recompute)", $ => {
+        // Shared module `blk` applies dropout(p=0.5) inside a residual linear layer.
+        // Calling `blk` with `training: false` must behave identically to a no-dropout net during nn_train,
+        // even when `blk` is checkpointed with `recompute`.
+        const makeNet = (callTraining: boolean | undefined) => NeuralNet.build(g => {
+            g.module("blk", m => {
+                const x = m.input("x", 2);
+                const h = m.linear(x, 4, 4, { name: "fc" });
+                return { y: m.dropout(h, 0.5) };
+            });
+            const x = g.input("x", 2), target = g.input("target", 2);
+            const y = g.call("blk", "b", { x }, callTraining === undefined ? {} : { training: callTraining }).name;
+            const err = g.sub(y, target);
+            return { loss: g.mean(g.reshape(g.mul(err, err), [-1]), 0) };
+        });
+        const noDropNet = NeuralNet.build(g => {
+            g.module("blk", m => {
+                const x = m.input("x", 2);
+                return { y: m.linear(x, 4, 4, { name: "fc" }) };
+            });
+            const x = g.input("x", 2), target = g.input("target", 2);
+            const y = g.call("blk", "b", { x }).name;
+            const err = g.sub(y, target);
+            return { loss: g.mean(g.reshape(g.mul(err, err), [-1]), 0) };
+        });
+        const b = $.let(new Map([
+            ["x", variant("float", { shape: [4n, 4n], data: new Float64Array([1, 2, -1, 0.5, 0.3, -1, 2, 1, -0.5, 1.5, 0.2, -0.7, 2, -0.3, 1, 0.4]) })],
+            ["target", variant("float", { shape: [4n, 4n], data: new Float64Array([0.5, -0.5, 1, 0, -1, 0.5, 0, 1, 0.2, 0.3, -0.4, 0.5, -0.1, 0.2, 0.3, -0.2]) })],
+        ]), NnBatchType);
+        const nFalse = $.let(makeNet(false), NetType);
+        const nInherit = $.let(makeNet(undefined), NetType);
+        const nNoDrop = $.let(noDropNet, NetType);
+        const w0 = $.let(NeuralNet.init(nNoDrop, 7n));
+        const cfgPlain = $.let(NeuralNet.trainConfig({ loss: "loss", lr: 0.05, epochs: 3, seed: 5, device: "cpu" }), NnTrainConfigType);
+        const cfgRecomp = $.let(NeuralNet.trainConfig({ loss: "loss", lr: 0.05, epochs: 3, seed: 5, device: "cpu", recompute: ["blk"] }), NnTrainConfigType);
+
+        const refRes = $.let(NeuralNet.train(nNoDrop, w0, [b], [], cfgPlain));
+        const ovRes = $.let(NeuralNet.train(nFalse, w0, [b], [], cfgPlain));
+        const ovRecomp = $.let(NeuralNet.train(nFalse, w0, [b], [], cfgRecomp));
+        const inhRes = $.let(NeuralNet.train(nInherit, w0, [b], [], cfgPlain));
+
+        // training: false matches no-dropout exactly (both plain and under recompute)
+        const refW = $.let(refRes.weights.get("b.fc_weight").data);
+        $(Assert.lessEqual(ovRes.weights.get("b.fc_weight").data.map(($, v, i) => v.subtract(refW.get(i)).abs()).max(), 1e-6));
+        $(Assert.lessEqual(ovRecomp.weights.get("b.fc_weight").data.map(($, v, i) => v.subtract(refW.get(i)).abs()).max(), 1e-6));
+        // Inherited training mode DID apply dropout so weights diverge from no-dropout
+        $(Assert.greater(inhRes.weights.get("b.fc_weight").data.map(($, v, i) => v.subtract(refW.get(i)).abs()).max(), 1e-3));
+    });
+
+    test("R35 & R36: loss_weight skips zero-weight batches, select: last keeps final/EMA weights, and metrics reports dict", $ => {
+        const net = $.let(regression(false), NetType);
+        const w0 = $.let(NeuralNet.init(net, 0n));
+        const good1 = $.let(sample([1, 2], [2, 4], 1.0), NnBatchType);
+        const skipped = $.let(sample([10, 20], [-100, -200], 0.0), NnBatchType);
+        const good2 = $.let(sample([3], [6], 2.0), NnBatchType);
+        const cfgWithSkip = $.let(NeuralNet.trainConfig({
+            loss: "loss", lossWeight: "w", lr: 0.1, epochs: 3, device: "cpu", seed: 1,
+        }), NnTrainConfigType);
+        const resSkip = $.let(NeuralNet.train(net, w0, [good1, skipped, good2], [], cfgWithSkip));
+        const resOmit = $.let(NeuralNet.train(net, w0, [good1, good2], [], cfgWithSkip));
+        // Skipping zero-weight batch is bit-identical to omitting it
+        $(Assert.equal(resSkip.weights.get("weight").data, resOmit.weights.get("weight").data));
+        $(Assert.equal(resSkip.history.get(2n).loss, resOmit.history.get(2n).loss));
+
+        // All-zero-weight epoch leaves weights untouched and logs loss = 0.0
+        const resAllZero = $.let(NeuralNet.train(net, w0, [skipped], [], cfgWithSkip));
+        $(Assert.equal(resAllZero.weights.get("weight").data, w0.get("weight").data));
+        $(Assert.equal(resAllZero.history.get(0n).loss, 0.0));
+
+        // select: last vs select: best on diverging validation target + metrics dict (weighted, unweighted, zero-weight -> none)
+        const valDiverging = $.let(sample([1], [-10], 1.0), NnBatchType); // target -10 while train fits +2 -> val worsens every epoch
+        const valZeroW = $.let(sample([1], [-10], 0.0), NnBatchType);
+        const baseSelect = {
+            loss: "loss",
+            validation: "loss",
+            metrics: {
+                weighted_vsum: { value: "vsum", weight: "w" },
+                unweighted_loss: "loss",
+                empty_metric: { value: "vsum", weight: "w" },
+            },
+            lr: 0.1,
+            epochs: 5,
+            ema: { decay: 0.5, warmup: false },
+            device: "cpu" as const,
+            seed: 1,
+        };
+        const resBest = $.let(NeuralNet.train(net, w0, [good1], [valDiverging], $.let(NeuralNet.trainConfig({ ...baseSelect, select: "best" }), NnTrainConfigType)));
+        const resLast = $.let(NeuralNet.train(net, w0, [good1], [valDiverging], $.let(NeuralNet.trainConfig({ ...baseSelect, select: "last" }), NnTrainConfigType)));
+        $(Assert.equal(resBest.best_epoch, 1n));
+        $(Assert.equal(resLast.best_epoch, 5n));
+        // Validation was still logged in history for select: last, and its returned weights progressed further toward +2
+        $(Assert.greaterEqual(resLast.history.get(4n).validation.unwrap(), 0.0));
+        $(Assert.greater(resLast.weights.get("weight").data.get(0n), resBest.weights.get("weight").data.get(0n)));
+        // Metrics dict recorded on every epoch; zero total weight yields none
+        const hLast = $.let(resLast.history.get(4n));
+        $(Assert.greaterEqual(hLast.metrics.get("weighted_vsum").unwrap(), 0.0));
+        $(Assert.greaterEqual(hLast.metrics.get("unweighted_loss").unwrap(), 0.0));
+        const resZeroMetric = $.let(NeuralNet.train(net, w0, [good1], [valZeroW], $.let(NeuralNet.trainConfig({
+            loss: "loss", validation: "loss",
+            metrics: { m0: { value: "vsum", weight: "w" } }, lr: 0.1, epochs: 1, device: "cpu",
+        }), NnTrainConfigType)));
+        $(Assert.equal(resZeroMetric.history.get(0n).metrics.get("m0").match({ some: () => false, none: () => true }), true));
+    });
+
+    test("R38: grad_accum_steps averages gradients over micro-batches, flushes partial tail, and skips zero-weight batches", $ => {
+        const net = $.let(regression(false), NetType);
+        const w0 = $.let(NeuralNet.init(net, 0n));
+        const b1 = $.let(sample([1], [2], 1.0), NnBatchType);
+        const b2 = $.let(sample([2], [4], 1.0), NnBatchType);
+        const b3 = $.let(sample([3], [6], 1.0), NnBatchType);
+        const bCombined = $.let(sample([1, 2], [2, 4], 1.0), NnBatchType);
+        // On MSE over equal-sized 1-row batches [b1, b2], grad_accum_steps=2 averages their gradients identically to bCombined!
+        const cfgAccum = $.let(NeuralNet.trainConfig({ loss: "loss", lr: 0.1, epochs: 1, gradAccumSteps: 2, device: "cpu" }), NnTrainConfigType);
+        const cfgSingle = $.let(NeuralNet.trainConfig({ loss: "loss", lr: 0.1, epochs: 1, gradAccumSteps: 1, device: "cpu" }), NnTrainConfigType);
+        const rAccum = $.let(NeuralNet.train(net, w0, [b1, b2], [], cfgAccum));
+        const rComb = $.let(NeuralNet.train(net, w0, [bCombined], [], cfgSingle));
+        $(Assert.lessEqual(rAccum.weights.get("weight").data.get(0n).subtract(rComb.weights.get("weight").data.get(0n)).abs(), 1e-6));
+        // Partial remainder flush: 3 batches with grad_accum_steps=2 performs 2 optimiser steps (2 + 1 remainder)
+        const rRem = $.let(NeuralNet.train(net, w0, [b1, b2, b3], [], cfgAccum));
+        $(Assert.greater(rRem.weights.get("weight").data.get(0n), rAccum.weights.get("weight").data.get(0n)));
+        // Refusal on grad_accum_steps < 1
+        const badCfg = $.let(NeuralNet.trainConfig({ loss: "loss", lr: 0.1, epochs: 1, gradAccumSteps: 0, device: "cpu" }), NnTrainConfigType);
+        $(Assert.throws(NeuralNet.train(net, w0, [b1], [], badCfg), /grad_accum_steps must be at least 1/));
+    });
+
+    test("R39: reduce_on_plateau halves the learning rate after patience epochs without validation improvement", $ => {
+        const net = $.let(regression(false), NetType);
+        const w0 = $.let(NeuralNet.init(net, 0n));
+        const tr = $.let(sample([1, 2], [2, 4], 1.0), NnBatchType);
+        // Validation target -10 worsens every epoch -> plateau triggers after patience=2 bad epochs!
+        const va = $.let(sample([1], [-10], 1.0), NnBatchType);
+        const cfg = $.let(NeuralNet.trainConfig({
+            loss: "loss", validation: "loss", lr: 0.1, epochs: 7, select: "last", device: "cpu",
+            schedule: { reduce_on_plateau: { factor: 0.5, patience: 2, minLr: 0.03, threshold: 0.0 } },
+        }), NnTrainConfigType);
+        const res = $.let(NeuralNet.train(net, w0, [tr], [va], cfg));
+        // Epoch 1 sets best -> lr=0.1; epoch 2 bad=1 -> lr=0.1; epoch 3 bad=2 -> decays after epoch 3 -> epoch 4 lr=0.05;
+        // epoch 4 bad=1 -> 0.05; epoch 5 bad=2 -> decays to max(0.025, 0.03)=0.03 -> epoch 6 lr=0.03!
+        $(Assert.lessEqual(res.history.get(0n).learning_rate.subtract(0.1).abs(), 1e-9));
+        $(Assert.lessEqual(res.history.get(2n).learning_rate.subtract(0.1).abs(), 1e-9));
+        $(Assert.lessEqual(res.history.get(3n).learning_rate.subtract(0.05).abs(), 1e-9));
+        $(Assert.lessEqual(res.history.get(5n).learning_rate.subtract(0.03).abs(), 1e-9));
+        // Refusal on invalid factor
+        const badCfg = $.let(NeuralNet.trainConfig({
+            loss: "loss", lr: 0.1, epochs: 1, device: "cpu",
+            schedule: { reduce_on_plateau: { factor: 1.5, patience: 1 } },
+        }), NnTrainConfigType);
+        $(Assert.throws(NeuralNet.train(net, w0, [tr], [], badCfg), /reduce_on_plateau factor must be in \(0, 1\)/));
+    });
+
+    test("R42 backward: scatter_update propagates gradients into untouched target rows and overwritten values", $ => {
+        // target parameter [3] initialized to 0; values parameter [1] initialized to 0;
+        // scatter_update overwrites index [1] with values; loss = mean((out - [1, 5, 3])^2).
+        // After training, target[0] -> 1, target[2] -> 3, target[1] STAYS 0 (overwritten, zero grad!), values[0] -> 5!
+        const net = $.let(NeuralNet.build(g => {
+            const idx = g.input("idx", 1, "integer");
+            const goal = g.input("goal", 1);
+            const tgt = g.param("tgt", [3], { init: "zeros", decay: 0.0 });
+            const vals = g.param("vals", [1], { init: "zeros", decay: 0.0 });
+            const out = g.scatterUpdate(tgt, idx, vals);
+            const err = g.sub(out, goal);
+            return { loss: g.mean(g.mul(err, err), 0) };
+        }), NetType);
+        const b = $.let(new Map<string, NnValue>([
+            ["idx", variant("integer", { shape: [1n], data: new BigInt64Array([1n]) })],
+            ["goal", variant("float", { shape: [3n], data: new Float64Array([1.0, 5.0, 3.0]) })],
+        ]), NnBatchType);
+        const cfg = $.let(NeuralNet.trainConfig({ loss: "loss", lr: 0.5, epochs: 40, device: "cpu" }), NnTrainConfigType);
+        const res = $.let(NeuralNet.train(net, NeuralNet.init(net, 0n), [b], [], cfg));
+        const tgt = $.let(res.weights.get("tgt").data);
+        const vals = $.let(res.weights.get("vals").data);
+        $(Assert.less(tgt.get(0n).subtract(1.0).abs(), 0.2));
+        $(Assert.equal(tgt.get(1n), 0.0));
+        $(Assert.less(tgt.get(2n).subtract(3.0).abs(), 0.2));
+        $(Assert.less(vals.get(0n).subtract(5.0).abs(), 0.3));
+    });
+
+    test("R43 training + recompute: call.precision: f32 trains accurately inside bf16 nn_train", $ => {
+        const net = $.let(NeuralNet.build(g => {
+            g.module("head", m => {
+                const x = m.input("x", 2);
+                return { y: m.linear(x, 2, 1, { name: "fc" }) };
+            });
+            const x = g.input("x", 2), target = g.input("target", 2);
+            const y = g.call("head", "h", { x }, { precision: "f32" }).name;
+            const err = g.sub(y, target);
+            return { loss: g.mean(g.reshape(g.mul(err, err), [-1]), 0) };
+        }), NetType);
+        const b = $.let(new Map([
+            ["x", variant("float", { shape: [3n, 2n], data: new Float64Array([1, 0, 0, 1, 1, 1]) })],
+            ["target", variant("float", { shape: [3n, 1n], data: new Float64Array([2, 3, 5]) })],
+        ]), NnBatchType);
+        const w0 = $.let(NeuralNet.init(net, 4n));
+        const cfgBf = $.let(NeuralNet.trainConfig({ loss: "loss", lr: 0.1, epochs: 10, precision: "bf16", recompute: ["head"], device: "cpu" }), NnTrainConfigType);
+        const cfgF32 = $.let(NeuralNet.trainConfig({ loss: "loss", lr: 0.1, epochs: 10, precision: "f32", device: "cpu" }), NnTrainConfigType);
+        const rBf = $.let(NeuralNet.train(net, w0, [b], [], cfgBf));
+        const rF32 = $.let(NeuralNet.train(net, w0, [b], [], cfgF32));
+        // Because `head` runs under call.precision: f32, its trained weights match pure f32!
+        const wF = $.let(rF32.weights.get("h.fc_weight").data);
+        $(Assert.lessEqual(rBf.weights.get("h.fc_weight").data.map(($, v, i) => v.subtract(wF.get(i)).abs()).max(), 1e-5));
+    });
+
+    test("R44 backward & log1mexp double-where backward fix: finite gradients across (-1e-10..-50) in f32 & f64", $ => {
+        // Test log1mexp backward across the -log(2) boundary and extreme tails (where naive where gave 0*inf = NaN!)
+        const netLog1m = $.let(NeuralNet.build(g => {
+            const x32 = g.input("x32", 1);
+            const x64 = g.input("x64", 1, "float64");
+            const seg = g.input("seg", 1, "integer");
+            const p32 = g.param("p32", [4], { init: "zeros", decay: 0.0 });
+            const p64 = g.param("p64", [5], { init: "zeros", decay: 0.0 });
+            const l32 = g.log1mexp(g.add(x32, p32));
+            const a64 = g.add(x64, g.cast(p64, "float64"));
+            const l64 = g.log1mexp(a64);
+            const s64 = g.segmentLogSoftmax(a64, seg);
+            const tot64 = g.cast(g.add(g.mean(l64, 0), g.mean(s64, 0)), "float");
+            const loss = g.add(g.mean(l32, 0), tot64);
+            return { loss };
+        }), NetType);
+        const b = $.let(new Map<string, NnValue>([
+            ["x32", variant("float", { shape: [4n], data: new Float64Array([-1e-6, -0.5, -1.0, -50.0]) })],
+            ["x64", variant("float64", { shape: [5n], data: new Float64Array([-1e-10, -1e-6, -0.5, -1.0, -50.0]) })],
+            ["seg", variant("integer", { shape: [5n], data: new BigInt64Array([0n, 0n, 1n, 1n, 1n]) })],
+        ]), NnBatchType);
+        const cfg = $.let(NeuralNet.trainConfig({ loss: "loss", lr: 1e-3, epochs: 2, device: "cpu" }), NnTrainConfigType);
+        const res = $.let(NeuralNet.train(netLog1m, NeuralNet.init(netLog1m, 0n), [b], [], cfg));
+        // Every updated parameter element must be finite (no NaN!) and non-zero (gradient actually flowed!)
+        const p32 = $.let(res.weights.get("p32").data);
+        const p64 = $.let(res.weights.get("p64").data);
+        // Check finiteness via comparison (NaN fails < 10.0)
+        $(Assert.less(p32.map(($, v) => v.abs()).max(), 10.0));
+        $(Assert.less(p64.map(($, v) => v.abs()).max(), 10.0));
+        $(Assert.greater(p32.map(($, v) => v.abs()).min(), 0.0));
+        $(Assert.greater(p64.map(($, v) => v.abs()).min(), 0.0));
     });
 }, { exportOnly: true });

@@ -94,7 +94,7 @@ def test_segments_attention_matches_the_dense_mask_in_any_order_and_batched():
         ids = torch.randint(0, 5, (*lead, t), generator=g)
         ids[..., 0] = 7
         for causal in (False, True):
-            got = Interpreter._attention_segments(q, k, v, heads, d // heads, ids, causal, 0.5)
+            got = Interpreter._attention_segments(q, k, v, heads, heads, d // heads, ids, causal, 0.5, 0.0)
             allowed = ids.unsqueeze(-1) == ids.unsqueeze(-2)
             if causal:
                 allowed = allowed & torch.ones(t, t, dtype=torch.bool).tril()
@@ -103,6 +103,7 @@ def test_segments_attention_matches_the_dense_mask_in_any_order_and_batched():
 
 def test_key_sets_attention_matches_the_dense_mask():
     from east_py_datascience.nn import _torch
+    from east_py_datascience.nn._plan import NnError, Node, Plan
     from east_py_datascience.nn._torch import Interpreter
 
     g = torch.Generator().manual_seed(1)
@@ -119,13 +120,16 @@ def test_key_sets_attention_matches_the_dense_mask():
     for i in range(tq):
         allowed[i, keys_t[ptr[i] : ptr[i + 1]]] = True
     want = _dense_attention(q, k, v, heads, allowed, 0.5)
-    got = Interpreter._attention_key_sets(q, k, v, heads, d // heads, ptr_t, keys_t, 0.5)
+    dummy_plan = Plan(inputs={}, params={}, modules={}, nodes=[], outputs={})
+    dummy_node = Node(name="att", op="attention", args={})
+    interp = Interpreter("nn_run", torch.device("cpu"), training=False, seed=0)
+    got = interp._attention_key_sets(dummy_plan, dummy_node, q, k, v, heads, heads, d // heads, ptr_t, keys_t, 0.5, None, "none", 0.0, NnError)
     torch.testing.assert_close(got, want, atol=1e-5, rtol=1e-5)
     # the same through several chunks
     chunk = _torch.KEY_SET_CHUNK
     _torch.KEY_SET_CHUNK = 5
     try:
-        got = Interpreter._attention_key_sets(q, k, v, heads, d // heads, ptr_t, keys_t, 0.5)
+        got = interp._attention_key_sets(dummy_plan, dummy_node, q, k, v, heads, heads, d // heads, ptr_t, keys_t, 0.5, None, "none", 0.0, NnError)
     finally:
         _torch.KEY_SET_CHUNK = chunk
     torch.testing.assert_close(got, want, atol=1e-5, rtol=1e-5)
@@ -156,11 +160,11 @@ def test_nn_train_lowers_the_unet_loss():
     batches = coerce_to([fam.unet_batch(seed=s) for s in (1, 2, 3)], ArrayType(NnBatchType))
     config = coerce_to(
         {
-            "loss": "loss", "validation": some({"value": "loss", "weight": none}),
+            "loss": "loss", "loss_weight": none, "validation": some({"value": "loss", "weight": none}), "metrics": {},
             "optimizer": variant("adamw", {"lr": 3e-3, "beta1": 0.9, "beta2": 0.999, "eps": 1e-8, "weight_decay": 0.01}),
             "schedule": variant("warmup_cosine", {"warmup_steps": 3, "min_lr": 1e-4, "unit": variant("step", None)}),
             "clip_norm": some(1.0), "ema": some({"decay": 0.9, "warmup": False}), "shuffle": False,
-            "epochs": 6, "patience": some(10),
+            "epochs": 6, "patience": some(10), "select": variant("best", None), "grad_accum_steps": 1,
             "precision": variant("f32", None), "seed": 0, "device": variant("cpu", None),
             "recompute": {"unet"}, "progress": none,
         },
@@ -195,11 +199,11 @@ def test_progress_writes_a_line_every_n_steps_and_per_epoch(capsys):
     batches = coerce_to([fam.unet_batch(seed=s) for s in (1, 2, 3)], ArrayType(NnBatchType))
     config = coerce_to(
         {
-            "loss": "loss", "validation": some({"value": "loss", "weight": none}),
+            "loss": "loss", "loss_weight": none, "validation": some({"value": "loss", "weight": none}), "metrics": {},
             "optimizer": variant("adamw", {"lr": 3e-3, "beta1": 0.9, "beta2": 0.999, "eps": 1e-8, "weight_decay": 0.0}),
             "schedule": variant("constant", None),
             "clip_norm": none, "ema": none, "shuffle": True,
-            "epochs": 2, "patience": none,
+            "epochs": 2, "patience": none, "select": variant("best", None), "grad_accum_steps": 1,
             "precision": variant("f32", None), "seed": 0, "device": variant("cpu", None),
             "recompute": set(), "progress": some(2),
         },

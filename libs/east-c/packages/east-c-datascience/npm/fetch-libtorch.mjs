@@ -12,7 +12,7 @@
  * libtorch-pins.json, beside this script; an archive whose bytes differ is
  * refused.
  *
- *   node fetch-libtorch.mjs [--variant cpu|cu128] [--force] [--archive <zip>]
+ *   node fetch-libtorch.mjs [--variant <variant>] [--force] [--archive <zip>]
  *   node fetch-libtorch.mjs --postinstall
  *
  * Only what the library loads is extracted: libeast-c-nn's needed libraries
@@ -310,7 +310,7 @@ export async function fetchLibtorch(options = {}) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const options = parseArgs(process.argv.slice(2));
     if (!options) {
-        console.error('usage: node fetch-libtorch.mjs [--variant cpu|cu128] [--force] [--archive <zip>] [--dir <package dir>] [--postinstall]');
+        console.error('usage: node fetch-libtorch.mjs [--variant <variant>] [--force] [--archive <zip>] [--dir <package dir>] [--postinstall]');
         process.exit(2);
     }
     if (options.postinstall && process.env.EAST_LIBTORCH === 'skip') {

@@ -27,6 +27,7 @@ from east.types.types import (
     DictType,
     FloatType,
     IntegerType,
+    OptionType,
     StringType,
 )
 from east.types.values import EastArray, EastBlob, EastDict, EastStruct, EastVariant, EastVector
@@ -54,7 +55,11 @@ from east_py_datascience.nn.types import (
 )
 
 try:  # the C bridge: a value's frozen brand and its retention, for the caches' keys
-    from east._eastc_bridge import _proxy_frozen, _proxy_release, _proxy_retain
+    from east._eastc_bridge import (  # type: ignore[import-untyped]
+        _proxy_frozen,
+        _proxy_release,
+        _proxy_retain,
+    )
 except ImportError:  # pragma: no cover - a runtime without the bridge holds python values alone
     _proxy_frozen = None
     _proxy_release = _proxy_retain = None
@@ -141,6 +146,7 @@ def _prepared_weights(plan_key: tuple[Any, ...], plan: Plan, weights: Any, devic
     by its vectors' addresses (``_weights_key``), their views kept."""
     address = _frozen_address(weights)
     decoded = None
+    key: tuple[Any, ...]
     if address is not None:
         key = (plan_key, str(device), "frozen", address)
     else:
@@ -189,9 +195,10 @@ def _to_torch(value: tuple[str, dict[str, Any]], device: Any, fn: str, name: str
 
 def _from_torch(t: Any) -> EastVariant:
     tag = dtype_name(t)
-    arr = t.detach().cpu().contiguous().reshape(-1).numpy()
+    out = t.detach().cpu()
     if tag in ("float", "float64"):
-        arr = arr.astype(np.float64)
+        out = out.double()
+    arr = out.contiguous().reshape(-1).numpy()
     return EastVariant(tag, _tensor_struct([int(d) for d in t.shape], arr, tag))
 
 
@@ -245,6 +252,32 @@ def _init_tensor(spec: ParamSpec, generator: Any) -> Any:
         return (torch.rand(shape, generator=generator, dtype=f64) * 2.0 - 1.0) * bound
     if kind == "kaiming_normal":
         return torch.randn(shape, generator=generator, dtype=f64) * math.sqrt(2.0 / fan_in)
+    if kind == "trunc_normal":
+        std = float(arg or 0.0)
+        if std < 0.0:
+            raise NnError(f"nn_init: trunc_normal std must be non-negative, got {std}")
+        if std == 0.0:
+            return torch.zeros(shape, dtype=f64)
+        lo = math.erf(-2.0 / math.sqrt(2.0))
+        hi = math.erf(2.0 / math.sqrt(2.0))
+        u = torch.rand(shape, generator=generator, dtype=f64) * (hi - lo) + lo
+        return torch.erfinv(u) * (math.sqrt(2.0) * std)
+    if kind == "orthogonal":
+        if len(shape) < 2:
+            raise NnError("nn_init: orthogonal initialisation requires rank at least 2")
+        gain = float(arg if arg is not None else 1.0)
+        rows = shape[0]
+        cols = int(math.prod(shape[1:]))
+        flat = torch.randn((rows, cols), generator=generator, dtype=f64)
+        if rows < cols:
+            flat = flat.t()
+        q, r = torch.linalg.qr(flat, mode="reduced")
+        d = torch.diag(r)
+        ph = torch.where(d < 0, -torch.ones_like(d), torch.ones_like(d))
+        q = q * ph
+        if rows < cols:
+            q = q.t()
+        return (q * gain).reshape(shape)
     raise NnError(f"nn_init: unknown initialisation '{kind}'")
 
 
@@ -318,8 +351,9 @@ def nn_run(net: EastStruct, weights: EastDict, batch: EastDict, outputs: EastArr
             raise NnError(f"{fn}: unknown output '{name}'")
     prepared = _prepared_weights(plan_key, plan, weights, device, fn)
     inputs = _batch_tensors(batch, device, fn)
+    bf16 = cfg["precision"][0] == "bf16"
     interpreter = Interpreter(fn, device, bool(cfg["training"]), int(cfg["seed"]))
-    with torch.no_grad():
+    with torch.no_grad(), torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=bf16):
         values = interpreter.run(plan, prepared, inputs, [plan.outputs[n] for n in names])
     return EastDict(StringType, NnValueType, {n: _from_torch(values[plan.outputs[n]]) for n in names})
 
@@ -381,30 +415,55 @@ def _scalar(value: Any, what: str, fn: str) -> float:
 
 
 def _validate(
-    plan: Plan, weights: dict[str, Any], batches: list[dict[str, Any]], validation: dict[str, Any], device: Any,
-    seed: int, fn: str, autocast: Any,
-) -> float:
-    """Σ value / Σ weight over the validation batches in evaluation mode, the
-    draws keyed by `seed` at step 0 (so every pass sees the same noise); each
-    batch moved to the device as its turn comes."""
+    plan: Plan, weights: dict[str, Any], batches: list[dict[str, Any]],
+    validation: dict[str, Any] | None, metrics: dict[str, dict[str, Any]],
+    device: Any, seed: int, fn: str, autocast: Any,
+) -> tuple[float | None, dict[str, float | None]]:
+    """Evaluate primary validation and named metrics in one pass per validation batch."""
     import torch
 
     evaluator = Interpreter(fn, device, False, seed)
-    value_operand = plan.outputs[validation["value"]]
-    weight_operand = None if validation["weight"] is None else plan.outputs[validation["weight"]]
-    operands = [value_operand] if weight_operand is None or weight_operand == value_operand else [value_operand, weight_operand]
-    total_value = 0.0
-    total_weight = 0.0
+    operands: list[str] = []
+
+    def add_operand(out_name: str) -> str:
+        op = plan.outputs[out_name]
+        if op not in operands:
+            operands.append(op)
+        return op
+
+    val_op = add_operand(validation["value"]) if validation is not None else None
+    val_w_op = add_operand(validation["weight"]) if validation is not None and validation["weight"] is not None else None
+    metric_ops: dict[str, tuple[str, str | None]] = {}
+    for mname, mspec in metrics.items():
+        mv = add_operand(mspec["value"])
+        mw = add_operand(mspec["weight"]) if mspec["weight"] is not None else None
+        metric_ops[mname] = (mv, mw)
+
+    total_val = 0.0
+    total_val_w = 0.0
+    metric_sums: dict[str, list[float]] = {mname: [0.0, 0.0] for mname in metrics}
+
     with torch.no_grad():
         for batch in batches:
             inputs = {name: t.to(device) for name, t in batch.items()}
             with autocast():
                 values = evaluator.run(plan, weights, inputs, operands)
-            total_value += _scalar(values[value_operand], "validation", fn)
-            total_weight += 1.0 if weight_operand is None else _scalar(values[weight_operand], "validation weight", fn)
-    if total_weight == 0.0:
-        raise NnError(f"{fn}: the validation weights sum to 0")
-    return total_value / total_weight
+            if val_op is not None:
+                total_val += _scalar(values[val_op], "validation", fn)
+                total_val_w += 1.0 if val_w_op is None else _scalar(values[val_w_op], "validation weight", fn)
+            for mname, (mv, mw) in metric_ops.items():
+                metric_sums[mname][0] += _scalar(values[mv], f"metric '{mname}'", fn)
+                metric_sums[mname][1] += 1.0 if mw is None else _scalar(values[mw], f"metric '{mname}' weight", fn)
+
+    validated: float | None = None
+    if val_op is not None:
+        if total_val_w == 0.0:
+            raise NnError(f"{fn}: the validation weights sum to 0")
+        validated = total_val / total_val_w
+    metric_out: dict[str, float | None] = {
+        mname: (None if sw == 0.0 else sv / sw) for mname, (sv, sw) in metric_sums.items()
+    }
+    return validated, metric_out
 
 
 @platform_function(
@@ -449,9 +508,17 @@ def nn_train(
     loss_out = cfg["loss"]
     if loss_out not in plan.outputs:
         raise NnError(f"{fn}: unknown output '{loss_out}'")
+    loss_weight_out = cfg["loss_weight"]
+    if loss_weight_out is not None and loss_weight_out not in plan.outputs:
+        raise NnError(f"{fn}: unknown output '{loss_weight_out}'")
     validation = cfg["validation"]
     if validation is not None:
         for name in (validation["value"], validation["weight"]):
+            if name is not None and name not in plan.outputs:
+                raise NnError(f"{fn}: unknown output '{name}'")
+    metrics_cfg: dict[str, dict[str, Any]] = cfg["metrics"]
+    for mspec in metrics_cfg.values():
+        for name in (mspec["value"], mspec["weight"]):
             if name is not None and name not in plan.outputs:
                 raise NnError(f"{fn}: unknown output '{name}'")
     if len(batches) == 0:
@@ -459,9 +526,22 @@ def nn_train(
     epochs = int(cfg["epochs"])
     if epochs < 1:
         raise NnError(f"{fn}: epochs must be at least 1")
+    grad_accum_steps = int(cfg["grad_accum_steps"])
+    if grad_accum_steps < 1:
+        raise NnError(f"{fn}: grad_accum_steps must be at least 1")
     progress = cfg["progress"]
     if progress is not None and int(progress) < 1:
         raise NnError(f"{fn}: progress must be at least 1")
+    schedule = cfg["schedule"]
+    is_plateau = schedule[0] == "reduce_on_plateau"
+    if is_plateau:
+        p_cfg = schedule[1]
+        if not 0.0 < float(p_cfg["factor"]) < 1.0:
+            raise NnError(f"{fn}: reduce_on_plateau factor must be in (0, 1)")
+        if int(p_cfg["patience"]) < 1:
+            raise NnError(f"{fn}: reduce_on_plateau patience must be at least 1")
+        if float(p_cfg["min_lr"]) < 0.0 or float(p_cfg["threshold"]) < 0.0:
+            raise NnError(f"{fn}: reduce_on_plateau min_lr and threshold must not be negative")
 
     specs = collect_weights(plan, fn)
     params = prepare_weights(plan, _decode_weights(weights), device, fn, trainable=True)
@@ -470,13 +550,21 @@ def nn_train(
         raise NnError(f"{fn}: the network has no trainable parameters")
     _, opt = cfg["optimizer"]
     lr = float(opt["lr"])
-    # one parameter group per distinct decay multiplier, in sorted name order
-    groups: dict[float, list[Any]] = {}
+    # one parameter group per distinct (decay, lr_scale) pair, in sorted name order
+    groups: dict[tuple[float, float], list[Any]] = {}
     for n in sorted(specs):
         if specs[n].trainable:
-            groups.setdefault(specs[n].decay, []).append(params[n])
+            groups.setdefault((specs[n].decay, specs[n].lr_scale), []).append(params[n])
     optimizer = torch.optim.AdamW(
-        [{"params": ps, "weight_decay": float(opt["weight_decay"]) * decay} for decay, ps in groups.items()],
+        [
+            {
+                "params": ps,
+                "lr": lr * lr_scale,
+                "weight_decay": float(opt["weight_decay"]) * decay,
+                "lr_scale": lr_scale,
+            }
+            for (decay, lr_scale), ps in groups.items()
+        ],
         lr=lr, betas=(float(opt["beta1"]), float(opt["beta2"])), eps=float(opt["eps"]),
     )
     clip = cfg["clip_norm"]
@@ -485,92 +573,166 @@ def nn_train(
     host = torch.device("cpu")
     train_batches = [_batch_tensors(b, host, fn) for b in batches]
     val_batches = [_batch_tensors(b, host, fn) for b in validation_batches]
-    schedule = cfg["schedule"]
-    per_epoch = schedule[0] != "constant" and schedule[1]["unit"][0] == "epoch"
-    total_steps = epochs * len(train_batches)
+    per_epoch = schedule[0] in ("warmup_cosine", "warmup_linear") and schedule[1]["unit"][0] == "epoch"
+    per_step = schedule[0] in ("warmup_cosine", "warmup_linear") and schedule[1]["unit"][0] == "step"
+    steps_per_epoch = (len(train_batches) + grad_accum_steps - 1) // grad_accum_steps
+    total_steps = epochs * steps_per_epoch
     bf16 = cfg["precision"][0] == "bf16"
+    select_last = cfg["select"][0] == "last"
 
     def autocast() -> Any:
         return torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=bf16)
 
+    current_lr = lr
+
+    def apply_lr(base_lr: float) -> None:
+        nonlocal current_lr
+        current_lr = base_lr
+        for group in optimizer.param_groups:
+            group["lr"] = base_lr * float(group["lr_scale"])
+
     seed = int(cfg["seed"])
     trainer = Interpreter(fn, device, True, seed, frozenset(cfg["recompute"]))
     loss_operand = plan.outputs[loss_out]
+    loss_weight_operand = None if loss_weight_out is None else plan.outputs[loss_weight_out]
+    train_operands = (
+        [loss_operand]
+        if loss_weight_operand is None or loss_weight_operand == loss_operand
+        else [loss_operand, loss_weight_operand]
+    )
 
     history: list[dict[str, Any]] = []
     best_value = math.inf
     best_epoch = 0
     best_weights: dict[str, np.ndarray] | None = None
+    last_weights: dict[str, np.ndarray] | None = None
     patience = cfg["patience"]
     stale = 0
     step = 0
-    current_lr = lr
+    micro_step = 0
+    plateau_best = math.inf
+    plateau_bad = 0
+
+    def finish_step(accum_count: int, epoch_num: int, last_loss_value: float) -> None:
+        nonlocal step
+        if per_step:
+            apply_lr(_learning_rate(schedule, lr, step, total_steps))
+        if accum_count > 1:
+            inv = 1.0 / float(accum_count)
+            with torch.no_grad():
+                for p in trainable:
+                    if p.grad is not None:
+                        p.grad.mul_(inv)
+        if clip is not None:
+            torch.nn.utils.clip_grad_norm_(trainable, float(clip))
+        optimizer.step()
+        optimizer.zero_grad(set_to_none=True)
+        if ema is not None:
+            d = _ema_decay(ema_cfg, step)
+            with torch.no_grad():
+                for n, p in params.items():
+                    ema[n].mul_(d).add_(p.detach(), alpha=1.0 - d)
+        step += 1
+        if progress is not None and step % int(progress) == 0:
+            sys.stderr.write(f"{fn}: epoch {epoch_num} step {step}/{total_steps} loss {last_loss_value!r}\n")
+
+    optimizer.zero_grad(set_to_none=True)
     for epoch in range(1, epochs + 1):
         total_loss = 0.0
+        active_batches = 0
+        accum = 0
+        last_loss_value = 0.0
         if per_epoch:
-            current_lr = _learning_rate(schedule, lr, epoch - 1, epochs)
-            for group in optimizer.param_groups:
-                group["lr"] = current_lr
+            apply_lr(_learning_rate(schedule, lr, epoch - 1, epochs))
         order = shuffle_order(seed, epoch, len(train_batches)) if cfg["shuffle"] else range(len(train_batches))
         for index in order:
-            if not per_epoch:
-                current_lr = _learning_rate(schedule, lr, step, total_steps)
-                for group in optimizer.param_groups:
-                    group["lr"] = current_lr
             inputs = {name: t.to(device) for name, t in train_batches[index].items()}
-            trainer.step = step + 1  # the draws' stream: the training step from 1 (spec §4)
+            trainer.step = micro_step + 1  # the draws' stream: active micro-batch from 1 (spec §4)
             with autocast():
-                loss = trainer.run(plan, params, inputs, [loss_operand])[loss_operand]
+                outs = trainer.run(plan, params, inputs, train_operands)
+            loss = outs[loss_operand]
             if loss.dim() != 0:
                 raise NnError(f"{fn}: the loss output '{loss_out}' must be a scalar, got rank {loss.dim()}")
-            optimizer.zero_grad(set_to_none=True)
+            if loss_weight_operand is not None:
+                lw = _scalar(outs[loss_weight_operand], "loss_weight", fn)
+                if lw <= 0.0:
+                    continue
             loss.backward()
-            if clip is not None:
-                torch.nn.utils.clip_grad_norm_(trainable, float(clip))
-            optimizer.step()
-            if ema is not None:
-                d = _ema_decay(ema_cfg, step)
-                with torch.no_grad():
-                    for n, p in params.items():
-                        ema[n].mul_(d).add_(p.detach(), alpha=1.0 - d)
-            step += 1
-            loss_value = float(loss.detach().cpu())
-            total_loss += loss_value
-            if progress is not None and step % int(progress) == 0:
-                sys.stderr.write(f"{fn}: epoch {epoch} step {step}/{total_steps} loss {loss_value!r}\n")
-        mean_loss = total_loss / len(train_batches)
+            micro_step += 1
+            active_batches += 1
+            accum += 1
+            last_loss_value = float(loss.detach().cpu())
+            total_loss += last_loss_value
+            if accum >= grad_accum_steps:
+                finish_step(accum, epoch, last_loss_value)
+                accum = 0
+        if accum > 0:
+            finish_step(accum, epoch, last_loss_value)
+            accum = 0
+
+        mean_loss = total_loss / active_batches if active_batches > 0 else 0.0
         evaluated = ema if ema is not None else {n: p.detach() for n, p in params.items()}
-        validated = None
-        if validation is not None and val_batches:
-            validated = _validate(plan, evaluated, val_batches, validation, device, seed, fn, autocast)
-        history.append({"epoch": epoch, "loss": mean_loss, "validation": validated, "learning_rate": current_lr})
+        validated: float | None = None
+        metric_values: dict[str, float | None] = dict.fromkeys(metrics_cfg, None)
+        if val_batches and (validation is not None or metrics_cfg):
+            validated, metric_values = _validate(
+                plan, evaluated, val_batches, validation, metrics_cfg, device, seed, fn, autocast,
+            )
+        epoch_lr = current_lr
+        history.append(
+            {
+                "epoch": epoch,
+                "loss": mean_loss,
+                "validation": validated,
+                "metrics": metric_values,
+                "learning_rate": epoch_lr,
+            }
+        )
         if progress is not None:
             sys.stderr.write(
                 f"{fn}: epoch {epoch}/{epochs} loss {mean_loss!r} validation "
-                f"{'none' if validated is None else repr(validated)} lr {current_lr!r}\n"
+                f"{'none' if validated is None else repr(validated)} lr {epoch_lr!r}\n"
             )
         monitored = validated if validated is not None else mean_loss
-        if monitored < best_value or best_weights is None:
-            if monitored < best_value:
-                stale = 0
-            else:
-                stale += 1
-            best_value = min(best_value, monitored)
-            best_epoch = epoch
-            best_weights = {n: t.detach().cpu().double().reshape(-1).numpy() for n, t in evaluated.items()}
+        improved = monitored < best_value
+        if improved:
+            stale = 0
+            best_value = monitored
         else:
             stale += 1
+        if select_last:
+            best_epoch = epoch
+            last_weights = {n: t.detach().cpu().double().reshape(-1).numpy() for n, t in evaluated.items()}
+        elif improved or best_weights is None:
+            best_epoch = epoch
+            best_weights = {n: t.detach().cpu().double().reshape(-1).numpy() for n, t in evaluated.items()}
+        if is_plateau:
+            p_cfg = schedule[1]
+            if monitored < plateau_best - float(p_cfg["threshold"]):
+                plateau_best = monitored
+                plateau_bad = 0
+            else:
+                plateau_bad += 1
+                if plateau_bad >= int(p_cfg["patience"]):
+                    apply_lr(max(float(p_cfg["min_lr"]), current_lr * float(p_cfg["factor"])))
+                    plateau_bad = 0
         if patience is not None and stale >= int(patience):
             break
 
-    assert best_weights is not None
-    result_weights = {n: _tensor_struct(list(specs[n].shape), best_weights[n]) for n in sorted(specs)}
+    chosen_weights = last_weights if select_last else best_weights
+    assert chosen_weights is not None
+    result_weights = {n: _tensor_struct(list(specs[n].shape), chosen_weights[n]) for n in sorted(specs)}
     entries: list[EastStruct] = [
         EastStruct(
             {
                 "epoch": int(h["epoch"]),
                 "loss": float(h["loss"]),
                 "validation": none if h["validation"] is None else some(float(h["validation"])),
+                "metrics": EastDict(
+                    StringType,
+                    OptionType(FloatType),
+                    {k: (none if v is None else some(float(v))) for k, v in h["metrics"].items()},
+                ),
                 "learning_rate": float(h["learning_rate"]),
             }
         )

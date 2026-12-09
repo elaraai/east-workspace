@@ -18,6 +18,11 @@
 export {
     NeuralNet,
     NeuralNetTypes,
+    NetBuilder,
+    buildNet,
+    paramSpec,
+    runConfig,
+    trainConfig,
     nn_init,
     nn_train,
     nn_run,
@@ -35,6 +40,7 @@ export {
     NnInputSpecType,
     NnInitType,
     NnParamSpecType,
+    NnAttentionDropoutType,
     NnMaskType,
     NnReduceType,
     NnPadModeType,
@@ -49,6 +55,7 @@ export {
     NnScheduleType,
     NnValidationType,
     NnEmaType,
+    NnSelectType,
     NnPrecisionType,
     NnTrainConfigType,
     NnTrainHistoryType,
@@ -335,23 +342,6 @@ export {
     ALNSResultType,
 } from "./alns/alns.js";
 
-// Optimization - Iterative coordinate descent
-export {
-    Optimization,
-    optimization_iterative,
-    optimization_iterative_incremental,
-    optimization_iterative_grouped,
-    OptimizationTypes,
-    ParameterVectorType,
-    IterativeObjectiveType,
-    ElementObjectiveType,
-    ParameterSpacesType,
-    InitialStrategyType,
-    EvaluationOrderType,
-    IterativeConfigType,
-    IterativeResultType,
-} from "./optimization/optimization.js";
-
 // Google OR-Tools - Constraint programming, routing, LP, graph algorithms
 export {
     GoogleOr,
@@ -362,6 +352,8 @@ export {
     google_or_routing_solve,
     google_or_linear_solve,
     google_or_linear_solve_columns,
+    google_or_linear_solve_with_duals,
+    google_or_linear_solve_columns_with_duals,
     google_or_min_cost_flow,
     google_or_max_flow,
     google_or_assignment,
@@ -405,6 +397,8 @@ export {
     LinearColumnsHintType,
     LinearColumnsConfigType,
     LinearColumnsResultType,
+    LinearDualResultType,
+    LinearColumnsDualResultType,
     MinCostFlowInputType,
     MinCostFlowResultType,
     MaxFlowInputType,
@@ -415,15 +409,6 @@ export {
     MinCostAssignmentInputType,
     MinCostAssignmentResultType,
 } from "./google_or/google_or.js";
-
-// Simulation - Discrete event simulation (REA economic modeling)
-export {
-    Simulation,
-    simulation_run,
-    SimulationTypes,
-    SimulationConfigType,
-    SimulationResultType,
-} from "./simulation/simulation.js";
 
 // Causal - one declarative entry point: Causal.experiment
 export {

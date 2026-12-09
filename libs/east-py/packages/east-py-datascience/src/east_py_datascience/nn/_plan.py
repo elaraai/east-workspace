@@ -57,6 +57,7 @@ OPERAND_FIELDS: dict[str, list[str]] = {
     "segment_softmax": ["x", "segments"],
     "segment_log_softmax": ["x", "segments"],
     "scatter_add": ["x", "index", "size"],
+    "scatter_update": ["target", "index", "values"],
     "concat": ["*inputs"],
     "split": _UNARY,
     "slice": _UNARY,
@@ -67,12 +68,18 @@ OPERAND_FIELDS: dict[str, list[str]] = {
     "where": ["cond", "a", "b"],
     "constant": [],
     "cast": _UNARY,
+    "shape_of": _UNARY,
     "linear": ["x", "weight", "?bias"],
     "einsum": ["*inputs"],
     "conv1d": ["x", "weight", "?bias"],
+    "conv2d": ["x", "weight", "?bias"],
     "avg_pool1d": _UNARY,
+    "max_pool1d": _UNARY,
+    "max_pool2d": _UNARY,
     "upsample_nearest": _UNARY,
+    "upsample_linear": _UNARY,
     "layer_norm": ["x", "?weight", "?bias"],
+    "rms_norm": ["x", "?weight"],
     "group_norm": ["x", "?weight", "?bias"],
     "attention": ["q", "k", "v", "?bias"],
     "rotary": ["x", "positions"],
@@ -84,22 +91,28 @@ OPERAND_FIELDS: dict[str, list[str]] = {
     "loop": ["+carried", "+inputs"],
 }
 for _op in (
-    "add", "sub", "mul", "div", "pow", "remainder", "eq", "ne", "lt", "le", "gt", "ge", "logical_and", "logical_or",
+    "add", "sub", "mul", "div", "floor_div", "pow", "remainder", "maximum", "minimum",
+    "eq", "ne", "lt", "le", "gt", "ge", "logical_and", "logical_or",
 ):
     OPERAND_FIELDS[_op] = _BINARY
 for _op in (
-    "neg", "abs", "floor", "ceil", "round", "exp", "log", "log1p", "sqrt", "softplus", "sigmoid", "tanh", "relu",
-    "gelu", "silu", "clamp", "sin", "cos", "nan_to_num", "is_nan", "normal_cdf", "log_normal_cdf",
-    "normal_quantile", "log1mexp", "logical_not", "sum", "mean", "max", "min", "logsumexp", "softmax",
-    "log_softmax", "cumsum", "cummax", "cummin", "argmax",
+    "neg", "abs", "floor", "ceil", "round", "exp", "expm1", "log", "log1p", "sqrt", "erf", "lgamma",
+    "softplus", "sigmoid", "tanh", "relu", "gelu", "silu", "clamp", "sin", "cos", "nan_to_num",
+    "is_nan", "is_finite", "normal_cdf", "log_normal_cdf", "normal_quantile", "log1mexp", "logical_not",
+    "sum", "mean", "max", "min", "logsumexp", "softmax", "log_softmax", "cumsum", "cummax", "cummin",
+    "argmax", "argmin", "argsort",
 ):
     OPERAND_FIELDS[_op] = _UNARY
 
 FLOAT_UNARY = {
-    "floor", "ceil", "round", "exp", "log", "log1p", "sqrt", "softplus", "sigmoid", "tanh", "relu", "gelu", "silu",
-    "clamp", "sin", "cos", "nan_to_num", "normal_cdf", "log_normal_cdf", "normal_quantile", "log1mexp",
+    "floor", "ceil", "round", "exp", "expm1", "log", "log1p", "sqrt", "erf", "lgamma",
+    "softplus", "sigmoid", "tanh", "relu", "gelu", "silu", "clamp", "sin", "cos",
+    "nan_to_num", "normal_cdf", "log_normal_cdf", "normal_quantile", "log1mexp",
 }
-AXIS_OPS = {"sum", "mean", "max", "min", "logsumexp", "softmax", "log_softmax", "cumsum", "cummax", "cummin", "argmax"}
+AXIS_OPS = {
+    "sum", "mean", "max", "min", "logsumexp", "softmax", "log_softmax",
+    "cumsum", "cummax", "cummin", "argmax", "argmin",
+}
 
 
 class NnError(RuntimeError):
@@ -119,6 +132,7 @@ class ParamSpec:
     init_arg: float | None
     trainable: bool
     decay: float = 1.0
+    lr_scale: float = 1.0
 
 
 @dataclass
@@ -200,12 +214,16 @@ def _build(data: dict[str, Any], fn: str, parent: Plan | None) -> Plan:
     params = {}
     for name, spec in data["params"].items():
         init_tag, init_arg = spec["init"]
+        lr_scale = float(spec["lr_scale"])
+        if lr_scale < 0.0:
+            raise NnError(f"{fn}: parameter '{name}': lr_scale must not be negative")
         params[name] = ParamSpec(
             tuple(int(d) for d in spec["shape"]),
             init_tag,
             None if init_arg is None else float(init_arg),
             bool(spec["trainable"]),
             float(spec["decay"]),
+            lr_scale,
         )
     plan = Plan(inputs, params, {}, [], dict(data["outputs"]), parent)
     for name, module in data["modules"].items():
@@ -318,14 +336,32 @@ def _check_static(plan: Plan, node: Node, fn: str) -> None:
         parse_einsum(a["subscripts"], len(a["inputs"]), bad)
     if op == "conv1d" and (a["stride"] < 1 or a["dilation"] < 1 or a["groups"] < 1):
         raise bad("stride, dilation and groups are at least 1")
-    if op == "avg_pool1d" and (a["kernel"] < 1 or a["stride"] < 1):
+    if op == "conv2d":
+        if len(a["stride"]) != 2 or any(s < 1 for s in a["stride"]):
+            raise bad("stride must be two integers of at least 1")
+        if len(a["dilation"]) != 2 or any(d < 1 for d in a["dilation"]):
+            raise bad("dilation must be two integers of at least 1")
+        if a["groups"] < 1:
+            raise bad("groups is at least 1")
+    if op in ("avg_pool1d", "max_pool1d") and (a["kernel"] < 1 or a["stride"] < 1):
         raise bad("kernel and stride are at least 1")
-    if op == "upsample_nearest" and a["scale"] < 1:
+    if op == "max_pool2d":
+        if len(a["kernel"]) != 2 or any(k < 1 for k in a["kernel"]):
+            raise bad("kernel must be two integers of at least 1")
+        if len(a["stride"]) != 2 or any(s < 1 for s in a["stride"]):
+            raise bad("stride must be two integers of at least 1")
+    if op in ("upsample_nearest", "upsample_linear") and a["scale"] < 1:
         raise bad("scale is at least 1")
     if op == "group_norm" and a["groups"] < 1:
         raise bad("groups is at least 1")
     if op in ("attention", "rotary") and a["heads"] < 1:
         raise bad("heads is at least 1")
+    if op == "attention":
+        drop = a["dropout"]
+        if drop is not None:
+            drop_tag, drop_arg = drop
+            if drop_tag in ("fused", "deterministic") and not 0.0 <= float(drop_arg) < 1.0:
+                raise bad(f"dropout p must be in [0, 1), got {drop_arg}")
     if op == "dropout" and not 0.0 <= a["p"] < 1.0:
         raise bad(f"p must be in [0, 1), got {a['p']}")
     if op == "call":
@@ -428,13 +464,18 @@ def _node_dtype(plan: Plan, node: Node, fn: str) -> Any:
     def d(operand: str) -> str:
         return dtype_of(plan, operand, fn, node.name)
 
-    if op in ("add", "sub", "mul", "remainder"):
+    if op in ("add", "sub", "mul", "remainder", "maximum", "minimum"):
         da, db = d(a["a"]), d(a["b"])
         if is_float(da) and is_float(db):
             return wider(da, db)
         if da != db or da == "boolean":
             raise bad(f"takes float or integer operands of one type, got {da} and {db}")
         return da
+    if op == "floor_div":
+        da, db = d(a["a"]), d(a["b"])
+        if da != "integer" or db != "integer":
+            raise bad(f"takes integer operands, got {da} and {db}")
+        return "integer"
     if op in ("div", "pow"):
         da, db = d(a["a"]), d(a["b"])
         if not (is_float(da) and is_float(db)):
@@ -450,7 +491,7 @@ def _node_dtype(plan: Plan, node: Node, fn: str) -> Any:
         if not is_float(dx):
             raise bad(f"takes a float operand, got {dx}")
         return dx
-    if op == "is_nan":
+    if op in ("is_nan", "is_finite"):
         if not is_float(d(a["x"])):
             raise bad("takes a float operand")
         return "boolean"
@@ -486,6 +527,9 @@ def _node_dtype(plan: Plan, node: Node, fn: str) -> Any:
         return a["dtype"][0]
     if op == "constant":
         return a["value"][0]
+    if op == "shape_of":
+        d(a["x"])
+        return "integer"
     if op == "gather":
         if d(a["index"]) != "integer":
             raise bad("index must be integer")
@@ -535,11 +579,12 @@ def _node_dtype(plan: Plan, node: Node, fn: str) -> Any:
         d(a["size"])
         return "float"
     if op in ("segment_softmax", "segment_log_softmax"):
-        if d(a["x"]) != "float":
-            raise bad("x must be float")
+        dx = d(a["x"])
+        if not is_float(dx):
+            raise bad(f"x must be float, got {dx}")
         if d(a["segments"]) != "integer":
             raise bad("segments must be integer")
-        return "float"
+        return dx
     if op == "segment_reduce":
         dx = d(a["x"])
         if d(a["segments"]) != "integer":
@@ -559,12 +604,20 @@ def _node_dtype(plan: Plan, node: Node, fn: str) -> Any:
             raise bad("index must be integer")
         d(a["size"])
         return dx
-    if op in ("linear", "conv1d", "layer_norm", "group_norm"):
+    if op == "scatter_update":
+        dt = d(a["target"])
+        if d(a["index"]) != "integer":
+            raise bad("index must be integer")
+        dv = d(a["values"])
+        if dv != dt:
+            raise bad(f"values must be {dt}, got {dv}")
+        return dt
+    if op in ("linear", "conv1d", "conv2d", "layer_norm", "rms_norm", "group_norm"):
         for f in ("x", "weight", "bias"):
             if f in a and a[f] is not None and d(a[f]) != "float":
                 raise bad(f"{f} must be float")
         return "float"
-    if op in ("avg_pool1d", "upsample_nearest", "dropout"):
+    if op in ("avg_pool1d", "max_pool1d", "max_pool2d", "upsample_nearest", "upsample_linear", "dropout"):
         if d(a["x"]) != "float":
             raise bad("x must be float")
         return "float"
@@ -596,14 +649,25 @@ def _node_dtype(plan: Plan, node: Node, fn: str) -> Any:
         d(a["like"])
         if a["keys"] is not None and d(a["keys"]) != "integer":
             raise bad("keys must be integer")
-        return "float"
+        dt_opt = a["dtype"]
+        if dt_opt is None:
+            return "float"
+        dt = dt_opt[0]
+        if not is_float(dt):
+            raise bad(f"dtype must be float or float64, got {dt}")
+        return dt
     if op in AXIS_OPS:
         dx = d(a["x"])
         if dx == "boolean":
             raise bad("takes a float or integer operand, got boolean")
         if op in ("mean", "logsumexp", "softmax", "log_softmax") and not is_float(dx):
             raise bad(f"takes a float operand, got {dx}")
-        return "integer" if op == "argmax" else dx
+        return "integer" if op in ("argmax", "argmin") else dx
+    if op == "argsort":
+        dx = d(a["x"])
+        if dx == "boolean":
+            raise bad("takes a float or integer operand, got boolean")
+        return "integer"
     if op == "call":
         module = plan.find_module(a["module"])
         assert module is not None

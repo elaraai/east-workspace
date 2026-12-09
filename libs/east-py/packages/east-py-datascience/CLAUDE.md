@@ -28,9 +28,8 @@ make typecheck   # mypy
 the root `paths.mk` — run these through make; a bare `pytest` skips the replay.
 
 The canonical full run is `make test-east-py-datascience EAST_QUIET=1` from
-`libs/east-py` (export + replay through the core runner). After editing a
-`.pyx`, run `make reinstall-east-py-datascience` there to rebuild the
-extension; `.py` edits are live through the editable install.
+`libs/east-py` (export + replay through the core runner). The Python package
+is pure Python, so `.py` edits are live through the editable install.
 
 See [`../../../../docs/conventions/MAKEFILE_TARGETS.md`](../../../../docs/conventions/MAKEFILE_TARGETS.md).
 
@@ -54,7 +53,6 @@ See [`../../../../docs/conventions/MAKEFILE_TARGETS.md`](../../../../docs/conven
 - **SimAnneal** (`simanneal/`) — simulated annealing for discrete optimization.
 - **ALNS** (`alns/`) — adaptive large neighborhood search (generic over solution type).
 - **Scipy** (`scipy/`) — scientific optimization, curve fitting, interpolation, statistics.
-- **Optimization** (`optimization/`) — iterative coordinate descent.
 - **GoogleOr** (`google_or/`) — Google OR-Tools — CP-SAT, vehicle routing, LP/MIP, min-cost flow, max flow, assignment.
 
 ### Machine learning
@@ -77,10 +75,6 @@ See [`../../../../docs/conventions/MAKEFILE_TARGETS.md`](../../../../docs/conven
 
 - **Sklearn** (`sklearn/`) — preprocessing, metrics, data splitting, regressor chains.
 - **MAPIE** (`mapie/`) — conformal prediction intervals.
-
-### Simulation
-
-- **Simulation** (`simulation/`) — economic ontology simulation via DES (single run).
 
 ### Explainability
 

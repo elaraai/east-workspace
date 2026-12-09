@@ -70,7 +70,7 @@ function program(kind, t, heads, d, lengths) {
         inputs.set('keys', I(1));
     }
     if (kind === 'dense') inputs.set('bias', F(3));
-    const attention = (mask, bias) => variant('attention', { q: 'q', k: 'k', v: 'v', heads: BigInt(heads), mask, bias, scale: none });
+    const attention = (mask, bias) => variant('attention', { q: 'q', k: 'k', v: 'v', heads: BigInt(heads), mask, bias, scale: none, dropout: variant('none', null) });
     const y = kind.startsWith('baseline') ? variant('add', { a: 'q', b: 'k' })
         : kind === 'segments' ? attention(variant('segments', { ids: 'ids', causal: false }), none)
         : kind === 'dense' ? attention(variant('segments', { ids: 'ids', causal: false }), some('bias'))
@@ -80,9 +80,9 @@ function program(kind, t, heads, d, lengths) {
         params: new Map(),
         modules: new Map(),
         nodes: [
-            { name: 'q', op: variant('random_uniform', { like: 'z', keys: none }) },
-            { name: 'k', op: variant('random_uniform', { like: 'z', keys: none }) },
-            { name: 'v', op: variant('random_uniform', { like: 'z', keys: none }) },
+            { name: 'q', op: variant('random_uniform', { like: 'z', keys: none, dtype: none }) },
+            { name: 'k', op: variant('random_uniform', { like: 'z', keys: none, dtype: none }) },
+            { name: 'v', op: variant('random_uniform', { like: 'z', keys: none, dtype: none }) },
             { name: 'y', op: y },
             { name: 'flat', op: variant('reshape', { x: 'y', shape: [-1n] }) },
             { name: 's', op: variant('sum', { x: 'flat', axis: 0n }) },
@@ -114,7 +114,7 @@ function program(kind, t, heads, d, lengths) {
         if (kind === 'dense') $(batch.insert('bias', variant('float', { shape: [1n, 1n, 1n], data: East.Vector.fill(1n, 0.0) })));
         const n = $.let(net, NetType);
         const w = $.let(new Map(), NnWeightsType);
-        const c = $.let({ device: variant('cpu', null), seed: 1n, training: false }, NnRunConfigType);
+        const c = $.let({ device: variant('cpu', null), seed: 1n, training: false, precision: variant('f32', null) }, NnRunConfigType);
         const r = $.let(NeuralNet.run(n, w, batch, ['s'], c));
         return r.get('s').unwrap('float').data.get(0n);
     });

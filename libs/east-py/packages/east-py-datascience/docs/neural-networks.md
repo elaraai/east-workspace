@@ -22,9 +22,13 @@ NnDTypeType     = VariantType({ float: NullType, float64: NullType, integer: Nul
 NnInputSpecType = StructType({ dtype: NnDTypeType, rank: IntegerType })
 NnInitType      = VariantType({ zeros, ones, constant: FloatType, normal: FloatType /* std */,
                                 uniform: FloatType /* bound: U(-b, b) */, xavier_uniform, xavier_normal,
-                                kaiming_uniform, kaiming_normal })
+                                kaiming_uniform, kaiming_normal,
+                                trunc_normal: FloatType /* std, clipped to [-2σ, 2σ] */,
+                                orthogonal: FloatType /* gain, rank >= 2 */ })
 NnParamSpecType = StructType({ shape: ArrayType(IntegerType), init: NnInitType, trainable: BooleanType,
-                               decay: FloatType /* the multiplier of the optimiser's weight_decay */ })
+                               decay: FloatType /* multiplier of weight_decay */,
+                               lr_scale: FloatType /* multiplier of scheduled lr */ })
+NnAttentionDropoutType = VariantType({ none: NullType, fused: FloatType, deterministic: FloatType })
 
 TensorType        = StructType({ shape: ArrayType(IntegerType), data: VectorType(FloatType) })    // row-major
 IntegerTensorType = StructType({ shape: ArrayType(IntegerType), data: VectorType(IntegerType) })
@@ -76,28 +80,32 @@ runs:
 
 | operation | operands | result |
 |---|---|---|
-| `add`, `sub`, `mul`, `remainder` | both of a float kind, or both integer | the wider float kind, or integer |
+| `add`, `sub`, `mul`, `remainder`, `maximum`, `minimum` | both of a float kind, or both integer | the wider float kind, or integer |
 | `div`, `pow` | float kinds | the wider |
+| `floor_div` | integer | integer |
 | `neg`, `abs` | a float kind or integer | the same |
-| `floor`, `ceil`, `round`, `exp` … `log1mexp`, `gelu`, `clamp`, `nan_to_num`, `softplus`, `sigmoid`, `tanh`, `relu`, `silu`, `sin`, `cos` | a float kind | the same |
-| `is_nan` | a float kind | boolean |
+| `floor`, `ceil`, `round`, `exp`, `expm1`, `log`, `log1p`, `sqrt`, `erf`, `lgamma` … `log1mexp`, `gelu`, `clamp`, `nan_to_num`, `softplus`, `sigmoid`, `tanh`, `relu`, `silu`, `sin`, `cos` | a float kind | the same |
+| `is_nan`, `is_finite` | a float kind | boolean |
 | `eq`, `ne` | both of one dtype, or both of a float kind | boolean |
 | `lt`, `le`, `gt`, `ge` | both of a float kind, or both integer | boolean |
 | `logical_not`, `logical_and`, `logical_or` | boolean | boolean |
 | `where` | `cond` boolean; `a` and `b` of one dtype, or both of a float kind | that dtype, or the wider float kind |
 | `cast` | any | the named dtype |
 | `constant` | — | its case |
+| `shape_of` | any | integer (rank-0) |
 | `gather`, `take_along`, `mask_select`, `repeat`, `concat`, `split`, `slice`, `pad`, `reshape`, `permute`, `broadcast` | any (`index`, `counts` integer; `mask` boolean; `concat`'s inputs of one dtype) | the operand's |
 | `mask_indices`, `range`, `searchsorted` | `mask` boolean; `stop` integer; `sorted` and `values` of one dtype, not boolean | integer |
-| `embedding_bag`, `segment_softmax`, `segment_log_softmax` | float (`index`, `segments` integer) | float |
+| `embedding_bag` | float (`index`, `segments` integer) | float |
+| `segment_softmax`, `segment_log_softmax` | a float kind (`segments` integer) | the same |
 | `segment_reduce` (`sum`, `max`, `min`), `scatter_add` | a float kind or integer | the same |
 | `segment_reduce` (`mean`) | a float kind | the same |
-| `linear`, `einsum`, `conv1d`, `avg_pool1d`, `upsample_nearest`, `layer_norm`, `group_norm`, `attention`, `rotary`, `dropout` | float | float |
+| `scatter_update` | `target` and `values` of one dtype (`index` integer) | `target`'s |
+| `linear`, `einsum`, `conv1d`, `conv2d`, `avg_pool1d`, `max_pool1d`, `max_pool2d`, `upsample_nearest`, `upsample_linear`, `layer_norm`, `rms_norm`, `group_norm`, `attention`, `rotary`, `dropout` | float | float |
 | `sum`, `max`, `min`, `cumsum`, `cummax`, `cummin` | a float kind or integer | the same |
 | `mean`, `logsumexp`, `softmax`, `log_softmax` | a float kind | the same |
-| `argmax` | a float kind or integer | integer |
+| `argmax`, `argmin`, `argsort` | a float kind or integer | integer |
 | `stop_gradient` | any | the same |
-| `random_normal`, `random_uniform` | `like` any | float |
+| `random_normal`, `random_uniform` | `like` any (`dtype` `none`, `float`, or `float64`) | `float` (`none`) or the named float kind |
 
 Casts: integer → `float64` exactly up to 2⁵³, integer → `float` exactly up to
 2²⁴ and rounded to nearest beyond; `float` ↔ `float64` as IEEE converts; a
@@ -166,6 +174,13 @@ own. `name` below is an operand.
 - `scatter_add { x, index, size }` — `x` `[M, …R]`, `index` integer `[M]`,
   `size` as above → `[S, …R]` of zeros with `out[index[i]] += x[i]`. An index
   outside `0 .. S-1` is an error.
+- `scatter_update { target, index, values }` — `target` `[S, …R]` of any dtype,
+  `index` integer `[M]` in `0 .. S-1`, `values` of `target`'s dtype shaped
+  `[M, …R]` (or broadcastable to `[M, …R]`, e.g. scalar or `[1, …R]`) →
+  out-of-place copy of `target` with `out[index[i]] = values[i]`. An index
+  outside `0 .. S-1` is an error; empty `index` (`M = 0`) returns `target`
+  unchanged. Gradients flow to `values` at written rows and to `target` at
+  unwritten rows.
 - `concat { inputs, axis }` — along `axis`; every input has the same shape
   elsewhere. `inputs` is non-empty.
 - `split { x, axis, sizes, part }` — `sizes` sum to `x`'s extent along `axis`;
@@ -183,7 +198,10 @@ own. `name` below is an operand.
 - `where { cond, a, b }` — `cond ? a : b`, all three broadcast together.
 - `constant { value }` — a rank-0 tensor of its case's dtype (`float64`'s
   payload is the same East float as `float`'s; the case names the dtype).
+  Non-finite IEEE floats (`+Infinity`, `-Infinity`, `NaN`) are accepted for
+  both `float` and `float64`.
 - `cast { x, dtype }` — §2.
+- `shape_of { x, axis }` — rank-0 `integer` equal to `x.shape[axis]` (`x` rank ≥ 1).
 
 ### Dense
 
@@ -200,12 +218,24 @@ own. `name` below is an operand.
   `[C_out]`, `stride` and `dilation` ≥ 1, `C_in` and `C_out` multiples of
   `groups` → `[N, C_out, L']`, `L' = ⌊(L − dilation·(K−1) − 1)/stride⌋ + 1`,
   which must be ≥ 0. There is no padding field: `pad` first.
-- `avg_pool1d { x, kernel, stride }` — `x` `[N, C, L]` → `[N, C, ⌊(L−kernel)/stride⌋+1]`,
-  the mean of each window.
+- `conv2d { x, weight, bias, stride, dilation, groups }` — 2-D
+  cross-correlation: `x` `[N, C_in, H, W]`, `weight` `[C_out, C_in/groups, KH, KW]`,
+  `bias` an option of `[C_out]`, `stride` `[sh, sw]` and `dilation` `[dh, dw]`
+  of two positive integers, `groups` ≥ 1, `C_in` and `C_out` multiples of
+  `groups` → `[N, C_out, H', W']`. There is no padding field: `pad` first.
+- `avg_pool1d { x, kernel, stride }`, `max_pool1d { x, kernel, stride }` —
+  `x` `[N, C, L]` → `[N, C, ⌊(L−kernel)/stride⌋+1]`, the mean or maximum of each window.
+- `max_pool2d { x, kernel, stride }` — `x` `[N, C, H, W]`, `kernel` `[kh, kw]`
+  and `stride` `[sh, sw]` of two positive integers → `[N, C, H', W']`.
 - `upsample_nearest { x, scale }` — every element along the last axis repeated
   `scale` times.
+- `upsample_linear { x, scale }` — `x` `[N, C, L]` (`L ≥ 1`, `scale ≥ 1`) →
+  `[N, C, L·scale]`, linear interpolation (`align_corners = false`).
 - `layer_norm { x, weight, bias, eps }` — over the last axis: `(x − mean)/√(var + eps)`
   with the biased variance, then `· weight + bias` (options of `[d]`).
+- `rms_norm { x, weight, eps }` — over the last axis `[…, d]`:
+  `x / √(mean(x²) + eps)` with the mean accumulated in at least `f32` (matching
+  `F.rms_norm`), then `· weight` (option of `[d]`).
 - `group_norm { x, groups, weight, bias, eps }` — `x` `[N, C, …]`, `C` a
   multiple of `groups`: each `(n, group)` normalised over its channels and
   every trailing position with the biased variance, then `· weight[c] + bias[c]`
@@ -213,13 +243,18 @@ own. `name` below is an operand.
 
 ### Element-wise
 
-`add`, `sub`, `mul`, `div`, `pow`, `remainder { a, b }` and the unary `neg`,
-`abs`, `floor`, `ceil`, `round`, `exp`, `log`, `log1p`, `sqrt`, `softplus`,
-`sigmoid`, `tanh`, `relu`, `silu`, `sin`, `cos`, `is_nan`, `normal_cdf`,
-`log_normal_cdf`, `normal_quantile`, `log1mexp { x }` are IEEE where the
-function is; `log` of a negative is NaN, `div` by zero ±∞ or NaN, as in
-torch. Conventions:
+`add`, `sub`, `mul`, `div`, `floor_div`, `pow`, `remainder`, `maximum`,
+`minimum { a, b }` and the unary `neg`, `abs`, `floor`, `ceil`, `round`,
+`exp`, `expm1`, `log`, `log1p`, `sqrt`, `erf`, `lgamma`, `softplus`,
+`sigmoid`, `tanh`, `relu`, `silu`, `sin`, `cos`, `is_nan`, `is_finite`,
+`normal_cdf`, `log_normal_cdf`, `normal_quantile`, `log1mexp { x }` are IEEE
+where the function is; `log` of a negative is NaN, `div` by zero ±∞ or NaN,
+as in torch. Conventions:
 
+- `floor_div(a, b)` is integer floor division (`torch.div(a, b, rounding_mode="floor")`,
+  pairing with `remainder(a, b)` so `a = b·floor_div(a, b) + remainder(a, b)`);
+  `b = 0` is an error.
+- `maximum(a, b)` and `minimum(a, b)` are element-wise binary max/min (broadcasted).
 - `remainder(a, b)` has the divisor's sign (python's `%`, torch's):
   `remainder(−7, 3) = 2`, `remainder(7, −3) = −2`; for a float kind it is
   `a − b·⌊a/b⌋`, NaN for `b = 0`; for integers `b = 0` is an error.
@@ -242,43 +277,58 @@ torch. Conventions:
 ### Along an axis
 
 `sum`, `mean`, `max`, `min`, `logsumexp`, `softmax`, `log_softmax`, `cumsum`,
-`cummax`, `cummin`, `argmax { x, axis }`. The reductions (`sum` … `logsumexp`,
-`argmax`) remove the axis; the others keep the shape. `max`, `min` and
-`argmax` of an empty axis are errors; `sum` of one is 0 and `mean` 0.
-`softmax` and `logsumexp` subtract the maximum first. `argmax` is the first
-index of the maximum. `cummax`/`cummin` are the running maximum/minimum.
+`cummax`, `cummin`, `argmax`, `argmin { x, axis }`, and
+`argsort { x, axis, descending }`. The reductions (`sum` … `logsumexp`,
+`argmax`, `argmin`) remove the axis; the scans and `argsort` keep the shape.
+`max`, `min`, `argmax`, and `argmin` of an empty axis are errors; `sum` of one
+is 0 and `mean` 0. `softmax` and `logsumexp` subtract the maximum first.
+`argmax`/`argmin` are the first index of the extremum. `argsort` uses a stable
+sort along `axis` (ascending when `descending: false`, descending when `true`).
+`cummax`/`cummin` are the running maximum/minimum.
 
 ### Attention
 
-- `attention { q, k, v, heads, mask, bias, scale }` — `q` `[…, Tq, d]`, `k` and
-  `v` `[…, Tk, d]`, `d` a multiple of `heads`, `dh = d/heads` → `[…, Tq, d]`.
-  Per head, `scores = q·kᵀ · scale` (`scale` an option, `1/√dh` when `none`),
-  plus `bias` when given (an option of a float broadcastable to
-  `[…, heads, Tq, Tk]`), masked, softmaxed over the keys, applied to `v`. The
-  mask names which keys each query may attend to:
+- `attention { q, k, v, heads, mask, bias, scale, dropout }` — `q` `[…, Tq, d]`,
+  `k` and `v` `[…, Tk, kv_d]`, `d` a multiple of `heads`, `dh = d/heads`, and
+  `kv_d = kv_heads · dh` where `kv_heads` divides `heads` (standard MHA when
+  `kv_heads = heads`, grouped-query/multi-query attention when `kv_heads < heads`)
+  → `[…, Tq, d]`. Per head, `scores = q·kᵀ · scale` (`scale` an option,
+  `1/√dh` when `none`), plus `bias` when given, masked, softmaxed over the keys,
+  optionally dropped out according to `dropout` (`none`, `fused p`, or
+  `deterministic p`; strictly identity when `training = false`), and applied to
+  `v`. The mask names which keys each query may attend to:
   - `none` — every key;
   - `causal` — key `j ≤ i` (so `Tq = Tk`);
   - `segments { ids, causal }` — `ids` integer `[…, T]` with `Tq = Tk = T`:
     key `j` if `ids[j] = ids[i]`, and `j ≤ i` when `causal`;
-  - `key_sets { ptr, keys }` — for unbatched `q`, `k`, `v` (`[T, d]`): `ptr`
+  - `key_sets { ptr, keys }` — for unbatched `q`, `k`, `v` (`[T, *]`): `ptr`
     integer `[Tq + 1]` non-decreasing from 0, `keys` integer `[ptr[Tq]]` with
     every entry in `0 .. Tk-1`; query `i` attends to `keys[ptr[i] .. ptr[i+1])`.
+    When `bias` is `some(b)` with 2-D shape `[pairs, heads]` or `[pairs, 1]`
+    (`pairs = keys.shape[0]`), `b` is added as a sparse per-pair bias in
+    `O(pairs)` memory; `-inf` entries suppress those pairs with zero weight and
+    zero gradient, and a `(query, head)` whose pairs are all `-inf` outputs `0`
+    with zero gradient (never `NaN`). Other shapes fall back to dense
+    `[heads, Tq, Tk]` broadcasting.
 
   A query with no allowed key outputs zeros. The keys of one query in a
   `key_sets` mask are distinct: a key listed twice for a query is an error.
 
-  Both interpreters evaluate `none`, `causal` and any attention given a
-  `bias` through dense `Tq × Tk` scores. They evaluate a `segments` or a
-  `key_sets` mask without a bias **in memory proportional to the allowed
+  Both interpreters evaluate `segments` (without bias, when `dropout` is `none`
+  or `fused`) and `key_sets` (with no bias or sparse `[pairs, heads]`/`[pairs, 1]`
+  bias, under any `dropout` mode) **in memory proportional to the allowed
   pairs**, and answer what the dense mask answers, to rounding: `segments`
   groups the tokens by id (in any order, across any leading dimensions),
   buckets the groups by length to the next power of two (so padding is at
   most 2×) and attends within each bucket through the fused kernel;
   `key_sets` scores each listed pair by a gathered dot product (in chunks of
-  pairs), normalises the scores by segment operations over the query and sums
-  the values by index. While training, the gathered values of a `key_sets`
-  attention are kept for the backward pass, so its memory is the pairs times
-  the width.
+  pairs), adds sparse bias if provided, normalises the scores by segment
+  operations over the query, applies `dropout` if active during training, and
+  sums the values by index. When `dropout` is `fused p` and `training = true`,
+  `none`/`causal`/`segments` without bias run through ATen's fused SDPA
+  `dropout_p` (`O(T)` memory); when `dropout` is `deterministic p`, attention
+  weights are masked with the node's CPU SplitMix64 counter draw (bit-identical
+  CPU ↔ CUDA; `O(pairs)` on `key_sets`).
 - `rotary { x, positions, heads, base, convention }` — `x` `[…, T, d]`,
   `positions` integer `[…, T]`, `dh = d/heads` even: per head, `dh/2` pairs
   of dimensions each turn by `θᵢ = positions · base^(−2i/dh)` (`i` in
@@ -298,8 +348,11 @@ index of the maximum. `cummax`/`cummin` are the running maximum/minimum.
   `1 − p` (its draw below `≥ p`) and scaled by `1/(1 − p)`; outside training
   the identity.
 - `stop_gradient { x }` — the identity; no gradient flows through it.
-- `random_normal { like, keys }`, `random_uniform { like, keys }` — a float
-  tensor shaped like `like`, standard normal or uniform on `[0, 1)`. `keys` is
+- `random_normal { like, keys, dtype }`, `random_uniform { like, keys, dtype }` —
+  a float tensor shaped like `like`, standard normal or uniform on `[0, 1)`.
+  `dtype` is an option of `NnDTypeType`: `none` or `some(float)` answers `float`
+  (`f32`), `some(float64)` keeps the native 53-bit `float64` draw without
+  downcasting; `integer` and `boolean` are refused at plan time. `keys` is
   an option of an integer `[N]`, one key per row of `like` along its leading
   axis (`N = like.shape[0]`; 1 row when `like` has rank 0); `none` keys the
   rows by position `0 .. N−1`.
@@ -331,11 +384,19 @@ index of the maximum. `cummax`/`cummin` are the running maximum/minimum.
 
 ### Structure
 
-- `call { module, prefix, inputs }` — runs the module named `module`, looked
-  up in this network's `modules`, then the enclosing networks' (a loop body
-  sees its parents'), with `inputs` binding each module input to an operand
-  (every module input, nothing else), its parameters read from the weights
-  under `prefix` (§1). The node holds the module's outputs: `node.out`.
+- `call { module, prefix, inputs, training, precision }` — runs the module named
+  `module`, looked up in this network's `modules`, then the enclosing networks'
+  (a loop body sees its parents'), with `inputs` binding each module input to
+  an operand (every module input, nothing else), its parameters read from the
+  weights under `prefix` (§1). `training` is an option of `Boolean`: `none`
+  inherits the enclosing training mode; `some(false)` runs dropout (and
+  attention dropout) deterministically in evaluation mode inside the call while
+  still allowing gradients to flow unless cut by `stop_gradient`. `precision`
+  is an option of `NnPrecisionType`: `none` inherits the enclosing autocast
+  state; `some(f32)` disables `bf16` autocast inside the call (useful for
+  numerically sensitive heads inside a `bf16` graph); `some(bf16)` enables
+  `bf16` autocast inside the call. The node holds the module's outputs:
+  `node.out`.
 - `loop { body, carried, inputs, step, steps }` — `body` is a network;
   `carried` binds some of its inputs to their initial operands and `inputs`
   the rest to operands fixed across iterations (together every body input but
@@ -354,56 +415,74 @@ Every weight reachable from the network (§1), drawn in sorted name order from
 a generator seeded with `seed`: `zeros`, `ones`, `constant c`; `normal σ`;
 `uniform b` on `(−b, b)`; `xavier_uniform` `U(±√(6/(fan_in + fan_out)))`,
 `xavier_normal` `N(0, 2/(fan_in + fan_out))`, `kaiming_uniform`
-`U(±√(6/fan_in))`, `kaiming_normal` `N(0, 2/fan_in)`, with `fan_in =
-shape[1]·∏shape[2:]` and `fan_out = shape[0]·∏shape[2:]` for rank ≥ 2, both
-`shape[0]` for rank 1, 1 for rank 0. Both runtimes draw from torch's CPU
-generator seeded with `seed`, in the same order and precision, so a seed gives
-the same weights on either.
+`U(±√(6/fan_in))`, `kaiming_normal` `N(0, 2/fan_in)`, `trunc_normal σ`
+(`N(0, σ²)` truncated to `[−2σ, 2σ]` by inverse-CDF draw `erfinv(u)·√2·σ`),
+`orthogonal g` (QR-orthogonalised 2-D reshape scaled by gain `g`; rank ≥ 2),
+with `fan_in = shape[1]·∏shape[2:]` and `fan_out = shape[0]·∏shape[2:]` for
+rank ≥ 2, both `shape[0]` for rank 1, 1 for rank 0. Both runtimes draw from
+torch's CPU generator seeded with `seed`, in the same order and precision, so
+a seed gives the same weights on either.
 
 ### `nn_train(net, weights, batches, validation_batches, config) → result`
 
 ```ts
 NnDeviceType = VariantType({ cpu: NullType, cuda: NullType, auto: NullType })   // auto: cuda when available
+NnPrecisionType = VariantType({ f32: NullType, bf16: NullType })
 NnScheduleUnitType = VariantType({ step: NullType, epoch: NullType })
+NnSelectType = VariantType({ best: NullType, last: NullType })
 NnTrainConfigType = StructType({
   loss: StringType,
+  loss_weight: OptionType(StringType),
   validation: OptionType(StructType({ value: StringType, weight: OptionType(StringType) })),
+  metrics: DictType(StringType, StructType({ value: StringType, weight: OptionType(StringType) })),
   optimizer: VariantType({ adamw: StructType({ lr, beta1, beta2, eps, weight_decay: FloatType }) }),
   schedule: VariantType({ constant: NullType,
                           warmup_cosine: StructType({ warmup_steps: IntegerType, min_lr: FloatType, unit: NnScheduleUnitType }),
-                          warmup_linear: StructType({ warmup_steps: IntegerType, unit: NnScheduleUnitType }) }),
+                          warmup_linear: StructType({ warmup_steps: IntegerType, unit: NnScheduleUnitType }),
+                          reduce_on_plateau: StructType({ factor: FloatType, patience: IntegerType, min_lr: FloatType, threshold: FloatType }) }),
   clip_norm: OptionType(FloatType),
   ema: OptionType(StructType({ decay: FloatType, warmup: BooleanType })),
   shuffle: BooleanType,
   epochs: IntegerType, patience: OptionType(IntegerType),
-  precision: VariantType({ f32: NullType, bf16: NullType }), seed: IntegerType, device: NnDeviceType,
+  select: NnSelectType,
+  grad_accum_steps: IntegerType,
+  precision: NnPrecisionType, seed: IntegerType, device: NnDeviceType,
   recompute: SetType(StringType),
   progress: OptionType(IntegerType),
 })
 NnTrainResultType = StructType({
   weights: NnWeightsType,
-  history: ArrayType(StructType({ epoch: IntegerType, loss: FloatType, validation: OptionType(FloatType), learning_rate: FloatType })),
+  history: ArrayType(StructType({ epoch: IntegerType, loss: FloatType, validation: OptionType(FloatType),
+                                  metrics: DictType(StringType, OptionType(FloatType)), learning_rate: FloatType })),
   best_epoch: IntegerType,
 })
 ```
 
 On both runtimes, the same way:
 
-- **Epochs and steps.** Each epoch runs every batch once in training mode
-  (dropout on), one optimiser step each: in order, or with `shuffle` in the
-  epoch's own permutation (below). The output `loss` — a float rank-0 tensor —
-  is minimised by AdamW over the trainable weights, gradients clipped to
-  `clip_norm` when given.
-- **Weight decay per parameter.** The trainable weights form one AdamW
-  parameter group per distinct `decay` of their parameters (§1), each group's
-  decoupled weight decay `weight_decay × decay`: `decay: 1` the optimiser's
-  own, `0` none.
-- **The schedule** sets the learning rate before each step (`unit: step`, over
-  `epochs × batches` steps) or before each epoch (`unit: epoch`, over `epochs`),
-  by the index `i` of the step or epoch from 0: `warmup_linear` rises as
-  `lr·(i + 1)/warmup_steps` over `warmup_steps` of its unit then holds;
-  `warmup_cosine` rises the same way then decays by a cosine to `min_lr` over
-  what is left. The history records the rate of the epoch's last step.
+- **Epochs, gradient accumulation and zero-weight skip.** Each epoch runs every
+  batch once in training mode (dropout on): in order, or with `shuffle` in the
+  epoch's own permutation (below). When `loss_weight` is `some(w)` and the
+  evaluated rank-0 tensor `w ≤ 0`, backward, gradient accumulation, optimiser
+  step, LR step and EMA update are skipped for that batch and it is excluded
+  from the epoch's mean training loss (so inserting an all-masked batch leaves
+  training bit-identical to omitting it). Active micro-batches accumulate
+  gradients over `grad_accum_steps` (`≥ 1`), scaling accumulated gradients by
+  `1 / active_in_window` before clipping (`clip_norm`), stepping AdamW and
+  updating EMA (any trailing remainder at epoch end steps too).
+- **Per-parameter decay and learning-rate scale.** The trainable weights form
+  one AdamW parameter group per distinct `(decay, lr_scale)` pair (§1), each
+  group running with `lr = scheduled_lr × lr_scale` and decoupled weight decay
+  `weight_decay × decay`.
+- **The schedule** sets the base learning rate before each optimiser step
+  (`unit: step`, over `epochs × ⌈batches / grad_accum_steps⌉` steps) or before
+  each epoch (`unit: epoch`, over `epochs`), by the index `i` from 0:
+  `warmup_linear` rises as `lr·(i + 1)/warmup_steps` over `warmup_steps` then
+  holds; `warmup_cosine` rises the same way then decays by a cosine to `min_lr`
+  over what is left; `reduce_on_plateau` starts at `lr` and multiplies the base
+  rate by `factor` (clamped to `min_lr`) after `patience` (`≥ 1`) epochs
+  without the monitored metric improving by more than `threshold`. The history
+  records the base rate of the epoch's last step.
 - **The shuffle.** With `shuffle`, epoch `e` (from 1) runs the batches in the
   permutation Fisher–Yates draws over the indices `0 .. n−1` from SplitMix64
   seeded with the state `seed + e × 0x9E3779B97F4A7C15` (`seed` as unsigned
@@ -412,26 +491,31 @@ On both runtimes, the same way:
   × 0xBF58476D1CE4E5B9`; `z = (z ⊕ (z ≫ 27)) × 0x94D049BB133111EB`; `z ⊕= z ≫ 31`)
   swaps positions `i` and `z mod (i + 1)`. The same permutation on both runners.
 - **The average.** With `ema` an exponential moving average of the weights is
-  kept, moved after each step as `ema ← d·ema + (1 − d)·w` with `d = decay`,
-  or when `warmup` `d = min(decay, (1 + s)/(10 + s))` with `s` the steps taken
-  before that one (0 at the first); it is evaluated and returned instead of
-  the raw weights.
-- **Validation.** After each epoch, when `validation` is given, the output
-  `value` is summed over `validation_batches` in evaluation mode and divided
-  by the sum of the rank-0 output `weight` (1 per batch when `none`, so a mean
-  of the values; a sum of 0 is an error); the random operations of each pass
-  draw from a generator seeded afresh with `seed`, so every pass sees the same
-  noise. The monitored value is the validation when there is one, else the
-  epoch's mean loss, and `patience` epochs without improvement stop training.
+  kept, moved after each optimiser step as `ema ← d·ema + (1 − d)·w` with
+  `d = decay`, or when `warmup` `d = min(decay, (1 + s)/(10 + s))` with `s`
+  the steps taken before that one (0 at the first); it is evaluated and
+  returned instead of the raw weights.
+- **Validation and named metrics.** After each epoch, when `validation_batches`
+  is non-empty and either `validation` is `some` or `metrics` is non-empty,
+  one forward pass per validation batch in evaluation mode evaluates every
+  requested output (draws seeded afresh with `seed` at step 0). Each entry
+  aggregates `Σ value / Σ weight` (`weight` 1 per batch when `none`); a zero
+  weight sum is an error for `validation` and `none` for named `metrics`. The
+  monitored value is `validation` when measured, else the epoch's mean loss,
+  and `patience` epochs without improvement stop training.
+- **Selection.** When `select` is `best`, `nn_train` returns the epoch with the
+  lowest monitored value (`best_epoch`, 1-based); when `select` is `last`, it
+  still logs validation and `metrics` every epoch and returns the final epoch's
+  weights (EMA when kept) with `best_epoch = epochs_run`.
 - **Batches** are decoded on the host and each moves to the device as its step
   (or its validation pass) comes, so the device holds one batch at a time
   however many there are.
-- `history` has one entry per epoch run; `weights` are the best epoch's
-  (`best_epoch`, 1-based). `precision: bf16` runs the forward pass under
-  autocast with f32 master weights (`float64` tensors are left alone).
-  `recompute` names modules whose calls are recomputed in the backward pass
-  instead of keeping their activations, on both runtimes (a memory choice,
-  never a different answer: the recomputation replays the call's draws).
+- `history` has one entry per epoch run. `precision: bf16` runs the forward
+  pass under autocast with f32 master weights (`float64` tensors are left
+  alone). `recompute` names modules whose calls are recomputed in the backward
+  pass instead of keeping their activations, on both runtimes (a memory choice,
+  never a different answer: the recomputation replays the call's draws and
+  effective `training` mode).
 - **Progress.** With `progress: some(n)` the runtime writes a line to stderr
   every `n` steps — `nn_train: epoch E step S/T loss L` — and one per epoch —
   `nn_train: epoch E/N loss L validation V lr R` (`V` the value or `none`),
@@ -440,13 +524,14 @@ On both runtimes, the same way:
 ### `nn_run(net, weights, batch, outputs, config) → outputs`
 
 ```ts
-NnRunConfigType = StructType({ device: NnDeviceType, seed: IntegerType, training: BooleanType })
+NnRunConfigType = StructType({ device: NnDeviceType, seed: IntegerType, training: BooleanType, precision: NnPrecisionType })
 ```
 
 Evaluates only the nodes the named outputs need and answers them as a batch
 (`NnBatchType`), each output by its name. `training` enables dropout; `seed`
 is what every draw's stream starts from (§4, Training and noise, with the
-step 0). An input's dtype and rank are checked against
+step 0); `precision: bf16` runs the forward pass under autocast (leaving
+`float64` tensors alone). An input's dtype and rank are checked against
 the network's declaration, a weight's shape against its parameter's.
 
 Both runners keep a network's prepared form between calls, keyed by the

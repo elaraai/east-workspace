@@ -7,7 +7,7 @@
 /**
  * The east-c-datascience package's command.
  *
- *   east-c-datascience fetch-libtorch [--variant cpu|cu128] [--force] [--archive <zip>]
+ *   east-c-datascience fetch-libtorch [--variant <variant>] [--force] [--archive <zip>]
  *       Fetches the pinned libtorch build into the installed platform package,
  *       beside its libraries, where the neural-network family finds it. The
  *       libraries of the other families (OR-Tools, XGBoost) need no fetch.
@@ -56,7 +56,7 @@ function platformPackageDir() {
 function usage(code) {
     const out = code === 0 ? console.log : console.error;
     out(
-        'usage: east-c-datascience fetch-libtorch [--variant cpu|cu128] [--force] [--archive <zip>]\n' +
+        'usage: east-c-datascience fetch-libtorch [--variant <variant>] [--force] [--archive <zip>]\n' +
         '       east-c-datascience path',
     );
     process.exit(code);

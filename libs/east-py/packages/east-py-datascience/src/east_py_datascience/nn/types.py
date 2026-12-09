@@ -84,14 +84,31 @@ NnInitType = VariantType(
         ("xavier_normal", NullType),
         ("kaiming_uniform", NullType),
         ("kaiming_normal", NullType),
+        ("trunc_normal", FloatType),
+        ("orthogonal", FloatType),
     ]
 )
-"""How ``nn_init`` draws a parameter: ``normal`` is the standard deviation, ``uniform`` the bound of ``(-b, b)``."""
+"""How ``nn_init`` draws a parameter: ``normal`` is the standard deviation, ``uniform`` the bound of ``(-b, b)``, ``trunc_normal`` the standard deviation clipped to ``[-2σ, 2σ]``, ``orthogonal`` the gain."""
 
 NnParamSpecType = StructType(
-    [("shape", ArrayType(IntegerType)), ("init", NnInitType), ("trainable", BooleanType), ("decay", FloatType)]
+    [
+        ("shape", ArrayType(IntegerType)),
+        ("init", NnInitType),
+        ("trainable", BooleanType),
+        ("decay", FloatType),
+        ("lr_scale", FloatType),
+    ]
 )
-"""A parameter: its shape, its initialisation, whether training moves it, and its multiplier of the optimiser's weight decay."""
+"""A parameter: its shape, its initialisation, whether training moves it, its weight-decay multiplier, and its learning-rate multiplier."""
+
+NnAttentionDropoutType = VariantType(
+    [
+        ("none", NullType),
+        ("fused", FloatType),
+        ("deterministic", FloatType),
+    ]
+)
+"""Post-softmax attention dropout during training: ``none``, ``fused`` (ATen SDPA dropout_p), or ``deterministic`` (SplitMix64 counter mask)."""
 
 NnMaskType = VariantType(
     [
@@ -111,6 +128,7 @@ NnConstantType = VariantType(
 )
 NnRotaryType = VariantType([("halves", NullType), ("interleaved", NullType)])
 """How ``rotary`` pairs the dimensions it turns: ``i`` with ``i + dh/2``, or ``2i`` with ``2i + 1``."""
+NnPrecisionType = VariantType([("f32", NullType), ("bf16", NullType)])
 NnStepsType = VariantType(
     [("fixed", IntegerType), ("until", StructType([("output", StringType), ("max", IntegerType)]))]
 )
@@ -152,6 +170,7 @@ def nn_op_type(self: Any) -> Any:
             ("segment_softmax", StructType([("x", _Name), ("segments", _Name)])),
             ("segment_log_softmax", StructType([("x", _Name), ("segments", _Name)])),
             ("scatter_add", StructType([("x", _Name), ("index", _Name), ("size", _Name)])),
+            ("scatter_update", StructType([("target", _Name), ("index", _Name), ("values", _Name)])),
             ("concat", StructType([("inputs", ArrayType(_Name)), ("axis", IntegerType)])),
             (
                 "split",
@@ -183,6 +202,7 @@ def nn_op_type(self: Any) -> Any:
             ("where", StructType([("cond", _Name), ("a", _Name), ("b", _Name)])),
             ("constant", StructType([("value", NnConstantType)])),
             ("cast", StructType([("x", _Name), ("dtype", NnDTypeType)])),
+            ("shape_of", StructType([("x", _Name), ("axis", IntegerType)])),
             # dense
             ("linear", StructType([("x", _Name), ("weight", _Name), ("bias", OptionType(_Name))])),
             ("einsum", StructType([("subscripts", StringType), ("inputs", ArrayType(_Name))])),
@@ -199,12 +219,32 @@ def nn_op_type(self: Any) -> Any:
                     ]
                 ),
             ),
+            (
+                "conv2d",
+                StructType(
+                    [
+                        ("x", _Name),
+                        ("weight", _Name),
+                        ("bias", OptionType(_Name)),
+                        ("stride", ArrayType(IntegerType)),
+                        ("dilation", ArrayType(IntegerType)),
+                        ("groups", IntegerType),
+                    ]
+                ),
+            ),
             ("avg_pool1d", StructType([("x", _Name), ("kernel", IntegerType), ("stride", IntegerType)])),
+            ("max_pool1d", StructType([("x", _Name), ("kernel", IntegerType), ("stride", IntegerType)])),
+            (
+                "max_pool2d",
+                StructType([("x", _Name), ("kernel", ArrayType(IntegerType)), ("stride", ArrayType(IntegerType))]),
+            ),
             ("upsample_nearest", StructType([("x", _Name), ("scale", IntegerType)])),
+            ("upsample_linear", StructType([("x", _Name), ("scale", IntegerType)])),
             (
                 "layer_norm",
                 StructType([("x", _Name), ("weight", OptionType(_Name)), ("bias", OptionType(_Name)), ("eps", FloatType)]),
             ),
+            ("rms_norm", StructType([("x", _Name), ("weight", OptionType(_Name)), ("eps", FloatType)])),
             (
                 "group_norm",
                 StructType(
@@ -222,17 +262,23 @@ def nn_op_type(self: Any) -> Any:
             ("sub", binary),
             ("mul", binary),
             ("div", binary),
+            ("floor_div", binary),
             ("pow", binary),
             ("remainder", binary),
+            ("maximum", binary),
+            ("minimum", binary),
             ("neg", unary),
             ("abs", unary),
             ("floor", unary),
             ("ceil", unary),
             ("round", unary),
             ("exp", unary),
+            ("expm1", unary),
             ("log", unary),
             ("log1p", unary),
             ("sqrt", unary),
+            ("erf", unary),
+            ("lgamma", unary),
             ("softplus", unary),
             ("sigmoid", unary),
             ("tanh", unary),
@@ -247,6 +293,7 @@ def nn_op_type(self: Any) -> Any:
                 StructType([("x", _Name), ("nan", FloatType), ("posinf", FloatType), ("neginf", FloatType)]),
             ),
             ("is_nan", unary),
+            ("is_finite", unary),
             ("normal_cdf", unary),
             ("log_normal_cdf", unary),
             ("normal_quantile", unary),
@@ -272,6 +319,8 @@ def nn_op_type(self: Any) -> Any:
             ("cummax", axis),
             ("cummin", axis),
             ("argmax", axis),
+            ("argmin", axis),
+            ("argsort", StructType([("x", _Name), ("axis", IntegerType), ("descending", BooleanType)])),
             # attention
             (
                 "attention",
@@ -284,6 +333,7 @@ def nn_op_type(self: Any) -> Any:
                         ("mask", NnMaskType),
                         ("bias", OptionType(_Name)),
                         ("scale", OptionType(FloatType)),
+                        ("dropout", NnAttentionDropoutType),
                     ]
                 ),
             ),
@@ -302,12 +352,20 @@ def nn_op_type(self: Any) -> Any:
             # training and noise
             ("dropout", StructType([("x", _Name), ("p", FloatType)])),
             ("stop_gradient", unary),
-            ("random_normal", StructType([("like", _Name), ("keys", OptionType(_Name))])),
-            ("random_uniform", StructType([("like", _Name), ("keys", OptionType(_Name))])),
+            ("random_normal", StructType([("like", _Name), ("keys", OptionType(_Name)), ("dtype", OptionType(NnDTypeType))])),
+            ("random_uniform", StructType([("like", _Name), ("keys", OptionType(_Name)), ("dtype", OptionType(NnDTypeType))])),
             # structure
             (
                 "call",
-                StructType([("module", StringType), ("prefix", StringType), ("inputs", DictType(StringType, _Name))]),
+                StructType(
+                    [
+                        ("module", StringType),
+                        ("prefix", StringType),
+                        ("inputs", DictType(StringType, _Name)),
+                        ("training", OptionType(BooleanType)),
+                        ("precision", OptionType(NnPrecisionType)),
+                    ]
+                ),
             ),
             (
                 "loop",
@@ -345,8 +403,15 @@ NetType = RecursiveType(
 NnDeviceType = VariantType([("cpu", NullType), ("cuda", NullType), ("auto", NullType)])
 """Where to run: ``auto`` is CUDA when the runtime's torch build finds a GPU, else the CPU; ``cuda`` is an error without one."""
 
-NnRunConfigType = StructType([("device", NnDeviceType), ("seed", IntegerType), ("training", BooleanType)])
-"""``nn_run``'s configuration: the device, the seed of the random operations, whether dropout is on."""
+NnRunConfigType = StructType(
+    [
+        ("device", NnDeviceType),
+        ("seed", IntegerType),
+        ("training", BooleanType),
+        ("precision", NnPrecisionType),
+    ]
+)
+"""``nn_run``'s configuration: the device, the seed of the random operations, whether dropout is on, and the forward precision."""
 
 NnOptimizerType = VariantType(
     [
@@ -375,20 +440,34 @@ NnScheduleType = VariantType(
             StructType([("warmup_steps", IntegerType), ("min_lr", FloatType), ("unit", NnScheduleUnitType)]),
         ),
         ("warmup_linear", StructType([("warmup_steps", IntegerType), ("unit", NnScheduleUnitType)])),
+        (
+            "reduce_on_plateau",
+            StructType(
+                [
+                    ("factor", FloatType),
+                    ("patience", IntegerType),
+                    ("min_lr", FloatType),
+                    ("threshold", FloatType),
+                ]
+            ),
+        ),
     ]
 )
 NnValidationType = StructType([("value", StringType), ("weight", OptionType(StringType))])
-"""What early stopping reads: Σ value / Σ weight over the validation batches (weight 1 per batch when ``none``)."""
+"""What early stopping and validation metrics read: Σ value / Σ weight over the validation batches (weight 1 per batch when ``none``)."""
 
 NnEmaType = StructType([("decay", FloatType), ("warmup", BooleanType)])
 """An exponential moving average of the weights: its decay, warmed up as ``min(decay, (1 + s)/(10 + s))`` when asked."""
 
-NnPrecisionType = VariantType([("f32", NullType), ("bf16", NullType)])
+NnSelectType = VariantType([("best", NullType), ("last", NullType)])
+"""Which epoch's weights ``nn_train`` returns: ``best`` or ``last``."""
 
 NnTrainConfigType = StructType(
     [
         ("loss", StringType),
+        ("loss_weight", OptionType(StringType)),
         ("validation", OptionType(NnValidationType)),
+        ("metrics", DictType(StringType, NnValidationType)),
         ("optimizer", NnOptimizerType),
         ("schedule", NnScheduleType),
         ("clip_norm", OptionType(FloatType)),
@@ -396,6 +475,8 @@ NnTrainConfigType = StructType(
         ("shuffle", BooleanType),
         ("epochs", IntegerType),
         ("patience", OptionType(IntegerType)),
+        ("select", NnSelectType),
+        ("grad_accum_steps", IntegerType),
         ("precision", NnPrecisionType),
         ("seed", IntegerType),
         ("device", NnDeviceType),
@@ -410,18 +491,20 @@ NnTrainHistoryType = StructType(
         ("epoch", IntegerType),
         ("loss", FloatType),
         ("validation", OptionType(FloatType)),
+        ("metrics", DictType(StringType, OptionType(FloatType))),
         ("learning_rate", FloatType),
     ]
 )
 NnTrainResultType = StructType(
     [("weights", NnWeightsType), ("history", ArrayType(NnTrainHistoryType)), ("best_epoch", IntegerType)]
 )
-"""What ``nn_train`` answers: the best epoch's weights, one history entry per epoch run, the best epoch."""
+"""What ``nn_train`` answers: the selected epoch's weights, one history entry per epoch run, the best/selected epoch."""
 
 __all__ = [
     "BooleanTensorType",
     "IntegerTensorType",
     "NetType",
+    "NnAttentionDropoutType",
     "NnBatchType",
     "NnDTypeType",
     "NnDeviceType",
@@ -429,10 +512,14 @@ __all__ = [
     "NnInitType",
     "NnInputSpecType",
     "NnMaskType",
+    "NnOptimizerType",
     "NnParamSpecType",
+    "NnPrecisionType",
     "NnRotaryType",
     "NnRunConfigType",
+    "NnScheduleType",
     "NnScheduleUnitType",
+    "NnSelectType",
     "NnTrainConfigType",
     "NnTrainHistoryType",
     "NnTrainResultType",

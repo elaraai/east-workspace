@@ -55,12 +55,12 @@ message(STATUS "east-c-datascience: OR-Tools ${ORTOOLS_VERSION} (${ortools_DIR})
 # ── XGBoost ───────────────────────────────────────────────────────────
 # Static, and position independent: it goes into a shared library.
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
-set(EAST_XGBOOST_VERSION 3.2.0)
+set(EAST_XGBOOST_VERSION 3.4.1)
 include(FetchContent)
 FetchContent_Declare(
     xgboost
     URL "${CMAKE_CURRENT_SOURCE_DIR}/third_party/xgboost-src-${EAST_XGBOOST_VERSION}.tar.gz"
-    URL_HASH SHA256=16a31dfbc0c54544c9c36ab5f696fa7b646c125f161c52c814d757a58241a404
+    URL_HASH SHA256=34a5cb99a67bb98b44f204767eeeae642b65a86b2ecfca60082e4d74fd4d169a
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 set(BUILD_STATIC_LIB ON CACHE BOOL "" FORCE)

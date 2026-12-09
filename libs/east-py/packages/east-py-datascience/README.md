@@ -103,7 +103,6 @@ When using a git dependency in `pyproject.toml`:
 | **Optuna** | `optuna` | optuna |
 | **SimAnneal** | `simanneal` | simanneal |
 | **Scipy** | `scipy` | scipy, cloudpickle |
-| **Optimization** | *(none)* | *(core only — numpy)* |
 | **GoogleOr** | `google-or` | ortools, scipy (the columnar linear model fills OR-Tools from a sparse matrix) |
 | **Sklearn** | `sklearn` | scikit-learn, skl2onnx, onnxruntime, cloudpickle |
 | **XGBoost** | `xgboost` | xgboost (a model blob is XGBoost's own UBJSON model; cloudpickle reads blobs an earlier release wrote) |
@@ -115,7 +114,6 @@ When using a git dependency in `pyproject.toml`:
 | **MAPIE** | `mapie` | mapie, cloudpickle |
 | **ALNS** | `alns` | alns |
 | **PyMC** | `pymc` | pymc, cloudpickle |
-| **Simulation** | *(none)* | *(core only — numpy)* |
 | **Causal** | `causal` | dowhy, econml, PyALE, pandas, matplotlib, scikit-learn, cloudpickle |
 
 ## Quick Start
@@ -161,7 +159,6 @@ const optimize = East.function([], MADS.Types.ResultType, $ => {
 | **Optuna** | Bayesian optimization with TPE sampler | Hyperparameter tuning, mixed-type parameters, efficient search with few evaluations |
 | **SimAnneal** | Simulated annealing for discrete optimization | TSP, scheduling, subset selection, knapsack, assignment problems |
 | **Scipy** | Scientific optimization and curve fitting | Gradient-based minimization, curve fitting, interpolation, statistics |
-| **Optimization** | Iterative coordinate descent optimization | Parameter tuning, sequential optimization across parameter groups |
 | **GoogleOr** | Google OR-Tools constraint programming, routing, LP, and graph algorithms — on the python and the C runtimes (`east-c-datascience`) | CP-SAT and LP/MIP, named or in columns (the model as vectors, nothing crossing an element at a time), vehicle routing (TSP/VRP), min-cost flow, max flow, assignment, sparse min-cost assignment |
 
 ### Machine Learning
@@ -187,12 +184,6 @@ const optimize = East.function([], MADS.Types.ResultType, $ => {
 | Module | Description | Use Cases |
 |--------|-------------|-----------|
 | **Causal** | One declarative causal experiment (`Causal.experiment`) over DoWhy / EconML / PyALE internals, plus `Causal.designValidation` (statsmodels power) | Naive vs adjusted effect, confounder balance, propensity overlap, placebo/E-value robustness, and an honesty verdict (refuses when the data can't support an answer); and the real controlled-trial recipe that would confirm it — sample size, split, match-on categories, and a power curve |
-
-### Simulation
-
-| Module | Description | Use Cases |
-|--------|-------------|-----------|
-| **Simulation** | Economic ontology simulation via DES | Simulating economic resources, events, and processes; single deterministic runs, Monte Carlo trajectories |
 
 ### Explainability
 

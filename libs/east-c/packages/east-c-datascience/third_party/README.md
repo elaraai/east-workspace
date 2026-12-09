@@ -9,7 +9,7 @@ its SHA-256 in the `CMakeLists.txt` that builds it.
 
 | Archive | Upstream | SHA-256 | License | Built |
 |---|---|---|---|---|
-| `xgboost-src-3.2.0.tar.gz` | [dmlc/xgboost 3.2.0](https://github.com/dmlc/xgboost/releases/download/v3.2.0/xgboost-src-3.2.0.tar.gz) (the release's source archive, with its `dmlc-core` and `gputreeshap` submodules) | `16a31dfbc0c54544c9c36ab5f696fa7b646c125f161c52c814d757a58241a404` | Apache-2.0 (`LICENSE`) | As a static library, CPU only, with `-DEAST_C_DATASCIENCE=ON` |
+| `xgboost-src-3.4.1.tar.gz` | [dmlc/xgboost 3.4.1](https://github.com/dmlc/xgboost/releases/download/v3.4.1/xgboost-src-3.4.1.tar.gz) (the release's source archive, with its `dmlc-core` and `gputreeshap` submodules) | `34a5cb99a67bb98b44f204767eeeae642b65a86b2ecfca60082e4d74fd4d169a` | Apache-2.0 (`LICENSE`) | As a static library, CPU only, with `-DEAST_C_DATASCIENCE=ON` |
 
 The version is the one `libs/east-py/uv.lock` pins for east-py-datascience,
 so a model blob written by either runner is read by the other at the same

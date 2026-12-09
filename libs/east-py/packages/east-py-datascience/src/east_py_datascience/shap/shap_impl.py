@@ -323,11 +323,11 @@ def _get_predict_fn(model, model_type: str, categorical_features=None, categoric
     # clears the feature names of an estimator whose method it is handed, and
     # XGBoost's are read-only — a model trained with categorical features was
     # trained on a frame and has them, so the explainer could not be created.
-    def predict_point(X):
+    def predict_prepared(X):
         with quiet_warnings():
             return model.predict(prepared(X))
 
-    return predict_point
+    return predict_prepared
 
 
 def _extract_model_from_blob(model_blob: EastVariant, function_name: str):

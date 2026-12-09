@@ -1,12 +1,12 @@
 ---
 name: east-py-datascience
-description: "Data science and machine learning platform functions for the East language (TypeScript types plus directly callable Python implementations). Use when an East program needs (1) optimization: MADS (derivative-free), Optuna (Bayesian), SimAnneal / ALNS (combinatorial), Scipy, coordinate descent (Optimization), Google OR-Tools (constraint programming, vehicle routing, LP/MIP, graphs); (2) machine learning: XGBoost, LightGBM, NGBoost, Gaussian processes, and neural networks as data with NeuralNet (trained by torch, run by torch or east-c); (3) Bayesian and hierarchical models with PyMC; (4) causal inference with DoWhy, EconML DML and ALE, or one declarative experiment with Causal.experiment (naive vs adjusted effect, overlap, robustness, an honesty verdict); (5) discrete event simulation of an economic ontology (Simulation); (6) Sklearn preprocessing, metrics and splits, MAPIE conformal intervals, SHAP explanations; (7) calling the east_py_datascience functions from python or an East.function body."
+description: "Data science and machine learning platform functions for the East language (TypeScript types plus directly callable Python implementations). Use when an East program needs (1) optimization: MADS (derivative-free), Optuna (Bayesian), SimAnneal / ALNS (combinatorial), Scipy, Google OR-Tools (constraint programming, vehicle routing, LP/MIP, graphs); (2) machine learning: XGBoost, LightGBM, NGBoost, Gaussian processes, and neural networks as data with NeuralNet (trained by torch, run by torch or east-c); (3) Bayesian and hierarchical models with PyMC; (4) causal inference with DoWhy, EconML DML and ALE, or one declarative experiment with Causal.experiment (naive vs adjusted effect, overlap, robustness, an honesty verdict); (5) Sklearn preprocessing, metrics and splits, MAPIE conformal intervals, SHAP explanations; (6) calling the east_py_datascience functions from python or an East.function body."
 ---
 
 # East Data Science
 
 Data science and machine learning platform functions for East: optimisation,
-ML models, Bayesian and causal inference, simulation, preprocessing and
+ML models, Bayesian and causal inference, preprocessing and
 explainability. This is the platform's **Reason** layer — a model earns its
 place by improving a decision (a forecast or optimisation that feeds a
 `decision`), so wire its outputs toward one. The functions run on the python
@@ -67,18 +67,14 @@ Task → What do you need?
     ├─ SimAnneal (discrete / combinatorial) → .optimize(), .optimizePermutation(), .optimizeSubset()
     ├─ ALNS (adaptive large neighbourhood search) → .optimize([SolutionType], initial, objective, destroys, repairs, config)
     │   — generic over the solution type S: define your own struct
-    ├─ Optimization (iterative coordinate descent over integer vectors)
-    │   ├─ .iterative(objective, paramSpaces, config) — the whole objective per move
-    │   ├─ .iterativeIncremental(elementObjective, paramSpaces, config) — a per-element contribution, recomputed only
-    │   │   where a move changed it (coordinate or swap mode)
-    │   └─ .iterativeGrouped(groupObjective, paramSpaces, config) — contributions grouped by value (employees, bins,
-    │       vehicles): a move from A to B recomputes groups A and B
     ├─ GoogleOr (OR-Tools; on the python and the C runtimes)
     │   ├─ CP-SAT → .cpsatSolve(), .cpsatSolveAll() · in columns .cpsatSolveColumns() (domains and linear rows as
     │   │   vectors, the other constraint kinds over named variables; values by index)
     │   ├─ Routing → .routingSolve() (TSP, CVRP, VRPTW, VRPPD)
     │   ├─ Linear → .linearSolve() (LP, MIP) · in columns .linearSolveColumns() (bounds, rows by row_ptr/col_ix/coeff
-    │   │   and the objective as vectors — nothing crosses an element at a time; values by index)
+    │   │   and the objective as vectors — nothing crosses an element at a time; values by index) · with exact LP duals
+    │   │   (`row_duals` + `reduced_costs`), MIP warm-start hints, and MathOpt fallback .linearSolveWithDuals() /
+    │   │   .linearSolveColumnsWithDuals() (on both python and C runtimes)
     │   └─ Graph → .minCostFlow(), .maxFlow(), .assignment() (dense cost matrix),
     │              .minCostAssignment() (sparse arcs, task capacity, opt-out penalty)
     ├─ Scipy
@@ -93,17 +89,22 @@ Task → What do you need?
     │            own UBJSON model, so one trained on either runtime predicts on the other
     ├─ LightGBM → train .trainRegressor(), .trainClassifier() · predict .predict(), .predictClass(), .predictProba()
     ├─ NGBoost (probabilistic boosting) → .trainRegressor() · .predict(), .predictDist()
-    ├─ NeuralNet — a network as East data (NetType: inputs, params, modules, nodes in dependency order, outputs;
-    │   the operations of docs/neural-networks.md: gather/take_along/mask_select/mask_indices/repeat/range/searchsorted,
-    │   embedding_bag/segment ops, linear/einsum/conv1d/norms, element-wise (float, float64, integer, boolean element
-    │   types), axis reductions, attention with none/causal/segments/key_sets masks (segments and key_sets in memory
-    │   proportional to the allowed pairs), rotary (halves or interleaved), dropout, call, loop)
-    │   → .init(net, seed) weights · .train(net, weights, batches, validation, config) · .run(net, weights,
-    │     batch, outputs, config) · .importTorch(blob, names) / .exportTorch(weights, names) (a torch state dict
-    │     as weights and back), each on the python runtime or on east-c (libtorch), CPU or CUDA — for a
-    │     transformer over ragged grouped sequences, a conditioned U-Net, any architecture a fixed one cannot state;
-    │     a model's prepared form is kept between calls by the weights' identity, so a long-lived model pays
-    │     its preparation once; every random draw is a function of the seed, the node and the row's key
+    ├─ NeuralNet — a network as East data (NetType: inputs, params with decay + lr_scale, modules, nodes, outputs;
+    │   the operations of docs/neural-networks.md: gather/take_along/mask_select/mask_indices/repeat/range/searchsorted/
+    │   shape_of/scatter_add/scatter_update, embedding_bag/segment ops [float/float64], linear/einsum/conv1d/conv2d/
+    │   avg_pool1d/max_pool1d/max_pool2d/upsample_nearest/upsample_linear/layer_norm/rms_norm/group_norm, element-wise
+    │   [float, float64, integer, boolean; floor_div/maximum/minimum/lgamma/expm1/erf/is_finite], axis reductions +
+    │   argsort/argmin, attention with GQA/MQA, none/causal/segments/key_sets masks, sparse [pairs, heads]/[pairs, 1]
+    │   bias with -inf masking, and dropout none/fused/deterministic, rotary, dropout, random_* [float/float64], call
+    │   [per-call training & precision overrides], loop)
+    │   → .build(g => …) / .trainConfig(…) / .runConfig(…) / .paramSpec(…) host builders (and Python NetBuilder /
+    │     train_config / run_config with TensorRef operators — zero wire/runtime impact)
+    │   → .init(net, seed) weights (including trunc_normal / orthogonal) · .train(net, weights, batches, validation,
+    │     config) (per-param decay & lr_scale, loss_weight skip, select best/last, extra validation metrics dict,
+    │     grad_accum_steps, warmup_cosine/warmup_linear/reduce_on_plateau, EMA, bf16/f32, recompute) ·
+    │     .run(net, weights, batch, outputs, config) (f32/bf16) · .importTorch(blob, names) / .exportTorch(weights, names),
+    │     each on the python runtime or on east-c (libtorch), CPU or CUDA — prepared form cached by weights identity;
+    │     every random draw is a function of the seed, the node and the row's key
     ├─ GP (Gaussian process regression) → .train() · .predict(), .predictStd()
     ├─ MAPIE (conformal prediction)
     │   ├─ Regression → .trainConformalRegressor(), .trainCQR() · classification → .trainConformalClassifier()
@@ -122,7 +123,6 @@ Task → What do you need?
     ├─ PyMC (Bayesian inference)
     │   ├─ Train → .trainRegression(), .trainHierarchical(), .trainMultiLayer() · predict → .predict(), .predictDistribution()
     │   └─ Posterior → .posteriorSummary(), .posteriorSamples() · diagnostics → .diagnostics(), .posteriorPredictiveCheck()
-    ├─ Simulation (economic-ontology simulation by DES) → .run([R, E], initialState, initialEvents, process, config)
     ├─ Causal (one declarative experiment and an honesty verdict) — generic over the row struct: data is an
     │   Array<Struct> (fields = columns), the row type a type argument, config naming columns by field
     │   ├─ Did X change Y, and can I trust it? → .experiment([Row], data, config)
@@ -185,6 +185,52 @@ of the decision vector, `East.function([VectorType(FloatType)], FloatType, …)`
 bound with `$.const` and passed with the start point, the bounds and the
 config; the result carries `x_best` and `f_best` (see the Quick Start).
 
+## NeuralNet Builders (TypeScript & Python)
+
+Both TypeScript and Python ship zero-overhead host builders that emit plain
+`NetType`, `NnTrainConfigType`, and `NnRunConfigType` values (no wire or
+runtime impact; runs identically on `east-py` and `east-c`):
+
+```typescript
+// TypeScript: NeuralNet.build / trainConfig / runConfig
+import { NeuralNet } from "@elaraai/east-py-datascience";
+
+const net = $.let(NeuralNet.build(g => {
+    g.module("block", m => {
+        const x = m.input("x", 2);
+        const h = m.rmsNorm(x, 8, { name: "norm" });
+        return { y: m.add(x, m.linear(m.silu(m.linear(h, 8, 8, { name: "up" })), 8, 8, { name: "down" })) };
+    });
+    const x = g.input("x", 2), target = g.input("target", 2);
+    const h = g.call("block", "b0", { x }, { training: false, precision: "f32" }).name;
+    const pred = g.linear(h, 8, 1, { name: "head", lrScale: 2.0 });
+    const err = g.sub(pred, target);
+    return { loss: g.mean(g.reshape(g.mul(err, err), [-1]), 0), pred };
+}), NeuralNet.Types.NetType);
+
+const cfg = $.let(NeuralNet.trainConfig({
+    loss: "loss", validation: "loss", lr: 1e-3, epochs: 20, gradAccumSteps: 2,
+    schedule: { reduce_on_plateau: { factor: 0.5, patience: 3, minLr: 1e-5 } },
+}), NeuralNet.Types.NnTrainConfigType);
+const runCfg = $.let(NeuralNet.runConfig({ device: "auto", precision: "bf16" }), NeuralNet.Types.NnRunConfigType);
+```
+
+```python
+# Python: NetBuilder + TensorRef operators + train_config / run_config
+from east_py_datascience.nn import NetBuilder, nn_init, nn_run, nn_train, run_config, train_config
+
+g = NetBuilder()
+x, target = g.input("x", 2), g.input("target", 2)
+pred = x.rms_norm(8, name="norm").linear(8, 16, name="fc1").silu().linear(16, 1, name="fc2", lr_scale=2.0)
+loss = ((pred - target) ** 2).reshape(-1).mean(0)
+net = g.build({"loss": loss, "pred": pred})
+
+weights = nn_init(net, 7)
+cfg = train_config(loss="loss", validation="loss", metrics={"mae": "loss"}, lr=1e-3, epochs=20, grad_accum_steps=2)
+trained = nn_train(net, weights, train_batches, val_batches, cfg)
+out = nn_run(net, trained["weights"], batch, out_names, run_config(device="auto", precision="bf16"))
+```
+
 ## Calling from Python (the functions directly)
 
 The platform functions are exported from `east_py_datascience` as **plain
@@ -228,7 +274,8 @@ Rules:
 - **Names are the platform names** (`xgboost_train_regressor`,
   `mads_optimize`, …), except GoogleOr's, exported without the `google_or_`
   prefix: `cpsat_solve`, `cpsat_solve_all`, `cpsat_solve_columns`,
-  `routing_solve`, `linear_solve`, `linear_solve_columns`, `min_cost_flow`,
+  `routing_solve`, `linear_solve`, `linear_solve_columns`,
+  `linear_solve_with_duals`, `linear_solve_columns_with_duals`, `min_cost_flow`,
   `max_flow`, `assignment`, `min_cost_assignment`.
 - **Inside an East body**: `East.function([...], ..., lambda b, X, y, cfg:
   xgboost_predict(xgboost_train_regressor(X, y, cfg), X))` — the calls are
@@ -239,10 +286,6 @@ Rules:
   `alns_optimize(SolutionType, initial, objective, destroy, repair, config)`.
   From python they take the values alone (`causal_experiment(rows, config)`):
   they read the values, not the type.
-- **`simulation_run` and `optimization_iterative*` run in C**, so there is no
-  python to call: the name exports the declaration, and a body calls it the
-  same way — `simulation_run(Resources, Events, state, events, process,
-  config)`.
 - Optional dependencies gate at call time: a function raises
   `NotImplementedError` naming the missing extra (`east-py-datascience[causal]`).
 - **Ask for torch through the extras**

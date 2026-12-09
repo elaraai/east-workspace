@@ -48,7 +48,7 @@ mkdirSync(out, { recursive: true });
 // ── The network: embeddings, two stacks of blocks, heads ────────────────
 const F = (rank) => ({ dtype: variant('float', null), rank: BigInt(rank) });
 const I = (rank) => ({ dtype: variant('integer', null), rank: BigInt(rank) });
-const param = (shape, init = variant('xavier_uniform', null), decay = 1.0) => ({ shape: shape.map(BigInt), init, trainable: true, decay });
+const param = (shape, init = variant('xavier_uniform', null), decay = 1.0, lr_scale = 1.0) => ({ shape: shape.map(BigInt), init, trainable: true, decay, lr_scale });
 const node = (name, op) => ({ name, op });
 function block(causal) {
     const params = new Map([
@@ -68,7 +68,7 @@ function block(causal) {
             node('v', variant('linear', { x: 'h', weight: 'wv', bias: none })),
             node('qr', variant('rotary', { x: 'q', positions: 'pos', heads: BigInt(HEADS), base: 10000.0, convention: variant('halves', null) })),
             node('kr', variant('rotary', { x: 'k', positions: 'pos', heads: BigInt(HEADS), base: 10000.0, convention: variant('halves', null) })),
-            node('att', variant('attention', { q: 'qr', k: 'kr', v: 'v', heads: BigInt(HEADS), mask: variant('segments', { ids: 'ids', causal }), bias: none, scale: none })),
+            node('att', variant('attention', { q: 'qr', k: 'kr', v: 'v', heads: BigInt(HEADS), mask: variant('segments', { ids: 'ids', causal }), bias: none, scale: none, dropout: variant('none', null) })),
             node('o', variant('linear', { x: 'att', weight: 'wo', bias: none })),
             node('x1', variant('add', { a: 'x', b: 'o' })),
             node('h2', variant('layer_norm', { x: 'x1', weight: some('ln2_w'), bias: some('ln2_b'), eps: 1e-5 })),
@@ -83,11 +83,11 @@ function block(causal) {
 const nodes = [node('emb', variant('gather', { table: 'tok_table', index: 'tokens' }))];
 let last = 'emb';
 for (let l = 0; l < LAYERS; l++) {
-    nodes.push(node(`e${l}`, variant('call', { module: 'eblock', prefix: `events${l}`, inputs: new Map([['x', last], ['ids', 'segments'], ['pos', 'positions']]) })));
+    nodes.push(node(`e${l}`, variant('call', { module: 'eblock', prefix: `events${l}`, inputs: new Map([['x', last], ['ids', 'segments'], ['pos', 'positions']]), training: none, precision: none })));
     last = `e${l}.y`;
 }
 for (let l = 0; l < LAYERS; l++) {
-    nodes.push(node(`s${l}`, variant('call', { module: 'sblock', prefix: `segments${l}`, inputs: new Map([['x', last], ['ids', 'sequence'], ['pos', 'positions']]) })));
+    nodes.push(node(`s${l}`, variant('call', { module: 'sblock', prefix: `segments${l}`, inputs: new Map([['x', last], ['ids', 'sequence'], ['pos', 'positions']]), training: none, precision: none })));
     last = `s${l}.y`;
 }
 nodes.push(node('logits', variant('linear', { x: last, weight: 'cls_w', bias: some('cls_b') })));
@@ -117,7 +117,7 @@ const batch = new Map([
 function program(calls) {
     // `calls` nn_run calls spread over STEPS steps of a loop; the inputs: the net, the weights, the batch
     return East.function([NetType, NnWeightsType, NnBatchType], FloatType, ($, n, w, b) => {
-        const c = $.let({ device: variant('cpu', null), seed: 0n, training: false }, NnRunConfigType);
+        const c = $.let({ device: variant('cpu', null), seed: 0n, training: false, precision: variant('f32', null) }, NnRunConfigType);
         const total = $.let(0.0);
         const perStep = Math.floor(calls / STEPS), extra = calls - perStep * STEPS;
         $.for(East.Array.range(0n, BigInt(STEPS)), ($, step) => {

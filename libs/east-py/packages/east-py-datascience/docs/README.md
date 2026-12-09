@@ -133,7 +133,6 @@ packages/east-py-datascience/
     ├── xgboost/
     ├── lightgbm/
     ├── nn/                         # neural networks as data: types.py, _plan.py, _torch.py, nn_impl.py
-    ├── optimization/               # optimization.py + _optimization_eastc.pyx (Cython, C-level loop)
     └── ...                         # see CLAUDE.md for the full module list
 ```
 

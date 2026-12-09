@@ -497,8 +497,7 @@ jobs:
           uv venv
           uv pip install scikit-build-core cython numpy setuptools ninja
           uv sync --all-extras --all-packages --no-build-isolation \
-            --reinstall-package elaraai-east-py --refresh-package elaraai-east-py \
-            --reinstall-package elaraai-east-py-datascience --refresh-package elaraai-east-py-datascience
+            --reinstall-package elaraai-east-py --refresh-package elaraai-east-py
 
       - name: Run east-py-datascience compliance
         working-directory: libs/east-py

@@ -496,6 +496,57 @@ export const LinearColumnsResultType = StructType({
     wall_time: FloatType,
 });
 
+/**
+ * LP/MIP solution with exact constraint duals, returned by
+ * {@link google_or_linear_solve_with_duals}.
+ *
+ * Dual sign convention (OR-Tools MathOpt, `l_i <= a_i^T x <= u_i`):
+ * - `row_duals[i]` is the raw dual `y_i = ∂obj / ∂rhs_i` for constraint `i`
+ *   in model order.
+ * - On a minimization LP (`maximize: false`), a binding upper-bound capacity
+ *   constraint `a_i^T x <= C_i` has `y_i <= 0`; tightening `C_i` by `eps > 0`
+ *   increases the minimum objective by `+eps * max(0, -y_i)`.
+ * - On a maximization LP (`maximize: true`), a binding upper bound has
+ *   `y_i >= 0`.
+ * - For MIP models (any integer variable) or unsolved models, `row_duals` is
+ *   zero-filled to the constraint count.
+ */
+export const LinearDualResultType = StructType({
+    status: GoogleOrStatusType,
+    objective_value: OptionType(FloatType),
+    assignments: DictType(StringType, FloatType),
+    /** Constraint dual values in model constraint order (zero-filled for MIPs or unsolved models). */
+    row_duals: ArrayType(FloatType),
+    /** Variable reduced costs on continuous LPs (empty for MIPs or unsolved models). */
+    reduced_costs: DictType(StringType, FloatType),
+    /** True when the solver fell back from the primary backend to recover feasibility or duals. */
+    used_fallback: BooleanType,
+    build_time: FloatType,
+    solve_time: FloatType,
+    wall_time: FloatType,
+});
+
+/**
+ * Columnar LP/MIP solution with exact constraint duals, returned by
+ * {@link google_or_linear_solve_columns_with_duals}: variable values,
+ * per-row duals, and per-variable reduced costs as dense vectors, with the
+ * same dual sign convention as {@link LinearDualResultType}.
+ */
+export const LinearColumnsDualResultType = StructType({
+    status: GoogleOrStatusType,
+    objective_value: OptionType(FloatType),
+    values: VectorType(FloatType),
+    /** Constraint dual values by row index (zero-filled for MIPs or unsolved models). */
+    row_duals: VectorType(FloatType),
+    /** Variable reduced costs by variable index (zero-filled for MIPs or unsolved models). */
+    reduced_costs: VectorType(FloatType),
+    /** True when the solver fell back from the primary backend to recover feasibility or duals. */
+    used_fallback: BooleanType,
+    build_time: FloatType,
+    solve_time: FloatType,
+    wall_time: FloatType,
+});
+
 // ============================================================================
 // Graph Algorithm Types
 // ============================================================================
@@ -637,6 +688,27 @@ export const google_or_linear_solve_columns = East.platform(
     LinearColumnsResultType
 );
 
+/**
+ * Solve a linear programming / MIP problem via OR-Tools MathOpt, returning
+ * exact constraint duals on continuous LPs, warm-start hint support for MIPs,
+ * and automatic solver fallback on solver or dual-extraction failure.
+ */
+export const google_or_linear_solve_with_duals = East.platform(
+    "google_or_linear_solve_with_duals",
+    [LinearModelType, LinearConfigType],
+    LinearDualResultType
+);
+
+/**
+ * Solve a columnar linear programming / MIP problem via OR-Tools MathOpt,
+ * returning variable values and exact constraint duals as vectors.
+ */
+export const google_or_linear_solve_columns_with_duals = East.platform(
+    "google_or_linear_solve_columns_with_duals",
+    [LinearModelColumnsType, LinearColumnsConfigType],
+    LinearColumnsDualResultType
+);
+
 /** Solve a min-cost flow problem. */
 export const google_or_min_cost_flow = East.platform(
     "google_or_min_cost_flow",
@@ -714,6 +786,8 @@ export const GoogleOrTypes = {
     LinearColumnsHintType,
     LinearColumnsConfigType,
     LinearColumnsResultType,
+    LinearDualResultType,
+    LinearColumnsDualResultType,
     // Graph
     MinCostFlowInputType,
     MinCostFlowResultType,
@@ -905,6 +979,62 @@ export const GoogleOr = {
      * ```
      */
     linearSolveColumns: google_or_linear_solve_columns,
+    /**
+     * Solve a linear programming / MIP problem via OR-Tools MathOpt and return
+     * exact constraint duals (`row_duals`) on continuous LPs, warm-start hint
+     * support on MIPs, and automatic solver fallback.
+     *
+     * Duplicate variable terms within a constraint or objective are summed.
+     * On a minimization LP, a binding `<= C` constraint has `row_duals[i] <= 0`
+     * (shadow price `max(0, -row_duals[i])`).
+     *
+     * @example
+     * ```ts
+     * import { East, none } from "@elaraai/east";
+     * import { GoogleOr, LinearModelType, LinearConfigType } from "@elaraai/east-py-datascience";
+     *
+     * const solve = East.function(
+     *     [LinearModelType],
+     *     GoogleOr.Types.LinearDualResultType,
+     *     ($, model) => {
+     *         const config = $.let({
+     *             solver: none,
+     *             max_time_seconds: none,
+     *             relative_gap_limit: none,
+     *             hints: none,
+     *         }, LinearConfigType);
+     *         return $.return(GoogleOr.linearSolveWithDuals(model, config));
+     *     }
+     * );
+     * ```
+     */
+    linearSolveWithDuals: google_or_linear_solve_with_duals,
+    /**
+     * Solve a columnar linear programming / MIP problem via OR-Tools MathOpt
+     * and return variable values and constraint duals (`row_duals`) as dense
+     * vectors.
+     *
+     * @example
+     * ```ts
+     * import { East, none } from "@elaraai/east";
+     * import { GoogleOr, LinearModelColumnsType, LinearColumnsConfigType } from "@elaraai/east-py-datascience";
+     *
+     * const solve = East.function(
+     *     [LinearModelColumnsType],
+     *     GoogleOr.Types.LinearColumnsDualResultType,
+     *     ($, model) => {
+     *         const config = $.let({
+     *             solver: none,
+     *             max_time_seconds: none,
+     *             relative_gap_limit: none,
+     *             hints: none,
+     *         }, LinearColumnsConfigType);
+     *         return $.return(GoogleOr.linearSolveColumnsWithDuals(model, config));
+     *     }
+     * );
+     * ```
+     */
+    linearSolveColumnsWithDuals: google_or_linear_solve_columns_with_duals,
     /**
      * Solve a min-cost flow problem.
      *

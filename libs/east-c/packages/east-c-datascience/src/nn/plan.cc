@@ -37,9 +37,11 @@ enum Kind {
     K_INT,
     K_OPT_INT,
     K_INT_LIST,
+    K_NAMED_INT_LIST,
     K_FLOAT,
     K_OPT_FLOAT,
     K_BOOL,
+    K_OPT_BOOL,
     K_STR,
     K_OPT_STR,
 };
@@ -92,6 +94,9 @@ void read_fields(Node &node, EastValue *p, const std::vector<Field> &fields, con
         case K_INT_LIST:
             node.ints = integers(v, fn);
             break;
+        case K_NAMED_INT_LIST:
+            node.int_lists[f.name] = integers(v, fn);
+            break;
         case K_FLOAT:
             node.fval[f.name] = as_float(v, fn);
             break;
@@ -101,26 +106,35 @@ void read_fields(Node &node, EastValue *p, const std::vector<Field> &fields, con
         case K_BOOL:
             node.bval[f.name] = as_boolean(v, fn);
             break;
+        case K_OPT_BOOL:
+            if (EastValue *inner = some_value(v, fn)) node.bval[f.name] = as_boolean(inner, fn);
+            break;
         }
     }
 }
 
-const std::set<std::string> BINARY = {"add",       "sub", "mul",         "div",       "pow",
-                                      "remainder", "eq",  "ne",          "lt",        "le",
-                                      "gt",        "ge",  "logical_and", "logical_or"};
+const std::set<std::string> BINARY = {"add",       "sub",       "mul",         "div",
+                                      "floor_div", "pow",       "remainder",   "maximum",
+                                      "minimum",   "eq",        "ne",          "lt",
+                                      "le",        "gt",        "ge",          "logical_and",
+                                      "logical_or"};
 const std::set<std::string> UNARY = {
-    "neg",      "abs",         "floor",        "ceil",           "round",
-    "exp",      "log",         "log1p",        "sqrt",           "softplus",
-    "sigmoid",  "tanh",        "relu",         "silu",           "sin",
-    "cos",      "is_nan",      "normal_cdf",   "log_normal_cdf", "normal_quantile",
-    "log1mexp", "logical_not", "stop_gradient"};
+    "neg",      "abs",        "floor",          "ceil",           "round",
+    "exp",      "expm1",      "log",            "log1p",          "sqrt",
+    "erf",      "lgamma",     "softplus",       "sigmoid",        "tanh",
+    "relu",     "silu",       "sin",            "cos",            "is_nan",
+    "is_finite", "normal_cdf", "log_normal_cdf", "normal_quantile", "log1mexp",
+    "logical_not", "stop_gradient"};
 const std::set<std::string> FLOAT_UNARY = {"floor",
                                            "ceil",
                                            "round",
                                            "exp",
+                                           "expm1",
                                            "log",
                                            "log1p",
                                            "sqrt",
+                                           "erf",
+                                           "lgamma",
                                            "softplus",
                                            "sigmoid",
                                            "tanh",
@@ -137,7 +151,7 @@ const std::set<std::string> FLOAT_UNARY = {"floor",
                                            "log1mexp"};
 const std::set<std::string> AXIS_OPS = {"sum",       "mean",    "max",         "min",
                                         "logsumexp", "softmax", "log_softmax", "cumsum",
-                                        "cummax",    "cummin",  "argmax"};
+                                        "cummax",    "cummin",  "argmax",      "argmin"};
 
 std::shared_ptr<Plan> build(EastValue *data, const std::string &fn, const Plan *parent);
 
@@ -179,6 +193,8 @@ Node parse_node(EastValue *entry, const std::string &fn_s, const Plan *parent)
         read_fields(node, p, {{"x", K_NAME}, {"segments", K_NAME}}, fn);
     else if (o == "scatter_add")
         read_fields(node, p, {{"x", K_NAME}, {"index", K_NAME}, {"size", K_NAME}}, fn);
+    else if (o == "scatter_update")
+        read_fields(node, p, {{"target", K_NAME}, {"index", K_NAME}, {"values", K_NAME}}, fn);
     else if (o == "concat")
         read_fields(node, p, {{"inputs", K_NAME_LIST}, {"axis", K_INT}}, fn);
     else if (o == "split")
@@ -212,7 +228,9 @@ Node parse_node(EastValue *entry, const std::string &fn_s, const Plan *parent)
     } else if (o == "cast") {
         read_fields(node, p, {{"x", K_NAME}}, fn);
         node.str["dtype"] = case_of(field(p, "dtype", fn), fn);
-    } else if (o == "linear")
+    } else if (o == "shape_of")
+        read_fields(node, p, {{"x", K_NAME}, {"axis", K_INT}}, fn);
+    else if (o == "linear")
         read_fields(node, p, {{"x", K_NAME}, {"weight", K_NAME}, {"bias", K_OPT_NAME}}, fn);
     else if (o == "einsum")
         read_fields(node, p, {{"subscripts", K_STR}, {"inputs", K_NAME_LIST}}, fn);
@@ -225,14 +243,29 @@ Node parse_node(EastValue *entry, const std::string &fn_s, const Plan *parent)
                      {"dilation", K_INT},
                      {"groups", K_INT}},
                     fn);
-    else if (o == "avg_pool1d")
+    else if (o == "conv2d")
+        read_fields(node, p,
+                    {{"x", K_NAME},
+                     {"weight", K_NAME},
+                     {"bias", K_OPT_NAME},
+                     {"stride", K_NAMED_INT_LIST},
+                     {"dilation", K_NAMED_INT_LIST},
+                     {"groups", K_INT}},
+                    fn);
+    else if (o == "avg_pool1d" || o == "max_pool1d")
         read_fields(node, p, {{"x", K_NAME}, {"kernel", K_INT}, {"stride", K_INT}}, fn);
-    else if (o == "upsample_nearest")
+    else if (o == "max_pool2d")
+        read_fields(node, p,
+                    {{"x", K_NAME}, {"kernel", K_NAMED_INT_LIST}, {"stride", K_NAMED_INT_LIST}},
+                    fn);
+    else if (o == "upsample_nearest" || o == "upsample_linear")
         read_fields(node, p, {{"x", K_NAME}, {"scale", K_INT}}, fn);
     else if (o == "layer_norm")
         read_fields(node, p,
                     {{"x", K_NAME}, {"weight", K_OPT_NAME}, {"bias", K_OPT_NAME}, {"eps", K_FLOAT}},
                     fn);
+    else if (o == "rms_norm")
+        read_fields(node, p, {{"x", K_NAME}, {"weight", K_OPT_NAME}, {"eps", K_FLOAT}}, fn);
     else if (o == "group_norm")
         read_fields(node, p,
                     {{"x", K_NAME},
@@ -256,6 +289,8 @@ Node parse_node(EastValue *entry, const std::string &fn_s, const Plan *parent)
                     fn);
     else if (AXIS_OPS.count(o))
         read_fields(node, p, {{"x", K_NAME}, {"axis", K_INT}}, fn);
+    else if (o == "argsort")
+        read_fields(node, p, {{"x", K_NAME}, {"axis", K_INT}, {"descending", K_BOOL}}, fn);
     else if (o == "attention") {
         read_fields(node, p,
                     {{"q", K_NAME},
@@ -275,6 +310,11 @@ Node parse_node(EastValue *entry, const std::string &fn_s, const Plan *parent)
             node.str["ptr"] = str_of(field(payload(mask), "ptr", fn), fn);
             node.str["keys"] = str_of(field(payload(mask), "keys", fn), fn);
         }
+        EastValue *drop = field(p, "dropout", fn);
+        std::string dtag = case_of(drop, fn);
+        node.str["dropout"] = dtag;
+        if (dtag == "fused" || dtag == "deterministic")
+            node.fval["dropout_p"] = as_float(payload(drop), fn);
     } else if (o == "rotary") {
         read_fields(node, p,
                     {{"x", K_NAME}, {"positions", K_NAME}, {"heads", K_INT}, {"base", K_FLOAT}},
@@ -282,11 +322,20 @@ Node parse_node(EastValue *entry, const std::string &fn_s, const Plan *parent)
         node.str["convention"] = case_of(field(p, "convention", fn), fn);
     } else if (o == "dropout")
         read_fields(node, p, {{"x", K_NAME}, {"p", K_FLOAT}}, fn);
-    else if (o == "random_normal" || o == "random_uniform")
+    else if (o == "random_normal" || o == "random_uniform") {
         read_fields(node, p, {{"like", K_NAME}, {"keys", K_OPT_NAME}}, fn);
-    else if (o == "call")
-        read_fields(node, p, {{"module", K_STR}, {"prefix", K_STR}, {"inputs", K_NAME_DICT}}, fn);
-    else if (o == "loop") {
+        if (EastValue *dt = some_value(field(p, "dtype", fn), fn))
+            node.str["dtype"] = case_of(dt, fn);
+    } else if (o == "call") {
+        read_fields(node, p,
+                    {{"module", K_STR},
+                     {"prefix", K_STR},
+                     {"inputs", K_NAME_DICT},
+                     {"training", K_OPT_BOOL}},
+                    fn);
+        if (EastValue *pr = some_value(field(p, "precision", fn), fn))
+            node.str["precision"] = case_of(pr, fn);
+    } else if (o == "loop") {
         read_fields(node, p,
                     {{"carried", K_NAME_DICT}, {"inputs", K_NAME_DICT2}, {"step", K_OPT_STR}}, fn);
         node.body = build(field(p, "body", fn), fn_s, parent);
@@ -424,14 +473,39 @@ void check_static(const Plan &plan, const Node &node, const std::string &fn)
     if (op == "conv1d" &&
         (node.iv("stride") < 1 || node.iv("dilation") < 1 || node.iv("groups") < 1))
         throw node_err(fn, node, "stride, dilation and groups are at least 1");
-    if (op == "avg_pool1d" && (node.iv("kernel") < 1 || node.iv("stride") < 1))
+    if (op == "conv2d") {
+        const auto &st = node.int_lists.at("stride");
+        const auto &dl = node.int_lists.at("dilation");
+        if (st.size() != 2 || st[0] < 1 || st[1] < 1)
+            throw node_err(fn, node, "stride must be two integers of at least 1");
+        if (dl.size() != 2 || dl[0] < 1 || dl[1] < 1)
+            throw node_err(fn, node, "dilation must be two integers of at least 1");
+        if (node.iv("groups") < 1) throw node_err(fn, node, "groups is at least 1");
+    }
+    if ((op == "avg_pool1d" || op == "max_pool1d") &&
+        (node.iv("kernel") < 1 || node.iv("stride") < 1))
         throw node_err(fn, node, "kernel and stride are at least 1");
-    if (op == "upsample_nearest" && node.iv("scale") < 1)
+    if (op == "max_pool2d") {
+        const auto &kn = node.int_lists.at("kernel");
+        const auto &st = node.int_lists.at("stride");
+        if (kn.size() != 2 || kn[0] < 1 || kn[1] < 1)
+            throw node_err(fn, node, "kernel must be two integers of at least 1");
+        if (st.size() != 2 || st[0] < 1 || st[1] < 1)
+            throw node_err(fn, node, "stride must be two integers of at least 1");
+    }
+    if ((op == "upsample_nearest" || op == "upsample_linear") && node.iv("scale") < 1)
         throw node_err(fn, node, "scale is at least 1");
     if (op == "group_norm" && node.iv("groups") < 1)
         throw node_err(fn, node, "groups is at least 1");
     if ((op == "attention" || op == "rotary") && node.iv("heads") < 1)
         throw node_err(fn, node, "heads is at least 1");
+    if (op == "attention") {
+        const std::string &dtag = node.s("dropout");
+        if ((dtag == "fused" || dtag == "deterministic") &&
+            !(node.fv("dropout_p") >= 0.0 && node.fv("dropout_p") < 1.0))
+            throw node_err(fn, node,
+                           "dropout p must be in [0, 1), got " + python_float(node.fv("dropout_p")));
+    }
     if (op == "dropout" && !(node.fv("p") >= 0.0 && node.fv("p") < 1.0))
         throw node_err(fn, node, "p must be in [0, 1), got " + python_float(node.fv("p")));
     if (op == "call") {
@@ -493,13 +567,20 @@ void node_dtype(Plan &plan, Node &node, const std::string &fn)
         node.many = false;
         node.dtype = t;
     };
-    if (op == "add" || op == "sub" || op == "mul" || op == "remainder") {
+    if (op == "add" || op == "sub" || op == "mul" || op == "remainder" || op == "maximum" ||
+        op == "minimum") {
         DType da = d(node.s("a")), db = d(node.s("b"));
         if (is_float_kind(da) && is_float_kind(db)) return set(wider(da, db));
         if (da != db || da == DType::Boolean)
             throw bad("takes float or integer operands of one type, got " + name(da) + " and " +
                       name(db));
         return set(da);
+    }
+    if (op == "floor_div") {
+        DType da = d(node.s("a")), db = d(node.s("b"));
+        if (da != DType::Integer || db != DType::Integer)
+            throw bad("takes integer operands, got " + name(da) + " and " + name(db));
+        return set(DType::Integer);
     }
     if (op == "div" || op == "pow") {
         DType da = d(node.s("a")), db = d(node.s("b"));
@@ -517,7 +598,7 @@ void node_dtype(Plan &plan, Node &node, const std::string &fn)
         if (!is_float_kind(dx)) throw bad("takes a float operand, got " + name(dx));
         return set(dx);
     }
-    if (op == "is_nan") {
+    if (op == "is_nan" || op == "is_finite") {
         if (!is_float_kind(d(node.s("x")))) throw bad("takes a float operand");
         return set(DType::Boolean);
     }
@@ -556,6 +637,10 @@ void node_dtype(Plan &plan, Node &node, const std::string &fn)
         return set(dtype_of_name(node.s("dtype")));
     }
     if (op == "constant") return set(dtype_of_name(node.s("value")));
+    if (op == "shape_of") {
+        d(node.s("x"));
+        return set(DType::Integer);
+    }
     if (op == "gather") {
         if (d(node.s("index")) != DType::Integer) throw bad("index must be integer");
         return set(d(node.s("table")));
@@ -611,9 +696,10 @@ void node_dtype(Plan &plan, Node &node, const std::string &fn)
         return set(DType::Float);
     }
     if (op == "segment_softmax" || op == "segment_log_softmax") {
-        if (d(node.s("x")) != DType::Float) throw bad("x must be float");
+        DType dx = d(node.s("x"));
+        if (!is_float_kind(dx)) throw bad("x must be float, got " + name(dx));
         if (d(node.s("segments")) != DType::Integer) throw bad("segments must be integer");
-        return set(DType::Float);
+        return set(dx);
     }
     if (op == "segment_reduce") {
         DType dx = d(node.s("x"));
@@ -630,13 +716,22 @@ void node_dtype(Plan &plan, Node &node, const std::string &fn)
         d(node.s("size"));
         return set(dx);
     }
-    if (op == "linear" || op == "conv1d" || op == "layer_norm" || op == "group_norm") {
+    if (op == "scatter_update") {
+        DType dt = d(node.s("target"));
+        if (d(node.s("index")) != DType::Integer) throw bad("index must be integer");
+        DType dv = d(node.s("values"));
+        if (dv != dt) throw bad("values must be " + name(dt) + ", got " + name(dv));
+        return set(dt);
+    }
+    if (op == "linear" || op == "conv1d" || op == "conv2d" || op == "layer_norm" ||
+        op == "rms_norm" || op == "group_norm") {
         for (const char *f : {"x", "weight", "bias"})
             if (node.has(f) && d(node.s(f)) != DType::Float)
                 throw bad(std::string(f) + " must be float");
         return set(DType::Float);
     }
-    if (op == "avg_pool1d" || op == "upsample_nearest" || op == "dropout") {
+    if (op == "avg_pool1d" || op == "max_pool1d" || op == "max_pool2d" ||
+        op == "upsample_nearest" || op == "upsample_linear" || op == "dropout") {
         if (d(node.s("x")) != DType::Float) throw bad("x must be float");
         return set(DType::Float);
     }
@@ -665,7 +760,10 @@ void node_dtype(Plan &plan, Node &node, const std::string &fn)
         d(node.s("like"));
         if (node.has("keys") && d(node.s("keys")) != DType::Integer)
             throw bad("keys must be integer");
-        return set(DType::Float);
+        if (!node.has("dtype")) return set(DType::Float);
+        DType dt = dtype_of_name(node.s("dtype"));
+        if (!is_float_kind(dt)) throw bad("dtype must be float or float64, got " + name(dt));
+        return set(dt);
     }
     if (AXIS_OPS.count(op)) {
         DType dx = d(node.s("x"));
@@ -673,7 +771,12 @@ void node_dtype(Plan &plan, Node &node, const std::string &fn)
         if ((op == "mean" || op == "logsumexp" || op == "softmax" || op == "log_softmax") &&
             !is_float_kind(dx))
             throw bad("takes a float operand, got " + name(dx));
-        return set(op == "argmax" ? DType::Integer : dx);
+        return set((op == "argmax" || op == "argmin") ? DType::Integer : dx);
+    }
+    if (op == "argsort") {
+        DType dx = d(node.s("x"));
+        if (dx == DType::Boolean) throw bad("takes a float or integer operand, got boolean");
+        return set(DType::Integer);
     }
     if (op == "call") {
         Plan *module = const_cast<Plan *>(plan.find_module(node.s("module")));
@@ -744,11 +847,16 @@ std::shared_ptr<Plan> build(EastValue *data, const std::string &fn_s, const Plan
         ps.shape = integers(field(spec, "shape", fn), fn);
         EastValue *init = field(spec, "init", fn);
         ps.init = case_of(init, fn);
-        if (ps.init == "constant" || ps.init == "normal" || ps.init == "uniform")
+        if (ps.init == "constant" || ps.init == "normal" || ps.init == "uniform" ||
+            ps.init == "trunc_normal" || ps.init == "orthogonal")
             ps.init_arg = as_float(payload(init), fn);
         ps.trainable = as_boolean(field(spec, "trainable", fn), fn);
         ps.decay = as_float(field(spec, "decay", fn), fn);
-        plan->params[str_of(east_dict_key_at(params, i), fn)] = ps;
+        ps.lr_scale = as_float(field(spec, "lr_scale", fn), fn);
+        std::string pname = str_of(east_dict_key_at(params, i), fn);
+        if (ps.lr_scale < 0.0)
+            throw err(fn_s, "parameter '" + pname + "': lr_scale must not be negative");
+        plan->params[pname] = ps;
     }
     EastValue *outputs = field(data, "outputs", fn);
     for (size_t i = 0, n = east_dict_len(outputs); i < n; i++)
@@ -861,6 +969,10 @@ std::vector<std::string> operands_of(const Node &node)
         add("x");
         add(op == "scatter_add" ? "index" : "segments");
         add("size");
+    } else if (op == "scatter_update") {
+        add("target");
+        add("index");
+        add("values");
     } else if (op == "segment_softmax" || op == "segment_log_softmax") {
         add("x");
         add("segments");
@@ -874,7 +986,8 @@ std::vector<std::string> operands_of(const Node &node)
         add("a");
         add("b");
     } else if (op == "constant") {
-    } else if (op == "linear" || op == "conv1d" || op == "layer_norm" || op == "group_norm") {
+    } else if (op == "linear" || op == "conv1d" || op == "conv2d" || op == "layer_norm" ||
+               op == "rms_norm" || op == "group_norm") {
         add("x");
         add("weight");
         add("bias");

@@ -30,7 +30,27 @@ requests; this file is the record of behaviour. Changes land under
   order, loading a large dict's tree in a pass — what a platform function
   answering thousands of keyed results calls.
 
+- `east-c-datascience`'s native dependency pins (`libtorch` in
+  `libs/east-c/scripts/libtorch-pins.json`, `xgboost` in `CMakeLists.txt` and
+  `third_party/`, and `ortools` in `libs/east-c/scripts/fetch-ortools.sh`) are
+  kept in lockstep with `libs/east-py/uv.lock` via
+  `make -C libs/east-c sync-datascience-deps` (`scripts/sync-c-datascience-deps.mjs`)
+  and verified by `scripts/check-version-drift.mjs`.
+
 ### east-py-datascience and east-c-datascience (the solver family)
+
+- **Dual-capable OR-Tools MathOpt LP/MIP solvers on both `east-py-datascience`
+  and `east-c-datascience`**: `google_or_linear_solve_with_duals`
+  (`GoogleOr.linearSolveWithDuals`) and its columnar twin
+  `google_or_linear_solve_columns_with_duals`
+  (`GoogleOr.linearSolveColumnsWithDuals`) solve `LinearModelType` /
+  `LinearColumnsModelType` via OR-Tools MathOpt on both Python and C++
+  runners, returning exact constraint duals (`row_duals`, `∂obj / ∂rhs_i` in
+  constraint order) and variable reduced costs (`reduced_costs`) on continuous
+  LPs, applying `config.hints` as MathOpt `SolutionHint` warm starts on MIPs,
+  combining duplicate variable terms within an expression, and falling back
+  across solvers (and presolve-off dual recovery) when a primary solve fails
+  or omits duals.
 
 - **Every solver result carries `build_time` and `solve_time` beside
   `wall_time`**, in seconds, defined the same way for every solver on both
@@ -85,6 +105,16 @@ requests; this file is the record of behaviour. Changes land under
 - A seeded, single-threaded fit (`random_state`, `n_jobs: 1`) writes the same
   UBJSON blob on both runners, byte for byte; the XGBoost suite holds both to
   the blob the python runner wrote.
+
+### east-py-datascience (breaking: Optimization and Simulation removed; pure-Python package)
+
+- **The `Optimization` and `Simulation` namespaces and platform functions are
+  removed.** Gone: the TypeScript `Optimization` and `Simulation` namespaces
+  and types, and the python `east_py_datascience.optimization`
+  (`optimization_iterative*`) and `east_py_datascience.simulation`
+  (`simulation_run`) Cython modules. Because those were the only two `.pyx`
+  sources in the package, `elaraai-east-py-datascience` is now a pure-Python
+  `setuptools` package (`py3-none-any` wheel) with no CMake or Cython build.
 
 ### east-py-datascience (breaking: the Torch MLP and Lightning modules are gone)
 
@@ -162,6 +192,34 @@ requests; this file is the record of behaviour. Changes land under
   batches stay on the host and move to the device one at a time; and the C
   runtime now honours `recompute` (a module's call recomputed in the backward
   pass, its draws replayed) as the python runtime does.
+- **NeuralNet R31–R44, backward fixes, and ergonomic TS/Python builders**
+  (both `east-py-datascience` and `east-c-datascience`):
+  - *Per-parameter learning-rate scale (R31)*: `NnParamSpecType.lr_scale`
+    scales each AdamW group's effective learning rate (grouped by `(decay, lr_scale)`).
+  - *Attention upgrades (R32)*: `attention.dropout` (`NnAttentionDropoutType`:
+    `none | fused | deterministic`), sparse `[pairs, heads]` / `[pairs, 1]`
+    additive bias on `key_sets` with `-inf` per-head masking (zero weight &
+    zero gradient, all-`-inf` rows → 0), and GQA/MQA (`kv_heads | heads`).
+  - *Operations & initialisers (R33, R40, R41, R42, R44)*: `rms_norm`,
+    `scatter_update` (out-of-place across all 4 dtypes + broadcastable values),
+    `shape_of`, `floor_div`, `argsort`, `argmin`, `lgamma`, `expm1`, `erf`,
+    `maximum`, `minimum`, `is_finite`, `conv2d`, `max_pool1d`, `max_pool2d`,
+    `upsample_linear`, `trunc_normal` & `orthogonal` initialisers, optional
+    `dtype` (`float` / `float64`) on `random_normal`/`random_uniform`,
+    `float64` support on `segment_softmax`/`segment_log_softmax`, and explicit
+    `constant(±inf, NaN)` support.
+  - *Training & precision controls (R34–R39, R43)*: per-call `call.training`
+    and `call.precision` overrides (replayed by `recompute`), `loss_weight`
+    zero-weight batch skipping, `select: best | last`, `metrics` dict on
+    `NnTrainConfigType`/`NnTrainHistoryType`, `nn_run` `precision: f32 | bf16`,
+    `grad_accum_steps`, and `reduce_on_plateau` LR schedule.
+  - *Backward fix*: `log1mexp` now uses double-`where` masking in both
+    runtimes so backward gradients remain finite across `(-∞, 0)` without
+    `0 * inf = NaN` poisoning.
+  - *Host-side builders*: `NeuralNet.build`, `NeuralNet.trainConfig`,
+    `NeuralNet.runConfig`, `NeuralNet.paramSpec` in TypeScript and
+    `NetBuilder` (with `TensorRef` arithmetic operators), `train_config`,
+    `run_config`, `param_spec` in Python (zero wire/runtime overhead).
 
 ### east-py-datascience and east-c-datascience (the neural networks: long-lived models, draws, weights)
 
@@ -187,8 +245,8 @@ requests; this file is the record of behaviour. Changes land under
   back, on both runners — east-c reads python's archives (an `OrderedDict`
   state dict included) through libtorch, and python's `torch.load` reads
   east-c's.
-- The CUDA libtorch build (`cu128`) is pinned by SHA-256 beside the CPU one
-  in `scripts/libtorch-pins.json`, so `EAST_LIBTORCH_VARIANT=cu128` fetches it
+- The CUDA libtorch build (`cu132`) is pinned by SHA-256 beside the CPU one
+  in `scripts/libtorch-pins.json`, so `EAST_LIBTORCH_VARIANT=cu132` fetches it
   checked; the neural-network suites on a GPU runner in CI wait for one.
 
 ### east-c-datascience (the profiler)

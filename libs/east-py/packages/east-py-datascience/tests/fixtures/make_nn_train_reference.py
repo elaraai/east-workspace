@@ -74,11 +74,11 @@ def mlp_batch(seed: int) -> dict:
 
 def config(**over) -> dict:
     base = {
-        "loss": "loss", "validation": none,
+        "loss": "loss", "loss_weight": none, "validation": none, "metrics": {},
         "optimizer": variant("adamw", {"lr": LR, "beta1": BETAS[0], "beta2": BETAS[1], "eps": EPS, "weight_decay": WD}),
         "schedule": variant("constant", None),
         "clip_norm": none, "ema": none, "shuffle": False,
-        "epochs": 1, "patience": none,
+        "epochs": 1, "patience": none, "select": variant("best", None), "grad_accum_steps": 1,
         "precision": variant("f32", None), "seed": 0, "device": variant("cpu", None),
         "recompute": set(), "progress": none,
     }

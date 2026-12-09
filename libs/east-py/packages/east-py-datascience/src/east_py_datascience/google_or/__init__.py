@@ -52,10 +52,12 @@ from east_py_datascience.google_or.graph import (
 )
 from east_py_datascience.google_or.linear import (
     LinearColumnsConfigType,
+    LinearColumnsDualResultType,
     LinearColumnsHintType,
     LinearColumnsResultType,
     LinearConfigType,
     LinearConstraintDefType,
+    LinearDualResultType,
     LinearHintType,
     LinearModelColumnsType,
     LinearModelType,
@@ -67,6 +69,8 @@ from east_py_datascience.google_or.linear import (
     linear_impl,
     linear_solve,
     linear_solve_columns,
+    linear_solve_columns_with_duals,
+    linear_solve_with_duals,
 )
 from east_py_datascience.google_or.routing import (
     RoutingConfigType,
@@ -101,6 +105,8 @@ __all__ = [
     "routing_solve",
     "linear_solve",
     "linear_solve_columns",
+    "linear_solve_with_duals",
+    "linear_solve_columns_with_duals",
     "min_cost_flow",
     "max_flow",
     "assignment",
@@ -148,6 +154,8 @@ __all__ = [
     "LinearColumnsHintType",
     "LinearColumnsConfigType",
     "LinearColumnsResultType",
+    "LinearDualResultType",
+    "LinearColumnsDualResultType",
     # Graph types
     "MinCostFlowInputType",
     "MinCostFlowResultType",

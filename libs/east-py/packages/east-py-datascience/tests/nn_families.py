@@ -50,8 +50,10 @@ def spec(dtype: str, rank: int) -> dict[str, Any]:
     return {"dtype": variant(dtype, None), "rank": rank}
 
 
-def param(shape: list[int], init: str, arg: float | None = None, trainable: bool = True, decay: float = 1.0) -> dict[str, Any]:
-    return {"shape": shape, "init": variant(init, arg), "trainable": trainable, "decay": decay}
+def param(
+    shape: list[int], init: str, arg: float | None = None, trainable: bool = True, decay: float = 1.0, lr_scale: float = 1.0,
+) -> dict[str, Any]:
+    return {"shape": shape, "init": variant(init, arg), "trainable": trainable, "decay": decay, "lr_scale": lr_scale}
 
 
 def node(name: str, operation: Any) -> dict[str, Any]:
@@ -120,12 +122,14 @@ def transformer_block(d: int, heads: int, mask: str) -> dict[str, Any]:
             node("qr", op("rotary", x="q", positions="positions", heads=heads, base=10000.0, convention=variant("halves", None))),
             node("kr", op("rotary", x="k", positions="positions", heads=heads, base=10000.0, convention=variant("halves", None))),
             node("att", op("attention", q="qr", k="kr", v="v", heads=heads,
-                           mask=variant("segments", {"ids": "groups", "causal": True}), bias=none, scale=none)),
+                           mask=variant("segments", {"ids": "groups", "causal": True}), bias=none, scale=none,
+                           dropout=variant("none", None))),
         ]
     else:
         nodes += [
             node("att", op("attention", q="q", k="k", v="v", heads=heads,
-                           mask=variant("key_sets", {"ptr": "ptr", "keys": "keys"}), bias=none, scale=none)),
+                           mask=variant("key_sets", {"ptr": "ptr", "keys": "keys"}), bias=none, scale=none,
+                           dropout=variant("none", None))),
         ]
     nodes += [
         node("o", op("linear", x="att", weight="wo", bias=some("bo"))),
@@ -156,9 +160,9 @@ def transformer_trunk(c: dict[str, int]) -> dict[str, Any]:
         node("bag", op("embedding_bag", table="bag_table", index="bag_index", weights=some("bag_weights"),
                        segments="bag_segments", size="tokens")),
         node("x0", binary("add", "emb", "bag")),
-        node("b1", op("call", module="block", prefix="block1", inputs={"x": "x0", "groups": "groups", "positions": "positions"})),
-        node("b2", op("call", module="block", prefix="block2", inputs={"x": "b1", "groups": "groups", "positions": "positions"})),
-        node("s", op("call", module="set_block", prefix="setblock", inputs={"x": "b2.y", "ptr": "key_ptr", "keys": "keys"})),
+        node("b1", op("call", module="block", prefix="block1", inputs={"x": "x0", "groups": "groups", "positions": "positions"}, training=none, precision=none)),
+        node("b2", op("call", module="block", prefix="block2", inputs={"x": "b1", "groups": "groups", "positions": "positions"}, training=none, precision=none)),
+        node("s", op("call", module="set_block", prefix="setblock", inputs={"x": "b2.y", "ptr": "key_ptr", "keys": "keys"}, training=none, precision=none)),
         node("hn", op("layer_norm", x="s", weight=some("ln_w"), bias=some("ln_b"), eps=1e-5)),
     ]
     return net(inputs, params, {}, nodes, {"h": "hn"})
@@ -203,7 +207,7 @@ def transformer_net(c: dict[str, int] = A) -> dict[str, Any]:
         {},
         {},
         [
-            node("t", op("call", module="trunk", prefix="trunk", inputs={**trunk_inputs, "tokens": "canvas"})),
+            node("t", op("call", module="trunk", prefix="trunk", inputs={**trunk_inputs, "tokens": "canvas"}, training=none, precision=none)),
             node("logits", op("linear", x="t", weight="cat_w", bias=some("cat_b"))),
             node("pos", op("reshape", x="step", shape=[1])),
             node("row", op("gather", table="logits", index="pos")),
@@ -220,7 +224,7 @@ def transformer_net(c: dict[str, int] = A) -> dict[str, Any]:
         {"canvas": "canvas2", "done": "done"},
     )
     nodes = [
-        node("t", op("call", module="trunk", prefix="trunk", inputs=trunk_inputs)),
+        node("t", op("call", module="trunk", prefix="trunk", inputs=trunk_inputs, training=none, precision=none)),
         # categorical head
         node("logits", op("linear", x="t", weight="cat_w", bias=some("cat_b"))),
         node("logp", axis_op("log_softmax", "logits", -1)),
@@ -397,9 +401,9 @@ def unet_module(c: dict[str, int]) -> dict[str, Any]:
         node("te", op("concat", inputs=["sin", "cos", "c"], axis=-1)),
         node("h0", op("linear", x="te", weight="wt", bias=some("bt"))),
         node("h", unary("silu", "h0")),
-        node("d1", op("call", module="film", prefix="down1", inputs={"x": "x", "c": "h"})),
+        node("d1", op("call", module="film", prefix="down1", inputs={"x": "x", "c": "h"}, training=none, precision=none)),
         node("p1", op("avg_pool1d", x="d1", kernel=2, stride=2)),
-        node("d2", op("call", module="film2", prefix="down2", inputs={"x": "p1", "c": "h"})),
+        node("d2", op("call", module="film2", prefix="down2", inputs={"x": "p1", "c": "h"}, training=none, precision=none)),
         node("u", op("upsample_nearest", x="d2", scale=2)),
         node("cat", op("concat", inputs=["u", "d1"], axis=1)),
         node("padded", op("pad", x="cat", axis=2, before=1, after=1, mode=variant("replicate", None))),
@@ -438,12 +442,12 @@ def unet_net(c: dict[str, int] = B_CFG) -> dict[str, Any]:
             node("t0", binary("div", "fs", "n")),
             node("dt", op("constant", value=variant("float", 1.0 / n_steps))),
             node("t0v", binary("mul", "ones_n", "t0")),
-            node("v1", op("call", module="unet", prefix="unet", inputs={"x": "x", "t": "t0v", "c": "c"})),
+            node("v1", op("call", module="unet", prefix="unet", inputs={"x": "x", "t": "t0v", "c": "c"}, training=none, precision=none)),
             node("v1dt", binary("mul", "v1.v", "dt")),
             node("xe", binary("add", "x", "v1dt")),
             node("t1", binary("add", "t0", "dt")),
             node("t1v", binary("mul", "ones_n", "t1")),
-            node("v2", op("call", module="unet", prefix="unet", inputs={"x": "xe", "t": "t1v", "c": "c"})),
+            node("v2", op("call", module="unet", prefix="unet", inputs={"x": "xe", "t": "t1v", "c": "c"}, training=none, precision=none)),
             node("vsum", binary("add", "v1.v", "v2.v")),
             node("half_dt", op("constant", value=variant("float", 0.5 / n_steps))),
             node("dx", binary("mul", "vsum", "half_dt")),
@@ -462,10 +466,10 @@ def unet_net(c: dict[str, int] = B_CFG) -> dict[str, Any]:
             node("t0", binary("div", "fs", "n")),
             node("dt", op("constant", value=variant("float", 1.0 / n_steps))),
             node("t0v", binary("mul", "ones_n", "t0")),
-            node("v", op("call", module="unet", prefix="unet", inputs={"x": "x", "t": "t0v", "c": "c"})),
+            node("v", op("call", module="unet", prefix="unet", inputs={"x": "x", "t": "t0v", "c": "c"}, training=none, precision=none)),
             node("vdt", binary("mul", "v.v", "dt")),
             node("drift", binary("add", "x", "vdt")),
-            node("eps", op("random_normal", like="x", keys=none)),
+            node("eps", op("random_normal", like="x", keys=none, dtype=none)),
             node("sigma", op("constant", value=variant("float", 0.1 * math.sqrt(1.0 / n_steps)))),
             node("noise", binary("mul", "eps", "sigma")),
             node("xn", binary("add", "drift", "noise")),
@@ -473,7 +477,7 @@ def unet_net(c: dict[str, int] = B_CFG) -> dict[str, Any]:
         {"x": "xn"},
     )
     nodes = [
-        node("c", op("call", module="cond", prefix="cond", inputs=cond_inputs)),
+        node("c", op("call", module="cond", prefix="cond", inputs=cond_inputs, training=none, precision=none)),
         # flow matching: x_t = (1 - t) noise + t x1, target velocity x1 - noise
         node("t3", op("reshape", x="t", shape=[-1, 1, 1])),
         node("one", op("constant", value=variant("float", 1.0))),
@@ -482,7 +486,7 @@ def unet_net(c: dict[str, int] = B_CFG) -> dict[str, Any]:
         node("b", binary("mul", "t3", "x1")),
         node("xt", binary("add", "a", "b")),
         node("target", binary("sub", "x1", "noise")),
-        node("out", op("call", module="unet", prefix="unet", inputs={"x": "xt", "t": "t", "c": "c"})),
+        node("out", op("call", module="unet", prefix="unet", inputs={"x": "xt", "t": "t", "c": "c"}, training=none, precision=none)),
         node("err", binary("sub", "out.v", "target")),
         node("sq", binary("mul", "err", "err")),
         node("prec", unary("exp", "neg_logvar")) if False else node("neg_logvar", unary("neg", "out.logvar")),
@@ -934,7 +938,7 @@ def draws_net(c: dict[str, int] = F_CFG) -> dict[str, Any]:
         {"z": spec("float", 2), "keys": spec("integer", 1)},
         {},
         {},
-        [node("u", op("random_uniform", like="z", keys=some("keys")))],
+        [node("u", op("random_uniform", like="z", keys=some("keys"), dtype=none))],
         {"u": "u"},
     )
     body = net(
@@ -942,19 +946,19 @@ def draws_net(c: dict[str, int] = F_CFG) -> dict[str, Any]:
         {},
         {},
         [
-            node("n", op("random_normal", like="z", keys=none)),
+            node("n", op("random_normal", like="z", keys=none, dtype=none)),
             node("acc2", binary("add", "acc", "n")),
         ],
         {"acc": "acc2"},
     )
     nodes = [
-        node("u_keyed", op("random_uniform", like="z", keys=some("keys"))),
-        node("u_pos", op("random_uniform", like="z", keys=none)),
-        node("n_keyed", op("random_normal", like="z", keys=some("keys"))),
+        node("u_keyed", op("random_uniform", like="z", keys=some("keys"), dtype=none)),
+        node("u_pos", op("random_uniform", like="z", keys=none, dtype=none)),
+        node("n_keyed", op("random_normal", like="z", keys=some("keys"), dtype=none)),
         node("dropped", op("dropout", x="z", p=0.5)),
-        node("called", op("call", module="inner", prefix="inner", inputs={"z": "z", "keys": "keys"})),
+        node("called", op("call", module="inner", prefix="inner", inputs={"z": "z", "keys": "keys"}, training=none, precision=none)),
         node("looped", op("loop", body=body, carried={"acc": "z"}, inputs={"z": "z"}, step=some("step"), steps=variant("fixed", 3))),
-        node("scalar", op("random_uniform", like="one", keys=none)),
+        node("scalar", op("random_uniform", like="one", keys=none, dtype=none)),
     ]
     inputs = {"z": spec("float", 2), "keys": spec("integer", 1), "one": spec("float", 0)}
     return net(inputs, {}, {"inner": inner}, nodes, {
@@ -1002,8 +1006,11 @@ def east_batch(data: dict[str, Any]) -> Any:
     return coerce_to(data, NnBatchType)
 
 
-def run_config(training: bool = False, seed: int = 0) -> Any:
-    return coerce_to({"device": variant("cpu", None), "seed": seed, "training": training}, NnRunConfigType)
+def run_config(training: bool = False, seed: int = 0, precision: str = "f32") -> Any:
+    return coerce_to(
+        {"device": variant("cpu", None), "seed": seed, "training": training, "precision": variant(precision, None)},
+        NnRunConfigType,
+    )
 
 
 def output_names(names: list[str]) -> Any:

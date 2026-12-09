@@ -226,3 +226,105 @@ export const linearSolveColumns = example({
     inputs: [],
     returns: true,
 });
+
+export const linearSolveWithDuals = example({
+    keywords: ["google or", "linear", "linearSolveWithDuals", "duals", "shadow price", "reduced cost", "column generation", "MathOpt", "LP"],
+    description: "Solve a capacity-constrained minimization LP via MathOpt and read exact constraint duals (shadow prices) for column-generation pricing",
+    fn: East.function([], BooleanType, ($) => {
+        // Minimize -3x - 2y subject to:
+        //   row 0 (binding): x + y <= 4
+        //   row 1 (slack):   x + y <= 10
+        //   0 <= x <= 3, 0 <= y <= 3
+        // Optimum: x = 3, y = 1 (objective = -11).
+        // Raw MathOpt duals: row 0 = -2 (shadow price max(0, -y_0) = 2), row 1 = 0.
+        const model = $.let({
+            variables: [
+                { name: "x", lower_bound: 0.0, upper_bound: 3.0, is_integer: false },
+                { name: "y", lower_bound: 0.0, upper_bound: 3.0, is_integer: false },
+            ],
+            constraints: [
+                {
+                    terms: [{ var: "x", coeff: 1.0 }, { var: "y", coeff: 1.0 }],
+                    lower_bound: -1e20,
+                    upper_bound: 4.0,
+                },
+                {
+                    terms: [{ var: "x", coeff: 1.0 }, { var: "y", coeff: 1.0 }],
+                    lower_bound: -1e20,
+                    upper_bound: 10.0,
+                },
+            ],
+            objective: {
+                terms: [{ var: "x", coeff: -3.0 }, { var: "y", coeff: -2.0 }],
+                maximize: false,
+            },
+        }, GoogleOr.Types.LinearModelType);
+
+        const config = $.let({
+            solver: none,
+            max_time_seconds: none,
+            relative_gap_limit: none,
+            hints: none,
+        }, GoogleOr.Types.LinearConfigType);
+
+        const result = $.let(GoogleOr.linearSolveWithDuals(model, config));
+        const shadow0 = $.let(East.max(East.value(0.0), result.row_duals.get(0n).negate()));
+        const dual1 = $.let(result.row_duals.get(1n));
+        // x is binding at its upper bound 3 (reduced cost -1); y is interior (reduced cost 0)
+        const rcX = $.let(result.reduced_costs.get("x"));
+        const rcY = $.let(result.reduced_costs.get("y"));
+
+        return result.objective_value.match({
+            some: ($, obj) => obj.add(11.0).abs().less(1e-6)
+                .and(() => shadow0.subtract(2.0).abs().less(1e-6))
+                .and(() => dual1.abs().less(1e-6))
+                .and(() => rcX.add(1.0).abs().less(1e-6))
+                .and(() => rcY.abs().less(1e-6)),
+            none: ($) => false,
+        });
+    }),
+    inputs: [],
+    returns: true,
+});
+
+export const linearSolveColumnsWithDuals = example({
+    keywords: ["google or", "linear", "linearSolveColumnsWithDuals", "columns", "columnar", "duals", "shadow price", "MathOpt", "LP"],
+    description: "Solve a columnar LP via MathOpt and read primal values and constraint duals as dense vectors",
+    fn: East.function([], BooleanType, ($) => {
+        // Minimize -3x - 2y with x + y <= 4 (binding, dual = -2) and x + y <= 10 (slack, dual = 0),
+        // 0 <= x <= 3, 0 <= y <= 3.
+        const model = $.let({
+            var_lower: new Float64Array([0.0, 0.0]),
+            var_upper: new Float64Array([3.0, 3.0]),
+            var_integer: new Uint8ClampedArray([0, 0]),
+            row_lower: new Float64Array([-1e20, -1e20]),
+            row_upper: new Float64Array([4.0, 10.0]),
+            row_ptr: new BigInt64Array([0n, 2n, 4n]),
+            col_ix: new BigInt64Array([0n, 1n, 0n, 1n]),
+            coeff: new Float64Array([1.0, 1.0, 1.0, 1.0]),
+            objective: new Float64Array([-3.0, -2.0]),
+            maximize: false,
+        }, GoogleOr.Types.LinearModelColumnsType);
+
+        const config = $.let({
+            solver: none,
+            max_time_seconds: none,
+            relative_gap_limit: none,
+            hints: none,
+        }, GoogleOr.Types.LinearColumnsConfigType);
+
+        const result = $.let(GoogleOr.linearSolveColumnsWithDuals(model, config));
+        const shadow0 = $.let(East.max(East.value(0.0), result.row_duals.get(0n).negate()));
+
+        return result.objective_value.match({
+            some: ($, obj) => obj.add(11.0).abs().less(1e-6)
+                .and(() => result.values.length().equal(2n))
+                .and(() => result.row_duals.length().equal(2n))
+                .and(() => shadow0.subtract(2.0).abs().less(1e-6))
+                .and(() => result.row_duals.get(1n).abs().less(1e-6)),
+            none: ($) => false,
+        });
+    }),
+    inputs: [],
+    returns: true,
+});

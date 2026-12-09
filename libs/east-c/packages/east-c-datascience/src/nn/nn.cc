@@ -356,6 +356,7 @@ EvalResult nn_run(EastValue **args, size_t, EastType **, size_t, EastType *outpu
     torch::Device device = device_of(field(config, "device", fn), fn);
     int64_t seed = as_integer(field(config, "seed", fn), fn);
     bool training = as_boolean(field(config, "training", fn), fn);
+    bool bf16 = std::string(case_of(field(config, "precision", fn), fn)) == "bf16";
 
     std::string key;
     std::shared_ptr<const Plan> plan = plan_for(args[0], fn, key);
@@ -372,6 +373,7 @@ EvalResult nn_run(EastValue **args, size_t, EastType **, size_t, EastType *outpu
     Tensors values;
     {
         torch::NoGradGuard no_grad;
+        nn::AutocastGuard autocast(device, bf16);
         nn::Interpreter interpreter(fn, device, training, (uint64_t)seed);
         values = interpreter.run(*plan, *prepared, inputs, operands);
     }
@@ -388,10 +390,22 @@ nn::TrainConfig train_config(EastValue *config, const char *fn)
 {
     nn::TrainConfig c;
     c.loss = std::string(as_string(field(config, "loss", fn), fn));
+    if (EastValue *lw = some_value(field(config, "loss_weight", fn), fn))
+        c.loss_weight = std::string(as_string(lw, fn));
     if (EastValue *v = some_value(field(config, "validation", fn), fn)) {
         c.validation = std::string(as_string(field(v, "value", fn), fn));
         if (EastValue *w = some_value(field(v, "weight", fn), fn))
             c.validation_weight = std::string(as_string(w, fn));
+    }
+    EastValue *metrics = field(config, "metrics", fn);
+    for (size_t k = 0, n = east_dict_len(metrics); k < n; k++) {
+        std::string mname(as_string(east_dict_key_at(metrics, k), fn));
+        EastValue *mv = east_dict_val_at(metrics, k);
+        nn::MetricSpec ms;
+        ms.value = std::string(as_string(field(mv, "value", fn), fn));
+        if (EastValue *mw = some_value(field(mv, "weight", fn), fn))
+            ms.weight = std::string(as_string(mw, fn));
+        c.metrics[mname] = std::move(ms);
     }
     EastValue *optimizer = field(config, "optimizer", fn);
     EastValue *adamw = payload(optimizer);
@@ -402,11 +416,18 @@ nn::TrainConfig train_config(EastValue *config, const char *fn)
     c.weight_decay = as_float(field(adamw, "weight_decay", fn), fn);
     EastValue *schedule = field(config, "schedule", fn);
     c.schedule = case_of(schedule, fn);
-    if (c.schedule != "constant") {
+    if (c.schedule == "warmup_cosine" || c.schedule == "warmup_linear") {
         c.warmup_steps = as_integer(field(payload(schedule), "warmup_steps", fn), fn);
         if (c.schedule == "warmup_cosine")
             c.min_lr = as_float(field(payload(schedule), "min_lr", fn), fn);
         c.per_epoch = std::string(case_of(field(payload(schedule), "unit", fn), fn)) == "epoch";
+        c.per_step = !c.per_epoch;
+    } else if (c.schedule == "reduce_on_plateau") {
+        EastValue *p = payload(schedule);
+        c.plateau_factor = as_float(field(p, "factor", fn), fn);
+        c.plateau_patience = as_integer(field(p, "patience", fn), fn);
+        c.plateau_min_lr = as_float(field(p, "min_lr", fn), fn);
+        c.plateau_threshold = as_float(field(p, "threshold", fn), fn);
     }
     if (EastValue *v = some_value(field(config, "clip_norm", fn), fn))
         c.clip_norm = as_float(v, fn);
@@ -418,6 +439,8 @@ nn::TrainConfig train_config(EastValue *config, const char *fn)
     c.epochs = as_integer(field(config, "epochs", fn), fn);
     if (EastValue *v = some_value(field(config, "patience", fn), fn))
         c.patience = as_integer(v, fn);
+    c.select_last = std::string(case_of(field(config, "select", fn), fn)) == "last";
+    c.grad_accum_steps = as_integer(field(config, "grad_accum_steps", fn), fn);
     c.bf16 = std::string(case_of(field(config, "precision", fn), fn)) == "bf16";
     c.seed = as_integer(field(config, "seed", fn), fn);
     c.device = device_of(field(config, "device", fn), fn);
@@ -450,6 +473,8 @@ EvalResult nn_train(EastValue **args, size_t, EastType **, size_t, EastType *out
     EastType *history_type = field_type(output_type, "history", fn);
     EastType *entry_type = element_type(history_type, fn);
     EastType *validation_type = field_type(entry_type, "validation", fn);
+    EastType *metrics_type = field_type(entry_type, "metrics", fn);
+    EastType *metric_val_type = unwrap(metrics_type)->data.dict.value;
     StructBuilder r(output_type, fn);
     EastValue *w = dict(weights_type, fn);
     for (const auto &kv : result.weights)
@@ -463,6 +488,12 @@ EvalResult nn_train(EastValue **args, size_t, EastType **, size_t, EastType *out
         e.set("loss", east_float(h.loss));
         e.set("validation", h.validation ? some(validation_type, east_float(*h.validation))
                                          : none(validation_type));
+        EastValue *md = dict(metrics_type, fn);
+        for (const auto &mk : h.metrics)
+            dict_put(md, string(mk.first),
+                     mk.second ? some(metric_val_type, east_float(*mk.second))
+                               : none(metric_val_type));
+        e.set("metrics", md);
         e.set("learning_rate", east_float(h.learning_rate));
         push(history, e.build());
     }

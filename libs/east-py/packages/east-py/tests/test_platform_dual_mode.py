@@ -121,13 +121,14 @@ def test_a_type_erased_generic_is_the_implementation_and_the_body_call():
 
 
 def test_a_package_may_export_a_declaration_where_it_has_no_python_to_run():
-    """``simulation_run`` is the C event loop: the package exports the
-    declaration, which a body calls exactly as it calls an implementation."""
-    from east_py_datascience import simulation_run
+    """A declaration-only platform function (e.g. implemented in C) carries
+    itself as ``east_platform_declaration`` and refuses eager calls outside an
+    East body."""
+    declared = East.genericPlatform("test.c_only", ["R", "E"], ["R", "E"], "R")
 
-    assert simulation_run.east_platform_declaration is simulation_run
+    assert declared.east_platform_declaration is declared
     with pytest.raises(ExpressionError, match="expression-level"):
-        simulation_run(IntegerType, IntegerType, 1)
+        declared(IntegerType, IntegerType, 1)
 
 
 def test_a_generic_declaration_takes_its_type_arguments_spread_or_as_a_list():

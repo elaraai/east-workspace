@@ -12,6 +12,7 @@ here touches East values: ``nn_impl`` converts at the boundary.
 
 from __future__ import annotations
 
+import contextlib
 import math
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -144,7 +145,10 @@ class Interpreter:
         self._step = int(value)
         self.path = mix64(mix64((self.seed & _MASK64) ^ _SEED_SALT) + (self._step + 1) * _GAMMA)
 
-    def _draw(self, plan: Plan, node: Node, like: Any, keys: Any, normal: bool, bad: Callable[[str], NnError]) -> Any:
+    def _draw(
+        self, plan: Plan, node: Node, like: Any, keys: Any, normal: bool, bad: Callable[[str], NnError],
+        dtype: str = "float",
+    ) -> Any:
         """A tensor shaped like `like` of the node's draws (spec §4, Training and noise)."""
         import torch
 
@@ -156,7 +160,8 @@ class Interpreter:
             raise bad(f"keys must be an integer vector of {rows} entries, one per row of like")
         stream = mix64(self.path + (plan.index[node.name] + 1) * _GAMMA)
         values = draw(stream, keys, row_elements, normal)
-        return values.reshape(like.shape).to(dtype=torch.float32, device=like.device)
+        target_dtype = torch.float64 if dtype == "float64" else torch.float32
+        return values.reshape(like.shape).to(dtype=target_dtype, device=like.device)
 
     # ------------------------------------------------------------------ entry
 
@@ -350,6 +355,20 @@ class Interpreter:
             self._check_index(index, n_seg, bad, "index")
             out = torch.zeros((n_seg, *x.shape[1:]), dtype=x.dtype, device=x.device)
             return out.index_add(0, index, x)
+        if op == "scatter_update":
+            target, index, values = g("target"), g("index"), g("values")
+            if target.dim() < 1 or index.dim() != 1:
+                raise bad("target has a first dimension and index is a vector")
+            self._check_index(index, target.shape[0], bad, "index")
+            m = index.shape[0]
+            expected = (m, *target.shape[1:])
+            try:
+                vals = torch.broadcast_to(values, expected)
+            except RuntimeError as e:
+                raise bad(f"cannot broadcast values {list(values.shape)} to {list(expected)}") from e
+            if m == 0:
+                return target
+            return target.index_put((index,), vals.to(target.dtype), accumulate=False)
         if op == "concat":
             xs = [self._get(env, name) for name in a["inputs"]]
             ranks = {x.dim() for x in xs}
@@ -419,6 +438,12 @@ class Interpreter:
                     raise bad("cannot cast a non-finite float to integer")
                 return x.trunc().to(torch.int64)
             return x.to(torch_dtype(target))
+        if op == "shape_of":
+            x = g("x")
+            if x.dim() == 0:
+                raise bad("x must have an axis")
+            axis = axis_of(x, a["axis"])
+            return torch.tensor(x.shape[axis], dtype=torch.int64, device=self.device)
 
         # ---- dense
         if op == "linear":
@@ -447,6 +472,20 @@ class Interpreter:
             if length < 0:
                 raise bad(f"the kernel does not fit a length of {x.shape[2]}")
             return F.conv1d(x, w, b, stride=int(a["stride"]), dilation=int(a["dilation"]), groups=groups)
+        if op == "conv2d":
+            x, w, b = g("x"), g("weight"), opt("bias")
+            if x.dim() != 4 or w.dim() != 4:
+                raise bad("x is [N, C_in, H, W] and weight is [C_out, C_in/groups, KH, KW]")
+            groups = int(a["groups"])
+            if x.shape[1] != w.shape[1] * groups or w.shape[0] % groups:
+                raise bad(f"x has {x.shape[1]} channels but weight takes {w.shape[1]} × {groups} groups")
+            sh, sw = int(a["stride"][0]), int(a["stride"][1])
+            dh, dw = int(a["dilation"][0]), int(a["dilation"][1])
+            oh = (x.shape[2] - dh * (w.shape[2] - 1) - 1) // sh + 1
+            ow = (x.shape[3] - dw * (w.shape[3] - 1) - 1) // sw + 1
+            if oh < 0 or ow < 0:
+                raise bad(f"the kernel does not fit a spatial size of [{x.shape[2]}, {x.shape[3]}]")
+            return F.conv2d(x, w, b, stride=(sh, sw), dilation=(dh, dw), groups=groups)
         if op == "avg_pool1d":
             x = g("x")
             if x.dim() != 3:
@@ -454,11 +493,34 @@ class Interpreter:
             if x.shape[2] < int(a["kernel"]):
                 raise bad(f"the kernel does not fit a length of {x.shape[2]}")
             return F.avg_pool1d(x, int(a["kernel"]), int(a["stride"]))
+        if op == "max_pool1d":
+            x = g("x")
+            if x.dim() != 3:
+                raise bad("x is [N, C, L]")
+            if x.shape[2] < int(a["kernel"]):
+                raise bad(f"the kernel does not fit a length of {x.shape[2]}")
+            return F.max_pool1d(x, int(a["kernel"]), int(a["stride"]))
+        if op == "max_pool2d":
+            x = g("x")
+            if x.dim() != 4:
+                raise bad("x is [N, C, H, W]")
+            kh, kw = int(a["kernel"][0]), int(a["kernel"][1])
+            sh, sw = int(a["stride"][0]), int(a["stride"][1])
+            if x.shape[2] < kh or x.shape[3] < kw:
+                raise bad(f"the kernel does not fit a spatial size of [{x.shape[2]}, {x.shape[3]}]")
+            return F.max_pool2d(x, (kh, kw), (sh, sw))
         if op == "upsample_nearest":
             x = g("x")
             if x.dim() < 1:
                 raise bad("x has a last dimension")
             return x.repeat_interleave(int(a["scale"]), dim=-1)
+        if op == "upsample_linear":
+            x = g("x")
+            if x.dim() != 3:
+                raise bad("x is [N, C, L]")
+            if x.shape[2] < 1:
+                raise bad("the last axis must not be empty")
+            return F.interpolate(x, size=x.shape[2] * int(a["scale"]), mode="linear", align_corners=False)
         if op == "layer_norm":
             x, w, b = g("x"), opt("weight"), opt("bias")
             if x.dim() < 1:
@@ -468,6 +530,14 @@ class Interpreter:
                 if t is not None and tuple(t.shape) != (d,):
                     raise bad(f"{name} must have {d} entries")
             return F.layer_norm(x, (d,), w, b, float(a["eps"]))
+        if op == "rms_norm":
+            x, w = g("x"), opt("weight")
+            if x.dim() < 1:
+                raise bad("x has a last dimension")
+            d = x.shape[-1]
+            if w is not None and tuple(w.shape) != (d,):
+                raise bad(f"weight must have {d} entries")
+            return F.rms_norm(x, (d,), w, float(a["eps"]))
         if op == "group_norm":
             x, w, b = g("x"), opt("weight"), opt("bias")
             if x.dim() < 2:
@@ -481,13 +551,22 @@ class Interpreter:
             return F.group_norm(x, groups, w, b, float(a["eps"]))
 
         # ---- element-wise
-        if op in ("add", "sub", "mul", "div", "pow", "eq", "ne", "lt", "le", "gt", "ge", "logical_and", "logical_or"):
+        if op in (
+            "add", "sub", "mul", "div", "pow", "maximum", "minimum",
+            "eq", "ne", "lt", "le", "gt", "ge", "logical_and", "logical_or",
+        ):
             fns: dict[str, Callable[..., Any]] = {
                 "add": torch.add, "sub": torch.sub, "mul": torch.mul, "div": torch.div, "pow": torch.pow,
+                "maximum": torch.maximum, "minimum": torch.minimum,
                 "eq": torch.eq, "ne": torch.ne, "lt": torch.lt, "le": torch.le, "gt": torch.gt, "ge": torch.ge,
                 "logical_and": torch.logical_and, "logical_or": torch.logical_or,
             }
             return self._broadcast2(fns[op], g("a"), g("b"), bad)
+        if op == "floor_div":
+            x, y = g("a"), g("b")
+            if y.numel() > 0 and bool((y == 0).any()):
+                raise bad("integer division by zero")
+            return self._broadcast2(lambda u, v: torch.div(u, v, rounding_mode="floor"), x, y, bad)
         if op == "remainder":
             x, y = g("a"), g("b")
             if not x.dtype.is_floating_point and y.numel() > 0 and bool((y == 0).any()):
@@ -505,12 +584,18 @@ class Interpreter:
             return torch.round(g("x"))
         if op == "exp":
             return torch.exp(g("x"))
+        if op == "expm1":
+            return torch.expm1(g("x"))
         if op == "log":
             return torch.log(g("x"))
         if op == "log1p":
             return torch.log1p(g("x"))
         if op == "sqrt":
             return torch.sqrt(g("x"))
+        if op == "erf":
+            return torch.erf(g("x"))
+        if op == "lgamma":
+            return torch.lgamma(g("x"))
         if op == "softplus":
             return F.softplus(g("x"))
         if op == "sigmoid":
@@ -533,6 +618,8 @@ class Interpreter:
             return torch.nan_to_num(g("x"), nan=float(a["nan"]), posinf=float(a["posinf"]), neginf=float(a["neginf"]))
         if op == "is_nan":
             return torch.isnan(g("x"))
+        if op == "is_finite":
+            return torch.isfinite(g("x"))
         if op == "normal_cdf":
             return torch.special.ndtr(g("x"))
         if op == "log_normal_cdf":
@@ -541,7 +628,13 @@ class Interpreter:
             return torch.special.ndtri(g("x"))
         if op == "log1mexp":
             x = g("x")
-            return torch.where(x > -math.log(2.0), torch.log(-torch.expm1(x)), torch.log1p(-torch.exp(x)))
+            small = x > -math.log(2.0)
+            neg_one = torch.full_like(x, -1.0)
+            return torch.where(
+                small,
+                torch.log(-torch.expm1(torch.where(small, x, neg_one))),
+                torch.log1p(-torch.exp(torch.where(small, neg_one, x))),
+            )
         if op == "logical_not":
             return torch.logical_not(g("x"))
 
@@ -551,7 +644,7 @@ class Interpreter:
             if x.dim() == 0:
                 raise bad("x must have an axis")
             axis = axis_of(x, a["axis"])
-            if op in ("max", "min", "argmax") and x.shape[axis] == 0:
+            if op in ("max", "min", "argmax", "argmin") and x.shape[axis] == 0:
                 raise bad("the axis is empty")
             if op == "sum":
                 return x.sum(axis)
@@ -575,10 +668,18 @@ class Interpreter:
                 return x.cummin(axis).values
             if op == "argmax":
                 return x.argmax(axis)
+            if op == "argmin":
+                return x.argmin(axis)
+        if op == "argsort":
+            x = g("x")
+            if x.dim() == 0:
+                raise bad("x must have an axis")
+            axis = axis_of(x, a["axis"])
+            return torch.argsort(x, dim=axis, descending=bool(a["descending"]), stable=True)
 
         # ---- attention
         if op == "attention":
-            return self._attention(a, env, bad)
+            return self._attention(plan, node, a, env, bad)
         if op == "rotary":
             x, positions = g("x"), g("positions")
             heads = int(a["heads"])
@@ -621,7 +722,8 @@ class Interpreter:
             return g("x").detach()
         if op in ("random_normal", "random_uniform"):
             like = g("like")
-            return self._draw(plan, node, like, opt("keys"), op == "random_normal", bad)
+            dt = "float" if a["dtype"] is None else a["dtype"][0]
+            return self._draw(plan, node, like, opt("keys"), op == "random_normal", bad, dtype=dt)
         raise bad("unknown operation")
 
     # ---------------------------------------------------------------- helpers
@@ -653,8 +755,11 @@ class Interpreter:
         except RuntimeError as e:
             raise bad(f"cannot broadcast {list(x.shape)}, {list(y.shape)} and {list(z.shape)}") from e
 
-    def _attention(self, a: dict[str, Any], env: dict[str, Any], bad: Callable[[str], NnError]) -> Any:
+    def _attention(
+        self, plan: Plan, node: Node, a: dict[str, Any], env: dict[str, Any], bad: Callable[[str], NnError],
+    ) -> Any:
         import torch
+        import torch.nn.functional as F
 
         q, k, v = self._get(env, a["q"]), self._get(env, a["k"]), self._get(env, a["v"])
         heads = int(a["heads"])
@@ -664,43 +769,93 @@ class Interpreter:
         d = q.shape[-1]
         if d % heads:
             raise bad(f"d = {d} is not a multiple of heads = {heads}")
-        if k.shape[-1] != d or v.shape[-1] != d:
-            raise bad("q, k and v share their last dimension")
+        dh = d // heads
+        if k.shape[-1] != v.shape[-1]:
+            raise bad("k and v share their last dimension")
+        if dh == 0:
+            if k.shape[-1] != 0:
+                raise bad("q, k and v share their last dimension")
+            kv_heads = heads
+        else:
+            if k.shape[-1] % dh != 0:
+                raise bad(f"k and v last dimension {k.shape[-1]} is not a multiple of head dimension {dh}")
+            kv_heads = k.shape[-1] // dh
+            if kv_heads < 1 or heads % kv_heads != 0:
+                raise bad(f"kv_heads = {kv_heads} must divide heads = {heads}")
         if k.shape[-2] != v.shape[-2]:
             raise bad("k and v have the same number of keys")
         if tuple(q.shape[:-2]) != tuple(k.shape[:-2]) or tuple(q.shape[:-2]) != tuple(v.shape[:-2]):
             raise bad("q, k and v share their leading dimensions")
-        dh = d // heads
         lead, tq, tk = tuple(q.shape[:-2]), q.shape[-2], k.shape[-2]
         scale = 1.0 / math.sqrt(dh) if a["scale"] is None else float(a["scale"])
         mask = a["mask"]
         tag = None if mask is None else mask[0]
         payload = None if mask is None else mask[1]
+        drop = a["dropout"]
+        drop_tag, drop_arg = ("none", 0.0) if drop is None else drop
+        drop_p = 0.0 if drop_tag == "none" or not self.training else float(drop_arg)
+        drop_mode = "none" if drop_p == 0.0 else drop_tag
 
-        # The structured masks without a bias run in memory proportional to the
-        # allowed pairs (spec §4, Attention); everything else through dense scores.
-        if tag == "segments" and bias is None:
+        # Structured masks run in memory proportional to the allowed pairs (spec §4, Attention).
+        if tag == "segments" and bias is None and drop_mode != "deterministic":
+            assert payload is not None
             ids = self._segment_ids(payload, env, lead, tq, tk, bad)
-            return self._attention_segments(q, k, v, heads, dh, ids, bool(payload["causal"]), scale)
-        if tag == "key_sets" and bias is None:
+            return self._attention_segments(
+                q, k, v, heads, kv_heads, dh, ids, bool(payload["causal"]), scale,
+                drop_p if drop_mode == "fused" else 0.0,
+            )
+        if tag == "key_sets":
             ptr, keys = self._key_sets(payload, env, lead, tq, tk, bad)
-            return self._attention_key_sets(q, k, v, heads, dh, ptr, keys, scale)
+            total = keys.shape[0]
+            if bias is None or (bias.dim() == 2 and bias.shape[0] == total and bias.shape[1] in (heads, 1)):
+                return self._attention_key_sets(
+                    plan, node, q, k, v, heads, kv_heads, dh, ptr, keys, scale,
+                    bias, drop_mode, drop_p, bad,
+                )
+
+        qh = q.reshape(*lead, tq, heads, dh).transpose(-3, -2)
+        kh = k.reshape(*lead, tk, kv_heads, dh).transpose(-3, -2)
+        vh = v.reshape(*lead, tk, kv_heads, dh).transpose(-3, -2)
+        if kv_heads != heads:
+            rep = heads // kv_heads
+            kh = kh.repeat_interleave(rep, dim=-3)
+            vh = vh.repeat_interleave(rep, dim=-3)
+
+        # Fused SDPA fast path for none/causal with fused dropout and no bias
+        if tag in (None, "none", "causal") and bias is None and drop_mode == "fused" and tq > 0 and tk > 0:
+            if tag == "causal" and tq != tk:
+                raise bad("a causal mask needs Tq = Tk")
+            out = F.scaled_dot_product_attention(
+                qh, kh, vh, is_causal=(tag == "causal"), dropout_p=drop_p, scale=scale,
+            )
+            return out.transpose(-3, -2).reshape(*lead, tq, d)
 
         allowed = self._mask(tag, payload, env, lead, tq, tk, q.device, bad)
-        qh = q.reshape(*lead, tq, heads, dh).transpose(-3, -2)
-        kh = k.reshape(*lead, tk, heads, dh).transpose(-3, -2)
-        vh = v.reshape(*lead, tk, heads, dh).transpose(-3, -2)
         scores = torch.matmul(qh, kh.transpose(-1, -2)) * scale
         if bias is not None:
             try:
                 scores = scores + bias
             except RuntimeError as e:
                 raise bad(f"cannot broadcast the bias {list(bias.shape)} to {list(scores.shape)}") from e
+        any_allowed_scores = None
         if allowed is not None:
             any_allowed = allowed.any(-1)
             blocked = torch.logical_not(allowed) & any_allowed.unsqueeze(-1)
             scores = scores.masked_fill(blocked.unsqueeze(-3), float("-inf"))
+        if bias is not None:
+            valid = ~torch.isneginf(scores)
+            any_valid = valid.any(-1)
+            if not bool(any_valid.all()):
+                any_allowed_scores = any_valid
+                scores = torch.where(any_valid.unsqueeze(-1), scores, torch.zeros_like(scores))
         probs = torch.softmax(scores, -1)
+        if any_allowed_scores is not None:
+            probs = probs * any_allowed_scores.unsqueeze(-1).to(probs.dtype)
+        if drop_mode == "fused":
+            probs = F.dropout(probs, p=drop_p, training=True)
+        elif drop_mode == "deterministic":
+            keep = self._draw(plan, node, probs, None, False, bad) >= drop_p
+            probs = probs * keep.to(probs.dtype) / (1.0 - drop_p)
         out = torch.matmul(probs, vh)
         if allowed is not None:
             out = out * any_allowed.unsqueeze(-2).unsqueeze(-1).to(out.dtype)
@@ -771,7 +926,10 @@ class Interpreter:
         raise bad(f"unknown mask '{tag}'")
 
     @staticmethod
-    def _attention_segments(q: Any, k: Any, v: Any, heads: int, dh: int, ids: Any, causal: bool, scale: float) -> Any:
+    def _attention_segments(
+        q: Any, k: Any, v: Any, heads: int, kv_heads: int, dh: int, ids: Any,
+        causal: bool, scale: float, dropout_p: float,
+    ) -> Any:
         """Attention within the groups of equal ids (in any order, across any
         leading dimensions), each bucket of groups padded to the next power of
         two and run through the fused kernel: what the dense mask answers, in
@@ -780,7 +938,8 @@ class Interpreter:
         import torch.nn.functional as F
 
         t, d = q.shape[-2], q.shape[-1]
-        qf, kf, vf = q.reshape(-1, d), k.reshape(-1, d), v.reshape(-1, d)
+        kv_d = k.shape[-1]
+        qf, kf, vf = q.reshape(-1, d), k.reshape(-1, kv_d), v.reshape(-1, kv_d)
         n = qf.shape[0]
         if n == 0:
             return torch.zeros_like(q)
@@ -798,7 +957,7 @@ class Interpreter:
         group_in_order = group[order]
         pos = arange - starts[group_in_order]
         # each group's bucket: its length rounded up to a power of two
-        buckets = {}
+        buckets: dict[int, list[int]] = {}
         for length in set(counts.tolist()):
             width = 1
             while width < length:
@@ -806,6 +965,7 @@ class Interpreter:
             buckets.setdefault(width, []).append(length)
         local_of_group = torch.full((counts.shape[0],), -1, dtype=torch.int64, device=device)
         indices, rows = [], []
+        rep = heads // kv_heads
         for width, lengths in sorted(buckets.items()):
             in_bucket = torch.zeros_like(counts, dtype=torch.bool)
             for length in lengths:
@@ -820,26 +980,34 @@ class Interpreter:
             valid = padded >= 0
             safe = padded.clamp(min=0)
             qp = qf[safe].reshape(groups.shape[0], width, heads, dh).transpose(1, 2)
-            kp = kf[safe].reshape(groups.shape[0], width, heads, dh).transpose(1, 2)
-            vp = vf[safe].reshape(groups.shape[0], width, heads, dh).transpose(1, 2)
+            kp = kf[safe].reshape(groups.shape[0], width, kv_heads, dh).transpose(1, 2)
+            vp = vf[safe].reshape(groups.shape[0], width, kv_heads, dh).transpose(1, 2)
+            if rep != 1:
+                kp = kp.repeat_interleave(rep, dim=1)
+                vp = vp.repeat_interleave(rep, dim=1)
             attend = valid[:, None, None, :]
             if causal:
                 attend = attend & torch.ones(width, width, dtype=torch.bool, device=device).tril()[None, None]
             # a padded query attends everywhere (finite, then dropped) so no row is empty
             attend = attend | torch.logical_not(valid)[:, None, :, None]
-            out = F.scaled_dot_product_attention(qp, kp, vp, attn_mask=attend, scale=scale)
+            out = F.scaled_dot_product_attention(qp, kp, vp, attn_mask=attend, dropout_p=dropout_p, scale=scale)
             rows.append(out.transpose(1, 2).reshape(groups.shape[0], width, d)[valid])
             indices.append(padded[valid])
         back = torch.argsort(torch.cat(indices))
         return torch.cat(rows)[back].reshape(q.shape)
 
-    @staticmethod
-    def _attention_key_sets(q: Any, k: Any, v: Any, heads: int, dh: int, ptr: Any, keys: Any, scale: float) -> Any:
+    def _attention_key_sets(
+        self, plan: Plan, node: Node, q: Any, k: Any, v: Any, heads: int, kv_heads: int, dh: int,
+        ptr: Any, keys: Any, scale: float, sparse_bias: Any, drop_mode: str, drop_p: float,
+        bad: Callable[[str], NnError],
+    ) -> Any:
         """Attention over the listed (query, key) pairs: each pair scored by a
-        gathered dot product in chunks, the softmax by segment operations over
-        the query, the values summed by index — what the dense mask answers,
-        in memory proportional to the pairs (spec §4, Attention)."""
+        gathered dot product in chunks, optional sparse per-pair bias added,
+        softmax by segment operations over the query (with -inf masking),
+        optional dropout, and values summed by index — in memory proportional
+        to the pairs (spec §4, Attention)."""
         import torch
+        import torch.nn.functional as F
 
         tq, d = q.shape
         tk = k.shape[0]
@@ -848,27 +1016,65 @@ class Interpreter:
         if total == 0:
             return out.reshape(tq, d)
         qi = torch.repeat_interleave(torch.arange(tq, device=q.device), ptr[1:] - ptr[:-1])
-        qh, kh, vh = q.reshape(tq, heads, dh), k.reshape(tk, heads, dh), v.reshape(tk, heads, dh)
+        qh = q.reshape(tq, heads, dh)
+        kh = k.reshape(tk, kv_heads, dh)
+        vh = v.reshape(tk, kv_heads, dh)
+        rep = heads // kv_heads
         chunks = range(0, total, KEY_SET_CHUNK)
         scores = torch.empty(total, heads, dtype=q.dtype, device=q.device)
         for c in chunks:
-            scores[c:c + KEY_SET_CHUNK] = (qh[qi[c:c + KEY_SET_CHUNK]] * kh[keys[c:c + KEY_SET_CHUNK]]).sum(-1) * scale
-        seg_max = torch.zeros(tq, heads, dtype=q.dtype, device=q.device).scatter_reduce(
-            0, qi.unsqueeze(-1).expand(-1, heads), scores.detach(), reduce="amax", include_self=False
-        )
-        if torch.is_grad_enabled():
-            e = torch.exp(scores - seg_max[qi])
-            seg_sum = torch.zeros(tq, heads, dtype=q.dtype, device=q.device).index_add(0, qi, e)
-            probs = e / seg_sum[qi]
+            k_chunk = kh[keys[c:c + KEY_SET_CHUNK]]
+            if rep != 1:
+                k_chunk = k_chunk.repeat_interleave(rep, dim=1)
+            scores[c:c + KEY_SET_CHUNK] = (qh[qi[c:c + KEY_SET_CHUNK]] * k_chunk).sum(-1) * scale
+        if sparse_bias is not None:
+            scores = scores + sparse_bias
+            valid_pair = ~torch.isneginf(scores)
+            neg_inf = torch.full((tq, heads), float("-inf"), dtype=scores.dtype, device=scores.device)
+            seg_max = neg_inf.scatter_reduce(
+                0, qi.unsqueeze(-1).expand(-1, heads), scores.detach(), reduce="amax", include_self=True
+            )
+            safe_max = torch.where(torch.isneginf(seg_max), torch.zeros_like(seg_max), seg_max)
+            zeros_s = torch.zeros_like(scores)
+            shifted = torch.where(valid_pair, scores - safe_max[qi], zeros_s)
+            e = torch.where(valid_pair, torch.exp(shifted), zeros_s)
+            seg_sum = torch.zeros(tq, heads, dtype=scores.dtype, device=scores.device).index_add(0, qi, e)
+            safe_denom = torch.where(seg_sum > 0, seg_sum, torch.ones_like(seg_sum))
+            probs = e / safe_denom[qi]
         else:
-            # inference: the softmax in place, so two [pairs, heads] tensors live at most
-            scores.sub_(seg_max[qi]).exp_()
-            seg_sum = torch.zeros(tq, heads, dtype=q.dtype, device=q.device).index_add(0, qi, scores)
-            probs = scores.div_(seg_sum[qi])
+            seg_max = torch.zeros(tq, heads, dtype=scores.dtype, device=scores.device).scatter_reduce(
+                0, qi.unsqueeze(-1).expand(-1, heads), scores.detach(), reduce="amax", include_self=False
+            )
+            if torch.is_grad_enabled():
+                e = torch.exp(scores - seg_max[qi])
+                seg_sum = torch.zeros(tq, heads, dtype=scores.dtype, device=scores.device).index_add(0, qi, e)
+                probs = e / seg_sum[qi]
+            else:
+                # inference: the softmax in place, so two [pairs, heads] tensors live at most
+                scores.sub_(seg_max[qi]).exp_()
+                seg_sum = torch.zeros(tq, heads, dtype=scores.dtype, device=scores.device).index_add(0, qi, scores)
+                probs = scores.div_(seg_sum[qi])
+        if drop_mode == "fused":
+            probs = F.dropout(probs, p=drop_p, training=True)
+        elif drop_mode == "deterministic":
+            keep = self._draw(plan, node, probs, None, False, bad) >= drop_p
+            probs = probs * keep.to(probs.dtype) / (1.0 - drop_p)
         for c in chunks:
-            weighted = probs[c:c + KEY_SET_CHUNK].unsqueeze(-1) * vh[keys[c:c + KEY_SET_CHUNK]]
+            v_chunk = vh[keys[c:c + KEY_SET_CHUNK]]
+            if rep != 1:
+                v_chunk = v_chunk.repeat_interleave(rep, dim=1)
+            weighted = probs[c:c + KEY_SET_CHUNK].unsqueeze(-1) * v_chunk
             out = out.index_add(0, qi[c:c + KEY_SET_CHUNK], weighted)
         return out.reshape(tq, d)
+
+    def _precision_ctx(self, precision: tuple[str, Any] | None) -> Any:
+        import torch
+
+        if precision is None:
+            return contextlib.nullcontext()
+        if precision[0] == "f32":
+            return torch.autocast(device_type=self.device.type, enabled=False)
+        return torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=True)
 
     def _call(
         self, plan: Plan, node: Node, env: dict[str, Any], prefix: str, wanted: set[str | None],
@@ -892,30 +1098,40 @@ class Interpreter:
                 raise bad(f"the module has no output '{out}'")
         operands = [module.outputs[out] for out in outputs]
         sub_prefix = prefix + a["prefix"] + "."
-        # the call refines the draws' stream for everything inside it (spec §4)
-        outer = self.path
-        inner = mix64(outer + (plan.index[node.name] + 1) * _GAMMA)
+        # the call refines the draws' stream and may override training/precision (spec §4)
+        outer_path = self.path
+        outer_training = self.training
+        inner_path = mix64(outer_path + (plan.index[node.name] + 1) * _GAMMA)
+        inner_training = outer_training if a["training"] is None else bool(a["training"])
+        precision = a["precision"]
         try:
-            if self.training and a["module"] in self.recompute and torch.is_grad_enabled():
+            if outer_training and a["module"] in self.recompute and torch.is_grad_enabled():
                 from torch.utils.checkpoint import checkpoint
 
                 names = list(bound)
 
                 def recomputed(*tensors: Any) -> tuple[Any, ...]:
-                    saved = self.path
-                    self.path = inner
+                    saved_path = self.path
+                    saved_training = self.training
+                    self.path = inner_path
+                    self.training = inner_training
                     try:
-                        values = self._eval(module, dict(zip(names, tensors, strict=True)), sub_prefix, operands)
+                        with self._precision_ctx(precision):
+                            values = self._eval(module, dict(zip(names, tensors, strict=True)), sub_prefix, operands)
                     finally:
-                        self.path = saved
+                        self.path = saved_path
+                        self.training = saved_training
                     return tuple(values[o] for o in operands)
 
                 results = checkpoint(recomputed, *[bound[n] for n in names], use_reentrant=False)
                 return dict(zip(outputs, results, strict=True))
-            self.path = inner
-            values = self._eval(module, bound, sub_prefix, operands)
+            self.path = inner_path
+            self.training = inner_training
+            with self._precision_ctx(precision):
+                values = self._eval(module, bound, sub_prefix, operands)
         finally:
-            self.path = outer
+            self.path = outer_path
+            self.training = outer_training
         return {out: values[module.outputs[out]] for out in outputs}
 
     def _loop(self, plan: Plan, node: Node, env: dict[str, Any], prefix: str, bad: Callable[[str], NnError]) -> dict[str, Any]:

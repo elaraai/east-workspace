@@ -180,8 +180,7 @@ def test_a_generic_provider_prints_the_type_argument_first(tmp_path):
 
 def test_a_package_declaration_and_a_type_erased_generic_print_as_the_package_spells_them(tmp_path):
     """A provider need not be a python implementation: a function implemented
-    in C exports its declaration (``optimization_iterative``,
-    ``simulation_run``), and a generic whose implementation ignores the type
+    in C exports its declaration, and a generic whose implementation ignores the type
     argument exports the implementation itself (``causal_experiment``)."""
     from east_py_datascience import causal_experiment
     from east_py_datascience.causal import CausalExperimentConfigType, CausalExperimentResultType

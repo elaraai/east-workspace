@@ -8,7 +8,7 @@ include ../../paths.mk
 .PHONY: build rebuild clean install-cli \
         unit test test-east-c test-east-c-std test-east-c-datascience test-east-c-datascience-profile test-all \
         leak-check leak-check-std leak-check-all bench-cli \
-        help lint format ensure-clang-format fetch-ortools fetch-libtorch stage-datascience check-datascience-floor
+        help lint format ensure-clang-format fetch-ortools fetch-libtorch sync-datascience-deps stage-datascience check-datascience-floor
 
 # east-c-datascience (packages/east-c-datascience: OR-Tools and XGBoost) is
 # built on request: `make build EAST_C_DATASCIENCE=ON`, after `make
@@ -43,6 +43,10 @@ fetch-ortools:
 ## Fetch the pinned libtorch release east-c-datascience's neural networks run on (build-deps/libtorch)
 fetch-libtorch:
 	@./scripts/fetch-libtorch.sh
+
+## Sync east-c-datascience's native dependency pins (libtorch, XGBoost, OR-Tools) to libs/east-py/uv.lock
+sync-datascience-deps:
+	@node ../../scripts/sync-c-datascience-deps.mjs
 
 ## Clean and rebuild
 rebuild: clean build

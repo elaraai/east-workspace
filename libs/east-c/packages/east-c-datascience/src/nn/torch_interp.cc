@@ -89,10 +89,11 @@ const int64_t KEY_SET_CHUNK = 16384;
  * proportional to the allowed pairs (spec §4, Attention). The twin of the
  * python interpreter's _attention_segments. */
 Tensor attention_segments(const Tensor &q, const Tensor &k, const Tensor &v, int64_t heads,
-                          int64_t dh, const Tensor &ids, bool causal, double scale)
+                          int64_t kv_heads, int64_t dh, const Tensor &ids, bool causal,
+                          double scale, double dropout_p)
 {
-    int64_t t = q.size(-2), d = q.size(-1);
-    Tensor qf = q.reshape({-1, d}), kf = k.reshape({-1, d}), vf = v.reshape({-1, d});
+    int64_t t = q.size(-2), d = q.size(-1), kv_d = k.size(-1);
+    Tensor qf = q.reshape({-1, d}), kf = k.reshape({-1, kv_d}), vf = v.reshape({-1, kv_d});
     int64_t n = qf.size(0);
     if (n == 0) return torch::zeros_like(q);
     auto i64 = torch::dtype(torch::kInt64).device(q.device());
@@ -122,6 +123,7 @@ Tensor attention_segments(const Tensor &q, const Tensor &k, const Tensor &v, int
     }
     Tensor local_of_group = torch::full({counts.size(0)}, -1, i64);
     std::vector<Tensor> indices, rows;
+    int64_t rep = heads / kv_heads;
     for (const auto &bucket : buckets) {
         int64_t width = bucket.first;
         Tensor in_bucket = torch::zeros_like(counts, torch::kBool);
@@ -138,65 +140,24 @@ Tensor attention_segments(const Tensor &q, const Tensor &k, const Tensor &v, int
         Tensor valid = padded >= 0;
         Tensor safe = padded.clamp_min(0);
         Tensor qp = qf.index({safe}).reshape({gb, width, heads, dh}).transpose(1, 2);
-        Tensor kp = kf.index({safe}).reshape({gb, width, heads, dh}).transpose(1, 2);
-        Tensor vp = vf.index({safe}).reshape({gb, width, heads, dh}).transpose(1, 2);
+        Tensor kp = kf.index({safe}).reshape({gb, width, kv_heads, dh}).transpose(1, 2);
+        Tensor vp = vf.index({safe}).reshape({gb, width, kv_heads, dh}).transpose(1, 2);
+        if (rep != 1) {
+            kp = kp.repeat_interleave(rep, 1);
+            vp = vp.repeat_interleave(rep, 1);
+        }
         Tensor attend = valid.unsqueeze(1).unsqueeze(2);
         if (causal)
             attend =
                 attend & torch::ones({width, width}, bool_opts).tril().unsqueeze(0).unsqueeze(0);
         // a padded query attends everywhere (finite, then dropped) so no row is empty
         attend = attend | torch::logical_not(valid).unsqueeze(1).unsqueeze(3);
-        Tensor out = at::scaled_dot_product_attention(qp, kp, vp, attend, 0.0, false, scale);
+        Tensor out = at::scaled_dot_product_attention(qp, kp, vp, attend, dropout_p, false, scale);
         rows.push_back(out.transpose(1, 2).reshape({gb, width, d}).index({valid}));
         indices.push_back(padded.index({valid}));
     }
     Tensor back = torch::argsort(torch::cat(indices));
     return torch::cat(rows).index({back}).reshape(q.sizes());
-}
-
-/* Attention over the listed (query, key) pairs: each pair scored by a gathered
- * dot product in chunks, the softmax by segment operations over the query, the
- * values summed by index — what the dense mask answers, in memory proportional
- * to the pairs (spec §4, Attention). The twin of _attention_key_sets. */
-Tensor attention_key_sets(const Tensor &q, const Tensor &k, const Tensor &v, int64_t heads,
-                          int64_t dh, const Tensor &ptr, const Tensor &keys, double scale)
-{
-    int64_t tq = q.size(0), d = q.size(1), tk = k.size(0), total = keys.size(0);
-    Tensor out = torch::zeros({tq, heads, dh}, q.options());
-    if (total == 0) return out.reshape({tq, d});
-    auto i64 = torch::dtype(torch::kInt64).device(q.device());
-    Tensor qi = torch::repeat_interleave(torch::arange(tq, i64),
-                                         ptr.narrow(0, 1, tq) - ptr.narrow(0, 0, tq));
-    Tensor qh = q.reshape({tq, heads, dh}), kh = k.reshape({tk, heads, dh}),
-           vh = v.reshape({tk, heads, dh});
-    Tensor scores = torch::empty({total, heads}, q.options());
-    for (int64_t c = 0; c < total; c += KEY_SET_CHUNK) {
-        int64_t len = std::min(KEY_SET_CHUNK, total - c);
-        scores.narrow(0, c, len).copy_(
-            (qh.index({qi.narrow(0, c, len)}) * kh.index({keys.narrow(0, c, len)})).sum(-1) *
-            scale);
-    }
-    Tensor seg_max = torch::zeros({tq, heads}, q.options())
-                         .scatter_reduce(0, qi.unsqueeze(-1).expand({-1, heads}), scores.detach(),
-                                         "amax", /*include_self=*/false);
-    Tensor probs;
-    if (torch::GradMode::is_enabled()) {
-        Tensor e = torch::exp(scores - seg_max.index({qi}));
-        Tensor seg_sum = torch::zeros({tq, heads}, q.options()).index_add(0, qi, e);
-        probs = e / seg_sum.index({qi});
-    } else {
-        // inference: the softmax in place, so two [pairs, heads] tensors live at most
-        scores.sub_(seg_max.index({qi})).exp_();
-        Tensor seg_sum = torch::zeros({tq, heads}, q.options()).index_add(0, qi, scores);
-        probs = scores.div_(seg_sum.index({qi}));
-    }
-    for (int64_t c = 0; c < total; c += KEY_SET_CHUNK) {
-        int64_t len = std::min(KEY_SET_CHUNK, total - c);
-        Tensor weighted =
-            probs.narrow(0, c, len).unsqueeze(-1) * vh.index({keys.narrow(0, c, len)});
-        out = out.index_add(0, qi.narrow(0, c, len), weighted);
-    }
-    return out.reshape({tq, d});
 }
 
 } // namespace
@@ -266,7 +227,7 @@ void Interpreter::set_step(int64_t step)
 }
 
 Tensor Interpreter::draw(const Plan &plan, const Node &nd, const Tensor &like, const Tensor &keys0,
-                         bool normal)
+                         bool normal, DType dtype)
 {
     int64_t rows = like.dim() >= 1 ? like.size(0) : 1, row_elements = 1;
     for (int64_t k = 1; k < like.dim(); k++)
@@ -297,7 +258,8 @@ Tensor Interpreter::draw(const Plan &plan, const Node &nd, const Tensor &like, c
             values = torch::sqrt(-2.0 * torch::log(u1)) * torch::cos(2.0 * M_PI * u2);
         }
     }
-    return values.reshape(like.sizes()).to(like.device(), torch::kFloat32);
+    auto target_st = dtype == DType::Float64 ? torch::kFloat64 : torch::kFloat32;
+    return values.reshape(like.sizes()).to(like.device(), target_st);
 }
 
 // ============================================================================
@@ -499,6 +461,24 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
         shape[0] = n_seg;
         return one(torch::zeros(shape, x.options()).index_add(0, index, x));
     }
+    if (op == "scatter_update") {
+        Tensor target = g("target"), index = g("index"), values = g("values");
+        if (target.dim() < 1 || index.dim() != 1)
+            throw bad("target has a first dimension and index is a vector");
+        check_index(index, target.size(0), bad, "index");
+        int64_t m = index.size(0);
+        std::vector<int64_t> expected = sizes_of(target);
+        expected[0] = m;
+        Tensor vals;
+        try {
+            vals = torch::broadcast_to(values, expected);
+        } catch (const c10::Error &) {
+            throw bad("cannot broadcast values " + sizes_text(values) + " to " +
+                      shape_text(expected));
+        }
+        if (m == 0) return one(target);
+        return one(target.index_put({index}, vals.to(target.scalar_type()), /*accumulate=*/false));
+    }
     if (op == "concat") {
         std::vector<Tensor> xs;
         for (const std::string &name : nd.list)
@@ -609,6 +589,12 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
         }
         return one(x.to(scalar_type_of(target)));
     }
+    if (op == "shape_of") {
+        Tensor x = g("x");
+        if (x.dim() == 0) throw bad("x must have an axis");
+        int64_t axis = axis_of(x, nd.iv("axis"), bad);
+        return one(torch::scalar_tensor(x.size(axis), torch::dtype(torch::kInt64).device(device_)));
+    }
 
     // ---- dense
     if (op == "linear") {
@@ -646,6 +632,27 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
         return one(F::conv1d(
             x, w, F::Conv1dFuncOptions().bias(b).stride(stride).dilation(dilation).groups(groups)));
     }
+    if (op == "conv2d") {
+        Tensor x = g("x"), w = g("weight"), b = opt("bias");
+        if (x.dim() != 4 || w.dim() != 4)
+            throw bad("x is [N, C_in, H, W] and weight is [C_out, C_in/groups, KH, KW]");
+        int64_t groups = nd.iv("groups");
+        const auto &st = nd.int_lists.at("stride");
+        const auto &dl = nd.int_lists.at("dilation");
+        if (x.size(1) != w.size(1) * groups || w.size(0) % groups != 0)
+            throw bad("x has " + std::to_string(x.size(1)) + " channels but weight takes " +
+                      std::to_string(w.size(1)) + " × " + std::to_string(groups) + " groups");
+        if (x.size(2) - dl[0] * (w.size(2) - 1) - 1 < 0 ||
+            x.size(3) - dl[1] * (w.size(3) - 1) - 1 < 0)
+            throw bad("the kernel does not fit a spatial size of [" + std::to_string(x.size(2)) +
+                      ", " + std::to_string(x.size(3)) + "]");
+        return one(F::conv2d(x, w,
+                             F::Conv2dFuncOptions()
+                                 .bias(b)
+                                 .stride({st[0], st[1]})
+                                 .dilation({dl[0], dl[1]})
+                                 .groups(groups)));
+    }
     if (op == "avg_pool1d") {
         Tensor x = g("x");
         if (x.dim() != 3) throw bad("x is [N, C, L]");
@@ -654,10 +661,39 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
         return one(
             F::avg_pool1d(x, F::AvgPool1dFuncOptions(nd.iv("kernel")).stride(nd.iv("stride"))));
     }
+    if (op == "max_pool1d") {
+        Tensor x = g("x");
+        if (x.dim() != 3) throw bad("x is [N, C, L]");
+        if (x.size(2) < nd.iv("kernel"))
+            throw bad("the kernel does not fit a length of " + std::to_string(x.size(2)));
+        return one(
+            F::max_pool1d(x, F::MaxPool1dFuncOptions(nd.iv("kernel")).stride(nd.iv("stride"))));
+    }
+    if (op == "max_pool2d") {
+        Tensor x = g("x");
+        if (x.dim() != 4) throw bad("x is [N, C, H, W]");
+        const auto &kn = nd.int_lists.at("kernel");
+        const auto &st = nd.int_lists.at("stride");
+        if (x.size(2) < kn[0] || x.size(3) < kn[1])
+            throw bad("the kernel does not fit a spatial size of [" + std::to_string(x.size(2)) +
+                      ", " + std::to_string(x.size(3)) + "]");
+        return one(F::max_pool2d(
+            x, F::MaxPool2dFuncOptions({kn[0], kn[1]}).stride({st[0], st[1]})));
+    }
     if (op == "upsample_nearest") {
         Tensor x = g("x");
         if (x.dim() < 1) throw bad("x has a last dimension");
         return one(x.repeat_interleave(nd.iv("scale"), -1));
+    }
+    if (op == "upsample_linear") {
+        Tensor x = g("x");
+        if (x.dim() != 3) throw bad("x is [N, C, L]");
+        if (x.size(2) < 1) throw bad("the last axis must not be empty");
+        return one(F::interpolate(
+            x, F::InterpolateFuncOptions()
+                   .size(std::vector<int64_t>{x.size(2) * nd.iv("scale")})
+                   .mode(torch::kLinear)
+                   .align_corners(false)));
     }
     if (op == "layer_norm") {
         Tensor x = g("x"), w = opt("weight"), b = opt("bias");
@@ -669,6 +705,16 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
             throw bad("bias must have " + std::to_string(d) + " entries");
         return one(
             F::layer_norm(x, F::LayerNormFuncOptions({d}).weight(w).bias(b).eps(nd.fv("eps"))));
+    }
+    if (op == "rms_norm") {
+        Tensor x = g("x"), w = opt("weight");
+        if (x.dim() < 1) throw bad("x has a last dimension");
+        int64_t d = x.size(-1);
+        if (w.defined() && (w.dim() != 1 || w.size(0) != d))
+            throw bad("weight must have " + std::to_string(d) + " entries");
+        std::optional<Tensor> w_opt;
+        if (w.defined()) w_opt = w;
+        return one(at::rms_norm(x, {d}, w_opt, nd.fv("eps")));
     }
     if (op == "group_norm") {
         Tensor x = g("x"), w = opt("weight"), b = opt("bias");
@@ -686,9 +732,9 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
     }
 
     // ---- element-wise
-    if (op == "add" || op == "sub" || op == "mul" || op == "div" || op == "pow" || op == "eq" ||
-        op == "ne" || op == "lt" || op == "le" || op == "gt" || op == "ge" || op == "logical_and" ||
-        op == "logical_or") {
+    if (op == "add" || op == "sub" || op == "mul" || op == "div" || op == "pow" ||
+        op == "maximum" || op == "minimum" || op == "eq" || op == "ne" || op == "lt" ||
+        op == "le" || op == "gt" || op == "ge" || op == "logical_and" || op == "logical_or") {
         Tensor a = g("a"), b = g("b");
         auto f = [&](const Tensor &x, const Tensor &y) -> Tensor {
             if (op == "add") return torch::add(x, y);
@@ -696,6 +742,8 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
             if (op == "mul") return torch::mul(x, y);
             if (op == "div") return torch::div(x, y);
             if (op == "pow") return torch::pow(x, y);
+            if (op == "maximum") return torch::maximum(x, y);
+            if (op == "minimum") return torch::minimum(x, y);
             if (op == "eq") return torch::eq(x, y);
             if (op == "ne") return torch::ne(x, y);
             if (op == "lt") return torch::lt(x, y);
@@ -704,6 +752,14 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
             if (op == "ge") return torch::ge(x, y);
             if (op == "logical_and") return torch::logical_and(x, y);
             return torch::logical_or(x, y);
+        };
+        return one(broadcasting(f, a, b, bad));
+    }
+    if (op == "floor_div") {
+        Tensor a = g("a"), b = g("b");
+        if (b.numel() > 0 && b.eq(0).any().item<bool>()) throw bad("integer division by zero");
+        auto f = [](const Tensor &x, const Tensor &y) -> Tensor {
+            return torch::div(x, y, "floor");
         };
         return one(broadcasting(f, a, b, bad));
     }
@@ -722,9 +778,12 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
         if (op == "ceil") return one(torch::ceil(x));
         if (op == "round") return one(torch::round(x));
         if (op == "exp") return one(torch::exp(x));
+        if (op == "expm1") return one(torch::expm1(x));
         if (op == "log") return one(torch::log(x));
         if (op == "log1p") return one(torch::log1p(x));
         if (op == "sqrt") return one(torch::sqrt(x));
+        if (op == "erf") return one(torch::erf(x));
+        if (op == "lgamma") return one(torch::lgamma(x));
         if (op == "softplus") return one(F::softplus(x));
         if (op == "sigmoid") return one(torch::sigmoid(x));
         if (op == "tanh") return one(torch::tanh(x));
@@ -744,12 +803,17 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
         if (op == "nan_to_num")
             return one(torch::nan_to_num(x, nd.fv("nan"), nd.fv("posinf"), nd.fv("neginf")));
         if (op == "is_nan") return one(torch::isnan(x));
+        if (op == "is_finite") return one(torch::isfinite(x));
         if (op == "normal_cdf") return one(torch::special_ndtr(x));
         if (op == "log_normal_cdf") return one(torch::special_log_ndtr(x));
         if (op == "normal_quantile") return one(torch::special_ndtri(x));
-        if (op == "log1mexp")
-            return one(torch::where(x > -std::log(2.0), torch::log(-torch::expm1(x)),
-                                    torch::log1p(-torch::exp(x))));
+        if (op == "log1mexp") {
+            Tensor small = x > -std::log(2.0);
+            Tensor neg_one = torch::full_like(x, -1.0);
+            return one(torch::where(
+                small, torch::log(-torch::expm1(torch::where(small, x, neg_one))),
+                torch::log1p(-torch::exp(torch::where(small, neg_one, x)))));
+        }
         if (op == "logical_not") return one(torch::logical_not(x));
         if (op == "dropout") {
             if (!training_) return one(x);
@@ -759,17 +823,19 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
         }
         if (op == "stop_gradient") return one(x.detach());
     }
-    if (op == "random_normal" || op == "random_uniform")
-        return one(draw(plan, nd, g("like"), opt("keys"), op == "random_normal"));
+    if (op == "random_normal" || op == "random_uniform") {
+        DType dt = nd.has("dtype") ? dtype_of_name(nd.s("dtype")) : DType::Float;
+        return one(draw(plan, nd, g("like"), opt("keys"), op == "random_normal", dt));
+    }
 
     // ---- along an axis
     if (op == "sum" || op == "mean" || op == "max" || op == "min" || op == "logsumexp" ||
         op == "softmax" || op == "log_softmax" || op == "cumsum" || op == "cummax" ||
-        op == "cummin" || op == "argmax") {
+        op == "cummin" || op == "argmax" || op == "argmin") {
         Tensor x = g("x");
         if (x.dim() == 0) throw bad("x must have an axis");
         int64_t axis = axis_of(x, nd.iv("axis"), bad);
-        if ((op == "max" || op == "min" || op == "argmax") && x.size(axis) == 0)
+        if ((op == "max" || op == "min" || op == "argmax" || op == "argmin") && x.size(axis) == 0)
             throw bad("the axis is empty");
         if (op == "sum") return one(x.sum(axis));
         if (op == "mean") return one(x.size(axis) > 0 ? x.mean(axis) : x.sum(axis));
@@ -781,11 +847,18 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
         if (op == "cumsum") return one(x.cumsum(axis));
         if (op == "cummax") return one(std::get<0>(x.cummax(axis)));
         if (op == "cummin") return one(std::get<0>(x.cummin(axis)));
-        return one(x.argmax(axis));
+        if (op == "argmax") return one(x.argmax(axis));
+        return one(x.argmin(axis));
+    }
+    if (op == "argsort") {
+        Tensor x = g("x");
+        if (x.dim() == 0) throw bad("x must have an axis");
+        int64_t axis = axis_of(x, nd.iv("axis"), bad);
+        return one(torch::argsort(x, /*stable=*/true, axis, nd.bv("descending")));
     }
 
     // ---- attention
-    if (op == "attention") return one(attention(nd, env));
+    if (op == "attention") return one(attention(plan, nd, env));
     if (op == "rotary") {
         Tensor x = g("x"), positions = g("positions");
         int64_t heads = nd.iv("heads");
@@ -827,7 +900,76 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
     throw bad("unknown operation");
 }
 
-Tensor Interpreter::attention(const Node &nd, Env &env)
+Tensor Interpreter::attention_key_sets(const Plan &plan, const Node &nd, const Tensor &q,
+                                       const Tensor &k, const Tensor &v, int64_t heads,
+                                       int64_t kv_heads, int64_t dh, const Tensor &ptr,
+                                       const Tensor &keys, double scale, const Tensor &sparse_bias,
+                                       const std::string &drop_mode, double drop_p)
+{
+    int64_t tq = q.size(0), d = q.size(1), tk = k.size(0), total = keys.size(0);
+    Tensor out = torch::zeros({tq, heads, dh}, q.options());
+    if (total == 0) return out.reshape({tq, d});
+    auto i64 = torch::dtype(torch::kInt64).device(q.device());
+    Tensor qi = torch::repeat_interleave(torch::arange(tq, i64),
+                                         ptr.narrow(0, 1, tq) - ptr.narrow(0, 0, tq));
+    Tensor qh = q.reshape({tq, heads, dh});
+    Tensor kh = k.reshape({tk, kv_heads, dh});
+    Tensor vh = v.reshape({tk, kv_heads, dh});
+    int64_t rep = heads / kv_heads;
+    Tensor scores = torch::empty({total, heads}, q.options());
+    for (int64_t c = 0; c < total; c += KEY_SET_CHUNK) {
+        int64_t len = std::min(KEY_SET_CHUNK, total - c);
+        Tensor k_chunk = kh.index({keys.narrow(0, c, len)});
+        if (rep != 1) k_chunk = k_chunk.repeat_interleave(rep, 1);
+        scores.narrow(0, c, len).copy_((qh.index({qi.narrow(0, c, len)}) * k_chunk).sum(-1) *
+                                       scale);
+    }
+    Tensor probs;
+    if (sparse_bias.defined()) {
+        scores = scores + sparse_bias;
+        Tensor valid_pair = torch::logical_not(torch::isneginf(scores));
+        Tensor neg_inf = torch::full({tq, heads}, -INF, scores.options());
+        Tensor seg_max = neg_inf.scatter_reduce(0, qi.unsqueeze(-1).expand({-1, heads}),
+                                                scores.detach(), "amax", /*include_self=*/true);
+        Tensor safe_max = torch::where(torch::isneginf(seg_max), torch::zeros_like(seg_max), seg_max);
+        Tensor zeros_s = torch::zeros_like(scores);
+        Tensor shifted = torch::where(valid_pair, scores - safe_max.index({qi}), zeros_s);
+        Tensor e = torch::where(valid_pair, torch::exp(shifted), zeros_s);
+        Tensor seg_sum = torch::zeros({tq, heads}, scores.options()).index_add(0, qi, e);
+        Tensor safe_denom = torch::where(seg_sum > 0, seg_sum, torch::ones_like(seg_sum));
+        probs = e / safe_denom.index({qi});
+    } else {
+        Tensor seg_max = torch::zeros({tq, heads}, scores.options())
+                             .scatter_reduce(0, qi.unsqueeze(-1).expand({-1, heads}),
+                                             scores.detach(), "amax", /*include_self=*/false);
+        if (torch::GradMode::is_enabled()) {
+            Tensor e = torch::exp(scores - seg_max.index({qi}));
+            Tensor seg_sum = torch::zeros({tq, heads}, scores.options()).index_add(0, qi, e);
+            probs = e / seg_sum.index({qi});
+        } else {
+            // inference: the softmax in place, so two [pairs, heads] tensors live at most
+            scores.sub_(seg_max.index({qi})).exp_();
+            Tensor seg_sum = torch::zeros({tq, heads}, scores.options()).index_add(0, qi, scores);
+            probs = scores.div_(seg_sum.index({qi}));
+        }
+    }
+    if (drop_mode == "fused") {
+        probs = F::dropout(probs, F::DropoutFuncOptions().p(drop_p).training(true));
+    } else if (drop_mode == "deterministic") {
+        Tensor keep = draw(plan, nd, probs, Tensor(), false) >= drop_p;
+        probs = probs * keep.to(probs.scalar_type()) / (1.0 - drop_p);
+    }
+    for (int64_t c = 0; c < total; c += KEY_SET_CHUNK) {
+        int64_t len = std::min(KEY_SET_CHUNK, total - c);
+        Tensor v_chunk = vh.index({keys.narrow(0, c, len)});
+        if (rep != 1) v_chunk = v_chunk.repeat_interleave(rep, 1);
+        Tensor weighted = probs.narrow(0, c, len).unsqueeze(-1) * v_chunk;
+        out = out.index_add(0, qi.narrow(0, c, len), weighted);
+    }
+    return out.reshape({tq, d});
+}
+
+Tensor Interpreter::attention(const Plan &plan, const Node &nd, Env &env)
 {
     Bad bad = [&](const std::string &what) {
         return Error(fn_ + ": node '" + nd.name + "': attention: " + what);
@@ -841,16 +983,32 @@ Tensor Interpreter::attention(const Node &nd, Env &env)
     if (d % heads != 0)
         throw bad("d = " + std::to_string(d) +
                   " is not a multiple of heads = " + std::to_string(heads));
-    if (k.size(-1) != d || v.size(-1) != d) throw bad("q, k and v share their last dimension");
+    int64_t dh = d / heads;
+    if (k.size(-1) != v.size(-1)) throw bad("k and v share their last dimension");
+    int64_t kv_heads = heads;
+    if (dh == 0) {
+        if (k.size(-1) != 0) throw bad("q, k and v share their last dimension");
+    } else {
+        if (k.size(-1) % dh != 0)
+            throw bad("k and v last dimension " + std::to_string(k.size(-1)) +
+                      " is not a multiple of head dimension " + std::to_string(dh));
+        kv_heads = k.size(-1) / dh;
+        if (kv_heads < 1 || heads % kv_heads != 0)
+            throw bad("kv_heads = " + std::to_string(kv_heads) +
+                      " must divide heads = " + std::to_string(heads));
+    }
     if (k.size(-2) != v.size(-2)) throw bad("k and v have the same number of keys");
     std::vector<int64_t> lead = sizes_of(q), klead = sizes_of(k), vlead = sizes_of(v);
     lead.resize(lead.size() - 2);
     klead.resize(klead.size() - 2);
     vlead.resize(vlead.size() - 2);
     if (lead != klead || lead != vlead) throw bad("q, k and v share their leading dimensions");
-    int64_t dh = d / heads, tq = q.size(-2), tk = k.size(-2);
+    int64_t tq = q.size(-2), tk = k.size(-2);
     double scale = nd.fval.count("scale") ? nd.fv("scale") : 1.0 / std::sqrt((double)dh);
     const std::string &mask = nd.s("mask");
+    const std::string &dtag = nd.s("dropout");
+    double drop_p = (dtag == "none" || !training_) ? 0.0 : nd.fv("dropout_p");
+    std::string drop_mode = drop_p == 0.0 ? std::string("none") : dtag;
     auto bool_opts = torch::dtype(torch::kBool).device(q.device());
     auto i64 = torch::dtype(torch::kInt64).device(q.device());
 
@@ -890,12 +1048,40 @@ Tensor Interpreter::attention(const Node &nd, Env &env)
         }
     }
 
-    // The structured masks without a bias run in memory proportional to the
-    // allowed pairs (spec §4, Attention); everything else through dense scores.
-    if (mask == "segments" && !bias.defined())
-        return attention_segments(q, k, v, heads, dh, ids, nd.bv("causal"), scale);
-    if (mask == "key_sets" && !bias.defined())
-        return attention_key_sets(q, k, v, heads, dh, ptr, keys, scale);
+    // Structured masks run in memory proportional to the allowed pairs (spec §4, Attention).
+    if (mask == "segments" && !bias.defined() && drop_mode != "deterministic")
+        return attention_segments(q, k, v, heads, kv_heads, dh, ids, nd.bv("causal"), scale,
+                                  drop_mode == "fused" ? drop_p : 0.0);
+    if (mask == "key_sets") {
+        int64_t total = keys.size(0);
+        if (!bias.defined() ||
+            (bias.dim() == 2 && bias.size(0) == total &&
+             (bias.size(1) == heads || bias.size(1) == 1))) {
+            return attention_key_sets(plan, nd, q, k, v, heads, kv_heads, dh, ptr, keys, scale,
+                                      bias, drop_mode, drop_p);
+        }
+    }
+
+    std::vector<int64_t> qshape = lead, kshape = lead;
+    qshape.insert(qshape.end(), {tq, heads, dh});
+    kshape.insert(kshape.end(), {tk, kv_heads, dh});
+    Tensor qh = q.reshape(qshape).transpose(-3, -2);
+    Tensor kh = k.reshape(kshape).transpose(-3, -2);
+    Tensor vh = v.reshape(kshape).transpose(-3, -2);
+    if (kv_heads != heads) {
+        int64_t rep = heads / kv_heads;
+        kh = kh.repeat_interleave(rep, -3);
+        vh = vh.repeat_interleave(rep, -3);
+    }
+
+    // Fused SDPA fast path for none/causal with fused dropout and no bias.
+    if ((mask == "none" || mask == "causal") && !bias.defined() && drop_mode == "fused" &&
+        tq > 0 && tk > 0) {
+        if (mask == "causal" && tq != tk) throw bad("a causal mask needs Tq = Tk");
+        Tensor out = at::scaled_dot_product_attention(qh, kh, vh, {}, drop_p, mask == "causal",
+                                                      scale);
+        return out.transpose(-3, -2).reshape(q.sizes());
+    }
 
     Tensor allowed;
     if (mask == "causal") {
@@ -913,12 +1099,6 @@ Tensor Interpreter::attention(const Node &nd, Env &env)
         }
     }
 
-    std::vector<int64_t> qshape = lead, kshape = lead;
-    qshape.insert(qshape.end(), {tq, heads, dh});
-    kshape.insert(kshape.end(), {tk, heads, dh});
-    Tensor qh = q.reshape(qshape).transpose(-3, -2);
-    Tensor kh = k.reshape(kshape).transpose(-3, -2);
-    Tensor vh = v.reshape(kshape).transpose(-3, -2);
     Tensor scores = torch::matmul(qh, kh.transpose(-1, -2)) * scale;
     if (bias.defined()) {
         try {
@@ -934,7 +1114,25 @@ Tensor Interpreter::attention(const Node &nd, Env &env)
         Tensor blocked = torch::logical_not(allowed) & any_allowed.unsqueeze(-1);
         scores = scores.masked_fill(blocked.unsqueeze(-3), -INF);
     }
-    Tensor out = torch::matmul(torch::softmax(scores, -1), vh);
+    Tensor any_allowed_scores;
+    if (bias.defined()) {
+        Tensor valid = torch::logical_not(torch::isneginf(scores));
+        Tensor any_valid = valid.any(-1);
+        if (!any_valid.all().item<bool>()) {
+            any_allowed_scores = any_valid;
+            scores = torch::where(any_valid.unsqueeze(-1), scores, torch::zeros_like(scores));
+        }
+    }
+    Tensor probs = torch::softmax(scores, -1);
+    if (any_allowed_scores.defined())
+        probs = probs * any_allowed_scores.unsqueeze(-1).to(probs.scalar_type());
+    if (drop_mode == "fused") {
+        probs = F::dropout(probs, F::DropoutFuncOptions().p(drop_p).training(true));
+    } else if (drop_mode == "deterministic") {
+        Tensor keep = draw(plan, nd, probs, Tensor(), false) >= drop_p;
+        probs = probs * keep.to(probs.scalar_type()) / (1.0 - drop_p);
+    }
+    Tensor out = torch::matmul(probs, vh);
     if (allowed.defined())
         out = out * any_allowed.unsqueeze(-2).unsqueeze(-1).to(out.scalar_type());
     return out.transpose(-3, -2).reshape(q.sizes());
@@ -970,12 +1168,17 @@ Interpreter::Value Interpreter::call(const Plan &plan, const Node &nd, Env &env,
         operands.push_back(*operand);
     }
     std::string sub_prefix = prefix + nd.s("prefix") + ".";
-    // the call refines the draws' stream for everything inside it (§4)
-    uint64_t outer = path_;
-    path_ = mix64(outer + ((uint64_t)plan.index.at(nd.name) + 1) * GAMMA);
+    // the call refines the draws' stream and may override training/precision (§4)
+    uint64_t outer_path = path_;
+    bool outer_training = training_;
+    path_ = mix64(outer_path + ((uint64_t)plan.index.at(nd.name) + 1) * GAMMA);
+    if (nd.bval.count("training")) training_ = nd.bv("training");
+    std::optional<bool> prec_override;
+    if (nd.has("precision")) prec_override = (nd.s("precision") == "bf16");
     Value result;
     try {
-        if (training_ && recompute_.count(nd.s("module")) && torch::GradMode::is_enabled()) {
+        AutocastGuard prec_guard(device_, prec_override);
+        if (outer_training && recompute_.count(nd.s("module")) && torch::GradMode::is_enabled()) {
             result = recomputed_call(*module, nd, bound, sub_prefix, outputs, operands);
         } else {
             Tensors values = eval(*module, bound, sub_prefix, operands);
@@ -984,16 +1187,18 @@ Interpreter::Value Interpreter::call(const Plan &plan, const Node &nd, Env &env,
                 result.several[outputs[k]] = values.at(operands[k]);
         }
     } catch (...) {
-        path_ = outer;
+        path_ = outer_path;
+        training_ = outer_training;
         throw;
     }
-    path_ = outer;
+    path_ = outer_path;
+    training_ = outer_training;
     return result;
 }
 
 /* A module's call as one autograd node: the forward runs it without a graph
  * and keeps its inputs and weights; the backward runs it again with a graph,
- * from the same draws' stream and under the same autocast, and differentiates
+ * from the same draws' stream, training mode and autocast, and differentiates
  * (torch.utils.checkpoint's non-reentrant form, for one call). The call's
  * closure lives in the node's context (a capsule), so a node that never runs
  * its backward frees it with the graph. */
@@ -1005,6 +1210,7 @@ struct RecomputeFn : public torch::autograd::Function<RecomputeFn> {
         std::vector<std::string> input_names, weight_names, operands;
         Tensors bound_fixed;   /* the inputs that take no gradient */
         uint64_t path = 0;     /* the draws' stream inside the call, replayed by the backward */
+        bool training = true;  /* the call's effective training mode, replayed by the backward */
         bool autocast = false; /* the forward ran under autocast: so does the backward's re-run */
         c10::DeviceType device_type = c10::DeviceType::CPU;
         at::ScalarType autocast_dtype = at::kBFloat16;
@@ -1023,17 +1229,21 @@ struct RecomputeFn : public torch::autograd::Function<RecomputeFn> {
         const Tensors *saved = c.self->weights_;
         c.self->weights_ = &substituted;
         uint64_t path = c.self->path_;
+        bool training = c.self->training_;
         c.self->path_ = c.path;
+        c.self->training_ = c.training;
         Tensors values;
         try {
             values = c.self->eval(*c.module, bound, c.prefix, c.operands);
         } catch (...) {
             c.self->weights_ = saved;
             c.self->path_ = path;
+            c.self->training_ = training;
             throw;
         }
         c.self->weights_ = saved;
         c.self->path_ = path;
+        c.self->training_ = training;
         torch::autograd::variable_list out;
         for (const std::string &operand : c.operands)
             out.push_back(values.at(operand));
@@ -1082,23 +1292,9 @@ struct RecomputeFn : public torch::autograd::Function<RecomputeFn> {
         torch::autograd::variable_list outputs;
         {
             torch::AutoGradMode grad(true);
-            /* the forward's autocast again, so the gradients come from the
-             * precision that made the loss */
-            bool was = at::autocast::is_autocast_enabled(c->device_type);
-            if (c->autocast && !was) {
-                at::autocast::set_autocast_enabled(c->device_type, true);
-                at::autocast::set_autocast_dtype(c->device_type, c->autocast_dtype);
-            }
-            try {
-                outputs = run(*c, inputs, weights);
-            } catch (...) {
-                if (c->autocast && !was) at::autocast::set_autocast_enabled(c->device_type, false);
-                throw;
-            }
-            if (c->autocast && !was) {
-                at::autocast::clear_cache();
-                at::autocast::set_autocast_enabled(c->device_type, false);
-            }
+            /* Replay the forward's exact autocast state (enabled or disabled). */
+            AutocastGuard guard(torch::Device(c->device_type), c->autocast);
+            outputs = run(*c, inputs, weights);
         }
         torch::autograd::variable_list wanted, grads_in;
         for (size_t k = 0; k < outputs.size(); k++)
@@ -1136,6 +1332,7 @@ Interpreter::Value Interpreter::recomputed_call(const Plan &module, const Node &
     c->prefix = sub_prefix;
     c->operands = operands;
     c->path = path_;
+    c->training = training_;
     c->device_type = device_.type();
     torch::autograd::variable_list tensors;
     for (const auto &kv : bound) {
@@ -1285,6 +1482,32 @@ Tensor init_tensor(const ParamSpec &spec, torch::Generator &generator, const std
     if (kind == "xavier_normal") return normal(std::sqrt(2.0 / (double)(fan_in + fan_out)));
     if (kind == "kaiming_uniform") return uniform(std::sqrt(6.0 / (double)fan_in));
     if (kind == "kaiming_normal") return normal(std::sqrt(2.0 / (double)fan_in));
+    if (kind == "trunc_normal") {
+        double std = spec.init_arg;
+        if (std < 0.0)
+            throw Error(fn + ": trunc_normal std must be non-negative, got " + python_float(std));
+        if (std == 0.0) return torch::zeros(shape, f64);
+        double lo = std::erf(-2.0 / std::sqrt(2.0));
+        double hi = std::erf(2.0 / std::sqrt(2.0));
+        Tensor u = torch::rand(shape, generator, f64) * (hi - lo) + lo;
+        return torch::erfinv(u) * (std::sqrt(2.0) * std);
+    }
+    if (kind == "orthogonal") {
+        if (shape.size() < 2)
+            throw Error(fn + ": orthogonal initialisation requires rank at least 2");
+        double gain = spec.init_arg;
+        int64_t rows = shape[0], cols = 1;
+        for (size_t k = 1; k < shape.size(); k++)
+            cols *= shape[k];
+        Tensor flat = torch::randn({rows, cols}, generator, f64);
+        if (rows < cols) flat = flat.t();
+        auto [q, r] = torch::linalg_qr(flat, "reduced");
+        Tensor d = torch::diag(r);
+        Tensor ph = torch::where(d < 0, -torch::ones_like(d), torch::ones_like(d));
+        q = q * ph;
+        if (rows < cols) q = q.t();
+        return (q * gain).reshape(shape);
+    }
     throw Error(fn + ": unknown initialisation '" + kind + "'");
 }
 
@@ -1311,23 +1534,6 @@ double ema_decay(const TrainConfig &c, int64_t steps_before)
     return d;
 }
 
-struct Autocast {
-    Autocast(torch::Device device, bool on) : type_(device.type()), on_(on)
-    {
-        if (!on_) return;
-        at::autocast::set_autocast_enabled(type_, true);
-        at::autocast::set_autocast_dtype(type_, at::kBFloat16);
-    }
-    ~Autocast()
-    {
-        if (!on_) return;
-        at::autocast::clear_cache();
-        at::autocast::set_autocast_enabled(type_, false);
-    }
-    c10::DeviceType type_;
-    bool on_;
-};
-
 double scalar_of(const Tensor &value, const std::string &what, const std::string &fn)
 {
     if (value.dim() != 0)
@@ -1344,33 +1550,72 @@ Tensors to_device(const Tensors &batch, torch::Device device)
     return out;
 }
 
-/* Σ value / Σ weight over the validation batches in evaluation mode, the draws
- * from a generator seeded afresh with the seed, each batch moved to the device
- * as its turn comes (§5). */
-double validate(const Plan &plan, const Tensors &weights, const std::vector<Tensors> &batches,
-                const TrainConfig &c, const std::string &fn)
+struct ValidationOutcome {
+    std::optional<double> validation;
+    std::map<std::string, std::optional<double> > metrics;
+};
+
+/* Evaluate primary validation and named metrics in one pass per validation batch (§5). */
+ValidationOutcome validate(const Plan &plan, const Tensors &weights,
+                           const std::vector<Tensors> &batches, const TrainConfig &c,
+                           const std::string &fn)
 {
     torch::NoGradGuard no_grad;
     Interpreter evaluator(fn, c.device, false, (uint64_t)c.seed);
-    const std::string &value_operand = *plan.output(*c.validation);
-    const std::string *weight_operand =
-        c.validation_weight ? plan.output(*c.validation_weight) : nullptr;
-    std::vector<std::string> operands = {value_operand};
-    if (weight_operand && *weight_operand != value_operand) operands.push_back(*weight_operand);
-    double total_value = 0.0, total_weight = 0.0;
+    std::vector<std::string> operands;
+    auto add_operand = [&](const std::string &out_name) -> std::string {
+        const std::string &op = *plan.output(out_name);
+        if (std::find(operands.begin(), operands.end(), op) == operands.end())
+            operands.push_back(op);
+        return op;
+    };
+    std::optional<std::string> val_op, val_w_op;
+    if (c.validation) {
+        val_op = add_operand(*c.validation);
+        if (c.validation_weight) val_w_op = add_operand(*c.validation_weight);
+    }
+    std::map<std::string, std::pair<std::string, std::optional<std::string> > > metric_ops;
+    std::map<std::string, std::pair<double, double> > metric_sums;
+    for (const auto &kv : c.metrics) {
+        std::string mv = add_operand(kv.second.value);
+        std::optional<std::string> mw;
+        if (kv.second.weight) mw = add_operand(*kv.second.weight);
+        metric_ops[kv.first] = {mv, mw};
+        metric_sums[kv.first] = {0.0, 0.0};
+    }
+    double total_val = 0.0, total_val_w = 0.0;
     for (const Tensors &batch : batches) {
         Tensors inputs = to_device(batch, c.device);
         Tensors values;
         {
-            Autocast autocast(c.device, c.bf16);
+            AutocastGuard autocast(c.device, c.bf16);
             values = evaluator.run(plan, weights, inputs, operands);
         }
-        total_value += scalar_of(values.at(value_operand), "validation", fn);
-        total_weight +=
-            weight_operand ? scalar_of(values.at(*weight_operand), "validation weight", fn) : 1.0;
+        if (val_op) {
+            total_val += scalar_of(values.at(*val_op), "validation", fn);
+            total_val_w += val_w_op ? scalar_of(values.at(*val_w_op), "validation weight", fn) : 1.0;
+        }
+        for (const auto &kv : metric_ops) {
+            auto &acc = metric_sums[kv.first];
+            acc.first += scalar_of(values.at(kv.second.first), "metric '" + kv.first + "'", fn);
+            acc.second += kv.second.second
+                              ? scalar_of(values.at(*kv.second.second),
+                                          "metric '" + kv.first + "' weight", fn)
+                              : 1.0;
+        }
     }
-    if (total_weight == 0.0) throw Error(fn + ": the validation weights sum to 0");
-    return total_value / total_weight;
+    ValidationOutcome out;
+    if (val_op) {
+        if (total_val_w == 0.0) throw Error(fn + ": the validation weights sum to 0");
+        out.validation = total_val / total_val_w;
+    }
+    for (const auto &kv : metric_sums) {
+        if (kv.second.second == 0.0)
+            out.metrics[kv.first] = std::nullopt;
+        else
+            out.metrics[kv.first] = kv.second.first / kv.second.second;
+    }
+    return out;
 }
 
 } // namespace
@@ -1400,35 +1645,60 @@ TrainResult train(const Plan &plan, const Tensors &weights, const std::vector<Te
 {
     const std::string *loss_operand = plan.output(config.loss);
     if (!loss_operand) throw Error(fn + ": unknown output '" + config.loss + "'");
+    const std::string *loss_weight_operand = nullptr;
+    if (config.loss_weight) {
+        loss_weight_operand = plan.output(*config.loss_weight);
+        if (!loss_weight_operand) throw Error(fn + ": unknown output '" + *config.loss_weight + "'");
+    }
     if (config.validation && !plan.output(*config.validation))
         throw Error(fn + ": unknown output '" + *config.validation + "'");
     if (config.validation_weight && !plan.output(*config.validation_weight))
         throw Error(fn + ": unknown output '" + *config.validation_weight + "'");
+    for (const auto &kv : config.metrics) {
+        if (!plan.output(kv.second.value))
+            throw Error(fn + ": unknown output '" + kv.second.value + "'");
+        if (kv.second.weight && !plan.output(*kv.second.weight))
+            throw Error(fn + ": unknown output '" + *kv.second.weight + "'");
+    }
     if (batches.empty()) throw Error(fn + ": there are no batches");
     if (config.epochs < 1) throw Error(fn + ": epochs must be at least 1");
+    if (config.grad_accum_steps < 1) throw Error(fn + ": grad_accum_steps must be at least 1");
     if (config.progress && *config.progress < 1) throw Error(fn + ": progress must be at least 1");
+    bool is_plateau = config.schedule == "reduce_on_plateau";
+    if (is_plateau) {
+        if (!(config.plateau_factor > 0.0 && config.plateau_factor < 1.0))
+            throw Error(fn + ": reduce_on_plateau factor must be in (0, 1)");
+        if (config.plateau_patience < 1)
+            throw Error(fn + ": reduce_on_plateau patience must be at least 1");
+        if (config.plateau_min_lr < 0.0 || config.plateau_threshold < 0.0)
+            throw Error(fn + ": reduce_on_plateau min_lr and threshold must not be negative");
+    }
 
     std::map<std::string, ParamSpec> specs;
     collect_weights(plan, fn, "", specs);
     Tensors params = prepare_weights(plan, weights, config.device, fn, true);
     std::vector<Tensor> trainable;
-    // one parameter group per distinct decay multiplier, in sorted name order
-    std::map<double, std::vector<Tensor> > by_decay;
-    std::vector<double> decays;
+    // one parameter group per distinct (decay, lr_scale) pair, in sorted name order
+    using GroupKey = std::pair<double, double>;
+    std::map<GroupKey, std::vector<Tensor> > by_group;
+    std::vector<GroupKey> group_keys;
     for (const auto &kv : specs)
         if (kv.second.trainable) {
             trainable.push_back(params.at(kv.first));
-            if (!by_decay.count(kv.second.decay)) decays.push_back(kv.second.decay);
-            by_decay[kv.second.decay].push_back(params.at(kv.first));
+            GroupKey gk{kv.second.decay, kv.second.lr_scale};
+            if (!by_group.count(gk)) group_keys.push_back(gk);
+            by_group[gk].push_back(params.at(kv.first));
         }
     if (trainable.empty()) throw Error(fn + ": the network has no trainable parameters");
     std::vector<torch::optim::OptimizerParamGroup> groups;
-    for (double decay : decays) {
-        auto options = std::make_unique<torch::optim::AdamWOptions>(config.lr);
+    std::vector<double> group_lr_scales;
+    for (const GroupKey &gk : group_keys) {
+        auto options = std::make_unique<torch::optim::AdamWOptions>(config.lr * gk.second);
         options->betas(std::make_tuple(config.beta1, config.beta2))
             .eps(config.eps)
-            .weight_decay(config.weight_decay * decay);
-        groups.emplace_back(by_decay.at(decay), std::move(options));
+            .weight_decay(config.weight_decay * gk.first);
+        groups.emplace_back(by_group.at(gk), std::move(options));
+        group_lr_scales.push_back(gk.second);
     }
     torch::optim::AdamW optimizer(groups, torch::optim::AdamWOptions(config.lr)
                                               .betas(std::make_tuple(config.beta1, config.beta2))
@@ -1441,21 +1711,55 @@ TrainResult train(const Plan &plan, const Tensors &weights, const std::vector<Te
             (*ema)[kv.first] = kv.second.detach().clone();
     }
     int64_t n_batches = (int64_t)batches.size();
-    int64_t total_steps = config.epochs * n_batches;
+    int64_t steps_per_epoch = (n_batches + config.grad_accum_steps - 1) / config.grad_accum_steps;
+    int64_t total_steps = config.epochs * steps_per_epoch;
     Interpreter trainer(fn, config.device, true, (uint64_t)config.seed, config.recompute);
+    std::vector<std::string> train_operands = {*loss_operand};
+    if (loss_weight_operand && *loss_weight_operand != *loss_operand)
+        train_operands.push_back(*loss_weight_operand);
 
     TrainResult result;
     double best_value = INF;
-    std::optional<Tensors> best;
-    int64_t stale = 0, step = 0;
+    std::optional<Tensors> best, last;
+    int64_t stale = 0, step = 0, micro_step = 0;
     double current_lr = config.lr;
-    auto set_lr = [&](double lr) {
-        current_lr = lr;
-        for (auto &group : optimizer.param_groups())
-            static_cast<torch::optim::AdamWOptions &>(group.options()).lr(lr);
+    double plateau_best = INF;
+    int64_t plateau_bad = 0;
+    auto set_lr = [&](double base_lr) {
+        current_lr = base_lr;
+        auto &pgs = optimizer.param_groups();
+        for (size_t i = 0; i < pgs.size(); i++)
+            static_cast<torch::optim::AdamWOptions &>(pgs[i].options())
+                .lr(base_lr * group_lr_scales[i]);
     };
+    auto finish_step = [&](int64_t accum_count, int64_t epoch_num, double last_loss_value) {
+        if (config.per_step) set_lr(learning_rate(config, step, total_steps));
+        if (accum_count > 1) {
+            torch::NoGradGuard no_grad;
+            double inv = 1.0 / (double)accum_count;
+            for (Tensor &p : trainable)
+                if (p.grad().defined()) p.grad().mul_(inv);
+        }
+        if (config.clip_norm) torch::nn::utils::clip_grad_norm_(trainable, *config.clip_norm);
+        optimizer.step();
+        optimizer.zero_grad();
+        if (ema) {
+            torch::NoGradGuard no_grad;
+            double d = ema_decay(config, step);
+            for (auto &kv : params)
+                (*ema)[kv.first].mul_(d).add_(kv.second.detach(), 1.0 - d);
+        }
+        step++;
+        if (config.progress && step % *config.progress == 0)
+            fprintf(stderr, "%s: epoch %lld step %lld/%lld loss %s\n", fn.c_str(),
+                    (long long)epoch_num, (long long)step, (long long)total_steps,
+                    python_float(last_loss_value).c_str());
+    };
+    optimizer.zero_grad();
     for (int64_t epoch = 1; epoch <= config.epochs; epoch++) {
         double total_loss = 0.0;
+        int64_t active_batches = 0, accum = 0;
+        double last_loss_value = 0.0;
         if (config.per_epoch) set_lr(learning_rate(config, epoch - 1, config.epochs));
         std::vector<int64_t> order;
         if (config.shuffle)
@@ -1464,36 +1768,37 @@ TrainResult train(const Plan &plan, const Tensors &weights, const std::vector<Te
             for (int64_t i = 0; i < n_batches; i++)
                 order.push_back(i);
         for (int64_t index : order) {
-            if (!config.per_epoch) set_lr(learning_rate(config, step, total_steps));
             Tensors inputs = to_device(batches[index], config.device);
-            trainer.set_step(step + 1); // the draws' stream: the training step from 1 (§4)
-            Tensor loss;
+            trainer.set_step(micro_step + 1); // active micro-batch from 1 (§4)
+            Tensors outs;
             {
-                Autocast autocast(config.device, config.bf16);
-                loss = trainer.run(plan, params, inputs, {*loss_operand}).at(*loss_operand);
+                AutocastGuard autocast(config.device, config.bf16);
+                outs = trainer.run(plan, params, inputs, train_operands);
             }
+            Tensor loss = outs.at(*loss_operand);
             if (loss.dim() != 0)
                 throw Error(fn + ": the loss output '" + config.loss +
                             "' must be a scalar, got rank " + std::to_string(loss.dim()));
-            optimizer.zero_grad();
-            loss.backward();
-            if (config.clip_norm) torch::nn::utils::clip_grad_norm_(trainable, *config.clip_norm);
-            optimizer.step();
-            if (ema) {
-                torch::NoGradGuard no_grad;
-                double d = ema_decay(config, step);
-                for (auto &kv : params)
-                    (*ema)[kv.first].mul_(d).add_(kv.second.detach(), 1.0 - d);
+            if (loss_weight_operand) {
+                double lw = scalar_of(outs.at(*loss_weight_operand), "loss_weight", fn);
+                if (lw <= 0.0) continue;
             }
-            step++;
-            double loss_value = loss.detach().to(torch::kCPU).item<double>();
-            total_loss += loss_value;
-            if (config.progress && step % *config.progress == 0)
-                fprintf(stderr, "%s: epoch %lld step %lld/%lld loss %s\n", fn.c_str(),
-                        (long long)epoch, (long long)step, (long long)total_steps,
-                        python_float(loss_value).c_str());
+            loss.backward();
+            micro_step++;
+            active_batches++;
+            accum++;
+            last_loss_value = loss.detach().to(torch::kCPU).item<double>();
+            total_loss += last_loss_value;
+            if (accum >= config.grad_accum_steps) {
+                finish_step(accum, epoch, last_loss_value);
+                accum = 0;
+            }
         }
-        double mean_loss = total_loss / (double)n_batches;
+        if (accum > 0) {
+            finish_step(accum, epoch, last_loss_value);
+            accum = 0;
+        }
+        double mean_loss = active_batches > 0 ? total_loss / (double)active_batches : 0.0;
         Tensors evaluated;
         if (ema)
             evaluated = *ema;
@@ -1501,31 +1806,55 @@ TrainResult train(const Plan &plan, const Tensors &weights, const std::vector<Te
             for (const auto &kv : params)
                 evaluated[kv.first] = kv.second.detach();
         std::optional<double> validated;
-        if (config.validation && !validation.empty())
-            validated = validate(plan, evaluated, validation, config, fn);
-        result.history.push_back({epoch, mean_loss, validated, current_lr});
+        std::map<std::string, std::optional<double> > metric_values;
+        for (const auto &kv : config.metrics)
+            metric_values[kv.first] = std::nullopt;
+        if (!validation.empty() && (config.validation || !config.metrics.empty())) {
+            ValidationOutcome vo = validate(plan, evaluated, validation, config, fn);
+            validated = vo.validation;
+            metric_values = std::move(vo.metrics);
+        }
+        double epoch_lr = current_lr;
+        result.history.push_back({epoch, mean_loss, validated, metric_values, epoch_lr});
         if (config.progress)
             fprintf(stderr, "%s: epoch %lld/%lld loss %s validation %s lr %s\n", fn.c_str(),
                     (long long)epoch, (long long)config.epochs, python_float(mean_loss).c_str(),
                     validated ? python_float(*validated).c_str() : "none",
-                    python_float(current_lr).c_str());
+                    python_float(epoch_lr).c_str());
         double monitored = validated ? *validated : mean_loss;
-        if (monitored < best_value || !best) {
-            if (monitored < best_value)
-                stale = 0;
-            else
-                stale++;
-            best_value = std::min(best_value, monitored);
+        bool improved = monitored < best_value;
+        if (improved) {
+            stale = 0;
+            best_value = monitored;
+        } else {
+            stale++;
+        }
+        if (config.select_last) {
+            result.best_epoch = epoch;
+            last = Tensors();
+            for (const auto &kv : evaluated)
+                (*last)[kv.first] = kv.second.detach().to(torch::kCPU, torch::kFloat64);
+        } else if (improved || !best) {
             result.best_epoch = epoch;
             best = Tensors();
             for (const auto &kv : evaluated)
                 (*best)[kv.first] = kv.second.detach().to(torch::kCPU, torch::kFloat64);
-        } else {
-            stale++;
+        }
+        if (is_plateau) {
+            if (monitored < plateau_best - config.plateau_threshold) {
+                plateau_best = monitored;
+                plateau_bad = 0;
+            } else {
+                plateau_bad++;
+                if (plateau_bad >= config.plateau_patience) {
+                    set_lr(std::max(config.plateau_min_lr, current_lr * config.plateau_factor));
+                    plateau_bad = 0;
+                }
+            }
         }
         if (config.patience && stale >= *config.patience) break;
     }
-    result.weights = *best;
+    result.weights = config.select_last ? *last : *best;
     return result;
 }
 

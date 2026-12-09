@@ -11,6 +11,7 @@
 
 #include "plan.h"
 
+#include <ATen/autocast_mode.h>
 #include <torch/torch.h>
 
 #include <map>
@@ -21,6 +22,36 @@
 
 namespace east_ds::nn
 {
+
+/* Scoped bfloat16 autocast override: saves and restores enclosing autocast state. */
+struct AutocastGuard {
+    c10::DeviceType type_;
+    bool prev_enabled_;
+    at::ScalarType prev_dtype_;
+    bool changed_;
+
+    AutocastGuard(torch::Device device, std::optional<bool> enable_bf16)
+        : type_(device.type()),
+          prev_enabled_(at::autocast::is_autocast_enabled(type_)),
+          prev_dtype_(at::autocast::get_autocast_dtype(type_)),
+          changed_(enable_bf16.has_value())
+    {
+        if (!changed_) return;
+        at::autocast::set_autocast_enabled(type_, *enable_bf16);
+        if (*enable_bf16) at::autocast::set_autocast_dtype(type_, at::kBFloat16);
+    }
+
+    ~AutocastGuard()
+    {
+        if (!changed_) return;
+        at::autocast::clear_cache();
+        at::autocast::set_autocast_enabled(type_, prev_enabled_);
+        at::autocast::set_autocast_dtype(type_, prev_dtype_);
+    }
+
+    AutocastGuard(const AutocastGuard &) = delete;
+    AutocastGuard &operator=(const AutocastGuard &) = delete;
+};
 
 using Tensors = std::map<std::string, torch::Tensor>;
 
@@ -55,13 +86,19 @@ class Interpreter
     Value call(const Plan &plan, const Node &node, Env &env, const std::string &prefix,
                const std::set<std::string> &wanted);
     Value loop(const Plan &plan, const Node &node, Env &env, const std::string &prefix);
-    torch::Tensor attention(const Node &node, Env &env);
+    torch::Tensor attention(const Plan &plan, const Node &node, Env &env);
+    torch::Tensor attention_key_sets(const Plan &plan, const Node &nd, const torch::Tensor &q,
+                                     const torch::Tensor &k, const torch::Tensor &v, int64_t heads,
+                                     int64_t kv_heads, int64_t dh, const torch::Tensor &ptr,
+                                     const torch::Tensor &keys, double scale,
+                                     const torch::Tensor &sparse_bias, const std::string &drop_mode,
+                                     double drop_p);
     /* The node's draws shaped like `like` (§4, Training and noise): one row per
      * key (`keys` an integer [rows], or undefined for the row positions),
      * uniform on [0, 1) or standard normal, computed on the CPU and moved to
-     * `like`'s device as f32. */
+     * `like`'s device as f32 (or f64 when dtype == DType::Float64). */
     torch::Tensor draw(const Plan &plan, const Node &node, const torch::Tensor &like,
-                       const torch::Tensor &keys, bool normal);
+                       const torch::Tensor &keys, bool normal, DType dtype = DType::Float);
 
     /* A recomputed call (§5, recompute): the module run again in the backward
      * pass from its inputs and weights, its draws replayed. */
@@ -99,20 +136,32 @@ Tensors prepare_weights(const Plan &plan, const Tensors &weights, torch::Device 
 torch::Tensor init_tensor(const ParamSpec &spec, torch::Generator &generator,
                           const std::string &fn);
 
+struct MetricSpec {
+    std::string value;
+    std::optional<std::string> weight;
+};
+
 struct TrainConfig {
     std::string loss;
+    std::optional<std::string> loss_weight;
     /* The validation: Σ value / Σ weight over the validation batches (§5). */
     std::optional<std::string> validation, validation_weight;
+    std::map<std::string, MetricSpec> metrics;
     double lr = 1e-3, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0;
     std::string schedule = "constant";
     int64_t warmup_steps = 0;
     double min_lr = 0.0;
     bool per_epoch = false; /* the schedule's unit: epochs rather than steps */
+    bool per_step = false;
+    double plateau_factor = 0.5, plateau_min_lr = 0.0, plateau_threshold = 0.0;
+    int64_t plateau_patience = 1;
     std::optional<double> clip_norm, ema_decay;
     bool ema_warmup = false;
     bool shuffle = false;
     int64_t epochs = 1;
     std::optional<int64_t> patience;
+    bool select_last = false;
+    int64_t grad_accum_steps = 1;
     bool bf16 = false;
     int64_t seed = 0;
     torch::Device device = torch::kCPU;
@@ -128,6 +177,7 @@ struct HistoryEntry {
     int64_t epoch;
     double loss;
     std::optional<double> validation;
+    std::map<std::string, std::optional<double> > metrics;
     double learning_rate;
 };
 

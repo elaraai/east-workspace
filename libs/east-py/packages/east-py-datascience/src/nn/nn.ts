@@ -21,6 +21,13 @@
  */
 
 import {
+    NetBuilder,
+    buildNet,
+    paramSpec,
+    runConfig,
+    trainConfig,
+} from "./builder.js";
+import {
     East,
     ArrayType,
     BlobType,
@@ -81,8 +88,10 @@ export const NnInputSpecType = StructType({ dtype: NnDTypeType, rank: IntegerTyp
 /**
  * How {@link nn_init} draws a parameter: `zeros`, `ones`, `constant c`,
  * `normal σ` (the standard deviation), `uniform b` (on `(-b, b)`),
- * `xavier_uniform`, `xavier_normal`, `kaiming_uniform` or `kaiming_normal`
- * (fan-in `shape[1]·∏shape[2:]`, fan-out `shape[0]·∏shape[2:]`).
+ * `xavier_uniform`, `xavier_normal`, `kaiming_uniform`, `kaiming_normal`
+ * (fan-in `shape[1]·∏shape[2:]`, fan-out `shape[0]·∏shape[2:]`),
+ * `trunc_normal σ` (`N(0, σ²)` truncated to `[-2σ, 2σ]`), or
+ * `orthogonal g` (orthogonal matrix scaled by gain `g`, rank ≥ 2).
  */
 export const NnInitType = VariantType({
     zeros: NullType,
@@ -94,15 +103,37 @@ export const NnInitType = VariantType({
     xavier_normal: NullType,
     kaiming_uniform: NullType,
     kaiming_normal: NullType,
+    trunc_normal: FloatType,
+    orthogonal: FloatType,
 });
 
 /**
- * A parameter: its shape, its initialisation, whether training moves it, and
+ * A parameter: its shape, its initialisation, whether training moves it,
  * `decay`, its multiplier of the optimiser's `weight_decay` (1 the full decay,
- * 0 none: biases, norms and embeddings usually take 0).
+ * 0 none: biases, norms and embeddings usually take 0), and `lr_scale`, its
+ * multiplier of the scheduled learning rate (1.0 the base rate).
  */
 export const NnParamSpecType = StructType({
-    shape: ArrayType(IntegerType), init: NnInitType, trainable: BooleanType, decay: FloatType,
+    shape: ArrayType(IntegerType),
+    init: NnInitType,
+    trainable: BooleanType,
+    decay: FloatType,
+    lr_scale: FloatType,
+});
+
+/**
+ * Post-softmax attention-weight dropout during training (strictly identity
+ * when `training` is `false`):
+ * - `none`: no attention dropout;
+ * - `fused p`: ATen fused SDPA `dropout_p` (`O(T)` memory on `none`/`causal`/`segments`,
+ *   device-seeded per step; torch dropout on `key_sets` pair weights);
+ * - `deterministic p`: SplitMix64 counter-based mask over attention weights
+ *   (bit-identical CPU ↔ CUDA; `O(pairs)` on `key_sets`, dense scores on others).
+ */
+export const NnAttentionDropoutType = VariantType({
+    none: NullType,
+    fused: FloatType,
+    deterministic: FloatType,
 });
 
 /**
@@ -139,6 +170,9 @@ export const NnConstantType = VariantType({ float: FloatType, float64: FloatType
  * other's query and key columns permuted.
  */
 export const NnRotaryType = VariantType({ halves: NullType, interleaved: NullType });
+
+/** The forward pass's precision: `f32`, or `bf16` under autocast with f32 weights (`float64` tensors stay f64). */
+export const NnPrecisionType = VariantType({ f32: NullType, bf16: NullType });
 
 /** How a `loop` ends: `fixed n` iterations, or `until { output, max }`, a boolean rank-0 body output, at most `max` times. */
 export const NnStepsType = VariantType({
@@ -199,6 +233,7 @@ export function nnOpType(self: RecursiveTypeMarker) {
         segment_softmax: StructType({ x: Name, segments: Name }),
         segment_log_softmax: StructType({ x: Name, segments: Name }),
         scatter_add: StructType({ x: Name, index: Name, size: Name }),
+        scatter_update: StructType({ target: Name, index: Name, values: Name }),
         concat: StructType({ inputs: ArrayType(Name), axis: IntegerType }),
         split: StructType({ x: Name, axis: IntegerType, sizes: ArrayType(IntegerType), part: IntegerType }),
         slice: StructType({ x: Name, axis: IntegerType, start: IntegerType, stop: OptionType(IntegerType) }),
@@ -209,32 +244,46 @@ export function nnOpType(self: RecursiveTypeMarker) {
         where: StructType({ cond: Name, a: Name, b: Name }),
         constant: StructType({ value: NnConstantType }),
         cast: StructType({ x: Name, dtype: NnDTypeType }),
+        shape_of: StructType({ x: Name, axis: IntegerType }),
         // dense
         linear: StructType({ x: Name, weight: Name, bias: OptionType(Name) }),
         einsum: StructType({ subscripts: StringType, inputs: ArrayType(Name) }),
         conv1d: StructType({
             x: Name, weight: Name, bias: OptionType(Name), stride: IntegerType, dilation: IntegerType, groups: IntegerType,
         }),
+        conv2d: StructType({
+            x: Name, weight: Name, bias: OptionType(Name), stride: ArrayType(IntegerType), dilation: ArrayType(IntegerType), groups: IntegerType,
+        }),
         avg_pool1d: StructType({ x: Name, kernel: IntegerType, stride: IntegerType }),
+        max_pool1d: StructType({ x: Name, kernel: IntegerType, stride: IntegerType }),
+        max_pool2d: StructType({ x: Name, kernel: ArrayType(IntegerType), stride: ArrayType(IntegerType) }),
         upsample_nearest: StructType({ x: Name, scale: IntegerType }),
+        upsample_linear: StructType({ x: Name, scale: IntegerType }),
         layer_norm: StructType({ x: Name, weight: OptionType(Name), bias: OptionType(Name), eps: FloatType }),
+        rms_norm: StructType({ x: Name, weight: OptionType(Name), eps: FloatType }),
         group_norm: StructType({ x: Name, groups: IntegerType, weight: OptionType(Name), bias: OptionType(Name), eps: FloatType }),
         // element-wise
         add: binary,
         sub: binary,
         mul: binary,
         div: binary,
+        floor_div: binary,
         pow: binary,
         remainder: binary,
+        maximum: binary,
+        minimum: binary,
         neg: unary,
         abs: unary,
         floor: unary,
         ceil: unary,
         round: unary,
         exp: unary,
+        expm1: unary,
         log: unary,
         log1p: unary,
         sqrt: unary,
+        erf: unary,
+        lgamma: unary,
         softplus: unary,
         sigmoid: unary,
         tanh: unary,
@@ -246,6 +295,7 @@ export function nnOpType(self: RecursiveTypeMarker) {
         cos: unary,
         nan_to_num: StructType({ x: Name, nan: FloatType, posinf: FloatType, neginf: FloatType }),
         is_nan: unary,
+        is_finite: unary,
         normal_cdf: unary,
         log_normal_cdf: unary,
         normal_quantile: unary,
@@ -271,18 +321,26 @@ export function nnOpType(self: RecursiveTypeMarker) {
         cummax: axis,
         cummin: axis,
         argmax: axis,
+        argmin: axis,
+        argsort: StructType({ x: Name, axis: IntegerType, descending: BooleanType }),
         // attention
         attention: StructType({
-            q: Name, k: Name, v: Name, heads: IntegerType, mask: NnMaskType, bias: OptionType(Name), scale: OptionType(FloatType),
+            q: Name, k: Name, v: Name, heads: IntegerType, mask: NnMaskType, bias: OptionType(Name), scale: OptionType(FloatType), dropout: NnAttentionDropoutType,
         }),
         rotary: StructType({ x: Name, positions: Name, heads: IntegerType, base: FloatType, convention: NnRotaryType }),
         // training and noise
         dropout: StructType({ x: Name, p: FloatType }),
         stop_gradient: unary,
-        random_normal: StructType({ like: Name, keys: OptionType(Name) }),
-        random_uniform: StructType({ like: Name, keys: OptionType(Name) }),
+        random_normal: StructType({ like: Name, keys: OptionType(Name), dtype: OptionType(NnDTypeType) }),
+        random_uniform: StructType({ like: Name, keys: OptionType(Name), dtype: OptionType(NnDTypeType) }),
         // structure
-        call: StructType({ module: StringType, prefix: StringType, inputs: DictType(StringType, Name) }),
+        call: StructType({
+            module: StringType,
+            prefix: StringType,
+            inputs: DictType(StringType, Name),
+            training: OptionType(BooleanType),
+            precision: OptionType(NnPrecisionType),
+        }),
         loop: StructType({
             body: self,
             carried: DictType(StringType, Name),
@@ -316,48 +374,65 @@ export const NetType = RecursiveType(self => StructType({
 /** Where to run: `cpu`; `cuda`; `auto`, CUDA when the runtime's torch build finds a GPU, else the CPU. `cuda` is an error without one. */
 export const NnDeviceType = VariantType({ cpu: NullType, cuda: NullType, auto: NullType });
 
-/** {@link nn_run}'s configuration: the device, the seed of the random operations, whether dropout is on. */
-export const NnRunConfigType = StructType({ device: NnDeviceType, seed: IntegerType, training: BooleanType });
+/** {@link nn_run}'s configuration: the device, the seed of the random operations, whether dropout is on, and the forward precision. */
+export const NnRunConfigType = StructType({
+    device: NnDeviceType,
+    seed: IntegerType,
+    training: BooleanType,
+    precision: NnPrecisionType,
+});
 
 /** The optimiser: AdamW with its learning rate, betas, epsilon and decoupled weight decay. */
 export const NnOptimizerType = VariantType({
     adamw: StructType({ lr: FloatType, beta1: FloatType, beta2: FloatType, eps: FloatType, weight_decay: FloatType }),
 });
 
-/** What a schedule counts: `step` (every optimiser step, over `epochs × batches`) or `epoch` (the rate set at each epoch's start, over `epochs`). */
+/** What a schedule counts: `step` (every optimiser step, over `epochs × steps_per_epoch`) or `epoch` (the rate set at each epoch's start, over `epochs`). */
 export const NnScheduleUnitType = VariantType({ step: NullType, epoch: NullType });
 
-/** The learning-rate schedule: `constant`; `warmup_linear` (rises over `warmup_steps` of its `unit`, then holds); `warmup_cosine` (rises, then decays by a cosine to `min_lr`). */
+/**
+ * The learning-rate schedule: `constant`; `warmup_linear` (rises over
+ * `warmup_steps` of its `unit`, then holds); `warmup_cosine` (rises, then
+ * decays by a cosine to `min_lr`); `reduce_on_plateau` (multiplies the base
+ * rate by `factor`, clamped to `min_lr`, after `patience` epochs without the
+ * monitored metric improving by more than `threshold`).
+ */
 export const NnScheduleType = VariantType({
     constant: NullType,
     warmup_cosine: StructType({ warmup_steps: IntegerType, min_lr: FloatType, unit: NnScheduleUnitType }),
     warmup_linear: StructType({ warmup_steps: IntegerType, unit: NnScheduleUnitType }),
+    reduce_on_plateau: StructType({ factor: FloatType, patience: IntegerType, min_lr: FloatType, threshold: FloatType }),
 });
 
-/** What early stopping and the history read: the output `value`, summed over the validation batches and divided by the sum of `weight` (a rank-0 output; 1 per batch when `none`). */
+/** What early stopping and validation metrics read: the output `value`, summed over the validation batches and divided by the sum of `weight` (a rank-0 output; 1 per batch when `none`). */
 export const NnValidationType = StructType({ value: StringType, weight: OptionType(StringType) });
 
 /** An exponential moving average of the weights: its `decay`, and whether it warms up (`min(decay, (1 + s)/(10 + s))` after `s` steps). */
 export const NnEmaType = StructType({ decay: FloatType, warmup: BooleanType });
 
-/** The forward pass's precision while training: `f32`, or `bf16` under autocast with f32 master weights. */
-export const NnPrecisionType = VariantType({ f32: NullType, bf16: NullType });
+/** Which epoch's weights {@link nn_train} returns: `best` (lowest monitored metric) or `last` (final epoch's weights, or EMA weights when kept). */
+export const NnSelectType = VariantType({ best: NullType, last: NullType });
 
 /**
- * {@link nn_train}'s configuration: the scalar output `loss` minimised; the
- * `validation` early stopping reads (a value and a weight output, Σ value /
- * Σ weight over the validation batches in evaluation mode; the training loss
- * when `none`); the optimiser and schedule; `clip_norm` and `ema` (options);
- * `shuffle`, whether each epoch runs the batches in a seeded permutation of
- * its own; `epochs`; `patience` (epochs without improvement before stopping;
- * `none` never stops early); `precision`, `seed`, `device`; `recompute`, the
- * modules whose calls are recomputed in the backward pass instead of keeping
- * their activations; and `progress`, a line on stderr every so many steps and
- * per epoch (`none` is silent).
+ * {@link nn_train}'s configuration: the scalar output `loss` minimised;
+ * optional `loss_weight` (rank-0 output; skip backward, optimiser, LR, and
+ * EMA when `<= 0`); `validation` early stopping reads (Σ value / Σ weight over
+ * the validation batches in evaluation mode; the training loss when `none`);
+ * optional named `metrics` evaluated in the same validation pass; the
+ * optimiser and schedule; `clip_norm` and `ema` (options); `shuffle`, whether
+ * each epoch runs the batches in a seeded permutation of its own; `epochs`;
+ * `patience` (epochs without improvement before stopping; `none` never stops
+ * early); `select` (`best` or `last` epoch's weights); `grad_accum_steps`
+ * (micro-batches accumulated per optimiser step, ≥ 1); `precision`, `seed`,
+ * `device`; `recompute`, the modules whose calls are recomputed in the
+ * backward pass instead of keeping their activations; and `progress`, a line
+ * on stderr every so many steps and per epoch (`none` is silent).
  */
 export const NnTrainConfigType = StructType({
     loss: StringType,
+    loss_weight: OptionType(StringType),
     validation: OptionType(NnValidationType),
+    metrics: DictType(StringType, NnValidationType),
     optimizer: NnOptimizerType,
     schedule: NnScheduleType,
     clip_norm: OptionType(FloatType),
@@ -365,6 +440,8 @@ export const NnTrainConfigType = StructType({
     shuffle: BooleanType,
     epochs: IntegerType,
     patience: OptionType(IntegerType),
+    select: NnSelectType,
+    grad_accum_steps: IntegerType,
     precision: NnPrecisionType,
     seed: IntegerType,
     device: NnDeviceType,
@@ -372,15 +449,16 @@ export const NnTrainConfigType = StructType({
     progress: OptionType(IntegerType),
 });
 
-/** One epoch of {@link nn_train}: its number (1-based), mean loss, validation value when measured, and the learning rate at its last step. */
+/** One epoch of {@link nn_train}: its number (1-based), mean loss, validation value when measured, named validation metrics (`none` when Σ weight = 0 or no validation batches), and the base learning rate at its last step. */
 export const NnTrainHistoryType = StructType({
     epoch: IntegerType,
     loss: FloatType,
     validation: OptionType(FloatType),
+    metrics: DictType(StringType, OptionType(FloatType)),
     learning_rate: FloatType,
 });
 
-/** What {@link nn_train} answers: the best epoch's weights (the EMA's when kept), one history entry per epoch run, the best epoch. */
+/** What {@link nn_train} answers: the selected epoch's weights (the EMA's when kept), one history entry per epoch run, and `best_epoch` (the best epoch for `select: best`, or `epochs_run` for `select: last`). */
 export const NnTrainResultType = StructType({
     weights: NnWeightsType,
     history: ArrayType(NnTrainHistoryType),
@@ -443,6 +521,7 @@ export const NeuralNetTypes = {
     NnInputSpecType,
     NnInitType,
     NnParamSpecType,
+    NnAttentionDropoutType,
     NnMaskType,
     NnReduceType,
     NnPadModeType,
@@ -458,6 +537,7 @@ export const NeuralNetTypes = {
     NnScheduleType,
     NnValidationType,
     NnEmaType,
+    NnSelectType,
     NnPrecisionType,
     NnTrainConfigType,
     NnTrainHistoryType,
@@ -487,18 +567,12 @@ export const NeuralNet = {
      * @example
      * ```ts
      * // A linear layer y = x·Wᵀ + b, its weight drawn Xavier-uniform, its bias zero
-     * const net = $.let({
-     *     inputs: new Map([["x", { dtype: variant("float", null), rank: 2n }]]),
-     *     params: new Map([
-     *         ["w", { shape: [3n, 2n], init: variant("xavier_uniform", null), trainable: true, decay: 1.0 }],
-     *         ["b", { shape: [3n], init: variant("zeros", null), trainable: true, decay: 0.0 }],
-     *     ]),
-     *     modules: new Map(),
-     *     nodes: [{ name: "y", op: variant("linear", { x: "x", weight: "w", bias: some("b") }) }],
-     *     outputs: new Map([["y", "y"]]),
-     * }, NeuralNet.Types.NetType);
+     * const net = $.let(NeuralNet.build(g => {
+     *     const x = g.input("x", 2);
+     *     return { y: g.linear(x, 2, 3, { name: "fc" }) };
+     * }), NeuralNet.Types.NetType);
      * const weights = $.let(NeuralNet.init(net, 7n));
-     * // weights.get("w").shape is [3, 2]; weights.get("b").data is three zeros
+     * // weights.get("fc_weight").shape is [3, 2]; weights.get("fc_bias").data is three zeros
      * ```
      */
     init: nn_init,
@@ -523,15 +597,9 @@ export const NeuralNet = {
      *
      * @example
      * ```ts
-     * const config = $.let({
-     *     loss: "loss", validation: none,
-     *     optimizer: variant("adamw", { lr: 0.01, beta1: 0.9, beta2: 0.999, eps: 1e-8, weight_decay: 0.0 }),
-     *     schedule: variant("constant", null),
-     *     clip_norm: some(1.0), ema: none, shuffle: false,
-     *     epochs: 50n, patience: none,
-     *     precision: variant("f32", null), seed: 0n, device: variant("cpu", null),
-     *     recompute: new Set<string>(), progress: none,
-     * }, NeuralNet.Types.NnTrainConfigType);
+     * const config = $.let(NeuralNet.trainConfig({
+     *     loss: "loss", lr: 0.01, clipNorm: 1.0, epochs: 50, device: "cpu",
+     * }), NeuralNet.Types.NnTrainConfigType);
      * const result = $.let(NeuralNet.train(net, NeuralNet.init(net, 0n), batches, [], config));
      * // result.history.get(49n).loss is below result.history.get(0n).loss
      * ```
@@ -558,7 +626,7 @@ export const NeuralNet = {
      * const batch = $.let(new Map([
      *     ["x", variant("float", { shape: [2n, 2n], data: new Float64Array([1.0, 2.0, 3.0, 4.0]) })],
      * ]), NeuralNet.Types.NnBatchType);
-     * const config = $.let({ device: variant("cpu", null), seed: 0n, training: false }, NeuralNet.Types.NnRunConfigType);
+     * const config = $.let(NeuralNet.runConfig({ device: "cpu" }), NeuralNet.Types.NnRunConfigType);
      * const out = $.let(NeuralNet.run(net, weights, batch, ["y"], config));
      * // out.get("y") is variant("float", { shape: [2, 3], data: … })
      * ```
@@ -593,6 +661,38 @@ export const NeuralNet = {
      */
     exportTorch: nn_export_torch,
 
+    /** Build a {@link NetType} value fluently via {@link NetBuilder} (zero wire/runtime overhead). */
+    build: buildNet,
+
+    /** Build an {@link NnTrainConfigType} value with sensible defaults. */
+    trainConfig,
+
+    /** Build an {@link NnRunConfigType} value with sensible defaults. */
+    runConfig,
+
+    /** Build an {@link NnParamSpecType} value with sensible defaults. */
+    paramSpec,
+
     /** The neural-network types. */
     Types: NeuralNetTypes,
 } as const;
+
+export { NetBuilder, buildNet, paramSpec, runConfig, trainConfig };
+export type {
+    AttentionOptions,
+    CallOptions,
+    ConvLayerOptions,
+    LinearLayerOptions,
+    MultiOutputHandle,
+    NnAttentionDropoutSpec,
+    NnDeviceName,
+    NnDTypeName,
+    NnInitSpec,
+    NnMaskSpec,
+    NnPrecisionName,
+    NnScheduleSpec,
+    NormLayerOptions,
+    ParamOptions,
+    RunConfigOptions,
+    TrainConfigOptions,
+} from "./builder.js";

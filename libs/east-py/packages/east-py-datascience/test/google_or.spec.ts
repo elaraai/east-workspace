@@ -1345,4 +1345,296 @@ describeEast("GoogleOr platform functions", (test) => {
         $(Assert.equal(result.assignments.get("y"), 1n));
     });
 
+    // ========================================================================
+    // MathOpt Dual-Capable LP / MIP Tests
+    // ========================================================================
+
+    Assert.examples(test, {
+        linearSolveWithDuals: linearEx.linearSolveWithDuals,
+        linearSolveColumnsWithDuals: linearEx.linearSolveColumnsWithDuals,
+    });
+
+    test("linearSolveWithDuals returns exact lower/upper/slack duals and satisfies strong duality on HiGHS and GLOP", $ => {
+        // Minimize 2x + 5y subject to:
+        //   row 0 (binding lower): x + y >= 6   -> dual = +5
+        //   row 1 (binding upper): x     <= 4   -> dual = -3 (upper-bound shadow price = +3)
+        //   row 2 (slack upper):   y     <= 10  -> dual =  0
+        //   x >= 0, y >= 0
+        // Unique optimum: x = 4, y = 2, objective = 18. Strong duality: 6*5 + 4*(-3) + 10*0 = 18.
+        const model = $.let({
+            variables: [
+                { name: "x", lower_bound: 0.0, upper_bound: Infinity, is_integer: false },
+                { name: "y", lower_bound: 0.0, upper_bound: Infinity, is_integer: false },
+            ],
+            constraints: [
+                { terms: [{ var: "x", coeff: 1.0 }, { var: "y", coeff: 1.0 }], lower_bound: 6.0, upper_bound: Infinity },
+                { terms: [{ var: "x", coeff: 1.0 }], lower_bound: -Infinity, upper_bound: 4.0 },
+                { terms: [{ var: "y", coeff: 1.0 }], lower_bound: -Infinity, upper_bound: 10.0 },
+            ],
+            objective: {
+                terms: [{ var: "x", coeff: 2.0 }, { var: "y", coeff: 5.0 }],
+                maximize: false,
+            },
+        }, LinearModelType);
+
+        for (const backend of ['highs', 'glop'] as const) {
+            const config = $.let({
+                solver: some(variant(backend, null)),
+                max_time_seconds: some(10.0),
+                relative_gap_limit: none,
+                hints: none,
+            }, LinearConfigType);
+            const result = $.let(GoogleOr.linearSolveWithDuals(model, config));
+
+            $(Assert.equal(result.status, variant('optimal', null)));
+            $(Assert.equal(result.used_fallback, false));
+            $(Assert.equal(result.row_duals.length(), 3n));
+            $.match(result.objective_value, {
+                some: ($, obj) => $(Assert.less(obj.subtract(18.0).abs(), East.value(1e-6))),
+                none: $ => $(Assert.fail(East.value("Expected objective value"))),
+            });
+            $(Assert.less(result.assignments.get("x").subtract(4.0).abs(), East.value(1e-6)));
+            $(Assert.less(result.assignments.get("y").subtract(2.0).abs(), East.value(1e-6)));
+            $(Assert.less(result.row_duals.get(0n).subtract(5.0).abs(), East.value(1e-6)));
+            $(Assert.less(result.row_duals.get(1n).add(3.0).abs(), East.value(1e-6)));
+            $(Assert.less(result.row_duals.get(2n).abs(), East.value(1e-6)));
+            // Strong duality: 6 * y_0 + 4 * y_1 + 10 * y_2 == 18
+            const dualObj = $.let(
+                result.row_duals.get(0n).multiply(6.0)
+                    .add(result.row_duals.get(1n).multiply(4.0))
+                    .add(result.row_duals.get(2n).multiply(10.0))
+            );
+            $(Assert.less(dualObj.subtract(18.0).abs(), East.value(1e-6)));
+            $(Assert.equal(result.build_time.greaterEqual(0.0), true));
+            $(Assert.equal(result.solve_time.greaterEqual(0.0), true));
+            $(Assert.equal(result.wall_time.greaterEqual(result.build_time.add(result.solve_time)), true));
+        }
+    });
+
+    test("linearSolveWithDuals follows MathOpt sign convention on maximization LPs", $ => {
+        // Maximize 3x + 2y with x + y <= 4, 0 <= x, y <= 3 -> x = 3, y = 1, obj = 11, dual = +2.
+        const model = $.let(EXACT_LP, LinearModelType);
+        for (const backend of ['highs', 'glop'] as const) {
+            const config = $.let({
+                solver: some(variant(backend, null)),
+                max_time_seconds: none,
+                relative_gap_limit: none,
+                hints: none,
+            }, LinearConfigType);
+            const result = $.let(GoogleOr.linearSolveWithDuals(model, config));
+
+            $(Assert.equal(result.status, variant('optimal', null)));
+            $.match(result.objective_value, {
+                some: ($, obj) => $(Assert.less(obj.subtract(11.0).abs(), East.value(1e-6))),
+                none: $ => $(Assert.fail(East.value("Expected objective value"))),
+            });
+            $(Assert.equal(result.row_duals.length(), 1n));
+            $(Assert.less(result.row_duals.get(0n).subtract(2.0).abs(), East.value(1e-6)));
+        }
+    });
+
+    test("linearSolveWithDuals sums duplicate variable terms in constraints and objective", $ => {
+        // Minimize (-0.4x) + (-0.6x) = -x subject to x + x <= 4, 0 <= x <= 10 -> x = 2, obj = -2, dual = -0.5.
+        const model = $.let({
+            variables: [{ name: "x", lower_bound: 0.0, upper_bound: 10.0, is_integer: false }],
+            constraints: [
+                {
+                    terms: [
+                        { var: "x", coeff: 1.0 },
+                        { var: "x", coeff: 1.0 },
+                        { var: "x", coeff: 0.0 },
+                    ],
+                    lower_bound: -1e20,
+                    upper_bound: 4.0,
+                },
+            ],
+            objective: {
+                terms: [
+                    { var: "x", coeff: -0.4 },
+                    { var: "x", coeff: -0.6 },
+                ],
+                maximize: false,
+            },
+        }, LinearModelType);
+        const config = $.let({
+            solver: none,
+            max_time_seconds: none,
+            relative_gap_limit: none,
+            hints: none,
+        }, LinearConfigType);
+        const result = $.let(GoogleOr.linearSolveWithDuals(model, config));
+
+        $(Assert.equal(result.status, variant('optimal', null)));
+        $(Assert.less(result.assignments.get("x").subtract(2.0).abs(), East.value(1e-6)));
+        $.match(result.objective_value, {
+            some: ($, obj) => $(Assert.less(obj.add(2.0).abs(), East.value(1e-6))),
+            none: $ => $(Assert.fail(East.value("Expected objective value"))),
+        });
+        $(Assert.less(result.row_duals.get(0n).add(0.5).abs(), East.value(1e-6)));
+    });
+
+    test("linearSolveWithDuals solves warm-started MIPs with hints and zero-fills row_duals", $ => {
+        const model = $.let({
+            variables: [
+                { name: "x0", lower_bound: 0.0, upper_bound: 1.0, is_integer: true },
+                { name: "x1", lower_bound: 0.0, upper_bound: 1.0, is_integer: true },
+                { name: "x2", lower_bound: 0.0, upper_bound: 1.0, is_integer: true },
+            ],
+            constraints: [
+                {
+                    terms: [
+                        { var: "x0", coeff: 2.0 },
+                        { var: "x1", coeff: 4.0 },
+                        { var: "x2", coeff: 6.0 },
+                    ],
+                    lower_bound: -1e20,
+                    upper_bound: 10.0,
+                },
+            ],
+            objective: {
+                terms: [
+                    { var: "x0", coeff: 6.0 },
+                    { var: "x1", coeff: 10.0 },
+                    { var: "x2", coeff: 12.0 },
+                ],
+                maximize: true,
+            },
+        }, LinearModelType);
+
+        for (const backend of ['highs', 'scip'] as const) {
+            const config = $.let({
+                solver: some(variant(backend, null)),
+                max_time_seconds: some(10.0),
+                relative_gap_limit: some(0.001),
+                hints: some([
+                    { var: "x0", value: 0.0 },
+                    { var: "x1", value: 1.0 },
+                    { var: "x2", value: 1.0 },
+                    { var: "dropped_out", value: 1.0 },
+                ]),
+            }, LinearConfigType);
+            const result = $.let(GoogleOr.linearSolveWithDuals(model, config));
+
+            $(Assert.equal(result.status, variant('optimal', null)));
+            $.match(result.objective_value, {
+                some: ($, obj) => $(Assert.less(obj.subtract(22.0).abs(), East.value(1e-6))),
+                none: $ => $(Assert.fail(East.value("Expected objective value"))),
+            });
+            $(Assert.equal(result.row_duals.length(), 1n));
+            $(Assert.equal(result.row_duals.get(0n), 0.0));
+            $(Assert.equal(result.reduced_costs.size(), 0n));
+        }
+    });
+
+    test("linearSolveWithDuals handles empty and infeasible models cleanly and rejects unknown variables", $ => {
+        const config = $.let({
+            solver: none,
+            max_time_seconds: none,
+            relative_gap_limit: none,
+            hints: none,
+        }, LinearConfigType);
+
+        const emptyFeasible = $.let({
+            variables: [],
+            constraints: [{ terms: [], lower_bound: -1.0, upper_bound: 1.0 }],
+            objective: { terms: [], maximize: false },
+        }, LinearModelType);
+        const r1 = $.let(GoogleOr.linearSolveWithDuals(emptyFeasible, config));
+        $(Assert.equal(r1.status, variant('optimal', null)));
+        $(Assert.equal(r1.objective_value, some(0.0)));
+        $(Assert.equal(r1.row_duals, [0.0]));
+
+        const emptyInfeasible = $.let({
+            variables: [],
+            constraints: [{ terms: [], lower_bound: 1.0, upper_bound: 2.0 }],
+            objective: { terms: [], maximize: false },
+        }, LinearModelType);
+        const r2 = $.let(GoogleOr.linearSolveWithDuals(emptyInfeasible, config));
+        $(Assert.equal(r2.status, variant('infeasible', null)));
+        $(Assert.equal(r2.objective_value, none));
+        $(Assert.equal(r2.row_duals, [0.0]));
+
+        const badVar = $.let({
+            variables: [{ name: "x", lower_bound: 0.0, upper_bound: 1.0, is_integer: false }],
+            constraints: [{ terms: [{ var: "missing", coeff: 1.0 }], lower_bound: 0.0, upper_bound: 1.0 }],
+            objective: { terms: [{ var: "x", coeff: 1.0 }], maximize: false },
+        }, LinearModelType);
+        $(Assert.throws(GoogleOr.linearSolveWithDuals(badVar, config), /google_or_linear_solve_with_duals: unknown variable 'missing'/));
+    });
+
+    test("linearSolveColumnsWithDuals matches the named form on LPs, duplicate col_ix, and hinted MIPs", $ => {
+        // Minimize 2x + 5y s.t. x + y >= 6 (with duplicate col_ix 0 split 0.4 + 0.6), x <= 4, y <= 10
+        const lpModel = $.let({
+            var_lower: new Float64Array([0.0, 0.0]),
+            var_upper: new Float64Array([Infinity, Infinity]),
+            var_integer: new Uint8ClampedArray([0, 0]),
+            row_lower: new Float64Array([6.0, -Infinity, -Infinity]),
+            row_upper: new Float64Array([Infinity, 4.0, 10.0]),
+            row_ptr: new BigInt64Array([0n, 3n, 4n, 5n]),
+            col_ix: new BigInt64Array([0n, 0n, 1n, 0n, 1n]),
+            coeff: new Float64Array([0.4, 0.6, 1.0, 1.0, 1.0]),
+            objective: new Float64Array([2.0, 5.0]),
+            maximize: false,
+        }, LinearModelColumnsType);
+
+        for (const backend of ['highs', 'glop'] as const) {
+            const cfg = $.let({
+                solver: some(variant(backend, null)),
+                max_time_seconds: some(10.0),
+                relative_gap_limit: none,
+                hints: none,
+            }, LinearColumnsConfigType);
+            const res = $.let(GoogleOr.linearSolveColumnsWithDuals(lpModel, cfg));
+            $(Assert.equal(res.status, variant('optimal', null)));
+            $(Assert.equal(res.used_fallback, false));
+            $(Assert.equal(res.values.length(), 2n));
+            $(Assert.equal(res.row_duals.length(), 3n));
+            $(Assert.equal(res.reduced_costs.length(), 2n));
+            $.match(res.objective_value, {
+                some: ($, obj) => $(Assert.less(obj.subtract(18.0).abs(), East.value(1e-6))),
+                none: $ => $(Assert.fail(East.value("Expected objective value"))),
+            });
+            $(Assert.less(res.values.get(0n).subtract(4.0).abs(), East.value(1e-6)));
+            $(Assert.less(res.values.get(1n).subtract(2.0).abs(), East.value(1e-6)));
+            $(Assert.less(res.row_duals.get(0n).subtract(5.0).abs(), East.value(1e-6)));
+            $(Assert.less(res.row_duals.get(1n).add(3.0).abs(), East.value(1e-6)));
+            $(Assert.less(res.row_duals.get(2n).abs(), East.value(1e-6)));
+            // Both x=4 and y=2 are strictly inside their variable bounds [0, +inf), so reduced costs are 0
+            $(Assert.less(res.reduced_costs.get(0n).abs(), East.value(1e-6)));
+            $(Assert.less(res.reduced_costs.get(1n).abs(), East.value(1e-6)));
+        }
+
+        // Hinted MIP in columns: 0/1 knapsack -> obj 22, zero-filled row_duals
+        const mipModel = $.let({
+            var_lower: new Float64Array([0.0, 0.0, 0.0]),
+            var_upper: new Float64Array([1.0, 1.0, 1.0]),
+            var_integer: new Uint8ClampedArray([1, 1, 1]),
+            row_lower: new Float64Array([-1e20]),
+            row_upper: new Float64Array([10.0]),
+            row_ptr: new BigInt64Array([0n, 3n]),
+            col_ix: new BigInt64Array([0n, 1n, 2n]),
+            coeff: new Float64Array([2.0, 4.0, 6.0]),
+            objective: new Float64Array([6.0, 10.0, 12.0]),
+            maximize: true,
+        }, LinearModelColumnsType);
+        const mipCfg = $.let({
+            solver: none,
+            max_time_seconds: some(10.0),
+            relative_gap_limit: some(0.01),
+            hints: some({ index: new BigInt64Array([0n, 1n, 2n, 99n]), value: new Float64Array([0.0, 1.0, 1.0, 1.0]) }),
+        }, LinearColumnsConfigType);
+        const mipRes = $.let(GoogleOr.linearSolveColumnsWithDuals(mipModel, mipCfg));
+        $(Assert.equal(mipRes.status, variant('optimal', null)));
+        $.match(mipRes.objective_value, {
+            some: ($, obj) => $(Assert.less(obj.subtract(22.0).abs(), East.value(1e-6))),
+            none: $ => $(Assert.fail(East.value("Expected objective value"))),
+        });
+        $(Assert.equal(mipRes.row_duals.length(), 1n));
+        $(Assert.equal(mipRes.row_duals.get(0n), 0.0));
+        $(Assert.equal(mipRes.reduced_costs.length(), 3n));
+        $(Assert.equal(mipRes.reduced_costs.get(0n), 0.0));
+        $(Assert.equal(mipRes.reduced_costs.get(1n), 0.0));
+        $(Assert.equal(mipRes.reduced_costs.get(2n), 0.0));
+    });
+
 }, { exportOnly: true });

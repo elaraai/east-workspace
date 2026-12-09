@@ -33,11 +33,12 @@ struct ParamSpec {
     std::string init;
     double init_arg = 0.0;
     bool trainable = true;
-    double decay = 1.0; /* the multiplier of the optimiser's weight decay */
+    double decay = 1.0;    /* the multiplier of the optimiser's weight decay */
+    double lr_scale = 1.0; /* the multiplier of the scheduled learning rate */
     bool operator==(const ParamSpec &o) const
     {
         return shape == o.shape && init == o.init && init_arg == o.init_arg &&
-               trainable == o.trainable && decay == o.decay;
+               trainable == o.trainable && decay == o.decay && lr_scale == o.lr_scale;
     }
     bool operator!=(const ParamSpec &o) const
     {
@@ -60,6 +61,7 @@ struct Node {
     std::map<std::string, std::string> dict;
     std::map<std::string, std::string> dict2;
     std::vector<int64_t> ints;
+    std::map<std::string, std::vector<int64_t> > int_lists;
     std::map<std::string, int64_t> ival;
     std::map<std::string, double> fval;
     std::map<std::string, bool> bval;

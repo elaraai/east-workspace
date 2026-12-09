@@ -8,20 +8,7 @@ Python implementation of data science platform functions for the East programmin
 Provides ML and optimization capabilities for East programs running in Python.
 """
 
-# Make core's single shared east-c reachable before any datascience _eastc
-# extension is loaded, so the whole process shares one east-c value slab /
-# IR-type singleton / error register. Core ships the lib in the `east` package
-# dir (libeast-c.so / .dylib / east_c_shared.dll). On Unix `import east` maps it
-# and the extensions' $ORIGIN/../../east RUNPATH resolves it. Windows has no
-# RUNPATH: register core's `east/` dir on the DLL search path so the datascience
-# .pyd's — two package levels away — find east_c_shared.dll.
-import os
 from importlib.metadata import PackageNotFoundError, version
-
-import east  # noqa: F401
-
-if hasattr(os, "add_dll_directory"):  # Windows (Python 3.8+); no-op elsewhere
-    os.add_dll_directory(os.path.dirname(east.__file__))
 
 from east_py_datascience.alns import alns_impl, alns_optimize
 from east_py_datascience.causal import causal_design_validation, causal_experiment, causal_impl
@@ -43,6 +30,8 @@ from east_py_datascience.google_or.graph import (
 from east_py_datascience.google_or.linear import (
     linear_solve,
     linear_solve_columns,
+    linear_solve_columns_with_duals,
+    linear_solve_with_duals,
 )
 from east_py_datascience.google_or.routing import (
     routing_solve,
@@ -81,12 +70,19 @@ from east_py_datascience.ngboost.ngboost_impl import (
     ngboost_predict_dist,
     ngboost_train_regressor,
 )
-from east_py_datascience.nn import nn_impl, nn_init, nn_run, nn_train
-from east_py_datascience.optimization import (
-    optimization_impl,
-    optimization_iterative,
-    optimization_iterative_grouped,
-    optimization_iterative_incremental,
+from east_py_datascience.nn import (
+    MultiOutputRef,
+    NetBuilder,
+    TensorRef,
+    nn_export_torch,
+    nn_impl,
+    nn_import_torch,
+    nn_init,
+    nn_run,
+    nn_train,
+    param_spec,
+    run_config,
+    train_config,
 )
 from east_py_datascience.optuna import optuna_impl
 from east_py_datascience.optuna.optuna import (
@@ -138,7 +134,6 @@ from east_py_datascience.simanneal.simanneal import (
     simanneal_optimize_permutation,
     simanneal_optimize_subset,
 )
-from east_py_datascience.simulation import simulation_impl, simulation_run
 from east_py_datascience.sklearn import sklearn_impl
 from east_py_datascience.sklearn.sklearn import (
     sklearn_compute_class_weight,
@@ -243,10 +238,8 @@ platform = [
     *gp_impl,
     *mapie_impl,
     *alns_impl,
-    *optimization_impl,
     *google_or_impl,
     *pymc_impl,
-    *simulation_impl,
     *causal_impl,
 ]
 
@@ -270,6 +263,8 @@ __all__ = [
     "lightgbm_train_regressor",
     "linear_solve",
     "linear_solve_columns",
+    "linear_solve_columns_with_duals",
+    "linear_solve_with_duals",
     "mads_optimize",
     "mapie_predict_interval",
     "mapie_predict_set",
@@ -284,12 +279,17 @@ __all__ = [
     "ngboost_predict",
     "ngboost_predict_dist",
     "ngboost_train_regressor",
+    "MultiOutputRef",
+    "NetBuilder",
+    "TensorRef",
+    "nn_export_torch",
+    "nn_import_torch",
     "nn_init",
     "nn_run",
     "nn_train",
-    "optimization_iterative",
-    "optimization_iterative_grouped",
-    "optimization_iterative_incremental",
+    "param_spec",
+    "run_config",
+    "train_config",
     "optuna_optimize",
     "platform",
     "pymc_diagnostics",
@@ -327,7 +327,6 @@ __all__ = [
     "simanneal_optimize",
     "simanneal_optimize_permutation",
     "simanneal_optimize_subset",
-    "simulation_run",
     "sklearn_compute_class_weight",
     "sklearn_compute_classification_metrics",
     "sklearn_compute_classification_metrics_multi",
@@ -375,14 +374,13 @@ __all__ = [
     "xgboost_impl",
     "lightgbm_impl",
     "ngboost_impl",
+    "nn_impl",
     "shap_impl",
     "gp_impl",
     "mapie_impl",
     "alns_impl",
-    "optimization_impl",
     "google_or_impl",
     "pymc_impl",
-    "simulation_impl",
     "causal_impl",
     # Type exports
     "ScalarObjectiveType",
