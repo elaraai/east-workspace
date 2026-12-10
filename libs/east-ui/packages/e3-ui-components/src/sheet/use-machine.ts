@@ -19,7 +19,8 @@ import { sameFolds } from "./persisted.js";
 import { candidateAt, candidateList } from "./candidates.js";
 import { editText, parseCell } from "./parse/index.js";
 import type { SheetEvent, SheetMachineCtx } from "./sheet-state.js";
-import { controlOf, editsOutOfPlace, keyedCell, stepCell, stepsInPlace } from "./steps.js";
+import { composesItself, controlOf, editsOutOfPlace, keyedCell, stepCell, stepsInPlace } from "./steps.js";
+import { stepVariantCase, stepVariantPart, variantCaseOf, variantKindOf } from "./variant.js";
 import type { SheetSavedView, SheetNarrowing, SheetRootValue, SheetRowValue } from "./values.js";
 import type { SheetDecode } from "./use-decode.js";
 import type { SheetSession } from "./use-session.js";
@@ -49,7 +50,7 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
     sheetBody: SheetBody) {
     const {
         activeView, canInsertRows, columns, declaredNoun, driverColumn, group, hostGrid, narrowing, pagedSource,
-        readOnly, registers, rowPx, views, viewsRef, words,
+        phoneFrame, readOnly, registers, rowPx, views, viewsRef, words,
     } = sheetDecode;
     const {
         canEdit, changesOf, dispatchStore, editingState, exhausted, lens, lensDrawn, paging, persist, persistedRef, restored, rows,
@@ -57,7 +58,7 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
     } = sheetSession;
     const {
         body, candidateCtxFor, cellAt, colCount, idAt, lensEnds, levelAt, linkCtxFor, memberAt, metaAt, parseCtxFor,
-        rowAt, rowCount, rowOf, rowSpace, writableAt,
+        rowAt, rowCount, rowOf, rowSpace, wireContextFor, writableAt,
     } = sheetBody;
     // The whole-sheet narrowing, and whether the active tab has drifted from its view (B§8).
     const emptyNarrowing = useMemo(() => (narrowing !== undefined ? clearNarrowing(narrowing) : undefined), [narrowing]);
@@ -111,8 +112,8 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
             // An action column is written by its actions alone (T7): typed into, pasted over and cleared never. A locked
             // cell takes no gesture at all (#1560).
             if (!writableAt(r, c) || meta.kind === "stamped" || meta.kind === "action") return false;
-            // A cell that steps in place is a control, as an action cell is (#1531): an owned row's takes no step (T9).
-            if (hostGrid !== undefined && stepsInPlace(meta) && (it.kind === "real" || it.kind === "group") && it.row.owned) return false;
+            // A cell that steps in place, or composes itself (east-workspace#1955), on an owned row takes no gesture (T9).
+            if (hostGrid !== undefined && (stepsInPlace(meta) || composesItself(meta)) && (it.kind === "real" || it.kind === "group") && it.row.owned) return false;
             return true;
         },
         kindAt: (r, c) => metaAt(r, c)?.kind ?? "text",
@@ -121,6 +122,16 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
         stepAt: hostGrid === undefined ? undefined : (r, c, step) => stepCell(metaAt(r, c), cellAt(r, c), registers, step),
         stepsAt: hostGrid === undefined ? undefined : (r, c) => stepsInPlace(metaAt(r, c)),
         keyAt: hostGrid === undefined ? undefined : (r, c, key) => keyedCell(metaAt(r, c), key, registers),
+        // A cell that composes itself (east-workspace#1955) — a variant's: edited in the grid, or in a phone's drawer.
+        composesAt: (r, c) => (composesItself(metaAt(r, c)) ? (phoneFrame ? "elsewhere" : "here") : undefined),
+        // Its value part edited in a form of its own opens at once on a press.
+        partOpensAt: (r, c) => {
+            const kind = variantKindOf(metaAt(r, c));
+            const cell = cellAt(r, c);
+            return kind !== undefined && cell?.type === "Variant" && variantCaseOf(kind, cell.value.tag)?.subcell.type === "form";
+        },
+        stepPartAt: (r, c, dir) => stepVariantPart(metaAt(r, c), cellAt(r, c), registers, dir),
+        stepCaseAt: (r, c, dir) => stepVariantCase(metaAt(r, c), cellAt(r, c), dir, wireContextFor(r)),
         // A cell's control (east-workspace#1915) — a button's, read from its row's rule cells: none on a row added here and
         // never saved, nor on a band's or a blank's cell.
         controlAt: (r, c) => {
@@ -228,7 +239,7 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
                 group: g.lines.filter((l) => l.subRows.length > 0).map((l) => lineId(g.id, l.key)),
             };
         },
-    }), [rowCount, colCount, lensDrawn, exhausted, canEdit, canInsertRows, editingState.available, readOnly, group, declaredNoun, columns, rows, rowAt, metaAt, parseCtxFor, candidateCtxFor, cellAt, levelAt, memberAt, words, linkCtxFor, rowOf, idAt, driverColumn, views, narrowing, emptyNarrowing, dirty, rowSpace, body, pagedSource, pagedHead, pagedTail, lensEnds, pageRows, hostGrid, registers, writableAt, folded, changesOf]);
+    }), [rowCount, colCount, lensDrawn, exhausted, canEdit, canInsertRows, editingState.available, readOnly, group, declaredNoun, columns, rows, rowAt, metaAt, parseCtxFor, candidateCtxFor, cellAt, levelAt, memberAt, words, linkCtxFor, rowOf, idAt, driverColumn, views, narrowing, emptyNarrowing, dirty, rowSpace, body, pagedSource, pagedHead, pagedTail, lensEnds, pageRows, hostGrid, phoneFrame, registers, wireContextFor, writableAt, folded, changesOf]);
     const ctxRef = useRef(ctx);
     ctxRef.current = ctx;
     const uiRef = useRef(ui);

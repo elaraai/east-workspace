@@ -133,6 +133,8 @@ export interface SheetEditorProps {
     onBrowse?: ((option: EditorOption) => void) | undefined;
     /** A date column's level for this row (#844): at `time` the field grows a time box. */
     whenLevel?: WhenLevel | undefined;
+    /** Render only the inner typed field control (no outer `[data-slot="editor"]` overlay chrome), used when embedded inside `VariantEditor`. */
+    bare?: boolean | undefined;
     onChange: (val: string) => void;
     onKey: (e: EditorKey) => boolean;
     onBlur: () => void;
@@ -201,7 +203,7 @@ function segmentsOf(root: HTMLElement | null): HTMLElement[] {
 }
 
 /** Renders the overlay editor. */
-export const SheetEditor = memo(function SheetEditor({ styles, kind, value, date, seed, ghost, resolve, badge, error, focus, ariaLabel, link, options, highlighted, browse, onPick, onBrowse, whenLevel, onChange, onKey, onBlur, onHalfDown, onChipRemove }: SheetEditorProps) {
+export const SheetEditor = memo(function SheetEditor({ styles, kind, value, date, seed, ghost, resolve, badge, error, focus, ariaLabel, link, options, highlighted, browse, onPick, onBrowse, whenLevel, bare, onChange, onKey, onBlur, onHalfDown, onChipRemove }: SheetEditorProps) {
     const density = useDensity();
     const controlSize = density === "comfortable" ? "md" : density === "condensed" ? "xs" : "sm";
     // The number field reads and steps the buffer in the viewer's language — the one the cells print and the grammar reads (#852) — and the editor speaks the sheet's words (#861).
@@ -577,21 +579,32 @@ export const SheetEditor = memo(function SheetEditor({ styles, kind, value, date
     else if (isRegisterKind(kind)) field = typed(undefined);
     else field = text;
 
+    const metaAdornment = link === undefined && isRegisterKind(kind) && !isCombobox && (resolve !== "" || badge !== "") && (
+        <Box display="flex" alignItems="center" gap="8px" paddingLeft="8px" flex="none">
+            {resolve !== "" && (
+                <Box as="span" css={styles.editorResolve} data-slot="editorResolve">
+                    <FontAwesomeIcon icon={faArrowRightLong} style={{ fontSize: "9px" }} />
+                    {resolve}
+                </Box>
+            )}
+            {badge !== "" && <Box as="span" css={styles.editorBadge}>{badge}</Box>}
+        </Box>
+    );
+
+    if (bare) {
+        return (
+            <Box ref={rootRef} css={styles.variantEditorSub} data-slot="variantEditorSub" onMouseDown={stop}>
+                {field}
+                {metaAdornment}
+            </Box>
+        );
+    }
+
     return (
         <>
             <Box ref={rootRef} css={styles.editor} data-slot="editor" data-kind={kind} data-error={error ? "" : undefined} data-link={link !== undefined ? "" : undefined} onMouseDown={stop}>
                 {field}
-                {link === undefined && isRegisterKind(kind) && !isCombobox && (resolve !== "" || badge !== "") && (
-                    <Box display="flex" alignItems="center" gap="8px" paddingLeft="8px" flex="none">
-                        {resolve !== "" && (
-                            <Box as="span" css={styles.editorResolve} data-slot="editorResolve">
-                                <FontAwesomeIcon icon={faArrowRightLong} style={{ fontSize: "9px" }} />
-                                {resolve}
-                            </Box>
-                        )}
-                        {badge !== "" && <Box as="span" css={styles.editorBadge}>{badge}</Box>}
-                    </Box>
-                )}
+                {metaAdornment}
             </Box>
             {error && <Box css={styles.editorError} data-slot="editorError" />}
         </>

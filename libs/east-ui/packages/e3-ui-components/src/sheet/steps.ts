@@ -49,6 +49,17 @@ export function stepsInPlace(meta: SheetColumnMeta | undefined): boolean {
 }
 
 /**
+ * Whether a column's cells compose themselves in an editor of their own rather than take text (east-workspace#1955):
+ * a variant's, its case beside its value. What the machine's `composesAt` asks.
+ *
+ * @param meta - The column
+ * @returns Whether its cell is a variant's
+ */
+export function composesItself(meta: SheetColumnMeta | undefined): boolean {
+    return meta?.kind === "variant";
+}
+
+/**
  * Whether a column's cells edit out of place: the host opens them where it
  * edits them, and no editor, typing, paste or clear reaches them in the grid.
  * A host that opens nothing — a Record with no inspector — edits a title in

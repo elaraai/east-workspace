@@ -154,6 +154,7 @@ import { TOOLBAR_ACTION, TOOLBAR_WORDS, TOOLBAR_WORDS_LINE } from "../toolbar-ro
 import { wholeOrNone } from "../../style/whole-or-none.js";
 import { RAIL_ODD_MARK } from "./builder-footer.js";
 import { INSPECTOR_SECTION } from "./inspector.js";
+import { VARIANT_CELL_SLOTS } from "./sheet.js";
 
 /** A chip's or a legend chip's look: the first member, a scale step, a toggle's on, or a valence's wash, edge and text step. */
 const LOOKS = {
@@ -347,6 +348,7 @@ export const recordSlotRecipe = defineSlotRecipe({
         "row", "cell", "rangeWash", "tick", "run", "runRow", "runGutter", "runCell", "runActionCell",
         "titleCell", "avatar", "nobody", "personLabel", "text",
         "chip", "pips", "pip", "mark", "markDot", "markWord", "box",
+        "variantCell", "variantTrigger", "variantTriggerLabel", "variantDot", "variantCaret", "variantSep", "variantValue", "variantEditIcon",
         "age", "staleDot", "absent", "auditDate", "auditMeta", "pending", "pendingDot", "pendingMeta", "note", "lock", "display", "press",
         "empty", "emptyMark", "emptyTitle", "emptyClear", "emptyBox", "emptyLink",
         "strip", "stripLabel", "stripText", "stripKeys",
@@ -545,6 +547,10 @@ export const recordSlotRecipe = defineSlotRecipe({
                the Sheet's own rules for its first cell. It centres what it holds in the cell's own room, so the words a
                person types stand where the cell's stood. */
             "&[data-slot=cell] > [data-slot=editor]": { position: "absolute", inset: "0", minHeight: "0", zIndex: "10", ...CELL_ROOM, paddingBottom: "0" },
+            "&[data-slot=cell][data-kind=variant] > [data-slot=editor]": {
+                paddingInline: "{spacing.3}",
+                "&[data-sub-kind=date], &[data-sub-kind=quantity], &[data-sub-kind=integer]": { paddingInlineEnd: "{spacing.1}" },
+            },
         },
         /* A range's cells but its anchor (east-workspace#1915): the Sheet's range wash, value for value (`sheet.ts`' `rangeWash`)
            — but under the cell's words, so a value keeps its contrast: the renderer draws it as each such cell's first child. */
@@ -758,6 +764,9 @@ export const recordSlotRecipe = defineSlotRecipe({
            height, and the rows between them taking what they leave and scrolling there. */
         columnsPane: { display: "flex", flexDirection: "column", flex: "1 1 auto", height: "100%", minWidth: "0", minHeight: "0" },
         columnsList: { flex: "1 1 0%", minHeight: "0", overflowY: "auto", overscrollBehavior: "contain" },
+
+        /* Variant split cell (east-workspace#1955): [● Tag ▾] | Value (shared with sheet.ts). */
+        ...VARIANT_CELL_SLOTS,
     },
     variants: {
         /* Rows 36 · 32 · 28: at compact and condensed the chips stand 15 tall and the initials 20, each one's line the room inside its edge still. */
@@ -767,11 +776,13 @@ export const recordSlotRecipe = defineSlotRecipe({
                 chip: { ...oneLineBox(15), ...ODD_PART, fontSize: "label.xs" },
                 avatar: { width: "20px", ...oneLineBox(20), fontSize: "label.xs" },
                 nobody: { width: "20px", height: "20px" },
+                variantTrigger: { ...oneLineBox(18), paddingInline: "4px" },
             },
             condensed: {
                 chip: { ...oneLineBox(15), ...ODD_PART, fontSize: "label.xs" },
                 avatar: { width: "20px", ...oneLineBox(20), fontSize: "label.xs" },
                 nobody: { width: "20px", height: "20px" },
+                variantTrigger: { ...oneLineBox(18), paddingInline: "4px" },
             },
         },
     },

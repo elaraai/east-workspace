@@ -32,7 +32,7 @@ import type { StripAction, StripModel } from "./Strip.js";
 import type { SheetFooterProps } from "./Footer.js";
 import type { DraftPresentation } from "./draft-state.js";
 import type { SheetToolbarParts } from "./Toolbar.js";
-import type { SheetCellValue, SheetRowValue, SheetSubRowValue } from "./values.js";
+import type { SheetCellValue, SheetContextValue, SheetRowValue, SheetSubRowValue } from "./values.js";
 import type { SheetForms } from "./bounds.js";
 import type { SheetOptimiseBound } from "./optimise.js";
 import type { SelectionLook } from "./SelectionLayer.js";
@@ -535,6 +535,8 @@ export interface SheetHostRowProps {
     writable: boolean;
     /** A link cell's halves, vocabulary and flags. */
     linkCtx: (row: SheetRowValue | undefined, meta: SheetColumnMeta) => LinkCellContext | undefined;
+    /** Row wire context factory for live variant `summary` evaluation. */
+    wireCtxFor?: ((r: number) => SheetContextValue) | undefined;
     /** What its action cells ask of the sheet; absent with no action column. Stable. */
     actions: SheetActionHost | undefined;
     /**
@@ -576,6 +578,8 @@ export interface SheetFillPreviewProps {
     driverColumn: string | undefined;
     /** A link cell's halves, vocabulary and flags. */
     linkCtx: (row: SheetRowValue | undefined, meta: SheetColumnMeta) => LinkCellContext | undefined;
+    /** Row wire context factory for live variant `summary` evaluation. */
+    wireCtxFor?: ((r: number) => SheetContextValue) | undefined;
 }
 
 /** The header a host draws over its rows ({@link SheetGridHost.Header}, #1531). */
@@ -659,6 +663,11 @@ export interface SheetHostStripCell {
     column: SheetColumnMeta;
     /** What the row's drafts changed; `undefined` for a row no gesture has touched. */
     changes: SheetRowChanges | undefined;
+    /**
+     * The row's wire context, made when asked: what a variant's form case is summed up over, its drafts as they stand
+     * (east-workspace#1955) — the row's projected summary is the record's.
+     */
+    wireContext: () => SheetContextValue;
 }
 
 /**

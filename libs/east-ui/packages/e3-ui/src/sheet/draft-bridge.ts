@@ -5,8 +5,9 @@
 
 /** Typed draft decoding without domain defaults. @packageDocumentation */
 import { ArrayType, East, FunctionType, OptionType, StringType, StructType, none, some, variant, type BlockBuilder, type EastType, type ExprType, type SubtypeExprOrValue, type VariantType } from "@elaraai/east";
-import { SheetActionCellType, SheetCellType, SheetRowType } from "./types.js";
+import { SheetActionCellType, SheetCellType, SheetRowType, SheetVariantCellType } from "./types.js";
 import { SheetCellsType, type SheetColumnMeta } from "./column-meta.js";
+import { decodeVariantDraftCell } from "./variant.js";
 import { SheetDraftFieldType, SheetDraftTypeFor } from "./transactions.js";
 import { SheetDraftEntryTypeFor, SheetDraftGroupTypeFor } from "./drafts.js";
 import { printLink, printLinkWith, SheetRegisterMembersType } from "./link.js";
@@ -62,6 +63,24 @@ export function buildDraftRowDecoder(
                             none: () => East.value(variant("invalid", cell.case), draftField),
                             some: (_$2, v) => East.value(variant("value", meta.optional ? some(v) : v), draftField),
                         }) as ExprType<typeof draftField>;
+                    }
+                    // A variant column's cell (east-workspace#1955): dispatches on tag and decodes its conditional value.
+                    if (meta.variant !== undefined) {
+                        const boundRegs = meta.variant.hasStringLink
+                            ? new Map(
+                                meta.variant.cases
+                                    .filter((c) => c.linkForm === "string" && c.register !== undefined && registers[c.register] !== undefined)
+                                    .map((c) => [c.register!, $.const(registers[c.register!]!.members, SheetRegisterMembersType)] as const),
+                            )
+                            : undefined;
+                        return decodeVariantDraftCell(
+                            $ as unknown as BlockBuilder<EastType>,
+                            meta.variant,
+                            payload as unknown as ExprType<typeof SheetVariantCellType>,
+                            draftField,
+                            meta.optional,
+                            boundRegs,
+                        ) as unknown as ExprType<typeof draftField>;
                     }
                     // A key's text read back at its value's type — a register's key of another type than String
                     // (east-workspace#1747), a variant's case by its step's key — or the text kept unread when no value

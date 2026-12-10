@@ -178,7 +178,11 @@ export function useSheetInput(sheetDecode: SheetDecode, sheetSession: SheetSessi
         // its value, as wide as a finger's press.
         const at = e.target instanceof Element ? e.target.closest("[data-step-value]") : null;
         const value = phoneFrame || (at !== null && e.currentTarget.contains(at));
-        dispatch({ t: "cell.down", r, c, shift: e.shiftKey, click: e.detail <= 1, value });
+        // A press on a part of a cell that composes itself (east-workspace#1955) — a variant's case, or its value.
+        const partEl = e.target instanceof Element ? e.target.closest("[data-variant-zone]") : null;
+        const partAttr = partEl !== null && e.currentTarget.contains(partEl) ? partEl.getAttribute("data-variant-zone") : null;
+        const part = partAttr === "tag" || partAttr === "value" ? partAttr : undefined;
+        dispatch({ t: "cell.down", r, c, shift: e.shiftKey, click: e.detail <= 1, value, part });
     }, [dispatch, phoneFrame, ringGesture, setBarClosedAt]);
     const onCellDouble = useCallback((r: number, c: number) => { ringGesture(); dispatch({ t: "cell.dbl", r, c }); }, [dispatch, ringGesture]);
     const onCellEnter = useCallback((r: number, c: number) => dispatch({ t: "cell.enter", r, c, dragging: dragging.current }), [dispatch]);

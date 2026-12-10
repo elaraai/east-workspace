@@ -134,7 +134,8 @@ export const sheetInspectorSlotRecipe = defineSlotRecipe({
              * radio's or a checkbox's, which are its control — and each field of a variant's block keeping its own (#1549). */
             "& [data-field-form], & [data-field], & [data-field-line]": { minWidth: 0, maxWidth: "100%" },
             "& [data-field] [data-scope=field][data-part=label]:not([data-field-block] *)": { display: "none" },
-            "& [data-field-line] input, & [data-field-line] button, & [data-field-line] [data-part=trigger]": { minHeight: "44px" },
+            // Put the 44px touch height on NumberInput's root (never its inner input/stepper buttons, which share its height).
+            "& [data-field-line] input:not([data-scope=number-input]), & [data-field-line] button:not([data-scope=number-input]), & [data-field-line] [data-part=trigger], & [data-field-line] [data-scope=number-input][data-part=root]": { minHeight: "44px" },
         },
         /* Its label 13/500 in ink over its name, mono 11 in `--ink-4`. */
         phoneFieldHead: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0 },

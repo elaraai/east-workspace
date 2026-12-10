@@ -16,19 +16,16 @@
  */
 
 import {
-    BooleanType,
     DateTimeType,
     DictType,
     East,
     Expr,
     FloatType,
-    IntegerType,
     OptionType,
     StringType,
     isTypeEqual,
     none,
     some,
-    variant,
     type EastType,
     type ExprType,
     type FunctionType,
@@ -44,14 +41,14 @@ import {
     SheetDateLevelType,
     SheetLinkType,
     sheetRuleCell,
-    type SheetColumnKindLiteral,
 } from "./types.js";
-import { SheetMembersType, SheetRegisterMembersType } from "./link.js";
+import { SheetMembersType } from "./link.js";
 import type { SheetAnyColumnConfig, SheetColumn } from "./columns.js";
 import type { SheetGroupCell } from "./group.js";
 import { actionRuleCells, buildActionCodec, describeAction } from "./actions.js";
+import { describeVariant, variantRuleCells, type SheetVariantMeta } from "./variant.js";
 import { buttonRuleCells, describeButton } from "./button.js";
-import { keyOfTextOrNone, keyTextOf } from "../schedule/window.js";
+import { KEYED_KINDS, SCALAR_PAYLOAD, customPayload, keyCodecOf, stepsOf } from "./describe-helpers.js";
 import {
     cellTagOf,
     describeType,
@@ -65,30 +62,8 @@ import {
     type SheetLinkForm,
     type SheetRuleCellMeta,
     type SheetStepsCodec,
-    type SheetStructMember, SERIES_TYPE, DISPLAY_KINDS, type SheetMeterMeta,
+    type SheetStructMember, DISPLAY_KINDS, type SheetMeterMeta,
 } from "./column-meta.js";
-
-/**
- * A register's keys of another type than String as their text, and back
- * (east-workspace#1747): a key as East prints it, and a text read at the key's
- * type, `none` for one no key of it prints as.
- *
- * @param keyType - The register's key type
- * @returns The codec
- */
-function keyCodecOf(keyType: EastType): SheetKeyCodec {
-    return { type: keyType, encode: keyTextOf(keyType), decode: keyOfTextOrNone(keyType) };
-}
-
-const SCALAR_PAYLOAD: Partial<Record<SheetColumnKindLiteral, EastType>> = {
-    text: StringType, lookup: StringType, reference: StringType, enum: StringType, stamped: StringType,
-    date: DateTimeType, quantity: FloatType, integer: IntegerType,
-    title: StringType, person: StringType, cycle: StringType, boolean: BooleanType, toggle: BooleanType,
-    trace: SERIES_TYPE, sparkline: SERIES_TYPE, meter: FloatType,
-};
-
-/** The kinds that hold one member's key of their register: in a field of the register's key type, or its Option (east-workspace#1747). */
-const KEYED_KINDS: ReadonlySet<SheetColumnKindLiteral> = new Set<SheetColumnKindLiteral>(["reference", "enum", "person", "cycle"]);
 
 /**
  * What a column of a kind that holds one member's key holds of its register
@@ -144,13 +119,18 @@ function ruleCell(
  * @param memberDetail - Whether the column's `detail` is its members', read at the day
  * @returns The rule cells the row carries
  */
-function ruleCellsOf(key: string, col: SheetColumn<StructType, EastType>, rowType: StructType, memberDetail: boolean): SheetRuleCellMeta[] {
+function ruleCellsOf(key: string, col: SheetColumn<StructType, EastType>, rowType: StructType, memberDetail: boolean, meta: SheetColumnMeta): SheetRuleCellMeta[] {
     const kind = col.kind;
     const cfg = col.config;
     const out: SheetRuleCellMeta[] = [];
-    if (cfg.detail !== undefined && !memberDetail) out.push(ruleCell(key, "detail", rowType, cfg.detail, "String"));
+    const variantHasCaseDetail = kind === "variant" && cfg.each === undefined && meta.variant?.cases.some((c) => c.detailFn !== undefined) === true;
+    if (cfg.detail !== undefined && !memberDetail && !variantHasCaseDetail) out.push(ruleCell(key, "detail", rowType, cfg.detail, "String"));
     // An action column's summary, name and title (#1474).
     if (kind === "action") out.push(...actionRuleCells(key, col, rowType));
+    // A variant column's summary and case-level detail (east-workspace#1955).
+    if (kind === "variant" && cfg.each === undefined && meta.variant !== undefined) {
+        out.push(...variantRuleCells(key, meta.variant, col, rowType, meta.optional));
+    }
     // A button column's tip, whether a row has one, and why it is off (east-workspace#1915).
     if (kind === "button") out.push(...buttonRuleCells(key, col, rowType));
     // An audit column's who and what, beside the moment its cell holds — a column from data's are each member's.
@@ -214,7 +194,7 @@ export function describeColumn(key: string, col: SheetColumn<StructType, EastTyp
         }
     }
     const meta = cfg.each !== undefined ? describeFromData(key, col, rowType, registerKeys) : describeKind(key, col, rowType, registerKeys);
-    const ruleCells = ruleCellsOf(key, col, rowType, meta.data?.detail !== undefined);
+    const ruleCells = ruleCellsOf(key, col, rowType, meta.data?.detail !== undefined, meta);
     if (cfg.options !== undefined && col.kind !== "enum" && col.kind !== "lookup" && col.kind !== "link") {
         throw new Error(`Sheet: column "${key}" is a ${col.kind} column — an \`options\` rule narrows an enum, lookup or link column's members`);
     }
@@ -251,23 +231,6 @@ function rowMark(key: string, fn: unknown, rowType: StructType): NonNullable<She
         throw new Error(`Sheet: column "${key}" has a \`mark\` over (${spell(mark.inputs)}) returning ${describeType(mark.output)} — it marks a cell over the row and the day: an East function from (RowType, DateTime) to Option<Record.Types.Mark>`);
     }
     return mark.fn as unknown as NonNullable<SheetColumnMeta["mark"]>;
-}
-
-/**
- * A custom column's payload — what its `parse` gives some of — and the cell arm it lands in: never a series, which only
- * the Record's display columns hold (east-workspace#1734's review), whose cell no custom print nor Details reads.
- */
-function customPayload(key: string, cfg: SheetAnyColumnConfig): { payload: EastType; tag: SheetColumnMeta["cellTag"] } {
-    const parseType = typeOf(East.value(cfg.parse as never) as ExprType<EastType>) as FunctionType;
-    const payload = optionPayload(parseType.output as EastType);
-    if (payload === undefined) {
-        throw new Error(`Sheet: custom column "${key}" has a \`parse\` whose output is not an Option — it must return Option<payload>, \`none\` meaning unrecognised`);
-    }
-    const tag = cellTagOf(payload);
-    if (tag === undefined || tag === "Series") {
-        throw new Error(`Sheet: custom column "${key}" has payload ${describeType(payload)}, which no cell holds — use String, Integer, Float, DateTime, Boolean or Sheet.Types.Link`);
-    }
-    return { payload, tag };
 }
 
 /**
@@ -338,9 +301,16 @@ function describeFromData(key: string, col: SheetColumn<StructType, EastType>, r
     let cellTag: SheetColumnMeta["cellTag"];
     let valueName: string;
     let steps: SheetStepsCodec | undefined;
+    let variantMeta: SheetVariantMeta | undefined;
     // A kind holding a key of its own register holds it at the register's key type (east-workspace#1747).
     const held = heldKey(col, registerKeys);
-    if (kind === "cycle" && col.variantType !== undefined) {
+    if (kind === "variant") {
+        variantMeta = describeVariant(key, col, rowType, registerKeys, { skipFieldCheck: true });
+        accepted = [variantMeta.variantType];
+        payloadType = variantMeta.variantType;
+        cellTag = "Variant";
+        valueName = `its variant (${Object.keys(variantMeta.variantType.cases as Record<string, EastType>).join(", ")})`;
+    } else if (kind === "cycle" && col.variantType !== undefined) {
         steps = stepsOf(key, col);
         accepted = [col.variantType];
         payloadType = StringType;
@@ -580,6 +550,7 @@ function describeFromData(key: string, col: SheetColumn<StructType, EastType>, r
         ...(col.register !== undefined ? { register: col.register } : {}),
         ...(held?.codec !== undefined ? { keys: held.codec } : {}),
         ...(steps !== undefined ? { register: `$steps:${key}`, steps, keys: steps } : {}),
+        ...(variantMeta !== undefined ? { variant: variantMeta } : {}),
         ...(kind === "set" || kind === "link" ? { form: "link" as const } : {}),
         ...(col.driverType !== undefined ? { driverType: col.driverType } : {}),
         data,
@@ -640,51 +611,6 @@ function describeSteps(key: string, col: SheetColumn<StructType, EastType>, fiel
     };
 }
 
-/**
- * A cycle over a variant's steps, checked — no case of its variant holds
- * data, and `steps` names every case once, in the order a click steps
- * through them — as a register keyed by the cases' names, and how a case and
- * its key cross.
- */
-function stepsOf(key: string, col: SheetColumn<StructType, EastType>): SheetStepsCodec {
-    const variantType = col.variantType!;
-    const cases = variantType.cases as Record<string, EastType>;
-    const names = Object.keys(cases);
-    for (const [name, type] of Object.entries(cases)) {
-        if (type.type !== "Null") {
-            throw new Error(`Sheet: cycle column "${key}" steps through a variant whose "${name}" case holds ${describeType(type)} — a step has no value to give a case, so no case of a cycle's variant holds data`);
-        }
-    }
-    const steps = col.config.steps ?? [];
-    const named = new Set<string>();
-    for (const step of steps) {
-        if (cases[step.case] === undefined) {
-            throw new Error(`Sheet: cycle column "${key}" has a step "${step.case}", which is not a case of its variant (${names.join(", ")})`);
-        }
-        if (named.has(step.case)) throw new Error(`Sheet: cycle column "${key}" names the case "${step.case}" twice in its steps — name each case once`);
-        named.add(step.case);
-    }
-    const left = names.filter((name) => !named.has(name));
-    if (left.length > 0) {
-        throw new Error(`Sheet: cycle column "${key}" leaves ${left.map((name) => `"${name}"`).join(", ")} out of its steps — name every case of its variant, in the order a click steps through them`);
-    }
-    const members = East.value(steps.map((step) => ({
-        key:     step.case,
-        label:   step.label,
-        kind:    key,
-        aliases: step.aliases ?? [],
-        meta:    step.meta !== undefined ? some(step.meta) : none,
-        parent:  none,
-        tone:    step.tone !== undefined ? some(resolveTag(step.tone, StatusValueType)) : none,
-    })), SheetRegisterMembersType);
-    const encode = East.function([variantType], StringType, (_$, v) => v.getTag()) as unknown as SheetStepsCodec["encode"];
-    const decode = East.function([StringType], OptionType(variantType), ($, text) => {
-        const byKey = $.const(new Map(names.map((name) => [name, variant(name, null)])), DictType(StringType, variantType));
-        return byKey.tryGet(text);
-    }) as unknown as SheetStepsCodec["decode"];
-    return { type: variantType, members, encode, decode };
-}
-
 /** {@link describeColumn}'s kind-by-kind half. */
 function describeKind(key: string, col: SheetColumn<StructType, EastType>, rowType: StructType, registerKeys: ReadonlyMap<string, EastType>): SheetColumnMeta {
     if (col.kind === "age") return describeAge(key, col, rowType);
@@ -708,6 +634,16 @@ function describeKind(key: string, col: SheetColumn<StructType, EastType>, rowTy
         return {
             key, field: key, kind, config: cfg, fieldType, optional: isOption, payloadType: col.variantType!,
             cellTag: "Action", editable: cfg.editable !== false, action: buildActionCodec(col.variantType!),
+        };
+    }
+
+    // A variant column (east-workspace#1955): the field is its variant, or an Option of it.
+    if (kind === "variant") {
+        const isOption = payloadOf !== undefined && col.variantType !== undefined && !isTypeEqual(fieldType, col.variantType);
+        const variantMeta = describeVariant(key, col, rowType, registerKeys, { fieldType, isOption });
+        return {
+            key, field: key, kind, config: cfg, fieldType, optional: isOption, payloadType: variantMeta.variantType,
+            cellTag: "Variant", editable: cfg.editable !== false, variant: variantMeta,
         };
     }
 
@@ -888,7 +824,7 @@ function meterOf(key: string, cfg: SheetAnyColumnConfig, rowType: StructType): S
  * @throws Error naming the band cell when the kind cannot sit on the field, or is not a band kind
  */
 export function describeGroupCell(cellKey: string, cell: SheetGroupCell<StructType>, groupType: StructType, registerKeys: ReadonlyMap<string, EastType>): SheetColumnMeta {
-    if (cell.kind === "lookup" || cell.kind === "set" || cell.kind === "link" || cell.kind === "custom" || cell.kind === "action") {
+    if (cell.kind === "lookup" || cell.kind === "set" || cell.kind === "link" || cell.kind === "custom" || cell.kind === "action" || cell.kind === "variant") {
         throw new Error(`Sheet: band cell "${cellKey}" is a ${cell.kind} cell — a band draws text, date, quantity, integer, reference, enum and stamped cells only`);
     }
     let meta: SheetColumnMeta;

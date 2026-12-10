@@ -23,7 +23,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import type { IconName } from "@fortawesome/fontawesome-svg-core";
 import { variant } from "@elaraai/east";
 import { FieldForm, type FieldOption } from "@elaraai/east-ui-components";
-import { FrameDrawer, useSlotStyles } from "@elaraai/east-ui-components/internal";
+import { FrameDrawer, optionalVariantPaths, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import type { FieldSpecValue } from "@elaraai/east-ui/internal";
 import { useSheetWords } from "../words.js";
 import type { SheetRegisterIndex } from "../model.js";
@@ -90,11 +90,14 @@ export const ActionPanel = memo(function ActionPanel({ host, api, r, columnKey, 
         setEmptied(undefined);
         setOpen(open?.name === c.name ? undefined : c);
     };
+    const form = open?.take.type === "form" ? open.take.value : undefined;
+    const specs: readonly FieldSpecValue[] = useMemo(() => form?.specs ?? [], [form]);
+    const optVariants = useMemo(() => optionalVariantPaths(specs), [specs]);
     const onChange = useCallback((path: readonly string[], to: unknown) => {
-        valueRef.current = setAt(valueRef.current, path, to);
+        valueRef.current = setAt(valueRef.current, path, to, optVariants);
         setValue(valueRef.current);
         setMissing(undefined);
-    }, []);
+    }, [optVariants]);
     const options = useMemo(() => {
         const out: Record<string, FieldOption[]> = {};
         for (const [name, members] of registers.byName) out[name] = members.map((mm) => ({ key: mm.key, label: mm.label === "" ? mm.key : mm.label }));
@@ -103,8 +106,6 @@ export const ActionPanel = memo(function ActionPanel({ host, api, r, columnKey, 
     if (offer === undefined) return null;
     const may = canTake(offer) && controls;
     const why = offer.incomplete !== undefined ? m.actionIncomplete({ fields: offer.incomplete }) : offer.blocked;
-    const form = open?.take.type === "form" ? open.take.value : undefined;
-    const specs: readonly FieldSpecValue[] = form?.specs ?? [];
     const caseValue = (v: unknown): unknown => (form?.scalar === true && open !== undefined ? getAt(v, [open.name]) : v);
     const takeForm = () => {
         if (open === undefined) return;

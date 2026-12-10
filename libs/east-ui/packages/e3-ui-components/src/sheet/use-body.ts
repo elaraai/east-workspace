@@ -237,6 +237,9 @@ export function useSheetBody(sheetDecode: SheetDecode, sheetSession: SheetSessio
         return wireContextOf(row, it !== undefined && (it.kind === "real" || it.kind === "group") ? it.residentIndex : rows.length, position, rows, lg);
     }, [rowAt, rows, endPosition, wireContextOf]);
     wireContextForRef.current = wireContextFor;
+    // The wire context a row is drawn with — a form case's summary (east-workspace#1955) — one function while the rows
+    // move: a row is drawn again by its own cells, never by a window landing beside it (#1398, CL9).
+    const wireContextAt = useCallback((r: number): SheetContextValue => wireContextForRef.current!(r), []);
     /**
      * An action row's entry identity and immutable revision token, with zero decoding (east-workspace#1946): the entry
      * wire row (`group.row` for a grouped line), its line index within the entry, and the draft or carried entry bytes.
@@ -420,19 +423,22 @@ export function useSheetBody(sheetDecode: SheetDecode, sheetSession: SheetSessio
             const b = it !== undefined && it.kind === "real" ? it.row.cells.get(meta.base) : undefined;
             if (b !== undefined && b.type === "DateTime") baseDate = b.value;
         }
+        const it = rowAt(r);
+        const currentCell = it !== undefined && (it.kind === "real" || it.kind === "group") ? it.row.cells.get(meta.key) : undefined;
         return {
             ...candidateCtxFor(r),
             words,
             today,
             baseDate,
-            wireContext: meta.kind === "custom" ? wireContextFor(r) : undefined,
+            wireContext: meta.kind === "custom" || meta.kind === "variant" ? wireContextFor(r) : undefined,
             linkVocab: meta.kind === "link" || meta.kind === "set" ? linkVocabularies.get(meta.key) : undefined,
+            currentCell,
         };
     }, [rowAt, candidateCtxFor, words, today, wireContextFor, linkVocabularies]);
     return {
         allowedFor, blankLineRowOf, body, candidateCtxFor, cellAt, colCount, endPosition, entryTokenOf, heldBatchOf, heldContextOf, idAt, lensEnds,
         lensLayout, levelAt, linkCellCtx, linkColumns, linkCtxFor, linkVocabularies, memberAt, memberships, metaAt, parseCtxFor,
-        rowAt, rowCount, rowOf, rowSpace, wireBatchesFor, wireContextFor, wireContextOf, writableAt,
+        rowAt, rowCount, rowOf, rowSpace, wireBatchesFor, wireContextAt, wireContextFor, wireContextOf, writableAt,
     };
 }
 

@@ -35,6 +35,7 @@ import { SheetCellType, SheetLinkType, type RecordMarkType, type SheetColumnKind
 import { SheetMembersType, SheetRegisterMembersType, parseLink } from "./link.js";
 import type { SheetAnyColumnConfig, SheetFieldUnits } from "./columns.js";
 import type { SheetActionCodec } from "./actions.js";
+import { projectVariantValue, type SheetVariantMeta } from "./variant.js";
 
 /** The wire cells dictionary type. */
 export const SheetCellsType = DictType(StringType, SheetCellType);
@@ -91,7 +92,7 @@ export interface SheetColumnMeta {
     /** The kind's payload type. */
     payloadType: EastType;
     /** The cell arm the payload lands in: `Null` for a button column's, which holds no value (east-workspace#1915). */
-    cellTag: "String" | "DateTime" | "Float" | "Integer" | "Boolean" | "Link" | "Action" | "Series" | "Null";
+    cellTag: "String" | "DateTime" | "Float" | "Integer" | "Boolean" | "Link" | "Action" | "Variant" | "Series" | "Null";
     /** Whether the sheet writes the column. */
     editable: boolean;
     /** A reified `value` projection — the column is a derived, read-only read. */
@@ -112,6 +113,8 @@ export interface SheetColumnMeta {
     ruleCells?: SheetRuleCellMeta[];
     /** An action column's cell codec (#1474). */
     action?: SheetActionCodec;
+    /** A variant column's metadata and cell codec (east-workspace#1955). */
+    variant?: SheetVariantMeta;
     /** A cycle over a variant's steps: the register they make, and how a case and its key cross. */
     steps?: SheetStepsCodec;
     /**
@@ -369,6 +372,7 @@ export function projectCell(
     meta: SheetColumnMeta,
     r: ExprType<StructType>,
     members: ExprType<typeof SheetRegisterMembersType> | undefined,
+    boundRegisters?: ReadonlyMap<string, ExprType<typeof SheetRegisterMembersType>>,
 ): ExprType<SheetCellType> {
     const row = r as unknown as Record<string, ExprType<EastType>>;
     if (meta.derived !== undefined) {
@@ -381,6 +385,16 @@ export function projectCell(
         return meta.optional
             ? (fv as unknown as ExprType<OptionType<VariantType>>).match({ some: (_$, v) => encode(v), none: (_$) => NULL_CELL }) as ExprType<SheetCellType>
             : encode(fv as ExprType<VariantType>);
+    }
+    // A variant column's active tag and conditional typed payload (east-workspace#1955).
+    if (meta.variant !== undefined) {
+        const vmeta = meta.variant;
+        return meta.optional
+            ? (fv as unknown as ExprType<OptionType<VariantType>>).match({
+                some: (_$, v) => projectVariantValue(vmeta, v, boundRegisters),
+                none: (_$) => NULL_CELL,
+            }) as ExprType<SheetCellType>
+            : projectVariantValue(vmeta, fv as ExprType<VariantType>, boundRegisters);
     }
     // A value whose key's text the cell holds: a register's key of another type than String (east-workspace#1747), or a
     // variant's case by its step's key.

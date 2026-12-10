@@ -327,6 +327,7 @@ export class PagedRuntime extends PagedBatches {
                         const covering = this.coveringInFlight(family, offset, limit, key);
                         if (covering !== undefined) {
                             this.track(covering);
+                            this.markPending();
                             return none;
                         }
                     }
@@ -699,6 +700,8 @@ registerReactiveTracker({
     id: "data-bind-paged",
     enableTracking: () => defaultPagedRuntime.enableTracking(),
     disableTracking: () => defaultPagedRuntime.disableTracking(),
+    hadPendingRead: () => defaultPagedRuntime.hadPendingRead(),
+    revisionStamp: (key) => defaultPagedRuntime.revisionStamp(key),
     getStore: () => ({
         subscribe: (key, cb) => defaultPagedRuntime.subscribe(key, cb),
         getKeyVersion: (key) => defaultPagedRuntime.getKeyVersion(key),

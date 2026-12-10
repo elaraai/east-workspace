@@ -32,7 +32,7 @@ import type { IconName } from "@fortawesome/fontawesome-svg-core";
 import { faChevronDown, faChevronLeft, faEllipsis } from "@fortawesome/free-solid-svg-icons";
 import { variant } from "@elaraai/east";
 import { FieldForm, type FieldOption } from "@elaraai/east-ui-components";
-import { useSlotStyles } from "@elaraai/east-ui-components/internal";
+import { optionalVariantPaths, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import type { FieldSpecValue } from "@elaraai/east-ui/internal";
 import { useSheetWords } from "../words.js";
 import type { SheetRegisterIndex } from "../model.js";
@@ -83,11 +83,14 @@ export const ActionBar = memo(function ActionBar({ host, api, r, columnKey, name
     // The bar's form, whose inputs say a required field was emptied (F3 of the hand test), and that field.
     const formRef = useRef<HTMLDivElement | null>(null);
     const [emptied, setEmptied] = useState<FieldSpecValue | undefined>(undefined);
+    const form = view.kind === "form" && view.c.take.type === "form" ? view.c.take.value : undefined;
+    const specs: readonly FieldSpecValue[] = useMemo(() => form?.specs ?? [], [form]);
+    const optVariants = useMemo(() => optionalVariantPaths(specs), [specs]);
     const onChange = useCallback((path: readonly string[], to: unknown) => {
-        valueRef.current = setAt(valueRef.current, path, to);
+        valueRef.current = setAt(valueRef.current, path, to, optVariants);
         setValue(valueRef.current);
         setMissing(undefined);
-    }, []);
+    }, [optVariants]);
     const options = useMemo(() => {
         const out: Record<string, FieldOption[]> = {};
         for (const [reg, members] of registers.byName) out[reg] = members.map((mm) => ({ key: mm.key, label: mm.label === "" ? mm.key : mm.label }));
@@ -152,8 +155,6 @@ export const ActionBar = memo(function ActionBar({ host, api, r, columnKey, name
                 </chakra.div>
             );
         }
-        const form = c.take.type === "form" ? c.take.value : undefined;
-        const specs: readonly FieldSpecValue[] = form?.specs ?? [];
         const caseOf = (v: unknown): unknown => (form?.scalar === true ? getAt(v, [c.name]) : v);
         const takeForm = () => {
             const now = valueRef.current;

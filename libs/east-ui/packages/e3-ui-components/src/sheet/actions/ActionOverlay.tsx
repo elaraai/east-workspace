@@ -21,7 +21,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import type { IconName } from "@fortawesome/fontawesome-svg-core";
 import { variant } from "@elaraai/east";
 import { FieldForm, SliceEditPopover, type FieldOption } from "@elaraai/east-ui-components";
-import { useSlotStyles } from "@elaraai/east-ui-components/internal";
+import { optionalVariantPaths, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import type { FieldSpecValue } from "@elaraai/east-ui/internal";
 import { useSheetWords } from "../words.js";
 import type { SheetRegisterIndex } from "../model.js";
@@ -208,6 +208,9 @@ export const ActionMenu = memo(function ActionMenu({ state, registers, onTake, o
     );
 });
 
+/** Spec F3: action form popover left edge sits 24 px left of the control's centre when there is room. */
+const ACTION_FORM_OFFSET = { crossAxis: -24 } as const;
+
 /** A form's value as `FieldForm` edits it: the struct, or a scalar case's value under its name. */
 function formValueOf(c: ActionCase, value: unknown, scalar: boolean): unknown {
     return scalar ? { [c.name]: value } : value;
@@ -254,11 +257,12 @@ export const ActionForm = memo(function ActionForm({ state, registers, consequen
         }
         return out;
     }, [specs, registers]);
+    const optVariants = useMemo(() => optionalVariantPaths(specs), [specs]);
     const onChange = useCallback((path: readonly string[], to: unknown) => {
-        valueRef.current = setAt(valueRef.current, path, to);
+        valueRef.current = setAt(valueRef.current, path, to, optVariants);
         setValue(valueRef.current);
         setMissing(undefined);
-    }, []);
+    }, [optVariants]);
     const caseOf = (v: unknown): unknown => (scalar ? getAt(v, [c.name]) : v);
     const caseValue = caseOf(value);
     // A required field emptied as it is typed in: the foot says what it needs, never what a take it would refuse writes.
@@ -292,14 +296,17 @@ export const ActionForm = memo(function ActionForm({ state, registers, consequen
         return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
     }, []);
     const anchor = state.anchor;
-    // Its left 24 px left of the control's centre (F3): it hangs, centred, from a point 136 px right of it.
+    // Anchor on the real control's centre so the virtual reference stays onscreen; F3's −24 px left offset is applied
+    // via `positioning.offset` before Floating UI `shift()`, which clamps the popover inside the frame/viewport near
+    // the right edge.
     const hangFrom = useCallback(() => {
         const box = anchor.getBoundingClientRect();
-        return { x: box.x + box.width / 2 + 136, y: box.y, width: 0, height: box.height };
+        return { x: box.x + box.width / 2, y: box.y, width: 0, height: box.height };
     }, [anchor]);
     const missingSpec = missing === undefined ? undefined : specs.find((spec) => spec.path.join(".") === missing);
     return (
-        <SliceEditPopover open onOpenChange={(open) => { if (!open) onClose(); }} anchor={null} hangFrom={hangFrom} still
+        <SliceEditPopover open onOpenChange={(open) => { if (!open) onClose(); }} anchor={null} hangFrom={hangFrom}
+            placement="bottom-start" offset={ACTION_FORM_OFFSET} still
             label={(
                 <chakra.span css={styles.formLabel} data-slot="actionFormLabel">
                     <chakra.span css={styles.formEyebrow} data-slot="actionFormEyebrow">{m.actionFormEyebrow({ verb: c.label, name: state.name })}</chakra.span>

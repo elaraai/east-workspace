@@ -284,7 +284,7 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
         landing, landingRoot, landingStyles, layer, lens, lensDrawn, locked, optimiseTypes, optimiseWhole, optimised, paging, readiness, rows,
         rowsQuery, run, session, keepOptimised, clearOptimised, sourceRows, standingIn, total, totalRevision, ui,
     } = sheetSession;
-    const { body, colCount, lensLayout, linkCellCtx, memberships, rowAt, rowSpace } = sheetBody;
+    const { body, colCount, lensLayout, linkCellCtx, memberships, rowAt, rowSpace, wireContextAt } = sheetBody;
     const { ctx, emptyNarrowing } = sheetMachine;
     const { cardRef, scrollTarget, toolbarRef } = sheetEffects;
     const { actedRef, anchorFor, onHistoryAction, onInsert, onRowDiscard } = sheetGestures;
@@ -563,8 +563,9 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
     const HostStrip = hostGrid?.Strip;
     const stripItem = previewed === undefined ? undefined : rowAt(previewed.r);
     const stripColumn = previewed === undefined ? undefined : columns.list[previewed.c];
-    const stripAt = previewed !== undefined && stripItem?.kind === "real" && stripColumn !== undefined
-        ? { r: previewed.r, row: stripItem.row, column: stripColumn, changes: changesOf(stripItem.row.id, stripItem.row) } : undefined;
+    const stripR = previewed?.r;
+    const stripAt = stripR !== undefined && stripItem?.kind === "real" && stripColumn !== undefined
+        ? { r: stripR, row: stripItem.row, column: stripColumn, changes: changesOf(stripItem.row.id, stripItem.row), wireContext: () => wireContextAt(stripR) } : undefined;
     const stripNode = HostStrip !== undefined
         ? <HostStrip styles={styles} model={sheetStrip} onAction={onStripAction} own={edit !== null || ui.selEnd !== null || suggested !== undefined || actionStrip !== undefined}
             at={stripAt} columns={columns} registers={registers} writable={canEdit && editingState.available} />

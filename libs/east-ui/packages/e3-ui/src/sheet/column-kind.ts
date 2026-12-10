@@ -51,14 +51,15 @@ import { buildPatchCells, type SheetBridge } from "./bridge.js";
 import { fieldUnits, type SheetColumnMeta } from "./column-meta.js";
 import { wrapArity, wrapCheck, wrapCustomParse, wrapCustomPrint, wrapOptions } from "./wrap-bridge.js";
 import { buildActionKind } from "./actions.js";
+import { buildVariantKind } from "./variant.js";
 import { buttonPress, buttonShows } from "./button.js";
 import type { SheetMemberKindInput, SheetMultipleInput } from "./columns.js";
 import type { SheetDriverValue, SheetRegisterValue } from "./registers.js";
 import { isExistsCheck, type SheetLocksInput } from "./link.js";
 import { Trace, Sparkline } from "@elaraai/east-ui";
 
-/** The wire member-kind list of a `set` / `link` column. */
-function memberKinds(input: SheetMemberKindInput[] | undefined): ExprType<ArrayType<SheetMemberKindType>> {
+/** The wire member-kind list of a `set` / `link` column. @internal */
+export function memberKinds(input: SheetMemberKindInput[] | undefined): ExprType<ArrayType<SheetMemberKindType>> {
     return East.value((input ?? []).map((k) => ({
         kind:       k.kind,
         identified: k.identified ?? false,
@@ -68,8 +69,8 @@ function memberKinds(input: SheetMemberKindInput[] | undefined): ExprType<ArrayT
     })), ArrayType(SheetMemberKindType));
 }
 
-/** The wire counted-member grammar, with the B§4.1 defaults. */
-function multipleOpt(input: SheetMultipleInput | undefined): ExprType<OptionType<SheetMultipleType>> {
+/** The wire counted-member grammar, with the B§4.1 defaults. @internal */
+export function multipleOpt(input: SheetMultipleInput | undefined): ExprType<OptionType<SheetMultipleType>> {
     if (input === undefined) return East.value(none, OptionType(SheetMultipleType));
     return East.value(some({
         forms:     input.forms ?? ["N x kind", "kind x N"],
@@ -78,8 +79,8 @@ function multipleOpt(input: SheetMultipleInput | undefined): ExprType<OptionType
     }), OptionType(SheetMultipleType));
 }
 
-/** The wire lock rules of a link column's sides declaration. */
-function lockRules(locks: SheetLocksInput | undefined): ExprType<ArrayType<SheetSideLockType>> {
+/** The wire lock rules of a link column's sides declaration. @internal */
+export function lockRules(locks: SheetLocksInput | undefined): ExprType<ArrayType<SheetSideLockType>> {
     const rules: { half: unknown; when: unknown; label: string }[] = [];
     for (const [half, byWhen] of Object.entries(locks ?? {}) as [SheetHalfLiteral, Partial<Record<SheetSidesLiteral, string>>][]) {
         for (const [when, label] of Object.entries(byWhen ?? {}) as [SheetSidesLiteral, string][]) {
@@ -128,6 +129,8 @@ export interface SheetKindMember {
     field?: string;
     /** Over a register whose members carry units: the member's — `none` where it carries none — read only by a kind that prints one. */
     unit?: () => ExprType<OptionType<StringType>>;
+    /** Over a struct's fields: whether this field clears to `none` (is an `Option`). */
+    clears?: boolean;
 }
 
 /**
@@ -159,67 +162,75 @@ function domainOf(key: string, domain: NumberDomainInput | undefined): ExprType<
     return numberDomainOf(domain, `Sheet: column "${key}"`, "one scale for every row");
 }
 
+/** The kinds a column and a variant case's value cell (east-workspace#1955) hold their settings alike on the wire. @internal */
+export type SheetSharedKindLiteral =
+    | "text" | "integer" | "boolean" | "date" | "quantity" | "reference" | "enum" | "set" | "link" | "custom" | "toggle"
+    | "cycle" | "person";
+
 /**
- * Build one column's wire kind value — a column from data's for one of its
- * columns, `member` that column ({@link SheetKindMember}): its key, which the
- * cells an audit's change projects beside its own are keyed by, and what a
- * quantity's unit is read from.
+ * A kind's settings as the wire holds them, for a kind a column and a variant case's value cell share
+ * ({@link SheetSharedKindLiteral}): what both {@link buildKind} and a variant's case (`buildVariantKind`) send, built once.
+ * A date's are its `base` and `format` — a column's rule cells beside them are its own.
+ *
+ * @param kind - The kind
+ * @param meta - The column, described — for a case's value cell, the cell as a column of its own
+ * @param bridge - The sheet's bridge, which the author's functions are wrapped over
+ * @param driver - The sheet's driver, which a quantity's `uom` and a link's `sides` are read off
+ * @param where - The column as a refusal names it: `column "qty"`, `variant column "lead" case "days"`
+ * @param member - One of a column from data's columns; `undefined` for any other column
+ * @returns The kind's payload, as its arm of the wire kind holds it
+ * @throws {Error} When a `uom` or `sides` is read off the driver's row and the sheet declares no driver
+ * @internal
  */
-export function buildKind(meta: SheetColumnMeta, bridge: SheetBridge, driver: SheetDriverValue | undefined, actions?: SheetActionKindContext, member?: SheetKindMember): ExprType<SheetColumnKindType> {
+export function kindSettings(kind: SheetSharedKindLiteral, meta: SheetColumnMeta, bridge: SheetBridge, driver: SheetDriverValue | undefined, where: string, member?: SheetKindMember): unknown {
     const cfg = meta.config;
-    const options = cfg.options !== undefined
+    const noDriver = (what: string): Error =>
+        new Error(`Sheet: ${where} reads \`${what}\` off the driver's row, but the sheet declares no driver — pass \`driver={Sheet.driver(…)}\``);
+    const options = (): ExprType<OptionType<typeof SheetOptionsRuleType>> => cfg.options !== undefined
         ? East.value(some(wrapOptions(bridge, meta, cfg.options)), OptionType(SheetOptionsRuleType))
         : East.value(none, OptionType(SheetOptionsRuleType));
-    const kindOf = (tag: string, payload: unknown): ExprType<SheetColumnKindType> =>
-        East.value(variant(tag, payload) as unknown as SubtypeExprOrValue<SheetColumnKindType>, SheetColumnKindType);
-    switch (meta.kind) {
-        case "text":    return kindOf("text", null);
-        case "integer": return kindOf("integer", null);
-        case "date":    return kindOf("date", {
+    switch (kind) {
+        case "text":
+        case "integer":
+        case "boolean": return null;
+        case "date": return {
             base:   optionOf(cfg.base as string | undefined, StringType),
             format: optionOf(cfg.format as SubtypeExprOrValue<StringType> | undefined, StringType),
-            level:  ruleCellKey(meta, "level"),
-            actual: ruleCellKey(meta, "actual"),
-        });
+        };
         case "quantity": {
             let uom: ExprType<OptionType<DictType<StringType, StringType>>> = East.value(none, OptionType(DictType(StringType, StringType)));
             if (cfg.uom !== undefined) {
-                if (driver === undefined) {
-                    throw new Error(`Sheet: column "${meta.key}" reads \`uom\` off the driver's row, but the sheet declares no driver — pass \`driver={Sheet.driver(…)}\``);
-                }
+                if (driver === undefined) throw noDriver("uom");
                 const uomFn = East.function([driver.rowType], StringType, (_$, d) => cfg.uom!(d));
                 const byDriver = driver.data.toDict((_$, d) => driver.keyFn(d), (_$, d) => uomFn(d));
                 uom = East.value(some(byDriver), OptionType(DictType(StringType, StringType)));
             }
-            return kindOf("quantity", {
+            return {
                 uom,
                 unit: quantityUnit(meta, member),
                 format: cfg.format !== undefined
                     ? East.value(some(East.value(cfg.format as SubtypeExprOrValue<TickFormatType>, TickFormatType)), OptionType(TickFormatType))
                     : East.value(none, OptionType(TickFormatType)),
-            });
+            };
         }
-        case "lookup":    return kindOf("lookup", { register: meta.register, options });
-        case "reference": return kindOf("reference", { register: meta.register });
-        case "enum":      return kindOf("enum", { register: meta.register, options });
-        case "set": return kindOf("set", {
+        case "reference": return { register: meta.register };
+        case "enum":      return { register: meta.register, options: options() };
+        case "set": return {
             register: meta.register,
             members:  memberKinds(cfg.members),
             multiple: multipleOpt(cfg.multiple),
             store:    resolveTag(cfg.store ?? "asTyped", SheetStoreType),
-        });
+        };
         case "link": {
             let sides: ExprType<OptionType<SheetSidesType>> = East.value(none, OptionType(SheetSidesType));
             if (cfg.sides !== undefined) {
-                if (driver === undefined) {
-                    throw new Error(`Sheet: column "${meta.key}" reads \`sides\` off the driver's row, but the sheet declares no driver — pass \`driver={Sheet.driver(…)}\``);
-                }
+                if (driver === undefined) throw noDriver("sides");
                 const sidesCfg = cfg.sides;
                 const sidesFn = East.function([driver.rowType], SheetSidesValueType, (_$, d) => resolveTag(sidesCfg.value(d), SheetSidesValueType));
                 const byDriver = driver.data.toDict((_$, d) => driver.keyFn(d), (_$, d) => sidesFn(d));
                 sides = East.value(some({ byDriver, locks: lockRules(sidesCfg.locks) }), OptionType(SheetSidesType));
             }
-            return kindOf("link", {
+            return {
                 register: meta.register,
                 members:  memberKinds(cfg.members),
                 multiple: multipleOpt(cfg.multiple),
@@ -232,9 +243,56 @@ export function buildKind(meta: SheetColumnMeta, bridge: SheetBridge, driver: Sh
                         ? East.value(variant("exists", null), SheetCheckType)
                         : wrapCheck(bridge, meta, c, i)), ArrayType(SheetCheckType)),
                 store: resolveTag(cfg.store ?? "asTyped", SheetStoreType),
-                options,
-            });
+                options: options(),
+            };
         }
+        case "custom": return {
+            accepts: cfg.accepts,
+            parse:   wrapCustomParse(bridge, meta, cfg.parse),
+            print:   wrapCustomPrint(meta, cfg.print),
+        };
+        case "toggle": return { on: cfg.on, off: cfg.off, look: resolveTag(cfg.look ?? "chip", SheetLookType) };
+        case "cycle":  return { register: meta.register, scale: cfg.scale === true, look: resolveTag(cfg.look ?? "chip", SheetLookType) };
+        case "person": return { register: meta.register, unassigned: optionOf(cfg.unassigned, StringType) };
+    }
+}
+
+/**
+ * Build one column's wire kind value — a column from data's for one of its
+ * columns, `member` that column ({@link SheetKindMember}): its key, which the
+ * cells an audit's change projects beside its own are keyed by, and what a
+ * quantity's unit is read from.
+ */
+export function buildKind(meta: SheetColumnMeta, bridge: SheetBridge, driver: SheetDriverValue | undefined, actions?: SheetActionKindContext, member?: SheetKindMember): ExprType<SheetColumnKindType> {
+    const cfg = meta.config;
+    const kindOf = (tag: string, payload: unknown): ExprType<SheetColumnKindType> =>
+        East.value(variant(tag, payload) as unknown as SubtypeExprOrValue<SheetColumnKindType>, SheetColumnKindType);
+    const where = `column "${meta.key}"`;
+    switch (meta.kind) {
+        case "text":
+        case "integer":
+        case "boolean":
+        case "quantity":
+        case "reference":
+        case "enum":
+        case "set":
+        case "link":
+        case "custom":
+        case "toggle":
+        case "cycle":
+        case "person":  return kindOf(meta.kind, kindSettings(meta.kind, meta, bridge, driver, where, member));
+        // A date column's rule cells, beside the settings a case's date cell shares.
+        case "date":    return kindOf("date", {
+            ...(kindSettings("date", meta, bridge, driver, where, member) as object),
+            level:  ruleCellKey(meta, "level"),
+            actual: ruleCellKey(meta, "actual"),
+        });
+        case "lookup":  return kindOf("lookup", {
+            register: meta.register,
+            options: cfg.options !== undefined
+                ? East.value(some(wrapOptions(bridge, meta, cfg.options)), OptionType(SheetOptionsRuleType))
+                : East.value(none, OptionType(SheetOptionsRuleType)),
+        });
         case "stamped": return kindOf("stamped", { owner: optionOf(cfg.owner as SubtypeExprOrValue<StringType> | undefined, StringType) });
         case "action": {
             if (actions === undefined) throw new Error(`Sheet: "${meta.key}" is an action column — a band draws no action cell`);
@@ -248,16 +306,9 @@ export function buildKind(meta: SheetColumnMeta, bridge: SheetBridge, driver: Sh
                 groupCells: actions.groupCells, encodeGroup,
             }));
         }
-        case "custom":  return kindOf("custom", {
-            accepts: cfg.accepts,
-            parse:   wrapCustomParse(bridge, meta, cfg.parse),
-            print:   wrapCustomPrint(meta, cfg.print),
-        });
+        case "variant":
+            return kindOf("variant", buildVariantKind(meta, bridge, driver, actions?.registers, member?.key, member?.clears));
         case "title":   return kindOf("title", { avatar: cfg.avatar === true });
-        case "person":  return kindOf("person", { register: meta.register, unassigned: optionOf(cfg.unassigned, StringType) });
-        case "boolean": return kindOf("boolean", null);
-        case "toggle":  return kindOf("toggle", { on: cfg.on, off: cfg.off, look: resolveTag(cfg.look ?? "chip", SheetLookType) });
-        case "cycle":   return kindOf("cycle", { register: meta.register, scale: cfg.scale === true, look: resolveTag(cfg.look ?? "chip", SheetLookType) });
         case "age": {
             const unit = (cfg as { unit?: SheetAgeUnitLiteral }).unit ?? "days";
             const span = unit === "weeks" ? 604_800_000n : 86_400_000n;

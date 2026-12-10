@@ -1444,3 +1444,92 @@ describe("a fill (east-workspace#1915)", () => {
         expect(bands.state.fill).toBeNull();
     });
 });
+
+describe("a cell that composes itself (east-workspace#1955)", () => {
+    /** Column 1 composes itself, in the grid — whatever kind the sheet says it is: the machine asks no kind. */
+    const vCtx = (overrides?: Partial<SheetMachineCtx>) => ctxOf({
+        composesAt: (_r, c) => (c === 1 ? "here" : undefined),
+        ...overrides,
+    });
+    const days7 = cell("Variant", { tag: "days", value: variant("Integer", 7n) });
+
+    test("a press on its case opens its editor there, on no text; closed untouched it writes nothing, and closed on a cell it said, that cell", () => {
+        const opened = run(initialSheetState({ r: 0, c: 1 }), [{ t: "cell.down", r: 0, c: 1, shift: false, part: "tag" }], vCtx());
+        expect(opened.state.edit).toMatchObject({ r: 0, c: 1, val: "", part: "tag", composedDirty: false });
+        expect(opened.state.edit?.opened).toBeUndefined();
+        expect(editUnchanged(opened.state.edit!, vCtx())).toBe(true);
+
+        // A press elsewhere, untouched: no write.
+        const untouched = run(opened.state, [{ t: "cell.down", r: 1, c: 0, shift: false }], vCtx());
+        expect(untouched.state.edit).toBeNull();
+        expect(untouched.effects.some((fx) => fx.t === "write")).toBe(false);
+
+        // Its editor says a changed cell; a press elsewhere writes it, following the press.
+        const dirty = run(opened.state, [{ t: "editor.draft", cell: days7, dirty: true }], vCtx());
+        expect(editUnchanged(dirty.state.edit!, vCtx())).toBe(false);
+        const committed = run(dirty.state, [{ t: "cell.down", r: 1, c: 0, shift: false }], vCtx());
+        expect(committed.state.edit).toBeNull();
+        expect(committed.effects).toContainEqual({ t: "write", r: 0, c: 1, cell: days7, text: "", follow: true });
+        // Esc writes nothing, whatever it said.
+        expect(run(dirty.state, [ekey("Escape")], vCtx()).effects.some((fx) => fx.t === "write")).toBe(false);
+    });
+
+    test("its editor's own commit writes once and moves the ring as asked", () => {
+        const opened = run(initialSheetState({ r: 0, c: 1 }), [key("Enter")], vCtx()).state;
+        expect(opened.edit).toMatchObject({ part: "auto", composedDirty: false });
+        const down = run(opened, [{ t: "editor.commitDraft", cell: days7, move: "down" }], vCtx());
+        expect(down.state.edit).toBeNull();
+        expect(down.state.sel).toEqual({ r: 1, c: 1 });
+        expect(down.effects.filter((fx) => fx.t === "write")).toEqual([{ t: "write", r: 0, c: 1, cell: days7, text: "" }]);
+    });
+
+    test("an editor that takes text hears no draft and no composed commit", () => {
+        const typing = run(initialSheetState({ r: 0, c: 0 }), [key("x")], vCtx()).state;
+        expect(typing.edit?.part).toBeUndefined();
+        expect(run(typing, [{ t: "editor.draft", cell: days7, dirty: true }], vCtx()).state).toBe(typing);
+        expect(run(typing, [{ t: "editor.commitDraft", cell: days7 }], vCtx()).effects).toEqual([]);
+    });
+
+    test("a kind decides nothing: a variant the sheet does not say composes itself opens the text editor, and one it says does, whatever its kind", () => {
+        const kindOnly = ctxOf({ kindAt: (_r, c) => (c === 1 ? "variant" : "text") });
+        expect(run(initialSheetState({ r: 0, c: 1 }), [key("Enter")], kindOnly).state.edit).toMatchObject({ val: "v01", opened: "v01" });
+        expect(run(initialSheetState({ r: 0, c: 1 }), [key("Enter")], vCtx({ kindAt: () => "text" })).state.edit).toMatchObject({ val: "", part: "auto" });
+    });
+
+    test("a press on a value part that steps holds its step until its release on the cell, ⇧ the one before; on a value that does not step it opens the editor where the ring was already, or at once where the value is a form", () => {
+        const dirs: number[] = [];
+        const stepped = cell("Variant", { tag: "prio", value: variant("String", "low") });
+        const stepCtx = vCtx({ stepPartAt: (_r, _c, dir) => { dirs.push(dir); return stepped; } });
+        const down = run(initialSheetState({ r: 0, c: 0 }), [{ t: "cell.down", r: 0, c: 1, shift: true, part: "value" }], stepCtx);
+        expect(down.state.selEnd).toBeNull();
+        expect(down.state.press).toEqual({ r: 0, c: 1, partStep: -1 });
+        expect(down.effects.some((fx) => fx.t === "write")).toBe(false);
+        expect(run(down.state, [{ t: "cell.up", inside: false }], stepCtx).effects).toEqual([]);
+        expect(run(down.state, [{ t: "cell.up", inside: true }], stepCtx).effects).toContainEqual({ t: "write", r: 0, c: 1, cell: stepped, text: "" });
+        expect(dirs).toEqual([-1, -1]);
+        // A value part that does not step: a first press places the ring, a second opens the editor on the value.
+        const onValue: SheetEvent = { t: "cell.down", r: 0, c: 1, shift: false, part: "value" };
+        const placed = run(initialSheetState({ r: 1, c: 0 }), [onValue], vCtx());
+        expect(placed.state.edit).toBeNull();
+        expect(run(placed.state, [{ t: "cell.up", inside: true }, onValue], vCtx()).state.edit).toMatchObject({ part: "value" });
+        // A value edited in a form opens on the first press.
+        expect(run(initialSheetState({ r: 1, c: 0 }), [onValue], vCtx({ partOpensAt: () => true })).state.edit).toMatchObject({ part: "value" });
+    });
+
+    test("⌥↓ / ⌥↑ with no editor open steps its case; on a cell that does not compose itself they move the ring", () => {
+        const dirs: number[] = [];
+        const ctx = vCtx({ stepCaseAt: (_r, c, dir) => { dirs.push(dir); return c === 1 ? days7 : undefined; } });
+        expect(run(initialSheetState({ r: 0, c: 1 }), [key("ArrowDown", { alt: true })], ctx).effects).toEqual([{ t: "write", r: 0, c: 1, cell: days7, text: "" }]);
+        expect(run(initialSheetState({ r: 0, c: 1 }), [key("ArrowUp", { alt: true })], ctx).effects).toEqual([{ t: "write", r: 0, c: 1, cell: days7, text: "" }]);
+        expect(dirs).toEqual([1, -1]);
+        expect(run(initialSheetState({ r: 0, c: 0 }), [key("ArrowDown", { alt: true })], ctx).state.sel).toEqual({ r: 1, c: 0 });
+    });
+
+    test("edited elsewhere — a phone's drawer — no editor opens on it in the grid", () => {
+        const phoneCtx = vCtx({ composesAt: (_r, c) => (c === 1 ? "elsewhere" : undefined) });
+        const tapped = run(initialSheetState({ r: 0, c: 0 }), [{ t: "cell.down", r: 0, c: 1, shift: false, part: "tag" }], phoneCtx);
+        expect(tapped.state.edit).toBeNull();
+        expect(tapped.state.sel).toEqual({ r: 0, c: 1 });
+        for (const k of [key("x"), key("Enter")]) expect(run(tapped.state, [k], phoneCtx).state.edit).toBeNull();
+    });
+});

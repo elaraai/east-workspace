@@ -14,10 +14,12 @@ import { useCallback, useMemo } from "react";
 import { useSlotRecipe } from "@chakra-ui/react";
 import { StringType, equalFor } from "@elaraai/east";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
-import { candidateAt, candidateList, ghostFor, resolveFor } from "./candidates.js";
+import { candidateAt, candidateList, ghostFor, resolveFor, type CandidateContext } from "./candidates.js";
+import type { SheetColumnMeta, SheetRegisterIndex } from "./model.js";
 import { parseDate } from "./parse/date.js";
 import { isComboboxKind, type EditorOption, type LinkEditorView } from "./Editor.js";
 import type { StripAction } from "./Strip.js";
+import type { SheetCellValue } from "./values.js";
 import type { SheetDecode } from "./use-decode.js";
 import type { SheetSession } from "./use-session.js";
 import type { SheetBody } from "./use-body.js";
@@ -25,6 +27,31 @@ import type { SheetMachine } from "./use-machine.js";
 import type { Styles } from "./parts.js";
 
 const stringEqual = equalFor(StringType);
+
+/** Build the filtered/browse combobox options and active highlight for a register/enum editor (or variant subcell). */
+export function comboboxOptionsFor(
+    meta: SheetColumnMeta,
+    typedVal: string,
+    pickKey: string | undefined,
+    hi: number,
+    candidateCtx: CandidateContext,
+    registers: SheetRegisterIndex,
+): { options: EditorOption[]; highlighted: number; browse: boolean } {
+    const allowed = candidateCtx.allowed?.(meta);
+    const members = (registers.byName.get(meta.register ?? "") ?? []).filter((m) => allowed === undefined || allowed.has(m.key));
+    const typed = typedVal.trim().toLowerCase();
+    const named = pickKey !== undefined
+        ? members.findIndex((m) => stringEqual(m.key, pickKey))
+        : typed === "" ? -1 : members.findIndex((m) => stringEqual(m.key.toLowerCase(), typed) || stringEqual(m.label.toLowerCase(), typed));
+    const browse = typed === "" || named >= 0;
+    const shown = browse ? members.map((m) => ({ key: m.key, label: m.label !== "" ? m.label : m.key })) : candidateList(meta, typedVal, candidateCtx);
+    const byKey = new Map(members.map((m) => [m.key, m]));
+    const options = shown.map((c): EditorOption => {
+        const m = byKey.get(c.key);
+        return { key: c.key, label: c.label, meta: m !== undefined ? getSomeorUndefined(m.meta) : undefined, tone: m !== undefined ? getSomeorUndefined(m.tone)?.type : undefined };
+    });
+    return { options, browse, highlighted: browse ? named : hi >= 0 ? Math.min(hi, options.length - 1) : options.length > 0 ? 0 : -1 };
+}
 
 /**
  * Reads what the open editor shows, and handles what it is told (see the module docs).
@@ -70,22 +97,7 @@ export function useSheetOpenEditor(sheetDecode: SheetDecode, sheetSession: Sheet
     // either way; a click writes the option's member and moves on like ⏎.
     const editCombobox = useMemo<{ options: EditorOption[]; highlighted: number; browse: boolean } | undefined>(() => {
         if (edit === null || editMeta === undefined || !isComboboxKind(editMeta.kind)) return undefined;
-        const cctx = candidateCtxFor(edit.r);
-        const allowed = cctx.allowed?.(editMeta);
-        const members = (registers.byName.get(editMeta.register ?? "") ?? []).filter((m) => allowed === undefined || allowed.has(m.key));
-        const typed = edit.val.trim().toLowerCase();
-        const pick = edit.pick;
-        // The member the buffer holds: the one a gesture chose, else one it spells whole — its key, or the words it shows.
-        const named = pick !== undefined ? members.findIndex((m) => stringEqual(m.key, pick))
-            : typed === "" ? -1 : members.findIndex((m) => stringEqual(m.key.toLowerCase(), typed) || stringEqual(m.label.toLowerCase(), typed));
-        const browse = typed === "" || named >= 0;
-        const shown = browse ? members.map((m) => ({ key: m.key, label: m.label !== "" ? m.label : m.key })) : candidateList(editMeta, edit.val, cctx);
-        const byKey = new Map(members.map((m) => [m.key, m]));
-        const options = shown.map((c): EditorOption => {
-            const m = byKey.get(c.key);
-            return { key: c.key, label: c.label, meta: m !== undefined ? getSomeorUndefined(m.meta) : undefined, tone: m !== undefined ? getSomeorUndefined(m.tone)?.type : undefined };
-        });
-        return { options, browse, highlighted: browse ? named : edit.hi >= 0 ? Math.min(edit.hi, options.length - 1) : options.length > 0 ? 0 : -1 };
+        return comboboxOptionsFor(editMeta, edit.val, edit.pick, edit.hi, candidateCtxFor(edit.r), registers);
     }, [edit, editMeta, candidateCtxFor, registers]);
     const onEditorPick = useCallback((option: EditorOption) => {
         dispatch({ t: "editor.pick", label: option.label, key: option.key });
@@ -122,6 +134,19 @@ export function useSheetOpenEditor(sheetDecode: SheetDecode, sheetSession: Sheet
         return false;
     }, [dispatch, editGhost, linkGhostText, uiRef]);
     const onEditorBlur = useCallback(() => dispatch({ t: "editor.blur" }), [dispatch]);
+    // A variant's editor composes its cell itself (east-workspace#1955): it says its cell as it changes, and commits it.
+    const onVariantCommit = useCallback(
+        (cell: SheetCellValue, move?: "down" | "right" | "left" | "stay" | "blur") => dispatch({ t: "editor.commitDraft", cell, move }),
+        [dispatch],
+    );
+    const onVariantDraft = useCallback(
+        (cell: SheetCellValue, dirty: boolean) => dispatch({ t: "editor.draft", cell, dirty }),
+        [dispatch],
+    );
+    const onVariantCancel = useCallback(
+        () => dispatch({ t: "editor.key", key: "Escape", shift: false, meta: false, alt: false, atEnd: true }),
+        [dispatch],
+    );
     const onStripAction = useCallback((a: StripAction) => {
         switch (a.kind) {
             case "candidate": dispatch({ t: "strip.pick", label: a.label, key: a.key, i: a.i }); break;
@@ -151,7 +176,7 @@ export function useSheetOpenEditor(sheetDecode: SheetDecode, sheetSession: Sheet
     return {
         edit, editBadge, editCombobox, editDate, editGhost, editMeta, editResolve, editWhenLevel, linkArmed, linkEdit,
         linkEditCtx, linkGhostText, linkView, onChipRemove, onEditorBlur, onEditorBrowse, onEditorChange, onEditorKey, onEditorPick,
-        onHalfDown, onStripAction, styles,
+        onHalfDown, onStripAction, onVariantCancel, onVariantCommit, onVariantDraft, styles,
     };
 }
 

@@ -102,6 +102,13 @@ export type SliceEditPopoverProps = SliceEditPopoverAnchor & {
      */
     hangFrom?: (() => DOMRectInit | null) | undefined;
     /**
+     * Initial placement relative to the trigger, anchor, or `hangFrom` rect (defaults to `"bottom"`).
+     * When `hangFrom` is omitted, `HoldSide` owns the vertical side (`top*` vs `bottom*`) based on frame room.
+     */
+    placement?: "bottom" | "bottom-start" | "bottom-end" | "top" | "top-start" | "top-end" | undefined;
+    /** Main/cross-axis offset in px applied before Floating UI's `shift()` clamps inside the boundary (`mainAxis` defaults to `POPOVER_GUTTER`). */
+    offset?: { readonly mainAxis?: number | undefined; readonly crossAxis?: number | undefined } | undefined;
+    /**
      * The popover's box as it floats open: what its host reads where it lies —
      * the conflicts popover's, which a Go to tells the collection, so the item
      * it shows lands beside the popover rather than under it. A phone's view
@@ -231,7 +238,7 @@ function HoldSide({ choose, weigh, release, view }: { choose: () => boolean; wei
  * giving way to it ({@link FramePanelView}).
  */
 export function SliceEditPopover({
-    open, onOpenChange, trigger, anchor, label, size = "sm", flush, footLeft, footActions, headClose = true, initialFocusEl, keepOnFocusOut = false, hangFrom, contentRef: hostContent, still = false, view, children,
+    open, onOpenChange, trigger, anchor, label, size = "sm", flush, footLeft, footActions, headClose = true, initialFocusEl, keepOnFocusOut = false, hangFrom, placement, offset, contentRef: hostContent, still = false, view, children,
 }: SliceEditPopoverProps) {
     // Its styles made once for the theme and its variants (#1398, CL9): its trigger draws again with what it shows — a
     // timeline's date navigator's with each day its view crosses — and its recipe would work every slot out again.
@@ -282,12 +289,16 @@ export function SliceEditPopover({
     // place, where it is given one. Its bounds are made as it is placed: Zag copies the positioning it is given as the
     // popover draws, which would keep what the bounds read then — the page's, the first time it opens, its content not
     // there yet.
+    const offsetMain = offset?.mainAxis;
+    const offsetCross = offset?.crossAxis;
     const positioning = useMemo(() => ({
-        placement: "bottom" as const,
-        gutter: POPOVER_GUTTER,
+        placement: placement ?? ("bottom" as const),
+        ...(offsetMain !== undefined || offsetCross !== undefined
+            ? { offset: { mainAxis: offsetMain ?? POPOVER_GUTTER, ...(offsetCross !== undefined && { crossAxis: offsetCross }) } }
+            : { gutter: POPOVER_GUTTER }),
         boundary: () => frameBounds(() => (anchored ? anchorRef.current : triggerRef.current), () => contentRef.current, () => sideRef.current),
         getAnchorRect: () => hangRef.current?.() ?? null,
-    }), [anchored]);
+    }), [anchored, placement, offsetMain, offsetCross]);
     const regionId = useId();
     // An anchored popover has no trigger for Zag to give the focus back to: as
     // it closes, the focus goes back to its anchor's first control — unless it

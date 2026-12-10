@@ -16,7 +16,7 @@
  * @packageDocumentation
  */
 
-import { memo, useContext, useEffect, useId, useMemo, useCallback, useRef, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useCallback, useRef, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { Box, useChakraContext, useSlotRecipe } from "@chakra-ui/react";
 import { TooltipWithBounds, useTooltip, useTooltipInPortal } from "@visx/tooltip";
@@ -38,8 +38,9 @@ import { getSomeorUndefined } from "../../utils";
 import { usePlotGutter, gutterPx } from "../../contracts/plot-gutter.js";
 import { useDragLayerOptional } from "../../dnd/drag-layer";
 import { FrameMainLayer } from "../../layout/builder-frame/main-layer.js";
+import { RevisionPendingContext } from "../../reactive/index.js";
 import { AxisBMark, AxisLMark, AxisRMark, GridColsMark, GridRowsMark } from "./axes.js";
-import { collectLayers, collectLegend, collectScatterSizes, collectSeries, collectXKeys, walkY } from "./collect.js";
+import { collectLayers, collectLegend, collectScatterSizes, collectSeries, collectXKeys, specHasData, walkY } from "./collect.js";
 import {
     ScaleContext, T, categoryDomain, domainBounds, instantOfKey, numberOfKey, sideOf, xKeyOf,
     type Axis, type ChartMark, type ChartMarkHandler, type ChartMarkedTest, type ChartNumberText, type ChartStyle, type Margin, type Point, type ScaleKind, type Series, type SeriesMark, type Spec,
@@ -810,8 +811,23 @@ function SliceChromeFrame({ node, chrome, onMark, numberText, marked }: { node: 
 
 /** Renders an East `ChartSpec` (visx-primitive tree). The root is a `frame`. */
 export const EastVisxChart = memo(function EastVisxChart({ value, brush, onBrushEnd, brushKey, onMark, numberText, marked }: EastVisxChartProps) {
-    const chrome = value.type === "frame" ? getSomeorUndefined(value.value.slice) : undefined;
-    if (chrome !== undefined) return <SliceChromeFrame node={value} chrome={chrome} onMark={onMark} numberText={numberText} marked={marked} />;
-    return <Frame node={value} brush={brush} onBrushEnd={onBrushEnd} brushKey={brushKey} onMark={onMark} numberText={numberText} marked={marked} />;
+    // Hold the last committed visualization across a pure paged-dataset revision move
+    // when the incoming spec is empty only because the new revision's read is in flight.
+    // Once the revision settles (including with genuinely 0 rows), on dataset delete,
+    // or when any filter/State changes, `revisionPending` is false and `value` renders live.
+    const revisionPending = useContext(RevisionPendingContext);
+    const committedRef = useRef<Spec | undefined>(undefined);
+    const incomingHasData = specHasData(value);
+    const displayValue = revisionPending && !incomingHasData && committedRef.current !== undefined
+        ? committedRef.current
+        : value;
+    useLayoutEffect(() => {
+        if (!revisionPending || incomingHasData) {
+            committedRef.current = value;
+        }
+    }, [revisionPending, incomingHasData, value]);
+    const chrome = displayValue.type === "frame" ? getSomeorUndefined(displayValue.value.slice) : undefined;
+    if (chrome !== undefined) return <SliceChromeFrame node={displayValue} chrome={chrome} onMark={onMark} numberText={numberText} marked={marked} />;
+    return <Frame node={displayValue} brush={brush} onBrushEnd={onBrushEnd} brushKey={brushKey} onMark={onMark} numberText={numberText} marked={marked} />;
 }, (a, b) => chartEqual(a.value, b.value) && a.brush === b.brush && a.onBrushEnd === b.onBrushEnd && a.brushKey === b.brushKey && a.onMark === b.onMark
     && a.numberText === b.numberText && a.marked === b.marked);

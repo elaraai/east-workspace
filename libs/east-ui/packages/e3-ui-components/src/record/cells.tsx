@@ -60,7 +60,7 @@ import { EastChakraMeter, EastChakraTrace, formatDatePattern, type MeterValue, t
 import type { SheetRowChanges } from "../sheet/index.js";
 import { resolveMember, type SheetColumnIndex, type SheetColumnMeta, type SheetRegisterIndex } from "../sheet/model.js";
 import { buttonControl } from "../sheet/steps.js";
-import type { SheetCellValue, SheetColumnKindValue, SheetRowValue } from "../sheet/values.js";
+import type { SheetCellValue, SheetColumnKindValue, SheetRegisterMemberValue, SheetRowValue } from "../sheet/values.js";
 import type { SheetWords } from "../sheet/words.js";
 import { ageOf, type RecordTime } from "./clock.js";
 import { recordMessages as m, type RecordMeterNoShare } from "./messages.js";
@@ -396,6 +396,91 @@ export function chipWidths(columns: SheetColumnIndex, registers: SheetRegisterIn
 }
 
 /**
+ * Render a `boolean`, `toggle`, or `cycle` control using the Record recipe's
+ * slot styles so `<Record>` cells, `<Sheet>` variant subcells, and
+ * `VariantEditor` step buttons share one visual implementation.
+ *
+ * @internal
+ */
+export function renderRecordStepSubcell(options: {
+    styles: SlotStyles;
+    kind: "boolean" | "toggle" | "cycle";
+    on?: boolean | undefined;
+    header?: string | undefined;
+    toggle?: { on: string; off: string; look: "mark" | "chip" } | undefined;
+    cycle?: { key: string; register: string; scale: boolean; look: "mark" | "chip" } | undefined;
+    registers: SheetRegisterIndex;
+    absentText: string;
+    chipStyle?: CSSProperties | undefined;
+    interactive?: boolean | undefined;
+}): { content: ReactNode; cycleAt?: number; cycleMember?: SheetRegisterMemberValue | undefined; cycleLabel?: string } {
+    const { styles, kind, on, header, toggle, cycle, registers, absentText, chipStyle, interactive } = options;
+    if (kind === "boolean") {
+        const checked = on === true;
+        return {
+            content: (
+                <Box
+                    as="span"
+                    css={styles.box}
+                    data-slot="box"
+                    data-step-value=""
+                    data-on={checked ? "" : undefined}
+                    role={interactive === true ? "checkbox" : undefined}
+                    aria-checked={interactive === true ? checked : undefined}
+                    aria-label={interactive === true ? header : undefined}
+                >
+                    {checked && <FontAwesomeIcon icon={faCheck} />}
+                </Box>
+            ),
+        };
+    }
+    if (kind === "toggle") {
+        if (on === undefined || toggle === undefined) {
+            return { content: <Box as="span" css={styles.absent} data-slot="absent" data-step-value="">{absentText}</Box> };
+        }
+        const state = on ? toggle.on : toggle.off;
+        return {
+            content: toggle.look === "mark"
+                ? (
+                    <Box as="span" css={styles.pips} data-slot="pips" data-step-value="" role="img" aria-label={state}>
+                        <Box as="span" css={styles.pip} data-slot="pip" data-on={on ? "" : undefined} />
+                    </Box>
+                )
+                : <Box as="span" css={styles.chip} data-slot="chip" data-step-value="" data-look={on ? "heat-4" : "none"} style={chipStyle}>{state}</Box>,
+        };
+    }
+    const key = cycle?.key ?? "";
+    if (key === "" || cycle === undefined) {
+        return { content: <Box as="span" css={styles.absent} data-slot="absent" data-step-value="">{absentText}</Box> };
+    }
+    const members = registers.byName.get(cycle.register) ?? [];
+    const at = members.findIndex((member) => stringEqual(member.key, key));
+    const member = members[at];
+    const label = member === undefined ? key : member.label !== "" ? member.label : member.key;
+    const tone = member === undefined ? undefined : getSomeorUndefined(member.tone)?.type;
+    const content = cycle.look === "chip"
+        ? (
+            <Box as="span" css={styles.chip} data-slot="chip" data-step-value="" style={chipStyle}
+                data-look={cycle.scale ? heatOf(at, members.length) : tone === undefined || tone === "neutral" ? "none" : tone}>
+                {label}
+            </Box>
+        )
+        : cycle.scale
+            ? (
+                <Box as="span" css={styles.pips} data-slot="pips" data-step-value="" role="img" aria-label={label}>
+                    {members.slice(1).map((_member, j) => <Box key={j} as="span" css={styles.pip} data-slot="pip" data-on={j < at ? "" : undefined} />)}
+                </Box>
+            )
+            : (
+                <Box as="span" css={styles.mark} data-slot="mark" data-step-value="" data-tone={tone ?? "neutral"}>
+                    <Box as="span" css={styles.markDot} data-slot="markDot" aria-hidden="true" />
+                    <Box as="span" css={styles.markWord} data-slot="markWord">{label}</Box>
+                </Box>
+            );
+    return { content, cycleAt: at, cycleMember: member, cycleLabel: label };
+}
+
+/**
  * A cell of one of the kinds only a Record draws — see the module docs.
  *
  * @param input - The cell, its row and its column, and what they are read against
@@ -446,67 +531,57 @@ export function recordCell(input: RecordCellInput): RecordCellView | undefined {
             };
         }
         case "boolean": {
-            const on = cell?.type === "Boolean" && cell.value;
             return {
-                content: (
-                    <Box as="span" css={styles.box} data-slot="box" data-step-value="" data-on={on ? "" : undefined} role="checkbox" aria-checked={on} aria-label={meta.header}>
-                        {on && <FontAwesomeIcon icon={faCheck} />}
-                    </Box>
-                ),
+                content: renderRecordStepSubcell({
+                    styles,
+                    kind: "boolean",
+                    on: cell?.type === "Boolean" && cell.value,
+                    header: meta.header,
+                    registers,
+                    absentText: m.absent(),
+                    interactive: true,
+                }).content,
                 title: undefined,
             };
         }
         case "toggle": {
-            if (cell?.type !== "Boolean") return { content: <Box as="span" css={styles.absent} data-slot="absent" data-step-value="">{m.absent()}</Box>, title: undefined };
+            if (cell?.type !== "Boolean") {
+                return { content: renderRecordStepSubcell({ styles, kind: "toggle", registers, absentText: m.absent() }).content, title: undefined };
+            }
             const state = cell.value ? kind.value.on : kind.value.off;
             // What the record holds, while a draft changed it.
             const held = changes !== undefined && changes.dirty.has(meta.key) ? changes.held?.get(meta.key) : undefined;
             return {
-                content: kind.value.look.type === "mark"
-                    ? (
-                        <Box as="span" css={styles.pips} data-slot="pips" data-step-value="" role="img" aria-label={state}>
-                            <Box as="span" css={styles.pip} data-slot="pip" data-on={cell.value ? "" : undefined} />
-                        </Box>
-                    )
-                    : <Box as="span" css={styles.chip} data-slot="chip" data-step-value="" data-look={cell.value ? "heat-4" : "none"} style={chipStyle}>{state}</Box>,
+                content: renderRecordStepSubcell({
+                    styles,
+                    kind: "toggle",
+                    on: cell.value,
+                    toggle: { on: kind.value.on, off: kind.value.off, look: kind.value.look.type },
+                    registers,
+                    absentText: m.absent(),
+                    chipStyle,
+                }).content,
                 title: m.stateTitle({ header: meta.header, state, was: held?.type === "Boolean" ? (held.value ? kind.value.on : kind.value.off) : undefined }),
             };
         }
         case "cycle": {
             const key = cell?.type === "String" ? cell.value : "";
-            if (key === "") return { content: <Box as="span" css={styles.absent} data-slot="absent" data-step-value="">{m.absent()}</Box>, title: undefined };
-            const members = registers.byName.get(kind.value.register) ?? [];
-            const at = members.findIndex((member) => stringEqual(member.key, key));
-            const member = members[at];
-            const label = member === undefined ? key : member.label !== "" ? member.label : member.key;
-            const tone = member === undefined ? undefined : getSomeorUndefined(member.tone)?.type;
+            const { content, cycleMember: member, cycleLabel: label } = renderRecordStepSubcell({
+                styles,
+                kind: "cycle",
+                cycle: { key, register: kind.value.register, scale: kind.value.scale, look: kind.value.look.type },
+                registers,
+                absentText: m.absent(),
+                chipStyle,
+            });
+            if (key === "") return { content, title: undefined };
             const held = changes !== undefined && changes.dirty.has(meta.key) ? changes.held?.get(meta.key) : undefined;
-            const content = kind.value.look.type === "chip"
-                ? (
-                    <Box as="span" css={styles.chip} data-slot="chip" data-step-value="" style={chipStyle}
-                        data-look={kind.value.scale ? heatOf(at, members.length) : tone === undefined || tone === "neutral" ? "none" : tone}>
-                        {label}
-                    </Box>
-                )
-                : kind.value.scale
-                    // A scale's pips: one for each member after the first, filled up to the cell's.
-                    ? (
-                        <Box as="span" css={styles.pips} data-slot="pips" data-step-value="" role="img" aria-label={label}>
-                            {members.slice(1).map((_member, j) => <Box key={j} as="span" css={styles.pip} data-slot="pip" data-on={j < at ? "" : undefined} />)}
-                        </Box>
-                    )
-                    : (
-                        <Box as="span" css={styles.mark} data-slot="mark" data-step-value="" data-tone={tone ?? "neutral"}>
-                            <Box as="span" css={styles.markDot} data-slot="markDot" aria-hidden="true" />
-                            <Box as="span" css={styles.markWord} data-slot="markWord">{label}</Box>
-                        </Box>
-                    );
             return {
                 content,
                 // A member's hover is its name, its `meta`, where it has one.
                 title: m.stateTitle({
                     header: meta.header,
-                    state: member === undefined ? label : getSomeorUndefined(member.meta) ?? label,
+                    state: member === undefined ? label! : getSomeorUndefined(member.meta) ?? label!,
                     was: held?.type === "String" ? labelFor(registers, kind.value.register, held.value) : undefined,
                 }),
             };

@@ -25,6 +25,7 @@ import type { SheetCellRefusalWord } from "./messages.js";
 import { clearSearch, narrowingQuery, writeNarrowing } from "./view-state.js";
 import { askHiding, hiddenLine } from "../shared/schedule/hidden.js";
 import { parseCell } from "./parse/index.js";
+import { variantInvalidText } from "./variant.js";
 import { selectionRect } from "./sheet-state.js";
 import type { EntryVersion } from "./transactions.js";
 import { normalizeDraft } from "./draft-values.js";
@@ -264,7 +265,8 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
                     return mark?.lock === true ? { why: "locked", words: mark.words } : { why: "readOnly", header: meta.header };
                 }
                 if (cellIsBlank(cell) && !takesClear(meta)) return { why: "noClear", header: meta.header };
-                return cell.type === "Invalid" && getSomeorUndefined(meta.raw.from) !== undefined ? { why: "unread", header: meta.header, text: cell.value } : undefined;
+                const invalid = cell.type === "Invalid" ? cell.value : variantInvalidText(cell);
+                return invalid !== undefined && getSomeorUndefined(meta.raw.from) !== undefined ? { why: "unread", header: meta.header, text: invalid } : undefined;
             };
             for (const [key, cell] of w.cells ?? []) {
                 const why = refusal(metaOf(key), cell);

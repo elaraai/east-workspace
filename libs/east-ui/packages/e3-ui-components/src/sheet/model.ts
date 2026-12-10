@@ -40,6 +40,7 @@ import { blankRowId } from "./sheet-types.js";
 import { DATE_DISPLAY_PATTERN, isWhenLevel, type WhenLevel } from "./parse/date.js";
 import { formatNumberBare } from "./parse/quantity.js";
 import { actionColumnOf } from "./actions/model.js";
+import { variantCellText } from "./variant.js";
 import { optionPayload } from "../query/steps/shape.js";
 
 // ── Columns ───────────────────────────────────────────────────────────────
@@ -56,7 +57,7 @@ const DEFAULT_WIDTH: Record<SheetKind, number> = {
     text: 200, date: 96, quantity: 112, integer: 72, lookup: 200, reference: 120, enum: 124,
     set: 240, link: 352, stamped: 104, custom: 140, action: 304,
     title: 184, person: 160, boolean: 72, toggle: 80, cycle: 72, age: 92, audit: 232,
-    trace: 240, sparkline: 120, meter: 160, button: 112,
+    trace: 240, sparkline: 120, meter: 160, button: 112, variant: 220,
 };
 
 /** The noun a count of cells holding a control is said in (east-workspace#1915): `1 action cell`, `2 button cells`. */
@@ -714,6 +715,8 @@ export function cellText(cell: SheetCellValue | undefined, meta: SheetColumnMeta
         case "sparkline":
             // A series reads as its numbers, in the viewer's language (east-workspace#1726).
             return cell.type === "Series" ? seriesText(cell.value, words) : rawCellText(cell);
+        case "variant":
+            return variantCellText(cell, meta, words);
         default:
             return rawCellText(cell);
     }
@@ -732,6 +735,7 @@ export function rawCellText(cell: SheetCellValue): string {
         case "Link": return printLinkText(cell.value);
         case "Action": return cell.value.case;
         case "Series": return cell.value.map((n) => printFloat(n)).join(", ");
+        case "Variant": return cell.value.tag;
     }
     return "";
 }

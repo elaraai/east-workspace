@@ -31,7 +31,7 @@ import { ChakraProvider } from "@chakra-ui/react";
 import { I18nProvider } from "@react-aria/i18n";
 import {
     ArrayType, BooleanType, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, SetType, SortedMap, SortedSet,
-    StringType, StructType, VariantType, compareFor, equalFor, isVariant, none, printFor, some, variant, type ValueTypeOf,
+    StringType, StructType, VariantType, compareFor, equalFor, isVariant, none, printFor, some, toEastTypeValue, variant, type ValueTypeOf,
 } from "@elaraai/east";
 import { Fields } from "@elaraai/east-ui";
 import type { FieldSpecValue } from "@elaraai/east-ui/internal";
@@ -1299,6 +1299,62 @@ describe("FieldForm — an edit the host refuses: the field shows what it holds 
         expect(helpOf("wait")).toBe("at least 1 s");
         expect(helpOf("rate")).toBe("at least 1 m/s");
         expect(helpOf("range")).toBe("1–5 pallets");
+    });
+
+    test("an Option<Variant> whose inner cases include none or some unwraps only along optional variant specs, never colliding with inner case names", () => {
+        const Inner = VariantType({ none: StringType, some: StringType, cap: IntegerType });
+        const OptSpecs: FieldSpecValue[] = [
+            {
+                path: ["rule"],
+                label: "Rule",
+                help: none,
+                group: none,
+                type: toEastTypeValue(OptionType(Inner)),
+                optional: true,
+                editor: variant("select", [
+                    { case: "none", label: "None" },
+                    { case: "some", label: "Some" },
+                    { case: "cap", label: "Cap" },
+                ]),
+            },
+            {
+                path: ["rule", "none"],
+                label: "Reason",
+                help: none,
+                group: none,
+                type: toEastTypeValue(StringType),
+                optional: false,
+                editor: variant("text", { placeholder: none }),
+            },
+            {
+                path: ["rule", "some"],
+                label: "Note",
+                help: none,
+                group: none,
+                type: toEastTypeValue(StringType),
+                optional: false,
+                editor: variant("text", { placeholder: none }),
+            },
+        ];
+
+        // When outer Option is `none`, inner case `none`'s block must NOT open (and must not read outer `null`).
+        const noneView = render(
+            <ChakraProvider value={system}><I18nProvider locale={LOCALE}>
+                <FieldForm specs={OptSpecs} value={{ rule: none }} onChange={() => {}} />
+            </I18nProvider></ChakraProvider>,
+        );
+        expect(noneView.container.querySelector('[data-field-block="rule"]')).toBeNull();
+        expect(noneView.container.querySelector('[data-field="rule.none"]')).toBeNull();
+
+        // When outer Option is `some(variant("some", "hello"))`, it unwraps ONCE to the inner `some` case's string ("hello").
+        const held: ValueTypeOf<typeof Inner> = variant("some", "hello");
+        const someView = render(
+            <ChakraProvider value={system}><I18nProvider locale={LOCALE}>
+                <FieldForm specs={OptSpecs} value={{ rule: some(held) }} onChange={() => {}} />
+            </I18nProvider></ChakraProvider>,
+        );
+        const input = someView.container.querySelector<HTMLInputElement>('[data-field="rule.some"] input');
+        expect(input?.value).toBe("hello");
     });
 });
 

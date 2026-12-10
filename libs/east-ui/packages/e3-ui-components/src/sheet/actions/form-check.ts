@@ -16,7 +16,8 @@
  * @packageDocumentation
  */
 
-import { StringType, equalFor, isVariant, variant } from "@elaraai/east";
+import { StringType, equalFor, isVariant, some, variant, type option } from "@elaraai/east";
+import { getSomeorUndefined, optionalVariantPaths } from "@elaraai/east-ui-components/internal";
 import type { FieldSpecValue } from "@elaraai/east-ui/internal";
 
 const stringEqual = equalFor(StringType);
@@ -24,33 +25,59 @@ const stringEqual = equalFor(StringType);
 /**
  * A value with one field along a path set: a step into a variant sets its
  * case's value while it holds that case, and leaves it as it is while it holds
- * another.
+ * another. Steps through schema-declared `Option<Variant>` wrappers via
+ * {@link getSomeorUndefined} so inner cases named `"none"` or `"some"` are never
+ * confused with the outer `Option`.
  *
  * @param value - The form's value
  * @param path - The field's path
  * @param to - Its new value
+ * @param optVariants - Paths of `Option<Variant>` specs (from {@link optionalVariantPaths})
+ * @param prefix - Internal traversal prefix
  * @returns The value with it set
  */
-export function setAt(value: unknown, path: readonly string[], to: unknown): unknown {
+export function setAt(
+    value: unknown,
+    path: readonly string[],
+    to: unknown,
+    optVariants?: ReadonlySet<string>,
+    prefix = "",
+): unknown {
     if (path.length === 0) return to;
     const [head, ...rest] = path;
-    if (isVariant(value)) return stringEqual(value.type, head!) ? variant(head!, setAt(value.value, rest, to)) : value;
-    const at = (value ?? {}) as Record<string, unknown>;
-    return { ...at, [head!]: setAt(at[head!], rest, to) };
+    const isOpt = optVariants?.has(prefix) ?? false;
+    const target = isOpt ? getSomeorUndefined(value as option<unknown>) : value;
+    if (isOpt && target === undefined) return value;
+    const childPrefix = prefix === "" ? head! : `${prefix}\u001f${head!}`;
+    const updated = isVariant(target)
+        ? (stringEqual(target.type, head!) ? variant(head!, setAt(target.value, rest, to, optVariants, childPrefix)) : target)
+        : { ...((target ?? {}) as Record<string, unknown>), [head!]: setAt(((target ?? {}) as Record<string, unknown>)[head!], rest, to, optVariants, childPrefix) };
+    return isOpt ? some(updated) : updated;
 }
 
 /**
  * A field's value along a path: a step into a variant its case's value while
- * it holds that case.
+ * it holds that case, or `undefined` under an unset (`none`) `Option<Variant>`.
  *
  * @param value - The form's value
  * @param path - The field's path
+ * @param optVariants - Paths of `Option<Variant>` specs (from {@link optionalVariantPaths})
  * @returns Its value, `undefined` for none, or for a case the variant does not hold
  */
-export function getAt(value: unknown, path: readonly string[]): unknown {
+export function getAt(
+    value: unknown,
+    path: readonly string[],
+    optVariants?: ReadonlySet<string>,
+): unknown {
     let at = value;
+    let prefix = "";
     for (const name of path) {
         if (at === undefined || at === null) return undefined;
+        if (optVariants?.has(prefix)) {
+            at = getSomeorUndefined(at as option<unknown>);
+            if (at === undefined) return undefined;
+        }
+        prefix = prefix === "" ? name : `${prefix}\u001f${name}`;
         at = isVariant(at) ? (stringEqual(at.type, name) ? at.value : undefined) : (at as Record<string, unknown>)[name];
     }
     return at;
@@ -66,14 +93,21 @@ export function getAt(value: unknown, path: readonly string[]): unknown {
  * @returns The field, or `undefined` while every required one holds a value
  */
 export function emptyRequired(specs: readonly FieldSpecValue[], value: unknown, root: HTMLElement | null): FieldSpecValue | undefined {
+    const optVariants = optionalVariantPaths(specs);
     return specs.find((spec) => {
         if (spec.optional) return false;
-        if (getAt(value, spec.path) === undefined) {
-            // Under a case its variant does not hold: down the path, a variant holding another case.
+        if (getAt(value, spec.path, optVariants) === undefined) {
+            // Under a case its variant does not hold: down the path, a variant holding another case or an unset Option<Variant>.
             let at = value;
+            let prefix = "";
             for (const name of spec.path) {
                 if (at === undefined || at === null) return true;
+                if (optVariants.has(prefix)) {
+                    at = getSomeorUndefined(at as option<unknown>);
+                    if (at === undefined) return false;
+                }
                 if (isVariant(at) && !stringEqual(at.type, name)) return false;
+                prefix = prefix === "" ? name : `${prefix}\u001f${name}`;
                 at = isVariant(at) ? at.value : (at as Record<string, unknown>)[name];
             }
             return true;

@@ -42,12 +42,13 @@ import {
     type VariantType,
 } from "@elaraai/east";
 
-import { RecordChangeType, SheetCellType, SheetReadFromType, type RecordMarkType, SHEET_UNREAD_CELL, sheetRuleCell } from "./types.js";
+import { RecordChangeType, SheetCellType, SheetReadFromType, SheetVariantCellType, type RecordMarkType, SHEET_UNREAD_CELL, sheetRuleCell } from "./types.js";
 import type { SheetRegisterMembersType } from "./link.js";
 import { buildDraftLift } from "./context-bridge.js";
 import { buildComplete } from "./actions.js";
 import { SheetDraftFieldType, SheetDraftTypeFor } from "./transactions.js";
 import { NULL_CELL, SheetCellsType, cellOfFieldValue, cellOfPayload, optionPayload, typeOf, type SheetColumnMeta } from "./column-meta.js";
+import { emitVariantRuleCells, projectVariantValue } from "./variant.js";
 import type { SheetBridge } from "./bridge.js";
 
 /** The registers columns from data are made from, by name: each one's members, held once in the sheet's block. @internal */
@@ -82,12 +83,19 @@ function handed(args: readonly unknown[], row: ExprType<StructType> | undefined)
  * a variant's case by its step's key — a change by its moment, any other value
  * as its kind's payload — an `Option`'s none the blank cell.
  */
-function memberCell(meta: SheetColumnMeta, valueType: EastType, value: ExprType<EastType>): ExprType<SheetCellType> {
+function memberCell(
+    meta: SheetColumnMeta,
+    valueType: EastType,
+    value: ExprType<EastType>,
+    boundRegisters?: ReadonlyMap<string, ExprType<typeof SheetRegisterMembersType>>,
+): ExprType<SheetCellType> {
     const own = optionPayload(valueType);
     const change = isTypeEqual(own ?? valueType, RecordChangeType);
-    const cellOf = (v: ExprType<EastType>): ExprType<SheetCellType> => meta.keys !== undefined
-        ? cellOfPayload("String", meta.keys.encode(v) as ExprType<EastType>)
-        : cellOfPayload(meta.cellTag, change ? (v as unknown as ExprType<RecordChangeType>).at as ExprType<EastType> : v);
+    const cellOf = (v: ExprType<EastType>): ExprType<SheetCellType> => meta.variant !== undefined
+        ? projectVariantValue(meta.variant, v as ExprType<VariantType>, boundRegisters)
+        : meta.keys !== undefined
+            ? cellOfPayload("String", meta.keys.encode(v) as ExprType<EastType>)
+            : cellOfPayload(meta.cellTag, change ? (v as unknown as ExprType<RecordChangeType>).at as ExprType<EastType> : v);
     if (own === undefined) return cellOf(value);
     return (value as unknown as ExprType<OptionType<EastType>>).match({
         some: (_$, v) => cellOf(v as ExprType<EastType>),
@@ -95,10 +103,34 @@ function memberCell(meta: SheetColumnMeta, valueType: EastType, value: ExprType<
     }) as ExprType<SheetCellType>;
 }
 
-/** A member's cells under its wire column's key: its value's, and an audit's who and what beside it while it holds a change. */
-function insertMember($: SheetAnyBlock, cells: ExprType<typeof SheetCellsType>, meta: SheetColumnMeta, valueType: EastType, key: ExprType<StringType>, value: ExprType<EastType>): void {
+/** A member's cells under its wire column's key: its value's, an audit's who and what, and a variant's summary/detail when defined. */
+function insertMember(
+    $: SheetAnyBlock,
+    cells: ExprType<typeof SheetCellsType>,
+    meta: SheetColumnMeta,
+    valueType: EastType,
+    key: ExprType<StringType>,
+    value: ExprType<EastType>,
+    wholeRow?: ExprType<OptionType<StructType>>,
+    boundRegisters?: ReadonlyMap<string, ExprType<typeof SheetRegisterMembersType>>,
+): void {
     const held = $.const(value, valueType);
-    $(cells.insert(key, memberCell(meta, valueType, held)));
+    $(cells.insert(key, memberCell(meta, valueType, held, boundRegisters)));
+    const hasRuleCells = meta.variant !== undefined && (meta.variant.hasSummary || meta.variant.cases.some((c) => c.detailFn !== undefined));
+    if (hasRuleCells && wholeRow !== undefined) {
+        const vmeta = meta.variant!;
+        $.match(wholeRow, {
+            some: ($r, row) => {
+                if (optionPayload(valueType) === undefined) {
+                    emitVariantRuleCells($r as unknown as BlockBuilder<EastType>, vmeta, key, held as unknown as ExprType<VariantType>, row as ExprType<StructType>, cells);
+                } else {
+                    $r.match(held as unknown as ExprType<OptionType<VariantType>>, {
+                        some: ($v, inner) => emitVariantRuleCells($v as unknown as BlockBuilder<EastType>, vmeta, key, inner, row as ExprType<StructType>, cells),
+                    });
+                }
+            },
+        });
+    }
     if (meta.kind !== "audit") return;
     const says = ($2: SheetAnyBlock, change: ExprType<RecordChangeType>): void => {
         $2(cells.insert(East.str`$by:${key}`, cellOfPayload("String", change.by as ExprType<EastType>)));
@@ -139,11 +171,16 @@ function writtenValue(meta: SheetColumnMeta, own: EastType, clears: boolean, cel
     const given = (v: ExprType<EastType>): ExprType<OptionType<EastType>> => East.value(some(clears ? some(v) : v) as never, out);
     return cell.match({
         Null: (_$: unknown) => (clears ? East.value(some(none) as never, out) : nothing),
-        [meta.cellTag]: (_$: unknown, payload: ExprType<EastType>) => (meta.keys === undefined ? given(payload)
-            : meta.keys.decode(payload as ExprType<StringType>).match({
+        [meta.cellTag]: (_$: unknown, payload: ExprType<EastType>) => (meta.variant !== undefined
+            ? meta.variant.decode(payload as unknown as ExprType<typeof SheetVariantCellType>).match({
                 some: (_$2, v) => given(v as ExprType<EastType>),
                 none: (_$2) => nothing,
-            })),
+            })
+            : meta.keys === undefined ? given(payload)
+                : meta.keys.decode(payload as ExprType<StringType>).match({
+                    some: (_$2, v) => given(v as ExprType<EastType>),
+                    none: (_$2) => nothing,
+                })),
     } as never, (_$: unknown) => nothing) as ExprType<OptionType<EastType>>;
 }
 
@@ -178,8 +215,8 @@ export function buildCellsAt(
     const lift = buildDraftLift(rowType) as unknown as ExprType<FunctionType<[StructType], StructType>>;
     const marked = metas.filter((m) => m.mark !== undefined);
     const metered = metas.filter((m) => m.meter !== undefined);
-    // A column from data's `read`, `mark` or `detail` that takes the row reads it whole, as the marks and the meters do.
-    const rowed = dataMetas.some((m) => m.data!.row.read || m.data!.row.mark || m.data!.row.detail);
+    // A column from data's `read`, `mark`, `detail` or variant `summary` that takes the row reads it whole, as the marks and the meters do.
+    const rowed = dataMetas.some((m) => m.data!.row.read || m.data!.row.mark || m.data!.row.detail || m.variant?.hasSummary === true || m.variant?.cases.some((c) => c.detailFn !== undefined) === true);
     const complete = marked.length > 0 || metered.length > 0 || rowed ? buildComplete(rowType) : undefined;
     return East.function([SheetReadFromType, DateTimeType], SheetCellsType, ($, from, day) => {
         const cells = $.let(new Map<string, never>(), SheetCellsType);
@@ -260,7 +297,7 @@ export function buildCellsAt(
                                         const key = $3.const(East.str`${m.key}:${member.key}`);
                                         // The member's key as the column's functions take it: at its register's type.
                                         const memberKey = typed === undefined ? member.key as ExprType<EastType> : $3.const(typed.get(at));
-                                        insertMember($3 as unknown as SheetAnyBlock, cells, m, data.valueType, key, read(...handed([value, memberKey, day], readRow)));
+                                        insertMember($3 as unknown as SheetAnyBlock, cells, m, data.valueType, key, read(...handed([value, memberKey, day], readRow)), wholeRow, members);
                                         // A mark that takes the row reads the one its `read` was handed, else waits for the draft to be whole itself.
                                         if (mark !== undefined) overRow($3 as unknown as SheetAnyBlock, data.row.mark && readRow === undefined, ($mark, markRow) => {
                                             insertMark($mark, cells, key, mark(...handed([value, memberKey, day], data.row.mark ? readRow ?? markRow : undefined)) as unknown as ExprType<OptionType<typeof RecordMarkType>>);
@@ -299,7 +336,7 @@ export function buildCellsAt(
                                 const keys: ExprType<StringType>[] = [];
                                 for (const member of data.members) {
                                     const key = $fields.const(`${m.key}:${member.name}`, StringType);
-                                    insertMember($fields, cells, m, member.valueType, key, struct[member.name]!);
+                                    insertMember($fields, cells, m, member.valueType, key, struct[member.name]!, wholeRow, members);
                                     if (mark !== undefined) insertMark($fields, cells, key, mark);
                                     else if (marker !== undefined && !waits) insertMark($fields, cells, key, markOf(member.name, data.row.mark ? readRow : undefined));
                                     if (says !== undefined && !detailWaits) insertDetail($fields, cells, key, detailOf(member.name, data.row.detail ? readRow : undefined), detailOptional);

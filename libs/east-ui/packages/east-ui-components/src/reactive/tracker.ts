@@ -45,6 +45,21 @@ export interface ReactiveTracker {
      * Returns null if the tracker is not active (e.g. provider not mounted).
      */
     getStore(): ReactiveTrackerStore | null;
+
+    /**
+     * Optional: whether any read performed during the just-finished tracking pass
+     * returned pending (`none`) because an async fetch for a revisioned source is in flight.
+     * Checked immediately after `disableTracking()`.
+     */
+    hadPendingRead?(): boolean;
+
+    /**
+     * Optional: for a source revision channel currently pinned to a live string revision,
+     * returns an opaque `"<epoch>:<revision>"` stamp (where `<epoch>` changes on full runtime
+     * resets / workspace switches); returns `undefined` for non-revision channels, unloaded
+     * sources, or deleted sources (`revision === null`).
+     */
+    revisionStamp?(key: string): string | undefined;
 }
 
 export interface ReactiveTrackerStore {

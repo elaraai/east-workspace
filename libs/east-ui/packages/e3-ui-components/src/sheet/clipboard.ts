@@ -21,6 +21,7 @@ import { formatDateClipboard } from "./parse/date.js";
 import { formatNumberBare } from "./parse/quantity.js";
 import { linkHalvesText } from "./parse/index.js";
 import { seriesText, type SheetColumnMeta } from "./model.js";
+import { variantExportText } from "./variant.js";
 import type { SheetCellValue } from "./values.js";
 
 /**
@@ -32,6 +33,7 @@ import type { SheetCellValue } from "./values.js";
  * @returns The clipboard cells
  */
 export function exportCell(cell: SheetCellValue | undefined, meta: SheetColumnMeta, words: Formatters): string[] {
+    if (meta.kind === "variant") return [variantExportText(cell, meta, words)];
     if (meta.kind === "link" || meta.kind === "set") {
         if (cell === undefined || cell.type !== "Link") return meta.kind === "link" ? ["", ""] : [""];
         const [from, to] = linkHalvesText(cell.value);

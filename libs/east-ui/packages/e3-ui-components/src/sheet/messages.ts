@@ -452,6 +452,16 @@ export interface SheetMessages extends EditingMessages, PagedLoadingMessages {
     editorLocked: (p: { half: SheetHalfWord }) => string;
     /** The register editor's badge over its candidates — `2/5`. */
     editorBadge: (p: { index: string; total: string }) => string;
+    /** Label shown on an unset optional variant cell trigger. */
+    variantNotSet: () => string;
+    /** Placeholder summary shown on an empty struct/nested variant subcell. */
+    variantSet: () => string;
+    /** Apply button label in the inline variant form popover. */
+    variantApply: () => string;
+    /** Accessible label on a variant column's tag trigger. */
+    variantTypeLabel: (p: { header: string }) => string;
+    /** Accessible label on a variant column's tag listbox. */
+    variantOptionsLabel: (p: { header: string }) => string;
 
     // ── Links (B§4) ────────────────────────────────────────────────────────
     /** An empty live half's label. */
@@ -1208,6 +1218,11 @@ export const sheetMessages: SheetMessages = {
         const what = name === undefined || name === "" ? state : `${state} ${name}`;
         return n === 0 || facts.length === 0 ? what : `${what} · set ${facts.join(" · ")}`;
     },
+    variantNotSet: () => "Not set",
+    variantSet: () => "Set…",
+    variantApply: () => "Apply",
+    variantTypeLabel: ({ header }) => `${header} type`,
+    variantOptionsLabel: ({ header }) => `${header} options`,
     actionBarBack: () => "Back to the actions",
     actionBarMore: () => "More…",
     actionBarClose: () => "Close action bar",
