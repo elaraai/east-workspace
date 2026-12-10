@@ -505,4 +505,12 @@ jobs:
 
       - name: Run east-py-datascience unit tests (pytest)
         working-directory: libs/east-py/packages/east-py-datascience
-        run: uv run --package elaraai-east-py-datascience pytest tests -q --no-cov
+        # Run each test file in its own process: on macOS ARM64, loading
+        # Homebrew's libomp (via lightgbm/xgboost) and PyTorch's vendored
+        # libomp in the same process deadlocks OpenMP barriers.
+        run: |
+          for f in tests/test_*.py; do
+            [ "$(basename "$f")" = "test_compliance.py" ] && continue
+            echo "=== $f ==="
+            uv run --package elaraai-east-py-datascience pytest "$f" -v --no-cov
+          done

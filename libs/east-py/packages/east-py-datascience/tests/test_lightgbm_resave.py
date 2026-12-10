@@ -24,7 +24,7 @@ from east_py_datascience.lightgbm.lightgbm_impl import (
 def test_legacy_lightgbm_regressor_refused_then_resaved() -> None:
     X_np = np.array([[1.0, 2.0], [2.0, 3.0], [3.0, 4.0], [4.0, 5.0], [5.0, 6.0]], dtype=np.float64)
     y_np = np.array([3.0, 5.0, 7.0, 9.0, 11.0], dtype=np.float64)
-    model = lgb.LGBMRegressor(n_estimators=20, min_child_samples=1, random_state=42, verbose=-1)
+    model = lgb.LGBMRegressor(n_estimators=20, min_child_samples=1, random_state=42, n_jobs=1, verbose=-1)
     model.fit(X_np, y_np)
     expected = model.predict(X_np)
 
@@ -51,7 +51,7 @@ def test_legacy_lightgbm_classifier_refused_then_resaved() -> None:
         dtype=np.float64,
     )
     y_np = np.array([10, 10, 10, 20, 20, 20], dtype=np.int64)
-    model = lgb.LGBMClassifier(n_estimators=20, min_child_samples=1, random_state=42, verbose=-1)
+    model = lgb.LGBMClassifier(n_estimators=20, min_child_samples=1, random_state=42, n_jobs=1, verbose=-1)
     model.fit(X_np, y_np)
     expected = model.predict_proba(X_np)
 
