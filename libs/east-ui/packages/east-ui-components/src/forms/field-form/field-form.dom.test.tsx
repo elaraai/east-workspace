@@ -1347,9 +1347,10 @@ describe("FieldForm — an edit the host refuses: the field shows what it holds 
         expect(noneView.container.querySelector('[data-field="rule.none"]')).toBeNull();
 
         // When outer Option is `some(variant("some", "hello"))`, it unwraps ONCE to the inner `some` case's string ("hello").
+        const held: ValueTypeOf<typeof Inner> = variant("some", "hello");
         const someView = render(
             <ChakraProvider value={system}><I18nProvider locale={LOCALE}>
-                <FieldForm specs={OptSpecs} value={{ rule: some(variant("some", "hello")) }} onChange={() => {}} />
+                <FieldForm specs={OptSpecs} value={{ rule: some(held) }} onChange={() => {}} />
             </I18nProvider></ChakraProvider>,
         );
         const input = someView.container.querySelector<HTMLInputElement>('[data-field="rule.some"] input');

@@ -260,10 +260,10 @@ export const VARIANT_CELL_SLOTS = {
     variantTrigger: {
         display: "inline-flex", alignItems: "center", justifyContent: "space-between", gap: "{spacing.1}", flex: "none",
         width: "var(--variant-tag-w, auto)", maxWidth: "100%",
-        height: "22px", paddingInline: "{spacing.1}", boxSizing: "border-box",
+        ...oneLineBox(22), paddingInline: "{spacing.1}", boxSizing: "border-box",
         borderWidth: "1px", borderStyle: "solid", borderColor: "transparent", borderRadius: "{radii.sm}",
         background: "transparent", color: "fg", fontFamily: "mono", fontSize: "label.sm", fontWeight: "600",
-        lineHeight: "1", whiteSpace: "nowrap", cursor: "pointer", userSelect: "none",
+        whiteSpace: "nowrap", cursor: "pointer", userSelect: "none",
         "[data-phone] &": { width: "auto", maxWidth: "62%", flex: "0 1 auto", minWidth: "0", paddingInline: "{spacing.1}", gap: "{spacing.1}" },
         _hover: { background: "bg.subtle", borderColor: "border.strong" },
         _focusVisible: { outline: "none", borderColor: "brand.solid", background: "bg.subtle", boxShadow: "{shadows.focus}" },
@@ -2262,7 +2262,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
     },
     variants: {
         size: {
-            sm: { cell: { minHeight: "calc({sizes.density.row.sm} - 1px)", paddingY: "3px", paddingX: "8px", lineHeight: CELL_LINE_EVEN, "--sheet-action-line": ACTION_LINE_EVEN }, variantTrigger: { height: "18px", paddingInline: "4px" }, gutterNumber: { lineHeight: CELL_LINE_EVEN }, runRow: { "& :is([data-loading-failed-message], [data-loading-empty-message])": { lineHeight: CELL_LINE_EVEN } }, runCell: { paddingX: "8px" }, headerCell: { paddingY: "4px", paddingX: "8px" }, strip: { minHeight: "{sizes.density.row.sm}" } },
+            sm: { cell: { minHeight: "calc({sizes.density.row.sm} - 1px)", paddingY: "3px", paddingX: "8px", lineHeight: CELL_LINE_EVEN, "--sheet-action-line": ACTION_LINE_EVEN }, variantTrigger: { ...oneLineBox(18), paddingInline: "4px" }, gutterNumber: { lineHeight: CELL_LINE_EVEN }, runRow: { "& :is([data-loading-failed-message], [data-loading-empty-message])": { lineHeight: CELL_LINE_EVEN } }, runCell: { paddingX: "8px" }, headerCell: { paddingY: "4px", paddingX: "8px" }, strip: { minHeight: "{sizes.density.row.sm}" } },
             md: {},
             lg: { cell: { minHeight: "calc({sizes.density.row.lg} - 1px)", paddingY: "9px", paddingX: "12px" }, runCell: { paddingX: "12px" }, headerCell: { paddingY: "9px", paddingX: "12px" }, strip: { minHeight: "{sizes.density.row.lg}" } },
         },
