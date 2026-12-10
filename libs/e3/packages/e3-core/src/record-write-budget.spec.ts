@@ -14,6 +14,13 @@
  * one after another, each waiting on the last, which the wrapper counts by
  * delaying every call. Before #1573 this write made 94 calls in 56 rounds.
  *
+ * The calls are counted exactly, and every run holds the write to their
+ * budget. The rounds are read off the clock: a call made late, on a machine
+ * that is slow between two calls, starts a round of its own, so the same
+ * write takes a round or two more on one run than on the next, and more on a
+ * slower machine. The write is held to their budget where that is asked for,
+ * `E3_WRITE_ROUNDS=1`: by hand, on a machine with nothing else to do.
+ *
  * `E3_MEASURE=1` prints the calls the write made, by store and method, and by
  * round.
  */
@@ -48,12 +55,13 @@ const PATCHED = 1_000;
 const HOUR = 3_600_000;
 
 /** How long the wrapper holds each call, in ms: a remote store's round trip,
- *  and long beside the work between two calls — milliseconds here, and tens
- *  of them on the slowest machine a test runs on — so that work never parts
- *  one round into two, and the rounds are the calls the write waits on one
- *  after another, whatever the machine. At 25 ms the same write's rounds
- *  varied with how fast the machine ran. */
+ *  and long beside the work between two calls, so that the work seldom parts
+ *  one round into two. It still does: the same write took 26 rounds and 27 on
+ *  one machine, and 29 on a slower one. At 25 ms it did so more often. */
 const ROUND_TRIP_MS = 100;
+
+/** Whether the write is held to its budget of rounds, which are read off the clock. */
+const timed = process.env.E3_WRITE_ROUNDS === '1';
 
 /** The most calls the write may make: 94 before #1573, 61 since, +1 for post-commit durable wake. */
 const CALL_BUDGET = 64;
@@ -167,30 +175,44 @@ describe('the storage calls a record write makes', () => {
     assert.strictEqual(outcome.kind, 'committed', JSON.stringify(outcome));
   }
 
-  it('inserts ~1k entries into a record of ~50k with an interval index, in a budget of calls and rounds', async () => {
-    const calls: Call[] = [];
-    let measuring = false;
-    // One backend instance across both writes so backend-scoped caches (keptObject)
-    // reflect a running deployment rather than a cold process on the second write.
-    const on = counted(storage, calls, () => (measuring ? ROUND_TRIP_MS : 0), () => measuring);
-    // A first write, so what the store holds and the runner knows are a running deployment's
-    await insertGroup(on, 'x-00', ROWS);
-    measuring = true;
-    const started = performance.now();
-    await insertGroup(on, 'x-01', ROWS + PATCHED);
-    const took = performance.now() - started;
-    if (process.env.E3_MEASURE === '1') {
-      const byName = new Map<string, number>();
-      for (const call of calls) byName.set(call.name, (byName.get(call.name) ?? 0) + 1);
-      console.log(`${calls.length} calls in ${rounds(calls)} rounds, ${Math.round(took)} ms at ${ROUND_TRIP_MS} ms a call`);
-      for (const [name, count] of [...byName].sort((a, b) => b[1] - a[1])) console.log(`  ${String(count).padStart(4)} ${name}`);
-      for (const [i, round] of byRound(calls).entries()) {
-        const names = new Map<string, number>();
-        for (const call of round) names.set(call.name, (names.get(call.name) ?? 0) + 1);
-        console.log(`  round ${String(i + 1).padStart(3)}: ${[...names].map(([name, n]) => (n > 1 ? `${name}×${n}` : name)).join(', ')}`);
+  /** The calls the write of a second group makes: made once, and read by each test here. */
+  let measured: Promise<Call[]> | undefined;
+  function measure(): Promise<Call[]> {
+    measured ??= (async () => {
+      const calls: Call[] = [];
+      let measuring = false;
+      // One backend instance across both writes so backend-scoped caches (keptObject)
+      // reflect a running deployment rather than a cold process on the second write.
+      const on = counted(storage, calls, () => (measuring ? ROUND_TRIP_MS : 0), () => measuring);
+      // A first write, so what the store holds and the runner knows are a running deployment's
+      await insertGroup(on, 'x-00', ROWS);
+      measuring = true;
+      const started = performance.now();
+      await insertGroup(on, 'x-01', ROWS + PATCHED);
+      const took = performance.now() - started;
+      if (process.env.E3_MEASURE === '1') {
+        const byName = new Map<string, number>();
+        for (const call of calls) byName.set(call.name, (byName.get(call.name) ?? 0) + 1);
+        console.log(`${calls.length} calls in ${rounds(calls)} rounds, ${Math.round(took)} ms at ${ROUND_TRIP_MS} ms a call`);
+        for (const [name, count] of [...byName].sort((a, b) => b[1] - a[1])) console.log(`  ${String(count).padStart(4)} ${name}`);
+        for (const [i, round] of byRound(calls).entries()) {
+          const names = new Map<string, number>();
+          for (const call of round) names.set(call.name, (names.get(call.name) ?? 0) + 1);
+          console.log(`  round ${String(i + 1).padStart(3)}: ${[...names].map(([name, n]) => (n > 1 ? `${name}×${n}` : name)).join(', ')}`);
+        }
       }
-    }
+      return calls;
+    })();
+    return measured;
+  }
+
+  it('inserts ~1k entries into a record of ~50k with an interval index, in a budget of calls', async () => {
+    const calls = await measure();
     assert.ok(calls.length <= CALL_BUDGET, `the write made ${calls.length} calls, over its budget of ${CALL_BUDGET}`);
+  });
+
+  it('and in a budget of rounds', { skip: timed ? false : 'the rounds are read off the clock: set E3_WRITE_ROUNDS=1' }, async () => {
+    const calls = await measure();
     assert.ok(rounds(calls) <= ROUND_BUDGET, `the write took ${rounds(calls)} rounds, over its budget of ${ROUND_BUDGET}`);
   });
 });
