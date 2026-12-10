@@ -68,7 +68,9 @@ import { editText, parseCell, type ParseContext } from "../parse/index.js";
 import { parseDate } from "../parse/date.js";
 import {
     cellToVariantValue,
+    nextVariantTag,
     seedCaseValue,
+    stepVariantPart,
     subcellMetaOf,
     variantCaseOf,
     variantFormSummary,
@@ -427,16 +429,13 @@ export const VariantEditor = memo(function VariantEditor({
         onCommit(variant("Variant", { tag: finalTag, value: finalVal }), move);
     }, [tag, kind, subMeta, buffer, val, formRoot, pickKey, resolveActiveValue, onCommit]);
 
-    /** Step to the previous or next variant case (`Alt+ArrowUp` / `Alt+ArrowDown`). */
+    /** Step to the previous or next variant case (`Alt+ArrowUp` / `Alt+ArrowDown`), in the order the grid steps them. */
     const stepCase = useCallback((delta: -1 | 1) => {
-        if (menuItems.length === 0) return;
-        const curIdx = menuItems.findIndex((item) => sameTag(item.key, tag));
-        const nextIdx = (curIdx + delta + menuItems.length) % menuItems.length;
-        const nextItem = menuItems[nextIdx];
-        if (nextItem === undefined) return;
-        setMenuIndex(nextIdx);
-        switchTag(nextItem.key, zone === "value");
-    }, [menuItems, tag, switchTag, zone]);
+        if (kind.cases.length === 0) return;
+        const nextTag = nextVariantTag(kind, tag, delta);
+        setMenuIndex(Math.max(0, menuItems.findIndex((item) => sameTag(item.key, nextTag))));
+        switchTag(nextTag, zone === "value");
+    }, [kind, menuItems, tag, switchTag, zone]);
 
     // Handle keyboard events on the tag trigger (and while listbox is open).
     const handleTriggerKey = (e: KeyboardEvent<HTMLButtonElement>) => {
@@ -626,29 +625,15 @@ export const VariantEditor = memo(function VariantEditor({
         });
     }, [activeCase, formOptVariants]);
 
-    // Inline boolean / toggle / cycle stepper interaction inside value zone.
+    // Inline boolean / toggle / cycle stepper inside the value zone: the grid's own step of the subcell, and committed.
     const stepInlineSubcell = useCallback((back: boolean) => {
-        if (activeCase === undefined) return;
+        if (tag === undefined) return;
+        const stepped = stepVariantPart(meta, buildCell(tag, val), registers, back ? -1 : 1);
+        if (stepped?.type !== "Variant") return;
         dirtyRef.current = true;
-        const sub = activeCase.subcell;
-        if (sub.type === "boolean" || sub.type === "toggle") {
-            const cur = val.type === "Boolean" && val.value;
-            const nextVal = variant("Boolean", !cur);
-            setVal(nextVal);
-            commitNow("stay", { val: nextVal });
-            return;
-        }
-        if (sub.type === "cycle") {
-            const members = registers.byName.get(sub.value.register) ?? [];
-            if (members.length === 0) return;
-            const curKey = val.type === "String" ? val.value : "";
-            const at = members.findIndex((member) => stringEqual(member.key, curKey));
-            const nextIdx = at < 0 ? 0 : (at + (back ? -1 : 1) + members.length) % members.length;
-            const nextVal = variant("String", members[nextIdx]!.key);
-            setVal(nextVal);
-            commitNow("stay", { val: nextVal });
-        }
-    }, [activeCase, val, registers, commitNow]);
+        setVal(stepped.value.value);
+        commitNow("stay", { val: stepped.value.value });
+    }, [tag, meta, val, registers, buildCell, commitNow]);
 
     const triggerLabel = activeCase === undefined
         ? m.variantNotSet()

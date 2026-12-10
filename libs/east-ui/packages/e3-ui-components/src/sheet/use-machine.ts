@@ -11,7 +11,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
-import { StringType, equalFor, fromEastTypeValue, variant } from "@elaraai/east";
+import { fromEastTypeValue } from "@elaraai/east";
 import type { RowsViewport } from "@elaraai/east-ui-components/internal";
 import { TITLE_KEY, driverKeyOf, isLooseRow, isRowSpace, lineId } from "./model.js";
 import { clearNarrowing, narrowingEqual } from "./view-state.js";
@@ -19,16 +19,13 @@ import { sameFolds } from "./persisted.js";
 import { candidateAt, candidateList } from "./candidates.js";
 import { editText, parseCell } from "./parse/index.js";
 import type { SheetEvent, SheetMachineCtx } from "./sheet-state.js";
-import { controlOf, editsOutOfPlace, keyedCell, stepCell, stepsInPlace } from "./steps.js";
-import { NULL_CELL } from "./model.js";
-import { seedCaseValue, variantCaseOf, variantKindOf } from "./variant.js";
+import { composesItself, controlOf, editsOutOfPlace, keyedCell, stepCell, stepsInPlace } from "./steps.js";
+import { stepVariantCase, stepVariantPart, variantCaseOf, variantKindOf } from "./variant.js";
 import type { SheetSavedView, SheetNarrowing, SheetRootValue, SheetRowValue } from "./values.js";
 import type { SheetDecode } from "./use-decode.js";
 import type { SheetSession } from "./use-session.js";
 import type { SheetBody } from "./use-body.js";
 import { followRows, rekeyedSlots, type RowSlot, slotOf } from "./items.js";
-
-const stringEqual = equalFor(StringType);
 
 /**
  * The machine's East values, by their types' names: a value's inferred type carries East's variant brand, which the
@@ -115,8 +112,8 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
             // An action column is written by its actions alone (T7): typed into, pasted over and cleared never. A locked
             // cell takes no gesture at all (#1560).
             if (!writableAt(r, c) || meta.kind === "stamped" || meta.kind === "action") return false;
-            // A cell that steps in place or is a variant control on an owned row takes no gesture (T9 / east-workspace#1955).
-            if (hostGrid !== undefined && (stepsInPlace(meta) || meta.kind === "variant") && (it.kind === "real" || it.kind === "group") && it.row.owned) return false;
+            // A cell that steps in place, or composes itself (east-workspace#1955), on an owned row takes no gesture (T9).
+            if (hostGrid !== undefined && (stepsInPlace(meta) || composesItself(meta)) && (it.kind === "real" || it.kind === "group") && it.row.owned) return false;
             return true;
         },
         kindAt: (r, c) => metaAt(r, c)?.kind ?? "text",
@@ -125,51 +122,16 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
         stepAt: hostGrid === undefined ? undefined : (r, c, step) => stepCell(metaAt(r, c), cellAt(r, c), registers, step),
         stepsAt: hostGrid === undefined ? undefined : (r, c) => stepsInPlace(metaAt(r, c)),
         keyAt: hostGrid === undefined ? undefined : (r, c, key) => keyedCell(metaAt(r, c), key, registers),
-        inlineVariant: !phoneFrame,
-        variantFormAt: (r, c) => {
-            const meta = metaAt(r, c);
-            const kind = variantKindOf(meta);
+        // A cell that composes itself (east-workspace#1955) — a variant's: edited in the grid, or in a phone's drawer.
+        composesAt: (r, c) => (composesItself(metaAt(r, c)) ? (phoneFrame ? "elsewhere" : "here") : undefined),
+        // Its value part edited in a form of its own opens at once on a press.
+        partOpensAt: (r, c) => {
+            const kind = variantKindOf(metaAt(r, c));
             const cell = cellAt(r, c);
-            if (kind === undefined || cell?.type !== "Variant") return false;
-            return variantCaseOf(kind, cell.value.tag)?.subcell.type === "form";
+            return kind !== undefined && cell?.type === "Variant" && variantCaseOf(kind, cell.value.tag)?.subcell.type === "form";
         },
-        stepVariantSubcell: (r, c, dir) => {
-            const meta = metaAt(r, c);
-            const kind = variantKindOf(meta);
-            const cell = cellAt(r, c);
-            if (kind === undefined || cell?.type !== "Variant") return undefined;
-            const active = variantCaseOf(kind, cell.value.tag);
-            if (active === undefined) return undefined;
-            const sub = active.subcell;
-            if (sub.type === "boolean" || sub.type === "toggle") {
-                const cur = cell.value.value.type === "Boolean" && cell.value.value.value;
-                return variant("Variant", { tag: active.case, value: variant("Boolean", !cur) });
-            }
-            if (sub.type === "cycle") {
-                const members = registers.byName.get(sub.value.register) ?? [];
-                if (members.length === 0) return undefined;
-                const curKey = cell.value.value.type === "String" ? cell.value.value.value : "";
-                const at = members.findIndex((m) => stringEqual(m.key, curKey));
-                const nextIdx = at < 0 ? (dir > 0 ? 0 : members.length - 1) : (at + dir + members.length) % members.length;
-                return variant("Variant", { tag: active.case, value: variant("String", members[nextIdx]!.key) });
-            }
-            return undefined;
-        },
-        stepVariantCase: (r, c, dir) => {
-            const meta = metaAt(r, c);
-            const kind = variantKindOf(meta);
-            if (kind === undefined) return undefined;
-            const tags: (string | undefined)[] = kind.optional ? [undefined, ...kind.cases.map((cs) => cs.case)] : kind.cases.map((cs) => cs.case);
-            if (tags.length === 0) return undefined;
-            const cell = cellAt(r, c);
-            const curTag = cell?.type === "Variant" ? cell.value.tag : undefined;
-            const at = tags.findIndex((t) => (t !== undefined && curTag !== undefined ? stringEqual(t, curTag) : t === curTag));
-            const nextTag = tags[(at < 0 ? 0 : at + dir + tags.length) % tags.length];
-            if (nextTag === undefined) return NULL_CELL;
-            const nextCase = variantCaseOf(kind, nextTag);
-            if (nextCase === undefined) return NULL_CELL;
-            return variant("Variant", { tag: nextTag, value: seedCaseValue(nextCase, wireContextFor(r)) });
-        },
+        stepPartAt: (r, c, dir) => stepVariantPart(metaAt(r, c), cellAt(r, c), registers, dir),
+        stepCaseAt: (r, c, dir) => stepVariantCase(metaAt(r, c), cellAt(r, c), dir, wireContextFor(r)),
         // A cell's control (east-workspace#1915) — a button's, read from its row's rule cells: none on a row added here and
         // never saved, nor on a band's or a blank's cell.
         controlAt: (r, c) => {

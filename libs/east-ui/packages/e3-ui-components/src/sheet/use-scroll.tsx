@@ -142,7 +142,7 @@ export function useSheetScroll(sheetDecode: SheetDecode, sheetSession: SheetSess
                     styles={styles}
                     meta={editMeta}
                     initialCell={cellAt(edit.r, edit.c)}
-                    initialZone={edit.variantZone ?? "auto"}
+                    initialZone={edit.part ?? "auto"}
                     seed={edit.seeded && edit.val.length === 1 ? edit.val : undefined}
                     rowCells={rowCells}
                     registers={registers}
@@ -336,12 +336,8 @@ export function useSheetScroll(sheetDecode: SheetDecode, sheetSession: SheetSess
         if (from === "held" && holds === undefined) return;
         if (holds !== undefined && (col < holds.start || col >= columns.list.length - holds.end)) return;
         const box = frame.getBoundingClientRect();
-        const gutterEl = !phoneFrame && holds === undefined
-            ? headerRef.current?.querySelector<HTMLElement>('[data-slot="headerGutter"]')
-            : null;
-        const left = gutterEl !== null && gutterEl !== undefined
-            ? gutterEl.getBoundingClientRect().right
-            : box.left + frame.clientLeft + (phoneFrame ? pinPx : holds?.startPx ?? gutterPx);
+        // The gutter's track is `gutterPx` wide in the grid's template, so its sticky edge stands there.
+        const left = box.left + frame.clientLeft + (phoneFrame ? pinPx : holds?.startPx ?? gutterPx);
         const right = box.left + frame.clientLeft + frame.clientWidth - (holds?.endPx ?? 0);
         const cell = head.getBoundingClientRect();
         if (cell.left < left) frame.scrollLeft -= Math.ceil(left - cell.left);

@@ -63,7 +63,7 @@ import { variantCellText } from "../sheet/variant.js";
 import { namesMember } from "../sheet/Rows.js";
 import { SheetStrip } from "../sheet/Strip.js";
 import { buttonControl, stepCell, stepsInPlace } from "../sheet/steps.js";
-import type { SheetCellValue } from "../sheet/values.js";
+import type { SheetCellValue, SheetContextValue } from "../sheet/values.js";
 import { useSheetWords, type SheetWords } from "../sheet/words.js";
 import { ageOf, useRecordTime, type RecordTime } from "./clock.js";
 import { foldFilled, nameOf, useRecordGrid } from "./grid.js";
@@ -104,16 +104,21 @@ export interface RecordStripInput {
     time: RecordTime;
 }
 
-/** A cell's value in words: a register's member by the label it shows, a variant with its summary/label, anything else as its column prints it — none, a dash. */
+/**
+ * A cell's value in words: a register's member by the label it shows, a variant with its summary — a form case's over
+ * the row's drafts as they stand (east-workspace#1955) — or its case's label, anything else as its column prints it —
+ * none, a dash.
+ */
 function valueText(
     meta: SheetColumnMeta,
     cell: SheetCellValue | undefined,
     registers: SheetRegisterIndex,
     words: SheetWords,
     rowCells?: ReadonlyMap<string, SheetCellValue>,
+    wireContext?: () => SheetContextValue,
 ): string {
     if (cell === undefined || cellIsBlank(cell)) return m.absent();
-    if (meta.kind === "variant") return variantCellText(cell, meta, words, rowCells, registers) || m.absent();
+    if (meta.kind === "variant") return variantCellText(cell, meta, words, rowCells, registers, wireContext?.()) || m.absent();
     const member = namesMember(meta) && cell.type === "String" ? resolveMember(registers, meta.register, cell.value) : undefined;
     return member !== undefined && stringEqual(member.key, cell.type === "String" ? cell.value : "") && member.label !== "" ? member.label : cellText(cell, meta, words);
 }
@@ -263,7 +268,7 @@ export const RecordStrip = memo(function RecordStrip({ styles: sheetStyles, mode
     if (own || model.on) return <SheetStrip styles={sheetStyles} model={model} onAction={onAction} />;
     const said = recordStripOf({ at, columns, registers, writable, title, noun, inspector, words, time });
     // Any other kind (SP7): its column and its value, so the band stays.
-    const line = said ?? (at === undefined ? undefined : { label: at.column.header, text: valueText(at.column, at.row.cells.get(at.column.key), registers, words, at.row.cells), keys: "" });
+    const line = said ?? (at === undefined ? undefined : { label: at.column.header, text: valueText(at.column, at.row.cells.get(at.column.key), registers, words, at.row.cells, at.wireContext), keys: "" });
     if (line === undefined) return null;
     // The cell's mark, after what the strip says of it (#1560).
     const mark = at === undefined ? undefined : markOf(at.column, at.row.cells);

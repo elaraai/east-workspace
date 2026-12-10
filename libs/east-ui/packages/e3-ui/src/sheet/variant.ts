@@ -21,7 +21,6 @@
 import {
     ArrayType,
     BlobType,
-    DictType,
     East,
     Expr,
     FunctionType,
@@ -44,7 +43,6 @@ import { StatusValueType, type StatusValueLiteral } from "@elaraai/east-ui";
 import {
     FieldEditorType,
     FieldSpecType,
-    TickFormatType,
     fieldSpecs,
     resolveTag,
     spellOut,
@@ -54,14 +52,8 @@ import {
 } from "@elaraai/east-ui/internal";
 import {
     SheetCellType,
-    SheetCheckType,
     SheetContextType,
     SheetLinkType,
-    SheetLookType,
-    SheetOptionsRuleType,
-    SheetSidesType,
-    SheetSidesValueType,
-    SheetStoreType,
     SheetVariantCaseType,
     SheetVariantCellType,
     SheetVariantKindType,
@@ -84,7 +76,7 @@ import {
     type SheetRuleCellMeta,
     type SheetStepsCodec,
 } from "./column-meta.js";
-import { lockRules, memberKinds, multipleOpt, optionOf } from "./column-kind.js";
+import { kindSettings, optionOf } from "./column-kind.js";
 import { KEYED_KINDS, SCALAR_PAYLOAD, customPayload, keyCodecOf, stepsOf } from "./describe-helpers.js";
 import {
     column,
@@ -96,8 +88,7 @@ import {
 } from "./columns.js";
 import { RECORD_COLUMN_KINDS } from "./record-columns.js";
 import { buildComplete } from "./actions.js";
-import { isExistsCheck, parseLink, printLink, printLinkWith, SheetRegisterMembersType } from "./link.js";
-import { wrapArity, wrapCheck, wrapCustomParse, wrapCustomPrint, wrapOptions } from "./wrap-bridge.js";
+import { parseLink, printLink, printLinkWith, SheetRegisterMembersType } from "./link.js";
 import type { SheetBridge } from "./bridge.js";
 import type { SheetDriverValue, SheetRegisterValue } from "./registers.js";
 
@@ -1184,7 +1175,10 @@ export function variantRuleCells(
 // Wire kind builder (`buildVariantKind`)
 // ============================================================================
 
-/** Build the wire `SheetVariantSubcellType` for one case. */
+/**
+ * Build the wire `SheetVariantSubcellType` for one case: no value, a form, or its value cell's kind with the settings a
+ * column of that kind holds ({@link kindSettings}), the cell described as a column of its own.
+ */
 function buildCaseSubcell(
     colKey: string,
     c: SheetVariantCaseMeta,
@@ -1193,107 +1187,28 @@ function buildCaseSubcell(
 ): ExprType<SheetVariantSubcellType> {
     const subOf = (tag: string, payload: unknown): ExprType<SheetVariantSubcellType> =>
         East.value(variant(tag, payload) as unknown as SubtypeExprOrValue<SheetVariantSubcellType>, SheetVariantSubcellType);
-
-    if (c.subcellKind === "empty") return subOf("empty", null);
-    if (c.subcellKind === "form") {
+    const kind = c.subcellKind;
+    if (kind === "empty") return subOf("empty", null);
+    if (kind === "form") {
         return subOf("form", {
             specs:  East.value((c.formSpecs ?? []) as unknown as SubtypeExprOrValue<ArrayType<typeof FieldSpecType>>, ArrayType(FieldSpecType)),
             scalar: c.caseOptional !== undefined ? c.caseOptional.type !== "Struct" : c.valueType.type !== "Struct",
         });
     }
-    const cfg = c.innerCol!.config;
-    const payload = c.caseOptional ?? c.valueType;
-    const syntheticMeta = (kind: SheetColumnKindLiteral): SheetColumnMeta => ({
+    const cellMeta: SheetColumnMeta = {
         key: `${colKey}.${c.name}`,
         field: colKey,
         kind,
-        config: cfg,
+        config: c.innerCol!.config,
         fieldType: c.valueType,
         optional: c.caseOptional !== undefined,
-        payloadType: payload,
+        payloadType: c.caseOptional ?? c.valueType,
         cellTag: (c.valueTag === "Blob" ? "Null" : c.valueTag) as SheetColumnMeta["cellTag"],
         editable: true,
         ...(c.register !== undefined ? { register: c.register } : {}),
         ...(c.keys !== undefined ? { keys: c.keys } : {}),
-    });
-    const options = cfg.options !== undefined
-        ? East.value(some(wrapOptions(bridge, syntheticMeta(c.subcellKind as SheetColumnKindLiteral), cfg.options)), OptionType(SheetOptionsRuleType))
-        : East.value(none, OptionType(SheetOptionsRuleType));
-
-    switch (c.subcellKind) {
-        case "text":      return subOf("text", null);
-        case "integer":   return subOf("integer", null);
-        case "boolean":   return subOf("boolean", null);
-        case "date":      return subOf("date", {
-            base:   optionOf(cfg.base as string | undefined, StringType),
-            format: optionOf(cfg.format as SubtypeExprOrValue<StringType> | undefined, StringType),
-        });
-        case "quantity": {
-            let uom: ExprType<OptionType<DictType<StringType, StringType>>> = East.value(none, OptionType(DictType(StringType, StringType)));
-            if (cfg.uom !== undefined) {
-                if (driver === undefined) {
-                    throw new Error(`Sheet: variant column "${colKey}" case "${c.name}" reads \`uom\` off the driver's row, but the sheet declares no driver — pass \`driver={Sheet.driver(…)}\``);
-                }
-                const uomFn = East.function([driver.rowType], StringType, (_$, d) => cfg.uom!(d));
-                const byDriver = driver.data.toDict((_$, d) => driver.keyFn(d), (_$, d) => uomFn(d));
-                uom = East.value(some(byDriver), OptionType(DictType(StringType, StringType)));
-            }
-            return subOf("quantity", {
-                uom,
-                unit: optionOf(cfg.unit as SubtypeExprOrValue<StringType> | undefined, StringType),
-                format: cfg.format !== undefined
-                    ? East.value(some(East.value(cfg.format as SubtypeExprOrValue<TickFormatType>, TickFormatType)), OptionType(TickFormatType))
-                    : East.value(none, OptionType(TickFormatType)),
-            });
-        }
-        case "reference": return subOf("reference", { register: c.register! });
-        case "enum":      return subOf("enum", { register: c.register!, options });
-        case "set":       return subOf("set", {
-            register: c.register!,
-            members:  memberKinds(cfg.members),
-            multiple: multipleOpt(cfg.multiple),
-            store:    resolveTag(cfg.store ?? "asTyped", SheetStoreType),
-        });
-        case "link": {
-            let sides: ExprType<OptionType<SheetSidesType>> = East.value(none, OptionType(SheetSidesType));
-            if (cfg.sides !== undefined) {
-                if (driver === undefined) {
-                    throw new Error(`Sheet: variant column "${colKey}" case "${c.name}" reads \`sides\` off the driver's row, but the sheet declares no driver — pass \`driver={Sheet.driver(…)}\``);
-                }
-                const sidesCfg = cfg.sides;
-                const sidesFn = East.function([driver.rowType], SheetSidesValueType, (_$, d) => resolveTag(sidesCfg.value(d), SheetSidesValueType));
-                const byDriver = driver.data.toDict((_$, d) => driver.keyFn(d), (_$, d) => sidesFn(d));
-                sides = East.value(some({ byDriver, locks: lockRules(sidesCfg.locks) }), OptionType(SheetSidesType));
-            }
-            const linkMeta = syntheticMeta("link");
-            return subOf("link", {
-                register: c.register!,
-                members:  memberKinds(cfg.members),
-                multiple: multipleOpt(cfg.multiple),
-                sides,
-                arity: cfg.arity !== undefined
-                    ? some({ half: variant(cfg.arity.half, null), implied: wrapArity(bridge, linkMeta, cfg.arity.implied) })
-                    : none,
-                check: East.value((cfg.check ?? []).map((chk, i) =>
-                    isExistsCheck(chk)
-                        ? East.value(variant("exists", null), SheetCheckType)
-                        : wrapCheck(bridge, linkMeta, chk, i)), ArrayType(SheetCheckType)),
-                store: resolveTag(cfg.store ?? "asTyped", SheetStoreType),
-                options,
-            });
-        }
-        case "custom": {
-            const customMeta = syntheticMeta("custom");
-            return subOf("custom", {
-                accepts: cfg.accepts,
-                parse:   wrapCustomParse(bridge, customMeta, cfg.parse),
-                print:   wrapCustomPrint(customMeta, cfg.print),
-            });
-        }
-        case "toggle": return subOf("toggle", { on: cfg.on, off: cfg.off, look: resolveTag(cfg.look ?? "chip", SheetLookType) });
-        case "cycle":  return subOf("cycle", { register: c.register!, scale: cfg.scale === true, look: resolveTag(cfg.look ?? "chip", SheetLookType) });
-        case "person": return subOf("person", { register: c.register!, unassigned: optionOf(cfg.unassigned, StringType) });
-    }
+    };
+    return subOf(kind, kindSettings(kind, cellMeta, bridge, driver, `variant column "${colKey}" case "${c.name}"`));
 }
 
 /**

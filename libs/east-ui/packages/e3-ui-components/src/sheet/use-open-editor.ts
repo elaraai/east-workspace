@@ -134,12 +134,13 @@ export function useSheetOpenEditor(sheetDecode: SheetDecode, sheetSession: Sheet
         return false;
     }, [dispatch, editGhost, linkGhostText, uiRef]);
     const onEditorBlur = useCallback(() => dispatch({ t: "editor.blur" }), [dispatch]);
+    // A variant's editor composes its cell itself (east-workspace#1955): it says its cell as it changes, and commits it.
     const onVariantCommit = useCallback(
-        (cell: SheetCellValue, move?: "down" | "right" | "left" | "stay" | "blur") => dispatch({ t: "editor.commitVariant", cell, move }),
+        (cell: SheetCellValue, move?: "down" | "right" | "left" | "stay" | "blur") => dispatch({ t: "editor.commitDraft", cell, move }),
         [dispatch],
     );
     const onVariantDraft = useCallback(
-        (cell: SheetCellValue, dirty: boolean) => dispatch({ t: "editor.variant", cell, dirty }),
+        (cell: SheetCellValue, dirty: boolean) => dispatch({ t: "editor.draft", cell, dirty }),
         [dispatch],
     );
     const onVariantCancel = useCallback(

@@ -82,12 +82,16 @@ export interface EditBuffer {
     pick?: string | undefined;
     /** The link editor's state — present on a link / set column. */
     link?: LinkEdit;
-    /** Which zone a variant editor opens in (`"tag"` opens the listbox, `"value"` focuses the subcell / form popover). */
-    variantZone?: "tag" | "value" | "auto" | undefined;
-    /** Latest variant cell draft synced from an open `VariantEditor` (east-workspace#1955). */
-    variantCell?: SheetCellValue | undefined;
-    /** Whether the open `VariantEditor` has un-committed changes (east-workspace#1955). */
-    variantDirty?: boolean | undefined;
+    /**
+     * The part of a cell that composes itself (east-workspace#1955, {@link SheetMachineCtx.composesAt}) its editor opened
+     * on: its case (`"tag"`, the cases listed), its value (`"value"`), or the part its cell holds (`"auto"`). Present
+     * exactly while such an editor is open — an editor that takes text has none.
+     */
+    part?: "tag" | "value" | "auto" | undefined;
+    /** The cell a composing editor holds, as it last said it (`editor.draft`): what its commit writes. */
+    composed?: SheetCellValue | undefined;
+    /** Whether a composing editor has changed its cell: one closed untouched writes nothing (#852). */
+    composedDirty?: boolean | undefined;
 }
 
 /** One pending fill — the cell the copilot proposes for a blank cell, with its provenance (B§5.1). */
@@ -297,8 +301,12 @@ export interface SheetPress {
      * `1` its next state, `-1` (⇧) the one before. Absent for any other press.
      */
     step?: 1 | -1 | undefined;
-    /** A press on the value of a variant inline step subcell (`boolean` / `toggle` / `cycle`): step taken on release. */
-    variantStep?: 1 | -1 | undefined;
+    /**
+     * A press on the value part of a cell that composes itself, where that part steps in place (east-workspace#1955,
+     * {@link SheetMachineCtx.stepPartAt}): the step its release on the cell takes, as {@link step}'s. Absent for any
+     * other press.
+     */
+    partStep?: 1 | -1 | undefined;
     /**
      * A press on a cell's control (east-workspace#1915), on or off as it was pressed: its release on the cell asks the
      * cell again, and presses it where it is on then. Absent for any other press.
@@ -315,8 +323,9 @@ export type SheetEvent =
      * A press on a cell. `click`: it may be a click on its row (east-workspace#1727) — the primary button's first press
      * (its `detail` 1); absent, it is none. `value`: it landed on the cell's value (east-workspace#1915) — what a press
      * steps a cell that steps in place by, released on its cell; absent, it landed beside it, and only places the ring.
+     * `part`: the part of a cell that composes itself it landed on (east-workspace#1955) — its case, or its value.
      */
-    | { t: "cell.down"; r: number; c: number; shift: boolean; click?: boolean | undefined; value?: boolean | undefined; variantZone?: "tag" | "value" | undefined }
+    | { t: "cell.down"; r: number; c: number; shift: boolean; click?: boolean | undefined; value?: boolean | undefined; part?: "tag" | "value" | undefined }
     /**
      * The press in hand ends (east-workspace#1727): released `inside` the cell or the row's number it pressed — a click
      * there, where it was one, or the step a press on a value holds (east-workspace#1915) — or elsewhere, or with its
@@ -337,10 +346,13 @@ export type SheetEvent =
     | { t: "editor.change"; val: string }
     | { t: "editor.key"; key: string; shift: boolean; meta: boolean; alt: boolean; atEnd: boolean }
     | { t: "editor.blur" }
-    /** Sync an open variant editor's current cell draft so click-away / navigation commits instead of blanking (east-workspace#1955). */
-    | { t: "editor.variant"; cell: SheetCellValue; dirty: boolean }
-    /** Commit a variant editor's cell directly as one transaction (east-workspace#1955). */
-    | { t: "editor.commitVariant"; cell: SheetCellValue; move?: "down" | "right" | "left" | "stay" | "blur" | undefined }
+    /**
+     * A composing editor's cell as it now stands (east-workspace#1955), and whether it has changed: what a commit by a
+     * press elsewhere, a key's move or a blur writes.
+     */
+    | { t: "editor.draft"; cell: SheetCellValue; dirty: boolean }
+    /** A composing editor commits its cell itself (east-workspace#1955) — one write — and the ring moves `move`. */
+    | { t: "editor.commitDraft"; cell: SheetCellValue; move?: "down" | "right" | "left" | "stay" | "blur" | undefined }
     /** A strip chip: a candidate — its label, and its member's key — or a link chip's members. */
     | { t: "strip.pick"; label: string; key?: string | undefined; i: number; members?: SheetMemberValue[] }
     /** The combobox chose an option (#1536) — stepped to while browsing, or pressed: its member, in the words it shows. */
@@ -588,14 +600,30 @@ export interface SheetMachineCtx {
     controlAt?: ((r: number, c: number) => SheetControlState | undefined) | undefined;
     /** The cell a key sets on a cell that steps in place (#1531): a cycle's member whose label, key or alias it is. */
     keyAt?: ((r: number, c: number, key: string) => SheetCellValue | undefined) | undefined;
-    /** Whether a variant cell opens the inline `VariantEditor` (`false` in `phoneFrame`, where the bottom drawer owns editing). */
-    inlineVariant?: boolean | undefined;
-    /** Whether a variant cell's active case uses a `form` popover (east-workspace#1955). */
-    variantFormAt?: ((r: number, c: number) => boolean) | undefined;
-    /** Step an inline-stepping variant subcell (`boolean` / `toggle` / `cycle`) in place (east-workspace#1955). */
-    stepVariantSubcell?: ((r: number, c: number, dir: 1 | -1) => SheetCellValue | undefined) | undefined;
-    /** Step a variant cell's active tag (`Alt+ArrowUp` / `Alt+ArrowDown`, east-workspace#1955). */
-    stepVariantCase?: ((r: number, c: number, dir: 1 | -1) => SheetCellValue | undefined) | undefined;
+    /**
+     * Whether a cell composes itself in its editor rather than taking text the machine parses (east-workspace#1955) —
+     * a variant's, its case beside its value: `"here"`, its editor opens in the grid on no text, says its cell as it
+     * changes (`editor.draft`) and commits it — nothing where it is untouched; `"elsewhere"`, no editor opens on it in
+     * the grid, where a phone's drawer edits it. `undefined` for a cell whose editor takes text; absent on a sheet with
+     * none.
+     */
+    composesAt?: ((r: number, c: number) => "here" | "elsewhere" | undefined) | undefined;
+    /**
+     * Whether a press on the value part of a cell that composes itself opens its editor there at once — a value edited
+     * in a form of its own; any other value part opens on a press of the cell the ring is on already.
+     */
+    partOpensAt?: ((r: number, c: number) => boolean) | undefined;
+    /**
+     * The cell after a step of the value part of a cell that composes itself, where that part steps in place — a
+     * boolean, a toggle or a cycle — its case kept: the next state (`1`) or the one before (`-1`); `undefined` where it
+     * does not step.
+     */
+    stepPartAt?: ((r: number, c: number, dir: 1 | -1) => SheetCellValue | undefined) | undefined;
+    /**
+     * ⌥↓ / ⌥↑ on a cell that composes itself, no editor open: the cell on its next or previous case — empty among them
+     * where the cell may be — its value as a pick of that case seeds it; `undefined` on any other cell.
+     */
+    stepCaseAt?: ((r: number, c: number, dir: 1 | -1) => SheetCellValue | undefined) | undefined;
     /**
      * Whether a cell edits out of place (#1531) — a Record's title: a press, ⏎ or F2 opens it through the host
      * (`open`), and no editor opens on it. Absent on a sheet whose cells all edit in place.

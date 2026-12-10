@@ -39,6 +39,7 @@ import type { FieldEditorValue, FieldSpecValue } from "@elaraai/east-ui/internal
 import { Sheet } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined, type Formatters } from "@elaraai/east-ui-components";
 import { NULL_CELL, cellText, printLinkText, resolveMember, type SheetColumnMeta, type SheetRegisterIndex } from "./model.js";
+import { stepCell } from "./steps.js";
 import type { SheetCellValue, SheetColumnKindValue, SheetContextValue, SheetLinkValue } from "./values.js";
 import { formatDateClipboard } from "./parse/date.js";
 import { formatNumberBare } from "./parse/quantity.js";
@@ -111,6 +112,61 @@ export function variantSubcellIsInvalid(cell: SheetCellValue | undefined): boole
 /** Whether a variant subcell steps in place on click (`boolean`, `toggle`, `cycle`). */
 export function variantSubcellStepsInPlace(subcell: SheetVariantSubcellValue): boolean {
     return subcell.type === "boolean" || subcell.type === "toggle" || subcell.type === "cycle";
+}
+
+/**
+ * A variant cell after a step of its value part, where that part steps in place (`boolean`, `toggle`, `cycle`): the
+ * grid's own step of a cell of the subcell's kind ({@link stepCell}) — a cycle's next member in its register's order, a
+ * toggle's or a boolean's other state — the case kept. What a press on the value, Space on it in the editor, and the
+ * machine's `stepPartAt` all take.
+ *
+ * @param meta - The variant column
+ * @param cell - The cell as it stands
+ * @param registers - The registers
+ * @param step - The next state (`1`) or the one before (`-1`)
+ * @returns The cell after the step; `undefined` where its value part does not step
+ */
+export function stepVariantPart(meta: SheetColumnMeta | undefined, cell: SheetCellValue | undefined, registers: SheetRegisterIndex, step: 1 | -1): SheetCellValue | undefined {
+    const kind = variantKindOf(meta);
+    if (meta === undefined || kind === undefined || cell?.type !== "Variant") return undefined;
+    const c = variantCaseOf(kind, cell.value.tag);
+    if (c === undefined || !variantSubcellStepsInPlace(c.subcell)) return undefined;
+    const next = stepCell(subcellMetaOf(meta, c), variantValueToCell(cell.value.value), registers, step);
+    return next === undefined ? undefined : variant("Variant", { tag: c.case, value: cellToVariantValue(next) });
+}
+
+/**
+ * The case a step from `tag` lands on, in the cases' order — `Not set` (`undefined`) before the first where the column
+ * is optional — round from either end; a tag the cases do not hold steps to the first.
+ *
+ * @param kind - The variant kind
+ * @param tag - The case the cell is on; `undefined` for `Not set`
+ * @param dir - The next case (`1`) or the one before (`-1`)
+ * @returns The case stepped to; `undefined` for `Not set`
+ */
+export function nextVariantTag(kind: SheetVariantKindValue, tag: string | undefined, dir: 1 | -1): string | undefined {
+    const tags: (string | undefined)[] = kind.optional ? [undefined, ...kind.cases.map((c) => c.case)] : kind.cases.map((c) => c.case);
+    if (tags.length === 0) return undefined;
+    const at = tags.findIndex((t) => (t === undefined || tag === undefined ? t === tag : stringEqual(t, tag)));
+    return tags[at < 0 ? 0 : (at + dir + tags.length) % tags.length];
+}
+
+/**
+ * A variant cell stepped to its next or previous case (⌥↓ / ⌥↑, {@link nextVariantTag}), its value as a pick of that
+ * case seeds it ({@link seedCaseValue}); empty on `Not set`.
+ *
+ * @param meta - The variant column
+ * @param cell - The cell as it stands
+ * @param dir - The next case (`1`) or the one before (`-1`)
+ * @param wireCtx - The row's context, for a case's `defaultFn`
+ * @returns The cell on the case stepped to; `undefined` for a column that is no variant's, or has no cases
+ */
+export function stepVariantCase(meta: SheetColumnMeta | undefined, cell: SheetCellValue | undefined, dir: 1 | -1, wireCtx: SheetContextValue | undefined): SheetCellValue | undefined {
+    const kind = variantKindOf(meta);
+    if (kind === undefined || kind.cases.length === 0) return undefined;
+    const next = nextVariantTag(kind, cell?.type === "Variant" ? cell.value.tag : undefined, dir);
+    const c = next === undefined ? undefined : variantCaseOf(kind, next);
+    return c === undefined ? NULL_CELL : variant("Variant", { tag: c.case, value: seedCaseValue(c, wireCtx) });
 }
 
 /** Convert a `SheetVariantValueValue` to a `SheetCellValue` so standard cell renderers/parsers can read it directly. */
@@ -208,6 +264,9 @@ export function subcellMetaOf(parent: SheetColumnMeta, c: SheetVariantCaseValue)
             kind: colKind,
             dataType: c.valueType,
             payloadType: c.valueType,
+            // The case's value is no entry of the data the column is read from: a clear of it, or a step past its
+            // last member, empties it only where its own type is optional (`clearEmpties`).
+            from: none,
         },
     };
 }

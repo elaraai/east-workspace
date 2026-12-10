@@ -663,6 +663,11 @@ export interface SheetHostStripCell {
     column: SheetColumnMeta;
     /** What the row's drafts changed; `undefined` for a row no gesture has touched. */
     changes: SheetRowChanges | undefined;
+    /**
+     * The row's wire context, made when asked: what a variant's form case is summed up over, its drafts as they stand
+     * (east-workspace#1955) — the row's projected summary is the record's.
+     */
+    wireContext: () => SheetContextValue;
 }
 
 /**

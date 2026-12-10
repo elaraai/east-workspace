@@ -112,6 +112,36 @@ describe("Record — variant columns with Dict `each` & nested variants (east-wo
         expect(screen.queryByRole("dialog")).toBeNull();
     });
 
+    test("a form case applied is summed up over the row's draft, in its cell and in the strip", async () => {
+        const { container: c } = await h.mount(ex.recordVariant, { storageKey: "record-variant-strip" });
+        await settle();
+
+        await act(async () => {
+            fireEvent.mouseDown(valueOf(c, "CR-2", "overtime")!, { button: 0 });
+        });
+        await settle();
+        const dialog = screen.getByRole("dialog");
+        // Max hours, 16, stepped up to 20 by its keys.
+        const cap = dialog.querySelector<HTMLInputElement>('[data-field="cap"] input')!;
+        cap.focus();
+        for (let i = 0; i < 4; i++) {
+            await act(async () => {
+                fireEvent.keyDown(cap, { key: "ArrowUp" });
+            });
+        }
+        await act(async () => { fireEvent.keyDown(cap, { key: "Enter" }); });
+        await settle();
+        expect(cap.value).toBe("20");
+        await act(async () => {
+            fireEvent.click(dialog.querySelector<HTMLButtonElement>("[data-variant-apply]")!);
+        });
+        await settle();
+
+        expect(valueOf(c, "CR-2", "overtime")?.textContent).toContain("Cap 20.0h");
+        // The ring's cell, the pointer gone: the strip says the draft's summary, never the record's projected one.
+        expect(c.querySelector('[data-record-strip] [data-slot="stripText"]')?.textContent).toContain("Cap 20.0h");
+    });
+
     test("opening VariantEditor on a boolean subcell renders the same Record checkbox slot as rest mode", async () => {
         const { container: c } = await h.mount(ex.recordVariant, { storageKey: "record-variant-bool-editor" });
         await settle();
