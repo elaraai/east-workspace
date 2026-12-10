@@ -257,7 +257,7 @@ runtime/platform configuration, East body and every executable program
 running first. Custom commands, a platform package named by a task that
 declares no environment, and unscannable bodies remain local. The host guard
 rejects file, environment and network dependencies unless deliberately
-overridden per rule. Images are node, py, py-datascience, c and full; claims
+overridden per rule. Images are node, py, py-datascience, c, c-datascience and full; claims
 also enforce health, approval and the lease's bundled-e3 version floor.
 
 A task's tier is its runner's (`east-node` → `node`, `east-c` → `c`,

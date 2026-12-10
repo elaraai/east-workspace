@@ -16,6 +16,7 @@ from east_py_datascience.lightgbm.lightgbm_impl import (
     lightgbm_predict,
     lightgbm_predict_class,
     lightgbm_predict_proba,
+    lightgbm_resave,
     lightgbm_train_classifier,
     lightgbm_train_regressor,
 )
@@ -34,6 +35,7 @@ __all__ = [
     "lightgbm_predict",
     "lightgbm_predict_class",
     "lightgbm_predict_proba",
+    "lightgbm_resave",
     # East type definitions
     "LightGBMConfigType",
     "LightGBMModelBlobType",

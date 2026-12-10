@@ -10,7 +10,7 @@ functions. uv workspace; self-contained under `libs/east-py/`.
 | `packages/east-py` | Core Python runtime — the East type system, the `East.function` expression builders, the east-c bridge (compile, builtins, serialization). See `packages/east-py/CLAUDE.md` for architecture. |
 | `packages/east-py-std` | Standard platform functions (console, fs, path, crypto, time, random). |
 | `packages/east-py-io` | I/O platform functions — SQL/NoSQL databases, S3, file formats, compression. |
-| `packages/east-py-datascience` | ML and optimization platform functions (XGBoost, Optuna, PyMC, SHAP, etc.). |
+| `packages/east-py-datascience` | ML and optimization platform functions (Google OR-Tools, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, NeuralNet, MADS, Optuna, Causal). |
 | `packages/east-py-cli` | Command-line entry point. |
 
 ## Commands

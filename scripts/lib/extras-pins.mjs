@@ -20,7 +20,7 @@ export const PINNED_EXTRAS = [
   {
     file: 'libs/east-py/packages/east-py-datascience/pyproject.toml',
     lock: 'libs/east-py/uv.lock',
-    pins: { torch: ['torch', 'lightning', 'all'], 'pytorch-lightning': ['lightning', 'all'] },
+    pins: { torch: ['torch', 'lightning', 'all'] },
   },
 ];
 

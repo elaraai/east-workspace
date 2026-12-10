@@ -1,6 +1,6 @@
 # East Python Datascience Runtime (BUSL-1.1 + AGPL-3.0)
-# east-py + std + io PLUS the stock datascience platform (torch,
-# pytorch-lightning, xgboost, lightgbm, scipy, sklearn, shap, pymc, optuna).
+# east-py + std + io PLUS the stock datascience platform (torch, ortools,
+# xgboost, lightgbm, scipy, sklearn, pymc, optuna, mads, causal).
 #
 # Built FROM the slim east-py image as ONE added layer, so registries (ghcr,
 # ECR) dedup the shared base — pulling this image only adds the datascience

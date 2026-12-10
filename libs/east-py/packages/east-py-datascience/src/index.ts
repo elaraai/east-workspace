@@ -9,10 +9,58 @@
  * This package provides data science capabilities for East programs:
  * - MADS: Derivative-free blackbox optimization (PyNomadBBO)
  * - Optuna: Bayesian optimization with TPE sampler
- * - SimAnneal: Discrete optimization with Simulated Annealing
+ * - GoogleOr, XGBoost, LightGBM, GP, Sklearn, Scipy, PyMC, NeuralNet, Causal
  *
  * @packageDocumentation
  */
+
+// NeuralNet - networks as East data, run by torch and by east-c (#1357)
+export {
+    NeuralNet,
+    NeuralNetTypes,
+    NetBuilder,
+    buildNet,
+    paramSpec,
+    runConfig,
+    trainConfig,
+    nn_init,
+    nn_train,
+    nn_run,
+    nn_import_torch,
+    nn_export_torch,
+    nnOpType,
+    NetType,
+    TensorType,
+    IntegerTensorType,
+    BooleanTensorType,
+    NnValueType,
+    NnBatchType,
+    NnWeightsType,
+    NnDTypeType,
+    NnInputSpecType,
+    NnInitType,
+    NnParamSpecType,
+    NnAttentionDropoutType,
+    NnMaskType,
+    NnReduceType,
+    NnPadModeType,
+    NnGeluType,
+    NnConstantType,
+    NnRotaryType,
+    NnStepsType,
+    NnDeviceType,
+    NnRunConfigType,
+    NnOptimizerType,
+    NnScheduleUnitType,
+    NnScheduleType,
+    NnValidationType,
+    NnEmaType,
+    NnSelectType,
+    NnPrecisionType,
+    NnTrainConfigType,
+    NnTrainHistoryType,
+    NnTrainResultType,
+} from "./nn/nn.js";
 
 // MADS - Derivative-free optimization
 export {
@@ -44,22 +92,6 @@ export {
     StudyResultType,
     ObjectiveFunctionType,
 } from "./optuna/optuna.js";
-
-// SimAnneal - Discrete optimization
-export {
-    SimAnneal,
-    simanneal_optimize,
-    simanneal_optimize_permutation,
-    simanneal_optimize_subset,
-    SimAnnealTypes,
-    DiscreteStateType,
-    EnergyFunctionType,
-    MoveFunctionType,
-    PermutationEnergyType,
-    SubsetEnergyType,
-    AnnealConfigType,
-    AnnealResultType,
-} from "./simanneal/simanneal.js";
 
 // Sklearn - ML utilities
 export {
@@ -160,6 +192,7 @@ export {
     xgboost_predict_class,
     xgboost_predict_proba,
     xgboost_predict_quantile,
+    xgboost_resave,
     XGBoostTypes,
     XGBoostConfigType,
     XGBoostQuantileConfigType,
@@ -175,55 +208,11 @@ export {
     lightgbm_predict,
     lightgbm_predict_class,
     lightgbm_predict_proba,
+    lightgbm_resave,
     LightGBMTypes,
     LightGBMConfigType,
     LightGBMModelBlobType,
 } from "./lightgbm/lightgbm.js";
-
-// NGBoost - Probabilistic gradient boosting
-export {
-    NGBoost,
-    ngboost_train_regressor,
-    ngboost_predict,
-    ngboost_predict_dist,
-    NGBoostTypes,
-    NGBoostDistributionType,
-    NGBoostConfigType,
-    NGBoostPredictConfigType,
-    NGBoostPredictResultType,
-    NGBoostModelBlobType,
-} from "./ngboost/ngboost.js";
-
-// SHAP - Model explainability
-export {
-    Shap,
-    shap_tree_explainer_create,
-    shap_kernel_explainer_create,
-    shap_compute_values,
-    shap_feature_importance,
-    ShapTypes,
-    ShapResultType,
-    FeatureImportanceType,
-    ShapModelBlobType,
-    AnyModelBlobType,
-    StringVectorType,
-} from "./shap/shap.js";
-
-// Torch - PyTorch neural networks
-export {
-    Torch,
-    torch_mlp_train,
-    torch_mlp_predict,
-    TorchTypes,
-    TorchActivationType,
-    TorchLossType,
-    TorchOptimizerType,
-    TorchMLPConfigType,
-    TorchTrainConfigType,
-    TorchTrainResultType,
-    TorchTrainOutputType,
-    TorchModelBlobType,
-} from "./torch/torch.js";
 
 // GP - Gaussian Process regression
 export {
@@ -272,85 +261,18 @@ export {
     PyMCModelBlobType,
 } from "./pymc/pymc.js";
 
-// Lightning - PyTorch Lightning neural networks
-export {
-    Lightning,
-    lightning_train,
-    lightning_predict,
-    lightning_encode,
-    lightning_decode,
-    LightningTypes,
-    LightningOutputType,
-    LightningArchitectureType,
-    LightningEpochCallbackType,
-    LightningConfigType,
-    LightningResultType,
-    LightningModelBlobType,
-    Tensor3DBoolType,
-} from "./lightning/lightning.js";
-
-// MAPIE - Conformal prediction intervals
-export {
-    MAPIE,
-    mapie_train_conformal_regressor,
-    mapie_train_cqr,
-    mapie_predict_interval,
-    mapie_train_conformal_classifier,
-    mapie_predict_set,
-    MAPIETypes,
-    ConformalMethodType,
-    BaseModelType,
-    MAPIEConfigType,
-    MAPIECQRConfigType,
-    ClassificationMethodType,
-    BaseClassifierType,
-    MAPIEClassifierConfigType,
-    MAPIERegressorBlobType,
-    MAPIEClassifierBlobType,
-    IntervalResultType,
-    PredictionSetResultType,
-} from "./mapie/mapie.js";
-
-// ALNS - Adaptive Large Neighborhood Search
-export {
-    ALNS,
-    alns_optimize,
-    ALNSTypes,
-    SimulatedAnnealingConfigType,
-    RecordToRecordConfigType,
-    AcceptanceCriterionType,
-    RouletteWheelConfigType,
-    OperatorSelectionType,
-    StopCriterionType,
-    ALNSConfigType,
-    ALNSResultType,
-} from "./alns/alns.js";
-
-// Optimization - Iterative coordinate descent
-export {
-    Optimization,
-    optimization_iterative,
-    optimization_iterative_incremental,
-    optimization_iterative_grouped,
-    OptimizationTypes,
-    ParameterVectorType,
-    IterativeObjectiveType,
-    ElementObjectiveType,
-    ParameterSpacesType,
-    InitialStrategyType,
-    EvaluationOrderType,
-    IterativeConfigType,
-    IterativeResultType,
-} from "./optimization/optimization.js";
-
 // Google OR-Tools - Constraint programming, routing, LP, graph algorithms
 export {
     GoogleOr,
     GoogleOrTypes,
     google_or_cpsat_solve,
     google_or_cpsat_solve_all,
+    google_or_cpsat_solve_columns,
     google_or_routing_solve,
     google_or_linear_solve,
+    google_or_linear_solve_columns,
+    google_or_linear_solve_with_duals,
+    google_or_linear_solve_columns_with_duals,
     google_or_min_cost_flow,
     google_or_max_flow,
     google_or_assignment,
@@ -369,6 +291,10 @@ export {
     CpSatHintType,
     CpSatConfigType,
     CpSatResultType,
+    CpSatModelColumnsType,
+    CpSatColumnsHintType,
+    CpSatColumnsConfigType,
+    CpSatColumnsResultType,
     RoutingFirstSolutionType,
     RoutingMetaheuristicType,
     RoutingTimeWindowType,
@@ -386,6 +312,12 @@ export {
     LinearHintType,
     LinearConfigType,
     LinearResultType,
+    LinearModelColumnsType,
+    LinearColumnsHintType,
+    LinearColumnsConfigType,
+    LinearColumnsResultType,
+    LinearDualResultType,
+    LinearColumnsDualResultType,
     MinCostFlowInputType,
     MinCostFlowResultType,
     MaxFlowInputType,
@@ -396,15 +328,6 @@ export {
     MinCostAssignmentInputType,
     MinCostAssignmentResultType,
 } from "./google_or/google_or.js";
-
-// Simulation - Discrete event simulation (REA economic modeling)
-export {
-    Simulation,
-    simulation_run,
-    SimulationTypes,
-    SimulationConfigType,
-    SimulationResultType,
-} from "./simulation/simulation.js";
 
 // Causal - one declarative entry point: Causal.experiment
 export {

@@ -28,7 +28,6 @@ import {
 import { VectorType, MatrixType } from "../types.js";
 import { XGBoostConfigType } from "../xgboost/xgboost.js";
 import { LightGBMConfigType } from "../lightgbm/lightgbm.js";
-import { NGBoostConfigType } from "../ngboost/ngboost.js";
 import { GPConfigType } from "../gp/gp.js";
 
 // Re-export shared types for convenience
@@ -63,7 +62,6 @@ export const ConfusionMatrixResultType = StructType({
 // Re-export config types used in RegressorChain
 export { XGBoostConfigType } from "../xgboost/xgboost.js";
 export { LightGBMConfigType } from "../lightgbm/lightgbm.js";
-export { NGBoostConfigType } from "../ngboost/ngboost.js";
 export { GPConfigType } from "../gp/gp.js";
 
 // ============================================================================
@@ -475,8 +473,6 @@ export const RegressorChainBaseConfigType = VariantType({
     xgboost: XGBoostConfigType,
     /** LightGBM regressor */
     lightgbm: LightGBMConfigType,
-    /** NGBoost regressor */
-    ngboost: NGBoostConfigType,
     /** Gaussian Process regressor */
     gp: GPConfigType,
 });

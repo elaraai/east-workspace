@@ -161,7 +161,7 @@ Every edit goes through the binding. `Data.bind(dataset)` **without `mode`** is 
 
 ## From ontology to initiatives
 
-The graph exists to find the decisions worth improving. For each `decision` node, the question is: *what's the best way to use its resources to hit the connected KPIs and objectives?* That's an optimization/ML problem — hand it to **east-py-datascience** (MADS / Optuna / SimAnneal / GoogleOr for the decision, XGBoost / NGBoost for the forecasts that feed it) wrapped as **e3** tasks. Use the **east-design** skill to turn the prioritised decision list into that build.
+The graph exists to find the decisions worth improving. For each `decision` node, the question is: *what's the best way to use its resources to hit the connected KPIs and objectives?* That's an optimization/ML problem — hand it to **east-py-datascience** (MADS / Optuna / GoogleOr for the decision, XGBoost / LightGBM / GP / PyMC for the forecasts that feed it) wrapped as **e3** tasks. Use the **east-design** skill to turn the prioritised decision list into that build.
 
 ## Related skills
 

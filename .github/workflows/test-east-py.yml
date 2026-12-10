@@ -454,11 +454,6 @@ jobs:
     env:
       UV_PYTHON: "3.12"
       CMAKE_GENERATOR: Ninja
-      # Force PyTorch Lightning onto CPU. The macOS runner is Apple Silicon, so "auto"
-      # would pick the MPS GPU backend, but MPS is unusable on the headless
-      # runner (allocations fail). No CI runner has a usable GPU, so CPU is the
-      # correct, deterministic choice everywhere.
-      EAST_LIGHTNING_ACCELERATOR: cpu
 
     steps:
       - uses: actions/checkout@v4
@@ -502,9 +497,20 @@ jobs:
           uv venv
           uv pip install scikit-build-core cython numpy setuptools ninja
           uv sync --all-extras --all-packages --no-build-isolation \
-            --reinstall-package elaraai-east-py --refresh-package elaraai-east-py \
-            --reinstall-package elaraai-east-py-datascience --refresh-package elaraai-east-py-datascience
+            --reinstall-package elaraai-east-py --refresh-package elaraai-east-py
 
       - name: Run east-py-datascience compliance
         working-directory: libs/east-py
         run: uv run --package elaraai-east-py-datascience python packages/east-py/tests/test_compliance.py --ir-dir "$GITHUB_WORKSPACE/ir-datascience" -p east_py_datascience
+
+      - name: Run east-py-datascience unit tests (pytest)
+        working-directory: libs/east-py/packages/east-py-datascience
+        # Run each test file in its own process: on macOS ARM64, loading
+        # Homebrew's libomp (via lightgbm/xgboost) and PyTorch's vendored
+        # libomp in the same process deadlocks OpenMP barriers.
+        run: |
+          for f in tests/test_*.py; do
+            [ "$(basename "$f")" = "test_compliance.py" ] && continue
+            echo "=== $f ==="
+            uv run --package elaraai-east-py-datascience pytest "$f" -v --no-cov
+          done

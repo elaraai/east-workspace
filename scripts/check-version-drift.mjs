@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EAST_PY_PINS, EAST_PY_PINS_DIR, semverToPep440 } from './set-python-version.mjs';
 import { PINNED_EXTRAS, extrasPinErrors } from './lib/extras-pins.mjs';
+import { cDatasciencePinErrorsFromDisk } from './lib/c-datascience-pins.mjs';
 import { lockPackages } from './lib/uv-lock.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -16,6 +17,7 @@ const NPM_PKGS = [
   'libs/east-node/packages/east-node-cli/package.json',
   'libs/east-web/packages/east-web-std/package.json',
   'libs/east-c/packages/east-c-cli/package.json',
+  'libs/east-c/packages/east-c-datascience/package.json',
   'libs/east-py/packages/east-py-datascience/package.json',
   'libs/e3/packages/e3-types/package.json',
   'libs/e3/packages/e3/package.json',
@@ -202,6 +204,18 @@ if (pinErrors.length > 0) {
   process.exit(1);
 }
 
+// east-c-datascience's native dependency pins (libtorch, XGBoost, OR-Tools)
+// stay in lockstep with libs/east-py/uv.lock so both runners serialize and
+// replay models at the same library versions.
+const { errors: cDsErrors, expected: cDsExpected } = cDatasciencePinErrorsFromDisk(repoRoot);
+if (cDsErrors.length > 0) {
+  console.error(`east-c-datascience native pins drifted from libs/east-py/uv.lock:`);
+  for (const e of cDsErrors) console.error(`  - ${e}`);
+  console.error(`\nRun \`make -C libs/east-c sync-datascience-deps\` (or \`node scripts/sync-c-datascience-deps.mjs\`) to update the C++ pins and vendored archive from uv.lock.`);
+  process.exit(1);
+}
+
 console.log(`OK — all manifests aligned to ${canonical}`);
 console.log(`     (PEP 440: ${expectedPep440}; plugin: ${pluginVersion})`);
 console.log(`     (extras pinned at their lock's versions: ${PINNED_EXTRAS.flatMap((pinned) => Object.keys(pinned.pins)).join(', ')})`);
+console.log(`     (east-c-datascience pinned to uv.lock: libtorch ${cDsExpected.torch}/${cDsExpected.cudaVariant ?? 'cpu'}, xgboost ${cDsExpected.xgboost}, lightgbm ${cDsExpected.lightgbm}, nomad ${cDsExpected.nomad}, ortools ${cDsExpected.ortoolsBuild})`);

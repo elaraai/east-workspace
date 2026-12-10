@@ -97,7 +97,7 @@ interface RunAsks {
   /** Whether a rack has taken the lease up */
   claimed: boolean;
 }
-const RACK_TIERS = ['node', 'py', 'py-datascience', 'c', 'full'];
+const RACK_TIERS = ['node', 'py', 'py-datascience', 'c', 'c-datascience', 'full'];
 const RACK_SIZES = ['serverless', 'small', 'medium', 'large', 'xlarge'];
 const equalString = equalFor(StringType);
 const compareString = compareFor(StringType);
@@ -813,7 +813,7 @@ export class RackHub {
     // A unit goes only to a rack that caps it at what its lease asks, so its
     // lease says what that is
     if (readRackLeaseResources(value.resources)?.kind !== 'unit' && runner.mode === 'unit') throw new Error('A unit\'s lease names what it asks of a rack, as a unit');
-    if (!['node', 'py', 'py-datascience', 'c', 'full'].includes(request.tier) || !['serverless', 'small', 'medium', 'large', 'xlarge'].includes(request.computeSize)) throw new Error('Invalid rack tier or compute size');
+    if (!['node', 'py', 'py-datascience', 'c', 'c-datascience', 'full'].includes(request.tier) || !['serverless', 'small', 'medium', 'large', 'xlarge'].includes(request.computeSize)) throw new Error('Invalid rack tier or compute size');
     const closure = value.closure;
     if ('hashes' in closure) {
       if (!Array.isArray(closure.hashes) || closure.hashes.length > 512 || !closure.hashes.every((hash) => typeof hash === 'string' && isObjectHash(hash))) throw new Error('Invalid inline closure');

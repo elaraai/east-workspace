@@ -150,6 +150,46 @@ describe('export_ links East.importFunction references (#628)', () => {
     );
   });
 
+  it("accepts an import whose platform calls a partial stock package implements, and refuses one it does not", async () => {
+    // east-c-datascience carries 10 native families of east-py-datascience
+    // (google_or, xgboost, lightgbm, gp, scipy, sklearn, pymc, mads, optuna, nn),
+    // leaving only causal Python-only.
+    const causalExp = East.platform('causal_experiment', [StringType], NullType);
+    const fitLgb = East.platform('lightgbm_train_regressor', [StringType], NullType);
+    const fitMads = East.platform('mads_optimize', [StringType], NullType);
+    const scoreXgb = East.platform('xgboost_predict', [StringType], NullType);
+    const runCausal = East.function([StringType], NullType, ($, s) => { $(causalExp(s)); });
+    const runNative = East.function([StringType], NullType, ($, s) => { $(fitLgb(s)); $(fitMads(s)); $(scoreXgb(s)); });
+    const models = East.exportFunctions('models', '1.0.0', { runCausal, runNative }, {
+      providers: {
+        causal_experiment: 'east-py-datascience',
+        lightgbm_train_regressor: 'east-py-datascience',
+        mads_optimize: 'east-py-datascience',
+        xgboost_predict: 'east-py-datascience',
+      },
+    });
+    const causalImport = East.importFunction('models', 'runCausal', FunctionType([StringType], NullType));
+    const nativeImport = East.importFunction('models', 'runNative', FunctionType([StringType], NullType));
+    const runner: Runner = { runtime: 'east-c', platforms: ['east-c-std', 'east-c-datascience'] };
+    const greeting = input('greeting', StringType, variant('value', 'hello'));
+
+    const nativeTask = task('native_ds', [greeting], East.function([StringType], NullType, ($, s) => { $(nativeImport(s)); }), { runner });
+    const zipPath = path.join(tempDir, 'partial-ok.zip');
+    await export_(package_('importer', '1.0.0', nativeTask), zipPath, { functions: [models] });
+    assert.strictEqual(countImports(programOf(await readZip(zipPath), 'native_ds').ir), 0);
+
+    const causalTask = task('causal_ds', [greeting], East.function([StringType], NullType, ($, s) => { $(causalImport(s)); }), { runner });
+    await assert.rejects(
+      export_(package_('importer', '1.0.0', causalTask), path.join(tempDir, 'partial-bad.zip'), { functions: [models] }),
+      /task "causal_ds" imports models\.runCausal, which calls platform function "causal_experiment" provided by east-py-datascience, but its east-c runner lists east-c-std, east-c-datascience, which implements only some of east-py-datascience's functions and not "causal_experiment" — run the task on a runner whose packages provide it/,
+    );
+    // the python package implements the whole contract
+    const onPython = task('causal_ds', [greeting], East.function([StringType], NullType, ($, s) => { $(causalImport(s)); }), {
+      runner: { runtime: 'east-py', platforms: ['east-py-std', 'east-py-datascience'] },
+    });
+    await export_(package_('importer', '1.0.0', onPython), path.join(tempDir, 'partial-py.zip'), { functions: [models] });
+  });
+
   it('rejects a dependency whose manifest names no provider, and an import with no manifest', async () => {
     const unprovided = East.exportFunctions('pricing', '1.0.0', { shout });
     const greeting = input('greeting', StringType, variant('value', 'hello'));
@@ -193,6 +233,27 @@ describe('export_ links East.importFunction references (#628)', () => {
     assert.ok(runnerProvides({ runtime: 'east-py', platforms: [{ custom: 'acme' }] }, 'acme'));
     assert.ok(!runnerProvides({ runtime: 'east-py', platforms: [{ custom: 'acme' }] }, 'acme2'));
     assert.ok(runnerProvides({ runtime: 'custom', command: ['uv', 'run', 'east-py', 'run'] }, 'anything'));
+    // a stock package implementing part of its family's contract provides the functions it carries, and no other
+    const cDatascience: Runner = { runtime: 'east-c', platforms: ['east-c-std', 'east-c-datascience'] };
+    assert.ok(runnerProvides(cDatascience, 'east-py-datascience'));
+    for (const name of [
+      'google_or_cpsat_solve',
+      'xgboost_predict',
+      'lightgbm_train_regressor',
+      'gp_train',
+      'scipy_optimize_minimize',
+      'sklearn_gmm_fit',
+      'pymc_train_regression',
+      'mads_optimize',
+      'optuna_optimize',
+      'nn_run',
+    ]) {
+      assert.ok(runnerProvides(cDatascience, 'east-py-datascience', name), name);
+    }
+    assert.ok(!runnerProvides(cDatascience, 'east-py-datascience', 'causal_experiment'));
+    assert.ok(!runnerProvides(cDatascience, 'east-py-datascience', 'causal_design_validation'));
+    assert.ok(runnerProvides({ runtime: 'east-py', platforms: ['east-py-datascience'] }, 'east-py-datascience', 'causal_experiment'));
+    assert.ok(runnerProvides(cDatascience, 'east-py-std', 'fs_open_beast'));
   });
 });
 

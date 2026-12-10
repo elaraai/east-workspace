@@ -437,8 +437,9 @@ Read the one a task needs; each holds its sections whole.
   program prints from one into the other (`east-py transpile` / `east-node
   transpile`), and a function exported from one is imported by the other
   (`east-py export-functions` ↔ `East.importFunction`).
-- **east-py-datascience** — python platform functions for ML and optimisation
-  (XGBoost, LightGBM, Optuna, MADS, PyMC, SHAP, Torch, GoogleOR, Simulation): the
+- **east-py-datascience** — data science platform functions for ML and optimisation
+  (XGBoost, LightGBM, GP, Scipy, Sklearn, Optuna, MADS, PyMC, NeuralNet, GoogleOr,
+  Causal — with 10 of 11 families also running natively on `east-c-datascience`): the
   home once a platform-function POC needs a real model or solver.
 - **east-py-std** / **east-py-io** — the platform functions of the python runtime
   (Console/FileSystem/Fetch/Crypto/Time/Random and the strict large-JSON reader;
