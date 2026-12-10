@@ -313,6 +313,8 @@ jobs:
     needs: export-ir
     timeout-minutes: 45
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
@@ -385,6 +387,8 @@ jobs:
     timeout-minutes: 60
     runs-on: ubuntu-latest
     container: almalinux:9
+    permissions:
+      contents: read
     steps:
       - name: Install build deps
         run: |
@@ -463,6 +467,8 @@ jobs:
     timeout-minutes: 45
     runs-on: ubuntu-latest
     container: node:22-slim
+    permissions:
+      contents: read
     steps:
       # The runner's one runtime link (east-c-std's libcurl), as the east-c
       # Docker tier installs it; no compiler, no build tree.

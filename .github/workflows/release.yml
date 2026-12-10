@@ -754,6 +754,8 @@ jobs:
     timeout-minutes: 60
     runs-on: ubuntu-latest
     container: almalinux:9
+    permissions:
+      contents: read
     steps:
       - name: Install build deps
         run: |

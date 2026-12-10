@@ -251,10 +251,15 @@ def mads_optimize(
     # reported to NOMAD as an evaluation failure) and re-raised once
     # ``optimize`` returns, rather than being mistaken for an infeasible point.
     failure: list[BaseException] = []
+    # Count blackbox evaluations directly: PyNomadBBO 4.5.1's Windows Cython
+    # wrapper returns uninitialized garbage in result["nb_evals"] on LLP64.
+    eval_count = 0
 
     def bb(x: Any) -> int:
+        nonlocal eval_count
         if failure:
             return 0
+        eval_count += 1
         try:
             x_vec = EastVector(
                 FloatType,
@@ -317,7 +322,7 @@ def mads_optimize(
 
     x_best = result.get("x_best") or x0_list
     f_best = float(result.get("f_best", float("inf")))
-    nb_evals = result.get("nb_evals", 0)
+    nb_evals = eval_count
     run_flag = result.get("run_flag", -1)
 
     # run_flag >= 0 and finite f_best means success (found feasible point)

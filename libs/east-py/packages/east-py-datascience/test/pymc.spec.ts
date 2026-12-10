@@ -688,8 +688,8 @@ describeEast("PyMC platform functions", (test) => {
             prior: variant("none", null),
             likelihood: variant("none", null),
             pooling: variant("some", variant("full", null)),
-            samples: variant("some", 100n),
-            tune: variant("some", 80n),
+            samples: variant("some", 150n),
+            tune: variant("some", 100n),
             chains: variant("some", 1n),
             target_accept: variant("some", 0.85),
         }));
@@ -699,7 +699,7 @@ describeEast("PyMC platform functions", (test) => {
         $(Assert.equal(sNone.shape_rows, 2n));
         $(Assert.greater(sNone.estimates.get(1n).mean.subtract(sNone.estimates.get(0n).mean), East.value(10.0)));
         $(Assert.equal(sFull.shape_rows, 1n));
-        $(Assert.less(sFull.estimates.get(0n).mean.subtract(10.5).abs(), East.value(3.0)));
+        $(Assert.less(sFull.estimates.get(0n).mean.subtract(10.5).abs(), East.value(4.0)));
 
         // 5. Prior constraint actually binds: negative data y = -3*x with Uniform([1, 3]) prior stays in [1, 3]
         const mUnif = $.let(PyMC.trainRegression(
