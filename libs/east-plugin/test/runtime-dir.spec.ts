@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -95,10 +95,21 @@ test("a socket is in the directory, or in east-plugin-<uid> of the temporary dir
   assert.equal(runtimeSocket("east-diag.sock", { env: {}, home: long, tmp: base }), null, "the fallback is refused as the directory is");
 });
 
-test("on Windows it is the temporary directory, the user's own there", (t) => {
+test("on Windows it is east-plugin in the user's local application data, made when it is not there", (t) => {
   const base = scratch(t);
-  assert.equal(runtimeDir({ platform: "win32", tmp: base }), base);
-  assert.equal(runtimeSocket("east-diag.sock", { platform: "win32", tmp: base }), join(base, "east-diag.sock"));
+  const local = join(base, "Local");
+  const dir = runtimeDir({ platform: "win32", env: { LOCALAPPDATA: local }, home: join(base, "home") });
+  assert.equal(dir, join(local, "east-plugin"));
+  assert.ok(statSync(dir).isDirectory());
+  assert.ok(!existsSync(join(base, "home")), "the home directory is not touched");
+  assert.equal(runtimeFile("marker", { platform: "win32", env: { LOCALAPPDATA: local } }), join(dir, "marker"));
+  assert.equal(runtimeSocket("east-diag.sock", { platform: "win32", env: { LOCALAPPDATA: local } }), join(dir, "east-diag.sock"));
+
+  // LOCALAPPDATA unset, or not an absolute path: AppData\Local of the home directory
+  const home = join(base, "home");
+  for (const env of [{}, { LOCALAPPDATA: "Local" }]) {
+    assert.equal(runtimeDir({ platform: "win32", env, home }), join(home, "AppData", "Local", "east-plugin"), JSON.stringify(env));
+  }
 });
 
 // The daemon the diagnose hook spawns: dist/daemon/server.js, beside dist/lib.
@@ -137,7 +148,9 @@ test("the diagnose hook and the daemon find each other at the socket in the per-
 
   // A gone daemon's socket, left behind: the daemon removes it, being its own.
   rmSync(socket, { force: true });
-  writeFileSync(socket, "");
+  const gone = spawnSync(process.execPath, ["-e", "require('node:net').createServer().listen(process.argv[1], () => process.exit(0))", socket]);
+  assert.equal(gone.status, 0, gone.stderr.toString());
+  assert.ok(existsSync(socket), "the socket of a process that has gone is still there");
   const daemon = startDaemon(socket);
   t.after(() => {
     daemon.kill();

@@ -314,12 +314,18 @@ export function stopLocalStack(): void {
  */
 export function injectLocalPythonIndex(projectDir: string, stack: LocalStack): void {
   const pyProject = join(projectDir, 'pyproject.toml');
-  if (!existsSync(pyProject)) return;
+  // Read, not looked for and then read: a scaffold with no python half has none.
+  let toml: string;
+  try {
+    toml = readFileSync(pyProject, 'utf-8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
   const pins = PY_PACKAGES
     .map(name => `elaraai-${name} = { index = "east-local" }`)
     .join('\n');
   const index = `\n[[tool.uv.index]]\nname = "east-local"\nurl = ${JSON.stringify(stack.pypiIndexUrl)}\nformat = "flat"\n`;
-  const toml = readFileSync(pyProject, 'utf-8');
   const merged = toml.includes('[tool.uv.sources]')
     ? toml.replace('[tool.uv.sources]', `[tool.uv.sources]\n${pins}`)
     : `${toml}\n[tool.uv.sources]\n${pins}\n`;

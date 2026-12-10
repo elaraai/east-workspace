@@ -21,7 +21,7 @@
  * runners are; a runner that is missing gets a dash. */
 
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { cpus, platform, release, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,7 +42,8 @@ const EAST_C = process.env["EAST_C"] ?? join(LIBS, "east-c/build-release/package
 const EAST_NODE = process.env["EAST_NODE"] ?? join(LIBS, "east-node/packages/east-node-cli/bin/east-node.mjs");
 const EAST_NODE_STD = join(LIBS, "east-node/packages/east-node-std");
 const JQ = process.env["JQ"] ?? "jq";
-const DIR = join(tmpdir(), "east-query-bench");
+/** A directory of this run's own, removed once the table is printed. */
+const DIR = mkdtempSync(join(tmpdir(), "east-query-bench-"));
 
 /** The query editor mock's default query. */
 const DEFAULT_QUERY = `.customers as $customers
@@ -147,7 +148,6 @@ function versionOf(command: string, args: string[]): string | null {
   return result.status === 0 ? result.stdout.toString().trim().split("\n")[0]! : null;
 }
 
-mkdirSync(DIR, { recursive: true });
 const fixture = queryFixture();
 const orders = makeOrders(ORDERS);
 const types = FixtureRoot.fields;
@@ -220,3 +220,4 @@ console.log([
     `node ${process.version}; ${runners.eastC ?? "east-c absent"}; east-node ${runners.eastNode ?? "absent"}; ${runners.jq ?? "jq absent"}; ` +
     `${printFor(DateTimeType)(new Date()).slice(0, 10)}.`,
 ].join("\n"));
+rmSync(DIR, { recursive: true, force: true });

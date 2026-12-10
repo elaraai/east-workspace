@@ -6,14 +6,15 @@ import { isAbsolute, join } from "node:path";
 // daemon's socket and the hooks' markers. It is the user's alone — made mode
 // 0700, and refused when it is there but is another user's or may be written
 // by others — so no other user on the machine can read a name in it, or put a
-// file or a socket where the plugin will look for its own.
+// file or a socket where the plugin will look for its own. On Windows it is in
+// the user's local application data, which is the user's own there.
 
 /** The longest socket path used: a Unix socket's path takes about 100 bytes (104 on macOS, 108 on Linux, its terminating NUL included). */
 export const MAX_SOCKET_PATH = 100;
 
 /** Where the per-user directory is, and whose it is: each defaults to this process's. */
 export interface RuntimeDirOptions {
-  /** The environment, for `XDG_RUNTIME_DIR`. */
+  /** The environment, for `XDG_RUNTIME_DIR`, and on Windows `LOCALAPPDATA`. */
   env?: NodeJS.ProcessEnv;
   /** The user's home directory (`os.homedir()`). */
   home?: string;
@@ -61,16 +62,23 @@ export function privateDir(dir: string, uid: number): string {
 /**
  * The plugin's per-user directory: `$XDG_RUNTIME_DIR/east-plugin` when that
  * variable names a directory that is there, else `~/.cache/east-plugin`, each
- * a {@link privateDir}. On Windows it is the temporary directory, which is the
- * user's own there.
+ * a {@link privateDir}. On Windows it is `east-plugin` in the user's local
+ * application data (`%LOCALAPPDATA%`, else `AppData\Local` of the home
+ * directory), which is the user's own there, made when it is not there.
  *
  * @param options - Where it is and whose it is, when not this process's
  * @returns The directory
  * @throws Error when the directory is refused or cannot be made
  */
 export function runtimeDir(options: RuntimeDirOptions = {}): string {
-  if ((options.platform ?? process.platform) === "win32") return options.tmp ?? tmpdir();
-  const xdg = (options.env ?? process.env)["XDG_RUNTIME_DIR"];
+  const env = options.env ?? process.env;
+  if ((options.platform ?? process.platform) === "win32") {
+    const local = env["LOCALAPPDATA"];
+    const dir = join(local !== undefined && isAbsolute(local) ? local : join(options.home ?? homedir(), "AppData", "Local"), "east-plugin");
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+  const xdg = env["XDG_RUNTIME_DIR"];
   const base = xdg !== undefined && isAbsolute(xdg) && isDirectory(xdg) ? xdg : join(options.home ?? homedir(), ".cache");
   return privateDir(join(base, "east-plugin"), userId(options));
 }

@@ -51,7 +51,7 @@ export async function reviewFile(sessionId: string, filePath: string): Promise<s
     if (!isEast) return null;
   }
 
-  const key = createHash("sha1")
+  const key = createHash("sha256")
     .update(`${sessionId}\0${filePath}\0`)
     .update(content)
     .digest("hex")
