@@ -681,11 +681,16 @@ def scipy_optimize_minimize(
         return objective_fn(x_east)
 
     method = option_tag(config["method"], "l_bfgs_b")
+    scipy_method = _MINIMIZE_METHODS.get(method, "L-BFGS-B")
+    # Match east-c's 2nd-order central differences on gradient methods to avoid
+    # 1st-order forward-difference precision-loss flakes on ill-conditioned problems.
+    jac = "3-point" if scipy_method in ("L-BFGS-B", "BFGS", "CG") else None
 
     result = optimize.minimize(
         wrapped_objective,
         x0_np,
-        method=_MINIMIZE_METHODS.get(method, "L-BFGS-B"),
+        method=scipy_method,
+        jac=jac,
         options={
             "maxiter": config["max_iter"].unwrap_or(1000),
         },
