@@ -1082,4 +1082,128 @@ describeEast("XGBoost platform functions", (test) => {
             $(Assert.less(pred.get(BigInt(i)).subtract(East.value(expected)).abs(), East.value(1e-3)));
         });
     });
+
+    test("hardened: sample_weight shift, scale_pos_weight shift, heteroscedastic quantile ordering, regularization hyperparams, classifier/quantile resave, and errors", $ => {
+        const baseCfg = {
+            n_estimators: some(30n),
+            max_depth: some(3n),
+            learning_rate: some(0.2),
+            min_child_weight: none,
+            subsample: none,
+            colsample_bytree: none,
+            reg_alpha: none,
+            reg_lambda: none,
+            gamma: none,
+            random_state: some(42n),
+            n_jobs: some(1n),
+            sample_weight: none,
+            categorical_features: none,
+            categorical_n: none,
+            max_cat_to_onehot: none,
+            max_cat_threshold: none,
+            scale_pos_weight: none,
+        };
+
+        // 1. Conflicting labels at identical X: heavy sample_weight pulls prediction strongly toward weighted label
+        const Xsw = $.let(East.Matrix.fromArray([[1.0], [1.0], [1.0], [1.0], [1.0], [1.0]]));
+        const ysw = $.let(new Float64Array([0.0, 0.0, 0.0, 10.0, 10.0, 10.0]));
+        const mUnif = $.let(XGBoost.trainRegressor(Xsw, ysw, $.let({
+            ...baseCfg,
+            sample_weight: some(new Float64Array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0])),
+        }, XGBoostConfigType)));
+        const mHeavy = $.let(XGBoost.trainRegressor(Xsw, ysw, $.let({
+            ...baseCfg,
+            sample_weight: some(new Float64Array([1.0, 1.0, 1.0, 20.0, 20.0, 20.0])),
+        }, XGBoostConfigType)));
+        const pUnif = $.let(XGBoost.predict(mUnif, East.Matrix.fromArray([[1.0]])).get(0n));
+        const pHeavy = $.let(XGBoost.predict(mHeavy, East.Matrix.fromArray([[1.0]])).get(0n));
+        $(Assert.less(pUnif.subtract(5.0).abs(), East.value(0.5)));
+        $(Assert.greater(pHeavy, East.value(8.5)));
+
+        // 2. Overlapping imbalanced binary classification: scale_pos_weight=10 shifts P(y=1) strongly upward
+        const Xspw = $.let(East.Matrix.fromArray([
+            [1.0], [1.0], [1.0], [1.0], [1.0], [1.0], [1.0], [1.0], [1.0], [1.0],
+        ]));
+        const yspw = $.let(new BigInt64Array([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 1n, 1n]));
+        const mSpw1 = $.let(XGBoost.trainClassifier(Xspw, yspw, $.let({ ...baseCfg, scale_pos_weight: some(1.0) }, XGBoostConfigType)));
+        const mSpw10 = $.let(XGBoost.trainClassifier(Xspw, yspw, $.let({ ...baseCfg, scale_pos_weight: some(10.0) }, XGBoostConfigType)));
+        const pr1 = $.let(XGBoost.predictProba(mSpw1, East.Matrix.fromArray([[1.0]])).get(0n, 1n));
+        const pr10 = $.let(XGBoost.predictProba(mSpw10, East.Matrix.fromArray([[1.0]])).get(0n, 1n));
+        $(Assert.greater(pr10, pr1.add(0.3)));
+
+        // Classifier resave preserves exact predictions
+        const clfResaved = $.let(XGBoost.resave(mSpw10));
+        $(Assert.equal(
+            XGBoost.predictProba(clfResaved, East.Matrix.fromArray([[1.0]])).get(0n, 1n),
+            pr10,
+        ));
+
+        // 3. Heteroscedastic quantile regression: strict q10 < q50 < q90 and wider interval at x=1 than x=0
+        const Xq: number[][] = [];
+        const yq: number[] = [];
+        for (let i = 0; i < 40; i++) {
+            const x = i < 20 ? 0.0 : 1.0;
+            const spread = i < 20 ? 0.2 : 4.0;
+            const offset = ((i % 20) - 9.5) / 9.5 * spread;
+            Xq.push([x]);
+            yq.push(5.0 + offset);
+        }
+        const mQ = $.let(XGBoost.trainQuantile(East.Matrix.fromArray(Xq), new Float64Array(yq), {
+            quantiles: new Float64Array([0.1, 0.5, 0.9]),
+            n_estimators: some(40n),
+            max_depth: some(3n),
+            learning_rate: some(0.2),
+            min_child_weight: some(1n),
+            subsample: some(0.9),
+            colsample_bytree: some(1.0),
+            reg_alpha: some(0.01),
+            reg_lambda: some(0.5),
+            gamma: some(0.01),
+            random_state: some(42n),
+            n_jobs: some(1n),
+            sample_weight: none,
+            categorical_features: none,
+            categorical_n: none,
+            max_cat_to_onehot: none,
+            max_cat_threshold: none,
+        }));
+        const mQResaved = $.let(XGBoost.resave(mQ));
+        const qOut = $.let(XGBoost.predictQuantile(mQResaved, East.Matrix.fromArray([[0.0], [1.0]])));
+        // At x=1 (wide spread), strict q10 < q50 < q90 and wider band than at x=0
+        $(Assert.less(qOut.predictions.get(1n, 0n), qOut.predictions.get(1n, 1n)));
+        $(Assert.less(qOut.predictions.get(1n, 1n), qOut.predictions.get(1n, 2n)));
+        const w0 = $.let(qOut.predictions.get(0n, 2n).subtract(qOut.predictions.get(0n, 0n)));
+        const w1 = $.let(qOut.predictions.get(1n, 2n).subtract(qOut.predictions.get(1n, 0n)));
+        $(Assert.greater(w1, w0.multiply(3.0)));
+
+        // 4. All regularization hyperparameters active on 2D regression
+        const Xr: number[][] = [];
+        const yr: number[] = [];
+        for (let i = 0; i < 40; i++) {
+            const x0 = (i % 8) * 0.5;
+            const x1 = Math.floor(i / 8) * 0.5;
+            Xr.push([x0, x1]);
+            yr.push(2.0 * x0 - 1.5 * x1 + 3.0);
+        }
+        const mReg = $.let(XGBoost.trainRegressor(East.Matrix.fromArray(Xr), new Float64Array(yr), $.let({
+            ...baseCfg,
+            n_estimators: some(60n),
+            min_child_weight: some(2n),
+            subsample: some(0.85),
+            colsample_bytree: some(0.9),
+            reg_alpha: some(0.05),
+            reg_lambda: some(0.5),
+            gamma: some(0.01),
+        }, XGBoostConfigType)));
+        const prReg = $.let(XGBoost.predict(mReg, East.Matrix.fromArray([[2.0, 1.0]])));
+        $(Assert.less(prReg.get(0n).subtract(5.5).abs(), East.value(0.6)));
+
+        // 5. Error contracts: categorical_n length mismatch and single-class training
+        $(Assert.throws(XGBoost.trainRegressor(East.Matrix.fromArray(Xr), new Float64Array(yr), $.let({
+            ...baseCfg,
+            categorical_features: some(BigInt64Array.of(0n)),
+            categorical_n: some(BigInt64Array.of(4n, 4n)),
+        }, XGBoostConfigType)), /categorical_n|length|match/i));
+        $(Assert.throws(XGBoost.trainClassifier(Xspw, new BigInt64Array(10).fill(0n), $.let(baseCfg, XGBoostConfigType)), /class|unique|2/i));
+    });
 }, { exportOnly: true });

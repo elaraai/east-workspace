@@ -471,6 +471,11 @@ describeEast("NeuralNet training", test => {
         // Partial remainder flush: 3 batches with grad_accum_steps=2 performs 2 optimiser steps (2 + 1 remainder)
         const rRem = $.let(NeuralNet.train(net, w0, [b1, b2, b3], [], cfgAccum));
         $(Assert.greater(rRem.weights.get("weight").data.get(0n), rAccum.weights.get("weight").data.get(0n)));
+        // Zero-weight batch with lossWeight="w" is skipped during accumulation and matches [b1, b2] alone
+        const bZero = $.let(sample([100], [-1000], 0.0), NnBatchType);
+        const cfgAccumW = $.let(NeuralNet.trainConfig({ loss: "loss", lossWeight: "w", lr: 0.1, epochs: 1, gradAccumSteps: 2, device: "cpu" }), NnTrainConfigType);
+        const rWithZero = $.let(NeuralNet.train(net, w0, [b1, bZero, b2], [], cfgAccumW));
+        $(Assert.lessEqual(rWithZero.weights.get("weight").data.get(0n).subtract(rComb.weights.get("weight").data.get(0n)).abs(), 1e-6));
         // Refusal on grad_accum_steps < 1
         const badCfg = $.let(NeuralNet.trainConfig({ loss: "loss", lr: 0.1, epochs: 1, gradAccumSteps: 0, device: "cpu" }), NnTrainConfigType);
         $(Assert.throws(NeuralNet.train(net, w0, [b1], [], badCfg), /grad_accum_steps must be at least 1/));
@@ -584,5 +589,100 @@ describeEast("NeuralNet training", test => {
         $(Assert.less(p64.map(($, v) => v.abs()).max(), 10.0));
         $(Assert.greater(p32.map(($, v) => v.abs()).min(), 0.0));
         $(Assert.greater(p64.map(($, v) => v.abs()).min(), 0.0));
+    });
+
+    test("hardened: clip_norm affects multi-step AdamW updates, R32 sparse attention backward matches dense, and log1mexp gradient sign/magnitude", $ => {
+        // 1. clip_norm under AdamW: batch 1 has huge gradient (~-2000), batch 2 has small opposite gradient (+2).
+        // Without clipping, batch 1 inflates AdamW's second moment v_t ~ 4e6 so batch 2 barely moves the weight back;
+        // with clipNorm=1.0, v_t stays ~ 1.0 so batch 2 moves the weight significantly differently!
+        const regNet = $.let(regression(false), NetType);
+        const wReg = $.let(NeuralNet.init(regNet, 0n));
+        const hugeBatch = $.let(sample([10], [100], 1.0), NnBatchType);
+        const smallRevBatch = $.let(sample([1], [-1], 1.0), NnBatchType);
+        const rUnclipped = $.let(NeuralNet.train(regNet, wReg, [hugeBatch, smallRevBatch], [], $.let(NeuralNet.trainConfig({
+            loss: "loss", lr: 0.1, epochs: 1, device: "cpu",
+        }), NnTrainConfigType)));
+        const rClipped = $.let(NeuralNet.train(regNet, wReg, [hugeBatch, smallRevBatch], [], $.let(NeuralNet.trainConfig({
+            loss: "loss", lr: 0.1, epochs: 1, clipNorm: 1.0, device: "cpu",
+        }), NnTrainConfigType)));
+        const wUnclip = $.let(rUnclipped.weights.get("weight").data.get(0n));
+        const wClip = $.let(rClipped.weights.get("weight").data.get(0n));
+        $(Assert.greater(wUnclip.subtract(wClip).abs(), 0.01));
+
+        // 2. R32 sparse key_sets attention backward matches dense masked attention on learnable Q/K projections
+        const Tq = 3, Tk = 3, d = 4, heads = 2;
+        const ptr = [0n, 2n, 3n, 5n];
+        const keys = [0n, 1n, 2n, 0n, 2n];
+        const sparseBias = [0.2, -0.1, 0.3, 0.0, -0.2];
+        const denseBias = [
+            0.2, -0.1, -Infinity,
+            -Infinity, -Infinity, 0.3,
+            0.0, -Infinity, -0.2,
+        ];
+        const sparseAttn = $.let(NeuralNet.build(g => {
+            const x = g.input("x", 2), goal = g.input("goal", 2);
+            const ptrI = g.input("ptr", 1, "integer"), keysI = g.input("keys", 1, "integer"), biasI = g.input("bias", 2);
+            const q = g.linear(x, d, d, { name: "q", bias: false });
+            const k = g.linear(x, d, d, { name: "k", bias: false });
+            const y = g.attention(q, k, x, heads, { mask: { key_sets: { ptr: ptrI, keys: keysI } }, bias: biasI });
+            const err = g.sub(y, goal);
+            return { loss: g.mean(g.reshape(g.mul(err, err), [-1]), 0) };
+        }), NetType);
+        const denseAttn = $.let(NeuralNet.build(g => {
+            const x = g.input("x", 2), goal = g.input("goal", 2), biasI = g.input("bias", 3);
+            const q = g.linear(x, d, d, { name: "q", bias: false });
+            const k = g.linear(x, d, d, { name: "k", bias: false });
+            const y = g.attention(q, k, x, heads, { bias: biasI });
+            const err = g.sub(y, goal);
+            return { loss: g.mean(g.reshape(g.mul(err, err), [-1]), 0) };
+        }), NetType);
+        const wAttn = $.let(NeuralNet.init(sparseAttn, 11n));
+        const xData = new Float64Array([0.5, -0.3, 0.8, 0.2, -0.4, 0.7, 0.1, -0.6, 0.3, 0.9, -0.5, 0.4]);
+        const gData = new Float64Array([1.0, 0.0, -1.0, 0.5, 0.2, -0.8, 0.4, 0.1, -0.3, 0.6, 0.2, -0.7]);
+        const bSparse = $.let(new Map<string, NnValue>([
+            ["x", variant("float", { shape: [BigInt(Tq), BigInt(d)], data: xData })],
+            ["goal", variant("float", { shape: [BigInt(Tq), BigInt(d)], data: gData })],
+            ["ptr", variant("integer", { shape: [BigInt(ptr.length)], data: new BigInt64Array(ptr) })],
+            ["keys", variant("integer", { shape: [BigInt(keys.length)], data: new BigInt64Array(keys) })],
+            ["bias", variant("float", { shape: [BigInt(sparseBias.length), 1n], data: new Float64Array(sparseBias) })],
+        ]), NnBatchType);
+        const bDense = $.let(new Map<string, NnValue>([
+            ["x", variant("float", { shape: [BigInt(Tq), BigInt(d)], data: xData })],
+            ["goal", variant("float", { shape: [BigInt(Tq), BigInt(d)], data: gData })],
+            ["bias", variant("float", { shape: [1n, BigInt(Tq), BigInt(Tk)], data: new Float64Array(denseBias) })],
+        ]), NnBatchType);
+        const attnCfg = $.let(NeuralNet.trainConfig({ loss: "loss", lr: 0.05, epochs: 3, device: "cpu" }), NnTrainConfigType);
+        const rSparse = $.let(NeuralNet.train(sparseAttn, wAttn, [bSparse], [], attnCfg));
+        const rDense = $.let(NeuralNet.train(denseAttn, wAttn, [bDense], [], attnCfg));
+        // Both q_weight and k_weight moved from init and match dense backward to 1e-5
+        for (const wName of ["q_weight", "k_weight"] as const) {
+            const ws = $.let(rSparse.weights.get(wName).data);
+            const wd = $.let(rDense.weights.get(wName).data);
+            const wi = $.let(wAttn.get(wName).data);
+            $(Assert.greater(ws.map(($, v, i) => v.subtract(wi.get(i)).abs()).max(), 1e-4));
+            $(Assert.lessEqual(ws.map(($, v, i) => v.subtract(wd.get(i)).abs()).max(), 1e-5));
+        }
+
+        // 3. R44 log1mexp gradient sign & relative magnitude:
+        // d/dx log(1 - exp(x)) = -exp(x) / (1 - exp(x)) < 0, and |-4.52| at x=-0.2 >> |-0.052| at x=-3.0.
+        // Thus L(p) = log1mexp(-0.2 + p) + log1mexp(-3.0 - p) has dL/dp < 0 => 1 AdamW step pushes p > 0,
+        // while L_rev(q) = log1mexp(-3.0 + q) + log1mexp(-0.2 - q) has dL_rev/dq > 0 => 1 AdamW step pushes q < 0!
+        const signNet = $.let(NeuralNet.build(g => {
+            const a = g.input("a", 0), bIn = g.input("b", 0);
+            const p = g.param("p", [], { init: "zeros", decay: 0.0 });
+            const q = g.param("q", [], { init: "zeros", decay: 0.0 });
+            const lp = g.add(g.log1mexp(g.add(a, p)), g.log1mexp(g.sub(bIn, p)));
+            const lq = g.add(g.log1mexp(g.add(bIn, q)), g.log1mexp(g.sub(a, q)));
+            return { loss: g.add(lp, lq) };
+        }), NetType);
+        const bSign = $.let(new Map<string, NnValue>([
+            ["a", variant("float", { shape: [], data: new Float64Array([-0.2]) })],
+            ["b", variant("float", { shape: [], data: new Float64Array([-3.0]) })],
+        ]), NnBatchType);
+        const rSign = $.let(NeuralNet.train(signNet, NeuralNet.init(signNet, 0n), [bSign], [], $.let(NeuralNet.trainConfig({
+            loss: "loss", lr: 0.01, epochs: 1, device: "cpu",
+        }), NnTrainConfigType)));
+        $(Assert.greater(rSign.weights.get("p").data.get(0n), 0.005));
+        $(Assert.less(rSign.weights.get("q").data.get(0n), -0.005));
     });
 }, { exportOnly: true });

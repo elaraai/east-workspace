@@ -11,7 +11,7 @@
  *
  * Note: These tests require scikit-learn to be installed in the Python environment.
  */
-import { East, variant } from "@elaraai/east";
+import { ArrayType, East, variant } from "@elaraai/east";
 import { describeEast, Assert } from "@elaraai/east-node-std";
 import { Sklearn } from "@elaraai/east-py-datascience";
 import * as preproc from "./sklearn.preprocessing.examples.js";
@@ -1964,6 +1964,297 @@ describeEast("Sklearn platform functions", (test) => {
             }));
             $(Assert.less(Sklearn.gmmBic(m2, X), Sklearn.gmmBic(m1, X)));
         }
+    });
+
+    test("hardened: interchange GMM (tied/diag/spherical) and RegressorChain (XGBoost/LightGBM)", $ => {
+        for (const sec of [
+            PORTABLE_FIXTURE.sklearn.gmm_tied,
+            PORTABLE_FIXTURE.sklearn.gmm_diag,
+            PORTABLE_FIXTURE.sklearn.gmm_spherical,
+        ]) {
+            const gmm = $.const(variant("gaussian_mixture", {
+                data: decodeBase64(sec.data),
+                n_features: BigInt(sec.n_features),
+                n_components: BigInt(sec.n_components),
+            }), Sklearn.Types.ModelBlobType);
+            const Xg = $.let(East.Matrix.fromArray(sec.X));
+            const proba = $.let(Sklearn.gmmPredictProba(gmm, Xg));
+            sec.proba.forEach((row, r) => row.forEach((expected, c) => {
+                $(Assert.less(proba.get(BigInt(r), BigInt(c)).subtract(East.value(expected)).abs(), East.value(1e-6)));
+            }));
+            $(Assert.less(Sklearn.gmmBic(gmm, Xg).subtract(East.value(sec.bic)).abs(), East.value(1e-4)));
+        }
+
+        for (const sec of [
+            PORTABLE_FIXTURE.sklearn.regressor_chain_xgb,
+            PORTABLE_FIXTURE.sklearn.regressor_chain_lgb,
+        ]) {
+            const ch = $.const(variant("regressor_chain", {
+                data: decodeBase64(sec.data),
+                n_features: BigInt(sec.n_features),
+                n_targets: BigInt(sec.n_targets),
+                base_estimator_type: sec.base_estimator_type,
+            }), Sklearn.Types.ModelBlobType);
+            const pred = $.let(Sklearn.regressorChainPredict(ch, East.Matrix.fromArray(sec.X)));
+            sec.predictions.forEach((row, r) => row.forEach((expected, c) => {
+                $(Assert.less(pred.get(BigInt(r), BigInt(c)).subtract(East.value(expected)).abs(), East.value(1e-5)));
+            }));
+        }
+    });
+
+    test("hardened: computeClassificationMetricsMulti, exact classification/regression metrics, multiclass ROC-AUC, and edge errors", $ => {
+        // 1. sklearn_compute_classification_metrics_multi (per_target & uniform_average)
+        // Target 0: [0,0,1,1] vs [0,0,1,1] => acc=1.0, f1=1.0
+        // Target 1: [0,0,1,1] vs [0,1,1,0] => acc=0.5, f1=0.5
+        const Yct = $.let(East.Matrix.fromArray([[0.0, 0.0], [0.0, 0.0], [1.0, 1.0], [1.0, 1.0]]));
+        const Ycp = $.let(East.Matrix.fromArray([[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]]));
+        const clsMetrics = $.let([
+            variant("accuracy", null),
+            variant("f1", null),
+            variant("balanced_accuracy", null),
+        ], ArrayType(Sklearn.Types.ClassificationMetricType));
+        const mPer = $.let(Sklearn.computeClassificationMetricsMulti(Yct, Ycp, clsMetrics, {
+            average: variant("some", variant("macro", null)),
+            aggregation: variant("some", variant("per_target", null)),
+        }));
+        $(Assert.equal(mPer.length(), 3n));
+        const accVec = $.let(mPer.get(0n).value.unwrap("per_target"));
+        $(Assert.less(accVec.get(0n).subtract(1.0).abs(), East.value(1e-9)));
+        $(Assert.less(accVec.get(1n).subtract(0.5).abs(), East.value(1e-9)));
+
+        const mAvg = $.let(Sklearn.computeClassificationMetricsMulti(Yct, Ycp, clsMetrics, {
+            average: variant("some", variant("macro", null)),
+            aggregation: variant("some", variant("uniform_average", null)),
+        }));
+        $(Assert.less(mAvg.get(0n).value.unwrap("scalar").subtract(0.75).abs(), East.value(1e-9)));
+        $(Assert.less(mAvg.get(1n).value.unwrap("scalar").subtract(0.75).abs(), East.value(1e-9)));
+
+        // 2. Exact classification metrics across all variants and averages
+        // y_true = [0, 0, 1, 1, 2, 2], y_pred = [0, 1, 1, 1, 2, 0]
+        // Confusion: c0=[1,1,0], c1=[0,2,0], c2=[1,0,1]
+        // Per-class precision: [0.5, 2/3, 1.0] => macro = 13/18 ≈ 0.7222222
+        // Per-class recall:    [0.5, 1.0, 0.5] => macro = balanced_acc = 2/3 ≈ 0.6666667
+        // Accuracy = micro precision/recall/f1 = 4/6 = 2/3; micro jaccard = 4/(4+2+2) = 0.5
+        const yt3 = $.let(new BigInt64Array([0n, 0n, 1n, 1n, 2n, 2n]));
+        const yp3 = $.let(new BigInt64Array([0n, 1n, 1n, 1n, 2n, 0n]));
+        const allClsM = $.let([
+            variant("accuracy", null),
+            variant("balanced_accuracy", null),
+            variant("precision", null),
+            variant("recall", null),
+            variant("matthews_corrcoef", null),
+            variant("jaccard", null),
+            variant("cohen_kappa", variant("none", null)),
+            variant("cohen_kappa", variant("linear", null)),
+            variant("cohen_kappa", variant("quadratic", null)),
+        ], ArrayType(Sklearn.Types.ClassificationMetricType));
+        const resMacro = $.let(Sklearn.computeClassificationMetrics(yt3, yp3, allClsM, {
+            average: variant("some", variant("macro", null)),
+        }));
+        $(Assert.less(resMacro.get(0n).value.subtract(2.0 / 3.0).abs(), East.value(1e-6)));
+        $(Assert.less(resMacro.get(1n).value.subtract(2.0 / 3.0).abs(), East.value(1e-6)));
+        $(Assert.less(resMacro.get(2n).value.subtract(13.0 / 18.0).abs(), East.value(1e-6)));
+        $(Assert.less(resMacro.get(3n).value.subtract(2.0 / 3.0).abs(), East.value(1e-6)));
+        $(Assert.greater(resMacro.get(4n).value, East.value(0.45)));
+        $(Assert.less(resMacro.get(6n).value.subtract(0.5).abs(), East.value(1e-6))); // kappa none = 0.5
+
+        const resMicro = $.let(Sklearn.computeClassificationMetrics(yt3, yp3, $.let([
+            variant("precision", null),
+            variant("jaccard", null),
+        ], ArrayType(Sklearn.Types.ClassificationMetricType)), {
+            average: variant("some", variant("micro", null)),
+        }));
+        $(Assert.less(resMicro.get(0n).value.subtract(2.0 / 3.0).abs(), East.value(1e-6)));
+        $(Assert.less(resMicro.get(1n).value.subtract(0.5).abs(), East.value(1e-6)));
+
+        // Single-class cohen_kappa returns NaN, and binary average on 3 classes throws
+        const kSingle = $.let(Sklearn.computeClassificationMetrics(
+            new BigInt64Array([1n, 1n, 1n]),
+            new BigInt64Array([1n, 1n, 1n]),
+            $.let([variant("cohen_kappa", variant("none", null))], ArrayType(Sklearn.Types.ClassificationMetricType)),
+            { average: variant("some", variant("macro", null)) },
+        ));
+        const kVal = $.let(kSingle.get(0n).value);
+        $(Assert.equal(kVal, East.value(NaN)));
+        $(Assert.throws(Sklearn.computeClassificationMetrics(
+            yt3, yp3,
+            $.let([variant("f1", null)], ArrayType(Sklearn.Types.ClassificationMetricType)),
+            { average: variant("some", variant("binary", null)) },
+        ), /multiclass|binary/i));
+
+        // 3. Multiclass ROC-AUC across ovr/ovo x macro/weighted/micro + ovo+micro refusal
+        const yProba3 = $.let(East.Matrix.fromArray([
+            [0.8, 0.1, 0.1], [0.7, 0.2, 0.1],
+            [0.1, 0.8, 0.1], [0.2, 0.7, 0.1],
+            [0.1, 0.1, 0.8], [0.1, 0.2, 0.7],
+        ]));
+        for (const avg of ["macro", "weighted", "micro"] as const) {
+            const auc = $.let(Sklearn.rocAucScore(yt3, yProba3, {
+                multi_class: variant("some", variant("ovr", null)),
+                average: variant("some", variant(avg, null)),
+            }));
+            $(Assert.less(auc.subtract(1.0).abs(), East.value(1e-9)));
+        }
+        for (const avg of ["macro", "weighted"] as const) {
+            const auc = $.let(Sklearn.rocAucScore(yt3, yProba3, {
+                multi_class: variant("some", variant("ovo", null)),
+                average: variant("some", variant(avg, null)),
+            }));
+            $(Assert.less(auc.subtract(1.0).abs(), East.value(1e-9)));
+        }
+        $(Assert.throws(Sklearn.rocAucScore(yt3, yProba3, {
+            multi_class: variant("some", variant("ovo", null)),
+            average: variant("some", variant("micro", null)),
+        }), /micro|ovo|average/i));
+
+        // 4. Regression metrics: Tweedie power regimes + invalid power=0.5, r2(n=1)=NaN, computeMetricsMulti uniform_average
+        const yPosT = $.let(new Float64Array([1.0, 2.0, 4.0]));
+        const yPosP = $.let(new Float64Array([1.5, 2.0, 3.5]));
+        const tw = $.let(Sklearn.computeMetrics(yPosT, yPosP, $.let([
+            variant("mean_tweedie_deviance", 0.0),
+            variant("mean_tweedie_deviance", 1.0),
+            variant("mean_tweedie_deviance", 1.5),
+            variant("mean_tweedie_deviance", 2.0),
+            variant("mean_tweedie_deviance", 3.0),
+        ], ArrayType(Sklearn.Types.RegressionMetricType))));
+        // power=0 is exact MSE = ((0.25 + 0 + 0.25) / 3) = 1/6
+        $(Assert.less(tw.get(0n).value.subtract(1.0 / 6.0).abs(), East.value(1e-9)));
+        $(Assert.greater(tw.get(1n).value, East.value(0.0)));
+        $(Assert.greater(tw.get(2n).value, East.value(0.0)));
+        $(Assert.greater(tw.get(3n).value, East.value(0.0)));
+        $(Assert.greater(tw.get(4n).value, East.value(0.0)));
+        $(Assert.throws(Sklearn.computeMetrics(yPosT, yPosP, $.let([
+            variant("mean_tweedie_deviance", 0.5),
+        ], ArrayType(Sklearn.Types.RegressionMetricType))), /Tweedie|power/i));
+
+        const r2One = $.let(Sklearn.computeMetrics(
+            new Float64Array([2.0]), new Float64Array([2.0]),
+            $.let([variant("r2", null)], ArrayType(Sklearn.Types.RegressionMetricType)),
+        ));
+        const r2Val = $.let(r2One.get(0n).value);
+        $(Assert.equal(r2Val, East.value(NaN)));
+
+        // computeMetricsMulti uniform_average exact value: col0 MAE=1.0, col1 MAE=3.0 => avg=2.0
+        const mmAvg = $.let(Sklearn.computeMetricsMulti(
+            East.Matrix.fromArray([[1.0, 10.0], [2.0, 20.0]]),
+            East.Matrix.fromArray([[2.0, 13.0], [3.0, 23.0]]),
+            $.let([variant("mae", null)], ArrayType(Sklearn.Types.RegressionMetricType)),
+            { aggregation: variant("some", variant("uniform_average", null)) },
+        ));
+        $(Assert.less(mmAvg.get(0n).value.unwrap("scalar").subtract(2.0).abs(), East.value(1e-9)));
+    });
+
+    test("hardened: exact scaler values, RegressorChain order restoration & errors, split shuffle=false & overlap errors", $ => {
+        // Exact StandardScaler, MinMaxScaler, RobustScaler numeric outputs on [1, 2, 3, 4, 5]
+        // mean=3, std=sqrt(2), min=1, max=5 (range=4), median=3, IQR=2
+        const X5 = $.let(East.Matrix.fromArray([[1.0], [2.0], [3.0], [4.0], [5.0]]));
+        const stdOut = $.let(Sklearn.standardScalerTransform(Sklearn.standardScalerFit(X5), East.Matrix.fromArray([[1.0], [3.0], [5.0]])));
+        $(Assert.less(stdOut.get(0n, 0n).subtract(-2.0 / Math.SQRT2).abs(), East.value(1e-9)));
+        $(Assert.less(stdOut.get(1n, 0n).abs(), East.value(1e-9)));
+        $(Assert.less(stdOut.get(2n, 0n).subtract(2.0 / Math.SQRT2).abs(), East.value(1e-9)));
+
+        const mmOut = $.let(Sklearn.minMaxScalerTransform(Sklearn.minMaxScalerFit(X5), East.Matrix.fromArray([[1.0], [2.0], [5.0]])));
+        $(Assert.less(mmOut.get(0n, 0n).abs(), East.value(1e-9)));
+        $(Assert.less(mmOut.get(1n, 0n).subtract(0.25).abs(), East.value(1e-9)));
+        $(Assert.less(mmOut.get(2n, 0n).subtract(1.0).abs(), East.value(1e-9)));
+
+        const robOut = $.let(Sklearn.robustScalerTransform(Sklearn.robustScalerFit(X5), East.Matrix.fromArray([[1.0], [3.0], [7.0]])));
+        $(Assert.less(robOut.get(0n, 0n).subtract(-1.0).abs(), East.value(1e-9)));
+        $(Assert.less(robOut.get(1n, 0n).abs(), East.value(1e-9)));
+        $(Assert.less(robOut.get(2n, 0n).subtract(2.0).abs(), East.value(1e-9)));
+
+        // RegressorChain custom order [2, 0, 1] on 3 widely separated targets verifies output column permutation!
+        // y0 ≈ 10 + x, y1 ≈ 100 + 2*x, y2 ≈ 1000 + 3*x
+        const Xc = $.let(East.Matrix.fromArray([[1.0], [2.0], [3.0], [4.0], [5.0], [6.0]]));
+        const Yc = $.let(East.Matrix.fromArray([
+            [11.0, 102.0, 1003.0], [12.0, 104.0, 1006.0], [13.0, 106.0, 1009.0],
+            [14.0, 108.0, 1012.0], [15.0, 110.0, 1015.0], [16.0, 112.0, 1018.0],
+        ]));
+        const ch = $.let(Sklearn.regressorChainTrain(Xc, Yc, {
+            base_estimator: variant("gp", {
+                kernel: variant("some", variant("rbf", null)),
+                alpha: variant("some", 1e-4),
+                n_restarts_optimizer: variant("some", 1n),
+                normalize_y: variant("some", true),
+                random_state: variant("some", 42n),
+            }),
+            order: variant("some", [2n, 0n, 1n]),
+            random_state: variant("some", 42n),
+        }));
+        const cp = $.let(Sklearn.regressorChainPredict(ch, East.Matrix.fromArray([[3.0]])));
+        $(Assert.less(cp.get(0n, 0n).subtract(13.0).abs(), East.value(1.0)));
+        $(Assert.less(cp.get(0n, 1n).subtract(106.0).abs(), East.value(1.5)));
+        $(Assert.less(cp.get(0n, 2n).subtract(1009.0).abs(), East.value(2.0)));
+
+        // Invalid RegressorChain order [0, 0, 1] rejected on both runners
+        $(Assert.throws(Sklearn.regressorChainTrain(Xc, Yc, {
+            base_estimator: variant("gp", {
+                kernel: variant("some", variant("rbf", null)),
+                alpha: variant("some", 1e-4),
+                n_restarts_optimizer: variant("some", 0n),
+                normalize_y: variant("some", true),
+                random_state: variant("some", 42n),
+            }),
+            order: variant("some", [0n, 0n, 1n]),
+            random_state: variant("some", 42n),
+        }), /order|permutation/i));
+
+        // RegressorChain with XGBoost + categorical_features rejected on both runners
+        $(Assert.throws(Sklearn.regressorChainTrain(Xc, Yc, {
+            base_estimator: variant("xgboost", {
+                n_estimators: variant("some", 5n),
+                max_depth: variant("some", 2n),
+                learning_rate: variant("some", 0.2),
+                min_child_weight: variant("none", null),
+                subsample: variant("none", null),
+                colsample_bytree: variant("none", null),
+                reg_alpha: variant("none", null),
+                reg_lambda: variant("none", null),
+                gamma: variant("none", null),
+                random_state: variant("some", 1n),
+                n_jobs: variant("some", 1n),
+                sample_weight: variant("none", null),
+                categorical_features: variant("some", BigInt64Array.of(0n)),
+                categorical_n: variant("none", null),
+                max_cat_to_onehot: variant("none", null),
+                max_cat_threshold: variant("none", null),
+                scale_pos_weight: variant("none", null),
+            }),
+            order: variant("none", null),
+            random_state: variant("some", 1n),
+        }), /categorical/i));
+
+        // split with shuffle=false preserves exact sequential order
+        const sp = $.let(Sklearn.split(X5, X5, {
+            split_sizes: [0.6, 0.4],
+            random_state: variant("some", 42n),
+            shuffle: variant("some", false),
+            stratify: variant("none", null),
+            overlap: variant("none", null),
+            multi_overlap: variant("none", null),
+            min_overlap: variant("none", null),
+        }));
+        $(Assert.equal(sp.X_splits.get(0n).get(0n, 0n), East.value(1.0)));
+        $(Assert.equal(sp.X_splits.get(0n).get(2n, 0n), East.value(3.0)));
+        $(Assert.equal(sp.X_splits.get(1n).get(0n, 0n), East.value(4.0)));
+        $(Assert.equal(sp.X_splits.get(1n).get(1n, 0n), East.value(5.0)));
+
+        // Invalid split_sizes (negative) and overlap mismatched target lengths rejected on both runners
+        $(Assert.throws(Sklearn.split(X5, X5, {
+            split_sizes: [-0.2, 1.2],
+            random_state: variant("none", null),
+            shuffle: variant("some", false),
+            stratify: variant("none", null),
+            overlap: variant("none", null),
+            multi_overlap: variant("none", null),
+            min_overlap: variant("none", null),
+        }), /split_size|finite|\[0, 1\]/i));
+        $(Assert.throws(Sklearn.overlap(
+            East.Matrix.fromArray([[0.0], [1.0]]),
+            [East.Matrix.fromArray([[0.0]]), East.Matrix.fromArray([[1.0]])],
+            [East.Matrix.fromArray([[0.0]])],
+            { cat_indices: BigInt64Array.of(0n) },
+        ), /length|same/i));
     });
 
 }, { exportOnly: true });

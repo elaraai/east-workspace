@@ -1637,4 +1637,316 @@ describeEast("GoogleOr platform functions", (test) => {
         $(Assert.equal(mipRes.reduced_costs.get(2n), 0.0));
     });
 
+    test("hardened: CP-SAT bool_and, exactly_k, element, cumulative, circuit, not_equal, optional interval, and linear constant", $ => {
+        // 1. bool_and, exactly_k, element, not_equal, linear constant=5
+        // x in [0, 3], x != 2; values = [10, 40, 99, 25]; target = values[x];
+        // b0 & b1 via bool_and => b0=1, b1=1; exactly_k([b0, b1, b2], 2) => b2=0;
+        // linear: x + 5 >= 6 => x >= 1; maximize target => x=1, target=40!
+        const m1 = $.let({
+            int_vars: [
+                { name: "x", lower_bound: 0n, upper_bound: 3n },
+                { name: "target", lower_bound: 0n, upper_bound: 100n },
+            ],
+            bool_vars: [{ name: "b0" }, { name: "b1" }, { name: "b2" }],
+            interval_vars: [],
+            constraints: [
+                variant("bool_and", { literals: [{ var: "b0", negated: false }, { var: "b1", negated: false }] }),
+                variant("exactly_k", { vars: ["b0", "b1", "b2"], k: 2n }),
+                variant("linear", { expr: { terms: [{ var: "x", coeff: 1n }], constant: 0n }, op: variant("not_equal", null), rhs: 2n }),
+                variant("linear", { expr: { terms: [{ var: "x", coeff: 1n }], constant: 5n }, op: variant("greater_equal", null), rhs: 6n }),
+                variant("element", { index_var: "x", values: [10n, 40n, 99n, 25n], target_var: "target" }),
+            ],
+            objective: some(variant("maximize", { terms: [{ var: "target", coeff: 1n }], constant: 0n })),
+        }, CpSatModelType);
+        const cfg = $.let({
+            max_time_seconds: some(10.0),
+            num_workers: some(1n),
+            log_search_progress: none,
+            seed: some(1n),
+            max_solutions: none,
+            relative_gap_limit: none,
+            absolute_gap_limit: none,
+            hints: none,
+        }, CpSatConfigType);
+        const r1 = $.let(GoogleOr.cpsatSolve(m1, cfg));
+        $(Assert.equal(r1.status, variant("optimal", null)));
+        $(Assert.equal(r1.assignments.get("x"), 1n));
+        $(Assert.equal(r1.assignments.get("target"), 40n));
+        $(Assert.equal(r1.assignments.get("b0"), 1n));
+        $(Assert.equal(r1.assignments.get("b1"), 1n));
+        $(Assert.equal(r1.assignments.get("b2"), 0n));
+
+        // 2. cumulative + optional interval (is_present):
+        // Two mandatory tasks (dur=3, demand=2) + one optional task (dur=3, demand=2, is_present="p");
+        // capacity=3 => no two can overlap; if p=1 makespan >= 9, if p=0 makespan = 6.
+        // Force p=1 via bool_and => optimal makespan == 9!
+        const mCum = $.let({
+            int_vars: [
+                { name: "s0", lower_bound: 0n, upper_bound: 15n },
+                { name: "d0", lower_bound: 3n, upper_bound: 3n },
+                { name: "e0", lower_bound: 0n, upper_bound: 15n },
+                { name: "s1", lower_bound: 0n, upper_bound: 15n },
+                { name: "d1", lower_bound: 3n, upper_bound: 3n },
+                { name: "e1", lower_bound: 0n, upper_bound: 15n },
+                { name: "s2", lower_bound: 0n, upper_bound: 15n },
+                { name: "d2", lower_bound: 3n, upper_bound: 3n },
+                { name: "e2", lower_bound: 0n, upper_bound: 15n },
+                { name: "mk", lower_bound: 0n, upper_bound: 15n },
+            ],
+            bool_vars: [{ name: "p" }],
+            interval_vars: [
+                { name: "iv0", start: "s0", size: "d0", end: "e0", is_present: none },
+                { name: "iv1", start: "s1", size: "d1", end: "e1", is_present: none },
+                { name: "iv2", start: "s2", size: "d2", end: "e2", is_present: some("p") },
+            ],
+            constraints: [
+                variant("bool_and", { literals: [{ var: "p", negated: false }] }),
+                variant("cumulative", { intervals: ["iv0", "iv1", "iv2"], demands: [2n, 2n, 2n], capacity: 3n }),
+                variant("linear", { expr: { terms: [{ var: "mk", coeff: 1n }, { var: "e0", coeff: -1n }], constant: 0n }, op: variant("greater_equal", null), rhs: 0n }),
+                variant("linear", { expr: { terms: [{ var: "mk", coeff: 1n }, { var: "e1", coeff: -1n }], constant: 0n }, op: variant("greater_equal", null), rhs: 0n }),
+                variant("linear", { expr: { terms: [{ var: "mk", coeff: 1n }, { var: "e2", coeff: -1n }], constant: 0n }, op: variant("greater_equal", null), rhs: 0n }),
+            ],
+            objective: some(variant("minimize", { terms: [{ var: "mk", coeff: 1n }], constant: 0n })),
+        }, CpSatModelType);
+        const rCum = $.let(GoogleOr.cpsatSolve(mCum, cfg));
+        $(Assert.equal(rCum.status, variant("optimal", null)));
+        $(Assert.equal(rCum.assignments.get("mk"), 9n));
+
+        // 3. circuit on 3 nodes (0, 1, 2): only two Hamiltonian cycles 0->1->2->0 (cost 1+2+3=6) vs 0->2->1->0 (cost 5+5+5=15)
+        const mCirc = $.let({
+            int_vars: [],
+            bool_vars: [
+                { name: "a01" }, { name: "a12" }, { name: "a20" },
+                { name: "a02" }, { name: "a21" }, { name: "a10" },
+            ],
+            interval_vars: [],
+            constraints: [
+                variant("circuit", {
+                    arcs: [
+                        { tail: 0n, head: 1n, literal: "a01" },
+                        { tail: 1n, head: 2n, literal: "a12" },
+                        { tail: 2n, head: 0n, literal: "a20" },
+                        { tail: 0n, head: 2n, literal: "a02" },
+                        { tail: 2n, head: 1n, literal: "a21" },
+                        { tail: 1n, head: 0n, literal: "a10" },
+                    ],
+                }),
+            ],
+            objective: some(variant("minimize", {
+                terms: [
+                    { var: "a01", coeff: 1n }, { var: "a12", coeff: 2n }, { var: "a20", coeff: 3n },
+                    { var: "a02", coeff: 5n }, { var: "a21", coeff: 5n }, { var: "a10", coeff: 5n },
+                ],
+                constant: 0n,
+            })),
+        }, CpSatModelType);
+        const rCirc = $.let(GoogleOr.cpsatSolve(mCirc, cfg));
+        $(Assert.equal(rCirc.status, variant("optimal", null)));
+        $(Assert.equal(rCirc.assignments.get("a01"), 1n));
+        $(Assert.equal(rCirc.assignments.get("a12"), 1n));
+        $(Assert.equal(rCirc.assignments.get("a20"), 1n));
+        $(Assert.equal(rCirc.assignments.get("a02"), 0n));
+    });
+
+    test("hardened: routing exact TSP tour, all metaheuristics & first_solution strategies, infeasible & invalid-input errors", $ => {
+        // 4-node asymmetric TSP with unique optimal cycle 0->1->2->3->0 of length 2+3+4+5 = 14
+        const dist = [
+            [0n, 2n, 20n, 20n],
+            [20n, 0n, 3n, 20n],
+            [20n, 20n, 0n, 4n],
+            [5n, 20n, 20n, 0n],
+        ];
+        const tsp = $.let({
+            distance_matrix: dist,
+            num_vehicles: 1n,
+            depot: 0n,
+            demands: none,
+            vehicle_capacities: none,
+            time_matrix: none,
+            time_windows: none,
+            pickup_deliveries: none,
+        }, RoutingModelType);
+
+        for (const mh of ["greedy_descent", "guided_local_search", "simulated_annealing", "tabu_search"] as const) {
+            const res = $.let(GoogleOr.routingSolve(tsp, {
+                first_solution: some(variant("path_cheapest_arc", null)),
+                metaheuristic: some(variant(mh, null)),
+                max_time_seconds: some(1.0),
+            }));
+            $(Assert.equal(res.total_distance, 14n));
+            const route = $.let(res.routes.get(0n));
+            $(Assert.equal(route.distance, 14n));
+            $(Assert.equal(route.nodes, [0n, 1n, 2n, 3n, 0n]));
+        }
+
+        // First solution strategies on symmetric 4-node matrix (optimal cycle 0-1-2-3-0 = 4)
+        const symDist = [
+            [0n, 1n, 10n, 1n],
+            [1n, 0n, 1n, 10n],
+            [10n, 1n, 0n, 1n],
+            [1n, 10n, 1n, 0n],
+        ];
+        const symTsp = $.let({
+            distance_matrix: symDist,
+            num_vehicles: 1n,
+            depot: 0n,
+            demands: none,
+            vehicle_capacities: none,
+            time_matrix: none,
+            time_windows: none,
+            pickup_deliveries: none,
+        }, RoutingModelType);
+        for (const fs of ["savings", "christofides", "parallel_cheapest_insertion", "local_cheapest_insertion", "first_unbound_min_value"] as const) {
+            const res = $.let(GoogleOr.routingSolve(symTsp, {
+                first_solution: some(variant(fs, null)),
+                metaheuristic: none,
+                max_time_seconds: some(1.0),
+            }));
+            $(Assert.greater(res.total_distance, 0n));
+            $(Assert.equal(res.routes.get(0n).nodes.get(0n), 0n));
+            $(Assert.equal(res.routes.get(0n).nodes.get(4n), 0n));
+        }
+
+        // Infeasible CVRP (total demand 100 > vehicle capacity 5)
+        const infCvrp = $.let({
+            distance_matrix: symDist,
+            num_vehicles: 1n,
+            depot: 0n,
+            demands: some([0n, 50n, 50n, 50n]),
+            vehicle_capacities: some([5n]),
+            time_matrix: none,
+            time_windows: none,
+            pickup_deliveries: none,
+        }, RoutingModelType);
+        const rInf = $.let(GoogleOr.routingSolve(infCvrp, {
+            first_solution: none,
+            metaheuristic: none,
+            max_time_seconds: some(1.0),
+        }));
+        $(Assert.equal(rInf.routes.length(), 0n));
+
+        // Invalid routing inputs rejected on both runners (never abort)
+        const badDepot = $.let({ ...tsp, depot: 9n }, RoutingModelType);
+        $(Assert.throws(GoogleOr.routingSolve(badDepot, {
+            first_solution: none, metaheuristic: none, max_time_seconds: none,
+        }), /depot|range|bounds/i));
+    });
+
+    test("hardened: linearSolveColumns duplicate col_ix summing, non-zero reduced costs, infeasible/empty LPs, and graph parity/errors", $ => {
+        // 1. linearSolveColumns duplicate col_ix MUST sum (0.4 + 0.6 = 1.0), NOT overwrite to 0.6!
+        // Minimize -x s.t. (0.4 + 0.6)*x <= 2 => x* = 2, obj = -2 (overwrite bug gave x* = 3.333!)
+        const dupLp = $.let({
+            var_lower: new Float64Array([0.0]),
+            var_upper: new Float64Array([10.0]),
+            var_integer: new Uint8ClampedArray([0]),
+            row_lower: new Float64Array([-1e20]),
+            row_upper: new Float64Array([2.0]),
+            row_ptr: new BigInt64Array([0n, 2n]),
+            col_ix: new BigInt64Array([0n, 0n]),
+            coeff: new Float64Array([0.4, 0.6]),
+            objective: new Float64Array([-1.0]),
+            maximize: false,
+        }, LinearModelColumnsType);
+        const dupRes = $.let(GoogleOr.linearSolveColumns(dupLp, {
+            solver: some(variant("glop", null)),
+            max_time_seconds: some(5.0),
+            relative_gap_limit: none,
+            hints: none,
+        }));
+        $(Assert.equal(dupRes.status, variant("optimal", null)));
+        $(Assert.less(dupRes.values.get(0n).subtract(2.0).abs(), East.value(1e-6)));
+
+        // 2. Non-zero reduced costs in linearSolveColumnsWithDuals:
+        // Minimize 2*x + 10*z s.t. x + z >= 4, x >= 0, z >= 0
+        // Optimal: x=4, z=0, obj=8, row_dual=+2, reduced_cost(x)=0, reduced_cost(z)=10 - 2 = +8!
+        const rcLp = $.let({
+            var_lower: new Float64Array([0.0, 0.0]),
+            var_upper: new Float64Array([Infinity, Infinity]),
+            var_integer: new Uint8ClampedArray([0, 0]),
+            row_lower: new Float64Array([4.0]),
+            row_upper: new Float64Array([Infinity]),
+            row_ptr: new BigInt64Array([0n, 2n]),
+            col_ix: new BigInt64Array([0n, 1n]),
+            coeff: new Float64Array([1.0, 1.0]),
+            objective: new Float64Array([2.0, 10.0]),
+            maximize: false,
+        }, LinearModelColumnsType);
+        const rcRes = $.let(GoogleOr.linearSolveColumnsWithDuals(rcLp, {
+            solver: some(variant("highs", null)),
+            max_time_seconds: some(5.0),
+            relative_gap_limit: none,
+            hints: none,
+        }));
+        $(Assert.equal(rcRes.status, variant("optimal", null)));
+        $(Assert.less(rcRes.values.get(0n).subtract(4.0).abs(), East.value(1e-6)));
+        $(Assert.less(rcRes.values.get(1n).abs(), East.value(1e-6)));
+        $(Assert.less(rcRes.row_duals.get(0n).subtract(2.0).abs(), East.value(1e-6)));
+        $(Assert.less(rcRes.reduced_costs.get(0n).abs(), East.value(1e-6)));
+        $(Assert.less(rcRes.reduced_costs.get(1n).subtract(8.0).abs(), East.value(1e-6)));
+
+        // Empty linearSolveColumnsWithDuals
+        const emptyCols = $.let({
+            var_lower: new Float64Array([]),
+            var_upper: new Float64Array([]),
+            var_integer: new Uint8ClampedArray([]),
+            row_lower: new Float64Array([-1.0]),
+            row_upper: new Float64Array([1.0]),
+            row_ptr: new BigInt64Array([0n, 0n]),
+            col_ix: new BigInt64Array([]),
+            coeff: new Float64Array([]),
+            objective: new Float64Array([]),
+            maximize: false,
+        }, LinearModelColumnsType);
+        const empRes = $.let(GoogleOr.linearSolveColumnsWithDuals(emptyCols, {
+            solver: none, max_time_seconds: none, relative_gap_limit: none, hints: none,
+        }));
+        $(Assert.equal(empRes.status, variant("optimal", null)));
+        $(Assert.equal(empRes.objective_value, some(0.0)));
+
+        // 3. Graph: infeasible minCostFlow, disconnected maxFlow, assignment exact mapping, mismatched arc lengths error
+        const infMcf = $.let(GoogleOr.minCostFlow({
+            start_nodes: [0n],
+            end_nodes: [1n],
+            capacities: [5n],
+            unit_costs: [1n],
+            supplies: [10n, -10n],
+        }));
+        $(Assert.equal(infMcf.status, variant("infeasible", null)));
+
+        const discMf = $.let(GoogleOr.maxFlow({
+            start_nodes: [0n],
+            end_nodes: [1n],
+            capacities: [5n],
+            source: 0n,
+            sink: 2n,
+        }));
+        $(Assert.equal(discMf.total_flow, 0n));
+
+        const asgn = $.let(GoogleOr.assignment({
+            costs: [[10n, 2n, 9n], [3n, 8n, 7n], [9n, 7n, 1n]],
+        }));
+        $(Assert.equal(asgn.status, variant("optimal", null)));
+        $(Assert.equal(asgn.total_cost, 6n));
+        $(Assert.equal(asgn.assignments.length(), 3n));
+        $(Assert.equal(asgn.assignments.get(0n).task, 1n));
+        $(Assert.equal(asgn.assignments.get(1n).task, 0n));
+        $(Assert.equal(asgn.assignments.get(2n).task, 2n));
+
+        // Mismatched arc array lengths throw on both runners
+        $(Assert.throws(GoogleOr.minCostFlow({
+            start_nodes: [0n, 1n],
+            end_nodes: [1n],
+            capacities: [5n, 5n],
+            unit_costs: [1n, 1n],
+            supplies: [5n, -5n],
+        }), /length|entry per arc/i));
+        $(Assert.throws(GoogleOr.maxFlow({
+            start_nodes: [0n, 1n],
+            end_nodes: [1n, 2n],
+            capacities: [5n],
+            source: 0n,
+            sink: 2n,
+        }), /length|entry per arc/i));
+    });
+
 }, { exportOnly: true });

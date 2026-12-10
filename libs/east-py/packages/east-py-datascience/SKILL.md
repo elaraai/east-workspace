@@ -1,6 +1,6 @@
 ---
 name: east-py-datascience
-description: "Data science and machine learning platform functions for the East language (TypeScript types plus directly callable Python implementations, with Google OR-Tools, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, and NeuralNet also running natively on east-c-datascience). Use when an East program needs (1) optimization: MADS (derivative-free), Optuna (Bayesian), Scipy, Google OR-Tools (constraint programming, vehicle routing, LP/MIP with exact duals, graphs); (2) machine learning: XGBoost, LightGBM, Gaussian processes, and neural networks as data with NeuralNet (trained/run by torch or east-c libtorch); (3) Bayesian and hierarchical models with PyMC (PyMC on east-py, native NUTS/HMC on east-c); (4) causal inference with DoWhy, EconML DML and ALE, or one declarative experiment with Causal.experiment (naive vs adjusted effect, overlap, robustness, an honesty verdict); (5) Sklearn preprocessing, metrics, GMM clustering, regressor chains and splits; (6) calling the east_py_datascience functions from python or an East.function body."
+description: "Data science and machine learning platform functions for the East language (TypeScript types plus directly callable Python implementations, with Google OR-Tools, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, MADS, Optuna, and NeuralNet also running natively on east-c-datascience). Use when an East program needs (1) optimization: MADS (derivative-free, NOMAD 4), Optuna (Bayesian TPE), Scipy, Google OR-Tools (constraint programming, vehicle routing, LP/MIP with exact duals, graphs); (2) machine learning: XGBoost, LightGBM, Gaussian processes, and neural networks as data with NeuralNet (trained/run by torch or east-c libtorch); (3) Bayesian and hierarchical models with PyMC (PyMC on east-py, native NUTS/HMC on east-c); (4) causal inference with DoWhy, EconML DML and ALE, or one declarative experiment with Causal.experiment (naive vs adjusted effect, overlap, robustness, an honesty verdict); (5) Sklearn preprocessing, metrics, GMM clustering, regressor chains and splits; (6) calling the east_py_datascience functions from python or an East.function body."
 ---
 
 # East Data Science
@@ -10,11 +10,11 @@ ML models, Bayesian and causal inference, and preprocessing. This is the
 platform's **Reason** layer — a model earns its place by improving a decision
 (a forecast or optimisation that feeds a `decision`), so wire its outputs
 toward one. All functions run on the python runtime, and Google OR-Tools,
-XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, and NeuralNet run natively on the
-C runtime too (`east-c-datascience`, the same names, types, portable model
-blobs and results; the networks on libtorch, training included): an e3 task
-uses an `east-c` runner for those 8 families or an `east-py` runner for all
-families including MADS, Optuna, and Causal (see Related skills).
+XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, MADS, Optuna, and NeuralNet run
+natively on the C runtime too (`east-c-datascience`, the same names, types,
+portable model blobs and results; the networks on libtorch, training included):
+an e3 task uses an `east-c` runner for those 10 families or an `east-py` runner
+for all families including Causal (see Related skills).
 
 ## Before writing code — search the example index
 
@@ -277,7 +277,7 @@ Rules:
 - Optional dependencies gate at call time: a function raises
   `NotImplementedError` naming the missing extra (`east-py-datascience[causal]`).
 - **Ask for torch through the extras**
-  (`elaraai-east-py-datascience[torch,lightning]`), and list no `torch` of the
+  (`elaraai-east-py-datascience[torch]`), and list no `torch` of the
   project's own: the extras pin the torch the release was tested with, which
   its rack tier image holds, so a task on a rack is not sent torch. That holds
   for torch from PyPI: a pin with no local label is met by a PyTorch index's

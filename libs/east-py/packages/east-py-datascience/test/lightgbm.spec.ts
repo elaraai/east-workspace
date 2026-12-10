@@ -394,4 +394,111 @@ describeEast("LightGBM platform functions", (test) => {
         $(Assert.less(pred.get(0n).subtract(East.value(5.0)).abs(), East.value(2.5)));
         $(Assert.less(pred.get(1n).subtract(East.value(18.0)).abs(), East.value(3.0)));
     });
+
+    test("hardened: binary classifier interchange, 3D nonlinear regression, multiclass proba invariants, regressor resave, and errors", $ => {
+        // Binary classifier interchange (C == 2, num_class == 1 path)
+        const binClf = $.const(variant("lightgbm_classifier", {
+            data: decodeBase64(PORTABLE_FIXTURE.lightgbm.binary_classifier.data),
+            n_features: BigInt(PORTABLE_FIXTURE.lightgbm.binary_classifier.n_features),
+            n_classes: BigInt(PORTABLE_FIXTURE.lightgbm.binary_classifier.n_classes),
+        }), LightGBM.Types.ModelBlobType);
+        const Xb = $.let(East.Matrix.fromArray(PORTABLE_FIXTURE.lightgbm.binary_classifier.X));
+        const bCls = $.let(LightGBM.predictClass(binClf, Xb));
+        const bProba = $.let(LightGBM.predictProba(binClf, Xb));
+        PORTABLE_FIXTURE.lightgbm.binary_classifier.classes.forEach((expected, i) => {
+            $(Assert.equal(bCls.get(BigInt(i)), BigInt(expected)));
+        });
+        PORTABLE_FIXTURE.lightgbm.binary_classifier.probabilities.forEach((row, r) => {
+            row.forEach((expected, c) => {
+                $(Assert.less(bProba.get(BigInt(r), BigInt(c)).subtract(East.value(expected)).abs(), East.value(1e-6)));
+            });
+        });
+
+        // Non-collinear 3-feature nonlinear target y = sin(x0) + 0.5*x1^2 - 0.5*x2 on a true 5x5x5 = 125 grid
+        const rows: number[][] = [];
+        const ys: number[] = [];
+        for (let a = 0; a < 5; a++) {
+            for (let b = 0; b < 5; b++) {
+                for (let c = 0; c < 5; c++) {
+                    const x0 = a * 1.0;        // 0..4
+                    const x1 = b * 0.8 - 1.6;  // -1.6..1.6
+                    const x2 = c * 0.6;        // 0..2.4
+                    rows.push([x0, x1, x2]);
+                    ys.push(Math.sin(x0) + 0.5 * x1 * x1 - 0.5 * x2);
+                }
+            }
+        }
+        const mReg = $.let(LightGBM.trainRegressor(East.Matrix.fromArray(rows), new Float64Array(ys), {
+            n_estimators: variant("some", 120n),
+            num_leaves: variant("some", 15n),
+            max_depth: variant("some", 5n),
+            learning_rate: variant("some", 0.12),
+            min_child_samples: variant("some", 3n),
+            subsample: variant("some", 0.85),
+            colsample_bytree: variant("some", 0.9),
+            reg_alpha: variant("some", 0.01),
+            reg_lambda: variant("some", 0.1),
+            random_state: variant("some", 42n),
+            n_jobs: variant("some", 1n),
+        }));
+        // Resave on regressor preserves exact predictions
+        const mRegResaved = $.let(LightGBM.resave(mReg));
+        const qRows: [number, number, number][] = [[1.5, -0.8, 1.2], [2.5, 0.8, 1.8], [0.5, 0.0, 0.6]];
+        const qTrue = qRows.map(([x0, x1, x2]) => Math.sin(x0) + 0.5 * x1 * x1 - 0.5 * x2);
+        const qPred = $.let(LightGBM.predict(mReg, East.Matrix.fromArray(qRows)));
+        const qPred2 = $.let(LightGBM.predict(mRegResaved, East.Matrix.fromArray(qRows)));
+        qTrue.forEach((expected, i) => {
+            $(Assert.less(qPred.get(BigInt(i)).subtract(East.value(expected)).abs(), East.value(0.45)));
+            $(Assert.less(qPred.get(BigInt(i)).subtract(qPred2.get(BigInt(i))).abs(), East.value(1e-9)));
+        });
+
+        // Multiclass probabilities sum to 1.0 and argmax matches predictClass
+        const Xc = $.let(East.Matrix.fromArray([
+            [0.0, 0.0], [0.3, 0.2], [0.5, 0.4], [0.1, 0.6],
+            [5.0, 5.0], [5.3, 5.2], [5.5, 5.4], [5.1, 5.6],
+            [10.0, 0.0], [10.3, 0.2], [10.5, 0.4], [10.1, 0.6],
+        ]));
+        const yc = $.let(new BigInt64Array([10n, 10n, 10n, 10n, 20n, 20n, 20n, 20n, 30n, 30n, 30n, 30n]));
+        const mClf = $.let(LightGBM.trainClassifier(Xc, yc, {
+            n_estimators: variant("some", 30n),
+            num_leaves: variant("some", 7n),
+            max_depth: variant("some", 3n),
+            learning_rate: variant("some", 0.2),
+            min_child_samples: variant("some", 2n),
+            subsample: variant("none", null),
+            colsample_bytree: variant("none", null),
+            reg_alpha: variant("none", null),
+            reg_lambda: variant("none", null),
+            random_state: variant("some", 42n),
+            n_jobs: variant("some", 1n),
+        }));
+        const prob = $.let(LightGBM.predictProba(mClf, Xc));
+        const cls = $.let(LightGBM.predictClass(mClf, Xc));
+        $.for(East.Array.range(0n, 12n), ($, r) => {
+            const sum = $.let(prob.get(r, 0n).add(prob.get(r, 1n)).add(prob.get(r, 2n)));
+            $(Assert.less(sum.subtract(1.0).abs(), East.value(1e-6)));
+        });
+        $(Assert.equal(cls.get(0n), 10n));
+        $(Assert.greater(prob.get(0n, 0n), East.value(0.8)));
+        $(Assert.equal(cls.get(4n), 20n));
+        $(Assert.greater(prob.get(4n, 1n), East.value(0.8)));
+        $(Assert.equal(cls.get(8n), 30n));
+        $(Assert.greater(prob.get(8n, 2n), East.value(0.8)));
+
+        // Error contracts: feature mismatch and single-class training
+        $(Assert.throws(LightGBM.predict(mReg, East.Matrix.fromArray([[1.0, 2.0]])), /feature|mismatch|expected/i));
+        $(Assert.throws(LightGBM.trainClassifier(Xc, new BigInt64Array(12).fill(5n), {
+            n_estimators: variant("some", 10n),
+            num_leaves: variant("some", 4n),
+            max_depth: variant("some", 2n),
+            learning_rate: variant("some", 0.1),
+            min_child_samples: variant("some", 2n),
+            subsample: variant("none", null),
+            colsample_bytree: variant("none", null),
+            reg_alpha: variant("none", null),
+            reg_lambda: variant("none", null),
+            random_state: variant("some", 42n),
+            n_jobs: variant("some", 1n),
+        }), /class|unique|2/i));
+    });
 }, { exportOnly: true });

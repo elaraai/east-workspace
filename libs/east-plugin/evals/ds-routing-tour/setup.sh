@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The published elaraai-east-py packages (1.0.99), installed once outside the run.
+# The published elaraai-east-py packages, installed once outside the run.
 set -euo pipefail
 # A scaffold sees none of the shell's EVAL_* variables, so the packages are
 # found where evals/README.md prepares them.

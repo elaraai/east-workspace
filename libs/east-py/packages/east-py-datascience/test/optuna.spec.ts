@@ -398,4 +398,138 @@ describeEast("Optuna platform functions", (test) => {
             r2.best_params.get(1n).value.unwrap('float')
         ));
     });
+
+    test("hardened: 5D narrow-basin TPE outperforms uniform random search", $ => {
+        // Global minimum at c = [2.3, -1.7, 3.1, -2.8, 0.9] in [-5, 5]^5.
+        // Volume of {sum (x_i - c_i)^2 <= 1.5} / 10^5 is ~1.4e-4 (uniform random over 100 trials has ~1% pass chance).
+        const centers = [2.3, -1.7, 3.1, -2.8, 0.9];
+        const objective = East.function([ArrayType(NamedParamType)], FloatType, ($, params) => {
+            const sum = $.let(0.0);
+            centers.forEach((c, i) => {
+                const d = $.let(params.get(BigInt(i)).value.unwrap("float").subtract(c));
+                $.assign(sum, sum.add(d.multiply(d)));
+            });
+            return $.return(sum);
+        });
+        const space = $.let(centers.map((_, i) => ({
+            name: `x${i}`,
+            kind: variant("float" as const, null),
+            low: some(-5.0),
+            high: some(5.0),
+            choices: none,
+        })), ArrayType(ParamSpaceType));
+        const res = $.let(Optuna.optimize(space, objective, {
+            direction: some(variant("minimize", null)),
+            n_trials: 160n,
+            random_state: some(42n),
+            pruner: some(variant("hyperband", null)),
+            initial_params: none,
+        }));
+        $(Assert.equal(res.trials.length(), 160n));
+        $(Assert.less(res.best_score, East.value(2.0)));
+        centers.forEach((_, i) => {
+            $(Assert.equal(res.best_params.get(BigInt(i)).name, `x${i}`));
+        });
+    });
+
+    test("hardened: int/float categoricals, warm-start int/log_uniform/categorical, and error contracts", $ => {
+        const objective = East.function([ArrayType(NamedParamType)], FloatType, ($, params) => {
+            const k = $.let(params.get(0n).value.unwrap("int"));
+            const scale = $.let(params.get(1n).value.unwrap("float"));
+            const n = $.let(params.get(2n).value.unwrap("int").toFloat());
+            const lr = $.let(params.get(3n).value.unwrap("float"));
+            const dk = $.let(k.toFloat().subtract(16.0));
+            const ds = $.let(scale.subtract(0.25));
+            const dn = $.let(n.subtract(5.0));
+            const dlr = $.let(lr.log().divide(East.value(10.0).log()).add(2.0));
+            return $.return(dk.multiply(dk).add(ds.multiply(ds).multiply(10.0)).add(dn.multiply(dn)).add(dlr.multiply(dlr)));
+        });
+        const space = $.let([
+            {
+                name: "k_cat",
+                kind: variant("categorical", null),
+                low: none,
+                high: none,
+                choices: some([variant("int", 8n), variant("int", 16n), variant("int", 32n)]),
+            },
+            {
+                name: "s_cat",
+                kind: variant("categorical", null),
+                low: none,
+                high: none,
+                choices: some([variant("float", 0.1), variant("float", 0.25), variant("float", 0.5)]),
+            },
+            { name: "n", kind: variant("int", null), low: some(1.0), high: some(10.0), choices: none },
+            { name: "lr", kind: variant("log_uniform", null), low: some(1e-4), high: some(1.0), choices: none },
+        ], ArrayType(ParamSpaceType));
+        const init = $.let([
+            { name: "k_cat", value: variant("int", 16n) },
+            { name: "s_cat", value: variant("float", 0.25) },
+            { name: "n", value: variant("int", 5n) },
+            { name: "lr", value: variant("float", 0.01) },
+        ], ArrayType(NamedParamType));
+
+        const res = $.let(Optuna.optimize(space, objective, {
+            direction: some(variant("minimize", null)),
+            n_trials: 12n,
+            random_state: some(7n),
+            pruner: some(variant("none", null)),
+            initial_params: some(init),
+        }));
+        $(Assert.less(res.best_score, East.value(1e-9)));
+        $(Assert.equal(res.best_params.get(0n).name, "k_cat"));
+        $(Assert.equal(res.best_params.get(0n).value.unwrap("int"), 16n));
+        $(Assert.equal(res.best_params.get(1n).name, "s_cat"));
+        $(Assert.less(res.best_params.get(1n).value.unwrap("float").subtract(0.25).abs(), East.value(1e-12)));
+        $(Assert.equal(res.best_params.get(2n).name, "n"));
+        $(Assert.equal(res.best_params.get(2n).value.unwrap("int"), 5n));
+        $(Assert.equal(res.best_params.get(3n).name, "lr"));
+
+        // Error: out-of-range initial_params rejected on both runners
+        const badInit = $.let([{ name: "n", value: variant("int", 99n) }], ArrayType(NamedParamType));
+        $(Assert.throws(Optuna.optimize(space, objective, {
+            direction: some(variant("minimize", null)),
+            n_trials: 5n,
+            random_state: some(1n),
+            pruner: none,
+            initial_params: some(badInit),
+        }), /initial_params|outside|range/i));
+
+        // Error: categorical without choices
+        const noChoices = $.let([
+            { name: "c", kind: variant("categorical", null), low: none, high: none, choices: none },
+        ], ArrayType(ParamSpaceType));
+        $(Assert.throws(Optuna.optimize(noChoices, objective, {
+            direction: none,
+            n_trials: 2n,
+            random_state: some(1n),
+            pruner: none,
+            initial_params: none,
+        }), /choices/i));
+
+        // Error: low > high
+        const badBounds = $.let([
+            { name: "x", kind: variant("float", null), low: some(5.0), high: some(1.0), choices: none },
+        ], ArrayType(ParamSpaceType));
+        $(Assert.throws(Optuna.optimize(badBounds, objective, {
+            direction: none,
+            n_trials: 2n,
+            random_state: some(1n),
+            pruner: none,
+            initial_params: none,
+        }), /low|high|bound/i));
+
+        // Error: objective closure throw propagates
+        const boom = East.function([ArrayType(NamedParamType)], FloatType, ($, _p) => {
+            $(Assert.fail("optuna_obj_boom"));
+            return $.return(0.0);
+        });
+        $(Assert.throws(Optuna.optimize(space, boom, {
+            direction: none,
+            n_trials: 3n,
+            random_state: some(1n),
+            pruner: none,
+            initial_params: none,
+        }), /optuna_obj_boom/));
+    });
 }, { exportOnly: true });

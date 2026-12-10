@@ -1405,4 +1405,81 @@ describeEast("NeuralNet platform functions", test => {
         expectFloat64($, segOut, "sm", sh(4), f64(0.5, 0.5, 1.0 - p3, p3), 1e-12);
         expectFloat64($, segOut, "lsm", sh(4), f64(Math.log(0.5), Math.log(0.5), Math.log(1.0 - p3), Math.log(p3)), 1e-12);
     });
+
+    test("hardened: conv1d/conv2d kernel-fit refusals, negative shape refusal, nn_import_torch collision refusal, xavier_normal variance, non-square conv2d/max_pool2d", $ => {
+        const cfg = $.let(NeuralNet.runConfig({ device: "cpu" }), NnRunConfigType);
+
+        // 1. conv1d & conv2d kernel-fit boundary (L = K - 1 => output length 0 must be refused on both runners!)
+        const c1d = NeuralNet.build(g => ({
+            y: g.conv1dOp(g.input("x", 3), g.param("w", [1, 1, 3], { init: "ones" })),
+        }));
+        const w1d = $.let(new Map([["w", tensor([1, 1, 3], [1, 1, 1])]]), NnWeightsType);
+        $(Assert.throws(
+            NeuralNet.run($.let(c1d, NetType), w1d, $.let(batch({ x: ft([1, 1, 2], [1, 2]) }), NnBatchType), ["y"], cfg),
+            /the kernel does not fit/,
+        ));
+
+        const c2d = NeuralNet.build(g => ({
+            y: g.conv2dOp(g.input("x", 4), g.param("w", [1, 1, 3, 2], { init: "ones" })),
+        }));
+        const w2d = $.let(new Map([["w", tensor([1, 1, 3, 2], [1, 1, 1, 1, 1, 1])]]), NnWeightsType);
+        $(Assert.throws(
+            NeuralNet.run($.let(c2d, NetType), w2d, $.let(batch({ x: ft([1, 1, 2, 4], [1, 2, 3, 4, 5, 6, 7, 8]) }), NnBatchType), ["y"], cfg),
+            /the kernel does not fit/,
+        ));
+
+        // 2. Negative tensor shape [-1, -2] (whose product is +2!) must be refused on both runners
+        const idNet = $.let(net1({ x: F(2) }, variant("neg", { x: "x" })), NetType);
+        const badShapeBatch = $.let(new Map([
+            ["x", variant("float", { shape: [-1n, -2n], data: new Float64Array([1.0, 2.0]) })],
+        ]), NnBatchType);
+        $(Assert.throws(
+            NeuralNet.run(idNet, $.let(new Map(), NnWeightsType), badShapeBatch, ["y"], cfg),
+            /negative|shape|dimension/i,
+        ));
+
+        // 3. nn_import_torch name-collision refusal: two distinct torch keys map to the same weight name
+        const twoWeights = $.let(new Map([
+            ["a", tensor([2], [1.0, 2.0])],
+            ["b", tensor([2], [3.0, 4.0])],
+        ]), NnWeightsType);
+        const exported = $.let(NeuralNet.exportTorch(twoWeights, new Map()));
+        // Map weight "a" -> torch key "b", while torch key "a" also exists (or map two weights to same? Actually
+        // torch key "b" maps to weight "a", and torch key "a" isn't in mapping so it defaults to weight "a" -> COLLISION!)
+        const collidingMap = $.let(new Map([["a", "b"]]));
+        $(Assert.throws(
+            NeuralNet.importTorch(exported, collidingMap),
+            /two entries of the state dict name the weight 'a'/,
+        ));
+
+        // 4. nn_init xavier_normal empirical variance check on [50, 50] (expected var = 2 / (50 + 50) = 0.02)
+        const xnNet = $.let(NeuralNet.build(g => ({
+            y: g.linearOp(g.input("x", 2), g.param("xn", [50, 50], { init: "xavier_normal" })),
+        })), NetType);
+        const xnW = $.let(NeuralNet.init(xnNet, 17n).get("xn").data);
+        $(Assert.equal(xnW.length(), 2500n));
+        $(Assert.between(xnW.map(($, v) => v.multiply(v)).sum().divide(2500.0), 0.014, 0.028));
+
+        // 5. Non-square conv2d (H=3, W=4, KH=2, KW=3) and non-square max_pool2d (H=4, W=6, kernel=[2,3], stride=[2,3])
+        const rectConv = NeuralNet.build(g => ({
+            y: g.conv2dOp(g.input("x", 4), g.param("w", [1, 1, 2, 3], { init: "ones" })),
+        }));
+        const rW: Weights = new Map([["w", tensor([1, 1, 2, 3], [1, 0, 1, 0, 1, 0])]]);
+        // Input 3x4:
+        // [1, 2, 3, 4]
+        // [5, 6, 7, 8]
+        // [9,10,11,12]
+        // Output 2x2:
+        // (0,0): 1 + 3 + 6 = 10; (0,1): 2 + 4 + 7 = 13
+        // (1,0): 5 + 7 + 10 = 22; (1,1): 6 + 8 + 11 = 25
+        expectFloat($, run($, rectConv, batch({ x: ft([1, 1, 3, 4], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) }), rW),
+            "y", sh(1, 1, 2, 2), f64(10, 13, 22, 25));
+
+        const rectPool = NeuralNet.build(g => ({ y: g.maxPool2d(g.input("x", 4), [2, 3], [2, 3]) }));
+        const poolIn: number[] = [];
+        for (let i = 1; i <= 24; i++) poolIn.push(i);
+        // 4x6 grid 1..24 split into 2x2 tiles of 2x3: maxes are 9, 12, 21, 24
+        expectFloat($, run($, rectPool, batch({ x: ft([1, 1, 4, 6], poolIn) })),
+            "y", sh(1, 1, 2, 2), f64(9, 12, 21, 24));
+    });
 }, { exportOnly: true });

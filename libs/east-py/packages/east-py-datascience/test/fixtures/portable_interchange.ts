@@ -22,6 +22,14 @@ export interface PortableInterchangeFixture {
             classes: number[];
             probabilities: number[][];
         };
+        binary_classifier: {
+            data: string;
+            n_features: number;
+            n_classes: number;
+            X: number[][];
+            classes: number[];
+            probabilities: number[][];
+        };
     };
     gp: {
         data: string;
@@ -31,8 +39,31 @@ export interface PortableInterchangeFixture {
         mean: number[];
         std: number[];
     };
+    gp_extra: Record<
+        "matern_3_2" | "rational_quadratic" | "dot_product",
+        {
+            data: string;
+            n_features: number;
+            kernel_type: string;
+            X: number[][];
+            mean: number[];
+            std: number[];
+        }
+    >;
     scipy: {
         interp1d: {
+            data: string;
+            kind: "linear" | "quadratic" | "cubic";
+            x_query: number[];
+            y_eval: number[];
+        };
+        interp1d_linear: {
+            data: string;
+            kind: "linear" | "quadratic" | "cubic";
+            x_query: number[];
+            y_eval: number[];
+        };
+        interp1d_quadratic: {
             data: string;
             kind: "linear" | "quadratic" | "cubic";
             x_query: number[];
@@ -75,7 +106,53 @@ export interface PortableInterchangeFixture {
             bic: number;
             aic: number;
         };
+        gmm_tied: {
+            data: string;
+            n_components: number;
+            n_features: number;
+            X: number[][];
+            proba: number[][];
+            scores: number[];
+            bic: number;
+            aic: number;
+        };
+        gmm_diag: {
+            data: string;
+            n_components: number;
+            n_features: number;
+            X: number[][];
+            proba: number[][];
+            scores: number[];
+            bic: number;
+            aic: number;
+        };
+        gmm_spherical: {
+            data: string;
+            n_components: number;
+            n_features: number;
+            X: number[][];
+            proba: number[][];
+            scores: number[];
+            bic: number;
+            aic: number;
+        };
         regressor_chain: {
+            data: string;
+            n_features: number;
+            n_targets: number;
+            base_estimator_type: string;
+            X: number[][];
+            predictions: number[][];
+        };
+        regressor_chain_xgb: {
+            data: string;
+            n_features: number;
+            n_targets: number;
+            base_estimator_type: string;
+            X: number[][];
+            predictions: number[][];
+        };
+        regressor_chain_lgb: {
             data: string;
             n_features: number;
             n_targets: number;
@@ -94,6 +171,24 @@ export interface PortableInterchangeFixture {
         summary: Array<{ parameter: string; mean: number; sd: number }>;
         n_divergences: number;
         beta_samples: number[][];
+    };
+    pymc_extra: {
+        hierarchical: {
+            data: string;
+            n_features: number;
+            n_targets: number;
+            n_groups: number;
+            X: number[][];
+            predictions: number[][];
+        };
+        multi_layer: {
+            data: string;
+            layer_names: string[];
+            parameter_names: string[];
+            X: number[][];
+            pred_layer1: number[][];
+            pred_layer2: number[][];
+        };
     };
 }
 

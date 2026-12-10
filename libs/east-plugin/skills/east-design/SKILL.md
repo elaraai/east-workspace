@@ -92,10 +92,10 @@ Ask only what you can't already infer from the developer's description. Group qu
 |---|---|
 | Filter / map / aggregate / reshape | pure **east** expressions |
 | Join / group / pivot across sources | **east** collections (Dict, Set, `groupBy`, `toDict`) |
-| Forecasting / regression / classification | **east-py-datascience** (XGBoost, LightGBM, NGBoost, GP, Torch) |
-| Optimization / scheduling / routing | **east-py-datascience** (MADS, Optuna, SimAnneal, GoogleOr) |
-| Bayesian inference / uncertainty | **east-py-datascience** (PyMC, MAPIE conformal) |
-| Discrete-event simulation | **east-py-datascience** (Simulation) |
+| Forecasting / regression / classification | **east-py-datascience** (XGBoost, LightGBM, GP, NeuralNet) |
+| Optimization / scheduling / routing | **east-py-datascience** (MADS, Optuna, Scipy, GoogleOr) |
+| Bayesian inference / uncertainty | **east-py-datascience** (PyMC, GP, XGBoost quantile) |
+| Causal inference / treatment effects | **east-py-datascience** (Causal — DoWhy, EconML, ALE) |
 | Native code East can't express (a 3rd-party lib, bespoke algorithm) — Python or TS | a **project-owned platform module** → **east-project** (`--platform`), authored with **east** (`East.platform().implement()`) / **east-py** (`@East.platform_function`, callable in a body) |
 
 **Where do results go?** (drives the output skills)
@@ -139,10 +139,10 @@ For each capability the answers surface, record (a) the skill to load and (b) th
 | Redis / MongoDB | east-node-io | `NoSQL Redis MongoDB get set` |
 | S3 storage | east-node-io | `S3 storage put get object` |
 | Forecasting / boosting | east-py-datascience | `XGBoost forecast train predict` |
-| Combinatorial optimization | east-py-datascience | `SimAnneal optimize assignment routing` |
+| Combinatorial optimization | east-py-datascience | `GoogleOr cpsat assignment routing` |
 | Black-box / hyperparameter opt | east-py-datascience | `Optuna MADS optimize objective` |
 | LP / MIP / routing | east-py-datascience | `GoogleOr vehicle routing constraint` |
-| Conformal / uncertainty | east-py-datascience | `MAPIE conformal NGBoost interval` |
+| Bayesian / uncertainty | east-py-datascience | `PyMC GP XGBoost quantile interval` |
 | East transforms / collections | east | `map filter reduce groupBy toDict` |
 | Variants / pattern match | east | `variant match some none` |
 | e3 pipeline / tasks | e3 | `e3.input e3.task package export dataflow` |
@@ -218,10 +218,10 @@ Note the decision-first reframe — "a forecast dashboard" on its own has no dec
 - **Decision**: how much stock to order per SKU next quarter; "better" = fewer stockouts *and* less overstock.
 - **Evidence**: a per-SKU demand forecast *with uncertainty*, plus a recommended order quantity.
 - **Source**: XLSX in S3 → `east-node-io` (`Storage.S3` + `Format.XLSX`).
-- **Reason**: forecast → `east-py-datascience` (NGBoost for prediction intervals) → Python → **e3**.
+- **Reason**: forecast → `east-py-datascience` (XGBoost quantile or PyMC for prediction intervals) → `east-c` or Python → **e3**.
 - **Decision surface**: the forecast band + the recommended order, with an operator override → `east-ui` + `e3-ui`.
-- **Execution**: recurring + reactive + Python ⇒ **e3 project** (BSL-1.1).
-- **Searches**: `S3 storage get object`, `XLSX parse rows`, `NGBoost predict interval`, `Chart Band confidence`, `ui Data.bind commit`.
+- **Execution**: recurring + reactive ⇒ **e3 project** (BSL-1.1).
+- **Searches**: `S3 storage get object`, `XLSX parse rows`, `XGBoost quantile interval`, `Chart Band confidence`, `ui Data.bind commit`.
 - **Build**: `npm create @elaraai/e3 reorder-planner` → e3 inputs (S3 config) → ingest task (east-node-io) → forecast task (east-py-datascience) → decision-surface ui task (e3-ui).
 
 ## Related skills

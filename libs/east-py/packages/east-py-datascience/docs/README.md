@@ -2,241 +2,74 @@
 
 ## Overview
 
-`east-py-datascience` is a Python package providing platform functions for data science and machine learning operations in the East programming language. It enables East programs to train models, make predictions, perform optimization, and compute feature importance using industry-standard libraries.
+`east-py-datascience` provides platform functions for data science, optimization, Bayesian inference, causal inference, and neural networks in the East programming language. Ten of the eleven module families (94 of 96 platform functions: `GoogleOr`, `XGBoost`, `LightGBM`, `GP`, `Scipy`, `Sklearn`, `PyMC`, `MADS`, `Optuna`, and `NeuralNet`) also run natively on the C++ runtime (`east-c-datascience`) with identical function names, types, and portable binary model blobs.
 
 ## Design Principles
 
-1. **East Type System Compliance**: All inputs/outputs use East types (`EastArray`, `EastStruct`, `EastVariant`, `EastBlob`)
-2. **ONNX-First Serialization**: Models are serialized to ONNX format where possible for portability and inference
-3. **Per-Model-Type Variants**: `ModelBlobType` uses specific variant cases per model type for type safety
-4. **Configuration via Structs**: Use `StructType` with `OptionType` for optional parameters
-5. **Sync Operations**: ML operations are computationally intensive but CPU-bound, so use `type="sync"`
-6. **Native Fallback**: For models that can't export to ONNX (GPflow, Optuna, SHAP), use cloudpickle
+1. **East Type System Compliance**: All inputs and outputs use East types (`EastArray`, `EastVector`, `EastMatrix`, `EastStruct`, `EastVariant`, `EastBlob`).
+2. **Portable Cross-Runner Serialization**: Fitted models serialize into portable binary blobs (XGBoost UBJSON, SafeTensors/TorchScript for `NeuralNet`, and versioned little-endian `E3*` binary codecs for LightGBM, GP, SciPy, Sklearn, and PyMC) so models trained on either `east-py-datascience` or `east-c-datascience` load and predict identically on the other.
+3. **Per-Model-Type Variants**: `ModelBlobType` uses specific variant cases per model type for static type safety and pattern matching.
+4. **Configuration via Structs**: Optional parameters use `StructType` fields wrapped in `OptionType`.
+5. **Sync Operations**: ML and optimization calls are CPU-bound synchronous platform functions.
 
 ## Architecture
 
 ### Model Serialization Strategy
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     Model Training                               │
-├─────────────────────────────────────────────────────────────────┤
-│  sklearn, xgboost, lightgbm, pytorch  │  gpflow, optuna, shap  │
-│              ↓                         │           ↓            │
-│     Convert to ONNX                    │   cloudpickle         │
-│              ↓                         │           ↓            │
-│      EastBlob (onnx)                   │   EastBlob (data)     │
-│              ↓                         │           ↓            │
-│   EastVariant("model_type", ...)       │   EastVariant(...)    │
-└─────────────────────────────────────────────────────────────────┘
-```
+| Module | Blob Format | Cross-Runner (`east-py` ↔ `east-c`) |
+|---|---|---|
+| `XGBoost` | Native UBJSON | Full train + predict + resave |
+| `LightGBM` | `E3LGB001` portable binary (native booster text + classes) | Full train + predict + resave |
+| `GP` | `E3GPR001` portable binary (kernel params + Cholesky `L` + `alpha`) | Full train + predict / predict_std |
+| `Scipy` | `E3INT001` (interp1d) / `E3KDE001` (Gaussian KDE) | Full fit + evaluate |
+| `Sklearn` | `E3SCL001` / `E3LBL001` / `E3ORD001` / `E3GMM001` / `E3CHN001` | Full fit + transform / predict |
+| `PyMC` | `E3PMC001` portable binary (posterior draw arrays + metadata) | Full train + predict / summary / diagnostics |
+| `NeuralNet` | `NetType` East data + SafeTensors / state blobs | Full train + forward / infer (torch & libtorch) |
 
-### Per-Model-Type Variants
+### Modules
 
-Instead of a generic `ModelBlobType` with string tags, we use specific variant cases:
-
-```python
-ModelBlobType = VariantType([
-    ("standard_scaler", StructType([("onnx", BlobType), ("n_features", IntegerType)])),
-    ("xgboost_regressor", StructType([("onnx", BlobType), ("n_features", IntegerType)])),
-    ("xgboost_classifier", StructType([("onnx", BlobType), ("n_features", IntegerType), ("n_classes", IntegerType)])),
-    ("lightgbm_regressor", StructType([("onnx", BlobType), ("n_features", IntegerType)])),
-    ("lightgbm_classifier", StructType([("onnx", BlobType), ("n_features", IntegerType), ("n_classes", IntegerType)])),
-    ("ngboost_regressor", StructType([("onnx", BlobType), ("n_features", IntegerType), ("distribution", DistributionType)])),
-    ("torch_mlp", StructType([("onnx", BlobType), ("n_features", IntegerType), ("hidden_layers", ArrayType(IntegerType)), ("output_dim", IntegerType)])),
-    ("gp_regressor", StructType([("data", BlobType), ("kernel", GPKernelType), ("n_features", IntegerType)])),
-    ("scipy_interp_1d", StructType([("data", BlobType), ("kind", InterpolationKindType)])),
-    ("shap_kernel_explainer", StructType([("data", BlobType), ("n_features", IntegerType)])),
-])
-```
-
-This provides:
-- **Type safety**: East compiler knows exactly what fields each model type has
-- **Pattern matching**: East code can match on model type variants
-- **Self-documenting**: The type definition documents the structure of each model
-
-### ONNX vs Native Format
-
-| Library | Format | Reason |
-|---------|--------|--------|
-| sklearn | ONNX | Full skl2onnx support |
-| XGBoost | ONNX | Good ONNX support |
-| LightGBM | ONNX | Good ONNX support |
-| PyTorch | ONNX | Native torch.onnx.export |
-| NGBoost | ONNX | Uses sklearn base |
-| GPflow | Native | No ONNX support for GP models |
-| Optuna | Native | Stateful study objects |
-| SHAP | Native | Explainers hold model references |
-| SciPy | Native | Interpolators not ONNX-compatible |
-
-### Optuna API Design
-
-Platform functions can receive East functions as arguments. When the input type includes
-a `FunctionType`, the platform function receives a compiled Python callable that it can
-invoke directly.
-
-For Optuna, we define an objective function type and pass it to the optimizer:
-
-```python
-# Objective function type
-ObjectiveFunctionType = FunctionType(
-    [ArrayType(NamedHyperparamType)],  # params input
-    FloatType                           # score output
-)
-
-# Platform function receives the East function as a callable
-PlatformFunction(
-    name="optuna_optimize",
-    inputs=[ArrayType(HyperparamSpaceType), ObjectiveFunctionType, OptunaStudyConfigType],
-    output=StudyResultType,
-    ...
-)
-```
-
-The implementation simply calls the objective function:
-
-```python
-def optuna_optimize(search_space, objective_fn, config):
-    # objective_fn is a compiled Python callable
-    def wrapped_objective(trial):
-        params = suggest_params_from_trial(trial, search_space)
-        return objective_fn(params)  # Call East function directly
-
-    study.optimize(wrapped_objective, n_trials=config["n_trials"])
-```
-
-East code defines the objective as a normal function:
-
-```east
-let objective = fn(params) -> Float {
-    let model = train_model(params);
-    evaluate(model)
-};
-
-let result = optuna_optimize(search_space, objective, config);
-```
+- **`MADS`**: Derivative-free black-box optimization via NOMAD 4 (`mads_optimize`) — Python (`PyNomadBBO`) and C++ (`libnomad`).
+- **`Optuna`**: Bayesian hyperparameter tuning via TPE (`optuna_optimize`) — Python (`optuna`) and C++ (native TPE).
+- **`GoogleOr`**: OR-Tools CP-SAT, Routing (TSP/CVRP/VRPTW/VRPPD), Linear LP/MIP (including columnar CSR and MathOpt duals/reduced costs), and Graph flows/assignment.
+- **`Scipy`**: Descriptive/robust stats, correlations, histograms, KDE, 1-D interpolation, curve fitting, local/quadratic minimization, and dual annealing.
+- **`XGBoost`**: Regressor, classifier, and quantile regression with UBJSON blobs.
+- **`LightGBM`**: Regressor and classifier with portable `E3LGB001` blobs.
+- **`GP`**: Gaussian Process regression with analytical LML gradients and uncertainty estimation.
+- **`Sklearn`**: Scalers, encoders, GMM clustering, `RegressorChain`, splits, and regression/classification/ROC-AUC metrics.
+- **`PyMC`**: Bayesian linear, hierarchical, and multi-layer models with NUTS/HMC sampling, posterior predictive checks, summaries, and convergence diagnostics.
+- **`NeuralNet`**: Declarative neural network IR (`NetType`) with training (`nn_train`, `nn_init`, `nn_step`) and inference (`nn_forward`) on PyTorch and libtorch.
+- **`Causal`** *(Python-only)*: Causal inference with DoWhy, EconML DML, ALE, and declarative `causal_experiment`.
 
 ## Package Structure
 
 ```
 packages/east-py-datascience/
 ├── pyproject.toml
-├── src/                            # TypeScript: platform declarations + types (one dir per library)
-├── test/                           # TypeScript: export-only specs (*.spec.ts)
-├── tests/test_compliance.py        # Python: replays the exported IR
+├── src/                            # TypeScript: platform declarations + types (one dir per module)
+├── test/                           # TypeScript: export-only compliance specs (*.spec.ts) & examples
+├── tests/                          # Python: pytest suites & cross-runner interchange tests
 └── src/east_py_datascience/        # Python package
     ├── __init__.py                 # Main exports, `platform`
-    ├── types.py                    # Shared type definitions
-    ├── _common.py                  # serialize/deserialize, extra_guard, option_tag, expect_case, quiet_warnings
-    ├── _categorical.py             # Categorical column handling shared by the tree models
-    ├── sklearn/                    # One package per library: <lib>/<lib>_impl.py + __init__.py
+    ├── types.py                    # Shared type definitions & canonical ModelBlobType
+    ├── _common.py                  # extra_guard, option_tag, expect_case, quiet_warnings
+    ├── _categorical.py             # Categorical column handling shared by tree models
+    ├── sklearn/                    # One package per module: <lib>/... + portable _blob.py codecs
     ├── xgboost/
     ├── lightgbm/
-    ├── nn/                         # neural networks as data: types.py, _plan.py, _torch.py, nn_impl.py
-    └── ...                         # see CLAUDE.md for the full module list
+    ├── gp/
+    ├── scipy/
+    ├── pymc/
+    ├── google_or/
+    ├── mads/
+    ├── optuna/
+    ├── causal/
+    └── nn/                         # Neural networks as data: types.py, _plan.py, _torch.py, nn_impl.py
 ```
 
 ## Dependencies
 
-The only core runtime dependency is numpy (plus `elaraai-east-py`). Every
-library is an optional extra — `east-py-datascience[xgboost]`, `[torch]`,
-`[causal]`, ... or `[all]` — declared in `pyproject.toml`; each module guards
-its extra with `extra_guard` and imports the library inside the platform
-function (see `docs/conventions/PYTHON_OPTIONAL_DEPS.md`).
+The only core runtime dependency is `numpy` (plus `elaraai-east-py`). Every backend library is an optional extra — `east-py-datascience[xgboost]`, `[lightgbm]`, `[torch]`, `[google-or]`, `[scipy]`, `[sklearn]`, `[gp]`, `[pymc]`, `[mads]`, `[optuna]`, `[causal]`, or `[all]` — declared in `pyproject.toml`. Each module guards its extra with `extra_guard` and imports the library lazily inside the platform function (see `docs/conventions/PYTHON_OPTIONAL_DEPS.md`).
 
 ## Module Documentation
 
-Per-module documentation lives in each implementation's docstrings (every
-platform function documents its East fields, return shape and errors) and in
-`SKILL.md`, which backs the `east:east-py-datascience` plugin skill.
-
-## Usage Example (East Code)
-
-```east
-// Train XGBoost model
-let config = {
-    n_estimators: some(100),
-    max_depth: some(6),
-    learning_rate: some(0.1),
-    random_state: some(42),
-    // ... other fields are none
-};
-
-let model = xgboost_train_regressor(X_train, y_train, config);
-
-// Make predictions - model is an EastVariant with ONNX blob inside
-let predictions = xgboost_predict(model, X_test);
-
-// Get feature importance
-let importance = xgboost_feature_importance(model, feature_names);
-
-// Model can be persisted directly (it's already serialized as ONNX)
-// No separate save/load needed - just store the variant
-```
-
-## Helper Functions
-
-`east_py_datascience._common` holds the helpers every module shares; options
-are read through the `EastVariant` API rather than by inspecting tags:
-
-```python
-from east_py_datascience._common import (
-    deserialize,     # cloudpickle blob -> object
-    expect_case,     # model-blob guard: the payload when the case matches, else a named RuntimeError
-    extra_guard,     # build a module's `_check_<lib>_support()` for an optional extra
-    option_tag,      # case name of an Option<Variant> config field, or a default
-    quiet_warnings,  # scoped UserWarning / FutureWarning filter around chatty fits
-    serialize,       # object -> cloudpickle EastBlob
-)
-
-max_iter = int(config["max_iter"].unwrap_or(100))       # Option<Integer>
-weights = config["weights"].unwrap_or(None)              # Option<Matrix<Float>> -> EastMatrix | None
-kernel = option_tag(config["kernel"], "rbf")             # Option<Variant> -> "rbf" | "matern_3_2" | ...
-payload = expect_case(model_blob, "xgboost_regressor", "xgboost_predict")
-```
-
-Results are built with the constructors from `east` — `some(x)` / `none`,
-`variant(case, value, Type)` — and `EastStruct` / `EastVector` / `EastMatrix`;
-never a hand-rolled `{"type", "value"}` dict.
-
-## Implementation Checklist
-
-### Phase 1: Core Infrastructure
-- [ ] Create package structure
-- [ ] Implement types.py with per-model-type ModelBlobType
-- [ ] Implement helpers.py with conversion utilities
-- [ ] Set up ONNX serialization helpers
-- [ ] Set up pyproject.toml with dependencies
-
-### Phase 2: Scikit-Learn Module
-- [ ] `sklearn_train_test_split`
-- [ ] `sklearn_standard_scaler_fit` (ONNX output)
-- [ ] `sklearn_standard_scaler_transform`
-- [ ] `sklearn_cross_val_score`
-- [ ] `sklearn_metrics_regression`
-- [ ] `sklearn_metrics_classification`
-
-### Phase 3: Gradient Boosting
-- [ ] XGBoost: train (ONNX output), predict
-- [ ] LightGBM: train (ONNX output), predict
-- [ ] NGBoost: train (ONNX output), predict_dist
-
-### Phase 4: Optimization
-- [ ] Optuna: create_study, suggest_params, complete_trial, get_best
-
-### Phase 5: Explainability
-- [ ] SHAP: kernel_explainer_create, compute_values, feature_importance
-
-### Phase 6: Scientific Computing
-- [ ] SciPy: stats_describe, pearsonr, spearmanr, interpolate_1d
-
-### Phase 7: Deep Learning (Optional)
-- [ ] PyTorch: mlp_train (ONNX output), mlp_predict
-
-### Phase 8: Gaussian Processes (Optional)
-- [ ] GPflow: train (native format), predict with uncertainty
-
-### Phase 9: Testing & Documentation
-- [ ] Unit tests for each module
-- [ ] Integration tests with East IR
-- [ ] ONNX inference tests
+Per-module documentation lives in each implementation's docstrings (every platform function documents its East fields, return shape, and errors) and in `SKILL.md`, which backs the `east:east-py-datascience` plugin skill.

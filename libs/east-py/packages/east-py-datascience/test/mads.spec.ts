@@ -379,4 +379,142 @@ describeEast("MADS platform functions", (test) => {
         });
         $(Assert.throws(MADS.optimize(boom, x0, bounds, variant('none', null), config), /mads_boom_error/));
     });
+
+    test("hardened: PB recovers feasibility from infeasible x0 while EB fails, infeasible constraints, constraint throw, eval cap, 3D seed", $ => {
+        // Minimize (x0 - 0)^2 + (x1 - 0)^2 subject to x0 + x1 - 1 <= 0, starting INFEASIBLE at (3, 3)
+        const obj = East.function([VectorType(FloatType)], FloatType, ($, x) => {
+            const x0 = $.let(x.get(0n));
+            const x1 = $.let(x.get(1n));
+            return $.return(x0.multiply(x0).add(x1.multiply(x1)));
+        });
+        const sumLeOne = East.function([VectorType(FloatType)], FloatType, ($, x) => {
+            return $.return(x.get(0n).add(x.get(1n)).subtract(1.0));
+        });
+        const b2 = $.let({ lower: new Float64Array([0.0, 0.0]), upper: new Float64Array([4.0, 4.0]) });
+        const cfg = $.let({
+            max_bb_eval: variant("some", 200n),
+            display_degree: variant("some", 0n),
+            direction_type: variant("none", null),
+            initial_mesh_size: variant("none", null),
+            min_mesh_size: variant("none", null),
+            seed: variant("some", 42n),
+        });
+
+        // 1. Progressive barrier recovers feasibility starting from infeasible (3, 3) for x0 + x1 <= 1
+        const resPbRecover = $.let(MADS.optimize(
+            obj,
+            new Float64Array([3.0, 3.0]),
+            b2,
+            variant("some", $.let([variant("pb", sumLeOne)], ArrayType(MADSConstraintType))),
+            cfg,
+        ));
+        $(Assert.equal(resPbRecover.success, true));
+        $(Assert.less(resPbRecover.f_best, East.value(0.2)));
+        $(Assert.lessEqual(resPbRecover.x_best.get(0n).add(resPbRecover.x_best.get(1n)), East.value(1.0 + 1e-6)));
+
+        // 2. PB vs EB algorithmic distinction on a narrow curved feasible corridor |x1 - sin(3*x0)| <= 0.02:
+        //    Starting feasible at (0, 0) toward target (2.0, sin(6.0)):
+        //    - PB uses infeasible poll centers along the curve and reaches f_best < 1.5.
+        //    - EB rejects all infeasible trial steps and stays trapped near (0, 0) (f_best > 3.0).
+        const sin6 = Math.sin(6.0);
+        const objCorr = East.function([VectorType(FloatType)], FloatType, ($, x) => {
+            const d0 = $.let(x.get(0n).subtract(2.0));
+            const d1 = $.let(x.get(1n).subtract(sin6));
+            return $.return(d0.multiply(d0).add(d1.multiply(d1)));
+        });
+        const corrHi = East.function([VectorType(FloatType)], FloatType, ($, x) => {
+            return $.return(x.get(1n).subtract(x.get(0n).multiply(3.0).sin()).subtract(0.02));
+        });
+        const corrLo = East.function([VectorType(FloatType)], FloatType, ($, x) => {
+            return $.return(x.get(0n).multiply(3.0).sin().subtract(x.get(1n)).subtract(0.02));
+        });
+        const x0Corr = $.let(new Float64Array([0.0, 0.0]));
+        const bCorr = $.let({ lower: new Float64Array([0.0, -1.5]), upper: new Float64Array([2.5, 1.5]) });
+        const cfgCorr = $.let({
+            max_bb_eval: variant("some", 140n),
+            display_degree: variant("some", 0n),
+            direction_type: variant("none", null),
+            initial_mesh_size: variant("some", 0.1),
+            min_mesh_size: variant("none", null),
+            seed: variant("some", 42n),
+        });
+        const resPbCorr = $.let(MADS.optimize(
+            objCorr, x0Corr, bCorr,
+            variant("some", $.let([variant("pb", corrHi), variant("pb", corrLo)], ArrayType(MADSConstraintType))),
+            { ...cfgCorr, seed: variant("some", 13n) },
+        ));
+        const resEbCorr = $.let(MADS.optimize(
+            objCorr, x0Corr, bCorr,
+            variant("some", $.let([variant("eb", corrHi), variant("eb", corrLo)], ArrayType(MADSConstraintType))),
+            { ...cfgCorr, seed: variant("some", 7n) },
+        ));
+        $(Assert.equal(resPbCorr.success, true));
+        $(Assert.equal(resEbCorr.success, true));
+        $(Assert.less(resPbCorr.f_best, East.value(1.5)));
+        $(Assert.greater(resEbCorr.f_best, East.value(3.0)));
+        $(Assert.less(resPbCorr.f_best, resEbCorr.f_best.subtract(2.0)));
+
+        // Contradictory constraints (x0 <= -1 AND x0 >= 1): no feasible point exists => success=false, x_best non-empty
+        const cLeNeg1 = East.function([VectorType(FloatType)], FloatType, ($, x) => $.return(x.get(0n).add(1.0)));
+        const cGePos1 = East.function([VectorType(FloatType)], FloatType, ($, x) => $.return(East.value(1.0).subtract(x.get(0n))));
+        const resInf = $.let(MADS.optimize(
+            obj,
+            new Float64Array([0.0, 0.0]),
+            { lower: new Float64Array([-2.0, -2.0]), upper: new Float64Array([2.0, 2.0]) },
+            variant("some", $.let([variant("pb", cLeNeg1), variant("pb", cGePos1)], ArrayType(MADSConstraintType))),
+            { ...cfg, max_bb_eval: variant("some", 40n) },
+        ));
+        $(Assert.equal(resInf.success, false));
+        $(Assert.equal(resInf.x_best.length(), 2n));
+
+        // Constraint closure throw propagates
+        const boomCon = East.function([VectorType(FloatType)], FloatType, ($, _x) => {
+            $(Assert.fail("mads_con_boom"));
+            return $.return(0.0);
+        });
+        $(Assert.throws(MADS.optimize(
+            obj,
+            new Float64Array([0.2, 0.2]),
+            b2,
+            variant("some", $.let([variant("pb", boomCon)], ArrayType(MADSConstraintType))),
+            { ...cfg, max_bb_eval: variant("some", 20n) },
+        ), /mads_con_boom/));
+
+        // max_bb_eval cap is honored
+        const resCap = $.let(MADS.optimize(obj, new Float64Array([2.0, 2.0]), b2, variant("none", null), {
+            ...cfg,
+            max_bb_eval: variant("some", 12n),
+        }));
+        $(Assert.lessEqual(resCap.bb_eval, 12n));
+
+        // 3D seeded reproducibility
+        const obj3 = East.function([VectorType(FloatType)], FloatType, ($, x) => {
+            const d0 = $.let(x.get(0n).subtract(0.7));
+            const d1 = $.let(x.get(1n).add(0.4));
+            const d2 = $.let(x.get(2n).subtract(1.1));
+            return $.return(d0.multiply(d0).add(d1.multiply(d1).multiply(2.0)).add(d2.multiply(d2).multiply(0.5)));
+        });
+        const b3 = $.let({ lower: new Float64Array([-2.0, -2.0, -2.0]), upper: new Float64Array([2.0, 2.0, 2.0]) });
+        const cfg3 = $.let({
+            max_bb_eval: variant("some", 100n),
+            display_degree: variant("some", 0n),
+            direction_type: variant("some", variant("ortho_n_plus_1", null)),
+            initial_mesh_size: variant("none", null),
+            min_mesh_size: variant("none", null),
+            seed: variant("some", 123n),
+        });
+        const r3a = $.let(MADS.optimize(obj3, new Float64Array([-1.0, 1.0, -1.0]), b3, variant("none", null), cfg3));
+        const r3b = $.let(MADS.optimize(obj3, new Float64Array([-1.0, 1.0, -1.0]), b3, variant("none", null), cfg3));
+        $(Assert.equal(r3a.f_best, r3b.f_best));
+        $(Assert.equal(r3a.bb_eval, r3b.bb_eval));
+
+        // Invalid bounds (lower > upper) rejected on both runners
+        $(Assert.throws(MADS.optimize(
+            obj,
+            new Float64Array([0.0, 0.0]),
+            { lower: new Float64Array([2.0, 0.0]), upper: new Float64Array([1.0, 1.0]) },
+            variant("none", null),
+            cfg,
+        ), /bound|lower|upper/i));
+    });
 }, { exportOnly: true });
