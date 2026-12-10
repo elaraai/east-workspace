@@ -26,7 +26,8 @@
  * thread, while a value nested a hundred deep still reads on the small stack.
  *
  * Bytes: a Boolean in a Vector or Matrix reads as 0 or 1 whatever byte it was
- * written as; an index's offsets lie before the index and its counts add up;
+ * written as; an index's offsets lie before the index and its counts add up,
+ * as a manifest's counts do;
  * a source-map stack cut short leaves nothing behind (the leak checker is the
  * oracle under ASan/LSan); a projection's refusal names the wire's fields
  * within its buffer; and a segment with no elements yet answers the cut rule
@@ -993,6 +994,64 @@ static void test_index_offsets_and_counts(void)
     byte_buffer_free(b);
 }
 
+/* The manifest of an Array<Integer> whose entries give `counts`, one each;
+ * reading a manifest opens none of the segments it names. */
+static ByteBuffer *manifest_of_counts(const int64_t *counts, size_t n)
+{
+    static const char *names[] = {"kind", "level", "type", "rule", "header", "entries"};
+    static const char *entry_names[] = {"hash", "fence", "count", "bytes"};
+    static const char hash[] = "0000000000000000000000000000000000000000000000000000000000000000";
+    static const uint8_t no_fence[1] = {0};
+    EastType *manifest_type = east_beast2_manifest_type();
+    EastType *entry_type = manifest_type->data.struct_.fields[5].type->data.element;
+    EastValue *entries = east_array_new(entry_type);
+    for (size_t i = 0; i < n; i++) {
+        EastValue *fields[] = {east_string(hash), east_blob(no_fence, 0), east_integer(counts[i]),
+                               east_integer(1)};
+        EastValue *entry = east_struct_new_owned(entry_names, fields, 4, entry_type);
+        east_array_push(entries, entry);
+        east_value_release(entry);
+    }
+    EastValue *fields[] = {east_string(EAST_BEAST2_MANIFEST_KIND),
+                           east_integer(0),
+                           east_type_to_value(east_array_type(&east_integer_type)),
+                           east_string(EAST_BEAST2_SEGMENT_RULE_ARRAY),
+                           east_string(hash),
+                           entries};
+    EastValue *manifest = east_struct_new_owned(names, fields, 6, manifest_type);
+    ByteBuffer *bytes = manifest ? east_beast2_encode_full(manifest, manifest_type) : NULL;
+    if (manifest) east_value_release(manifest);
+    return bytes;
+}
+
+/* A manifest's counts are a collection's length too: three of 2^63 - 1 add
+ * up past what a length can be, and such a manifest is refused where it is
+ * read, before a pager adds them up. */
+static void test_manifest_counts(void)
+{
+    const int64_t two_of_two[] = {2, 2};
+    ByteBuffer *b = manifest_of_counts(two_of_two, 2);
+    EastValue *manifest = NULL;
+    clear_error();
+    CHECK(b && east_beast2_read_manifest(b->data, b->len, &manifest) == 1,
+          "a manifest of two segments of two elements does not read");
+    if (manifest) east_value_release(manifest);
+    byte_buffer_free(b);
+
+    const int64_t past[] = {INT64_MAX, INT64_MAX, INT64_MAX};
+    b = manifest_of_counts(past, 3);
+    manifest = NULL;
+    clear_error();
+    int found = b ? east_beast2_read_manifest(b->data, b->len, &manifest) : 0;
+    char *err = east_builtin_get_error();
+    CHECK(found == -1 && manifest == NULL, "a manifest whose counts add up past 2^64 is taken");
+    CHECK(err && strstr(err, "element counts add up past"), "the manifest is refused with \"%s\"",
+          err ? err : "(no message)");
+    free(err);
+    if (manifest) east_value_release(manifest);
+    byte_buffer_free(b);
+}
+
 static void test_segment_with_no_elements(void)
 {
     /* TypeScript's threshold with no elements is infinite when there are
@@ -1057,6 +1116,7 @@ int main(void)
     test_nesting_past_the_stack();
     test_boolean_bytes();
     test_index_offsets_and_counts();
+    test_manifest_counts();
     test_segment_with_no_elements();
     test_stack_cut_short();
     test_projection_refusal_names_long_fields();

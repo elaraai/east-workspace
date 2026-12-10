@@ -61,6 +61,23 @@ static bool string_is(const EastValue *v, const char *text)
            memcmp(v->data.string.data, text, len) == 0;
 }
 
+/* The entries' counts add up to the collection's length, as an index's do
+ * (b2v5_read_index): counts that add up to a length this runtime cannot
+ * represent describe no segments it could hold. A count that is no positive
+ * Integer is the pager's to refuse, naming its entry. */
+static bool manifest_counts_add_up(EastValue *manifest)
+{
+    EastValue *entries = east_struct_get_field_idx(manifest, 5);
+    size_t total = 0;
+    for (size_t i = 0; i < entries->data.array.len; i++) {
+        EastValue *count = east_struct_get_field_idx(entries->data.array.items[i], 2);
+        if (!count || count->kind != EAST_VAL_INTEGER || count->data.integer <= 0) continue;
+        uint64_t n = (uint64_t)count->data.integer;
+        if ((uint64_t)(size_t)n != n || !east_size_add(total, (size_t)n, &total)) return false;
+    }
+    return true;
+}
+
 int east_beast2_read_manifest(const uint8_t *data, size_t len, EastValue **manifest_out)
 {
     if (manifest_out) *manifest_out = NULL;
@@ -95,6 +112,12 @@ int east_beast2_read_manifest(const uint8_t *data, size_t len, EastValue **manif
         east_value_release(manifest);
         east_builtin_error("beast2 v5: the manifest names manifests (a level above 0), which this "
                            "build does not read");
+        return -1;
+    }
+    if (!manifest_counts_add_up(manifest)) {
+        east_value_release(manifest);
+        east_builtin_error("beast2 v5: the manifest's element counts add up past what a length "
+                           "can be");
         return -1;
     }
     if (manifest_out)
