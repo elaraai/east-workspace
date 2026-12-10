@@ -59,6 +59,7 @@ import { getSomeorUndefined, useCoarsePointer } from "@elaraai/east-ui-component
 import { formatDatePattern } from "@elaraai/east-ui-components/internal";
 import type { SheetHostStripCell, SheetHostStripProps } from "../sheet/index.js";
 import { cellIsBlank, cellText, cellWritable, clearEmpties, markOf, resolveMember, type SheetColumnIndex, type SheetColumnMeta, type SheetRegisterIndex } from "../sheet/model.js";
+import { variantCellText } from "../sheet/variant.js";
 import { namesMember } from "../sheet/Rows.js";
 import { SheetStrip } from "../sheet/Strip.js";
 import { buttonControl, stepCell, stepsInPlace } from "../sheet/steps.js";
@@ -103,9 +104,16 @@ export interface RecordStripInput {
     time: RecordTime;
 }
 
-/** A cell's value in words: a register's member by the label it shows, anything else as its column prints it — none, a dash. */
-function valueText(meta: SheetColumnMeta, cell: SheetCellValue | undefined, registers: SheetRegisterIndex, words: SheetWords): string {
+/** A cell's value in words: a register's member by the label it shows, a variant with its summary/label, anything else as its column prints it — none, a dash. */
+function valueText(
+    meta: SheetColumnMeta,
+    cell: SheetCellValue | undefined,
+    registers: SheetRegisterIndex,
+    words: SheetWords,
+    rowCells?: ReadonlyMap<string, SheetCellValue>,
+): string {
     if (cell === undefined || cellIsBlank(cell)) return m.absent();
+    if (meta.kind === "variant") return variantCellText(cell, meta, words, rowCells, registers) || m.absent();
     const member = namesMember(meta) && cell.type === "String" ? resolveMember(registers, meta.register, cell.value) : undefined;
     return member !== undefined && stringEqual(member.key, cell.type === "String" ? cell.value : "") && member.label !== "" ? member.label : cellText(cell, meta, words);
 }
@@ -192,7 +200,7 @@ export function recordStripOf(input: RecordStripInput): RecordStripText | undefi
                 if (other.kind !== "text" && other.kind !== "reference" && other.kind !== "enum" && other.kind !== "person") continue;
                 const value = row.cells.get(other.key);
                 if (value?.type !== "String" || value.value.trim() === "") continue;
-                detail = valueText(other, value, registers, words);
+                detail = valueText(other, value, registers, words, row.cells);
                 break;
             }
             return { label: m.stripTitle({ noun: noun.singular, id: row.id }), text: m.stripTitleText({ title: name, detail, inspector }), keys: "" };
@@ -255,7 +263,7 @@ export const RecordStrip = memo(function RecordStrip({ styles: sheetStyles, mode
     if (own || model.on) return <SheetStrip styles={sheetStyles} model={model} onAction={onAction} />;
     const said = recordStripOf({ at, columns, registers, writable, title, noun, inspector, words, time });
     // Any other kind (SP7): its column and its value, so the band stays.
-    const line = said ?? (at === undefined ? undefined : { label: at.column.header, text: valueText(at.column, at.row.cells.get(at.column.key), registers, words), keys: "" });
+    const line = said ?? (at === undefined ? undefined : { label: at.column.header, text: valueText(at.column, at.row.cells.get(at.column.key), registers, words, at.row.cells), keys: "" });
     if (line === undefined) return null;
     // The cell's mark, after what the strip says of it (#1560).
     const mark = at === undefined ? undefined : markOf(at.column, at.row.cells);

@@ -137,6 +137,38 @@ export class PagedChannels extends TrackedChannelStore<PageEntry> {
     /** What asks for the frame that applies them in place of the page's, once one is set ({@link setLandingFrame}). */
     protected landingFrame: PagedLandingFrame | undefined;
 
+    /** Whether any read during the current tracked evaluation returned pending (`none`) for an in-flight fetch. */
+    private pendingRead = false;
+
+    /** Monotonic epoch bumped on {@link reset} so workspace/runtime switches are never confused with revision moves. */
+    private resetEpoch = 0;
+
+    override enableTracking(): ReadonlyMap<string, number> {
+        this.pendingRead = false;
+        return super.enableTracking();
+    }
+
+    /** Record that a read in the current tracked evaluation is waiting on an in-flight fetch. */
+    protected markPending(): void {
+        if (this.isTracking()) this.pendingRead = true;
+    }
+
+    /** Whether the last tracked evaluation saw at least one pending paged read. */
+    hadPendingRead(): boolean {
+        return this.pendingRead;
+    }
+
+    /**
+     * For a live revision channel pinned to a string revision, returns `"<epoch>:<revision>"`;
+     * returns `undefined` for non-revision keys, unloaded snapshots, or deleted datasets (`null`).
+     */
+    revisionStamp(key: string): string | undefined {
+        const snapshot = this.snapshots.get(key);
+        return snapshot !== undefined && typeof snapshot.revision === "string"
+            ? `${this.resetEpoch}:${snapshot.revision}`
+            : undefined;
+    }
+
     /** Monotonic clock seam so tests can drive the retry gate. */
     protected now(): number {
         return Date.now();
@@ -148,6 +180,8 @@ export class PagedChannels extends TrackedChannelStore<PageEntry> {
 
     /** Stop following every dataset, and drop what every snapshot delivered — aborting what is still in flight. */
     protected reset(): void {
+        this.resetEpoch += 1;
+        this.pendingRead = false;
         for (const key of [...this.fetching.keys()]) this.abortFetch(key);
         for (const snapshot of this.snapshots.values()) snapshot.unwatch?.();
         this.snapshots.clear();
@@ -320,11 +354,16 @@ export class PagedChannels extends TrackedChannelStore<PageEntry> {
     protected revisionFor(workspace: string, path: TreePath): string | null | undefined {
         this.track(pagedRevisionKey(workspace, path));
         const snapshot = this.snapshotOf(workspace, path);
-        if (snapshot.revision !== undefined || snapshot.finding) return snapshot.revision;
+        if (snapshot.revision !== undefined) return snapshot.revision;
+        if (snapshot.finding) {
+            this.markPending();
+            return undefined;
+        }
         if (snapshot.findError !== undefined && this.now() - (snapshot.findFailedAtMs ?? 0) < RETRY_AFTER_MS) {
             throw new PagedReadError(snapshot.findError);
         }
         this.find(workspace, path, snapshot);
+        this.markPending();
         return undefined;
     }
 
@@ -750,6 +789,7 @@ export class PagedChannels extends TrackedChannelStore<PageEntry> {
     protected answer<T>(entry: PageEntry, value: T | undefined): option<T> {
         if (entry.status === "loaded" && value !== undefined) return some(value);
         if (entry.status === "failed") throw new PagedReadError(entry.error ?? "Data.bindPaged: the read failed");
+        this.markPending();
         return none;
     }
 

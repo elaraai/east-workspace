@@ -46,9 +46,11 @@ import {
     type LineGroup, type SheetBand, type SheetColumnIndex, type SheetColumnMeta, type SheetGroupIndex, type SheetKind, type SheetRegisterIndex, type SheetWindowFailure,
 } from "./model.js";
 import { SheetCellContent, type LinkCellContext } from "./cells/Cell.js";
+import { VariantCell } from "./cells/VariantCell.js";
+import { variantInvalidText, variantKindOf, variantSubcellIsBlank, variantSubcellIsInvalid } from "./variant.js";
 import { cellDetail } from "./detail.js";
 import type { PendingFill } from "./sheet-types.js";
-import type { SheetCellValue, SheetNounValue, SheetRowValue, SheetSubRowValue } from "./values.js";
+import type { SheetCellValue, SheetContextValue, SheetNounValue, SheetRowValue, SheetSubRowValue } from "./values.js";
 import type { DraftPresentation } from "./draft-state.js";
 import type { RefusedTurn } from "./refusal.js";
 import type { SheetMembership } from "./membership.js";
@@ -331,6 +333,8 @@ export interface SheetRowProps {
     membership?: SheetMembership | undefined;
     /** The link cell's halves, vocabulary and flags for a row (P3). */
     linkCtx: (row: SheetRowValue | undefined, meta: SheetColumnMeta) => LinkCellContext | undefined;
+    /** Row wire context factory for live variant `summary` evaluation. */
+    wireCtxFor?: ((r: number) => SheetContextValue) | undefined;
     /** The ring's column when it sits on this row. */
     selC: number | undefined;
     /** The range's columns when the row is inside it. */
@@ -414,7 +418,7 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
     const issuePrefix = useId();
     const self = useRef<HTMLDivElement | null>(null);
     useArrival(self, props.entering);
-    const invalid = props.draft?.invalid === true || (row !== undefined && [...row.cells.values()].some(cell => cell.type === "Invalid"));
+    const invalid = props.draft?.invalid === true || (row !== undefined && [...row.cells.values()].some(cell => cell.type === "Invalid" || variantSubcellIsInvalid(cell)));
     const rowBlank = row === undefined;
     const groupTitle = group?.row.cells.get(TITLE_KEY);
     const groupName = group === undefined ? undefined : groupTitle?.type === "String" ? groupTitle.value : group.row.id;
@@ -526,7 +530,8 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
             </div>
             {columns.list.map((meta, c) => {
                 const cell: SheetCellValue | undefined = row?.cells.get(meta.key);
-                const issue = cell?.type === "Invalid" ? m.issueInvalid({ value: cell.value }) : props.draft?.issues.get(meta.key);
+                const invalidText = cell?.type === "Invalid" ? cell.value : variantInvalidText(cell);
+                const issue = invalidText !== undefined ? m.issueInvalid({ value: invalidText }) : props.draft?.issues.get(meta.key);
                 const issueId = `${issuePrefix}-${c}`;
                 const editing = editor?.c === c;
                 const selected = selC === c && !editing;
@@ -555,9 +560,9 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
                         data-key={meta.key}
                         data-kind={meta.kind}
                         data-editable={meta.editable ? "" : undefined}
-                        data-invalid={cell?.type === "Invalid" ? "" : undefined}
+                        data-invalid={invalidText !== undefined ? "" : undefined}
                         // A number outside its field's bounds (#1585): the warn wash a field still missing wears.
-                        data-bounds={props.draft?.bounds?.has(meta.key) === true ? "" : undefined}
+                        data-bounds={props.draft?.bounds?.has(meta.key) === true || variantSubcellIsBlank(variantKindOf(meta), cell) ? "" : undefined}
                         data-conflict={props.draft?.conflicts?.fields.has(meta.key) === true ? "" : undefined}
                         data-value={meta.kind === "enum" && cell?.type === "String" ? cell.value : undefined}
                         data-op={op}
@@ -583,6 +588,22 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
                         {action !== undefined && props.actions !== undefined ? (
                             <ActionCellSlot host={props.actions} r={r} columnKey={meta.key} column={action} row={group?.row ?? row} cell={cell}
                                 summary={summaryCell?.type === "String" ? summaryCell.value : ""} selected={selC === c} />
+                        ) : meta.kind === "variant" ? (
+                            <VariantCell
+                                styles={styles}
+                                sheetStyles={styles}
+                                meta={meta}
+                                cell={cell}
+                                rowBlank={rowBlank && fill === undefined}
+                                editable={meta.editable}
+                                row={row}
+                                rowCells={row?.cells}
+                                registers={registers}
+                                driverKey={driverKey}
+                                linkCtx={props.linkCtx}
+                                wireCtx={cell?.type === "Variant" && cell.value.value.type === "Blob" ? props.wireCtxFor?.(r) : undefined}
+                                marked={op !== undefined}
+                            />
                         ) : <SheetCellContent
                             styles={styles}
                             meta={meta}
@@ -624,7 +645,7 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
  * date at its row's level — which the grid's selection layer lays over the cell, muted. A host's grid draws its own
  * ({@link SheetGridHost.FillPreview}).
  */
-export const SheetFillPreview = memo(function SheetFillPreview({ styles, row, column: meta, registers, driverColumn, linkCtx }: SheetFillPreviewProps) {
+export const SheetFillPreview = memo(function SheetFillPreview({ styles, r, row, column: meta, registers, driverColumn, linkCtx, wireCtxFor }: SheetFillPreviewProps) {
     const cell = row.cells.get(meta.key);
     const member = namesMember(meta) && cell?.type === "String" ? resolveMember(registers, meta.register, cell.value) : undefined;
     const actualCell = meta.kind === "date" && meta.actual !== undefined ? row.cells.get(meta.actual) : undefined;
@@ -633,8 +654,14 @@ export const SheetFillPreview = memo(function SheetFillPreview({ styles, row, co
         : undefined;
     return (
         <Box css={styles.cell} data-slot="previewCell" data-key={meta.key} data-kind={meta.kind}>
-            <SheetCellContent styles={styles} meta={meta} cell={cell} rowBlank={false} unit={unitOf(meta, driverKeyOf(row, driverColumn))} member={member}
-                ghost={undefined} link={meta.kind === "link" ? linkCtx(row, meta) : undefined} when={when} />
+            {meta.kind === "variant" ? (
+                <VariantCell styles={styles} sheetStyles={styles} meta={meta} cell={cell} rowBlank={false} editable={false} row={row} rowCells={row.cells}
+                    registers={registers} driverKey={driverKeyOf(row, driverColumn)} linkCtx={linkCtx}
+                    wireCtx={cell?.type === "Variant" && cell.value.value.type === "Blob" ? wireCtxFor?.(r) : undefined} />
+            ) : (
+                <SheetCellContent styles={styles} meta={meta} cell={cell} rowBlank={false} unit={unitOf(meta, driverKeyOf(row, driverColumn))} member={member}
+                    ghost={undefined} link={meta.kind === "link" ? linkCtx(row, meta) : undefined} when={when} />
+            )}
         </Box>
     );
 });
@@ -850,17 +877,22 @@ export const SheetProposalRow = memo(function SheetProposalRow(props: SheetPropo
                     >
                         {picked && <Box css={styles.rangeWash} data-slot="rangeWash" />}
                         <Box css={styles.hatch} data-slot="hatch" aria-hidden="true" />
-                        <SheetCellContent
-                            styles={styles}
-                            meta={colMeta}
-                            cell={undefined}
-                            rowBlank={false}
-                            unit={unit}
-                            member={member}
-                            ghost={cell !== undefined && !cellIsBlank(cell) ? cell : undefined}
-                            link={colMeta.kind === "link" ? linkCtx(pseudo, colMeta) : undefined}
-                            when={when}
-                        />
+                        {colMeta.kind === "variant" && cell !== undefined && !cellIsBlank(cell) ? (
+                            <VariantCell styles={styles} sheetStyles={styles} meta={colMeta} cell={cell} rowBlank={false} editable={false}
+                                row={pseudo} rowCells={cells} registers={registers} driverKey={driverKey} linkCtx={linkCtx} />
+                        ) : (
+                            <SheetCellContent
+                                styles={styles}
+                                meta={colMeta}
+                                cell={undefined}
+                                rowBlank={false}
+                                unit={unit}
+                                member={member}
+                                ghost={cell !== undefined && !cellIsBlank(cell) ? cell : undefined}
+                                link={colMeta.kind === "link" ? linkCtx(pseudo, colMeta) : undefined}
+                                when={when}
+                            />
+                        )}
                     </Box>
                 );
             })}
@@ -879,7 +911,7 @@ const RUN_KINDS: Readonly<Record<SheetKind, PlaceholderKind>> = {
     quantity: "number", integer: "number",
     enum: "enum", set: "chip", link: "link", action: "enum",
     title: "text", person: "text", boolean: "boolean", toggle: "enum", cycle: "enum", age: "number", audit: "date",
-    trace: "text", sparkline: "text", meter: "number", button: "text",
+    trace: "text", sparkline: "text", meter: "number", button: "text", variant: "enum",
 };
 
 export interface SheetRunRowProps {

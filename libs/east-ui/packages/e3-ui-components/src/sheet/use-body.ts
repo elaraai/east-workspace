@@ -420,13 +420,16 @@ export function useSheetBody(sheetDecode: SheetDecode, sheetSession: SheetSessio
             const b = it !== undefined && it.kind === "real" ? it.row.cells.get(meta.base) : undefined;
             if (b !== undefined && b.type === "DateTime") baseDate = b.value;
         }
+        const it = rowAt(r);
+        const currentCell = it !== undefined && (it.kind === "real" || it.kind === "group") ? it.row.cells.get(meta.key) : undefined;
         return {
             ...candidateCtxFor(r),
             words,
             today,
             baseDate,
-            wireContext: meta.kind === "custom" ? wireContextFor(r) : undefined,
+            wireContext: meta.kind === "custom" || meta.kind === "variant" ? wireContextFor(r) : undefined,
             linkVocab: meta.kind === "link" || meta.kind === "set" ? linkVocabularies.get(meta.key) : undefined,
+            currentCell,
         };
     }, [rowAt, candidateCtxFor, words, today, wireContextFor, linkVocabularies]);
     return {

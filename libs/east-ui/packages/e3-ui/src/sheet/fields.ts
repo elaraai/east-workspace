@@ -67,6 +67,7 @@ import { buildPatchCells, type SheetBridge } from "./bridge.js";
 import { SheetCellsType, optionPayload, type SheetColumnMeta, DISPLAY_KINDS } from "./column-meta.js";
 import type { SheetUnsettableInput } from "./editing-bridge.js";
 import { SheetPatchTypeFor } from "./types.js";
+import { variantFieldSpecs } from "./variant.js";
 
 // ============================================================================
 // The wire
@@ -143,6 +144,7 @@ function readOnlyReason(meta: SheetColumnMeta): string | undefined {
     if (meta.kind === "set" || meta.kind === "link") return `is a ${meta.kind} column, whose members are edited in the sheet`;
     if (meta.kind === "custom") return "is a custom column, read through its own `parse`";
     if (meta.kind === "action") return "is an action column, written by its actions";
+    if (meta.kind === "variant") return "is a variant column, whose editor comes from its cases";
     if (!meta.editable) return "is read only (`editable: false`)";
     return undefined;
 }
@@ -270,6 +272,23 @@ function formFields(
         if (meta !== undefined) {
             if (hint !== undefined && !isHint(hint)) {
                 throw new Error(`Sheet: \`${where}.${name}\` is shown through its column — its hint is one of Sheet.field's, never a hint per nested field`);
+            }
+            if (meta.kind === "variant" && meta.variant !== undefined) {
+                const hintKind = hint?.[FIELD_HINT];
+                if (hintKind !== undefined && hintKind !== "readonly") {
+                    throw new Error(`Sheet: \`${where}.${name}\` gives its field an editor, but its column ${readOnlyReason(meta)} — hint it Sheet.field.readonly() or Sheet.field.hidden(), or give it a label or help alone`);
+                }
+                const label = hint?.label ?? meta.config.header ?? spellOut(name);
+                const help = hint?.help !== undefined
+                    ? East.value(some(hint.help), OptionType(StringType))
+                    : meta.config.sub !== undefined
+                        ? East.value(some(meta.config.sub), OptionType(StringType))
+                        : East.value(none, OptionType(StringType));
+                const readOnly = hintKind === "readonly" || !meta.editable;
+                for (const spec of variantFieldSpecs(name, meta, label, help, readOnly)) {
+                    out.push(East.value({ spec, column: some(meta.key) } as SubtypeExprOrValue<SheetFieldType>, SheetFieldType));
+                }
+                continue;
             }
             out.push(columnField(name, meta, hint, where, registers));
             continue;

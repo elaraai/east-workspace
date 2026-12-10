@@ -27,6 +27,21 @@ export function collectSeries(node: Spec, out: Series[]): void {
     }, undefined);
 }
 
+/** Whether a chart spec carries any plotted data points or pie slices (ignoring empty shells, axes, grids, and reference marks). */
+export function specHasData(node: Spec): boolean {
+    return match(node, {
+        frame: f => f.children.some(specHasData),
+        group: g => g.children.some(specHasData),
+        series: s => s.data.some(ser => ser.points.length > 0),
+        bandArea: b => b.data.some(ser => ser.points.length > 0),
+        linePath: v => v.points.length > 0,
+        area: v => v.points.length > 0,
+        bars: v => v.points.length > 0,
+        points: v => v.points.length > 0,
+        pie: p => p.data.length > 0,
+    }, false);
+}
+
 /** Gather every `series` layer under a node, in draw order, for the mark a click
  *  falls on (`hit.ts`). A layer out of the tooltip is decoration, which a click
  *  passes through, as the hover does (mirrors {@link collectSeries}). */

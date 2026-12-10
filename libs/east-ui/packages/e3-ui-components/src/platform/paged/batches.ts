@@ -577,7 +577,10 @@ export class PagedBatches extends PagedReads {
         // What no read holds or asks is asked of e3 at once, beside the reads waited on: a read of those runs alone.
         const asked = stretches.flatMap((stretch): PagedRun[] => (stretch.from === "e3" ? [[stretch.row, stretch.count]] : []));
         const fetched = asked.length === 0 ? some(undefined) : this.runsAll(source, asked);
-        if (fetched.type === "none" || stretches.some((stretch) => stretch.from === "coming")) return none;
+        if (fetched.type === "none" || stretches.some((stretch) => stretch.from === "coming")) {
+            this.markPending();
+            return none;
+        }
         const cuts = this.cutStretches(source.type, stretches, fetched.value);
         if (cuts === undefined) {
             // A stretch could not be cut: the runs are asked of e3 as they are.
@@ -697,7 +700,11 @@ export class PagedBatches extends PagedReads {
         this.touchPlacement(snapshot, batchKey);
         if (this.due(batch)) this.launchPlacement(workspace, path, snapshot, revision, index, batchKey, runs);
         if (batch.status === "failed") return this.answer<PagedPlacement>(batch, undefined);
-        return batch.placement === undefined ? none : some(batch.placement);
+        if (batch.placement === undefined) {
+            this.markPending();
+            return none;
+        }
+        return some(batch.placement);
     }
 
     /** Launch a placement: its windows, {@link PLACE_CONCURRENCY} at a time,

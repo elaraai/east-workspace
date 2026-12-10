@@ -252,6 +252,62 @@ const GUTTER_RULE = {
     "[data-sheet-card][data-phone] &::after": { content: "none" },
 } as const;
 
+export const VARIANT_CELL_SLOTS = {
+    variantCell: {
+        display: "flex", alignItems: "center", width: "100%", minWidth: "0", gap: "{spacing.2}",
+        "[data-phone] &": { gap: "{spacing.1}" },
+    },
+    variantTrigger: {
+        display: "inline-flex", alignItems: "center", justifyContent: "space-between", gap: "{spacing.1}", flex: "none",
+        width: "var(--variant-tag-w, auto)", maxWidth: "100%",
+        height: "22px", paddingInline: "{spacing.1}", boxSizing: "border-box",
+        borderWidth: "1px", borderStyle: "solid", borderColor: "transparent", borderRadius: "{radii.sm}",
+        background: "transparent", color: "fg", fontFamily: "mono", fontSize: "label.sm", fontWeight: "600",
+        lineHeight: "1", whiteSpace: "nowrap", cursor: "pointer", userSelect: "none",
+        "[data-phone] &": { width: "auto", maxWidth: "62%", flex: "0 1 auto", minWidth: "0", paddingInline: "{spacing.1}", gap: "{spacing.1}" },
+        _hover: { background: "bg.subtle", borderColor: "border.strong" },
+        _focusVisible: { outline: "none", borderColor: "brand.solid", background: "bg.subtle", boxShadow: "{shadows.focus}" },
+        "&[data-open]": { background: "bg.subtle", borderColor: "brand.solid" },
+        "&[data-unset]": { width: "auto", maxWidth: "100%", justifyContent: "flex-start", color: "fg.subtle", fontWeight: "400" },
+        "&[data-disabled]": { cursor: "default", _hover: { background: "transparent", borderColor: "transparent" } },
+        "&[data-tone=success]": { color: "fg.success" },
+        "&[data-tone=warning]": { color: "fg.warning" },
+        "&[data-tone=danger]": { color: "fg.danger" },
+        "&[data-tone=info]": { color: "fg.info" },
+    },
+    variantTriggerLabel: {
+        display: "inline-flex", alignItems: "center", gap: "{spacing.1}", minWidth: "0", flex: "1 1 auto", overflow: "hidden",
+        "& > span:last-child": { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+    },
+    variantDot: {
+        width: "6px", height: "6px", borderRadius: "{radii.full}", flex: "none", background: "fg.subtle",
+        "&[data-tone=success]": { background: "status.pos" },
+        "&[data-tone=warning]": { background: "status.warn" },
+        "&[data-tone=danger]": { background: "status.neg" },
+        "&[data-tone=info]": { background: "status.info" },
+        "&[data-tone=neutral]": { background: "fg.subtle" },
+    },
+    variantCaret: {
+        display: "inline-flex", alignItems: "center", fontSize: "label.xs", color: "fg.subtle", flex: "none",
+    },
+    variantSep: {
+        width: "1px", height: "14px", background: "border.strong", flex: "none", opacity: "0.7",
+    },
+    variantValue: {
+        flex: "1 1 auto", minWidth: "0", display: "flex", alignItems: "center", gap: "{spacing.1}", overflow: "hidden",
+        padding: "0", border: "none", background: "transparent", textAlign: "left",
+        fontFamily: "body", fontSize: "body", lineHeight: "inherit", color: "fg", whiteSpace: "nowrap",
+        "&[data-form]": { justifyContent: "space-between", cursor: "pointer", fontFamily: "mono", fontSize: "body.sm", color: "fg.muted" },
+        "&[data-step]": { cursor: "pointer" },
+        "&[data-empty]": { color: "fg.subtle" },
+        "&[data-invalid]": { color: "fg.danger" },
+        "& > span:first-of-type": { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+    },
+    variantEditIcon: {
+        display: "inline-flex", alignItems: "center", fontSize: "label.sm", color: "fg.subtle", flex: "none",
+    },
+} as const;
+
 export const sheetSlotRecipe = defineSlotRecipe({
     className: "elara-sheet",
     slots: [
@@ -269,6 +325,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
         "editorCombobox", "editorMenu", "editorOption", "editorOptionMeta",
         "editorTime",
         "linkGrid", "half", "halfLabel", "chip", "chipDashed", "chipPicked", "chipMeta", "chipLine", "chipMore", "chipText", "chipRemove", "lockTag", "lockWarn", "arrow",
+        "variantCell", "variantTrigger", "variantTriggerLabel", "variantDot", "variantCaret", "variantSep", "variantValue", "variantEditIcon", "variantMenu", "variantOption", "variantPopover", "variantPopoverActions", "variantEditor", "variantEditorSub",
         "retry", "rowError",
         "run", "runRow", "runGutter", "runCell", "runActionCell", "runBand",
         "gutterAction", "groupSummary",
@@ -971,6 +1028,8 @@ export const sheetSlotRecipe = defineSlotRecipe({
             ...conflictRingInset,
             "&[data-conflict][data-selected]": { boxShadow: CONFLICT_RING_INSIDE_FOCUS },
             "&[data-invalid]": { background: "color-mix(in srgb, var(--chakra-colors-status-neg) 17%, var(--chakra-colors-bg-surface))", "& [data-slot=cellText]": { color: "fg.danger" } },
+            // Keep an open cell editor isolated below the sticky gutter and phone pinned column (z 5) while still above sibling cells (z 1).
+            "&:has(> [data-slot=editor])": { isolation: "isolate", zIndex: "4" },
         },
         cellIssue: {
             position: "absolute",
@@ -1148,6 +1207,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
             gap: "4px",
             paddingX: "10px",
             "&[data-kind=date], &[data-kind=quantity], &[data-kind=integer]": { paddingX: "4px" },
+            "&[data-variant-editor][data-sub-kind=date], &[data-variant-editor][data-sub-kind=quantity], &[data-variant-editor][data-sub-kind=integer]": { paddingInlineEnd: "4px" },
             // A date editor with a time box grows past its cell rather than clipping it (it sits above the row at z 10).
             "&[data-kind=date]:has([data-slot=editorDate][data-level=time])": { right: "auto", minWidth: "calc(100% + 2px)", width: "max-content", paddingRight: "8px" },
             overflow: "hidden",
@@ -2164,10 +2224,45 @@ export const sheetSlotRecipe = defineSlotRecipe({
         pagerMenuCheck: { flex: "none", width: "14px", display: "inline-flex", justifyContent: "center", color: "brand.solid", "& svg": { fontSize: "12px" } },
         pagerMenuLabel: { flex: "1", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
         pagerMenuKind: { fontFamily: "mono", fontSize: "label.md", color: "fg.subtle" },
+        // ── Variant split cell (east-workspace#1955): [● Tag ▾] | Value ──
+        ...VARIANT_CELL_SLOTS,
+        variantMenu: {
+            minWidth: "152px", maxWidth: "min(260px, calc(100vw - 16px))", maxHeight: "calc(100vh - 16px)", overflowY: "auto", padding: "{spacing.1}",
+            background: "bg.surface", borderWidth: "1px", borderStyle: "solid", borderColor: "border.strong",
+            borderRadius: "{radii.md}", zIndex: "popover", outline: "none",
+            display: "flex", flexDirection: "column", gap: "1px",
+        },
+        variantOption: {
+            display: "flex", alignItems: "center", gap: "{spacing.2}", width: "100%",
+            paddingInline: "{spacing.2}", paddingBlock: "{spacing.1}", boxSizing: "border-box",
+            border: "none", borderRadius: "{radii.sm}", background: "transparent", color: "fg",
+            fontFamily: "body", fontSize: "body.sm", lineHeight: "1.3", textAlign: "left",
+            cursor: "pointer", whiteSpace: "nowrap",
+            _hover: { background: "bg.subtle" },
+            "&[data-highlighted]": { background: "bg.subtle" },
+            "&[data-selected]": { background: "brandTint", fontWeight: "600" },
+            "&[data-unset]": { color: "fg.subtle" },
+        },
+        variantPopover: {
+            minWidth: "260px", maxWidth: "min(340px, calc(100vw - 16px))", maxHeight: "calc(100vh - 16px)", overflowY: "auto", padding: "{spacing.3}",
+            background: "bg.surface", borderWidth: "1px", borderStyle: "solid", borderColor: "border.strong",
+            borderRadius: "{radii.md}", zIndex: "popover",
+            display: "flex", flexDirection: "column", gap: "{spacing.2}",
+        },
+        variantPopoverActions: {
+            display: "flex", justifyContent: "flex-end", gap: "{spacing.2}",
+        },
+        variantEditor: {
+            display: "flex", alignItems: "center", width: "100%", height: "100%", minWidth: "0", gap: "{spacing.2}", paddingInline: "0",
+            boxSizing: "border-box",
+        },
+        variantEditorSub: {
+            flex: "1 1 auto", minWidth: "0", height: "100%", display: "flex", alignItems: "center", position: "relative",
+        },
     },
     variants: {
         size: {
-            sm: { cell: { minHeight: "calc({sizes.density.row.sm} - 1px)", paddingY: "3px", paddingX: "8px", lineHeight: CELL_LINE_EVEN, "--sheet-action-line": ACTION_LINE_EVEN }, gutterNumber: { lineHeight: CELL_LINE_EVEN }, runRow: { "& :is([data-loading-failed-message], [data-loading-empty-message])": { lineHeight: CELL_LINE_EVEN } }, runCell: { paddingX: "8px" }, headerCell: { paddingY: "4px", paddingX: "8px" }, strip: { minHeight: "{sizes.density.row.sm}" } },
+            sm: { cell: { minHeight: "calc({sizes.density.row.sm} - 1px)", paddingY: "3px", paddingX: "8px", lineHeight: CELL_LINE_EVEN, "--sheet-action-line": ACTION_LINE_EVEN }, variantTrigger: { height: "18px", paddingInline: "4px" }, gutterNumber: { lineHeight: CELL_LINE_EVEN }, runRow: { "& :is([data-loading-failed-message], [data-loading-empty-message])": { lineHeight: CELL_LINE_EVEN } }, runCell: { paddingX: "8px" }, headerCell: { paddingY: "4px", paddingX: "8px" }, strip: { minHeight: "{sizes.density.row.sm}" } },
             md: {},
             lg: { cell: { minHeight: "calc({sizes.density.row.lg} - 1px)", paddingY: "9px", paddingX: "12px" }, runCell: { paddingX: "12px" }, headerCell: { paddingY: "9px", paddingX: "12px" }, strip: { minHeight: "{sizes.density.row.lg}" } },
         },

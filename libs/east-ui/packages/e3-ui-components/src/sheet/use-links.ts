@@ -23,6 +23,7 @@ import { linkVocabulary, narrowVocabulary, type LinkVocabulary } from "./link/gr
 import { halvesFor, sidesDeclOf, type LinkHalves, type SidesDecl } from "./link/sides.js";
 import { linkEditCtx } from "./link/context.js";
 import { checksOf, checkLink, NO_FLAGS, type CheckDecl, type LinkFlags } from "./link/checks.js";
+import { subcellMetaOf, variantKindOf, variantValueToCell } from "./variant.js";
 import type { LinkCellContext } from "./cells/Cell.js";
 import type { LinkEditCtx } from "./sheet-types.js";
 import type { ShownDrafts } from "./shown-drafts.js";
@@ -68,18 +69,34 @@ export interface SheetLinks {
 
 /** The link columns' vocabularies, halves, checks and editor contexts. */
 export function useSheetLinks({ drafts, shown, columns, registers, driver, driverColumn, body, rowAt, predictedLink, allowedFor, words }: UseSheetLinksArgs): SheetLinks {
+    const linkTargets = useMemo(() => {
+        const out: { meta: SheetColumnMeta; cellKey: string }[] = [];
+        for (const meta of columns.list) {
+            if (meta.kind === "link" || meta.kind === "set") {
+                out.push({ meta, cellKey: meta.key });
+            } else if (meta.kind === "variant") {
+                const kind = variantKindOf(meta);
+                if (kind === undefined) continue;
+                for (const c of kind.cases) {
+                    if (c.subcell.type === "link" || c.subcell.type === "set") {
+                        out.push({ meta: subcellMetaOf(meta, c), cellKey: meta.key });
+                    }
+                }
+            }
+        }
+        return out;
+    }, [columns]);
+    const cellKeyOf = useMemo(() => new Map(linkTargets.map((t) => [t.meta.key, t.cellKey])), [linkTargets]);
     const linkVocabularies = useMemo(() => {
         const out = new Map<string, LinkVocabulary>();
-        for (const meta of columns.list) {
-            if (meta.kind !== "link" && meta.kind !== "set") continue;
+        for (const { meta } of linkTargets) {
             out.set(meta.key, linkVocabulary(meta, meta.register !== undefined ? registers.byName.get(meta.register) ?? [] : []));
         }
         return out;
-    }, [columns, registers]);
+    }, [linkTargets, registers]);
     const linkColumns = useMemo(() => {
         const out = new Map<string, LinkColumn>();
-        for (const meta of columns.list) {
-            if (meta.kind !== "link" && meta.kind !== "set") continue;
+        for (const { meta } of linkTargets) {
             const members = meta.register !== undefined ? registers.byName.get(meta.register) ?? [] : [];
             out.set(meta.key, {
                 vocab: linkVocabularies.get(meta.key) ?? linkVocabulary(meta, members),
@@ -89,7 +106,7 @@ export function useSheetLinks({ drafts, shown, columns, registers, driver, drive
             });
         }
         return out;
-    }, [columns, registers, linkVocabularies]);
+    }, [linkTargets, registers, linkVocabularies]);
     const driverName = useCallback((row: SheetRowValue | undefined): string | undefined => {
         const key = driverKeyOf(row, driverColumn);
         if (key === undefined) return undefined;
@@ -107,7 +124,8 @@ export function useSheetLinks({ drafts, shown, columns, registers, driver, drive
     const flagsFor = useCallback((item: SheetBodyItem, meta: SheetColumnMeta): LinkFlags => {
         if (item.kind !== "real") return NO_FLAGS;
         const lc = linkColumns.get(meta.key);
-        const cell = item.row.cells.get(meta.key);
+        const rawCell = item.row.cells.get(cellKeyOf.get(meta.key) ?? meta.key);
+        const cell = rawCell?.type === "Variant" ? variantValueToCell(rawCell.value.value) : rawCell;
         if (lc === undefined || lc.checks.length === 0 || cell === undefined || cell.type !== "Link") return NO_FLAGS;
         let byKey = flagCache.get(item.row);
         if (byKey === undefined) { byKey = new Map(); flagCache.set(item.row, byKey); }
@@ -127,7 +145,7 @@ export function useSheetLinks({ drafts, shown, columns, registers, driver, drive
         }), messages);
         byKey.set(meta.key, flags);
         return flags;
-    }, [linkColumns, drafts, shown, flagCache, messages]);
+    }, [linkColumns, cellKeyOf, drafts, shown, flagCache, messages]);
     // The body as it is now, and its real items by their rows, made once a body as a cell first asks: what a cell's link
     // context finds its row's item in. Read through a ref, so the context is the same function while what it is made
     // of holds — a window landing draws no row again for it (#1398, CL9); a row that moves is drawn again for its

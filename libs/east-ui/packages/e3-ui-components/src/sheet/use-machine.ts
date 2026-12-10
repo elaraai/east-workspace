@@ -11,7 +11,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
-import { fromEastTypeValue } from "@elaraai/east";
+import { StringType, equalFor, fromEastTypeValue, variant } from "@elaraai/east";
 import type { RowsViewport } from "@elaraai/east-ui-components/internal";
 import { TITLE_KEY, driverKeyOf, isLooseRow, isRowSpace, lineId } from "./model.js";
 import { clearNarrowing, narrowingEqual } from "./view-state.js";
@@ -20,11 +20,15 @@ import { candidateAt, candidateList } from "./candidates.js";
 import { editText, parseCell } from "./parse/index.js";
 import type { SheetEvent, SheetMachineCtx } from "./sheet-state.js";
 import { controlOf, editsOutOfPlace, keyedCell, stepCell, stepsInPlace } from "./steps.js";
+import { NULL_CELL } from "./model.js";
+import { seedCaseValue, variantCaseOf, variantKindOf } from "./variant.js";
 import type { SheetSavedView, SheetNarrowing, SheetRootValue, SheetRowValue } from "./values.js";
 import type { SheetDecode } from "./use-decode.js";
 import type { SheetSession } from "./use-session.js";
 import type { SheetBody } from "./use-body.js";
 import { followRows, rekeyedSlots, type RowSlot, slotOf } from "./items.js";
+
+const stringEqual = equalFor(StringType);
 
 /**
  * The machine's East values, by their types' names: a value's inferred type carries East's variant brand, which the
@@ -49,7 +53,7 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
     sheetBody: SheetBody) {
     const {
         activeView, canInsertRows, columns, declaredNoun, driverColumn, group, hostGrid, narrowing, pagedSource,
-        readOnly, registers, rowPx, views, viewsRef, words,
+        phoneFrame, readOnly, registers, rowPx, views, viewsRef, words,
     } = sheetDecode;
     const {
         canEdit, changesOf, dispatchStore, editingState, exhausted, lens, lensDrawn, paging, persist, persistedRef, restored, rows,
@@ -57,7 +61,7 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
     } = sheetSession;
     const {
         body, candidateCtxFor, cellAt, colCount, idAt, lensEnds, levelAt, linkCtxFor, memberAt, metaAt, parseCtxFor,
-        rowAt, rowCount, rowOf, rowSpace, writableAt,
+        rowAt, rowCount, rowOf, rowSpace, wireContextFor, writableAt,
     } = sheetBody;
     // The whole-sheet narrowing, and whether the active tab has drifted from its view (B§8).
     const emptyNarrowing = useMemo(() => (narrowing !== undefined ? clearNarrowing(narrowing) : undefined), [narrowing]);
@@ -111,8 +115,8 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
             // An action column is written by its actions alone (T7): typed into, pasted over and cleared never. A locked
             // cell takes no gesture at all (#1560).
             if (!writableAt(r, c) || meta.kind === "stamped" || meta.kind === "action") return false;
-            // A cell that steps in place is a control, as an action cell is (#1531): an owned row's takes no step (T9).
-            if (hostGrid !== undefined && stepsInPlace(meta) && (it.kind === "real" || it.kind === "group") && it.row.owned) return false;
+            // A cell that steps in place or is a variant control on an owned row takes no gesture (T9 / east-workspace#1955).
+            if (hostGrid !== undefined && (stepsInPlace(meta) || meta.kind === "variant") && (it.kind === "real" || it.kind === "group") && it.row.owned) return false;
             return true;
         },
         kindAt: (r, c) => metaAt(r, c)?.kind ?? "text",
@@ -121,6 +125,51 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
         stepAt: hostGrid === undefined ? undefined : (r, c, step) => stepCell(metaAt(r, c), cellAt(r, c), registers, step),
         stepsAt: hostGrid === undefined ? undefined : (r, c) => stepsInPlace(metaAt(r, c)),
         keyAt: hostGrid === undefined ? undefined : (r, c, key) => keyedCell(metaAt(r, c), key, registers),
+        inlineVariant: !phoneFrame,
+        variantFormAt: (r, c) => {
+            const meta = metaAt(r, c);
+            const kind = variantKindOf(meta);
+            const cell = cellAt(r, c);
+            if (kind === undefined || cell?.type !== "Variant") return false;
+            return variantCaseOf(kind, cell.value.tag)?.subcell.type === "form";
+        },
+        stepVariantSubcell: (r, c, dir) => {
+            const meta = metaAt(r, c);
+            const kind = variantKindOf(meta);
+            const cell = cellAt(r, c);
+            if (kind === undefined || cell?.type !== "Variant") return undefined;
+            const active = variantCaseOf(kind, cell.value.tag);
+            if (active === undefined) return undefined;
+            const sub = active.subcell;
+            if (sub.type === "boolean" || sub.type === "toggle") {
+                const cur = cell.value.value.type === "Boolean" && cell.value.value.value;
+                return variant("Variant", { tag: active.case, value: variant("Boolean", !cur) });
+            }
+            if (sub.type === "cycle") {
+                const members = registers.byName.get(sub.value.register) ?? [];
+                if (members.length === 0) return undefined;
+                const curKey = cell.value.value.type === "String" ? cell.value.value.value : "";
+                const at = members.findIndex((m) => stringEqual(m.key, curKey));
+                const nextIdx = at < 0 ? (dir > 0 ? 0 : members.length - 1) : (at + dir + members.length) % members.length;
+                return variant("Variant", { tag: active.case, value: variant("String", members[nextIdx]!.key) });
+            }
+            return undefined;
+        },
+        stepVariantCase: (r, c, dir) => {
+            const meta = metaAt(r, c);
+            const kind = variantKindOf(meta);
+            if (kind === undefined) return undefined;
+            const tags: (string | undefined)[] = kind.optional ? [undefined, ...kind.cases.map((cs) => cs.case)] : kind.cases.map((cs) => cs.case);
+            if (tags.length === 0) return undefined;
+            const cell = cellAt(r, c);
+            const curTag = cell?.type === "Variant" ? cell.value.tag : undefined;
+            const at = tags.findIndex((t) => (t !== undefined && curTag !== undefined ? stringEqual(t, curTag) : t === curTag));
+            const nextTag = tags[(at < 0 ? 0 : at + dir + tags.length) % tags.length];
+            if (nextTag === undefined) return NULL_CELL;
+            const nextCase = variantCaseOf(kind, nextTag);
+            if (nextCase === undefined) return NULL_CELL;
+            return variant("Variant", { tag: nextTag, value: seedCaseValue(nextCase, wireContextFor(r)) });
+        },
         // A cell's control (east-workspace#1915) — a button's, read from its row's rule cells: none on a row added here and
         // never saved, nor on a band's or a blank's cell.
         controlAt: (r, c) => {
@@ -228,7 +277,7 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
                 group: g.lines.filter((l) => l.subRows.length > 0).map((l) => lineId(g.id, l.key)),
             };
         },
-    }), [rowCount, colCount, lensDrawn, exhausted, canEdit, canInsertRows, editingState.available, readOnly, group, declaredNoun, columns, rows, rowAt, metaAt, parseCtxFor, candidateCtxFor, cellAt, levelAt, memberAt, words, linkCtxFor, rowOf, idAt, driverColumn, views, narrowing, emptyNarrowing, dirty, rowSpace, body, pagedSource, pagedHead, pagedTail, lensEnds, pageRows, hostGrid, registers, writableAt, folded, changesOf]);
+    }), [rowCount, colCount, lensDrawn, exhausted, canEdit, canInsertRows, editingState.available, readOnly, group, declaredNoun, columns, rows, rowAt, metaAt, parseCtxFor, candidateCtxFor, cellAt, levelAt, memberAt, words, linkCtxFor, rowOf, idAt, driverColumn, views, narrowing, emptyNarrowing, dirty, rowSpace, body, pagedSource, pagedHead, pagedTail, lensEnds, pageRows, hostGrid, phoneFrame, registers, wireContextFor, writableAt, folded, changesOf]);
     const ctxRef = useRef(ctx);
     ctxRef.current = ctx;
     const uiRef = useRef(ui);

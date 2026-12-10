@@ -114,6 +114,8 @@ import type { SheetFillPreviewProps, SheetHeldLayout, SheetHostEmptyProps, Sheet
 import { cellIsBlank, cellWritable, driverKeyOf, markOf, resolveMember, unitOf, type SheetColumnIndex, type SheetColumnMeta, type SheetStandIn } from "../sheet/model.js";
 import { conflictedAt, conflictsAmongAt } from "../sheet/places.js";
 import { SheetCellContent } from "../sheet/cells/Cell.js";
+import { VariantCell } from "../sheet/cells/VariantCell.js";
+import { variantInvalidText, variantKindOf, variantSubcellIsBlank } from "../sheet/variant.js";
 import { cellDetail } from "../sheet/detail.js";
 import { namesMember } from "../sheet/Rows.js";
 import { stepsInPlace } from "../sheet/steps.js";
@@ -424,9 +426,11 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
                 const locked = rowLocked !== undefined || mark?.lock === true;
                 const editable = editableAt(meta);
                 const required = requiredAt(meta);
+                const variantIncomplete = variantSubcellIsBlank(variantKindOf(meta), cell);
                 // A number its field's bounds don't hold (#1585), whatever row holds it: washed as a missing field is, saying the bound.
                 const bounded = draft?.bounds?.has(meta.key) === true;
-                const issue = cell?.type === "Invalid" ? words.m.issueInvalid({ value: cell.value }) : draft?.issues.get(meta.key);
+                const invalidText = cell?.type === "Invalid" ? cell.value : variantInvalidText(cell);
+                const issue = invalidText !== undefined ? words.m.issueInvalid({ value: invalidText }) : draft?.issues.get(meta.key);
                 const issueId = `${issuePrefix}-${c}`;
                 const detail = row !== undefined ? cellDetail(meta, row.cells, words) : undefined;
                 const member = namesMember(meta) && cell?.type === "String" ? resolveMember(registers, meta.register, cell.value) : undefined;
@@ -463,8 +467,9 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
                         data-active={selC === c && !editing ? "" : undefined}
                         data-steps={editable && !owned && stepsInPlace(meta) ? "" : undefined}
                         data-dirty={changes?.dirty.has(meta.key) === true ? "" : undefined}
-                        data-required={required ? "" : undefined}
+                        data-required={required || variantIncomplete ? "" : undefined}
                         data-bounds={bounded ? "" : undefined}
+                        data-invalid={invalidText !== undefined ? "" : undefined}
                         data-first={!lead && c === 0 ? "" : undefined}
                         data-last={c === last ? "" : undefined}
                         data-pinned={pinned && c === 0 ? "" : undefined}
@@ -490,9 +495,26 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
                     >
                         {inRange && selC !== c && <Box as="span" css={styles.rangeWash} data-slot="rangeWash" aria-hidden="true" />}
                         {issue !== undefined && <Box as="span" css={sheetStyles.cellIssue} id={issueId}>{issue}</Box>}
-                        {alone ? null : required ? null : action !== undefined && props.actions !== undefined ? (
+                        {alone ? null : (required && meta.kind !== "variant") ? null : action !== undefined && props.actions !== undefined ? (
                             <ActionCellSlot host={props.actions} r={r} columnKey={meta.key} column={action} row={row} cell={cell}
                                 summary={summary?.type === "String" ? summary.value : ""} selected={selC === c} />
+                        ) : meta.kind === "variant" ? (
+                            <VariantCell
+                                styles={styles as unknown as Record<string, Record<string, unknown>>}
+                                sheetStyles={sheetStyles}
+                                meta={meta}
+                                cell={cell}
+                                rowBlank={row === undefined}
+                                editable={editable && !owned}
+                                row={row}
+                                rowCells={row?.cells}
+                                registers={registers}
+                                driverKey={driverKey}
+                                linkCtx={props.linkCtx}
+                                wireCtx={cell?.type === "Variant" && cell.value.value.type === "Blob" ? props.wireCtxFor?.(r) : undefined}
+                                renderRecordSubcell={row === undefined ? undefined : (subMeta, subCell) =>
+                                    recordCell({ styles, press, name, meta: subMeta, row, cell: subCell, registers, changes, time, words, chip: undefined, density })?.content}
+                            />
                         ) : view !== undefined ? view.content : (
                             <SheetCellContent
                                 styles={sheetStyles}
@@ -538,7 +560,12 @@ export const RecordFillPreview = memo(function RecordFillPreview(props: SheetFil
     return (
         <Box css={styles.cell} data-slot="previewCell" data-key={meta.key} data-kind={meta.kind} data-align={alignOf(meta)}
             data-first={!layout.lead && c === 0 ? "" : undefined} data-last={c === columns.list.length - 1 ? "" : undefined}>
-            {view !== undefined ? view.content : (
+            {meta.kind === "variant" ? (
+                <VariantCell styles={styles as unknown as Record<string, Record<string, unknown>>} sheetStyles={sheetStyles} meta={meta} cell={cell}
+                    rowBlank={false} editable={false} row={row} rowCells={row.cells} registers={registers} driverKey={driverKeyOf(row, props.driverColumn)}
+                    linkCtx={props.linkCtx} wireCtx={cell?.type === "Variant" && cell.value.value.type === "Blob" ? props.wireCtxFor?.(props.r) : undefined}
+                    renderRecordSubcell={(subMeta, subCell) => recordCell({ styles, press, name: nameOf(row, columns), meta: subMeta, row, cell: subCell, registers, changes: undefined, time, words, chip: undefined, density })?.content} />
+            ) : view !== undefined ? view.content : (
                 <SheetCellContent styles={sheetStyles} meta={meta} cell={cell} rowBlank={false} unit={unitOf(meta, driverKeyOf(row, props.driverColumn))}
                     member={member} ghost={undefined} link={meta.kind === "link" ? props.linkCtx(row, meta) : undefined} when={when} />
             )}

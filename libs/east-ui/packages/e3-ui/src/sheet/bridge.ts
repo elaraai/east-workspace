@@ -291,7 +291,10 @@ export function buildBridge(input: SheetBridgeInput): SheetBridge {
     const proposalType = SheetProposalTypeFor(lineType) as unknown as StructType;
     // L → the wire cells. Registers are bound ONCE per body for the String
     // link form (the capture rule: data, never a spliced expression).
-    const stringFormRegisters = [...new Set(metas.filter((m) => m.form === "string" && m.register !== undefined).map((m) => m.register!))];
+    const stringFormRegisters = [...new Set([
+        ...metas.filter((m) => m.form === "string" && m.register !== undefined).map((m) => m.register!),
+        ...metas.flatMap((m) => m.variant?.hasStringLink ? m.variant.cases.filter((c) => c.linkForm === "string" && c.register !== undefined).map((c) => c.register!) : []),
+    ])];
     const projectRow = hold(East.function([lineType], SheetCellsType, ($, r) => {
         const cells = $.let(new Map<string, never>(), SheetCellsType);
         const bound = new Map<string, ExprType<typeof SheetRegisterMembersType>>();
@@ -299,7 +302,7 @@ export function buildBridge(input: SheetBridgeInput): SheetBridge {
             bound.set(name, $.const(registers[name]!.members, SheetRegisterMembersType));
         }
         for (const m of metas) {
-            $(cells.insert(m.key, projectCell(m, r, m.register !== undefined ? bound.get(m.register) : undefined)));
+            $(cells.insert(m.key, projectCell(m, r, m.register !== undefined ? bound.get(m.register) : undefined, bound)));
             for (const rc of m.ruleCells ?? []) {
                 const rule = $.const(rc.fn);
                 $(cells.insert(rc.key, cellOfFieldValue(rc.tag, rule(r), rc.optional)));
@@ -472,7 +475,10 @@ export function buildBridge(input: SheetBridgeInput): SheetBridge {
 export function buildPatchCells(rowType: StructType, metas: readonly SheetColumnMeta[], registers: Record<string, SheetRegisterValue>, editableOnly = true): SheetBridge["encodePatch"] {
     const patchType = SheetPatchTypeFor(rowType) as StructType;
     const fields = rowType.fields;
-    const stringFormRegisters = [...new Set(metas.filter(m => m.form === "string" && m.register !== undefined).map(m => m.register!))];
+    const stringFormRegisters = [...new Set([
+        ...metas.filter(m => m.form === "string" && m.register !== undefined).map(m => m.register!),
+        ...metas.flatMap(m => m.variant?.hasStringLink ? m.variant.cases.filter(c => c.linkForm === "string" && c.register !== undefined).map(c => c.register!) : []),
+    ])];
     return East.function([patchType], SheetCellsType, ($, patch) => {
         const cells = $.let(new Map<string, never>(), SheetCellsType);
         const p = patch as unknown as Record<string, ExprType<OptionType<EastType>>>;
@@ -502,7 +508,7 @@ export function buildPatchCells(rowType: StructType, metas: readonly SheetColumn
             $.if(field.hasTag("some"), ($2) => {
                 const v = $2.let(field.unwrap("some") as never, fields[m.field] as EastType);
                 const asRow = { [m.field]: v } as unknown as ExprType<StructType>;
-                $2(cells.insert(m.key, projectCell(m, asRow, m.register !== undefined ? bound.get(m.register) : undefined)));
+                $2(cells.insert(m.key, projectCell(m, asRow, m.register !== undefined ? bound.get(m.register) : undefined, bound)));
             });
         }
         return cells;

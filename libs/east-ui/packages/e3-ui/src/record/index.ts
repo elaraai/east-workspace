@@ -18,6 +18,7 @@ import { Record as RecordBinding } from "../bind/record.js";
 import { text, stamped, integer, quantity, date, enumColumn, reference, set } from "../sheet/columns.js";
 import { title, person, booleanColumn, toggle, cycle, age, audit, button } from "../sheet/record-columns.js";
 import { action } from "../sheet/actions.js";
+import { variantColumn } from "../sheet/variant.js";
 import { meter, sparkline, trace } from "../sheet/display-columns.js";
 import { createMembers, concatMembers } from "../sheet/registers.js";
 import { SheetField } from "../sheet/fields.js";
@@ -75,6 +76,8 @@ export interface RecordNamespace extends RecordTagType {
         set: typeof set;
         /** A variant's state machine — each case a state and the action into it. */
         action: typeof action;
+        /** A typed variant column — inline select tag picker plus conditional typed value subcell, including `Dict` (`each`) support (east-workspace#1955). */
+        variant: typeof variantColumn;
         /** A checkbox. */
         boolean: typeof booleanColumn;
         /** A record's title, its initials before it with `avatar`. */
@@ -145,7 +148,7 @@ const RECORD_MEMBERS = {
     onApply: RecordBinding.onApply,
     toDraft: RecordBinding.toDraft,
     column: {
-        text, stamped, integer, quantity, date, enum: enumColumn, reference, set, action,
+        text, stamped, integer, quantity, date, enum: enumColumn, reference, set, action, variant: variantColumn,
         boolean: booleanColumn, title, person, toggle, cycle, age, audit, trace, sparkline, meter, button,
     },
     register: { members: createMembers, concat: concatMembers },

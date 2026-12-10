@@ -21,6 +21,7 @@ import { NUMBER_PX } from "./gutter.js";
 import { heldUnder, scrolledUnder, scrolledUnderSides } from "./held.js";
 import type { SheetRangeFacts } from "./parts.js";
 import { SheetEditor } from "./Editor.js";
+import { VariantEditor } from "./cells/VariantEditor.js";
 import type { SheetDecode } from "./use-decode.js";
 import type { SheetSession } from "./use-session.js";
 import type { SheetBody } from "./use-body.js";
@@ -61,16 +62,16 @@ export function useSheetScroll(sheetDecode: SheetDecode, sheetSession: SheetSess
     sheetMachine: SheetMachine, sheetEffects: SheetEffects, sheetOpenEditor: SheetOpenEditor,
     sheetReading: SheetReading, sheetRing: SheetRing, mainCovered: boolean) {
     const {
-        blanks, columns, group, gutterPx, hostLayout, phoneFrame, pinPx, rowNumbers, rowPx, setFramePx, setNumberPx, setSeenPx,
-        setViewPx, viewPx, viewport,
+        blanks, columns, group, gutterPx, hostLayout, phoneFrame, pinPx, registers, rowNumbers, rowPx, setFramePx, setNumberPx, setSeenPx,
+        setViewPx, today, viewPx, viewport,
     } = sheetDecode;
     const { folds, geometry, lens, lensDrawn, paging, rows, total, ui } = sheetSession;
-    const { body, endPosition, rowSpace } = sheetBody;
+    const { body, candidateCtxFor, cellAt, endPosition, parseCtxFor, rowAt, rowSpace, wireContextFor } = sheetBody;
     const { viewportRef } = sheetMachine;
     const { editorFocus, revealSeq } = sheetEffects;
     const {
         edit, editBadge, editCombobox, editDate, editGhost, editMeta, editResolve, editWhenLevel, linkGhostText,
-        linkView, onChipRemove, onEditorBlur, onEditorBrowse, onEditorChange, onEditorKey, onEditorPick, onHalfDown, styles,
+        linkView, onChipRemove, onEditorBlur, onEditorBrowse, onEditorChange, onEditorKey, onEditorPick, onHalfDown, onVariantCancel, onVariantCommit, onVariantDraft, styles,
     } = sheetOpenEditor;
     const { lensAwaitsNow, setLensAwaits } = sheetReading;
     const { ringCellRef } = sheetRing;
@@ -131,8 +132,31 @@ export function useSheetScroll(sheetDecode: SheetDecode, sheetSession: SheetSess
 
     // ── Rows ──────────────────────────────────────────────────────────────
     const rect = selectionRect(ui);
-    const editorNode = useMemo<ReactNode>(() => edit !== null && editMeta !== undefined
-        ? (
+    const editorNode = useMemo<ReactNode>(() => {
+        if (edit === null || editMeta === undefined) return null;
+        if (editMeta.kind === "variant") {
+            const it = rowAt(edit.r);
+            const rowCells = it !== undefined && (it.kind === "real" || it.kind === "group") ? it.row.cells : undefined;
+            return (
+                <VariantEditor
+                    styles={styles}
+                    meta={editMeta}
+                    initialCell={cellAt(edit.r, edit.c)}
+                    initialZone={edit.variantZone ?? "auto"}
+                    seed={edit.seeded && edit.val.length === 1 ? edit.val : undefined}
+                    rowCells={rowCells}
+                    registers={registers}
+                    today={today}
+                    parseCtx={(sub) => parseCtxFor(edit.r, sub)}
+                    candidateCtx={candidateCtxFor(edit.r)}
+                    wireCtx={wireContextFor(edit.r)}
+                    onDraftChange={onVariantDraft}
+                    onCommit={onVariantCommit}
+                    onCancel={onVariantCancel}
+                />
+            );
+        }
+        return (
             <SheetEditor
                 styles={styles}
                 kind={editMeta.kind}
@@ -158,8 +182,8 @@ export function useSheetScroll(sheetDecode: SheetDecode, sheetSession: SheetSess
                 onHalfDown={onHalfDown}
                 onChipRemove={onChipRemove}
             />
-        )
-        : null, [edit, editMeta, editDate, styles, editGhost, editResolve, editBadge, editorFocus, onEditorChange, onEditorKey, onEditorBlur, linkView, linkGhostText, onHalfDown, onChipRemove, editCombobox, onEditorPick, onEditorBrowse, editWhenLevel]);
+        );
+    }, [edit, editMeta, editDate, styles, editGhost, editResolve, editBadge, editorFocus, onEditorChange, onEditorKey, onEditorBlur, linkView, linkGhostText, onHalfDown, onChipRemove, editCombobox, onEditorPick, onEditorBrowse, editWhenLevel, rowAt, cellAt, registers, today, parseCtxFor, candidateCtxFor, wireContextFor, onVariantCommit, onVariantDraft, onVariantCancel]);
     // What a row in the range and the edited row are handed, held still while
     // they are the same — a hover elsewhere renders neither (#858).
     const rangeCols = useMemo(() => ({ c0: rect.c0, c1: rect.c1 }), [rect.c0, rect.c1]);
@@ -302,19 +326,25 @@ export function useSheetScroll(sheetDecode: SheetDecode, sheetSession: SheetSess
     // the grid's ends (east-workspace#1915): the others show between them, and a held column, always in view, moves the
     // scroll for nothing. Asked `from` the held columns alone, a column the frame's own edge cuts stays where it is,
     // and so does every column of a grid that holds none.
-    const showColumn = (col: number, from: "sticky" | "held") => {
+    const showColumn = (col: number, from: "sticky" | "held" | "edit") => {
         const view = viewportRef.current;
         if (view === null) return;
         const frame = view.frame;
         const head = headerRef.current?.querySelectorAll<HTMLElement>('[data-slot="headerCell"]')[col];
         const holds = hostLayout.held;
-        if (head === undefined || (from === "held" && (holds === undefined || phoneFrame))) return;
+        if (head === undefined || (from !== "sticky" && phoneFrame)) return;
+        if (from === "held" && holds === undefined) return;
         if (holds !== undefined && (col < holds.start || col >= columns.list.length - holds.end)) return;
         const box = frame.getBoundingClientRect();
-        const left = box.left + frame.clientLeft + (phoneFrame ? pinPx : holds?.startPx ?? gutterPx);
+        const gutterEl = !phoneFrame && holds === undefined
+            ? headerRef.current?.querySelector<HTMLElement>('[data-slot="headerGutter"]')
+            : null;
+        const left = gutterEl !== null && gutterEl !== undefined
+            ? gutterEl.getBoundingClientRect().right
+            : box.left + frame.clientLeft + (phoneFrame ? pinPx : holds?.startPx ?? gutterPx);
         const right = box.left + frame.clientLeft + frame.clientWidth - (holds?.endPx ?? 0);
         const cell = head.getBoundingClientRect();
-        if (cell.left < left) frame.scrollLeft -= left - cell.left;
+        if (cell.left < left) frame.scrollLeft -= Math.ceil(left - cell.left);
         else if (cell.right > right && (from === "sticky" || (holds?.endPx ?? 0) > 0)) frame.scrollLeft += Math.min(cell.right - right, cell.left - left);
     };
     // The ring's cell in view after a keyboard move (#860).
@@ -323,13 +353,14 @@ export function useSheetScroll(sheetDecode: SheetDecode, sheetSession: SheetSess
         showColumn(ringCellRef.current.col, "sticky");
     // eslint-disable-next-line react-hooks/exhaustive-deps -- a keyboard move is the trigger; the ring and the frame are read as they are then
     }, [revealSeq]);
-    // An editor that opens under the columns a host holds (east-workspace#1915) is brought out from under them. Its cell
-    // was pressed where it showed — a press scrolls nothing — so the part of it a held column stood over would hold what
-    // is edited there, a set's first members or a text's start, where neither the eye nor a pointer reaches it. A phone's
-    // frame holds nothing, and edits under its rows.
+    // An editor that opens under the sticky gutter or the columns a host holds (east-workspace#1915, #1955) is brought
+    // out from under them. Its cell was pressed where it showed — a press scrolls nothing — so the part of it the
+    // gutter or a held column stood over would hold what is edited there (a variant's tag trigger, a set's first
+    // members, or a text's start), where neither the eye nor a pointer reaches it. A phone's frame holds nothing, and
+    // edits under its rows.
     const editing = edit !== null;
     useEffect(() => {
-        if (editC !== undefined) showColumn(editC, "held");
+        if (editC !== undefined) showColumn(editC, "edit");
     // eslint-disable-next-line react-hooks/exhaustive-deps -- an editor opening on a column is the trigger; the frame is read as it is then
     }, [editing, editC]);
     // A phone's rows give way to what opens under them (X7) — a cell's editor, the action bar, as each opens and grows —

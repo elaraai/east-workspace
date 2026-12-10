@@ -250,7 +250,9 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
             const grouped = group === undefined ? spec : { ...spec, group: some(group) };
             const mark = meta === undefined ? undefined : markOf(meta, cells);
             if (mark === undefined) return [{ spec: grouped, at }];
-            const help = rm.marked({ text: getSomeorUndefined(spec.help), words: mark.words, lock: mark.lock });
+            const help = spec.path.length === 1
+                ? rm.marked({ text: getSomeorUndefined(spec.help), words: mark.words, lock: mark.lock })
+                : (getSomeorUndefined(spec.help) ?? "");
             return [{ spec: { ...grouped, help: help === "" ? none : some(help), ...(mark.lock ? { editor: variant("readonly", null) } : {}) }, at }];
         });
         return placed.sort((a, b) => a.at - b.at).map((p) => p.spec);

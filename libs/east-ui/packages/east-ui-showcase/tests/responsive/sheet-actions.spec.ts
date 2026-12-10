@@ -102,16 +102,86 @@ for (const theme of ["light", "dark"] as const) {
                 const next = step(entry, "WO-1042", 2);
                 await next.locator("[data-slot=actionNext]").click();
                 await expect(next.locator("[data-slot=actionState]")).toHaveAttribute("data-case", "started");
-                await next.locator("[data-slot=actionMore]").click();
+                const more = next.locator("[data-slot=actionMore]");
+                const anchorBox = (await more.boundingBox())!;
+                const frameBox = (await entry.locator("[data-builder-frame]").first().boundingBox())!;
+                await more.click();
                 await page.locator("[data-sheet-action-menu]").getByRole("menuitem", { name: /Report…/ }).click();
                 const form = page.locator("[data-sheet-action-form]");
                 await expect(form).toBeVisible();
+                const popover = page.locator('[data-scope="popover"][data-part="content"]', { has: form });
+                const popBox = (await popover.boundingBox())!;
+                const closeBox = (await popover.getByRole("button", { name: "Close" }).boundingBox())!;
+                const takeBox = (await popover.locator("[data-slot=actionTake]").boundingBox())!;
+                const viewportW = page.viewportSize()!.width;
+                // Stays inside both the builder frame and the viewport (no right-edge overflow or scrollbar).
+                expect(popBox.x).toBeGreaterThanOrEqual(frameBox.x - 1);
+                expect(popBox.x + popBox.width).toBeLessThanOrEqual(Math.min(viewportW, frameBox.x + frameBox.width) + 1);
+                expect(closeBox.x + closeBox.width).toBeLessThanOrEqual(viewportW);
+                expect(takeBox.x + takeBox.width).toBeLessThanOrEqual(viewportW);
+                const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+                expect(overflow).toBeLessThanOrEqual(0);
+                // When room allows, spec F3 places the left edge 24 px left of the control's centre.
+                const desiredX = anchorBox.x + anchorBox.width / 2 - 24;
+                const rightLimit = Math.min(viewportW, frameBox.x + frameBox.width) - 8;
+                if (desiredX + popBox.width <= rightLimit) {
+                    expect(Math.abs(popBox.x - desiredX)).toBeLessThanOrEqual(2);
+                }
                 const input = form.locator("input").first();
                 await input.fill("12");
                 await input.press("Enter");
                 await expect(form).toHaveCount(0);
                 await expect(next.locator("[data-slot=actionState]")).toHaveAttribute("data-case", "reported");
                 await expect(next.locator("[data-slot=actionSummary]")).toHaveText("12 good");
+            });
+
+            await test.step("form Popover clamps inside right edge when inspector is closed and action cell sits at the right edge", async () => {
+                // Ensure the right inspector pane is collapsed so the action column sits near the right edge of `<main>`.
+                const frame = entry.locator("[data-builder-frame]").first();
+                const collapseInspector = frame.getByRole("button", { name: /Collapse Inspector/i });
+                if (await collapseInspector.isVisible()) {
+                    await collapseInspector.click();
+                    await settled(page);
+                }
+                // Narrow and right-align the example wrapper so the action cell sits near the right edge of both `<main>` and the viewport.
+                const prevStyle = await entry.locator("[data-builder-frame]").first().locator("xpath=..").evaluate((box) => {
+                    const el = box as HTMLElement;
+                    const old = { width: el.style.width, marginLeft: el.style.marginLeft };
+                    el.style.width = "620px";
+                    el.style.marginLeft = "auto";
+                    return old;
+                });
+                try {
+                    await settled(page);
+                    const cell = step(entry, "WO-1042", 2);
+                    const more = cell.locator("[data-slot=actionMore]");
+                    await more.scrollIntoViewIfNeeded();
+                    await more.click();
+                    await page.locator("[data-sheet-action-menu]").getByRole("menuitem", { name: /Report…/ }).click();
+                    const form = page.locator("[data-sheet-action-form]");
+                    await expect(form).toBeVisible();
+                    const frameBox = (await frame.boundingBox())!;
+                    const viewportW = page.viewportSize()!.width;
+                    const popover = page.locator('[data-scope="popover"][data-part="content"]', { has: form });
+                    const popBox = (await popover.boundingBox())!;
+                    const closeBox = (await popover.getByRole("button", { name: "Close" }).boundingBox())!;
+                    const takeBox = (await popover.locator("[data-slot=actionTake]").boundingBox())!;
+                    const rightEdge = Math.min(viewportW, frameBox.x + frameBox.width);
+                    expect(popBox.x).toBeGreaterThanOrEqual(frameBox.x - 1);
+                    expect(popBox.x + popBox.width).toBeLessThanOrEqual(rightEdge + 1);
+                    expect(closeBox.x + closeBox.width).toBeLessThanOrEqual(rightEdge + 1);
+                    expect(takeBox.x + takeBox.width).toBeLessThanOrEqual(rightEdge + 1);
+                    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+                    expect(overflow).toBeLessThanOrEqual(0);
+                    await page.keyboard.press("Escape");
+                    await expect(form).toHaveCount(0);
+                } finally {
+                    await entry.locator("[data-builder-frame]").first().locator("xpath=..").evaluate((box, old) => {
+                        const el = box as HTMLElement;
+                        el.style.width = old.width;
+                        el.style.marginLeft = old.marginLeft;
+                    }, prevStyle);
+                }
             });
         });
 

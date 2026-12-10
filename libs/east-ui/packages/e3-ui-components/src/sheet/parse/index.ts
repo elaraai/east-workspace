@@ -23,6 +23,7 @@ import { candidateFor, type CandidateContext } from "../candidates.js";
 import { cellText, memberLabel, printLinkText, type SheetColumnMeta } from "../model.js";
 import { parseLinkText, type LinkVocabulary } from "../link/grammar.js";
 import { booleanOf } from "../steps.js";
+import { parseVariantText } from "../variant.js";
 import type { SheetCellValue, SheetContextValue, SheetLinkValue, SheetRegisterMemberValue } from "../values.js";
 
 /** The outcome of parsing an editor buffer. */
@@ -46,6 +47,8 @@ export interface ParseContext extends CandidateContext {
     wireContext?: SheetContextValue | undefined;
     /** A link / set column's vocabulary — the grammar resolves against it. */
     linkVocab?: LinkVocabulary | undefined;
+    /** The cell's current value (used by variant columns so plain-value paste parses under the active tag). */
+    currentCell?: SheetCellValue | undefined;
 }
 
 /** A cell of one arm — built through `variant()`, so it carries the brand the encoder needs. */
@@ -133,6 +136,8 @@ export function parseCell(meta: SheetColumnMeta, text: string, ctx: ParseContext
                 return { kind: "unrecognised" };
             }
         }
+        case "variant":
+            return parseVariantText(meta, text, ctx.currentCell, ctx);
     }
     return { kind: "unrecognised" };
 }

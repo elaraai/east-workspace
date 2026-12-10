@@ -3,14 +3,15 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 
-import { useRef, useMemo, useState, useSyncExternalStore, useCallback } from "react";
-import type { ValueTypeOf } from "@elaraai/east";
-import type { UIComponentType } from "@elaraai/east-ui/internal";
+import { createContext, useContext, useEffect, useLayoutEffect, useReducer, useRef, useMemo, useState, useSyncExternalStore, useCallback } from "react";
+import { equivalentFor, FunctionType, type ValueTypeOf } from "@elaraai/east";
+import { UIComponentType } from "@elaraai/east-ui/internal";
 import { EastChakraComponent } from "../component.js";
 import {
     getReactiveTrackers,
     subscribeTrackers,
     getTrackersVersion,
+    type ReactiveTracker,
 } from "./tracker.js";
 import { EastErrorBoundary, EastErrorDisplay, toEastErrorInfo } from "./error-display.js";
 import { ReadScope } from "./read-scope.js";
@@ -30,6 +31,14 @@ type Reads = ReadonlyMap<string, ReadonlyMap<string, number>>;
 
 /** A tracker's keys where it read none. */
 const NO_READS: ReadonlyMap<string, number> = new Map();
+
+/** One tracked evaluation's outcome, dependency map, and whether a revisioned read was in flight. */
+export interface TrackedEvaluation<T> {
+    readonly result: TrackedResult<T>;
+    readonly snapshot: string;
+    readonly deps: Reads;
+    readonly pending: boolean;
+}
 
 /**
  * Evaluates an East closure with dependency tracking and re-evaluates when the
@@ -57,9 +66,10 @@ const NO_READS: ReadonlyMap<string, number> = new Map();
  * @param fn - The closure to evaluate — memoise it (`useCallback`) so the
  *   evaluation is not redone every host render.
  * @returns The current {@link TrackedResult} plus the dependency-version
- *   `snapshot` string it was computed at.
+ *   `snapshot` string, tracked dependency map, and whether a revisioned read
+ *   was still in flight.
  */
-export function useTrackedEvaluation<T>(fn: () => T): { result: TrackedResult<T>; snapshot: string } {
+export function useTrackedEvaluation<T>(fn: () => T): TrackedEvaluation<T> {
     // Re-render when trackers are added/removed (e.g. DatasetProvider mounts)
     const trackersVersion = useSyncExternalStore(subscribeTrackers, getTrackersVersion);
     const trackers = getReactiveTrackers();
@@ -94,19 +104,21 @@ export function useTrackedEvaluation<T>(fn: () => T): { result: TrackedResult<T>
     }, [trackers]);
 
     // Execute fn with dependency tracking for all registered trackers.
-    // Returns either a successful result or an error to display.
-    const executeWithTracking = useCallback((): TrackedResult<T> => {
+    // Returns either a successful result or an error to display, plus deps and pending flag.
+    const executeWithTracking = useCallback((): { readonly result: TrackedResult<T>; readonly deps: Reads; readonly pending: boolean } => {
         for (const t of trackers) t.enableTracking();
 
         try {
-            const result = scope.run(fn);
+            const value = scope.run(fn);
             const deps = new Map<string, ReadonlyMap<string, number>>();
+            let pending = false;
             for (const t of trackers) {
                 deps.set(t.id, t.disableTracking());
+                if (t.hadPendingRead?.() === true) pending = true;
             }
             depsRef.current = deps;
             depsSigRef.current = depsSignature(deps);
-            return { ok: true, value: result };
+            return { result: { ok: true, value }, deps, pending };
         } catch (e) {
             // Capture deps even on error so we re-render when they change
             const deps = new Map<string, ReadonlyMap<string, number>>();
@@ -115,7 +127,7 @@ export function useTrackedEvaluation<T>(fn: () => T): { result: TrackedResult<T>
             }
             depsRef.current = deps;
             depsSigRef.current = depsSignature(deps);
-            return { ok: false, error: e };
+            return { result: { ok: false, error: e }, deps, pending: false };
         }
     }, [fn, trackers, scope]);
 
@@ -151,7 +163,7 @@ export function useTrackedEvaluation<T>(fn: () => T): { result: TrackedResult<T>
     const at = ran !== undefined && ran.read === snapshot ? ran.at : snapshot;
 
     // trackersVersion forces re-evaluation when trackers change
-    const result = useMemo(() => {
+    const evaluated = useMemo(() => {
         const next = executeWithTracking();
         ranRef.current = { read: snapshotOf(depsRef.current, true), at };
         return next;
@@ -167,7 +179,89 @@ export function useTrackedEvaluation<T>(fn: () => T): { result: TrackedResult<T>
     // dependency-set change, none once the set settles.
     if (depsSigRef.current !== depsSig) setDepsSig(depsSigRef.current);
 
-    return { result, snapshot: at };
+    return { result: evaluated.result, snapshot: at, deps: evaluated.deps, pending: evaluated.pending };
+}
+
+/**
+ * Whether an enclosing `<Reactive>` is currently re-evaluating across a pure
+ * paged-dataset revision move (stale-while-revalidate). Read-only visual leaves
+ * such as `EastVisxChart` consume this to hold their last committed plot while
+ * an incoming empty spec is only the in-flight `none` gap, while interactive
+ * controls, editors, `<Match>`, and subscriptions stay completely live.
+ *
+ * @internal
+ */
+export const RevisionPendingContext = createContext(false);
+
+interface SettledSnapshot {
+    readonly render: ReactiveValue["render"];
+    readonly revisions: ReadonlyMap<string, string>;
+    readonly stateVersions: ReadonlyMap<string, number>;
+}
+
+const reactiveRenderEqual = equivalentFor(FunctionType([], UIComponentType));
+
+/** Capture the revision stamps and State versions of a settled (non-pending) evaluation. */
+function captureSettled(
+    render: ReactiveValue["render"],
+    deps: Reads,
+    trackers: readonly ReactiveTracker[],
+): SettledSnapshot | undefined {
+    const revisions = new Map<string, string>();
+    const stateVersions = new Map<string, number>();
+    for (const t of trackers) {
+        const keys = deps.get(t.id) ?? NO_READS;
+        if (t.revisionStamp !== undefined) {
+            for (const k of keys.keys()) {
+                const stamp = t.revisionStamp(k);
+                if (stamp !== undefined) revisions.set(k, stamp);
+            }
+        } else if (t.id === "s") {
+            const store = t.getStore();
+            for (const [k, ver] of keys) {
+                stateVersions.set(k, store !== null ? store.getKeyVersion(k) : ver);
+            }
+        }
+    }
+    return revisions.size > 0 ? { render, revisions, stateVersions } : undefined;
+}
+
+/**
+ * Whether an in-flight evaluation is a pure revision advance from the last
+ * settled render: same render closure, no UI state (`"s"`, i.e. State/Slice
+ * filters) key changed, every previously settled revisioned source still
+ * exists in the same runtime reset epoch (not deleted or workspace-switched),
+ * and at least one moved to a new revision string. Non-state trackers such as
+ * `record-bind` are excluded so a Save settling its mutation status does not
+ * shatter a chart hold mid-fetch.
+ */
+function isPureRevisionAdvance(
+    settled: SettledSnapshot | undefined,
+    render: ReactiveValue["render"],
+    trackers: readonly ReactiveTracker[],
+): boolean {
+    if (settled === undefined || !reactiveRenderEqual(settled.render, render)) return false;
+    const stateStore = trackers.find((t) => t.id === "s")?.getStore() ?? null;
+    if (stateStore !== null) {
+        for (const [k, prevVer] of settled.stateVersions) {
+            if (stateStore.getKeyVersion(k) !== prevVer) return false;
+        }
+    }
+    let moved = false;
+    for (const [k, prevStamp] of settled.revisions) {
+        let currStamp: string | undefined;
+        for (const t of trackers) {
+            if (t.revisionStamp === undefined) continue;
+            currStamp = t.revisionStamp(k);
+            if (currStamp !== undefined) break;
+        }
+        if (currStamp === undefined) return false;
+        const prevSep = prevStamp.indexOf(":");
+        const currSep = currStamp.indexOf(":");
+        if (prevStamp.slice(0, prevSep) !== currStamp.slice(0, currSep)) return false;
+        if (currStamp !== prevStamp) moved = true;
+    }
+    return moved;
 }
 
 /** A stable signature of the key set an evaluation read, per tracker. Order is
@@ -188,7 +282,43 @@ function depsSignature(deps: Reads): string {
  */
 export function EastReactiveComponent({ value, storageKey }: { value: ReactiveValue; storageKey: string }) {
     const render = useCallback(() => value.render(), [value]);
-    const { result, snapshot } = useTrackedEvaluation(render);
+    const { result, snapshot, deps, pending } = useTrackedEvaluation(render);
+    const parentRevisionPending = useContext(RevisionPendingContext);
+    const trackers = getReactiveTrackers();
+    const settledRef = useRef<SettledSnapshot | undefined>(undefined);
+    const [, bumpHold] = useReducer((n: number) => n + 1, 0);
+
+    const revisionPending = result.ok && pending && isPureRevisionAdvance(settledRef.current, value.render, trackers);
+
+    // Keep settled State/Slice keys subscribed even if the in-flight `none` branch
+    // skipped reading them, so a filter change clears held charts immediately.
+    useEffect(() => {
+        if (!revisionPending || settledRef.current === undefined) return undefined;
+        const stateStore = trackers.find((t) => t.id === "s")?.getStore() ?? null;
+        if (stateStore === null || settledRef.current.stateVersions.size === 0) return undefined;
+        const unsubs: Array<() => void> = [];
+        for (const [k, prevVer] of settledRef.current.stateVersions) {
+            if (stateStore.getKeyVersion(k) !== prevVer) {
+                bumpHold();
+                break;
+            }
+            unsubs.push(stateStore.subscribe(k, bumpHold));
+        }
+        return () => { unsubs.forEach((unsub) => unsub()); };
+    }, [revisionPending, trackers, snapshot]);
+
+    // Commit settled snapshots only after render commits (React concurrent-mode safe).
+    useLayoutEffect(() => {
+        if (!result.ok) {
+            settledRef.current = undefined;
+            return;
+        }
+        if (!pending) {
+            settledRef.current = captureSettled(value.render, deps, trackers);
+        } else if (!revisionPending) {
+            settledRef.current = undefined;
+        }
+    });
 
     if (!result.ok) {
         const info = toEastErrorInfo(result.error);
@@ -200,8 +330,10 @@ export function EastReactiveComponent({ value, storageKey }: { value: ReactiveVa
     }
 
     return (
-        <EastErrorBoundary title="East Render Error" resetKey={snapshot} context={storageKey}>
-            <EastChakraComponent value={result.value} storageKey={storageKey} />
-        </EastErrorBoundary>
+        <RevisionPendingContext.Provider value={parentRevisionPending || revisionPending}>
+            <EastErrorBoundary title="East Render Error" resetKey={snapshot} context={storageKey}>
+                <EastChakraComponent value={result.value} storageKey={storageKey} />
+            </EastErrorBoundary>
+        </RevisionPendingContext.Provider>
     );
 }

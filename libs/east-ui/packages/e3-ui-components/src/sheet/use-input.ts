@@ -178,7 +178,10 @@ export function useSheetInput(sheetDecode: SheetDecode, sheetSession: SheetSessi
         // its value, as wide as a finger's press.
         const at = e.target instanceof Element ? e.target.closest("[data-step-value]") : null;
         const value = phoneFrame || (at !== null && e.currentTarget.contains(at));
-        dispatch({ t: "cell.down", r, c, shift: e.shiftKey, click: e.detail <= 1, value });
+        const vzEl = e.target instanceof Element ? e.target.closest("[data-variant-zone]") : null;
+        const vzAttr = vzEl !== null && e.currentTarget.contains(vzEl) ? vzEl.getAttribute("data-variant-zone") : null;
+        const variantZone = vzAttr === "tag" || vzAttr === "value" ? vzAttr : undefined;
+        dispatch({ t: "cell.down", r, c, shift: e.shiftKey, click: e.detail <= 1, value, variantZone });
     }, [dispatch, phoneFrame, ringGesture, setBarClosedAt]);
     const onCellDouble = useCallback((r: number, c: number) => { ringGesture(); dispatch({ t: "cell.dbl", r, c }); }, [dispatch, ringGesture]);
     const onCellEnter = useCallback((r: number, c: number) => dispatch({ t: "cell.enter", r, c, dragging: dragging.current }), [dispatch]);

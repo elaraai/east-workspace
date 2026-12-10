@@ -51,14 +51,15 @@ import { buildPatchCells, type SheetBridge } from "./bridge.js";
 import { fieldUnits, type SheetColumnMeta } from "./column-meta.js";
 import { wrapArity, wrapCheck, wrapCustomParse, wrapCustomPrint, wrapOptions } from "./wrap-bridge.js";
 import { buildActionKind } from "./actions.js";
+import { buildVariantKind } from "./variant.js";
 import { buttonPress, buttonShows } from "./button.js";
 import type { SheetMemberKindInput, SheetMultipleInput } from "./columns.js";
 import type { SheetDriverValue, SheetRegisterValue } from "./registers.js";
 import { isExistsCheck, type SheetLocksInput } from "./link.js";
 import { Trace, Sparkline } from "@elaraai/east-ui";
 
-/** The wire member-kind list of a `set` / `link` column. */
-function memberKinds(input: SheetMemberKindInput[] | undefined): ExprType<ArrayType<SheetMemberKindType>> {
+/** The wire member-kind list of a `set` / `link` column. @internal */
+export function memberKinds(input: SheetMemberKindInput[] | undefined): ExprType<ArrayType<SheetMemberKindType>> {
     return East.value((input ?? []).map((k) => ({
         kind:       k.kind,
         identified: k.identified ?? false,
@@ -68,8 +69,8 @@ function memberKinds(input: SheetMemberKindInput[] | undefined): ExprType<ArrayT
     })), ArrayType(SheetMemberKindType));
 }
 
-/** The wire counted-member grammar, with the B§4.1 defaults. */
-function multipleOpt(input: SheetMultipleInput | undefined): ExprType<OptionType<SheetMultipleType>> {
+/** The wire counted-member grammar, with the B§4.1 defaults. @internal */
+export function multipleOpt(input: SheetMultipleInput | undefined): ExprType<OptionType<SheetMultipleType>> {
     if (input === undefined) return East.value(none, OptionType(SheetMultipleType));
     return East.value(some({
         forms:     input.forms ?? ["N x kind", "kind x N"],
@@ -78,8 +79,8 @@ function multipleOpt(input: SheetMultipleInput | undefined): ExprType<OptionType
     }), OptionType(SheetMultipleType));
 }
 
-/** The wire lock rules of a link column's sides declaration. */
-function lockRules(locks: SheetLocksInput | undefined): ExprType<ArrayType<SheetSideLockType>> {
+/** The wire lock rules of a link column's sides declaration. @internal */
+export function lockRules(locks: SheetLocksInput | undefined): ExprType<ArrayType<SheetSideLockType>> {
     const rules: { half: unknown; when: unknown; label: string }[] = [];
     for (const [half, byWhen] of Object.entries(locks ?? {}) as [SheetHalfLiteral, Partial<Record<SheetSidesLiteral, string>>][]) {
         for (const [when, label] of Object.entries(byWhen ?? {}) as [SheetSidesLiteral, string][]) {
@@ -128,6 +129,8 @@ export interface SheetKindMember {
     field?: string;
     /** Over a register whose members carry units: the member's — `none` where it carries none — read only by a kind that prints one. */
     unit?: () => ExprType<OptionType<StringType>>;
+    /** Over a struct's fields: whether this field clears to `none` (is an `Option`). */
+    clears?: boolean;
 }
 
 /**
@@ -248,6 +251,8 @@ export function buildKind(meta: SheetColumnMeta, bridge: SheetBridge, driver: Sh
                 groupCells: actions.groupCells, encodeGroup,
             }));
         }
+        case "variant":
+            return kindOf("variant", buildVariantKind(meta, bridge, driver, actions?.registers, member?.key, member?.clears));
         case "custom":  return kindOf("custom", {
             accepts: cfg.accepts,
             parse:   wrapCustomParse(bridge, meta, cfg.parse),

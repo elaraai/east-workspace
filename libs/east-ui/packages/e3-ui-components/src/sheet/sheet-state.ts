@@ -192,17 +192,21 @@ function stepColumn(r: number, c: number, dir: 1 | -1, ctx: SheetMachineCtx): nu
 }
 
 /** Open the editor on a cell — `seed` is a printable key that starts a fresh edit. */
-function startEdit(s: SheetUiState, r: number, c: number, seed: string | undefined, ctx: SheetMachineCtx): Transition {
+function startEdit(s: SheetUiState, r: number, c: number, seed: string | undefined, ctx: SheetMachineCtx, variantZone?: "tag" | "value" | "auto"): Transition {
     if (r < 0 || r >= ctx.rowCount || c < 0 || c >= ctx.colCount) return { state: s, effects: [] };
     // A cell that steps in place — a step to take or none — or edits out of place, never opens an editor (#1531).
     if (!ctx.editableAt(r, c) || ctx.stepsAt?.(r, c) === true || ctx.opensAt?.(r, c) === true) return { state: s, effects: [] };
+    const isVariantCol = ctx.kindAt(r, c) === "variant";
+    if (isVariantCol && ctx.inlineVariant === false) return { state: s, effects: [] };
     const effects: SheetEffect[] = [];
     const moved = moveTo(s, { r, c }, ctx, effects);
     const linkCtx = ctx.linkAt?.(r, c);
-    const val = linkCtx !== undefined ? seed ?? "" : seed ?? ctx.editTextAt(r, c);
+    const val = linkCtx !== undefined || isVariantCol ? seed ?? "" : seed ?? ctx.editTextAt(r, c);
     const opened: EditBuffer = {
         r, c, val, err: false, hi: seed !== undefined && seed.trim() !== "" ? 0 : -1, seeded: seed !== undefined,
-        opened: seed === undefined && linkCtx === undefined ? val : undefined,
+        opened: seed === undefined && linkCtx === undefined && !isVariantCol ? val : undefined,
+        variantZone: isVariantCol ? (variantZone ?? "auto") : undefined,
+        variantDirty: isVariantCol ? false : undefined,
     };
     // Opened on the cell's own register member, the editor holds that member — the one of two who share its words.
     const own = seed === undefined && linkCtx === undefined ? ctx.memberAt?.(r, c) : undefined;
@@ -257,6 +261,7 @@ export function provisionalCell(edit: EditBuffer, ctx: SheetMachineCtx): SheetCe
  * @returns Whether a commit of it would write nothing
  */
 export function editUnchanged(edit: EditBuffer, ctx: SheetMachineCtx): boolean {
+    if (ctx.kindAt(edit.r, edit.c) === "variant") return edit.variantDirty !== true;
     if (edit.link !== undefined) {
         const linkCtx = ctx.linkAt?.(edit.r, edit.c);
         return linkCtx !== undefined && linkCtx.unchanged(withBuffer(edit, linkCtx));
@@ -294,6 +299,15 @@ function commitEdit(s: SheetUiState, dir: CommitDir, ctx: SheetMachineCtx): Tran
         if (linkCtx === undefined) return { state: { ...s, edit: null }, effects: [{ t: "focus.sheet" }] };
         const groups = withBuffer(edit, linkCtx);
         const effects: SheetEffect[] = linkCtx.unchanged(groups) ? [] : [{ t: "write", r: edit.r, c: edit.c, cell: linkCtx.cell(groups), text: "" }];
+        let next: SheetUiState = { ...s, edit: null, armed: null };
+        if (dir !== "blur") effects.push({ t: "focus.sheet" });
+        next = moveAfterCommit(next, dir, ctx, effects);
+        return { state: next, effects };
+    }
+    if (ctx.kindAt(edit.r, edit.c) === "variant") {
+        const effects: SheetEffect[] = edit.variantDirty === true && edit.variantCell !== undefined
+            ? [{ t: "write", r: edit.r, c: edit.c, cell: edit.variantCell, text: "" }]
+            : [];
         let next: SheetUiState = { ...s, edit: null, armed: null };
         if (dir !== "blur") effects.push({ t: "focus.sheet" });
         next = moveAfterCommit(next, dir, ctx, effects);
@@ -576,6 +590,15 @@ function sheetKey(s: SheetUiState, e: Extract<SheetEvent, { t: "key" }>, ctx: Sh
         if ((e.key === "Backspace" || e.key === "Delete") && ctx.editableAt(r, c)) return write(stepAt(r, c, "first"));
         if (e.key.length === 1) return write(ctx.keyAt?.(r, c, e.key));
     }
+    // A variant cell's Alt+↑ / Alt+↓ steps through cases directly (east-workspace#1955).
+    if (e.alt && !e.meta && (e.key === "ArrowDown" || e.key === "ArrowUp")
+        && (s.selEnd === null || same(s.selEnd, s.sel))
+        && ctx.kindAt(s.sel.r, s.sel.c) === "variant" && ctx.editableAt(s.sel.r, s.sel.c)) {
+        const nextCell = ctx.stepVariantCase?.(s.sel.r, s.sel.c, e.key === "ArrowDown" ? 1 : -1);
+        if (nextCell !== undefined) {
+            return { state: s, effects: [{ t: "write", r: s.sel.r, c: s.sel.c, cell: nextCell, text: "" }] };
+        }
+    }
     // A cell's control (east-workspace#1915): ⏎ presses it where it is on, and does nothing where it is off — no editor
     // opens on it either way, and nothing is written.
     const control = e.key === "Enter" && !e.meta && !e.alt && (s.selEnd === null || same(s.selEnd, s.sel)) ? ctx.controlAt?.(s.sel.r, s.sel.c) : undefined;
@@ -768,13 +791,32 @@ function transition(s: SheetUiState, e: SheetEvent, ctx: SheetMachineCtx): Trans
             // ⇧ press: had it moved the ring, the range the press means to stretch would be gone.
             const dir: 1 | -1 = e.shift ? -1 : 1;
             const steps = e.value === true && ctx.stepAt?.(e.r, e.c, dir) !== undefined && ctx.editableAt(e.r, e.c);
+            const variantSteps = e.variantZone === "value" && ctx.inlineVariant !== false
+                && ctx.stepVariantSubcell?.(e.r, e.c, dir) !== undefined && ctx.editableAt(e.r, e.c);
+            const anySteps = steps || variantSteps;
             // A press on a cell's control (east-workspace#1915), on or off: held until its release on the cell, which
             // presses it where it is on — and no click on its row either way. ⇧ stretches the range over it as over any cell.
-            const control = !steps && !e.shift && e.value === true ? ctx.controlAt?.(e.r, e.c) : undefined;
-            if (e.shift && !steps && !closed.state.ringless) {
+            const control = !anySteps && !e.shift && e.value === true ? ctx.controlAt?.(e.r, e.c) : undefined;
+            if (e.shift && !anySteps && !closed.state.ringless) {
                 return { state: { ...closed.state, selEnd: clamp({ r: e.r, c: e.c }, ctx), gsel: null, press: null }, effects };
             }
             const moved = moveTo(closed.state, { r: e.r, c: e.c }, ctx, effects, false);
+            // Variant split-cell direct zone clicks (east-workspace#1955):
+            // - Left trigger (`tag`) opens the tag listbox on a single click.
+            // - Right subcell (`value`) steps boolean/toggle/cycle on release, opens a `form` popover immediately,
+            //   or opens the scalar value editor when already selected.
+            if (!e.shift && !variantSteps && e.variantZone !== undefined && ctx.inlineVariant !== false && ctx.kindAt(e.r, e.c) === "variant" && ctx.editableAt(e.r, e.c)) {
+                if (e.variantZone === "value") {
+                    const alreadySelected = !s.ringless && same(s.sel, { r: e.r, c: e.c }) && s.selEnd === null && s.edit === null;
+                    if (ctx.variantFormAt?.(e.r, e.c) === true || alreadySelected) {
+                        const opened = startEdit(moved, e.r, e.c, undefined, ctx, "value");
+                        return { state: opened.state, effects: [...effects, ...opened.effects] };
+                    }
+                } else {
+                    const opened = startEdit(moved, e.r, e.c, undefined, ctx, "tag");
+                    return { state: opened.state, effects: [...effects, ...opened.effects] };
+                }
+            }
             effects.push({ t: "focus.sheet" });
             // A cell that edits out of place opens where the host edits it (#1531).
             if (!e.shift && ctx.opensAt?.(e.r, e.c) === true) effects.push({ t: "open", r: e.r, c: e.c });
@@ -782,8 +824,10 @@ function transition(s: SheetUiState, e: SheetEvent, ctx: SheetMachineCtx): Trans
             // quick run of them its own, a double press's second among them. A press that did nothing but place the
             // ring may be a click on its row (east-workspace#1727): its release where it was pressed says. A step of
             // the cell, a press on its control, or ⇧, is no click.
-            const press = steps ? { r: e.r, c: e.c, step: dir } : control !== undefined ? { r: e.r, c: e.c, control: true as const }
-                : e.click === true && !e.shift ? { r: e.r, c: e.c } : null;
+            const press = steps ? { r: e.r, c: e.c, step: dir }
+                : variantSteps ? { r: e.r, c: e.c, variantStep: dir }
+                    : control !== undefined ? { r: e.r, c: e.c, control: true as const }
+                        : e.click === true && !e.shift ? { r: e.r, c: e.c } : null;
             return { state: moved.gsel === null && moved.press === null && press === null ? moved : { ...moved, gsel: null, press }, effects };
         }
         case "cell.up": {
@@ -796,6 +840,10 @@ function transition(s: SheetUiState, e: SheetEvent, ctx: SheetMachineCtx): Trans
             if (!e.inside) return { state: released, effects: [] };
             if (press.step !== undefined) {
                 const cell = press.c === null || !ctx.editableAt(press.r, press.c) ? undefined : ctx.stepAt?.(press.r, press.c, press.step);
+                return { state: released, effects: cell === undefined || press.c === null ? [] : [{ t: "write", r: press.r, c: press.c, cell, text: "" }] };
+            }
+            if (press.variantStep !== undefined) {
+                const cell = press.c === null || !ctx.editableAt(press.r, press.c) ? undefined : ctx.stepVariantSubcell?.(press.r, press.c, press.variantStep);
                 return { state: released, effects: cell === undefined || press.c === null ? [] : [{ t: "write", r: press.r, c: press.c, cell, text: "" }] };
             }
             // A press on a cell's control (east-workspace#1915): the cell asked again as it is released — pressed where
@@ -863,6 +911,18 @@ function transition(s: SheetUiState, e: SheetEvent, ctx: SheetMachineCtx): Trans
             return editorKey(s, e, ctx);
         case "editor.blur":
             return commitEdit(s, "blur", ctx);
+        case "editor.variant":
+            if (s.edit === null) return { state: s, effects: [] };
+            return { state: { ...s, edit: { ...s.edit, variantCell: e.cell, variantDirty: e.dirty } }, effects: [] };
+        case "editor.commitVariant": {
+            const edit = s.edit;
+            if (edit === null) return { state: s, effects: [] };
+            const effects: SheetEffect[] = [{ t: "write", r: edit.r, c: edit.c, cell: e.cell, text: "" }];
+            const dir = e.move ?? "stay";
+            if (dir !== "blur") effects.push({ t: "focus.sheet" });
+            const next = moveAfterCommit({ ...s, edit: null, armed: null }, dir, ctx, effects);
+            return { state: next, effects };
+        }
         case "strip.pick": {
             if (s.edit === null) return { state: s, effects: [] };
             if (s.edit.link !== undefined) {

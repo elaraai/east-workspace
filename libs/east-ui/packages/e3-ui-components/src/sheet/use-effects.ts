@@ -14,7 +14,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { none, some, variant } from "@elaraai/east";
 import { focusKeySearch, getSomeorUndefined } from "@elaraai/east-ui-components";
-import { NULL_CELL, cellIsBlank, controlCellOf, latencyOf, markOf, takesClear, type SheetBodyItem, type SheetColumnMeta, type SheetControlNoun } from "./model.js";
+import { NULL_CELL, cellIsBlank, controlCellOf, latencyOf, markOf, resolveMember, takesClear, type SheetBodyItem, type SheetColumnMeta, type SheetControlNoun } from "./model.js";
 import type { SheetCellRefusalWord } from "./messages.js";
 import { SHEET_PAGE_SIZE } from "./paging.js";
 import { heldNarrowing, writeNarrowing, writeSheetViews } from "./view-state.js";
@@ -24,6 +24,7 @@ import { isBlankRowId, type SheetEffect } from "./sheet-state.js";
 import { fillRows, same, type SheetControlCount, type SheetNotice } from "./sheet-types.js";
 import { LATENCY_MS } from "./suggest.js";
 import { editsOutOfPlace, pressOf, stepsInPlace } from "./steps.js";
+import { subcellMetaOf, variantCaseOf, variantInvalidText, variantKindOf, variantSubcellIsInvalid } from "./variant.js";
 import type { EditorFocusRequest } from "./Editor.js";
 import type { SheetCellValue, SheetRowClickValue, SheetSelectionValue } from "./values.js";
 import type { SheetDecode } from "./use-decode.js";
@@ -61,7 +62,7 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
     sheetMachine: SheetMachine, sheetWrites: SheetWrites, sheetCopilot: SheetCopilot) {
     const {
         chrome, columns, copilotOn, declaredNoun, declaredViews, group, hostGrid, onRowClickFn, onSelectFn, onViewsChangeFn,
-        setViewsState, showColumns, triggers, viewsRef, words,
+        registers, setViewsState, showColumns, triggers, viewsRef, words,
     } = sheetDecode;
     const { canEdit, dispatchStore, editingState, paging, recordGesture, store } = sheetSession;
     // The key a row stands under now: the one a gesture moved it to (`rowKey`) where it moved.
@@ -160,7 +161,8 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
         if (cellIsBlank(cell) && blankAt(r, c, meta) && controlCellOf(meta.kind)?.holds !== false) return undefined;
         const why: SheetCellRefusalWord | undefined = takesNoEdit(r, c, meta)
             ?? (cellIsBlank(cell) && !takesClear(meta) ? { why: "noClear", header: meta.header }
-                : cell.type === "Invalid" && getSomeorUndefined(meta.raw.from) !== undefined ? { why: "unread", header: meta.header, text: cell.value }
+                : (cell.type === "Invalid" || variantSubcellIsInvalid(cell)) && getSomeorUndefined(meta.raw.from) !== undefined
+                    ? { why: "unread", header: meta.header, text: cell.type === "Invalid" ? cell.value : variantInvalidText(cell) ?? "" }
                     : undefined);
         if (why !== undefined) return { refused: why };
         const member = memberAt(from, c);
@@ -168,8 +170,19 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
         if (member !== undefined && allowed !== undefined && !allowed.has(member.key)) {
             return { refused: { why: "notOffered", header: meta.header, member: member.label !== "" ? member.label : member.key } };
         }
+        if (cell.type === "Variant" && cell.value.value.type === "String") {
+            const vKind = variantKindOf(meta);
+            const vCase = vKind === undefined ? undefined : variantCaseOf(vKind, cell.value.tag);
+            const subMeta = vCase === undefined ? undefined : subcellMetaOf(meta, vCase);
+            const subAllowed = subMeta?.register === undefined ? undefined : allowedFor(r, subMeta);
+            if (subAllowed !== undefined && !subAllowed.has(cell.value.value.value)) {
+                const subMember = subMeta?.register === undefined ? undefined : resolveMember(registers, subMeta.register, cell.value.value.value);
+                const label = subMember !== undefined && subMember.label !== "" ? subMember.label : cell.value.value.value;
+                return { refused: { why: "notOffered", header: meta.header, member: label } };
+            }
+        }
         return { cell };
-    }, [cellAt, blankAt, takesNoEdit, memberAt, allowedFor]);
+    }, [cellAt, blankAt, takesNoEdit, memberAt, allowedFor, registers]);
     const runEffects = useCallback((effects: readonly SheetEffect[]) => {
         gestureEvents.current = [];
         // No press's commit in hand as a batch starts: the ring follows the rows a press's commit moves in its batch alone.
@@ -247,7 +260,8 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
                     if (meta === undefined || cell === undefined || (cellIsBlank(cell) && blankAt(r, c, meta) && controlCellOf(meta.kind)?.holds !== false)) continue;
                     const why: SheetCellRefusalWord | undefined = takesNoEdit(r, c, meta)
                         ?? (cellIsBlank(cell) && !takesClear(meta) ? { why: "noClear", header: meta.header }
-                            : cell.type === "Invalid" && getSomeorUndefined(meta.raw.from) !== undefined ? { why: "unread", header: meta.header, text: cell.value }
+                            : (cell.type === "Invalid" || variantSubcellIsInvalid(cell)) && getSomeorUndefined(meta.raw.from) !== undefined
+                                ? { why: "unread", header: meta.header, text: cell.type === "Invalid" ? cell.value : variantInvalidText(cell) ?? "" }
                                 : undefined);
                     if (why !== undefined) {
                         skipped += 1;
@@ -269,7 +283,8 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
                     // nor text no column reads a column from data, which keeps none: the footer says why.
                     const refused: SheetCellRefusalWord | undefined = !writableAt(eff.r, eff.c) ? lockedAt(eff.r, meta)
                         : cellIsBlank(cell) && !takesClear(meta) ? { why: "noClear", header: meta.header }
-                            : cell.type === "Invalid" && getSomeorUndefined(meta.raw.from) !== undefined ? { why: "unread", header: meta.header, text: cell.value }
+                            : (cell.type === "Invalid" || variantSubcellIsInvalid(cell)) && getSomeorUndefined(meta.raw.from) !== undefined
+                                ? { why: "unread", header: meta.header, text: cell.type === "Invalid" ? cell.value : variantInvalidText(cell) ?? "" }
                                 : undefined;
                     if (refused !== undefined) {
                         dispatchStore({ t: "patch", patch: { msg: { id: "editRefused", word: refused } } });
@@ -459,7 +474,7 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
                         // one that steps in place on an owned row, which takes no step there (T9): each is said as skipped,
                         // and why.
                         const kept: SheetCellRefusalWord | undefined = cellIsBlank(cell) && !takesClear(meta) ? { why: "noClear", header: meta.header }
-                            : outcome.kind === "unrecognised" && getSomeorUndefined(meta.raw.from) !== undefined ? { why: "unread", header: meta.header, text: p.text }
+                            : (outcome.kind === "unrecognised" || variantSubcellIsInvalid(cell)) && getSomeorUndefined(meta.raw.from) !== undefined ? { why: "unread", header: meta.header, text: p.text }
                                 : undefined;
                         if (kept !== undefined) {
                             skipped += 1;

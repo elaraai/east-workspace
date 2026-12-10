@@ -84,7 +84,7 @@ import {
     EastChakraComponent, FieldForm, fieldBreaches, fieldFormMessages, getSomeorUndefined, useDataStable, type BuilderFrameDock, type EditIssue,
     type FieldOption,
 } from "@elaraai/east-ui-components";
-import { DockWhole, FrameDrawer, useSlotStyles } from "@elaraai/east-ui-components/internal";
+import { DockWhole, FrameDrawer, optionalVariantPaths, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../../shared/bounds.js";
 import { useSheetInspect, type SheetCellEditorAt, type SheetInspect, type SheetInspectPlace, type SheetInspectTarget, type SheetInspectWrite, type SheetSelected } from "../index.js";
 import { formatTime, splitTimeToken, todayUtc, withTime } from "../parse/date.js";
@@ -93,6 +93,9 @@ import type { SheetCellValue } from "../values.js";
 import { issueText, type SheetWords } from "../words.js";
 import { actionColumnOf } from "../actions/model.js";
 import { setAt } from "../actions/form-check.js";
+import {
+    eastValueToVariantCell, memberVariantSpecs, variantCellToEastValue, variantKindOf, variantSubcellIsBlank, variantSubcellIsInvalid,
+} from "../variant.js";
 import { namesMember } from "../Rows.js";
 import { SetTagsEditor } from "./set-tags.js";
 import { setCellOf, setMembers, setSuggestions, setTags } from "../link/tags.js";
@@ -416,6 +419,24 @@ export interface TargetForm {
  * @param input - The payload, the words, the columns hidden, the `sheetInspector` styles, the sheet's reads and writes, the target and its form — and the key its edits join under, if they are one step
  * @returns The form, as `FieldForm` draws it
  */
+/** Encode one variant field update via the compiled patch bridge, falling back to direct cell encoding while incomplete. */
+function encodeVariantInspectorCells(
+    encode: (patch: Uint8Array) => Map<string, SheetCellValue>,
+    encodePatch: (patch: never) => Uint8Array,
+    struct: StructType,
+    name: string,
+    meta: SheetColumnMeta,
+    columnKey: string,
+    updated: unknown,
+    optional: boolean,
+): Map<string, SheetCellValue> {
+    try {
+        return encode(encodePatch(patchOne(struct, name, updated) as never));
+    } catch {
+        return new Map([[columnKey, eastValueToVariantCell(meta, updated, optional)]]);
+    }
+}
+
 export function useTargetForm({ value, words, hidden, styles, inspect, target, form, joins }: Pick<TargetProps, "value" | "words" | "hidden" | "styles" | "inspect" | "target" | "form"> & { joins?: string | undefined }): TargetForm {
     const { m } = words;
     const button = useRecipe({ key: "button" });
@@ -456,7 +477,20 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
         meta.kind === "date" ? inspect.levelAt(r, meta.key) : undefined), [inspect, r]);
 
     // The specs at this row: a select's own members, a quantity's unit, a date's level, a stamped code's owner — and each
-    // member's line.
+    // member's line (a variant member emits its outer select + per-case child specs).
+    const memberEntries = useMemo(() => members.flatMap((meta): { spec: FieldSpecValue; key: string; register?: string | undefined }[] => {
+        if (meta.kind === "variant") {
+            return memberVariantSpecs(meta, takesClear(meta), !meta.editable, registers).map((spec) => {
+                if (spec.editor.type === "reference") {
+                    return { spec: { ...spec, editor: variant("reference", { of: pathKey(spec.path) }) }, key: meta.key, register: spec.editor.value.of };
+                }
+                return { spec, key: meta.key };
+            });
+        }
+        const ed = editorOf(meta);
+        return [{ spec: memberSpec(meta, ed), key: meta.key, register: ed.type === "reference" ? meta.register : undefined }];
+    }), [members, editorOf, registers]);
+
     const specs = useMemo(() => [...form.fields.map((f): FieldSpecValue => {
         const meta = metaOf(f);
         const editor = f.spec.editor;
@@ -477,8 +511,9 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
         }
         if (meta?.kind === "stamped" && meta.owner !== undefined && f.spec.help.type === "none") return { ...f.spec, help: some(meta.owner) };
         return f.spec;
-    }), ...members.map((meta) => memberSpec(meta, editorOf(meta)))], [form.fields, metaOf, tagsOf, inspect, r, members, editorOf]);
-    const columns = useMemo(() => [...form.fields.map((f) => getSomeorUndefined(f.column)), ...members.map((meta) => meta.key)], [form.fields, members]);
+    }), ...memberEntries.map((e) => e.spec)], [form.fields, metaOf, tagsOf, inspect, r, memberEntries]);
+    const optVariantPaths = useMemo(() => optionalVariantPaths(specs), [specs]);
+    const columns = useMemo(() => [...form.fields.map((f) => getSomeorUndefined(f.column)), ...memberEntries.map((e) => e.key)], [form.fields, memberEntries]);
 
     // A select's members: its register's, as its column's options rule offers them at this row — a member's line's, its column's.
     const options = useMemo(() => {
@@ -496,11 +531,13 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
             if (f.spec.editor.type !== "reference") continue;
             out[pathKey(f.spec.path)] = offered(f.spec.editor.value.of, getSomeorUndefined(f.column));
         }
-        for (const meta of members) {
-            if (meta.register !== undefined && editorOf(meta).type === "reference") out[pathKey([meta.key])] = offered(meta.register, meta.key);
+        for (const entry of memberEntries) {
+            if (entry.register !== undefined && entry.spec.editor.type === "reference") {
+                out[pathKey(entry.spec.path)] = offered(entry.register, entry.spec.path.length === 1 ? entry.key : undefined);
+            }
         }
         return out;
-    }, [form.fields, registers, inspect, r, members, editorOf]);
+    }, [form.fields, registers, inspect, r, memberEntries]);
 
     // The form's value and baseline: the draft's fields — a custom column's text by its print, a read-only column's from its cell.
     const { formValue, baseline } = useMemo(() => {
@@ -532,7 +569,13 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
                 // An action field: its case as its cell holds it, never tinted — the actions write it (#1478).
                 current[name] = actionValue(meta, inspect.cellAt(r, meta.key), f.spec.optional);
                 began[name] = current[name];
-            } else if (f.spec.editor.type === "readonly") {
+            } else if (meta.kind === "variant" && f.spec.path.length === 1) {
+                // Keep the inspector synchronized with incomplete or invalid variant cells in the grid.
+                const cell = inspect.cellAt(r, meta.key);
+                if (current[name] === undefined || variantSubcellIsInvalid(cell) || variantSubcellIsBlank(variantKindOf(meta), cell)) {
+                    current[name] = variantCellToEastValue(meta, cell, f.spec.optional);
+                }
+            } else if (f.spec.editor.type === "readonly" && f.spec.path.length === 1) {
                 // What the grid shows, never tinted.
                 current[name] = cellValue(inspect.cellAt(r, meta.key), f.spec.optional);
                 began[name] = current[name];
@@ -543,7 +586,9 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
         const changes = inspect.changesAt(r);
         for (const meta of members) {
             const optional = takesClear(meta);
-            const valueOf = (cell: SheetCellValue | undefined) => (meta.kind === "custom" ? textValue(cellText(cell, meta, words), optional) : cellValue(cell, optional));
+            const valueOf = (cell: SheetCellValue | undefined) => (meta.kind === "variant"
+                ? variantCellToEastValue(meta, cell, optional)
+                : meta.kind === "custom" ? textValue(cellText(cell, meta, words), optional) : cellValue(cell, optional));
             current[meta.key] = valueOf(inspect.cellAt(r, meta.key));
             if (changes === undefined) began[meta.key] = current[meta.key];
             else if (!changes.added) began[meta.key] = valueOf(changes.held?.get(meta.key));
@@ -552,14 +597,25 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
     }, [target, form.fields, metaOf, tagsOf, inspect, r, words, members]);
 
     const onChange = useCallback((path: readonly string[], next: unknown): string | undefined => {
+        const setFieldAt = (cur: unknown): unknown => (
+            path.length === 1 ? next : (setAt({ [path[0]!]: cur }, path, next, optVariantPaths) as Record<string, unknown>)[path[0]!]
+        );
         // A member's line: its cell, written as typing in it writes it — the column's `write` over the field as drafted
         // so far; emptied, the blank cell, which the write refuses where a clear writes nothing.
-        const member = path.length === 1 ? memberOf.get(path[0]!) : undefined;
+        const member = memberOf.get(path[0]!);
         if (member !== undefined) {
-            const held = takesClear(member) ? getSomeorUndefined(next as option<unknown>) : next;
-            if (member.kind === "custom") return write([{ r, texts: new Map([[member.key, held === undefined ? "" : held as string]]) }]);
-            const blank = held === undefined || (editorOf(member).type === "text" && stringEqual(held as string, ""));
-            return write([{ r, cells: new Map([[member.key, blank ? NULL_CELL : cellOfPayload(fromEastTypeValue(member.raw.payloadType) as EastType, held)]]) }]);
+            if (member.kind === "variant") {
+                const optional = takesClear(member);
+                const heldType = fromEastTypeValue(member.raw.payloadType) as EastType;
+                const updated = setFieldAt(formValue[member.key] ?? defaultValue(optional ? OptionType(heldType) : heldType));
+                return write([{ r, cells: new Map([[member.key, eastValueToVariantCell(member, updated, optional)]]) }]);
+            }
+            if (path.length === 1) {
+                const held = takesClear(member) ? getSomeorUndefined(next as option<unknown>) : next;
+                if (member.kind === "custom") return write([{ r, texts: new Map([[member.key, held === undefined ? "" : held as string]]) }]);
+                const blank = held === undefined || (editorOf(member).type === "text" && stringEqual(held as string, ""));
+                return write([{ r, cells: new Map([[member.key, blank ? NULL_CELL : cellOfPayload(fromEastTypeValue(member.raw.payloadType) as EastType, held)]]) }]);
+            }
         }
         const f = byPath.get(pathKey(path));
         if (f === undefined) return undefined;
@@ -568,6 +624,14 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
         if (key !== undefined) {
             const meta = inspect.columnAt(r, key);
             if (meta === undefined) return undefined;
+            if (meta.kind === "variant") {
+                const outer = byPath.get(pathKey([name]));
+                const optional = outer?.spec.optional ?? f.spec.optional;
+                const fieldType = (struct.fields as Record<string, EastType>)[name]!;
+                const updated = setFieldAt(formValue[name] ?? target.value?.[name] ?? defaultValue(fieldType));
+                const cells = encodeVariantInspectorCells(form.encode, encodePatch, struct, name, meta, key, updated, optional);
+                return write([{ r, cells }]);
+            }
             // A set edited here: the cell its tags make, as the set's grammar makes it, written as the grid writes it.
             const tags = tagsOf(f);
             if (tags !== undefined) return write([{ r, cells: new Map([[key, setCellOf(next as readonly string[], inspect.cellAt(r, key), tags.ctx) ?? NULL_CELL]]) }]);
@@ -587,8 +651,8 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
         if (path.length === 1) return write([{ r, fields: new Map([[name, next]]) }]);
         const fieldType = (struct.fields as Record<string, EastType>)[name]!;
         const top = target.value?.[name] ?? defaultValue(fieldType);
-        return write([{ r, fields: new Map([[name, setAt(top, path.slice(1), next)]]) }]);
-    }, [byPath, inspect, r, struct, form, encodePatch, target.value, write, memberOf, editorOf, tagsOf]);
+        return write([{ r, fields: new Map([[name, setFieldAt(top)]]) }]);
+    }, [byPath, inspect, r, struct, form, encodePatch, target.value, formValue, write, memberOf, editorOf, tagsOf, optVariantPaths]);
 
     // A link or set field: its halves as the grid draws them, and Edit in sheet (SB48) — a member's line's too.
     const renderControl = useCallback((spec: FieldSpecValue): ReactNode | undefined => {
@@ -1112,7 +1176,13 @@ function CellEditorField({ value, words, hidden, styles, bar, inspect, target, f
     const [joins] = useState(() => `cellEditor:${++cellEditorRuns}`);
     const edit = useTargetForm({ value, words, hidden, styles, inspect, target, form, joins });
     const spec = edit.specs.find((s) => stringEqual(pathKey(s.path), pathKey(field.spec.path))) ?? field.spec;
-    const specs = useMemo(() => [spec], [spec]);
+    const specs = useMemo(() => {
+        if (field.spec.path.length === 1) {
+            const matched = edit.specs.filter((s) => stringEqual(s.path[0]!, field.spec.path[0]!));
+            if (matched.length > 0) return matched;
+        }
+        return [spec];
+    }, [edit.specs, field.spec.path, spec]);
     const writable = inspect.writable && target.locked === undefined;
     const dirty = useDirty(spec, edit.formValue, edit.baseline);
     // A bound the row breaks (#1585), said in the tone its Save stands in, as Details says it.
@@ -1316,6 +1386,7 @@ function SeveralRows({ value, pane, words, styles, inspect, rs, r0, r1 }: Severa
     // The columns a bulk edit sets: the editable ones the form edits — never a stamped, a link or a set column, which the grid
     // edits — and of those only one a cell of the rows takes: a column every row's mark locks is no input at all.
     const editable = useMemo(() => form.fields.filter((f) => {
+        if (f.spec.path.length !== 1) return false;
         const key = getSomeorUndefined(f.column);
         if (key === undefined) return false;
         const meta = inspect.columnAt(rs[0]!, key);
@@ -1340,25 +1411,44 @@ function SeveralRows({ value, pane, words, styles, inspect, rs, r0, r1 }: Severa
             editor: variant("select", editable.map((f) => ({ case: getSomeorUndefined(f.column)!, label: f.spec.label }))),
         };
     }, [editable, m]);
-    // The value to set: the chosen column's field — a select over its register's every member, as no one row narrows them.
-    const valueSpec = useMemo((): FieldSpecValue | undefined => {
-        if (chosen === undefined) return undefined;
-        const spec = { ...chosen.spec, help: some(m.inspectorBulk({ part: "hint" })) };
-        return chosen.spec.editor.type === "reference" ? { ...spec, editor: variant("reference", { of: pathKey(chosen.spec.path) }) } : spec;
-    }, [chosen, m]);
-    const specs = useMemo(() => (pickSpec === undefined || valueSpec === undefined ? [] : [pickSpec, valueSpec]), [pickSpec, valueSpec]);
+    // The value to set: the chosen column's field (plus its case child specs for a variant column).
+    const chosenFields = useMemo(() => {
+        if (chosen === undefined) return [];
+        const rootName = chosen.spec.path[0]!;
+        return form.fields.filter((f) => stringEqual(f.spec.path[0]!, rootName));
+    }, [chosen, form.fields]);
+    const valueSpecs = useMemo((): FieldSpecValue[] => chosenFields.map((f, i) => {
+        const spec = i === 0 ? { ...f.spec, help: some(m.inspectorBulk({ part: "hint" })) } : f.spec;
+        return f.spec.editor.type === "reference" ? { ...spec, editor: variant("reference", { of: pathKey(f.spec.path) }) } : spec;
+    }), [chosenFields, m]);
+    const specs = useMemo(() => (pickSpec === undefined || valueSpecs.length === 0 ? [] : [pickSpec, ...valueSpecs]), [pickSpec, valueSpecs]);
+    const bulkOptVariantPaths = useMemo(() => optionalVariantPaths(specs), [specs]);
     const options = useMemo(() => {
-        if (chosen === undefined || chosen.spec.editor.type !== "reference") return undefined;
-        const members = registers.byName.get(chosen.spec.editor.value.of) ?? [];
-        return { [pathKey(chosen.spec.path)]: members.map((member): FieldOption => ({ key: member.key, label: member.label })) };
-    }, [chosen, registers]);
+        const out: Record<string, FieldOption[]> = {};
+        for (const f of chosenFields) {
+            if (f.spec.editor.type !== "reference") continue;
+            const members = registers.byName.get(f.spec.editor.value.of) ?? [];
+            out[pathKey(f.spec.path)] = members.map((member): FieldOption => ({ key: member.key, label: member.label }));
+        }
+        return Object.keys(out).length > 0 ? out : undefined;
+    }, [chosenFields, registers]);
     const formValue = useMemo(() => (chosen === undefined || chosenKey === undefined ? {} : { [PICK]: variant(chosenKey, null), [chosen.spec.path[0]!]: held }), [chosen, chosenKey, held]);
     const writeAcross = useCallback((write: (r: number) => SheetInspectWrite) => { inspect.write(rs.map(write)); }, [inspect, rs]);
     const onChange = useCallback((path: readonly string[], next: unknown) => {
         if (stringEqual(path[0]!, PICK)) { setColumn((next as ValueTypeOf<VariantType>).type as string); setHeld(undefined); return; }
         if (chosen === undefined || chosenKey === undefined || chosenMeta === undefined) return;
-        setHeld(next);
         const name = chosen.spec.path[0]!;
+        if (chosenMeta.kind === "variant") {
+            const fieldType = (struct.fields as Record<string, EastType>)[name]!;
+            const updated = path.length === 1
+                ? next
+                : (setAt({ [name]: held ?? defaultValue(fieldType) }, path, next, bulkOptVariantPaths) as Record<string, unknown>)[name];
+            setHeld(updated);
+            const cells = encodeVariantInspectorCells(form.encode, encodePatch, struct, name, chosenMeta, chosenKey, updated, chosen.spec.optional);
+            writeAcross((r) => ({ r, cells }));
+            return;
+        }
+        setHeld(next);
         const set = chosen.spec.optional ? getSomeorUndefined(next as option<unknown>) : next;
         // A custom column's text, read on each row by its own parse.
         if (chosenMeta.kind === "custom") {
@@ -1372,7 +1462,7 @@ function SeveralRows({ value, pane, words, styles, inspect, rs, r0, r1 }: Severa
         }
         const cells = form.encode(encodePatch(patchOne(struct, name, next) as never));
         writeAcross((r) => ({ r, cells }));
-    }, [chosen, chosenKey, chosenMeta, struct, form, encodePatch, writeAcross]);
+    }, [chosen, chosenKey, chosenMeta, held, struct, form, encodePatch, writeAcross, bulkOptVariantPaths]);
     const can = inspect.can;
     return (
         <Box css={styles.root} data-sheet-inspector="several">

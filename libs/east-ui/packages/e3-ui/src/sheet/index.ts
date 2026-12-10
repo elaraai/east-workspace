@@ -112,6 +112,11 @@ import {
     SheetActionGateScopeType,
     SheetActionCaseType,
     SheetActionKindType,
+    SheetVariantValueType,
+    SheetVariantCellType,
+    SheetVariantSubcellType,
+    SheetVariantCaseType,
+    SheetVariantKindType,
     sheetContextType,
     sheetCheckContextType,
     type SheetPatchInput,
@@ -128,6 +133,7 @@ import { SheetField } from "./fields.js";
 import { SheetOptimiseRequestTypeFor, SheetOptimiseResultTypeFor } from "./optimise.js";
 import { createSubRows, createSubRow } from "./sub-rows.js";
 import { action, actionForm, actionMenu, sheetActionContextType } from "./actions.js";
+import { variantColumn } from "./variant.js";
 import {
     createGroup,
     text as groupText,
@@ -166,6 +172,11 @@ export {
     SheetActionGateScopeType,
     SheetActionCaseType,
     SheetActionKindType,
+    SheetVariantValueType,
+    SheetVariantCellType,
+    SheetVariantSubcellType,
+    SheetVariantCaseType,
+    SheetVariantKindType,
     RecordChangeType,
     SheetLookType,
     type SheetLookLiteral,
@@ -379,6 +390,12 @@ export {
     createSubRows,
     createSubRow,
 } from "./sub-rows.js";
+export {
+    type SheetVariantCaseOf,
+    type SheetVariantCaseBase,
+    type SheetVariantCase,
+    type SheetVariantConfig,
+} from "./variant.js";
 export { type SheetColumnMeta, type SheetRuleCellMeta, optionPayload, cellTagOf } from "./column-meta.js";
 export { describeColumn, describeGroupCell } from "./describe.js";
 
@@ -584,6 +601,8 @@ export interface SheetNamespace extends SheetTagType {
         custom: typeof custom;
         /** A variant's state machine — each case a state and the action into it (#1474). */
         action: typeof action;
+        /** A typed variant column — inline select tag picker plus conditional typed value subcell (east-workspace#1955). */
+        variant: typeof variantColumn;
     };
     /** How an action column's case is asked for, where its type alone does not say (#1474). */
     action: {
@@ -830,6 +849,16 @@ export interface SheetNamespace extends SheetTagType {
         ActionCase: typeof SheetActionCaseType;
         /** An action column's kind on the wire ({@link SheetActionKindType}). */
         ActionKind: typeof SheetActionKindType;
+        /** A variant column's cell payload on the wire ({@link SheetVariantValueType}). */
+        VariantValue: typeof SheetVariantValueType;
+        /** A variant column's cell on the wire ({@link SheetVariantCellType}). */
+        VariantCell: typeof SheetVariantCellType;
+        /** A variant case's conditional subcell on the wire ({@link SheetVariantSubcellType}). */
+        VariantSubcell: typeof SheetVariantSubcellType;
+        /** One case of a variant column on the wire ({@link SheetVariantCaseType}). */
+        VariantCase: typeof SheetVariantCaseType;
+        /** A variant column's kind on the wire ({@link SheetVariantKindType}). */
+        VariantKind: typeof SheetVariantKindType;
         /**
          * `OptimiseRequest()` — what the app's optimiser is asked (#1409, #1622): the run and the rail's narrowing, no row; over one
          * entry's rows `OptimiseRequest({ entry: K })`, the entry's key too ({@link SheetOptimiseRequestTypeFor}).
@@ -842,7 +871,7 @@ export interface SheetNamespace extends SheetTagType {
 
 /** The namespace's members — everything `Sheet` carries beside the tag itself. */
 const SHEET_MEMBERS = {
-    column: { text, date, quantity, integer, lookup, reference, enum: enumColumn, set, link, stamped, custom, action },
+    column: { text, date, quantity, integer, lookup, reference, enum: enumColumn, set, link, stamped, custom, action, variant: variantColumn },
     action: { menu: actionMenu, form: actionForm },
     register: { members: createMembers, concat: concatMembers },
     driver: createDriver,
@@ -939,6 +968,11 @@ const SHEET_MEMBERS = {
         ActionGateScope: SheetActionGateScopeType,
         ActionCase: SheetActionCaseType,
         ActionKind: SheetActionKindType,
+        VariantValue: SheetVariantValueType,
+        VariantCell: SheetVariantCellType,
+        VariantSubcell: SheetVariantSubcellType,
+        VariantCase: SheetVariantCaseType,
+        VariantKind: SheetVariantKindType,
         OptimiseRequest: SheetOptimiseRequestTypeFor,
         OptimiseResult: SheetOptimiseResultTypeFor,
     },

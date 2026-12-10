@@ -626,11 +626,20 @@ function buildSheet(
         dm.register = driver.column;
     }
     for (const m of described) {
+        if (internal.recordKinds !== true && m.variant !== undefined && m.variant.recordOnlyCases.length > 0) {
+            const bad = m.variant.recordOnlyCases[0]!;
+            throw new Error(`Sheet: variant column "${m.key}" case "${bad.caseName}" uses a ${bad.kind} subcell, which a Record draws and a Sheet does not — show a system of records' rows with <Record>`);
+        }
         if (m.kind === "lookup" && (driver === undefined || m.key !== driver.column)) {
             throw new Error(`Sheet: column "${m.key}" is a lookup column, which is the driver column — declare \`driver={Sheet.driver("${m.key}", …)}\`, or use \`Sheet.column.reference\` for a plain register lookup`);
         }
         if (m.driverType !== undefined && (driver === undefined || driver.rowType !== m.driverType)) {
             throw new Error(`Sheet: column "${m.key}" was built over a driver row type that is not this sheet's driver's — pass the same type to \`Sheet.column.${m.kind}(RowType, DriverType, …)\` and \`Sheet.driver(…)\`${driver === undefined ? " (the sheet declares no driver)" : ""}`);
+        }
+        for (const dc of m.variant?.driverCases ?? []) {
+            if (driver === undefined || driver.rowType !== dc.driverType) {
+                throw new Error(`Sheet: variant column "${m.key}" case "${dc.caseName}" was built over a driver row type that is not this sheet's driver's — pass the same type to \`Sheet.column.${dc.kind}(RowType, DriverType, …)\` and \`Sheet.driver(…)\`${driver === undefined ? " (the sheet declares no driver)" : ""}`);
+            }
         }
     }
 
@@ -638,13 +647,23 @@ function buildSheet(
     const registers: Record<string, SheetRegisterValue> = { ...(opts.registers ?? {}) };
     if (driver !== undefined) registers[driver.column] = driver.register;
     for (const m of described) {
-        if (m.steps === undefined) continue;
-        if (registers[m.register!] !== undefined) throw new Error(`Sheet: \`registers\` declares "${m.register}", the name column "${m.key}"'s steps take — name the register another way`);
-        registers[m.register!] = { members: m.steps.members, keyType: StringType };
+        if (m.steps !== undefined) {
+            if (registers[m.register!] !== undefined) throw new Error(`Sheet: \`registers\` declares "${m.register}", the name column "${m.key}"'s steps take — name the register another way`);
+            registers[m.register!] = { members: m.steps.members, keyType: StringType };
+        }
+        for (const sr of m.variant?.stepsRegisters ?? []) {
+            if (registers[sr.register] !== undefined) throw new Error(`Sheet: \`registers\` declares "${sr.register}", the name variant column "${m.key}"'s steps take — name the register another way`);
+            registers[sr.register] = { members: sr.steps.members, keyType: StringType };
+        }
     }
     for (const m of described) {
         if (m.register !== undefined && registers[m.register] === undefined) {
             throw new Error(`Sheet: column "${m.key}" names register "${m.register}", which \`registers\` does not declare (${Object.keys(registers).join(", ") || "none declared"})`);
+        }
+        for (const rr of m.variant?.referencedRegisters ?? []) {
+            if (registers[rr.register] === undefined) {
+                throw new Error(`Sheet: variant column "${m.key}" case "${rr.caseName}" names register "${rr.register}", which \`registers\` does not declare (${Object.keys(registers).join(", ") || "none declared"})`);
+            }
         }
         // A column from data's members and its groups' heads are registers too.
         if (m.data?.from !== "register") continue;
@@ -671,10 +690,10 @@ function buildSheet(
                 throw new Error(`Sheet: band cell "${key}" is not a declared column — \`group.cells\` is keyed by the line columns the cells sit under (${[...metaByKey.keys()].join(", ")})`);
             }
             const meta = describeGroupCell(key, cell, groupType, registerKeys);
-            // Under an action column (#1474) a band shows the group's own status — a word, never an action.
-            if (under.kind === "action") {
+            // Under an action or variant column (#1474, #1955) a band shows the group's own status — a word, never an action or variant.
+            if (under.kind === "action" || under.kind === "variant") {
                 if (meta.kind !== "enum" && meta.kind !== "text" && meta.kind !== "stamped") {
-                    throw new Error(`Sheet: band cell "${key}" is a ${meta.kind} cell under an action column — a band shows its group's status there: an enum, text or stamped cell`);
+                    throw new Error(`Sheet: band cell "${key}" is a ${meta.kind} cell under a ${under.kind} column — a band shows its group's status there: an enum, text or stamped cell`);
                 }
             } else if (meta.payloadType !== under.payloadType) {
                 throw new Error(`Sheet: band cell "${key}" is a ${meta.kind} cell (${(meta.payloadType as { type: string }).type}) under a ${under.kind} column (${(under.payloadType as { type: string }).type}) — a band cell's payload must match the column it sits under`);
@@ -780,7 +799,7 @@ function buildSheet(
                     header:      member.header,
                     sub:         optionOf(m.config.sub, StringType),
                     width:       optionOf(m.config.width, StringType),
-                    kind:        buildKind(m, bridge, driver, undefined, { key: East.value(key, StringType), field: member.name }),
+                    kind:        buildKind(m, bridge, driver, { metas, registers, groupCells: cellMetas, keyType: keyType ?? StringType }, { key: East.value(key, StringType), field: member.name, clears: member.clears }),
                     dataType:    toEastTypeValue(member.valueType),
                     payloadType: toEastTypeValue(m.payloadType),
                     editable:    m.editable,
@@ -808,7 +827,7 @@ function buildSheet(
                 header:      member.label,
                 sub:         optionOf(m.config.sub, StringType),
                 width:       optionOf(m.config.width, StringType),
-                kind:        buildKind(m, bridge, driver, undefined, { key, ...(units !== undefined ? { unit: () => heldUnits(data.register, units).tryGet(member.key) } : {}) }),
+                kind:        buildKind(m, bridge, driver, { metas, registers, groupCells: cellMetas, keyType: keyType ?? StringType }, { key, ...(units !== undefined ? { unit: () => heldUnits(data.register, units).tryGet(member.key) } : {}) }),
                 dataType:    toEastTypeValue(data.valueType),
                 payloadType: toEastTypeValue(m.payloadType),
                 editable:    m.editable,

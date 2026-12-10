@@ -115,6 +115,56 @@ export const SheetActionCellType = StructType({ case: StringType, value: BlobTyp
 export type SheetActionCellType = typeof SheetActionCellType;
 
 /**
+ * The payload carried inside a variant column's cell (`SheetVariantCellType`)
+ * — closed and non-recursive.
+ *
+ * @remarks
+ * Primitive, register-key, and link cases store their payload directly in the
+ * matching arm so inline rendering and editors need zero re-encoding. `NullType`
+ * cases store `Null`. `StructType` and nested `VariantType` cases store beast2
+ * bytes in `Blob` (matching {@link SheetActionCellType}). An unset/incomplete
+ * non-`NullType` case keeps its tag with `value: Null`; an unparseable edit
+ * keeps its tag with `value: Invalid(text)`.
+ *
+ * @property Invalid - Unparseable draft text inside the active case's subcell
+ * @property Null - Empty payload (`NullType` case, or unset/incomplete subcell)
+ * @property Boolean - A boolean subcell payload (`boolean` / `toggle`)
+ * @property Integer - An integer subcell payload (`integer`)
+ * @property Float - A float subcell payload (`quantity`)
+ * @property String - A string or register-key subcell payload (`text`, `reference`, `enum`, `person`, `cycle`)
+ * @property DateTime - A UTC-midnight date subcell payload (`date`)
+ * @property Link - A typed link subcell payload (`set` / `link`)
+ * @property Blob - A beast2-encoded `StructType` or nested `VariantType` payload
+ */
+export const SheetVariantValueType = VariantType({
+    Invalid:  StringType,
+    Null:     NullType,
+    Boolean:  BooleanType,
+    Integer:  IntegerType,
+    Float:    FloatType,
+    String:   StringType,
+    DateTime: DateTimeType,
+    Link:     SheetLinkType,
+    Blob:     BlobType,
+});
+/** Type alias for {@link SheetVariantValueType}. */
+export type SheetVariantValueType = typeof SheetVariantValueType;
+
+/**
+ * A variant column's cell (east-workspace#1955) — the active variant case tag
+ * and its conditional typed payload.
+ *
+ * @property tag - The active case's name
+ * @property value - The case's typed payload ({@link SheetVariantValueType})
+ */
+export const SheetVariantCellType = StructType({
+    tag:   StringType,
+    value: SheetVariantValueType,
+});
+/** Type alias for {@link SheetVariantCellType}. */
+export type SheetVariantCellType = typeof SheetVariantCellType;
+
+/**
  * One cell of the wire row — the Table's literal cell (#206) plus the
  * typed link.
  *
@@ -133,6 +183,7 @@ export type SheetActionCellType = typeof SheetActionCellType;
  * @property Link - A typed link (a `set` / `link` column's cell)
  * @property Action - An action column's case (#1474): its name, and its value encoded (beast2, at the case's type)
  * @property Series - A series of numbers, read only (east-workspace#1728): a Record's trace and sparkline columns' cell
+ * @property Variant - A variant column's cell (east-workspace#1955): the active case tag and its conditional typed value
  */
 export const SheetCellType = VariantType({
     Invalid:  StringType,
@@ -145,6 +196,7 @@ export const SheetCellType = VariantType({
     Link:     SheetLinkType,
     Action:   SheetActionCellType,
     Series:   ArrayType(FloatType),
+    Variant:  SheetVariantCellType,
 });
 /** Type alias for {@link SheetCellType}. */
 export type SheetCellType = typeof SheetCellType;
@@ -989,6 +1041,110 @@ export const SheetButtonKindType = StructType({
 export type SheetButtonKindType = typeof SheetButtonKindType;
 
 /**
+ * How a variant column case's conditional value subcell is rendered and edited
+ * (east-workspace#1955) — closed and non-recursive.
+ *
+ * @property empty - `NullType` case: no divider and no value subcell
+ * @property text - Inline text editor
+ * @property integer - Inline integer editor
+ * @property quantity - Inline float editor with optional unit/uom/format
+ * @property date - Inline date editor with optional base column and format
+ * @property reference - Inline register lookup
+ * @property enum - Inline register enum picker
+ * @property set - Inline register member set
+ * @property link - Inline directed link
+ * @property custom - Author parse/print pair
+ * @property boolean - Inline checkbox (`<Record>` only)
+ * @property toggle - Inline two-state word toggle (`<Record>` only)
+ * @property cycle - Inline stepped register/variant cycle (`<Record>` only)
+ * @property person - Inline person picker (`<Record>` only)
+ * @property form - Anchored `FieldForm` popover over `FieldSpecType`s (`StructType` or nested `VariantType` payload in `Blob`)
+ */
+export const SheetVariantSubcellType = VariantType({
+    empty:     NullType,
+    text:      NullType,
+    integer:   NullType,
+    quantity:  StructType({ uom: OptionType(DictType(StringType, StringType)), unit: OptionType(StringType), format: OptionType(TickFormatType) }),
+    date:      StructType({ base: OptionType(StringType), format: OptionType(StringType) }),
+    reference: StructType({ register: StringType }),
+    enum:      StructType({ register: StringType, options: OptionType(SheetOptionsRuleType) }),
+    set:       StructType({
+        register: StringType,
+        members:  ArrayType(SheetMemberKindType),
+        multiple: OptionType(SheetMultipleType),
+        store:    SheetStoreType,
+    }),
+    link:      StructType({
+        register: StringType,
+        members:  ArrayType(SheetMemberKindType),
+        multiple: OptionType(SheetMultipleType),
+        sides:    OptionType(SheetSidesType),
+        arity:    OptionType(SheetArityType),
+        check:    ArrayType(SheetCheckType),
+        store:    SheetStoreType,
+        options:  OptionType(SheetOptionsRuleType),
+    }),
+    custom:    StructType({
+        accepts: StringType,
+        parse:   FunctionType([StringType, SheetContextType], OptionType(SheetCellType)),
+        print:   FunctionType([SheetCellType], StringType),
+    }),
+    boolean:   NullType,
+    toggle:    StructType({ on: StringType, off: StringType, look: SheetLookType }),
+    cycle:     StructType({ register: StringType, scale: BooleanType, look: SheetLookType }),
+    person:    StructType({ register: StringType, unassigned: OptionType(StringType) }),
+    form:      StructType({ specs: ArrayType(FieldSpecType), scalar: BooleanType }),
+});
+/** Type alias for {@link SheetVariantSubcellType}. */
+export type SheetVariantSubcellType = typeof SheetVariantSubcellType;
+
+/**
+ * One case of a variant column on the wire (east-workspace#1955).
+ *
+ * @property case - The case's name
+ * @property label - Full case label shown in the dropdown listbox and inspector
+ * @property short - Optional compact label shown on the inline cell trigger
+ * @property tone - Valence dot and tag tone; `none` is neutral
+ * @property aliases - Extra spellings typed entry and paste resolve to this case
+ * @property valueType - The case's East payload type
+ * @property subcell - How the case's conditional value subcell draws and edits ({@link SheetVariantSubcellType})
+ * @property default - Static default payload seeded when switching into this case
+ * @property defaultFn - Dynamic default payload evaluated over the wire context when switching into this case
+ * @property summary - Live summary printer for `Blob` payloads (`StructType` / nested `VariantType`) over `(bytes, ctx)`
+ */
+export const SheetVariantCaseType = StructType({
+    case:      StringType,
+    label:     StringType,
+    short:     OptionType(StringType),
+    tone:      OptionType(StatusValueType),
+    aliases:   ArrayType(StringType),
+    valueType: EastTypeType,
+    subcell:   SheetVariantSubcellType,
+    default:   OptionType(SheetVariantValueType),
+    defaultFn: OptionType(FunctionType([SheetContextType], OptionType(SheetVariantValueType))),
+    summary:   OptionType(FunctionType([BlobType, SheetContextType], OptionType(StringType))),
+});
+/** Type alias for {@link SheetVariantCaseType}. */
+export type SheetVariantCaseType = typeof SheetVariantCaseType;
+
+/**
+ * A variant column's kind on the wire (east-workspace#1955).
+ *
+ * @property cases - Every case of the variant in author declaration order
+ * @property summary - Optional rule cell key holding pre-projected summaries for `Blob` cases
+ * @property optional - Whether the column accepts `none` (`Option<V>` field, or an `each` column that clears to `none`)
+ * @property tagWidth - Optional fixed CSS width for the tag select rail (e.g. `"84px"`); auto-sized per column from widest case label when `none`
+ */
+export const SheetVariantKindType = StructType({
+    cases:    ArrayType(SheetVariantCaseType),
+    summary:  OptionType(StringType),
+    optional: BooleanType,
+    tagWidth: OptionType(StringType),
+});
+/** Type alias for {@link SheetVariantKindType}. */
+export type SheetVariantKindType = typeof SheetVariantKindType;
+
+/**
  * The column kind — what a column parses, displays and proposes (§3.2).
  *
  * @remarks
@@ -1017,6 +1173,7 @@ export type SheetButtonKindType = typeof SheetButtonKindType;
  * @property stamped - A read-only code an upstream system owns
  * @property custom - An author parse / print pair over the field's own payload
  * @property action - A variant's state machine: each case a state and the action into it (#1474)
+ * @property variant - A typed variant column: inline select tag picker plus conditional typed value subcell (east-workspace#1955)
  * @property title - A record's title, its initials before it when `avatar`; a Record's
  * @property person - A person, by a register's key: neutral initials, or no one; a Record's
  * @property boolean - A checkbox; a Record's
@@ -1065,6 +1222,7 @@ export const SheetColumnKindType = VariantType({
         print:   FunctionType([SheetCellType], StringType),
     }),
     action:    SheetActionKindType,
+    variant:   SheetVariantKindType,
     title:     StructType({ avatar: BooleanType }),
     person:    StructType({ register: StringType, unassigned: OptionType(StringType) }),
     boolean:   NullType,
@@ -1098,7 +1256,7 @@ export type SheetColumnKindType = typeof SheetColumnKindType;
 /** String-literal shorthand for the arms of {@link SheetColumnKindType}. */
 export type SheetColumnKindLiteral =
     | "text" | "date" | "quantity" | "integer" | "lookup" | "reference" | "enum"
-    | "set" | "link" | "stamped" | "custom" | "action"
+    | "set" | "link" | "stamped" | "custom" | "action" | "variant"
     | "title" | "person" | "boolean" | "toggle" | "cycle" | "age" | "audit"
     | "trace" | "sparkline" | "meter" | "button";
 

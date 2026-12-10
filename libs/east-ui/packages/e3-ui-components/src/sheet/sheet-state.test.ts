@@ -1444,3 +1444,59 @@ describe("a fill (east-workspace#1915)", () => {
         expect(bands.state.fill).toBeNull();
     });
 });
+
+describe("variant column state transitions (east-workspace#1955)", () => {
+    const vCtx = (overrides?: Partial<SheetMachineCtx>) => ctxOf({
+        kindAt: (_r, c) => (c === 1 ? "variant" : "text"),
+        ...overrides,
+    });
+
+    test("synced draft commits on click-away while untouched open writes nothing", () => {
+        const opened = run(initialSheetState({ r: 0, c: 1 }), [{ t: "cell.down", r: 0, c: 1, shift: false, variantZone: "tag" }], vCtx());
+        expect(opened.state.edit).toMatchObject({ r: 0, c: 1, variantDirty: false });
+
+        // Click away untouched -> no write effect.
+        const untouched = run(opened.state, [{ t: "cell.down", r: 1, c: 0, shift: false }], vCtx());
+        expect(untouched.state.edit).toBeNull();
+        expect(untouched.effects.some((fx) => fx.t === "write")).toBe(false);
+
+        // Sync dirty variant draft, then click away -> writes the synced variantCell.
+        const draftedCell = variant("Variant", { tag: "days", value: variant("Integer", 7n) }) as SheetCellValue;
+        const dirty = run(opened.state, [{ t: "editor.variant", cell: draftedCell, dirty: true }], vCtx());
+        expect(editUnchanged(dirty.state.edit!, vCtx())).toBe(false);
+        const committed = run(dirty.state, [{ t: "cell.down", r: 1, c: 0, shift: false }], vCtx());
+        expect(committed.state.edit).toBeNull();
+        expect(committed.effects).toContainEqual({ t: "write", r: 0, c: 1, cell: draftedCell, text: "", follow: true });
+    });
+
+    test("variant step subcell defers write to cell.up and Shift+click passes dir=-1", () => {
+        const steppedCells: number[] = [];
+        const prevCell = variant("Variant", { tag: "prio", value: variant("String", "low") }) as SheetCellValue;
+        const stepCtx = vCtx({
+            stepVariantSubcell: (_r, _c, dir) => {
+                steppedCells.push(dir);
+                return prevCell;
+            },
+        });
+        const down = run(initialSheetState({ r: 0, c: 0 }), [{ t: "cell.down", r: 0, c: 1, shift: true, variantZone: "value" }], stepCtx);
+        expect(down.state.selEnd).toBeNull();
+        expect(down.state.press).toEqual({ r: 0, c: 1, variantStep: -1 });
+        expect(down.effects.some((fx) => fx.t === "write")).toBe(false);
+
+        const releasedOut = run(down.state, [{ t: "cell.up", inside: false }], stepCtx);
+        expect(releasedOut.effects).toEqual([]);
+
+        const releasedIn = run(down.state, [{ t: "cell.up", inside: true }], stepCtx);
+        expect(releasedIn.effects).toContainEqual({ t: "write", r: 0, c: 1, cell: prevCell, text: "" });
+        expect(steppedCells).toEqual([-1, -1]);
+    });
+
+    test("inlineVariant: false suppresses inline VariantEditor on phone frame", () => {
+        const phoneCtx = vCtx({ inlineVariant: false });
+        const tapped = run(initialSheetState({ r: 0, c: 0 }), [{ t: "cell.down", r: 0, c: 1, shift: false, variantZone: "tag" }], phoneCtx);
+        expect(tapped.state.edit).toBeNull();
+        expect(tapped.state.sel).toEqual({ r: 0, c: 1 });
+        const keyed = run(tapped.state, [key("x")], phoneCtx);
+        expect(keyed.state.edit).toBeNull();
+    });
+});

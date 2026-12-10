@@ -130,7 +130,7 @@ import {
 } from "@elaraai/east-ui/internal";
 import { EastChakraFloatInput, EastChakraIntegerInput } from "../input/index.js";
 import { EastChakraRadioGroup, type RadioGroupValue } from "../radio-group/index.js";
-import { getSomeorUndefined } from "../../utils";
+import { getSomeorUndefined, optionalVariantPaths } from "../../utils";
 import { EastChakraComponent } from "../../component";
 import { formatters as formattersIn, useFormatters } from "../../format/index.js";
 import { useValueSync } from "../../hooks/useValueSync.js";
@@ -401,14 +401,20 @@ function takeWhenShown(root: HTMLElement | null, key: string): (() => void) | un
  * @param path - The field's names, from the struct down, and the cases it is under
  * @returns The field's value, or `undefined` where the struct holds none, or its variant another case
  */
-function valueAt(value: unknown, path: readonly string[]): unknown {
+function valueAt(value: unknown, path: readonly string[], optionalVariants: ReadonlySet<string> = NO_OPTIONAL_VARIANTS): unknown {
     let at: unknown = value;
-    for (const name of path) {
+    for (let i = 0; i < path.length; i += 1) {
+        if (i > 0 && optionalVariants.has(path.slice(0, i).join("\u001f")) && isVariant(at)) {
+            at = getSomeorUndefined(at as option<unknown>);
+        }
         if (at === undefined || at === null) return undefined;
+        const name = path[i]!;
         at = isVariant(at) ? (stringEqual(at.type, name) ? at.value : undefined) : (at as Record<string, unknown>)[name];
     }
     return at;
 }
+
+const NO_OPTIONAL_VARIANTS: ReadonlySet<string> = new Set();
 
 /** Whether a field's path runs through another's: a case's value's, under its variant's. */
 function isUnder(path: readonly string[], parent: readonly string[]): boolean {
@@ -518,10 +524,11 @@ function breachOf(editor: NumberEditor, n: bigint | number, integer: boolean): P
  * @returns Each field outside its bounds, in the specs' order
  */
 export function fieldBreaches(specs: readonly FieldSpecValue[], value: unknown): FieldBreach[] {
+    const optionalVariants = optionalVariantPaths(specs);
     const out: FieldBreach[] = [];
     for (const spec of specs) {
         if (spec.editor.type !== "number") continue;
-        const at = valueAt(value, spec.path);
+        const at = valueAt(value, spec.path, optionalVariants);
         const held = spec.optional ? getSomeorUndefined(at as option<unknown>) : at;
         if (held === undefined) continue;
         const type = fromEastTypeValue(spec.type) as EastType;
@@ -675,6 +682,7 @@ export const FieldForm = memo(function FieldForm({
     const said = useMemo((): FieldFormWords => words ?? { ...formatters, m: fieldFormMessages }, [words, formatters]);
     const sections = useMemo(() => sectionsOf(specs), [specs]);
     const unders = useMemo(() => underOf(specs), [specs]);
+    const optionalVariants = useMemo(() => optionalVariantPaths(specs), [specs]);
     // The field named takes the keyboard (`focus`), once it shows: a later name stops the wait for the one before.
     const rootRef = useRef<HTMLDivElement | null>(null);
     const taking = useRef<(() => void) | undefined>(undefined);
@@ -688,8 +696,8 @@ export const FieldForm = memo(function FieldForm({
     const row = (spec: FieldSpecValue, under: readonly FieldSpecValue[] | undefined) => {
         const key = spec.path.join(".");
         return (
-            <FieldRow key={spec.path.join("\u001f")} spec={spec} under={under} current={valueAt(value, spec.path)}
-                base={baseline === undefined ? undefined : valueAt(baseline, spec.path)} hasBaseline={baseline !== undefined}
+            <FieldRow key={spec.path.join("\u001f")} spec={spec} under={under} current={valueAt(value, spec.path, optionalVariants)}
+                base={baseline === undefined ? undefined : valueAt(baseline, spec.path, optionalVariants)} hasBaseline={baseline !== undefined}
                 options={options} onChange={onChange} takesUnset={takesUnset} refusesBreaches={refusesBreaches} readOnly={readOnly} words={said} styles={styles}
                 renderControl={renderControl} live={live}
                 choices={under === undefined ? lines?.get(key) : undefined} issue={issues?.has(key) === true} reason={reasonOf(issues, key)} breaches={breaches} />
@@ -717,7 +725,8 @@ export const FieldForm = memo(function FieldForm({
             out.push(row(spec, under));
             let end = i + 1;
             while (end < run.length && isUnder(run[end]!.path, spec.path)) end += 1;
-            const held = valueAt(value, spec.path);
+            const rawHeld = valueAt(value, spec.path, optionalVariants);
+            const held = spec.optional ? getSomeorUndefined(rawHeld as option<unknown>) : rawHeld;
             const shown = isVariant(held) ? run.slice(i + 1, end).filter((s) => stringEqual(s.path[spec.path.length]!, held.type)) : [];
             if (shown.length > 0) {
                 out.push(<Box key={`block\u001f${spec.path.join("\u001f")}`} css={styles.block} data-field-block={spec.path.join(".")}>{draw(shown)}</Box>);
@@ -804,10 +813,13 @@ const FieldRow = memo(function FieldRow({
     const inner = useMemo(() => (spec.optional && type.type === "Variant" ? (type.cases as Record<string, EastType>)["some"]! : type), [spec.optional, type]);
     // Two values of what the input edits: a line's choice against the value the field holds.
     const sameInner = useMemo(() => equalFor(inner), [inner]);
-    const held = spec.optional ? getSomeorUndefined(current as option<unknown>) : current;
+    const rawHeld = spec.optional ? getSomeorUndefined(current as option<unknown>) : current;
+    const rawBaseHeld = spec.optional ? getSomeorUndefined(base as option<unknown>) : base;
+    const held = rawHeld === null && !isTypeEqual(inner, NullType) ? undefined : rawHeld;
+    const baseHeld = rawBaseHeld === null && !isTypeEqual(inner, NullType) ? undefined : rawBaseHeld;
     // A variant's choice differs where its case does: what the case holds is its block's fields' to tint.
     const dirty = hasBaseline && (under === undefined ? !same(current, base)
-        : current === undefined || base === undefined ? current !== base : !stringEqual((current as variant).type, (base as variant).type));
+        : held === undefined || baseHeld === undefined ? held !== baseHeld : !stringEqual((held as variant).type, (baseHeld as variant).type));
     const key = spec.path.join(".");
     const editor = spec.editor;
     // A reference's key by its text: a String as itself, a key of any other type as East prints it, reads it back and

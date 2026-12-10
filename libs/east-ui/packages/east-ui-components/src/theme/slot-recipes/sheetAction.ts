@@ -490,8 +490,10 @@ export const sheetActionSlotRecipe = defineSlotRecipe({
         cellForm: {
             minWidth: 0,
             "& [data-field-form], & [data-field], & [data-field-line]": { minWidth: 0, maxWidth: "100%" },
-            "& [data-field] label": { display: "none" },
-            "& [data-field-line] :is(input, button):not([data-scope=tags-input], [data-tags-suggestion]), & [data-field-line] [data-part=trigger]": { minHeight: "44px" },
+            // Keep sub-field labels inside a variant's block visible; only the outer cell field's label is in the eyebrow.
+            "& [data-field] [data-scope=field][data-part=label]:not([data-field-block] *)": { display: "none" },
+            // Put the 44px touch height on NumberInput's root (never its inner input/stepper buttons, which share its height).
+            "& [data-field-line] :is(input, button):not([data-scope=tags-input], [data-scope=number-input], [data-tags-suggestion]), & [data-field-line] [data-part=trigger], & [data-field-line] [data-scope=number-input][data-part=root]": { minHeight: "44px" },
             "&[data-cell-tags]": {
                 "& [data-tags-suggestions]": { "--cr-fs": "11px", "--cr-lh": "14px", "--cr-py": "9px", "--cr-px": "12px", "--cr-igap": "6px" },
                 "& [data-scope=tags-input][data-part=control]": { columnGap: "8px", rowGap: "8px", paddingBlock: "4px", paddingInline: "4px" },
