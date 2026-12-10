@@ -97,13 +97,29 @@ def _pickled(blob: EastBlob, fn: str, legacy: bool, estimator: type) -> Any:
 
 
 def _booster(model_text: str, fn: str) -> Any:
-    """A LightGBM ``Booster`` from its native model text; refused when LightGBM cannot read it."""
+    """A LightGBM ``Booster`` from its native model text; refused when LightGBM cannot read it.
+
+    The text is the blob's: LightGBM sizes a prediction's rows by the classes
+    the text states and writes as many values a row as the trees an iteration
+    it states, past the end of its own buffer when the two disagree, so such a
+    text is refused before anything predicts from it.
+    """
     import lightgbm as lgb
 
+    booster: Any
     try:
-        return lgb.Booster(model_str=model_text)
+        booster = lgb.Booster(model_str=model_text)
     except Exception as e:  # noqa: BLE001 - LightGBM's own wording is the detail
         raise RuntimeError(f"{fn}: corrupted model blob (LightGBM cannot read its model: {e})") from e
+    # The class count LightGBM reports for the text (LGBM_BoosterGetNumClasses),
+    # which the python package keeps on the booster and does not expose
+    num_class = int(booster._Booster__num_class)
+    per_iteration = int(booster.num_model_per_iteration())
+    if per_iteration != num_class:
+        raise RuntimeError(
+            f"{fn}: corrupted model blob (a model of {num_class} classes that grows {per_iteration} trees an iteration)"
+        )
+    return booster
 
 
 def load_regressor(blob: EastBlob, fn: str, legacy: bool = False) -> Any:

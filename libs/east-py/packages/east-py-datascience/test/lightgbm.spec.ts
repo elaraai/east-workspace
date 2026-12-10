@@ -11,6 +11,7 @@ import { describeEast, Assert } from "@elaraai/east-node-std";
 import { LightGBM } from "@elaraai/east-py-datascience";
 import * as ex from "./lightgbm.examples.js";
 import { PORTABLE_FIXTURE, decodeBase64 } from "./fixtures/portable_interchange.js";
+import { lightgbmModelText, lightgbmRegressorBlob } from "./fixtures/model_blobs.js";
 
 describeEast("LightGBM platform functions", (test) => {
 
@@ -500,5 +501,20 @@ describeEast("LightGBM platform functions", (test) => {
             random_state: variant("some", 42n),
             n_jobs: variant("some", 1n),
         }), /class|unique|2/i));
+    });
+
+    // LightGBM sizes a prediction by the classes its model text states and
+    // fills it by the trees an iteration it states: both runners hold the two
+    // to each other before predicting.
+    test("a LightGBM model of other than one tree an iteration a class is refused", $ => {
+        // The interchange fixture's three-class model text, stating one class
+        const text = lightgbmModelText(decodeBase64(PORTABLE_FIXTURE.lightgbm.classifier.data))
+            .replace("num_class=3\n", "num_class=1\n");
+        const model = $.const(variant("lightgbm_regressor", {
+            data: lightgbmRegressorBlob(text),
+            n_features: 2n,
+        }), LightGBM.Types.ModelBlobType);
+        $(Assert.throws(LightGBM.predict(model, East.Matrix.fromArray([[0.0, 1.0], [1.0, 0.0]])),
+            /^lightgbm_predict: corrupted model blob \(a model of 1 classes that grows 3 trees an iteration\)$/));
     });
 }, { exportOnly: true });
