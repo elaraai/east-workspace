@@ -19,6 +19,11 @@ blob of a module this release no longer has (a SHAP explainer, a Torch MLP, a
 Lightning model, an NGBoost or MAPIE model, and the pickled GP, SciPy,
 Sklearn and PyMC models of earlier releases), and a pickle that holds a model
 of another kind. A static scan holds the package to those three readers.
+
+This file's process never loads torch: XGBoost and LightGBM load an OpenMP
+runtime of their own, and the two do not share a process on every platform
+(macOS). The blobs torch wrote are built in a process of their own, and what
+the loader makes of a tensor storage is in ``test_torch_state_dict.py``.
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ import os
 import pickle
 import re
 import subprocess
+import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -192,22 +198,6 @@ def test_refuses_a_built_in_type_that_builds_code() -> None:
             deserialize(EastBlob(blob), FN)
 
 
-def test_refuses_tensor_storage_with_its_nested_pickle_unread() -> None:
-    from torch.storage import _load_from_bytes
-
-    nested = calls_record("nested")
-    blob = pickle.dumps(CallsOnLoad(_load_from_bytes, (nested,)))
-    # torch's own reader loads the nested bytes in full and calls it
-    with pytest.raises(Exception):  # noqa: B017 - torch then rejects the bytes as a file
-        pickle.loads(blob)
-    assert CALLS == ["nested"]
-    CALLS.clear()
-
-    with pytest.raises(RuntimeError, match=names(FN, "torch.storage", "_load_from_bytes")):
-        deserialize(EastBlob(blob), FN)
-    assert CALLS == []
-
-
 def _causal_blob() -> bytes:
     return bytes(built("causal_dml_y_linear_t_linear_continuous_no_w").blob.value["data"])
 
@@ -302,18 +292,20 @@ def _shap_explainer() -> bytes:
     return cloudpickle.dumps(shap.KernelExplainer(_xgboost_model().predict, X[:5]))
 
 
+def _written_by_torch(expression: str) -> bytes:
+    """The bytes ``expression`` gives, evaluated where ``torch``, ``pickle`` and ``cloudpickle`` are imported, in a Python process of its own."""
+    code = f"import pickle, sys, cloudpickle, torch; sys.stdout.buffer.write({expression})"
+    return subprocess.run([sys.executable, "-c", code], check=True, capture_output=True).stdout
+
+
 def _torch_mlp() -> bytes:
     """What ``torch_mlp_train`` saved: the fitted ``nn.Sequential``, cloudpickled."""
-    import torch
-
-    return cloudpickle.dumps(torch.nn.Sequential(torch.nn.Linear(3, 4), torch.nn.ReLU(), torch.nn.Linear(4, 1)))
+    return _written_by_torch("cloudpickle.dumps(torch.nn.Sequential(torch.nn.Linear(3, 4), torch.nn.ReLU(), torch.nn.Linear(4, 1)))")
 
 
 def _lightning() -> bytes:
     """What ``lightning_train`` saved: ``pickle.dumps({"state_dict", "hparams"})``."""
-    import torch
-
-    return pickle.dumps({"state_dict": torch.nn.Linear(3, 1).state_dict(), "hparams": {"input_dim": 3, "output_dim": 1}})
+    return _written_by_torch('pickle.dumps({"state_dict": torch.nn.Linear(3, 1).state_dict(), "hparams": {"input_dim": 3, "output_dim": 1}})')
 
 
 def _gp() -> bytes:

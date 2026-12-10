@@ -12,6 +12,9 @@ dict that holds anything but tensors and plain containers - an object whose
 wording, and the function is never called: each payload here has a side
 effect that an unrestricted ``torch.load`` of the same bytes makes. The set of
 readers is held to ``nn_import_torch`` by a scan of ``nn/``.
+
+The model-blob loader's refusal of a tensor storage is here too, with the
+rest that needs torch in its process (``test_model_blob_loader.py`` has none).
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from __future__ import annotations
 import ast
 import io
 import os
+import pickle
 from pathlib import Path
 from typing import Any
 
@@ -27,10 +31,11 @@ import torch
 from east import coerce_to
 from east.types.types import DictType, StringType
 from east.types.values import EastBlob
+from east_py_datascience._common import deserialize
 from east_py_datascience.nn import nn_import_torch
 from east_py_datascience.nn._plan import NnError
 
-from tests.blob_payloads import CALLS, CallsOnLoad, record_call
+from tests.blob_payloads import CALLS, CallsOnLoad, calls_record, names, record_call
 from tests.test_saved_globals import PACKAGE_DIR
 
 NO_NAMES = coerce_to({}, DictType(StringType, StringType))
@@ -101,6 +106,22 @@ def test_a_model_object_is_refused(reader: str) -> None:
     blob = _saved(torch.nn.Sequential(torch.nn.Linear(3, 1)))
     with pytest.raises(NnError, match=r"^nn_import_torch: the blob is not a torch state dict: .*Weights only load failed"):
         READERS[reader](EastBlob(blob))
+
+
+def test_the_model_blob_loader_refuses_tensor_storage_with_its_nested_pickle_unread() -> None:
+    from torch.storage import _load_from_bytes
+
+    nested = calls_record("nested")
+    blob = pickle.dumps(CallsOnLoad(_load_from_bytes, (nested,)))
+    # torch's own reader loads the nested bytes in full and calls it
+    with pytest.raises(Exception):  # noqa: B017 - torch then rejects the bytes as a file
+        pickle.loads(blob)
+    assert CALLS == ["nested"]
+    CALLS.clear()
+
+    with pytest.raises(RuntimeError, match=names("spec_reader", "torch.storage", "_load_from_bytes")):
+        deserialize(EastBlob(blob), "spec_reader")
+    assert CALLS == []
 
 
 def test_readers_are_every_torch_load_of_nn() -> None:
