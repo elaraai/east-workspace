@@ -146,7 +146,7 @@ jobs:
           images: ${{ env.REGISTRY }}/elaraai/east-node
           tags: |
             type=ref,event=tag
-            type=raw,value=${{ needs.test.outputs.pinned }},enable=${{ needs.test.outputs.pinned != '' }}
+            type=raw,value=${{ needs.test.outputs.version }},enable=true
             type=raw,value=${{ inputs.release_type || 'latest' }},enable=true
             type=raw,value=latest,enable=${{ inputs.release_type == 'latest' || github.ref_type == 'tag' }}
             type=sha,prefix=
@@ -198,7 +198,7 @@ jobs:
           images: ${{ env.REGISTRY }}/elaraai/e3
           tags: |
             type=ref,event=tag
-            type=raw,value=${{ needs.test.outputs.pinned }},enable=${{ needs.test.outputs.pinned != '' }}
+            type=raw,value=${{ needs.test.outputs.version }},enable=true
             type=raw,value=${{ inputs.release_type || 'latest' }},enable=true
             type=raw,value=latest,enable=${{ inputs.release_type == 'latest' || github.ref_type == 'tag' }}
             type=sha,prefix=
@@ -259,7 +259,7 @@ jobs:
           images: ${{ env.REGISTRY }}/elaraai/east-py
           tags: |
             type=ref,event=tag
-            type=raw,value=${{ needs.test.outputs.pinned }},enable=${{ needs.test.outputs.pinned != '' }}
+            type=raw,value=${{ needs.test.outputs.version }},enable=true
             type=raw,value=${{ inputs.release_type || 'latest' }},enable=true
             type=raw,value=latest,enable=${{ inputs.release_type == 'latest' || github.ref_type == 'tag' }}
             type=sha,prefix=
@@ -335,9 +335,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-    outputs:
-      version: ${{ steps.versions.outputs.version }}
-      pinned: ${{ steps.versions.outputs.pinned }}
 
     steps:
       - name: Checkout
@@ -361,7 +358,7 @@ jobs:
           images: ${{ env.REGISTRY }}/elaraai/east-c
           tags: |
             type=ref,event=tag
-            type=raw,value=${{ needs.test.outputs.pinned }},enable=${{ needs.test.outputs.pinned != '' }}
+            type=raw,value=${{ needs.test.outputs.version }},enable=true
             type=raw,value=${{ inputs.release_type || 'latest' }},enable=true
             type=raw,value=latest,enable=${{ inputs.release_type == 'latest' || github.ref_type == 'tag' }}
             type=sha,prefix=
@@ -412,7 +409,7 @@ jobs:
           images: ${{ env.REGISTRY }}/elaraai/east-c-datascience
           tags: |
             type=ref,event=tag
-            type=raw,value=${{ needs.test.outputs.pinned }},enable=${{ needs.test.outputs.pinned != '' }}
+            type=raw,value=${{ needs.test.outputs.version }},enable=true
             type=raw,value=${{ inputs.release_type || 'latest' }},enable=true
             type=raw,value=latest,enable=${{ inputs.release_type == 'latest' || github.ref_type == 'tag' }}
             type=sha,prefix=

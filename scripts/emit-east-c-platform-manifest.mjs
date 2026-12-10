@@ -75,7 +75,7 @@ const manifest = which === 'cli' ? {
 } : {
   name: `@elaraai/east-c-datascience-${target}`,
   version,
-  description: `east-c-datascience's libraries for ${target} (OR-Tools, XGBoost, the neural networks on libtorch) — installed automatically as an optionalDependency of @elaraai/east-c-datascience; the east-c launcher points the runner at them.`,
+  description: `east-c-datascience's libraries for ${target} (OR-Tools, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, MADS/NOMAD, Optuna TPE, and neural networks on libtorch) — installed automatically as an optionalDependency of @elaraai/east-c-datascience; the east-c launcher points the runner at them.`,
   license: 'BUSL-1.1',
   repository: {
     type: 'git',

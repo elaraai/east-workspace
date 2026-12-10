@@ -502,3 +502,7 @@ jobs:
       - name: Run east-py-datascience compliance
         working-directory: libs/east-py
         run: uv run --package elaraai-east-py-datascience python packages/east-py/tests/test_compliance.py --ir-dir "$GITHUB_WORKSPACE/ir-datascience" -p east_py_datascience
+
+      - name: Run east-py-datascience unit tests (pytest)
+        working-directory: libs/east-py/packages/east-py-datascience
+        run: uv run --package elaraai-east-py-datascience pytest tests -q --no-cov

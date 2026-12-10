@@ -353,6 +353,27 @@ jobs:
       - name: east-c-datascience compliance
         run: make -C libs/east-c test-east-c-datascience test-east-c-datascience-profile
 
+      - name: Install uv (cross-runner interchange)
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+
+      - name: Cross-runner blob interchange (east-c -> east-py)
+        working-directory: libs/east-py
+        env:
+          UV_PYTHON: "3.12"
+          CMAKE_GENERATOR: Ninja
+          EAST_C_BIN: ${{ github.workspace }}/libs/east-c/build/packages/east-c-cli/east-c
+          EAST_C_PACKAGE_PATH: ${{ github.workspace }}/libs/east-c/build/packages/east-c-datascience
+          EAST_C_INTERCHANGE_REQUIRED: "1"
+        run: |
+          uv venv
+          uv pip install scikit-build-core cython numpy setuptools ninja
+          uv sync --all-extras --all-packages --no-build-isolation \
+            --reinstall-package elaraai-east-py --refresh-package elaraai-east-py
+          cd packages/east-py-datascience
+          uv run --package elaraai-east-py-datascience pytest tests/test_cross_runner_interchange.py -v --no-cov
+
   # The published shape: the libraries built on the runner's glibc floor — an
   # AlmaLinux 9 container (glibc 2.34, GCC 11's libstdc++), as release.yml's
   # publish-c-datascience builds them — staged as the npm package ships them
@@ -368,7 +389,7 @@ jobs:
       - name: Install build deps
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            gcc gcc-c++ cmake make git tar gzip unzip python3 binutils findutils which
+            gcc gcc-c++ cmake make git tar gzip unzip python3 binutils findutils which libcurl-devel
           dnf clean all
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

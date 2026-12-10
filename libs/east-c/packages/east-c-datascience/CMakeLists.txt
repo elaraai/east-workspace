@@ -177,11 +177,12 @@ endif()
 # ── NOMAD 4 (MADS blackbox optimizer, LGPL-3.0) ────────────────────────
 # Built as its own SHARED library (`libnomad.so`) installed beside
 # `libeast-c-datascience.so` so LGPL-3.0 dynamic-relinking obligations are
-# preserved cleanly, and built single-threaded (no OpenMP) because East
-# objective/constraint closures run on the evaluator's thread. Declaring the
-# shared target here avoids upstream's `cmake_minimum_required(VERSION 3.15...3.15)`
-# (which CMake 4 rejects) and uses the pre-generated Attribute headers shipped
-# in the release tarball.
+# preserved cleanly. Upstream NOMAD compiles with OpenMP (linked PUBLIC so
+# `mads.cc` sees the exact same `_OPENMP` layout of `NOMAD::EvaluatorControl`),
+# and `mads.cc` pins `NB_THREADS_PARALLEL_EVAL 1` at runtime so East callbacks
+# always run sequentially on the evaluator thread. Declaring the shared target
+# here avoids upstream's `cmake_minimum_required(VERSION 3.15...3.15)` (which
+# CMake 4 rejects) and uses the pre-generated Attribute headers in the tarball.
 set(EAST_NOMAD_VERSION 4.5.1)
 FetchContent_Declare(
     nomad
@@ -231,7 +232,7 @@ set_target_properties(nomad PROPERTIES
     OUTPUT_NAME nomad
     BUILD_RPATH "$ORIGIN"
     INSTALL_RPATH "$ORIGIN")
-target_link_libraries(nomad PRIVATE OpenMP::OpenMP_CXX)
+target_link_libraries(nomad PUBLIC OpenMP::OpenMP_CXX)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(nomad PRIVATE -w)
 endif()
@@ -287,13 +288,22 @@ foreach(_lib east-c-datascience east-c-nn)
         target_link_options(${_lib} PRIVATE "LINKER:--exclude-libs,ALL")
     endif()
 endforeach()
+# Derive the OR-Tools install root from `ortools_DIR` (`<root>/<lib>/cmake/ortools`)
+# so builds pointing CMAKE_PREFIX_PATH or ortools_DIR elsewhere still find the
+# bundled Eigen3 and Boost headers.
+get_filename_component(_ortools_cmake_parent "${ortools_DIR}/../../.." ABSOLUTE)
+if(EXISTS "${_ortools_cmake_parent}/include")
+    set(_east_ortools_include "${_ortools_cmake_parent}/include")
+else()
+    set(_east_ortools_include "${EAST_ORTOOLS_PREFIX}/include")
+endif()
 target_include_directories(east-c-datascience SYSTEM PRIVATE
     ${xgboost_SOURCE_DIR}/include
     ${xgboost_SOURCE_DIR}/dmlc-core/include
     ${lightgbm_SOURCE_DIR}/include
     ${lbfgspp_SOURCE_DIR}/include
-    ${EAST_ORTOOLS_PREFIX}/include/eigen3
-    ${EAST_ORTOOLS_PREFIX}/include)
+    ${_east_ortools_include}/eigen3
+    ${_east_ortools_include})
 target_link_libraries(east-c-datascience PRIVATE ortools::ortools xgboost lightgbm nomad ${CMAKE_DL_LIBS})
 target_link_libraries(east-c-nn PRIVATE ${TORCH_LIBRARIES})
 separate_arguments(EAST_TORCH_CXX_FLAGS UNIX_COMMAND "${TORCH_CXX_FLAGS}")

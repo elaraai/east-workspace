@@ -751,13 +751,14 @@ jobs:
   # ────────────────────────────────────────────────────────────────────────
   publish-c-datascience:
     needs: [prepare, verify-version]
+    timeout-minutes: 60
     runs-on: ubuntu-latest
     container: almalinux:9
     steps:
       - name: Install build deps
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            gcc gcc-c++ cmake make git tar gzip unzip python3 binutils findutils which
+            gcc gcc-c++ cmake make git tar gzip unzip python3 binutils findutils which libcurl-devel
           dnf clean all
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

@@ -84,4 +84,12 @@ stage_deps() {
 stage_deps 0 "$LIB/libeast-c-datascience.so"
 stage_deps 1 "$LIB/libeast-c-nn.so"
 
-echo "stage-datascience: $(ls "$LIB" | wc -l) libraries, $(du -sh "$LIB" | cut -f1), at $LIB"
+# Stage NOMAD's LGPL-3.0 license text alongside libnomad.so (in a subdirectory
+# so scripts/check-glibc-floor.mjs only scans top-level shared libraries in lib/).
+NOMAD_TAR="$(ls "$HERE/../packages/east-c-datascience/third_party"/nomad-*.tar.gz 2>/dev/null | head -1 || true)"
+if [ -n "$NOMAD_TAR" ] && [ -f "$LIB/libnomad.so" ]; then
+    mkdir -p "$LIB/THIRD_PARTY_LICENSES"
+    tar -xOf "$NOMAD_TAR" --wildcards 'nomad-*/LICENSE' > "$LIB/THIRD_PARTY_LICENSES/NOMAD-LGPL-3.0.txt"
+fi
+
+echo "stage-datascience: $(ls "$LIB" | wc -l) entries, $(du -sh "$LIB" | cut -f1), at $LIB"

@@ -163,15 +163,16 @@ export const STOCK_PLATFORM_FAMILIES: ReadonlyArray<ReadonlyArray<string>> = [
 /**
  * The platform functions a stock package implements of its family's
  * contract, where that is not all of it: `east-c-datascience` carries
- * east-py-datascience's OR-Tools, XGBoost and neural-network families
- * (`google_or_*`, `xgboost_*`, `nn_*` — the compliance suites it replays)
- * and none of the others. A package not listed implements its whole family.
+ * east-py-datascience's 10 native families (`google_or_*`, `xgboost_*`,
+ * `lightgbm_*`, `gp_*`, `scipy_*`, `sklearn_*`, `pymc_*`, `mads_*`,
+ * `optuna_*`, `nn_*` — the compliance suites it replays), leaving only
+ * `causal_*` Python-only. A package not listed implements its whole family.
  * {@link runnerProvides} consults it when given the function's name, so a
- * task on an east-c runner importing a function that calls, say, a LightGBM
+ * task on an east-c runner importing a function that calls a Causal
  * platform function is refused at export, not at run time.
  */
 export const STOCK_PLATFORM_SUBSETS: Readonly<Record<string, RegExp>> = {
-  'east-c-datascience': /^(google_or|xgboost|nn)_/,
+  'east-c-datascience': /^(google_or|xgboost|lightgbm|gp|scipy|sklearn|pymc|mads|optuna|nn)_/,
 };
 
 /**

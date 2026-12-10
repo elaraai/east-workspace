@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 /**
  * Sync east-c-datascience's native dependency pins (libtorch, XGBoost,
- * OR-Tools) to the versions locked in `libs/east-py/uv.lock`.
+ * LightGBM, NOMAD, OR-Tools) to the versions locked in `libs/east-py/uv.lock`.
  *
  * Usage:
- *   node scripts/sync-c-datascience-deps.mjs [--check] [--force] [--only libtorch,xgboost,ortools]
+ *   node scripts/sync-c-datascience-deps.mjs [--check] [--force] [--only libtorch,xgboost,lightgbm,nomad,ortools]
  *
  *   --check  Report any drift against `libs/east-py/uv.lock` and exit non-zero
  *            without downloading or modifying files.
  *   --force  Re-fetch hashes/archives even when the pinned version already matches.
- *   --only   Comma-separated subset of `libtorch`, `xgboost`, `ortools`.
+ *   --only   Comma-separated subset of `libtorch`, `xgboost`, `lightgbm`, `nomad`, `ortools`.
  */
 
 import crypto from 'node:crypto';
@@ -44,7 +44,7 @@ function parseArgs(argv) {
     else if (arg === '--force') force = true;
     else if (arg === '--only') {
       const next = argv[++i];
-      if (!next) throw new Error('--only requires a value (libtorch, xgboost, ortools)');
+      if (!next) throw new Error(`--only requires a value (${ALL_DEPS.join(', ')})`);
       for (const item of next.split(',')) {
         const trimmed = item.trim();
         if (!ALL_DEPS.includes(trimmed)) {
@@ -53,7 +53,7 @@ function parseArgs(argv) {
         only.add(trimmed);
       }
     } else if (arg === '-h' || arg === '--help') {
-      console.log('Usage: node scripts/sync-c-datascience-deps.mjs [--check] [--force] [--only libtorch,xgboost,ortools]');
+      console.log(`Usage: node scripts/sync-c-datascience-deps.mjs [--check] [--force] [--only ${ALL_DEPS.join(',')}]`);
       process.exit(0);
     } else {
       throw new Error(`unknown argument: ${arg}`);
