@@ -97,12 +97,18 @@ static void test_id_taken(void)
     EastType *tree = tree_type();
     EastValue *value = east_type_to_value(tree);
     CHECK(value == NULL, "a type whose id another table has is no value");
+    /* The message's start: its words, the digest in hex, " and ". */
+    static const char hex[] = "0123456789abcdef";
+    char digits[2 * 32 + 1];
+    for (int i = 0; i < 32; i++) {
+        digits[2 * i] = hex[taken[i] >> 4];
+        digits[2 * i + 1] = hex[taken[i] & 15];
+    }
+    digits[2 * 32] = '\0';
     char expected[160];
-    int at = snprintf(expected, sizeof expected,
-                      "Two recursive types have the id %lld: their type tables hash to ", TREE_ID);
-    for (int i = 0; i < 32; i++)
-        at += snprintf(expected + at, sizeof expected - (size_t)at, "%02x", taken[i]);
-    snprintf(expected + at, sizeof expected - (size_t)at, " and ");
+    snprintf(expected, sizeof expected,
+             "Two recursive types have the id %lld: their type tables hash to %s and ", TREE_ID,
+             digits);
     char *err = east_builtin_get_error();
     CHECK(err && strncmp(err, expected, strlen(expected)) == 0,
           "refused in TypeScript's words, not \"%s\"", err ? err : "(none)");

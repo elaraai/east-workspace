@@ -800,12 +800,17 @@ static void test_type_text(void)
 
     /* Inputs given twice: once read into a fresh array as many as the first
      * held */
-    char fn[512];
-    size_t at = 0;
-    at += (size_t)snprintf(fn + at, sizeof(fn) - at, ".Function (inputs=[");
-    for (int i = 0; i < 20; i++)
-        at += (size_t)snprintf(fn + at, sizeof(fn) - at, "%s.Integer", i ? ", " : "");
-    snprintf(fn + at, sizeof(fn) - at, "], inputs=[], output=.Null)");
+    static const char head[] = ".Function (inputs=[.Integer";
+    static const char next[] = ", .Integer";
+    static const char tail[] = "], inputs=[], output=.Null)";
+    char fn[sizeof head + 19 * sizeof next + sizeof tail]; /* twenty inputs: room for each part */
+    size_t at = sizeof head - 1;
+    memcpy(fn, head, at);
+    for (int i = 1; i < 20; i++) {
+        memcpy(fn + at, next, sizeof next - 1);
+        at += sizeof next - 1;
+    }
+    memcpy(fn + at, tail, sizeof tail); /* its NUL too */
     CHECK(east_parse_type(fn) == NULL, "a function's inputs given twice are refused");
 
     /* Text a type's tokens never close: a bad escape in a string, then one
