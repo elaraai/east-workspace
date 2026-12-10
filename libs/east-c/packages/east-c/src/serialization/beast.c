@@ -743,13 +743,13 @@ static EastValue *beast_decode_value(const uint8_t *data, size_t len, size_t *of
     }
 
     case EAST_TYPE_INTEGER: {
-        if (*offset + 8 > len) return NULL;
+        if (len - *offset < 8) return NULL;
         int64_t val = read_twiddled_int64(data, offset);
         return east_integer(val);
     }
 
     case EAST_TYPE_FLOAT: {
-        if (*offset + 8 > len) return NULL;
+        if (len - *offset < 8) return NULL;
         double val = read_twiddled_float64(data, offset);
         return east_float(val);
     }
@@ -767,15 +767,15 @@ static EastValue *beast_decode_value(const uint8_t *data, size_t len, size_t *of
     }
 
     case EAST_TYPE_DATETIME: {
-        if (*offset + 8 > len) return NULL;
+        if (len - *offset < 8) return NULL;
         int64_t millis = read_twiddled_int64(data, offset);
         return east_datetime(millis);
     }
 
     case EAST_TYPE_BLOB: {
-        if (*offset + 8 > len) return NULL;
+        if (len - *offset < 8) return NULL;
         uint64_t blen = read_be_uint64(data, offset);
-        if (*offset + blen > len) return NULL;
+        if (blen > len - *offset) return NULL;
         EastValue *val = east_blob(data + *offset, (size_t)blen);
         *offset += (size_t)blen;
         return val;

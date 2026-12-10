@@ -19,7 +19,7 @@ export CMAKE_GENERATOR := Ninja
 
 .PHONY: install install-cli test test-east-py test-east-py-std test-east-py-io test-east-py-datascience \
         test-east-py-cli test-conformance \
-        reinstall-east-py reinstall-east-py-std reinstall-east-py-io reinstall-east-py-datascience build-deps \
+        reinstall-east-py reinstall-east-py-std reinstall-east-py-io build-deps \
         test-export lint lint-headers lint-headers-fix format typecheck check \
         vendor build-wheels clean build help
 
@@ -36,8 +36,7 @@ install: build-deps
 	uv sync --all-extras --all-packages --no-build-isolation \
 		--reinstall-package elaraai-east-py --refresh-package elaraai-east-py \
 		--reinstall-package elaraai-east-py-std --refresh-package elaraai-east-py-std \
-		--reinstall-package elaraai-east-py-io --refresh-package elaraai-east-py-io \
-		--reinstall-package elaraai-east-py-datascience --refresh-package elaraai-east-py-datascience
+		--reinstall-package elaraai-east-py-io --refresh-package elaraai-east-py-io
 
 ## Build deps for the no-build-isolation flow. scikit-build-core is the build
 ## backend; cython + numpy are needed at build time by the CMakeLists.
@@ -67,9 +66,6 @@ reinstall-east-py-std: build-deps
 
 reinstall-east-py-io: build-deps
 	uv sync --all-extras --all-packages --reinstall-package elaraai-east-py-io --refresh-package elaraai-east-py-io --no-build-isolation
-
-reinstall-east-py-datascience: build-deps
-	uv sync --all-extras --all-packages --reinstall-package elaraai-east-py-datascience --refresh-package elaraai-east-py-datascience --no-build-isolation
 
 ## Install east-py command globally (also syncs local .venv)
 install-cli:
@@ -190,11 +186,10 @@ build:
 ## prefer the monorepo when present); _vendor/ is gitignored.
 vendor:
 	python3 scripts/vendor-native.py --package packages/east-py
-	python3 scripts/vendor-native.py --package packages/east-py-datascience --with-east-py-pxd
 
-## Build manylinux wheels locally for the Cython packages (east-py,
-## east-py-datascience) via cibuildwheel — the exact path the release runs on
-## Linux, so isolation bugs surface here instead of in CI. Requires Docker.
+## Build manylinux wheels locally for the Cython package (east-py) via
+## cibuildwheel — the exact path the release runs on Linux, so isolation
+## bugs surface here instead of in CI. Requires Docker.
 ## Override the target interpreter with e.g. CIBW_BUILD=cp313-manylinux_x86_64.
 CIBW ?= uvx --from 'cibuildwheel<3' cibuildwheel
 CIBW_BUILD ?= cp312-manylinux_x86_64
@@ -204,7 +199,6 @@ export CIBW_BEFORE_BUILD = find {project} -name '*.cpython-*.so' -delete
 export CIBW_SKIP = *-musllinux_*
 build-wheels: vendor
 	cd packages/east-py && CIBW_BUILD="$(CIBW_BUILD)" $(CIBW) --platform linux --output-dir "$(CURDIR)/dist-wheels"
-	cd packages/east-py-datascience && CIBW_BUILD="$(CIBW_BUILD)" $(CIBW) --platform linux --output-dir "$(CURDIR)/dist-wheels"
 
 # Native Cython extensions are built automatically by scikit-build-core when
 # packages are installed (see each package's pyproject.toml +
@@ -259,6 +253,5 @@ help:
 	@echo "  reinstall-east-py - Force-rebuild east-py via scikit-build-core"
 	@echo "  reinstall-east-py-std - Force-rebuild east-py-std"
 	@echo "  reinstall-east-py-io - Force-rebuild east-py-io"
-	@echo "  reinstall-east-py-datascience - Force-rebuild east-py-datascience"
 	@echo ""
 	@echo "  clean             - Clean build artifacts (.venv, build/, caches)"

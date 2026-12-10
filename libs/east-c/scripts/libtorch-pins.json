@@ -1,0 +1,12 @@
+{
+  "version": "2.15.0",
+  "url": "https://download.pytorch.org/libtorch/{variant}/libtorch-shared-with-deps-{version}%2B{variant}.zip",
+  "variants": {
+    "cpu": {
+      "sha256": "f26d7550019005bac238fec4ae316b220b006cfcca29b40d7313c50f26875f60"
+    },
+    "cu132": {
+      "sha256": "37935f5f267e4dcc8ea388a5cb13d63e3fb8365357e5d8bf22a68d747e0ee50d"
+    }
+  }
+}

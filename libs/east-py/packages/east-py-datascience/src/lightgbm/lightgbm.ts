@@ -157,6 +157,19 @@ export const lightgbm_predict_proba = East.platform(
     MatrixType(FloatType)
 );
 
+/**
+ * Re-save a LightGBM model blob in the portable native form readable on both
+ * east-py and east-c.
+ *
+ * @param model - LightGBM model blob (portable, or legacy cloudpickle on east-py)
+ * @returns Portable LightGBM model blob
+ */
+export const lightgbm_resave = East.platform(
+    "lightgbm_resave",
+    [LightGBMModelBlobType],
+    LightGBMModelBlobType
+);
+
 // ============================================================================
 // Grouped Export
 // ============================================================================
@@ -283,6 +296,8 @@ export const LightGBM = {
      * ```
      */
     predictProba: lightgbm_predict_proba,
+    /** Re-save a LightGBM model blob in the portable cross-runner form. */
+    resave: lightgbm_resave,
     /** Type definitions */
     Types: LightGBMTypes,
 } as const;

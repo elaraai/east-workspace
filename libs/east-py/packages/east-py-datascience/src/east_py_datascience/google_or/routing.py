@@ -153,6 +153,8 @@ RoutingResultType = StructType(
         ("status", GoogleOrStatusType),
         ("total_distance", IntegerType),
         ("routes", ArrayType(RoutingRouteType)),
+        ("build_time", FloatType),
+        ("solve_time", FloatType),
         ("wall_time", FloatType),
     ]
 )
@@ -160,8 +162,7 @@ RoutingResultType = StructType(
 
 Fields: ``status`` (``GoogleOrStatusType``), ``total_distance``
 (``Integer`` sum of all vehicle route costs), ``routes``
-(``Array<RoutingRouteType>`` one entry per vehicle), ``wall_time``
-(``Float`` seconds).
+(``Array<RoutingRouteType>`` one entry per vehicle), ``build_time`` (``Float`` seconds from the call's entry to the solver's start), ``solve_time`` (``Float`` seconds inside the solver), ``wall_time`` (``Float`` seconds for the whole call, so what is left of it is the write-back).
 """
 
 
@@ -266,8 +267,7 @@ def routing_solve(
         (``GoogleOrStatusType``), ``total_distance`` (``Integer`` sum over
         all vehicle routes), ``routes`` (``Array<RoutingRouteType>`` - one
         per vehicle; each ``{vehicle: Integer, nodes: Array<Integer>,
-        distance: Integer}`` including the return to depot), ``wall_time``
-        (``Float`` seconds).
+        distance: Integer}`` including the return to depot), ``build_time`` (``Float`` seconds from the call's entry to the solver's start), ``solve_time`` (``Float`` seconds inside the solver), ``wall_time`` (``Float`` seconds for the whole call, so what is left of it is the write-back).
 
     Raises:
         NotImplementedError: the ``google-or`` extra (ortools) is not installed.
@@ -282,11 +282,20 @@ def routing_solve(
     num_vehicles = int(model_data.get("num_vehicles"))
     depot = int(model_data.get("depot"))
     num_nodes = len(distance_matrix_data)
+    if num_nodes <= 0:
+        raise RuntimeError("google_or_routing_solve: distance_matrix must be non-empty")
+    if num_vehicles <= 0:
+        raise RuntimeError("google_or_routing_solve: num_vehicles must be positive")
+    if depot < 0 or depot >= num_nodes:
+        raise RuntimeError(f"google_or_routing_solve: depot {depot} out of range [0, {num_nodes})")
 
     # Build distance matrix as nested list
     distance_matrix: list[list[int]] = []
     for row in distance_matrix_data:
-        distance_matrix.append([int(v) for v in row])
+        r = [int(v) for v in row]
+        if len(r) != num_nodes:
+            raise RuntimeError("google_or_routing_solve: distance_matrix must be square")
+        distance_matrix.append(r)
 
     # Create routing index manager and model
     manager = pywrapcp.RoutingIndexManager(num_nodes, num_vehicles, depot)
@@ -307,6 +316,10 @@ def routing_solve(
     if demands is not None and capacities is not None:
         demands_list = [int(d) for d in demands]
         capacities_list = [int(c) for c in capacities]
+        if len(demands_list) != num_nodes:
+            raise RuntimeError("google_or_routing_solve: demands length must equal num_nodes")
+        if len(capacities_list) != num_vehicles:
+            raise RuntimeError("google_or_routing_solve: vehicle_capacities length must equal num_vehicles")
 
         def demand_callback(from_index: int) -> int:
             from_node = manager.IndexToNode(from_index)
@@ -329,7 +342,14 @@ def routing_solve(
     if time_matrix_data is not None and time_windows is not None:
         time_matrix: list[list[int]] = []
         for row in time_matrix_data:
-            time_matrix.append([int(v) for v in row])
+            r = [int(v) for v in row]
+            if len(r) != num_nodes:
+                raise RuntimeError("google_or_routing_solve: time_matrix must be square")
+            time_matrix.append(r)
+        if len(time_matrix) != num_nodes:
+            raise RuntimeError("google_or_routing_solve: time_matrix must have num_nodes rows")
+        if len(time_windows) != num_nodes:
+            raise RuntimeError("google_or_routing_solve: time_windows length must equal num_nodes")
 
         def time_callback(from_index: int, to_index: int) -> int:
             from_node = manager.IndexToNode(from_index)
@@ -389,9 +409,11 @@ def routing_solve(
     if max_time is not None:
         search_params.time_limit.FromSeconds(int(max_time))
 
-    # Solve
+    # Solve: the build ends where the solver starts
+    build_time = time.perf_counter() - start_time
+    solve_start = time.perf_counter()
     solution = routing.SolveWithParameters(search_params)
-    wall_time = time.perf_counter() - start_time
+    solve_time = time.perf_counter() - solve_start
 
     if solution is None:
         return EastStruct(
@@ -399,7 +421,9 @@ def routing_solve(
                 "status": variant("not_solved", None, GoogleOrStatusType),
                 "total_distance": 0,
                 "routes": EastArray(RoutingRouteType, []),
-                "wall_time": wall_time,
+                "build_time": build_time,
+                "solve_time": solve_time,
+                "wall_time": time.perf_counter() - start_time,
             }
         )
 
@@ -457,7 +481,9 @@ def routing_solve(
             "status": status,
             "total_distance": total_distance,
             "routes": EastArray(RoutingRouteType, routes),
-            "wall_time": wall_time,
+            "build_time": build_time,
+            "solve_time": solve_time,
+            "wall_time": time.perf_counter() - start_time,
         }
     )
 

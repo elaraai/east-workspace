@@ -25,29 +25,21 @@ uv pip install "elaraai-east-py-datascience[scipy]"
 # Multiple extras
 uv pip install "elaraai-east-py-datascience[scipy,sklearn,xgboost]"
 
-# All extras, under the release's overrides (east-py-overrides.txt, below)
-uv pip install --override east-py-overrides.txt "elaraai-east-py-datascience[all]"
+# All extras
+uv pip install "elaraai-east-py-datascience[all]"
 ```
-
-**`all`, or `causal` with `shap`, takes the release's overrides, and so uv.**
-econml, which `causal` installs, asks for a shap before 0.49, and that shap
-cannot read the models of the xgboost the extras install (`could not convert
-string to float`). The release overrides it (`shap>=0.51.0`). pip takes no
-overrides: installed with pip, these extras resolve, and
-`Shap.treeExplainerCreate` fails on every XGBoost model. Any other extras
-install with pip as with uv.
 
 **Python 3.12 or later.** xgboost 3.4, whose NCCL library is the CUDA 13 one
 torch uses, needs it. Give your project's `requires-python` a floor of 3.12
 too: uv locks for every Python a project admits, so a project that admits 3.11
 is locked to an earlier release of this package, one that took 3.11.
 
-**torch is pinned.** The `torch`, `lightning` and `all` extras pin torch and
-pytorch-lightning exactly, at the versions the release was tested with. Ask
+**torch is pinned.** The `torch`, `lightning` (deprecated alias of `torch`), and
+`all` extras pin torch exactly, at the version the release was tested with. Ask
 for torch through them, and name no torch of your own:
 
 ```toml
-dependencies = ["elaraai-east-py-datascience[torch,lightning]"]   # not "torch", "pytorch-lightning"
+dependencies = ["elaraai-east-py-datascience[torch]"]   # not "torch"
 ```
 
 Your lock then holds the torch from PyPI that the release's `py-datascience`
@@ -85,39 +77,26 @@ constraint-dependencies = [
   "numpy==2.3.5 ; platform_machine == 'x86_64' and sys_platform == 'darwin'",
   "numpy==2.4.4 ; platform_machine != 'x86_64' or sys_platform != 'darwin'",
 ]
-override-dependencies = ["shap>=0.51.0"]
 ```
-
-The overrides go under `override-dependencies`, as above. With the `causal`
-and `shap` extras together, the override (`shap>=0.51.0`) is what gives you a
-shap that reads current xgboost models.
 
 When using a git dependency in `pyproject.toml`:
 ```toml
 "elaraai-east-py-datascience[scipy] @ git+https://github.com/elaraai/east-workspace@main#subdirectory=libs/east-py/packages/east-py-datascience"
 ```
 
-| Module | Extra | Python Packages |
-|--------|-------|-----------------|
-| **MADS** | `mads` | PyNomadBBO |
-| **Optuna** | `optuna` | optuna |
-| **SimAnneal** | `simanneal` | simanneal |
-| **Scipy** | `scipy` | scipy, cloudpickle |
-| **Optimization** | *(none)* | *(core only — numpy)* |
-| **GoogleOr** | `google-or` | ortools |
-| **Sklearn** | `sklearn` | scikit-learn, skl2onnx, onnxruntime, cloudpickle |
-| **XGBoost** | `xgboost` | xgboost, cloudpickle |
-| **LightGBM** | `lightgbm` | lightgbm, cloudpickle |
-| **NGBoost** | `ngboost` | ngboost, cloudpickle |
-| **Torch** | `torch` | torch, cloudpickle |
-| **GP** | `gp` | scikit-learn, cloudpickle |
-| **Lightning** | `lightning` | torch, pytorch-lightning, cloudpickle |
-| **Shap** | `shap` | shap, cloudpickle |
-| **MAPIE** | `mapie` | mapie, cloudpickle |
-| **ALNS** | `alns` | alns |
-| **PyMC** | `pymc` | pymc, cloudpickle |
-| **Simulation** | *(none)* | *(core only — numpy)* |
-| **Causal** | `causal` | dowhy, econml, PyALE, pandas, matplotlib, scikit-learn, cloudpickle |
+| Module | Extra | Python Packages | Native `east-c`? |
+|--------|-------|-----------------|------------------|
+| **MADS** | `mads` | PyNomadBBO | Yes (NOMAD 4 `libnomad.so`) |
+| **Optuna** | `optuna` | optuna | Yes (Parzen-window TPE) |
+| **Scipy** | `scipy` | scipy | Yes (Boost.Math + Eigen + LBFGSpp) |
+| **GoogleOr** | `google-or` | ortools, scipy (columnar linear model) | Yes (OR-Tools C++ / MathOpt) |
+| **Sklearn** | `sklearn` | scikit-learn | Yes (Eigen + portable blobs) |
+| **XGBoost** | `xgboost` | xgboost (UBJSON blobs; cloudpickle for `xgboost_resave`) | Yes (XGBoost C API) |
+| **LightGBM** | `lightgbm` | lightgbm (portable `E3LGB001` blobs; cloudpickle for `lightgbm_resave`) | Yes (LightGBM C API) |
+| **NeuralNet** | `torch` | torch | Yes (libtorch CPU / CUDA) |
+| **GP** | `gp` | scikit-learn | Yes (Eigen + LBFGSpp) |
+| **PyMC** | `pymc` | pymc, arviz | Yes (C++17 NUTS/HMC + portable `E3PMC001`) |
+| **Causal** | `causal` | dowhy, econml, PyALE, statsmodels, pandas, matplotlib, scikit-learn, cloudpickle | Python-only |
 
 ## Quick Start
 
@@ -158,49 +137,32 @@ const optimize = East.function([], MADS.Types.ResultType, $ => {
 
 | Module | Description | Use Cases |
 |--------|-------------|-----------|
-| **MADS** | Derivative-free blackbox optimization using NOMAD algorithm | Functions without derivatives, expensive evaluations, noisy/discontinuous objectives |
-| **Optuna** | Bayesian optimization with TPE sampler | Hyperparameter tuning, mixed-type parameters, efficient search with few evaluations |
-| **SimAnneal** | Simulated annealing for discrete optimization | TSP, scheduling, subset selection, knapsack, assignment problems |
-| **Scipy** | Scientific optimization and curve fitting | Gradient-based minimization, curve fitting, interpolation, statistics |
-| **Optimization** | Iterative coordinate descent optimization | Parameter tuning, sequential optimization across parameter groups |
-| **GoogleOr** | Google OR-Tools constraint programming, routing, LP, and graph algorithms | CP-SAT, vehicle routing (TSP/VRP), linear/mixed-integer programming, min-cost flow, max flow, assignment, sparse min-cost assignment |
+| **MADS** | Derivative-free blackbox optimization using NOMAD algorithm (Python-only) | Functions without derivatives, expensive evaluations, noisy/discontinuous objectives |
+| **Optuna** | Bayesian optimization with TPE sampler (Python-only) | Hyperparameter tuning, mixed-type parameters, efficient search with few evaluations |
+| **Scipy** | Scientific optimization, curve fitting, interpolation, statistics, and KDE — on both python and C runtimes (`east-c-datascience`) | Gradient-based minimization, curve fitting, B-spline interpolation, robust statistics, KDE |
+| **GoogleOr** | Google OR-Tools constraint programming, routing, LP/MIP (with exact duals), and graph algorithms — on both python and C runtimes (`east-c-datascience`) | CP-SAT and LP/MIP (named or columnar, with LP duals and MIP hints), vehicle routing (TSP/VRP), min-cost flow, max flow, assignment, sparse min-cost assignment |
 
 ### Machine Learning
 
 | Module | Description | Use Cases |
 |--------|-------------|-----------|
-| **Sklearn** | Core ML utilities from scikit-learn | N-way splits, preprocessing (Standard/MinMax/RobustScaler), encoding (Label/Ordinal), metrics, GMM clustering, multi-target regression |
-| **XGBoost** | Gradient boosting with XGBoost | Regression, classification, feature importance, fast training |
-| **LightGBM** | Fast gradient boosting with leaf-wise growth | Large datasets, high cardinality features, faster than XGBoost on big data |
-| **NGBoost** | Natural gradient boosting with uncertainty | Probabilistic predictions, confidence intervals, uncertainty quantification |
-| **Torch** | Neural networks with PyTorch | MLP regression/classification, deep learning, custom architectures |
-| **Lightning** | PyTorch Lightning neural networks | MLP, autoencoder, conv1d, sequential, transformer architectures |
-| **GP** | Gaussian Process regression | Small datasets, uncertainty quantification, Bayesian optimization surrogate |
-| **MAPIE** | Conformal prediction intervals | Prediction intervals, prediction sets, uncertainty quantification |
+| **Sklearn** | Core ML utilities — on both python and C runtimes (`east-c-datascience`); portable cross-runner blobs | N-way splits, preprocessing (Standard/MinMax/RobustScaler), encoding (Label/Ordinal), metrics, GMM clustering, multi-target RegressorChain |
+| **XGBoost** | Gradient boosting with XGBoost — on both python and C runtimes (`east-c-datascience`); a model trained on either predicts on the other | Regression, classification, quantile regression, fast training |
+| **LightGBM** | Fast gradient boosting with leaf-wise growth — on both python and C runtimes (`east-c-datascience`); portable `E3LGB001` blobs interchange across runners | Large datasets, high-cardinality features, fast training & inference |
+| **NeuralNet** | A network as East data (`NetType`), trained and run by torch on the python runtime or by libtorch on the C runtime (`east-c-datascience`), CPU or CUDA — `docs/neural-networks.md` is the specification | Transformers over ragged grouped sequences (segment and key-set attention, rotary, embedding bags, probabilistic heads, decoding as a `loop`), conditioned 1-D U-Nets (FiLM, flow matching, Heun and SDE samplers, monotone outputs), any architecture stated from the operation set |
+| **GP** | Gaussian Process regression — on both python and C runtimes (`east-c-datascience`); portable `E3GPR001` blobs | Small datasets, uncertainty quantification, Bayesian optimization surrogate |
 
 ### Bayesian Inference
 
 | Module | Description | Use Cases |
 |--------|-------------|-----------|
-| **PyMC** | Bayesian inference with PyMC | Bayesian linear regression, hierarchical models, multi-layer joint estimation, posterior analysis |
+| **PyMC** | Bayesian inference (PyMC on python, native C++17 NUTS/HMC on `east-c-datascience`); portable `E3PMC001` posterior blobs | Bayesian linear regression, hierarchical models, multi-layer joint estimation, posterior analysis |
 
 ### Causal Inference
 
 | Module | Description | Use Cases |
 |--------|-------------|-----------|
-| **Causal** | One declarative causal experiment (`Causal.experiment`) over DoWhy / EconML / PyALE internals, plus `Causal.designValidation` (statsmodels power) | Naive vs adjusted effect, confounder balance, propensity overlap, placebo/E-value robustness, and an honesty verdict (refuses when the data can't support an answer); and the real controlled-trial recipe that would confirm it — sample size, split, match-on categories, and a power curve |
-
-### Simulation
-
-| Module | Description | Use Cases |
-|--------|-------------|-----------|
-| **Simulation** | Economic ontology simulation via DES | Simulating economic resources, events, and processes; single deterministic runs, Monte Carlo trajectories |
-
-### Explainability
-
-| Module | Description | Use Cases |
-|--------|-------------|-----------|
-| **Shap** | SHAP values for model interpretation | Feature importance, model explanations, debugging predictions |
+| **Causal** | One declarative causal experiment (`Causal.experiment`) over DoWhy / EconML / PyALE internals, plus `Causal.designValidation` (statsmodels power; Python-only) | Naive vs adjusted effect, confounder balance, propensity overlap, placebo/E-value robustness, and an honesty verdict (refuses when the data can't support an answer); and the real controlled-trial recipe that would confirm it — sample size, split, match-on categories, and a power curve |
 
 ## Documentation
 
@@ -213,6 +175,29 @@ npm run build     # Compile TypeScript
 npm run test      # Run test suite
 npm run lint      # Check code quality
 ```
+
+A long-lived model's cost on each runner is measured by `bench/model.mjs`: a
+W2-shaped model of about seven million parameters run 564 times over 120
+steps, the weights a program input read once; the preparation and each later
+call's cost beyond the forward pass (timed by `bench/model_forward.py` on the
+python interpreter) against the requirement's 1 s and 5 ms. A masked
+attention's memory on each runner is measured by `bench/attention.mjs`: a `segments` mask and a `key_sets` mask listing the same
+pairs at the requirements' size (12,288 tokens, 8 heads, width 256, 600
+segments with one of 1,500), each program's peak resident set over its
+baseline's, beside the dense path at a size it fits in
+(`node bench/attention.mjs <outdir> [--runner east-c|east-py|both]`; needs GNU
+`time`). The solver family's overhead on each runner is measured by
+`bench/solvers.mjs`: W1-shaped models at the sizes the requirements name — a
+33,526-variable LP and an 840,000-term LP, in columns and named, and
+assignment models of 50, 300 and 600 decisions — solved through the platform
+functions on east-c and on east-py, each result's `build_time`, `solve_time`
+and `wall_time` read off and printed (`node bench/solvers.mjs <outdir>
+[--runner east-c|east-py|both]`; needs a built package, the east-c build tree
+or `east-c` on PATH, and `uv` for east-py). The generated workloads the
+compliance suite holds both runners to are `test/google_or.spec.ts`'s own
+East functions, with python's answers in `test/google_or.reference.generated.ts`
+(`uv run --package elaraai-east-py-datascience python
+tests/fixtures/make_google_or_reference.py`).
 
 ## Claude Code plugin
 
@@ -261,6 +246,7 @@ See [LICENSE.md](LICENSE.md) for full details.
   - [@elaraai/east-c-cli](https://www.npmjs.com/package/@elaraai/east-c-cli): npm launcher — installs the matching native binary as an optional dependency
   - `east-c`: Core runtime — type system, IR interpreter, builtins, serialization (Beast2, JSON, CSV, East text)
   - `east-c-std`: Console, FileSystem, Fetch, Crypto, Time, Path, Random
+  - [@elaraai/east-c-datascience](https://www.npmjs.com/package/@elaraai/east-c-datascience): Native C++ data-science platform package (OR-Tools, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, MADS/NOMAD, Optuna/TPE, NeuralNet/libtorch)
   - `east-c-cli`: CLI for running East IR programs natively
 
 - **[East Python](https://github.com/elaraai/east-workspace/tree/main/libs/east-py)**: Python runtime, standard platform, I/O, and data-science platform functions. Published to PyPI.
@@ -268,7 +254,7 @@ See [LICENSE.md](LICENSE.md) for full details.
   - [east-py-std](https://pypi.org/project/east-py-std/): Console, FileSystem, Fetch, Crypto, Time, Path, Random
   - [east-py-io](https://pypi.org/project/east-py-io/): SQLite, PostgreSQL, MySQL, MongoDB, Redis, S3, FTP, SFTP, XLSX, XML, compression
   - [east-py-cli](https://pypi.org/project/east-py-cli/): CLI for running East IR programs in Python
-  - [east-py-datascience](https://pypi.org/project/east-py-datascience/) (PyPI) + [@elaraai/east-py-datascience](https://www.npmjs.com/package/@elaraai/east-py-datascience) (npm): Optimization (MADS, Optuna, ALNS, GoogleOR), ML (XGBoost, LightGBM, NGBoost, PyTorch, Lightning, GP), Bayesian inference (PyMC), explainability (SHAP), conformal prediction (MAPIE)
+  - [east-py-datascience](https://pypi.org/project/east-py-datascience/) (PyPI) + [@elaraai/east-py-datascience](https://www.npmjs.com/package/@elaraai/east-py-datascience) (npm): Optimization (MADS, Optuna, Scipy, GoogleOR), ML (XGBoost, LightGBM, GP, Sklearn, neural networks as data run by torch or east-c), Bayesian inference (PyMC), causal inference (DoWhy, EconML, ALE)
 
 - **[East UI](https://github.com/elaraai/east-workspace/tree/main/libs/east-ui)**: Typed UI component definitions and React renderer, plus VS Code preview.
   - [@elaraai/east-ui](https://www.npmjs.com/package/@elaraai/east-ui): 50+ typed UI components for layouts, forms, charts, tables, dialogs

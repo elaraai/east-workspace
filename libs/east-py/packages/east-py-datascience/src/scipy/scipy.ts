@@ -325,14 +325,14 @@ export const KdeResultType = StructType({
  * Model blob type for scipy models.
  */
 export const ScipyModelBlobType = VariantType({
-    /** 1D interpolator (cloudpickle serialized) */
+    /** 1D interpolator (portable E3INT001 binary blob) */
     scipy_interp_1d: StructType({
         /** Serialized interpolator */
         data: BlobType,
         /** Interpolation method used */
         kind: InterpolationKindType,
     }),
-    /** KDE model (cloudpickle serialized) */
+    /** KDE model (portable E3KDE001 binary blob) */
     scipy_kde: StructType({
         /** Serialized KDE model */
         data: BlobType,
@@ -358,8 +358,8 @@ export const DualAnnealBoundsType = StructType({
 /**
  * Configuration for scipy.optimize.dual_annealing.
  *
- * Combines generalized simulated annealing with local search.
- * Much faster than pure Python simanneal for continuous optimization.
+ * Combines generalized simulated annealing with local search for continuous
+ * global optimization.
  */
 export const DualAnnealConfigType = StructType({
     /** Maximum function evaluations (default: 1000) */
@@ -537,9 +537,8 @@ export const scipy_optimize_minimize_quadratic = East.platform(
 /**
  * Global optimization using dual annealing.
  *
- * Combines generalized simulated annealing with local search.
- * Much faster than simanneal for continuous optimization problems.
- * Effective for non-convex problems with many local minima.
+ * Combines generalized simulated annealing with local search for continuous
+ * global optimization. Effective for non-convex problems with many local minima.
  *
  * @param objective_fn - Function to minimize: Vector -> Float
  * @param x0 - Optional initial guess (if none, starts from bounds center)

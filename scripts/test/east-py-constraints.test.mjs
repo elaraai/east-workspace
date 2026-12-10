@@ -143,7 +143,7 @@ describe('the pins a release\'s east-py packages are installed under', { skip: h
     assert.equal(written.status, 0, written.stderr);
     const held = pins(written.files[CONSTRAINTS]);
     // What the datascience package's extras pin, and a package of each python tier
-    for (const name of ['torch', 'pytorch-lightning', 'xgboost', 'numpy', 'boto3', 'numba']) {
+    for (const name of ['torch', 'xgboost', 'lightgbm', 'numpy', 'boto3', 'numba']) {
       assert.deepEqual(versionsOf(held, name), [...lockedVersions(lock, name)].sort(), name);
     }
     // A pin the lock holds for some platforms alone says which
@@ -155,7 +155,15 @@ describe('the pins a release\'s east-py packages are installed under', { skip: h
     assert.ok([...held.values()].every((hashes) => hashes.length > 0), 'each with a hash');
     for (const name of EAST_PY_PINS) assert.match(written.files[name].split('\n', 1)[0], new RegExp(` of release ${release.replaceAll('.', '\\.')} `), name);
     assert.deepEqual(lines(written.files[OVERRIDES]), setting('override-dependencies'));
-    assert.ok(lines(written.files[OVERRIDES]).length > 0, 'the workspace sets overrides');
+    const withOverrides = copyOfRoot((manifest, locked) => ({ lock: locked,
+      manifest: manifest.replace('[tool.uv.workspace]', '[tool.uv]\noverride-dependencies = ["example-pkg>=1.0"]\n\n[tool.uv.workspace]') }));
+    try {
+      const overridden = write(withOverrides);
+      assert.equal(overridden.status, 0, overridden.stderr);
+      assert.deepEqual(lines(overridden.files[OVERRIDES]), ['example-pkg>=1.0'], 'forwards workspace overrides');
+    } finally {
+      fs.rmSync(withOverrides, { recursive: true, force: true });
+    }
   });
 
   it('writes the same bytes twice, and from the root\'s manifest and lock alone', () => {
@@ -193,7 +201,7 @@ describe('the pins a release\'s east-py packages are installed under', { skip: h
 
   it('refuses a workspace that leaves a distribution out of its lock, which no pin file would keep out of an install', () => {
     const excluding = copyOfRoot((manifest, locked) => ({ lock: locked,
-      manifest: manifest.replace('override-dependencies = [', 'exclude-dependencies = ["nvidia-nccl-cu12"]\noverride-dependencies = [') }));
+      manifest: manifest.replace('[tool.uv.workspace]', '[tool.uv]\nexclude-dependencies = ["nvidia-nccl-cu12"]\n\n[tool.uv.workspace]') }));
     try {
       const refused = write(excluding);
       assert.equal(refused.status, 1);

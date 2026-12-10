@@ -48,8 +48,8 @@ east-c ir convert program.json -o program.beast2           # json <-> beast2, so
   name; the plugin's example index is rendered this way. A provider is used only
   where its declared signature IS the node's, so a drifted signature keeps the
   declaration rather than printing a wrong import. A package whose function is
-  implemented in C exports the DECLARATION under the same name
-  (`simulation_run`, `optimization_iterative`), which a body calls identically.
+  implemented in C exports the DECLARATION under the same name, which a body
+  calls identically.
 
 ## Diagnostics at edit time — `east-py lint`, `east-py check`, flake8, `east-py lsp`
 

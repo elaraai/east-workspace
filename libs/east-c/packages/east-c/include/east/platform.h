@@ -1,6 +1,10 @@
 #ifndef EAST_PLATFORM_H
 #define EAST_PLATFORM_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include "eval_result.h"
 #include "hashmap.h"
 #include <stdbool.h>
@@ -96,5 +100,9 @@ void platform_registry_release(PlatformRegistry *reg);
  *  on this thread (borrowed; valid for the duration of the PlatformFn call).
  *  Returns NULL and sets *count_out = 0 (when non-NULL) outside a generic call. */
 EastType **east_platform_current_type_params(size_t *count_out);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

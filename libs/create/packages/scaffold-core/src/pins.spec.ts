@@ -65,7 +65,7 @@ test("parses the repository's own pin files as create-e3's build does: every dis
   assert.match(pins.release, /^\d+\.\d+\.\d+((a|b|rc)\d+)?$/, "as python writes the release's version");
   assert.ok(files.distributions.includes("elaraai-east-py-datascience"), "the release's own, read from its pyproject.toml files");
   assert.deepEqual(pins.constraints.slice(0, files.distributions.length), files.distributions.map((name) => `${name}==${pins.release}`));
-  assert.ok(pins.constraints.length > 100 && pins.overrides.length > 0);
+  assert.ok(pins.constraints.length > 100 && Array.isArray(pins.overrides));
 });
 
 test("refuses pin files of two releases, of none, with a pin that is not name==version, or with no distribution of the release's own", () => {

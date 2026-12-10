@@ -5,9 +5,11 @@
 """LightGBM platform functions for East.
 
 Provides fast gradient boosting for regression and classification.
-Uses cloudpickle for model serialization.
+Uses LightGBM's portable native text model wrapped in ``E3LGB001`` so models
+trained on east-py or east-c predict identically on either runner.
 """
 
+from __future__ import annotations
 
 import numpy as np
 from east.runtime.platform import platform_function, platform_functions
@@ -15,11 +17,15 @@ from east.types.types import FloatType, IntegerType, MatrixType, VectorType
 from east.types.values import EastMatrix, EastStruct, EastVariant, EastVector
 
 from east_py_datascience._common import (
-    deserialize,
     expect_case,
     extra_guard,
     quiet_warnings,
-    serialize,
+)
+from east_py_datascience.lightgbm._blob import (
+    encode_classifier,
+    encode_regressor,
+    load_classifier,
+    load_regressor,
 )
 from east_py_datascience.types import (
     LightGBMConfigType,
@@ -44,7 +50,7 @@ def lightgbm_train_regressor(
     y: EastVector,
     config: EastStruct,
 ) -> EastVariant:
-    """Train a LightGBM regressor and return a serialized model blob.
+    """Train a LightGBM regressor and return a portable model blob.
 
     Uses leaf-wise tree growth for fast training on large datasets.
 
@@ -80,7 +86,7 @@ def lightgbm_train_regressor(
 
     Returns:
         ``LightGBMModelBlobType`` (``EastVariant``) tagged ``lightgbm_regressor``:
-        ``{data: Blob (cloudpickle), n_features: Integer}``.
+        ``{data: Blob, n_features: Integer}``.
 
     Raises:
         NotImplementedError: the ``lightgbm`` extra is not installed.
@@ -107,7 +113,6 @@ def lightgbm_train_regressor(
     n_jobs = int(config["n_jobs"].unwrap_or(-1))
 
     try:
-        # Suppress LightGBM warnings during training
         with quiet_warnings():
             model = lgb.LGBMRegressor(
                 n_estimators=int(config["n_estimators"].unwrap_or(100)),
@@ -116,9 +121,7 @@ def lightgbm_train_regressor(
                 num_leaves=int(config["num_leaves"].unwrap_or(31)),
                 min_child_samples=int(config["min_child_samples"].unwrap_or(20)),
                 subsample=float(config["subsample"].unwrap_or(1.0)),
-                colsample_bytree=float(
-                    config["colsample_bytree"].unwrap_or(1.0)
-                ),
+                colsample_bytree=float(config["colsample_bytree"].unwrap_or(1.0)),
                 reg_alpha=float(config["reg_alpha"].unwrap_or(0.0)),
                 reg_lambda=float(config["reg_lambda"].unwrap_or(0.0)),
                 random_state=random_state,
@@ -131,13 +134,11 @@ def lightgbm_train_regressor(
             f"lightgbm_train_regressor: Training failed with X shape {X_np.shape} - {e}"
         ) from e
 
-    model_data = serialize(model)
-
     return EastVariant(
         "lightgbm_regressor",
         EastStruct(
             {
-                "data": model_data,
+                "data": encode_regressor(model),
                 "n_features": n_features,
             }
         ),
@@ -154,7 +155,7 @@ def lightgbm_train_classifier(
     y: EastVector,
     config: EastStruct,
 ) -> EastVariant:
-    """Train a LightGBM classifier and return a serialized model blob.
+    """Train a LightGBM classifier and return a portable model blob.
 
     Args:
         X: ``Matrix<Float>`` (``EastMatrix``) - feature matrix, one row per
@@ -167,7 +168,7 @@ def lightgbm_train_classifier(
 
     Returns:
         ``LightGBMModelBlobType`` (``EastVariant``) tagged ``lightgbm_classifier``:
-        ``{data: Blob (cloudpickle), n_features: Integer, n_classes: Integer}``.
+        ``{data: Blob, n_features: Integer, n_classes: Integer}``.
 
     Raises:
         NotImplementedError: the ``lightgbm`` extra is not installed.
@@ -195,7 +196,6 @@ def lightgbm_train_classifier(
     n_jobs = int(config["n_jobs"].unwrap_or(-1))
 
     try:
-        # Suppress LightGBM warnings during training
         with quiet_warnings():
             model = lgb.LGBMClassifier(
                 n_estimators=int(config["n_estimators"].unwrap_or(100)),
@@ -204,9 +204,7 @@ def lightgbm_train_classifier(
                 num_leaves=int(config["num_leaves"].unwrap_or(31)),
                 min_child_samples=int(config["min_child_samples"].unwrap_or(20)),
                 subsample=float(config["subsample"].unwrap_or(1.0)),
-                colsample_bytree=float(
-                    config["colsample_bytree"].unwrap_or(1.0)
-                ),
+                colsample_bytree=float(config["colsample_bytree"].unwrap_or(1.0)),
                 reg_alpha=float(config["reg_alpha"].unwrap_or(0.0)),
                 reg_lambda=float(config["reg_lambda"].unwrap_or(0.0)),
                 random_state=random_state,
@@ -219,13 +217,11 @@ def lightgbm_train_classifier(
             f"lightgbm_train_classifier: Training failed with X shape {X_np.shape} - {e}"
         ) from e
 
-    model_data = serialize(model)
-
     return EastVariant(
         "lightgbm_classifier",
         EastStruct(
             {
-                "data": model_data,
+                "data": encode_classifier(model),
                 "n_features": n_features,
                 "n_classes": n_classes,
             }
@@ -242,40 +238,33 @@ def lightgbm_predict(
     model_blob: EastVariant,
     X: EastMatrix,
 ) -> EastVector:
-    """Predict continuous values with a trained LightGBM regressor.
-
-    Args:
-        model_blob: ``LightGBMModelBlobType`` (``EastVariant``) tagged
-            ``lightgbm_regressor`` - as returned by
-            :func:`lightgbm_train_regressor`.
-        X: ``Matrix<Float>`` (``EastMatrix``) - feature matrix; must have the
-            same number of columns the model was trained with.
-
-    Returns:
-        ``Vector<Float>`` (``EastVector``) - one predicted value per row.
-
-    Raises:
-        NotImplementedError: the ``lightgbm`` extra is not installed.
-        RuntimeError: wrong model blob type, invalid input data, or prediction
-            failure.
-    """
+    """Predict continuous values with a trained LightGBM regressor."""
     _check_lightgbm_support()
     payload = expect_case(model_blob, "lightgbm_regressor", "lightgbm_predict")
-
-    model = deserialize(payload["data"])
-
+    booster = load_regressor(payload["data"], "lightgbm_predict")
     X_np = X.to_numpy()
+    if X_np.shape[0] == 0:
+        return EastVector(FloatType, np.empty(0, dtype=np.float64))
 
     try:
-        # Suppress sklearn warnings during prediction
         with quiet_warnings():
-            y_pred = model.predict(X_np)
+            y_pred = np.asarray(booster.predict(X_np), dtype=np.float64)
     except Exception as e:
         raise RuntimeError(
             f"lightgbm_predict: Prediction failed with X shape {X_np.shape} - {e}"
         ) from e
 
-    return EastVector(FloatType, y_pred.ravel().astype(np.float64))
+    return EastVector(FloatType, y_pred.ravel())
+
+
+def _predict_proba_np(booster: object, classes: np.ndarray, X_np: np.ndarray) -> np.ndarray:
+    """Compute ``(n_samples, n_classes)`` probability matrix from a LightGBM Booster."""
+    n_classes = len(classes)
+    raw = np.asarray(booster.predict(X_np), dtype=np.float64)  # type: ignore[attr-defined]
+    if n_classes == 2 and raw.ndim == 1:
+        p1 = raw.ravel()
+        return np.column_stack([1.0 - p1, p1])
+    return np.atleast_2d(raw).reshape(X_np.shape[0], n_classes)
 
 
 @platform_function(
@@ -287,35 +276,19 @@ def lightgbm_predict_class(
     model_blob: EastVariant,
     X: EastMatrix,
 ) -> EastVector:
-    """Predict class labels with a trained LightGBM classifier.
-
-    Args:
-        model_blob: ``LightGBMModelBlobType`` (``EastVariant``) tagged
-            ``lightgbm_classifier`` - as returned by
-            :func:`lightgbm_train_classifier`.
-        X: ``Matrix<Float>`` (``EastMatrix``) - feature matrix; must have the
-            same number of columns the model was trained with.
-
-    Returns:
-        ``Vector<Integer>`` (``EastVector``) - one predicted class label per
-        row.
-
-    Raises:
-        NotImplementedError: the ``lightgbm`` extra is not installed.
-        RuntimeError: wrong model blob type, invalid input data, or prediction
-            failure.
-    """
+    """Predict class labels with a trained LightGBM classifier."""
     _check_lightgbm_support()
     payload = expect_case(model_blob, "lightgbm_classifier", "lightgbm_predict_class")
-
-    model = deserialize(payload["data"])
-
+    booster, classes = load_classifier(payload["data"], "lightgbm_predict_class")
     X_np = X.to_numpy()
+    if X_np.shape[0] == 0:
+        return EastVector(IntegerType, np.empty(0, dtype=np.int64))
 
     try:
-        # Suppress sklearn warnings during prediction
         with quiet_warnings():
-            y_pred = model.predict(X_np)
+            proba = _predict_proba_np(booster, classes, X_np)
+            idx = np.argmax(proba, axis=1)
+            y_pred = classes[idx]
     except Exception as e:
         raise RuntimeError(
             f"lightgbm_predict_class: Prediction failed with X shape {X_np.shape} - {e}"
@@ -333,41 +306,64 @@ def lightgbm_predict_proba(
     model_blob: EastVariant,
     X: EastMatrix,
 ) -> EastMatrix:
-    """Get class probability estimates from a trained LightGBM classifier.
-
-    Args:
-        model_blob: ``LightGBMModelBlobType`` (``EastVariant``) tagged
-            ``lightgbm_classifier`` - as returned by
-            :func:`lightgbm_train_classifier`.
-        X: ``Matrix<Float>`` (``EastMatrix``) - feature matrix; must have the
-            same number of columns the model was trained with.
-
-    Returns:
-        ``Matrix<Float>`` (``EastMatrix``) - shape ``(n_samples, n_classes)``
-        where each row sums to 1.0.
-
-    Raises:
-        NotImplementedError: the ``lightgbm`` extra is not installed.
-        RuntimeError: wrong model blob type, invalid input data, or prediction
-            failure.
-    """
+    """Get class probability estimates from a trained LightGBM classifier."""
     _check_lightgbm_support()
     payload = expect_case(model_blob, "lightgbm_classifier", "lightgbm_predict_proba")
-
-    model = deserialize(payload["data"])
-
+    booster, classes = load_classifier(payload["data"], "lightgbm_predict_proba")
     X_np = X.to_numpy()
+    if X_np.shape[0] == 0:
+        return EastMatrix(FloatType, np.empty((0, len(classes)), dtype=np.float64))
 
     try:
-        # Suppress sklearn warnings during prediction
         with quiet_warnings():
-            proba = model.predict_proba(X_np)
+            proba = _predict_proba_np(booster, classes, X_np)
     except Exception as e:
         raise RuntimeError(
             f"lightgbm_predict_proba: Prediction failed with X shape {X_np.shape} - {e}"
         ) from e
 
     return EastMatrix(FloatType, np.atleast_2d(proba).astype(np.float64))
+
+
+@platform_function(
+    name="lightgbm_resave",
+    inputs=[LightGBMModelBlobType],
+    output=LightGBMModelBlobType,
+)
+def lightgbm_resave(model_blob: EastVariant) -> EastVariant:
+    """Re-save a LightGBM model blob in the portable ``E3LGB001`` form.
+
+    Accepts both legacy cloudpickled LightGBM blobs (on the python runner) and
+    already-portable blobs, returning a portable blob readable on both east-py
+    and east-c.
+    """
+    _check_lightgbm_support()
+    tag = model_blob.type
+    payload = model_blob.value
+    if tag == "lightgbm_regressor":
+        booster = load_regressor(payload["data"], "lightgbm_resave", legacy=True)
+        return EastVariant(
+            "lightgbm_regressor",
+            EastStruct(
+                {
+                    "data": encode_regressor(booster),
+                    "n_features": payload["n_features"],
+                }
+            ),
+        )
+    if tag == "lightgbm_classifier":
+        booster, classes = load_classifier(payload["data"], "lightgbm_resave", legacy=True)
+        return EastVariant(
+            "lightgbm_classifier",
+            EastStruct(
+                {
+                    "data": encode_classifier(booster, classes),
+                    "n_features": payload["n_features"],
+                    "n_classes": payload["n_classes"],
+                }
+            ),
+        )
+    raise RuntimeError(f"lightgbm_resave: unexpected model blob case '{tag}'")
 
 
 # ============================================================================

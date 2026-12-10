@@ -46,7 +46,7 @@ as hard links, from fixed folders:
   it.
 - `/tmp/east-evals/py`: a folder holding a Python 3.12 virtual environment at
   `pyvenv`, with `elaraai-east-py`, `elaraai-east-py-std` and
-  `elaraai-east-py-datascience[xgboost,sklearn,scipy,google-or,simanneal]`.
+  `elaraai-east-py-datascience[xgboost,sklearn,scipy,google-or]`.
 
 The python cases still link their virtual environment from `/tmp`, which the
 run cannot read, and wait on the same change.

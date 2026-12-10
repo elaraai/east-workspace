@@ -6,14 +6,89 @@
 /**
  * XGBoost platform function tests
  */
-import { East, variant } from "@elaraai/east";
+import { readFileSync, existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { East, variant, some, none } from "@elaraai/east";
 import { describeEast, Assert } from "@elaraai/east-node-std";
-import { XGBoost } from "@elaraai/east-py-datascience";
+import { XGBoost, XGBoostModelBlobType, XGBoostConfigType } from "@elaraai/east-py-datascience";
 import * as ex from "./xgboost.examples.js";
+
+// The interchange fixture: model blobs east-py-datascience trained and wrote
+// (tests/fixtures/make_xgboost_interchange.py), the inputs it asked them
+// about and what they answered. Baked into the IR as constants, so every
+// runner that implements the family — east-py-datascience, east-c's
+// east-c-datascience — predicts from the very bytes the python runner wrote
+// and must answer what it answered.
+interface FixtureModel {
+    case: string;
+    fields: {
+        data: string;
+        n_features: number;
+        n_classes?: number;
+        quantiles?: number[];
+        categorical_features: number[] | null;
+        categorical_n: number[] | null;
+    };
+}
+interface Fixture {
+    fit: {
+        X: number[][]; y: number[]; classes: number[];
+        config: { n_estimators: number; max_depth: number; learning_rate: number; random_state: number; n_jobs: number };
+        regressor: FixtureModel; classifier: FixtureModel;
+    };
+    legacy: { model: FixtureModel };
+    regressor: {
+        model: FixtureModel;
+        train: {
+            X: number[][]; y: number[]; n_estimators: number; max_depth: number;
+            learning_rate: number; random_state: number;
+            categorical_features: number[]; categorical_n: number[];
+        };
+        X: number[][];
+        predictions: number[];
+    };
+    classifier: { model: FixtureModel; X: number[][]; classes: number[]; probabilities: number[][] };
+    quantile: { model: FixtureModel; X: number[][]; quantiles: number[]; predictions: number[][] };
+}
+const fixturePath = (): string => {
+    // Beside this file in the source tree; two levels up from dist/test/ when built.
+    for (const candidate of ["./fixtures/xgboost_interchange.json", "../../test/fixtures/xgboost_interchange.json"]) {
+        const path = fileURLToPath(new URL(candidate, import.meta.url));
+        if (existsSync(path)) return path;
+    }
+    throw new Error("xgboost_interchange.json: the interchange fixture is missing");
+};
+const FIXTURE = JSON.parse(readFileSync(fixturePath(), "utf-8")) as Fixture;
+
+const integerVector = (xs: number[] | null) => xs === null ? none : some(BigInt64Array.from(xs.map((x) => BigInt(x))));
+
+/** The fixture's model blob as the East value `XGBoostModelBlobType` holds. */
+const fixtureModel = (model: FixtureModel) => {
+    const data = new Uint8Array(Buffer.from(model.fields.data, "base64"));
+    const common = {
+        data,
+        n_features: BigInt(model.fields.n_features),
+        categorical_features: integerVector(model.fields.categorical_features),
+        categorical_n: integerVector(model.fields.categorical_n),
+    };
+    switch (model.case) {
+        case "xgboost_regressor":
+            return variant("xgboost_regressor", common);
+        case "xgboost_classifier":
+            return variant("xgboost_classifier", { ...common, n_classes: BigInt(model.fields.n_classes ?? 0) });
+        case "xgboost_quantile":
+            return variant("xgboost_quantile", { ...common, quantiles: Float64Array.from(model.fields.quantiles ?? []) });
+        default:
+            throw new Error(`unknown fixture model ${model.case}`);
+    }
+};
 
 describeEast("XGBoost platform functions", (test) => {
 
-    Assert.examples(test, { xgboostTrainPredict: ex.xgboostTrainPredict, xgboostClassifier: ex.xgboostClassifier, xgboostQuantile: ex.xgboostQuantile, xgboostClassifierScalePosWeight: ex.xgboostClassifierScalePosWeight });
+    Assert.examples(test, {
+        xgboostTrainPredict: ex.xgboostTrainPredict, xgboostClassifier: ex.xgboostClassifier, xgboostQuantile: ex.xgboostQuantile,
+        xgboostClassifierScalePosWeight: ex.xgboostClassifierScalePosWeight, xgboostResave: ex.xgboostResave,
+    });
 
     test("train_regressor and predict works", $ => {
         // Simple linear data: y = x1 + x2
@@ -879,5 +954,256 @@ describeEast("XGBoost platform functions", (test) => {
 
         // Must not crash and must return 4 predictions
         $(Assert.equal(y_pred.length(), 4n));
+    });
+
+    // ============================================================================
+    // Interchange: a model trained on one runner predicts on the other
+    // ============================================================================
+
+    test("interchange: a regressor east-py-datascience trained predicts the same here", $ => {
+        const model = $.const(fixtureModel(FIXTURE.regressor.model), XGBoostModelBlobType);
+        const X = $.let(East.Matrix.fromArray(FIXTURE.regressor.X));
+        const pred = $.let(XGBoost.predict(model, X));
+        $(Assert.equal(pred.length(), BigInt(FIXTURE.regressor.predictions.length)));
+        FIXTURE.regressor.predictions.forEach((expected, i) => {
+            $(Assert.less(pred.get(BigInt(i)).subtract(East.value(expected)).abs(), East.value(1e-6)));
+        });
+    });
+
+    test("a seeded single-threaded fit writes the blob the python runner wrote, byte for byte (x86-64)", $ => {
+        // The same 48 rows, the same seed, one thread: the library's UBJSON model
+        // of the same trees — the blob itself is equal, and so every prediction.
+        // The bytes are x86-64's: the library's own floating point differs on
+        // arm64 (CI's macOS leg), so the harness skips this test there.
+        const X = $.let(East.Matrix.fromArray(FIXTURE.fit.X));
+        const config = $.let({
+            n_estimators: some(BigInt(FIXTURE.fit.config.n_estimators)),
+            max_depth: some(BigInt(FIXTURE.fit.config.max_depth)),
+            learning_rate: some(FIXTURE.fit.config.learning_rate),
+            min_child_weight: none,
+            subsample: none,
+            colsample_bytree: none,
+            reg_alpha: none,
+            reg_lambda: none,
+            gamma: none,
+            random_state: some(BigInt(FIXTURE.fit.config.random_state)),
+            n_jobs: some(BigInt(FIXTURE.fit.config.n_jobs)),
+            sample_weight: none,
+            categorical_features: none,
+            categorical_n: none,
+            max_cat_to_onehot: none,
+            max_cat_threshold: none,
+            scale_pos_weight: none,
+        }, XGBoostConfigType);
+        const regressor = $.let(XGBoost.trainRegressor(X, Float64Array.from(FIXTURE.fit.y), config));
+        $(Assert.equal(regressor, fixtureModel(FIXTURE.fit.regressor)));
+        const classifier = $.let(XGBoost.trainClassifier(X, BigInt64Array.from(FIXTURE.fit.classes.map((c) => BigInt(c))), config));
+        $(Assert.equal(classifier, fixtureModel(FIXTURE.fit.classifier)));
+    });
+
+    test("a blob from before the UBJSON form is refused, naming xgboost_resave", $ => {
+        // A cloudpickle an earlier release wrote: every function refuses it alike,
+        // on every runner, and says what rewrites it.
+        const legacy = $.const(fixtureModel(FIXTURE.legacy.model), XGBoostModelBlobType);
+        const X = $.let(East.Matrix.fromArray(FIXTURE.regressor.X));
+        $(Assert.throws(XGBoost.predict(legacy, X), /^xgboost_predict: the model blob is from before the UBJSON form \(a cloudpickle\); re-save it once with xgboost_resave on the python runner$/));
+    });
+
+    test("xgboost_resave answers a UBJSON blob that predicts the same", $ => {
+        const model = $.const(fixtureModel(FIXTURE.regressor.model), XGBoostModelBlobType);
+        const resaved = $.let(XGBoost.resave(model));
+        const X = $.let(East.Matrix.fromArray(FIXTURE.regressor.X));
+        const pred = $.let(XGBoost.predict(resaved, X));
+        $(Assert.equal(pred, XGBoost.predict(model, X)));
+        // the other fields are kept
+        $(Assert.equal(resaved.unwrap('xgboost_regressor').n_features, model.unwrap('xgboost_regressor').n_features));
+    });
+
+    test("interchange: a classifier east-py-datascience trained predicts the same here", $ => {
+        const model = $.const(fixtureModel(FIXTURE.classifier.model), XGBoostModelBlobType);
+        const X = $.let(East.Matrix.fromArray(FIXTURE.classifier.X));
+        const classes = $.let(XGBoost.predictClass(model, X));
+        const proba = $.let(XGBoost.predictProba(model, X));
+        FIXTURE.classifier.classes.forEach((expected, i) => {
+            $(Assert.equal(classes.get(BigInt(i)), BigInt(expected)));
+        });
+        $(Assert.equal(proba.rows(), BigInt(FIXTURE.classifier.probabilities.length)));
+        FIXTURE.classifier.probabilities.forEach((row, r) => {
+            row.forEach((expected, c) => {
+                $(Assert.less(proba.get(BigInt(r), BigInt(c)).subtract(East.value(expected)).abs(), East.value(1e-6)));
+            });
+        });
+    });
+
+    test("interchange: a quantile model east-py-datascience trained predicts the same here", $ => {
+        const model = $.const(fixtureModel(FIXTURE.quantile.model), XGBoostModelBlobType);
+        const X = $.let(East.Matrix.fromArray(FIXTURE.quantile.X));
+        const result = $.let(XGBoost.predictQuantile(model, X));
+        // The quantiles come back ascending, whatever order they were trained in
+        FIXTURE.quantile.quantiles.forEach((q, i) => {
+            $(Assert.equal(result.quantiles.get(BigInt(i)), East.value(q)));
+        });
+        FIXTURE.quantile.predictions.forEach((row, r) => {
+            row.forEach((expected, c) => {
+                $(Assert.less(result.predictions.get(BigInt(r), BigInt(c)).subtract(East.value(expected)).abs(), East.value(1e-6)));
+            });
+        });
+    });
+
+    test("interchange: training the fixture's regressor here predicts within tolerance of the python runner's", $ => {
+        // The same data, hyperparameters and seed on the same library version:
+        // the two runners' models agree to floating point, where the sum order
+        // of a histogram may differ.
+        const train = FIXTURE.regressor.train;
+        const X = $.let(East.Matrix.fromArray(train.X));
+        const y = $.let(Float64Array.from(train.y));
+        const config = $.let({
+            n_estimators: some(BigInt(train.n_estimators)),
+            max_depth: some(BigInt(train.max_depth)),
+            learning_rate: some(train.learning_rate),
+            min_child_weight: none,
+            subsample: none,
+            colsample_bytree: none,
+            reg_alpha: none,
+            reg_lambda: none,
+            gamma: none,
+            random_state: some(BigInt(train.random_state)),
+            n_jobs: none,
+            sample_weight: none,
+            categorical_features: integerVector(train.categorical_features),
+            categorical_n: integerVector(train.categorical_n),
+            max_cat_to_onehot: none,
+            max_cat_threshold: none,
+            scale_pos_weight: none,
+        }, XGBoostConfigType);
+        const model = $.let(XGBoost.trainRegressor(X, y, config));
+        const pred = $.let(XGBoost.predict(model, $.let(East.Matrix.fromArray(FIXTURE.regressor.X))));
+        FIXTURE.regressor.predictions.forEach((expected, i) => {
+            $(Assert.less(pred.get(BigInt(i)).subtract(East.value(expected)).abs(), East.value(1e-3)));
+        });
+    });
+
+    test("hardened: sample_weight shift, scale_pos_weight shift, heteroscedastic quantile ordering, regularization hyperparams, classifier/quantile resave, and errors", $ => {
+        const baseCfg = {
+            n_estimators: some(30n),
+            max_depth: some(3n),
+            learning_rate: some(0.2),
+            min_child_weight: none,
+            subsample: none,
+            colsample_bytree: none,
+            reg_alpha: none,
+            reg_lambda: none,
+            gamma: none,
+            random_state: some(42n),
+            n_jobs: some(1n),
+            sample_weight: none,
+            categorical_features: none,
+            categorical_n: none,
+            max_cat_to_onehot: none,
+            max_cat_threshold: none,
+            scale_pos_weight: none,
+        };
+
+        // 1. Conflicting labels at identical X: heavy sample_weight pulls prediction strongly toward weighted label
+        const Xsw = $.let(East.Matrix.fromArray([[1.0], [1.0], [1.0], [1.0], [1.0], [1.0]]));
+        const ysw = $.let(new Float64Array([0.0, 0.0, 0.0, 10.0, 10.0, 10.0]));
+        const mUnif = $.let(XGBoost.trainRegressor(Xsw, ysw, $.let({
+            ...baseCfg,
+            sample_weight: some(new Float64Array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0])),
+        }, XGBoostConfigType)));
+        const mHeavy = $.let(XGBoost.trainRegressor(Xsw, ysw, $.let({
+            ...baseCfg,
+            sample_weight: some(new Float64Array([1.0, 1.0, 1.0, 20.0, 20.0, 20.0])),
+        }, XGBoostConfigType)));
+        const pUnif = $.let(XGBoost.predict(mUnif, East.Matrix.fromArray([[1.0]])).get(0n));
+        const pHeavy = $.let(XGBoost.predict(mHeavy, East.Matrix.fromArray([[1.0]])).get(0n));
+        $(Assert.less(pUnif.subtract(5.0).abs(), East.value(0.5)));
+        $(Assert.greater(pHeavy, East.value(8.5)));
+
+        // 2. Overlapping imbalanced binary classification: scale_pos_weight=10 shifts P(y=1) strongly upward
+        const Xspw = $.let(East.Matrix.fromArray([
+            [1.0], [1.0], [1.0], [1.0], [1.0], [1.0], [1.0], [1.0], [1.0], [1.0],
+        ]));
+        const yspw = $.let(new BigInt64Array([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 1n, 1n]));
+        const mSpw1 = $.let(XGBoost.trainClassifier(Xspw, yspw, $.let({ ...baseCfg, scale_pos_weight: some(1.0) }, XGBoostConfigType)));
+        const mSpw10 = $.let(XGBoost.trainClassifier(Xspw, yspw, $.let({ ...baseCfg, scale_pos_weight: some(10.0) }, XGBoostConfigType)));
+        const pr1 = $.let(XGBoost.predictProba(mSpw1, East.Matrix.fromArray([[1.0]])).get(0n, 1n));
+        const pr10 = $.let(XGBoost.predictProba(mSpw10, East.Matrix.fromArray([[1.0]])).get(0n, 1n));
+        $(Assert.greater(pr10, pr1.add(0.3)));
+
+        // Classifier resave preserves exact predictions
+        const clfResaved = $.let(XGBoost.resave(mSpw10));
+        $(Assert.equal(
+            XGBoost.predictProba(clfResaved, East.Matrix.fromArray([[1.0]])).get(0n, 1n),
+            pr10,
+        ));
+
+        // 3. Heteroscedastic quantile regression: strict q10 < q50 < q90 and wider interval at x=1 than x=0
+        const Xq: number[][] = [];
+        const yq: number[] = [];
+        for (let i = 0; i < 40; i++) {
+            const x = i < 20 ? 0.0 : 1.0;
+            const spread = i < 20 ? 0.2 : 4.0;
+            const offset = ((i % 20) - 9.5) / 9.5 * spread;
+            Xq.push([x]);
+            yq.push(5.0 + offset);
+        }
+        const mQ = $.let(XGBoost.trainQuantile(East.Matrix.fromArray(Xq), new Float64Array(yq), {
+            quantiles: new Float64Array([0.1, 0.5, 0.9]),
+            n_estimators: some(40n),
+            max_depth: some(3n),
+            learning_rate: some(0.2),
+            min_child_weight: some(1n),
+            subsample: some(0.9),
+            colsample_bytree: some(1.0),
+            reg_alpha: some(0.01),
+            reg_lambda: some(0.5),
+            gamma: some(0.01),
+            random_state: some(42n),
+            n_jobs: some(1n),
+            sample_weight: none,
+            categorical_features: none,
+            categorical_n: none,
+            max_cat_to_onehot: none,
+            max_cat_threshold: none,
+        }));
+        const mQResaved = $.let(XGBoost.resave(mQ));
+        const qOut = $.let(XGBoost.predictQuantile(mQResaved, East.Matrix.fromArray([[0.0], [1.0]])));
+        // At x=1 (wide spread), strict q10 < q50 < q90 and wider band than at x=0
+        $(Assert.less(qOut.predictions.get(1n, 0n), qOut.predictions.get(1n, 1n)));
+        $(Assert.less(qOut.predictions.get(1n, 1n), qOut.predictions.get(1n, 2n)));
+        const w0 = $.let(qOut.predictions.get(0n, 2n).subtract(qOut.predictions.get(0n, 0n)));
+        const w1 = $.let(qOut.predictions.get(1n, 2n).subtract(qOut.predictions.get(1n, 0n)));
+        $(Assert.greater(w1, w0.multiply(3.0)));
+
+        // 4. All regularization hyperparameters active on 2D regression
+        const Xr: number[][] = [];
+        const yr: number[] = [];
+        for (let i = 0; i < 40; i++) {
+            const x0 = (i % 8) * 0.5;
+            const x1 = Math.floor(i / 8) * 0.5;
+            Xr.push([x0, x1]);
+            yr.push(2.0 * x0 - 1.5 * x1 + 3.0);
+        }
+        const mReg = $.let(XGBoost.trainRegressor(East.Matrix.fromArray(Xr), new Float64Array(yr), $.let({
+            ...baseCfg,
+            n_estimators: some(60n),
+            min_child_weight: some(2n),
+            subsample: some(0.85),
+            colsample_bytree: some(0.9),
+            reg_alpha: some(0.05),
+            reg_lambda: some(0.5),
+            gamma: some(0.01),
+        }, XGBoostConfigType)));
+        const prReg = $.let(XGBoost.predict(mReg, East.Matrix.fromArray([[2.0, 1.0]])));
+        $(Assert.less(prReg.get(0n).subtract(5.5).abs(), East.value(0.6)));
+
+        // 5. Error contracts: categorical_n length mismatch and single-class training
+        $(Assert.throws(XGBoost.trainRegressor(East.Matrix.fromArray(Xr), new Float64Array(yr), $.let({
+            ...baseCfg,
+            categorical_features: some(BigInt64Array.of(0n)),
+            categorical_n: some(BigInt64Array.of(4n, 4n)),
+        }, XGBoostConfigType)), /categorical_n|length|match/i));
+        $(Assert.throws(XGBoost.trainClassifier(Xspw, new BigInt64Array(10).fill(0n), $.let(baseCfg, XGBoostConfigType)), /class|unique|2/i));
     });
 }, { exportOnly: true });
