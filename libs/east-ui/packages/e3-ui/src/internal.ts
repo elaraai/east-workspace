@@ -497,6 +497,8 @@ export {
     type PlanViewsSeriesConfig,
     type PlanResourcesSeriesConfig,
     type PlanTreeSeriesConfig,
+    type PlanTreeParentField,
+    type PlanTreeIdType,
     type PlanTreeHierarchyLevelConfig,
     type PlanTreeFacetConfig,
     type PlanTreeLandingChildConfig,

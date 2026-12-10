@@ -401,7 +401,21 @@ export function bindRecord<K extends EastType, R extends StructType, P extends E
         } else {
             throw new Error(`Slice.bindRecord: '${name}' is of a kind no record Slice reads, '${kind}'`);
         }
-        const structured = entry.fields.ik.cases[name]?.type === "Struct";
+        // Whether its key is a struct of its parts, each read by its name, or its one field's value itself: read off the
+        // index's declaration, as the binding carries it, and never off the shape of its key's type — one field's value
+        // may be a struct too. A generated index's key is e3's own struct, its fields beneath `on`, and an entries index's
+        // the Dict's own key: its kind says it. An index declared on its rows' fields — each marked a row's field — is
+        // keyed by its one field's value itself, or by a struct of several: its listed fields say it. A key a function
+        // computes is whichever the binding states beside them (`key`).
+        const markers = Object.values(led.fields as Record<string, EastType>);
+        const declared = markers.every(marker => marker.type === "Null");
+        const stated = (type.fields as Record<string, EastType>).key;
+        const made = stated?.type === "Variant" && Object.keys(stated.cases).length === 1 ? Object.keys(stated.cases)[0] : undefined;
+        if (kind === "plain" && !declared && made !== "value" && made !== "struct") {
+            throw new Error(`Slice.bindRecord: '${name}' is keyed by what a function computes, and its binding does not say how that key is made; ` +
+                "bind it with Data.bindPaged(record, { indexes })");
+        }
+        const structured = kind === "entries" ? false : kind !== "plain" ? true : declared ? fields.length > 1 : made === "struct";
         // An entries index fans out over its Dict's keys, and narrows nothing: no path reads its field.
         return { name, fields, sets: new Set(entries ? [] : fields.filter(field => fieldTypes[field]?.type === "Set")),
             structured, interval, area, series, summary, entries };

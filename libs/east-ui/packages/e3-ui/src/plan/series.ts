@@ -62,6 +62,7 @@ import {
     StringType,
     StructType,
     VariantType,
+    isImmutableType,
     isTypeEqual,
     isVariant,
     printFor,
@@ -164,7 +165,7 @@ import {
     type PlanChartAxisInput,
     type PlanChartParts,
 } from "./factories.js";
-import { keyText } from "../schedule/window.js";
+import { keyText, optionOf, typeText } from "../schedule/window.js";
 import { PlanFoldsType, PlanRefillType, PlanWalkType } from "./nested-read.js";
 import {
     PLAN_TREE_LANE_PAGE_SIZE,
@@ -5526,7 +5527,8 @@ export function planLandings(series: unknown): readonly PlanTreeLanding[] | unde
                         : asResource !== undefined
                             ? [...(asResource.within ?? [])]
                             : [];
-                    // Logical tree node IDs are StringType even when the underlying record uses a composite Variant key.
+                    // A tree's rows take their events by their row path's steps, which are text (`rowPath`) whatever type the
+                    // tree's node ids and the record's key are: an event's resource field holds a String.
                     out.push({
                         ...cur.landing,
                         keyType: StringType,
@@ -6011,7 +6013,7 @@ export function createSeriesSpan<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     FR extends string = string, UR = unknown, UD = unknown, UP = unknown,
     CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never, RL extends PlanRollupLiteral = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
 >(rowType: R, config: PlanSpanSeriesConfig<R, K, KT, FR, UR, UD, UP, CT, CU, CF, CS, RL, VF, VT>): PlanSeriesValue<K, PlanSpanReads<UR, UD, UP, CT, CU, CF, CS, RL>> {
     const given = config as unknown as PlanSpanSeriesConfig<EastType, PlanAxisKindLiteral, EastType>;
     const where = `Plan.series.span "${given.key}"`;
@@ -6070,7 +6072,7 @@ export function createSeriesHeat<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     UC = unknown, FO extends PlanFoldLiteral | undefined = undefined, A extends PlanAggregateLiteral = "mean",
     CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
 >(rowType: R, config: PlanHeatSeriesConfig<R, K, KT, UC, FO, A, CT, CU, CF, CS, VF, VT>): PlanSeriesValue<K, PlanHeatReads<UC, FO, A, CT, CU, CF, CS>> & PlanFoldsBrand<PlanFoldsOf<UC, FO>> {
     const given = config as unknown as PlanHeatSeriesConfig<EastType, PlanAxisKindLiteral, EastType>;
     const where = `Plan.series.heat "${given.key}"`;
@@ -6118,7 +6120,7 @@ export function createSeriesTable<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     UC = unknown, S extends readonly unknown[] = never, FO extends PlanFoldLiteral = "sum", A extends TableAggregateLiteral = "sum",
     CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
 >(
     rowType: R, config: PlanTableSeriesOfConfig<R, K, KT, UC, S, FO, A, CT, CU, CF, CS, VF, VT>,
 ): PlanSeriesValue<K, PlanTableReads<UC, S, FO, A, CT, CU, CF, CS>> & PlanFoldsBrand<PlanReadsNormal<PlanFoldsOf<UC, FO> & PlanPositionsFolds<S>>> {
@@ -6180,7 +6182,7 @@ export function createSeriesTable<
 export function createSeriesBuckets<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     FE extends string = string, UE = unknown, UM = unknown, CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
 >(rowType: R, config: PlanBucketsSeriesConfig<R, K, KT, FE, UE, UM, CT, CU, CF, CS, VF, VT>): PlanSeriesValue<K, PlanReadsNormal<UE & UM & PlanChildrenReads<CT, CU, CF, CS>>> {
     const given = config as unknown as PlanBucketsSeriesConfig<EastType, PlanAxisKindLiteral, EastType>;
     const where = `Plan.series.buckets "${given.key}"`;
@@ -6223,7 +6225,7 @@ export function createSeriesBuckets<
 export function createSeriesCards<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     FC extends string = string, UC = unknown, CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
 >(rowType: R, config: PlanCardsSeriesConfig<R, K, KT, FC, UC, CT, CU, CF, CS, VF, VT>): PlanSeriesValue<K, PlanReadsNormal<UC & PlanChildrenReads<CT, CU, CF, CS>>> {
     const given = config as unknown as PlanCardsSeriesConfig<EastType, PlanAxisKindLiteral, EastType>;
     const where = `Plan.series.cards "${given.key}"`;
@@ -6261,7 +6263,7 @@ export function createSeriesCards<
 export function createSeriesEvents<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     FM extends string = string, UM = unknown, CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
 >(rowType: R, config: PlanEventsSeriesConfig<R, K, KT, FM, UM, CT, CU, CF, CS, VF, VT>): PlanSeriesValue<K, PlanReadsNormal<UM & PlanChildrenReads<CT, CU, CF, CS>>> {
     const given = config as unknown as PlanEventsSeriesConfig<EastType, PlanAxisKindLiteral, EastType>;
     const where = `Plan.series.events "${given.key}"`;
@@ -6303,7 +6305,7 @@ export function createSeriesEvents<
 export function createSeriesChart<
     R extends EastType, KT extends EastType = StringType, K extends PlanAxisKindLiteral = never,
     L extends readonly unknown[] = never, CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
 >(rowType: R, config: PlanChartSeriesConfig<R, KT, K, L, CT, CU, CF, CS, VF, VT>): PlanSeriesValue<K, PlanReadsNormal<([L] extends [never] ? unknown : PlanIntersect<PlanUseReads<L[number]>>) & PlanChildrenReads<CT, CU, CF, CS>>> {
     const given = config as unknown as PlanChartSeriesConfig<EastType, EastType>;
     const where = `Plan.series.chart "${given.key}"`;
@@ -6366,7 +6368,7 @@ export function createSeriesGroup<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     US = unknown, FO extends PlanFoldLiteral | undefined = undefined, A extends PlanAggregateLiteral = never,
     CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
 >(rowType: R, config: PlanGroupSeriesConfig<R, K, KT, US, FO, A, CT, CU, CF, CS, VF, VT>): PlanSeriesValue<K, PlanReadsNormal<US & PlanChildrenReads<CT, CU, CF, CS, A>>> {
     // The removed forms, named — a plain JS caller would otherwise meet an
     // unhelpful "label is not a function".
@@ -6469,7 +6471,7 @@ export function createSeriesSection<R extends EastType, K extends PlanAxisKindLi
 export function createSeriesViews<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     S extends readonly unknown[] = PlanSeriesValue<K>[], CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
 >(
     rowType: R,
     config: PlanViewsSeriesConfig<R, KT, CT, CU, CF, CS, VF, VT>,
@@ -6533,7 +6535,7 @@ const LANDING_LABEL = "`label` is the resource's name in the gutter, a function 
 export function createSeriesResources<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     const S extends readonly unknown[] = never, CT extends PlanTreeField<R> = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
     CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
     KS extends PlanAxisKindLiteral = never, US = unknown, FO extends PlanFoldLiteral | undefined = undefined, A extends PlanAggregateLiteral = never,
 >(
@@ -6674,53 +6676,101 @@ export function createSeriesRows<R extends EastType, K extends PlanAxisKindLiter
 // Parent-keyed flat-node tree (`Plan.series.tree`)
 // ============================================================================
 
+/** What an Option holds; `never` for a type that is no Option. */
+type PlanOptionOf<T> = T extends VariantType<infer C> ? (PlanIsOption<C> extends true ? C["some" & keyof C] & EastType : never) : never;
+
+/**
+ * An Option field of a tree's node row: what {@link Plan.series.tree}'s
+ * `parent` names — a node's parent's id, `none` for a root. The type it holds
+ * an Option of is the type of the tree's node ids ({@link PlanTreeIdType}).
+ *
+ * @typeParam R - The node entry type
+ */
+export type PlanTreeParentField<R extends EastType> = {
+    [F in keyof PlanEntryFields<R> & string]: [PlanOptionOf<PlanEntryFields<R>[F]>] extends [never] ? never : F
+}[keyof PlanEntryFields<R> & string];
+
+/**
+ * The type of a tree's node ids: what its `parent` field holds an Option of —
+ * a String, or any type a Dict is keyed by (an Integer, a variant, a struct).
+ *
+ * @typeParam R - The node entry type
+ * @typeParam P - The `parent` field
+ */
+export type PlanTreeIdType<R extends EastType, P extends string> =
+    P extends keyof PlanEntryFields<R> ? PlanOptionOf<PlanEntryFields<R>[P]> : never;
+
 /**
  * Config for {@link Plan.series.tree} — a parent-keyed flat-node deep tree over
  * a paged record (or composite record), where each node is a top-level entry
- * linked to its parent by `parent: Option<String>` and children are loaded
- * lazily one open parent lane at a time.
+ * linked to its parent by a `parent` field holding an Option of the parent's
+ * id, and children are loaded lazily one open parent lane at a time.
+ *
+ * @remarks
+ * A node's id is of any type a Dict is keyed by — a String, an Integer, a
+ * variant, a struct: the type its `parent` field holds an Option of. `id`
+ * gives a node's own, `path` its ancestors', each `hierarchy` field an
+ * ancestor's and `eventAncestors` an event's, all of that one type. A record
+ * keyed by its nodes' ids names each by its key, `id: (_node, key) => key`.
+ *
+ * Read a page at a time, the tree reads its nodes through indexes of their
+ * record, each listed in `Data.bindPaged(record, { indexes })`. Its
+ * `parentIndex`, and each index its `hierarchy` and `facets` name, is declared
+ * on the rows' own fields (`index.on([…])`), which is how a lane is sought by
+ * its leading fields. Its `idIndex` files each node under its id:
+ * `index.on([field])` over the field holding it, or — for a record keyed by
+ * its nodes' ids, whose rows hold no such field — an index whose key is the
+ * id, `index.key(East.function([Key, Node], Key, (_$, key) => key))`.
  *
  * @typeParam R - The node entry type (a `StructType`)
  * @typeParam KT - The record's primary key type (`StringType` by default; pass a `VariantType` for composite records)
+ * @typeParam I - The type of its node ids: what its `parent` field holds an Option of (`StringType` by default)
  */
 export interface PlanTreeSeriesConfig<
     R extends EastType,
     KT extends EastType = StringType,
+    I extends EastType = StringType,
 > extends PlanSeriesIdentity {
     /** East type of the record's primary keys (`StringType` by default; pass a `VariantType` for composite keys). */
     readonly keyType?: KT;
-    /** Logical `String` node ID accessor (decoupled from composite `Variant` record keys). */
-    readonly id: PlanAccessor<R, StringType, KT>;
-    /** Field on `R` holding `Option<String>` parent node ID (`none` for top-level roots). */
+    /** Logical node ID accessor (decoupled from composite `Variant` record keys): of the type `parent` holds an Option of. */
+    readonly id: PlanAccessor<R, I, KT>;
+    /** Field on `R` holding the parent node's ID, an Option of the node ids' type (`none` for top-level roots). */
     readonly parent: string;
     /** Field on `R` ordering siblings within each parent lane (scalar: `String`, `Integer`, or `Float`). */
     readonly order: string;
     /** Field on `R` holding the integer depth level (`0` for roots, `1` for children, …). */
     readonly level: string;
     /** Logical ancestor `nodeId` chain from root down to this node (inclusive), for `jumpToPath` and pinned ancestors. */
-    readonly path: PlanAccessor<R, ArrayType<StringType>, KT>;
+    readonly path: PlanAccessor<R, ArrayType<I>, KT>;
     /**
-     * Optional canvas row `id.path` accessor (defaults to `path`). Supply when an intermediate synthetic branch node
-     * sits between a resource and its `landingChildren` rows so event landing paths stay `[...standingPath, resourceKey, childKey]`.
+     * Optional canvas row `id.path` accessor (defaults to `path`, each id as text — a String id as it is, any other as
+     * East prints it). Supply when an intermediate synthetic branch node sits between a resource and its
+     * `landingChildren` rows so event landing paths stay `[...standingPath, resourceKey, childKey]`, or to give the
+     * steps an event's String `resource` and `child` fields hold where the node ids are of another type.
      */
     readonly rowPath?: PlanAccessor<R, ArrayType<StringType>, KT>;
     /** Whether this node can expand to open a child `TreeLane`. */
     readonly hasChildren: PlanAccessor<R, BooleanType, KT>;
     /** Optional unfiltered single-source child count hint (`none` when cross-source or unknown). */
     readonly childCount?: PlanAccessor<R, OptionType<IntegerType>, KT>;
-    /** Name of the `(parent, order)` index on the rows record (defaults to `"by_parent"`). */
+    /** Name of the `(parent, order)` index on the rows record, declared on those fields: `index.on([parent, order])` (defaults to `"by_parent"`). */
     readonly parentIndex?: string;
-    /** Name of the `(id)` point-lookup index on the rows record (defaults to `"by_id"`). */
+    /**
+     * Name of the index of the rows record a node is looked up by its id through (defaults to `"by_id"`): one keyed by
+     * the node ids themselves — `index.on([field])` over the field holding each node's id, or `index.key(…)` giving it,
+     * as a record keyed by its nodes' ids declares — or one declared on several fields of the row, led by that field.
+     */
     readonly idIndex?: string;
-    /** Ancestor hierarchy fields driving deep-filter index selection and ancestor-spine pruning. */
+    /** Ancestor hierarchy fields driving deep-filter index selection and ancestor-spine pruning: each a node id, or an Option of one. */
     readonly hierarchy?: readonly PlanTreeHierarchyLevelConfig[];
     /** Top-down facet filters backed by `(parent, field, order)` indexes. */
     readonly facets?: readonly PlanTreeFacetConfig[];
     /** Logical resource → child landing relationships when event kinds use `child` over flat tree nodes. */
     readonly landingChildren?: readonly PlanTreeLandingChildConfig[];
     /**
-     * Deterministic event-to-ancestor-nodeIds resolvers keyed by event slot (`Fn(EventRow) -> Array<String>`),
-     * enabling 1-RTT batched ancestor fetch on Event-ID `jumpToPath`.
+     * Deterministic event-to-ancestor-nodeIds resolvers keyed by event slot (`Fn(EventRow) -> Array<Id>`, `Id` the node
+     * ids' type: `Array<String>` over String ids), enabling 1-RTT batched ancestor fetch on Event-ID `jumpToPath`.
      */
     readonly eventAncestors?: Readonly<Record<string, ExprType<EastType>>>;
     /** Page window size (entries) per open parent lane (defaults to `50`). */
@@ -6733,7 +6783,7 @@ const TREE_ORDER_TYPES = new Set(["String", "Integer", "Float"]);
 /** Build spec of a `Plan.series.tree`. */
 function treeSpec(
     rowType: EastType,
-    cfg: PlanTreeSeriesConfig<EastType, EastType>,
+    cfg: PlanTreeSeriesConfig<EastType, EastType, EastType>,
     members: readonly PlanSeriesValue<PlanAxisKindLiteral>[],
 ): PlanSeriesSpec {
     const where = `Plan.series.tree "${cfg.key}"`;
@@ -6744,9 +6794,17 @@ function treeSpec(
     if (fields === undefined) {
         throw new Error(`${where}: row type must be a StructType (got ${printTypeSummary(rowType)})`);
     }
-    const parentType = fields[cfg.parent];
-    if (parentType === undefined || !isTypeEqual(parentType, OptionType(StringType))) {
-        throw new Error(`${where}: \`parent\` field "${cfg.parent}" must be OptionType(StringType) on the node row`);
+    // A node's id is of any type a Dict is keyed by: the type its `parent` field holds an Option of.
+    const parentType = typeof cfg.parent === "string" && Object.hasOwn(fields, cfg.parent) ? fields[cfg.parent] : undefined;
+    const idType = parentType === undefined ? undefined : optionOf(parentType);
+    if (idType === undefined) {
+        throw new Error(`${where}: \`parent\` field "${cfg.parent}" must be an Option of the node ids' type on the node row — ` +
+            `OptionType(StringType), or an Option of any type a Dict is keyed by — and ` +
+            (parentType === undefined ? "the row has no such field" : `it is ${typeText(parentType)}`));
+    }
+    if (!isImmutableType(idType)) {
+        throw new Error(`${where}: \`parent\` field "${cfg.parent}" is ${typeText(parentType!)}, which no Dict is keyed by — a node's id is a ` +
+            "String, or any other immutable type: an Integer, a variant, a struct");
     }
     const orderType = fields[cfg.order];
     if (orderType === undefined || !TREE_ORDER_TYPES.has((orderType as { type: string }).type)) {
@@ -6758,9 +6816,13 @@ function treeSpec(
     }
     const hierarchy = cfg.hierarchy ?? [];
     for (const h of hierarchy) {
+        // An ancestor's key: a node id, or an Option of one.
         const ft = fields[h.field];
-        if (ft === undefined || (!isTypeEqual(ft, StringType) && !isTypeEqual(ft, OptionType(StringType)))) {
-            throw new Error(`${where}: hierarchy field "${h.field}" must be StringType or OptionType(StringType) on the node row`);
+        if (ft === undefined || (!isTypeEqual(ft, idType) && !isTypeEqual(ft, OptionType(idType)))) {
+            throw new Error(isTypeEqual(idType, StringType)
+                ? `${where}: hierarchy field "${h.field}" must be StringType or OptionType(StringType) on the node row`
+                : `${where}: hierarchy field "${h.field}" must hold a node id on the node row — ${typeText(idType)}, the type its \`parent\` field ` +
+                    `"${cfg.parent}" holds an Option of, or an Option of it`);
         }
         if (!Number.isInteger(h.level) || h.level < 0) {
             throw new Error(`${where}: hierarchy level for "${h.field}" must be a non-negative integer (got ${h.level})`);
@@ -6794,10 +6856,34 @@ function treeSpec(
     }
 
     const emptyAbove = East.value([], PathType);
+    // A node's id travels as its text (`keyText`): a String id is its own — so a tree over String ids builds what it built
+    // before ids were of any type — and any other is East's print of it, which the renderer reads back at the ids' type.
+    const textIds = isTypeEqual(idType, StringType);
+    const idText = keyText(idType);
+    /** What an accessor gives, at the type the tree's ids make it: refused in the tree's words where it gives another. */
+    const idsOf = <T extends EastType>(option: "id" | "path", given: unknown, type: T, holds: string): ExprType<T> => {
+        try {
+            return East.value(given as SubtypeExprOrValue<T>, type);
+        } catch (err) {
+            const reason = err instanceof Error ? err.message : String(err);
+            throw new Error(`${where}: \`${option}\` must give ${holds} — ${typeText(idType)}, the type its \`parent\` field "${cfg.parent}" ` +
+                `holds an Option of (${reason})`);
+        }
+    };
     const idOf = (row: ExprType<EastType>, key: ExprType<EastType>): ExprType<StringType> =>
-        East.value(cfg.id(row, key, emptyAbove), StringType);
-    const pathOf = (row: ExprType<EastType>, key: ExprType<EastType>): ExprType<ArrayType<StringType>> =>
-        East.value(cfg.path(row, key, emptyAbove), PathType);
+        idText(idsOf("id", cfg.id(row, key, emptyAbove), idType, "a node's id"));
+    const parentOf = (row: ExprType<EastType>): ExprType<OptionType<StringType>> => {
+        const held = (row as unknown as Record<string, ExprType<OptionType<EastType>>>)[cfg.parent]!;
+        if (textIds) return held as unknown as ExprType<OptionType<StringType>>;
+        return held.match({
+            none: () => East.value(none, OptionType(StringType)),
+            some: (_$, id) => East.value(some(idText(id)), OptionType(StringType)),
+        });
+    };
+    const pathOf = (row: ExprType<EastType>, key: ExprType<EastType>): ExprType<ArrayType<StringType>> => {
+        const ids = idsOf("path", cfg.path(row, key, emptyAbove), ArrayType(idType), "a node's ancestors' ids, from its root down to its own");
+        return textIds ? ids as unknown as ExprType<ArrayType<StringType>> : ids.map((_$, id) => idText(id));
+    };
     const rowPathOf = (row: ExprType<EastType>, key: ExprType<EastType>): ExprType<ArrayType<StringType>> =>
         cfg.rowPath !== undefined
             ? East.value(cfg.rowPath(row, key, emptyAbove), PathType)
@@ -6827,6 +6913,7 @@ function treeSpec(
         key: cfg.key,
         rowType,
         keyType,
+        idType,
         parentField: cfg.parent,
         orderField: cfg.order,
         levelField: cfg.level,
@@ -6838,6 +6925,7 @@ function treeSpec(
         landingChildren: cfg.landingChildren ?? [],
         eventAncestors: cfg.eventAncestors ?? {},
         idOf,
+        parentOf,
         pathOf,
         rowPathOf,
         hasChildrenOf,
@@ -6874,18 +6962,19 @@ function treeSpec(
                 assertEntry(entry, rowType, where);
                 const emitMembers = memberEmitter(collection, at);
                 const seg = keyText(kt);
+                // A tree given a `rowPath` draws no row by its `path`, which its jumps alone read, where its rows are paged:
+                // read here all the same, so a `path` of another type than its ids is refused as the series is built, as
+                // its `id` is.
+                if (cfg.rowPath !== undefined) East.function([entry, kt], PathType, (_$, node, key) => pathOf(node, key));
                 const metaFn = East.function([entry, kt], StructType({
                     nodeId: StringType,
                     parentId: OptionType(StringType),
                     rowPath: PathType,
-                }), (_$, node, key) => {
-                    const nodeFields = node as unknown as Record<string, ExprType<EastType>>;
-                    return East.value({
-                        nodeId: idOf(node, key),
-                        parentId: nodeFields[cfg.parent]! as unknown as ExprType<OptionType<StringType>>,
-                        rowPath: rowPathOf(node, key),
-                    }, StructType({ nodeId: StringType, parentId: OptionType(StringType), rowPath: PathType }));
-                });
+                }), (_$, node, key) => East.value({
+                    nodeId: idOf(node, key),
+                    parentId: parentOf(node),
+                    rowPath: rowPathOf(node, key),
+                }, StructType({ nodeId: StringType, parentId: OptionType(StringType), rowPath: PathType })));
                 // Inline / fallback emitter: rewrites each node's row paths and links child rows to their parent node's first row.
                 return East.function([collection, PathType, IdOptType, PlanHiddenType], PlanRowsCollectionType, ($, coll, prefix, parent, hidden) => {
                     const runMembers = $.const(emitMembers);
@@ -6994,9 +7083,17 @@ export function planTreeOf(series: unknown): {
 /**
  * A parent-keyed flat-node deep tree (`Plan.series.tree`) — each node is a
  * top-level entry of a paged record (or composite record with a `Variant`
- * primary key), linked by `parent: Option<String>` and ordered by `order`.
+ * primary key), linked by `parent`, an Option of its parent's id, and ordered
+ * by `order`.
  *
  * @remarks
+ * A node's id is of any type a Dict is keyed by — a String, an Integer, a
+ * variant, a struct — the type its `parent` field holds an Option of: `id`
+ * gives a node's own, `path` its ancestors', and a `hierarchy` field and
+ * `eventAncestors` ancestors' of that type. A row's path on the canvas holds
+ * each id as text, a String id as it is and any other as East prints it,
+ * unless `rowPath` gives its steps.
+ *
  * Unlike nested-entry trees (`Plan.series.group` + `Plan.children`), every node
  * lives at depth 0 of the record so each entry stays tiny (hundreds of bytes for
  * structural nodes, tens of kilobytes for 5-year telemetry channels). The
@@ -7013,22 +7110,27 @@ export function planTreeOf(series: unknown): {
  * @typeParam K - The union of the members' axis kinds
  * @typeParam KT - The record's primary key type (`StringType` by default)
  * @typeParam S - The members, as written
+ * @typeParam P - The `parent` field: an Option field of the node row, what it holds the type of the tree's node ids
  * @param rowType - The node entry type
  * @param config - Tree structure, indexes, hierarchy/facet metadata, and event ancestor resolvers ({@link PlanTreeSeriesConfig})
  * @param members - Member series rendering each node kind, in order
  * @returns A series value, branded with its members' kinds and what they read
+ * @throws {Error} Naming the option: a `parent` that is no Option field of the node row, or an Option of a type no Dict
+ *   is keyed by; an `id` or a `path` of another type than `parent` holds; an `order`, a `level`, a `hierarchy` or a
+ *   `facets` field of another type than it takes; no member, or a tree among them
  */
 export function createSeriesTree<
     R extends EastType,
     K extends PlanAxisKindLiteral = never,
     KT extends EastType = StringType,
     S extends readonly unknown[] = PlanSeriesValue<K>[],
+    P extends PlanTreeParentField<R> = PlanTreeParentField<R>,
 >(
     rowType: R,
-    config: PlanTreeSeriesConfig<R, KT>,
+    config: PlanTreeSeriesConfig<R, KT, PlanTreeIdType<R, P>> & { readonly parent: P },
     members: S & PlanSeriesValue<K>[],
 ): PlanSeriesValue<K, PlanSeriesListReads<S>> {
-    const cfg = config as unknown as PlanTreeSeriesConfig<EastType, EastType>;
+    const cfg = config as unknown as PlanTreeSeriesConfig<EastType, EastType, EastType>;
     const spec = treeSpec(rowType, cfg, members);
     return seriesValue(rowType, spec.keyType, spec, cfg) as PlanSeriesValue<K, PlanSeriesListReads<S>>;
 }

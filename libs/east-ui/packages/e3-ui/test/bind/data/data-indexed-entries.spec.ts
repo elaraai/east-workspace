@@ -16,7 +16,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-    DictType, East, Expr, IntegerType, NullType, SetType, StringType, StructType, VariantType, equalFor, isTypeEqual, printFor, variant,
+    DateTimeType, DictType, East, Expr, IntegerType, NullType, SetType, StringType, StructType, VariantType, equalFor, isTypeEqual, printFor, variant,
     type ArrayType, type EastType, type FunctionType, type ValueTypeOf,
 } from "@elaraai/east";
 import e3 from "@elaraai/e3";
@@ -55,6 +55,35 @@ const handleOf = (source: unknown) => East.compile(East.function([], typeOf(sour
 const EntriesMeta = StructType({ fields: StructType({ byService: SetType(StringType) }), kind: VariantType({ entries: NullType }) });
 /** How it describes a plain index. */
 const PlainMeta = StructType({ fields: StructType({ station: NullType }), kind: VariantType({ plain: NullType }) });
+
+/** Where a stop is: a struct, held by one field of the row. */
+const Place = StructType({ hall: StringType, bay: IntegerType });
+/** A stop: its station, its place, its tags, and when it runs. */
+const Stop = StructType({ station: StringType, place: Place, tags: SetType(StringType), start: DateTimeType, end: DateTimeType });
+const stops = e3.record("data_key_made_stops", DictType(StringType, Stop), {
+    initial: new Map(),
+    indexes: (index) => ({
+        by_station: index.on(["station"]),
+        // One field, whose value is a struct: each stop filed under its place, whole.
+        by_place: index.on(["place"]),
+        by_tag: index.on(["tags"]),
+        by_station_place: index.on(["station", "place"]),
+        by_time: index.interval({ from: "start", to: "end" }),
+        // Keys a function computes: one value, a struct of two fields, and a struct of one.
+        station_code: index.key(East.function([StringType, Stop], StringType, (_$, _key, row) => row.station)),
+        spot: index.key(East.function([StringType, Stop], Place, (_$, _key, row) => row.place)),
+        coded: index.key(East.function([StringType, Stop], StructType({ code: StringType }), (_$, _key, row) => ({ code: row.station }))),
+    }),
+});
+/** Every index of the stops, in the order a binding lists them. */
+const STOP_INDEXES = ["by_station", "by_place", "by_tag", "by_station_place", "by_time", "station_code", "spot", "coded"] as const;
+/** How each index's key is made, as it is declared: its one field's value itself, or a struct of its parts. */
+const STOP_KEYS: Readonly<Record<(typeof STOP_INDEXES)[number], "value" | "struct">> = {
+    by_station: "value", by_place: "value", by_tag: "value", by_station_place: "struct", by_time: "struct",
+    station_code: "value", spot: "struct", coded: "struct",
+};
+/** The indexes whose key a function computes: the ones nothing but the binding says it of. */
+const STOP_COMPUTED: readonly (typeof STOP_INDEXES)[number][] = ["station_code", "spot", "coded"];
 
 describe("Data.bindPaged beside an entries index", () => {
     test("offers the rail the Dict field the index files, a Set marker of its key type, its kind `entries`; pages the row, joined", () => {
@@ -125,6 +154,36 @@ describe("Data.bindPaged beside an entries index", () => {
         assert.throws(() => rail({ fields: { byService: { label: "Service", hints: ["Standard"] } }, search: "byService" }), {
             message: "Slice.bindRecord: 'byService' is a Dict field the rail lists by its hints, and is not searched — leave it out of search",
         });
+    });
+
+    test("states how a computed key is made — the one value its function gives, or a struct of fields — and adds nothing to an index declared on its rows' fields", () => {
+        const source = Data.bindPaged(stops, { indexes: STOP_INDEXES });
+        const indexes = typeOf(source).fields.indexes as StructType;
+        const handle = handleOf(source) as unknown as { readonly indexes: Readonly<Record<string, { readonly key?: { readonly type: string } }>> };
+        for (const name of STOP_INDEXES) {
+            const stated = (indexes.fields[name] as StructType).fields.key as VariantType | undefined;
+            if (STOP_COMPUTED.includes(name)) {
+                // Nothing else declares it: the binding says it, in its type and in the handle it gives.
+                assert.deepEqual(Object.keys(stated?.cases ?? {}), [STOP_KEYS[name]], `'${name}'`);
+                assert.equal(handle.indexes[name]?.key?.type, STOP_KEYS[name], `'${name}'`);
+            } else {
+                // Its listed fields, or its kind, say it already: a page carries no more for it.
+                assert.equal(stated, undefined, `'${name}' states none`);
+                assert.deepEqual(Object.keys((indexes.fields[name] as StructType).fields), ["fields", "kind"], `'${name}'`);
+            }
+        }
+    });
+
+    test("the rail reads each index's key off its declaration, never off the key's type: an index on one field holding a struct is sought by that value whole", () => {
+        const sliced = bindRecord("stops", Data.bindPaged(stops, { indexes: STOP_INDEXES }), { fields: { station: { label: "Station", hints: ["Sort"] } } } as never);
+        const { config } = East.compile(East.function([], Expr.type(sliced) as EastType, ($) => $.return(sliced)), refusingPlatform)() as {
+            readonly config: ValueTypeOf<RecordSliceConfigType>;
+        };
+        for (const name of STOP_INDEXES) {
+            const index = config.indexes.find((candidate) => candidate.name === name);
+            if (index === undefined) assert.fail(`'${name}' described`);
+            assert.equal(index.structured, STOP_KEYS[name] === "struct", `'${name}'`);
+        }
     });
 
     test("refuses, in its words, an index carrying lean rows without the entries index, and a value of its own beside it", () => {

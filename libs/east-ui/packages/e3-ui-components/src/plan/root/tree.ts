@@ -27,6 +27,11 @@
  * - **1-RTT batched `jumpToPath` (H6):** Node-ID and Event-ID searches batch
  *   all missing ancestor lookups on `idIndex` and all lane position seeks on
  *   `parentIndex` into minimal RTT waves without scanning siblings.
+ * - **Node ids of any type:** a node's id is of whatever type its `parent`
+ *   field holds an Option of — a String, an Integer, a variant, a struct. It
+ *   travels here as text, a String id as it is and any other as East prints
+ *   it, which lanes and pins are keyed by; a seek names it as a literal of its
+ *   type ({@link treeIdLiterals}).
  *
  * @packageDocumentation
  */
@@ -47,6 +52,7 @@ import {
     parseFor,
     printFor,
     some,
+    toEastTypeValue,
     variant,
     type EastType,
     type StructType,
@@ -59,10 +65,12 @@ import {
     PlanNestedShadingType,
     PlanTreeNodeOutputType,
     PlanTreeSeamType,
+    optionOf,
 } from "@elaraai/e3-ui/internal";
 import { useSliceReactivity, useTrackedEvaluation } from "@elaraai/east-ui-components";
 import { awaitTracked, type CarriedEntry } from "@elaraai/east-ui-components/internal";
 import { indexedBindingOf, type IndexedBindingRead } from "../../platform/indexed-paged.js";
+import { kindKeys } from "../../shared/schedule/kind-keys.js";
 import { PLAN_GEOMETRY } from "../geometry.js";
 import {
     toCanvasRows,
@@ -118,11 +126,11 @@ interface IndexEntry {
 export interface TreeRowMeta {
     /** Exact record primary key text (e.g. `telemetry("r0001/ch0")` or `"assets"`). */
     readonly recordKey: string;
-    /** Logical `String` tree node id (decoupled from composite `Variant` keys). */
+    /** Logical tree node id, as text: a String id as it is, any other as East prints it (decoupled from composite `Variant` keys). */
     readonly nodeId: string;
-    /** Logical parent node id (`undefined` for root nodes). */
+    /** Logical parent node id, as text likewise (`undefined` for root nodes). */
     readonly parentId: string | undefined;
-    /** Logical ancestor `nodeId` chain from root down to this node (inclusive). */
+    /** Logical ancestor `nodeId` chain from root down to this node (inclusive), each id as text. */
     readonly path: readonly string[];
     /** Integer depth level (`0` = root, `1` = group, …). */
     readonly level: number;
@@ -249,12 +257,9 @@ const DEFAULT_VIEWPORT_PX = 700;
 const stringEqual = equalFor(StringType);
 const compareString = compareFor(StringType);
 const printPathText = printFor(ArrayType(StringType));
-const printString = printFor(StringType);
 const printInt = printFor(IntegerType);
-const printOptionalString = printFor(OptionType(StringType));
 const printWhere = printFor(RecordSliceWhereType);
 
-const PARENT_NONE_LIT = printOptionalString(none);
 const EMPTY_CELLS = new Uint8Array(0);
 const EMPTY_DRAFTS: ReadonlyMap<string, Uint8Array> = new SortedMap([], compareString);
 const EMPTY_SHADING: ValueTypeOf<typeof PlanNestedShadingType> = new SortedMap([], compareString);
@@ -273,29 +278,128 @@ function keyTextPrinterOf(keyType: EastType): (key: unknown) => string {
     return (key) => print(key as never);
 }
 
-/** Builds a `SeekQueryType` value matching exact leading values on an index. */
-function makeExactQuery(structured: boolean, values: readonly string[]): SeekQuery {
-    return structured
+/**
+ * A tree's node ids as its index seeks name them (`Plan.series.tree`). A node's id is of the type its `parent` field
+ * holds an Option of — a String, or any type a Dict is keyed by — and travels as text: a String id as it is, any other
+ * as East prints it. A seek names a value as a literal of its field's type: a node's id on the id index, and an Option
+ * of its parent's on the parent index. A text no id of the type prints as is no node's, and has no literal.
+ */
+export interface TreeIdLiterals {
+    /** A root's parent, as the parent index files it: none. */
+    readonly root: string;
+    /** The parent the children of a node are filed under, from the node's id's text; `undefined` for a text no id prints as. */
+    readonly parent: (id: string) => string | undefined;
+    /** A node's own id, as the id index files it, from its text; `undefined` for a text no id prints as. */
+    readonly id: (id: string) => string | undefined;
+}
+
+/** Each node row type's id literals, by the field holding a node's parent: made once a row type and field. */
+const idLiteralsOf = new WeakMap<EastType, Map<string, TreeIdLiterals>>();
+
+/**
+ * How a tree's index seeks name its node ids ({@link TreeIdLiterals}), from the node row's type: the ids' type is what
+ * the row's `parent` field holds an Option of, as the tree's build reads it. An id's text is read back at that type as
+ * every keyed builder reads a key's ({@link kindKeys}), and its literals are East's print of the value.
+ *
+ * @param rowType - The node row's type, as the rows binding holds it
+ * @param parentField - The field holding a node's parent's id (`PlanTreeSeamType.parentField`)
+ * @returns The literals of a root's parent, of a node's children's parent and of a node's own id
+ * @throws {Error} When the row holds no Option under `parentField`: the tree's build refuses one, so the binding read
+ *   is another record's than the tree was built over
+ */
+export function treeIdLiterals(rowType: EastType, parentField: string): TreeIdLiterals {
+    let byField = idLiteralsOf.get(rowType);
+    if (byField === undefined) {
+        byField = new Map();
+        idLiteralsOf.set(rowType, byField);
+    }
+    const made = byField.get(parentField);
+    if (made !== undefined) return made;
+    const fields = rowType.type === "Struct" ? rowType.fields as Readonly<Record<string, EastType>> : undefined;
+    const idType = fields !== undefined && Object.hasOwn(fields, parentField) ? optionOf(fields[parentField]!) : undefined;
+    if (idType === undefined) {
+        throw new Error(`Plan.series.tree: its rows hold no Option under "${parentField}", the field a node's parent's id is read from`);
+    }
+    const keys = kindKeys(toEastTypeValue(idType));
+    const printId = printFor(idType);
+    const printParent = printFor(OptionType(idType));
+    const literals: TreeIdLiterals = {
+        root: printParent(none),
+        parent: (text) => {
+            const id = keys.keyOf(text);
+            return id === undefined ? undefined : printParent(some(id) as never);
+        },
+        id: (text) => {
+            const id = keys.keyOf(text);
+            return id === undefined ? undefined : printId(id as never);
+        },
+    };
+    byField.set(parentField, literals);
+    return literals;
+}
+
+/**
+ * The row fields each listed plain index is declared on, in its key's order, by index name
+ * (`IndexedBindingRead.indexFields`): how the tree names an index's key. No seek here reads the shape of a key's type.
+ */
+export type TreeIndexFields = Readonly<Record<string, readonly string[]>>;
+
+/**
+ * A seek of an index for the rows whose leading fields hold the values given, each a literal of its field's type.
+ * An index declared on one field files each row under that field's value itself — a String, a variant, a struct,
+ * whatever the field holds — so it is sought by the value whole; one declared on several files each under a struct of
+ * them, sought field by field. Which it is, is the index's declaration: never the shape of its key's type.
+ *
+ * @param fields - The row fields the index is declared on, in its key's order
+ * @param values - The literals of its leading fields, in that order: as many as are known, one at least
+ * @returns The seek
+ */
+function makeExactQuery(fields: readonly string[], values: readonly string[]): SeekQuery {
+    return fields.length > 1
         ? variant("fields", { values: [...values], prefix: none })
         : variant("key", values[0]!);
 }
 
-/** Builds a `SeekQueryType` value matching a string prefix on an index. */
-function makePrefixQuery(structured: boolean, values: readonly string[], prefix: string): SeekQuery {
-    return structured && values.length > 0
-        ? variant("fields", { values: [...values], prefix: some(prefix) })
-        : variant("prefix", prefix);
+/**
+ * The row fields an index the tree reads its nodes through is declared on.
+ *
+ * @param seam - The tree's seam
+ * @param indexFields - The row fields each listed plain index is declared on, by index name
+ * @param name - The index
+ * @param role - Which of the tree's own indexes it is, as the refusal names it
+ * @returns Its fields, in its key's order
+ * @throws {Error} When the rows binding lists no index of the name declared on fields of the rows
+ */
+function treeIndexFields(seam: PlanTreeSeamValue, indexFields: TreeIndexFields, name: string): readonly string[] {
+    const fields = Object.hasOwn(indexFields, name) ? indexFields[name] : undefined;
+    if (fields === undefined) {
+        throw new Error(`Plan.series.tree "${seam.key}": its parent index "${name}" is no index the rows binding lists over the rows' own fields — ` +
+            "declare it on the record with index.on([…]) and list it in Data.bindPaged(record, { indexes })");
+    }
+    return fields;
+}
+
+/**
+ * A seek of the tree's id index for a node, from its id's literal. The index files each node under its id, and is
+ * sought by the id whole — declared on the one field holding a node's id, or its key computed by a function to be it,
+ * as a record keyed by its nodes' ids declares — unless the binding lists it declared on several fields of the rows,
+ * led by the field holding the id: then it is sought by that leading field. Which it is, is its declaration, as the
+ * binding lists it; the tree's build holds its id index to one or the other (`checkPlanTree`).
+ *
+ * @param indexFields - The row fields each listed plain index is declared on, by index name
+ * @param idIndex - The tree's id index (`PlanTreeSeamType.idIndex`)
+ * @returns The seek of a node, from its id's literal
+ */
+export function treeIdQuery(indexFields: TreeIndexFields, idIndex: string): (literal: string) => SeekQuery {
+    const fields = Object.hasOwn(indexFields, idIndex) ? indexFields[idIndex]! : undefined;
+    return fields !== undefined && fields.length > 1
+        ? (literal) => variant("fields", { values: [literal], prefix: none })
+        : (literal) => variant("key", literal);
 }
 
 /** Builds a half-open range `SeekQueryType` value on an index. */
 function makeRangeQuery(values: readonly string[], from: string, to: string): SeekQuery {
     return variant("range", { from: [...values, from], to: [...values, to] });
-}
-
-/** Extracts the ordered field names of an index key type (`[]` if not a struct). */
-function indexFieldNamesOf(ikType: EastType | undefined): readonly string[] {
-    if (ikType?.type !== "Struct") return [];
-    return Object.keys(ikType.fields as Readonly<Record<string, EastType>>);
 }
 
 /**
@@ -371,26 +475,37 @@ export function matchesExtraWhere(
  * descendants, while active facets (`branches`, `worktypes`) prune every open
  * child lane top-down via `(parent, facet, order)`.
  *
+ * No seek reads the shape of an index's key: each index is named by the row fields it is declared on
+ * ({@link TreeIndexFields}), so a field of any type — an id that is a struct among them — is sought as its index files it.
+ *
  * @param seam - The decoded `PlanTreeSeamType`
- * @param indexKeys - Each listed index's key `EastType`, by index name
+ * @param indexFields - The row fields each listed plain index is declared on, by index name (`IndexedBindingRead.indexFields`)
  * @param where - Active Slice narrowing map
- * @param parentId - Logical parent node id (`undefined` for the root lane)
+ * @param parentId - Logical parent node id, as text (`undefined` for the root lane)
+ * @param ids - How a seek names the tree's node ids ({@link treeIdLiterals})
  * @returns The index, seek queries, residual in-memory filter, and stable cache key
+ * @throws {Error} When `parentId` is a text no id of the tree's ids' type prints as: no node has it, so none is its
+ *   child; and when the binding lists the tree's parent index over no fields of the rows
  */
 export function planTreeLaneQuery(
     seam: PlanTreeSeamValue,
-    indexKeys: Readonly<Record<string, EastType>>,
+    indexFields: TreeIndexFields,
     where: Where,
     parentId: string | undefined,
+    ids: TreeIdLiterals,
 ): TreeLaneQuery {
-    const parentLit = parentId === undefined ? PARENT_NONE_LIT : printOptionalString(some(parentId));
+    const parentLit = parentId === undefined ? ids.root : ids.parent(parentId);
+    if (parentLit === undefined) {
+        throw new Error(`Plan.series.tree "${seam.key}": "${parentId}" is no id of its nodes — a node's id is of the type its \`${seam.parentField}\` field holds an Option of`);
+    }
 
     // Find active facet choices (most specific matching facet last in `seam.facets` wins primary index).
-    const activeFacets: { readonly field: string; readonly index: string; readonly values: readonly string[] }[] = [];
+    const activeFacets: { readonly field: string; readonly index: string; readonly fields: readonly string[]; readonly values: readonly string[] }[] = [];
     for (const facet of seam.facets) {
         const choice = where.get(facet.field);
-        if (choice?.type === "values" && choice.value.length > 0 && indexKeys[facet.index] !== undefined) {
-            activeFacets.push({ field: facet.field, index: facet.index, values: [...new Set(choice.value)] });
+        const fields = indexFields[facet.index];
+        if (choice?.type === "values" && choice.value.length > 0 && fields !== undefined) {
+            activeFacets.push({ field: facet.field, index: facet.index, fields, values: [...new Set(choice.value)] });
         }
     }
     const primaryFacet = activeFacets[activeFacets.length - 1];
@@ -402,8 +517,7 @@ export function planTreeLaneQuery(
             if (f !== primaryFacet) extra.set(f.field, where.get(f.field)!);
         }
         if (primaryFacet !== undefined) {
-            const structured = indexKeys[primaryFacet.index]?.type === "Struct";
-            const queries = primaryFacet.values.map((lit) => makeExactQuery(structured, [parentLit, lit]));
+            const queries = primaryFacet.values.map((lit) => makeExactQuery(primaryFacet.fields, [parentLit, lit]));
             return {
                 indexName: primaryFacet.index,
                 queries,
@@ -411,10 +525,9 @@ export function planTreeLaneQuery(
                 queryKey: `child:${parentId}|${primaryFacet.index}:${primaryFacet.values.join(",")}|ex:${extra.size}`,
             };
         }
-        const structured = indexKeys[seam.parentIndex]?.type === "Struct";
         return {
             indexName: seam.parentIndex,
-            queries: [makeExactQuery(structured, [parentLit])],
+            queries: [makeExactQuery(treeIndexFields(seam, indexFields, seam.parentIndex), [parentLit])],
             extraWhere: extra,
             queryKey: `child:${parentId}|${seam.parentIndex}`,
         };
@@ -426,18 +539,17 @@ export function planTreeLaneQuery(
         const choice = where.get(h.field);
         if (choice?.type !== "values" || choice.value.length === 0) continue;
         const idxName = h.index.type === "some" ? h.index.value : undefined;
-        if (idxName === undefined || indexKeys[idxName] === undefined) continue;
-        const idxFields = indexFieldNamesOf(indexKeys[idxName]);
-        const structured = indexKeys[idxName]?.type === "Struct";
+        const idxFields = idxName === undefined ? undefined : indexFields[idxName];
+        if (idxName === undefined || idxFields === undefined) continue;
         const vals = [...new Set(choice.value)];
         let queries: SeekQuery[];
         if (idxFields.length >= 2 && stringEqual(idxFields[0]!, h.field) && stringEqual(idxFields[1]!, seam.parentField)) {
-            queries = vals.map((v) => makeExactQuery(structured, [v, PARENT_NONE_LIT]));
+            queries = vals.map((v) => makeExactQuery(idxFields, [v, ids.root]));
         } else if (idxFields.length >= 2 && stringEqual(idxFields[0]!, h.field) && stringEqual(idxFields[1]!, seam.levelField)) {
             const levelLit = printInt(h.level);
-            queries = vals.map((v) => makeExactQuery(structured, [v, levelLit]));
+            queries = vals.map((v) => makeExactQuery(idxFields, [v, levelLit]));
         } else {
-            queries = vals.map((v) => makeExactQuery(structured, [v]));
+            queries = vals.map((v) => makeExactQuery(idxFields, [v]));
         }
         const extra = new Map<string, Choice>();
         for (const [k, c] of where) {
@@ -453,8 +565,7 @@ export function planTreeLaneQuery(
 
     // Root lane with facet filter (no deeper hierarchy filter chosen).
     if (primaryFacet !== undefined) {
-        const structured = indexKeys[primaryFacet.index]?.type === "Struct";
-        const queries = primaryFacet.values.map((lit) => makeExactQuery(structured, [PARENT_NONE_LIT, lit]));
+        const queries = primaryFacet.values.map((lit) => makeExactQuery(primaryFacet.fields, [ids.root, lit]));
         const extra = new Map<string, Choice>();
         for (const [k, c] of where) {
             if (!stringEqual(k, primaryFacet.field)) extra.set(k, c);
@@ -467,19 +578,16 @@ export function planTreeLaneQuery(
         };
     }
 
-    // Root lane with a non-hierarchy, non-facet scalar filter (e.g. `label` on `by_label`).
+    // Root lane with a non-hierarchy, non-facet scalar filter (e.g. `label` on `by_label`): an index led by the field.
     if (where.size > 0) {
         for (const [field, choice] of where) {
-            for (const [idxName, ikType] of Object.entries(indexKeys)) {
-                const idxFields = indexFieldNamesOf(ikType);
-                const structured = ikType.type === "Struct";
-                const leadsField = structured ? stringEqual(idxFields[0] ?? "", field) : stringEqual(idxName, `by_${field}`);
-                if (!leadsField) continue;
+            for (const [idxName, idxFields] of Object.entries(indexFields)) {
+                if (!stringEqual(idxFields[0] ?? "", field)) continue;
                 let queries: SeekQuery[] | undefined;
                 if (choice.type === "values" && choice.value.length > 0) {
-                    queries = [...new Set(choice.value)].map((v) => makeExactQuery(structured, [v]));
+                    queries = [...new Set(choice.value)].map((v) => makeExactQuery(idxFields, [v]));
                 } else if (choice.type === "prefix") {
-                    queries = [makePrefixQuery(structured, [], choice.value)];
+                    queries = [variant("prefix", choice.value)];
                 } else if (choice.type === "range") {
                     queries = [makeRangeQuery([], choice.value.from, choice.value.to)];
                 }
@@ -500,10 +608,9 @@ export function planTreeLaneQuery(
     }
 
     // Default unfiltered root lane: `parent == none` on `parentIndex`.
-    const structured = indexKeys[seam.parentIndex]?.type === "Struct";
     return {
         indexName: seam.parentIndex,
-        queries: [makeExactQuery(structured, [PARENT_NONE_LIT])],
+        queries: [makeExactQuery(treeIndexFields(seam, indexFields, seam.parentIndex), [ids.root])],
         extraWhere: new Map(where),
         queryKey: `root:all:${seam.parentIndex}`,
     };
@@ -993,7 +1100,7 @@ export class PlanTreeEngine {
         hintCount?: number,
     ): TreeLane {
         const parentId = laneId === ROOT_LANE_ID ? undefined : laneId;
-        const query = planTreeLaneQuery(seam, binding.indexKeys, where, parentId);
+        const query = planTreeLaneQuery(seam, binding.indexFields, where, parentId, treeIdLiterals(binding.row, seam.parentField));
         const existing = this.lanes.get(laneId);
         if (existing !== undefined && existing.query.queryKey === query.queryKey) {
             existing.parentRowKey = parentRowKey;
@@ -1662,12 +1769,16 @@ export class PlanTreeEngine {
             }
         }
 
-        // Wave 1: Batched `idIndex` seek + runs for any missing ancestors/target.
-        const missingIds = ancestorIds.filter((id) => !nodeById.has(id));
-        if (missingIds.length > 0) {
-            const idIndexType = binding.indexKeys[seam.idIndex];
-            const idStructured = idIndexType?.type === "Struct";
-            const idQueries = missingIds.map((id) => makeExactQuery(idStructured, [printString(id)]));
+        // Wave 1: Batched `idIndex` seek + runs for any missing ancestors/target. A text no id of the tree's ids' type
+        // prints as is no node's: it is sought nowhere, and the path ends before it.
+        const ids = treeIdLiterals(binding.row, seam.parentField);
+        const missing = ancestorIds.flatMap((id) => {
+            const literal = nodeById.has(id) ? undefined : ids.id(id);
+            return literal === undefined ? [] : [literal];
+        });
+        if (missing.length > 0) {
+            const idQuery = treeIdQuery(binding.indexFields, seam.idIndex);
+            const idQueries = missing.map((literal) => idQuery(literal));
             const ranges = await awaitTracked(() => binding.batches.seekAll(seam.idIndex, idQueries));
             rttWaves += 1;
             const foundRuns: IndexRun[] = [];
@@ -1724,8 +1835,7 @@ export class PlanTreeEngine {
         }
 
         // Wave 2: Single batched `seekAll` on `parentIndex` to resolve lane bounds AND exact child positions for every step.
-        const parentIdxType = binding.indexKeys[seam.parentIndex];
-        const parentStructured = parentIdxType?.type === "Struct";
+        const parentFields = treeIndexFields(seam, binding.indexFields, seam.parentIndex);
         const rowFields = binding.row.type === "Struct" ? (binding.row as StructType).fields as Readonly<Record<string, EastType>> : undefined;
         const orderType = rowFields?.[seam.orderField];
         const printOrder = orderType !== undefined ? printFor(orderType) : undefined;
@@ -1744,18 +1854,18 @@ export class PlanTreeEngine {
             const parentRowKey = parentNode?.primaryRow.key;
             // Jump operates against the post-clear narrowing (`effectiveWhere`, preserving #1621 page scope).
             const lane = this.ensureLane(laneId, parentRowKey, i, seam, binding, effectiveWhere);
-            const parentLit = parentNode === undefined ? PARENT_NONE_LIT : printOptionalString(some(parentNode.meta.nodeId));
+            const parentLit = parentNode === undefined ? ids.root : ids.parent(parentNode.meta.nodeId);
             const rawRec = childNode.rawRow as Record<string, unknown> | undefined;
             const orderVal = rawRec !== undefined ? rawRec[seam.orderField] : undefined;
-            if (orderVal === undefined || printOrder === undefined) {
+            if (parentLit === undefined || orderVal === undefined || printOrder === undefined) {
                 lane.pinnedWindows.add(0);
                 continue;
             }
             const orderLit = printOrder(orderVal as never);
             const laneQueryIdx = seekQueries.length;
-            seekQueries.push(makeExactQuery(parentStructured, [parentLit]));
+            seekQueries.push(makeExactQuery(parentFields, [parentLit]));
             const childQueryIdx = seekQueries.length;
-            seekQueries.push(makeExactQuery(parentStructured, [parentLit, orderLit]));
+            seekQueries.push(makeExactQuery(parentFields, [parentLit, orderLit]));
             stepMeta.push({ lane, laneQueryIdx, childQueryIdx });
         }
 
