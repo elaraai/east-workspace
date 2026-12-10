@@ -443,7 +443,10 @@ def test_gp_arrays_of_other_sizes_than_their_shape_are_refused() -> None:
     refused(reader, _gp_blob(4, 3, 12, 4, 4), _corrupt("the Cholesky factor holds 4 values, not the shape [4, 4]"))
     refused(reader, _gp_blob(4, 3, 12, 16, 3), _corrupt("the dual coefficients holds 3 values, not the shape [4]"))
     # A sample count no array holds: shaped by nothing
-    refused(reader, _gp_blob(2**40, 0, 0, 0, 0), _corrupt("the Cholesky factor holds 0 values, not the shape [1099511627776, 1099511627776]"))
+    refused(reader, _gp_blob(2**40, 1, 0, 0, 0), _corrupt("the training inputs holds 0 values, not the shape [1099511627776, 1]"))
+    # No samples, or no features
+    for n_samples, n_features in ((0, 3), (4, 0)):
+        refused(reader, _gp_blob(n_samples, n_features, 0, 0, 0), re.escape("corrupted GP blob: dimensions must be positive") + "$")
 
 
 def _interp_blob(kind: int, x: int, y: int, t: int, c: int) -> bytes:
@@ -521,7 +524,7 @@ def test_a_chain_order_that_leaves_a_target_unwritten_is_refused() -> None:
         return w.to_bytes()
 
     for new_order in ([0, 0], [1], [0, 2], [0, 1, 1]):
-        refused(reader, chain(new_order), _corrupt(f"the target order {new_order} is not an order of 2 targets"))
+        refused(reader, chain(new_order), re.escape("corrupted RegressorChain blob: order is not a permutation of 0..1") + "$")
     reader.read(with_blob(reader, chain([1, 0])))
 
 

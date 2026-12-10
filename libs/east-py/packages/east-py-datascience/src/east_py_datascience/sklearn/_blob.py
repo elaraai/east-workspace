@@ -320,10 +320,6 @@ def predict_regressor_chain(blob: EastBlob | bytes, X: np.ndarray, fn: str) -> n
         )
     children = [r.raw_bytes() for _ in range(n_targets)]
     r.finish()
-    # Every target column is written once: an order that is not a permutation
-    # of the targets would leave columns of the output unwritten
-    if not np.array_equal(np.sort(order), np.arange(n_targets)):
-        raise r.corrupt(f"the target order {order.tolist()} is not an order of {n_targets} targets")
 
     if X.shape[1] != n_features:
         raise RuntimeError(f"{fn}: X has {X.shape[1]} features, expected {n_features}")
