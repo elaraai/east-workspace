@@ -68,16 +68,22 @@ def ftp() -> Iterator[Listener]:
     listener.close()
 
 
+class Server(ThreadingHTTPServer):
+    """An HTTP server whose ``/to/<name>`` redirects to ``targets[name]``, a URL the test names."""
+
+    targets: dict[str, str]
+
+
 class Handler(BaseHTTPRequestHandler):
-    """``/ok`` answers ``ok``; ``/redirect?<url>`` redirects to ``<url>``, and
-    answers 400 to a ``<url>`` holding a CR or LF, which no header may hold."""
+    """``/ok`` answers ``ok``; ``/to/<name>`` redirects to the URL the server holds under ``<name>``."""
 
     @override
     def do_GET(self) -> None:
-        if self.path.startswith("/redirect?"):
-            target = self.path.split("?", 1)[1]
-            if "\r" in target or "\n" in target:
-                self.send_error(400)
+        assert isinstance(self.server, Server)
+        if self.path.startswith("/to/"):
+            target = self.server.targets.get(self.path.removeprefix("/to/"))
+            if target is None:
+                self.send_error(404)
                 return
             self.send_response(302)
             self.send_header("Location", target)
@@ -94,12 +100,19 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def redirect_targets(http: str, ftp: Listener) -> dict[str, str]:
+    """Where ``/to/<name>`` redirects: the server's own ``/ok``, the FTP listener, and a ``data:`` URL."""
+    return {"ok": f"{http}/ok", "ftp": f"ftp://127.0.0.1:{ftp.port}/secret.txt", "data": "data:,secret"}
+
+
 @pytest.fixture
-def http() -> Iterator[str]:
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+def http(ftp: Listener) -> Iterator[str]:
+    server = Server(("127.0.0.1", 0), Handler)
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    server.targets = redirect_targets(url, ftp)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    yield f"http://127.0.0.1:{server.server_address[1]}"
+    yield url
     server.shutdown()
     server.server_close()
     thread.join()
@@ -161,18 +174,18 @@ async def test_a_data_url_is_fetched_as_nodes_fetch_answers_it():
 
 @pytest.mark.parametrize("scheme", ["ftp", "data"])
 async def test_a_redirect_is_followed_only_to_http_or_https(http, ftp, scheme):
-    assert await fetch_get(f"{http}/redirect?{http}/ok") == "ok"
+    assert await fetch_get(f"{http}/to/ok") == "ok"
 
-    target = {"ftp": f"ftp://127.0.0.1:{ftp.port}/secret.txt", "data": "data:,secret"}[scheme]
+    target = redirect_targets(http, ftp)[scheme]
     for call in (
-        lambda: fetch_get(f"{http}/redirect?{target}"),
-        lambda: fetch_get_bytes(f"{http}/redirect?{target}"),
-        lambda: fetch_request(get_config(f"{http}/redirect?{target}")),
+        lambda: fetch_get(f"{http}/to/{scheme}"),
+        lambda: fetch_get_bytes(f"{http}/to/{scheme}"),
+        lambda: fetch_request(get_config(f"{http}/to/{scheme}")),
     ):
         with pytest.raises(urllib.error.URLError) as raised:
             await call()
         assert raised.value.reason == (
-            f"Failed to fetch {http}/redirect?{target}: redirected to {target}, "
+            f"Failed to fetch {http}/to/{scheme}: redirected to {target}, "
             f"and only http and https URLs are fetched, not {scheme}"
         )
     assert ftp.connections == 0
