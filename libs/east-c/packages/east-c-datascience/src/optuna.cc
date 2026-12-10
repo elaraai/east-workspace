@@ -168,7 +168,7 @@ std::vector<double> default_weights(size_t n)
         const size_t ramp = n - 25;
         const double lo = 1.0 / static_cast<double>(n);
         for (size_t i = 0; i < ramp; i++) {
-            double t = (ramp > 1) ? static_cast<double>(i) / static_cast<double>(ramp - 1) : 1.0;
+            double t = (ramp > 1) ? static_cast<double>(i) / static_cast<double>(ramp - 1) : 0.0;
             w[i] = lo + t * (1.0 - lo);
         }
     }
@@ -206,8 +206,9 @@ struct ContinuousParzen {
         // Sort components by mean to compute Optuna neighbor-distance bandwidths
         std::vector<size_t> order(comps.size());
         std::iota(order.begin(), order.end(), 0);
-        std::sort(order.begin(), order.end(),
-                  [&](size_t a, size_t b) { return comps[a].first < comps[b].first; });
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            return nan_safe_less(comps[a].first, comps[b].first);
+        });
 
         const size_t m = comps.size();
         mus.resize(m);
@@ -336,14 +337,14 @@ EastValue *build_named_params_array(EastType *arr_type, const std::vector<ParamS
 {
     EastType *named_t = element_type(arr_type, fn);
     EastType *pv_t = field_type(named_t, "value", fn);
-    EastValue *out = array(arr_type, fn, space.size());
+    ValuePtr out(array(arr_type, fn, space.size()));
     for (size_t i = 0; i < space.size(); i++) {
         StructBuilder sb(named_t, fn);
-        sb.set("name", east_string_len(space[i].name.data(), space[i].name.size()));
+        sb.set("name", string(space[i].name));
         sb.set("value", build_param_value(pv_t, vals[i], fn));
-        push(out, sb.build());
+        push(out.get(), sb.build());
     }
-    return out;
+    return out.release();
 }
 
 ChoiceVal internal_to_choice(const ParamSpec &spec, double internal_val)
@@ -425,8 +426,15 @@ EvalResult optuna_optimize(EastValue **args, size_t num_args, EastType *output_t
 
         if (std::strcmp(ktag, "int") == 0) {
             spec.kind = ParamKind::Int;
-            spec.int_low = lo_opt ? static_cast<int64_t>(as_float(lo_opt, fn)) : 1;
-            spec.int_high = hi_opt ? static_cast<int64_t>(as_float(hi_opt, fn)) : 100;
+            double lo_d = lo_opt ? as_float(lo_opt, fn) : 1.0;
+            double hi_d = hi_opt ? as_float(hi_opt, fn) : 100.0;
+            constexpr double kMaxSafeInt = 4.503599627370496e15; // 2^52
+            if (!std::isfinite(lo_d) || !std::isfinite(hi_d) || std::abs(lo_d) > kMaxSafeInt ||
+                std::abs(hi_d) > kMaxSafeInt)
+                throw Error(
+                    msg(fn, "int param '" + spec.name + "' requires finite integer bounds"));
+            spec.int_low = static_cast<int64_t>(lo_d);
+            spec.int_high = static_cast<int64_t>(hi_d);
             if (spec.int_low > spec.int_high)
                 throw Error(msg(fn, "int param '" + spec.name + "' has low > high"));
             spec.low = static_cast<double>(spec.int_low);
@@ -435,15 +443,16 @@ EvalResult optuna_optimize(EastValue **args, size_t num_args, EastType *output_t
             spec.kind = ParamKind::Float;
             spec.low = lo_opt ? as_float(lo_opt, fn) : 0.0;
             spec.high = hi_opt ? as_float(hi_opt, fn) : 1.0;
-            if (spec.low > spec.high)
-                throw Error(msg(fn, "float param '" + spec.name + "' has low > high"));
+            if (!std::isfinite(spec.low) || !std::isfinite(spec.high) || spec.low > spec.high)
+                throw Error(msg(fn, "float param '" + spec.name + "' requires finite low <= high"));
         } else if (std::strcmp(ktag, "log_uniform") == 0) {
             spec.kind = ParamKind::LogUniform;
             spec.low = lo_opt ? as_float(lo_opt, fn) : 1e-6;
             spec.high = hi_opt ? as_float(hi_opt, fn) : 1.0;
-            if (spec.low <= 0.0 || spec.low > spec.high)
-                throw Error(
-                    msg(fn, "log_uniform param '" + spec.name + "' requires 0 < low <= high"));
+            if (!std::isfinite(spec.low) || !std::isfinite(spec.high) || spec.low <= 0.0 ||
+                spec.low > spec.high)
+                throw Error(msg(fn, "log_uniform param '" + spec.name +
+                                        "' requires finite 0 < low <= high"));
         } else if (std::strcmp(ktag, "categorical") == 0) {
             spec.kind = ParamKind::Categorical;
             if (!ch_opt || length(ch_opt, fn) == 0)
@@ -461,7 +470,19 @@ EvalResult optuna_optimize(EastValue **args, size_t num_args, EastType *output_t
 
     bool maximize = false;
     if (EastValue *dir = some_value(field(cfg, "direction", fn), fn)) {
-        maximize = (std::strcmp(case_of(dir, fn), "maximize") == 0);
+        const char *dtag = case_of(dir, fn);
+        if (std::strcmp(dtag, "maximize") == 0) {
+            maximize = true;
+        } else if (std::strcmp(dtag, "minimize") != 0) {
+            throw Error(msg(fn, std::string("unknown direction '") + dtag + "'"));
+        }
+    }
+    if (EastValue *pr = some_value(field(cfg, "pruner", fn), fn)) {
+        const char *ptag = case_of(pr, fn);
+        if (std::strcmp(ptag, "none") != 0 && std::strcmp(ptag, "median") != 0 &&
+            std::strcmp(ptag, "hyperband") != 0) {
+            throw Error(msg(fn, std::string("unknown pruner '") + ptag + "'"));
+        }
     }
     const int64_t n_trials = as_integer(field(cfg, "n_trials", fn), fn);
     if (n_trials <= 0) throw Error(msg(fn, "n_trials must be positive"));
@@ -544,24 +565,47 @@ EvalResult optuna_optimize(EastValue **args, size_t num_args, EastType *output_t
                 if (it != initial_map.end()) {
                     const ChoiceVal &iv = it->second;
                     if (spec.kind == ParamKind::Int) {
-                        int64_t v = (iv.kind == ChoiceKind::Int)
-                                        ? iv.i_val
-                                        : static_cast<int64_t>(std::llround(iv.f_val));
-                        v = std::clamp(v, spec.int_low, spec.int_high);
+                        int64_t v = 0;
+                        if (iv.kind == ChoiceKind::Int) {
+                            v = iv.i_val;
+                        } else if (iv.kind == ChoiceKind::Float && std::isfinite(iv.f_val)) {
+                            v = static_cast<int64_t>(std::llround(iv.f_val));
+                        } else {
+                            throw Error(msg(fn, "initial_params '" + spec.name +
+                                                    "' must be an integer or finite float"));
+                        }
+                        if (v < spec.int_low || v > spec.int_high)
+                            throw Error(msg(fn, "initial_params '" + spec.name + "' out of range"));
                         internal_vals[p] = static_cast<double>(v);
                         trial_vals[p] = internal_to_choice(spec, internal_vals[p]);
                         continue;
                     } else if (spec.kind == ParamKind::Float) {
-                        double v = (iv.kind == ChoiceKind::Float) ? iv.f_val
-                                                                  : static_cast<double>(iv.i_val);
-                        v = std::clamp(v, spec.low, spec.high);
+                        double v = 0.0;
+                        if (iv.kind == ChoiceKind::Float) {
+                            v = iv.f_val;
+                        } else if (iv.kind == ChoiceKind::Int) {
+                            v = static_cast<double>(iv.i_val);
+                        } else {
+                            throw Error(msg(fn, "initial_params '" + spec.name +
+                                                    "' must be a float or integer"));
+                        }
+                        if (!std::isfinite(v) || v < spec.low || v > spec.high)
+                            throw Error(msg(fn, "initial_params '" + spec.name + "' out of range"));
                         internal_vals[p] = v;
                         trial_vals[p] = internal_to_choice(spec, internal_vals[p]);
                         continue;
                     } else if (spec.kind == ParamKind::LogUniform) {
-                        double v = (iv.kind == ChoiceKind::Float) ? iv.f_val
-                                                                  : static_cast<double>(iv.i_val);
-                        v = std::clamp(v, spec.low, spec.high);
+                        double v = 0.0;
+                        if (iv.kind == ChoiceKind::Float) {
+                            v = iv.f_val;
+                        } else if (iv.kind == ChoiceKind::Int) {
+                            v = static_cast<double>(iv.i_val);
+                        } else {
+                            throw Error(msg(fn, "initial_params '" + spec.name +
+                                                    "' must be a float or integer"));
+                        }
+                        if (!std::isfinite(v) || v < spec.low || v > spec.high)
+                            throw Error(msg(fn, "initial_params '" + spec.name + "' out of range"));
                         internal_vals[p] = std::log(v);
                         trial_vals[p] = internal_to_choice(spec, internal_vals[p]);
                         continue;
@@ -575,7 +619,11 @@ EvalResult optuna_optimize(EastValue **args, size_t num_args, EastType *output_t
                                 break;
                             }
                         }
-                        if (matched) continue;
+                        if (!matched) {
+                            throw Error(msg(fn, "initial_params '" + spec.name +
+                                                    "' is not in categorical choices"));
+                        }
+                        continue;
                     }
                 }
             }
@@ -658,24 +706,27 @@ EvalResult optuna_optimize(EastValue **args, size_t num_args, EastType *output_t
         }
 
         // Invoke East objective closure with Array<NamedParamType>
-        EastValue *params_val = build_named_params_array(best_params_type, space, trial_vals, fn);
-        EastValue *argv[1] = {params_val};
-        EvalResult r = east_call(objective, argv, 1);
-        east_value_release(params_val);
-        if (r.status == EVAL_ERROR) {
-            std::string emsg = r.error_message ? r.error_message : "optuna objective failed";
-            eval_result_free(&r);
+        ValuePtr params_val(build_named_params_array(best_params_type, space, trial_vals, fn));
+        EastValue *argv[1] = {params_val.get()};
+        EvalResultGuard rg(east_call(objective, argv, 1));
+        if (rg.res.status == EVAL_ERROR) {
+            std::string emsg =
+                rg.res.error_message ? rg.res.error_message : "optuna objective failed";
             throw Error(emsg);
         }
-        double score = as_float(r.value, fn);
-        eval_result_free(&r);
+        double score = as_float(rg.res.value, fn);
 
+        if (std::isnan(score)) continue;
         TrialRecord rec;
         rec.id = t;
         rec.internal_vals = std::move(internal_vals);
         rec.values = std::move(trial_vals);
         rec.score = score;
         completed.push_back(std::move(rec));
+    }
+
+    if (completed.empty()) {
+        throw Error(msg(fn, "No trials are completed yet"));
     }
 
     size_t best_idx = 0;
@@ -685,20 +736,20 @@ EvalResult optuna_optimize(EastValue **args, size_t num_args, EastType *output_t
         }
     }
 
-    EastValue *trials_arr = array(trials_type, fn, completed.size());
+    ValuePtr trials_arr(array(trials_type, fn, completed.size()));
     for (const TrialRecord &rec : completed) {
         StructBuilder tb(trial_elem_type, fn);
         tb.set("trial_id", east_integer(rec.id));
         tb.set("params", build_named_params_array(trial_params_type, space, rec.values, fn));
         tb.set("score", east_float(rec.score));
-        push(trials_arr, tb.build());
+        push(trials_arr.get(), tb.build());
     }
 
     StructBuilder sb(output_type, fn);
     sb.set("best_params",
            build_named_params_array(best_params_type, space, completed[best_idx].values, fn));
     sb.set("best_score", east_float(completed[best_idx].score));
-    sb.set("trials", trials_arr);
+    sb.set("trials", trials_arr.release());
     return eval_ok(sb.build());
 }
 

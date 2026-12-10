@@ -186,6 +186,8 @@ def _to_torch(value: tuple[str, dict[str, Any]], device: Any, fn: str, name: str
 
     tag, tensor = value
     shape = tuple(int(d) for d in tensor["shape"])
+    if any(d < 0 for d in shape):
+        raise NnError(f"{fn}: '{name}' has negative dimension in shape {list(shape)}")
     data: np.ndarray = np.array(tensor["data"], dtype=_NUMPY_DTYPES[tag])  # a writable copy, torch's own
     count = int(math.prod(shape))
     if data.shape[0] != count:
@@ -800,6 +802,8 @@ def nn_import_torch(blob: EastBlob, names: EastDict) -> EastDict:
         if not tensor.dtype.is_floating_point:
             raise NnError(f"{fn}: the state dict's '{torch_name}' is {str(tensor.dtype).removeprefix('torch.')}, not a float tensor")
         for weight in by_torch_name.get(str(torch_name), [str(torch_name)]):
+            if weight in weights:
+                raise NnError(f"{fn}: two entries of the state dict name the weight '{weight}'")
             weights[weight] = _tensor_struct(
                 [int(d) for d in tensor.shape], tensor.detach().cpu().contiguous().double().reshape(-1).numpy()
             )

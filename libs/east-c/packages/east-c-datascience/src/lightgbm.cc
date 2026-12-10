@@ -326,10 +326,18 @@ std::vector<double> predict_proba_impl(EastValue *model_blob, const Matrix &X,
     int num_class = 0;
     std::vector<double> out = predict_mat(booster.h, X, num_class, fn);
     size_t C = classes_out.size();
+    if (C < 2 ||
+        !((C == 2 && num_class == 1) || (num_class > 0 && static_cast<size_t>(num_class) == C))) {
+        throw Error(msg(fn, "corrupted LightGBM classifier blob: class count mismatch"));
+    }
     if (X.rows == 0) return {};
 
+    const size_t expected_out = checked_mul(X.rows, static_cast<size_t>(num_class), fn);
+    if (out.size() != expected_out) {
+        throw Error(msg(fn, "corrupted LightGBM classifier output size"));
+    }
     if (C == 2 && num_class == 1) {
-        std::vector<double> proba(X.rows * 2);
+        std::vector<double> proba(checked_mul(X.rows, 2, fn));
         for (size_t i = 0; i < X.rows; i++) {
             double p1 = out[i];
             proba[i * 2] = 1.0 - p1;

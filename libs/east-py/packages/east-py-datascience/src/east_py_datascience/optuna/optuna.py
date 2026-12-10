@@ -8,6 +8,7 @@ Provides Bayesian optimization using Optuna's TPE sampler for East programs.
 Supports general parameter optimization with mixed parameter types.
 """
 
+import math
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -278,7 +279,41 @@ def optuna_optimize(
     # Enqueue initial params if provided (warm-start)
     initial_params = config["initial_params"].unwrap_or(None)
     if initial_params is not None:
-        study.enqueue_trial({str(param["name"]): param["value"].value for param in initial_params})
+        space_by_name = {str(p["name"]): p for p in search_space}
+        enqueue: dict[str, Any] = {}
+        for param in initial_params:
+            pname = str(param["name"])
+            pval = param["value"]
+            tag = pval.type
+            val = pval.value
+            if pname in space_by_name:
+                pdef = space_by_name[pname]
+                kind = pdef["kind"].type
+                if kind == "int":
+                    if tag != "int":
+                        raise ValueError(f"initial_params '{pname}' expects int, got {tag}")
+                    lo = int(pdef["low"].unwrap_or(1))
+                    hi = int(pdef["high"].unwrap_or(100))
+                    if val < lo or val > hi:
+                        raise ValueError(f"initial_params '{pname}'={val} outside [{lo}, {hi}]")
+                elif kind in ("float", "log_uniform"):
+                    if tag not in ("float", "int"):
+                        raise ValueError(f"initial_params '{pname}' expects numeric, got {tag}")
+                    fv = float(val)
+                    default_lo = 1e-6 if kind == "log_uniform" else 0.0
+                    f_lo = float(pdef["low"].unwrap_or(default_lo))
+                    f_hi = float(pdef["high"].unwrap_or(1.0))
+                    if not math.isfinite(fv) or fv < f_lo or fv > f_hi:
+                        raise ValueError(f"initial_params '{pname}'={fv} outside [{f_lo}, {f_hi}]")
+                    val = fv
+                elif kind == "categorical":
+                    choices = pdef["choices"].unwrap_or(None)
+                    if choices is None or len(choices) == 0:
+                        raise ValueError(f"categorical param {pname} requires choices")
+                    if not any(c.type == tag and c.value == val for c in choices):
+                        raise ValueError(f"initial_params '{pname}'={val!r} not in choices")
+            enqueue[pname] = val
+        study.enqueue_trial(enqueue)
 
     def wrapped_objective(trial: optuna.Trial) -> float:
         """Wrap Optuna trial to call East objective function."""

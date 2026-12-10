@@ -21,6 +21,7 @@
 #include <cstring>
 #include <iomanip>
 #include <limits>
+#include <locale>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -56,6 +57,7 @@ std::string direction_name(EastValue *dir_variant, const char *fn)
 std::string format_double(double v)
 {
     std::ostringstream oss;
+    oss.imbue(std::locale::classic());
     oss << std::setprecision(17) << v;
     return oss.str();
 }
@@ -102,42 +104,44 @@ class EastMadsEvaluator final : public NOMAD::Evaluator
             }
             NOMAD::EvalPointPtr x_ptr = block[k];
             const size_t dim = x_ptr->size();
-            EastValue *xv = east_vector_new_uninit(&east_float_type, dim);
+            ValuePtr xv(east_vector_new_uninit(&east_float_type, dim));
             if (!xv) {
                 failure_->failed = true;
                 failure_->message = msg(fn_, "out of memory");
+                NOMAD::Step::setUserTerminate();
                 eval_ok[k] = false;
                 count_eval[k] = true;
                 continue;
             }
-            double *buf = static_cast<double *>(xv->data.vector.data);
+            double *buf = static_cast<double *>(xv.get()->data.vector.data);
             for (size_t i = 0; i < dim; i++) {
                 buf[i] = (*x_ptr)[i].todouble();
             }
 
             std::ostringstream bbo;
+            bbo.imbue(std::locale::classic());
             bbo << std::setprecision(17);
             bool ok = true;
 
             auto call_one = [&](struct EastCompiledFn *closure, bool prepend_space) {
-                EastValue *argv[1] = {xv};
-                EvalResult r = east_call(closure, argv, 1);
-                if (r.status == EVAL_ERROR) {
+                EastValue *argv[1] = {xv.get()};
+                EvalResultGuard rg(east_call(closure, argv, 1));
+                if (rg.res.status == EVAL_ERROR) {
                     failure_->failed = true;
-                    failure_->message = r.error_message ? r.error_message : "MADS callback failed";
-                    eval_result_free(&r);
+                    failure_->message =
+                        rg.res.error_message ? rg.res.error_message : "MADS callback failed";
+                    NOMAD::Step::setUserTerminate();
                     ok = false;
                     return;
                 }
-                if (!r.value || r.value->kind != EAST_VAL_FLOAT) {
+                if (!rg.res.value || rg.res.value->kind != EAST_VAL_FLOAT) {
                     failure_->failed = true;
                     failure_->message = msg(fn_, "expected a Float from MADS callback");
-                    eval_result_free(&r);
+                    NOMAD::Step::setUserTerminate();
                     ok = false;
                     return;
                 }
-                double val = r.value->data.float64;
-                eval_result_free(&r);
+                double val = rg.res.value->data.float64;
                 if (prepend_space) bbo << ' ';
                 if (std::isnan(val)) {
                     ok = false;
@@ -150,7 +154,6 @@ class EastMadsEvaluator final : public NOMAD::Evaluator
             for (size_t c = 0; ok && c < constraints_.size(); c++) {
                 call_one(constraints_[c], true);
             }
-            east_value_release(xv);
 
             if (ok) {
                 x_ptr->setBBO(bbo.str());
@@ -185,6 +188,16 @@ EvalResult mads_optimize(EastValue **args, size_t num_args, EastType *output_typ
     if (dim == 0) throw Error(msg(fn, "x0 must be non-empty"));
     if (lb_vec.size() != dim || ub_vec.size() != dim)
         throw Error(msg(fn, "bounds lower and upper must match x0 length"));
+    for (size_t i = 0; i < dim; i++) {
+        if (!std::isfinite(x0_vec[i])) throw Error(msg(fn, "x0 values must be finite"));
+        if (std::isnan(lb_vec[i]) || std::isnan(ub_vec[i]))
+            throw Error(msg(fn, "bounds must not be NaN"));
+        if (std::isinf(lb_vec[i]) && lb_vec[i] > 0)
+            throw Error(msg(fn, "lower bound cannot be +inf"));
+        if (std::isinf(ub_vec[i]) && ub_vec[i] < 0)
+            throw Error(msg(fn, "upper bound cannot be -inf"));
+        if (lb_vec[i] > ub_vec[i]) throw Error(msg(fn, "lower bound must not exceed upper bound"));
+    }
 
     std::vector<struct EastCompiledFn *> constraint_fns;
     std::string bb_output_type = "OBJ";
@@ -297,7 +310,7 @@ EvalResult mads_optimize(EastValue **args, size_t num_args, EastType *output_typ
     }
 
     const int run_flag = main_step.getRunFlag();
-    const bool success = (run_flag >= 0) && std::isfinite(f_best);
+    const bool success = (nb_feas > 0) && (run_flag >= 0) && std::isfinite(f_best);
 
     StructBuilder sb(output_type, fn);
     sb.set("x_best", float_vector(x_best));

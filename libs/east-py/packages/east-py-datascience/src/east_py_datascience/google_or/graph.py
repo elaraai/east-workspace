@@ -250,6 +250,13 @@ def min_cost_flow(
     unit_costs = [int(c) for c in input_data.get("unit_costs")]
     supplies = [int(s) for s in input_data.get("supplies")]
 
+    n_arcs = len(start_nodes)
+    if len(end_nodes) != n_arcs or len(capacities) != n_arcs or len(unit_costs) != n_arcs:
+        raise RuntimeError(
+            "google_or_min_cost_flow: start_nodes, end_nodes, capacities, and unit_costs "
+            "must have the same length"
+        )
+
     smcf = min_cost_flow.SimpleMinCostFlow()
 
     for i in range(len(start_nodes)):
@@ -348,6 +355,12 @@ def max_flow(
     capacities = [int(c) for c in input_data.get("capacities")]
     source = int(input_data.get("source"))
     sink = int(input_data.get("sink"))
+
+    n_arcs = len(start_nodes)
+    if len(end_nodes) != n_arcs or len(capacities) != n_arcs:
+        raise RuntimeError(
+            "google_or_max_flow: start_nodes, end_nodes, and capacities must have the same length"
+        )
 
     smf = max_flow.SimpleMaxFlow()
 

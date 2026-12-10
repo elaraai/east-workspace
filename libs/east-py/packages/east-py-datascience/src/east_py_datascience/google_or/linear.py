@@ -647,11 +647,13 @@ def linear_solve_columns(
             }
         )
 
-    # The model, filled in bulk from the vectors, then handed to the solver whole
+    # The model, filled in bulk from the vectors, then handed to the solver whole.
+    # Sum any duplicate column indices within a row so the solver proto has unique var_index entries.
+    A = csr_matrix((coeff, col_ix, row_ptr), shape=(n_rows, n_vars))
+    A.sum_duplicates()
     builder = model_builder.Model()
     builder.helper.fill_model_from_sparse_data(
-        var_lower, var_upper, objective, row_lower, row_upper,
-        csr_matrix((coeff, col_ix, row_ptr), shape=(n_rows, n_vars)),
+        var_lower, var_upper, objective, row_lower, row_upper, A,
     )
     for i in np.flatnonzero(var_integer):
         builder.helper.set_var_integrality(int(i), True)
@@ -1007,7 +1009,9 @@ def linear_solve_with_duals(
         for h in hints_opt:
             idx = vidx.get(h["var"])
             if idx is not None:
-                hint_values[vlist[idx]] = float(h["value"])
+                val = float(h["value"])
+                if math.isfinite(val):
+                    hint_values[vlist[idx]] = val
     model_params = (
         mathopt.ModelSolveParameters(solution_hints=[mathopt.SolutionHint(variable_values=hint_values)])
         if hint_values
@@ -1182,7 +1186,7 @@ def linear_solve_columns_with_duals(
         h_index = hints_opt["index"].to_numpy(dtype=np.int64).tolist()
         h_value = hints_opt["value"].to_numpy(dtype=np.float64).tolist()
         for ci, val in zip(h_index, h_value, strict=False):
-            if 0 <= ci < n_vars:
+            if 0 <= ci < n_vars and math.isfinite(float(val)):
                 hint_values[vlist[ci]] = float(val)
     model_params = (
         mathopt.ModelSolveParameters(solution_hints=[mathopt.SolutionHint(variable_values=hint_values)])

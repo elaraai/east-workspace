@@ -559,8 +559,8 @@ def scipy_interpolate_1d_fit(
 ) -> EastVariant:
     """Fit a 1-D piecewise interpolator to (x, y) data.
 
-    The fitted model is serialized with cloudpickle and returned as a
-    ``ScipyModelBlobType`` variant for use with
+    The fitted model is serialized into a portable ``E3INT001`` binary blob
+    and returned as a ``ScipyModelBlobType`` variant for use with
     :func:`scipy_interpolate_1d_predict`.
 
     Args:
@@ -575,8 +575,8 @@ def scipy_interpolate_1d_fit(
 
     Returns:
         ``ScipyModelBlobType`` (``EastVariant`` tagged ``scipy_interp_1d``):
-        ``{data: Blob, kind: InterpolationKindType}`` - the cloudpickle
-        serialized ``scipy.interpolate.interp1d`` instance.
+        ``{data: Blob, kind: InterpolationKindType}`` - the portable binary
+        encoding of the 1-D piecewise interpolator.
 
     Raises:
         NotImplementedError: the ``scipy`` extra is not installed.
@@ -624,6 +624,7 @@ def scipy_interpolate_1d_predict(
     Raises:
         RuntimeError: ``model_blob`` is not tagged ``scipy_interp_1d``.
     """
+    _check_scipy_support()
     payload = expect_case(model_blob, "scipy_interp_1d", "scipy_interpolate_1d_predict")
     y_np = evaluate_interp_1d(payload["data"], x.to_numpy(), "scipy_interpolate_1d_predict")
 
@@ -671,6 +672,8 @@ def scipy_optimize_minimize(
     from scipy import optimize
 
     x0_np = x0.to_numpy()
+    if x0_np.size == 0:
+        raise RuntimeError("scipy_optimize_minimize: x0 must be non-empty")
 
     # Wrap East function for scipy
     def wrapped_objective(x):
@@ -790,9 +793,9 @@ def scipy_optimize_dual_annealing(
     """Global optimization over a bounded continuous domain using dual annealing.
 
     Combines generalized simulated annealing with a local gradient-based search
-    (L-BFGS-B by default).  Faster than pure Python simanneal for continuous
-    problems.  The East objective is wrapped to convert between numpy arrays and
-    ``EastVector`` on each call.
+    (L-BFGS-B by default) for continuous global optimization. The East
+    objective is wrapped to convert between numpy arrays and ``EastVector`` on
+    each call.
 
     Args:
         objective_fn: ``ScalarObjectiveType`` - East function
@@ -989,8 +992,9 @@ def scipy_kde_fit(
 ) -> EastVariant:
     """Fit a Gaussian kernel density estimator to a 1-D sample.
 
-    The fitted KDE is serialized with cloudpickle and returned as a
-    ``ScipyModelBlobType`` variant for use with :func:`scipy_kde_evaluate`.
+    The fitted KDE is serialized into a portable ``E3KDE001`` binary blob and
+    returned as a ``ScipyModelBlobType`` variant for use with
+    :func:`scipy_kde_evaluate`.
 
     Args:
         data: ``Vector<Float>`` (``EastVector``) - the training sample.
@@ -1007,8 +1011,7 @@ def scipy_kde_fit(
     Returns:
         ``ScipyModelBlobType`` (``EastVariant`` tagged ``scipy_kde``):
         ``{data: Blob, metadata: {bandwidth: Float, data_min: Float,
-        data_max: Float}}`` - the cloudpickle serialized
-        ``scipy.stats.gaussian_kde`` instance.
+        data_max: Float}}`` - the portable binary encoding of the Gaussian KDE.
 
     Raises:
         NotImplementedError: the ``scipy`` extra is not installed.

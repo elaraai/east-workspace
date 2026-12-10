@@ -53,8 +53,12 @@ static char *read_file(const char *path)
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
     long len = ftell(f);
+    if (len < 0) {
+        fclose(f);
+        return NULL;
+    }
     fseek(f, 0, SEEK_SET);
-    char *buf = malloc(len > 0 ? (size_t)len + 1 : 1);
+    char *buf = malloc((size_t)len + 1);
     if (!buf) {
         fclose(f);
         return NULL;

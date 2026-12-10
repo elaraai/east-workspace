@@ -24,6 +24,7 @@ from east_py_datascience.xgboost.xgboost_impl import (
     xgboost_predict_class,
     xgboost_predict_proba,
     xgboost_predict_quantile,
+    xgboost_resave,
     xgboost_train_classifier,
     xgboost_train_quantile,
     xgboost_train_regressor,
@@ -40,6 +41,7 @@ __all__ = [
     "xgboost_predict_proba",
     "xgboost_train_quantile",
     "xgboost_predict_quantile",
+    "xgboost_resave",
     # East type definitions
     "XGBoostConfigType",
     "XGBoostQuantileConfigType",

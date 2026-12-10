@@ -6,7 +6,7 @@
 
 Provides Bayesian linear regression, hierarchical models, and multi-layer
 joint estimation with full posterior analysis using PyMC.
-Uses cloudpickle for model serialization.
+Uses a portable binary codec (E3PMC001) for model serialization.
 """
 
 import numpy as np
@@ -392,14 +392,14 @@ PyMCModelBlobType = VariantType(
 
 Cases:
 - ``pymc_regression`` - Bayesian linear regression blob:
-  ``data`` (the cloudpickled trace, an ArviZ ``DataTree``), ``n_features``,
+  ``data`` (the portable ``E3PMC001`` posterior trace blob), ``n_features``,
   ``n_targets``, ``include_intercept``.
 - ``pymc_hierarchical`` - hierarchical model blob:
-  ``data`` (the cloudpickled trace, an ArviZ ``DataTree``), ``n_features``,
+  ``data`` (the portable ``E3PMC001`` posterior trace blob), ``n_features``,
   ``n_targets``, ``n_groups`` (distinct group count after remapping).
 - ``pymc_multi_layer`` - multi-layer joint model blob:
-  ``data`` (the cloudpickled trace, an ArviZ ``DataTree``, or L1
-  point-estimate coefficients), ``layer_names``, ``parameter_names``
+  ``data`` (the portable ``E3PMC001`` posterior trace or L1 point-estimate
+  blob), ``layer_names``, ``parameter_names``
   (``Array<String>`` - ordered lists from the layer specs).
 """
 
@@ -622,7 +622,7 @@ def pymc_train_regression(
 
     Returns:
         ``PyMCModelBlobType`` (``EastVariant`` tagged ``pymc_regression``):
-        ``{data: Blob (cloudpickle), n_features: Integer, n_targets: Integer,
+        ``{data: Blob, n_features: Integer, n_targets: Integer,
         include_intercept: Boolean}``.
 
     Raises:
@@ -644,6 +644,8 @@ def pymc_train_regression(
 
     n_samples, n_features = X_np.shape
     n_targets = Y_np.shape[1]
+    if n_samples == 0 or n_features == 0 or n_targets == 0:
+        raise RuntimeError("pymc_train_regression: X and Y must be non-empty")
 
     include_intercept = bool(config["include_intercept"].unwrap_or(True))
     prior_spec = config["prior"].unwrap_or(None)
@@ -742,7 +744,7 @@ def pymc_train_hierarchical(
 
     Returns:
         ``PyMCModelBlobType`` (``EastVariant`` tagged ``pymc_hierarchical``):
-        ``{data: Blob (cloudpickle), n_features: Integer, n_targets: Integer,
+        ``{data: Blob, n_features: Integer, n_targets: Integer,
         n_groups: Integer}``.
 
     Raises:
@@ -770,6 +772,8 @@ def pymc_train_hierarchical(
 
     n_samples, n_features = X_np.shape
     n_targets = Y_np.shape[1]
+    if n_samples == 0 or n_features == 0 or n_targets == 0:
+        raise RuntimeError("pymc_train_hierarchical: X, Y, and groups must be non-empty")
 
     # Group labels become 0..n_groups-1 indices into the group coefficients
     unique_groups, group_idx = np.unique(groups_np, return_inverse=True)
@@ -900,10 +904,10 @@ def pymc_train_multi_layer(
 
     Returns:
         ``PyMCModelBlobType`` (``EastVariant`` tagged ``pymc_multi_layer``):
-        ``{data: Blob (cloudpickle), layer_names: Array<String>,
+        ``{data: Blob, layer_names: Array<String>,
         parameter_names: Array<String>}``. The blob encodes either a
-        full MCMC trace (an ArviZ ``DataTree``) or L1 point-estimate
-        coefficients.
+        full MCMC trace or L1 point-estimate coefficients in the portable
+        ``E3PMC001`` format.
 
     Raises:
         NotImplementedError: the ``pymc`` extra is not installed.
@@ -1408,12 +1412,24 @@ def pymc_posterior_predictive_check(
     model = decode_pymc(model_blob.value["data"], "pymc_posterior_predictive_check")
     X_np = X.to_numpy()
     Y_np = Y_observed.to_numpy()
+    if X_np.shape[0] != Y_np.shape[0]:
+        raise RuntimeError(
+            f"pymc_posterior_predictive_check: X ({X_np.shape[0]}) and "
+            f"Y_observed ({Y_np.shape[0]}) have different sample counts"
+        )
     n_targets = Y_np.shape[1]
 
     # (draws, obs, targets); a multi-layer model is checked on its first layer
     Y_pred_expanded = _posterior_predictions(
         model, X_np, None, 100, "pymc_posterior_predictive_check"
     )
+    if n_targets != Y_pred_expanded.shape[2]:
+        raise RuntimeError(
+            f"pymc_posterior_predictive_check: Y_observed has {n_targets} targets, "
+            f"expected {Y_pred_expanded.shape[2]}"
+        )
+    if X_np.shape[0] == 0:
+        raise RuntimeError("pymc_posterior_predictive_check: X and Y_observed must be non-empty")
 
     # Compute per-target metrics
     results: list[EastStruct] = []

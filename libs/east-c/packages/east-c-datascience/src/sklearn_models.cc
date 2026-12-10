@@ -289,8 +289,13 @@ GmmModel decode_gmm(std::string_view raw, const char *fn)
         throw Error(msg(fn, "unknown GMM covariance type id"));
     GmmModel g;
     g.cov_type = static_cast<CovType>(cid);
-    g.K = static_cast<size_t>(r.u64());
-    g.D = static_cast<size_t>(r.u64());
+    uint64_t k_u64 = r.u64();
+    uint64_t d_u64 = r.u64();
+    constexpr uint64_t kMaxIdx = static_cast<uint64_t>(std::numeric_limits<Eigen::Index>::max());
+    if (k_u64 == 0 || d_u64 == 0 || k_u64 > kMaxIdx || d_u64 > kMaxIdx)
+        throw Error(msg(fn, "corrupted GMM model blob dimensions"));
+    g.K = static_cast<size_t>(k_u64);
+    g.D = static_cast<size_t>(d_u64);
     g.converged = r.u8() != 0;
     g.n_iter = r.u64();
     g.lower_bound = r.f64();
@@ -299,6 +304,22 @@ GmmModel decode_gmm(std::string_view raw, const char *fn)
     g.covariances = r.f64_vec();
     g.precisions_cholesky = r.f64_vec();
     r.finish();
+
+    const size_t kd = checked_mul(g.K, g.D, fn);
+    size_t expected_cov = 0;
+    if (g.cov_type == CovType::Full) {
+        expected_cov = checked_mul(kd, g.D, fn);
+    } else if (g.cov_type == CovType::Tied) {
+        expected_cov = checked_mul(g.D, g.D, fn);
+    } else if (g.cov_type == CovType::Diag) {
+        expected_cov = kd;
+    } else {
+        expected_cov = g.K;
+    }
+    if (w.size() != g.K || m.size() != kd || g.covariances.size() != expected_cov ||
+        g.precisions_cholesky.size() != expected_cov) {
+        throw Error(msg(fn, "corrupted GMM model blob dimensions"));
+    }
 
     g.weights = Eigen::Map<const Eigen::VectorXd>(w.data(), static_cast<Eigen::Index>(g.K));
     g.means = Eigen::Map<const RowMatrix>(m.data(), static_cast<Eigen::Index>(g.K),
@@ -357,6 +378,16 @@ EvalResult gmm_fit(EastValue **args, size_t num_args, EastType *output_type)
         seed = static_cast<uint64_t>(as_integer(v, fn));
     }
 
+    if (Xm.cols == 0) {
+        throw Error(msg(fn, "Fitting failed - X must have at least 1 feature"));
+    }
+    if (!std::isfinite(reg_covar) || reg_covar < 0.0) {
+        throw Error(msg(fn, "Fitting failed - reg_covar must be finite and non-negative"));
+    }
+    for (double v : Xm.data) {
+        if (!std::isfinite(v))
+            throw Error(msg(fn, "Fitting failed - X contains non-finite values"));
+    }
     if (n_components < 1 || static_cast<size_t>(n_components) > Xm.rows) {
         throw Error(msg(fn, "Fitting failed - n_components must be in [1, n_samples]"));
     }
@@ -380,13 +411,19 @@ EvalResult gmm_fit(EastValue **args, size_t num_args, EastType *output_type)
 
         double prev_lb = -std::numeric_limits<double>::infinity();
         bool conv = false;
+        bool ok_init = true;
         uint64_t it = 0;
         for (; it < static_cast<uint64_t>(std::max<int64_t>(1, max_iter)); it++) {
             Eigen::MatrixXd wlp = gmm_weighted_log_prob(cur, X);
             Eigen::VectorXd log_norm = logsumexp_rows(wlp);
             double lb = log_norm.mean();
             resp = (wlp.colwise() - log_norm).array().exp();
-            if (!m_step(X, resp, reg_covar, cur)) break;
+            GmmModel next_cur = cur;
+            if (!m_step(X, resp, reg_covar, next_cur)) {
+                ok_init = (it > 0 && std::isfinite(prev_lb));
+                break;
+            }
+            cur = std::move(next_cur);
             if (std::abs(lb - prev_lb) < tol) {
                 conv = true;
                 prev_lb = lb;
@@ -395,6 +432,7 @@ EvalResult gmm_fit(EastValue **args, size_t num_args, EastType *output_type)
             }
             prev_lb = lb;
         }
+        if (!ok_init || !std::isfinite(prev_lb)) continue;
         cur.converged = conv;
         cur.n_iter = it;
         cur.lower_bound = prev_lb;
@@ -505,15 +543,26 @@ EvalResult gmm_sample(EastValue **args, size_t num_args, EastType *output_type)
             Eigen::Map<const RowMatrix> C(g.covariances.data() + k * g.D * g.D,
                                           static_cast<Eigen::Index>(g.D),
                                           static_cast<Eigen::Index>(g.D));
-            L_full[k] = Eigen::LLT<Eigen::MatrixXd>(C).matrixL();
+            Eigen::LLT<Eigen::MatrixXd> llt(C);
+            if (llt.info() != Eigen::Success)
+                throw Error(msg(fn, "corrupted GMM blob: non-positive-definite covariance"));
+            L_full[k] = llt.matrixL();
         }
     } else if (g.cov_type == CovType::Tied) {
         Eigen::Map<const RowMatrix> C(g.covariances.data(), static_cast<Eigen::Index>(g.D),
                                       static_cast<Eigen::Index>(g.D));
-        L_tied = Eigen::LLT<Eigen::MatrixXd>(C).matrixL();
+        Eigen::LLT<Eigen::MatrixXd> llt(C);
+        if (llt.info() != Eigen::Success)
+            throw Error(msg(fn, "corrupted GMM blob: non-positive-definite covariance"));
+        L_tied = llt.matrixL();
+    } else {
+        for (double v : g.covariances) {
+            if (!std::isfinite(v) || v < 0.0)
+                throw Error(msg(fn, "corrupted GMM blob: negative or non-finite variance"));
+        }
     }
 
-    std::vector<double> out(static_cast<size_t>(n_samples) * g.D);
+    std::vector<double> out(checked_mul(static_cast<size_t>(n_samples), g.D, fn));
     Eigen::VectorXd z(static_cast<Eigen::Index>(g.D));
     for (int64_t i = 0; i < n_samples; i++) {
         size_t k = comp_dist(rng);
@@ -571,6 +620,20 @@ EvalResult gmm_aic(EastValue **args, size_t num_args, EastType *output_type)
 
 /* ---- RegressorChain (E3CHN001) ---------------------------------------- */
 
+void validate_chain_order(const std::vector<int64_t> &order, size_t n_targets, const char *fn)
+{
+    if (order.size() != n_targets)
+        throw Error(msg(fn, "order length must equal number of targets"));
+    std::vector<uint8_t> seen(n_targets, 0);
+    for (int64_t idx : order) {
+        if (idx < 0 || static_cast<size_t>(idx) >= n_targets)
+            throw Error(msg(fn, "order index out of range [0, n_targets)"));
+        if (seen[static_cast<size_t>(idx)])
+            throw Error(msg(fn, "order contains duplicate target index"));
+        seen[static_cast<size_t>(idx)] = 1;
+    }
+}
+
 EvalResult regressor_chain_train(EastValue **args, size_t num_args, EastType *output_type)
 {
     constexpr const char *fn = "sklearn_regressor_chain_train";
@@ -599,8 +662,7 @@ EvalResult regressor_chain_train(EastValue **args, size_t num_args, EastType *ou
     std::vector<int64_t> order(Y.cols);
     if (EastValue *ov = some_value(field(cfg, "order", fn), fn)) {
         order = integers(ov, fn);
-        if (order.size() != Y.cols)
-            throw Error(msg(fn, "order length must equal number of targets"));
+        validate_chain_order(order, Y.cols, fn);
     } else {
         std::iota(order.begin(), order.end(), 0);
     }
@@ -660,8 +722,10 @@ EvalResult regressor_chain_predict(EastValue **args, size_t num_args, EastType *
         throw Error(msg(fn, "unknown RegressorChain base estimator id"));
     ChainBase base_id = static_cast<ChainBase>(bid);
     size_t n_features = static_cast<size_t>(r.u64());
-    size_t n_targets = static_cast<size_t>(r.u64());
+    uint64_t n_targets_u64 = r.u64();
     std::vector<int64_t> order = r.i64_vec();
+    const size_t n_targets = r.checked_count(n_targets_u64, sizeof(uint64_t));
+    validate_chain_order(order, n_targets, fn);
     std::vector<std::string> children;
     children.reserve(n_targets);
     for (size_t t = 0; t < n_targets; t++)
@@ -676,7 +740,7 @@ EvalResult regressor_chain_predict(EastValue **args, size_t num_args, EastType *
         Matrix X_aug;
         X_aug.rows = X.rows;
         X_aug.cols = n_features + step;
-        X_aug.data.resize(X_aug.rows * X_aug.cols);
+        X_aug.data.resize(checked_mul(X_aug.rows, X_aug.cols, fn));
         for (size_t row = 0; row < X.rows; row++) {
             for (size_t j = 0; j < n_features; j++)
                 X_aug.data[row * X_aug.cols + j] = X.data[row * n_features + j];
@@ -692,7 +756,7 @@ EvalResult regressor_chain_predict(EastValue **args, size_t num_args, EastType *
         }
     }
 
-    std::vector<double> out(X.rows * n_targets, 0.0);
+    std::vector<double> out(checked_mul(X.rows, n_targets, fn), 0.0);
     for (size_t step = 0; step < n_targets; step++) {
         size_t target_col = static_cast<size_t>(order[step]);
         for (size_t row = 0; row < X.rows; row++)

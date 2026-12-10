@@ -251,9 +251,10 @@ EvalResult linear_solve_columns(EastValue **args, size_t num_args, EastType *out
                                  : solver->MakeNumVar(var_lower[i], var_upper[i], "");
     for (size_t r = 0; r < n_rows; r++) {
         MPConstraint *ct = solver->MakeRowConstraint(row_lower[r], row_upper[r]);
-        for (int64_t k = row_ptr[r]; k < row_ptr[r + 1]; k++)
-            ct->SetCoefficient(vars[static_cast<size_t>(col_ix[static_cast<size_t>(k)])],
-                               coeff[static_cast<size_t>(k)]);
+        for (int64_t k = row_ptr[r]; k < row_ptr[r + 1]; k++) {
+            MPVariable *v = vars[static_cast<size_t>(col_ix[static_cast<size_t>(k)])];
+            ct->SetCoefficient(v, ct->GetCoefficient(v) + coeff[static_cast<size_t>(k)]);
+        }
     }
     MPObjective *obj = solver->MutableObjective();
     for (size_t i = 0; i < n_vars; i++)

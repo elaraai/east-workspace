@@ -282,11 +282,20 @@ def routing_solve(
     num_vehicles = int(model_data.get("num_vehicles"))
     depot = int(model_data.get("depot"))
     num_nodes = len(distance_matrix_data)
+    if num_nodes <= 0:
+        raise RuntimeError("google_or_routing_solve: distance_matrix must be non-empty")
+    if num_vehicles <= 0:
+        raise RuntimeError("google_or_routing_solve: num_vehicles must be positive")
+    if depot < 0 or depot >= num_nodes:
+        raise RuntimeError(f"google_or_routing_solve: depot {depot} out of range [0, {num_nodes})")
 
     # Build distance matrix as nested list
     distance_matrix: list[list[int]] = []
     for row in distance_matrix_data:
-        distance_matrix.append([int(v) for v in row])
+        r = [int(v) for v in row]
+        if len(r) != num_nodes:
+            raise RuntimeError("google_or_routing_solve: distance_matrix must be square")
+        distance_matrix.append(r)
 
     # Create routing index manager and model
     manager = pywrapcp.RoutingIndexManager(num_nodes, num_vehicles, depot)
@@ -307,6 +316,10 @@ def routing_solve(
     if demands is not None and capacities is not None:
         demands_list = [int(d) for d in demands]
         capacities_list = [int(c) for c in capacities]
+        if len(demands_list) != num_nodes:
+            raise RuntimeError("google_or_routing_solve: demands length must equal num_nodes")
+        if len(capacities_list) != num_vehicles:
+            raise RuntimeError("google_or_routing_solve: vehicle_capacities length must equal num_vehicles")
 
         def demand_callback(from_index: int) -> int:
             from_node = manager.IndexToNode(from_index)
@@ -329,7 +342,14 @@ def routing_solve(
     if time_matrix_data is not None and time_windows is not None:
         time_matrix: list[list[int]] = []
         for row in time_matrix_data:
-            time_matrix.append([int(v) for v in row])
+            r = [int(v) for v in row]
+            if len(r) != num_nodes:
+                raise RuntimeError("google_or_routing_solve: time_matrix must be square")
+            time_matrix.append(r)
+        if len(time_matrix) != num_nodes:
+            raise RuntimeError("google_or_routing_solve: time_matrix must have num_nodes rows")
+        if len(time_windows) != num_nodes:
+            raise RuntimeError("google_or_routing_solve: time_windows length must equal num_nodes")
 
         def time_callback(from_index: int, to_index: int) -> int:
             from_node = manager.IndexToNode(from_index)

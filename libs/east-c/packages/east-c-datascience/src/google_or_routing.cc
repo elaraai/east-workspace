@@ -91,9 +91,17 @@ EvalResult routing_solve(EastValue **args, size_t num_args, EastType *out)
     EastType *nodes_t = field_type(route_t, "nodes", FN);
 
     Matrix distance = matrix(field(model_data, "distance_matrix", FN), "distance_matrix");
-    int num_vehicles = static_cast<int>(as_integer(field(model_data, "num_vehicles", FN), FN));
-    int depot = static_cast<int>(as_integer(field(model_data, "depot", FN), FN));
-    int num_nodes = static_cast<int>(distance.size());
+    int64_t num_vehicles_i64 = as_integer(field(model_data, "num_vehicles", FN), FN);
+    int64_t depot_i64 = as_integer(field(model_data, "depot", FN), FN);
+    if (distance.empty()) throw Error(msg(FN, "distance_matrix must be non-empty"));
+    const int64_t num_nodes_i64 = static_cast<int64_t>(distance.size());
+    if (num_vehicles_i64 <= 0) throw Error(msg(FN, "num_vehicles must be positive"));
+    if (depot_i64 < 0 || depot_i64 >= num_nodes_i64)
+        throw Error(msg(FN, "depot index " + std::to_string(depot_i64) + " out of range [0, " +
+                                std::to_string(num_nodes_i64) + ")"));
+    int num_vehicles = static_cast<int>(num_vehicles_i64);
+    int depot = static_cast<int>(depot_i64);
+    int num_nodes = static_cast<int>(num_nodes_i64);
 
     RoutingIndexManager manager(num_nodes, num_vehicles, RoutingIndexManager::NodeIndex(depot));
     RoutingModel routing(manager);
@@ -116,6 +124,10 @@ EvalResult routing_solve(EastValue **args, size_t num_args, EastType *out)
             throw Error(msg(FN, "demands has " + std::to_string(demands.size()) +
                                     " entries but there are " + std::to_string(num_nodes) +
                                     " nodes"));
+        if (capacities.size() != static_cast<size_t>(num_vehicles))
+            throw Error(msg(FN, "vehicle_capacities has " + std::to_string(capacities.size()) +
+                                    " entries but there are " + std::to_string(num_vehicles) +
+                                    " vehicles"));
         int demand = routing.RegisterUnaryTransitCallback(
             [&](int64_t from) -> int64_t { return demands[node_of(from)]; });
         routing.AddDimensionWithVehicleCapacity(demand, 0, capacities, true, "Capacity");
@@ -133,6 +145,10 @@ EvalResult routing_solve(EastValue **args, size_t num_args, EastType *out)
         int time = routing.RegisterTransitCallback(
             [&](int64_t from, int64_t to) -> int64_t { return times[node_of(from)][node_of(to)]; });
         size_t n = length(time_windows_opt, FN);
+        if (n != static_cast<size_t>(num_nodes))
+            throw Error(msg(FN, "time_windows has " + std::to_string(n) +
+                                    " entries but there are " + std::to_string(num_nodes) +
+                                    " nodes"));
         int64_t max_time = 0;
         for (size_t i = 0; i < n; i++) {
             int64_t end = as_integer(field(at(time_windows_opt, i), "end", FN), FN);
@@ -153,10 +169,16 @@ EvalResult routing_solve(EastValue **args, size_t num_args, EastType *out)
     if (EastValue *pairs = some_value(field(model_data, "pickup_deliveries", FN), FN)) {
         for (size_t i = 0, n = length(pairs, FN); i < n; i++) {
             EastValue *pd = at(pairs, i);
-            int64_t pickup = manager.NodeToIndex(RoutingIndexManager::NodeIndex(
-                static_cast<int>(as_integer(field(pd, "pickup", FN), FN))));
-            int64_t delivery = manager.NodeToIndex(RoutingIndexManager::NodeIndex(
-                static_cast<int>(as_integer(field(pd, "delivery", FN), FN))));
+            int64_t p_node = as_integer(field(pd, "pickup", FN), FN);
+            int64_t d_node = as_integer(field(pd, "delivery", FN), FN);
+            if (p_node < 0 || p_node >= num_nodes || d_node < 0 || d_node >= num_nodes)
+                throw Error(msg(FN, "pickup/delivery node index out of range"));
+            if (p_node == depot || d_node == depot)
+                throw Error(msg(FN, "pickup/delivery node cannot be the depot"));
+            int64_t pickup =
+                manager.NodeToIndex(RoutingIndexManager::NodeIndex(static_cast<int>(p_node)));
+            int64_t delivery =
+                manager.NodeToIndex(RoutingIndexManager::NodeIndex(static_cast<int>(d_node)));
             routing.AddPickupAndDelivery(pickup, delivery);
             routing.solver()->AddConstraint(routing.solver()->MakeEquality(
                 routing.VehicleVar(pickup), routing.VehicleVar(delivery)));

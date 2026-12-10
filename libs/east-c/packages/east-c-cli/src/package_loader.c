@@ -109,7 +109,7 @@ static bool executable_dir(char *buf, size_t len)
     strcpy(buf, real);
 #else
     ssize_t n = readlink("/proc/self/exe", buf, len - 1);
-    if (n <= 0) return false;
+    if (n <= 0 || (size_t)n >= len - 1) return false;
     buf[n] = '\0';
 #endif
     char *slash = strrchr(buf, '/');
@@ -154,7 +154,12 @@ static void candidates_for(const char *package, Candidates *c)
 static bool file_exists(const char *path)
 {
     struct stat st;
-    return stat(path, &st) == 0;
+    if (stat(path, &st) != 0) return false;
+#ifdef _WIN32
+    return (st.st_mode & _S_IFREG) != 0;
+#else
+    return S_ISREG(st.st_mode);
+#endif
 }
 
 void east_package_search_paths(const char *package, char *buf, size_t len)

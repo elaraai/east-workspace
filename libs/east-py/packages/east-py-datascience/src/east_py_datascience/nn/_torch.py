@@ -469,7 +469,7 @@ class Interpreter:
             if x.shape[1] != w.shape[1] * groups or w.shape[0] % groups:
                 raise bad(f"x has {x.shape[1]} channels but weight takes {w.shape[1]} × {groups} groups")
             length = (x.shape[2] - int(a["dilation"]) * (w.shape[2] - 1) - 1) // int(a["stride"]) + 1
-            if length < 0:
+            if length <= 0:
                 raise bad(f"the kernel does not fit a length of {x.shape[2]}")
             return F.conv1d(x, w, b, stride=int(a["stride"]), dilation=int(a["dilation"]), groups=groups)
         if op == "conv2d":
@@ -483,7 +483,7 @@ class Interpreter:
             dh, dw = int(a["dilation"][0]), int(a["dilation"][1])
             oh = (x.shape[2] - dh * (w.shape[2] - 1) - 1) // sh + 1
             ow = (x.shape[3] - dw * (w.shape[3] - 1) - 1) // sw + 1
-            if oh < 0 or ow < 0:
+            if oh <= 0 or ow <= 0:
                 raise bad(f"the kernel does not fit a spatial size of [{x.shape[2]}, {x.shape[3]}]")
             return F.conv2d(x, w, b, stride=(sh, sw), dilation=(dh, dw), groups=groups)
         if op == "avg_pool1d":

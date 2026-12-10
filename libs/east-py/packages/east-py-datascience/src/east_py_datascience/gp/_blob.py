@@ -94,6 +94,8 @@ def decode_gp(blob: EastBlob | bytes, fn: str) -> PortableGP:
         raise RuntimeError(f"{fn}: unknown GP kernel id {kid}")
     n_samples = r.u64()
     n_features = r.u64()
+    if n_samples == 0 or n_features == 0:
+        raise RuntimeError(f"{fn}: corrupted GP blob: dimensions must be positive")
     constant_value = r.f64()
     param1 = r.f64()
     param2 = r.f64()
@@ -104,6 +106,8 @@ def decode_gp(blob: EastBlob | bytes, fn: str) -> PortableGP:
     L = r.f64_vec().reshape(n_samples, n_samples)
     alpha_vec = r.f64_vec()
     r.finish()
+    if alpha_vec.size != n_samples:
+        raise RuntimeError(f"{fn}: corrupted GP blob: alpha length {alpha_vec.size} != {n_samples}")
     return PortableGP(
         kernel_type=ID_TO_KERNEL[kid],
         n_samples=n_samples,

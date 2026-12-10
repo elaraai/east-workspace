@@ -14,9 +14,17 @@
 
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) &&                                 \
+    __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error "blob_codec.h requires a little-endian host"
+#endif
+static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559,
+              "blob_codec.h requires 64-bit IEEE-754 double");
 
 namespace east_ds
 {
@@ -191,6 +199,19 @@ class BlobReader
             pos_ += static_cast<size_t>(n) * sizeof(int64_t);
         }
         return out;
+    }
+
+    size_t remaining() const
+    {
+        return data_.size() - pos_;
+    }
+
+    size_t checked_count(uint64_t n, size_t min_bytes_per_elem = 1) const
+    {
+        const size_t rem = remaining();
+        if (min_bytes_per_elem > 0 && n > static_cast<uint64_t>(rem / min_bytes_per_elem))
+            throw Error(msg(fn_, "truncated model blob"));
+        return static_cast<size_t>(n);
     }
 
     void finish() const

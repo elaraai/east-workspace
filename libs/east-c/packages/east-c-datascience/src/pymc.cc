@@ -793,26 +793,46 @@ PortablePyMC decode_pymc(std::string_view raw, const char *fn)
     m.method = r.u8();
     m.include_intercept = (r.u8() & 1) != 0;
     m.pooling = r.u8();
+    if (m.model_type > MT_MULTI_LAYER || m.method > METH_L1 || m.pooling > POOL_FULL)
+        throw Error(msg(fn, "corrupted PyMC model blob header"));
     m.n_features = r.u64();
     m.n_targets = r.u64();
     m.n_groups = r.u64();
     m.n_chains = r.u64();
     m.n_draws = r.u64();
     m.n_divergences = r.u64();
+    if (m.n_chains == 0 || m.n_draws == 0)
+        throw Error(msg(fn, "corrupted PyMC model blob: n_chains and n_draws must be positive"));
+    const size_t chain_draws =
+        checked_mul(static_cast<size_t>(m.n_chains), static_cast<size_t>(m.n_draws), fn);
+    if (static_cast<uint64_t>(static_cast<size_t>(m.n_chains)) != m.n_chains ||
+        static_cast<uint64_t>(static_cast<size_t>(m.n_draws)) != m.n_draws)
+        throw Error(msg(fn, "corrupted PyMC model blob: chain/draw dimensions overflow"));
 
-    uint64_t n_layers = r.u64();
-    m.layers.resize(static_cast<size_t>(n_layers));
-    for (size_t i = 0; i < static_cast<size_t>(n_layers); i++) {
+    const size_t n_layers = r.checked_count(r.u64(), 2 * sizeof(uint64_t));
+    m.layers.resize(n_layers);
+    for (size_t i = 0; i < n_layers; i++) {
         m.layers[i].name = r.string();
         m.layers[i].parameter = r.string();
     }
 
-    uint64_t n_vars = r.u64();
-    m.vars.resize(static_cast<size_t>(n_vars));
-    for (size_t i = 0; i < static_cast<size_t>(n_vars); i++) {
+    const size_t n_vars = r.checked_count(r.u64(), 3 * sizeof(uint64_t));
+    m.vars.resize(n_vars);
+    for (size_t i = 0; i < n_vars; i++) {
         m.vars[i].name = r.string();
         m.vars[i].shape = r.i64_vec();
         m.vars[i].draws = r.f64_vec();
+        size_t elem_count = 1;
+        for (int64_t d : m.vars[i].shape) {
+            if (d <= 0)
+                throw Error(msg(fn, "corrupted PyMC model blob: non-positive parameter dimension"));
+            elem_count = checked_mul(elem_count, static_cast<size_t>(d), fn);
+        }
+        const size_t expected = checked_mul(chain_draws, elem_count, fn);
+        if (m.vars[i].draws.size() != expected) {
+            throw Error(msg(fn, "corrupted PyMC model blob: variable '" + m.vars[i].name +
+                                    "' draw count mismatch"));
+        }
     }
     r.finish();
     return m;
@@ -843,9 +863,9 @@ std::vector<size_t> thin_indices(size_t total, size_t n)
 double percentile_sorted(const std::vector<double> &s, double q)
 {
     const size_t n = s.size();
-    if (n == 0) return std::numeric_limits<double>::quiet_NaN();
+    if (n == 0 || std::isnan(q)) return std::numeric_limits<double>::quiet_NaN();
     if (n == 1) return s[0];
-    double pos = (q / 100.0) * static_cast<double>(n - 1);
+    double pos = std::clamp(q, 0.0, 100.0) / 100.0 * static_cast<double>(n - 1);
     size_t lo = static_cast<size_t>(std::floor(pos));
     size_t hi = std::min(lo + 1, n - 1);
     double frac = pos - static_cast<double>(lo);
@@ -857,7 +877,8 @@ std::vector<double> rank_normalize(const std::vector<double> &vals)
     const size_t S = vals.size();
     std::vector<size_t> ord(S);
     std::iota(ord.begin(), ord.end(), 0);
-    std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return vals[a] < vals[b]; });
+    std::sort(ord.begin(), ord.end(),
+              [&](size_t a, size_t b) { return nan_safe_less(vals[a], vals[b]); });
     std::vector<double> z(S);
     const double sqrt2 = std::sqrt(2.0);
     size_t i = 0;
@@ -875,38 +896,16 @@ std::vector<double> rank_normalize(const std::vector<double> &vals)
     return z;
 }
 
-std::pair<double, double> compute_rhat_ess(const std::vector<std::vector<double> > &chains)
+double split_rhat_from_draws(const std::vector<double> &split_flat, size_t S_chains, size_t M)
 {
-    const size_t C = chains.size();
-    const size_t D = C > 0 ? chains[0].size() : 0;
-    const double nan = std::numeric_limits<double>::quiet_NaN();
-    if (C == 0 || D < 4) return {nan, static_cast<double>(C * D)};
-
-    // Flatten and check constant
-    std::vector<double> all;
-    all.reserve(C * D);
-    for (const auto &ch : chains)
-        all.insert(all.end(), ch.begin(), ch.end());
-    auto [mn, mx] = std::minmax_element(all.begin(), all.end());
-    if (*mn == *mx) return {C < 2 ? nan : 1.0, static_cast<double>(C * D)};
-
-    std::vector<double> z_all = rank_normalize(all);
-
-    // Split each chain into two halves of length M = D / 2
-    const size_t M = D / 2;
-    const size_t S_chains = 2 * C;
-    std::vector<std::vector<double> > split(S_chains, std::vector<double>(M));
-    for (size_t c = 0; c < C; c++) {
-        for (size_t d = 0; d < M; d++) {
-            split[2 * c][d] = z_all[c * D + d];
-            split[2 * c + 1][d] = z_all[c * D + (D - M) + d];
-        }
-    }
-
+    std::vector<double> z = rank_normalize(split_flat);
     std::vector<double> cmean(S_chains, 0.0), cvar(S_chains, 0.0);
     double gmean = 0.0;
     for (size_t s = 0; s < S_chains; s++) {
-        cmean[s] = std::accumulate(split[s].begin(), split[s].end(), 0.0) / static_cast<double>(M);
+        double sm = 0.0;
+        for (size_t t = 0; t < M; t++)
+            sm += z[s * M + t];
+        cmean[s] = sm / static_cast<double>(M);
         gmean += cmean[s];
     }
     gmean /= static_cast<double>(S_chains);
@@ -915,8 +914,8 @@ std::pair<double, double> compute_rhat_ess(const std::vector<std::vector<double>
         double dm = cmean[s] - gmean;
         B += dm * dm;
         double v = 0.0;
-        for (double x : split[s]) {
-            double dx = x - cmean[s];
+        for (size_t t = 0; t < M; t++) {
+            double dx = z[s * M + t] - cmean[s];
             v += dx * dx;
         }
         cvar[s] = v / static_cast<double>(M - 1);
@@ -926,27 +925,96 @@ std::pair<double, double> compute_rhat_ess(const std::vector<std::vector<double>
     W /= static_cast<double>(S_chains);
     double var_hat = ((static_cast<double>(M - 1)) / static_cast<double>(M)) * W +
                      (1.0 / static_cast<double>(M)) * B;
-    double rhat = (C < 2) ? nan : (W > 0.0 ? std::sqrt(var_hat / W) : 1.0);
+    return W > 0.0 ? std::sqrt(var_hat / W) : 1.0;
+}
 
-    // Bulk ESS via Geyer's initial positive sequence on split chains
+std::pair<double, double> compute_rhat_ess(const std::vector<std::vector<double> > &chains)
+{
+    const size_t C = chains.size();
+    const size_t D = C > 0 ? chains[0].size() : 0;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    if (C == 0 || D < 4) return {nan, static_cast<double>(C * D)};
+
+    // Split each chain into two halves of length M = D / 2
+    const size_t M = D / 2;
+    const size_t S_chains = 2 * C;
+    std::vector<double> split_raw(S_chains * M);
+    for (size_t c = 0; c < C; c++) {
+        for (size_t d = 0; d < M; d++) {
+            double v0 = chains[c][d];
+            double v1 = chains[c][(D - M) + d];
+            if (!std::isfinite(v0) || !std::isfinite(v1)) return {nan, nan};
+            split_raw[(2 * c) * M + d] = v0;
+            split_raw[(2 * c + 1) * M + d] = v1;
+        }
+    }
+
+    auto [mn, mx] = std::minmax_element(split_raw.begin(), split_raw.end());
+    if (*mn == *mx) return {C < 2 ? nan : 1.0, static_cast<double>(C * D)};
+
+    // Bulk rank-normalized split chains
+    std::vector<double> z_split = rank_normalize(split_raw);
+    std::vector<double> cmean(S_chains, 0.0), cvar(S_chains, 0.0);
+    double gmean = 0.0;
+    for (size_t s = 0; s < S_chains; s++) {
+        double sm = 0.0;
+        for (size_t t = 0; t < M; t++)
+            sm += z_split[s * M + t];
+        cmean[s] = sm / static_cast<double>(M);
+        gmean += cmean[s];
+    }
+    gmean /= static_cast<double>(S_chains);
+    double B = 0.0, W = 0.0;
+    for (size_t s = 0; s < S_chains; s++) {
+        double dm = cmean[s] - gmean;
+        B += dm * dm;
+        double v = 0.0;
+        for (size_t t = 0; t < M; t++) {
+            double dx = z_split[s * M + t] - cmean[s];
+            v += dx * dx;
+        }
+        cvar[s] = v / static_cast<double>(M - 1);
+        W += cvar[s];
+    }
+    B = B * static_cast<double>(M) / static_cast<double>(S_chains - 1);
+    W /= static_cast<double>(S_chains);
+    double var_hat = ((static_cast<double>(M - 1)) / static_cast<double>(M)) * W +
+                     (1.0 / static_cast<double>(M)) * B;
+
+    double rhat = nan;
+    if (C >= 2) {
+        double bulk_rhat = W > 0.0 ? std::sqrt(var_hat / W) : 1.0;
+        // Vehtari (2021) folded rank-normalized R-hat over |x - median(x)|
+        std::vector<double> sorted_raw = split_raw;
+        std::sort(sorted_raw.begin(), sorted_raw.end(), nan_safe_less);
+        double med = percentile_sorted(sorted_raw, 50.0);
+        std::vector<double> folded(split_raw.size());
+        for (size_t i = 0; i < split_raw.size(); i++)
+            folded[i] = std::abs(split_raw[i] - med);
+        double folded_rhat = split_rhat_from_draws(folded, S_chains, M);
+        rhat = std::max(bulk_rhat, folded_rhat);
+    }
+
+    // Bulk ESS via Geyer's initial monotone positive sequence on split chains.
+    // Normalize per-chain autocovariance by (M - 1) so acov_mean(0) == W.
     double tau = -1.0;
     double prev_pair = std::numeric_limits<double>::infinity();
-    const size_t max_lag = std::min<size_t>(M - 1, 200);
+    const size_t max_lag = std::min<size_t>(M, 200);
     auto acov_mean = [&](size_t lag) {
         double acc = 0.0;
         for (size_t s = 0; s < S_chains; s++) {
             double ac = 0.0;
-            for (size_t t = 0; t + lag < M; t++)
-                ac += (split[s][t] - cmean[s]) * (split[s][t + lag] - cmean[s]);
-            acc += ac / static_cast<double>(M);
+            for (size_t t = 0; t + lag < M; t++) {
+                ac += (z_split[s * M + t] - cmean[s]) * (z_split[s * M + t + lag] - cmean[s]);
+            }
+            acc += ac / static_cast<double>(M - 1);
         }
         return acc / static_cast<double>(S_chains);
     };
-    double rho0 = 1.0 - (W - acov_mean(0)) / std::max(1e-300, var_hat);
-    (void)rho0;
+    const double denom = std::max(1e-300, var_hat);
     for (size_t t = 0; t + 1 < max_lag; t += 2) {
-        double r1 = 1.0 - (W - acov_mean(t)) / std::max(1e-300, var_hat);
-        double r2 = 1.0 - (W - acov_mean(t + 1)) / std::max(1e-300, var_hat);
+        double r1 = 1.0 - (W - acov_mean(t)) / denom;
+        double r2 = 1.0 - (W - acov_mean(t + 1)) / denom;
         double pair = r1 + r2;
         if (pair <= 0.0) break;
         if (pair > prev_pair) pair = prev_pair;
@@ -969,11 +1037,15 @@ RowMatrix fit_multitask_lasso(const RowMatrix &X, const RowMatrix &Y, double alp
     RowMatrix B = RowMatrix::Zero(F, T);
     if (N == 0 || F == 0 || T == 0) return B;
 
-    // Step size L = spectral_norm(X)^2 / N via power iteration
+    // Match sklearn MultiTaskLasso(fit_intercept=True): center X and Y by column means.
+    RowMatrix Xc = X.rowwise() - X.colwise().mean();
+    RowMatrix Yc = Y.rowwise() - Y.colwise().mean();
+
+    // Step size L = spectral_norm(Xc)^2 / N via power iteration
     Eigen::VectorXd v = Eigen::VectorXd::Ones(F).normalized();
     double lip = 1.0;
     for (int it = 0; it < 20; it++) {
-        Eigen::VectorXd w = X.transpose() * (X * v);
+        Eigen::VectorXd w = Xc.transpose() * (Xc * v);
         double nrm = w.norm();
         if (nrm == 0.0) break;
         lip = nrm / static_cast<double>(N);
@@ -984,7 +1056,7 @@ RowMatrix fit_multitask_lasso(const RowMatrix &X, const RowMatrix &Y, double alp
     RowMatrix Z = B;
     double tk = 1.0;
     for (int it = 0; it < 300; it++) {
-        RowMatrix grad = (X.transpose() * (X * Z - Y)) / static_cast<double>(N);
+        RowMatrix grad = (Xc.transpose() * (Xc * Z - Yc)) / static_cast<double>(N);
         RowMatrix B_next = Z - step * grad;
         // Row-wise L2,1 group soft-thresholding
         double thresh = alpha * step;
@@ -1021,6 +1093,9 @@ EvalResult train_regression(EastValue **args, size_t num_args, EastType *output_
     }
 
     const size_t N = Xm.rows, F = Xm.cols, T = Ym.cols;
+    if (N == 0 || F == 0 || T == 0) {
+        throw Error(msg(fn, "X and Y must be non-empty"));
+    }
     RowMatrix X = Eigen::Map<const RowMatrix>(Xm.data.data(), static_cast<Eigen::Index>(N),
                                               static_cast<Eigen::Index>(F));
     RowMatrix Y = Eigen::Map<const RowMatrix>(Ym.data.data(), static_cast<Eigen::Index>(N),
@@ -1116,6 +1191,16 @@ EvalResult train_regression(EastValue **args, size_t num_args, EastType *output_
 
     collect_block(beta_blk);
     if (include_intercept) collect_block(int_blk);
+    if (lik == LikKind::StudentT) {
+        PosteriorVar nv;
+        nv.name = "obs_nu";
+        nv.draws.reserve(static_cast<size_t>(mc.chains * mc.samples));
+        for (int64_t c = 0; c < mc.chains; c++)
+            for (int64_t d = 0; d < mc.samples; d++)
+                nv.draws.push_back(safe_exp(nuts.chain_q[static_cast<size_t>(
+                    c)][static_cast<size_t>(d)][static_cast<Eigen::Index>(nu_idx)]));
+        model.vars.push_back(std::move(nv));
+    }
     if (lik == LikKind::Normal || lik == LikKind::StudentT) {
         PosteriorVar sv;
         sv.name = "obs_sigma";
@@ -1156,12 +1241,16 @@ EvalResult train_hierarchical(EastValue **args, size_t num_args, EastType *outpu
     }
 
     const size_t N = Xm.rows, F = Xm.cols, T = Ym.cols;
+    if (N == 0 || F == 0 || T == 0) {
+        throw Error(msg(fn, "X, Y, and groups must be non-empty"));
+    }
     std::set<int64_t> uniq_g(groups.begin(), groups.end());
     std::vector<int64_t> g_list(uniq_g.begin(), uniq_g.end());
     std::map<int64_t, size_t> g_map;
     for (size_t i = 0; i < g_list.size(); i++)
         g_map[g_list[i]] = i;
     const size_t G = g_list.size();
+    if (G == 0) throw Error(msg(fn, "groups must be non-empty"));
     std::vector<size_t> g_idx(N);
     for (size_t i = 0; i < N; i++)
         g_idx[i] = g_map[groups[i]];
@@ -1370,6 +1459,26 @@ EvalResult train_hierarchical(EastValue **args, size_t num_args, EastType *outpu
         model.vars.push_back(std::move(sv));
         model.vars.push_back(std::move(bv));
     }
+    if (lik == LikKind::StudentT) {
+        PosteriorVar nv;
+        nv.name = "obs_nu";
+        nv.draws.reserve(static_cast<size_t>(mc.chains * mc.samples));
+        for (int64_t c = 0; c < mc.chains; c++)
+            for (int64_t d = 0; d < mc.samples; d++)
+                nv.draws.push_back(safe_exp(nuts.chain_q[static_cast<size_t>(
+                    c)][static_cast<size_t>(d)][static_cast<Eigen::Index>(nu_idx)]));
+        model.vars.push_back(std::move(nv));
+    }
+    if (lik == LikKind::Normal || lik == LikKind::StudentT) {
+        PosteriorVar sv;
+        sv.name = "obs_sigma";
+        sv.draws.reserve(static_cast<size_t>(mc.chains * mc.samples));
+        for (int64_t c = 0; c < mc.chains; c++)
+            for (int64_t d = 0; d < mc.samples; d++)
+                sv.draws.push_back(safe_exp(nuts.chain_q[static_cast<size_t>(
+                    c)][static_cast<size_t>(d)][static_cast<Eigen::Index>(sigma_idx)]));
+        model.vars.push_back(std::move(sv));
+    }
 
     EastType *pt = case_type(output_type, "pymc_hierarchical", fn);
     StructBuilder sb(pt, fn);
@@ -1413,8 +1522,19 @@ EvalResult train_multi_layer(EastValue **args, size_t num_args, EastType *output
         ld.lik = parse_likelihood(field(lv, "likelihood", fn), fn);
         if (!data_map.count(ld.input) || !data_map.count(ld.output))
             throw Error(msg(fn, "layer '" + ld.name + "' references missing data key"));
+        const RowMatrix &Xl = data_map[ld.input];
+        const RowMatrix &Yl = data_map[ld.output];
+        if (Xl.rows() != Yl.rows()) {
+            throw Error(msg(fn, "layer '" + ld.name + "' input and output row counts differ (" +
+                                    std::to_string(Xl.rows()) + " vs " + std::to_string(Yl.rows()) +
+                                    ")"));
+        }
+        if (Xl.rows() <= 0 || Xl.cols() <= 0 || Yl.cols() <= 0) {
+            throw Error(msg(fn, "layer '" + ld.name + "' matrices must be non-empty"));
+        }
         layers.push_back(std::move(ld));
     }
+    if (layers.empty()) throw Error(msg(fn, "layers must be non-empty"));
 
     std::map<std::string, PriorSpec> named_priors;
     if (EastValue *pv = some_value(field(cfg, "priors", fn), fn)) {
@@ -1459,7 +1579,12 @@ EvalResult train_multi_layer(EastValue **args, size_t num_args, EastType *output
         }
     }
 
-    std::map<std::string, std::vector<double> > named_masks;
+    struct MaskSpec {
+        size_t rows = 0;
+        size_t cols = 0;
+        std::vector<double> data;
+    };
+    std::map<std::string, MaskSpec> named_masks;
     if (EastValue *mv = some_value(field(cfg, "masks", fn), fn)) {
         for (size_t i = 0; i < length(mv, fn); i++) {
             EastValue *it = at(mv, i);
@@ -1470,10 +1595,13 @@ EvalResult train_multi_layer(EastValue **args, size_t num_args, EastType *output
                 throw Error(msg(fn, "expected Matrix<Boolean> for mask"));
             size_t total = bm->data.matrix.rows * bm->data.matrix.cols;
             const bool *bd = static_cast<const bool *>(bm->data.matrix.data);
-            std::vector<double> md(total);
+            MaskSpec ms;
+            ms.rows = bm->data.matrix.rows;
+            ms.cols = bm->data.matrix.cols;
+            ms.data.resize(total);
             for (size_t k = 0; k < total; k++)
-                md[k] = bd[k] ? 1.0 : 0.0;
-            named_masks[nm] = std::move(md);
+                ms.data[k] = bd[k] ? 1.0 : 0.0;
+            named_masks[nm] = std::move(ms);
         }
     }
 
@@ -1484,6 +1612,8 @@ EvalResult train_multi_layer(EastValue **args, size_t num_args, EastType *output
     double fallback_alpha = 0.01;
     if (EastValue *v = some_value(field(cfg, "fallback_l1_alpha", fn), fn))
         fallback_alpha = as_float(v, fn);
+    if (!std::isfinite(fallback_alpha) || fallback_alpha < 0.0)
+        throw Error(msg(fn, "fallback_l1_alpha must be finite and >= 0"));
 
     size_t total_params = 0;
     for (const auto &ld : layers)
@@ -1526,8 +1656,17 @@ EvalResult train_multi_layer(EastValue **args, size_t num_args, EastType *output
             blk.q_offset = cur_off;
             blk.init_size();
             if (auto it = named_masks.find(ld.parameter); it != named_masks.end()) {
+                const size_t exp_r = static_cast<size_t>(data_map[ld.input].cols());
+                const size_t exp_c = static_cast<size_t>(data_map[ld.output].cols());
+                if (it->second.rows != exp_r || it->second.cols != exp_c) {
+                    throw Error(msg(fn, "mask for '" + ld.parameter + "' has shape (" +
+                                            std::to_string(it->second.rows) + ", " +
+                                            std::to_string(it->second.cols) + "), expected (" +
+                                            std::to_string(exp_r) + ", " + std::to_string(exp_c) +
+                                            ")"));
+                }
                 blk.has_mask = true;
-                blk.mask = it->second;
+                blk.mask = it->second.data;
             }
             cur_off += blk.q_size;
             blocks.push_back(std::move(blk));
@@ -1593,23 +1732,44 @@ EvalResult train_multi_layer(EastValue **args, size_t num_args, EastType *output
                 }
             }
             model.vars.push_back(std::move(pv));
+            const auto &ld = layers[l];
+            if (ld.lik == LikKind::StudentT) {
+                PosteriorVar nv;
+                nv.name = ld.name + "_obs_nu";
+                nv.draws.reserve(static_cast<size_t>(mc.chains * mc.samples));
+                for (int64_t c = 0; c < mc.chains; c++)
+                    for (int64_t d = 0; d < mc.samples; d++)
+                        nv.draws.push_back(safe_exp(nuts.chain_q[static_cast<size_t>(
+                            c)][static_cast<size_t>(d)][static_cast<Eigen::Index>(nu_idx[l])]));
+                model.vars.push_back(std::move(nv));
+            }
+            if (ld.lik == LikKind::Normal || ld.lik == LikKind::StudentT) {
+                PosteriorVar sv;
+                sv.name = ld.name + "_obs_sigma";
+                sv.draws.reserve(static_cast<size_t>(mc.chains * mc.samples));
+                for (int64_t c = 0; c < mc.chains; c++)
+                    for (int64_t d = 0; d < mc.samples; d++)
+                        sv.draws.push_back(safe_exp(nuts.chain_q[static_cast<size_t>(
+                            c)][static_cast<size_t>(d)][static_cast<Eigen::Index>(sig_idx[l])]));
+                model.vars.push_back(std::move(sv));
+            }
         }
     }
 
     EastType *pt = case_type(output_type, "pymc_multi_layer", fn);
     EastType *ln_t = field_type(pt, "layer_names", fn);
     EastType *pn_t = field_type(pt, "parameter_names", fn);
-    EastValue *ln_arr = array(ln_t, fn, layers.size());
-    EastValue *pn_arr = array(pn_t, fn, layers.size());
+    ValuePtr ln_arr(array(ln_t, fn, layers.size()));
+    ValuePtr pn_arr(array(pn_t, fn, layers.size()));
     for (const auto &ld : layers) {
-        push(ln_arr, string(ld.name));
-        push(pn_arr, string(ld.parameter));
+        push(ln_arr.get(), string(ld.name));
+        push(pn_arr.get(), string(ld.parameter));
     }
 
     StructBuilder sb(pt, fn);
     sb.set("data", encode_pymc(model));
-    sb.set("layer_names", ln_arr);
-    sb.set("parameter_names", pn_arr);
+    sb.set("layer_names", ln_arr.release());
+    sb.set("parameter_names", pn_arr.release());
     return eval_ok(variant(output_type, "pymc_multi_layer", sb.build()));
 }
 
@@ -1627,9 +1787,20 @@ std::vector<RowMatrix> posterior_predictions(const PortablePyMC &m, const Matrix
     if (m.model_type == MT_REGRESSION) {
         const PosteriorVar *bv = m.find_var("beta");
         if (!bv) throw Error(msg(fn, "posterior missing 'beta'"));
+        if (bv->shape.size() != 2) throw Error(msg(fn, "corrupted 'beta' shape"));
         const PosteriorVar *iv = m.include_intercept ? m.find_var("intercept") : nullptr;
         size_t F = static_cast<size_t>(bv->shape[0]);
         size_t T = static_cast<size_t>(bv->shape[1]);
+        if (Xm.cols != F) {
+            throw Error(msg(fn, "X has " + std::to_string(Xm.cols) + " features, expected " +
+                                    std::to_string(F)));
+        }
+        if (iv) {
+            size_t iv_elems = 1;
+            for (int64_t d : iv->shape)
+                iv_elems = checked_mul(iv_elems, static_cast<size_t>(d), fn);
+            if (iv_elems != T) throw Error(msg(fn, "corrupted 'intercept' shape"));
+        }
         std::vector<size_t> keep = thin_indices(total_draws, n_samples);
         std::vector<RowMatrix> out;
         out.reserve(keep.size());
@@ -1654,8 +1825,13 @@ std::vector<RowMatrix> posterior_predictions(const PortablePyMC &m, const Matrix
         std::vector<RowMatrix> out;
         out.reserve(keep.size());
         if (m.pooling == POOL_FULL) {
+            if (bv->shape.size() != 2) throw Error(msg(fn, "corrupted 'beta' shape"));
             size_t F = static_cast<size_t>(bv->shape[0]);
             size_t T = static_cast<size_t>(bv->shape[1]);
+            if (Xm.cols != F) {
+                throw Error(msg(fn, "X has " + std::to_string(Xm.cols) + " features, expected " +
+                                        std::to_string(F)));
+            }
             for (size_t d : keep) {
                 Eigen::Map<const RowMatrix> B(bv->draws.data() + d * F * T,
                                               static_cast<Eigen::Index>(F),
@@ -1663,9 +1839,14 @@ std::vector<RowMatrix> posterior_predictions(const PortablePyMC &m, const Matrix
                 out.push_back(X * B);
             }
         } else {
+            if (bv->shape.size() != 3) throw Error(msg(fn, "corrupted hierarchical 'beta' shape"));
             size_t G = static_cast<size_t>(bv->shape[0]);
             size_t F = static_cast<size_t>(bv->shape[1]);
             size_t T = static_cast<size_t>(bv->shape[2]);
+            if (Xm.cols != F) {
+                throw Error(msg(fn, "X has " + std::to_string(Xm.cols) + " features, expected " +
+                                        std::to_string(F)));
+            }
             for (size_t d : keep) {
                 RowMatrix B =
                     RowMatrix::Zero(static_cast<Eigen::Index>(F), static_cast<Eigen::Index>(T));
@@ -1700,8 +1881,13 @@ std::vector<RowMatrix> posterior_predictions(const PortablePyMC &m, const Matrix
         }
         const PosteriorVar *bv = m.find_var(param_name);
         if (!bv) throw Error(msg(fn, "parameter '" + param_name + "' not found"));
+        if (bv->shape.size() != 2) throw Error(msg(fn, "corrupted layer parameter shape"));
         size_t F = static_cast<size_t>(bv->shape[0]);
         size_t T = static_cast<size_t>(bv->shape[1]);
+        if (Xm.cols != F) {
+            throw Error(msg(fn, "X has " + std::to_string(Xm.cols) + " features, expected " +
+                                    std::to_string(F)));
+        }
         if (m.method == METH_L1) {
             Eigen::Map<const RowMatrix> B(bv->draws.data(), static_cast<Eigen::Index>(F),
                                           static_cast<Eigen::Index>(T));
@@ -1723,6 +1909,11 @@ std::vector<RowMatrix> posterior_predictions(const PortablePyMC &m, const Matrix
 
 PortablePyMC read_model_blob(EastValue *v, const char *fn)
 {
+    const char *tag = case_of(v, fn);
+    if (std::strcmp(tag, "pymc_regression") != 0 && std::strcmp(tag, "pymc_hierarchical") != 0 &&
+        std::strcmp(tag, "pymc_multi_layer") != 0) {
+        throw Error(msg(fn, std::string("unexpected PyMC model blob case '") + tag + "'"));
+    }
     EastValue *p = payload(v);
     return decode_pymc(blob_bytes(field(p, "data", fn), fn), fn);
 }
@@ -1746,6 +1937,7 @@ EvalResult pymc_predict_fn(EastValue **args, size_t num_args, EastType *output_t
     }
 
     auto preds = posterior_predictions(m, Xm, layer_ptr, n_samples, fn);
+    if (preds.empty()) throw Error(msg(fn, "posterior contains no draws"));
     RowMatrix mean = RowMatrix::Zero(preds[0].rows(), preds[0].cols());
     for (const auto &p : preds)
         mean += p;
@@ -1774,9 +1966,10 @@ EvalResult pymc_predict_distribution_fn(EastValue **args, size_t num_args, EastT
     }
 
     auto preds = posterior_predictions(m, Xm, layer_ptr, n_samples, fn);
+    if (preds.empty()) throw Error(msg(fn, "posterior contains no draws"));
     size_t rows = preds.size();
     size_t cols = static_cast<size_t>(preds[0].size());
-    std::vector<double> out(rows * cols);
+    std::vector<double> out(checked_mul(rows, cols, fn));
     for (size_t i = 0; i < rows; i++)
         std::memcpy(out.data() + i * cols, preds[i].data(), cols * sizeof(double));
     return eval_ok(float_matrix(rows, cols, out));
@@ -1791,7 +1984,7 @@ EvalResult pymc_posterior_summary_fn(EastValue **args, size_t num_args, EastType
     EastType *est_arr_t = field_type(sum_t, "estimates", fn);
     EastType *est_t = element_type(est_arr_t, fn);
 
-    EastValue *out = array(output_type, fn, m.vars.size());
+    ValuePtr out(array(output_type, fn, m.vars.size()));
 
     for (const auto &v : m.vars) {
         size_t n_rows = 1, n_cols = 1;
@@ -1803,10 +1996,12 @@ EvalResult pymc_posterior_summary_fn(EastValue **args, size_t num_args, EastType
         }
         size_t elem_total = 1;
         for (int64_t d : v.shape)
-            elem_total *= static_cast<size_t>(d);
-        size_t trail = elem_total / (n_rows * n_cols);
+            elem_total = checked_mul(elem_total, static_cast<size_t>(d), fn);
+        size_t rc_prod = checked_mul(n_rows, n_cols, fn);
+        if (rc_prod == 0) throw Error(msg(fn, "corrupted parameter shape"));
+        size_t trail = elem_total / rc_prod;
 
-        EastValue *ests = array(est_arr_t, fn, n_rows * n_cols);
+        ValuePtr ests(array(est_arr_t, fn, rc_prod));
         for (size_t r = 0; r < n_rows; r++) {
             for (size_t c = 0; c < n_cols; c++) {
                 if (m.method == METH_L1) {
@@ -1821,7 +2016,7 @@ EvalResult pymc_posterior_summary_fn(EastValue **args, size_t num_args, EastType
                     esb.set("ci_upper", east_float(val));
                     esb.set("rhat", east_float(1.0));
                     esb.set("ess", east_float(0.0));
-                    push(ests, esb.build());
+                    push(ests.get(), esb.build());
                     continue;
                 }
 
@@ -1856,7 +2051,7 @@ EvalResult pymc_posterior_summary_fn(EastValue **args, size_t num_args, EastType
                 for (double x : flat_rc)
                     var += (x - mean) * (x - mean);
                 double sd = std::sqrt(var / static_cast<double>(flat_rc.size()));
-                std::sort(flat_rc.begin(), flat_rc.end());
+                std::sort(flat_rc.begin(), flat_rc.end(), nan_safe_less);
 
                 StructBuilder esb(est_t, fn);
                 esb.set("index_row", east_integer(static_cast<int64_t>(r)));
@@ -1868,17 +2063,17 @@ EvalResult pymc_posterior_summary_fn(EastValue **args, size_t num_args, EastType
                 esb.set("ci_upper", east_float(percentile_sorted(flat_rc, 97.5)));
                 esb.set("rhat", east_float(worst_rhat));
                 esb.set("ess", east_float(min_ess));
-                push(ests, esb.build());
+                push(ests.get(), esb.build());
             }
         }
         StructBuilder ssb(sum_t, fn);
         ssb.set("parameter", string(v.name));
         ssb.set("shape_rows", east_integer(static_cast<int64_t>(n_rows)));
         ssb.set("shape_cols", east_integer(static_cast<int64_t>(n_cols)));
-        ssb.set("estimates", ests);
-        push(out, ssb.build());
+        ssb.set("estimates", ests.release());
+        push(out.get(), ssb.build());
     }
-    return eval_ok(out);
+    return eval_ok(out.release());
 }
 
 EvalResult pymc_posterior_samples_fn(EastValue **args, size_t num_args, EastType *output_type)
@@ -1895,10 +2090,10 @@ EvalResult pymc_posterior_samples_fn(EastValue **args, size_t num_args, EastType
 
     size_t elem_total = 1;
     for (int64_t d : v->shape)
-        elem_total *= static_cast<size_t>(d);
+        elem_total = checked_mul(elem_total, static_cast<size_t>(d), fn);
 
     if (m.method == METH_L1) {
-        std::vector<double> out(n_samples * elem_total);
+        std::vector<double> out(checked_mul(n_samples, elem_total, fn));
         for (size_t r = 0; r < n_samples; r++)
             std::memcpy(out.data() + r * elem_total, v->draws.data(), elem_total * sizeof(double));
         return eval_ok(float_matrix(n_samples, elem_total, out));
@@ -1906,7 +2101,7 @@ EvalResult pymc_posterior_samples_fn(EastValue **args, size_t num_args, EastType
 
     size_t total_draws = static_cast<size_t>(m.n_chains * m.n_draws);
     std::vector<size_t> keep = thin_indices(total_draws, n_samples);
-    std::vector<double> out(keep.size() * elem_total);
+    std::vector<double> out(checked_mul(keep.size(), elem_total, fn));
     for (size_t i = 0; i < keep.size(); i++)
         std::memcpy(out.data() + i * elem_total, v->draws.data() + keep[i] * elem_total,
                     elem_total * sizeof(double));
@@ -1923,26 +2118,27 @@ EvalResult pymc_diagnostics_fn(EastValue **args, size_t num_args, EastType *outp
     EastType *warn_t = field_type(output_type, "warnings", fn);
 
     if (m.method == METH_L1) {
-        EastValue *warns = array(warn_t, fn, 1);
-        push(warns, string("L1 fallback used - no MCMC diagnostics available"));
+        ValuePtr warns(array(warn_t, fn, 1));
+        push(warns.get(), string("L1 fallback used - no MCMC diagnostics available"));
         StructBuilder sb(output_type, fn);
         sb.set("converged", east_boolean(true));
         sb.set("n_divergences", east_integer(0));
         sb.set("parameters", array(params_arr_t, fn, 0));
-        sb.set("warnings", warns);
+        sb.set("warnings", warns.release());
         return eval_ok(sb.build());
     }
 
-    EastValue *params_arr = array(params_arr_t, fn, m.vars.size());
-    EastValue *warns = array(warn_t, fn, 4);
+    ValuePtr params_arr(array(params_arr_t, fn, m.vars.size()));
+    ValuePtr warns(array(warn_t, fn, 4));
     bool all_converged = true;
     if (m.n_chains < 2)
-        push(warns, string("R-hat is undefined with a single chain; sample at least 2 chains"));
+        push(warns.get(),
+             string("R-hat is undefined with a single chain; sample at least 2 chains"));
 
     for (const auto &v : m.vars) {
         size_t elem_total = 1;
         for (int64_t d : v.shape)
-            elem_total *= static_cast<size_t>(d);
+            elem_total = checked_mul(elem_total, static_cast<size_t>(d), fn);
         double rhat_max = std::numeric_limits<double>::quiet_NaN();
         double ess_min = std::numeric_limits<double>::quiet_NaN();
         for (size_t e = 0; e < elem_total; e++) {
@@ -1961,24 +2157,25 @@ EvalResult pymc_diagnostics_fn(EastValue **args, size_t num_args, EastType *outp
             all_converged = false;
             char buf[64];
             std::snprintf(buf, sizeof(buf), "%.3f", rhat_max);
-            push(warns, string("Parameter '" + v.name + "' has rhat=" + buf + " > 1.1"));
+            push(warns.get(), string("Parameter '" + v.name + "' has rhat=" + buf + " > 1.1"));
         }
         StructBuilder psb(param_t, fn);
         psb.set("parameter", string(v.name));
         psb.set("rhat_max", east_float(rhat_max));
         psb.set("ess_min", east_float(ess_min));
         psb.set("n_divergent", east_integer(static_cast<int64_t>(m.n_divergences)));
-        push(params_arr, psb.build());
+        push(params_arr.get(), psb.build());
     }
 
     if (m.n_divergences > 0)
-        push(warns, string(std::to_string(m.n_divergences) + " divergent transitions detected"));
+        push(warns.get(),
+             string(std::to_string(m.n_divergences) + " divergent transitions detected"));
 
     StructBuilder sb(output_type, fn);
     sb.set("converged", east_boolean(all_converged && m.n_divergences == 0));
     sb.set("n_divergences", east_integer(static_cast<int64_t>(m.n_divergences)));
-    sb.set("parameters", params_arr);
-    sb.set("warnings", warns);
+    sb.set("parameters", params_arr.release());
+    sb.set("warnings", warns.release());
     return eval_ok(sb.build());
 }
 
@@ -1989,14 +2186,24 @@ EvalResult pymc_ppc_fn(EastValue **args, size_t num_args, EastType *output_type)
     PortablePyMC m = read_model_blob(args[0], fn);
     Matrix Xm = matrix_floats(args[1], fn);
     Matrix Ym = matrix_floats(args[2], fn);
+    if (Xm.rows != Ym.rows) {
+        throw Error(msg(fn, "X and Y_observed have different sample counts (" +
+                                std::to_string(Xm.rows) + " vs " + std::to_string(Ym.rows) + ")"));
+    }
 
     auto preds = posterior_predictions(m, Xm, nullptr, 100, fn);
+    if (preds.empty()) throw Error(msg(fn, "posterior contains no draws"));
     const size_t n_draws = preds.size();
     const size_t n_obs = Ym.rows;
     const size_t n_targets = Ym.cols;
+    if (n_targets != static_cast<size_t>(preds[0].cols())) {
+        throw Error(msg(fn, "Y_observed has " + std::to_string(n_targets) + " targets, expected " +
+                                std::to_string(preds[0].cols())));
+    }
+    if (n_obs == 0) throw Error(msg(fn, "X and Y_observed must be non-empty"));
 
     EastType *elem_t = element_type(output_type, fn);
-    EastValue *out = array(output_type, fn, n_targets);
+    ValuePtr out(array(output_type, fn, n_targets));
 
     for (size_t t = 0; t < n_targets; t++) {
         std::vector<double> yt(n_obs), yp_mean(n_obs, 0.0);
@@ -2037,7 +2244,7 @@ EvalResult pymc_ppc_fn(EastValue **args, size_t num_args, EastType *output_type)
             for (size_t i = 0; i < n_obs; i++) {
                 for (size_t d = 0; d < n_draws; d++)
                     col[d] = preds[d](static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(t));
-                std::sort(col.begin(), col.end());
+                std::sort(col.begin(), col.end(), nan_safe_less);
                 double lo = percentile_sorted(col, 2.5);
                 double hi = percentile_sorted(col, 97.5);
                 if (yt[i] >= lo && yt[i] <= hi) covered++;
@@ -2050,9 +2257,9 @@ EvalResult pymc_ppc_fn(EastValue **args, size_t num_args, EastType *output_type)
         sb.set("mae", east_float(mae));
         sb.set("correlation", east_float(corr));
         sb.set("coverage_95", east_float(coverage));
-        push(out, sb.build());
+        push(out.get(), sb.build());
     }
-    return eval_ok(out);
+    return eval_ok(out.release());
 }
 
 } // namespace

@@ -76,10 +76,16 @@ using RowMatrix = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::R
 
 Eigen::MatrixXd pairwise_sq_dist(const RowMatrix &A, const RowMatrix &B)
 {
-    Eigen::VectorXd a2 = A.rowwise().squaredNorm();
-    Eigen::VectorXd b2 = B.rowwise().squaredNorm();
-    Eigen::MatrixXd D = (a2.replicate(1, B.rows()) + b2.transpose().replicate(A.rows(), 1) -
-                         2.0 * (A * B.transpose()))
+    if (A.rows() == 0 || B.rows() == 0) return Eigen::MatrixXd::Zero(A.rows(), B.rows());
+    // Center both matrices by A's column mean to prevent catastrophic cancellation
+    // in ||a||^2 + ||b||^2 - 2 a^T b when features carry a large common offset.
+    Eigen::RowVectorXd mu = A.colwise().mean();
+    RowMatrix Ac = A.rowwise() - mu;
+    RowMatrix Bc = B.rowwise() - mu;
+    Eigen::VectorXd a2 = Ac.rowwise().squaredNorm();
+    Eigen::VectorXd b2 = Bc.rowwise().squaredNorm();
+    Eigen::MatrixXd D = (a2.replicate(1, Bc.rows()) + b2.transpose().replicate(Ac.rows(), 1) -
+                         2.0 * (Ac * Bc.transpose()))
                             .cwiseMax(0.0);
     return D;
 }
@@ -269,8 +275,15 @@ DecodedGP decode_gp(std::string_view raw, const char *fn)
         throw Error(msg(fn, "unknown GP kernel id " + std::to_string(kid_raw)));
     DecodedGP g;
     g.kid = static_cast<KernelId>(kid_raw);
-    g.n_samples = static_cast<size_t>(r.u64());
-    g.n_features = static_cast<size_t>(r.u64());
+    uint64_t n_samples_u64 = r.u64();
+    uint64_t n_features_u64 = r.u64();
+    constexpr uint64_t kMaxIdx = static_cast<uint64_t>(std::numeric_limits<Eigen::Index>::max());
+    if (n_samples_u64 == 0 || n_features_u64 == 0 || n_samples_u64 > kMaxIdx ||
+        n_features_u64 > kMaxIdx) {
+        throw Error(msg(fn, "corrupted GP model blob dimensions"));
+    }
+    g.n_samples = static_cast<size_t>(n_samples_u64);
+    g.n_features = static_cast<size_t>(n_features_u64);
     g.c = r.f64();
     g.p1 = r.f64();
     g.p2 = r.f64();
@@ -282,8 +295,9 @@ DecodedGP decode_gp(std::string_view raw, const char *fn)
     auto a_vec = r.f64_vec();
     r.finish();
 
-    if (X_vec.size() != g.n_samples * g.n_features || L_vec.size() != g.n_samples * g.n_samples ||
-        a_vec.size() != g.n_samples) {
+    const size_t x_expected = checked_mul(g.n_samples, g.n_features, fn);
+    const size_t l_expected = checked_mul(g.n_samples, g.n_samples, fn);
+    if (X_vec.size() != x_expected || L_vec.size() != l_expected || a_vec.size() != g.n_samples) {
         throw Error(msg(fn, "corrupted GP model blob dimensions"));
     }
     g.X_train = Eigen::Map<const RowMatrix>(X_vec.data(), static_cast<Eigen::Index>(g.n_samples),

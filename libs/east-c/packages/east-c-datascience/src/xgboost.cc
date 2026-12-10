@@ -749,6 +749,8 @@ std::string xgboost_train_regressor_bytes(const Matrix &Xm, const std::vector<do
     std::vector<float> labels(y.begin(), y.end());
     std::vector<float> weights = sample_weight(config, X.rows, fn);
     Categorical c = categorical_config(config, fn);
+    if (c.enabled)
+        throw Error(msg(fn, "categorical_features is not supported inside RegressorChain"));
     encode_categorical(X, c, fn, true);
     Params p = params(config, fn, false);
     Booster b = train(X, labels, weights, c, p, "reg:squarederror", {}, fn);

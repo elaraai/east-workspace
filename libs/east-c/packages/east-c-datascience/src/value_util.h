@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -87,6 +88,79 @@ inline std::string msg(const char *fn, const std::string &what)
 {
     return std::string(fn) + ": " + what;
 }
+
+/* Overflow-safe size_t multiplication. */
+inline size_t checked_mul(size_t a, size_t b, const char *fn)
+{
+    if (a != 0 && b > std::numeric_limits<size_t>::max() / a) throw Error(msg(fn, "size overflow"));
+    return a * b;
+}
+
+/* Strict weak ordering over IEEE-754 doubles that places NaN at the end so
+ * std::sort never invokes UB on NaN inputs. */
+inline bool nan_safe_less(double a, double b)
+{
+    const bool na = std::isnan(a);
+    const bool nb = std::isnan(b);
+    if (na || nb) return !na && nb;
+    return a < b;
+}
+
+/* Move-only RAII owner for an owned EastValue*. */
+class ValuePtr
+{
+  public:
+    ValuePtr() = default;
+    explicit ValuePtr(EastValue *v) : v_(v) {}
+    ~ValuePtr()
+    {
+        if (v_) east_value_release(v_);
+    }
+    ValuePtr(const ValuePtr &) = delete;
+    ValuePtr &operator=(const ValuePtr &) = delete;
+    ValuePtr(ValuePtr &&o) noexcept : v_(o.v_)
+    {
+        o.v_ = nullptr;
+    }
+    ValuePtr &operator=(ValuePtr &&o) noexcept
+    {
+        if (this != &o) {
+            if (v_) east_value_release(v_);
+            v_ = o.v_;
+            o.v_ = nullptr;
+        }
+        return *this;
+    }
+    EastValue *get() const
+    {
+        return v_;
+    }
+    EastValue *release()
+    {
+        EastValue *out = v_;
+        v_ = nullptr;
+        return out;
+    }
+    explicit operator bool() const
+    {
+        return v_ != nullptr;
+    }
+
+  private:
+    EastValue *v_ = nullptr;
+};
+
+/* RAII guard that frees an EvalResult on scope exit (including exceptions). */
+struct EvalResultGuard {
+    EvalResult res;
+    explicit EvalResultGuard(EvalResult r) : res(r) {}
+    ~EvalResultGuard()
+    {
+        eval_result_free(&res);
+    }
+    EvalResultGuard(const EvalResultGuard &) = delete;
+    EvalResultGuard &operator=(const EvalResultGuard &) = delete;
+};
 
 /* ---- reading ---------------------------------------------------------- */
 
@@ -259,13 +333,20 @@ class StructBuilder
     std::vector<EastValue *> values_;
 };
 
-/* A variant of `type` with case `tag`, taking the payload's reference (nullptr
- * for a nullary case). */
-inline EastValue *variant(EastType *type, const char *tag, EastValue *owned_payload = nullptr)
+/* A nullary variant of `type` with case `tag`. */
+inline EastValue *variant(EastType *type, const char *tag)
 {
-    EastValue *p = owned_payload ? owned_payload : east_null();
-    EastValue *v = east_variant_new(tag, p, unwrap(type));
-    if (owned_payload) east_value_release(owned_payload);
+    EastValue *v = east_variant_new(tag, east_null(), unwrap(type));
+    if (!v) throw Error("out of memory");
+    return v;
+}
+
+/* A variant of `type` with case `tag`, taking the payload's reference. */
+inline EastValue *variant(EastType *type, const char *tag, EastValue *owned_payload)
+{
+    if (!owned_payload) throw Error("out of memory");
+    EastValue *v = east_variant_new(tag, owned_payload, unwrap(type));
+    east_value_release(owned_payload);
     if (!v) throw Error("out of memory");
     return v;
 }
@@ -419,6 +500,7 @@ inline EastValue *integer_vector(const std::vector<int64_t> &xs)
 inline EastValue *boolean_vector(const std::vector<uint8_t> &xs)
 {
     EastValue *v = east_vector_new(&east_boolean_type, xs.size());
+    if (!v) throw Error("out of memory");
     bool *data = static_cast<bool *>(v->data.vector.data);
     for (size_t k = 0; k < xs.size(); k++)
         data[k] = xs[k] != 0;
@@ -436,9 +518,11 @@ inline EastValue *float_vector(const std::vector<double> &xs)
 /* A Matrix<Float> from row-major elements. */
 inline EastValue *float_matrix(size_t rows, size_t cols, const std::vector<double> &data)
 {
+    const size_t total = checked_mul(rows, cols, "float_matrix");
+    if (data.size() != total) throw Error("float_matrix: data length does not match rows * cols");
     EastValue *v = east_matrix_new_uninit(&east_float_type, rows, cols);
     if (!v) throw Error("out of memory");
-    if (!data.empty()) std::memcpy(v->data.matrix.data, data.data(), rows * cols * sizeof(double));
+    if (total > 0) std::memcpy(v->data.matrix.data, data.data(), total * sizeof(double));
     return v;
 }
 

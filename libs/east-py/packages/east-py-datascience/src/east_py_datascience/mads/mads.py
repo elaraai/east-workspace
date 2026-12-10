@@ -14,6 +14,7 @@ MADS is designed for difficult optimization problems where:
 - Functions may fail for some feasible points
 """
 
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -227,6 +228,21 @@ def mads_optimize(
     lb_list = bounds["lower"].to_numpy().tolist()
     ub_list = bounds["upper"].to_numpy().tolist()
     dim = len(x0_list)
+    if dim == 0:
+        raise RuntimeError("mads_optimize: x0 must be non-empty")
+    if len(lb_list) != dim or len(ub_list) != dim:
+        raise RuntimeError("mads_optimize: bounds length must match x0 dimension")
+    for i in range(dim):
+        if not math.isfinite(x0_list[i]):
+            raise RuntimeError(f"mads_optimize: x0[{i}] must be finite")
+        if math.isnan(lb_list[i]) or math.isnan(ub_list[i]):
+            raise RuntimeError(f"mads_optimize: bounds[{i}] must not be NaN")
+        if math.isinf(lb_list[i]) and lb_list[i] > 0:
+            raise RuntimeError(f"mads_optimize: lower bound[{i}] must not be +inf")
+        if math.isinf(ub_list[i]) and ub_list[i] < 0:
+            raise RuntimeError(f"mads_optimize: upper bound[{i}] must not be -inf")
+        if lb_list[i] > ub_list[i]:
+            raise RuntimeError(f"mads_optimize: lower bound[{i}] exceeds upper bound[{i}]")
 
     constraint_list: list[EastVariant] = list(constraints.unwrap_or([]))
 
@@ -244,10 +260,16 @@ def mads_optimize(
                 FloatType,
                 np.array([x.get_coord(i) for i in range(x.size())], dtype=np.float64),
             )
-            outputs = [str(objective_fn(x_vec))]
+            f_val = float(objective_fn(x_vec))
+            if math.isnan(f_val):
+                return 0
+            outputs = [str(f_val)]
             # Each constraint variant's payload is the constraint function
             for constraint in constraint_list:
-                outputs.append(str(constraint.value(x_vec)))
+                c_val = float(constraint.value(x_vec))
+                if math.isnan(c_val):
+                    return 0
+                outputs.append(str(c_val))
             x.setBBO(" ".join(outputs).encode("UTF-8"))
             return 1
         except Exception as e:
@@ -293,13 +315,13 @@ def mads_optimize(
     if failure:
         raise failure[0]
 
-    x_best = result.get("x_best", x0_list)
-    f_best = result.get("f_best", float("inf"))
+    x_best = result.get("x_best") or x0_list
+    f_best = float(result.get("f_best", float("inf")))
     nb_evals = result.get("nb_evals", 0)
     run_flag = result.get("run_flag", -1)
 
-    # run_flag >= 0 means success (found feasible point)
-    success = run_flag >= 0 and f_best != float("inf")
+    # run_flag >= 0 and finite f_best means success (found feasible point)
+    success = run_flag >= 0 and math.isfinite(f_best)
 
     return EastStruct(
         {

@@ -63,9 +63,9 @@ IntMatrix matrix_integers(EastValue *v, const char *fn)
 double percentile_sorted(const std::vector<double> &s, double q)
 {
     const size_t n = s.size();
-    if (n == 0) return 0.0;
+    if (n == 0 || std::isnan(q)) return std::numeric_limits<double>::quiet_NaN();
     if (n == 1) return s[0];
-    double pos = (q / 100.0) * static_cast<double>(n - 1);
+    double pos = std::clamp(q, 0.0, 100.0) / 100.0 * static_cast<double>(n - 1);
     size_t lo = static_cast<size_t>(std::floor(pos));
     size_t hi = std::min(lo + 1, n - 1);
     double frac = pos - static_cast<double>(lo);
@@ -99,23 +99,27 @@ Matrix gather_rows(const Matrix &M, const std::vector<size_t> &rows)
 
 std::vector<int64_t> combine_stratify(const std::vector<std::vector<int64_t> > &cols)
 {
+    if (cols.empty()) return {};
     const size_t n = cols[0].size();
+    if (n == 0) return {};
     if (cols.size() == 1) return cols[0];
-    std::vector<std::vector<int64_t> > norm(cols.size(), std::vector<int64_t>(n));
-    std::vector<int64_t> bases(cols.size());
-    for (size_t c = 0; c < cols.size(); c++) {
-        auto [mn, mx] = std::minmax_element(cols[c].begin(), cols[c].end());
-        for (size_t i = 0; i < n; i++)
-            norm[c][i] = cols[c][i] - *mn;
-        bases[c] = (*mx - *mn) + 1;
+    // Assign unique lexicographical IDs to each tuple across columns so
+    // stratum iteration order matches mixed-radix encoding without signed overflow.
+    std::map<std::vector<int64_t>, int64_t> tuple_ids;
+    std::vector<int64_t> key(cols.size());
+    for (size_t i = 0; i < n; i++) {
+        for (size_t c = 0; c < cols.size(); c++)
+            key[c] = cols[c][i];
+        tuple_ids.emplace(key, 0);
     }
-    std::vector<int64_t> mult(cols.size(), 1);
-    for (size_t c = cols.size() - 1; c > 0; c--)
-        mult[c - 1] = mult[c] * bases[c];
+    int64_t next_id = 0;
+    for (auto &kv : tuple_ids)
+        kv.second = next_id++;
     std::vector<int64_t> out(n, 0);
-    for (size_t c = 0; c < cols.size(); c++) {
-        for (size_t i = 0; i < n; i++)
-            out[i] += norm[c][i] * mult[c];
+    for (size_t i = 0; i < n; i++) {
+        for (size_t c = 0; c < cols.size(); c++)
+            key[c] = cols[c][i];
+        out[i] = tuple_ids[key];
     }
     return out;
 }
@@ -292,18 +296,23 @@ EvalResult split(EastValue **args, size_t num_args, EastType *output_type)
     std::vector<double> split_sizes(n_splits);
     double sum_sizes = 0.0;
     for (size_t i = 0; i < n_splits; i++) {
-        split_sizes[i] = as_float(at(sizes_arr, i), fn);
-        sum_sizes += split_sizes[i];
+        double s = as_float(at(sizes_arr, i), fn);
+        if (!std::isfinite(s) || s < 0.0 || s > 1.0)
+            throw Error(msg(fn, "each split_size must be finite and in [0, 1]"));
+        split_sizes[i] = s;
+        sum_sizes += s;
     }
-    if (std::abs(sum_sizes - 1.0) > 0.01) {
+    if (!(std::abs(sum_sizes - 1.0) <= 0.01)) {
         throw Error(msg(fn, "split_sizes must sum to 1.0, got " + python_float(sum_sizes)));
     }
 
     bool has_seed = false;
     uint64_t seed = 0;
     if (EastValue *v = some_value(field(cfg, "random_state", fn), fn)) {
+        int64_t sv = as_integer(v, fn);
+        if (sv < 0) throw Error(msg(fn, "random_state must be non-negative"));
         has_seed = true;
-        seed = static_cast<uint64_t>(as_integer(v, fn));
+        seed = static_cast<uint64_t>(sv);
     }
     bool shuffle = true;
     if (EastValue *v = some_value(field(cfg, "shuffle", fn), fn)) shuffle = as_boolean(v, fn);
@@ -611,18 +620,18 @@ EvalResult split(EastValue **args, size_t num_args, EastType *output_type)
     EastType *y_splits_t = field_type(output_type, "Y_splits", fn);
     EastType *rej_t = field_type(output_type, "rejected_indices", fn);
 
-    EastValue *x_arr = array(x_splits_t, fn, n_splits);
-    EastValue *y_arr = array(y_splits_t, fn, n_splits);
+    ValuePtr x_arr(array(x_splits_t, fn, n_splits));
+    ValuePtr y_arr(array(y_splits_t, fn, n_splits));
     for (size_t s = 0; s < n_splits; s++) {
         Matrix xs = gather_rows(X, idx_splits[s]);
         Matrix ys = gather_rows(Y, idx_splits[s]);
-        push(x_arr, float_matrix(xs.rows, xs.cols, xs.data));
-        push(y_arr, float_matrix(ys.rows, ys.cols, ys.data));
+        push(x_arr.get(), float_matrix(xs.rows, xs.cols, xs.data));
+        push(y_arr.get(), float_matrix(ys.rows, ys.cols, ys.data));
     }
 
     StructBuilder sb(output_type, fn);
-    sb.set("X_splits", x_arr);
-    sb.set("Y_splits", y_arr);
+    sb.set("X_splits", x_arr.release());
+    sb.set("Y_splits", y_arr.release());
     sb.set("rejected_indices", integer_array(rej_t, rejected, fn));
     return eval_ok(sb.build());
 }
@@ -638,24 +647,35 @@ EvalResult overlap(EastValue **args, size_t num_args, EastType *output_type)
 
     std::vector<std::set<int64_t> > known(cat_indices.size());
     for (size_t k = 0; k < cat_indices.size(); k++) {
+        if (cat_indices[k] < 0 || static_cast<size_t>(cat_indices[k]) >= X_ref.cols)
+            throw Error(msg(fn, "cat_indices out of bounds"));
         size_t ci = static_cast<size_t>(cat_indices[k]);
-        if (ci >= X_ref.cols) throw Error(msg(fn, "cat_indices out of bounds"));
         for (size_t r = 0; r < X_ref.rows; r++)
             known[k].insert(static_cast<int64_t>(X_ref.data[r * X_ref.cols + ci]));
     }
 
     const size_t n_targets = length(X_targets, fn);
+    if (length(Y_targets, fn) != n_targets) {
+        throw Error(msg(fn, "X_targets and Y_targets must have the same length"));
+    }
     EastType *xf_t = field_type(output_type, "X_filtered", fn);
     EastType *yf_t = field_type(output_type, "Y_filtered", fn);
     EastType *kc_t = field_type(output_type, "known_categories", fn);
 
-    EastValue *xf_arr = array(xf_t, fn, n_targets);
-    EastValue *yf_arr = array(yf_t, fn, n_targets);
+    ValuePtr xf_arr(array(xf_t, fn, n_targets));
+    ValuePtr yf_arr(array(yf_t, fn, n_targets));
     std::vector<int64_t> rej_counts(n_targets, 0);
 
     for (size_t t = 0; t < n_targets; t++) {
         Matrix Xt = matrix_floats(at(X_targets, t), fn);
         Matrix Yt = matrix_floats(at(Y_targets, t), fn);
+        if (Xt.rows != Yt.rows) {
+            throw Error(msg(fn, "target " + std::to_string(t) + " X and Y row count mismatch"));
+        }
+        for (size_t k = 0; k < cat_indices.size(); k++) {
+            if (static_cast<size_t>(cat_indices[k]) >= Xt.cols)
+                throw Error(msg(fn, "cat_indices out of bounds for target " + std::to_string(t)));
+        }
         std::vector<size_t> kept;
         for (size_t r = 0; r < Xt.rows; r++) {
             bool ok = true;
@@ -674,21 +694,21 @@ EvalResult overlap(EastValue **args, size_t num_args, EastType *output_type)
         }
         Matrix xf = gather_rows(Xt, kept);
         Matrix yf = gather_rows(Yt, kept);
-        push(xf_arr, float_matrix(xf.rows, xf.cols, xf.data));
-        push(yf_arr, float_matrix(yf.rows, yf.cols, yf.data));
+        push(xf_arr.get(), float_matrix(xf.rows, xf.cols, xf.data));
+        push(yf_arr.get(), float_matrix(yf.rows, yf.cols, yf.data));
     }
 
-    EastValue *kc_arr = array(kc_t, fn, cat_indices.size());
+    ValuePtr kc_arr(array(kc_t, fn, cat_indices.size()));
     for (size_t k = 0; k < cat_indices.size(); k++) {
         std::vector<int64_t> cats(known[k].begin(), known[k].end());
-        push(kc_arr, integer_vector(cats));
+        push(kc_arr.get(), integer_vector(cats));
     }
 
     StructBuilder sb(output_type, fn);
-    sb.set("X_filtered", xf_arr);
-    sb.set("Y_filtered", yf_arr);
+    sb.set("X_filtered", xf_arr.release());
+    sb.set("Y_filtered", yf_arr.release());
     sb.set("rejected_counts", integer_vector(rej_counts));
-    sb.set("known_categories", kc_arr);
+    sb.set("known_categories", kc_arr.release());
     return eval_ok(sb.build());
 }
 
@@ -715,6 +735,8 @@ EvalResult scaler_transform_impl(EastValue *model_blob, EastValue *X_val, const 
     std::vector<double> scale = r.f64_vec();
     r.finish();
     if (kind != expected_kind) throw Error(msg(fn, "scaler blob kind mismatch"));
+    if (scale.size() != offset.size())
+        throw Error(msg(fn, "corrupted scaler blob: scale/offset length mismatch"));
 
     Matrix X = matrix_floats(X_val, fn);
     if (X.cols != offset.size())
@@ -808,7 +830,7 @@ EvalResult robust_scaler_fit(EastValue **args, size_t num_args, EastType *output
     for (size_t j = 0; j < X.cols; j++) {
         for (size_t i = 0; i < X.rows; i++)
             col[i] = X.data[i * X.cols + j];
-        std::sort(col.begin(), col.end());
+        std::sort(col.begin(), col.end(), nan_safe_less);
         center[j] = percentile_sorted(col, 50.0);
         double iqr = percentile_sorted(col, 75.0) - percentile_sorted(col, 25.0);
         scale[j] = iqr == 0.0 ? 1.0 : iqr;
@@ -905,7 +927,7 @@ EvalResult ordinal_encoder_fit(EastValue **args, size_t num_args, EastType *outp
         std::vector<double> vals(X.rows);
         for (size_t i = 0; i < X.rows; i++)
             vals[i] = X.data[i * X.cols + j];
-        std::sort(vals.begin(), vals.end());
+        std::sort(vals.begin(), vals.end(), nan_safe_less);
         vals.erase(std::unique(vals.begin(), vals.end()), vals.end());
         w.f64_vec(vals);
     }
@@ -925,7 +947,7 @@ EvalResult ordinal_encoder_transform(EastValue **args, size_t num_args, EastType
     EastValue *p = expect_sklearn_case(args[0], "ordinal_encoder", fn);
     BlobReader r(blob_bytes(field(p, "data", fn), fn), ENCODER_MAGIC, fn);
     if (r.u8() != ENCODER_ORDINAL) throw Error(msg(fn, "expected ordinal_encoder blob"));
-    size_t n_feat = static_cast<size_t>(r.u64());
+    size_t n_feat = r.checked_count(r.u64(), sizeof(uint64_t));
     std::vector<std::vector<double> > cats(n_feat);
     for (size_t j = 0; j < n_feat; j++)
         cats[j] = r.f64_vec();
@@ -1005,7 +1027,8 @@ double binary_roc_auc(const std::vector<uint8_t> &y_bin, const std::vector<doubl
     const size_t n = y_bin.size();
     std::vector<size_t> ord(n);
     std::iota(ord.begin(), ord.end(), 0);
-    std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return scores[a] > scores[b]; });
+    std::sort(ord.begin(), ord.end(),
+              [&](size_t a, size_t b) { return nan_safe_less(scores[b], scores[a]); });
     double n_pos = 0.0, n_neg = 0.0;
     for (uint8_t b : y_bin)
         (b ? n_pos : n_neg) += 1.0;
@@ -1069,6 +1092,8 @@ EvalResult roc_auc_score(EastValue **args, size_t num_args, EastType *output_typ
 
     if (yp.cols != C) throw Error(msg(fn, "y_proba column count must match number of classes"));
     if (multi_class == "ovo") {
+        if (average == "micro")
+            throw Error(msg(fn, "average='micro' is not supported for multi_class='ovo'"));
         double sum = 0.0, wsum = 0.0;
         for (size_t a = 0; a < C; a++) {
             for (size_t b = a + 1; b < C; b++) {
@@ -1239,6 +1264,7 @@ double reg_metric_value(const std::string &name, const std::vector<double> &yt,
         return s / static_cast<double>(n);
     }
     if (name == "r2") {
+        if (n < 2) return std::numeric_limits<double>::quiet_NaN();
         double mean = std::accumulate(yt.begin(), yt.end(), 0.0) / static_cast<double>(n);
         double ss_res = 0.0, ss_tot = 0.0;
         for (size_t i = 0; i < n; i++) {
@@ -1287,7 +1313,7 @@ double reg_metric_value(const std::string &name, const std::vector<double> &yt,
         std::vector<double> ae(n);
         for (size_t i = 0; i < n; i++)
             ae[i] = std::abs(yt[i] - yp[i]);
-        std::sort(ae.begin(), ae.end());
+        std::sort(ae.begin(), ae.end(), nan_safe_less);
         return percentile_sorted(ae, 50.0);
     }
     if (name == "mean_error") {
@@ -1386,18 +1412,18 @@ EvalResult compute_metrics(EastValue **args, size_t num_args, EastType *output_t
     }
     const size_t nm = length(args[2], fn);
     EastType *elem_t = element_type(output_type, fn);
-    EastValue *out = array(output_type, fn, nm);
+    ValuePtr out(array(output_type, fn, nm));
     for (size_t i = 0; i < nm; i++) {
         EastValue *mv = at(args[2], i);
         std::string name = case_of(mv, fn);
         double val = reg_metric_value(name, yt, yp, metric_param(mv), fn);
-        east_value_retain(mv);
         StructBuilder sb(elem_t, fn);
+        east_value_retain(mv);
         sb.set("metric", mv);
         sb.set("value", east_float(val));
-        push(out, sb.build());
+        push(out.get(), sb.build());
     }
-    return eval_ok(out);
+    return eval_ok(out.release());
 }
 
 EvalResult compute_metrics_multi(EastValue **args, size_t num_args, EastType *output_type)
@@ -1417,7 +1443,7 @@ EvalResult compute_metrics_multi(EastValue **args, size_t num_args, EastType *ou
     const size_t nm = length(args[2], fn);
     EastType *elem_t = element_type(output_type, fn);
     EastType *val_t = field_type(elem_t, "value", fn);
-    EastValue *out = array(output_type, fn, nm);
+    ValuePtr out(array(output_type, fn, nm));
 
     std::vector<double> col_t(Yt.rows), col_p(Yt.rows);
     for (size_t m = 0; m < nm; m++) {
@@ -1432,8 +1458,8 @@ EvalResult compute_metrics_multi(EastValue **args, size_t num_args, EastType *ou
             }
             per_t[j] = reg_metric_value(name, col_t, col_p, param, fn);
         }
-        east_value_retain(mv);
         StructBuilder sb(elem_t, fn);
+        east_value_retain(mv);
         sb.set("metric", mv);
         if (agg == "per_target") {
             sb.set("value", variant(val_t, "per_target", float_vector(per_t)));
@@ -1442,9 +1468,9 @@ EvalResult compute_metrics_multi(EastValue **args, size_t num_args, EastType *ou
                          static_cast<double>(std::max<size_t>(1, per_t.size()));
             sb.set("value", variant(val_t, "scalar", east_float(avg)));
         }
-        push(out, sb.build());
+        push(out.get(), sb.build());
     }
-    return eval_ok(out);
+    return eval_ok(out.release());
 }
 
 double cls_metric_value(const std::string &name, const std::vector<int64_t> &yt,
@@ -1506,7 +1532,7 @@ double cls_metric_value(const std::string &name, const std::vector<int64_t> &yt,
     }
 
     if (name == "cohen_kappa") {
-        if (C <= 1) return 1.0;
+        if (C <= 1) return std::numeric_limits<double>::quiet_NaN();
         double s = static_cast<double>(n);
         double num = 0.0, den = 0.0;
         for (size_t i = 0; i < C; i++) {
@@ -1555,6 +1581,7 @@ double cls_metric_value(const std::string &name, const std::vector<int64_t> &yt,
             return (tp + fp + fn_c) > 0.0 ? tp / (tp + fp + fn_c) : 0.0;
         };
         if (avg == "binary") {
+            if (C > 2) throw Error(msg(fn, "Target is multiclass but average='binary'"));
             auto it = cidx.find(1);
             if (it == cidx.end()) return 0.0;
             return per_class(it->second);
@@ -1594,18 +1621,18 @@ EvalResult compute_classification_metrics(EastValue **args, size_t num_args, Eas
 
     const size_t nm = length(args[2], fn);
     EastType *elem_t = element_type(output_type, fn);
-    EastValue *out = array(output_type, fn, nm);
+    ValuePtr out(array(output_type, fn, nm));
     for (size_t i = 0; i < nm; i++) {
         EastValue *mv = at(args[2], i);
         std::string name = case_of(mv, fn);
         double val = cls_metric_value(name, yt, yp, avg, cohen_kappa_weights_tag(mv, fn), fn);
-        east_value_retain(mv);
         StructBuilder sb(elem_t, fn);
+        east_value_retain(mv);
         sb.set("metric", mv);
         sb.set("value", east_float(val));
-        push(out, sb.build());
+        push(out.get(), sb.build());
     }
-    return eval_ok(out);
+    return eval_ok(out.release());
 }
 
 EvalResult compute_classification_metrics_multi(EastValue **args, size_t num_args,
@@ -1628,7 +1655,7 @@ EvalResult compute_classification_metrics_multi(EastValue **args, size_t num_arg
     const size_t nm = length(args[2], fn);
     EastType *elem_t = element_type(output_type, fn);
     EastType *val_t = field_type(elem_t, "value", fn);
-    EastValue *out = array(output_type, fn, nm);
+    ValuePtr out(array(output_type, fn, nm));
 
     std::vector<int64_t> col_t(Yt.rows), col_p(Yt.rows);
     for (size_t m = 0; m < nm; m++) {
@@ -1643,8 +1670,8 @@ EvalResult compute_classification_metrics_multi(EastValue **args, size_t num_arg
             }
             per_t[j] = cls_metric_value(name, col_t, col_p, avg, ckw, fn);
         }
-        east_value_retain(mv);
         StructBuilder sb(elem_t, fn);
+        east_value_retain(mv);
         sb.set("metric", mv);
         if (agg == "per_target") {
             sb.set("value", variant(val_t, "per_target", float_vector(per_t)));
@@ -1653,9 +1680,9 @@ EvalResult compute_classification_metrics_multi(EastValue **args, size_t num_arg
                             static_cast<double>(std::max<size_t>(1, per_t.size()));
             sb.set("value", variant(val_t, "scalar", east_float(mean_v)));
         }
-        push(out, sb.build());
+        push(out.get(), sb.build());
     }
-    return eval_ok(out);
+    return eval_ok(out.release());
 }
 
 } // namespace

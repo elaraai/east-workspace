@@ -64,49 +64,39 @@ struct EastCompiledFn *as_function(EastValue *v, const char *fn)
 double call_scalar_objective(struct EastCompiledFn *compiled, const Eigen::VectorXd &x,
                              const char *fn)
 {
-    EastValue *xv = east_vector_new_uninit(&east_float_type, static_cast<size_t>(x.size()));
+    ValuePtr xv(east_vector_new_uninit(&east_float_type, static_cast<size_t>(x.size())));
     if (!xv) throw Error(msg(fn, "out of memory"));
     if (x.size() > 0)
-        std::memcpy(xv->data.vector.data, x.data(), static_cast<size_t>(x.size()) * sizeof(double));
-    EastValue *argv[1] = {xv};
-    EvalResult r = east_call(compiled, argv, 1);
-    east_value_release(xv);
-    if (r.status == EVAL_ERROR) {
-        std::string emsg = r.error_message ? r.error_message : "objective function failed";
-        eval_result_free(&r);
+        std::memcpy(xv.get()->data.vector.data, x.data(),
+                    static_cast<size_t>(x.size()) * sizeof(double));
+    EastValue *argv[1] = {xv.get()};
+    EvalResultGuard rg(east_call(compiled, argv, 1));
+    if (rg.res.status == EVAL_ERROR) {
+        std::string emsg =
+            rg.res.error_message ? rg.res.error_message : "objective function failed";
         throw ClosureError(emsg);
     }
-    double val = as_float(r.value, fn);
-    eval_result_free(&r);
-    return val;
+    return as_float(rg.res.value, fn);
 }
 
 double call_custom_curve(struct EastCompiledFn *compiled, double x_val,
                          const Eigen::VectorXd &params, EastValue *fixed_params, const char *fn)
 {
-    EastValue *xv = east_float(x_val);
-    EastValue *pv = east_vector_new_uninit(&east_float_type, static_cast<size_t>(params.size()));
-    if (!xv || !pv) {
-        if (xv) east_value_release(xv);
-        if (pv) east_value_release(pv);
-        throw Error(msg(fn, "out of memory"));
-    }
+    ValuePtr xv(east_float(x_val));
+    ValuePtr pv(east_vector_new_uninit(&east_float_type, static_cast<size_t>(params.size())));
+    if (!xv || !pv) throw Error(msg(fn, "out of memory"));
     if (params.size() > 0) {
-        std::memcpy(pv->data.vector.data, params.data(),
+        std::memcpy(pv.get()->data.vector.data, params.data(),
                     static_cast<size_t>(params.size()) * sizeof(double));
     }
-    EastValue *argv[3] = {xv, pv, fixed_params};
-    EvalResult r = east_call(compiled, argv, 3);
-    east_value_release(xv);
-    east_value_release(pv);
-    if (r.status == EVAL_ERROR) {
-        std::string emsg = r.error_message ? r.error_message : "custom curve function failed";
-        eval_result_free(&r);
+    EastValue *argv[3] = {xv.get(), pv.get(), fixed_params};
+    EvalResultGuard rg(east_call(compiled, argv, 3));
+    if (rg.res.status == EVAL_ERROR) {
+        std::string emsg =
+            rg.res.error_message ? rg.res.error_message : "custom curve function failed";
         throw ClosureError(emsg);
     }
-    double val = as_float(r.value, fn);
-    eval_result_free(&r);
-    return val;
+    return as_float(rg.res.value, fn);
 }
 
 /* ---- statistics helpers ----------------------------------------------- */
@@ -114,7 +104,7 @@ double call_custom_curve(struct EastCompiledFn *compiled, double x_val,
 double percentile_sorted(const std::vector<double> &s, double q)
 {
     const size_t n = s.size();
-    if (n == 0) return std::numeric_limits<double>::quiet_NaN();
+    if (n == 0 || std::isnan(q)) return std::numeric_limits<double>::quiet_NaN();
     if (n == 1) return s[0];
     double pos = (q / 100.0) * static_cast<double>(n - 1);
     if (pos <= 0.0) return s.front();
@@ -127,7 +117,7 @@ double percentile_sorted(const std::vector<double> &s, double q)
 
 double median_unsorted(std::vector<double> v)
 {
-    std::sort(v.begin(), v.end());
+    std::sort(v.begin(), v.end(), nan_safe_less);
     return percentile_sorted(v, 50.0);
 }
 
@@ -136,7 +126,8 @@ std::vector<double> average_ranks(const std::vector<double> &a)
     const size_t n = a.size();
     std::vector<size_t> idx(n);
     std::iota(idx.begin(), idx.end(), 0);
-    std::sort(idx.begin(), idx.end(), [&](size_t i, size_t j) { return a[i] < a[j]; });
+    std::sort(idx.begin(), idx.end(),
+              [&](size_t i, size_t j) { return nan_safe_less(a[i], a[j]); });
     std::vector<double> ranks(n);
     size_t i = 0;
     while (i < n) {
@@ -204,8 +195,10 @@ EvalResult stats_describe(EastValue **args, size_t num_args, EastType *output_ty
     double m2_pop = m2 / static_cast<double>(n);
     double m3_pop = m3 / static_cast<double>(n);
     double m4_pop = m4 / static_cast<double>(n);
-    double skewness = m2_pop > 0.0 ? m3_pop / std::pow(m2_pop, 1.5) : 0.0;
-    double kurtosis = m2_pop > 0.0 ? (m4_pop / (m2_pop * m2_pop)) - 3.0 : -3.0;
+    double skewness =
+        m2_pop > 0.0 ? m3_pop / std::pow(m2_pop, 1.5) : std::numeric_limits<double>::quiet_NaN();
+    double kurtosis = m2_pop > 0.0 ? (m4_pop / (m2_pop * m2_pop)) - 3.0
+                                   : std::numeric_limits<double>::quiet_NaN();
 
     StructBuilder sb(output_type, fn);
     sb.set("count", east_integer(static_cast<int64_t>(n)));
@@ -285,7 +278,7 @@ EvalResult stats_percentile(EastValue **args, size_t num_args, EastType *output_
     (void)output_type;
     std::vector<double> d = vector_floats(args[0], fn);
     std::vector<double> qs = vector_floats(args[1], fn);
-    std::sort(d.begin(), d.end());
+    std::sort(d.begin(), d.end(), nan_safe_less);
     std::vector<double> out(qs.size());
     for (size_t i = 0; i < qs.size(); i++)
         out[i] = percentile_sorted(d, qs[i]);
@@ -316,7 +309,7 @@ EvalResult stats_iqr(EastValue **args, size_t num_args, EastType *output_type)
     (void)num_args;
     (void)output_type;
     std::vector<double> d = vector_floats(args[0], fn);
-    std::sort(d.begin(), d.end());
+    std::sort(d.begin(), d.end(), nan_safe_less);
     return eval_ok(east_float(percentile_sorted(d, 75.0) - percentile_sorted(d, 25.0)));
 }
 
@@ -346,7 +339,7 @@ EvalResult stats_robust(EastValue **args, size_t num_args, EastType *output_type
     constexpr const char *fn = "scipy_stats_robust";
     (void)num_args;
     std::vector<double> d = vector_floats(args[0], fn);
-    std::sort(d.begin(), d.end());
+    std::sort(d.begin(), d.end(), nan_safe_less);
     double med = percentile_sorted(d, 50.0);
     double q1 = percentile_sorted(d, 25.0);
     double q3 = percentile_sorted(d, 75.0);
@@ -374,7 +367,9 @@ size_t auto_bin_count(const std::vector<double> &sorted, double lo, double hi,
     double span = hi - lo;
     auto from_width = [&](double h) -> size_t {
         if (h <= 0.0 || !std::isfinite(h)) return 1;
-        return std::max<size_t>(1, static_cast<size_t>(std::ceil(span / h)));
+        double est = std::ceil(span / h);
+        if (!std::isfinite(est) || est <= 1.0) return 1;
+        return static_cast<size_t>(std::min(est, 1e6));
     };
     auto sturges = [&]() -> size_t {
         return static_cast<size_t>(std::ceil(std::log2(static_cast<double>(n)) + 1.0));
@@ -455,12 +450,17 @@ EvalResult histogram(EastValue **args, size_t num_args, EastType *output_type)
 
     double lo = 0.0, hi = 1.0;
     if (has_rmin && has_rmax) {
+        if (!std::isfinite(rmin) || !std::isfinite(rmax) || rmin > rmax)
+            throw Error(
+                msg(fn, "range_min and range_max must be finite with range_min <= range_max"));
         lo = rmin;
         hi = rmax;
     } else if (!data.empty()) {
-        auto [mn, mx] = std::minmax_element(data.begin(), data.end());
+        auto [mn, mx] = std::minmax_element(data.begin(), data.end(), nan_safe_less);
         lo = *mn;
         hi = *mx;
+        if (!std::isfinite(lo) || !std::isfinite(hi))
+            throw Error(msg(fn, "data contains non-finite values"));
     }
     if (lo == hi) {
         lo -= 0.5;
@@ -469,11 +469,14 @@ EvalResult histogram(EastValue **args, size_t num_args, EastType *output_type)
 
     size_t n_bins = 1;
     if (!bin_method.empty()) {
+        if (has_weights)
+            throw Error(msg(fn, "Automated estimation of the number of bins is not supported for "
+                                "weighted data"));
         std::vector<double> in_range;
         in_range.reserve(data.size());
         for (double v : data)
             if (v >= lo && v <= hi) in_range.push_back(v);
-        std::sort(in_range.begin(), in_range.end());
+        std::sort(in_range.begin(), in_range.end(), nan_safe_less);
         n_bins = auto_bin_count(in_range, lo, hi, bin_method);
     } else {
         if (bins_val < 1) throw Error(msg(fn, "bins must be >= 1"));
@@ -525,14 +528,20 @@ EvalResult kde_fit(EastValue **args, size_t num_args, EastType *output_type)
     std::vector<double> data = vector_floats(args[0], fn);
     const size_t n = data.size();
     if (n < 2) throw Error(msg(fn, "KDE requires at least 2 data points"));
+    for (double v : data)
+        if (!std::isfinite(v)) throw Error(msg(fn, "KDE data must be finite"));
 
     EastValue *cfg = args[1];
     std::vector<double> w(n, 1.0 / static_cast<double>(n));
     if (EastValue *wv = some_value(field(cfg, "weights", fn), fn)) {
         w = vector_floats(wv, fn);
         if (w.size() != n) throw Error(msg(fn, "weights must have the same length as data"));
+        for (double wi : w)
+            if (!std::isfinite(wi) || wi < 0.0)
+                throw Error(msg(fn, "weights must be finite and non-negative"));
         double wsum = std::accumulate(w.begin(), w.end(), 0.0);
-        if (wsum <= 0.0) throw Error(msg(fn, "weights sum must be positive"));
+        if (!std::isfinite(wsum) || wsum <= 0.0)
+            throw Error(msg(fn, "weights sum must be positive"));
         for (double &wi : w)
             wi /= wsum;
     }
@@ -554,6 +563,8 @@ EvalResult kde_fit(EastValue **args, size_t num_args, EastType *output_type)
     double factor = std::pow(n_eff, -0.2); // scott default for d=1
     if (EastValue *bs = some_value(field(cfg, "bandwidth_scalar", fn), fn)) {
         factor = as_float(bs, fn);
+        if (!std::isfinite(factor) || factor <= 0.0)
+            throw Error(msg(fn, "bandwidth_scalar must be finite and positive"));
     } else if (EastValue *bm = some_value(field(cfg, "bandwidth", fn), fn)) {
         std::string tag = case_of(bm, fn);
         if (tag == "silverman") {
@@ -564,7 +575,8 @@ EvalResult kde_fit(EastValue **args, size_t num_args, EastType *output_type)
     }
 
     double cov = data_cov * factor * factor;
-    if (cov <= 0.0) throw Error(msg(fn, "data variance must be positive for KDE"));
+    if (!std::isfinite(cov) || cov <= 0.0)
+        throw Error(msg(fn, "data variance must be positive for KDE"));
     double inv_cov = 1.0 / cov;
     double norm_factor = std::sqrt(2.0 * kPi * cov);
 
@@ -608,6 +620,8 @@ EvalResult kde_evaluate(EastValue **args, size_t num_args, EastType *output_type
     std::vector<double> dataset = r.f64_vec();
     std::vector<double> weights = r.f64_vec();
     r.finish();
+    if (weights.size() != dataset.size() || !std::isfinite(norm_factor) || norm_factor <= 0.0)
+        throw Error(msg(fn, "corrupted KDE model blob"));
 
     std::vector<double> pts = vector_floats(args[1], fn);
     std::vector<double> dens(pts.size(), 0.0);
@@ -712,17 +726,23 @@ EvalResult interpolate_1d_fit(EastValue **args, size_t num_args, EastType *outpu
     std::vector<double> y = vector_floats(args[1], fn);
     if (x.size() != y.size() || x.size() < 2)
         throw Error(msg(fn, "x and y must have the same length >= 2"));
+    for (size_t i = 0; i < x.size(); i++)
+        if (!std::isfinite(x[i]) || !std::isfinite(y[i]))
+            throw Error(msg(fn, "x and y must contain only finite values"));
 
     std::string kind = "linear";
     if (EastValue *kv = some_value(field(args[2], "kind", fn), fn)) kind = case_of(kv, fn);
 
     std::vector<size_t> order(x.size());
     std::iota(order.begin(), order.end(), 0);
-    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return x[a] < x[b]; });
+    std::stable_sort(order.begin(), order.end(),
+                     [&](size_t a, size_t b) { return nan_safe_less(x[a], x[b]); });
     std::vector<double> xs(x.size()), ys(y.size());
     for (size_t i = 0; i < x.size(); i++) {
         xs[i] = x[order[i]];
         ys[i] = y[order[i]];
+        if (i > 0 && xs[i] <= xs[i - 1])
+            throw Error(msg(fn, "x values must be strictly distinct for interpolation"));
     }
 
     uint8_t kind_id = 0;
@@ -733,9 +753,10 @@ EvalResult interpolate_1d_fit(EastValue **args, size_t num_args, EastType *outpu
     } else if (kind == "cubic") {
         kind_id = 2;
         fit_bspline(xs, ys, 3, t_arr, c_arr, fn);
-    } else {
+    } else if (kind == "linear") {
         kind_id = 0;
-        kind = "linear";
+    } else {
+        throw Error(msg(fn, "Unknown interpolation kind: " + kind));
     }
 
     BlobWriter bw(INTERP_MAGIC);
@@ -776,6 +797,7 @@ EvalResult interpolate_1d_predict(EastValue **args, size_t num_args, EastType *o
     std::vector<double> out(xq.size());
     const size_t n = xs.size();
     if (kind_id == 0) {
+        if (n < 2 || ys.size() != n) throw Error(msg(fn, "corrupted linear interpolation blob"));
         for (size_t i = 0; i < xq.size(); i++) {
             double v = xq[i];
             auto it = std::upper_bound(xs.begin(), xs.end(), v);
@@ -785,6 +807,9 @@ EvalResult interpolate_1d_predict(EastValue **args, size_t num_args, EastType *o
         }
     } else if (kind_id == 1 || kind_id == 2) {
         int k = kind_id == 1 ? 2 : 3;
+        if (c_arr.size() <= static_cast<size_t>(k) ||
+            t_arr.size() != c_arr.size() + static_cast<size_t>(k) + 1)
+            throw Error(msg(fn, "corrupted spline interpolation blob"));
         for (size_t i = 0; i < xq.size(); i++)
             out[i] = de_boor_eval(xq[i], k, t_arr, c_arr);
     } else {
@@ -831,10 +856,12 @@ OptOutcome run_lbfgs(const ScalarFn &f, const GradFn &grad_f, Eigen::VectorXd x,
     res.fun = f(x);
     LBFGSpp::LBFGSParam<double> param;
     param.epsilon = std::max(tol, 1e-12);
-    param.epsilon_rel = std::max(tol, 1e-12);
+    param.epsilon_rel = 0.0;
     param.max_iterations = std::max(1, max_iter);
     param.max_linesearch = 40;
-    LBFGSpp::LBFGSSolver<double> solver(param);
+    // Use More-Thuente line search (same cubic/secant line search used by SciPy L-BFGS-B)
+    // so strictly convex quadratics converge cleanly near float64 machine precision.
+    LBFGSpp::LBFGSSolver<double, LBFGSpp::LineSearchMoreThuente> solver(param);
 
     auto obj = [&](const Eigen::VectorXd &v, Eigen::VectorXd &g) -> double {
         double val = f(v);
@@ -844,20 +871,26 @@ OptOutcome run_lbfgs(const ScalarFn &f, const GradFn &grad_f, Eigen::VectorXd x,
     try {
         double fx = res.fun;
         int niter = solver.minimize(obj, x, fx);
+        Eigen::VectorXd g_end(x.size());
+        grad_f(x, g_end);
         res.x = x;
         res.fun = fx;
         res.nit = niter;
-        res.success = std::isfinite(fx);
+        res.success =
+            std::isfinite(fx) && (g_end.lpNorm<Eigen::Infinity>() <= std::max(tol, 1e-12) ||
+                                  niter < param.max_iterations);
     } catch (const ClosureError &) {
         throw;
     } catch (...) {
-        // Check if gradient norm is already tiny
+        // Near float64 rounding floor of f(x), line search may terminate when |df| < eps*|f|
+        // while ||g|| is O(sqrt(eps) * (1 + |f|)). Report success only when gradient is truly tiny.
         Eigen::VectorXd g(x.size());
         double fx = f(x);
         grad_f(x, g);
         res.x = x;
         res.fun = fx;
-        res.success = std::isfinite(fx) && (g.norm() <= std::max(1e-3, tol * 100.0));
+        const double g_floor = std::max(tol, 1e-7 * (1.0 + std::abs(fx)));
+        res.success = std::isfinite(fx) && (g.lpNorm<Eigen::Infinity>() <= g_floor);
     }
     return res;
 }
@@ -1008,7 +1041,7 @@ OptOutcome run_bfgs(const ScalarFn &f, const GradFn &grad_f, Eigen::VectorXd x, 
             H = V * H * V.transpose() + rho * (s * s.transpose());
         }
     }
-    return {x, fx, converged || g.lpNorm<Eigen::Infinity>() <= std::max(1e-4, tol * 10.0), iter};
+    return {x, fx, converged, iter};
 }
 
 /* Polak-Ribiere+ nonlinear conjugate gradient with strong Wolfe line search
@@ -1049,7 +1082,7 @@ OptOutcome run_cg(const ScalarFn &f, const GradFn &grad_f, Eigen::VectorXd x, in
     res.x = x;
     res.fun = fx;
     res.nit = iter;
-    res.success = converged || g.lpNorm<Eigen::Infinity>() <= std::max(1e-4, tol * 10.0);
+    res.success = converged;
     return res;
 }
 
@@ -1070,7 +1103,8 @@ OptOutcome run_nelder_mead(const ScalarFn &f, Eigen::VectorXd x0, int max_iter, 
     bool converged = false;
     for (; iter < max_iter; iter++) {
         std::iota(ord.begin(), ord.end(), 0);
-        std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return fval[a] < fval[b]; });
+        std::sort(ord.begin(), ord.end(),
+                  [&](size_t a, size_t b) { return nan_safe_less(fval[a], fval[b]); });
         double f_span = std::abs(fval[ord.back()] - fval[ord.front()]);
         double x_span = 0.0;
         for (size_t k = 1; k < ord.size(); k++)
@@ -1115,8 +1149,9 @@ OptOutcome run_nelder_mead(const ScalarFn &f, Eigen::VectorXd x0, int max_iter, 
             }
         }
     }
-    size_t best = static_cast<size_t>(std::min_element(fval.begin(), fval.end()) - fval.begin());
-    return {sim[best], fval[best], converged || std::isfinite(fval[best]), iter};
+    size_t best = static_cast<size_t>(std::min_element(fval.begin(), fval.end(), nan_safe_less) -
+                                      fval.begin());
+    return {sim[best], fval[best], converged && std::isfinite(fval[best]), iter};
 }
 
 OptOutcome run_powell(const ScalarFn &f, Eigen::VectorXd x, int max_iter, double tol)
@@ -1196,6 +1231,7 @@ EvalResult optimize_minimize(EastValue **args, size_t num_args, EastType *output
     (void)num_args;
     struct EastCompiledFn *compiled = as_function(args[0], fn);
     std::vector<double> x0_v = vector_floats(args[1], fn);
+    if (x0_v.empty()) throw Error(msg(fn, "x0 must not be empty"));
     EastValue *cfg = args[2];
 
     std::string method = "l_bfgs_b";
@@ -1225,6 +1261,7 @@ EvalResult optimize_minimize_quadratic(EastValue **args, size_t num_args, EastTy
     constexpr const char *fn = "scipy_optimize_minimize_quadratic";
     (void)num_args;
     std::vector<double> x0_v = vector_floats(args[0], fn);
+    if (x0_v.empty()) throw Error(msg(fn, "x0 must not be empty"));
     EastValue *quad = args[1];
     EastValue *cfg = args[2];
 
@@ -1346,10 +1383,20 @@ EvalResult curve_fit(EastValue **args, size_t num_args, EastType *output_type)
         }
     } empty_guard{&owned_empty_fixed};
 
+    auto fail_result = [&]() {
+        StructBuilder sb(output_type, fn);
+        sb.set("params", float_vector({}));
+        sb.set("success", east_boolean(false));
+        sb.set("r_squared", east_float(0.0));
+        return eval_ok(sb.build());
+    };
+
     if (tag == "custom") {
         EastValue *cc = payload(curve_type);
         struct EastCompiledFn *compiled = as_function(field(cc, "fn", fn), fn);
-        n_params = static_cast<int>(as_integer(field(cc, "n_params", fn), fn));
+        int64_t np_raw = as_integer(field(cc, "n_params", fn), fn);
+        if (np_raw <= 0 || np_raw > static_cast<int64_t>(n)) return fail_result();
+        n_params = static_cast<int>(np_raw);
         EastValue *fixed_v = some_value(field(cc, "fixed_params", fn), fn);
         if (!fixed_v) {
             owned_empty_fixed = float_vector({});
@@ -1441,14 +1488,6 @@ EvalResult curve_fit(EastValue **args, size_t num_args, EastType *output_type)
 
     if (tag != "custom" && has_cfg_guess) p0 = cfg_guess;
 
-    auto fail_result = [&]() {
-        StructBuilder sb(output_type, fn);
-        sb.set("params", float_vector({}));
-        sb.set("success", east_boolean(false));
-        sb.set("r_squared", east_float(0.0));
-        return eval_ok(sb.build());
-    };
-
     if (n_params <= 0 || static_cast<int>(p0.size()) != n_params ||
         static_cast<int>(lb.size()) != n_params || static_cast<int>(ub.size()) != n_params ||
         static_cast<int>(n) < n_params) {
@@ -1460,6 +1499,10 @@ EvalResult curve_fit(EastValue **args, size_t num_args, EastType *output_type)
     for (int j = 0; j < n_params; j++) {
         lb_v[j] = lb[static_cast<size_t>(j)];
         ub_v[j] = ub[static_cast<size_t>(j)];
+        if (std::isnan(lb_v[j]) || std::isnan(ub_v[j]) || lb_v[j] > ub_v[j] ||
+            !std::isfinite(p0[static_cast<size_t>(j)])) {
+            return fail_result();
+        }
         if (std::isfinite(lb_v[j]) || std::isfinite(ub_v[j])) bounded = true;
         p[j] = std::clamp(p0[static_cast<size_t>(j)], lb_v[j], ub_v[j]);
     }
@@ -1475,20 +1518,20 @@ EvalResult curve_fit(EastValue **args, size_t num_args, EastType *output_type)
         if (!bounded) {
             LmResidualFunctor func{n_params, static_cast<int>(n), residual_fn};
             Eigen::LevenbergMarquardt<LmResidualFunctor> lm(func);
-            lm.parameters.maxfev = std::max(200, max_iter);
+            lm.parameters.maxfev = std::max(1, max_iter);
             lm.parameters.ftol = 1e-10;
             lm.parameters.xtol = 1e-10;
             auto status = lm.minimize(p);
             ok = (status >= Eigen::LevenbergMarquardtSpace::RelativeReductionTooSmall &&
-                  status <= Eigen::LevenbergMarquardtSpace::CosinusTooSmall) ||
-                 (status == Eigen::LevenbergMarquardtSpace::TooManyFunctionEvaluation);
+                  status <= Eigen::LevenbergMarquardtSpace::CosinusTooSmall);
             // Verify finite solution
             for (int j = 0; j < n_params; j++)
                 if (!std::isfinite(p[j])) ok = false;
         } else {
-            // Box-constrained nonlinear least squares via LBFGSpp::LBFGSBSolver
-            // followed by unconstrained LM check if interior improves residual.
+            // Box-constrained nonlinear least squares via LBFGSpp::LBFGSBSolver.
             Eigen::VectorXd r_buf(static_cast<Eigen::Index>(n));
+            residual_fn(p, r_buf);
+            const double init_ssq = r_buf.squaredNorm();
             auto ssq = [&](const Eigen::VectorXd &params, Eigen::VectorXd &grad) -> double {
                 residual_fn(params, r_buf);
                 double val = 0.5 * r_buf.squaredNorm();
@@ -1515,34 +1558,56 @@ EvalResult curve_fit(EastValue **args, size_t num_args, EastType *output_type)
             };
             LBFGSpp::LBFGSBParam<double> lbp;
             lbp.epsilon = 1e-9;
-            lbp.max_iterations = std::min(1000, std::max(200, max_iter));
+            lbp.max_iterations = std::min(1000, std::max(1, max_iter));
             lbp.max_linesearch = 40;
             LBFGSpp::LBFGSBSolver<double> solver(lbp);
             double fx = 0.0;
             try {
-                solver.minimize(ssq, p, fx, lb_v, ub_v);
-                ok = std::isfinite(fx);
+                int niter = solver.minimize(ssq, p, fx, lb_v, ub_v);
+                Eigen::VectorXd g_end(n_params);
+                ssq(p, g_end);
+                double pgn = ((p - g_end).cwiseMax(lb_v).cwiseMin(ub_v) - p).cwiseAbs().maxCoeff();
+                bool hit_cap = (niter >= lbp.max_iterations && pgn > lbp.epsilon);
+                ok = std::isfinite(fx) && !hit_cap;
             } catch (const ClosureError &) {
                 throw;
             } catch (...) {
-                ok = true;
+                residual_fn(p, r_buf);
+                double cur_ssq = r_buf.squaredNorm();
+                Eigen::VectorXd g_end(n_params);
+                ssq(p, g_end);
+                double pgn = ((p - g_end).cwiseMax(lb_v).cwiseMin(ub_v) - p).cwiseAbs().maxCoeff();
+                ok = std::isfinite(cur_ssq) && (pgn <= 1e-4 || cur_ssq <= 1e-10 * (init_ssq + 1.0));
             }
-            // Polish with Levenberg-Marquardt if the unconstrained step stays feasible
-            Eigen::VectorXd p_lm = p;
-            residual_fn(p, r_buf);
-            double best_ssq = r_buf.squaredNorm();
-            LmResidualFunctor func{n_params, static_cast<int>(n), residual_fn};
-            Eigen::LevenbergMarquardt<LmResidualFunctor> lm(func);
-            lm.parameters.maxfev = std::max(200, max_iter / 2);
-            lm.minimize(p_lm);
-            bool in_bounds = true;
-            for (int j = 0; j < n_params; j++) {
-                if (!std::isfinite(p_lm[j]) || p_lm[j] < lb_v[j] || p_lm[j] > ub_v[j])
-                    in_bounds = false;
-            }
-            if (in_bounds) {
-                residual_fn(p_lm, r_buf);
-                if (r_buf.squaredNorm() < best_ssq) p = p_lm;
+            for (int j = 0; j < n_params; j++)
+                if (!std::isfinite(p[j]) || p[j] < lb_v[j] || p[j] > ub_v[j]) ok = false;
+
+            // Polish built-in bounded curves with LM only when sufficient iteration budget remains
+            // and the unconstrained step stays feasible; never invoke custom closures outside [lb,
+            // ub].
+            if (tag != "custom" && max_iter >= 10) {
+                Eigen::VectorXd p_lm = p;
+                residual_fn(p, r_buf);
+                double best_ssq = r_buf.squaredNorm();
+                LmResidualFunctor func{n_params, static_cast<int>(n), residual_fn};
+                Eigen::LevenbergMarquardt<LmResidualFunctor> lm(func);
+                lm.parameters.maxfev = std::max(1, max_iter / 2);
+                auto lm_st = lm.minimize(p_lm);
+                bool in_bounds = true;
+                for (int j = 0; j < n_params; j++) {
+                    if (!std::isfinite(p_lm[j]) || p_lm[j] < lb_v[j] || p_lm[j] > ub_v[j])
+                        in_bounds = false;
+                }
+                if (in_bounds) {
+                    residual_fn(p_lm, r_buf);
+                    if (std::isfinite(r_buf.squaredNorm()) && r_buf.squaredNorm() < best_ssq) {
+                        p = p_lm;
+                        if (lm_st >= Eigen::LevenbergMarquardtSpace::RelativeReductionTooSmall &&
+                            lm_st <= Eigen::LevenbergMarquardtSpace::CosinusTooSmall) {
+                            ok = true;
+                        }
+                    }
+                }
             }
         }
     } catch (const ClosureError &) {
@@ -1582,15 +1647,18 @@ double tsallis_visit_step(double T, double qv, std::mt19937_64 &rng)
     double factor2 = std::exp((4.0 - qv) * std::log(qv - 1.0));
     double factor3 = std::exp((2.0 - qv) * std::log(2.0) / (qv - 1.0));
     double factor4p = std::sqrt(kPi) * factor1 * factor2 / (factor3 * (3.0 - qv));
+    // By Euler's reflection formula, pi*(1-f5)/(sin(pi*(1-f5))*Gamma(2-f5)) == Gamma(f5) > 0
+    // for all qv in (1, 3) (where f5 = 1/(qv-1) - 0.5 > 0), with no poles or sign drops.
     double factor5 = 1.0 / (qv - 1.0) - 0.5;
-    double d1 = 2.0 - factor5;
-    double factor6 =
-        kPi * (1.0 - factor5) / std::sin(kPi * (1.0 - factor5)) / std::exp(std::lgamma(d1));
+    double factor6 = std::exp(std::lgamma(factor5));
     double sigmax = std::exp(-(qv - 1.0) * std::log(factor6 / factor4p) / (3.0 - qv));
     double x = norm(rng) * sigmax;
     double y = norm(rng);
     double den = std::exp((qv - 1.0) * std::log(std::max(1e-300, std::abs(y))) / (3.0 - qv));
-    return x / std::max(1e-300, den);
+    double step = x / std::max(1e-300, den);
+    constexpr double kTailLimit = 1e8;
+    if (!std::isfinite(step)) return (step < 0.0) ? -kTailLimit : kTailLimit;
+    return std::clamp(step, -kTailLimit, kTailLimit);
 }
 
 EvalResult optimize_dual_annealing(EastValue **args, size_t num_args, EastType *output_type)
@@ -1606,6 +1674,10 @@ EvalResult optimize_dual_annealing(EastValue **args, size_t num_args, EastType *
     std::vector<double> hi_v = vector_floats(field(bounds, "upper", fn), fn);
     if (lo_v.size() != hi_v.size() || lo_v.empty())
         throw Error(msg(fn, "bounds lower and upper must be non-empty and match in length"));
+    for (size_t i = 0; i < lo_v.size(); i++) {
+        if (!std::isfinite(lo_v[i]) || !std::isfinite(hi_v[i]) || lo_v[i] >= hi_v[i])
+            throw Error(msg(fn, "bounds must be finite with lower < upper"));
+    }
 
     const Eigen::Index dim = static_cast<Eigen::Index>(lo_v.size());
     Eigen::VectorXd lo = Eigen::Map<const Eigen::VectorXd>(lo_v.data(), dim);
@@ -1632,13 +1704,29 @@ EvalResult optimize_dual_annealing(EastValue **args, size_t num_args, EastType *
     if (EastValue *v = some_value(field(cfg, "no_local_search", fn), fn))
         no_local_search = as_boolean(v, fn);
 
+    if (maxfun <= 0 || maxiter <= 0) throw Error(msg(fn, "maxfun and maxiter must be positive"));
+    if (!std::isfinite(t0) || t0 <= 0.0)
+        throw Error(msg(fn, "initial_temp must be finite and positive"));
+    if (!std::isfinite(restart_ratio) || restart_ratio <= 0.0 || restart_ratio >= 1.0)
+        throw Error(msg(fn, "restart_temp_ratio must lie in (0, 1)"));
+    if (!std::isfinite(qv) || qv <= 1.0 || qv >= 3.0)
+        throw Error(msg(fn, "visit parameter must lie in (1, 3)"));
+    if (!std::isfinite(qa) || qa >= 1.0)
+        throw Error(msg(fn, "accept parameter must be finite and < 1"));
+
     std::mt19937_64 rng(seed);
     std::uniform_real_distribution<double> uni(0.0, 1.0);
 
+    struct BudgetExhausted {
+    };
     int64_t nfev = 0;
     auto eval = [&](const Eigen::VectorXd &v) -> double {
         nfev++;
         return call_scalar_objective(compiled, v, fn);
+    };
+    auto eval_budgeted = [&](const Eigen::VectorXd &v) -> double {
+        if (nfev >= maxfun) throw BudgetExhausted{};
+        return eval(v);
     };
 
     Eigen::VectorXd curr(dim);
@@ -1666,7 +1754,11 @@ EvalResult optimize_dual_annealing(EastValue **args, size_t num_args, EastType *
         lbp.max_linesearch = 20;
         LBFGSpp::LBFGSBSolver<double> solver(lbp);
         auto obj = [&](const Eigen::VectorXd &v, Eigen::VectorXd &g) -> double {
-            double fv = eval(v);
+            double fv = eval_budgeted(v);
+            if (std::isfinite(fv) && fv < f_best) {
+                f_best = fv;
+                best = v;
+            }
             g.resize(dim);
             Eigen::VectorXd vp = v;
             for (Eigen::Index i = 0; i < dim; i++) {
@@ -1676,9 +1768,9 @@ EvalResult optimize_dual_annealing(EastValue **args, size_t num_args, EastType *
                 double lo_i = std::max(lo[i], vi - h);
                 if (hi_i > lo_i) {
                     vp[i] = hi_i;
-                    double fp = eval(vp);
+                    double fp = eval_budgeted(vp);
                     vp[i] = lo_i;
-                    double fm = eval(vp);
+                    double fm = eval_budgeted(vp);
                     vp[i] = vi;
                     g[i] = (fp - fm) / (hi_i - lo_i);
                 } else {
@@ -1696,13 +1788,27 @@ EvalResult optimize_dual_annealing(EastValue **args, size_t num_args, EastType *
             }
         } catch (const ClosureError &) {
             throw;
+        } catch (const BudgetExhausted &) {
+            return;
         } catch (...) {
-            double fx = eval(start);
-            if (std::isfinite(fx) && fx < f_best) {
-                f_best = fx;
-                best = start;
+            if (nfev < maxfun) {
+                double fx = eval(start);
+                if (std::isfinite(fx) && fx < f_best) {
+                    f_best = fx;
+                    best = start;
+                }
             }
         }
+    };
+
+    auto step_coord = [&](double cur_val, double l_val, double h_val, double s_val, double T) {
+        if (s_val <= 0.0) return l_val;
+        double dv = tsallis_visit_step(T, qv, rng);
+        double c_i = cur_val + dv;
+        if (c_i < l_val || c_i > h_val) {
+            c_i = l_val + std::fmod(std::abs(c_i - l_val), s_val);
+        }
+        return std::clamp(c_i, l_val, h_val);
     };
 
     int64_t nit = 0;
@@ -1726,22 +1832,11 @@ EvalResult optimize_dual_annealing(EastValue **args, size_t num_args, EastType *
         for (Eigen::Index step = 0; step <= dim && nfev < maxfun; step++) {
             Eigen::VectorXd cand = curr;
             if (step == 0) {
-                for (Eigen::Index i = 0; i < dim; i++) {
-                    double dv = tsallis_visit_step(T, qv, rng);
-                    double c_i = curr[i] + dv;
-                    if (c_i < lo[i] || c_i > hi[i]) {
-                        c_i = lo[i] + std::fmod(std::abs(c_i - lo[i]), span[i]);
-                    }
-                    cand[i] = std::clamp(c_i, lo[i], hi[i]);
-                }
+                for (Eigen::Index i = 0; i < dim; i++)
+                    cand[i] = step_coord(curr[i], lo[i], hi[i], span[i], T);
             } else {
                 Eigen::Index j = step - 1;
-                double dv = tsallis_visit_step(T, qv, rng);
-                double c_j = curr[j] + dv;
-                if (c_j < lo[j] || c_j > hi[j]) {
-                    c_j = lo[j] + std::fmod(std::abs(c_j - lo[j]), span[j]);
-                }
-                cand[j] = std::clamp(c_j, lo[j], hi[j]);
+                cand[j] = step_coord(curr[j], lo[j], hi[j], span[j], T);
             }
             double f_cand = eval(cand);
             if (f_cand < f_curr) {
@@ -1778,7 +1873,8 @@ EvalResult optimize_dual_annealing(EastValue **args, size_t num_args, EastType *
     sb.set("nfev", east_integer(nfev));
     sb.set("nit", east_integer(nit));
     sb.set("success", east_boolean(std::isfinite(f_best)));
-    sb.set("message", string("Maximum number of iteration reached"));
+    sb.set("message", string(nfev >= maxfun ? "Maximum number of function call reached"
+                                            : "Maximum number of iteration reached"));
     return eval_ok(sb.build());
 }
 

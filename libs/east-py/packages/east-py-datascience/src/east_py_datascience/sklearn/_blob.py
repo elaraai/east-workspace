@@ -67,6 +67,8 @@ def transform_scaler(blob: EastBlob | bytes, expected_kind: int, X: np.ndarray, 
     r.finish()
     if kind != expected_kind:
         raise RuntimeError(f"{fn}: scaler blob kind mismatch")
+    if scale.size != offset.size:
+        raise RuntimeError(f"{fn}: corrupted scaler blob (scale/offset length mismatch)")
     if X.shape[1] != offset.size:
         raise RuntimeError(f"{fn}: X has {X.shape[1]} features, expected {offset.size}")
     return (X - offset[np.newaxis, :]) / scale[np.newaxis, :]
@@ -323,6 +325,11 @@ def predict_regressor_chain(blob: EastBlob | bytes, X: np.ndarray, fn: str) -> n
     n_features = r.u64()
     n_targets = r.u64()
     order = r.i64_vec()
+    order_list = [int(x) for x in order]
+    if len(order_list) != n_targets or sorted(order_list) != list(range(n_targets)):
+        raise RuntimeError(
+            f"{fn}: corrupted RegressorChain blob: order is not a permutation of 0..{n_targets - 1}"
+        )
     children = [r.raw_bytes() for _ in range(n_targets)]
     r.finish()
 
@@ -347,8 +354,8 @@ def predict_regressor_chain(blob: EastBlob | bytes, X: np.ndarray, fn: str) -> n
         X_aug[:, n_features + idx] = pred
 
     out = np.empty((n_samples, n_targets), dtype=np.float64)
-    for idx, target_col in enumerate(order):
-        out[:, int(target_col)] = X_aug[:, n_features + idx]
+    for idx, target_col in enumerate(order_list):
+        out[:, target_col] = X_aug[:, n_features + idx]
     return out
 
 
