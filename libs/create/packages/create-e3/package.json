@@ -1,7 +1,7 @@
 {
   "name": "@elaraai/create-e3",
   "version": "1.0.130",
-  "description": "Scaffold a new e3 project (BSL-1.1, Node + Python, durable execution): npm create @elaraai/e3",
+  "description": "Scaffold a new e3 project (BUSL-1.1, Node + Python, durable execution): npm create @elaraai/e3",
   "type": "module",
   "bin": {
     "create-e3": "./bin/create-e3.mjs"
@@ -9,6 +9,8 @@
   "files": [
     "bin",
     "dist",
+    "!dist/**/*.spec.*",
+    "!dist/**/*.test.*",
     "templates"
   ],
   "scripts": {
@@ -16,7 +18,7 @@
     "test": "node --test \"dist/**/*.spec.js\"",
     "typecheck": "tsc -p tsconfig.json"
   },
-  "license": "BSL-1.1",
+  "license": "BUSL-1.1",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/elaraai/east-workspace.git",
@@ -28,7 +30,7 @@
   "devDependencies": {
     "@elaraai/scaffold-core": "workspace:*",
     "@types/node": "^22",
-    "esbuild": "^0.24",
+    "esbuild": "^0.28.2",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-7": "npm:typescript@7.0.2"
   }

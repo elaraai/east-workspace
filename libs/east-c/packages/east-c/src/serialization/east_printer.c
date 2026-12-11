@@ -3,17 +3,22 @@
  *
  * Type-driven printing: the type guides how values are printed.
  *
- * east_print_value(value, type) -> char*  (allocated string)
+ * east_print_value(value, type) -> char*  (allocated string; NULL when the
+ *                                          value cannot be printed whole)
  * east_print_type(type) -> char*          (allocated string)
  */
 
+#include "east/checked.h"
 #include "east/serialization.h"
 #include "east/types.h"
 #include "east/values.h"
 #include "east_text.h"
+#include "nesting.h"
+#include "value_kind.h"
 
 #include <ctype.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,7 +30,8 @@
 typedef struct {
     char *data;
     size_t len;
-    size_t cap;
+    size_t cap;  /* 0 once the builder has failed */
+    bool failed; /* a grow failed: the text cannot be had whole */
 } PBuf;
 
 static PBuf pbuf_new(size_t initial_cap)
@@ -34,26 +40,40 @@ static PBuf pbuf_new(size_t initial_cap)
     size_t want = (initial_cap > 0) ? initial_cap : 256;
     sb.data = malloc(want);
     sb.len = 0;
-    /* On allocation failure cap must be 0, not want — otherwise appends
-     * would memcpy into a NULL buffer believing it has room. */
     sb.cap = sb.data ? want : 0;
+    sb.failed = !sb.data;
     if (sb.data) sb.data[0] = '\0';
     return sb;
 }
 
-/* Ensure room for `needed` more bytes (plus NUL). Returns false on
- * allocation failure so callers skip the write rather than overrunning. */
-static bool pbuf_ensure(PBuf *sb, size_t needed)
+/* Grows the buffer to take `needed` more bytes and the terminator. One that
+ * cannot grow has failed for good: its capacity drops to 0, which sends every
+ * later append here to be refused, so the text never goes on past a hole in
+ * it. The printer reads the failure once, at the end. */
+static bool pbuf_grow(PBuf *sb, size_t needed)
 {
-    size_t required = sb->len + needed + 1;
-    if (sb->data && required <= sb->cap) return true;
-    size_t new_cap = sb->cap ? sb->cap * 2 : 256;
+    size_t required, new_cap;
+    if (sb->failed || !east_size_add(sb->len, needed, &required) ||
+        !east_size_add(required, 1, &required))
+        goto failed;
+    if (!east_size_mul(sb->cap, 2, &new_cap)) new_cap = required;
     if (new_cap < required) new_cap = required;
     char *nd = realloc(sb->data, new_cap);
-    if (!nd) return false;
+    if (!nd) goto failed;
     sb->data = nd;
     sb->cap = new_cap;
     return true;
+failed:
+    sb->failed = true;
+    sb->cap = 0;
+    return false;
+}
+
+/* Room for `needed` more bytes and the terminator; false, nothing to be
+ * written, once the buffer has failed. */
+static inline bool pbuf_ensure(PBuf *sb, size_t needed)
+{
+    return sb->len + needed < sb->cap || pbuf_grow(sb, needed);
 }
 
 static void pbuf_append(PBuf *sb, const char *str, size_t len)
@@ -77,9 +97,14 @@ static void pbuf_append_char(PBuf *sb, char c)
     sb->data[sb->len] = '\0';
 }
 
-static char *pbuf_finish(PBuf *sb)
+/* The text built when `ok` and the buffer never failed; otherwise NULL, the
+ * buffer freed. */
+static char *pbuf_finish(PBuf *sb, bool ok)
 {
-    return sb->data;
+    if (ok && !sb->failed) return sb->data;
+    free(sb->data);
+    sb->data = NULL;
+    return NULL;
 }
 
 /* ================================================================== */
@@ -117,38 +142,94 @@ static void pbuf_append_identifier(PBuf *sb, const char *id)
 /*  Path components (east_text.h)                                      */
 /* ================================================================== */
 
-EastPathComponent east_text_component(const char *text, size_t len)
+size_t east_text_name_len(const char *name)
 {
-    EastPathComponent c = {malloc(len + 1), 0};
-    if (c.text) {
-        if (len > 0) memcpy(c.text, text, len);
-        c.text[len] = '\0';
-        c.len = len;
-    }
-    return c;
+    size_t n = strlen(name);
+    if (!needs_escaping(name)) return 1 + n;
+    size_t len = 3 + n; /* the `.` and the two backticks */
+    for (size_t i = 0; i < n; i++)
+        if (name[i] == '\\' || name[i] == '`') len++;
+    return len;
 }
 
-EastPathComponent east_text_name_component(const char *name)
+void east_text_name_write(char *out, const char *name)
 {
     /* Spelled as pbuf_append_identifier spells a field or case name */
-    PBuf sb = pbuf_new(strlen(name) + 4);
-    pbuf_append_char(&sb, '.');
-    pbuf_append_identifier(&sb, name);
-    EastPathComponent c = {sb.data, sb.data ? sb.len : 0};
-    return c;
+    *out++ = '.';
+    if (!needs_escaping(name)) {
+        size_t n = strlen(name);
+        memcpy(out, name, n + 1);
+        return;
+    }
+    *out++ = '`';
+    for (; *name; name++) {
+        if (*name == '\\' || *name == '`') *out++ = '\\';
+        *out++ = *name;
+    }
+    *out++ = '`';
+    *out = '\0';
 }
 
-EastPathComponent east_text_key_component(const char *key, size_t len)
+/* A node of `len` bytes of text below `parent`, its text to be written by the
+ * caller. */
+static EastPathNode *path_new(EastPathNode *parent, size_t len)
 {
-    EastPathComponent c = {malloc(len + 3), 0};
-    if (c.text) {
-        c.text[0] = '[';
-        if (len > 0) memcpy(c.text + 1, key, len);
-        c.text[len + 1] = ']';
-        c.text[len + 2] = '\0';
-        c.len = len + 2;
+    size_t bytes;
+    if (!east_size_add(sizeof(EastPathNode) + 1, len, &bytes)) return NULL;
+    EastPathNode *node = malloc(bytes);
+    if (!node) return NULL;
+    node->parent = parent;
+    east_path_retain(parent);
+    node->refs = 1;
+    node->depth = parent ? parent->depth + 1 : 1;
+    node->len = len;
+    node->text[len] = '\0';
+    return node;
+}
+
+EastPathNode *east_path_index(EastPathNode *parent, size_t index)
+{
+    char buf[24];
+    int n = snprintf(buf, sizeof(buf), "[%zu]", index);
+    EastPathNode *node = path_new(parent, (size_t)n);
+    if (node) memcpy(node->text, buf, (size_t)n);
+    return node;
+}
+
+EastPathNode *east_path_name(EastPathNode *parent, const char *name)
+{
+    EastPathNode *node = path_new(parent, east_text_name_len(name));
+    if (node) east_text_name_write(node->text, name);
+    return node;
+}
+
+EastPathNode *east_path_key(EastPathNode *parent, const char *key, size_t len)
+{
+    size_t total;
+    if (!east_size_add(len, 2, &total)) return NULL;
+    EastPathNode *node = path_new(parent, total);
+    if (node) {
+        node->text[0] = '[';
+        if (len > 0) memcpy(node->text + 1, key, len);
+        node->text[len + 1] = ']';
     }
-    return c;
+    return node;
+}
+
+EastPathNode *east_path_ref(EastPathNode *parent)
+{
+    EastPathNode *node = path_new(parent, 2);
+    if (node) memcpy(node->text, "[]", 2);
+    return node;
+}
+
+void east_path_release(EastPathNode *node)
+{
+    while (node && --node->refs == 0) {
+        EastPathNode *parent = node->parent;
+        free(node);
+        node = parent;
+    }
 }
 
 /* ================================================================== */
@@ -156,10 +237,8 @@ EastPathComponent east_text_key_component(const char *key, size_t len)
 /* ================================================================== */
 
 typedef struct {
-    EastValue *ptr;          /* Container pointer identity */
-    EastPathComponent *path; /* Path components (owned copies) */
-    size_t path_len;
-    size_t path_cap;
+    EastValue *ptr;     /* the container, by identity */
+    EastPathNode *path; /* where it was printed: a reference held; NULL the root */
 } RefEntry;
 
 /* Hash map for O(1) container lookup: pointer -> index in refs array */
@@ -172,171 +251,257 @@ typedef struct {
     RefEntry *refs;
     size_t ref_count;
     size_t ref_cap;
-    PrintRefSlot *map;       /* hash map slots */
-    int map_mask;            /* capacity - 1 */
-    EastPathComponent *path; /* Current path stack (owned) */
-    size_t path_depth;
-    size_t path_cap;
+    PrintRefSlot *map; /* hash map slots; NULL until the first container */
+    size_t map_cap;    /* a power of two, or 0 */
+    EastPathNode *top; /* the current path's last step; NULL at the root */
 } PrintContext;
 
-/* Push a component, which the context owns from here and frees on its pop */
-static void ctx_push_path(PrintContext *ctx, EastPathComponent component)
+/* Steps the current path down to `node`, made one step below it; false for
+ * a node there was no memory for. */
+static bool ctx_push(PrintContext *ctx, EastPathNode *node)
 {
-    if (!ctx) {
-        free(component.text);
-        return;
-    }
-    if (ctx->path_depth >= ctx->path_cap) {
-        size_t new_cap = ctx->path_cap ? ctx->path_cap * 2 : 8;
-        EastPathComponent *new_path = realloc(ctx->path, new_cap * sizeof(EastPathComponent));
-        if (!new_path) {
-            free(component.text);
-            return;
-        }
-        ctx->path = new_path;
-        ctx->path_cap = new_cap;
-    }
-    ctx->path[ctx->path_depth++] = component;
+    if (!node) return false;
+    ctx->top = node;
+    return true;
 }
 
-static void ctx_pop_path(PrintContext *ctx)
+static void ctx_pop(PrintContext *ctx)
 {
-    if (ctx && ctx->path_depth > 0) {
-        free(ctx->path[--ctx->path_depth].text);
-    }
+    EastPathNode *node = ctx->top;
+    ctx->top = node->parent;
+    east_path_release(node);
 }
 
-static inline uint32_t print_hash_ptr(uintptr_t p)
+static inline size_t print_hash_ptr(uintptr_t p)
 {
-    p ^= p >> 16;
-    p *= 0x45d9f3b;
-    p ^= p >> 16;
-    return (uint32_t)p;
+    uint64_t x = (uint64_t)p;
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    return (size_t)x;
 }
 
-static void ctx_map_grow(PrintContext *ctx)
+/* Doubles the map, or makes its first 32 slots; false when out of memory,
+ * the map as it was. */
+static bool ctx_map_grow(PrintContext *ctx)
 {
-    int old_cap = ctx->map_mask + 1;
-    int new_cap = old_cap * 2;
-    int new_mask = new_cap - 1;
-    PrintRefSlot *new_map = calloc((size_t)new_cap, sizeof(PrintRefSlot));
-    if (!new_map) return;
-    for (int i = 0; i < old_cap; i++) {
-        if (ctx->map[i].key != 0) {
-            uint32_t h = print_hash_ptr(ctx->map[i].key) & (uint32_t)new_mask;
-            while (new_map[h].key != 0)
-                h = (h + 1) & (uint32_t)new_mask;
-            new_map[h] = ctx->map[i];
-        }
+    size_t new_cap = 32;
+    if (ctx->map && !east_size_mul(ctx->map_cap, 2, &new_cap)) return false;
+    PrintRefSlot *map = east_calloc_array(new_cap, sizeof(PrintRefSlot));
+    if (!map) return false;
+    size_t mask = new_cap - 1;
+    for (size_t i = 0; ctx->map && i < ctx->map_cap; i++) {
+        if (ctx->map[i].key == 0) continue;
+        size_t h = print_hash_ptr(ctx->map[i].key) & mask;
+        while (map[h].key != 0)
+            h = (h + 1) & mask;
+        map[h] = ctx->map[i];
     }
     free(ctx->map);
-    ctx->map = new_map;
-    ctx->map_mask = new_mask;
+    ctx->map = map;
+    ctx->map_cap = new_cap;
+    return true;
 }
 
-static void ctx_register(PrintContext *ctx, EastValue *ptr)
+/* Registers a container as printed at the current path; false when out of
+ * memory. The map is kept at most 70% full, so a probe always ends. */
+static bool ctx_register(PrintContext *ctx, EastValue *ptr)
 {
-    if (!ctx) return;
-    if (ctx->ref_count >= ctx->ref_cap) {
-        size_t new_cap = ctx->ref_cap ? ctx->ref_cap * 2 : 8;
-        RefEntry *new_refs = realloc(ctx->refs, new_cap * sizeof(RefEntry));
-        if (!new_refs) return;
-        ctx->refs = new_refs;
-        ctx->ref_cap = new_cap;
+    if (ctx->ref_count == ctx->ref_cap) {
+        void *grown = ctx->refs;
+        if (!east_grow(&grown, &ctx->ref_cap, ctx->ref_count + 1, sizeof(RefEntry))) return false;
+        ctx->refs = grown;
     }
-    size_t idx = ctx->ref_count;
-    RefEntry *e = &ctx->refs[ctx->ref_count++];
-    e->ptr = ptr;
-    e->path_len = ctx->path_depth;
-    e->path_cap = ctx->path_depth;
-    if (ctx->path_depth > 0) {
-        e->path = malloc(ctx->path_depth * sizeof(EastPathComponent));
-        if (!e->path) {
-            e->path_len = 0;
-            e->path_cap = 0;
-            return;
-        }
-        for (size_t i = 0; i < ctx->path_depth; i++) {
-            e->path[i] = east_text_component(ctx->path[i].text, ctx->path[i].len);
-        }
-    } else {
-        e->path = NULL;
-    }
-    /* Insert into hash map */
-    if (!ctx->map) {
-        ctx->map_mask = 31;
-        ctx->map = calloc(32, sizeof(PrintRefSlot));
-    }
-    if ((int)ctx->ref_count * 10 >= (ctx->map_mask + 1) * 7) ctx_map_grow(ctx);
-    uintptr_t key = (uintptr_t)ptr;
-    uint32_t h = print_hash_ptr(key) & (uint32_t)ctx->map_mask;
+    if ((ctx->ref_count + 1) * 10 > ctx->map_cap * 7 && !ctx_map_grow(ctx)) return false;
+    size_t idx = ctx->ref_count++;
+    ctx->refs[idx].ptr = ptr;
+    ctx->refs[idx].path = ctx->top;
+    east_path_retain(ctx->top);
+    size_t mask = ctx->map_cap - 1;
+    size_t h = print_hash_ptr((uintptr_t)ptr) & mask;
     while (ctx->map[h].key != 0)
-        h = (h + 1) & (uint32_t)ctx->map_mask;
-    ctx->map[h].key = key;
+        h = (h + 1) & mask;
+    ctx->map[h].key = (uintptr_t)ptr;
     ctx->map[h].index = idx;
+    return true;
 }
 
 /* Check if a container was already seen. Returns the entry or NULL. */
 static RefEntry *ctx_find(PrintContext *ctx, EastValue *ptr)
 {
-    if (!ctx || !ctx->map) return NULL;
+    if (!ctx->map) return NULL;
     uintptr_t key = (uintptr_t)ptr;
-    uint32_t h = print_hash_ptr(key) & (uint32_t)ctx->map_mask;
+    size_t mask = ctx->map_cap - 1;
+    size_t h = print_hash_ptr(key) & mask;
     for (;;) {
         if (ctx->map[h].key == key) return &ctx->refs[ctx->map[h].index];
         if (ctx->map[h].key == 0) return NULL;
-        h = (h + 1) & (uint32_t)ctx->map_mask;
+        h = (h + 1) & mask;
     }
 }
 
-/* Emit a relative backreference: upLevels#remainingPath */
-static void emit_backref(PBuf *sb, PrintContext *ctx, RefEntry *target)
+/* Emit a relative backreference, upLevels#remainingPath: up from the current
+ * path to where it and the target's agree, component by component, as
+ * TypeScript's _encodeRelativeRef counts, then down the target's own. */
+static void emit_backref(PBuf *sb, PrintContext *ctx, EastPathNode *target)
 {
-    /* Find common prefix length between current path and target path */
-    size_t common = 0;
-    size_t cur_len = ctx->path_depth;
-    size_t tgt_len = target->path_len;
-    while (common < cur_len && common < tgt_len &&
-           east_text_component_equal(&ctx->path[common], &target->path[common])) {
-        common++;
+    size_t cur_len = ctx->top ? ctx->top->depth : 0;
+    size_t tgt_len = target ? target->depth : 0;
+    size_t common = cur_len < tgt_len ? cur_len : tgt_len;
+    EastPathNode *a = target;
+    EastPathNode *b = ctx->top;
+    while (a && a->depth > common)
+        a = a->parent;
+    while (b && b->depth > common)
+        b = b->parent;
+    /* Up the two together: a node both share holds everything above it, and
+     * the common prefix ends below the highest step that differs. */
+    while (a != b) {
+        if (!east_path_component_equal(a, b)) common = a->depth - 1;
+        a = a->parent;
+        b = b->parent;
     }
     char numbuf[32];
     snprintf(numbuf, sizeof(numbuf), "%zu#", cur_len - common);
     pbuf_append_str(sb, numbuf);
-    /* Append remaining path components from target */
-    for (size_t i = common; i < tgt_len; i++) {
-        pbuf_append(sb, target->path[i].text, target->path[i].len);
+    /* The target's steps below the common prefix, written from the last
+     * back, into room made for them all */
+    size_t bytes = 0;
+    for (EastPathNode *n = target; n && n->depth > common; n = n->parent)
+        bytes += n->len;
+    if (bytes == 0 || !pbuf_ensure(sb, bytes)) return;
+    char *end = sb->data + sb->len + bytes;
+    for (EastPathNode *n = target; n && n->depth > common; n = n->parent) {
+        end -= n->len;
+        memcpy(end, n->text, n->len);
     }
+    sb->len += bytes;
+    sb->data[sb->len] = '\0';
+}
+
+/* For a container about to be printed: 1 when it is met first, and is now
+ * registered where it stands; 0 when it was printed before, and a reference
+ * to there has been written instead; -1 when there is no memory to
+ * remember it. */
+static int ctx_seen(PBuf *sb, PrintContext *ctx, EastValue *self)
+{
+    RefEntry *e = ctx_find(ctx, self);
+    if (e) {
+        emit_backref(sb, ctx, e->path);
+        return 0;
+    }
+    return ctx_register(ctx, self) ? 1 : -1;
 }
 
 static void ctx_free(PrintContext *ctx)
 {
-    if (!ctx) return;
-    for (size_t i = 0; i < ctx->ref_count; i++) {
-        for (size_t j = 0; j < ctx->refs[i].path_len; j++) {
-            free(ctx->refs[i].path[j].text);
-        }
-        free(ctx->refs[i].path);
-    }
+    for (size_t i = 0; i < ctx->ref_count; i++)
+        east_path_release(ctx->refs[i].path);
     free(ctx->refs);
     free(ctx->map);
-    for (size_t i = 0; i < ctx->path_depth; i++) {
-        free(ctx->path[i].text);
-    }
-    free(ctx->path);
+    while (ctx->top)
+        ctx_pop(ctx);
 }
 
 /* ================================================================== */
 /*  Value printer                                                      */
 /* ================================================================== */
 
-static void print_val(PBuf *sb, EastValue *value, EastType *type, PrintContext *ctx);
-
-static void print_val(PBuf *sb, EastValue *value, EastType *type, PrintContext *ctx)
+/* Whether a value of `type` may hold a container a back-reference names:
+ * the path is kept down to such a value only, never to a scalar. */
+static inline bool may_hold_container(const EastType *type)
 {
+    switch (type ? type->kind : EAST_TYPE_NEVER) {
+    case EAST_TYPE_ARRAY:
+    case EAST_TYPE_SET:
+    case EAST_TYPE_DICT:
+    case EAST_TYPE_STRUCT:
+    case EAST_TYPE_VARIANT:
+    case EAST_TYPE_REF:
+    case EAST_TYPE_RECURSIVE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* The kind of element a Vector or Matrix of `elem` holds: Float, Integer or
+ * Boolean, as TypeScript's VectorType and MatrixType allow, or Never for any
+ * other. */
+static inline EastTypeKind tensor_kind(const EastType *elem)
+{
+    EastTypeKind kind = elem ? elem->kind : EAST_TYPE_NEVER;
+    return kind == EAST_TYPE_FLOAT || kind == EAST_TYPE_INTEGER || kind == EAST_TYPE_BOOLEAN
+               ? kind
+               : EAST_TYPE_NEVER;
+}
+
+/* The kind of element a vector's or matrix's own buffer holds, as values.c
+ * sizes it: Integer, Boolean, or Float for any other. */
+static inline EastTypeKind buffer_kind(const EastType *elem_type)
+{
+    if (elem_type && (elem_type->kind == EAST_TYPE_INTEGER || elem_type->kind == EAST_TYPE_BOOLEAN))
+        return elem_type->kind;
+    return EAST_TYPE_FLOAT;
+}
+
+static void print_integer(PBuf *sb, int64_t n)
+{
+    char numbuf[32];
+    snprintf(numbuf, sizeof(numbuf), "%lld", (long long)n);
+    pbuf_append_str(sb, numbuf);
+}
+
+/* A Float as TypeScript prints one: -0.0, NaN, Infinity, and `.0` after an
+ * integer, so it reads back as a Float. */
+static void print_float(PBuf *sb, double f)
+{
+    if (f != f) {
+        pbuf_append_str(sb, "NaN");
+    } else if (isinf(f)) {
+        pbuf_append_str(sb, f > 0 ? "Infinity" : "-Infinity");
+    } else if (f == 0.0 && signbit(f)) {
+        pbuf_append_str(sb, "-0.0");
+    } else {
+        char numbuf[64];
+        east_fmt_double(numbuf, sizeof(numbuf), f);
+        /* Ensure there's a decimal point for float distinction */
+        if (!strchr(numbuf, '.') && !strchr(numbuf, 'e') && !strchr(numbuf, 'E')) {
+            size_t nlen = strlen(numbuf);
+            numbuf[nlen] = '.';
+            numbuf[nlen + 1] = '0';
+            numbuf[nlen + 2] = '\0';
+        }
+        pbuf_append_str(sb, numbuf);
+    }
+}
+
+/* Element `i` of a vector's or matrix's buffer of `kind` elements, printed
+ * as its scalar is. */
+static void print_element(PBuf *sb, const void *data, size_t i, EastTypeKind kind)
+{
+    if (kind == EAST_TYPE_FLOAT)
+        print_float(sb, ((const double *)data)[i]);
+    else if (kind == EAST_TYPE_INTEGER)
+        print_integer(sb, ((const int64_t *)data)[i]);
+    else
+        pbuf_append_str(sb, ((const unsigned char *)data)[i] ? "true" : "false");
+}
+
+/* Prints `value` as `type`, at `depth` levels deep (the root is 1). False
+ * when it cannot be printed: a value that is not of the kind its type says,
+ * a paged one that cannot be read, a variant whose case the type does not
+ * have, children deeper than EAST_TEXT_MAX_DEPTH — which no parser would
+ * read back — or no memory. A failure of the buffer itself is read once, at
+ * the end. `ctx` NULL prints with no alias tracking, as TypeScript prints a
+ * Set's elements and a Dict's keys, each in a context of its own: their
+ * types hold no container. */
+static bool print_val(PBuf *sb, EastValue *value, EastType *type, PrintContext *ctx, size_t depth)
+{
+    if (type && type->kind == EAST_TYPE_RECURSIVE) type = east_type_unwrap_recursive(type);
     if (!type || !value) {
         pbuf_append_str(sb, "null");
-        return;
+        return true;
     }
 
     switch (type->kind) {
@@ -349,35 +514,13 @@ static void print_val(PBuf *sb, EastValue *value, EastType *type, PrintContext *
         pbuf_append_str(sb, value->data.boolean ? "true" : "false");
         break;
 
-    case EAST_TYPE_INTEGER: {
-        char numbuf[32];
-        snprintf(numbuf, sizeof(numbuf), "%lld", (long long)value->data.integer);
-        pbuf_append_str(sb, numbuf);
+    case EAST_TYPE_INTEGER:
+        print_integer(sb, value->data.integer);
         break;
-    }
 
-    case EAST_TYPE_FLOAT: {
-        double f = value->data.float64;
-        if (f != f) {
-            pbuf_append_str(sb, "NaN");
-        } else if (isinf(f)) {
-            pbuf_append_str(sb, f > 0 ? "Infinity" : "-Infinity");
-        } else if (f == 0.0 && signbit(f)) {
-            pbuf_append_str(sb, "-0.0");
-        } else {
-            char numbuf[64];
-            east_fmt_double(numbuf, sizeof(numbuf), f);
-            /* Ensure there's a decimal point for float distinction */
-            if (!strchr(numbuf, '.') && !strchr(numbuf, 'e') && !strchr(numbuf, 'E')) {
-                size_t nlen = strlen(numbuf);
-                numbuf[nlen] = '.';
-                numbuf[nlen + 1] = '0';
-                numbuf[nlen + 2] = '\0';
-            }
-            pbuf_append_str(sb, numbuf);
-        }
+    case EAST_TYPE_FLOAT:
+        print_float(sb, value->data.float64);
         break;
-    }
 
     case EAST_TYPE_STRING: {
         /* East text format: only escape \\ and \" */
@@ -449,271 +592,223 @@ static void print_val(PBuf *sb, EastValue *value, EastType *type, PrintContext *
     }
 
     case EAST_TYPE_ARRAY: {
-        /* Check for alias */
+        EastValue *self = value;
+        if (!east_codec_as_kind(&value, EAST_VAL_ARRAY)) return false;
         if (ctx) {
-            RefEntry *existing = ctx_find(ctx, value);
-            if (existing) {
-                emit_backref(sb, ctx, existing);
-                break;
-            }
-            ctx_register(ctx, value);
+            int seen = ctx_seen(sb, ctx, self);
+            if (seen <= 0) return seen == 0;
         }
         EastType *elem_type = type->data.element;
         size_t count = value->data.array.len;
         if (count == 0) {
             pbuf_append_str(sb, "[]");
-        } else {
-            pbuf_append_char(sb, '[');
-            for (size_t i = 0; i < count; i++) {
-                if (i > 0) pbuf_append_str(sb, ", ");
-                char idx_buf[24];
-                int idx_len = snprintf(idx_buf, sizeof(idx_buf), "[%zu]", i);
-                ctx_push_path(ctx, east_text_component(idx_buf, (size_t)idx_len));
-                print_val(sb, value->data.array.items[i], elem_type, ctx);
-                ctx_pop_path(ctx);
-            }
-            pbuf_append_char(sb, ']');
+            break;
         }
+        if (depth >= EAST_TEXT_MAX_DEPTH) return false;
+        bool paths = ctx && may_hold_container(elem_type);
+        pbuf_append_char(sb, '[');
+        for (size_t i = 0; i < count; i++) {
+            if (i > 0) pbuf_append_str(sb, ", ");
+            if (paths && !ctx_push(ctx, east_path_index(ctx->top, i))) return false;
+            bool ok = print_val(sb, value->data.array.items[i], elem_type, ctx, depth + 1);
+            if (paths) ctx_pop(ctx);
+            if (!ok) return false;
+        }
+        pbuf_append_char(sb, ']');
         break;
     }
 
     case EAST_TYPE_SET: {
-        /* Check for alias */
+        EastValue *self = value;
+        if (!east_codec_as_kind(&value, EAST_VAL_SET)) return false;
         if (ctx) {
-            RefEntry *existing = ctx_find(ctx, value);
-            if (existing) {
-                emit_backref(sb, ctx, existing);
-                break;
-            }
-            ctx_register(ctx, value);
+            int seen = ctx_seen(sb, ctx, self);
+            if (seen <= 0) return seen == 0;
         }
         EastType *elem_type = type->data.element;
         size_t count = value->data.set.len;
         if (count == 0) {
             pbuf_append_str(sb, "{}");
-        } else {
-            pbuf_append_char(sb, '{');
-            for (size_t i = 0; i < count; i++) {
-                if (i > 0) pbuf_append_char(sb, ',');
-                print_val(sb, east_set_at(value, i), elem_type, ctx);
-            }
-            pbuf_append_char(sb, '}');
+            break;
         }
+        /* In order once, so each element below is read without a sync */
+        if (depth >= EAST_TEXT_MAX_DEPTH || !east_set_sync(value)) return false;
+        pbuf_append_char(sb, '{');
+        for (size_t i = 0; i < count; i++) {
+            if (i > 0) pbuf_append_char(sb, ',');
+            if (!print_val(sb, east_set_at(value, i), elem_type, NULL, depth + 1)) return false;
+        }
+        pbuf_append_char(sb, '}');
         break;
     }
 
     case EAST_TYPE_DICT: {
-        /* Check for alias */
+        EastValue *self = value;
+        if (!east_codec_as_kind(&value, EAST_VAL_DICT)) return false;
         if (ctx) {
-            RefEntry *existing = ctx_find(ctx, value);
-            if (existing) {
-                emit_backref(sb, ctx, existing);
-                break;
-            }
-            ctx_register(ctx, value);
+            int seen = ctx_seen(sb, ctx, self);
+            if (seen <= 0) return seen == 0;
         }
         EastType *key_type = type->data.dict.key;
         EastType *val_type = type->data.dict.value;
         size_t count = value->data.dict.len;
         if (count == 0) {
             pbuf_append_str(sb, "{:}");
-        } else {
-            pbuf_append_char(sb, '{');
-            for (size_t i = 0; i < count; i++) {
-                if (i > 0) pbuf_append_char(sb, ',');
-                size_t key_at = sb->len;
-                print_val(sb, east_dict_key_at(value, i), key_type, ctx);
-                /* The value's path component: `[`, the key's text as just
-                 * written, `]` */
-                EastPathComponent key_path = east_text_key_component(
-                    sb->data ? sb->data + key_at : "", sb->data ? sb->len - key_at : 0);
-                pbuf_append_char(sb, ':');
-                ctx_push_path(ctx, key_path);
-                print_val(sb, east_dict_val_at(value, i), val_type, ctx);
-                ctx_pop_path(ctx);
-            }
-            pbuf_append_char(sb, '}');
+            break;
         }
+        if (depth >= EAST_TEXT_MAX_DEPTH || !east_dict_sync(value)) return false;
+        bool paths = ctx && may_hold_container(val_type);
+        pbuf_append_char(sb, '{');
+        for (size_t i = 0; i < count; i++) {
+            if (i > 0) pbuf_append_char(sb, ',');
+            size_t key_at = sb->len;
+            if (!print_val(sb, east_dict_key_at(value, i), key_type, NULL, depth + 1)) return false;
+            /* The value's path component: `[`, the key's text as just
+             * written, `]` */
+            if (paths && (sb->failed || !ctx_push(ctx, east_path_key(ctx->top, sb->data + key_at,
+                                                                     sb->len - key_at))))
+                return false;
+            pbuf_append_char(sb, ':');
+            bool ok = print_val(sb, east_dict_val_at(value, i), val_type, ctx, depth + 1);
+            if (paths) ctx_pop(ctx);
+            if (!ok) return false;
+        }
+        pbuf_append_char(sb, '}');
         break;
     }
 
     case EAST_TYPE_STRUCT: {
+        if (value->kind != EAST_VAL_STRUCT) return false;
         size_t nf = type->data.struct_.num_fields;
         if (nf == 0) {
             pbuf_append_str(sb, "()");
-        } else {
-            pbuf_append_char(sb, '(');
-            for (size_t i = 0; i < nf; i++) {
-                if (i > 0) pbuf_append_str(sb, ", ");
-                const char *fname = type->data.struct_.fields[i].name;
-                EastType *ftype = type->data.struct_.fields[i].type;
-
-                pbuf_append_identifier(sb, fname);
-                pbuf_append_char(sb, '=');
-
-                /* Struct values always have fields in type schema order */
-                EastValue *fval =
-                    (value->kind == EAST_VAL_STRUCT && i < value->data.struct_.num_fields)
-                        ? value->data.struct_.field_values[i]
-                        : NULL;
-                /* Push field path component: `.` and the name as the text
-                 * spells it */
-                ctx_push_path(ctx, east_text_name_component(fname));
-                print_val(sb, fval, ftype, ctx);
-                ctx_pop_path(ctx);
-            }
-            pbuf_append_char(sb, ')');
+            break;
         }
+        if (depth >= EAST_TEXT_MAX_DEPTH) return false;
+        pbuf_append_char(sb, '(');
+        for (size_t i = 0; i < nf; i++) {
+            if (i > 0) pbuf_append_str(sb, ", ");
+            const char *fname = type->data.struct_.fields[i].name;
+            EastType *ftype = type->data.struct_.fields[i].type;
+
+            pbuf_append_identifier(sb, fname);
+            pbuf_append_char(sb, '=');
+
+            /* Struct values always have fields in type schema order */
+            EastValue *fval =
+                i < value->data.struct_.num_fields ? value->data.struct_.field_values[i] : NULL;
+            /* The field's path component: `.` and the name as the text
+             * spells it */
+            bool path = ctx && may_hold_container(ftype);
+            if (path && !ctx_push(ctx, east_path_name(ctx->top, fname))) return false;
+            bool ok = print_val(sb, fval, ftype, ctx, depth + 1);
+            if (path) ctx_pop(ctx);
+            if (!ok) return false;
+        }
+        pbuf_append_char(sb, ')');
         break;
     }
 
     case EAST_TYPE_VARIANT: {
-        if (value->kind != EAST_VAL_VARIANT) {
-            pbuf_append_str(sb, "null");
-            break;
-        }
-        size_t ci = value->data.variant.case_idx;
-        const char *case_name = east_variant_case_name(value);
-        if (!case_name || !*case_name) {
-            pbuf_append_str(sb, "null");
-            break;
-        }
-        EastType *case_type =
-            (ci < type->data.variant.num_cases) ? type->data.variant.cases[ci].type : NULL;
+        if (value->kind != EAST_VAL_VARIANT) return false;
+        /* The case by its name in this type, never by the index the value
+         * has in the type it was made as */
+        size_t ci = east_codec_variant_case(type, value);
+        if (ci == SIZE_MAX) return false;
+        const char *case_name = type->data.variant.cases[ci].name;
+        EastType *case_type = type->data.variant.cases[ci].type;
 
         /* A case name is an identifier, quoted as a field name is */
         pbuf_append_char(sb, '.');
         pbuf_append_identifier(sb, case_name);
 
-        /* Print value if not null */
-        if (case_type && case_type->kind != EAST_TYPE_NULL && value->data.variant.value &&
-            value->data.variant.value->kind != EAST_VAL_NULL) {
+        /* The payload, unless the case is of Null, as TypeScript prints it */
+        if (case_type && case_type->kind != EAST_TYPE_NULL) {
+            if (depth >= EAST_TEXT_MAX_DEPTH) return false;
             pbuf_append_char(sb, ' ');
             /* The case's path component names it as the text spells it */
-            ctx_push_path(ctx, east_text_name_component(case_name));
-            print_val(sb, value->data.variant.value, case_type, ctx);
-            ctx_pop_path(ctx);
+            bool path = ctx && may_hold_container(case_type);
+            if (path && !ctx_push(ctx, east_path_name(ctx->top, case_name))) return false;
+            bool ok = print_val(sb, value->data.variant.value, case_type, ctx, depth + 1);
+            if (path) ctx_pop(ctx);
+            if (!ok) return false;
         }
         break;
     }
 
     case EAST_TYPE_REF: {
-        /* Check for alias */
+        if (value->kind != EAST_VAL_REF) return false;
         if (ctx) {
-            RefEntry *existing = ctx_find(ctx, value);
-            if (existing) {
-                emit_backref(sb, ctx, existing);
-                break;
-            }
-            ctx_register(ctx, value);
+            int seen = ctx_seen(sb, ctx, value);
+            if (seen <= 0) return seen == 0;
         }
+        if (depth >= EAST_TEXT_MAX_DEPTH) return false;
         pbuf_append_char(sb, '&');
         /* A Ref's content is a step down from it, `[]` */
-        ctx_push_path(ctx, east_text_component("[]", 2));
-        print_val(sb, value->data.ref.value, type->data.element, ctx);
-        ctx_pop_path(ctx);
+        bool path = ctx && may_hold_container(type->data.element);
+        if (path && !ctx_push(ctx, east_path_ref(ctx->top))) return false;
+        bool ok = print_val(sb, value->data.ref.value, type->data.element, ctx, depth + 1);
+        if (path) ctx_pop(ctx);
+        if (!ok) return false;
         break;
     }
 
     case EAST_TYPE_VECTOR: {
-        EastType *elem_type = type->data.element;
+        /* Read as the buffer the vector holds, which must be the type's */
+        EastTypeKind kind = tensor_kind(type->data.element);
+        if (value->kind != EAST_VAL_VECTOR || kind == EAST_TYPE_NEVER ||
+            buffer_kind(value->data.vector.elem_type) != kind)
+            return false;
         size_t vlen = value->data.vector.len;
         if (vlen == 0) {
             pbuf_append_str(sb, "vec[]");
-        } else {
-            pbuf_append_str(sb, "vec[");
-            for (size_t i = 0; i < vlen; i++) {
-                if (i > 0) pbuf_append_str(sb, ", ");
-                char numbuf[64];
-                if (elem_type->kind == EAST_TYPE_FLOAT) {
-                    double v = ((double *)value->data.vector.data)[i];
-                    if (v != v) {
-                        pbuf_append_str(sb, "NaN");
-                    } else if (isinf(v)) {
-                        pbuf_append_str(sb, v > 0 ? "Infinity" : "-Infinity");
-                    } else {
-                        east_fmt_double(numbuf, sizeof(numbuf), v);
-                        if (!strchr(numbuf, '.') && !strchr(numbuf, 'e')) {
-                            size_t nlen = strlen(numbuf);
-                            numbuf[nlen] = '.';
-                            numbuf[nlen + 1] = '0';
-                            numbuf[nlen + 2] = '\0';
-                        }
-                        pbuf_append_str(sb, numbuf);
-                    }
-                } else if (elem_type->kind == EAST_TYPE_INTEGER) {
-                    snprintf(numbuf, sizeof(numbuf), "%lld",
-                             (long long)((int64_t *)value->data.vector.data)[i]);
-                    pbuf_append_str(sb, numbuf);
-                } else if (elem_type->kind == EAST_TYPE_BOOLEAN) {
-                    bool bv = ((bool *)value->data.vector.data)[i];
-                    pbuf_append_str(sb, bv ? "true" : "false");
-                }
-            }
-            pbuf_append_char(sb, ']');
+            break;
         }
+        if (depth >= EAST_TEXT_MAX_DEPTH) return false;
+        pbuf_append_str(sb, "vec[");
+        for (size_t i = 0; i < vlen; i++) {
+            if (i > 0) pbuf_append_str(sb, ", ");
+            print_element(sb, value->data.vector.data, i, kind);
+        }
+        pbuf_append_char(sb, ']');
         break;
     }
 
     case EAST_TYPE_MATRIX: {
-        EastType *elem_type = type->data.element;
+        EastTypeKind kind = tensor_kind(type->data.element);
+        if (value->kind != EAST_VAL_MATRIX || kind == EAST_TYPE_NEVER ||
+            buffer_kind(value->data.matrix.elem_type) != kind)
+            return false;
         size_t rows = value->data.matrix.rows;
         size_t cols = value->data.matrix.cols;
 
         /* One `[…]` per row, an empty one for a row of no columns — the
          * TypeScript reference prints `mat[[], [], []]` for 3x0, so the row
          * count survives print → parse; `mat[]` is only the row-less matrix
-         * (#774). */
+         * (#774). A row is no level; its elements are one below the
+         * matrix. */
         if (rows == 0) {
             pbuf_append_str(sb, "mat[]");
-        } else {
-            pbuf_append_str(sb, "mat[");
-            for (size_t r = 0; r < rows; r++) {
-                if (r > 0) pbuf_append_str(sb, ", ");
-                pbuf_append_char(sb, '[');
-                for (size_t c = 0; c < cols; c++) {
-                    if (c > 0) pbuf_append_str(sb, ", ");
-                    size_t idx = r * cols + c;
-                    char numbuf[64];
-                    if (elem_type->kind == EAST_TYPE_FLOAT) {
-                        double v = ((double *)value->data.matrix.data)[idx];
-                        if (v != v) {
-                            pbuf_append_str(sb, "NaN");
-                        } else if (isinf(v)) {
-                            pbuf_append_str(sb, v > 0 ? "Infinity" : "-Infinity");
-                        } else {
-                            east_fmt_double(numbuf, sizeof(numbuf), v);
-                            if (!strchr(numbuf, '.') && !strchr(numbuf, 'e')) {
-                                size_t nlen = strlen(numbuf);
-                                numbuf[nlen] = '.';
-                                numbuf[nlen + 1] = '0';
-                                numbuf[nlen + 2] = '\0';
-                            }
-                            pbuf_append_str(sb, numbuf);
-                        }
-                    } else if (elem_type->kind == EAST_TYPE_INTEGER) {
-                        snprintf(numbuf, sizeof(numbuf), "%lld",
-                                 (long long)((int64_t *)value->data.matrix.data)[idx]);
-                        pbuf_append_str(sb, numbuf);
-                    } else if (elem_type->kind == EAST_TYPE_BOOLEAN) {
-                        bool bv = ((bool *)value->data.matrix.data)[idx];
-                        pbuf_append_str(sb, bv ? "true" : "false");
-                    }
-                }
-                pbuf_append_char(sb, ']');
+            break;
+        }
+        if (cols > 0 && depth >= EAST_TEXT_MAX_DEPTH) return false;
+        pbuf_append_str(sb, "mat[");
+        for (size_t r = 0; r < rows; r++) {
+            if (r > 0) pbuf_append_str(sb, ", ");
+            pbuf_append_char(sb, '[');
+            for (size_t c = 0; c < cols; c++) {
+                if (c > 0) pbuf_append_str(sb, ", ");
+                print_element(sb, value->data.matrix.data, r * cols + c, kind);
             }
             pbuf_append_char(sb, ']');
         }
+        pbuf_append_char(sb, ']');
         break;
     }
 
     case EAST_TYPE_RECURSIVE:
-        /* Unwrap: print via the inner node type */
-        if (type->data.recursive.node) {
-            print_val(sb, value, type->data.recursive.node, ctx);
-        } else {
-            pbuf_append_str(sb, "null");
-        }
+        /* Unwrapped above: a wrapper whose chain ends nowhere */
+        pbuf_append_str(sb, "null");
         break;
 
     case EAST_TYPE_FUNCTION:
@@ -722,16 +817,18 @@ static void print_val(PBuf *sb, EastValue *value, EastType *type, PrintContext *
         pbuf_append_str(sb, "\xCE\xBB");
         break;
     }
+    return true;
 }
 
 char *east_print_value_len(EastValue *value, EastType *type, size_t *len_out)
 {
     PBuf sb = pbuf_new(256);
     PrintContext ctx = {0};
-    print_val(&sb, value, type, &ctx);
+    bool ok = !sb.failed && print_val(&sb, value, type, &ctx, 1);
     ctx_free(&ctx);
-    if (len_out) *len_out = sb.data ? sb.len : 0;
-    return pbuf_finish(&sb);
+    char *text = pbuf_finish(&sb, ok);
+    if (len_out) *len_out = text ? sb.len : 0;
+    return text;
 }
 
 char *east_print_value(EastValue *value, EastType *type)
@@ -887,5 +984,5 @@ char *east_print_type(EastType *type)
 {
     PBuf sb = pbuf_new(256);
     print_type_internal(&sb, type);
-    return pbuf_finish(&sb);
+    return pbuf_finish(&sb, true);
 }

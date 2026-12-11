@@ -18,6 +18,9 @@ Environment *env_new(Environment *parent)
 Environment *env_new_scoped(Environment *parent, IRScope *scope)
 {
     size_t cells = scope ? scope->count : 0;
+    /* Fits a size_t: a scope takes no cell past the count whose frame can be
+     * sized (ir_scope_push), so it is decided once per name when the program
+     * is resolved, never here, once per call. */
     Environment *env = east_calloc(1, sizeof(Environment) + cells * sizeof(EastValue *));
     if (!env) return NULL;
     env->scope = scope;
@@ -81,7 +84,11 @@ static void overflow_set(Environment *env, const char *name, EastValue *value)
     }
     EastValue *old = (EastValue *)hashmap_get(env->overflow, name);
     if (value) east_value_retain(value);
-    hashmap_set(env->overflow, name, value);
+    if (!hashmap_set(env->overflow, name, value)) {
+        /* Out of memory: the binding stands as it was. */
+        if (value) east_value_release(value);
+        return;
+    }
     if (old) east_value_release(old);
 }
 

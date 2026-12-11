@@ -1,0 +1,178 @@
+name: CodeQL
+
+# Code scanning, as a workflow the repository holds (GitHub's "advanced
+# setup"). The JavaScript and TypeScript analysis takes hours over the whole
+# repository at once, so it is cut into parts that run side by side, and a
+# part is analysed again only when what it reads has changed:
+#
+# - C and C++, Python and the workflows are each analysed whole, at every push
+#   to main and every pull request: a few minutes each;
+# - JavaScript and TypeScript are analysed a part at a time: a library, or a
+#   package of east-ui, and `rest`, which is whatever no other part names, so
+#   a new library is analysed from the day it lands. A data flow is followed
+#   within a part, and not from one part into another;
+# - a part that has been analysed is recorded against the content it read: a
+#   cache entry keyed by the git ids of its files and of this workflow. The
+#   same content is never analysed twice: a push or a pull request that
+#   changes nothing of a part finds the record, and that part's job takes
+#   seconds. Its alerts stay as its last analysis left them;
+# - weekly, and by hand (Run workflow), every part is analysed whatever was
+#   recorded, so a new release of the queries reaches all of them.
+#
+# GitHub takes what this uploads only while the repository's code scanning is
+# set to "advanced": with its default setup on, the uploads are refused.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 14 * * 1"
+  push:
+    branches: [main]
+  # Every pull request, whatever its base, as the tests are.
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  whole:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, c-cpp, python]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: /language:${{ matrix.language }}
+
+  # Seconds: the parts JavaScript and TypeScript are analysed in, and the
+  # content each reads here.
+  scope:
+    name: what to analyse
+    runs-on: ubuntu-latest
+    outputs:
+      parts: ${{ steps.parts.outputs.parts }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: The parts, and what each reads
+        id: parts
+        shell: bash
+        env:
+          # A part's name and the folders it is. `rest` is added to them:
+          # every file none of these folders holds.
+          PARTS: |
+            {
+              "east": ["libs/east"],
+              "east-node": ["libs/east-node", "libs/east-web"],
+              "e3": ["libs/e3"],
+              "east-ui": ["libs/east-ui/packages/east-ui"],
+              "east-ui-components": ["libs/east-ui/packages/east-ui-components"],
+              "e3-ui": ["libs/east-ui/packages/e3-ui"],
+              "e3-ui-components": ["libs/east-ui/packages/e3-ui-components"]
+            }
+        run: |
+          set -euo pipefail
+          workflow=$(git rev-parse HEAD:.github/workflows/codeql.yml)
+          # What a set of files is here: the git id of each, and this workflow's.
+          key() { { echo "$workflow"; git ls-files -s -- "$@"; } | sha256sum | cut -c1-40; }
+          parts='[]'
+          named=()
+          while read -r part; do
+            mapfile -t paths < <(jq -r --arg part "$part" '.[$part][]' <<<"$PARTS")
+            for path in "${paths[@]}"; do
+              if [ ! -d "$path" ]; then
+                echo "::error::The part $part names $path, which is no folder here: name its folders as they are now in .github/workflows/codeql.yml."
+                exit 1
+              fi
+              named+=(":(exclude)$path")
+            done
+            parts=$(jq -c --arg part "$part" --arg key "$(key "${paths[@]}")" --argjson all "$PARTS" \
+              '. + [{part: $part, key: $key, config: {paths: $all[$part]}}]' <<<"$parts")
+          done < <(jq -r 'keys_unsorted[]' <<<"$PARTS")
+          parts=$(jq -c --arg key "$(key . "${named[@]}")" --argjson all "$PARTS" \
+            '. + [{part: "rest", key: $key, config: {"paths-ignore": [$all[][]]}}]' <<<"$parts")
+          jq . <<<"$parts"
+          echo "parts=$parts" >> "$GITHUB_OUTPUT"
+
+  parts:
+    needs: scope
+    name: Analyze (javascript-typescript, ${{ matrix.part }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.scope.outputs.parts) }}
+    steps:
+      # An analysis recorded on this content, in a run this one may read: this
+      # pull request's own, its base's, main's. The weekly run and a run by
+      # hand look for none.
+      - name: Analysed already
+        id: analysed
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: codeql-analysed.txt
+          key: codeql-javascript-typescript-${{ matrix.part }}-${{ matrix.key }}
+          lookup-only: true
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.analysed.outputs.cache-hit != 'true'
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        if: steps.analysed.outputs.cache-hit != 'true'
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          queries: security-extended
+          # The part's folders, or for `rest` the folders it leaves out.
+          config: ${{ toJSON(matrix.config) }}
+
+      - name: Analyze
+        if: steps.analysed.outputs.cache-hit != 'true'
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: /language:javascript-typescript/${{ matrix.part }}
+
+      - name: Record the analysis
+        if: steps.analysed.outputs.cache-hit != 'true'
+        env:
+          PART: ${{ matrix.part }}
+          KEY: ${{ matrix.key }}
+        run: echo "$PART $KEY analysed by run $GITHUB_RUN_ID at $GITHUB_SHA" > codeql-analysed.txt
+
+      - name: Keep the record
+        if: steps.analysed.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: codeql-analysed.txt
+          key: codeql-javascript-typescript-${{ matrix.part }}-${{ matrix.key }}

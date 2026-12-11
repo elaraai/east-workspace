@@ -1,6 +1,8 @@
 import { createServer, type Socket } from "node:net";
 import { existsSync, unlinkSync } from "node:fs";
+import { basename, resolve } from "node:path";
 import { createDiagnosticsService } from "@elaraai/east-diagnostics";
+import { runtimeSocket } from "../lib/runtime-dir.js";
 
 // Resident East-diagnostics daemon: holds a warm LanguageService (via
 // createDiagnosticsService) and answers per-file diagnose requests over a Unix
@@ -41,7 +43,10 @@ const server = createServer((conn: Socket) => {
   conn.on("error", () => undefined);
 });
 
-if (existsSync(socketPath)) {
+// A stale socket, a gone daemon's, is removed only where the diagnose hook
+// puts the socket — the user's own directory (lib/runtime-dir.ts) — never a
+// file the path names elsewhere.
+if (existsSync(socketPath) && runtimeSocket(basename(socketPath)) === resolve(socketPath)) {
   try {
     unlinkSync(socketPath);
   } catch {

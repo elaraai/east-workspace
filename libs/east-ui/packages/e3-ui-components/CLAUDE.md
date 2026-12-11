@@ -709,8 +709,7 @@ revision alone, so a Save confirms against the record's state whatever the
 narrowing.
 Pending is not empty; errors retain usable data and offer Retry. Retained
 content — what stands in while a narrowing, a period or a revision is read — is
-`aria-disabled` in an `aria-busy` region, never `inert` (#1398, CL8, the
-design system's `parts-loading-stale.html`): it stays readable and focusable
+`aria-disabled` in an `aria-busy` region, never `inert` (#1398, CL8): it stays readable and focusable
 and keeps its selection, and its editing gestures are refused in code — the
 shared drag sensors and drop targets and the Library's ⏎, × and add refuse
 inside it (east-ui-components' `dnd/retained.ts`), and each builder's commands
@@ -951,7 +950,7 @@ and a remount reading it back (`flowchart-records.spec.ts`).
 ### The Sheet in a phone's frame
 
 In a frame 560px wide or narrower the Sheet's columns are a window the pager
-pages (`sheet/Pager.tsx`, `Mobile Sheet Spec.md`): the jump menu's `Row number`,
+pages (`sheet/Pager.tsx`): the jump menu's `Row number`,
 off by default, adds the Row column — the gutter's cell as a slot of the window,
 its number alone (`data-row-numbers`), first among what the readout counts —
 and puts the window back at its start; the selected cell's column has its head
@@ -1148,7 +1147,7 @@ the field's cell — a folded one's stand-in — with the keyboard on the grid
 (`record/fold.dom.test.tsx`). In the Record's select column
 (`record/ticks.ts`), a box pressed that ticks its row puts the ring on it, at
 the ring's column, so the ring, the row's look and Details name one row
-(`Record - DX Proposal.md`'s P5, as a hand test ruled it on 8 Dec 2026: before,
+(as a hand test ruled it on 8 Dec 2026: before,
 ticking never moved the ring); a box that unticks its row, and the header's box,
 leave the ring where it is. The ring is placed as a press places it —
 nothing scrolled — through `SheetEntries.ring` (`sheet/parts.ts`), a
@@ -2022,7 +2021,7 @@ palette variables (`model.ts`' `colorTokenCss`), the words on it in the ink
 the shade takes, the same in both colour modes.
 
 The People layout draws the work requirement over its people, by week and by
-month (#1568, `People Work Requirements` 2a), its figures pure in
+month (#1568), its figures pure in
 `roster/demand.ts` over the span in view: each slot's coverage as the Shifts
 layout works it out, summed — a lane's day, a lane's week, a skill's, a band's
 — and what each slot is short summed on its own, so no slot's surplus nets

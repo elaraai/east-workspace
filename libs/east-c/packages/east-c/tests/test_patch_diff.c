@@ -371,9 +371,13 @@ int main(void)
 {
     BuiltinRegistry *builtins = builtin_registry_new();
     east_register_all_builtins(builtins);
-    EastType *tps[1] = {east_array_type(&east_integer_type)};
-    s_diff = builtin_registry_get(builtins, "Diff", tps, 1);
-    s_apply = builtin_registry_get(builtins, "ApplyPatch", tps, 1);
+    /* [T, P], as Diff and ApplyPatch take them. P only stamps Diff's result
+     * with its type, which these checks, reading the patch by its case names,
+     * do not need: T stands in for it, and stamps nothing. */
+    EastType *array_t = east_array_type(&east_integer_type);
+    EastType *tps[2] = {array_t, array_t};
+    s_diff = builtin_registry_get(builtins, "Diff", tps, 2);
+    s_apply = builtin_registry_get(builtins, "ApplyPatch", tps, 2);
     if (!s_diff || !s_apply) {
         fprintf(stderr, "FAIL: the Diff and ApplyPatch builtins are not registered\n");
         return 1;

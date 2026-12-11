@@ -4,29 +4,49 @@
  * Licensed under BSL 1.1. See LICENSE for details.
  */
 
-import { Command } from 'commander';
+import { createRequire } from 'node:module';
+import { Command, InvalidArgumentError } from 'commander';
 import { parseMemory, resolveBudget, type Budget } from '@elaraai/e3-core';
 import { createServer, type DataflowRunnerFactory } from './server.js';
 import { resolveCallLimits, type CallLimits } from './call-limits.js';
+import { authenticationLine, resolveCliAuth } from './cli-auth.js';
+import { parseAllowedHost } from './loopback.js';
+
+const require = createRequire(import.meta.url);
+const packageJson = require('../../package.json') as { version: string };
+
+/**
+ * Collects each `--allowed-host`, refusing one that is not a host name or an
+ * IP address with no port.
+ */
+function collectAllowedHost(value: string, previous: string[]): string[] {
+  try {
+    return [...previous, parseAllowedHost(value)];
+  } catch (err) {
+    throw new InvalidArgumentError(err instanceof Error ? err.message : String(err));
+  }
+}
 
 const program = new Command();
 
 program
   .name('e3-api-server')
   .description('HTTP server for e3 repositories')
-  .version('0.0.1-beta.0')
+  .version(packageJson.version)
   .option('--repos <dir>', 'Directory containing e3 repositories (multi-repo mode)')
   .option('--repo <path>', 'Path to a single repository (single-repo mode, access via /repos/default)')
   .option('-p, --port <port>', 'HTTP port', '3000')
   .option('-H, --host <host>', 'Bind address', 'localhost')
+  .option('--allowed-host <name>', 'A name the server answers to as well as localhost, 127.0.0.1 and ::1 while bound to one of them, as the Host a proxy in front of it forwards: a host name or IP address with no port, repeated for each name. It has no effect on any other --host, which answers every Host', collectAllowedHost, [] as string[])
   .option('--cors', 'Enable CORS')
   .option('--rack', 'Delegate eligible tasks to the rack enrolled with this machine (needs @elaraai/e3-rack)')
-  .option('--oidc', 'Enable built-in OIDC authentication provider')
+  .option('--oidc', 'Development login: a built-in provider that approves any device code for whoever can reach the server — local use and CI only')
+  .option('--oidc-allow-network', 'Serve --oidc on a --host other than localhost, 127.0.0.1 or ::1: anyone on that network can log in (a trusted development network only)')
   .option('--token-expiry <duration>', 'Access token expiry (e.g., "5s", "15m", "1h")', '1h')
   .option('--refresh-token-expiry <duration>', 'Refresh token expiry (e.g., "1h", "7d", "90d")', '90d')
-  .option('--auth-key <path>', 'JWT public key path (external auth)')
-  .option('--auth-issuer <iss>', 'Expected JWT issuer (external auth)')
-  .option('--auth-audience <aud>', 'Expected JWT audience (external auth)')
+  .option('--auth-key <path>', 'JWT public key path (external auth; needs --auth-issuer and --auth-audience)')
+  .option('--auth-issuer <iss>', 'Expected JWT issuer (external auth; needs --auth-key and --auth-audience)')
+  .option('--auth-audience <aud>', 'Expected JWT audience (external auth; needs --auth-key and --auth-issuer)')
   .option('-j, --jobs <n>', 'Cores: runner processes to keep in flight across every run and call the server serves and every upload it takes in (default: $E3_JOBS, else the CPUs available)')
   .option('--memory <size>', 'Memory those runner processes may reserve between them, as 8G or 512M (default: $E3_MEMORY, else the memory available, less a reserve for e3 and the OS)')
   .option('--call-deadline <duration>', 'How long a one-shot call, or a function called through its sync route, may run before it answers, as 90s or 15m (default: 120s); a call that names no timeout of its own gets 60s within it')
@@ -39,9 +59,11 @@ program
     repo?: string;
     port: string;
     host: string;
+    allowedHost: string[];
     cors?: boolean;
     rack?: boolean;
     oidc?: boolean;
+    oidcAllowNetwork?: boolean;
     tokenExpiry: string;
     refreshTokenExpiry: string;
     authKey?: string;
@@ -68,6 +90,25 @@ program
     const port = parseInt(options.port, 10);
     const host = options.host;
 
+    // The authentication flags fail closed: a combination that does not give
+    // one kind of authentication whole refuses to start
+    const resolved = resolveCliAuth({
+      host,
+      port,
+      oidc: options.oidc,
+      oidcAllowNetwork: options.oidcAllowNetwork,
+      tokenExpiry: options.tokenExpiry,
+      refreshTokenExpiry: options.refreshTokenExpiry,
+      authKey: options.authKey,
+      authIssuer: options.authIssuer,
+      authAudience: options.authAudience,
+    });
+    if ('error' in resolved) {
+      console.error(`Error: ${resolved.error}`);
+      process.exit(1);
+    }
+    const authentication = resolved.auth;
+
     let budget: Budget;
     let calls: CallLimits;
     let keptSegmentsBytes: number | undefined;
@@ -87,24 +128,6 @@ program
       console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);
     }
-
-    // Build auth config if all auth options provided (external provider)
-    const auth = options.authKey && options.authIssuer && options.authAudience
-      ? {
-          publicKeyPath: options.authKey,
-          issuer: options.authIssuer,
-          audience: options.authAudience,
-        }
-      : undefined;
-
-    // Build OIDC config if enabled (built-in provider)
-    const oidc = options.oidc
-      ? {
-          baseUrl: `http://${host}:${port}`,
-          tokenExpiry: options.tokenExpiry,
-          refreshTokenExpiry: options.refreshTokenExpiry,
-        }
-      : undefined;
 
     let dataflowRunner: DataflowRunnerFactory | undefined;
     if (options.rack) {
@@ -126,9 +149,10 @@ program
       singleRepoPath: options.repo,
       port,
       host,
+      allowedHosts: options.allowedHost,
       cors: options.cors,
-      auth,
-      oidc,
+      auth: authentication.type === 'external' ? authentication.auth : undefined,
+      oidc: authentication.type === 'oidc' ? authentication.oidc : undefined,
       budget,
       calls,
       keptSegmentsBytes,
@@ -144,8 +168,9 @@ program
       console.log(`Access via: http://${host}:${server.port}/repos/default`);
     }
     console.log(`Budget: ${budget.cores} ${budget.cores === 1 ? 'core' : 'cores'}, ${(budget.memory / 1024 ** 3).toFixed(1)} GiB`);
-    if (oidc) {
-      console.log(`OIDC provider enabled (token expiry: ${options.tokenExpiry})`);
+    console.log(authenticationLine(authentication, host, server.port));
+    if (authentication.type === 'oidc') {
+      console.log(`  Token expiry: ${options.tokenExpiry}`);
       if (process.env.E3_AUTH_AUTO_APPROVE === '1') {
         console.log('  Auto-approve mode enabled (E3_AUTH_AUTO_APPROVE=1)');
       }

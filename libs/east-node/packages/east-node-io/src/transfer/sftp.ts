@@ -16,10 +16,156 @@ import { East, BlobType, ArrayType, NullType } from "@elaraai/east";
 import type { ValueTypeOf } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
 import { EastError } from "@elaraai/east/internal";
+import { createHash, createHmac } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import SftpClient from "ssh2-sftp-client";
 import type { FileInfo as SftpFileInfo } from "ssh2-sftp-client";
 import { createHandle, getConnection, closeHandle, closeAllHandles } from '../connection/index.js';
 import { SftpConfigType, ConnectionHandleType, StringType, FileInfoType } from "./types.js";
+
+/** A host key algorithm ssh2 negotiates. */
+type ServerHostKeyAlgorithm = Extract<NonNullable<NonNullable<SftpClient.ConnectOptions["algorithms"]>["serverHostKey"]>, unknown[]>[number];
+
+/** A host key fingerprint as `ssh-keygen -l` prints it: `SHA256:` and 43 base64 characters. */
+const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
+
+/**
+ * The host key types a connect asks a server for, in the order it asks for
+ * them, and the algorithms it asks for each by: OpenSSH's client order —
+ * Ed25519, then ECDSA, then RSA signed with SHA-2 — which east-py-io asks in
+ * too, so that a server presents the same key to both.
+ */
+const HOST_KEY_TYPES: readonly (readonly [type: string, algorithms: readonly ServerHostKeyAlgorithm[]])[] = [
+    ["ssh-ed25519", ["ssh-ed25519"]],
+    ["ecdsa-sha2-nistp256", ["ecdsa-sha2-nistp256"]],
+    ["ecdsa-sha2-nistp384", ["ecdsa-sha2-nistp384"]],
+    ["ecdsa-sha2-nistp521", ["ecdsa-sha2-nistp521"]],
+    ["ssh-rsa", ["rsa-sha2-512", "rsa-sha2-256"]],
+];
+
+/** Every host key type a connect asks for, in the order it asks. */
+const ALL_HOST_KEY_TYPES: readonly string[] = HOST_KEY_TYPES.map(([type]) => type);
+
+/** The algorithms that ask for a host key of one of `types`, in the order of HOST_KEY_TYPES. */
+function algorithmsFor(types: readonly string[]): ServerHostKeyAlgorithm[] {
+    return HOST_KEY_TYPES.filter(([type]) => types.includes(type)).flatMap(([, algorithms]) => algorithms);
+}
+
+/**
+ * ssh2's failure when the server holds no host key of the types asked for:
+ * it is found in the key exchange, before the server presents a key.
+ */
+const NO_HOST_KEY_ASKED_FOR = "Handshake failed: no matching host key format";
+
+/**
+ * OpenSSH's fingerprint of a host key: `SHA256:` and the unpadded base64 of
+ * the SHA-256 of its wire form.
+ */
+function fingerprintOf(key: Buffer): string {
+    return `SHA256:${createHash("sha256").update(key).digest("base64").replace(/=+$/, "")}`;
+}
+
+/** A host key's type: the first string of its wire form. */
+function keyTypeOf(key: Buffer): string {
+    return key.length < 4 ? "" : key.subarray(4, 4 + key.readUInt32BE(0)).toString("latin1");
+}
+
+/**
+ * The host keys a server presented, as a refusal names them: each one's type
+ * and fingerprint, in the order presented (`host key ssh-ed25519 SHA256:…`,
+ * `host keys ssh-ed25519 SHA256:… and ssh-rsa SHA256:…`).
+ */
+function presentedHostKeys(keys: readonly Buffer[]): string {
+    const named = keys.map((key) => `${keyTypeOf(key)} ${fingerprintOf(key)}`);
+    return named.length === 1
+        ? `host key ${named[0]}`
+        : `host keys ${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`;
+}
+
+/** Whether an OpenSSH host pattern (`*` any run, `?` one character, any case) matches `name`. */
+function patternMatches(pattern: string, name: string): boolean {
+    const source = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+    return new RegExp(`^${source}$`, "i").test(name);
+}
+
+/**
+ * Whether a known_hosts host field names `name`: a hashed name
+ * (`|1|salt|hash`), or patterns separated by commas, of which one matches and
+ * no negated one (`!pattern`) does.
+ */
+function hostFieldMatches(field: string, name: string): boolean {
+    if (field.startsWith("|1|")) {
+        const [, , salt, hash] = field.split("|");
+        if (salt === undefined || hash === undefined) return false;
+        return createHmac("sha1", Buffer.from(salt, "base64")).update(name).digest().equals(Buffer.from(hash, "base64"));
+    }
+    let matched = false;
+    for (const pattern of field.split(",")) {
+        if (pattern.startsWith("!")) {
+            if (patternMatches(pattern.slice(1), name)) return false;
+        } else if (patternMatches(pattern, name)) {
+            matched = true;
+        }
+    }
+    return matched;
+}
+
+/**
+ * How long a failed connect waits before connecting again: ssh2-sftp-client's
+ * own wait (`retry_minTimeout`), which connected again this once by itself.
+ */
+const RECONNECT_DELAY_MS = 25_000;
+
+/**
+ * Whether ssh2-sftp-client would have connected again after this failure, by
+ * its own rule: not when the host is not found, refuses the connection or the
+ * port is bad, the login is refused, or the private key cannot be read. A
+ * refused host key is not asked about: it is final.
+ */
+function reconnects(err: any): boolean {
+    const message: string = err?.message ?? "";
+    return !["ENOTFOUND", "ECONNREFUSED", "ERR_SOCKET_BAD_PORT"].includes(err?.code)
+        && !message.endsWith("All configured authentication methods failed")
+        && !message.startsWith("connect: Cannot parse privateKey");
+}
+
+/** A connect refused because of the server's host key, which no second attempt changes. */
+class HostKeyRefused extends Error { }
+
+/**
+ * What one connect came to: connected; refused the host key the server
+ * presented; or found, in the key exchange, that the server holds no host key
+ * of the types asked for, with ssh2's failure.
+ */
+type Attempt = { client: SftpClient } | { refused: Buffer } | { noHostKey: Error };
+
+/**
+ * The host keys the user's known_hosts lists for `name`, and those it marks
+ * `@revoked`. Certificate authorities (`@cert-authority`) are not read: a key
+ * must be listed itself. A missing file lists none.
+ */
+async function knownHostKeys(path: string, name: string): Promise<{ trusted: Buffer[]; revoked: Buffer[] }> {
+    const trusted: Buffer[] = [];
+    const revoked: Buffer[] = [];
+    let text: string;
+    try {
+        text = await readFile(path, "utf8");
+    } catch (err: any) {
+        if (err.code === "ENOENT") return { trusted, revoked };
+        throw err;
+    }
+    for (const line of text.split("\n")) {
+        const fields = line.trim().split(/\s+/);
+        if (fields[0] === undefined || fields[0] === "" || fields[0].startsWith("#")) continue;
+        const marker = fields[0].startsWith("@") ? fields.shift() : undefined;
+        const [hosts, , key] = fields;
+        if (hosts === undefined || key === undefined || (marker !== undefined && marker !== "@revoked")) continue;
+        if (hostFieldMatches(hosts, name)) (marker === "@revoked" ? revoked : trusted).push(Buffer.from(key, "base64"));
+    }
+    return { trusted, revoked };
+}
 
 /**
  * Connects to an SFTP server.
@@ -35,6 +181,7 @@ import { SftpConfigType, ConnectionHandleType, StringType, FileInfoType } from "
  *
  * @throws {EastError} When connection fails due to:
  * - Invalid hostname or port (location: "sftp_connect")
+ * - A host key other than `hostKey`, or one `~/.ssh/known_hosts` does not list for the server (location: "sftp_connect")
  * - Authentication failure (location: "sftp_connect")
  * - Network errors (location: "sftp_connect")
  * - SSH key errors (location: "sftp_connect")
@@ -51,6 +198,8 @@ import { SftpConfigType, ConnectionHandleType, StringType, FileInfoType } from "
  *         username: "user",
  *         password: East.some("password"),
  *         privateKey: East.none(),
+ *         // The server's host key fingerprint, as `ssh-keygen -lf` prints it
+ *         hostKey: East.some("SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"),
  *     });
  *
  *     const conn = $.let(Transfer.SFTP.connect(config));
@@ -64,6 +213,25 @@ import { SftpConfigType, ConnectionHandleType, StringType, FileInfoType } from "
  *
  * @remarks
  * - Supports password and private key authentication
+ * - Asks the server for a host key of these types, in this order: Ed25519,
+ *   ECDSA (P-256, P-384, P-521), RSA signed with SHA-256 or SHA-512 — as
+ *   OpenSSH's client and east-py-io do
+ * - Checks the server's host key before authenticating, and authenticates on
+ *   no connection whose key has not passed: with `hostKey:
+ *   some(fingerprint)` the key must have that fingerprint (OpenSSH's
+ *   `SHA256:<base64>`), which may be the fingerprint of any of the server's
+ *   host keys: a key presented that is not is followed by a connect asking
+ *   only for the types after it, until the server presents the `hostKey` or
+ *   has none left, and the connect is then refused with an error naming
+ *   every key it presented, type and fingerprint. With `none` the key must be
+ *   listed for the host and port (`[host]:port` off port 22) in
+ *   `~/.ssh/known_hosts`, plainly, hashed or by a pattern, and not marked
+ *   `@revoked`; the connect asks only for the types listed there (all of
+ *   them, when none is) and a key that is not listed is refused with an error
+ *   naming its fingerprint.
+ * - A connect that fails is tried once more, 25 seconds later, unless the host
+ *   key was refused, `hostKey` is malformed, the host is not found or refuses
+ *   the connection, or the login or private key is refused
  * - Connection is maintained until explicitly closed
  * - All operations are asynchronous (use East.compileAsync)
  */
@@ -101,6 +269,7 @@ export const sftp_connect = East.asyncPlatform("sftp_connect", [SftpConfigType],
  *         username: "user",
  *         password: variant('some', "password"),
  *         privateKey: variant('none', null),
+ *         hostKey: variant('none', null),  // the server's key, listed in ~/.ssh/known_hosts
  *     });
  *     const conn = $.let(Transfer.SFTP.connect(config));
  *     $(Transfer.SFTP.put(conn, `/uploads/${filename}`, data));
@@ -150,6 +319,7 @@ export const sftp_put = East.asyncPlatform("sftp_put", [ConnectionHandleType, St
  *         username: "user",
  *         password: variant('some', "password"),
  *         privateKey: variant('none', null),
+ *         hostKey: variant('none', null),  // the server's key, listed in ~/.ssh/known_hosts
  *     });
  *     const conn = $.let(Transfer.SFTP.connect(config));
  *     const data = $.let(Transfer.SFTP.get(conn, `/downloads/${filename}`));
@@ -198,6 +368,7 @@ export const sftp_get = East.asyncPlatform("sftp_get", [ConnectionHandleType, St
  *         username: "user",
  *         password: variant('some', "password"),
  *         privateKey: variant('none', null),
+ *         hostKey: variant('none', null),  // the server's key, listed in ~/.ssh/known_hosts
  *     });
  *     const conn = $.let(Transfer.SFTP.connect(config));
  *     const files = $.let(Transfer.SFTP.list(conn, remotePath));
@@ -246,6 +417,7 @@ export const sftp_list = East.asyncPlatform("sftp_list", [ConnectionHandleType, 
  *         username: "user",
  *         password: variant('some', "password"),
  *         privateKey: variant('none', null),
+ *         hostKey: variant('none', null),  // the server's key, listed in ~/.ssh/known_hosts
  *     });
  *     const conn = $.let(Transfer.SFTP.connect(config));
  *     $(Transfer.SFTP.delete(conn, `/uploads/${filename}`));
@@ -286,6 +458,7 @@ export const sftp_delete = East.asyncPlatform("sftp_delete", [ConnectionHandleTy
  *         username: "user",
  *         password: variant('some', "password"),
  *         privateKey: variant('none', null),
+ *         hostKey: variant('none', null),  // the server's key, listed in ~/.ssh/known_hosts
  *     });
  *     const conn = $.let(Transfer.SFTP.connect(config));
  *     // ... do work ...
@@ -335,12 +508,26 @@ export const sftp_close_all = East.asyncPlatform("sftp_close_all", [], NullType)
 export const SftpImpl: PlatformFunction[] = [
     sftp_connect.implement(async (config: ValueTypeOf<typeof SftpConfigType>): Promise<string> => {
         try {
-            const client = new SftpClient();
+            const host = config.host;
+            const port = Number(config.port);
 
-            const connectConfig: any = {
-                host: config.host,
-                port: Number(config.port),
+            // The server's host key is checked against the hostKey fingerprint
+            // or, with none, the keys known_hosts lists for this host and port
+            const expected = config.hostKey.type === 'some' ? config.hostKey.value : undefined;
+            if (expected !== undefined && !FINGERPRINT.test(expected)) {
+                throw new Error(`hostKey must be a host key fingerprint as ssh-keygen -l prints it, SHA256: and 43 base64 characters, not ${expected}`);
+            }
+            const knownHostsPath = join(homedir(), ".ssh", "known_hosts");
+            const knownName = port === 22 ? host.toLowerCase() : `[${host.toLowerCase()}]:${port}`;
+            const known = expected === undefined ? await knownHostKeys(knownHostsPath, knownName) : undefined;
+
+            const connectConfig: SftpClient.ConnectOptions = {
+                host,
+                port,
                 username: config.username,
+                // One attempt: connecting again is decided below, where a
+                // refused host key is known
+                retries: 0,
             };
 
             // Add password if provided
@@ -353,7 +540,85 @@ export const SftpImpl: PlatformFunction[] = [
                 connectConfig.privateKey = config.privateKey.value;
             }
 
-            await client.connect(connectConfig);
+            // One connect, asking for a host key of one of `types` and
+            // authenticating only once `accept` has passed the key presented
+            const attempt = async (types: readonly string[], accept: (key: Buffer) => boolean): Promise<Attempt> => {
+                const client = new SftpClient();
+                const check: { presented?: Buffer; accepted: boolean } = { accepted: false };
+                try {
+                    await client.connect({
+                        ...connectConfig,
+                        algorithms: { serverHostKey: algorithmsFor(types) },
+                        hostVerifier: (key: Buffer) => {
+                            check.presented = key;
+                            check.accepted = accept(key);
+                            return check.accepted;
+                        },
+                    });
+                    return { client };
+                } catch (err: any) {
+                    if (check.presented === undefined) {
+                        if (typeof err?.message === "string" && err.message.endsWith(NO_HOST_KEY_ASKED_FOR)) return { noHostKey: err };
+                        throw err;
+                    }
+                    if (check.accepted) throw err;
+                    return { refused: check.presented };
+                }
+            };
+
+            // With known_hosts: one connect, asking for the types it lists
+            // for the server (all of them, when it lists none)
+            const connectKnown = async (trusted: readonly Buffer[], revoked: readonly Buffer[]): Promise<SftpClient> => {
+                const listed = ALL_HOST_KEY_TYPES.filter((type) => trusted.some((key) => keyTypeOf(key) === type));
+                const result = await attempt(
+                    listed.length > 0 ? listed : ALL_HOST_KEY_TYPES,
+                    (key) => trusted.some((k) => k.equals(key)) && !revoked.some((k) => k.equals(key)),
+                );
+                if ("client" in result) return result.client;
+                if ("noHostKey" in result) throw result.noHostKey;
+                const presented = result.refused;
+                if (revoked.some((k) => k.equals(presented))) {
+                    throw new HostKeyRefused(`${host}:${port} presented host key ${fingerprintOf(presented)}, which ${knownHostsPath} marks @revoked`);
+                }
+                throw new HostKeyRefused(`${host}:${port} presented host key ${fingerprintOf(presented)}, which ${knownHostsPath} does not list for ${knownName}; to connect, list it there or set hostKey to the server's host key fingerprint (SHA256:<base64>, as ssh-keygen -lf prints it for the server's public host key)`);
+            };
+
+            // With hostKey: a connect asking for every type, and, while the
+            // key presented is not the hostKey, another asking only for the
+            // types after it — one per further key the server holds — until
+            // the server presents the hostKey or has none left
+            const connectExpected = async (): Promise<SftpClient> => {
+                const presented: Buffer[] = [];
+                let types = ALL_HOST_KEY_TYPES;
+                while (types.length > 0) {
+                    const result = await attempt(types, (key) => fingerprintOf(key) === expected);
+                    if ("client" in result) return result.client;
+                    if ("noHostKey" in result) {
+                        if (presented.length === 0) throw result.noHostKey;
+                        break;
+                    }
+                    presented.push(result.refused);
+                    const at = types.indexOf(keyTypeOf(result.refused));
+                    types = at < 0 ? [] : types.slice(at + 1);
+                }
+                throw new HostKeyRefused(`${host}:${port} presented ${presentedHostKeys(presented)}, not the hostKey ${expected}`);
+            };
+
+            const connectChecked = (): Promise<SftpClient> => known === undefined
+                ? connectExpected()
+                : connectKnown(known.trusted, known.revoked);
+
+            // A failed connect is tried once more, after the wait
+            // ssh2-sftp-client used, unless it failed for a reason that
+            // another attempt does not change
+            let client: SftpClient;
+            try {
+                client = await connectChecked();
+            } catch (err: any) {
+                if (err instanceof HostKeyRefused || !reconnects(err)) throw err;
+                await new Promise((resolve) => setTimeout(resolve, RECONNECT_DELAY_MS));
+                client = await connectChecked();
+            }
 
             return createHandle(client, async () => {
                 await client.end();

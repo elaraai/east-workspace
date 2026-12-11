@@ -168,7 +168,7 @@ const ErrorStatusType = StructType({
  * Each of the two says why it stopped ({@link StopReasonType}).
  *
  * The `running` state includes process identification fields (pid, pidStartTime, bootId)
- * to enable detection of crashed executions. See design/e3-execution.md for details.
+ * to enable detection of crashed executions.
  *
  * Stored state: read it with {@link decodeExecutionStatus}.
  */

@@ -1,5 +1,6 @@
 #include "east/hashmap.h"
 #include "east/arena.h"
+#include "east/checked.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -62,29 +63,33 @@ static size_t find_index(HashmapEntry *entries, size_t capacity, const char *key
     return find_index_hashed(entries, capacity, key, fnv1a(key), for_insert);
 }
 
-/* Resize the table to `new_capacity` and re-insert all live entries. */
-static void hashmap_resize(Hashmap *map, size_t new_capacity)
+/* Resize the table to `new_capacity` and re-insert all live entries. False
+ * when the new table cannot be had, with the map exactly as it was. */
+static bool hashmap_resize(Hashmap *map, size_t new_capacity)
 {
+    HashmapEntry *entries = east_calloc_array(new_capacity, sizeof(HashmapEntry));
+    if (!entries) return false;
+
     HashmapEntry *old_entries = map->entries;
     size_t old_capacity = map->capacity;
-
-    map->entries = east_calloc(new_capacity, sizeof(HashmapEntry));
-    map->capacity = new_capacity;
-    map->count = 0;
-    map->tombstones = 0; /* rebuilding drops them */
-
+    size_t count = 0;
     for (size_t i = 0; i < old_capacity; i++) {
         HashmapEntry *e = &old_entries[i];
         if (e->occupied && e->key != TOMBSTONE_KEY) {
-            size_t idx = find_index(map->entries, new_capacity, e->key, true);
-            map->entries[idx].key = e->key; /* transfer ownership */
-            map->entries[idx].value = e->value;
-            map->entries[idx].occupied = true;
-            map->count++;
+            size_t idx = find_index(entries, new_capacity, e->key, true);
+            entries[idx].key = e->key; /* transfer ownership */
+            entries[idx].value = e->value;
+            entries[idx].occupied = true;
+            count++;
         }
     }
 
+    map->entries = entries;
+    map->capacity = new_capacity;
+    map->count = count;
+    map->tombstones = 0; /* rebuilding drops them */
     east_free(old_entries);
+    return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -150,19 +155,29 @@ void *hashmap_get_hashed(Hashmap *map, const char *key, size_t hash)
     return NULL;
 }
 
-void hashmap_set(Hashmap *map, const char *key, void *value)
+bool hashmap_set(Hashmap *map, const char *key, void *value)
 {
-    if (!map || !key) return;
+    if (!map || !key) return false;
 
     /* Keep a truly empty slot available, counting tombstones: probing stops
      * only at an empty slot, so a table with none loops forever. Live entries
      * alone choose the capacity — a table churned by repeated insert/delete is
      * mostly tombstones, and rehashing at the same size clears them without
-     * growing without bound. */
+     * growing without bound. A table that cannot be rebuilt takes no new key:
+     * the slot it would need may be the last empty one. */
     if ((map->count + map->tombstones + 1) > (size_t)(map->capacity * HASHMAP_LOAD_FACTOR)) {
         size_t capacity = map->capacity;
-        if ((map->count + 1) > (size_t)(capacity * HASHMAP_LOAD_FACTOR)) capacity *= 2;
-        hashmap_resize(map, capacity);
+        if ((map->count + 1) > (size_t)(capacity * HASHMAP_LOAD_FACTOR) &&
+            !east_size_mul(capacity, 2, &capacity))
+            return false;
+        if (!hashmap_resize(map, capacity)) {
+            /* Replacing the value of a key already present needs no slot. */
+            size_t idx = find_index(map->entries, map->capacity, key, false);
+            HashmapEntry *e = &map->entries[idx];
+            if (!e->occupied || e->key == TOMBSTONE_KEY) return false;
+            e->value = value;
+            return true;
+        }
     }
 
     size_t idx = find_index(map->entries, map->capacity, key, true);
@@ -171,15 +186,19 @@ void hashmap_set(Hashmap *map, const char *key, void *value)
     if (e->occupied && e->key != TOMBSTONE_KEY) {
         /* Key already exists -- update value in place. */
         e->value = value;
-        return;
+        return true;
     }
 
-    /* New insertion (into empty slot or tombstone). */
+    /* New insertion (into empty slot or tombstone). The key is copied before
+     * the slot changes, so a failed copy leaves the slot as it was. */
+    char *copy = east_strdup(key);
+    if (!copy) return false;
     if (e->key == TOMBSTONE_KEY) map->tombstones--;
-    e->key = east_strdup(key);
+    e->key = copy;
     e->value = value;
     e->occupied = true;
     map->count++;
+    return true;
 }
 
 bool hashmap_has(Hashmap *map, const char *key)
@@ -242,7 +261,7 @@ char **hashmap_keys(Hashmap *map, size_t *out_count)
         return NULL;
     }
 
-    char **keys = malloc(map->count * sizeof(char *));
+    char **keys = east_alloc_array(map->count, sizeof(char *));
     if (!keys) {
         if (out_count) *out_count = 0;
         return NULL;

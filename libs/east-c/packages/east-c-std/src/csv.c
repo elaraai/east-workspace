@@ -7,6 +7,7 @@
  */
 
 #include "east_std/east_std.h"
+#include "std_internal.h"
 #include <east/eval_result.h>
 #include <east/hashmap.h>
 #include <east/platform.h>
@@ -48,13 +49,7 @@ static unsigned long csv_next_handle = 1;
 
 static EvalResult csv_error(const char *fn, const char *detail)
 {
-    size_t need = strlen(fn) + 2 + strlen(detail) + 1;
-    char *msg = malloc(need);
-    if (!msg) return eval_error(fn);
-    snprintf(msg, need, "%s: %s", fn, detail);
-    EvalResult r = eval_error(msg);
-    free(msg);
-    return r;
+    return east_std_errorf("%s: %s", fn, detail);
 }
 
 static void csv_bytes_release(CsvBytes *b)
@@ -243,7 +238,11 @@ static EvalResult csv_hold(const char *fn, EastCsvReader *reader, CsvBytes *byte
     h->reader = reader;
     h->bytes = *bytes;
 
-    hashmap_set(csv_handles, key, h);
+    if (!hashmap_set(csv_handles, key, h)) {
+        csv_handle_free(h);
+        east_value_release(key_val);
+        return csv_error(fn, "out of memory");
+    }
     return eval_ok(key_val);
 }
 
@@ -331,15 +330,16 @@ static EvalResult csv_more_impl(EastValue **args, size_t num_args, EastType **in
     (void)output_type;
     CsvHandle *h = csv_get(args[0]);
     if (!h) return csv_error("csv_more", "no open CSV reader for this handle");
-    return eval_ok(east_boolean(east_csv_reader_more(h->reader)));
+    return east_std_ok(east_boolean(east_csv_reader_more(h->reader)));
 }
 
 static EvalResult csv_next_impl(EastValue **args, size_t num_args, EastType **input_types,
                                 size_t num_input_types, EastType *output_type)
 {
-    (void)num_args;
     (void)input_types;
     (void)num_input_types;
+    if (!east_std_strings(args, num_args, 1))
+        return csv_error("csv_next", "takes one argument, a reader's handle (a String)");
     CsvHandle *h = csv_get(args[0]);
     if (!h) return csv_error("csv_next", "no open CSV reader for this handle");
     if (!output_type) return csv_error("csv_next", "the row type is unknown");
@@ -349,18 +349,8 @@ static EvalResult csv_next_impl(EastValue **args, size_t num_args, EastType **in
     if (!east_type_equal(opened_type, output_type)) {
         char *want = east_print_type(opened_type);
         char *got = east_print_type(output_type);
-        size_t need = strlen("expected row type , got ") + (want ? strlen(want) : 1) +
-                      (got ? strlen(got) : 1) + 1;
-        char *detail = malloc(need);
-        EvalResult r;
-        if (detail) {
-            snprintf(detail, need, "expected row type %s, got %s", want ? want : "?",
-                     got ? got : "?");
-            r = csv_error("csv_next", detail);
-            free(detail);
-        } else {
-            r = csv_error("csv_next", "row type mismatch");
-        }
+        EvalResult r = east_std_errorf("csv_next: expected row type %s, got %s", want ? want : "?",
+                                       got ? got : "?");
         free(want);
         free(got);
         return r;
@@ -390,20 +380,6 @@ static EvalResult csv_close_impl(EastValue **args, size_t num_args, EastType **i
     return eval_ok(east_null());
 }
 
-static PlatformFn csv_open_factory(EastType **type_params, size_t num_type_params)
-{
-    (void)type_params;
-    (void)num_type_params;
-    return csv_open_impl;
-}
-
-static PlatformFn csv_open_text_factory(EastType **type_params, size_t num_type_params)
-{
-    (void)type_params;
-    (void)num_type_params;
-    return csv_open_text_impl;
-}
-
 static PlatformFn csv_next_factory(EastType **type_params, size_t num_type_params)
 {
     (void)type_params;
@@ -411,11 +387,39 @@ static PlatformFn csv_next_factory(EastType **type_params, size_t num_type_param
     return csv_next_impl;
 }
 
+/* CsvParseConfigType, as the Node platform declares it: every field an
+ * Option, in its declared order. NULL when memory cannot be had. */
+static EastType *csv_parse_config_type(void)
+{
+    EastType *str = east_std_option_type(&east_string_type);
+    EastType *boolean = east_std_option_type(&east_boolean_type);
+    EastType *strings = east_std_option_type(east_array_type(&east_string_type));
+    EastType *mapping = east_std_option_type(east_dict_type(&east_string_type, &east_string_type));
+    const char *names[12] = {"delimiter",  "quoteChar",     "escapeChar",     "newline",
+                             "hasHeader",  "nullStrings",   "skipEmptyLines", "skipShortRows",
+                             "trimFields", "columnMapping", "strict",         "defaults"};
+    EastType *types[12] = {str,     str,     str,     str,     boolean, strings,
+                           boolean, boolean, boolean, mapping, boolean, mapping};
+    for (size_t i = 0; i < 12; i++)
+        if (!types[i]) return NULL;
+    return east_struct_type(names, types, 12);
+}
+
 void east_std_register_csv(PlatformRegistry *reg)
 {
-    platform_registry_add_generic(reg, "csv_open", csv_open_factory, false);
-    platform_registry_add_generic(reg, "csv_open_text", csv_open_text_factory, false);
-    platform_registry_add(reg, "csv_more", csv_more_impl, false);
+    /* csv_open and csv_open_text are generic over the row type T, but their
+     * signature does not name it: registered with it, so their calls are
+     * checked, while the implementation reads T from the call's type
+     * parameters as before. */
+    EastType *source_config[] = {&east_string_type, csv_parse_config_type()};
+    EastType *handle[] = {&east_string_type};
+    east_std_add(reg, "csv_open", csv_open_impl, false, source_config, 2, &east_string_type);
+    east_std_add(reg, "csv_open_text", csv_open_text_impl, false, source_config, 2,
+                 &east_string_type);
+    east_std_add(reg, "csv_more", csv_more_impl, false, handle, 1, &east_boolean_type);
+    /* Generic over T, its output: the registry holds no signature for a
+     * generic, so the compile check cannot see its calls, and it checks its
+     * own arguments (east_std_strings). */
     platform_registry_add_generic(reg, "csv_next", csv_next_factory, false);
-    platform_registry_add(reg, "csv_close", csv_close_impl, false);
+    east_std_add(reg, "csv_close", csv_close_impl, false, handle, 1, &east_null_type);
 }

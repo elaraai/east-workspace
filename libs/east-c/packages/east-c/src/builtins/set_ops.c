@@ -7,6 +7,7 @@
 #include "east/values.h"
 #include "key_range.h"
 #include "tree.h"
+#include "type_params.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +50,33 @@ static EastValue *call_fn(EastValue *fn, EastValue **call_args, size_t nargs)
             return NULL;                                                                           \
         }                                                                                          \
     } while (0)
+
+/* A set read by position: its `items` collected once, before the loop, so
+ * every east_set_at in it is one load. False, with the error posted, when
+ * the cache cannot be had. */
+static bool set_ready(EastValue *s)
+{
+    if (east_set_sync(s)) return true;
+    east_builtin_error("out of memory");
+    return false;
+}
+
+/* A walk that calls user code holds the set still, as TypeScript's
+ * lockForIteration does: every builtin that changes a Set refuses it
+ * (ITER_GUARD_SET) until the walk ends, so the elements collected before it
+ * stay the set's — each stays alive, at its position, for the whole walk.
+ * One increment and one decrement per walk, nothing per element. */
+static bool set_walk_begin(EastValue *s)
+{
+    if (!set_ready(s)) return false;
+    s->iter_lock++;
+    return true;
+}
+
+static void set_walk_end(EastValue *s)
+{
+    s->iter_lock--;
+}
 
 /* --- implementations --- */
 
@@ -150,6 +178,9 @@ static EastValue *set_union_in_place_impl(EastValue **args, size_t n)
     ITER_GUARD_SET(args[0]);
     EastValue *a = args[0];
     EastValue *b = args[1];
+    /* `b` is `a` for a set unioned with itself, which inserts nothing, so
+     * `b` stays as collected. */
+    if (!set_ready(b)) return NULL;
     for (size_t i = 0; i < b->data.set.len; i++)
         east_set_insert(a, east_set_at(b, i));
     return east_null();
@@ -160,6 +191,7 @@ static EastValue *set_union_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *a = args[0];
     EastValue *b = args[1];
+    if (!set_ready(a) || !set_ready(b)) return NULL;
     EastValue *result = east_set_new(a->data.set.elem_type);
     for (size_t i = 0; i < a->data.set.len; i++)
         east_set_insert(result, east_set_at(a, i));
@@ -173,6 +205,7 @@ static EastValue *set_intersect_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *a = args[0];
     EastValue *b = args[1];
+    if (!set_ready(a)) return NULL;
     EastValue *result = east_set_new(a->data.set.elem_type);
     for (size_t i = 0; i < a->data.set.len; i++) {
         if (east_set_has(b, east_set_at(a, i))) east_set_insert(result, east_set_at(a, i));
@@ -185,6 +218,7 @@ static EastValue *set_diff_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *a = args[0];
     EastValue *b = args[1];
+    if (!set_ready(a)) return NULL;
     EastValue *result = east_set_new(a->data.set.elem_type);
     for (size_t i = 0; i < a->data.set.len; i++) {
         if (!east_set_has(b, east_set_at(a, i))) east_set_insert(result, east_set_at(a, i));
@@ -197,6 +231,7 @@ static EastValue *set_sym_diff_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *a = args[0];
     EastValue *b = args[1];
+    if (!set_ready(a) || !set_ready(b)) return NULL;
     EastValue *result = east_set_new(a->data.set.elem_type);
     for (size_t i = 0; i < a->data.set.len; i++) {
         if (!east_set_has(b, east_set_at(a, i))) east_set_insert(result, east_set_at(a, i));
@@ -212,6 +247,7 @@ static EastValue *set_is_subset_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *a = args[0];
     EastValue *b = args[1];
+    if (!set_ready(a)) return NULL;
     for (size_t i = 0; i < a->data.set.len; i++) {
         if (!east_set_has(b, east_set_at(a, i))) return east_boolean(false);
     }
@@ -223,6 +259,7 @@ static EastValue *set_is_disjoint_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *a = args[0];
     EastValue *b = args[1];
+    if (!set_ready(a)) return NULL;
     for (size_t i = 0; i < a->data.set.len; i++) {
         if (east_set_has(b, east_set_at(a, i))) return east_boolean(false);
     }
@@ -233,6 +270,7 @@ static EastValue *set_copy_impl(EastValue **args, size_t n)
 {
     (void)n;
     EastValue *s = args[0];
+    if (!set_ready(s)) return NULL;
     EastValue *result = east_set_new(s->data.set.elem_type);
     for (size_t i = 0; i < s->data.set.len; i++)
         east_set_insert(result, east_set_at(s, i));
@@ -278,19 +316,19 @@ static EastValue *set_for_each_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *s = args[0];
     EastValue *fn = args[1];
-    s->iter_lock++;
+    if (!set_walk_begin(s)) return NULL;
     for (size_t i = 0; i < s->data.set.len; i++) {
         EastValue *call_args[] = {east_set_at(s, i)};
         EvalResult r = east_call(fn->data.function.compiled, call_args, 1);
         if (r.status != EVAL_OK && r.status != EVAL_RETURN) {
-            s->iter_lock--;
+            set_walk_end(s);
             if (r.error_message) east_builtin_error(r.error_message);
             eval_result_free(&r);
             return NULL;
         }
         if (r.value) east_value_release(r.value);
     }
-    s->iter_lock--;
+    set_walk_end(s);
     return east_null();
 }
 
@@ -299,17 +337,20 @@ static EastValue *set_map_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *s = args[0];
     EastValue *fn = args[1];
+    if (!set_walk_begin(s)) return NULL;
     EastValue *result = east_dict_new(s->data.set.elem_type, &east_null_type);
     for (size_t i = 0; i < s->data.set.len; i++) {
         EastValue *call_args[] = {east_set_at(s, i)};
         EastValue *val = call_fn(fn, call_args, 1);
         if (!val) {
             east_value_release(result);
+            set_walk_end(s);
             return NULL;
         }
         east_dict_set(result, east_set_at(s, i), val);
         east_value_release(val);
     }
+    set_walk_end(s);
     return result;
 }
 
@@ -318,17 +359,20 @@ static EastValue *set_filter_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *s = args[0];
     EastValue *fn = args[1];
+    if (!set_walk_begin(s)) return NULL;
     EastValue *result = east_set_new(s->data.set.elem_type);
     for (size_t i = 0; i < s->data.set.len; i++) {
         EastValue *call_args[] = {east_set_at(s, i)};
         EastValue *pred = call_fn(fn, call_args, 1);
         if (!pred) {
             east_value_release(result);
+            set_walk_end(s);
             return NULL;
         }
         if (pred->data.boolean) east_set_insert(result, east_set_at(s, i));
         east_value_release(pred);
     }
+    set_walk_end(s);
     return result;
 }
 
@@ -337,18 +381,21 @@ static EastValue *set_filter_map_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *s = args[0];
     EastValue *fn = args[1];
+    if (!set_walk_begin(s)) return NULL;
     EastValue *result = east_dict_new(s->data.set.elem_type, &east_null_type);
     for (size_t i = 0; i < s->data.set.len; i++) {
         EastValue *call_args[] = {east_set_at(s, i)};
         EastValue *opt = call_fn(fn, call_args, 1);
         if (!opt) {
             east_value_release(result);
+            set_walk_end(s);
             return NULL;
         }
         if (opt->kind == EAST_VAL_VARIANT && strcmp(east_variant_case_name(opt), "some") == 0)
             east_dict_set(result, east_set_at(s, i), opt->data.variant.value);
         east_value_release(opt);
     }
+    set_walk_end(s);
     return result;
 }
 
@@ -357,15 +404,22 @@ static EastValue *set_first_map_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *s = args[0];
     EastValue *fn = args[1];
+    /* The factory's type, read before any callback: one that runs another
+     * Option builtin sets the shared one to that builtin's. */
+    EastType *option_type = _option_ctx;
+    if (!set_walk_begin(s)) return NULL;
     for (size_t i = 0; i < s->data.set.len; i++) {
         EastValue *call_args[] = {east_set_at(s, i)};
         EastValue *opt = call_fn(fn, call_args, 1);
-        if (!opt) return NULL;
-        if (opt->kind == EAST_VAL_VARIANT && strcmp(east_variant_case_name(opt), "some") == 0)
+        if (!opt ||
+            (opt->kind == EAST_VAL_VARIANT && strcmp(east_variant_case_name(opt), "some") == 0)) {
+            set_walk_end(s);
             return opt;
+        }
         east_value_release(opt);
     }
-    return east_variant_new("none", east_null(), _option_ctx);
+    set_walk_end(s);
+    return east_variant_new("none", east_null(), option_type);
 }
 
 static EastValue *set_map_reduce_impl(EastValue **args, size_t n)
@@ -378,23 +432,24 @@ static EastValue *set_map_reduce_impl(EastValue **args, size_t n)
         east_builtin_error("Cannot reduce empty set with no initial value");
         return NULL;
     }
+    if (!set_walk_begin(s)) return NULL;
     EastValue *margs0[] = {east_set_at(s, 0)};
     EastValue *acc = call_fn(map_fn, margs0, 1);
-    if (!acc) return NULL;
-    for (size_t i = 1; i < s->data.set.len; i++) {
+    for (size_t i = 1; acc && i < s->data.set.len; i++) {
         EastValue *margs[] = {east_set_at(s, i)};
         EastValue *mapped = call_fn(map_fn, margs, 1);
         if (!mapped) {
             east_value_release(acc);
-            return NULL;
+            acc = NULL;
+            break;
         }
         EastValue *rargs[] = {acc, mapped};
         EastValue *new_acc = call_fn(reduce_fn, rargs, 2);
         east_value_release(acc);
         east_value_release(mapped);
-        if (!new_acc) return NULL;
         acc = new_acc;
     }
+    set_walk_end(s);
     return acc;
 }
 
@@ -404,15 +459,16 @@ static EastValue *set_reduce_impl(EastValue **args, size_t n)
     EastValue *s = args[0];
     EastValue *fn = args[1];
     EastValue *initial = args[2];
+    if (!set_walk_begin(s)) return NULL;
     east_value_retain(initial);
     EastValue *acc = initial;
-    for (size_t i = 0; i < s->data.set.len; i++) {
+    for (size_t i = 0; acc && i < s->data.set.len; i++) {
         EastValue *call_args[] = {acc, east_set_at(s, i)};
         EastValue *new_acc = call_fn(fn, call_args, 2);
         east_value_release(acc);
-        if (!new_acc) return NULL;
         acc = new_acc;
     }
+    set_walk_end(s);
     return acc;
 }
 
@@ -424,6 +480,7 @@ static EastValue *set_scan_impl(EastValue **args, size_t n)
     EastValue *s = args[0];
     EastValue *fn = args[1];
     EastValue *initial = args[2];
+    if (!set_walk_begin(s)) return NULL;
     EastValue *result = east_array_new(&east_null_type);
     east_value_retain(initial);
     EastValue *acc = initial;
@@ -433,11 +490,13 @@ static EastValue *set_scan_impl(EastValue **args, size_t n)
         east_value_release(acc);
         if (!new_acc) {
             east_value_release(result);
+            set_walk_end(s);
             return NULL;
         }
         acc = new_acc;
         east_array_push(result, acc);
     }
+    set_walk_end(s);
     east_value_release(acc);
     return result;
 }
@@ -447,17 +506,20 @@ static EastValue *set_to_array_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *s = args[0];
     EastValue *fn = args[1];
+    if (!set_walk_begin(s)) return NULL;
     EastValue *result = east_array_new(s->data.set.elem_type);
     for (size_t i = 0; i < s->data.set.len; i++) {
         EastValue *call_args[] = {east_set_at(s, i)};
         EastValue *mapped = call_fn(fn, call_args, 1);
         if (!mapped) {
             east_value_release(result);
+            set_walk_end(s);
             return NULL;
         }
         east_array_push(result, mapped);
         east_value_release(mapped);
     }
+    set_walk_end(s);
     return result;
 }
 
@@ -466,17 +528,20 @@ static EastValue *set_to_set_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *s = args[0];
     EastValue *fn = args[1];
+    if (!set_walk_begin(s)) return NULL;
     EastValue *result = east_set_new(&east_null_type);
     for (size_t i = 0; i < s->data.set.len; i++) {
         EastValue *call_args[] = {east_set_at(s, i)};
         EastValue *mapped = call_fn(fn, call_args, 1);
         if (!mapped) {
             east_value_release(result);
+            set_walk_end(s);
             return NULL;
         }
         east_set_insert(result, mapped);
         east_value_release(mapped);
     }
+    set_walk_end(s);
     return result;
 }
 
@@ -487,13 +552,17 @@ static EastValue *set_to_dict_impl(EastValue **args, size_t n)
     EastValue *key_fn = args[1];
     EastValue *value_fn = args[2];
     EastValue *merge_fn = args[3];
+    if (!set_walk_begin(s)) return NULL;
     EastValue *result = east_dict_new(&east_null_type, &east_null_type);
     for (size_t i = 0; i < s->data.set.len; i++) {
+        /* The set is held still, so the element stays the set's through
+         * both callbacks. */
         EastValue *elem = east_set_at(s, i);
         EastValue *kargs[] = {elem};
         EastValue *key = call_fn(key_fn, kargs, 1);
         if (!key) {
             east_value_release(result);
+            set_walk_end(s);
             return NULL;
         }
         EastValue *vargs[] = {elem};
@@ -501,6 +570,7 @@ static EastValue *set_to_dict_impl(EastValue **args, size_t n)
         if (!val) {
             east_value_release(key);
             east_value_release(result);
+            set_walk_end(s);
             return NULL;
         }
         EastValue *existing = NULL;
@@ -511,6 +581,7 @@ static EastValue *set_to_dict_impl(EastValue **args, size_t n)
                 east_value_release(key);
                 east_value_release(val);
                 east_value_release(result);
+                set_walk_end(s);
                 return NULL;
             }
             east_dict_set(result, key, merged);
@@ -521,90 +592,52 @@ static EastValue *set_to_dict_impl(EastValue **args, size_t n)
         east_value_release(key);
         east_value_release(val);
     }
+    set_walk_end(s);
+    return result;
+}
+
+/* SetFlattenToArray, ToSet and ToDict: what the callback returns for each
+ * element added to a new collection of `kind` by east_flatten_into — a
+ * Dict's merged through `merge_fn`. */
+static EastValue *set_flatten(EastValue *s, EastValue *fn, EastValueKind kind, EastValue *merge_fn)
+{
+    if (!set_walk_begin(s)) return NULL;
+    EastValue *result = east_flatten_result(kind);
+    if (!result) {
+        set_walk_end(s);
+        return NULL;
+    }
+    for (size_t i = 0; i < s->data.set.len; i++) {
+        EastValue *call_args[] = {east_set_at(s, i)};
+        EastValue *mapped = call_fn(fn, call_args, 1);
+        bool ok = mapped && east_flatten_into(result, mapped, merge_fn, call_fn);
+        east_value_release(mapped);
+        if (!ok) {
+            east_value_release(result);
+            set_walk_end(s);
+            return NULL;
+        }
+    }
+    set_walk_end(s);
     return result;
 }
 
 static EastValue *set_flatten_to_array_impl(EastValue **args, size_t n)
 {
     (void)n;
-    EastValue *s = args[0];
-    EastValue *fn = args[1];
-    EastValue *result = east_array_new(&east_null_type);
-    for (size_t i = 0; i < s->data.set.len; i++) {
-        EastValue *call_args[] = {east_set_at(s, i)};
-        EastValue *mapped = call_fn(fn, call_args, 1);
-        if (!mapped) {
-            east_value_release(result);
-            return NULL;
-        }
-        if (mapped->kind == EAST_VAL_ARRAY) {
-            for (size_t j = 0; j < east_array_len(mapped); j++)
-                east_array_push(result, east_array_get(mapped, j));
-        }
-        east_value_release(mapped);
-    }
-    return result;
+    return set_flatten(args[0], args[1], EAST_VAL_ARRAY, NULL);
 }
 
 static EastValue *set_flatten_to_set_impl(EastValue **args, size_t n)
 {
     (void)n;
-    EastValue *s = args[0];
-    EastValue *fn = args[1];
-    EastValue *result = east_set_new(&east_null_type);
-    for (size_t i = 0; i < s->data.set.len; i++) {
-        EastValue *call_args[] = {east_set_at(s, i)};
-        EastValue *mapped = call_fn(fn, call_args, 1);
-        if (!mapped) {
-            east_value_release(result);
-            return NULL;
-        }
-        if (mapped->kind == EAST_VAL_SET) {
-            for (size_t j = 0; j < mapped->data.set.len; j++)
-                east_set_insert(result, east_set_at(mapped, j));
-        }
-        east_value_release(mapped);
-    }
-    return result;
+    return set_flatten(args[0], args[1], EAST_VAL_SET, NULL);
 }
 
 static EastValue *set_flatten_to_dict_impl(EastValue **args, size_t n)
 {
     (void)n;
-    EastValue *s = args[0];
-    EastValue *fn = args[1];
-    EastValue *merge_fn = args[2];
-    EastValue *result = east_dict_new(&east_null_type, &east_null_type);
-    for (size_t i = 0; i < s->data.set.len; i++) {
-        EastValue *call_args[] = {east_set_at(s, i)};
-        EastValue *mapped = call_fn(fn, call_args, 1);
-        if (!mapped) {
-            east_value_release(result);
-            return NULL;
-        }
-        if (mapped->kind == EAST_VAL_DICT) {
-            for (size_t j = 0; j < mapped->data.dict.len; j++) {
-                EastValue *k = east_dict_key_at(mapped, j);
-                EastValue *v = east_dict_val_at(mapped, j);
-                EastValue *existing = NULL;
-                if (east_dict_find(result, k, &existing)) {
-                    EastValue *margs[] = {existing, v, k};
-                    EastValue *merged = call_fn(merge_fn, margs, 3);
-                    if (!merged) {
-                        east_value_release(mapped);
-                        east_value_release(result);
-                        return NULL;
-                    }
-                    east_dict_set(result, k, merged);
-                    east_value_release(merged);
-                } else {
-                    east_dict_set(result, k, v);
-                }
-            }
-        }
-        east_value_release(mapped);
-    }
-    return result;
+    return set_flatten(args[0], args[1], EAST_VAL_DICT, args[2]);
 }
 
 static EastValue *set_group_fold_impl(EastValue **args, size_t n)
@@ -614,39 +647,41 @@ static EastValue *set_group_fold_impl(EastValue **args, size_t n)
     EastValue *key_fn = args[1];
     EastValue *init_fn = args[2];
     EastValue *fold_fn = args[3];
+    if (!set_walk_begin(s)) return NULL;
     EastValue *result = east_dict_new(&east_null_type, &east_null_type);
     for (size_t i = 0; i < s->data.set.len; i++) {
+        /* The set is held still, so the element stays the set's through
+         * every callback. As TypeScript, a group's first accumulator is the
+         * init function's, folded before anything is stored; otherwise it is
+         * the result's, which no callback can reach. */
         EastValue *elem = east_set_at(s, i);
         EastValue *kargs[] = {elem};
         EastValue *key = call_fn(key_fn, kargs, 1);
-        if (!key) {
-            east_value_release(result);
-            return NULL;
-        }
-        EastValue *acc = NULL;
-        if (!east_dict_find(result, key, &acc)) {
-            EastValue *iargs[] = {key};
-            EastValue *init = call_fn(init_fn, iargs, 1);
-            if (!init) {
-                east_value_release(key);
-                east_value_release(result);
-                return NULL;
+        EastValue *new_acc = NULL;
+        if (key) {
+            EastValue *acc = NULL;
+            EastValue *fresh = NULL;
+            if (!east_dict_find(result, key, &acc)) {
+                EastValue *iargs[] = {key};
+                acc = fresh = call_fn(init_fn, iargs, 1);
             }
-            east_dict_set(result, key, init);
-            east_value_release(init);
-            acc = east_dict_get(result, key);
+            if (acc) {
+                EastValue *fargs[] = {acc, elem};
+                new_acc = call_fn(fold_fn, fargs, 2);
+            }
+            east_value_release(fresh);
         }
-        EastValue *fargs[] = {acc, elem};
-        EastValue *new_acc = call_fn(fold_fn, fargs, 2);
         if (!new_acc) {
             east_value_release(key);
             east_value_release(result);
+            set_walk_end(s);
             return NULL;
         }
         east_dict_set(result, key, new_acc);
         east_value_release(new_acc);
         east_value_release(key);
     }
+    set_walk_end(s);
     return result;
 }
 
@@ -686,7 +721,7 @@ static EastValue *set_to_tree_impl(EastValue **args, size_t n)
         east_builtin_error("out of memory");
         goto done;
     }
-    s->iter_lock++;
+    if (!set_walk_begin(s)) goto done;
     for (size_t i = 0; i < len; i++) {
         EastValue *call_args[] = {east_set_at(s, i)};
         EastValue *parent = call_fn(parent_fn, call_args, 1);
@@ -708,7 +743,7 @@ static EastValue *set_to_tree_impl(EastValue **args, size_t n)
     SetTreeBuild b = {.set = s, .build_fn = build_fn};
     result = east_tree_build(order, child_counts, len, node_type, set_tree_build, &b);
 unlock:
-    s->iter_lock--;
+    set_walk_end(s);
 done:
     free(parents);
     free(order);
@@ -740,7 +775,8 @@ static BuiltinImpl set_has_factory(EastType **tp, size_t ntp)
 #define SET_ELEM_FACTORY(name, impl)                                                               \
     static BuiltinImpl name(EastType **tp, size_t ntp)                                             \
     {                                                                                              \
-        if (ntp > 0 && tp[0]) s_set_elem_type = tp[0];                                             \
+        EAST_TYPE_PARAMS(ntp, 1);                                                                  \
+        s_set_elem_type = tp[0];                                                                   \
         return impl;                                                                               \
     }
 SET_ELEM_FACTORY(set_insert_factory, set_insert_impl)
@@ -838,11 +874,10 @@ static BuiltinImpl set_filter_map_factory(EastType **tp, size_t ntp)
 }
 static BuiltinImpl set_first_map_factory(EastType **tp, size_t ntp)
 {
-    (void)tp;
-    (void)ntp;
-    /* Return type is Option<V> — we don't have V here, leave _option_ctx as-is from prior factory
-     */
-    return set_first_map_impl;
+    /* tp = [K, T2]: the result, and its `none`, is an Option<T2>. */
+    EAST_TYPE_PARAMS(ntp, 2);
+    _option_ctx = east_builtin_option_type(tp[1]);
+    return _option_ctx ? set_first_map_impl : NULL;
 }
 static BuiltinImpl set_map_reduce_factory(EastType **tp, size_t ntp)
 {
@@ -908,8 +943,9 @@ static BuiltinImpl set_group_fold_factory(EastType **tp, size_t ntp)
 static BuiltinImpl set_to_tree_factory(EastType **tp, size_t ntp)
 {
     /* tp = [K, N] */
-    s_set_tree_key_type = ntp > 0 ? tp[0] : NULL;
-    s_set_tree_node_type = ntp > 1 ? tp[1] : NULL;
+    EAST_TYPE_PARAMS(ntp, 2);
+    s_set_tree_key_type = tp[0];
+    s_set_tree_node_type = tp[1];
     return set_to_tree_impl;
 }
 
@@ -917,13 +953,14 @@ static BuiltinImpl set_to_tree_factory(EastType **tp, size_t ntp)
  * builtins a Dict's are — key_range.h. */
 static BuiltinImpl set_range_factory(EastType **tp, size_t ntp)
 {
-    return east_key_range_builtin(ntp > 0 ? tp[0] : NULL, ntp > 1 ? tp[1] : NULL,
-                                  ntp > 2 ? tp[2] : NULL);
+    EAST_TYPE_PARAMS(ntp, 3);
+    return east_key_range_builtin(tp[0], tp[1], tp[2]);
 }
 
 static BuiltinImpl set_prefix_factory(EastType **tp, size_t ntp)
 {
-    return east_key_prefix_builtin(ntp > 0 ? tp[0] : NULL, ntp > 1 ? tp[1] : NULL);
+    EAST_TYPE_PARAMS(ntp, 2);
+    return east_key_prefix_builtin(tp[0], tp[1]);
 }
 
 /* --- registration --- */

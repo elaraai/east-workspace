@@ -1,0 +1,2 @@
+.Struct [(name="a", type=.Array .String), (name="b", type=.Array .String)]
+(a=["x"], b=1#.a)

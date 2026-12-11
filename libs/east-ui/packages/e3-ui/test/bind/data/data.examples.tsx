@@ -166,7 +166,7 @@ export const workOrders = e3.record('work_orders', DictType(StringType, WorkOrde
     initial: new Map([
         ["WO-1001", { site: "North", title: "Replace kiln 2 burner",       crew: "Mech A", status: "planned", due: new Date("2026-10-19T00:00:00Z") }],
         ["WO-1002", { site: "North", title: "Calibrate belt scale 4",      crew: "Inst",   status: "late",    due: new Date("2026-09-15T00:00:00Z") }],
-        ["WO-1003", { site: "South", title: "Reline crusher jaw",          crew: "Mech B", status: "open",    due: new Date("2026-09-25T00:00:00Z") }],
+        ["WO-1003", { site: "South", title: "Reline feed hopper",          crew: "Mech B", status: "open",    due: new Date("2026-09-25T00:00:00Z") }],
         ["WO-1004", { site: "South", title: "Grease stacker bearings",     crew: "Mech B", status: "open",    due: new Date("2026-09-24T00:00:00Z") }],
         ["WO-1005", { site: "Port",  title: "Inspect shiploader boom",     crew: "Struct", status: "late",    due: new Date("2026-09-18T00:00:00Z") }],
         ["WO-1006", { site: "North", title: "Swap conveyor 7 idlers",      crew: "Mech A", status: "open",    due: new Date("2026-09-29T00:00:00Z") }],

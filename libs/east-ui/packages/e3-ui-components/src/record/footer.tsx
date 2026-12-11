@@ -27,7 +27,10 @@
  * the status line's words, which the phone's toolbar has no room for — in
  * the band the frame lays over main's foot (ruled 7 Nov 2026). On a wider
  * frame the toolbar's status line says its words, and where its row cuts them
- * for want of room — a rail's chips beside it — the footer says them whole.
+ * for want of room — a rail's chips beside it — the footer says them whole;
+ * where the rail itself has not the room for them beside the counts and the
+ * line's dot — the counts ending with a save's date, a line with a link — they
+ * are what gives way, cut there and whole in their title, the link never.
  *
  * @packageDocumentation
  */

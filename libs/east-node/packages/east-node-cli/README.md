@@ -274,8 +274,6 @@ Any npm package can provide platform functions by following this convention:
 1. Export a `./platform` subpath that default-exports `PlatformFunction[]`
 2. Export `./package.json` for version discovery
 
-See the [design document](../../docs/east-node-cli-design.md) for details.
-
 ## Claude Code plugin
 
 The East ecosystem also ships a [Claude Code](https://claude.com/claude-code) plugin — East language skills, example search, and preemptive diagnostics for East code — installed separately from the `elaraai` marketplace:

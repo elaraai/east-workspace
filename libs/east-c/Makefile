@@ -8,6 +8,7 @@ include ../../paths.mk
 .PHONY: build rebuild clean install-cli \
         unit test test-east-c test-east-c-std test-east-c-datascience test-east-c-datascience-profile test-all \
         leak-check leak-check-std leak-check-all bench-cli \
+        gen-builtin-arity \
         help lint format ensure-clang-format fetch-ortools fetch-libtorch sync-datascience-deps stage-datascience check-datascience-floor
 
 # east-c-datascience (packages/east-c-datascience: OR-Tools and XGBoost) is
@@ -84,6 +85,7 @@ unit: build
 	@cd build && ctest --output-on-failure
 
 test-east-c: build
+	@node scripts/gen-builtin-arity.mjs --check || [ $$? -eq 77 ]
 	@./packages/east-c/scripts/run_compliance.sh $(EAST_TEST_IR_DIR)
 	@./build/packages/east-c/test_platform_check $(EAST_TEST_IR_DIR)/platform_check || [ $$? -eq 77 ]
 	@./build/packages/east-c/test_beast2_corpus $(EAST_TEST_IR_DIR)/beast2_corpus build || [ $$? -eq 77 ]
@@ -137,6 +139,12 @@ test: unit test-east-c test-east-c-std
 
 ## Run all tests
 test-all: unit test-east-c test-east-c-std
+
+## Regenerate packages/east-c/src/builtin_arity.inc — every builtin's argument
+## count — from libs/east/src/builtins.ts (needs a built libs/east). The
+## compliance run (test-east-c) fails when the committed table differs.
+gen-builtin-arity:
+	@node scripts/gen-builtin-arity.mjs
 
 # ── Benchmarks ──────────────────────────────────────────────────────
 
@@ -195,9 +203,9 @@ leak-check-all: leak-check leak-check-std
 
 CLANG_FORMAT_VERSION := 18.1.8
 
-# Files to lint/format — all .c, .cc and .h under packages/, excluding build
-# dirs and FetchContent-vendored deps.
-C_SOURCES := $(shell find packages -type f \( -name '*.c' -o -name '*.cc' -o -name '*.h' \) \
+# Files to lint/format — all .c, .cc and .h under packages/ and fuzz/,
+# excluding build dirs and FetchContent-vendored deps.
+C_SOURCES := $(shell find packages fuzz -type f \( -name '*.c' -o -name '*.cc' -o -name '*.h' \) \
 	-not -path '*/build*/*' \
 	-not -path '*/_deps/*' \
 	-not -path '*/node_modules/*' 2>/dev/null)
@@ -233,6 +241,7 @@ help:
 	@echo "  test-east-c-datascience - Run the data-science suites east-c-datascience implements"
 	@echo "  test-all       - Run all compliance tests"
 	@echo "  bench-cli      - Interpreter, dict-output and paged-read benchmarks (needs a built libs/east)"
+	@echo "  gen-builtin-arity - Regenerate the builtin argument-count table (needs a built libs/east)"
 	@echo ""
 	@echo "  leak-check     - Run memory leak checks (east-c core)"
 	@echo "  leak-check-std - Run std memory leak checks"

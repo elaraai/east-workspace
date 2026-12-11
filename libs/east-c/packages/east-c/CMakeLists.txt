@@ -1,5 +1,6 @@
 set(EAST_C_SOURCES
     src/arena.c
+    src/checked.c
     src/cgroup_quota.c
     src/cpu_count.c
     src/resident.c
@@ -18,6 +19,7 @@ set(EAST_C_SOURCES
     src/merge.c
     src/unit.c
     src/file_map.c
+    src/file_create.c
     src/exit_with_parent.c
     src/stack_guard.c
     src/builtins/registry.c
@@ -71,6 +73,116 @@ set(EAST_C_SOURCES
 )
 
 add_library(east-c ${EAST_C_SOURCES})
+
+# Hardening, on the targets themselves, so a parent that add_subdirectory()s
+# this package (east-py) builds libeast-c with them too. EAST_HARDENING=OFF
+# leaves them out — for a benchmark against the toolchain's defaults — and the
+# fuzz build (EAST_BUILD_FUZZERS) leaves them to its sanitizers.
+#
+#   GCC / Clang: -fstack-protector-strong, -fstack-clash-protection and
+#     -fcf-protection where the compiler takes them, _FORTIFY_SOURCE=2 in the
+#     optimised builds (undefined first, so a toolchain default of another
+#     level is replaced rather than redefined), position-independent code
+#     (PIC for libraries, PIE for executables) and, on ELF, a read-only,
+#     eagerly bound GOT (-z relro -z now) and a stack that is not executable;
+#   MSVC: the stack protector is the compiler's default (/GS), and ASLR and
+#     DEP the linker's (/DYNAMICBASE /NXCOMPAT), stated here. Control Flow
+#     Guard (/guard:cf) is not added: no build here has shown it builds.
+#
+# The cost, in the instructions the interpreter benchmark (bench_755) and the
+# beast2 decode profile execute (Release, GCC 14), against a build with none
+# of it: the stack protector 4.8% and 2.1%; -fcf-protection 2.4% and 0.7% (an
+# endbr64 at each function's entry); stack-clash protection and
+# _FORTIFY_SOURCE nothing measurable. PIC alone added 3.4% and 1.3%: it lets
+# any global function be interposed, so none is inlined or bound directly.
+# Nothing interposes east-c's functions, so its targets say so
+# (-fno-semantic-interposition), which brings PIC to 0.3% and 0.2%.
+#
+# The compiler the release is built with (Ubuntu's GCC) turns the stack
+# protector, PIE, full RELRO, CET and _FORTIFY_SOURCE on by default; stating
+# them gives the library the same wherever else it is built (east-py's
+# wheels). scripts/check-hardening.mjs holds a built binary to them.
+option(EAST_HARDENING "Build east-c with a stack protector, fortified libc calls, CET, PIE and full RELRO" ON)
+if(EAST_HARDENING AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    include(CheckCCompilerFlag)
+    check_c_compiler_flag(-fstack-protector-strong EAST_CC_STACK_PROTECTOR_STRONG)
+    check_c_compiler_flag(-fstack-clash-protection EAST_CC_STACK_CLASH_PROTECTION)
+    check_c_compiler_flag(-fcf-protection EAST_CC_CF_PROTECTION)
+    check_c_compiler_flag(-fno-semantic-interposition EAST_CC_NO_SEMANTIC_INTERPOSITION)
+endif()
+# A build that compiles C++ as well (east-c-datascience, EAST_C_DATASCIENCE=ON)
+# holds its C++ compiler to the same flags, each given to the sources of the
+# language whose compiler takes it.
+get_property(_east_languages GLOBAL PROPERTY ENABLED_LANGUAGES)
+if(EAST_HARDENING AND "CXX" IN_LIST _east_languages AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    include(CheckCXXCompilerFlag)
+    check_cxx_compiler_flag(-fstack-protector-strong EAST_CXX_STACK_PROTECTOR_STRONG)
+    check_cxx_compiler_flag(-fstack-clash-protection EAST_CXX_STACK_CLASH_PROTECTION)
+    check_cxx_compiler_flag(-fcf-protection EAST_CXX_CF_PROTECTION)
+    check_cxx_compiler_flag(-fno-semantic-interposition EAST_CXX_NO_SEMANTIC_INTERPOSITION)
+endif()
+if(EAST_HARDENING AND NOT MSVC)
+    include(CheckPIESupported)
+    if("CXX" IN_LIST _east_languages)
+        check_pie_supported(OUTPUT_VARIABLE _east_pie_output LANGUAGES C CXX)
+    else()
+        check_pie_supported(OUTPUT_VARIABLE _east_pie_output LANGUAGES C)
+    endif()
+endif()
+
+# Gives `target` the compile flag `flag` for its C sources when `c_ok`, and for
+# its C++ sources when `cxx_ok`.
+function(east_c_harden_flag target flag c_ok cxx_ok)
+    if(c_ok)
+        target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:C>:${flag}>")
+    endif()
+    if(cxx_ok)
+        target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${flag}>")
+    endif()
+endfunction()
+
+# Applies the hardening above to each named target that compiles or links C
+# or C++.
+function(east_c_harden)
+    if(NOT EAST_HARDENING OR EAST_BUILD_FUZZERS)
+        return()
+    endif()
+    set(_optimised "$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>,$<CONFIG:MinSizeRel>>")
+    foreach(_target IN LISTS ARGN)
+        get_target_property(_type ${_target} TYPE)
+        if(NOT _type MATCHES "^(STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY|EXECUTABLE)$")
+            continue()
+        endif()
+        set_target_properties(${_target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+        if(MSVC)
+            if(_type STREQUAL "EXECUTABLE" OR _type STREQUAL "SHARED_LIBRARY")
+                target_link_options(${_target} PRIVATE /DYNAMICBASE /NXCOMPAT)
+            endif()
+        elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+            east_c_harden_flag(${_target} -fstack-protector-strong
+                "${EAST_CC_STACK_PROTECTOR_STRONG}" "${EAST_CXX_STACK_PROTECTOR_STRONG}")
+            # Where the C library has no __stack_chk_fail (MinGW), the driver
+            # links libssp only when the link names the flag too.
+            if((EAST_CC_STACK_PROTECTOR_STRONG OR EAST_CXX_STACK_PROTECTOR_STRONG) AND
+               _type MATCHES "^(EXECUTABLE|SHARED_LIBRARY|MODULE_LIBRARY)$")
+                target_link_options(${_target} PRIVATE -fstack-protector-strong)
+            endif()
+            east_c_harden_flag(${_target} -fstack-clash-protection
+                "${EAST_CC_STACK_CLASH_PROTECTION}" "${EAST_CXX_STACK_CLASH_PROTECTION}")
+            east_c_harden_flag(${_target} -fcf-protection
+                "${EAST_CC_CF_PROTECTION}" "${EAST_CXX_CF_PROTECTION}")
+            east_c_harden_flag(${_target} -fno-semantic-interposition
+                "${EAST_CC_NO_SEMANTIC_INTERPOSITION}" "${EAST_CXX_NO_SEMANTIC_INTERPOSITION}")
+            target_compile_options(${_target} PRIVATE
+                "$<${_optimised}:-U_FORTIFY_SOURCE>" "$<${_optimised}:-D_FORTIFY_SOURCE=2>")
+            if(CMAKE_EXECUTABLE_FORMAT STREQUAL "ELF" AND
+               (_type STREQUAL "EXECUTABLE" OR _type STREQUAL "SHARED_LIBRARY"))
+                target_link_options(${_target} PRIVATE
+                    "LINKER:-z,relro" "LINKER:-z,now" "LINKER:-z,noexecstack")
+            endif()
+        endif()
+    endforeach()
+endfunction()
 
 # Keep FP contraction off: a fused multiply-add rounds once where the
 # reference TypeScript runtime always rounds twice, so a contracted a*b+c
@@ -270,6 +382,28 @@ target_link_libraries(test_hashmap_churn east-c)
 add_test(NAME hashmap_churn COMMAND test_hashmap_churn)
 set_tests_properties(hashmap_churn PROPERTIES TIMEOUT 60)
 
+# Checked sizes gate: the helpers every allocation size, growth and formatted
+# write goes through (checked.h) — products and sums that do not fit, a zero
+# count, growth that leaves the old block whole, a heap string sized to its
+# text, an append that never passes its buffer — and the atomic operations
+# at the widths the runtime uses them on (compat.h's MSVC mappings, which the
+# Windows job runs).
+add_executable(test_checked tests/test_checked.c)
+target_link_libraries(test_checked east-c)
+add_test(NAME checked COMMAND test_checked)
+
+# Value limits gate: constructors refuse sizes they cannot represent; vectors
+# and matrices of two element kinds or lengths compare from both sides; a
+# Boolean byte that is neither 0 nor 1 orders as true; a typed variant takes
+# only its type's cases; a wrapper chain that closes on itself is no type; the
+# printers never write past their buffers; and a paged range held by more
+# than 255 others stays held. Some shapes hang rather than fail without their
+# fix, so it carries a timeout. Run under ASan/LSan for the reads it bounds.
+add_executable(test_value_limits tests/test_value_limits.c)
+target_link_libraries(test_value_limits east-c)
+add_test(NAME value_limits COMMAND test_value_limits)
+set_tests_properties(value_limits PROPERTIES TIMEOUT 60)
+
 # type_of_type interning gate (issue #83): east_type_to_value must memoize the
 # type->value conversion so two struct fields sharing one interned EastType*
 # share one EastValue* sub-tree — otherwise the beast2 type-of-type encoding
@@ -426,6 +560,29 @@ add_executable(test_beast2_projection tests/test_beast2_projection.c)
 target_link_libraries(test_beast2_projection east-c)
 add_test(NAME beast2_projection COMMAND test_beast2_projection)
 
+# What a beast2 reader takes a container reference to — in v4 a row only as
+# the type it is, in v5 a back-reference only to a container of its own type,
+# neither as a Set's element or Dict's key another position holds — and what a
+# function value's IR must be; a closure written with each capture as its
+# variable holds it. Run under ASan/LSan: the v4 decoders release their value
+# table on every path.
+add_executable(test_beast2_references tests/test_beast2_references.c)
+target_link_libraries(test_beast2_references east-c)
+add_test(NAME beast2_references COMMAND test_beast2_references)
+
+# How far a beast2 reader goes before it refuses: zero-width elements bounded
+# across a container and refused having built nothing (peak resident memory,
+# never a clock), type tables nested no deeper than a decode goes, shared
+# structs and wrapper chains read in time in proportion to the table, intake
+# walking no deeper than a decode, and the bytes a reader holds an input to.
+# Some shapes hang rather than fail without their fix, so it carries a timeout.
+# Run under ASan/LSan for a source-map stack cut short.
+add_executable(test_beast2_bounds tests/test_beast2_bounds.c)
+target_link_libraries(test_beast2_bounds east-c)
+add_test(NAME beast2_bounds COMMAND test_beast2_bounds)
+set_tests_properties(beast2_bounds PROPERTIES TIMEOUT 300
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
 # Nested-loop projection gate: the paged for-loop inference follows an
 # inner loop into a nested Array<Struct> or a Dict's values, narrowing the
 # items to the fields the inner body reads (a sized array's items to an
@@ -491,6 +648,23 @@ add_test(NAME query_paged COMMAND test_query_paged)
 add_executable(test_ir_normalize tests/test_ir_normalize.c)
 target_link_libraries(test_ir_normalize east-c)
 add_test(NAME ir_normalize COMMAND test_ir_normalize)
+
+# IR and type value structure gate: a matrix literal holds rows x cols items,
+# an IR value or type value that holds itself is refused at load, a type value
+# of shared arrays converts each array once, east_type_to_value leaves no value
+# behind. The timeout catches a walk of the 2^64-node shared type value.
+add_executable(test_ir_structure tests/test_ir_structure.c)
+target_link_libraries(test_ir_structure east-c)
+add_test(NAME ir_structure COMMAND test_ir_structure)
+set_tests_properties(ir_structure PROPERTIES TIMEOUT 60)
+
+# Compile checks gate: a Builtin node's argument count against the table
+# generated from builtins.ts, a typed Platform node's signature and a Function
+# node's type are checked once per compile — and on a decoded closure's first
+# call — and a paged loop that fails lets go of what it bound.
+add_executable(test_compile_checks tests/test_compile_checks.c)
+target_link_libraries(test_compile_checks east-c)
+add_test(NAME compile_checks COMMAND test_compile_checks)
 
 # Source-map lifetime gate (#626): a closure — created while a map was current,
 # or decoded from a blob's source-map section — holds its own reference to the
@@ -619,6 +793,49 @@ add_executable(test_east_text tests/test_east_text.c)
 target_link_libraries(test_east_text east-c)
 add_test(NAME east_text COMMAND test_east_text)
 
+# Beast v1 gate: a schema refused past BEAST2_MAX_DEPTH levels, the format held
+# as TypeScript reads it (continuation bytes, list ends, no data after the
+# value, a blob's length against what is left), the encoder reading each
+# container as its type's kind and a variant by its case's name; the byte
+# buffer's failed state; and varints ended at their tenth byte. Run under
+# ASan/LSan for the reads it bounds.
+add_executable(test_beast_v1 tests/test_beast_v1.c)
+target_link_libraries(test_beast_v1 east-c)
+add_test(NAME beast_v1 COMMAND test_beast_v1)
+
+# JSON codec gate: messages sized for their whole text; a matrix's rows all as
+# wide as its first; a reference naming only a container read as its place's
+# type, never a key; one acceptance for both decoders; \u escapes and raw
+# bytes read as TypeScript reads them; and a value written as the kind its
+# type says, a variant under its case's name, a container held twice or by
+# itself as TypeScript's reference, and no deeper than the decoders read. Run
+# under ASan/LSan for the writes, frees and leaks it bounds.
+add_executable(test_json_codec tests/test_json_codec.c)
+target_link_libraries(test_json_codec east-c)
+add_test(NAME json_codec COMMAND test_json_codec)
+
+# Builtin callbacks gate: Array, Set and Dict builtins whose callback deletes
+# from, clears, appends to or replaces entries of the collection being walked
+# give what TypeScript gives — the error a locked walk raises, or the result an
+# unlocked one does. The callbacks are host functions, which hold no reference
+# to their arguments, so a builtin keeping an element past a call without one
+# reads freed memory: run under ASan/LSan. A shape that loops without its fix
+# carries a timeout.
+add_executable(test_builtin_callbacks tests/test_builtin_callbacks.c)
+target_link_libraries(test_builtin_callbacks east-c)
+add_test(NAME builtin_callbacks COMMAND test_builtin_callbacks)
+set_tests_properties(builtin_callbacks PROPERTIES TIMEOUT 60)
+
+# Builtin data gate: strings that are not valid UTF-8, regular expressions
+# that fail to match, matrices and vectors of every shape and size, ragged
+# rows, and the other inputs a decoder or a program can hand a builtin — each
+# refused in the words TypeScript uses, or answered as TypeScript answers. Run
+# under ASan/LSan for the reads and writes it bounds.
+add_executable(test_builtin_data tests/test_builtin_data.c)
+target_link_libraries(test_builtin_data east-c)
+add_test(NAME builtin_data COMMAND test_builtin_data)
+set_tests_properties(builtin_data PROPERTIES TIMEOUT 60)
+
 # Profiler bridge-note gate (#1357): a host running a platform function in its
 # own runtime reports what a call spent on the bridge (converting arguments and
 # results, the element crossings its body made); the note lands on the platform
@@ -685,3 +902,67 @@ target_link_libraries(profile_value_memory east-c)
 # numbers.
 add_executable(bench_beast2_versions scripts/bench_beast2_versions.c)
 target_link_libraries(bench_beast2_versions east-c)
+
+# Beast2 encoders and a buffer that cannot grow: every encode looks at its
+# buffers once, at its finish, and fails rather than hand back an encoding with
+# bytes missing — the whole-value encoders, a fence, a collection's cut and a
+# run sorter. Run under ASan/LSan for the failure paths' frees.
+add_executable(test_beast2_short_buffer tests/test_beast2_short_buffer.c)
+target_link_libraries(test_beast2_short_buffer east-c)
+add_test(NAME beast2_short_buffer COMMAND test_beast2_short_buffer)
+
+# Type construction gate: interning a recursive type and ordering a variant's
+# cases, counted in comparisons (east_type_compares), never in time — many
+# distinct recursive types intern in proportion to how many, a variant's cases
+# sort in count log count, and the answers are the ones a scan and a stable
+# sort give.
+add_executable(test_type_construction tests/test_type_construction.c)
+target_link_libraries(test_type_construction east-c)
+add_test(NAME type_construction COMMAND test_type_construction)
+
+# Vector and Matrix element types read from data: a beast2 v4 type table, a v5
+# type section and a type value naming any element but Float, Integer or
+# Boolean are refused in the words of TypeScript's VectorType and MatrixType.
+add_executable(test_vector_element_types tests/test_vector_element_types.c)
+target_link_libraries(test_vector_element_types east-c)
+add_test(NAME vector_element_types COMMAND test_vector_element_types)
+
+# A decode that runs out of memory fails, never handing back less than it
+# read: each codec's decode of an Array, a Set, a Dict and an Array of rows is
+# run with each allocation refused in turn, through the linker's --wrap of the
+# allocators, which the GNU linker on Linux provides. Run under ASan/LSan for
+# every failure path's frees.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(test_decode_out_of_memory tests/test_decode_out_of_memory.c)
+    target_link_libraries(test_decode_out_of_memory east-c)
+    target_link_options(test_decode_out_of_memory PRIVATE
+        "LINKER:--wrap=malloc" "LINKER:--wrap=calloc" "LINKER:--wrap=realloc")
+    add_test(NAME decode_out_of_memory COMMAND test_decode_out_of_memory)
+    set_tests_properties(decode_out_of_memory PROPERTIES TIMEOUT 300)
+endif()
+
+# A beast2 section is read to its length exactly: a type table whose entries
+# leave bytes of its section unread is refused in TypeScript's words by every
+# reader of one (the v4 decoders, the IR decoder, the type extractor, the v5
+# container), and nothing after it is read; the v4 string table, source map
+# and value table are held to theirs the same way, and one that does not read
+# fails the decode, a Null root's included; a decoder refuses with the refusal
+# posted, never with words on stderr.
+add_executable(test_beast2_section_sizes tests/test_beast2_section_sizes.c)
+target_link_libraries(test_beast2_section_sizes east-c)
+add_test(NAME beast2_section_sizes COMMAND test_beast2_section_sizes)
+
+# Files east-c creates (east_fopen_write, compat.h): opened as fopen opens
+# them for writing — "w" truncates, "a" appends, any other mode is refused —
+# and on POSIX created with mode 0644 under any umask, a file already there
+# keeping its mode, and a path in a missing directory refused with ENOENT and
+# no descriptor left open.
+add_executable(test_fopen_write tests/test_fopen_write.c)
+target_link_libraries(test_fopen_write east-c)
+add_test(NAME fopen_write COMMAND test_fopen_write)
+set_tests_properties(fopen_write PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+# Every target this directory defines — the library, its object twin, the
+# vendored libraries declared here and the gates and tools — is hardened.
+get_property(_east_c_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+east_c_harden(${_east_c_targets})

@@ -612,12 +612,13 @@ static void test_builtins(void)
         east_value_release(words);
     }
     {
-        /* Type parameters left out: refused, never read. */
-        EastValue *args[] = {dict, none_sheets, none_sheets};
-        EastValue *result = call(reg, "DictRange", NULL, 0, args, 3, &error);
-        check(result == NULL && error != NULL, "a range made without its types is refused");
-        if (result) east_value_release(result);
-        free(error);
+        /* Type parameters left out, or one short: refused before one is read —
+         * the registry gives no builtin, as for an unknown one. */
+        EastType *tp[] = {&east_integer_type, &east_integer_type, &east_integer_type};
+        check(builtin_registry_get(reg, "DictRange", NULL, 0) == NULL &&
+                  builtin_registry_get(reg, "DictRange", tp, 3) == NULL &&
+                  builtin_registry_get(reg, "SetPrefix", tp, 3) == NULL,
+              "a range made without its types is refused");
     }
 
     east_value_release(none_sheets);

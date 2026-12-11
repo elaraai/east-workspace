@@ -3,27 +3,31 @@
  */
 #include "east/builtins.h"
 #include "east/values.h"
+#include "int_wrap.h"
 #include <stdlib.h>
 #include <stdint.h>
 
 /* --- static implementations --- */
 
+/* Add, subtract, multiply, power, negate and abs wrap at 64 bits, as the
+ * reference's BigInt.asIntN(64, ...) does (int_wrap.h). */
+
 static EastValue *integer_add(EastValue **args, size_t n)
 {
     (void)n;
-    return east_integer(args[0]->data.integer + args[1]->data.integer);
+    return east_integer(east_i64_add(args[0]->data.integer, args[1]->data.integer));
 }
 
 static EastValue *integer_subtract(EastValue **args, size_t n)
 {
     (void)n;
-    return east_integer(args[0]->data.integer - args[1]->data.integer);
+    return east_integer(east_i64_sub(args[0]->data.integer, args[1]->data.integer));
 }
 
 static EastValue *integer_multiply(EastValue **args, size_t n)
 {
     (void)n;
-    return east_integer(args[0]->data.integer * args[1]->data.integer);
+    return east_integer(east_i64_mul(args[0]->data.integer, args[1]->data.integer));
 }
 
 static EastValue *integer_divide(EastValue **args, size_t n)
@@ -69,8 +73,8 @@ static EastValue *integer_power(EastValue **args, size_t n)
     if (exp < 0) return east_integer(0);
     int64_t result = 1;
     while (exp > 0) {
-        if (exp & 1) result *= base;
-        base *= base;
+        if (exp & 1) result = east_i64_mul(result, base);
+        base = east_i64_mul(base, base);
         exp >>= 1;
     }
     return east_integer(result);
@@ -79,14 +83,14 @@ static EastValue *integer_power(EastValue **args, size_t n)
 static EastValue *integer_negate(EastValue **args, size_t n)
 {
     (void)n;
-    return east_integer(-args[0]->data.integer);
+    return east_integer(east_i64_neg(args[0]->data.integer));
 }
 
 static EastValue *integer_abs(EastValue **args, size_t n)
 {
     (void)n;
     int64_t a = args[0]->data.integer;
-    return east_integer(a < 0 ? -a : a);
+    return east_integer(a < 0 ? east_i64_neg(a) : a);
 }
 
 static EastValue *integer_sign(EastValue **args, size_t n)
@@ -104,10 +108,11 @@ static EastValue *integer_log(EastValue **args, size_t n)
     int64_t a = args[0]->data.integer;
     int64_t base = args[1]->data.integer;
     if (a == 0 || base <= 1) return east_integer(0);
-    int64_t abs_val = a < 0 ? -a : a;
+    /* The reference takes |a| in BigInt: INT64_MIN's is 2^63, not itself. */
+    uint64_t abs_val = east_i64_magnitude(a);
     int64_t result = 0;
-    while (abs_val >= base) {
-        abs_val /= base;
+    while (abs_val >= (uint64_t)base) {
+        abs_val /= (uint64_t)base;
         result++;
     }
     return east_integer(result);

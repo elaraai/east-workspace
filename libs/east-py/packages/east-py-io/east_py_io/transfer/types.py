@@ -29,8 +29,8 @@ FtpConfigType = StructType(
 
 Fields: ``host`` (``String``), ``port`` (``Integer``),
 ``user`` (``String`` - login username), ``password`` (``String``),
-``secure`` (``Boolean`` - request TLS/AUTH TLS upgrade; default ``False``
-in most clients).
+``secure`` (``Boolean`` - FTPS: implicit TLS from the first byte, typically
+port 990, the server's certificate verified against the system trust store).
 """
 
 SftpConfigType = StructType(
@@ -40,6 +40,7 @@ SftpConfigType = StructType(
         ("username", StringType),
         ("password", OptionType(StringType)),
         ("privateKey", OptionType(StringType)),
+        ("hostKey", OptionType(StringType)),
     ]
 )
 """SFTP server connection configuration.
@@ -47,7 +48,11 @@ SftpConfigType = StructType(
 Fields: ``host`` (``String``), ``port`` (``Integer``),
 ``username`` (``String``), ``password`` (``Option<String>`` - used when
 ``privateKey`` is absent), ``privateKey`` (``Option<String>`` - PEM-encoded
-private key; preferred over password when both are present).
+private key; preferred over password when both are present), ``hostKey``
+(``Option<String>`` - the server's host key fingerprint in OpenSSH's
+``SHA256:<base64>`` form, as ``ssh-keygen -lf`` prints it: ``some`` connects
+only to a server whose host key has it; ``none`` checks the key against the
+user's known hosts, as asyncssh does by default).
 """
 
 ConnectionHandleType = StringType

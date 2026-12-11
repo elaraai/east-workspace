@@ -10,6 +10,16 @@
  * task inputs (the release hook of a paged value) and for the blob merge's
  * inputs and key range. POSIX maps with mmap; Windows with a file mapping
  * view.
+ *
+ * A mapped file must not change while it is mapped. The readers check its
+ * bytes and then read them again — a pager checks its footer and index and
+ * later decodes the frames they locate — so they rely on reading the same
+ * bytes each time. On Windows the file is opened denying writers. A POSIX
+ * mapping is MAP_PRIVATE but is no snapshot: a page not yet read shows a
+ * later write, and one past a truncated end faults (SIGBUS). The files
+ * mapped here are the runner's own — task inputs it staged and blobs it
+ * wrote — which nothing rewrites while a unit runs; a file another party may
+ * still be writing is to be read, not mapped.
  */
 
 #include <stddef.h>

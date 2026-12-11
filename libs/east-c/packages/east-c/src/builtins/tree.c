@@ -4,7 +4,9 @@
  * libs/east/src/compile/builtins/tree.ts.
  */
 #include "tree.h"
+#include "east/arena.h"
 #include "east/builtins.h"
+#include "east/checked.h"
 #include "east/serialization.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -188,22 +190,24 @@ typedef struct {
 } FlattenStack;
 
 /* Pushes a collection's entries, the last first so the first is listed next,
- * each under `prefix`'s steps (none for the roots). Returns false when out of
- * memory. */
+ * each under `prefix`'s steps (none for the roots). The collection is an
+ * eager one (east_paged_hydrated): no callback runs while it is read, so its
+ * entries are collected once, up front. Returns false when out of memory or
+ * when the stack's size cannot be represented. */
 static bool flatten_push(FlattenStack *stack, EastValue *prefix, EastValue *collection)
 {
     bool dict = collection->kind == EAST_VAL_DICT;
+    if (dict && !east_dict_sync(collection)) return false;
     size_t len = dict ? east_dict_len(collection) : east_array_len(collection);
     size_t depth = prefix ? east_array_len(prefix) : 0;
-    if (stack->len + len > stack->cap) {
-        size_t cap = stack->cap ? stack->cap : 16;
-        while (cap < stack->len + len)
-            cap *= 2;
-        FlattenFrame *items = realloc(stack->items, cap * sizeof(FlattenFrame));
-        if (!items) return false;
-        stack->items = items;
-        stack->cap = cap;
-    }
+    size_t need;
+    void *grown = stack->items;
+    size_t cap = stack->cap;
+    if (!east_size_add(stack->len, len, &need) ||
+        !east_grow(&grown, &cap, need, sizeof(FlattenFrame)))
+        return false;
+    stack->items = grown;
+    stack->cap = cap;
     for (size_t j = len; j-- > 0;) {
         EastValue *path = east_array_new_with_capacity(&east_null_type, depth + 1);
         if (!path) return false;
@@ -239,14 +243,19 @@ EastValue *east_tree_flatten(EastValue *roots, EastTreeChildrenFn children, void
         }
         EastValue *step = east_array_get(frame.path, east_array_len(frame.path) - 1);
         EastValue *own = entry ? children(ctx, frame.node, step) : NULL;
-        bool pushed = own && flatten_push(&stack, frame.path, own);
+        /* Children read lazily (a paged input the callback hands back) are
+         * read whole: a paged Dict is no Array, and read as one it would
+         * list nothing. A failed read keeps its own error. */
+        EastValue *kids = own ? east_paged_hydrated(own) : NULL;
+        bool pushed = kids && flatten_push(&stack, frame.path, kids);
         if (own) east_value_release(own);
         east_value_release(frame.path);
         east_value_release(frame.node);
-        if (!entry || (own && !pushed)) goto oom;
-        if (!own) goto fail;
+        if (!entry) goto oom;
+        if (!kids) goto fail;
+        if (!pushed) goto oom;
     }
-    free(stack.items);
+    east_free(stack.items);
     return result;
 oom:
     east_builtin_error("out of memory");
@@ -255,7 +264,129 @@ fail:
         east_value_release(stack.items[i].path);
         east_value_release(stack.items[i].node);
     }
-    free(stack.items);
+    east_free(stack.items);
     if (result) east_value_release(result);
     return NULL;
+}
+
+bool east_dict_merge_into(EastValue *into, EastValue *from, EastValue *merge_fn, EastValue *init_fn,
+                          EastBuiltinCallFn call)
+{
+    if (from->kind != EAST_VAL_DICT) return true;
+    for (size_t j = 0; j < east_dict_len(from); j++) {
+        /* Read at each step: a call before it may have changed `from`, and
+         * a cache that then cannot be rebuilt reads as NULL. */
+        EastValue *k = east_dict_key_at(from, j);
+        EastValue *v = east_dict_val_at(from, j);
+        if (!k || !v) {
+            east_builtin_error("out of memory");
+            return false;
+        }
+        /* `existing` is borrowed: the call it is given to holds it. */
+        EastValue *existing = NULL;
+        bool found = east_dict_find(into, k, &existing);
+        if (!found && !init_fn) {
+            east_dict_set(into, k, v);
+            continue;
+        }
+        east_value_retain(k);
+        east_value_retain(v);
+        EastValue *fresh = NULL;
+        if (!found) {
+            EastValue *iargs[] = {k};
+            existing = fresh = call(init_fn, iargs, 1);
+        }
+        EastValue *merged = NULL;
+        if (existing) {
+            EastValue *margs[] = {existing, v, k};
+            merged = call(merge_fn, margs, 3);
+        }
+        east_value_release(fresh);
+        if (merged) {
+            east_dict_set(into, k, merged);
+            east_value_release(merged);
+        }
+        east_value_release(v);
+        east_value_release(k);
+        if (!merged) return false;
+    }
+    return true;
+}
+
+EastValue *east_flatten_result(EastValueKind kind)
+{
+    EastValue *result = kind == EAST_VAL_ARRAY ? east_array_new(&east_null_type)
+                        : kind == EAST_VAL_SET ? east_set_new(&east_null_type)
+                                               : east_dict_new(&east_null_type, &east_null_type);
+    if (!result) east_builtin_error("out of memory");
+    return result;
+}
+
+bool east_flatten_into(EastValue *into, EastValue *mapped, EastValue *merge_fn,
+                       EastBuiltinCallFn call)
+{
+    EastValue *from = east_paged_hydrated(mapped);
+    if (!from) return false;
+    switch (into->kind) {
+    case EAST_VAL_ARRAY:
+        if (from->kind == EAST_VAL_ARRAY) {
+            for (size_t j = 0; j < east_array_len(from); j++)
+                east_array_push(into, east_array_get(from, j));
+        }
+        return true;
+    case EAST_VAL_SET:
+        if (from->kind != EAST_VAL_SET) return true;
+        /* Read by position: its elements collected in order once. */
+        if (!east_set_sync(from)) {
+            east_builtin_error("out of memory");
+            return false;
+        }
+        for (size_t j = 0; j < from->data.set.len; j++)
+            east_set_insert(into, east_set_at(from, j));
+        return true;
+    default:
+        return east_dict_merge_into(into, from, merge_fn, NULL, call);
+    }
+}
+
+/* What borrowing walks run on this thread, and the values replaced in a
+ * locked collection while they do (east_builtin_keep_replaced): one reference
+ * each, let go when the last walk ends. */
+static _Thread_local size_t s_borrowing = 0;
+static _Thread_local EastValue **s_kept = NULL;
+static _Thread_local size_t s_kept_len = 0;
+static _Thread_local size_t s_kept_cap = 0;
+
+void east_builtin_borrow_begin(void)
+{
+    s_borrowing++;
+}
+
+void east_builtin_borrow_end(void)
+{
+    if (--s_borrowing > 0 || !s_kept) return;
+    EastValue **kept = s_kept;
+    size_t len = s_kept_len;
+    s_kept = NULL;
+    s_kept_len = 0;
+    s_kept_cap = 0;
+    for (size_t i = 0; i < len; i++)
+        east_value_release(kept[i]);
+    east_free(kept);
+}
+
+bool east_builtin_keep_replaced(EastValue *container, EastValue *old)
+{
+    if (s_borrowing == 0 || !old || !east_value_iter_locked(container)) return true;
+    void *grown = s_kept;
+    size_t cap = s_kept_cap;
+    if (!east_grow(&grown, &cap, s_kept_len + 1, sizeof(EastValue *))) {
+        east_builtin_error("out of memory");
+        return false;
+    }
+    s_kept = grown;
+    s_kept_cap = cap;
+    east_value_retain(old);
+    s_kept[s_kept_len++] = old;
+    return true;
 }

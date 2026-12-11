@@ -33,7 +33,10 @@ void *hashmap_get(Hashmap *map, const char *key);
  * can hash once and probe with hashmap_get_hashed. */
 size_t hashmap_hash(const char *key);
 void *hashmap_get_hashed(Hashmap *map, const char *key, size_t hash);
-void hashmap_set(Hashmap *map, const char *key, void *value);
+/* Binds `key` (copied) to `value`, replacing the value of a key already
+ * present. False, with the map as it was, when memory for a new key or a
+ * larger table cannot be had. */
+bool hashmap_set(Hashmap *map, const char *key, void *value);
 bool hashmap_has(Hashmap *map, const char *key);
 void hashmap_delete(Hashmap *map, const char *key, void (*free_value)(void *));
 size_t hashmap_count(Hashmap *map);

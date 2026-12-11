@@ -1,8 +1,11 @@
 #include "east/types.h"
+#include "east/builtins.h"
+#include "east/checked.h"
 #include "east/values.h"
 #include "east/type_of_type.h"
 #include "east/serialization.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +45,9 @@ typedef struct TypeArenaPage {
 } TypeArenaPage;
 static TypeArenaPage *g_type_arena = NULL;
 
+/* A zeroed type of `kind` from the arena; NULL when a new page cannot be had.
+ * Constructors take it last, once everything else the type needs is in hand,
+ * so a failure never leaves a half-built type in the arena. */
 static EastType *arena_alloc_type(EastTypeKind kind)
 {
     TypeArenaPage *page = g_type_arena;
@@ -49,6 +55,7 @@ static EastType *arena_alloc_type(EastTypeKind kind)
         page = page->next;
     if (!page) {
         page = calloc(1, sizeof(TypeArenaPage));
+        if (!page) return NULL;
         page->next = g_type_arena;
         g_type_arena = page;
     }
@@ -84,69 +91,179 @@ typedef struct {
     EastType *type;
 } InternSlot;
 static InternSlot *g_intern_table = NULL;
-static int g_intern_mask = -1;
-static int g_intern_count = 0;
+static size_t g_intern_cap = 0; /* a power of two; 0 before the first type */
+static size_t g_intern_count = 0;
 
-static void intern_grow(void)
+/* Room in the intern table for one more type: the table grows, doubling,
+ * once it is 70% full. False when the larger table cannot be had, with the
+ * table as it was — a constructor asks before it builds anything, so a type
+ * it makes always goes in. */
+static bool intern_reserve(void)
 {
-    int old_cap = g_intern_mask < 0 ? 0 : g_intern_mask + 1;
-    int new_cap = old_cap ? old_cap * 2 : 64;
-    int new_mask = new_cap - 1;
-    InternSlot *nt = calloc(new_cap, sizeof(InternSlot));
-    for (int i = 0; i < old_cap; i++)
+    if (g_intern_table && g_intern_count * 10 < g_intern_cap * 7) return true;
+    size_t new_cap = 64;
+    if (g_intern_cap && !east_size_mul(g_intern_cap, 2, &new_cap)) return false;
+    InternSlot *nt = east_calloc_array(new_cap, sizeof(InternSlot));
+    if (!nt) return false;
+    size_t mask = new_cap - 1;
+    for (size_t i = 0; i < g_intern_cap; i++)
         if (g_intern_table[i].type) {
-            uint32_t h = g_intern_table[i].hash & (uint32_t)new_mask;
+            size_t h = g_intern_table[i].hash & mask;
             while (nt[h].type)
-                h = (h + 1) & (uint32_t)new_mask;
+                h = (h + 1) & mask;
             nt[h] = g_intern_table[i];
         }
     free(g_intern_table);
     g_intern_table = nt;
-    g_intern_mask = new_mask;
+    g_intern_cap = new_cap;
+    return true;
 }
 
 static EastType *intern_find(uint32_t hash, bool (*verify)(EastType *, const void *),
                              const void *ctx)
 {
     if (!g_intern_table) return NULL;
-    uint32_t h = hash & (uint32_t)g_intern_mask;
+    size_t mask = g_intern_cap - 1;
+    size_t h = hash & mask;
     for (;;) {
         if (!g_intern_table[h].type) return NULL;
         if (g_intern_table[h].hash == hash && verify(g_intern_table[h].type, ctx))
             return g_intern_table[h].type;
-        h = (h + 1) & (uint32_t)g_intern_mask;
+        h = (h + 1) & mask;
     }
 }
 
+/* Inserts a type the table has room for (intern_reserve). */
 static void intern_put(uint32_t hash, EastType *type)
 {
-    if (!g_intern_table || g_intern_count * 10 >= (g_intern_mask + 1) * 7) intern_grow();
-    uint32_t h = hash & (uint32_t)g_intern_mask;
+    size_t mask = g_intern_cap - 1;
+    size_t h = hash & mask;
     while (g_intern_table[h].type)
-        h = (h + 1) & (uint32_t)g_intern_mask;
+        h = (h + 1) & mask;
     g_intern_table[h] = (InternSlot){hash, type};
     g_intern_count++;
 }
 
-/* ---- Recursive type intern (linear scan with east_type_equal) ---- */
+/* Frees the names of the first `n` fields and the array. */
+static void fields_free(EastTypeField *fields, size_t n)
+{
+    if (!fields) return;
+    for (size_t i = 0; i < n; i++)
+        free(fields[i].name);
+    free(fields);
+}
 
-static EastType **g_recursive_intern = NULL;
-static size_t g_recursive_intern_len = 0;
-static size_t g_recursive_intern_cap = 0;
+/* `count` fields copied from `names` and `types`, each name its own copy;
+ * NULL for no fields, and NULL with *failed set when memory cannot be had. */
+static EastTypeField *fields_copy(const char **names, EastType **types, size_t count, bool *failed)
+{
+    *failed = false;
+    if (count == 0) return NULL;
+    EastTypeField *fields = east_calloc_array(count, sizeof(EastTypeField));
+    if (!fields) {
+        *failed = true;
+        return NULL;
+    }
+    for (size_t i = 0; i < count; i++) {
+        fields[i].name = strdup(names[i]);
+        if (!fields[i].name) {
+            fields_free(fields, i);
+            *failed = true;
+            return NULL;
+        }
+        fields[i].type = types[i]; /* no retain — immortal children */
+    }
+    return fields;
+}
+
+/* ---- Recursive type intern (the intern table, by shape) ---- */
+
+/* The comparisons the constructors make while they place a type: a recursive
+ * type against one interned before it, and two case names while a variant's
+ * cases are put in order (east_type_compares). */
+static size_t g_type_compares = 0;
+
+size_t east_type_compares(void)
+{
+    return g_type_compares;
+}
+
+/* The kind of a member type, as a recursive type's hash reads it. */
+static uint32_t shape_kind(const EastType *t)
+{
+    return t ? (uint32_t)t->kind : 0xffu;
+}
+
+/* A recursive wrapper's hash in the intern table: its node's kind, the node's
+ * member names, and the kinds of the types it holds. Two wrappers
+ * east_type_equal holds equal unfold to one tree, so they hash alike; and the
+ * hash reads the node and its members only, never into them, so it costs the
+ * node's width. A recursive type's id cannot be the key: it hashes the type's
+ * table, and a type spelled with a wrapper inside its own body — equal, under
+ * east_type_equal, to the type without it — writes another table. */
+static uint32_t recursive_shape_hash(const EastType *rec)
+{
+    uint32_t h = hash_combine(0x12, 0);
+    const EastType *node = rec->data.recursive.node;
+    if (!node) return h;
+    h = hash_combine(h, (uint32_t)node->kind);
+    switch (node->kind) {
+    case EAST_TYPE_ARRAY:
+    case EAST_TYPE_SET:
+    case EAST_TYPE_REF:
+    case EAST_TYPE_VECTOR:
+    case EAST_TYPE_MATRIX:
+        h = hash_combine(h, shape_kind(node->data.element));
+        break;
+    case EAST_TYPE_DICT:
+        h = hash_combine(h, shape_kind(node->data.dict.key));
+        h = hash_combine(h, shape_kind(node->data.dict.value));
+        break;
+    case EAST_TYPE_STRUCT:
+    case EAST_TYPE_VARIANT: {
+        bool is_struct = node->kind == EAST_TYPE_STRUCT;
+        const EastTypeField *fields =
+            is_struct ? node->data.struct_.fields : node->data.variant.cases;
+        size_t n = is_struct ? node->data.struct_.num_fields : node->data.variant.num_cases;
+        h = hash_combine(h, (uint32_t)n);
+        for (size_t i = 0; i < n; i++) {
+            h = hash_combine(h, hash_string(fields[i].name));
+            h = hash_combine(h, shape_kind(fields[i].type));
+        }
+        break;
+    }
+    case EAST_TYPE_FUNCTION:
+    case EAST_TYPE_ASYNC_FUNCTION:
+        h = hash_combine(h, (uint32_t)node->data.function.num_inputs);
+        for (size_t i = 0; i < node->data.function.num_inputs; i++)
+            h = hash_combine(h, shape_kind(node->data.function.inputs[i]));
+        h = hash_combine(h, shape_kind(node->data.function.output));
+        break;
+    default:
+        break;
+    }
+    return h;
+}
+
+static bool verify_recursive(EastType *c, const void *ctx)
+{
+    if (c->kind != EAST_TYPE_RECURSIVE) return false;
+    g_type_compares++;
+    return east_type_equal(c, (EastType *)ctx);
+}
 
 EastType *east_recursive_type_intern(EastType *rec)
 {
     if (!rec || rec->kind != EAST_TYPE_RECURSIVE) return rec;
-    for (size_t i = 0; i < g_recursive_intern_len; i++) {
-        if (east_type_equal(g_recursive_intern[i], rec))
-            return g_recursive_intern[i]; /* return canonical pointer */
-    }
-    if (g_recursive_intern_len >= g_recursive_intern_cap) {
-        g_recursive_intern_cap = g_recursive_intern_cap ? g_recursive_intern_cap * 2 : 8;
-        g_recursive_intern =
-            realloc(g_recursive_intern, g_recursive_intern_cap * sizeof(EastType *));
-    }
-    g_recursive_intern[g_recursive_intern_len++] = rec;
+    /* No two interned wrappers are equal, so at most one answers: the one a
+     * scan of every interned wrapper in turn would find. */
+    uint32_t h = recursive_shape_hash(rec);
+    EastType *canonical = intern_find(h, verify_recursive, rec);
+    if (canonical) return canonical;
+    /* No room for it: it stands uninterned — a type equal to it later is not
+     * mapped onto it, but every reader compares types by structure. */
+    if (!intern_reserve()) return rec;
+    intern_put(h, rec);
     return rec; /* this IS the canonical */
 }
 
@@ -209,18 +326,12 @@ void east_type_registry_clear(void)
     }
     g_type_arena = NULL;
 
+    /* The intern table — recursive wrappers among the rest — names arena
+     * types the page sweep above has reclaimed: only the table goes. */
     free(g_intern_table);
     g_intern_table = NULL;
-    g_intern_mask = -1;
+    g_intern_cap = 0;
     g_intern_count = 0;
-
-    /* Recursive intern list — the array itself is heap-allocated, but the
-     * wrapper entries it points to are arena types already reclaimed by the
-     * page sweep above. Only the array needs freeing. */
-    free(g_recursive_intern);
-    g_recursive_intern = NULL;
-    g_recursive_intern_len = 0;
-    g_recursive_intern_cap = 0;
 
     g_next_type_id = 8;
 }
@@ -289,13 +400,20 @@ static bool verify_fn(EastType *c, const void *ctx)
 /*  Constructors                                                       */
 /* ------------------------------------------------------------------ */
 
+/* The constructors below return NULL when memory cannot be had, and when a
+ * child they are given is NULL — the failure of the constructor that made
+ * it — so a type built from nested calls fails as a whole. */
+
 static EastType *intern_elem_type(EastTypeKind kind, uint32_t tag, EastType *elem)
 {
+    if (!elem) return NULL;
     uint32_t h = hash_combine(tag, (uint32_t)elem->type_id);
     VerifyElemCtx ctx = {kind, elem};
     EastType *cached = intern_find(h, verify_elem, &ctx);
     if (cached) return cached;
+    if (!intern_reserve()) return NULL;
     EastType *t = arena_alloc_type(kind);
+    if (!t) return NULL;
     t->data.element = elem; /* no retain — all types are immortal */
     intern_put(h, t);
     return t;
@@ -312,12 +430,15 @@ EastType *east_set_type(EastType *elem)
 
 EastType *east_dict_type(EastType *key, EastType *val)
 {
+    if (!key || !val) return NULL;
     uint32_t h = hash_combine(0x44, (uint32_t)key->type_id);
     h = hash_combine(h, (uint32_t)val->type_id);
     VerifyDictCtx ctx = {key, val};
     EastType *cached = intern_find(h, verify_dict, &ctx);
     if (cached) return cached;
+    if (!intern_reserve()) return NULL;
     EastType *t = arena_alloc_type(EAST_TYPE_DICT);
+    if (!t) return NULL;
     t->data.dict.key = key;
     t->data.dict.value = val;
     intern_put(h, t);
@@ -329,6 +450,7 @@ EastType *east_struct_type(const char **names, EastType **types, size_t count)
     /* Hash field names + child type_ids for intern lookup */
     uint32_t h = hash_combine(0x09, (uint32_t)count);
     for (size_t i = 0; i < count; i++) {
+        if (!names[i] || !types[i]) return NULL;
         h = hash_combine(h, hash_string(names[i]));
         h = hash_combine(h, (uint32_t)types[i]->type_id);
     }
@@ -336,14 +458,14 @@ EastType *east_struct_type(const char **names, EastType **types, size_t count)
     EastType *cached = intern_find(h, verify_fields, &ctx);
     if (cached) return cached;
 
+    if (!intern_reserve()) return NULL;
+    bool failed;
+    EastTypeField *fields = fields_copy(names, types, count, &failed);
+    if (failed) return NULL;
     EastType *t = arena_alloc_type(EAST_TYPE_STRUCT);
-    EastTypeField *fields = NULL;
-    if (count > 0) {
-        fields = calloc(count, sizeof(EastTypeField));
-        for (size_t i = 0; i < count; i++) {
-            fields[i].name = strdup(names[i]);
-            fields[i].type = types[i]; /* no retain — immortal children */
-        }
+    if (!t) {
+        fields_free(fields, count);
+        return NULL;
     }
     t->data.struct_.fields = fields;
     t->data.struct_.num_fields = count;
@@ -351,35 +473,57 @@ EastType *east_struct_type(const char **names, EastType **types, size_t count)
     return t;
 }
 
+/* A variant's case, and where it was given, while the cases are put in
+ * order. */
+typedef struct {
+    const char *name;
+    EastType *type;
+    size_t at;
+} VariantCaseAt;
+
+/* By name, as strings by code point — and by where each was given when two
+ * are named alike, so they keep the order they came in. */
+static int variant_case_order(const void *a, const void *b)
+{
+    const VariantCaseAt *x = a, *y = b;
+    g_type_compares++;
+    int order = strcmp(x->name, y->name);
+    if (order != 0) return order;
+    return x->at < y->at ? -1 : x->at > y->at ? 1 : 0;
+}
+
 EastType *east_variant_type(const char **names, EastType **types, size_t count)
 {
-    /* Sort names+types alphabetically BEFORE hashing (matching TS VariantType) */
-    /* Use temporary sorted arrays */
-    const char **sorted_names = count > 0 ? malloc(count * sizeof(char *)) : NULL;
-    EastType **sorted_types = count > 0 ? malloc(count * sizeof(EastType *)) : NULL;
-    if (count > 0) {
-        /* Build temp array, sort it */
-        typedef struct {
-            const char *n;
-            EastType *t;
-        } NTP;
-        NTP *tmp = malloc(count * sizeof(NTP));
-        for (size_t i = 0; i < count; i++) {
-            tmp[i].n = names[i];
-            tmp[i].t = types[i];
+    /* The cases in East's order, BEFORE hashing (matching TS VariantType):
+     * by name, as strings by code point, two named alike in the order they
+     * came in. Cases already in that order — as a type table or type value
+     * lists them — are taken as they are, at a comparison each; any others
+     * are sorted, in time growing as count log count. */
+    for (size_t i = 0; i < count; i++)
+        if (!names[i] || !types[i]) return NULL;
+    bool ascending = true;
+    for (size_t i = 1; ascending && i < count; i++) {
+        g_type_compares++;
+        ascending = strcmp(names[i - 1], names[i]) <= 0;
+    }
+    const char **sorted_names = names;
+    EastType **sorted_types = types;
+    if (!ascending) {
+        sorted_names = east_alloc_array(count, sizeof(char *));
+        sorted_types = east_alloc_array(count, sizeof(EastType *));
+        VariantCaseAt *tmp = east_alloc_array(count, sizeof(VariantCaseAt));
+        if (!sorted_names || !sorted_types || !tmp) {
+            free(sorted_names);
+            free(sorted_types);
+            free(tmp);
+            return NULL;
         }
-        for (size_t i = 1; i < count; i++) {
-            NTP key = tmp[i];
-            size_t j = i;
-            while (j > 0 && strcmp(tmp[j - 1].n, key.n) > 0) {
-                tmp[j] = tmp[j - 1];
-                j--;
-            }
-            tmp[j] = key;
-        }
+        for (size_t i = 0; i < count; i++)
+            tmp[i] = (VariantCaseAt){names[i], types[i], i};
+        qsort(tmp, count, sizeof(VariantCaseAt), variant_case_order);
         for (size_t i = 0; i < count; i++) {
-            sorted_names[i] = tmp[i].n;
-            sorted_types[i] = tmp[i].t;
+            sorted_names[i] = tmp[i].name;
+            sorted_types[i] = tmp[i].type;
         }
         free(tmp);
     }
@@ -392,32 +536,44 @@ EastType *east_variant_type(const char **names, EastType **types, size_t count)
     VerifyFieldsCtx ctx = {sorted_names, sorted_types, count, EAST_TYPE_VARIANT};
     EastType *cached = intern_find(h, verify_fields, &ctx);
     if (cached) {
-        free(sorted_names);
-        free(sorted_types);
+        if (!ascending) {
+            free(sorted_names);
+            free(sorted_types);
+        }
         return cached;
     }
-
-    EastType *t = arena_alloc_type(EAST_TYPE_VARIANT);
-    EastTypeField *cases = NULL;
-    if (count > 0) {
-        cases = calloc(count, sizeof(EastTypeField));
-        for (size_t i = 0; i < count; i++) {
-            cases[i].name = strdup(sorted_names[i]);
-            cases[i].type = sorted_types[i];
-        }
-    }
-    t->data.variant.cases = cases;
-    t->data.variant.num_cases = count;
 
     // Build tag→idx hash side-table. Open addressing, linear probe, load
     // factor ≤ 0.5. Capacity is the next power of two ≥ 2*count (min 2).
     // The slots alias cases[i].name (not owned) so no extra allocation per
     // case-name. Cleaned up in the type destructor alongside `cases`.
-    if (count > 0) {
-        size_t cap = 2;
-        while (cap < count * 2)
+    // Everything is in hand before the arena gives the type its slot.
+    bool failed = !intern_reserve();
+    EastTypeField *cases = NULL;
+    if (!failed) cases = fields_copy(sorted_names, sorted_types, count, &failed);
+    struct EastVariantCaseSlot *slots = NULL;
+    size_t cap = 2;
+    if (!failed && count > 0) {
+        failed = count > SIZE_MAX / 4;
+        while (!failed && cap < count * 2)
             cap <<= 1;
-        struct EastVariantCaseSlot *slots = calloc(cap, sizeof(struct EastVariantCaseSlot));
+        if (!failed) slots = east_calloc_array(cap, sizeof(struct EastVariantCaseSlot));
+        failed = failed || !slots;
+    }
+    EastType *t = failed ? NULL : arena_alloc_type(EAST_TYPE_VARIANT);
+    if (!t) {
+        free(slots);
+        fields_free(cases, count);
+        if (!ascending) {
+            free(sorted_names);
+            free(sorted_types);
+        }
+        return NULL;
+    }
+    t->data.variant.cases = cases;
+    t->data.variant.num_cases = count;
+
+    if (count > 0) {
         for (size_t i = 0; i < count; i++) {
             uint32_t nh = hash_string(cases[i].name);
             size_t probe = (size_t)nh & (cap - 1);
@@ -435,8 +591,10 @@ EastType *east_variant_type(const char **names, EastType **types, size_t count)
     }
 
     intern_put(h, t);
-    free(sorted_names);
-    free(sorted_types);
+    if (!ascending) {
+        free(sorted_names);
+        free(sorted_types);
+    }
     return t;
 }
 
@@ -471,23 +629,51 @@ EastType *east_matrix_type(EastType *elem)
     return intern_elem_type(EAST_TYPE_MATRIX, 0x4d, elem);
 }
 
+bool east_tensor_element_type_ok(EastTypeKind kind, EastType *elem)
+{
+    if (elem && (elem->kind == EAST_TYPE_FLOAT || elem->kind == EAST_TYPE_INTEGER ||
+                 elem->kind == EAST_TYPE_BOOLEAN))
+        return true;
+    /* TypeScript's VectorType and MatrixType refuse it in these words, the
+     * element printed as printType prints it. */
+    const char *what = kind == EAST_TYPE_MATRIX ? "Matrix" : "Vector";
+    char *printed = elem ? east_print_type(elem) : NULL;
+    char *msg = east_strfmt("%s element type must be Float, Integer, or Boolean, got %s", what,
+                            printed ? printed : "(none)");
+    east_builtin_error(msg ? msg
+                           : "a Vector or Matrix element type must be Float, Integer, or "
+                             "Boolean");
+    free(msg);
+    free(printed);
+    return false;
+}
+
 static EastType *function_type_impl(EastTypeKind kind, uint32_t kind_tag, EastType **inputs,
                                     size_t num_inputs, EastType *output)
 {
+    if (!output) return NULL;
     uint32_t h = hash_combine(kind_tag, (uint32_t)num_inputs);
-    for (size_t i = 0; i < num_inputs; i++)
+    for (size_t i = 0; i < num_inputs; i++) {
+        if (!inputs[i]) return NULL;
         h = hash_combine(h, (uint32_t)inputs[i]->type_id);
+    }
     h = hash_combine(h, (uint32_t)output->type_id);
     VerifyFnCtx ctx = {kind, inputs, num_inputs, output};
     EastType *cached = intern_find(h, verify_fn, &ctx);
     if (cached) return cached;
 
-    EastType *t = arena_alloc_type(kind);
+    if (!intern_reserve()) return NULL;
     EastType **inp = NULL;
     if (num_inputs > 0) {
-        inp = calloc(num_inputs, sizeof(EastType *));
+        inp = east_alloc_array(num_inputs, sizeof(EastType *));
+        if (!inp) return NULL;
         for (size_t i = 0; i < num_inputs; i++)
             inp[i] = inputs[i]; /* no retain — immortal children */
+    }
+    EastType *t = arena_alloc_type(kind);
+    if (!t) {
+        free(inp);
+        return NULL;
     }
     t->data.function.inputs = inp;
     t->data.function.num_inputs = num_inputs;
@@ -509,6 +695,7 @@ EastType *east_async_function_type(EastType **inputs, size_t num_inputs, EastTyp
 EastType *east_recursive_type_new(void)
 {
     EastType *t = arena_alloc_type(EAST_TYPE_RECURSIVE);
+    if (!t) return NULL;
     t->data.recursive.node = NULL;
     return t;
 }
@@ -565,7 +752,8 @@ typedef struct {
     EastType **pairs_a;
     EastType **pairs_b;
     size_t depth;
-    size_t cap;
+    size_t cap_a; /* each stack's own capacity: one may grow and the other not */
+    size_t cap_b;
 } TypeEqualCtx;
 
 static bool type_equal_ctx(EastType *a, EastType *b, TypeEqualCtx *ctx)
@@ -637,12 +825,16 @@ static bool type_equal_ctx(EastType *a, EastType *b, TypeEqualCtx *ctx)
     case EAST_TYPE_RECURSIVE: {
         /* Push assumption that (a, b) are equal, then compare inner nodes.
          * Self-references back to a/b will hit the assumption stack check
-         * above, terminating the recursion. */
-        if (ctx->depth >= ctx->cap) {
-            ctx->cap = ctx->cap ? ctx->cap * 2 : 8;
-            ctx->pairs_a = realloc(ctx->pairs_a, ctx->cap * sizeof(EastType *));
-            ctx->pairs_b = realloc(ctx->pairs_b, ctx->cap * sizeof(EastType *));
-        }
+         * above, terminating the recursion. Without room for the pair the
+         * types cannot be compared, and are answered unequal. */
+        size_t need = ctx->depth < 8 ? 8 : ctx->depth + 1;
+        void *grown_a = ctx->pairs_a;
+        void *grown_b = ctx->pairs_b;
+        bool room = east_grow(&grown_a, &ctx->cap_a, need, sizeof(EastType *));
+        ctx->pairs_a = grown_a;
+        room = room && east_grow(&grown_b, &ctx->cap_b, need, sizeof(EastType *));
+        ctx->pairs_b = grown_b;
+        if (!room) return false;
         ctx->pairs_a[ctx->depth] = a;
         ctx->pairs_b[ctx->depth] = b;
         ctx->depth++;
@@ -690,13 +882,9 @@ typedef struct {
 
 static bool can_cycle_push(EastType ***arr, size_t *len, size_t *cap, EastType *t)
 {
-    if (*len == *cap) {
-        size_t new_cap = *cap ? *cap * 2 : 16;
-        EastType **na = realloc(*arr, new_cap * sizeof(EastType *));
-        if (!na) return false;
-        *arr = na;
-        *cap = new_cap;
-    }
+    void *grown = *arr;
+    if (!east_grow(&grown, cap, *len < 16 ? 16 : *len + 1, sizeof(EastType *))) return false;
+    *arr = grown;
     (*arr)[(*len)++] = t;
     return true;
 }
@@ -884,7 +1072,7 @@ bool east_type_equal(EastType *a, EastType *b)
 
     /* For non-recursive types, no ctx needed — but we use the ctx path
      * uniformly so that any nested Recursive types are handled correctly. */
-    TypeEqualCtx ctx = {NULL, NULL, 0, 0};
+    TypeEqualCtx ctx = {NULL, NULL, 0, 0, 0};
     bool result = type_equal_ctx(a, b, &ctx);
     free(ctx.pairs_a);
     free(ctx.pairs_b);
@@ -895,128 +1083,86 @@ bool east_type_equal(EastType *a, EastType *b)
 /*  Printing                                                           */
 /* ------------------------------------------------------------------ */
 
-int east_type_print(EastType *t, char *buf, size_t buf_size)
+/* Appends `t` printed at buf[*off], cut short at the end of the buffer. A
+ * nested type is written in place, never into a buffer of its own, so a part
+ * is cut only where the whole is. */
+static void type_print_into(EastType *t, char *buf, size_t cap, size_t *off)
 {
-    if (!t) return snprintf(buf, buf_size, "(null)");
+    if (!t) {
+        east_buf_appendf(buf, cap, off, "(null)");
+        return;
+    }
 
     switch (t->kind) {
     case EAST_TYPE_NEVER:
-        return snprintf(buf, buf_size, "Never");
     case EAST_TYPE_NULL:
-        return snprintf(buf, buf_size, "Null");
     case EAST_TYPE_BOOLEAN:
-        return snprintf(buf, buf_size, "Boolean");
     case EAST_TYPE_INTEGER:
-        return snprintf(buf, buf_size, "Integer");
     case EAST_TYPE_FLOAT:
-        return snprintf(buf, buf_size, "Float");
     case EAST_TYPE_STRING:
-        return snprintf(buf, buf_size, "String");
     case EAST_TYPE_DATETIME:
-        return snprintf(buf, buf_size, "DateTime");
     case EAST_TYPE_BLOB:
-        return snprintf(buf, buf_size, "Blob");
+        east_buf_appendf(buf, cap, off, "%s", east_type_kind_name(t->kind));
+        return;
 
-    case EAST_TYPE_ARRAY: {
-        char inner[256];
-        east_type_print(t->data.element, inner, sizeof(inner));
-        return snprintf(buf, buf_size, "Array<%s>", inner);
-    }
+    case EAST_TYPE_ARRAY:
+    case EAST_TYPE_SET:
+    case EAST_TYPE_VECTOR:
+    case EAST_TYPE_MATRIX:
+    case EAST_TYPE_REF:
+        east_buf_appendf(buf, cap, off, "%s<", east_type_kind_name(t->kind));
+        type_print_into(t->data.element, buf, cap, off);
+        east_buf_appendf(buf, cap, off, ">");
+        return;
 
-    case EAST_TYPE_SET: {
-        char inner[256];
-        east_type_print(t->data.element, inner, sizeof(inner));
-        return snprintf(buf, buf_size, "Set<%s>", inner);
-    }
+    case EAST_TYPE_DICT:
+        east_buf_appendf(buf, cap, off, "Dict<");
+        type_print_into(t->data.dict.key, buf, cap, off);
+        east_buf_appendf(buf, cap, off, ", ");
+        type_print_into(t->data.dict.value, buf, cap, off);
+        east_buf_appendf(buf, cap, off, ">");
+        return;
 
-    case EAST_TYPE_VECTOR: {
-        char inner[256];
-        east_type_print(t->data.element, inner, sizeof(inner));
-        return snprintf(buf, buf_size, "Vector<%s>", inner);
-    }
-
-    case EAST_TYPE_MATRIX: {
-        char inner[256];
-        east_type_print(t->data.element, inner, sizeof(inner));
-        return snprintf(buf, buf_size, "Matrix<%s>", inner);
-    }
-
-    case EAST_TYPE_REF: {
-        char inner[256];
-        east_type_print(t->data.element, inner, sizeof(inner));
-        return snprintf(buf, buf_size, "Ref<%s>", inner);
-    }
-
-    case EAST_TYPE_DICT: {
-        char kbuf[256], vbuf[256];
-        east_type_print(t->data.dict.key, kbuf, sizeof(kbuf));
-        east_type_print(t->data.dict.value, vbuf, sizeof(vbuf));
-        return snprintf(buf, buf_size, "Dict<%s, %s>", kbuf, vbuf);
-    }
-
-    case EAST_TYPE_STRUCT: {
-        int written = snprintf(buf, buf_size, "Struct { ");
-        for (size_t i = 0; i < t->data.struct_.num_fields; i++) {
-            char fbuf[256];
-            east_type_print(t->data.struct_.fields[i].type, fbuf, sizeof(fbuf));
-            if (i > 0) {
-                written += snprintf(buf + written,
-                                    buf_size > (size_t)written ? buf_size - written : 0, ", ");
-            }
-            written += snprintf(buf + written, buf_size > (size_t)written ? buf_size - written : 0,
-                                "%s: %s", t->data.struct_.fields[i].name, fbuf);
-        }
-        written +=
-            snprintf(buf + written, buf_size > (size_t)written ? buf_size - written : 0, " }");
-        return written;
-    }
-
+    case EAST_TYPE_STRUCT:
     case EAST_TYPE_VARIANT: {
-        int written = snprintf(buf, buf_size, "Variant { ");
-        for (size_t i = 0; i < t->data.variant.num_cases; i++) {
-            char cbuf[256];
-            east_type_print(t->data.variant.cases[i].type, cbuf, sizeof(cbuf));
-            if (i > 0) {
-                written += snprintf(buf + written,
-                                    buf_size > (size_t)written ? buf_size - written : 0, " | ");
-            }
-            written += snprintf(buf + written, buf_size > (size_t)written ? buf_size - written : 0,
-                                "%s: %s", t->data.variant.cases[i].name, cbuf);
+        bool is_struct = t->kind == EAST_TYPE_STRUCT;
+        EastTypeField *fields = is_struct ? t->data.struct_.fields : t->data.variant.cases;
+        size_t n = is_struct ? t->data.struct_.num_fields : t->data.variant.num_cases;
+        east_buf_appendf(buf, cap, off, "%s { ", is_struct ? "Struct" : "Variant");
+        for (size_t i = 0; i < n; i++) {
+            if (i > 0) east_buf_appendf(buf, cap, off, is_struct ? ", " : " | ");
+            east_buf_appendf(buf, cap, off, "%s: ", fields[i].name);
+            type_print_into(fields[i].type, buf, cap, off);
         }
-        written +=
-            snprintf(buf + written, buf_size > (size_t)written ? buf_size - written : 0, " }");
-        return written;
+        east_buf_appendf(buf, cap, off, " }");
+        return;
     }
 
     case EAST_TYPE_FUNCTION:
-    case EAST_TYPE_ASYNC_FUNCTION: {
-        const char *prefix = (t->kind == EAST_TYPE_ASYNC_FUNCTION) ? "AsyncFunction" : "Function";
-        int written = snprintf(buf, buf_size, "%s(", prefix);
+    case EAST_TYPE_ASYNC_FUNCTION:
+        east_buf_appendf(buf, cap, off, "%s(", east_type_kind_name(t->kind));
         for (size_t i = 0; i < t->data.function.num_inputs; i++) {
-            char ibuf[256];
-            east_type_print(t->data.function.inputs[i], ibuf, sizeof(ibuf));
-            if (i > 0) {
-                written += snprintf(buf + written,
-                                    buf_size > (size_t)written ? buf_size - written : 0, ", ");
-            }
-            written += snprintf(buf + written, buf_size > (size_t)written ? buf_size - written : 0,
-                                "%s", ibuf);
+            if (i > 0) east_buf_appendf(buf, cap, off, ", ");
+            type_print_into(t->data.function.inputs[i], buf, cap, off);
         }
-        char obuf[256];
-        east_type_print(t->data.function.output, obuf, sizeof(obuf));
-        written += snprintf(buf + written, buf_size > (size_t)written ? buf_size - written : 0,
-                            ") -> %s", obuf);
-        return written;
-    }
+        east_buf_appendf(buf, cap, off, ") -> ");
+        type_print_into(t->data.function.output, buf, cap, off);
+        return;
 
     case EAST_TYPE_RECURSIVE:
-        if (t->data.recursive.node) {
-            return snprintf(buf, buf_size, "Recursive(...)");
-        }
-        return snprintf(buf, buf_size, "Recursive(empty)");
+        east_buf_appendf(buf, cap, off,
+                         t->data.recursive.node ? "Recursive(...)" : "Recursive(empty)");
+        return;
     }
 
-    return snprintf(buf, buf_size, "Unknown");
+    east_buf_appendf(buf, cap, off, "Unknown");
+}
+
+int east_type_print(EastType *t, char *buf, size_t buf_size)
+{
+    size_t off = 0;
+    type_print_into(t, buf, buf_size, &off);
+    return off > (size_t)INT_MAX ? INT_MAX : (int)off;
 }
 
 /* ------------------------------------------------------------------ */

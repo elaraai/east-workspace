@@ -154,33 +154,53 @@ lint: check-deps
 
 # ── Test Services (Docker) ───────────────────────────────────────────
 
+# Runs a command showing only the last line it prints — or, when it fails, its
+# last 20 — and answers with the command's own status. Piped to `tail`, a
+# command that fails answers with tail's status, and the target passes.
+define last_line
+out=$$($(1) 2>&1); status=$$?; \
+if [ $$status -eq 0 ]; then printf '%s\n' "$$out" | tail -1; else printf '%s\n' "$$out" | tail -20; fi; \
+exit $$status
+endef
+
 ## Start test services (Postgres, MySQL, MongoDB, Redis, MinIO, FTP, SFTP, httpbin)
 services-up:
-	@docker/services/up.sh 2>&1 | tail -1
+	@$(call last_line,docker/services/up.sh)
 
 ## Stop test services
 services-down:
-	@docker compose -f docker/services/docker-compose.yml --profile services down -v 2>&1 | tail -1
+	@$(call last_line,docker compose -f docker/services/docker-compose.yml --profile services down -v)
 
 ## Show test services status
 services-status:
 	docker compose -f docker/services/docker-compose.yml --profile services ps
 
 # ── e3 LAN server ─────────────────────────────────────────────────────
-# Serve e3 repos over HTTP so LAN peers can deploy + run against them. The
-# ghcr.io/elaraai/e3 image bundles every runtime (east-node/py/c) so tasks
-# execute server-side.
+# Serve e3 repos over plain HTTP on this machine's LAN address so peers can
+# deploy + run against them. The ghcr.io/elaraai/e3 image bundles every runtime
+# (east-node/py/c) so tasks execute server-side.
+#
+# WHILE IT RUNS, ANYONE ON THAT NETWORK CAN LOG IN AND USE THE SERVER: read and
+# change every repo in $(E3_REPOS_DIR), read the E3_DATA_DIRS mounted into it,
+# and run tasks on this machine. It serves the development login (--oidc) with
+# E3_AUTH_AUTO_APPROVE=1, which approves any device code with no prompt, and
+# --oidc-allow-network, which lets that login be served on an address other
+# than loopback. Run it on a trusted development network only, and stop it
+# (make server-e3-down) when you are done with it.
 #
 # The e3 CLI requires a token for ANY http:// repo — it refuses client-side
-# before it even contacts the server — so the server runs its built-in OIDC
-# provider with E3_AUTH_AUTO_APPROVE=1: `e3 auth login <url> --no-browser` then
-# mints a dev-user token with no prompt (a rubber stamp — fine for a trusted
-# LAN, effectively no auth). `--network host` (Linux) makes the OIDC issuer URL
-# (http://$(E3_HOST):<port>) match what clients type, which the login flow needs.
+# before it even contacts the server — so `e3 auth login <url> --no-browser`
+# mints a dev-user token for whoever runs it. `--network host` (Linux) makes the
+# login's issuer URL (http://$(E3_HOST):<port>) match what clients type, which
+# the login flow needs.
 #
-# Repos live in a real host dir ($(E3_REPOS_DIR), bind-mounted; root-owned on the
-# host — sudo chown -R $$USER $(E3_REPOS_DIR) to reclaim). First free port in
-# E3_PORTS (default 3000-3010) wins; pin with E3_PORT=<n>, address with E3_HOST=<ip>.
+# Repos live in a real host dir ($(E3_REPOS_DIR), bind-mounted). The container
+# runs as the invoking user, with HOME=/tmp (writable by any uid), so what it
+# writes to the mounts is that user's. A repos dir an earlier server wrote as
+# root is not writable by that user: the target checks the dir and its entries
+# first, and if one is not, prints the sudo chown to run and stops. First free
+# port in E3_PORTS (default 3000-3010) wins; pin with E3_PORT=<n>, address with
+# E3_HOST=<ip>.
 #
 # Tasks run INSIDE the container, so any host files they read must be mounted in.
 # E3_DATA_DIRS = space-separated host dirs exposed read-only at the SAME path
@@ -204,9 +224,15 @@ E3_GPUS      ?=
 # auto-approve auth is a rubber stamp anyway). Accepts 5s/15m/1h/7d/30d style.
 E3_TOKEN_EXPIRY ?= 720h
 
-## Build the e3 image + start the OIDC LAN server (auto-approve; logs in this machine)
+## Build the e3 image + start the LAN server with an auto-approved development
+## login (logs in this machine): anyone on the network can log in and use it
+## while it runs — a trusted development network only
 server-e3:
 	@mkdir -p $(E3_REPOS_DIR)
+	@for p in "$(E3_REPOS_DIR)" "$(E3_REPOS_DIR)"/*; do \
+	  [ -e "$$p" ] || continue; \
+	  [ -w "$$p" ] || { echo "server-e3: $$p is not writable by uid $$(id -u), which the server runs as; run: sudo chown -R $$(id -u):$$(id -g) $(E3_REPOS_DIR)" >&2; exit 1; }; \
+	done
 	@test -n "$(E3_HOST)" || { echo "could not detect a LAN IP — set E3_HOST=<ip>" >&2; exit 1; }
 	@docker compose -f docker/images/docker-compose.yml build e3
 	@mounts=""; for d in $(E3_DATA_DIRS); do \
@@ -217,9 +243,10 @@ server-e3:
 	ok=; for port in $(if $(E3_PORT),$(E3_PORT),$(E3_PORTS)); do \
 	  docker rm -f e3-server >/dev/null 2>&1 || true; \
 	  docker run -d --name e3-server --restart unless-stopped --network host $(if $(E3_GPUS),--gpus $(E3_GPUS)) \
+	    --user "$$(id -u):$$(id -g)" -e HOME=/tmp \
 	    -e E3_AUTH_AUTO_APPROVE=1 -v $(E3_REPOS_DIR):/data/repos $$mounts $(E3_MOUNTS) \
 	    ghcr.io/elaraai/e3:latest \
-	    e3-api-server --repos /data/repos --host $(E3_HOST) --port $$port --oidc --token-expiry $(E3_TOKEN_EXPIRY) >/dev/null 2>&1 || true; \
+	    e3-api-server --repos /data/repos --host $(E3_HOST) --port $$port --oidc --oidc-allow-network --token-expiry $(E3_TOKEN_EXPIRY) >/dev/null 2>&1 || true; \
 	  for i in 1 2 3 4 5 6 7 8; do \
 	    curl -s --connect-timeout 1 --max-time 2 http://$(E3_HOST):$$port/.well-known/openid-configuration 2>/dev/null \
 	      | grep -q device_authorization_endpoint && { ok=$$port; break; }; \
@@ -259,9 +286,9 @@ server-e3-logs:
 ## Export all test IR (required before the east-py, east-c and east-web compliance tests)
 test-export:
 	@echo "Exporting test IR..."
-	@EAST_QUIET=1 $(MAKE) --no-print-directory -C $(CURDIR)/libs/east test-export 2>&1 | tail -1
-	@EAST_QUIET=1 $(MAKE) --no-print-directory -C $(CURDIR)/libs/east-node test-export 2>&1 | tail -1
-	@EAST_QUIET=1 $(MAKE) --no-print-directory -C $(CURDIR)/libs/east-py test-export 2>&1 | tail -1
+	@$(call last_line,EAST_QUIET=1 $(MAKE) --no-print-directory -C $(CURDIR)/libs/east test-export)
+	@$(call last_line,EAST_QUIET=1 $(MAKE) --no-print-directory -C $(CURDIR)/libs/east-node test-export)
+	@$(call last_line,EAST_QUIET=1 $(MAKE) --no-print-directory -C $(CURDIR)/libs/east-py test-export)
 
 # ── Full Test Run ────────────────────────────────────────────────────
 
@@ -348,7 +375,8 @@ help:
 	@echo "  services-status  - Show test services status"
 	@echo ""
 	@echo "e3 LAN server (Docker, Linux):"
-	@echo "  server-e3        - Serve e3 repos over HTTP + OIDC auto-approve (auto-picks free port 3000-3010)"
+	@echo "  server-e3        - Serve e3 repos on the LAN with an auto-approved login: anyone on the network"
+	@echo "                     can use it while it runs (trusted dev network only; auto-picks port 3000-3010)"
 	@echo "  server-e3-update - Rebuild image at latest published packages (--no-cache) + restart"
 	@echo "  server-e3-down   - Stop the e3 server (repos dir preserved)"
 	@echo "  server-e3-logs   - Follow the e3 server logs"

@@ -17,6 +17,9 @@
 # east-py image's does not. An image built FROM this one adds packages with uv,
 # which installs into it:
 #   RUN uv pip install <package>
+#
+# Runs as the user node (uid 1000). An image built FROM this one that needs
+# root for its own build steps says USER root for them, and USER node after.
 
 # The base MUST be the same lockstep version this layer installs — the two
 # resolve to one coherent python environment. BASE_IMAGE is overridable for
@@ -26,21 +29,27 @@ ARG BASE_IMAGE=ghcr.io/elaraai/east-py:${EAST_PY_VERSION}
 FROM ${BASE_IMAGE}
 
 LABEL org.opencontainers.image.source="https://github.com/elaraai/east-workspace"
-LABEL org.opencontainers.image.description="East Python Datascience Runtime - BUSL-1.1 + AGPL-3.0"
-LABEL org.opencontainers.image.licenses="BUSL-1.1 AND AGPL-3.0"
+LABEL org.opencontainers.image.description="East Python Datascience Runtime: east-py, east-py-std, east-py-io, east-py-cli and east-py-datascience on Python 3.12"
+LABEL org.opencontainers.image.licenses="BUSL-1.1 AND AGPL-3.0-or-later"
 
 # Re-declare after FROM (args before FROM are not in the build stage scope).
 ARG EAST_PY_VERSION=latest
 # Cache-bust knob for the version-pinned PyPI install (see Dockerfile.e3).
 ARG EAST_PY_CACHEBUST=0
 
+# As the east-py image does, this layer runs as node, and so does the image:
+# the virtualenv and /opt/e3 it writes are node's, and nothing here needs
+# root. uv is the base's.
+USER node
+
 # The single datascience layer. "latest" means no version constraint
 # (dev/local convenience) — releases always pin, and install under the
 # release's pins: torch is then the build the package's extras pin, and every
 # other package the build the release was tested with. The script fetches the
 # pins from the release's published @elaraai/e3-core into /opt/e3, in place of
-# the base image's, so they are this release's whatever the base is.
-COPY docker/images/install-packages.sh /tmp/install-packages.sh
+# the base image's, so they are this release's whatever the base is. The
+# script is copied as node's, so that this layer can remove it.
+COPY --chown=node:node docker/images/install-packages.sh /tmp/install-packages.sh
 RUN chmod +x /tmp/install-packages.sh && \
     EAST_PY_PINS_DIR=/opt/e3 /tmp/install-packages.sh --datascience-only && \
     rm /tmp/install-packages.sh
@@ -48,7 +57,7 @@ RUN chmod +x /tmp/install-packages.sh && \
 # What this image holds, for an environment built over it: its tier manifest
 # (e3: environments built over their base tier). Written last, by the
 # interpreter the image's tasks run with, so it names everything installed.
-COPY libs/e3/packages/e3-core/tier/tier-manifest.py /tmp/tier-manifest.py
+COPY --chown=node:node libs/e3/packages/e3-core/tier/tier-manifest.py /tmp/tier-manifest.py
 RUN mkdir -p /opt/e3 && \
     /opt/venv/bin/python /tmp/tier-manifest.py /opt/e3/tier-manifest.json && \
     rm /tmp/tier-manifest.py

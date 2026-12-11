@@ -31,12 +31,12 @@ from east import (
 )
 from east.expression import ExpressionError
 
-Source = VariantType([("vessel", StringType), ("added", NullType)])
+Source = VariantType([("bin", StringType), ("added", NullType)])
 Row = StructType([("code", StringType)])
 
 
 def _rows() -> EastArray:
-    return EastArray(Row, [{"code": "TANK-1"}, {"code": "ADDED"}])
+    return EastArray(Row, [{"code": "BIN-1"}, {"code": "ADDED"}])
 
 
 # ── #530: f-strings / str() bail loudly instead of constant-folding ────────
@@ -88,8 +88,8 @@ def test_impure_callbacks_are_refused():
 # ── #536: the out= sweep, threading the hint into the callback ─────────────
 
 def test_map_out_is_accepted_and_types_a_variant_building_callback():
-    out = _rows().map(lambda _b, r: variant("vessel", r["code"]), out=Source)
-    assert [(v.type, v.value) for v in out] == [("vessel", "TANK-1"), ("vessel", "ADDED")]
+    out = _rows().map(lambda _b, r: variant("bin", r["code"]), out=Source)
+    assert [(v.type, v.value) for v in out] == [("bin", "BIN-1"), ("bin", "ADDED")]
 
 
 def test_map_out_contradiction_raises():
@@ -108,10 +108,10 @@ def test_filter_map_out_types_the_some_payload():
     from east import none, some
 
     out = _rows().filter_map(
-        lambda _b, r: if_else(r["code"] == "ADDED", none, some(variant("vessel", r["code"]))),
+        lambda _b, r: if_else(r["code"] == "ADDED", none, some(variant("bin", r["code"]))),
         out=Source,
     )
-    assert [(v.type, v.value) for v in out] == [("vessel", "TANK-1")]
+    assert [(v.type, v.value) for v in out] == [("bin", "BIN-1")]
 
 
 def test_map_reduce_out_is_accepted():
@@ -134,26 +134,26 @@ def test_flatten_out_pins_the_element_type():
 def test_to_dict_key_and_value_outs_type_the_projections():
     d = EastDict(StringType, IntegerType, {"a": 1, "b": 2})
     got = d.to_dict(
-        lambda _b, _v, k: variant("vessel", k),
+        lambda _b, _v, k: variant("bin", k),
         lambda _b, v: v,
         None,
         key_out=Source,
         value_out=IntegerType,
     )
-    assert {k.type for k in got} == {"vessel"}
+    assert {k.type for k in got} == {"bin"}
 
 
 def test_group_reduce_key_out_types_a_variant_group_key():
     d = EastDict(StringType, IntegerType, {"a": 1, "ADDED": 2})
     got = d.group_reduce(
         lambda _b, _v, k: if_else(k == "ADDED", variant("added", east_null),
-                            variant("vessel", k)),
+                            variant("bin", k)),
         lambda _b, _gk: 0,
         lambda _b, acc, v: acc + v,
         key_out=Source,
         acc_out=IntegerType,
     )
-    assert {k.type for k in got} == {"vessel", "added"}
+    assert {k.type for k in got} == {"bin", "added"}
     assert sum(got.values()) == 3
 
 

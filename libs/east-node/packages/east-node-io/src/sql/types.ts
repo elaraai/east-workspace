@@ -75,7 +75,8 @@ export const PostgresConfigType = StructType({
     password: StringType,
 
     /**
-     * Enable SSL/TLS connection.
+     * Connect over TLS, verifying the server's certificate against the
+     * process's trust store (on Node, `NODE_EXTRA_CA_CERTS` adds a CA).
      * Optional, defaults to false.
      */
     ssl: OptionType(BooleanType),

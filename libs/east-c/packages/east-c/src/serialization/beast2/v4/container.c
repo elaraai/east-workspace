@@ -37,48 +37,45 @@ ByteBuffer *east_beast2_v4_encode_full(EastValue *value, EastType *type)
     ctx.value_table = &vtable;
 
     ByteBuffer *vt_buf = byte_buffer_new(256);
-    write_value_table_section(&vtable, &ctx, vt_buf);
-
-    /* 3. Encode value stream (mutable containers are varint indices) */
     ByteBuffer *value_buf = byte_buffer_new(256);
-    beast2_encode_value(value_buf, value, type, &ctx);
+    ByteBuffer *sm_buf = byte_buffer_new(16);
+    ByteBuffer *buf = byte_buffer_new(256);
+    bool buffers = vt_buf && value_buf && sm_buf && buf;
+    if (buffers) {
+        write_value_table_section(&vtable, &ctx, vt_buf);
+
+        /* 3. Encode value stream (mutable containers are varint indices) */
+        beast2_encode_value(value_buf, value, type, &ctx);
+    }
 
     /* If encode raised an east error (e.g. malformed variant), bail out early
      * so the caller sees NULL and can read the message via east_builtin_get_error.
      * get_error() consumes the message, so re-post it after cleanup so the
      * Python/CLI caller can still read it. */
-    {
-        char *saved_err = east_builtin_get_error();
-        if (saved_err) {
-            beast2_enc_ctx_free(&ctx);
-            byte_buffer_free(value_buf);
-            flat_tt_free(&flat_tt);
-            beast2_vt_free(&vtable);
-            string_table_enc_free(&string_table);
-            byte_buffer_free(vt_buf);
-            east_builtin_error(saved_err); /* strdups internally */
-            free(saved_err);
-            return NULL;
-        }
-    }
+    char *saved_err = east_builtin_get_error();
+    if (!saved_err && buffers) {
+        /* 4. Write source map section (discovered from function values, or empty) */
+        EastSourceMap empty_sm = {0};
+        EastSourceMap *sm = ctx.source_map ? ctx.source_map : &empty_sm;
+        write_source_map_section(sm, &string_table, sm_buf);
 
-    /* 4. Write source map section (discovered from function values, or empty) */
-    EastSourceMap empty_sm = {0};
-    EastSourceMap *sm = ctx.source_map ? ctx.source_map : &empty_sm;
-    ByteBuffer *sm_buf = byte_buffer_new(16);
-    write_source_map_section(sm, &string_table, sm_buf);
+        /* 5. Assemble: magic + type_table + string_table + source_map + value_table + value_stream
+         */
+        byte_buffer_write_bytes(buf, BEAST2_MAGIC, 8);
+        write_type_table_section(root_idx, &flat_tt, buf);
+        write_string_table_section(&string_table, buf);
+        byte_buffer_write_bytes(buf, sm_buf->data, sm_buf->len);
+        byte_buffer_write_bytes(buf, vt_buf->data, vt_buf->len);
+        byte_buffer_write_bytes(buf, value_buf->data, value_buf->len);
+    }
+    /* A table or buffer memory could not be had for, or a buffer that could
+     * not grow, leaves the blob short: the encode fails rather than return
+     * it. */
+    bool short_of_memory = !buffers || flat_tt.failed || vtable.failed || string_table.failed ||
+                           byte_buffer_failed(vt_buf) || byte_buffer_failed(value_buf) ||
+                           byte_buffer_failed(sm_buf) || byte_buffer_failed(buf);
 
     beast2_enc_ctx_free(&ctx);
-
-    /* 5. Assemble: magic + type_table + string_table + source_map + value_table + value_stream */
-    ByteBuffer *buf = byte_buffer_new(256);
-    byte_buffer_write_bytes(buf, BEAST2_MAGIC, 8);
-    write_type_table_section(root_idx, &flat_tt, buf);
-    write_string_table_section(&string_table, buf);
-    byte_buffer_write_bytes(buf, sm_buf->data, sm_buf->len);
-    byte_buffer_write_bytes(buf, vt_buf->data, vt_buf->len);
-    byte_buffer_write_bytes(buf, value_buf->data, value_buf->len);
-
     byte_buffer_free(sm_buf);
     byte_buffer_free(vt_buf);
     byte_buffer_free(value_buf);
@@ -86,27 +83,91 @@ ByteBuffer *east_beast2_v4_encode_full(EastValue *value, EastType *type)
     beast2_vt_free(&vtable);
     string_table_enc_free(&string_table);
 
+    if (saved_err) {
+        byte_buffer_free(buf);
+        east_builtin_error(saved_err); /* strdups internally */
+        free(saved_err);
+        return NULL;
+    }
+    if (short_of_memory) {
+        byte_buffer_free(buf);
+        east_builtin_error("beast2 v4 encode: out of memory");
+        return NULL;
+    }
     return buf;
 }
 
-/* Read the source-map section into a fresh heap map holding one reference.
- * Decoded function values take their own reference to it, so the map they
- * resolve against outlives this decode call — the embedded-struct form left
- * every decoded closure pointing into a dead stack frame. NULL on OOM (the
- * decode then proceeds without a map). */
-static EastSourceMap *read_heap_source_map(const uint8_t *data, size_t len, size_t *offset,
-                                           Beast2StringTableDec *st)
+/* Read the source-map section into a fresh heap map holding one reference,
+ * in *out. Decoded function values take their own reference to it, so the
+ * map they resolve against outlives this decode call — the embedded-struct
+ * form left every decoded closure pointing into a dead stack frame. False,
+ * *out untouched, when the section does not read or memory cannot be had for
+ * the map. */
+static bool read_heap_source_map(const uint8_t *data, size_t len, size_t *offset,
+                                 Beast2StringTableDec *st, EastSourceMap **out)
 {
-    EastSourceMap parsed = read_source_map_section(data, len, offset, st);
+    EastSourceMap parsed;
+    if (!read_source_map_section(data, len, offset, st, &parsed)) return false;
     EastSourceMap *sm = east_source_map_new();
     if (!sm) {
         beast2_source_map_free(&parsed);
-        return NULL;
+        east_builtin_error("beast2 v4: out of memory reading the source map");
+        return false;
     }
     sm->stacks = parsed.stacks;
     sm->stack_counts = parsed.stack_counts;
     sm->num_stacks = parsed.num_stacks;
-    return sm;
+    *out = sm;
+    return true;
+}
+
+/* The sections after the type table, read and held for one decode. */
+typedef struct {
+    TypeTableResult tt;
+    Beast2StringTableDec st;
+    EastSourceMap *sm;
+    Beast2MutableValues mv;
+} B2V4Sections;
+
+/* Reads the string table, source map and value table sections at *offset,
+ * the type table already in s->tt. False when one does not read: the decode
+ * fails there, whatever a value stream after it would make of the bytes — a
+ * Null root reads none, and would read as null after any section. What was
+ * read is in `s`, for b2v4_sections_free. */
+static bool b2v4_read_sections(const uint8_t *data, size_t len, size_t *offset, B2V4Sections *s,
+                               bool frozen)
+{
+    s->st = read_string_table_section(data, len, offset);
+    return !s->st.failed && read_heap_source_map(data, len, offset, &s->st, &s->sm) &&
+           read_value_table_section(data, len, offset, s->tt.types, s->tt.count, &s->st, frozen,
+                                    &s->mv);
+}
+
+/* Decodes the value stream at *offset as `type`, against the sections. */
+static EastValue *b2v4_decode_stream(const uint8_t *data, size_t len, size_t *offset,
+                                     EastType *type, B2V4Sections *s, bool frozen)
+{
+    Beast2DecodeCtx dctx;
+    beast2_dec_ctx_init(&dctx);
+    dctx.global_types = s->tt.types;
+    dctx.global_type_table_size = s->tt.count;
+    dctx.string_table = &s->st;
+    dctx.rows = s->mv.count ? &s->mv : NULL;
+    dctx.source_map = s->sm;
+    dctx.frozen = frozen;
+    EastValue *result = beast2_decode_value(data, len, offset, type, &dctx);
+    beast2_dec_ctx_free(&dctx);
+    return result;
+}
+
+/* Lets go of the sections: the value table's reference to each row among
+ * them — the decoded value holds its own to each row it names. */
+static void b2v4_sections_free(B2V4Sections *s)
+{
+    type_table_result_free(&s->tt);
+    string_table_dec_free(&s->st);
+    east_source_map_release(s->sm);
+    beast2_mutable_values_free(&s->mv);
 }
 
 EastValue *east_beast2_v4_decode_full(const uint8_t *data, size_t len, EastType *type, bool frozen)
@@ -122,58 +183,30 @@ EastValue *east_beast2_v4_decode_full(const uint8_t *data, size_t len, EastType 
 
     size_t offset = 8;
 
-    /* 2. Read flat type table section; its root must be the type asked for */
-    TypeTableResult tt = read_type_table_section(data, len, &offset);
-    if (tt.root_type && !b2_decode_type_matches(tt.root_type, type)) {
-        type_table_result_free(&tt);
+    /* 2. Read flat type table section; its root must be the type asked for —
+     * a table that names no root names no type, and is refused. */
+    B2V4Sections s = {0};
+    s.tt = read_type_table_section(data, len, &offset);
+    if (!s.tt.root_type || !b2_decode_type_matches(s.tt.root_type, type)) {
+        type_table_result_free(&s.tt);
         return NULL;
     }
 
-    /* 3. Read string table section */
-    Beast2StringTableDec st = read_string_table_section(data, len, &offset);
-
-    /* 4. Read source map section */
-    EastSourceMap *sm = read_heap_source_map(data, len, &offset, &st);
-
-    /* 5. Read value table section (two-pass) */
-    Beast2MutableValues mv =
-        read_value_table_section(data, len, &offset, tt.types, tt.count, &st, frozen);
+    /* 3-5. String table, source map, value table (two-pass) */
+    if (!b2v4_read_sections(data, len, &offset, &s, frozen)) {
+        b2v4_sections_free(&s);
+        return NULL;
+    }
 
     /* 6. Decode value stream */
-    Beast2DecodeCtx dctx;
-    beast2_dec_ctx_init(&dctx);
-    dctx.global_types = tt.types;
-    dctx.global_type_table_size = tt.count;
-    dctx.string_table = &st;
-    dctx.mutable_values = mv.values;
-    dctx.mutable_values_count = mv.count;
-    dctx.source_map = sm;
-    dctx.frozen = frozen;
-    EastValue *result = beast2_decode_value(data, len, &offset, type, &dctx);
-    beast2_dec_ctx_free(&dctx);
-
-    if (!result) {
-        type_table_result_free(&tt);
-        string_table_dec_free(&st);
-        east_source_map_release(sm);
-        free(mv.values);
-        return NULL;
-    }
+    EastValue *result = b2v4_decode_stream(data, len, &offset, type, &s, frozen);
 
     /* 7. Verify all bytes consumed */
-    if (offset != len) {
+    if (result && offset != len) {
         east_value_release(result);
-        type_table_result_free(&tt);
-        string_table_dec_free(&st);
-        east_source_map_release(sm);
-        free(mv.values);
-        return NULL;
+        result = NULL;
     }
-
-    type_table_result_free(&tt);
-    string_table_dec_free(&st);
-    east_source_map_release(sm);
-    free(mv.values);
+    b2v4_sections_free(&s);
     return result;
 }
 
@@ -187,41 +220,26 @@ EastValue *east_beast2_v4_decode_auto(const uint8_t *data, size_t len)
     size_t offset = 8;
 
     /* 1. Read flat type table (includes root type) */
-    TypeTableResult tt = read_type_table_section(data, len, &offset);
-    if (!tt.root_type) return NULL;
-
-    /* 2. Read string table */
-    Beast2StringTableDec st = read_string_table_section(data, len, &offset);
-
-    /* 3. Read source map section */
-    EastSourceMap *sm = read_heap_source_map(data, len, &offset, &st);
-
-    /* 4. Read value table section */
-    Beast2MutableValues mv =
-        read_value_table_section(data, len, &offset, tt.types, tt.count, &st, false);
-
-    /* 5. Decode value stream using root type */
-    Beast2DecodeCtx dctx;
-    beast2_dec_ctx_init(&dctx);
-    dctx.global_types = tt.types;
-    dctx.global_type_table_size = tt.count;
-    dctx.string_table = &st;
-    dctx.mutable_values = mv.values;
-    dctx.mutable_values_count = mv.count;
-    dctx.source_map = sm;
-    EastValue *result = beast2_decode_value(data, len, &offset, tt.root_type, &dctx);
-    beast2_dec_ctx_free(&dctx);
-
-    type_table_result_free(&tt);
-    string_table_dec_free(&st);
-    east_source_map_release(sm);
-    free(mv.values);
-
-    if (!result) return NULL;
-    if (offset != len) {
-        east_value_release(result);
+    B2V4Sections s = {0};
+    s.tt = read_type_table_section(data, len, &offset);
+    if (!s.tt.root_type) {
+        type_table_result_free(&s.tt);
         return NULL;
     }
+
+    /* 2-4. String table, source map, value table */
+    if (!b2v4_read_sections(data, len, &offset, &s, false)) {
+        b2v4_sections_free(&s);
+        return NULL;
+    }
+
+    /* 5. Decode value stream using root type */
+    EastValue *result = b2v4_decode_stream(data, len, &offset, s.tt.root_type, &s, false);
+    if (result && offset != len) {
+        east_value_release(result);
+        result = NULL;
+    }
+    b2v4_sections_free(&s);
     return result;
 }
 
@@ -235,35 +253,22 @@ IRNode *east_beast2_v4_decode_ir(const uint8_t *data, size_t len, EastValue **ir
     if (!east_type_type) east_type_of_type_init();
 
     size_t offset = 8;
-    TypeTableResult tt = read_type_table_section(data, len, &offset);
-    if (tt.root_type && !b2_decode_type_matches(tt.root_type, east_ir_type)) {
-        type_table_result_free(&tt);
+    B2V4Sections s = {0};
+    s.tt = read_type_table_section(data, len, &offset);
+    if (!s.tt.root_type || !b2_decode_type_matches(s.tt.root_type, east_ir_type)) {
+        type_table_result_free(&s.tt);
         return NULL;
     }
-    Beast2StringTableDec st = read_string_table_section(data, len, &offset);
-    EastSourceMap *sm = read_heap_source_map(data, len, &offset, &st);
-
-    /* Read value table section (IR arrays are mutable containers) */
-    Beast2MutableValues mv =
-        read_value_table_section(data, len, &offset, tt.types, tt.count, &st, false);
+    /* Read the rest (IR arrays are mutable containers in the value table) */
+    if (!b2v4_read_sections(data, len, &offset, &s, false)) {
+        b2v4_sections_free(&s);
+        return NULL;
+    }
 
     /* Decode IR as EastValue variant tree */
-    Beast2DecodeCtx dctx;
-    beast2_dec_ctx_init(&dctx);
-    dctx.global_types = tt.types;
-    dctx.global_type_table_size = tt.count;
-    dctx.string_table = &st;
-    dctx.mutable_values = mv.values;
-    dctx.mutable_values_count = mv.count;
-    dctx.source_map = sm;
-    EastValue *ir_value = beast2_decode_value(data, len, &offset, east_ir_type, &dctx);
-    beast2_dec_ctx_free(&dctx);
-
+    EastValue *ir_value = b2v4_decode_stream(data, len, &offset, east_ir_type, &s, false);
     if (!ir_value) {
-        type_table_result_free(&tt);
-        string_table_dec_free(&st);
-        east_source_map_release(sm);
-        free(mv.values);
+        b2v4_sections_free(&s);
         return NULL;
     }
 
@@ -276,16 +281,12 @@ IRNode *east_beast2_v4_decode_ir(const uint8_t *data, size_t len, EastValue **ir
     }
 
     /* Hand the caller the map's reference when asked for and the blob carried
-     * any stacks; otherwise drop it. */
-    if (source_map_out && sm && sm->num_stacks > 0) {
-        *source_map_out = sm;
-    } else {
-        east_source_map_release(sm);
+     * any stacks; otherwise the sections' release drops it. */
+    if (source_map_out && s.sm && s.sm->num_stacks > 0) {
+        *source_map_out = s.sm;
+        s.sm = NULL;
     }
-
-    type_table_result_free(&tt);
-    string_table_dec_free(&st);
-    free(mv.values);
+    b2v4_sections_free(&s);
     return ir;
 }
 

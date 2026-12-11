@@ -61,6 +61,23 @@ static bool string_is(const EastValue *v, const char *text)
            memcmp(v->data.string.data, text, len) == 0;
 }
 
+/* The entries' counts add up to the collection's length, as an index's do
+ * (b2v5_read_index): counts that add up to a length this runtime cannot
+ * represent describe no segments it could hold. A count that is no positive
+ * Integer is the pager's to refuse, naming its entry. */
+static bool manifest_counts_add_up(EastValue *manifest)
+{
+    EastValue *entries = east_struct_get_field_idx(manifest, 5);
+    size_t total = 0;
+    for (size_t i = 0; i < entries->data.array.len; i++) {
+        EastValue *count = east_struct_get_field_idx(entries->data.array.items[i], 2);
+        if (!count || count->kind != EAST_VAL_INTEGER || count->data.integer <= 0) continue;
+        uint64_t n = (uint64_t)count->data.integer;
+        if ((uint64_t)(size_t)n != n || !east_size_add(total, (size_t)n, &total)) return false;
+    }
+    return true;
+}
+
 int east_beast2_read_manifest(const uint8_t *data, size_t len, EastValue **manifest_out)
 {
     if (manifest_out) *manifest_out = NULL;
@@ -97,6 +114,12 @@ int east_beast2_read_manifest(const uint8_t *data, size_t len, EastValue **manif
                            "build does not read");
         return -1;
     }
+    if (!manifest_counts_add_up(manifest)) {
+        east_value_release(manifest);
+        east_builtin_error("beast2 v5: the manifest's element counts add up past what a length "
+                           "can be");
+        return -1;
+    }
     if (manifest_out)
         *manifest_out = manifest;
     else
@@ -114,7 +137,7 @@ typedef struct {
 } ManifestDir;
 
 /* A name is a SHA-256 in lowercase hex, and nothing else reaches a path. */
-static bool sha256_named(const EastValue *hash)
+bool b2v5_names_sha256(const EastValue *hash)
 {
     if (!hash || hash->kind != EAST_VAL_STRING || hash->data.string.len != 64) return false;
     for (size_t i = 0; i < 64; i++) {
@@ -166,7 +189,7 @@ static bool fetch_segment(const char *path)
     snprintf(want, need, "%s.want", path);
     snprintf(error, need, "%s.error", path);
     bool ok = true;
-    FILE *asked = fopen(want, "ab");
+    FILE *asked = east_fopen_write(want, "ab");
     if (!asked) {
         snprintf(msg, sizeof(msg), "beast2 v5: cannot ask for manifest segment %s: %s", path,
                  strerror(errno));
@@ -205,7 +228,7 @@ static bool manifest_dir_open(void *ctx, size_t i, const uint8_t **data, size_t 
     EastValue *entry = east_array_get(east_struct_get_field_idx(dir->manifest, 5), i);
     EastValue *hash = east_struct_get_field_idx(entry, 0);
     char msg[512];
-    if (!sha256_named(hash)) {
+    if (!b2v5_names_sha256(hash)) {
         snprintf(msg, sizeof(msg),
                  "beast2 v5: manifest entry %zu does not name its segment by a SHA-256", i);
         east_builtin_error(msg);
@@ -380,7 +403,7 @@ Beast2ManifestWriter *east_beast2_manifest_writer_new_with_source_map(
 static bool write_file(const char *path, const uint8_t *bytes, size_t len)
 {
     char msg[512];
-    FILE *f = fopen(path, "wb");
+    FILE *f = east_fopen_write(path, "wb");
     if (!f) {
         snprintf(msg, sizeof(msg), "beast2 v5: cannot write %s: %s", path, strerror(errno));
         east_builtin_error(msg);
@@ -569,7 +592,11 @@ bool east_beast2_write_manifest_dir_with_source_map(EastValue *value, EastType *
     /* Frames deflate on worker threads, as a paged encode's do; the objects
      * never depend on it. */
     east_beast2_manifest_writer_set_parallel(w, true);
-    bool ok = true;
+    /* A Set's or Dict's elements are read by index: their cache made whole
+     * once. */
+    bool ok = (type->kind != EAST_TYPE_SET || east_set_sync(value)) &&
+              (type->kind != EAST_TYPE_DICT || east_dict_sync(value));
+    if (!ok) east_builtin_error("beast2 v5: out of memory reading a collection");
     switch (type->kind) {
     case EAST_TYPE_ARRAY:
         for (size_t i = 0; ok && i < value->data.array.len; i++)

@@ -482,8 +482,7 @@ look as a Tag takes it — `{ colorPalette, variant }`, east-ui's
 `ColorSchemeType` and `StyleVariantType`, a literal or an
 `Array<Flowchart.Types.TagColor>` the app binds, first defined first shown —
 and `legend` lists the defined tags in the canvas's legend, which only a tag
-list shown on the canvas may. The examples are the design's (`Flowchart Records
-Spec.md` §2): the front door's one histogram (`flowchartDwell`), the depot's
+list shown on the canvas may. The examples are the design's: the front door's one histogram (`flowchartDwell`), the depot's
 every read (`flowchartDepot`), the tags' looks from the app's data
 (`flowchartFlagColors`), and the desk's own bins, a bar a bin and to scale
 (`flowchartTicketMinutes`, `flowchartTicketMinutesLinear`).
@@ -614,8 +613,7 @@ a few characters per line. Preserve the shared destination/refusal caption.
 
 ### The app's own records: the Roster's reference case
 
-A builder stores nothing in a shape of its own (#1365, `Builder Interfaces
-Spec.md`). The Roster writes the app's duties, the weeks of its rota and its
+A builder stores nothing in a shape of its own (#1365). The Roster writes the app's duties, the weeks of its rota and its
 cover targets — each an `e3.record` of the app's, bound with
 `Record.bind(record)` — and reads its staff,
 agencies, shift times, teams, positions, activities and suggestions with

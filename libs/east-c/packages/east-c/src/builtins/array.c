@@ -4,23 +4,23 @@
  * Many array operations take function-valued arguments (map, filter, fold, etc.).
  * These call through east_call() from compiler.h.
  */
+#include "east/arena.h"
 #include "east/builtins.h"
+#include "east/checked.h"
 #include "east/compiler.h"
 #include "east/serialization.h"
 #include "east/values.h"
 #include "tree.h"
+#include "type_params.h"
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* Option type context: set by factory, used by impl (immediate call, no interleave) */
+/* Option type context: set by the factory just before the impl runs. An impl
+ * that calls user code reads it before its first callback, which may run
+ * another Option builtin's factory. */
 static _Thread_local EastType *_option_ctx = NULL;
-static EastType *_make_option_type(EastType *inner)
-{
-    const char *names[] = {"none", "some"};
-    EastType *types[] = {&east_null_type, inner};
-    return east_variant_type(names, types, 2);
-}
 
 /* ------------------------------------------------------------------ */
 /* Helper: call a function value with given args                      */
@@ -56,6 +56,51 @@ static EastValue *call_fn(EastValue *fn, EastValue **call_args, size_t nargs)
     }
     eval_result_free(&r);
     return NULL;
+}
+
+static EastValue *out_of_memory(void)
+{
+    east_builtin_error("out of memory");
+    return NULL;
+}
+
+/* A walk that calls user code holds the array still, as TypeScript's
+ * lockForIteration does: the builtins that change its length refuse it
+ * (ITER_GUARD_ARRAY) until the walk ends, so its length is the one the walk
+ * read. One increment and one decrement per walk, nothing per element. Its
+ * slots can still be replaced (ArrayUpdate, ArrayMerge and ArrayMergeAll never
+ * consult the lock, in TypeScript either), so an element is read again at each
+ * step and one kept past a call is held by a reference of its own. */
+static inline void array_lock(EastValue *arr)
+{
+    arr->iter_lock++;
+}
+
+static inline void array_unlock(EastValue *arr)
+{
+    arr->iter_lock--;
+}
+
+/* Room in `arr` for `need` elements, grown as east_array_push grows it; false,
+ * with the array as it was, when the size cannot be represented or memory
+ * cannot be had. */
+static bool array_reserve(EastValue *arr, size_t need)
+{
+    void *items = arr->data.array.items;
+    size_t cap = arr->data.array.cap;
+    if (!east_grow(&items, &cap, need, sizeof(EastValue *))) return false;
+    arr->data.array.items = items;
+    arr->data.array.cap = cap;
+    return true;
+}
+
+/* east_array_push, which loses the value when the array cannot grow; false
+ * then, the array as it was. */
+static bool array_push(EastValue *arr, EastValue *val)
+{
+    size_t len = arr->data.array.len;
+    east_array_push(arr, val);
+    return arr->data.array.len == len + 1;
 }
 
 /* ================================================================== */
@@ -162,9 +207,11 @@ static EastValue *array_update_impl(EastValue **args, size_t n)
         east_builtin_error(msg);
         return NULL;
     }
-    /* Direct mutation of the array items */
-    east_value_retain(args[2]);
+    /* Direct mutation of the array items. Unlocked, as in TypeScript: a
+     * walk of this array may hold what is replaced (tree.h). */
     EastValue *old = arr->data.array.items[(size_t)index];
+    if (!east_builtin_keep_replaced(arr, old)) return NULL;
+    east_value_retain(args[2]);
     arr->data.array.items[(size_t)index] = args[2];
     east_value_release(old);
     return east_null();
@@ -213,15 +260,14 @@ static EastValue *array_push_first_impl(EastValue **args, size_t n)
     FROZEN_GUARD(arr);
     ITER_GUARD_ARRAY(arr);
     EastValue *val = args[1];
-    size_t len = east_array_len(arr);
-    /* Ensure capacity */
-    east_array_push(arr, east_null()); /* grow */
-    /* Shift elements right */
-    for (size_t i = len; i > 0; i--) {
-        arr->data.array.items[i] = arr->data.array.items[i - 1];
-    }
+    size_t len = arr->data.array.len;
+    /* Room first: nothing is shifted unless the array could grow. */
+    if (!array_reserve(arr, len + 1)) return out_of_memory();
+    EastValue **items = arr->data.array.items;
+    memmove(items + 1, items, len * sizeof(EastValue *));
     east_value_retain(val);
-    arr->data.array.items[0] = val;
+    items[0] = val;
+    arr->data.array.len = len + 1;
     return east_null();
 }
 
@@ -310,11 +356,17 @@ static EastValue *array_clear_impl(EastValue **args, size_t n)
     EastValue *arr = args[0];
     FROZEN_GUARD(arr);
     ITER_GUARD_ARRAY(arr);
-    /* Release all elements */
-    for (size_t i = 0; i < east_array_len(arr); i++) {
-        east_value_release(arr->data.array.items[i]);
-    }
+    /* Emptied first, and every slot cleared before its element is released,
+     * so no released element stays behind in the capacity a later builtin
+     * could read. */
+    size_t len = arr->data.array.len;
+    EastValue **items = arr->data.array.items;
     arr->data.array.len = 0;
+    for (size_t i = 0; i < len; i++) {
+        EastValue *gone = items[i];
+        items[i] = NULL;
+        east_value_release(gone);
+    }
     return east_null();
 }
 
@@ -359,18 +411,20 @@ static EastValue *array_range_impl(EastValue **args, size_t n)
     int64_t end = args[1]->data.integer;
     int64_t step = args[2]->data.integer;
     EastValue *result = east_array_new(&east_integer_type);
-    if (step > 0) {
-        for (int64_t i = start; i < end; i += step) {
-            EastValue *v = east_integer(i);
-            east_array_push(result, v);
-            east_value_release(v);
+    if (!result) return out_of_memory();
+    /* TypeScript counts in BigInt, so its loop ends where the next step
+     * passes `end`; here a step that would pass the Integer range passes
+     * `end` too, and ends the loop before it can wrap. */
+    for (int64_t i = start; step > 0 ? i < end : step < 0 && i > end;) {
+        EastValue *v = east_integer(i);
+        bool pushed = v && array_push(result, v);
+        east_value_release(v);
+        if (!pushed) {
+            east_value_release(result);
+            return out_of_memory();
         }
-    } else if (step < 0) {
-        for (int64_t i = start; i > end; i += step) {
-            EastValue *v = east_integer(i);
-            east_array_push(result, v);
-            east_value_release(v);
-        }
+        if (step > 0 ? i > INT64_MAX - step : i < INT64_MIN - step) break;
+        i += step;
     }
     return result;
 }
@@ -385,18 +439,17 @@ static EastValue *array_linspace_impl(EastValue **args, size_t n_args)
     double end = args[1]->data.float64;
     int64_t count = args[2]->data.integer;
     EastValue *result = east_array_new(&east_float_type);
+    if (!result) return out_of_memory();
     if (count <= 0) return result;
-    if (count == 1) {
-        EastValue *v = east_float(start);
-        east_array_push(result, v);
-        east_value_release(v);
-        return result;
-    }
-    double step = (end - start) / (double)(count - 1);
+    double step = count == 1 ? 0.0 : (end - start) / (double)(count - 1);
     for (int64_t i = 0; i < count; i++) {
-        EastValue *v = east_float(start + (double)i * step);
-        east_array_push(result, v);
+        EastValue *v = east_float(count == 1 ? start : start + (double)i * step);
+        bool pushed = v && array_push(result, v);
         east_value_release(v);
+        if (!pushed) {
+            east_value_release(result);
+            return out_of_memory();
+        }
     }
     return result;
 }
@@ -413,6 +466,8 @@ static EastValue *array_map_impl(EastValue **args, size_t n)
     /* We use type_params[1] as elem_type for the result if available,
        otherwise fall back to the source array's elem type */
     EastValue *result = east_array_new(arr->data.array.elem_type);
+    if (!result) return out_of_memory();
+    array_lock(arr);
     for (size_t i = 0; i < len; i++) {
         EastValue *idx = east_integer((int64_t)i);
         EastValue *call_args[] = {east_array_get(arr, i), idx};
@@ -420,12 +475,14 @@ static EastValue *array_map_impl(EastValue **args, size_t n)
         if (!mapped) {
             east_value_release(idx);
             east_value_release(result);
+            array_unlock(arr);
             return NULL;
         }
         east_array_push(result, mapped);
         east_value_release(mapped);
         east_value_release(idx);
     }
+    array_unlock(arr);
     return result;
 }
 
@@ -439,22 +496,30 @@ static EastValue *array_filter_impl(EastValue **args, size_t n)
     EastValue *fn = args[1];
     size_t len = east_array_len(arr);
     EastValue *result = east_array_new(arr->data.array.elem_type);
+    if (!result) return out_of_memory();
+    /* What is kept is the element the predicate was given, as in TypeScript,
+     * even if the predicate replaced it in the array: a borrowing walk, so an
+     * element replaced in the array is held until the walk ends (tree.h). */
+    array_lock(arr);
+    east_builtin_borrow_begin();
     for (size_t i = 0; i < len; i++) {
         EastValue *item = east_array_get(arr, i);
         EastValue *idx = east_integer((int64_t)i);
         EastValue *call_args[] = {item, idx};
         EastValue *pred = call_fn(fn, call_args, 2);
-        if (!pred) {
-            east_value_release(idx);
+        east_value_release(idx);
+        if (!pred || (pred->data.boolean && !array_push(result, item))) {
+            if (pred) east_builtin_error("out of memory");
+            east_value_release(pred);
             east_value_release(result);
+            east_builtin_borrow_end();
+            array_unlock(arr);
             return NULL;
         }
-        if (pred->data.boolean) {
-            east_array_push(result, item);
-        }
-        east_value_release(idx);
         east_value_release(pred);
     }
+    east_builtin_borrow_end();
+    array_unlock(arr);
     return result;
 }
 
@@ -469,6 +534,7 @@ static EastValue *array_fold_impl(EastValue **args, size_t n)
     EastValue *fn = args[2];
     size_t len = east_array_len(arr);
     east_value_retain(acc);
+    array_lock(arr);
     for (size_t i = 0; i < len; i++) {
         EastValue *idx = east_integer((int64_t)i);
         EastValue *call_args[] = {acc, east_array_get(arr, i), idx};
@@ -476,6 +542,7 @@ static EastValue *array_fold_impl(EastValue **args, size_t n)
         if (!new_acc) {
             east_value_release(acc);
             east_value_release(idx);
+            array_unlock(arr);
             return NULL;
         }
         east_value_release(acc);
@@ -484,6 +551,7 @@ static EastValue *array_fold_impl(EastValue **args, size_t n)
         east_value_release(new_acc);
         east_value_release(idx);
     }
+    array_unlock(arr);
     return acc;
 }
 
@@ -500,7 +568,9 @@ static EastValue *array_scan_impl(EastValue **args, size_t n)
     EastValue *fn = args[2];
     size_t len = east_array_len(arr);
     EastValue *result = east_array_new(&east_null_type);
+    if (!result) return out_of_memory();
     east_value_retain(acc);
+    array_lock(arr);
     for (size_t i = 0; i < len; i++) {
         EastValue *idx = east_integer((int64_t)i);
         EastValue *call_args[] = {acc, east_array_get(arr, i), idx};
@@ -509,12 +579,14 @@ static EastValue *array_scan_impl(EastValue **args, size_t n)
         if (!new_acc) {
             east_value_release(acc);
             east_value_release(result);
+            array_unlock(arr);
             return NULL;
         }
         east_value_release(acc);
         acc = new_acc;
         east_array_push(result, acc);
     }
+    array_unlock(arr);
     east_value_release(acc);
     return result;
 }
@@ -577,18 +649,35 @@ static EastValue *array_sort_impl(EastValue **args, size_t n)
     size_t len = east_array_len(arr);
     if (len == 0) return east_array_new(arr->data.array.elem_type);
 
-    /* Compute keys */
-    EastValue **keys = malloc(len * sizeof(EastValue *));
-    size_t *indices = malloc(len * sizeof(size_t));
+    /* TypeScript sorts a copy and leaves the array unlocked, so what the
+     * key function does to the array cannot reach the result. The result is
+     * that copy, taken before any key is computed; nothing else holds it. */
+    EastValue *result = east_array_new_with_capacity(arr->data.array.elem_type, len);
+    EastValue **keys = east_alloc_array(len, sizeof(EastValue *));
+    size_t *indices = east_alloc_array(len, sizeof(size_t));
+    if (!result || !keys || !indices) {
+        east_value_release(result);
+        east_free(keys);
+        east_free(indices);
+        return out_of_memory();
+    }
+    EastValue **items = result->data.array.items;
+    for (size_t i = 0; i < len; i++) {
+        items[i] = east_array_get(arr, i);
+        east_value_retain(items[i]);
+    }
+    result->data.array.len = len;
+
     for (size_t i = 0; i < len; i++) {
         indices[i] = i;
-        EastValue *call_args[] = {east_array_get(arr, i)};
+        EastValue *call_args[] = {items[i]};
         keys[i] = call_fn(key_fn, call_args, 1);
         if (!keys[i]) {
             for (size_t j = 0; j < i; j++)
                 east_value_release(keys[j]);
-            free(keys);
-            free(indices);
+            east_free(keys);
+            east_free(indices);
+            east_value_release(result);
             return NULL;
         }
     }
@@ -598,14 +687,14 @@ static EastValue *array_sort_impl(EastValue **args, size_t n)
     qsort(indices, len, sizeof(size_t), sort_compare_global);
     g_sort_ctx = NULL;
 
-    EastValue *result = east_array_new(arr->data.array.elem_type);
-    for (size_t i = 0; i < len; i++)
-        east_array_push(result, east_array_get(arr, indices[i]));
-
+    /* The keys are done with; their buffer takes the permuted elements. */
     for (size_t i = 0; i < len; i++)
         east_value_release(keys[i]);
-    free(keys);
-    free(indices);
+    for (size_t i = 0; i < len; i++)
+        keys[i] = items[indices[i]];
+    memcpy(items, keys, len * sizeof(EastValue *));
+    east_free(keys);
+    east_free(indices);
     return result;
 }
 
@@ -629,15 +718,19 @@ static int sort_default_compare_global(const void *a, const void *b)
 
 static EastValue *array_sort_default_impl(EastValue **args, size_t n)
 {
-    (void)n;
+    /* Not in TypeScript's table, so no compile checks what it is handed. */
+    if (!east_builtin_arg_count("ArraySortDefault", n, 1)) return NULL;
     EastValue *arr = args[0];
     size_t len = east_array_len(arr);
-    if (len == 0) return east_array_new(arr->data.array.elem_type);
 
-    size_t *indices = malloc(len * sizeof(size_t));
-    if (!indices) {
-        east_builtin_error("out of memory");
-        return NULL;
+    /* The result holds every element: its room and the permutation are had
+     * before anything is sorted, so no element can be lost on the way. */
+    EastValue *result = east_array_new_with_capacity(arr->data.array.elem_type, len);
+    size_t *indices = east_alloc_array(len, sizeof(size_t));
+    if (!result || !indices) {
+        east_value_release(result);
+        east_free(indices);
+        return out_of_memory();
     }
     for (size_t i = 0; i < len; i++)
         indices[i] = i;
@@ -646,11 +739,13 @@ static EastValue *array_sort_default_impl(EastValue **args, size_t n)
     qsort(indices, len, sizeof(size_t), sort_default_compare_global);
     g_sort_default_arr = NULL;
 
-    EastValue *result = east_array_new(arr->data.array.elem_type);
-    for (size_t i = 0; i < len; i++)
-        east_array_push(result, east_array_get(arr, indices[i]));
-
-    free(indices);
+    EastValue **items = result->data.array.items;
+    for (size_t i = 0; i < len; i++) {
+        items[i] = east_array_get(arr, indices[i]);
+        east_value_retain(items[i]);
+    }
+    result->data.array.len = len;
+    east_free(indices);
     return result;
 }
 
@@ -667,37 +762,46 @@ static EastValue *array_sort_in_place_impl(EastValue **args, size_t n)
     size_t len = east_array_len(arr);
     if (len <= 1) return east_null();
 
-    EastValue **keys = malloc(len * sizeof(EastValue *));
-    size_t *indices = malloc(len * sizeof(size_t));
+    EastValue **keys = east_alloc_array(len, sizeof(EastValue *));
+    size_t *indices = east_alloc_array(len, sizeof(size_t));
+    if (!keys || !indices) {
+        east_free(keys);
+        east_free(indices);
+        return out_of_memory();
+    }
+    /* Locked while the keys are computed, as TypeScript locks it for its
+     * sort: the length the permutation below is built for stays the
+     * array's. */
+    array_lock(arr);
     for (size_t i = 0; i < len; i++) {
         indices[i] = i;
         EastValue *call_args[] = {east_array_get(arr, i)};
         keys[i] = call_fn(key_fn, call_args, 1);
         if (!keys[i]) {
+            array_unlock(arr);
             for (size_t j = 0; j < i; j++)
                 east_value_release(keys[j]);
-            free(keys);
-            free(indices);
+            east_free(keys);
+            east_free(indices);
             return NULL;
         }
     }
+    array_unlock(arr);
 
     SortCtx ctx = {.keys = keys};
     g_sort_ctx = &ctx;
     qsort(indices, len, sizeof(size_t), sort_compare_global);
     g_sort_ctx = NULL;
 
-    /* Reorder in-place */
-    EastValue **tmp = malloc(len * sizeof(EastValue *));
-    for (size_t i = 0; i < len; i++)
-        tmp[i] = arr->data.array.items[indices[i]];
-    memcpy(arr->data.array.items, tmp, len * sizeof(EastValue *));
-
+    /* The keys are done with; their buffer takes the permuted elements. */
     for (size_t i = 0; i < len; i++)
         east_value_release(keys[i]);
-    free(keys);
-    free(indices);
-    free(tmp);
+    EastValue **items = arr->data.array.items;
+    for (size_t i = 0; i < len; i++)
+        keys[i] = items[indices[i]];
+    memcpy(items, keys, len * sizeof(EastValue *));
+    east_free(keys);
+    east_free(indices);
     return east_null();
 }
 
@@ -712,29 +816,32 @@ static EastValue *array_is_sorted_impl(EastValue **args, size_t n)
     size_t len = east_array_len(arr);
     if (len <= 1) return east_boolean(true);
 
+    array_lock(arr);
     EastValue *prev_key;
     {
         EastValue *call_args[] = {east_array_get(arr, 0)};
         prev_key = call_fn(key_fn, call_args, 1);
-        if (!prev_key) return NULL;
+        if (!prev_key) {
+            array_unlock(arr);
+            return NULL;
+        }
     }
-    for (size_t i = 1; i < len; i++) {
+    bool sorted = true;
+    for (size_t i = 1; i < len && sorted; i++) {
         EastValue *call_args[] = {east_array_get(arr, i)};
         EastValue *key = call_fn(key_fn, call_args, 1);
         if (!key) {
             east_value_release(prev_key);
+            array_unlock(arr);
             return NULL;
         }
-        if (east_value_compare(prev_key, key) > 0) {
-            east_value_release(prev_key);
-            east_value_release(key);
-            return east_boolean(false);
-        }
+        sorted = east_value_compare(prev_key, key) <= 0;
         east_value_release(prev_key);
         prev_key = key;
     }
     east_value_release(prev_key);
-    return east_boolean(true);
+    array_unlock(arr);
+    return east_boolean(sorted);
 }
 
 /* ================================================================== */
@@ -747,11 +854,15 @@ static EastValue *array_find_sorted_first_impl(EastValue **args, size_t n)
     EastValue *target = args[1];
     EastValue *key_fn = args[2];
     size_t left = 0, right = east_array_len(arr);
+    array_lock(arr);
     while (left < right) {
-        size_t mid = (left + right) / 2;
+        size_t mid = left + (right - left) / 2;
         EastValue *call_args[] = {east_array_get(arr, mid)};
         EastValue *key = call_fn(key_fn, call_args, 1);
-        if (!key) return NULL;
+        if (!key) {
+            array_unlock(arr);
+            return NULL;
+        }
         if (east_value_compare(key, target) < 0) {
             left = mid + 1;
         } else {
@@ -759,6 +870,7 @@ static EastValue *array_find_sorted_first_impl(EastValue **args, size_t n)
         }
         east_value_release(key);
     }
+    array_unlock(arr);
     return east_integer((int64_t)left);
 }
 
@@ -772,11 +884,15 @@ static EastValue *array_find_sorted_last_impl(EastValue **args, size_t n)
     EastValue *target = args[1];
     EastValue *key_fn = args[2];
     size_t left = 0, right = east_array_len(arr);
+    array_lock(arr);
     while (left < right) {
-        size_t mid = (left + right) / 2;
+        size_t mid = left + (right - left) / 2;
         EastValue *call_args[] = {east_array_get(arr, mid)};
         EastValue *key = call_fn(key_fn, call_args, 1);
-        if (!key) return NULL;
+        if (!key) {
+            array_unlock(arr);
+            return NULL;
+        }
         if (east_value_compare(key, target) <= 0) {
             left = mid + 1;
         } else {
@@ -784,6 +900,7 @@ static EastValue *array_find_sorted_last_impl(EastValue **args, size_t n)
         }
         east_value_release(key);
     }
+    array_unlock(arr);
     return east_integer((int64_t)left);
 }
 
@@ -792,8 +909,15 @@ static EastValue *array_find_sorted_last_impl(EastValue **args, size_t n)
 /* ================================================================== */
 static EastValue *array_find_sorted_range_impl(EastValue **args, size_t n)
 {
+    /* A key function that raises fails the range: its error stands, and no
+     * struct of missing fields is made. */
     EastValue *first = array_find_sorted_first_impl(args, n);
+    if (!first) return NULL;
     EastValue *last = array_find_sorted_last_impl(args, n);
+    if (!last) {
+        east_value_release(first);
+        return NULL;
+    }
     const char *names[] = {"start", "end"};
     EastValue *vals[] = {first, last};
     EastValue *result = east_struct_new(names, vals, 2, NULL);
@@ -811,18 +935,31 @@ static EastValue *array_find_first_impl(EastValue **args, size_t n)
     EastValue *arr = args[0];
     EastValue *target = args[1];
     EastValue *key_fn = args[2];
+    /* The factory's type, read before any callback: one that runs another
+     * Option builtin sets the shared one to that builtin's. */
+    EastType *option_type = _option_ctx;
     size_t len = east_array_len(arr);
+    array_lock(arr);
     for (size_t i = 0; i < len; i++) {
         EastValue *call_args[] = {east_array_get(arr, i)};
         EastValue *key = call_fn(key_fn, call_args, 1);
-        if (!key) return NULL;
-        if (east_value_compare(key, target) == 0) {
-            east_value_release(key);
-            return east_variant_new("some", east_integer((int64_t)i), _option_ctx);
+        if (!key) {
+            array_unlock(arr);
+            return NULL;
         }
+        bool found = east_value_compare(key, target) == 0;
         east_value_release(key);
+        if (found) {
+            array_unlock(arr);
+            EastValue *at = east_integer((int64_t)i);
+            if (!at) return out_of_memory();
+            EastValue *some = east_variant_new("some", at, option_type);
+            east_value_release(at);
+            return some;
+        }
     }
-    return east_variant_new("none", east_null(), _option_ctx);
+    array_unlock(arr);
+    return east_variant_new("none", east_null(), option_type);
 }
 
 /* ================================================================== */
@@ -834,12 +971,24 @@ static EastValue *array_get_keys_impl(EastValue **args, size_t n)
     EastValue *arr = args[0];
     EastValue *indices = args[1];
     EastValue *default_fn = args[2];
-    size_t arr_len = east_array_len(arr);
     size_t idx_len = east_array_len(indices);
     EastValue *result = east_array_new(arr->data.array.elem_type);
+    if (!result) return out_of_memory();
+    /* As TypeScript's keys.map: neither array is locked, so the default
+     * function may change either, and each step reads both as they stand.
+     * An index the default function popped from `indices` is a hole in
+     * TypeScript's result, which an Array here cannot hold: refused. */
     for (size_t i = 0; i < idx_len; i++) {
-        int64_t index = east_array_get(indices, i)->data.integer;
-        if (index >= 0 && (size_t)index < arr_len) {
+        EastValue *key = east_array_get(indices, i);
+        if (!key) {
+            char msg[128];
+            snprintf(msg, sizeof(msg), "Array index %zu out of bounds", i);
+            east_builtin_error(msg);
+            east_value_release(result);
+            return NULL;
+        }
+        int64_t index = key->data.integer;
+        if (index >= 0 && (size_t)index < east_array_len(arr)) {
             east_array_push(result, east_array_get(arr, (size_t)index));
         } else {
             EastValue *call_args[] = {east_integer(index)};
@@ -894,6 +1043,8 @@ static EastValue *array_filter_map_impl(EastValue **args, size_t n)
     EastValue *fn = args[1];
     size_t len = east_array_len(arr);
     EastValue *result = east_array_new(arr->data.array.elem_type);
+    if (!result) return out_of_memory();
+    array_lock(arr);
     for (size_t i = 0; i < len; i++) {
         EastValue *idx = east_integer((int64_t)i);
         EastValue *call_args[] = {east_array_get(arr, i), idx};
@@ -901,6 +1052,7 @@ static EastValue *array_filter_map_impl(EastValue **args, size_t n)
         if (!opt) {
             east_value_release(idx);
             east_value_release(result);
+            array_unlock(arr);
             return NULL;
         }
         /* Check if variant is "some" */
@@ -910,6 +1062,7 @@ static EastValue *array_filter_map_impl(EastValue **args, size_t n)
         east_value_release(idx);
         east_value_release(opt);
     }
+    array_unlock(arr);
     return result;
 }
 
@@ -921,22 +1074,27 @@ static EastValue *array_first_map_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *arr = args[0];
     EastValue *fn = args[1];
+    /* The factory's type, read before any callback (as ArrayFindFirst). */
+    EastType *option_type = _option_ctx;
     size_t len = east_array_len(arr);
+    array_lock(arr);
     for (size_t i = 0; i < len; i++) {
         EastValue *idx = east_integer((int64_t)i);
         EastValue *call_args[] = {east_array_get(arr, i), idx};
         EastValue *opt = call_fn(fn, call_args, 2);
+        east_value_release(idx);
         if (!opt) {
-            east_value_release(idx);
+            array_unlock(arr);
             return NULL;
         }
-        east_value_release(idx);
         if (opt->kind == EAST_VAL_VARIANT && strcmp(east_variant_case_name(opt), "some") == 0) {
+            array_unlock(arr);
             return opt;
         }
         east_value_release(opt);
     }
-    return east_variant_new("none", east_null(), _option_ctx);
+    array_unlock(arr);
+    return east_variant_new("none", east_null(), option_type);
 }
 
 /* ================================================================== */
@@ -955,29 +1113,30 @@ static EastValue *array_map_reduce_impl(EastValue **args, size_t n)
     }
 
     /* Map first element */
+    array_lock(arr);
     EastValue *idx0 = east_integer(0);
     EastValue *map_args0[] = {east_array_get(arr, 0), idx0};
     EastValue *acc = call_fn(map_fn, map_args0, 2);
     east_value_release(idx0);
-    if (!acc) return NULL;
 
-    for (size_t i = 1; i < len; i++) {
+    for (size_t i = 1; acc && i < len; i++) {
         EastValue *idx = east_integer((int64_t)i);
         EastValue *map_args[] = {east_array_get(arr, i), idx};
         EastValue *mapped = call_fn(map_fn, map_args, 2);
         east_value_release(idx);
         if (!mapped) {
             east_value_release(acc);
-            return NULL;
+            acc = NULL;
+            break;
         }
 
         EastValue *reduce_args[] = {acc, mapped};
         EastValue *new_acc = call_fn(reduce_fn, reduce_args, 2);
         east_value_release(acc);
         east_value_release(mapped);
-        if (!new_acc) return NULL;
         acc = new_acc;
     }
+    array_unlock(arr);
     return acc;
 }
 
@@ -1003,16 +1162,36 @@ static EastValue *array_merge_impl(EastValue **args, size_t n)
     EastValue *idx = east_integer(index);
     EastValue *call_args[] = {old, value, idx};
     EastValue *merged = call_fn(fn, call_args, 3);
-    if (!merged) {
-        east_value_release(idx);
-        return NULL;
-    }
-    /* call_fn returns owned; store directly in slot (transfers ownership) */
-    EastValue *prev = arr->data.array.items[(size_t)index];
-    arr->data.array.items[(size_t)index] = merged;
-    east_value_release(prev);
     east_value_release(idx);
-    return east_null();
+    if (!merged) return NULL;
+    /* As TypeScript's `array[i] = merged` after the call. The array is not
+     * locked, so the merger may have changed it: the value goes where index i
+     * is now. An index just past the end extends the array by one, as the
+     * assignment does; further past, TypeScript leaves holes, which an Array
+     * here cannot hold, so that is refused. */
+    size_t live = arr->data.array.len;
+    if ((size_t)index < live) {
+        /* call_fn returns owned; store directly in slot (transfers
+         * ownership). A walk of this array may hold what is replaced. */
+        EastValue *prev = arr->data.array.items[(size_t)index];
+        if (!east_builtin_keep_replaced(arr, prev)) {
+            east_value_release(merged);
+            return NULL;
+        }
+        arr->data.array.items[(size_t)index] = merged;
+        east_value_release(prev);
+        return east_null();
+    }
+    if ((size_t)index == live) {
+        bool pushed = array_push(arr, merged);
+        east_value_release(merged);
+        return pushed ? east_null() : out_of_memory();
+    }
+    east_value_release(merged);
+    char msg[128];
+    snprintf(msg, sizeof(msg), "Array index %lld out of bounds", (long long)index);
+    east_builtin_error(msg);
+    return NULL;
 }
 
 /* ================================================================== */
@@ -1025,7 +1204,14 @@ static EastValue *array_append_impl(EastValue **args, size_t n)
     FROZEN_GUARD(arr);
     ITER_GUARD_ARRAY(arr);
     EastValue *other = args[1];
-    for (size_t i = 0; i < east_array_len(other); i++)
+    /* TypeScript spreads `other` before it pushes (array.push(...other)), so
+     * an array appended to itself doubles once: its length is read first. The
+     * room is made once, so no push below can be lost. */
+    size_t other_len = east_array_len(other);
+    size_t need;
+    if (!east_size_add(arr->data.array.len, other_len, &need) || !array_reserve(arr, need))
+        return out_of_memory();
+    for (size_t i = 0; i < other_len; i++)
         east_array_push(arr, east_array_get(other, i));
     return east_null();
 }
@@ -1041,18 +1227,22 @@ static EastValue *array_prepend_impl(EastValue **args, size_t n)
     ITER_GUARD_ARRAY(arr);
     EastValue *other = args[1];
     size_t other_len = east_array_len(other);
-    /* Insert each element of other at position i */
+    if (other_len == 0) return east_null();
+    /* Room first, so nothing is shifted unless the array could grow; then
+     * one shift, and `other`'s elements into the gap. TypeScript spreads
+     * `other` before the unshift, so an array prepended to itself gets its
+     * own elements, which the shift has moved past the gap. */
+    size_t len = arr->data.array.len;
+    size_t need;
+    if (!east_size_add(len, other_len, &need) || !array_reserve(arr, need)) return out_of_memory();
+    EastValue **items = arr->data.array.items;
+    memmove(items + other_len, items, len * sizeof(EastValue *));
     for (size_t i = 0; i < other_len; i++) {
-        EastValue *val = east_array_get(other, i);
-        /* Grow array and shift */
-        size_t len = east_array_len(arr);
-        east_array_push(arr, east_null());
-        for (size_t j = len; j > i; j--) {
-            arr->data.array.items[j] = arr->data.array.items[j - 1];
-        }
+        EastValue *val = other == arr ? items[other_len + i] : east_array_get(other, i);
         east_value_retain(val);
-        arr->data.array.items[i] = val;
+        items[i] = val;
     }
+    arr->data.array.len = need;
     return east_null();
 }
 
@@ -1066,23 +1256,42 @@ static EastValue *array_merge_all_impl(EastValue **args, size_t n)
     FROZEN_GUARD(arr);
     EastValue *other = args[1];
     EastValue *fn = args[2];
-    size_t arr_len = east_array_len(arr);
-    size_t other_len = east_array_len(other);
-    for (size_t i = 0; i < other_len && i < arr_len; i++) {
+    /* As TypeScript: both arrays locked for the walk, every step reading
+     * both as they stand, and an `other` longer than the array failing at the
+     * first index past the array's end. */
+    array_lock(arr);
+    array_lock(other);
+    bool ok = true;
+    for (size_t i = 0; ok && i < east_array_len(other); i++) {
+        if (i >= arr->data.array.len) {
+            char msg[128];
+            snprintf(msg, sizeof(msg), "Array index %zu out of bounds", i);
+            east_builtin_error(msg);
+            ok = false;
+            break;
+        }
         EastValue *idx = east_integer((int64_t)i);
         EastValue *call_args[] = {east_array_get(arr, i), east_array_get(other, i), idx};
         EastValue *merged = call_fn(fn, call_args, 3);
+        east_value_release(idx);
         if (!merged) {
-            east_value_release(idx);
-            return NULL;
+            ok = false;
+            break;
         }
-        /* call_fn returns owned; store directly in slot (transfers ownership) */
+        /* call_fn returns owned; store directly in slot (transfers
+         * ownership). A walk of this array may hold what is replaced. */
         EastValue *prev = arr->data.array.items[i];
+        if (!east_builtin_keep_replaced(arr, prev)) {
+            east_value_release(merged);
+            ok = false;
+            break;
+        }
         arr->data.array.items[i] = merged;
         east_value_release(prev);
-        east_value_release(idx);
     }
-    return east_null();
+    array_unlock(other);
+    array_unlock(arr);
+    return ok ? east_null() : NULL;
 }
 
 /* ================================================================== */
@@ -1097,15 +1306,22 @@ static EastValue *array_string_join_impl(EastValue **args, size_t n)
     size_t len = east_array_len(arr);
     if (len == 0) return east_string("");
 
-    /* Calculate total length */
+    /* The length, summed so it cannot wrap: a join longer than a size can
+     * say fails as JavaScript's join fails, with its message. One byte more
+     * must fit too, for the string's terminator. */
     size_t total = 0;
     for (size_t i = 0; i < len; i++) {
-        total += east_array_get(arr, i)->data.string.len;
-        if (i > 0) total += dlen;
+        bool fits = east_size_add(total, east_array_get(arr, i)->data.string.len, &total) &&
+                    (i == 0 || east_size_add(total, dlen, &total));
+        size_t with_nul;
+        if (!fits || !east_size_add(total, 1, &with_nul)) {
+            east_builtin_error("Invalid string length");
+            return NULL;
+        }
     }
-    char *buf = malloc(total + 1);
-    if (!buf) return east_string("");
-    char *dst = buf;
+    EastValue *result = east_string_len(NULL, total);
+    if (!result) return out_of_memory();
+    char *dst = result->data.string.data;
     for (size_t i = 0; i < len; i++) {
         if (i > 0) {
             memcpy(dst, delim, dlen);
@@ -1115,9 +1331,6 @@ static EastValue *array_string_join_impl(EastValue **args, size_t n)
         memcpy(dst, s->data.string.data, s->data.string.len);
         dst += s->data.string.len;
     }
-    *dst = '\0';
-    EastValue *result = east_string_len(buf, total);
-    free(buf);
     return result;
 }
 
@@ -1131,6 +1344,8 @@ static EastValue *array_to_set_impl(EastValue **args, size_t n)
     EastValue *key_fn = args[1];
     size_t len = east_array_len(arr);
     EastValue *result = east_set_new(arr->data.array.elem_type);
+    if (!result) return out_of_memory();
+    array_lock(arr);
     for (size_t i = 0; i < len; i++) {
         EastValue *idx = east_integer((int64_t)i);
         EastValue *call_args[] = {east_array_get(arr, i), idx};
@@ -1138,12 +1353,14 @@ static EastValue *array_to_set_impl(EastValue **args, size_t n)
         if (!key) {
             east_value_release(idx);
             east_value_release(result);
+            array_unlock(arr);
             return NULL;
         }
         east_set_insert(result, key);
         east_value_release(key);
         east_value_release(idx);
     }
+    array_unlock(arr);
     return result;
 }
 
@@ -1159,32 +1376,40 @@ static EastValue *array_to_dict_impl(EastValue **args, size_t n)
     EastValue *merge_fn = args[3];
     size_t len = east_array_len(arr);
     EastValue *result = east_dict_new(&east_null_type, &east_null_type);
+    if (!result) return out_of_memory();
+    array_lock(arr);
     for (size_t i = 0; i < len; i++) {
+        /* TypeScript reads the element once and gives that one to both
+         * callbacks, even if the key function replaced it in the array: it
+         * is held for the step. */
+        EastValue *elem = east_array_get(arr, i);
+        east_value_retain(elem);
         EastValue *idx = east_integer((int64_t)i);
-        EastValue *kargs[] = {east_array_get(arr, i), idx};
+        EastValue *kargs[] = {elem, idx};
         EastValue *key = call_fn(key_fn, kargs, 2);
-        if (!key) {
-            east_value_release(idx);
-            east_value_release(result);
-            return NULL;
+        EastValue *val = NULL;
+        if (key) {
+            EastValue *vargs[] = {elem, idx};
+            val = call_fn(value_fn, vargs, 2);
         }
-        EastValue *vargs[] = {east_array_get(arr, i), idx};
-        EastValue *val = call_fn(value_fn, vargs, 2);
+        east_value_release(elem);
+        east_value_release(idx);
         if (!val) {
             east_value_release(key);
-            east_value_release(idx);
             east_value_release(result);
+            array_unlock(arr);
             return NULL;
         }
-        if (east_dict_has(result, key)) {
-            EastValue *existing = east_dict_get(result, key);
+        EastValue *existing = NULL;
+        if (east_dict_find(result, key, &existing)) {
+            /* `existing` is the result's, which no callback can reach. */
             EastValue *margs[] = {existing, val, key};
             EastValue *merged = call_fn(merge_fn, margs, 3);
             if (!merged) {
                 east_value_release(key);
                 east_value_release(val);
-                east_value_release(idx);
                 east_value_release(result);
+                array_unlock(arr);
                 return NULL;
             }
             east_dict_set(result, key, merged);
@@ -1194,8 +1419,8 @@ static EastValue *array_to_dict_impl(EastValue **args, size_t n)
         }
         east_value_release(key);
         east_value_release(val);
-        east_value_release(idx);
     }
+    array_unlock(arr);
     return result;
 }
 
@@ -1209,7 +1434,11 @@ static EastValue *array_flatten_to_array_impl(EastValue **args, size_t n)
     EastValue *fn = args[1];
     size_t len = east_array_len(arr);
     EastValue *result = east_array_new(&east_null_type);
-    for (size_t i = 0; i < len; i++) {
+    if (!result) return out_of_memory();
+    /* As TypeScript's flatMap, which leaves the array unlocked: the elements
+     * are read as they stand, those the callback removed are skipped, and
+     * those it added past the first length are not visited. */
+    for (size_t i = 0; i < len && i < east_array_len(arr); i++) {
         EastValue *idx = east_integer((int64_t)i);
         EastValue *call_args[] = {east_array_get(arr, i), idx};
         EastValue *mapped = call_fn(fn, call_args, 2);
@@ -1237,23 +1466,31 @@ static EastValue *array_flatten_to_set_impl(EastValue **args, size_t n)
     EastValue *fn = args[1];
     size_t len = east_array_len(arr);
     EastValue *result = east_set_new(&east_null_type);
+    if (!result) return out_of_memory();
+    array_lock(arr);
     for (size_t i = 0; i < len; i++) {
         EastValue *idx = east_integer((int64_t)i);
         EastValue *call_args[] = {east_array_get(arr, i), idx};
         EastValue *mapped = call_fn(fn, call_args, 2);
-        if (!mapped) {
-            east_value_release(idx);
-            east_value_release(result);
-            return NULL;
-        }
-        /* mapped is a set -- iterate and insert */
-        if (mapped->kind == EAST_VAL_SET) {
-            for (size_t j = 0; j < mapped->data.set.len; j++)
-                east_set_insert(result, east_set_at(mapped, j));
+        east_value_release(idx);
+        /* A set the callback returned that is read lazily is read whole;
+         * no callback runs while its elements are inserted. */
+        EastValue *set = mapped ? east_paged_hydrated(mapped) : NULL;
+        bool ok = set != NULL;
+        if (ok && set->kind == EAST_VAL_SET) {
+            ok = east_set_sync(set);
+            if (!ok) east_builtin_error("out of memory");
+            for (size_t j = 0; ok && j < set->data.set.len; j++)
+                east_set_insert(result, set->data.set.items[j]);
         }
         east_value_release(mapped);
-        east_value_release(idx);
+        if (!ok) {
+            east_value_release(result);
+            array_unlock(arr);
+            return NULL;
+        }
     }
+    array_unlock(arr);
     return result;
 }
 
@@ -1268,40 +1505,23 @@ static EastValue *array_flatten_to_dict_impl(EastValue **args, size_t n)
     EastValue *merge_fn = args[2];
     size_t len = east_array_len(arr);
     EastValue *result = east_dict_new(&east_null_type, &east_null_type);
+    if (!result) return out_of_memory();
+    array_lock(arr);
     for (size_t i = 0; i < len; i++) {
         EastValue *idx = east_integer((int64_t)i);
         EastValue *call_args[] = {east_array_get(arr, i), idx};
         EastValue *mapped = call_fn(fn, call_args, 2);
-        if (!mapped) {
-            east_value_release(idx);
+        east_value_release(idx);
+        EastValue *dict = mapped ? east_paged_hydrated(mapped) : NULL;
+        bool ok = dict != NULL && east_dict_merge_into(result, dict, merge_fn, NULL, call_fn);
+        east_value_release(mapped);
+        if (!ok) {
             east_value_release(result);
+            array_unlock(arr);
             return NULL;
         }
-        /* mapped is a dict -- merge each key/value */
-        if (mapped->kind == EAST_VAL_DICT) {
-            for (size_t j = 0; j < mapped->data.dict.len; j++) {
-                EastValue *k = east_dict_key_at(mapped, j);
-                EastValue *v = east_dict_val_at(mapped, j);
-                if (east_dict_has(result, k)) {
-                    EastValue *existing = east_dict_get(result, k);
-                    EastValue *margs[] = {existing, v, k};
-                    EastValue *merged = call_fn(merge_fn, margs, 3);
-                    if (!merged) {
-                        east_value_release(mapped);
-                        east_value_release(idx);
-                        east_value_release(result);
-                        return NULL;
-                    }
-                    east_dict_set(result, k, merged);
-                    east_value_release(merged);
-                } else {
-                    east_dict_set(result, k, v);
-                }
-            }
-        }
-        east_value_release(mapped);
-        east_value_release(idx);
     }
+    array_unlock(arr);
     return result;
 }
 
@@ -1317,43 +1537,45 @@ static EastValue *array_group_fold_impl(EastValue **args, size_t n)
     EastValue *fold_fn = args[3];
     size_t len = east_array_len(arr);
     EastValue *result = east_dict_new(&east_null_type, &east_null_type);
+    if (!result) return out_of_memory();
+    array_lock(arr);
     for (size_t i = 0; i < len; i++) {
+        /* As TypeScript: the element is read once and the same one folded,
+         * held for the step; a group's first accumulator is the init
+         * function's, folded before anything is stored. The accumulator
+         * otherwise is the result's, which no callback can reach. */
+        EastValue *elem = east_array_get(arr, i);
+        east_value_retain(elem);
         EastValue *idx = east_integer((int64_t)i);
-        EastValue *kargs[] = {east_array_get(arr, i), idx};
+        EastValue *kargs[] = {elem, idx};
         EastValue *key = call_fn(key_fn, kargs, 2);
-        if (!key) {
-            east_value_release(idx);
-            east_value_release(result);
-            return NULL;
-        }
-        EastValue *acc;
-        if (!east_dict_has(result, key)) {
-            EastValue *iargs[] = {key};
-            acc = call_fn(init_fn, iargs, 1);
-            if (!acc) {
-                east_value_release(key);
-                east_value_release(idx);
-                east_value_release(result);
-                return NULL;
+        EastValue *new_acc = NULL;
+        if (key) {
+            EastValue *acc = NULL;
+            EastValue *fresh = NULL;
+            if (!east_dict_find(result, key, &acc)) {
+                EastValue *iargs[] = {key};
+                acc = fresh = call_fn(init_fn, iargs, 1);
             }
-            east_dict_set(result, key, acc);
-            east_value_release(acc);
-        } else {
-            acc = east_dict_get(result, key);
+            if (acc) {
+                EastValue *fargs[] = {acc, elem, idx};
+                new_acc = call_fn(fold_fn, fargs, 3);
+            }
+            east_value_release(fresh);
         }
-        EastValue *fargs[] = {acc, east_array_get(arr, i), idx};
-        EastValue *new_acc = call_fn(fold_fn, fargs, 3);
+        east_value_release(elem);
+        east_value_release(idx);
         if (!new_acc) {
             east_value_release(key);
-            east_value_release(idx);
             east_value_release(result);
+            array_unlock(arr);
             return NULL;
         }
         east_dict_set(result, key, new_acc);
         east_value_release(new_acc);
         east_value_release(key);
-        east_value_release(idx);
     }
+    array_unlock(arr);
     return result;
 }
 
@@ -1575,9 +1797,10 @@ static BuiltinImpl array_get_or_default_factory(EastType **tp, size_t ntp)
 }
 static BuiltinImpl array_try_get_factory(EastType **tp, size_t ntp)
 {
+    EAST_TYPE_PARAMS(ntp, 1);
     if (_option_ctx) east_type_release(_option_ctx);
-    _option_ctx = (ntp > 0) ? _make_option_type(tp[0]) : NULL;
-    return array_try_get_impl;
+    _option_ctx = east_builtin_option_type(tp[0]);
+    return _option_ctx ? array_try_get_impl : NULL;
 }
 static BuiltinImpl array_update_factory(EastType **tp, size_t ntp)
 {
@@ -1680,7 +1903,7 @@ static BuiltinImpl array_find_sorted_first_factory(EastType **tp, size_t ntp)
     (void)tp;
     (void)ntp;
     if (_option_ctx) east_type_release(_option_ctx);
-    _option_ctx = _make_option_type(&east_integer_type);
+    _option_ctx = east_builtin_option_type(&east_integer_type);
     return array_find_sorted_first_impl;
 }
 static BuiltinImpl array_find_sorted_last_factory(EastType **tp, size_t ntp)
@@ -1688,7 +1911,7 @@ static BuiltinImpl array_find_sorted_last_factory(EastType **tp, size_t ntp)
     (void)tp;
     (void)ntp;
     if (_option_ctx) east_type_release(_option_ctx);
-    _option_ctx = _make_option_type(&east_integer_type);
+    _option_ctx = east_builtin_option_type(&east_integer_type);
     return array_find_sorted_last_impl;
 }
 static BuiltinImpl array_find_sorted_range_factory(EastType **tp, size_t ntp)
@@ -1696,7 +1919,7 @@ static BuiltinImpl array_find_sorted_range_factory(EastType **tp, size_t ntp)
     (void)tp;
     (void)ntp;
     if (_option_ctx) east_type_release(_option_ctx);
-    _option_ctx = _make_option_type(&east_integer_type);
+    _option_ctx = east_builtin_option_type(&east_integer_type);
     return array_find_sorted_range_impl;
 }
 static BuiltinImpl array_find_first_factory(EastType **tp, size_t ntp)
@@ -1704,8 +1927,8 @@ static BuiltinImpl array_find_first_factory(EastType **tp, size_t ntp)
     (void)tp;
     (void)ntp;
     if (_option_ctx) east_type_release(_option_ctx);
-    _option_ctx = _make_option_type(&east_integer_type);
-    return array_find_first_impl;
+    _option_ctx = east_builtin_option_type(&east_integer_type);
+    return _option_ctx ? array_find_first_impl : NULL;
 }
 static BuiltinImpl array_concat_factory(EastType **tp, size_t ntp)
 {
@@ -1757,10 +1980,11 @@ static BuiltinImpl array_filter_map_factory(EastType **tp, size_t ntp)
 }
 static BuiltinImpl array_first_map_factory(EastType **tp, size_t ntp)
 {
-    /* firstMap returns the callback's Option result — we need Option(V) from tp[1] if available */
+    /* tp = [T, T2]: the result, and its `none`, is an Option<T2>. */
+    EAST_TYPE_PARAMS(ntp, 2);
     if (_option_ctx) east_type_release(_option_ctx);
-    _option_ctx = (ntp > 0) ? _make_option_type(tp[0]) : NULL;
-    return array_first_map_impl;
+    _option_ctx = east_builtin_option_type(tp[1]);
+    return _option_ctx ? array_first_map_impl : NULL;
 }
 static BuiltinImpl array_map_reduce_factory(EastType **tp, size_t ntp)
 {
@@ -1825,8 +2049,9 @@ static BuiltinImpl array_group_fold_factory(EastType **tp, size_t ntp)
 static BuiltinImpl array_to_tree_factory(EastType **tp, size_t ntp)
 {
     /* tp = [T, K, N] */
-    s_array_tree_key_type = ntp > 1 ? tp[1] : NULL;
-    s_array_tree_node_type = ntp > 2 ? tp[2] : NULL;
+    EAST_TYPE_PARAMS(ntp, 3);
+    s_array_tree_key_type = tp[1];
+    s_array_tree_node_type = tp[2];
     return array_to_tree_impl;
 }
 static BuiltinImpl array_flatten_tree_factory(EastType **tp, size_t ntp)
@@ -1837,7 +2062,8 @@ static BuiltinImpl array_flatten_tree_factory(EastType **tp, size_t ntp)
 }
 static BuiltinImpl array_encode_csv_factory(EastType **tp, size_t ntp)
 {
-    csv_encode_struct_type_ctx = (ntp > 0) ? tp[0] : NULL;
+    EAST_TYPE_PARAMS(ntp, 2);
+    csv_encode_struct_type_ctx = tp[0];
     return array_encode_csv_impl2;
 }
 

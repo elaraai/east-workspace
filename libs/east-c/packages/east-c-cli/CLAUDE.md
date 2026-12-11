@@ -18,10 +18,6 @@ CMake / `src/` content out of the npm tarball. The CMake build ignores
 `package.json`. They coexist in the same directory without stepping on
 each other.
 
-See `../../docs/npm-runner-distribution.md` for the launcher + per-platform
-distribution model, and `../../docs/windows-msvc-build.md` for the Windows
-build that enables the `win32-x64` target.
-
 ## See also
 
 - [`../../CLAUDE.md`](../../CLAUDE.md) — lib-level overview.

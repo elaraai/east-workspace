@@ -59,7 +59,7 @@ static int copy_fixture(const char *fixtures, const char *name)
     snprintf(from, sizeof(from), "%s/%s", fixtures, name);
     FILE *in = fopen(from, "rb");
     if (!in) return -1;
-    FILE *out = fopen(name, "wb");
+    FILE *out = east_fopen_write(name, "wb");
     if (!out) {
         fclose(in);
         return -1;

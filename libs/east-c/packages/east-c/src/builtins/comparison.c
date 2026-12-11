@@ -9,6 +9,7 @@
 #include "east/serialization.h" /* east_paged_hydrated for frozen lazy Is */
 #include "east/types.h"
 #include "east/values.h"
+#include "type_params.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -617,37 +618,44 @@ static EastValue *builtin_greater_equal(EastValue **args, size_t n)
 
 static BuiltinImpl is_factory(EastType **tp, size_t ntp)
 {
-    s_is_type = ntp > 0 ? tp[0] : NULL;
+    EAST_TYPE_PARAMS(ntp, 1);
+    s_is_type = tp[0];
     return builtin_is;
 }
 static BuiltinImpl equal_factory(EastType **tp, size_t ntp)
 {
-    s_eq_type = ntp > 0 ? tp[0] : NULL;
+    EAST_TYPE_PARAMS(ntp, 1);
+    s_eq_type = tp[0];
     return builtin_equal;
 }
 static BuiltinImpl not_equal_factory(EastType **tp, size_t ntp)
 {
-    s_neq_type = ntp > 0 ? tp[0] : NULL;
+    EAST_TYPE_PARAMS(ntp, 1);
+    s_neq_type = tp[0];
     return builtin_not_equal;
 }
 static BuiltinImpl less_factory(EastType **tp, size_t ntp)
 {
-    s_lt_type = ntp > 0 ? tp[0] : NULL;
+    EAST_TYPE_PARAMS(ntp, 1);
+    s_lt_type = tp[0];
     return builtin_less;
 }
 static BuiltinImpl less_equal_factory(EastType **tp, size_t ntp)
 {
-    s_le_type = ntp > 0 ? tp[0] : NULL;
+    EAST_TYPE_PARAMS(ntp, 1);
+    s_le_type = tp[0];
     return builtin_less_equal;
 }
 static BuiltinImpl greater_factory(EastType **tp, size_t ntp)
 {
-    s_gt_type = ntp > 0 ? tp[0] : NULL;
+    EAST_TYPE_PARAMS(ntp, 1);
+    s_gt_type = tp[0];
     return builtin_greater;
 }
 static BuiltinImpl greater_equal_factory(EastType **tp, size_t ntp)
 {
-    s_ge_type = ntp > 0 ? tp[0] : NULL;
+    EAST_TYPE_PARAMS(ntp, 1);
+    s_ge_type = tp[0];
     return builtin_greater_equal;
 }
 

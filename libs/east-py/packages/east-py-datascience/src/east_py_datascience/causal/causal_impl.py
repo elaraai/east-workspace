@@ -31,6 +31,7 @@ from east.types.types import (
 )
 from east.types.values import EastArray, EastMatrix, EastStruct, EastVariant, EastVector
 
+from east_py_datascience._blob_codec import LEGACY_RETRAIN_MESSAGE
 from east_py_datascience._common import deserialize, extra_guard, serialize
 
 # ============================================================================
@@ -989,8 +990,12 @@ def causal_dml_train(
 def _load_dml_model(model_blob: EastVariant, X: EastMatrix, func_name: str):
     """Deserialize a DML blob and validate X; returns (est, X_np, confidence_level)."""
 
+    from econml.dml import LinearDML
+
     model_data = model_blob.value
-    est = deserialize(model_data.get("data"))
+    est = deserialize(model_data.get("data"), func_name)
+    if not isinstance(est, LinearDML):
+        raise RuntimeError(f"{func_name}: {LEGACY_RETRAIN_MESSAGE} (the blob does not hold a fitted LinearDML)")
     n_features_x = model_data.get("n_features_x")
     confidence_level = float(model_data.get("confidence_level"))
 
@@ -1003,6 +1008,11 @@ def _load_dml_model(model_blob: EastVariant, X: EastMatrix, func_name: str):
     return est, X_np, confidence_level
 
 
+# Neither DML function has been a platform function since release 1.0.13, and
+# nothing registered calls them; they read what causal_dml_train saves, an
+# EconML estimator whose pairs are in SAVED_GLOBALS. tests/test_saved_globals.py
+# trains every configuration causal_dml_train accepts and holds the set to what
+# those blobs name; a new nuisance model or option is trained there too.
 def causal_dml_effect(model_blob: EastVariant, X: EastMatrix) -> EastVector:
     """Per-row conditional average treatment effects from a fitted DML model.
 

@@ -92,7 +92,8 @@ runs on multiple backends (TS reference compiler, Python, C, future Julia).
   `test/floor/` is an engine with the newer built-ins taken away, which `make
   test-floor` runs the whole suite on (CI does, on Linux); its spec fails
   while TypeScript's library declares a built-in it does not account for.
-- `devdocs/` — living design docs (start with `SERIALIZATION.md`).
+- `devdocs/` — `BEAST2.md` and `QUERY.md`; design documents are kept outside
+  this repository.
 - `example/`, `contrib/` — experiments and scratch (per
   `[Scratch files in contrib/]` rule).
 

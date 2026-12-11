@@ -1203,9 +1203,7 @@ pinned certificate; those tests do not establish KVM or hardware acceptance for
 the deployed agent. A companion agent must bundle e3 at least as new as this
 release, and pin the hub's certificate; an older bundle falls back locally.
 
-See [the epic reconciliation](../../design/e3-rack-reconciliation.md) for the
-changes required by current cloud and workspace APIs, wire migration rules,
-and the remaining companion work. `tools` and `image` environments on a rack,
+`tools` and `image` environments on a rack,
 environments from a Windows launching machine, a local API server's calls on a
 rack, split calls on a rack, automatic reconnect after hub restart and embedded
 UI integration are deferred.

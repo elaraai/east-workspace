@@ -363,7 +363,7 @@ def xgboost_predict(
     X_pred = apply_categorical(X_np, cat_indices, "xgboost_predict", categorical_n=cat_n_list)
 
     try:
-        model = load_regressor(payload["data"])
+        model = load_regressor(payload["data"], "xgboost_predict")
         # Suppress warnings during prediction
         with quiet_warnings():
             y_pred = model.predict(X_pred)
@@ -414,7 +414,7 @@ def xgboost_predict_class(
     X_pred = apply_categorical(X_np, cat_indices, "xgboost_predict_class", categorical_n=cat_n_list)
 
     try:
-        model, classes = load_classifier(payload["data"])
+        model, classes = load_classifier(payload["data"], "xgboost_predict_class")
 
         # Suppress warnings during prediction
         with quiet_warnings():
@@ -471,7 +471,7 @@ def xgboost_predict_proba(
     X_pred = apply_categorical(X_np, cat_indices, "xgboost_predict_proba", categorical_n=cat_n_list)
 
     try:
-        model, _classes = load_classifier(payload["data"])
+        model, _classes = load_classifier(payload["data"], "xgboost_predict_proba")
         # Note: probabilities are in order of 0-indexed classes, which matches
         # the classes array order. No remapping needed for probabilities.
 
@@ -696,7 +696,7 @@ def xgboost_predict_quantile(
 
     try:
         # The models by quantile, as the blob stores them
-        models = load_quantiles(payload["data"])
+        models = load_quantiles(payload["data"], "xgboost_predict_quantile")
 
         # Use the model dict keys directly (they are the original quantile values)
         # This avoids float precision issues from serialization/deserialization
@@ -756,12 +756,12 @@ def xgboost_resave(model_blob: EastVariant) -> EastVariant:
     payload = model_blob.value
     fields = dict(payload.items())
     if model_blob.type == "xgboost_regressor":
-        fields["data"] = booster_blob(load_regressor(payload["data"], legacy=True))
+        fields["data"] = booster_blob(load_regressor(payload["data"], "xgboost_resave", legacy=True))
     elif model_blob.type == "xgboost_classifier":
-        model, classes = load_classifier(payload["data"], legacy=True)
+        model, classes = load_classifier(payload["data"], "xgboost_resave", legacy=True)
         fields["data"] = classifier_blob(model, classes)
     elif model_blob.type == "xgboost_quantile":
-        fields["data"] = quantile_blob(load_quantiles(payload["data"], legacy=True))
+        fields["data"] = quantile_blob(load_quantiles(payload["data"], "xgboost_resave", legacy=True))
     else:
         raise RuntimeError(f"xgboost_resave: unknown model blob case {model_blob.type}")
     return EastVariant(model_blob.type, EastStruct(fields))

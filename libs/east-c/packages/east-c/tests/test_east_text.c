@@ -24,7 +24,12 @@
  *     brackets, a Ref's content a step `[]` down — and reads back to the one
  *     container, under a quoted name, a key holding `]` or a NUL, and round a
  *     Ref's cycle; one to nothing is refused with TypeScript's message
- *     (#1135).
+ *     (#1135);
+ *   - a failure names what it meets where TypeScript's does — the start of the
+ *     token there, a string, name or number that is itself in error among
+ *     them — while such a token's own error stays where it is found; and
+ *     naming the character a token starts at reads the text at its length,
+ *     never past its end.
  */
 #include <east/east.h>
 
@@ -418,12 +423,418 @@ static void test_back_references(void)
     east_type_release(ints);
 }
 
+/* ------------------------------------------------------------------ */
+/*  What the text holds is untrusted                                   */
+/* ------------------------------------------------------------------ */
+
+/* refuses(), for `len` bytes of text that may hold a NUL */
+static void refuses_len(const char *text, size_t len, EastType *type, const char *why,
+                        const char *what)
+{
+    EastValue *plain = east_parse_value_len(text, len, type, NULL);
+    CHECK(plain == NULL, "%s is refused", what);
+    if (plain) east_value_release(plain);
+    char *err = NULL;
+    EastValue *v = east_parse_value_len(text, len, type, &err);
+    CHECK(v == NULL && err && strstr(err, why), "%s is refused saying %s, got %s", what, why,
+          err ? err : "(no message)");
+    if (v) east_value_release(v);
+    free(err);
+}
+
+/* `text` parses; the value is the caller's */
+static EastValue *parses(const char *text, EastType *type)
+{
+    char *err = NULL;
+    EastValue *v = east_parse_value_with_error(text, type, &err);
+    CHECK(v != NULL, "%s parses: %s", text, err ? err : "");
+    free(err);
+    return v;
+}
+
+/* A Dict key given twice: the later value stands, and a back-reference to
+ * the key's path names it; one into the value the later replaced still names
+ * what was read there, as TypeScript's map of paths keeps it. The replaced
+ * value was once freed while the parse still named it. */
+static void test_duplicate_keys(void)
+{
+    EastType *ints = east_array_type(&east_integer_type);
+    EastType *dt = east_dict_type(&east_string_type, ints);
+    EastValue *d = parses("{\"a\": [1], \"a\": [2], \"b\": 1#[\"a\"]}", dt);
+    if (d) {
+        EastValue *a_key = east_string("a");
+        EastValue *b_key = east_string("b");
+        EastValue *a = east_dict_get(d, a_key);
+        EastValue *b = east_dict_get(d, b_key);
+        CHECK(a && a == b, "the back-reference names the value the key holds now");
+        CHECK(a && a->data.array.len == 1 && a->data.array.items[0]->data.integer == 2,
+              "the later value stands");
+        east_value_release(a_key);
+        east_value_release(b_key);
+        east_value_release(d);
+    }
+
+    const char *names[2] = {"d", "x"};
+    EastType *nested = east_dict_type(&east_string_type, east_array_type(ints));
+    EastType *types[2] = {nested, ints};
+    EastType *st = east_struct_type(names, types, 2);
+    EastValue *s = parses("(d={\"a\":[[1],[9]], \"a\":[[2]]}, x=1#.d[\"a\"][1])", st);
+    if (s) {
+        EastValue *x = east_struct_get_field_idx(s, 1);
+        CHECK(x && x->kind == EAST_VAL_ARRAY && x->data.array.len == 1 &&
+                  x->data.array.items[0]->data.integer == 9,
+              "a reference into a replaced value names what was read there");
+        east_value_release(s);
+    }
+    east_type_release(st);
+    east_type_release(dt);
+}
+
+/* A matrix's rows all as wide as its first, held so after every row is
+ * read, as TypeScript holds them: a ragged one was once copied whole into
+ * the first row's width times the rows. */
+static void test_matrix_rows(void)
+{
+    EastType *mt = east_matrix_type(&east_float_type);
+    refuses_len("mat[[1],[2,3]]", 14, mt, "matrix row 1 has 2 columns, expected 1 (line 1, col 14)",
+                "a second row wider than the first");
+    refuses_len("mat[[],[1,2]]", 13, mt, "matrix row 1 has 2 columns, expected 0",
+                "a row wider than an empty first");
+    refuses_len("mat[[1,2],[3],[4]]", 18, mt, "matrix row 1 has 1 columns, expected 2",
+                "a row narrower than the first");
+    refuses_len("mat[[1,2],[3],[x]]", 18, mt, "expected float, got 'x' at [2][0]",
+                "an element no row can read, before the widths");
+    EastValue *m = parses("mat[[1, 2], [3, 4], [5, 6]]", mt);
+    CHECK(m && m->data.matrix.rows == 3 && m->data.matrix.cols == 2 &&
+              ((double *)m->data.matrix.data)[5] == 6.0,
+          "a matrix of equal rows reads");
+    if (m) east_value_release(m);
+    EastValue *empty_rows = parses("mat[[], []]", mt);
+    CHECK(empty_rows && empty_rows->data.matrix.rows == 2 && empty_rows->data.matrix.cols == 0,
+          "rows of no columns read");
+    if (empty_rows) east_value_release(empty_rows);
+    east_type_release(mt);
+}
+
+/* A Recursive type nests as deep as the text does; a value deeper than
+ * EAST_TEXT_MAX_DEPTH (2048) levels is refused rather than recursed into,
+ * which once ran off the C stack, and none deeper is printed. */
+static char *nested_text(size_t depth)
+{
+    char *text = malloc(2 * depth + 1);
+    if (!text) return NULL;
+    memset(text, '[', depth);
+    memset(text + depth, ']', depth);
+    text[2 * depth] = '\0';
+    return text;
+}
+
+static EastValue *nested_value(EastType *node, size_t depth)
+{
+    EastValue *v = east_array_new(node);
+    for (size_t i = 1; i < depth; i++) {
+        EastValue *outer = east_array_new(node);
+        east_array_push(outer, v);
+        east_value_release(v);
+        v = outer;
+    }
+    return v;
+}
+
+static void test_nesting(void)
+{
+    EastType *rec = east_recursive_type_new();
+    east_recursive_type_set(rec, east_array_type(rec));
+    EastType *node = east_recursive_type_intern(rec);
+
+    char *at_bound = nested_text(2048);
+    EastValue *v = at_bound ? parses(at_bound, node) : NULL;
+    CHECK(v != NULL, "2048 levels read");
+    if (v) east_value_release(v);
+    free(at_bound);
+
+    char *past = nested_text(2049);
+    if (past) refuses_len(past, strlen(past), node, "value nests deeper than 2048", "2049 levels");
+    free(past);
+
+    char *million = nested_text(1000000);
+    if (million)
+        refuses_len(million, strlen(million), node, "value nests deeper than 2048",
+                    "a million levels");
+    free(million);
+
+    EastValue *deepest = nested_value(node, 2048);
+    size_t len = 0;
+    char *text = east_print_value_len(deepest, node, &len);
+    CHECK(text && len == 2 * 2048, "a value of 2048 levels prints");
+    free(text);
+    east_value_release(deepest);
+
+    EastValue *deeper = nested_value(node, 3000);
+    text = east_print_value(deeper, node);
+    CHECK(text == NULL, "a value deeper than any parser reads prints nothing");
+    free(text);
+    east_value_release(deeper);
+
+    /* A type's text nests no deeper than a value's */
+    size_t n = 1000000;
+    char *type_text = malloc(7 * n + 9);
+    if (type_text) {
+        for (size_t i = 0; i < n; i++)
+            memcpy(type_text + 7 * i, ".Array ", 7);
+        memcpy(type_text + 7 * n, ".Integer", 9);
+        CHECK(east_parse_type(type_text) == NULL, "a type of a million levels is refused");
+        free(type_text);
+    }
+}
+
+/* A field's or case's name is matched whole: a quoted one holding a NUL was
+ * once read up to it, as the name before it. */
+static void test_names_whole(void)
+{
+    const char *a[1] = {"a"};
+    EastType *one[1] = {&east_integer_type};
+    EastType *st = east_struct_type(a, one, 1);
+    const char field[] = "(`a\0x`=1)";
+    refuses_len(field, sizeof(field) - 1, st, "unknown field 'a", "a field name holding a NUL");
+    east_type_release(st);
+
+    EastType *vt = east_variant_type(a, one, 1);
+    const char tag[] = ".`a\0x` 1";
+    refuses_len(tag, sizeof(tag) - 1, vt, "unknown variant case", "a case name holding a NUL");
+    east_type_release(vt);
+
+    /* The cases a refusal lists are named as the text spells them */
+    const char *two[2] = {"my case", "b"};
+    EastType *ints[2] = {&east_integer_type, &east_integer_type};
+    EastType *spaced = east_variant_type(two, ints, 2);
+    refuses_len(".zz 1", 5, spaced, "unknown variant case .zz, expected one of: .b, .`my case`",
+                "a case the type does not have");
+    east_type_release(spaced);
+}
+
+/* A DateTime is what TypeScript's parser reads: four digits of year and no
+ * sign, and nothing after the milliseconds, the next day's 24:00:00 among
+ * them. A wider year once overflowed the sum that makes its milliseconds. */
+static void test_datetimes(void)
+{
+    EastType *dt = &east_datetime_type;
+    EastValue *v = parses("2024-01-01T24:00:00", dt);
+    CHECK(v && v->data.datetime == INT64_C(1704153600000), "24:00:00 is the next day's start");
+    if (v) east_value_release(v);
+    v = parses("2024-02-30T00:00:00", dt);
+    CHECK(v && v->data.datetime == INT64_C(1709251200000), "a day past the month's end rolls on");
+    if (v) east_value_release(v);
+    v = parses("2024-01-01T00:00:00.5", dt);
+    CHECK(v && v->data.datetime == INT64_C(1704067200500), "one digit of fraction is tenths");
+    if (v) east_value_release(v);
+
+    refuses_len("2024-01-01T00:00:00Z", 20, dt,
+                "unexpected input after parsed value (line 1, col 20)", "a Z after a DateTime");
+    refuses_len("-0001-01-01T00:00:00", 20, dt,
+                "invalid DateTime value, got \"-0001-01-01T00:00:00\"", "a signed year");
+    refuses_len("2024-01-01T24:00:01", 19, dt, "invalid DateTime value", "a second past 24:00");
+    refuses_len("12345-01-01T00:00:00", 20, dt,
+                "expected DateTime in format YYYY-MM-DDTHH:MM:SS.sss", "a year of five digits");
+    refuses_len("-470000000-01-01T00:00:00", 25, dt,
+                "expected DateTime in format YYYY-MM-DDTHH:MM:SS.sss", "a year far off");
+    EastType *at = east_array_type(dt);
+    refuses_len("[2024-01-01T00:00:00+05:00]", 27, at,
+                "expected ',' or ']' after array element (line 1, col 21)", "an offset");
+    east_type_release(at);
+}
+
+/* A string's first bad escape is its error, as TypeScript stops at it; one
+ * that ended the text after it once replaced it, and lost its message. */
+static void test_string_errors(void)
+{
+    refuses_len("\"a\\q\\", 5, &east_string_type, "unexpected escape sequence in string",
+                "a bad escape before an unterminated one");
+}
+
+/* refuses_len(), the text read from a buffer holding it and nothing after:
+ * a read past its end is the leak checker's to find */
+static void refuses_exactly(const char *text, EastType *type, const char *why, const char *what)
+{
+    size_t len = strlen(text);
+    char *bytes = malloc(len ? len : 1);
+    CHECK(bytes != NULL, "%s: no memory for the text", what);
+    if (!bytes) return;
+    memcpy(bytes, text, len);
+    refuses_len(bytes, len, type, why, what);
+    free(bytes);
+}
+
+/* A failure stands where TypeScript's does: at the start of the token it
+ * meets, a string, name or number in error among them, whose own error is
+ * placed where it was found. Naming the character a token starts at once
+ * scanned the text on to a NUL, past the end of text read at its length. */
+static void test_where_failures_stand(void)
+{
+    const char *cases[2] = {"none", "some"};
+    EastType *case_types[2] = {&east_null_type, &east_float_type};
+    EastType *option = east_variant_type(cases, case_types, 2);
+    refuses_exactly(".none\"", option, "expected null, got '\"' at .none (line 1, col 6)",
+                    "a quote after a case of no value");
+    refuses_exactly(".none 1e", option, "expected null, got '1' at .none (line 1, col 7)",
+                    "an exponent of no digits after a case of no value");
+    refuses_exactly(".none `ab", option, "expected null, got '`' at .none (line 1, col 7)",
+                    "an unclosed name after a case of no value");
+    east_type_release(option);
+
+    refuses_exactly("5 \"abc", &east_integer_type,
+                    "unexpected input after parsed value (line 1, col 3)",
+                    "an unclosed string after a value");
+    refuses_exactly("5 1e", &east_integer_type,
+                    "unexpected input after parsed value (line 1, col 3)",
+                    "an exponent of no digits after a value");
+    EastType *ints = east_array_type(&east_integer_type);
+    refuses_exactly("[1 \"abc", ints, "expected ',' or ']' after array element (line 1, col 4)",
+                    "an unclosed string after an element");
+    east_type_release(ints);
+    const char *a[1] = {"a"};
+    EastType *one[1] = {&east_integer_type};
+    EastType *st = east_struct_type(a, one, 1);
+    refuses_exactly("(`ab", st, "missing required field 'a' (line 1, col 2)",
+                    "an unclosed field name");
+    east_type_release(st);
+
+    /* A string's own error stays where it is found */
+    refuses_exactly("\"ab\ncd", &east_string_type,
+                    "unterminated string (missing closing quote) (line 2, col 3)",
+                    "a string the text ends in");
+    refuses_exactly("\"a\\qb\"", &east_string_type,
+                    "unexpected escape sequence in string (line 1, col 4)", "a bad escape");
+}
+
+/* The printer finds a variant's case by its name in the type it prints as:
+ * a value made as a narrower variant was once printed through the case at
+ * its own index in the wider type. */
+static void test_variant_by_name(void)
+{
+    const char *narrow_names[1] = {"b"};
+    EastType *narrow_types[1] = {&east_integer_type};
+    EastType *narrow = east_variant_type(narrow_names, narrow_types, 1);
+    const char *wide_names[2] = {"a", "b"};
+    EastType *wide_types[2] = {east_array_type(&east_integer_type), &east_integer_type};
+    EastType *wide = east_variant_type(wide_names, wide_types, 2);
+    EastValue *five = east_integer(5);
+    EastValue *v = east_variant_new("b", five, narrow);
+    char *text = east_print_value(v, wide);
+    CHECK(text && strcmp(text, ".b 5") == 0, "a narrower variant prints as its case, got %s",
+          text ? text : "(nothing)");
+    free(text);
+    east_value_release(v);
+    east_value_release(five);
+}
+
+/* A Float element of a vector prints as a Float does, -0.0 among them, as
+ * TypeScript prints it. */
+static void test_vector_floats(void)
+{
+    EastType *vt = east_vector_type(&east_float_type);
+    EastValue *v = east_vector_new(&east_float_type, 2);
+    ((double *)v->data.vector.data)[0] = -0.0;
+    ((double *)v->data.vector.data)[1] = 2.0;
+    char *text = east_print_value(v, vt);
+    CHECK(text && strcmp(text, "vec[-0.0, 2.0]") == 0, "a vector's -0.0 prints, got %s",
+          text ? text : "(nothing)");
+    free(text);
+    east_value_release(v);
+}
+
+/* A paged collection prints as the collection it pages: it was once read as
+ * an array's fields. */
+static void test_paged(void)
+{
+    EastType *at = east_array_type(&east_integer_type);
+    EastValue *arr = east_array_new(&east_integer_type);
+    for (int64_t i = 1; i <= 3; i++) {
+        EastValue *x = east_integer(i);
+        east_array_push(arr, x);
+        east_value_release(x);
+    }
+    ByteBuffer *blob = east_beast2_encode_paged(arr, at, EAST_BEAST2_CODEC_NONE);
+    CHECK(blob != NULL, "the array encodes paged");
+    if (blob) {
+        uint8_t *data = blob->data;
+        size_t len = blob->len;
+        blob->data = NULL;
+        byte_buffer_free(blob);
+        EastValue *paged = east_beast2_open_paged(data, len, at);
+        CHECK(paged && paged->kind == EAST_VAL_PAGED, "it opens paged");
+        if (!paged) free(data);
+        char *text = paged ? east_print_value(paged, at) : NULL;
+        CHECK(text && strcmp(text, "[1, 2, 3]") == 0, "a paged array prints its elements, got %s",
+              text ? text : "(nothing)");
+        free(text);
+        if (paged) east_value_release(paged);
+    }
+    east_value_release(arr);
+}
+
+/* Type text is read as TypeScript prints a type's value: each attribute once,
+ * in order, and a Vector or Matrix of Floats, Integers or Booleans alone. */
+static void test_type_text(void)
+{
+    const char *printed =
+        ".Struct [(name=\"a\", type=.Array .Integer), (name=\"b c\", type=.Variant "
+        "[(name=\"none\", "
+        "type=.Null), (name=\"some\", type=.Float)]), (name=\"d\", type=.Dict (key=.String, "
+        "value=.Vector .Boolean)), (name=\"f\", type=.Function (inputs=[.Integer, .String], "
+        "output=.Matrix .Float))]";
+    EastType *t = east_parse_type(printed);
+    char *back = t ? east_print_type(t) : NULL;
+    CHECK(back && strcmp(back, printed) == 0, "a printed type reads back, got %s",
+          back ? back : "(nothing)");
+    free(back);
+
+    CHECK(east_parse_type(".Vector .Set .Integer") == NULL, "a Vector of Sets is refused");
+    CHECK(east_parse_type(".Matrix .String") == NULL, "a Matrix of Strings is refused");
+    CHECK(east_parse_type(".Dict (key=.String, key=.Integer, value=.Float)") == NULL,
+          "a Dict's key given twice is refused");
+    CHECK(east_parse_type(".Struct [(name=\"a\", name=\"b\", type=.Integer)]") == NULL,
+          "a field's name given twice is refused");
+    CHECK(east_parse_type(".Struct [(type=.Integer, name=\"a\")]") == NULL,
+          "a field's attributes out of order are refused");
+
+    /* Inputs given twice: once read into a fresh array as many as the first
+     * held */
+    static const char head[] = ".Function (inputs=[.Integer";
+    static const char next[] = ", .Integer";
+    static const char tail[] = "], inputs=[], output=.Null)";
+    char fn[sizeof head + 19 * sizeof next + sizeof tail]; /* twenty inputs: room for each part */
+    size_t at = sizeof head - 1;
+    memcpy(fn, head, at);
+    for (int i = 1; i < 20; i++) {
+        memcpy(fn + at, next, sizeof next - 1);
+        at += sizeof next - 1;
+    }
+    memcpy(fn + at, tail, sizeof tail); /* its NUL too */
+    CHECK(east_parse_type(fn) == NULL, "a function's inputs given twice are refused");
+
+    /* Text a type's tokens never close: a bad escape in a string, then one
+     * at its end */
+    CHECK(east_parse_type("\x19\x0fsome\"&`\\`\\?\\") == NULL, "text that is no type is refused");
+}
+
 int main(void)
 {
     test_refusals();
     test_strings();
     test_identifiers();
     test_back_references();
+    test_duplicate_keys();
+    test_matrix_rows();
+    test_nesting();
+    test_names_whole();
+    test_datetimes();
+    test_string_errors();
+    test_where_failures_stand();
+    test_variant_by_name();
+    test_vector_floats();
+    test_paged();
+    test_type_text();
     east_type_registry_clear();
 
     if (failures > 0) {

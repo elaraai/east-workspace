@@ -12,8 +12,7 @@
  * environment it materialized ran the *previous release's* runtime, and six
  * tests silently became a gate on "the N-1 release can read what this tree
  * writes". That is a contract the platform explicitly declines to offer
- * (`libs/e3/design/e3-environment-granularity.md`: "none — lockstep upgrade"),
- * and gating on it taxes every wire change by a release while hiding the real
+ * ("none — lockstep upgrade"), and gating on it taxes every wire change by a release while hiding the real
  * defect, that the suite never exercised the code under review at all.
  *
  * So that suite now materializes THIS tree's runtime (see `localStack.ts`), and

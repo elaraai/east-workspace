@@ -15,10 +15,28 @@
 
 #ifdef __linux__
 
+#include <errno.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+/* Reads "<quota> <period>" from a cpu.max line into two numbers, each a
+ * long long in range; false for "max", anything malformed and a number too
+ * large to hold — which is no limit anyone could set. As sscanf's
+ * "%lld %lld" read it, but an out-of-range number is refused rather than
+ * undefined. */
+static bool read_quota(const char *line, long long *quota, long long *period)
+{
+    char *end;
+    errno = 0;
+    *quota = strtoll(line, &end, 10);
+    if (end == line || errno == ERANGE) return false;
+    const char *rest = end;
+    *period = strtoll(rest, &end, 10);
+    return end != rest && errno != ERANGE;
+}
 
 /* The tightest cgroup v2 CPU quota, in whole CPUs (at least 1), over the
  * cgroup `proc_self_cgroup` names and each of its ancestors under
@@ -57,8 +75,9 @@ long east_cgroup_cpu_quota_at(const char *proc_self_cgroup, const char *cgroup_m
                 long long period = 0;
                 /* "max <period>" is no limit; "<quota> <period>" is quota/period CPUs. */
                 if (fgets(buf, sizeof buf, max) && strncmp(buf, "max", 3) != 0 &&
-                    sscanf(buf, "%lld %lld", &quota, &period) == 2 && quota > 0 && period > 0) {
-                    long cpus = (long)(quota / period);
+                    read_quota(buf, &quota, &period) && quota > 0 && period > 0) {
+                    long long whole = quota / period;
+                    long cpus = whole > LONG_MAX ? LONG_MAX : (long)whole;
                     if (cpus < 1) cpus = 1;
                     if (tightest == 0 || cpus < tightest) tightest = cpus;
                 }

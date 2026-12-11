@@ -485,11 +485,17 @@ static void test_rollback_and_refusals(void)
 /* fnv1a64 over every run's fnv1a64, in hex, joined with ','. */
 static void runs_digest(const Runs *r, char *out, size_t outlen)
 {
+    /* A run's digest is 16 hex digits, after a ',' for every run but the
+     * first: 17 characters a run at most, and the sink keeps 16 runs. */
     char joined[16 * 17 + 1];
     size_t at = 0;
-    for (size_t i = 0; i < r->n; i++) {
-        at += (size_t)snprintf(joined + at, sizeof(joined) - at, "%s%016" PRIx64, i ? "," : "",
-                               east_beast2_fnv1a64(r->runs[i]->data, r->runs[i]->len));
+    for (size_t i = 0; i < r->n && at + 17 < sizeof(joined); i++) {
+        char one[18];
+        snprintf(one, sizeof(one), "%s%016" PRIx64, i ? "," : "",
+                 east_beast2_fnv1a64(r->runs[i]->data, r->runs[i]->len));
+        size_t n = strlen(one);
+        memcpy(joined + at, one, n);
+        at += n;
     }
     snprintf(out, outlen, "%016" PRIx64, east_beast2_fnv1a64((const uint8_t *)joined, at));
 }
@@ -553,11 +559,13 @@ static void test_set_union_parity(void)
 
 /* ----- the fold table ---------------------------------------------------- */
 
-/* `k0000042`, padded with 'x' to `length` characters (at least 8). */
+/* `k0000042`, padded with 'x' to `length` characters (at least 8): `i` is
+ * under 10,000,000, so its prefix is the first 8. */
 static char *long_key(int64_t i, size_t length)
 {
     char *key = malloc(length + 1);
-    snprintf(key, length + 1, "k%07" PRId64, i);
+    int prefix = snprintf(key, length + 1, "k%07" PRId64, i);
+    CHECK(prefix == 8, "the key of %" PRId64 " does not start with 8 characters", i);
     memset(key + 8, 'x', length - 8);
     key[length] = '\0';
     return key;
@@ -856,7 +864,7 @@ static void test_long_keys_parity(void)
 
 static bool write_file(const char *path, const ByteBuffer *bytes)
 {
-    FILE *f = fopen(path, "wb");
+    FILE *f = east_fopen_write(path, "wb");
     if (!f) return false;
     bool ok = fwrite(bytes->data, 1, bytes->len, f) == bytes->len;
     return fclose(f) == 0 && ok;

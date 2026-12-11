@@ -525,9 +525,14 @@ static IRNode *loop_open_in_dict(void)
         let("x", false, mvar(int_t, "i")),
         let("w", false, dict_of(function(fn_i, NAMES("x"), NONE, var(int_t, "x")))),
     };
-    return loop_binding(
-        2, bindings,
-        acc_plus_call(builtin(fn_i, "DictGet", int_t, var(fn_dict_t, "w"), integer(0))));
+    /* DictGet<K, V>: both type parameters, as TypeScript's builtin table
+     * gives it; a factory refuses any other count. */
+    EastType *kv[2] = {int_t, fn_i};
+    IRNode *get_args[2] = {var(fn_dict_t, "w"), integer(0)};
+    IRNode *get = ir_builtin(fn_i, "DictGet", kv, 2, get_args, 2);
+    ir_node_release(get_args[0]);
+    ir_node_release(get_args[1]);
+    return loop_binding(2, bindings, acc_plus_call(get));
 }
 
 /* const x = i; const w = ref(() => x); acc = acc + w.get()() — in a ref.

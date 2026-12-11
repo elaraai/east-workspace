@@ -12,7 +12,7 @@
  * Requires Docker MySQL service running on localhost:3306
  */
 import { describeEast, Assert, NodePlatform } from "@elaraai/east-node-std";
-import { East, IntegerType, StringType, FloatType, BooleanType, StructType, OptionType, variant, type ValueTypeOf } from "@elaraai/east";
+import { East, IntegerType, StringType, FloatType, BooleanType, StructType, OptionType, none, some, variant, type ValueTypeOf } from "@elaraai/east";
 import { SQL } from "@elaraai/east-node-io";
 import * as ex from "./mysql.examples.js";
 
@@ -37,6 +37,22 @@ await describeEast("MySQL platform functions", (test) => {
 
         // Close returns void, use $()
         $(SQL.MySQL.close(handle));
+    });
+
+    test("connect with ssl refuses a server whose certificate is not from a CA the process trusts", $ => {
+        // The test server offers TLS with a certificate of its own making,
+        // which no trust store holds
+        const config = $.let({
+            host: "localhost",
+            port: 3306n,
+            database: "testdb",
+            user: "testuser",
+            password: "testpass",
+            ssl: some(true),
+            maxConnections: none,
+        }, SQL.MySQL.Types.Config);
+
+        $(Assert.throws(SQL.MySQL.connect(config), /^MySQL connection failed: .*certificate/));
     });
 
     test("query SELECT 1 returns result", $ => {

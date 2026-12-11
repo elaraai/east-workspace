@@ -3,6 +3,11 @@ name: Release
 # Unified release for the entire monorepo.
 # All @elaraai/* npm packages, all 5 east-py PyPI packages and the native
 # east-c binaries ship under one root-package.json version.
+#
+# A real release runs from main only. A dry run may run from any branch, but
+# the two jobs that hold an OIDC token for npm (publish-npm, publish-c-npm)
+# run, dry or real, only for a run of main: the jobs that can publish run only
+# the main branch's scripts.
 
 on:
   workflow_dispatch:
@@ -44,6 +49,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || 'release' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
   # ────────────────────────────────────────────────────────────────────────
   # 1. prepare: bump root version, propagate to all manifests, upload as artifact.
@@ -65,27 +73,32 @@ jobs:
       # publish to registries. Dry-runs make no state changes (no publish, no
       # tag, no push), so they're allowed from any branch — useful for the
       # one-time east-c npm bootstrap and for testing release-pipeline changes
-      # before merging them.
+      # before merging them. A dry run from another branch builds and
+      # validates, but skips publish-npm and publish-c-npm: the jobs that can
+      # publish run only the main branch's scripts.
       - name: Enforce release from main (non-dry-run only)
         if: ${{ !inputs.dry_run }}
         run: |
-          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
-            echo "::error::Real releases may only be run from main (got ${{ github.ref }})."
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Real releases may only be run from main (got $GITHUB_REF)."
             exit 1
           fi
       - name: Note dry-run on non-main branch
         if: ${{ inputs.dry_run && github.ref != 'refs/heads/main' }}
-        run: echo "::warning::Dry-run on ${{ github.ref }} — artifacts will reflect this branch, not main."
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+        run: echo "::warning::Dry-run on $GITHUB_REF — artifacts will reflect this branch, not main; publish-npm and publish-c-npm are skipped, since the jobs that can publish run only the main branch's scripts."
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
+          package-manager-cache: false
       # `Compute target version` bumps the Python pyproject versions and then
       # re-locks libs/east-py/uv.lock via `uv lock` (scripts/set-python-version.mjs),
       # so the `uv` binary must be on PATH in this job too — not just the build jobs.
       # setup-uv 7.6 and later fetch uv from Astral's mirror, not GitHub's
       # releases, whose downloads time out; its cache stays off, as before.
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           enable-cache: false
 
@@ -104,11 +117,13 @@ jobs:
 
       - name: Compute target version
         id: bump
+        env:
+          RELEASE_TYPE: ${{ inputs.release_type }}
         run: |
-          if [[ "${{ inputs.release_type }}" == pre* ]]; then
-            npm version "${{ inputs.release_type }}" --preid=beta --no-git-tag-version
+          if [[ "$RELEASE_TYPE" == pre* ]]; then
+            npm version "$RELEASE_TYPE" --preid=beta --no-git-tag-version
           else
-            npm version "${{ inputs.release_type }}" --no-git-tag-version
+            npm version "$RELEASE_TYPE" --no-git-tag-version
           fi
           NEW_VERSION=$(node -p "require('./package.json').version")
 
@@ -147,7 +162,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload bumped manifests
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: version-bump
           path: ${{ steps.bumped.outputs.files }}
@@ -167,12 +182,15 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { name: version-bump }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
+          package-manager-cache: false
       - name: Every package on one version
         run: node scripts/check-version-drift.mjs
 
@@ -204,11 +222,14 @@ jobs:
       # east-c's Makefile picks Ninja on Windows; ensure cmake honours it too.
       CMAKE_GENERATOR: Ninja
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
+          package-manager-cache: false
           cache: "pnpm"
       - name: Install build deps (Linux)
         if: runner.os == 'Linux'
@@ -223,14 +244,14 @@ jobs:
         run: choco install make --no-progress -y
       - name: Set up MSVC (Windows)
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       # Each group's build, as its sources, the lockfile and the root config
       # built it, restored where none of those changed since: a change to one
       # library builds that group alone. The dry run publishes what is built,
       # so a key holds every input of the group's build (#1466).
       - name: Restore east-ui's dependencies' builds
         id: deps
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           key: release-deps-${{ runner.os }}-node22-${{ hashFiles('libs/east/**', 'libs/east-node/**', 'libs/east-web/**', 'libs/e3/**', 'libs/east-py/packages/east-py-datascience/**', 'libs/east-diagnostics/**', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'paths.mk', 'tsconfig*.json', '!**/node_modules/**', '!**/dist/**') }}
           path: |
@@ -243,13 +264,13 @@ jobs:
             libs/east-diagnostics/dist
       - name: Restore east-ui's builds
         id: east-ui
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           key: release-east-ui-${{ runner.os }}-node22-${{ hashFiles('libs/east-ui/**', 'libs/east/**', 'libs/east-node/**', 'libs/east-web/**', 'libs/e3/**', 'libs/east-py/packages/east-py-datascience/**', 'libs/east-diagnostics/**', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'paths.mk', 'tsconfig*.json', '!**/node_modules/**', '!**/dist/**') }}
           path: libs/east-ui/packages/*/dist
       - name: Restore east-c's build
         id: east-c
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           key: release-east-c-${{ runner.os }}-${{ hashFiles('libs/east-c/**', '!libs/east-c/build/**', '!**/node_modules/**') }}
           path: libs/east-c/build
@@ -259,7 +280,7 @@ jobs:
       # by the integrity the manifest gives, so a package published in this run
       # is its own bytes, and the install proves what it proved.
       - name: Restore npm's cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           key: release-npm-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: release-npm-${{ runner.os }}-
@@ -288,26 +309,31 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { name: version-bump }
       - name: Set up MSVC
-        uses: ilammy/msvc-dev-cmd@v1
-      - uses: actions/setup-node@v4
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
+          package-manager-cache: false
       - name: Build
         run: |
           cmake -S libs/e3/native/e3-job -B libs/e3/native/e3-job/build -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build libs/e3/native/e3-job/build
       - name: Stage + pack the per-platform npm package
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           node scripts/stage-e3-job-package.mjs \
             --exe libs/e3/native/e3-job/build/e3-job.exe \
-            --version "${{ needs.prepare.outputs.version }}" \
+            --version "$VERSION" \
             --out e3-job-npm-stage
           ( cd e3-job-npm-stage && npm pack --pack-destination .. )
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: e3-job-npm
           # npm pack folds the scope into the filename:
@@ -334,11 +360,16 @@ jobs:
   # A dry run uploads nothing to PyPI, and runs this job all the same. Each
   # need is named, as finalize names them: on a pull request prepare is
   # skipped, and this job with it.
+  #
+  # It runs, dry or real, only for a run of main: the job holds an OIDC token
+  # npm accepts for publishing, and the jobs that can publish run only the
+  # main branch's scripts. A dry run from another branch skips it.
   # ────────────────────────────────────────────────────────────────────────
   publish-npm:
     needs: [prepare, verify-version, validate-release, build-e3-job, publish-pypi-upload]
     if: >-
       ${{ !cancelled() &&
+          github.ref == 'refs/heads/main' &&
           needs.prepare.result == 'success' &&
           needs.verify-version.result == 'success' &&
           needs.validate-release.result == 'success' &&
@@ -346,17 +377,22 @@ jobs:
           (needs.publish-pypi-upload.result == 'success' ||
            (inputs.dry_run && needs.publish-pypi-upload.result == 'skipped')) }}
     runs-on: ubuntu-latest
+    # id-token: the OIDC token npm's trusted publishing exchanges for a
+    # publish; contents: read for the checkout.
     permissions:
+      contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { name: version-bump }
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-          cache: "pnpm"
+          package-manager-cache: false
           registry-url: "https://registry.npmjs.org"
       - name: Install
         run: pnpm install
@@ -400,7 +436,7 @@ jobs:
         run: make build
       - name: Build create packages
         run: pnpm --filter @elaraai/scaffold-core --filter @elaraai/create-e3 --filter @elaraai/create-east run build
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: e3-job-npm
           path: e3-job-npm
@@ -408,10 +444,12 @@ jobs:
       # must find it. Trusted publishing must be configured for the name before
       # the first real run — see scripts/bootstrap-e3-job-npm.mjs.
       - name: Publish the Windows job launcher (@elaraai/e3-job-win32-x64)
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.npm_tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          VERSION="${{ needs.prepare.outputs.version }}"
-          TAG="${{ needs.prepare.outputs.npm_tag }}"
-          DRY=${{ inputs.dry_run && '--dry-run' || '' }}
+          if [ "$DRY_RUN" = true ]; then DRY="--dry-run"; else DRY=""; fi
           NAME="@elaraai/e3-job-win32-x64"
           # Leading ./ is required: without it npm parses the single-slash
           # path as a GitHub owner/repo shorthand and tries git ls-remote.
@@ -430,21 +468,31 @@ jobs:
       # After `pnpm install` above: the injected dependency is deliberately not
       # in the lockfile, so a frozen install after it would reject the manifest.
       - name: Inject e3-core's optionalDependency on the launcher (not committed; see scripts/inject-e3-job-dep.mjs)
-        run: node scripts/inject-e3-job-dep.mjs --version "${{ needs.prepare.outputs.version }}"
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: node scripts/inject-e3-job-dep.mjs --version "$VERSION"
       - name: Publish (skip already-published)
+        env:
+          TAG: ${{ needs.prepare.outputs.npm_tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
+          if [ "$DRY_RUN" = true ]; then DRY="--dry-run"; else DRY=""; fi
           node scripts/publish-npm.mjs \
-            "${{ needs.prepare.outputs.npm_tag }}" \
-            ${{ inputs.dry_run && '--dry-run' || '' }}
+            "$TAG" \
+            $DRY
       # The assembled plugins, @elaraai/east-claude-plugin and
       # @elaraai/east-codex-plugin, which the catalog (elaraai/plugins) lists
       # as npm sources. Trusted publishing must be configured for each name
       # before the first real run — see scripts/bootstrap-plugins-npm.mjs.
       - name: Publish the agent plugins (skip already-published)
+        env:
+          TAG: ${{ needs.prepare.outputs.npm_tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
+          if [ "$DRY_RUN" = true ]; then DRY="--dry-run"; else DRY=""; fi
           node scripts/publish-plugins.mjs \
-            "${{ needs.prepare.outputs.npm_tag }}" \
-            ${{ inputs.dry_run && '--dry-run' || '' }}
+            "$TAG" \
+            $DRY
       - name: Wait until npm serves the Windows job launcher
         if: ${{ !inputs.dry_run }}
         env:
@@ -463,12 +511,14 @@ jobs:
       matrix:
         pkg: [east-py-std, east-py-io, east-py-cli, east-py-datascience]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { name: version-bump }
       # setup-uv 7.6 and later fetch uv from Astral's mirror, not GitHub's
       # releases, whose downloads time out; its cache stays off, as before.
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           enable-cache: false
       - name: Set up Python 3.12
@@ -478,7 +528,7 @@ jobs:
         # --out-dir dist: uv otherwise writes to the uv workspace root
         # (libs/east-py/dist), where the upload step below wouldn't find it.
         run: uv build --sdist --wheel --out-dir dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pypi-${{ matrix.pkg }}
           path: libs/east-py/packages/${{ matrix.pkg }}/dist/*
@@ -498,8 +548,10 @@ jobs:
           - { name: east-py, dir: libs/east-py/packages/east-py }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { name: version-bump }
       # On Linux cibuildwheel builds inside a manylinux container that only
       # sees the package dir — stage east-c into _vendor/ so the CMakeLists
@@ -507,10 +559,10 @@ jobs:
       # the monorepo is already on disk.
       - name: Vendor native deps
         if: runner.os == 'Linux'
-        run: >-
-          python3 libs/east-py/scripts/vendor-native.py
-          --package ${{ matrix.pkg.dir }}
-      - uses: pypa/cibuildwheel@v3.4.1
+        env:
+          PKG_DIR: ${{ matrix.pkg.dir }}
+        run: python3 libs/east-py/scripts/vendor-native.py --package "$PKG_DIR"
+      - uses: pypa/cibuildwheel@8d2b08b68458a16aeb24b64e68a09ab1c8e82084 # v3.4.1
         with:
           package-dir: ${{ matrix.pkg.dir }}
         env:
@@ -526,9 +578,12 @@ jobs:
             delocate-wheel --exclude libeast-c --require-archs {delocate_archs} -w {dest_dir} {wheel}
           # cibuildwheel doesn't bundle delvewheel; install it for the repair step.
           CIBW_BEFORE_BUILD_WINDOWS: pip install delvewheel
+          # Core SHIPS east_c_shared.dll inside east/ — keep it un-vendored and its
+          # name verbatim (--ignore-existing --no-mangle). delvewheel still vendors
+          # other deps (e.g. the MSVC runtime).
           CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: >-
             delvewheel repair --ignore-existing --no-mangle east_c_shared.dll -w {dest_dir} {wheel}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pypi-${{ matrix.pkg.name }}-${{ matrix.os }}
           path: ./wheelhouse/*.whl
@@ -545,12 +600,14 @@ jobs:
         pkg:
           - { name: east-py, dir: libs/east-py/packages/east-py }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { name: version-bump }
       # setup-uv 7.6 and later fetch uv from Astral's mirror, not GitHub's
       # releases, whose downloads time out; its cache stays off, as before.
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           enable-cache: false
       - name: Set up Python 3.12
@@ -558,15 +615,15 @@ jobs:
       # Stage east-c into _vendor/ so the sdist is self-contained and
       # installable without the monorepo.
       - name: Vendor native deps
-        run: >-
-          python3 libs/east-py/scripts/vendor-native.py
-          --package ${{ matrix.pkg.dir }}
+        env:
+          PKG_DIR: ${{ matrix.pkg.dir }}
+        run: python3 libs/east-py/scripts/vendor-native.py --package "$PKG_DIR"
       - name: Build sdist
         working-directory: ${{ matrix.pkg.dir }}
         # --out-dir dist: uv otherwise writes to the uv workspace root
         # (libs/east-py/dist), where the upload step below wouldn't find it.
         run: uv build --sdist --out-dir dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pypi-${{ matrix.pkg.name }}-sdist
           path: ${{ matrix.pkg.dir }}/dist/*.tar.gz
@@ -582,19 +639,20 @@ jobs:
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      - uses: actions/download-artifact@v4
+          package-manager-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist-staging
           pattern: pypi-*
           merge-multiple: true
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist-staging
           skip-existing: true
@@ -631,8 +689,10 @@ jobs:
         # Git Bash on Windows so the mkdir/cp/tar build + stage steps run on every OS.
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { name: version-bump }
       - name: Install build deps (Linux)
         if: runner.os == 'Linux'
@@ -644,9 +704,11 @@ jobs:
         run: brew install cmake || true
       - name: Set up MSVC (Windows)
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       - name: Build
         working-directory: libs/east-c
+        env:
+          MATRIX_CMAKE_ARCH: ${{ matrix.cmake_arch }}
         run: |
           mkdir -p build && cd build
           if [ "$RUNNER_OS" = "Windows" ]; then
@@ -655,10 +717,12 @@ jobs:
             cmake .. -G Ninja -DCMAKE_BUILD_TYPE=Release
             cmake --build .
           else
-            ARCH_FLAG="${{ matrix.cmake_arch && format('-DCMAKE_OSX_ARCHITECTURES={0}', matrix.cmake_arch) || '' }}"
+            # The architecture flag where the matrix row names one, else none
+            ARCH_FLAG=()
+            if [ -n "$MATRIX_CMAKE_ARCH" ]; then ARCH_FLAG=("-DCMAKE_OSX_ARCHITECTURES=$MATRIX_CMAKE_ARCH"); fi
             # Release, as on Windows: built with no type, the published CLI ran
             # unoptimised (-O0) on Linux and macOS through v1.0.101.
-            cmake .. $ARCH_FLAG -DCMAKE_BUILD_TYPE=Release
+            cmake .. "${ARCH_FLAG[@]}" -DCMAKE_BUILD_TYPE=Release
             cmake --build . -j$(nproc 2>/dev/null || sysctl -n hw.logicalcpu)
           fi
       # These binaries are built on the CI image but have to LOAD on older
@@ -671,10 +735,17 @@ jobs:
       - name: glibc floor (Linux)
         if: runner.os == 'Linux'
         run: node scripts/check-glibc-floor.mjs libs/east-c/build/packages/east-c-cli/east-c
+      # The hardening east_c_harden states — PIE, RELRO, BIND_NOW, a stack that
+      # is not executable, the stack protector, _FORTIFY_SOURCE — held on the
+      # binary that ships, which runs the same without any of it.
+      - name: hardening (Linux)
+        if: runner.os == 'Linux'
+        run: node scripts/check-hardening.mjs libs/east-c/build/packages/east-c-cli/east-c
       - name: Stage tarball
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET: ${{ matrix.target }}
         run: |
-          VERSION="${{ needs.prepare.outputs.version }}"
-          TARGET="${{ matrix.target }}"
           STAGE="east-c-${VERSION}-${TARGET}"
           mkdir -p "$STAGE"/{bin,lib,include}
           if [ "$RUNNER_OS" = "Windows" ]; then
@@ -690,7 +761,7 @@ jobs:
           cp libs/east-c/LICENSE "$STAGE/" 2>/dev/null || cp LICENSE "$STAGE/" 2>/dev/null || true
           cp libs/east-c/README.md "$STAGE/" 2>/dev/null || true
           tar -czf "${STAGE}.tar.gz" "$STAGE"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: c-native-${{ matrix.target }}
           path: east-c-*.tar.gz
@@ -700,20 +771,23 @@ jobs:
       # generated minimal README, and the BSL LICENSE. Packed with
       # `npm pack` so publish-c-npm can publish the .tgz directly.
       - name: Set up Node (per-platform npm pack)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
+          package-manager-cache: false
       - name: Stage per-platform npm package
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET: ${{ matrix.target }}
         run: |
-          VERSION="${{ needs.prepare.outputs.version }}"
           # The publish-c-native matrix uses `macos-*` for the tarball names
           # (the historical convention). The npm per-platform package uses
           # `darwin-*` so the launcher's `require.resolve` finds it via
           # `process.platform-process.arch` on a real Mac. Map here.
-          case "${{ matrix.target }}" in
+          case "$TARGET" in
             macos-arm64) NPM_TARGET=darwin-arm64 ;;
             macos-x64)   NPM_TARGET=darwin-x64   ;;
-            *)           NPM_TARGET="${{ matrix.target }}" ;;
+            *)           NPM_TARGET="$TARGET" ;;
           esac
           STAGE_NPM="east-c-cli-${NPM_TARGET}-${VERSION}"
           mkdir -p "$STAGE_NPM"
@@ -730,7 +804,7 @@ jobs:
             --target "$NPM_TARGET" --version "$VERSION" \
             --out "$STAGE_NPM/README.md"
           ( cd "$STAGE_NPM" && npm pack --pack-destination .. )
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: c-npm-${{ matrix.target }}
           # npm pack folds the scope into the filename:
@@ -762,22 +836,25 @@ jobs:
           dnf install -y --setopt=install_weak_deps=False \
             gcc gcc-c++ cmake make git tar gzip unzip python3 binutils findutils which libcurl-devel
           dnf clean all
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { name: version-bump }
       - name: Set up Node (the floor check, npm pack)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
+          package-manager-cache: false
       - name: Cache OR-Tools
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: libs/east-c/build-deps/or-tools
           key: or-tools-${{ hashFiles('libs/east-c/scripts/fetch-ortools.sh') }}
       - name: Fetch OR-Tools
         run: make -C libs/east-c fetch-ortools
       - name: Cache libtorch
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: libs/east-c/build-deps/libtorch
           key: libtorch-${{ hashFiles('libs/east-c/scripts/libtorch-pins.json') }}
@@ -795,9 +872,20 @@ jobs:
       # the floor the published runner holds (glibc 2.34; GCC 11's libstdc++).
       - name: glibc and libstdc++ floor
         run: node scripts/check-glibc-floor.mjs stage-datascience/lib libs/east-c/build/packages/east-c-cli/east-c
+      # The hardening east_c_harden states, held on the libraries this job builds and
+      # publishes and the binary built beside them: this container's compiler
+      # turns none of it on by default.
+      - name: hardening
+        run: >-
+          node scripts/check-hardening.mjs
+          stage-datascience/lib/libeast-c-datascience.so
+          stage-datascience/lib/libeast-c-nn.so
+          stage-datascience/lib/libnomad.so
+          libs/east-c/build/packages/east-c-cli/east-c
       - name: Stage per-platform npm package
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          VERSION="${{ needs.prepare.outputs.version }}"
           STAGE_NPM="east-c-datascience-linux-x64-${VERSION}"
           mkdir -p "$STAGE_NPM"
           cp -r stage-datascience/lib "$STAGE_NPM/lib"
@@ -812,7 +900,7 @@ jobs:
             --out "$STAGE_NPM/README.md"
           ( cd "$STAGE_NPM" && npm pack --pack-destination .. )
           ls -la elaraai-east-c-datascience-*.tgz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: c-npm-datascience-linux-x64
           path: elaraai-east-c-datascience-*.tgz
@@ -828,15 +916,19 @@ jobs:
   #
   #     Trusted publishing must be configured per package name in the npm
   #     UI before this job's first non-dry run — see scripts/bootstrap-
-  #     east-c-npm.mjs and libs/east-c/docs/npm-runner-distribution.md.
+  #     east-c-npm.mjs.
   #
   #     Like publish-npm, it starts once PyPI serves the release's python
   #     packages, so a release whose PyPI half failed reaches npm not at all.
+  #
+  #     Like publish-npm, it runs, dry or real, only for a run of main: the
+  #     jobs that can publish run only the main branch's scripts.
   # ────────────────────────────────────────────────────────────────────────
   publish-c-npm:
     needs: [prepare, publish-c-native, publish-c-datascience, validate-release, publish-pypi-upload]
     if: >-
       ${{ !cancelled() &&
+          github.ref == 'refs/heads/main' &&
           needs.prepare.result == 'success' &&
           needs.publish-c-native.result == 'success' &&
           needs.publish-c-datascience.result == 'success' &&
@@ -844,30 +936,37 @@ jobs:
           (needs.publish-pypi-upload.result == 'success' ||
            (inputs.dry_run && needs.publish-pypi-upload.result == 'skipped')) }}
     runs-on: ubuntu-latest
+    # id-token: the OIDC token npm's trusted publishing exchanges for a
+    # publish; contents: read for the checkout.
     permissions:
+      contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { name: version-bump }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: c-npm
           pattern: c-npm-*
           merge-multiple: true
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-          cache: "pnpm"
+          package-manager-cache: false
           registry-url: "https://registry.npmjs.org"
       - name: Upgrade npm for trusted publishing
         run: npm install -g npm@11 # pin: npm 12.0.0's `publish --provenance` can't require sigstore; stay on the last-good major (cf. .nvmrc node pin)
       - name: Publish per-platform packages
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.npm_tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          VERSION="${{ needs.prepare.outputs.version }}"
-          TAG="${{ needs.prepare.outputs.npm_tag }}"
-          DRY=${{ inputs.dry_run && '--dry-run' || '' }}
+          if [ "$DRY_RUN" = true ]; then DRY="--dry-run"; else DRY=""; fi
           for target in linux-x64 linux-arm64 darwin-arm64 darwin-x64 win32-x64; do
             # npm pack folds the scope into the filename (elaraai- prefix).
             # Leading ./ is required: without it npm parses the single-slash
@@ -899,16 +998,20 @@ jobs:
       - name: Install workspace (pnpm publish rewrites workspace:* ranges)
         run: pnpm install --frozen-lockfile
       - name: Inject launcher optionalDependencies (not committed; see scripts/inject-east-c-platform-deps.mjs)
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           node scripts/inject-east-c-platform-deps.mjs \
-            --version "${{ needs.prepare.outputs.version }}" \
+            --version "$VERSION" \
             --file libs/east-c/packages/east-c-cli/package.json
       - name: Publish launcher
         working-directory: libs/east-c/packages/east-c-cli
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.npm_tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          VERSION="${{ needs.prepare.outputs.version }}"
-          TAG="${{ needs.prepare.outputs.npm_tag }}"
-          DRY=${{ inputs.dry_run && '--dry-run' || '' }}
+          if [ "$DRY_RUN" = true ]; then DRY="--dry-run"; else DRY=""; fi
           if [ -z "$DRY" ] && npm view "@elaraai/east-c-cli@${VERSION}" version >/dev/null 2>&1; then
             echo "  skip: @elaraai/east-c-cli@${VERSION} already on npm"
             exit 0
@@ -919,10 +1022,12 @@ jobs:
       # launcher above. Trusted publishing must be configured for both names
       # first (scripts/bootstrap-east-c-npm.mjs claims them).
       - name: Publish the east-c-datascience per-platform package
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.npm_tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          VERSION="${{ needs.prepare.outputs.version }}"
-          TAG="${{ needs.prepare.outputs.npm_tag }}"
-          DRY=${{ inputs.dry_run && '--dry-run' || '' }}
+          if [ "$DRY_RUN" = true ]; then DRY="--dry-run"; else DRY=""; fi
           TGZ="./c-npm/elaraai-east-c-datascience-linux-x64-${VERSION}.tgz"
           if [ ! -f "$TGZ" ]; then
             echo "::error::Missing artifact $TGZ"
@@ -936,16 +1041,20 @@ jobs:
           echo "  publish: ${NAME}@${VERSION} ← ${TGZ}"
           npm publish "$TGZ" --access public --provenance --tag "$TAG" $DRY
       - name: Inject east-c-datascience optionalDependencies (not committed)
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           node scripts/inject-east-c-platform-deps.mjs \
-            --version "${{ needs.prepare.outputs.version }}" \
+            --version "$VERSION" \
             --package datascience
       - name: Publish @elaraai/east-c-datascience
         working-directory: libs/east-c/packages/east-c-datascience
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.npm_tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          VERSION="${{ needs.prepare.outputs.version }}"
-          TAG="${{ needs.prepare.outputs.npm_tag }}"
-          DRY=${{ inputs.dry_run && '--dry-run' || '' }}
+          if [ "$DRY_RUN" = true ]; then DRY="--dry-run"; else DRY=""; fi
           if [ -z "$DRY" ] && npm view "@elaraai/east-c-datascience@${VERSION}" version >/dev/null 2>&1; then
             echo "  skip: @elaraai/east-c-datascience@${VERSION} already on npm"
             exit 0
@@ -982,18 +1091,23 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The token carries only what this job does with it in this repository:
+      # commit, tag, push and create the release.
       - name: Generate app token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
         id: app-token
         with:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
 
-      - uses: actions/checkout@v4
+      # The token stays in this checkout: the job pushes the release commit and tag with it.
+      # Nothing after it uploads the workspace or caches it; the release's assets are release-assets/* alone.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           token: ${{ steps.app-token.outputs.token }}
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { name: version-bump }
 
       - name: Configure git
@@ -1004,22 +1118,24 @@ jobs:
       # Guard: the bump ran in `prepare`; this job only sees what survived the
       # artifact round-trip. Re-check alignment here so a dropped manifest
       # fails the release instead of committing drift.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
+          package-manager-cache: false
       - name: Verify manifests aligned
         run: node scripts/check-version-drift.mjs
 
       - name: Commit + tag + push
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          VERSION="${{ needs.prepare.outputs.version }}"
           git add -A
           git diff --staged --quiet || git commit -m "chore: release v${VERSION}"
           git tag "v${VERSION}" 2>/dev/null || echo "Tag v${VERSION} already exists, skipping."
           git push origin HEAD --tags
 
       - name: Download release assets
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: release-assets
           pattern: "c-native-*"
@@ -1028,10 +1144,11 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
         run: |
-          VERSION="${{ needs.prepare.outputs.version }}"
           PRE_FLAG=""
-          if [[ "${{ needs.prepare.outputs.is_prerelease }}" == "true" ]]; then
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
             PRE_FLAG="--prerelease"
           fi
           if gh release view "v${VERSION}" >/dev/null 2>&1; then
@@ -1048,22 +1165,27 @@ jobs:
       # its released version; it re-renders from the registry on a schedule,
       # and at once when asked. Best-effort: the app may not be installed on
       # that repository, and the schedule covers it either way.
+      # Its token carries only what a repository_dispatch to that repository
+      # needs.
       - name: Ask the plugin catalog to re-render
         id: catalog-token
         continue-on-error: true
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
         with:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: elaraai
           repositories: plugins
+          permission-contents: write
       - name: Dispatch the catalog render
         if: ${{ steps.catalog-token.outcome == 'success' }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.catalog-token.outputs.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.npm_tag }}
         run: |
           gh api repos/elaraai/plugins/dispatches \
             -f event_type=release \
-            -f "client_payload[version]=${{ needs.prepare.outputs.version }}" \
-            -f "client_payload[tag]=${{ needs.prepare.outputs.npm_tag }}"
+            -f "client_payload[version]=$VERSION" \
+            -f "client_payload[tag]=$TAG"

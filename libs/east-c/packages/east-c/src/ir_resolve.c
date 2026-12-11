@@ -18,6 +18,13 @@
  * time. The evaluator verifies a resolved read against the live frame
  * (scope identity, bound cell) and falls back to the name walk on any
  * mismatch, so resolution only ever shortens a lookup, never changes it.
+ *
+ * A scope that cannot be had whole — out of memory for it or for a cell —
+ * is left off its node: the evaluator then builds that frame unscoped and
+ * binds it by name, and the chain still counts the frame, with no scope, so
+ * nothing below resolves into it and every read through it takes the name
+ * walk. Every slot the resolver hands out is a cell its scope holds, which is
+ * what lets the evaluator bind a cell unchecked (env_bind_slot).
  */
 #include "east/ir.h"
 
@@ -25,12 +32,34 @@
 #include <string.h>
 
 typedef struct RChain {
-    IRScope *scope;
+    IRScope *scope; /* NULL for a frame built unscoped: it binds by name */
     struct RChain *parent;
     IRNode *fn; /* the Function whose call frame `scope` is, else NULL */
 } RChain;
 
 static void resolve(IRNode *node, RChain *chain);
+
+/* Whether a cell index can be an annotation's slot: UINT32_MAX is the slot an
+ * unnamed catch variable takes. */
+static inline bool slot_fits(size_t slot)
+{
+    return slot < UINT32_MAX;
+}
+
+/* Appends `name` to *scope as a new cell, its slot returned. A scope that
+ * cannot take it is released and *scope left NULL, so the frame is built
+ * unscoped. UINT32_MAX when there is no scope. */
+static uint32_t push_cell(IRScope **scope, const char *name)
+{
+    if (!*scope) return UINT32_MAX;
+    size_t slot = ir_scope_push(*scope, name);
+    if (!slot_fits(slot)) {
+        ir_scope_release(*scope);
+        *scope = NULL;
+        return UINT32_MAX;
+    }
+    return (uint32_t)slot;
+}
 
 /* Where `name` is bound in the chain, if anywhere: (hops, slot) into
  * `scope`, which the annotation retains. A function whose call frame the
@@ -42,7 +71,7 @@ static void lookup(const char *name, RChain *chain, IRScope **scope_out, uint32_
     uint32_t hops = 0;
     for (RChain *c = chain; c; c = c->parent, hops++) {
         size_t i = ir_scope_find(c->scope, name);
-        if (i == SIZE_MAX) {
+        if (!slot_fits(i)) {
             if (c->fn) c->fn->data.function.closed = false;
             continue;
         }
@@ -78,9 +107,9 @@ static void resolve(IRNode *node, RChain *chain)
     case IR_LET: {
         IRNode *value = node->data.let.value;
         resolve(value, chain);
-        if (chain) {
+        if (chain && chain->scope) {
             size_t slot = ir_scope_bind(chain->scope, node->data.let.var.name);
-            if (slot != SIZE_MAX) {
+            if (slot_fits(slot)) {
                 ir_scope_retain(chain->scope);
                 node->data.let.scope = chain->scope;
                 node->data.let.slot = (uint32_t)slot;
@@ -109,7 +138,6 @@ static void resolve(IRNode *node, RChain *chain)
             return;
         }
         IRScope *scope = ir_scope_new();
-        if (!scope) return;
         node->data.block.scope = scope;
         RChain inner = {scope, chain, NULL};
         resolve_all(node->data.block.stmts, node->data.block.num_stmts, &inner);
@@ -127,8 +155,7 @@ static void resolve(IRNode *node, RChain *chain)
         for (size_t i = 0; i < node->data.match.num_cases; i++) {
             IRMatchCase *mc = &node->data.match.cases[i];
             IRScope *scope = ir_scope_new();
-            if (!scope) return;
-            if (mc->bind.name) ir_scope_push(scope, mc->bind.name);
+            if (mc->bind.name) push_cell(&scope, mc->bind.name);
             mc->scope = scope;
             RChain inner = {scope, chain, NULL};
             resolve(mc->body, &inner);
@@ -143,10 +170,9 @@ static void resolve(IRNode *node, RChain *chain)
     case IR_FOR_ARRAY: {
         resolve(node->data.for_array.array, chain);
         IRScope *scope = ir_scope_new();
-        if (!scope) return;
-        ir_scope_push(scope, node->data.for_array.var.name);
+        push_cell(&scope, node->data.for_array.var.name);
         if (node->data.for_array.index_var.name)
-            ir_scope_push(scope, node->data.for_array.index_var.name);
+            push_cell(&scope, node->data.for_array.index_var.name);
         node->data.for_array.scope = scope;
         RChain inner = {scope, chain, NULL};
         resolve(node->data.for_array.body, &inner);
@@ -156,8 +182,7 @@ static void resolve(IRNode *node, RChain *chain)
     case IR_FOR_SET: {
         resolve(node->data.for_set.set, chain);
         IRScope *scope = ir_scope_new();
-        if (!scope) return;
-        ir_scope_push(scope, node->data.for_set.var.name);
+        push_cell(&scope, node->data.for_set.var.name);
         node->data.for_set.scope = scope;
         RChain inner = {scope, chain, NULL};
         resolve(node->data.for_set.body, &inner);
@@ -167,9 +192,8 @@ static void resolve(IRNode *node, RChain *chain)
     case IR_FOR_DICT: {
         resolve(node->data.for_dict.dict, chain);
         IRScope *scope = ir_scope_new();
-        if (!scope) return;
-        ir_scope_push(scope, node->data.for_dict.key.name);
-        ir_scope_push(scope, node->data.for_dict.val.name);
+        push_cell(&scope, node->data.for_dict.key.name);
+        push_cell(&scope, node->data.for_dict.val.name);
         node->data.for_dict.scope = scope;
         RChain inner = {scope, chain, NULL};
         resolve(node->data.for_dict.body, &inner);
@@ -179,13 +203,13 @@ static void resolve(IRNode *node, RChain *chain)
     case IR_FUNCTION:
     case IR_ASYNC_FUNCTION: {
         IRScope *scope = ir_scope_new();
-        if (!scope) return;
         for (size_t i = 0; i < node->data.function.num_params; i++)
-            ir_scope_push(scope, node->data.function.params[i].name);
+            push_cell(&scope, node->data.function.params[i].name);
         node->data.function.scope = scope;
         /* Closed until a read inside passes its call frame (lookup). A
          * capture the IR declares keeps it open whatever the body reads: the
-         * beast2 encoder writes a closure's declared captures from its frame. */
+         * beast2 encoder writes a closure's declared captures from its frame.
+         * Unscoped, every read passes it. */
         node->data.function.closed = node->data.function.num_captures == 0;
         RChain inner = {scope, chain, node};
         resolve(node->data.function.body, &inner);
@@ -217,13 +241,13 @@ static void resolve(IRNode *node, RChain *chain)
     case IR_TRY_CATCH: {
         resolve(node->data.try_catch.try_body, chain);
         IRScope *scope = ir_scope_new();
-        if (!scope) return;
         const char *msg = node->data.try_catch.message_var.name;
         const char *stack = node->data.try_catch.stack_var.name;
-        node->data.try_catch.message_slot =
-            msg && msg[0] ? (uint32_t)ir_scope_push(scope, msg) : UINT32_MAX;
-        node->data.try_catch.stack_slot =
-            stack && stack[0] ? (uint32_t)ir_scope_push(scope, stack) : UINT32_MAX;
+        uint32_t message_slot = msg && msg[0] ? push_cell(&scope, msg) : UINT32_MAX;
+        uint32_t stack_slot = stack && stack[0] ? push_cell(&scope, stack) : UINT32_MAX;
+        /* A catch frame left unscoped binds both by name: no slot stands. */
+        node->data.try_catch.message_slot = scope ? message_slot : UINT32_MAX;
+        node->data.try_catch.stack_slot = scope ? stack_slot : UINT32_MAX;
         node->data.try_catch.scope = scope;
         RChain inner = {scope, chain, NULL};
         resolve(node->data.try_catch.catch_body, &inner);

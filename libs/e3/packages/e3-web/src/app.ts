@@ -12,7 +12,7 @@
  * @packageDocumentation
  */
 
-import { Hono } from 'hono';
+import { Hono, type MiddlewareHandler } from 'hono';
 import { checkName, type DataflowOrchestrator, type ExecutionStateStore, type TaskRunner } from '@elaraai/e3-core/portable';
 import {
   allowEveryDraft,
@@ -37,6 +37,7 @@ import {
   createWorkspaceRoutes,
   e3ErrorHandler,
   loadAccessByRoles,
+  sendUnauthorized,
   type Identity,
   type LoadAccess,
   type OneShotAccess,
@@ -52,10 +53,13 @@ import type { WebTransferBackend } from './transfer/WebTransferBackend.js';
  * The identity is what a server's auth sets on a request's context, and what
  * the routes that answer by who calls read: `oneShotAccessByRoles` grants by
  * its roles, and the record routes commit as it and gate compaction on its
- * roles. A request to a repository whose caller it gives none for is answered
- * 401, as e3-api-server's auth middleware answers a caller it cannot verify:
- * `Unauthorized: Missing Bearer token` with no bearer token, `Unauthorized:
- * Invalid token` with one, and `Unauthorized: <message>` when it throws.
+ * roles. A request for the repository list or to a repository whose caller it
+ * gives none for, or for which it throws, is answered as e3-api-server's auth
+ * middleware answers a
+ * caller it cannot verify (`sendUnauthorized`): `401` with the body
+ * `Unauthorized` and the challenge `Bearer` when the request carries no
+ * Bearer token, `Bearer error="invalid_token"` when it carries one, naming
+ * nothing of why.
  *
  * @param request - The request, as the page sent it: its `Authorization`
  *   header among its headers
@@ -86,9 +90,9 @@ export interface WebAppSeams {
    *  loads: defaults to {@link loadAccessByRoles} when {@link identify} is set,
    *  and {@link allowEveryLoad} otherwise */
   readonly loadAccess?: LoadAccess;
-  /** Who calls, when the host says: a request to a repository whose caller
-   *  it does not identify is answered 401. Unset, no request has an
-   *  identity, and every request is answered */
+  /** Who calls, when the host says: a request for the repository list or to
+   *  a repository whose caller it does not identify is answered 401. Unset,
+   *  no request has an identity, and every request is answered */
   readonly identify?: Identify;
   /** How long a dataset commit waits for its verification before it answers
    *  `processing` for the client to poll: the routes' default unless set */
@@ -118,8 +122,9 @@ function repositoryOf(repo: string): string {
  * local server does:
  * - e3-web's byte endpoints, at `/api/uploads` and `/api/downloads`, ahead of
  *   any identity: their URLs are capabilities;
- * - who calls ({@link WebAppSeams.identify}), set on each request to a
- *   repository, and a caller it does not know answered 401;
+ * - who calls ({@link WebAppSeams.identify}), set on each request for the
+ *   repository list or to a repository, and a caller it does not know
+ *   answered 401;
  * - the gate every request to a repository passes, which applies the
  *   upgrades it owes in the request, as an in-page request has no time
  *   limit; and the repositories' own routes;
@@ -144,23 +149,27 @@ export function createWebApp(seams: WebAppSeams): WebApp {
   app.route('/api/uploads', data.uploads);
   app.route('/api/downloads', data.downloads);
 
-  // Who calls, set where a server's auth sets it: a caller it does not know
-  // is answered as e3-api-server's auth middleware answers one.
+  // Who calls, set where a server's auth sets it — the repository list and
+  // every repository's routes: a caller it does not know is answered as
+  // e3-api-server's auth middleware answers one.
   if (identify !== undefined) {
-    app.use('/api/repos/:repo/*', async (c, next) => {
+    const identified: MiddlewareHandler<{ Variables: { identity?: Identity } }> = async (c, next) => {
       let identity: Identity | null | undefined;
       try {
         identity = await identify(c.req.raw);
-      } catch (err) {
-        return new Response(`Unauthorized: ${err instanceof Error ? err.message : 'Invalid token'}`, { status: 401 });
+      } catch {
+        // Why it is refused is not told to whoever sent it
+        identity = null;
       }
       if (identity === null || identity === undefined) {
         const bearer = c.req.header('authorization')?.startsWith('Bearer ') === true;
-        return new Response(bearer ? 'Unauthorized: Invalid token' : 'Unauthorized: Missing Bearer token', { status: 401 });
+        return sendUnauthorized(bearer ? 'invalid_token' : 'missing_token');
       }
       c.set('identity', identity);
       await next();
-    });
+    };
+    app.use('/api/repos', identified);
+    app.use('/api/repos/:repo/*', identified);
   }
 
   // The repositories, and the gate every request to one passes.

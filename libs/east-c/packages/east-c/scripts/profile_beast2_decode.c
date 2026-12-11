@@ -11,10 +11,12 @@
  * Generate the test files with:
  *   cd libs/east && npx tsx contrib/examples/beast2_v2_benchmark.ts
  */
+#include <east/compat.h>
 #include <east/east.h>
 #include <east/type_of_type.h>
 #include <east/ir.h>
 #include <east/compiler.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,6 +43,10 @@ static int profile_ir(const uint8_t *data, long fsize, int iters)
     clock_gettime(CLOCK_MONOTONIC, &t0);
     for (int i = 0; i < iters; i++) {
         ir = east_beast2_decode_ir(data, fsize, NULL, NULL);
+        if (!ir) {
+            fprintf(stderr, "IR decode failed!\n");
+            return 1;
+        }
         if (i < iters - 1) {
             ir_node_release(ir);
             east_type_registry_clear();
@@ -154,11 +160,12 @@ static int profile_value(const uint8_t *data, long fsize, int iters)
                     blob->len / 1048576.0);
             byte_buffer_free(blob);
 
-            /* Write re-encoded blob for cross-decoder testing */
+            /* Write re-encoded blob for cross-decoder testing, in the
+             * working directory */
             blob = east_beast2_encode_full(val, decoded_type);
-            {
-                const char *out_path = "/tmp/ui_reencoded.beast2";
-                FILE *out = fopen(out_path, "wb");
+            if (blob) {
+                const char *out_path = "ui_reencoded.beast2";
+                FILE *out = east_fopen_write(out_path, "wb");
                 if (out) {
                     fwrite(blob->data, 1, blob->len, out);
                     fclose(out);
@@ -199,28 +206,32 @@ int main(int argc, char **argv)
     }
 
     int ir_mode = 0;
-    const char *phase = NULL; /* NULL=all, "decode", "compile", "execute" */
     int arg_idx = 1;
     while (arg_idx < argc && argv[arg_idx][0] == '-') {
         if (strcmp(argv[arg_idx], "--ir") == 0) {
             ir_mode = 1;
             arg_idx++;
         } else if (strcmp(argv[arg_idx], "--phase") == 0 && arg_idx + 1 < argc) {
-            phase = argv[++arg_idx];
-            arg_idx++;
+            /* Taken with its value and ignored, as it always was: every
+             * phase runs. */
+            arg_idx += 2;
         } else {
             arg_idx++;
         }
     }
     if (arg_idx >= argc) {
-        fprintf(stderr,
-                "Usage: %s [--ir] [--phase decode|compile|execute] <file.beast2> [iterations]\n",
-                argv[0]);
+        fprintf(stderr, "Usage: %s [--ir] <file.beast2> [iterations]\n", argv[0]);
         return 1;
     }
 
     const char *path = argv[arg_idx];
-    int iters = (arg_idx + 1 < argc) ? atoi(argv[arg_idx + 1]) : 5;
+    /* At least one iteration: the timed loops keep the last value they make. */
+    long iters_arg = (arg_idx + 1 < argc) ? strtol(argv[arg_idx + 1], NULL, 10) : 5;
+    if (iters_arg < 1 || iters_arg > INT_MAX) {
+        fprintf(stderr, "iterations must be a positive number\n");
+        return 1;
+    }
+    int iters = (int)iters_arg;
 
     /* Read file */
     FILE *f = fopen(path, "rb");
@@ -231,8 +242,13 @@ int main(int argc, char **argv)
     fseek(f, 0, SEEK_END);
     long fsize = ftell(f);
     fseek(f, 0, SEEK_SET);
-    uint8_t *data = malloc(fsize);
-    fread(data, 1, fsize, f);
+    uint8_t *data = fsize > 0 ? malloc((size_t)fsize) : NULL;
+    if (!data || fread(data, 1, (size_t)fsize, f) != (size_t)fsize) {
+        fprintf(stderr, "cannot read %s\n", path);
+        free(data);
+        fclose(f);
+        return 1;
+    }
     fclose(f);
     fprintf(stderr, "File: %s (%ld bytes, %.2f MB)\n", path, fsize, fsize / 1048576.0);
     fprintf(stderr, "Mode: %s\n\n", ir_mode ? "IR (direct decode)" : "value (beast2_decode_auto)");

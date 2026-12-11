@@ -103,7 +103,7 @@ export interface Conflict {
    * leaf. Format:
    *   - struct field: dot-joined name (e.g. `policy.maxWeeklyHours`)
    *   - array element: bracket-suffixed (e.g. `roster[2]`)
-   *   - dict entry:    brace-suffixed (e.g. `prices{Cabernet}`)
+   *   - dict entry:    brace-suffixed (e.g. `prices{P-100}`)
    *   - variant case:  at-prefixed   (e.g. `status@active`)
    *   - root:          empty string
    */

@@ -8,9 +8,12 @@
  * - StringSplit with empty delimiter splits into codepoints
  * - Regex uses PCRE2 for JavaScript-compatible pattern matching
  */
+#include "east/arena.h"
 #include "east/builtins.h"
+#include "east/checked.h"
 #include "east/values.h"
 #include "east/serialization.h"
+#include "type_params.h"
 #include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +35,18 @@ static inline size_t utf8_char_len(const unsigned char *p)
     return 1; /* invalid byte — advance 1 */
 }
 
+/* utf8_char_len of the character at p in a string ending at `end` (p <
+ * end). A string's bytes can be anything, so a sequence its lead byte says
+ * is longer than what is left is cut short by the end: it is one invalid
+ * byte, as a byte that starts no sequence is. An ASCII byte is answered
+ * before the bound is looked at. */
+static inline size_t utf8_char_len_in(const unsigned char *p, const unsigned char *end)
+{
+    if (*p < 0x80) return 1;
+    size_t cl = utf8_char_len(p);
+    return cl <= (size_t)(end - p) ? cl : 1;
+}
+
 /* Count the number of Unicode codepoints in a UTF-8 string. */
 static size_t utf8_codepoint_count(const char *s, size_t byte_len)
 {
@@ -39,13 +54,13 @@ static size_t utf8_codepoint_count(const char *s, size_t byte_len)
     const unsigned char *p = (const unsigned char *)s;
     const unsigned char *end = p + byte_len;
     while (p < end) {
-        p += utf8_char_len(p);
+        p += utf8_char_len_in(p, end);
         count++;
     }
     return count;
 }
 
-/* Convert a codepoint index to a byte offset.
+/* Convert a codepoint index to a byte offset, never past byte_len.
  * Returns byte_len if cp_index >= total codepoints. */
 static size_t utf8_cp_to_byte(const char *s, size_t byte_len, size_t cp_index)
 {
@@ -53,31 +68,38 @@ static size_t utf8_cp_to_byte(const char *s, size_t byte_len, size_t cp_index)
     const unsigned char *end = p + byte_len;
     size_t cp = 0;
     while (p < end && cp < cp_index) {
-        p += utf8_char_len(p);
+        p += utf8_char_len_in(p, end);
         cp++;
     }
     return (size_t)(p - (const unsigned char *)s);
 }
 
-/* Convert a byte offset to a codepoint index. */
-static size_t utf8_byte_to_cp(const char *s, size_t byte_offset)
+/* Convert a byte offset (at most byte_len) to a codepoint index. */
+static size_t utf8_byte_to_cp(const char *s, size_t byte_len, size_t byte_offset)
 {
     const unsigned char *p = (const unsigned char *)s;
+    const unsigned char *end = p + byte_len;
     const unsigned char *target = p + byte_offset;
     size_t cp = 0;
     while (p < target) {
-        p += utf8_char_len(p);
+        p += utf8_char_len_in(p, end);
         cp++;
     }
     return cp;
 }
 
-/* Decode one UTF-8 codepoint, returning the codepoint and advancing *advance. */
-static uint32_t utf8_decode_cp(const unsigned char *p, size_t *advance)
+/* Decode one UTF-8 codepoint of a string ending at `end` (p < end), returning
+ * the codepoint and setting *advance. A sequence cut short by the end is one
+ * invalid byte, U+FFFD, as a byte that starts no sequence is. */
+static uint32_t utf8_decode_cp(const unsigned char *p, const unsigned char *end, size_t *advance)
 {
     if (*p < 0x80) {
         *advance = 1;
         return *p;
+    }
+    if (utf8_char_len(p) > (size_t)(end - p)) {
+        *advance = 1;
+        return 0xFFFD;
     }
     if ((*p & 0xE0) == 0xC0) {
         *advance = 2;
@@ -115,6 +137,24 @@ static const char *mem_find(const char *hay, size_t hay_len, const char *needle,
     return NULL;
 }
 
+/* JavaScript's error for a string longer than it can hold, which the
+ * reference's repeat, replaceAll and join raise. */
+static const char INVALID_STRING_LENGTH[] = "Invalid string length";
+
+/* A String of `len` bytes, terminated, its contents the caller's to write;
+ * NULL, with the error posted, when no string that long can be had. */
+static EastValue *string_uninit(size_t len)
+{
+    size_t with_nul;
+    if (!east_size_add(len, 1, &with_nul)) {
+        east_builtin_error(INVALID_STRING_LENGTH);
+        return NULL;
+    }
+    EastValue *v = east_string_len(NULL, len);
+    if (!v) east_builtin_error("out of memory");
+    return v;
+}
+
 /* ------------------------------------------------------------------ */
 /*  Basic string operations                                            */
 /* ------------------------------------------------------------------ */
@@ -126,14 +166,12 @@ static EastValue *string_concat(EastValue **args, size_t n)
     size_t alen = args[0]->data.string.len;
     const char *b = args[1]->data.string.data;
     size_t blen = args[1]->data.string.len;
-    size_t total = alen + blen;
-    char *buf = malloc(total + 1);
-    if (!buf) return east_string("");
-    memcpy(buf, a, alen);
-    memcpy(buf + alen, b, blen);
-    buf[total] = '\0';
-    EastValue *result = east_string_len(buf, total);
-    free(buf);
+    /* Both are held, so their lengths sum below their bytes; a result that
+     * cannot be had fails rather than reading as the empty string. */
+    EastValue *result = string_uninit(alen + blen);
+    if (!result) return NULL;
+    memcpy(result->data.string.data, a, alen);
+    memcpy(result->data.string.data + alen, b, blen);
     return result;
 }
 
@@ -144,15 +182,19 @@ static EastValue *string_repeat(EastValue **args, size_t n)
     size_t slen = args[0]->data.string.len;
     int64_t count = args[1]->data.integer;
     if (count <= 0 || slen == 0) return east_string("");
-    size_t total = slen * (size_t)count;
-    char *buf = malloc(total + 1);
-    if (!buf) return east_string("");
-    for (int64_t i = 0; i < count; i++) {
-        memcpy(buf + i * slen, s, slen);
+    /* A length no size can say fails as JavaScript's repeat fails. */
+    size_t total;
+    if ((uint64_t)count > SIZE_MAX || !east_size_mul(slen, (size_t)count, &total)) {
+        east_builtin_error(INVALID_STRING_LENGTH);
+        return NULL;
     }
-    buf[total] = '\0';
-    EastValue *result = east_string_len(buf, total);
-    free(buf);
+    EastValue *result = string_uninit(total);
+    if (!result) return NULL;
+    char *dst = result->data.string.data;
+    for (int64_t i = 0; i < count; i++) {
+        memcpy(dst, s, slen);
+        dst += slen;
+    }
     return result;
 }
 
@@ -199,7 +241,7 @@ static EastValue *string_index_of(EastValue **args, size_t n)
     if (!found) return east_integer(-1);
     /* Convert byte offset to codepoint index */
     size_t byte_offset = (size_t)(found - s);
-    size_t cp_index = utf8_byte_to_cp(s, byte_offset);
+    size_t cp_index = utf8_byte_to_cp(s, slen, byte_offset);
     return east_integer((int64_t)cp_index);
 }
 
@@ -224,7 +266,7 @@ static EastValue *string_split(EastValue **args, size_t n)
             const unsigned char *p = (const unsigned char *)s;
             const unsigned char *end = p + slen;
             while (p < end) {
-                size_t cl = utf8_char_len(p);
+                size_t cl = utf8_char_len_in(p, end);
                 EastValue *ch = east_string_len((const char *)p, cl);
                 east_array_push(arr, ch);
                 east_value_release(ch);
@@ -268,7 +310,7 @@ static size_t js_space_at(const char *s, size_t i, size_t len)
     size_t cl = utf8_char_len(p);
     if (i + cl > len) return 0;
     size_t advance;
-    return js_whitespace(utf8_decode_cp(p, &advance)) ? cl : 0;
+    return js_whitespace(utf8_decode_cp(p, (const unsigned char *)s + len, &advance)) ? cl : 0;
 }
 
 /* The byte length of the whitespace code point ending at s[end], or 0. */
@@ -280,7 +322,7 @@ static size_t js_space_before(const char *s, size_t start, size_t end)
         i--;
     if (i + utf8_char_len(u + i) != end) return 0;
     size_t advance;
-    return js_whitespace(utf8_decode_cp(u + i, &advance)) ? end - i : 0;
+    return js_whitespace(utf8_decode_cp(u + i, u + end, &advance)) ? end - i : 0;
 }
 
 static EastValue *string_trim(EastValue **args, size_t n)
@@ -417,51 +459,49 @@ static uint32_t east_cp_tolower(uint32_t cp)
     return (uint32_t)towlower((wint_t)cp);
 }
 
-/* StringLowerCase / StringUpperCase — per-code-point case mapping. */
-static EastValue *string_lower_case(EastValue **args, size_t n)
+/* StringLowerCase / StringUpperCase — per-code-point case mapping, into a
+ * buffer of four bytes per input byte: the most one code point's bytes map
+ * to (an invalid byte becomes U+FFFD's three). */
+static EastValue *string_map_case(EastValue **args, uint32_t (*map)(uint32_t))
 {
-    (void)n;
     ensure_utf8_locale();
     const unsigned char *s = (const unsigned char *)args[0]->data.string.data;
     size_t len = args[0]->data.string.len;
-    char *buf = malloc(len * 4 + 1); /* worst case expansion */
-    if (!buf) return east_string("");
+    size_t cap;
+    if (!east_size_mul(len, 4, &cap) || !east_size_add(cap, 1, &cap)) {
+        east_builtin_error(INVALID_STRING_LENGTH);
+        return NULL;
+    }
+    char *buf = east_alloc(cap);
+    if (!buf) {
+        east_builtin_error("out of memory");
+        return NULL;
+    }
     size_t out = 0;
     const unsigned char *end = s + len;
     while (s < end) {
         size_t advance;
-        uint32_t cp = utf8_decode_cp(s, &advance);
-        uint32_t lc = east_cp_tolower(cp);
-        out += utf8_encode_cp(lc, buf + out);
+        uint32_t cp = utf8_decode_cp(s, end, &advance);
+        out += utf8_encode_cp(map(cp), buf + out);
         s += advance;
     }
     buf[out] = '\0';
     EastValue *result = east_string_len(buf, out);
-    free(buf);
+    east_free(buf);
+    if (!result) east_builtin_error("out of memory");
     return result;
+}
+
+static EastValue *string_lower_case(EastValue **args, size_t n)
+{
+    (void)n;
+    return string_map_case(args, east_cp_tolower);
 }
 
 static EastValue *string_upper_case(EastValue **args, size_t n)
 {
     (void)n;
-    ensure_utf8_locale();
-    const unsigned char *s = (const unsigned char *)args[0]->data.string.data;
-    size_t len = args[0]->data.string.len;
-    char *buf = malloc(len * 4 + 1);
-    if (!buf) return east_string("");
-    size_t out = 0;
-    const unsigned char *end = s + len;
-    while (s < end) {
-        size_t advance;
-        uint32_t cp = utf8_decode_cp(s, &advance);
-        uint32_t uc = east_cp_toupper(cp);
-        out += utf8_encode_cp(uc, buf + out);
-        s += advance;
-    }
-    buf[out] = '\0';
-    EastValue *result = east_string_len(buf, out);
-    free(buf);
-    return result;
+    return string_map_case(args, east_cp_toupper);
 }
 
 /* StringReplace — replaces all occurrences (like JS replaceAll with string) */
@@ -476,29 +516,33 @@ static EastValue *string_replace(EastValue **args, size_t n)
     size_t new_len = args[2]->data.string.len;
 
     if (old_len == 0) {
-        /* JS replaceAll("", x) inserts x before each char and at the end */
+        /* JS replaceAll("", x) inserts x before each char and at the end:
+         * the code points counted and copied alike, a sequence cut short by
+         * the end one byte (utf8_char_len_in), so nothing is read past the
+         * subject or written past the result. */
         size_t cp_count = utf8_codepoint_count(s, slen);
-        size_t result_len = slen + new_len * (cp_count + 1);
-        char *buf = malloc(result_len + 1);
-        if (!buf) return east_string("");
-        char *dst = buf;
+        size_t inserted, result_len;
+        if (!east_size_mul(new_len, cp_count + 1, &inserted) ||
+            !east_size_add(slen, inserted, &result_len)) {
+            east_builtin_error(INVALID_STRING_LENGTH);
+            return NULL;
+        }
+        EastValue *result = string_uninit(result_len);
+        if (!result) return NULL;
+        char *dst = result->data.string.data;
         const unsigned char *p = (const unsigned char *)s;
         const unsigned char *end = p + slen;
         /* Insert replacement before each codepoint */
         while (p < end) {
             memcpy(dst, new_str, new_len);
             dst += new_len;
-            size_t cl = utf8_char_len(p);
+            size_t cl = utf8_char_len_in(p, end);
             memcpy(dst, p, cl);
             dst += cl;
             p += cl;
         }
         /* Insert replacement at end */
         memcpy(dst, new_str, new_len);
-        dst += new_len;
-        *dst = '\0';
-        EastValue *result = east_string_len(buf, (size_t)(dst - buf));
-        free(buf);
         return result;
     }
 
@@ -511,11 +555,18 @@ static EastValue *string_replace(EastValue **args, size_t n)
     }
     if (count == 0) return east_string_len(s, slen);
 
-    size_t result_len = slen + count * new_len - count * old_len;
-    char *buf = malloc(result_len + 1);
-    if (!buf) return east_string("");
+    /* Each occurrence is old_len bytes of the subject, so the subject less
+     * them cannot wrap; what is put in their place can be any size. */
+    size_t inserted, result_len;
+    if (!east_size_mul(count, new_len, &inserted) ||
+        !east_size_add(slen - count * old_len, inserted, &result_len)) {
+        east_builtin_error(INVALID_STRING_LENGTH);
+        return NULL;
+    }
+    EastValue *result = string_uninit(result_len);
+    if (!result) return NULL;
 
-    char *dst = buf;
+    char *dst = result->data.string.data;
     const char *src = s;
     while ((p = mem_find(src, slen - (size_t)(src - s), old_str, old_len)) != NULL) {
         size_t prefix = (size_t)(p - src);
@@ -527,11 +578,6 @@ static EastValue *string_replace(EastValue **args, size_t n)
     }
     size_t remaining = slen - (size_t)(src - s);
     memcpy(dst, src, remaining);
-    dst += remaining;
-    *dst = '\0';
-
-    EastValue *result = east_string_len(buf, result_len);
-    free(buf);
     return result;
 }
 
@@ -595,15 +641,17 @@ static uint32_t js_flags_to_pcre2(const char *flags)
     return options;
 }
 
-/* Compile a PCRE2 regex from pattern and flags. Returns NULL on error. */
-static pcre2_code *compile_regex(const char *pattern, const char *flags)
+/* Compile a PCRE2 regex from pattern and flags. The pattern is read at its
+ * length, as JavaScript reads it: a NUL in it is a character to match, not
+ * its end. Returns NULL on error. */
+static pcre2_code *compile_regex(const char *pattern, size_t pattern_len, const char *flags)
 {
     int errorcode;
     PCRE2_SIZE erroroffset;
     uint32_t options = js_flags_to_pcre2(flags);
 
-    pcre2_code *re = pcre2_compile((PCRE2_SPTR)pattern, PCRE2_ZERO_TERMINATED, options, &errorcode,
-                                   &erroroffset, NULL);
+    pcre2_code *re =
+        pcre2_compile((PCRE2_SPTR)pattern, pattern_len, options, &errorcode, &erroroffset, NULL);
 
     if (!re) {
         PCRE2_UCHAR errbuf[256];
@@ -615,24 +663,44 @@ static pcre2_code *compile_regex(const char *pattern, const char *flags)
     return re;
 }
 
+/* Matches `re` against text from `offset`: true for a match, false for none;
+ * false with *failed set, and an error naming PCRE2's reason posted, when it
+ * could not answer — a match, depth or heap limit, text that is not UTF-8,
+ * no memory — which is never read as no match. */
+static bool regex_match(pcre2_code *re, const char *text, size_t text_len, size_t offset,
+                        pcre2_match_data *md, bool *failed)
+{
+    int rc = md ? pcre2_match(re, (PCRE2_SPTR)text, text_len, offset, 0, md, NULL)
+                : PCRE2_ERROR_NOMEMORY;
+    if (rc >= 0) return true;
+    if (rc == PCRE2_ERROR_NOMATCH) return false;
+    PCRE2_UCHAR errbuf[256];
+    if (pcre2_get_error_message(rc, errbuf, sizeof(errbuf)) < 0) errbuf[0] = 0;
+    char msg[512];
+    snprintf(msg, sizeof(msg), "Regular expression match failed: %s", (char *)errbuf);
+    east_builtin_error(msg);
+    *failed = true;
+    return false;
+}
+
 /* RegexContains — like JS regex.test(text) */
 static EastValue *regex_contains(EastValue **args, size_t n)
 {
     (void)n;
     const char *text = args[0]->data.string.data;
     size_t text_len = args[0]->data.string.len;
-    const char *pattern = args[1]->data.string.data;
     const char *flags = args[2]->data.string.data;
 
-    pcre2_code *re = compile_regex(pattern, flags);
+    pcre2_code *re = compile_regex(args[1]->data.string.data, args[1]->data.string.len, flags);
     if (!re) return NULL;
 
     pcre2_match_data *md = pcre2_match_data_create_from_pattern(re, NULL);
-    int rc = pcre2_match(re, (PCRE2_SPTR)text, text_len, 0, 0, md, NULL);
+    bool failed = false;
+    bool found = regex_match(re, text, text_len, 0, md, &failed);
     pcre2_match_data_free(md);
     pcre2_code_free(re);
 
-    return east_boolean(rc >= 0);
+    return failed ? NULL : east_boolean(found);
 }
 
 /* RegexIndexOf — returns codepoint index of first match, -1 if none */
@@ -641,26 +709,24 @@ static EastValue *regex_index_of(EastValue **args, size_t n)
     (void)n;
     const char *text = args[0]->data.string.data;
     size_t text_len = args[0]->data.string.len;
-    const char *pattern = args[1]->data.string.data;
     const char *flags = args[2]->data.string.data;
 
-    pcre2_code *re = compile_regex(pattern, flags);
+    pcre2_code *re = compile_regex(args[1]->data.string.data, args[1]->data.string.len, flags);
     if (!re) return NULL;
 
     pcre2_match_data *md = pcre2_match_data_create_from_pattern(re, NULL);
-    int rc = pcre2_match(re, (PCRE2_SPTR)text, text_len, 0, 0, md, NULL);
-
+    bool failed = false;
     int64_t result = -1;
-    if (rc >= 0) {
+    if (regex_match(re, text, text_len, 0, md, &failed)) {
         PCRE2_SIZE *ovector = pcre2_get_ovector_pointer(md);
         size_t byte_offset = ovector[0];
         /* Convert byte offset to codepoint index */
-        result = (int64_t)utf8_byte_to_cp(text, byte_offset);
+        result = (int64_t)utf8_byte_to_cp(text, text_len, byte_offset);
     }
 
     pcre2_match_data_free(md);
     pcre2_code_free(re);
-    return east_integer(result);
+    return failed ? NULL : east_integer(result);
 }
 
 /* Dynamic string buffer for regex replace */
@@ -677,23 +743,27 @@ static void dynbuf_init(DynBuf *b)
     b->cap = 0;
 }
 
-static void dynbuf_append(DynBuf *b, const char *s, size_t n)
+/* Appends n bytes, kept terminated; false, the buffer as it was, when it
+ * cannot grow. */
+static bool dynbuf_append(DynBuf *b, const char *s, size_t n)
 {
-    if (b->len + n >= b->cap) {
-        size_t new_cap = (b->cap == 0) ? 256 : b->cap * 2;
-        while (new_cap < b->len + n + 1)
-            new_cap *= 2;
-        b->data = realloc(b->data, new_cap);
-        b->cap = new_cap;
-    }
+    size_t need;
+    if (!east_size_add(b->len, n, &need) || !east_size_add(need, 1, &need)) return false;
+    void *grown = b->data;
+    size_t cap = b->cap;
+    if (!east_grow(&grown, &cap, need < 256 ? 256 : need, 1)) return false;
+    b->data = grown;
+    b->cap = cap;
     memcpy(b->data + b->len, s, n);
     b->len += n;
     b->data[b->len] = '\0';
+    return true;
 }
 
 /* Process replacement string with $-substitutions (JS semantics).
- * md is the match data, text is the subject string. */
-static void apply_replacement(DynBuf *buf, const char *replacement, size_t rlen, const char *text,
+ * md is the match data, text is the subject string. False when the buffer
+ * cannot grow. */
+static bool apply_replacement(DynBuf *buf, const char *replacement, size_t rlen, const char *text,
                               pcre2_match_data *md, pcre2_code *re)
 {
     PCRE2_SIZE *ovector = pcre2_get_ovector_pointer(md);
@@ -701,12 +771,13 @@ static void apply_replacement(DynBuf *buf, const char *replacement, size_t rlen,
     pcre2_pattern_info(re, PCRE2_INFO_CAPTURECOUNT, &capture_count);
 
     size_t i = 0;
-    while (i < rlen) {
+    bool ok = true;
+    while (ok && i < rlen) {
         if (replacement[i] == '$' && i + 1 < rlen) {
             char next = replacement[i + 1];
             if (next == '$') {
                 /* $$ -> literal $ */
-                dynbuf_append(buf, "$", 1);
+                ok = dynbuf_append(buf, "$", 1);
                 i += 2;
             } else if (next >= '1' && next <= '9') {
                 /* $N or $NN - numbered capture group */
@@ -723,11 +794,11 @@ static void apply_replacement(DynBuf *buf, const char *replacement, size_t rlen,
                     PCRE2_SIZE start = ovector[2 * group];
                     PCRE2_SIZE end = ovector[2 * group + 1];
                     if (start != PCRE2_UNSET) {
-                        dynbuf_append(buf, text + start, end - start);
+                        ok = dynbuf_append(buf, text + start, end - start);
                     }
                 } else {
                     /* Invalid group reference - output literally */
-                    dynbuf_append(buf, "$", 1);
+                    ok = dynbuf_append(buf, "$", 1);
                 }
             } else if (next == '<') {
                 /* $<name> - named capture group */
@@ -737,30 +808,30 @@ static void apply_replacement(DynBuf *buf, const char *replacement, size_t rlen,
                     i++;
                 if (i < rlen) {
                     size_t name_len = (size_t)(replacement + i - name_start);
-                    char *name = malloc(name_len + 1);
-                    memcpy(name, name_start, name_len);
-                    name[name_len] = '\0';
+                    char *name = east_strndup(name_start, name_len);
+                    if (!name) return false;
                     int group_num = pcre2_substring_number_from_name(re, (PCRE2_SPTR)name);
                     if (group_num > 0 && (uint32_t)group_num <= capture_count) {
                         PCRE2_SIZE start = ovector[2 * group_num];
                         PCRE2_SIZE end = ovector[2 * group_num + 1];
                         if (start != PCRE2_UNSET) {
-                            dynbuf_append(buf, text + start, end - start);
+                            ok = dynbuf_append(buf, text + start, end - start);
                         }
                     }
-                    free(name);
+                    east_free(name);
                     i++; /* skip > */
                 }
             } else {
                 /* Unsupported $ sequence - output literally */
-                dynbuf_append(buf, "$", 1);
+                ok = dynbuf_append(buf, "$", 1);
                 i++;
             }
         } else {
-            dynbuf_append(buf, replacement + i, 1);
+            ok = dynbuf_append(buf, replacement + i, 1);
             i++;
         }
     }
+    return ok;
 }
 
 /* RegexReplace — replaces all matches (like JS replaceAll with regex) */
@@ -827,17 +898,20 @@ static EastValue *regex_replace(EastValue **args, size_t n)
         }
     }
 
-    pcre2_code *re = compile_regex(pattern, flags);
+    pcre2_code *re = compile_regex(pattern, args[1]->data.string.len, flags);
     if (!re) return NULL;
 
     pcre2_match_data *md = pcre2_match_data_create_from_pattern(re, NULL);
     DynBuf buf;
     dynbuf_init(&buf);
+    /* A match that fails (failed) or a buffer that cannot grow (!ok) fails
+     * the replace: a result replaced only up to that point is never given. */
+    bool failed = false;
+    bool ok = true;
 
     PCRE2_SIZE offset = 0;
-    while (offset <= text_len) {
-        int rc = pcre2_match(re, (PCRE2_SPTR)text, text_len, offset, 0, md, NULL);
-        if (rc < 0) break;
+    while (ok && offset <= text_len) {
+        if (!regex_match(re, text, text_len, offset, md, &failed)) break;
 
         PCRE2_SIZE *ovector = pcre2_get_ovector_pointer(md);
         PCRE2_SIZE match_start = ovector[0];
@@ -845,17 +919,18 @@ static EastValue *regex_replace(EastValue **args, size_t n)
 
         /* Append text before match */
         if (match_start > offset) {
-            dynbuf_append(&buf, text + offset, match_start - offset);
+            ok = dynbuf_append(&buf, text + offset, match_start - offset);
         }
 
         /* Apply replacement with $-substitutions */
-        apply_replacement(&buf, replacement, rlen, text, md, re);
+        ok = ok && apply_replacement(&buf, replacement, rlen, text, md, re);
 
         /* Advance past match; handle zero-length matches */
         if (match_end == match_start) {
             if (match_start < text_len) {
-                size_t cl = utf8_char_len((const unsigned char *)(text + match_start));
-                dynbuf_append(&buf, text + match_start, cl);
+                size_t cl = utf8_char_len_in((const unsigned char *)(text + match_start),
+                                             (const unsigned char *)(text + text_len));
+                ok = ok && dynbuf_append(&buf, text + match_start, cl);
                 offset = match_start + cl;
             } else {
                 offset = text_len; /* no remaining text to append */
@@ -867,20 +942,21 @@ static EastValue *regex_replace(EastValue **args, size_t n)
     }
 
     /* Append remaining text */
-    if (offset < text_len) {
-        dynbuf_append(&buf, text + offset, text_len - offset);
+    if (ok && !failed && offset < text_len) {
+        ok = dynbuf_append(&buf, text + offset, text_len - offset);
     }
 
     pcre2_match_data_free(md);
     pcre2_code_free(re);
 
-    EastValue *result;
-    if (buf.data) {
-        result = east_string_len(buf.data, buf.len);
-        free(buf.data);
-    } else {
-        result = east_string("");
+    EastValue *result = NULL;
+    if (!failed && ok) {
+        result = buf.data ? east_string_len(buf.data, buf.len) : east_string("");
+        if (!result) east_builtin_error("out of memory");
+    } else if (!failed) {
+        east_builtin_error("out of memory");
     }
+    east_free(buf.data);
     return result;
 }
 
@@ -895,10 +971,16 @@ static EastValue *string_print_east_impl(EastValue **args, size_t n)
 {
     (void)n;
     size_t len = 0;
+    /* A printer that gives nothing fails the print: it is never the empty
+     * text. */
     char *text = east_print_value_len(args[0], s_print_east_type, &len);
-    if (!text) return east_string("");
+    if (!text) {
+        east_builtin_error("Failed to print value");
+        return NULL;
+    }
     EastValue *result = east_string_len(text, len);
     free(text);
+    if (!result) east_builtin_error("out of memory");
     return result;
 }
 
@@ -930,10 +1012,18 @@ static _Thread_local EastType *s_print_json_type = NULL;
 static EastValue *string_print_json_impl(EastValue **args, size_t n)
 {
     (void)n;
+    /* The encoder gives nothing for a value it cannot write — one whose kind
+     * is not its type's, one nested past the shared depth bound, memory it
+     * could not have — and posts no reason: the print fails, never reading
+     * as the text "null". */
     char *json = east_json_encode(args[0], s_print_json_type);
-    if (!json) return east_string("null");
+    if (!json) {
+        east_builtin_error("Failed to print JSON");
+        return NULL;
+    }
     EastValue *result = east_string(json);
     free(json);
+    if (!result) east_builtin_error("out of memory");
     return result;
 }
 
@@ -953,23 +1043,25 @@ static EastValue *string_parse_json_impl(EastValue **args, size_t n)
     return result;
 }
 
+/* StringPrintError (message, stack) -> "Error: <message>". Not in TypeScript's
+ * table, so no compile checks what it is handed: it checks its two arguments
+ * itself. The message is taken at its length, a NUL in it and all, and a
+ * text that cannot be had fails the builtin rather than reading as another. */
 static EastValue *string_print_error(EastValue **args, size_t n)
 {
-    (void)n;
-    /* args: message (string), stack (array of structs) */
-    const char *message = args[0]->data.string.data;
+    if (!east_builtin_arg_count("StringPrintError", n, 2)) return NULL;
+    static const char prefix[] = "Error: ";
+    size_t prefix_len = sizeof prefix - 1;
     size_t msg_len = args[0]->data.string.len;
-
-    /* Start with "Error: <message>" */
-    size_t buf_size = msg_len + 256;
-    char *buf = malloc(buf_size);
-    if (!buf) return east_string("Error: (allocation failure)");
-
-    int written = snprintf(buf, buf_size, "Error: %s", message);
-    (void)written;
-
-    EastValue *result = east_string(buf);
-    free(buf);
+    size_t total;
+    if (!east_size_add(prefix_len, msg_len, &total)) {
+        east_builtin_error(INVALID_STRING_LENGTH);
+        return NULL;
+    }
+    EastValue *result = string_uninit(total);
+    if (!result) return NULL;
+    memcpy(result->data.string.data, prefix, prefix_len);
+    memcpy(result->data.string.data + prefix_len, args[0]->data.string.data, msg_len);
     return result;
 }
 
@@ -1087,22 +1179,30 @@ static BuiltinImpl string_contains_factory(EastType **tp, size_t ntp)
 }
 static BuiltinImpl print_factory(EastType **tp, size_t ntp)
 {
-    if (ntp > 0 && tp[0]) s_print_east_type = tp[0];
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (!tp[0]) return NULL;
+    s_print_east_type = tp[0];
     return string_print_east_impl;
 }
 static BuiltinImpl parse_factory(EastType **tp, size_t ntp)
 {
-    if (ntp > 0 && tp[0]) s_parse_east_type = tp[0];
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (!tp[0]) return NULL;
+    s_parse_east_type = tp[0];
     return string_parse_east_impl;
 }
 static BuiltinImpl string_print_json_factory(EastType **tp, size_t ntp)
 {
-    if (ntp > 0 && tp[0]) s_print_json_type = tp[0];
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (!tp[0]) return NULL;
+    s_print_json_type = tp[0];
     return string_print_json_impl;
 }
 static BuiltinImpl string_parse_json_factory(EastType **tp, size_t ntp)
 {
-    if (ntp > 0 && tp[0]) s_parse_json_type = tp[0];
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (!tp[0]) return NULL;
+    s_parse_json_type = tp[0];
     return string_parse_json_impl;
 }
 static BuiltinImpl string_print_error_factory(EastType **tp, size_t ntp)

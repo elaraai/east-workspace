@@ -5,12 +5,11 @@
   "type": "module",
   "description": "East's agent plugin runtime — the example index generator, the example search and its MCP tools, the search-first hooks and the Codex skill adapter — for a Claude Code or Codex plugin that builds on East's.",
   "files": [
-    "dist/lib",
-    "dist/hooks",
-    "dist/daemon",
-    "dist/mcp",
-    "dist/status",
-    "dist/scripts",
+    "dist",
+    "!dist/test/**",
+    "!dist/tsconfig.tsbuildinfo",
+    "!dist/**/*.spec.*",
+    "!dist/**/*.test.*",
     "scripts/render-python.py",
     "index.json",
     "README.md",
@@ -48,13 +47,13 @@
   "dependencies": {
     "@elaraai/east": "workspace:*",
     "@elaraai/east-diagnostics": "workspace:*",
-    "@modelcontextprotocol/sdk": "^1.12.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "minisearch": "^7.1.2",
-    "zod": "^3.0.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.18.1",
-    "esbuild": "^0.27.3",
+    "esbuild": "^0.28.2",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-7": "npm:typescript@7.0.2"
   },

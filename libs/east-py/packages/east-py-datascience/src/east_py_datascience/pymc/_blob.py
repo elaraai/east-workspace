@@ -169,6 +169,8 @@ def decode_pymc(blob: EastBlob | bytes, fn: str) -> PortablePyMC:
     n_chains = r.u64()
     n_draws = r.u64()
     n_divergences = r.u64()
+    if n_chains == 0 or n_draws == 0:
+        raise r.corrupt(f"{n_chains} chains of {n_draws} draws")
 
     n_layers = r.u64()
     layer_specs: list[dict[str, str]] = []
@@ -182,9 +184,11 @@ def decode_pymc(blob: EastBlob | bytes, fn: str) -> PortablePyMC:
     for _ in range(n_vars):
         name = r.text()
         param_shape = [int(d) for d in r.i64_vec()]
-        flat = r.f64_vec()
-        full_shape = (n_chains, n_draws, *param_shape)
-        variables[name] = flat.reshape(full_shape)
+        # A parameter holds at least one value per draw: with an empty dimension
+        # the others would be bounded by nothing the blob holds
+        if any(d < 1 for d in param_shape):
+            raise r.corrupt(f"the posterior variable '{name}' has the shape {param_shape}")
+        variables[name] = r.f64_array((n_chains, n_draws, *param_shape), f"the posterior variable '{name}'")
     r.finish()
 
     return PortablePyMC(

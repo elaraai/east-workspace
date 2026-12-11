@@ -19,6 +19,9 @@
  * executables reserve 1 GiB, and before the budget a runaway recursion there
  * committed a gigabyte of stack and unwound millions of frames: 17 minutes on
  * the CI runner, against milliseconds on an 8 MiB stack.
+ *
+ * A decoder's recursion over data stops where an East call would be refused,
+ * through the room this guard measures (stack_guard.h).
  */
 
 #if defined(__linux__) && !defined(_GNU_SOURCE)
@@ -28,6 +31,7 @@
 #include <east/compat.h>
 
 #include "east/compiler.h"
+#include "stack_guard.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -80,39 +84,45 @@ static bool thread_stack(uintptr_t *low, uintptr_t *high)
 #endif
 }
 
-/* Where on the machine stack this call is. The frame address, not a local's:
- * AddressSanitizer moves locals to a heap "fake stack", where a local's
- * address says nothing about the real stack's use. */
-static inline uintptr_t current_frame(void)
+/* Measures this thread's stack, once: s_low stays 0 when it cannot be. */
+static void measure_thread_stack(void)
 {
-#if defined(__GNUC__) || defined(__clang__)
-    return (uintptr_t)__builtin_frame_address(0);
-#elif defined(_MSC_VER)
-    return (uintptr_t)_AddressOfReturnAddress();
-#else
-    volatile char probe = 0;
-    return (uintptr_t)&probe;
-#endif
+    if (s_measured) return;
+    s_measured = true;
+    uintptr_t low = 0, high = 0;
+    if (thread_stack(&low, &high)) {
+        uintptr_t size = high - low;
+        uintptr_t headroom = size / 4 < EAST_STACK_HEADROOM ? size / 4 : EAST_STACK_HEADROOM;
+        s_low = low;
+        s_limit = low + headroom;
+        /* A larger stack refuses where an 8 MiB one would: its headroom
+         * above the point the budget ends. */
+        if (size > (uintptr_t)EAST_STACK_BUDGET)
+            s_limit = high - (uintptr_t)EAST_STACK_BUDGET + headroom;
+        s_high = high;
+    }
 }
 
 bool east_stack_exhausted(void)
 {
-    if (!s_measured) {
-        s_measured = true;
-        uintptr_t low = 0, high = 0;
-        if (thread_stack(&low, &high)) {
-            uintptr_t size = high - low;
-            uintptr_t headroom = size / 4 < EAST_STACK_HEADROOM ? size / 4 : EAST_STACK_HEADROOM;
-            s_low = low;
-            s_limit = low + headroom;
-            /* A larger stack refuses where an 8 MiB one would: its headroom
-             * above the point the budget ends. */
-            if (size > (uintptr_t)EAST_STACK_BUDGET)
-                s_limit = high - (uintptr_t)EAST_STACK_BUDGET + headroom;
-            s_high = high;
-        }
-    }
+    measure_thread_stack();
     if (!s_low) return false;
-    uintptr_t sp = current_frame();
+    uintptr_t sp = east_frame_address();
     return sp >= s_low && sp < s_limit && sp < s_high;
+}
+
+bool east_stack_room_measure(EastStackRoom *room)
+{
+    measure_thread_stack();
+    uintptr_t sp = east_frame_address();
+    if (!s_low || sp < s_low || sp >= s_high) {
+        /* Not the stack the guard measured: nothing on it is refused. */
+        room->from = 0;
+        room->span = UINTPTR_MAX;
+        return true;
+    }
+    if (sp < s_limit) return false;
+    room->from = s_limit;
+    room->span = s_high - s_limit;
+    return true;
 }

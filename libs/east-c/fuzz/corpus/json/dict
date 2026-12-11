@@ -1,0 +1,2 @@
+.Dict (key=.String, value=.Float)
+[{"key":"a","value":1.5},{"key":"b","value":-0.25}]

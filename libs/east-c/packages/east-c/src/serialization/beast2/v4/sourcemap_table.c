@@ -24,6 +24,10 @@
 void write_source_map_section(EastSourceMap *sm, Beast2StringTableEnc *st, ByteBuffer *buf)
 {
     ByteBuffer *hdr = byte_buffer_new(256);
+    if (!hdr) {
+        st->failed = true;
+        return;
+    }
 
     if (!sm || sm->num_stacks <= 1) {
         /* Empty or only sentinel — write stack_count = 0 */
@@ -45,6 +49,11 @@ void write_source_map_section(EastSourceMap *sm, Beast2StringTableEnc *st, ByteB
             }
         }
     }
+    if (byte_buffer_failed(hdr)) {
+        st->failed = true;
+        byte_buffer_free(hdr);
+        return;
+    }
 
     write_varint(buf, hdr->len);
     byte_buffer_write_bytes(buf, hdr->data, hdr->len);
@@ -55,13 +64,15 @@ void write_source_map_section(EastSourceMap *sm, Beast2StringTableEnc *st, ByteB
 /*  Read source map section                                            */
 /* ================================================================== */
 
-EastSourceMap read_source_map_section(const uint8_t *data, size_t len, size_t *offset,
-                                      Beast2StringTableDec *st)
+bool read_source_map_section(const uint8_t *data, size_t len, size_t *offset,
+                             Beast2StringTableDec *st, EastSourceMap *out)
 {
-    /* Input bytes are untrusted: all reads are bounds-checked, and declared
+    /* Input bytes are untrusted: all reads are bounds-checked, declared
      * stack/frame counts are bounded by the bytes remaining in the section
-     * so they cannot drive oversized allocations. On malformed input,
-     * returns an empty map and clamps *offset to len. */
+     * so they cannot drive oversized allocations, and the stacks fill the
+     * section exactly — bytes left over are refused in TypeScript's words.
+     * On malformed input, *out is an empty map, *offset is clamped to len,
+     * and false is returned. */
     EastSourceMap sm = {0};
 
     uint64_t section_byte_length;
@@ -105,13 +116,21 @@ EastSourceMap read_source_map_section(const uint8_t *data, size_t len, size_t *o
         }
     }
 
-    *offset = section_end;
-    return sm;
+    if (*offset != section_end) {
+        char msg[96];
+        snprintf(msg, sizeof msg, "Source map section size mismatch: expected offset %zu, got %zu",
+                 section_end, *offset);
+        east_builtin_error(msg);
+        goto fail;
+    }
+    *out = sm;
+    return true;
 
 fail:
     beast2_source_map_free(&sm);
     *offset = len;
-    return (EastSourceMap){0};
+    *out = (EastSourceMap){0};
+    return false;
 }
 
 /* ================================================================== */

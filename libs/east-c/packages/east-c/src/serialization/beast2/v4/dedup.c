@@ -5,6 +5,8 @@
 
 #include "../internal.h"
 
+#include <limits.h>
+
 #if defined(_MSC_VER)
 #include <intrin.h> /* _umul128 */
 #endif
@@ -101,13 +103,15 @@ uint64_t hash_byte_range(const uint8_t *data, size_t len, uintptr_t type_ptr)
     return h ? h : 1;
 }
 
-static void beast2_dedup_grow(Beast2DecodeCtx *ctx)
+/* Doubles the table; false, the table as it was, when it cannot. */
+static bool beast2_dedup_grow(Beast2DecodeCtx *ctx)
 {
     int old_cap = ctx->dedup_mask + 1;
+    if (old_cap > INT_MAX / 2) return false;
     int new_cap = old_cap * 2;
     int new_mask = new_cap - 1;
     Beast2DedupSlot *new_slots = calloc((size_t)new_cap, sizeof(Beast2DedupSlot));
-    if (!new_slots) return;
+    if (!new_slots) return false;
 
     for (int i = 0; i < old_cap; i++) {
         if (ctx->dedup_slots[i].hash != 0) {
@@ -120,11 +124,13 @@ static void beast2_dedup_grow(Beast2DecodeCtx *ctx)
     free(ctx->dedup_slots);
     ctx->dedup_slots = new_slots;
     ctx->dedup_mask = new_mask;
+    return true;
 }
 
 EastValue *beast2_dedup_find(Beast2DecodeCtx *ctx, uint64_t hash, const uint8_t *data,
                              size_t byte_start, size_t byte_len, EastType *type)
 {
+    if (!ctx->dedup_slots) return NULL;
     uint32_t h = (uint32_t)(hash) & (uint32_t)ctx->dedup_mask;
     for (;;) {
         if (ctx->dedup_slots[h].hash == 0) return NULL;
@@ -148,7 +154,12 @@ EastValue *beast2_dedup_find(Beast2DecodeCtx *ctx, uint64_t hash, const uint8_t 
 void beast2_dedup_add(Beast2DecodeCtx *ctx, uint64_t hash, size_t byte_start, size_t byte_len,
                       EastType *type, EastValue *value)
 {
-    if (ctx->dedup_count * 10 >= (ctx->dedup_mask + 1) * 7) beast2_dedup_grow(ctx);
+    /* The table is a cache: one that cannot grow takes nothing more, so it
+     * never fills and a probe always ends at an empty slot. */
+    if (!ctx->dedup_slots) return;
+    if ((size_t)ctx->dedup_count * 10 >= ((size_t)ctx->dedup_mask + 1) * 7 &&
+        !beast2_dedup_grow(ctx))
+        return;
 
     uint32_t h = (uint32_t)(hash) & (uint32_t)ctx->dedup_mask;
     while (ctx->dedup_slots[h].hash != 0)

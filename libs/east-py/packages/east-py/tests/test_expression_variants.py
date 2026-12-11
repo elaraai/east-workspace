@@ -26,17 +26,17 @@ from east import (
 )
 from east.expression import ExpressionError
 
-Source = VariantType([("vessel", StringType), ("added", NullType)])
+Source = VariantType([("bin", StringType), ("added", NullType)])
 Row = StructType([("code", StringType)])
 
 
 def _rows() -> EastArray:
-    return EastArray(Row, [{"code": "TANK-1"}, {"code": "ADDED"}])
+    return EastArray(Row, [{"code": "BIN-1"}, {"code": "ADDED"}])
 
 
 def _classify(_b, r):
     return if_else(r["code"] == "ADDED", variant("added", east_null),
-                 variant("vessel", r["code"]))
+                 variant("bin", r["code"]))
 
 
 def test_where_with_variant_branches_without_context_raises_the_actionable_error():
@@ -53,11 +53,11 @@ def test_unknown_case_names_the_declared_cases():
 
 def test_payload_type_mismatch_is_named():
     with pytest.raises(ExpressionError, match="payload has type Integer, expected String"):
-        East.function([Row], Source, lambda _b, r: variant("vessel", 1))
+        East.function([Row], Source, lambda _b, r: variant("bin", 1))
 
 
 def test_bare_variant_without_any_context_raises_the_actionable_error():
     with pytest.raises(ExpressionError, match="needs a VariantType from context"):
-        _rows().map(lambda _b, r: variant("vessel", r["code"]))
+        _rows().map(lambda _b, r: variant("bin", r["code"]))
 
 

@@ -118,9 +118,17 @@ test-east-py-io:
 	cd $(EAST_NODE_IO_DIR) && uv run --project $(CURDIR) --package elaraai-east-py-io python $(CURDIR)/packages/east-py/tests/test_compliance.py --ir-dir $(EAST_NODE_IO_IR) -p east_py_std -p east_py_io $(QUIET_FLAG)
 	cd packages/east-py-io && uv run pytest tests -q --no-cov
 
+## The model-blob specs (SAVED_GLOBALS is exactly what the pickles the package
+## reads name; the loader, the only reader of a pickle, refuses the rest; a
+## torch state dict reads weights-only; the portable readers refuse a pickle,
+## a cut, or counts the bytes contradict) beside the compliance corpus: CI's
+## datascience job runs the same command.
+MODEL_BLOB_SPECS = tests/test_saved_globals.py tests/test_model_blob_loader.py \
+	tests/test_torch_state_dict.py tests/test_portable_blob_readers.py
 test-east-py-datascience:
 	@cd packages/east-py-datascience && pnpm run test:export
 	uv run --package elaraai-east-py-datascience python packages/east-py/tests/test_compliance.py --ir-dir $(EAST_DATASCIENCE_IR_DIR) -p east_py_datascience $(QUIET_FLAG)
+	cd packages/east-py-datascience && uv run pytest $(MODEL_BLOB_SPECS) -q --no-cov
 
 ## Run all tests
 test:

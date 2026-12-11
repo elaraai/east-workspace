@@ -212,14 +212,14 @@ class TestStructConstructor:
         # checking the case and the payload's type right here.
         from east import variant
 
-        Source = VariantType([("vessel", StringType), ("added", NullType)])
+        Source = VariantType([("bin", StringType), ("added", NullType)])
         items = EastArray(LINE, [{"name": "a", "price": 1.0}])
-        out = items.map(lambda _b, r: variant("vessel", r["name"], Source))
-        assert [(v.type, v.value) for v in out] == [("vessel", "a")]
+        out = items.map(lambda _b, r: variant("bin", r["name"], Source))
+        assert [(v.type, v.value) for v in out] == [("bin", "a")]
         with pytest.raises(ExpressionError, match="not in"):
             items.map(lambda _b, r: variant("boat", r["name"], Source))
         with pytest.raises(ExpressionError, match="payload has type Float"):
-            items.map(lambda _b, r: variant("vessel", r["price"], Source))
+            items.map(lambda _b, r: variant("bin", r["price"], Source))
         # ...and the eager form on plain values is untouched
         assert variant("added", None, Source).type == "added"
 

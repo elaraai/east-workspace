@@ -6,6 +6,9 @@
  */
 
 #include "east_std/east_std.h"
+#include "std_internal.h"
+#include <east/arena.h>
+#include <east/checked.h>
 #include <east/values.h>
 #include <east/types.h>
 #include <east/eval_result.h>
@@ -37,9 +40,7 @@
  */
 static EvalResult fs_error(const char *action, const char *path, const char *detail)
 {
-    char msg[1024];
-    snprintf(msg, sizeof msg, "Failed to %s %s: %s", action, path, detail);
-    return eval_error(msg);
+    return east_std_errorf("Failed to %s %s: %s", action, path, detail);
 }
 
 static EvalResult fs_read_file(EastValue **args, size_t num_args, EastType **input_types,
@@ -75,10 +76,11 @@ static EvalResult fs_read_file(EastValue **args, size_t num_args, EastType **inp
         return fs_error("read file", path, "short read");
     }
 
-    buf[read_bytes] = '\0';
-    EastValue *result = east_string_len(buf, read_bytes);
+    /* Decoded as readFileSync(path, 'utf-8') decodes: bytes that are not
+     * UTF-8 read as U+FFFD. */
+    EastValue *result = east_std_text(buf, read_bytes, false);
     free(buf);
-    return eval_ok(result);
+    return east_std_ok(result);
 }
 
 static EvalResult fs_write_file(EastValue **args, size_t num_args, EastType **input_types,
@@ -90,8 +92,12 @@ static EvalResult fs_write_file(EastValue **args, size_t num_args, EastType **in
     size_t len = args[1]->data.string.len;
 
     /* Binary mode: East strings are byte-exact, so no \n -> \r\n translation
-     * (Windows text mode would corrupt the round-trip against the "rb" read). */
-    FILE *f = fopen(path, "wb");
+     * (Windows text mode would corrupt the round-trip against the "rb" read).
+     * A new file is created with mode 0644 before the umask, where Node's
+     * writeFileSync and appendFileSync create one with 0666 — on purpose, so
+     * no file a program writes is writable by others (east_fopen_write); the
+     * append and the byte write below create theirs the same way. */
+    FILE *f = east_fopen_write(path, "wb");
     if (!f) {
         return fs_error("write file", path, strerror(errno));
     }
@@ -110,7 +116,7 @@ static EvalResult fs_append_file(EastValue **args, size_t num_args, EastType **i
     const char *content = args[1]->data.string.data;
     size_t len = args[1]->data.string.len;
 
-    FILE *f = fopen(path, "ab");
+    FILE *f = east_fopen_write(path, "ab");
     if (!f) {
         return fs_error("append to file", path, strerror(errno));
     }
@@ -126,7 +132,7 @@ static EvalResult fs_delete_file(EastValue **args, size_t num_args, EastType **i
 {
     (void)num_args;
     const char *path = args[0]->data.string.data;
-    unlink(path);
+    if (unlink(path) != 0) return fs_error("delete file", path, strerror(errno));
     return eval_ok(east_null());
 }
 
@@ -136,7 +142,7 @@ static EvalResult fs_exists(EastValue **args, size_t num_args, EastType **input_
     (void)num_args;
     const char *path = args[0]->data.string.data;
     struct stat st;
-    return eval_ok(east_boolean(stat(path, &st) == 0));
+    return east_std_ok(east_boolean(stat(path, &st) == 0));
 }
 
 static EvalResult fs_is_file(EastValue **args, size_t num_args, EastType **input_types,
@@ -146,9 +152,9 @@ static EvalResult fs_is_file(EastValue **args, size_t num_args, EastType **input
     const char *path = args[0]->data.string.data;
     struct stat st;
     if (stat(path, &st) != 0) {
-        return eval_ok(east_boolean(false));
+        return east_std_ok(east_boolean(false));
     }
-    return eval_ok(east_boolean(S_ISREG(st.st_mode)));
+    return east_std_ok(east_boolean(S_ISREG(st.st_mode)));
 }
 
 static EvalResult fs_is_directory(EastValue **args, size_t num_args, EastType **input_types,
@@ -158,9 +164,9 @@ static EvalResult fs_is_directory(EastValue **args, size_t num_args, EastType **
     const char *path = args[0]->data.string.data;
     struct stat st;
     if (stat(path, &st) != 0) {
-        return eval_ok(east_boolean(false));
+        return east_std_ok(east_boolean(false));
     }
-    return eval_ok(east_boolean(S_ISDIR(st.st_mode)));
+    return east_std_ok(east_boolean(S_ISDIR(st.st_mode)));
 }
 
 static EvalResult fs_create_directory(EastValue **args, size_t num_args, EastType **input_types,
@@ -169,16 +175,21 @@ static EvalResult fs_create_directory(EastValue **args, size_t num_args, EastTyp
     (void)num_args;
     const char *path = args[0]->data.string.data;
 
-    /* Create directory with parents, similar to mkdir -p */
+    /* Create directory with parents, as mkdirSync(path, {recursive: true}):
+     * a directory already there is no failure, anything else that stops the
+     * last one being made is. */
+    size_t len = strlen(path);
+    if (len == 0) return fs_error("create directory", path, strerror(ENOENT));
     char *tmp = strdup(path);
-    if (!tmp) return eval_ok(east_null());
+    if (!tmp) return fs_error("create directory", path, "out of memory");
 
-    size_t len = strlen(tmp);
     /* Remove trailing slash */
     if (len > 1 && tmp[len - 1] == '/') {
         tmp[len - 1] = '\0';
     }
 
+    /* The parents: one that is there already, or cannot be made, is left to
+     * the last mkdir, which then fails with the reason. */
     for (char *p = tmp + 1; *p; p++) {
         if (*p == '/') {
             *p = '\0';
@@ -186,10 +197,22 @@ static EvalResult fs_create_directory(EastValue **args, size_t num_args, EastTyp
             *p = '/';
         }
     }
-    east_mkdir(tmp);
+    int made = east_mkdir(tmp);
+    int mkdir_errno = errno;
+    struct stat st;
+    bool is_dir = made != 0 && mkdir_errno == EEXIST && stat(tmp, &st) == 0 && S_ISDIR(st.st_mode);
     free(tmp);
+    if (made != 0 && !is_dir) return fs_error("create directory", path, strerror(mkdir_errno));
     return eval_ok(east_null());
 }
+
+#ifndef _WIN32
+/* Two entry names in the order libuv's scandir gives them: by their bytes. */
+static int name_order(const void *a, const void *b)
+{
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+#endif
 
 static EvalResult fs_read_directory(EastValue **args, size_t num_args, EastType **input_types,
                                     size_t num_input_types, EastType *output_type)
@@ -197,23 +220,50 @@ static EvalResult fs_read_directory(EastValue **args, size_t num_args, EastType 
     (void)num_args;
     const char *path = args[0]->data.string.data;
 
-    EastValue *arr = east_array_new(&east_string_type);
-
     DIR *dir = opendir(path);
     if (!dir) {
-        return eval_ok(arr);
+        return fs_error("read directory", path, strerror(errno));
     }
 
+    /* The names, without . and .., in the order Node's readdirSync gives
+     * them: on POSIX libuv's scandir sorts them by their bytes (strcmp), and
+     * on Windows it lists them in the file system's order, as readdir does. */
+    char **names = NULL;
+    size_t count = 0, cap = 0;
+    bool failed = false;
     struct dirent *entry;
-    while ((entry = readdir(dir)) != NULL) {
-        /* Skip . and .. */
-        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
-            continue;
+    while (!failed && (entry = readdir(dir)) != NULL) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+        void *grown = names;
+        char *copy = strdup(entry->d_name);
+        failed = !copy || !east_grow(&grown, &cap, count + 1, sizeof(char *));
+        if (failed) {
+            free(copy);
+        } else {
+            names = grown;
+            names[count++] = copy;
         }
-        EastValue *name = east_string(entry->d_name);
-        east_array_push(arr, name);
     }
     closedir(dir);
+#ifndef _WIN32
+    if (!failed && count > 1) qsort(names, count, sizeof(char *), name_order);
+#endif
+
+    /* Each name as Node decodes it, held by the array alone once pushed. */
+    EastValue *arr = failed ? NULL : east_array_new(&east_string_type);
+    for (size_t i = 0; i < count; i++) {
+        EastValue *name = arr ? east_std_text(names[i], strlen(names[i]), false) : NULL;
+        if (name) {
+            east_array_push(arr, name);
+            east_value_release(name);
+        } else if (arr) {
+            east_value_release(arr);
+            arr = NULL;
+        }
+        free(names[i]);
+    }
+    east_free(names);
+    if (!arr) return fs_error("read directory", path, "out of memory");
     return eval_ok(arr);
 }
 
@@ -253,7 +303,7 @@ static EvalResult fs_read_file_bytes(EastValue **args, size_t num_args, EastType
 
     EastValue *result = east_blob(buf, read_bytes);
     free(buf);
-    return eval_ok(result);
+    return east_std_ok(result);
 }
 
 static EvalResult fs_write_file_bytes(EastValue **args, size_t num_args, EastType **input_types,
@@ -264,7 +314,7 @@ static EvalResult fs_write_file_bytes(EastValue **args, size_t num_args, EastTyp
     const uint8_t *data = args[1]->data.blob.data;
     size_t len = args[1]->data.blob.len;
 
-    FILE *f = fopen(path, "wb");
+    FILE *f = east_fopen_write(path, "wb");
     if (!f) {
         return fs_error("write file bytes", path, strerror(errno));
     }
@@ -371,9 +421,10 @@ static uint8_t *fs_map_file(const char *path, size_t *len_out, const char **deta
 static EvalResult fs_open_beast(EastValue **args, size_t num_args, EastType **input_types,
                                 size_t num_input_types, EastType *output_type)
 {
-    (void)num_args;
     (void)input_types;
     (void)num_input_types;
+    if (!east_std_strings(args, num_args, 1))
+        return eval_error("fs_open_beast: takes one argument, a path (a String)");
     const char *path = args[0]->data.string.data;
     /* The evaluator passes the call's resolved output type: T itself. */
     EastType *type = output_type;
@@ -401,14 +452,14 @@ static EvalResult fs_open_beast(EastValue **args, size_t num_args, EastType **in
         if (!east_type_equal(wire, type)) {
             char *wire_s = east_print_type(wire);
             char *want_s = east_print_type(type);
-            char msg[1024];
-            snprintf(msg, sizeof msg, "beast2: cannot open a blob of type %s as %s",
-                     wire_s ? wire_s : "?", want_s ? want_s : "?");
+            EvalResult r = east_std_errorf(
+                "Failed to open beast file %s: beast2: cannot open a blob of type %s as %s", path,
+                wire_s ? wire_s : "?", want_s ? want_s : "?");
             free(wire_s);
             free(want_s);
             east_type_release(wire);
             fs_release_mapping(NULL, data, len);
-            return fs_error("open beast file", path, msg);
+            return r;
         }
         east_type_release(wire);
     } else {
@@ -450,16 +501,24 @@ static PlatformFn fs_open_beast_factory(EastType **type_params, size_t num_type_
 
 void east_std_register_fs(PlatformRegistry *reg)
 {
-    platform_registry_add(reg, "fs_read_file", fs_read_file, false);
-    platform_registry_add(reg, "fs_write_file", fs_write_file, false);
-    platform_registry_add(reg, "fs_append_file", fs_append_file, false);
-    platform_registry_add(reg, "fs_delete_file", fs_delete_file, false);
-    platform_registry_add(reg, "fs_exists", fs_exists, false);
-    platform_registry_add(reg, "fs_is_file", fs_is_file, false);
-    platform_registry_add(reg, "fs_is_directory", fs_is_directory, false);
-    platform_registry_add(reg, "fs_create_directory", fs_create_directory, false);
-    platform_registry_add(reg, "fs_read_directory", fs_read_directory, false);
-    platform_registry_add(reg, "fs_read_file_bytes", fs_read_file_bytes, false);
-    platform_registry_add(reg, "fs_write_file_bytes", fs_write_file_bytes, false);
+    EastType *path[] = {&east_string_type};
+    EastType *path_text[] = {&east_string_type, &east_string_type};
+    EastType *path_bytes[] = {&east_string_type, &east_blob_type};
+    EastType *null = &east_null_type, *boolean = &east_boolean_type;
+    east_std_add(reg, "fs_read_file", fs_read_file, false, path, 1, &east_string_type);
+    east_std_add(reg, "fs_write_file", fs_write_file, false, path_text, 2, null);
+    east_std_add(reg, "fs_append_file", fs_append_file, false, path_text, 2, null);
+    east_std_add(reg, "fs_delete_file", fs_delete_file, false, path, 1, null);
+    east_std_add(reg, "fs_exists", fs_exists, false, path, 1, boolean);
+    east_std_add(reg, "fs_is_file", fs_is_file, false, path, 1, boolean);
+    east_std_add(reg, "fs_is_directory", fs_is_directory, false, path, 1, boolean);
+    east_std_add(reg, "fs_create_directory", fs_create_directory, false, path, 1, null);
+    east_std_add(reg, "fs_read_directory", fs_read_directory, false, path, 1,
+                 east_array_type(&east_string_type));
+    east_std_add(reg, "fs_read_file_bytes", fs_read_file_bytes, false, path, 1, &east_blob_type);
+    east_std_add(reg, "fs_write_file_bytes", fs_write_file_bytes, false, path_bytes, 2, null);
+    /* Generic over T, its output: the registry holds no signature for a
+     * generic, so the compile check cannot see its calls, and it checks its
+     * own arguments (east_std_strings). */
     platform_registry_add_generic(reg, "fs_open_beast", fs_open_beast_factory, false);
 }

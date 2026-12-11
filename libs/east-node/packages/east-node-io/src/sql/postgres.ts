@@ -17,6 +17,7 @@ import type { EastType, StructTypeValue, ValueTypeOf } from "@elaraai/east";
 import type { EastTypeValue, PlatformFunction } from "@elaraai/east/internal";
 import { EastError } from "@elaraai/east/internal";
 import pg from 'pg';
+import { checkServerIdentity } from 'node:tls';
 import { createHandle, getConnection, closeHandle, closeAllHandles } from '../connection/index.js';
 import {
     PostgresConfigType,
@@ -107,6 +108,13 @@ type PostgresOid =
  * - Default pool size is 10 connections
  * - All queries are asynchronous
  * - Connections are automatically returned to the pool after queries
+ * - `ssl: some(true)` connects over TLS and verifies the server: its certificate
+ *   must chain to a CA the process trusts, and name the `host` connected to. A
+ *   server whose certificate is issued by a private CA, or by a cloud
+ *   provider's own CA, is trusted by giving Node that CA:
+ *   `NODE_EXTRA_CA_CERTS=/path/to/ca.pem`. A certificate that does not verify
+ *   fails the connect, before the credentials are sent. (The Python runtime
+ *   verifies against the system trust store.)
  */
 export const postgres_connect = East.asyncPlatform("postgres_connect", [PostgresConfigType], ConnectionHandleType);
 
@@ -406,9 +414,16 @@ export const PostgresImpl: PlatformFunction[] = [
                 password: config.password,
             };
 
-            // Handle optional SSL
+            // TLS, verified: the certificate must chain to a CA the process
+            // trusts (NODE_EXTRA_CA_CERTS adds one) and name the configured
+            // host. pg gives TLS no name for an IP address, which Node would
+            // then check as "localhost", so the host is checked here.
             if (config.ssl?.type === 'some' && config.ssl.value) {
-                poolConfig.ssl = { rejectUnauthorized: false };
+                const host = config.host;
+                poolConfig.ssl = {
+                    rejectUnauthorized: true,
+                    checkServerIdentity: (_servername, certificate) => checkServerIdentity(host, certificate),
+                };
             }
 
             // Handle optional max connections

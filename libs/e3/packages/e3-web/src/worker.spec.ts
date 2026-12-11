@@ -249,20 +249,41 @@ describe('serveE3, over a MessageChannel', () => {
       return identifyCaller(request);
     };
 
+    /** Asserts a request is refused as the server's auth refuses it, naming nothing of why. */
+    const assertRefused = async (response: Response, challenge: string, what: string): Promise<void> => {
+      assert.equal(response.status, 401, what);
+      assert.equal(response.headers.get('www-authenticate'), challenge, what);
+      assert.equal(await response.text(), 'Unauthorized', what);
+    };
+
     it('answers a request to a repository from a caller it does not know 401, as a server\'s auth does, and a reader as one it knows', async () => {
       const e3 = await connect({ identify });
       await repoCreate(e3.apiUrl, 'default', { token: ADMIN_TOKEN, fetch: e3.fetch });
       const url = `${e3.apiUrl}/api/repos/default/workspaces`;
-      const anonymous = await e3.fetch(url);
-      assert.equal(anonymous.status, 401, 'a request with no token');
-      assert.equal(await anonymous.text(), 'Unauthorized: Missing Bearer token');
-      const stranger = await e3.fetch(url, { headers: { authorization: 'Bearer a-token-no-one-has' } });
-      assert.equal(stranger.status, 401, 'a token it does not know');
-      assert.equal(await stranger.text(), 'Unauthorized: Invalid token');
-      const broken = await e3.fetch(url, { headers: { authorization: 'Bearer breaks-the-verifier' } });
-      assert.equal(broken.status, 401, 'a verifier that throws');
-      assert.equal(await broken.text(), 'Unauthorized: the verifier broke');
+      await assertRefused(await e3.fetch(url), 'Bearer', 'a request with no token');
+      await assertRefused(await e3.fetch(url, { headers: { authorization: 'Bearer a-token-no-one-has' } }),
+        'Bearer error="invalid_token"', 'a token it does not know');
+      await assertRefused(await e3.fetch(url, { headers: { authorization: 'Bearer breaks-the-verifier' } }),
+        'Bearer error="invalid_token"', 'a verifier that throws, whose message is not answered');
       assert.deepEqual(await workspaceList(e3.apiUrl, 'default', { token: READER_TOKEN, fetch: e3.fetch }), [], 'a reader is answered');
+    });
+
+    it('answers the repository list only to a caller it knows, as a server\'s auth does, and to anyone when the host names none', async () => {
+      const e3 = await connect({ identify });
+      await repoCreate(e3.apiUrl, 'default', { token: ADMIN_TOKEN, fetch: e3.fetch });
+      const list = `${e3.apiUrl}/api/repos`;
+      await assertRefused(await e3.fetch(list), 'Bearer', 'the list with no token');
+      await assertRefused(await e3.fetch(list, { headers: { authorization: 'Bearer a-token-no-one-has' } }),
+        'Bearer error="invalid_token"', 'the list with a token it does not know');
+      const known = await e3.fetch(list, { headers: { authorization: `Bearer ${READER_TOKEN}` } });
+      assert.equal(known.status, 200, 'the list to a reader');
+      await known.arrayBuffer();
+      assert.deepEqual(await repoList(e3.apiUrl, { token: READER_TOKEN, fetch: e3.fetch }), ['default']);
+
+      const open = await connect();
+      const answered = await open.fetch(`${open.apiUrl}/api/repos`);
+      assert.equal(answered.status, 200, 'the list with no identify, and no token');
+      await answered.arrayBuffer();
     });
 
     it('grants by the caller\'s roles unless given access: an admin\'s one-shot with a platform runs, and a reader\'s is refused', async () => {

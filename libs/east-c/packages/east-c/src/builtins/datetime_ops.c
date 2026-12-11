@@ -5,9 +5,12 @@
  * conversion in both directions is computed here rather than by the C library,
  * which cannot represent pre-1970 instants on every platform.
  */
+#include "east/arena.h"
 #include "east/builtins.h"
+#include "east/checked.h"
 #include "east/values.h"
 #include "east/compat.h"
+#include "int_wrap.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -86,18 +89,61 @@ static struct tm millis_to_tm(int64_t millis)
     return result;
 }
 
+/* days_from_civil for a year from a program: false when the day count, or
+ * a step on the way to it, is past what an int64 holds. */
+static bool days_from_civil_checked(int64_t y, unsigned m, unsigned d, int64_t *out)
+{
+    if (m <= 2 && !east_i64_sub_checked(y, 1, &y)) return false;
+    int64_t era = y / 400 - (y % 400 < 0); /* floored, without y - 399 */
+    unsigned yoe = (unsigned)(y % 400 < 0 ? y % 400 + 400 : y % 400);
+    unsigned doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    int64_t days;
+    return east_i64_mul_checked(era, 146097, &days) &&
+           east_i64_add_checked(days, (int64_t)doe - 719468, out);
+}
+
 /* Epoch milliseconds from UTC components, normalising out of range exactly as
  * timegm does — an out-of-range component rolls into the next one rather than
  * raising, which is the documented FromComponents behaviour (31 February is
  * 2 or 3 March). The month is carried into the year explicitly; every other
- * component carries through the arithmetic on its own. */
-static int64_t millis_from_components(int64_t year, int64_t month, int64_t day, int64_t hour,
-                                      int64_t minute, int64_t second, int64_t millis)
+ * component carries through the arithmetic on its own. False when the instant
+ * is past what an int64 of milliseconds holds: every step is checked, none
+ * wraps to an unrelated instant. */
+static bool millis_from_components(int64_t year, int64_t month, int64_t day, int64_t hour,
+                                   int64_t minute, int64_t second, int64_t millis, int64_t *out)
 {
-    int64_t mz = month - 1;
-    int64_t carry = mz >= 0 ? mz / 12 : -((-mz + 11) / 12);
-    int64_t days = days_from_civil(year + carry, (unsigned)(mz - carry * 12) + 1, 1) + (day - 1);
-    return (days * 86400 + hour * 3600 + minute * 60 + second) * 1000 + millis;
+    /* month - 1 = 12 * carry + mi, floored, without computing month - 1 */
+    int64_t carry = month / 12;
+    int64_t mi = month % 12 - 1;
+    if (mi < 0) {
+        mi += 12;
+        carry -= 1;
+    }
+    int64_t y, days, t;
+    if (!east_i64_add_checked(year, carry, &y) ||
+        !days_from_civil_checked(y, (unsigned)mi + 1, 1, &days) ||
+        !east_i64_add_checked(days, day, &days) || !east_i64_sub_checked(days, 1, &days) ||
+        !east_i64_mul_checked(days, 86400, &t))
+        return false;
+    const int64_t parts[3][2] = {{hour, 3600}, {minute, 60}, {second, 1}};
+    int64_t secs = t;
+    for (int i = 0; i < 3; i++) {
+        if (!east_i64_mul_checked(parts[i][0], parts[i][1], &t) ||
+            !east_i64_add_checked(secs, t, &secs))
+            return false;
+    }
+    return east_i64_mul_checked(secs, 1000, &t) && east_i64_add_checked(t, millis, out);
+}
+
+/* What an instant no int64 of milliseconds holds fails with. JavaScript's
+ * Date holds less (8.64e15 ms either side of 1970) and gives an Invalid Date
+ * past that; East's DateTime is the int64, so only past it is there nothing
+ * to give. */
+static EastValue *datetime_out_of_range(void)
+{
+    east_builtin_error("DateTime out of range");
+    return NULL;
 }
 
 /* --- static implementations --- */
@@ -107,7 +153,9 @@ static EastValue *datetime_add_milliseconds(EastValue **args, size_t n)
     (void)n;
     int64_t dt = args[0]->data.datetime;
     int64_t ms = args[1]->data.integer;
-    return east_datetime(dt + ms);
+    int64_t sum;
+    if (!east_i64_add_checked(dt, ms, &sum)) return datetime_out_of_range();
+    return east_datetime(sum);
 }
 
 static EastValue *datetime_duration_milliseconds(EastValue **args, size_t n)
@@ -115,7 +163,9 @@ static EastValue *datetime_duration_milliseconds(EastValue **args, size_t n)
     (void)n;
     int64_t a = args[0]->data.datetime;
     int64_t b = args[1]->data.datetime;
-    return east_integer(a - b);
+    int64_t diff;
+    if (!east_i64_sub_checked(a, b, &diff)) return datetime_out_of_range();
+    return east_integer(diff);
 }
 
 static EastValue *datetime_get_year(EastValue **args, size_t n)
@@ -193,9 +243,12 @@ static EastValue *datetime_from_epoch_milliseconds(EastValue **args, size_t n)
 static EastValue *datetime_from_components(EastValue **args, size_t n)
 {
     (void)n;
-    return east_datetime(millis_from_components(
-        args[0]->data.integer, args[1]->data.integer, args[2]->data.integer, args[3]->data.integer,
-        args[4]->data.integer, args[5]->data.integer, args[6]->data.integer));
+    int64_t stamp;
+    if (!millis_from_components(args[0]->data.integer, args[1]->data.integer, args[2]->data.integer,
+                                args[3]->data.integer, args[4]->data.integer, args[5]->data.integer,
+                                args[6]->data.integer, &stamp))
+        return datetime_out_of_range();
+    return east_datetime(stamp);
 }
 
 /* ---- Month/weekday name tables ---- */
@@ -211,24 +264,33 @@ static const char *WDAY_SHORT[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sa
 static const char *WDAY_MIN[] = {"Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"};
 
 /* ---- Helper: append to dynamic buffer ---- */
+/* A buffer that could not grow stays as it was and remembers it (failed),
+ * so a print appends without checking each step and fails once at the end. */
 typedef struct {
     char *data;
     size_t len;
     size_t cap;
+    bool failed;
 } DtBuf;
 static void dtbuf_init(DtBuf *b)
 {
-    b->cap = 128;
-    b->data = malloc(b->cap);
+    b->data = NULL;
     b->len = 0;
-    b->data[0] = '\0';
+    b->cap = 0;
+    b->failed = false;
 }
 static void dtbuf_append(DtBuf *b, const char *s, size_t slen)
 {
-    while (b->len + slen + 1 > b->cap) {
-        b->cap *= 2;
-        b->data = realloc(b->data, b->cap);
+    size_t need;
+    void *grown = b->data;
+    size_t cap = b->cap;
+    if (b->failed || !east_size_add(b->len, slen, &need) || !east_size_add(need, 1, &need) ||
+        !east_grow(&grown, &cap, need < 128 ? 128 : need, 1)) {
+        b->failed = true;
+        return;
     }
+    b->data = grown;
+    b->cap = cap;
     memcpy(b->data + b->len, s, slen);
     b->len += slen;
     b->data[b->len] = '\0';
@@ -335,8 +397,10 @@ static EastValue *datetime_print_format_impl(EastValue **args, size_t n)
         }
     }
 
-    EastValue *result = east_string(buf.data);
-    free(buf.data);
+    /* At its length: a literal's NUL is part of the text. */
+    EastValue *result = buf.failed ? NULL : east_string_len(buf.data ? buf.data : "", buf.len);
+    east_free(buf.data);
+    if (!result) east_builtin_error(buf.failed ? "Invalid string length" : "out of memory");
     return result;
 }
 
@@ -598,7 +662,9 @@ static EastValue *datetime_parse_format_impl(EastValue **args, size_t n)
     }
 
     /* Check for trailing input */
-    if (pos < ilen) PARSE_ERR(pos, "Unexpected trailing characters: \"%s\"", input + pos);
+    if (pos < ilen)
+        PARSE_ERR(pos, "Unexpected trailing characters: \"%.*s\"",
+                  (int)(ilen - pos > 256 ? 256 : ilen - pos), input + pos);
 
     /* Convert hour12 + am/pm to hour24 */
     if (hour == -1 && hour12 != -1) {
@@ -618,7 +684,9 @@ static EastValue *datetime_parse_format_impl(EastValue **args, size_t n)
     if (second == -1) second = 0;
     if (millisecond == -1) millisecond = 0;
 
-    int64_t stamp = millis_from_components(year, month, day, hour, minute, second, 0);
+    /* Parsed components are a few digits each: the instant always fits. */
+    int64_t stamp = 0;
+    (void)millis_from_components(year, month, day, hour, minute, second, 0, &stamp);
 
     /* Validate date (e.g., Feb 31 would roll over) */
     struct tm check = millis_to_tm(stamp);

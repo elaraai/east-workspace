@@ -36,6 +36,7 @@ import { createWorkspaceRecordRoutes } from './routes/records.js';
 import { allowEveryLoad, createWorkspaceRecordLoadRoutes, loadAccessByRoles } from './routes/record-loads.js';
 import { localDataflow } from './local-dataflow.js';
 import { checkCallLimits, type CallLimits } from './call-limits.js';
+import { createLoopbackHostCheck, isLoopbackHost, parseAllowedHost } from './loopback.js';
 import type { DataflowRunnerLease } from './dataflow-runner.js';
 
 export type { DataflowRunnerLease } from './dataflow-runner.js';
@@ -68,8 +69,18 @@ export interface ServerConfig {
   singleRepoPath?: string;
   /** HTTP port (default: 3000) */
   port?: number;
-  /** Bind address (default: "localhost") */
+  /** Bind address (default: "localhost"). Bound to a loopback name
+   *  (`localhost`, `127.0.0.1`, `::1`), the server answers only requests
+   *  whose `Host` names one, or one of `allowedHosts`, and any other
+   *  `421 Misdirected Request` */
   host?: string;
+  /** Names a server bound to a loopback name answers to as well, as
+   *  `--allowed-host` gives them: the `Host` a proxy in front of it forwards,
+   *  say. Each a host name or an IP address with no port, compared with no
+   *  regard to case or to a request's port; one that is not makes
+   *  `createServer` throw a `RangeError`. Bound to any other address, the
+   *  server checks no `Host`, and these change nothing. */
+  allowedHosts?: string[];
   /** Enable CORS for cross-origin requests (default: false) */
   cors?: boolean;
   /** Optional JWT authentication config (for external JWKS validation) */
@@ -143,11 +154,18 @@ export interface Server {
  * - GET /api/repos - List available repositories
  * - /api/repos/:repo/... - Repository-specific endpoints
  *
+ * With `auth` or `oidc`, every request to either needs a valid token; the
+ * upload and download endpoints (`/api/uploads`, `/api/downloads`), whose
+ * URLs are capabilities, and the built-in provider's own routes do not. A
+ * server bound to a loopback name answers only requests whose `Host` names
+ * one, or one of `allowedHosts`.
+ *
  * @param config - Server configuration
  * @returns Server instance
  * @throws {RangeError} When the budget's settings do not resolve, or a call
  *   limit is not positive, or is longer than a timer waits, or the kept
- *   segments' weight is not a positive whole number of bytes
+ *   segments' weight is not a positive whole number of bytes, or an allowed
+ *   host is not a host name or an IP address with no port
  * @throws {RepoNotFoundError} When the single repository is none
  * @throws {RepoLayoutError} When this e3 cannot open the single repository
  */
@@ -158,6 +176,8 @@ export async function createServer(config: ServerConfig): Promise<Server> {
   } = config;
   const budget = config.budget instanceof Budget ? config.budget : resolveBudget(config.budget);
   const calls = checkCallLimits(config.calls ?? {});
+  // Read whatever the server is bound to, so a malformed one is refused alike
+  const allowedHosts = (config.allowedHosts ?? []).map(parseAllowedHost);
   // The store door frames on e3's own pool, whose workers take cores too.
   configureFramePool({ workers: Math.min(DOOR_FRAME_WORKERS, budget.cores) });
 
@@ -201,6 +221,14 @@ export async function createServer(config: ServerConfig): Promise<Server> {
   const app = new Hono();
 
   app.onError(e3ErrorHandler);
+
+  // A server bound to a loopback name answers only requests addressed to one,
+  // or to a name it is told to answer to as well (a proxy's), so a page served
+  // from another name that resolves to this machine cannot reach it. Bound to
+  // any other address, its callers address it as they may.
+  if (isLoopbackHost(host)) {
+    app.use('*', createLoopbackHostCheck(allowedHosts));
+  }
 
   // Enable CORS if configured. Response metadata rides on X-* headers
   // (content hash, paged-read totals), and a status's tag on `ETag` — expose
@@ -271,20 +299,22 @@ export async function createServer(config: ServerConfig): Promise<Server> {
   app.route('/api/uploads', dataEndpoints.uploads);
   app.route('/api/downloads', dataEndpoints.downloads);
 
-  // Apply auth middleware to all repo-specific routes if configured
-  // If OIDC is enabled but auth is not separately configured, use OIDC keys for validation
-  if (auth) {
-    const authMiddleware = await createAuthMiddleware(auth);
-    app.use('/api/repos/:repo/*', authMiddleware);
-  } else if (oidcProvider) {
-    // Use the OIDC provider's keys for JWT validation
-    const authMiddleware = await createAuthMiddleware({
-      jwksUrl: `${oidc!.baseUrl}/.well-known/jwks.json`,
-      issuer: oidc!.baseUrl,
-      audience: oidc!.baseUrl,
-      // Provide keys directly to avoid HTTP fetch to self
-      _internalKeys: oidcProvider.keys,
-    });
+  // Apply auth middleware to the repository list and all repo-specific routes
+  // if configured. If OIDC is enabled but auth is not separately configured,
+  // use OIDC keys for validation
+  const authMiddleware = auth
+    ? await createAuthMiddleware(auth)
+    : oidcProvider
+      ? await createAuthMiddleware({
+          jwksUrl: `${oidc!.baseUrl}/.well-known/jwks.json`,
+          issuer: oidc!.baseUrl,
+          audience: oidc!.baseUrl,
+          // Provide keys directly to avoid HTTP fetch to self
+          _internalKeys: oidcProvider.keys,
+        })
+      : undefined;
+  if (authMiddleware) {
+    app.use('/api/repos', authMiddleware);
     app.use('/api/repos/:repo/*', authMiddleware);
   }
 

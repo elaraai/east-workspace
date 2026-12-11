@@ -15,7 +15,7 @@
  * |-----------|---------------|-------------|
  * | Struct    | `.name`       | `policy.maxWeeklyHours` |
  * | Array     | `[index]`     | `roster[2]` |
- * | Set/Dict  | `{key}`       | `prices{Cabernet}` |
+ * | Set/Dict  | `{key}`       | `prices{P-100}` |
  * | Variant   | `@tag`        | `status@active` |
  * | Root      | `""`          | (empty)     |
  *

@@ -17,15 +17,15 @@
   "dependencies": {
     "@elaraai/east": "workspace:*",
     "@elaraai/east-diagnostics": "workspace:*",
-    "@modelcontextprotocol/sdk": "^1.12.1",
-    "minisearch": "^7.1.2",
-    "@elaraai/east-plugin": "workspace:*"
+    "@elaraai/east-plugin": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "minisearch": "^7.1.2"
   },
   "devDependencies": {
     "@types/node": "^22.18.1",
-    "esbuild": "^0.27.3",
+    "esbuild": "^0.28.2",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-7": "npm:typescript@7.0.2",
-    "zod": "^3.0.0"
+    "zod": "^4.6.7"
   }
 }

@@ -154,7 +154,8 @@ struct EastValue {
             EastValue *value;
             EastType *type;
             size_t case_idx;      /* index into type->data.variant.cases[] (SIZE_MAX if unknown) */
-            const char *case_tag; /* NOT owned — points into type's cases or string literal */
+            const char *case_tag; /* NOT owned — points into type's cases, or for an
+                                   * untyped variant at a string literal */
         } variant;
         struct {
             EastValue *value;
@@ -359,8 +360,11 @@ bool east_set_delete(EastValue *set, EastValue *val);
 void east_set_clear(EastValue *set);
 size_t east_set_len(EastValue *set);
 /* Rebuilds the `items` cache from the tree if it is stale. Call once before
- * indexing `set->data.set.items[0..len)`. No-op if already in sync. */
-void east_set_sync(EastValue *set);
+ * indexing `set->data.set.items[0..len)`. No-op if already in sync. False when
+ * the cache cannot be rebuilt (out of memory): the set then stays marked
+ * stale, its previous cache untouched and not to be read, and the next call
+ * tries again. True for anything that is no Set. */
+bool east_set_sync(EastValue *set);
 /* In-order visit of a set's elements straight off its store — the tree, or
  * `items` while the set is small — for the GC traversal, which must see live
  * elements even while a tree's `items` cache is stale. */
@@ -415,8 +419,9 @@ EastValue *east_dict_pop(EastValue *dict, EastValue *key);
 void east_dict_clear(EastValue *dict);
 size_t east_dict_len(EastValue *dict);
 /* Rebuilds the `keys`/`values` caches from the tree if stale. Call once before
- * indexing keys[0..len)/values[0..len). No-op if already in sync. */
-void east_dict_sync(EastValue *dict);
+ * indexing keys[0..len)/values[0..len). No-op if already in sync. False when
+ * the caches cannot be rebuilt, as east_set_sync. */
+bool east_dict_sync(EastValue *dict);
 /* In-order visit of a dict's key AND value straight off its store — the tree,
  * or the arrays while the dict is small — for the GC traversal, which must see
  * live entries even while a tree's caches are stale. */
@@ -442,20 +447,28 @@ void east_dict_release_contents(EastValue *dict);
 /* Encapsulated in-order element access. These sync the lazy cache, then return
  * the element at index `i` (0 <= i < len). Consumers outside values.c use these
  * instead of indexing data.set.items / data.dict.keys|values directly, so the
- * cache stays a private detail of the value representation. */
+ * cache stays a private detail of the value representation.
+ *
+ * The cache is read only while it is in step with the store: the `dirty` flag
+ * east_*_sync tests is tested here, inline, and the sync is called only when
+ * it is set. When the sync cannot rebuild the cache (out of memory) these
+ * return NULL rather than read it — so a loop over a large collection calls
+ * east_set_sync / east_dict_sync once first and fails its operation when that
+ * returns false. In step, an access costs one load and one test of the flag
+ * the sync would have tested, with no call. */
 static inline EastValue *east_set_at(EastValue *set, size_t i)
 {
-    east_set_sync(set);
+    if (set->data.set.dirty && !east_set_sync(set)) return NULL;
     return set->data.set.items[i];
 }
 static inline EastValue *east_dict_key_at(EastValue *dict, size_t i)
 {
-    east_dict_sync(dict);
+    if (dict->data.dict.dirty && !east_dict_sync(dict)) return NULL;
     return dict->data.dict.keys[i];
 }
 static inline EastValue *east_dict_val_at(EastValue *dict, size_t i)
 {
-    east_dict_sync(dict);
+    if (dict->data.dict.dirty && !east_dict_sync(dict)) return NULL;
     return dict->data.dict.values[i];
 }
 
@@ -476,9 +489,9 @@ static inline const char *east_struct_field_name(const EastValue *s, size_t idx)
 {
     if (!s || s->kind != EAST_VAL_STRUCT || idx >= s->data.struct_.num_fields) return NULL;
     if (s->data.struct_.field_names) return s->data.struct_.field_names[idx];
-    const EastType *t = s->data.struct_.type;
-    while (t && t->kind == EAST_TYPE_RECURSIVE)
-        t = t->data.recursive.node;
+    /* Borrowed names: the constructor matched `type` as a Struct of exactly
+     * these fields (east_struct_new), so it unwraps to one. */
+    const EastType *t = east_type_unwrap_recursive(s->data.struct_.type);
     return t->data.struct_.fields[idx].name;
 }
 static inline EastValue *east_struct_get_field_idx(EastValue *s, size_t idx)
@@ -491,7 +504,13 @@ static inline EastValue *east_struct_get_field_idx(EastValue *s, size_t idx)
 /* Both constructors hand back a shared immortal value for a nullary case of an
  * interned VariantType carrying the null singleton — `none` above all, which
  * measured 22% of the cells in the table that motivated this. Retain/release
- * are no-ops on it, so ownership at the call sites is unchanged. */
+ * are no-ops on it, so ownership at the call sites is unchanged.
+ *
+ * Given a type, east_variant_new takes only a name that is one of its cases,
+ * keeping the type's own copy of it; any other name — or a type that is no
+ * Variant once unwrapped — is refused with NULL, `value` left the caller's,
+ * as TypeScript refuses a case its type does not have. Without a type the
+ * name is kept as given, so it must outlive the value (a literal). */
 EastValue *east_variant_new(const char *case_name, EastValue *value, EastType *type);
 EastValue *east_variant_new_idx(size_t case_idx, EastValue *value, EastType *type);
 
@@ -512,6 +531,10 @@ EastValue *east_ref_new(EastValue *value);
 EastValue *east_ref_get(EastValue *ref);
 void east_ref_set(EastValue *ref, EastValue *value);
 
+/* NULL when memory cannot be had, and when a size cannot be represented: the
+ * byte size of `len` elements, a matrix's element count or byte size, or a
+ * matrix dimension past INT64_MAX / 16 — refused even beside a zero one, where
+ * the buffer is empty, so every dimension fits what code indexes it by. */
 EastValue *east_vector_new(EastType *elem_type, size_t len);
 EastValue *east_matrix_new(EastType *elem_type, size_t rows, size_t cols);
 /* Constructors without the zero fill, for builtins that overwrite every
@@ -559,12 +582,18 @@ void east_compiled_fn_free(EastCompiledFn *fn);
 bool east_value_equal(EastValue *a, EastValue *b);
 int east_value_compare(EastValue *a, EastValue *b);
 
-// Printing
+// Printing: writes `v` into `buf`, cut short to fit and always NUL-terminated
+// (nothing is written when buf_size is 0), and returns the characters
+// written, at most buf_size - 1. A value far larger than the buffer is not
+// walked past the point the buffer fills.
 int east_value_print(EastValue *v, char *buf, size_t buf_size);
 
 // Format a double using the shortest representation that round-trips,
 // matching JavaScript's Number.toString() behavior — with '.' as the decimal
-// point whatever LC_NUMERIC the host process has set.
+// point whatever LC_NUMERIC the host process has set. Writes at most
+// out_size - 1 characters and a terminator (nothing when out_size is 0), and
+// returns the length of the whole text, as snprintf does: a buffer of 32 bytes
+// always holds it.
 int east_fmt_double(char *out, size_t out_size, double val);
 
 // strtod that reads '.' as the decimal point whatever LC_NUMERIC the host has

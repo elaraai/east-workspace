@@ -56,7 +56,7 @@ describe("path: pathToString", () => {
     });
 
     test("dict key → brace-suffixed", () => {
-        assert.equal(pathToString([field("prices"), dictKey("Cabernet")]), "prices{Cabernet}");
+        assert.equal(pathToString([field("prices"), dictKey("P-100")]), "prices{P-100}");
     });
 
     test("dict key with spaces", () => {

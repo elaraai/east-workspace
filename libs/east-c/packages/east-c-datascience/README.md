@@ -20,8 +20,7 @@ specs export run here unchanged.
 
 ## Install
 
-The package ships beside the runner, as the runner itself does
-([`docs/npm-runner-distribution.md`](../../docs/npm-runner-distribution.md)):
+The package ships beside the runner, as the runner itself does:
 
 - **`@elaraai/east-c-datascience`** — the package a project adds beside
   `@elaraai/east-c-cli`. Its command `east-c-datascience` fetches libtorch

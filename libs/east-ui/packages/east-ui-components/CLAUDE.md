@@ -259,6 +259,12 @@ component, nothing in east-ui.
   (`data-footer-unit`, cut whole by `footerCut`, `FooterMore` ending a cut
   legend), or a footer's hints running on in one item (`data-footer-units`),
   stay whole; the line shows its full text, its short form or its dot alone.
+  Its dot form is its floor, and never shrinks: where the rail's own items
+  leave even that no room — the Record's counts ending with a save's date
+  beside its status line's echo — an item that may be cut gives way, the echo
+  with its words in its title, never the dot's link (the showcase's
+  `record-footer-earlier-day.spec.ts`, its page's clock held so the footer
+  says a date whenever the suite runs).
   Every builder's footer is one slot recipe, `builderFooter`
   (`builder-footer.ts`, east-workspace#1748, ruled 24 Nov 2026: one rail, one
   look): its rail (`FOOTER_RAIL`, the frame's cold-load footer's too) and its
@@ -540,8 +546,7 @@ component, nothing in east-ui.
   hides a drop target; the frame hears of a drag only while one is open
   (`OverlayDragWatch`), so a frame with none draws nothing as a drag starts
   and ends (#1594).
-- **A phone's frame** (560px or narrower, `data-phone`; `Mobile Builder
-  Frame Spec.md` in `libs/east-ui/docs/proposals`, ruled 3 Nov 2026) stacks
+- **A phone's frame** (560px or narrower, `data-phone`; ruled 3 Nov 2026) stacks
   its regions and gives main the frame's whole width. The items that draw a
   `secondRow` (`ToolbarItem.secondRow`: the history's phone form,
   `HistoryBar`'s `phone` — the drafts' count, its number whole or not there,
@@ -563,14 +568,13 @@ component, nothing in east-ui.
   focus moves in and back to its tab, its open tab and bodies kept across the
   width. What the drawer holds hears `FrameDrawer` (`./internal`), so a pane
   draws its phone form there — the Sheet's inspector its head and each field a
-  section of its own at touch size (`Mobile Sheet Spec.md` SH12). A pane that never collapses and
+  section of its own at touch size. A pane that never collapses and
   an `{ element }` pane stay pinned. A frame given `phonePanel` (the Calendar,
   the Roster, the Allocation: FR9) hears what main and an open pane open
   through `FrameBottomPanel`: `SliceEditPopover` draws in a slot in the flow
   over the strip, as the Sheet's action bar stands, what is above giving way,
   rather than in a popover; the toolbar's stay views. `phoneViews` opens them
-  as views instead, over the whole builder (the query builder, `Query Builder
-  Phone Spec.md`), and a dock's `phoneTabs` gives the strip a tab for each of a
+  as views instead, over the whole builder (the query builder), and a dock's `phoneTabs` gives the strip a tab for each of a
   single pane's own tabs. Every builder has a phone-sized example
   (a 390px box) that the showcase's `builder-frame-phone.spec.ts` measures.
 - **Styles.** The `builderFrame` slot recipe owns every style the frame has.

@@ -1,14 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { existsSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import type { HookInput } from "./hook-io.js";
 import { patchFiles, shellReadPaths, type PatchFile } from "./codex-tools.js";
 import { writtenPaths } from "./bash-writes.js";
 import { SEARCH_TOOLS, searchedInTranscript } from "./transcript.js";
 import { GATE_TEXT, READ_TEXT, isExampleCorpusRead } from "./search-guidance.js";
 import type { SearchHookReply } from "./search-hooks.js";
+import { runtimeFile } from "./runtime-dir.js";
 
 // The search-first hooks (#654), Codex's: one hook sees every tool — a patch,
 // a shell command, a file read or write, an MCP call — so the gate, the read
@@ -69,7 +69,7 @@ export interface CodexSearchGateOptions {
   shellSweep: RegExp;
   /** Matches the corpus's code in a file's text, before or after the write. */
   corpusCode: RegExp;
-  /** The prefix of the per-session marker in the temporary directory that records a search seen. */
+  /** The prefix of the per-session marker in the plugin's per-user directory (`runtimeDir()`) that records a search seen. */
   markerPrefix: string;
   /** The environment variable that makes the gate refuse the write when it is `deny`. */
   requireSearchEnv: string;
@@ -108,10 +108,10 @@ export async function codexSearchGate(
   call: CodexToolCall = codexToolCall(event),
 ): Promise<SearchHookReply | "recorded" | null> {
   const input = event.tool_input ?? {};
-  const marker = join(tmpdir(), options.markerPrefix + createHash('sha256').update(event.session_id ?? '').digest('hex'));
+  const marker = runtimeFile(options.markerPrefix + createHash('sha256').update(event.session_id ?? '').digest('hex'));
   if (event.hook_event_name === 'PostToolUse') {
     if (call.tool.startsWith('mcp__') && options.searchToolName.test(call.tool)) {
-      if (event.tool_response?.['isError'] !== true) writeFileSync(marker, 'searched');
+      if (marker !== null && event.tool_response?.['isError'] !== true) writeFileSync(marker, 'searched');
       return 'recorded';
     }
     return null;
@@ -130,7 +130,7 @@ export async function codexSearchGate(
     try { old = await readFile(file.originalPath, 'utf8'); } catch { /* new file */ }
     if (options.corpusCode.test(old + '\n' + file.code)) corpusWrite = true;
   }
-  if (corpusWrite && !existsSync(marker) && !(event.transcript_path && await searchedInTranscript(event.transcript_path, options.searchTools))) {
+  if (corpusWrite && !(marker !== null && existsSync(marker)) && !(event.transcript_path && await searchedInTranscript(event.transcript_path, options.searchTools))) {
     if (process.env[options.requireSearchEnv] === 'deny') return { decision: 'deny', text: options.gateText };
     context.push(options.gateText);
   }

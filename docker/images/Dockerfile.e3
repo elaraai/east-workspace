@@ -7,6 +7,16 @@
 # Usage:
 #   docker build -f Dockerfile.e3 -t ghcr.io/elaraai/e3 .
 #   docker run --rm -v $(pwd):/workspace ghcr.io/elaraai/e3 e3 run my-pipeline
+#
+# Runs as the user node (uid 1000). An image built FROM this one that needs
+# root for its own build steps says USER root for them, and USER node after.
+
+# uv, from its own release image, at a named version. A stage of its own, as
+# COPY --from takes no build argument. A uv release knows the Python builds up
+# to its own date, so this also decides the 3.12 patch release installed
+# below.
+ARG UV_VERSION=0.13
+FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 
 # east-c, east-node and east-py are ALL installed from the published, lockstep
 # release artifacts (npm / PyPI) by install-packages.sh — pinned via
@@ -20,7 +30,7 @@ FROM node:22-slim AS base
 
 LABEL org.opencontainers.image.source="https://github.com/elaraai/east-workspace"
 LABEL org.opencontainers.image.description="e3 - East Execution Engine (BSL 1.1 + AGPL-3.0)"
-LABEL org.opencontainers.image.licenses="BSL-1.1 AND AGPL-3.0"
+LABEL org.opencontainers.image.licenses="BUSL-1.1 AND AGPL-3.0-or-later"
 
 # Build args for package versions (queried from npm in workflow)
 ARG EAST_VERSION
@@ -55,17 +65,19 @@ ENV EAST_C_CLI_VERSION=${EAST_C_CLI_VERSION:-latest}
 ENV EAST_PY_VERSION=${EAST_PY_VERSION:-latest}
 
 # Install system dependencies: a C compiler for Cython extensions. Python is
-# not the system's (below).
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# not the system's (below). libcurl4 is a runtime link dependency of the
+# prebuilt east-c binary, which node:22-slim does not ship (see
+# Dockerfile.east-c); it came with the curl command line tool, which nothing
+# here uses. The base's own packages are brought up to date first.
+RUN apt-get update && apt-get -y upgrade && apt-get install -y --no-install-recommends \
     ca-certificates \
     git \
-    curl \
     gcc \
+    libcurl4 \
     && rm -rf /var/lib/apt/lists/*
 
-# Install uv for Python package management
-RUN curl -LsSf https://astral.sh/uv/install.sh | sh
-ENV PATH="/root/.local/bin:$PATH"
+# uv, for Python and its packages, on every user's PATH
+COPY --from=uv /uv /uvx /usr/local/bin/
 
 # Python 3.12, as uv builds it, which the east-py packages need: the system's
 # is 3.11. Kept under /opt/python, which every user of the image reads, and
@@ -94,11 +106,14 @@ ARG EAST_PY_CACHEBUST=0
 # exported, with its overrides, as the release's published @elaraai/e3-core
 # ships them (e3: a project and its tier resolve the same torch). The script
 # fetches them into /opt/e3, where they stay. `latest` is unconstrained, and
-# keeps none.
+# keeps none. The virtualenv and the pins are then node's: an image built
+# over this one installs into the virtualenv as node.
 COPY docker/images/install-packages.sh /tmp/install-packages.sh
 RUN chmod +x /tmp/install-packages.sh && \
     EAST_PY_PINS_DIR=/opt/e3 /tmp/install-packages.sh && \
-    rm /tmp/install-packages.sh
+    rm /tmp/install-packages.sh && \
+    chown -R node:node /opt/venv && \
+    if [ -d /opt/e3 ]; then chown -R node:node /opt/e3; fi
 
 # (east-c is installed from npm by install-packages.sh — no build-stage copy.)
 
@@ -107,8 +122,17 @@ RUN mkdir -p /compile && \
     ln -s /usr/local/lib/node_modules /compile/node_modules && \
     echo '{"compilerOptions":{"target":"esnext","module":"nodenext","strict":true,"skipLibCheck":true,"noEmit":true}}' > /compile/tsconfig.json
 
-# Create e3 data directory
-RUN mkdir -p /root/.e3
+# The e3 data directory, in node's home
+RUN mkdir -p /home/node/.e3 && \
+    chown node:node /home/node/.e3
+
+# The image runs as node, the base's own user, in /workspace, which it owns,
+# with its home as HOME. The global node_modules, /opt/python and /compile
+# stay root's, and node reads them.
+RUN chown node:node /workspace
+USER node
+ENV HOME=/home/node
+WORKDIR /workspace
 
 # Default command
 CMD ["bash"]

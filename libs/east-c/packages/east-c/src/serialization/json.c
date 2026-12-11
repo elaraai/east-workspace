@@ -26,14 +26,20 @@
  *   Matrix   -> JSON array of arrays
  */
 
+#include "east/checked.h"
 #include "east/compat.h" /* EAST_PRINTF_FMT */
 #include "east/serialization.h"
 #include "east/types.h"
 #include "east/values.h"
+#include "hex_digit.h"
+#include "nesting.h"
+#include "value_kind.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,38 +48,69 @@
 /*  String builder helper                                              */
 /* ================================================================== */
 
+/* Text built a piece at a time. A growth that cannot be had fails the
+ * builder: from then on nothing is written, and strbuf_finish hands back
+ * NULL rather than text with a piece missing. A failed builder holds no room
+ * (cap and len 0), so every append finds none and writes nothing. */
 typedef struct {
     char *data;
     size_t len;
     size_t cap;
+    bool failed;
 } StrBuf;
 
 static StrBuf strbuf_new(size_t initial_cap)
 {
-    StrBuf sb;
-    sb.cap = (initial_cap > 0) ? initial_cap : 256;
-    sb.data = malloc(sb.cap);
-    sb.len = 0;
-    if (sb.data) sb.data[0] = '\0';
+    StrBuf sb = {NULL, 0, 0, false};
+    size_t want = initial_cap > 0 ? initial_cap : 256;
+    sb.data = malloc(want);
+    if (!sb.data) {
+        sb.failed = true;
+        return sb;
+    }
+    sb.cap = want;
+    sb.data[0] = '\0';
     return sb;
 }
 
-static void strbuf_ensure(StrBuf *sb, size_t needed)
+static void strbuf_fail(StrBuf *sb)
 {
-    size_t required = sb->len + needed + 1; /* +1 for null terminator */
-    if (required <= sb->cap) return;
-    size_t new_cap = sb->cap * 2;
-    if (new_cap < required) new_cap = required;
-    char *nd = realloc(sb->data, new_cap);
-    if (!nd) return;
-    sb->data = nd;
-    sb->cap = new_cap;
+    sb->failed = true;
+    sb->len = 0;
+    sb->cap = 0;
+}
+
+/* Room for `needed` more bytes and the terminator, growing through east_grow;
+ * false, the builder failed, when it cannot be had. */
+static bool strbuf_grow(StrBuf *sb, size_t needed)
+{
+    size_t required;
+    if (sb->failed || !east_size_add(sb->len, needed, &required) ||
+        !east_size_add(required, 1, &required)) {
+        strbuf_fail(sb);
+        return false;
+    }
+    void *grown = sb->data;
+    size_t cap = sb->cap;
+    if (!east_grow(&grown, &cap, required, 1)) {
+        strbuf_fail(sb);
+        return false;
+    }
+    sb->data = grown;
+    sb->cap = cap;
+    return true;
+}
+
+/* Whether `needed` more bytes fit with the terminator. len < cap whenever cap
+ * is not 0, and both are 0 once failed, so the subtraction never wraps. */
+static inline bool strbuf_room(StrBuf *sb, size_t needed)
+{
+    return needed < sb->cap - sb->len || strbuf_grow(sb, needed);
 }
 
 static void strbuf_append(StrBuf *sb, const char *str, size_t len)
 {
-    if (len == 0) return;
-    strbuf_ensure(sb, len);
+    if (len == 0 || !strbuf_room(sb, len)) return;
     memcpy(sb->data + sb->len, str, len);
     sb->len += len;
     sb->data[sb->len] = '\0';
@@ -86,25 +123,38 @@ static void strbuf_append_str(StrBuf *sb, const char *str)
 
 static void strbuf_append_char(StrBuf *sb, char c)
 {
-    strbuf_ensure(sb, 1);
+    if (!strbuf_room(sb, 1)) return;
     sb->data[sb->len++] = c;
     sb->data[sb->len] = '\0';
 }
 
+/* The text built, which the caller owns — or NULL, the buffer freed, when the
+ * builder failed. */
 static char *strbuf_finish(StrBuf *sb)
 {
-    return sb->data; /* caller owns the memory */
+    if (sb->failed) {
+        free(sb->data);
+        sb->data = NULL;
+        return NULL;
+    }
+    return sb->data;
 }
 
 /* ================================================================== */
 /*  JSON string escaping                                               */
 /* ================================================================== */
 
+/* `str` as a JSON string. A run of bytes that need no escape is copied in
+ * one append. */
 static void strbuf_append_json_string(StrBuf *sb, const char *str, size_t len)
 {
     strbuf_append_char(sb, '"');
+    size_t run = 0; /* where the bytes not yet written start */
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)str[i];
+        if (c >= 0x20 && c != '"' && c != '\\') continue;
+        strbuf_append(sb, str + run, i - run);
+        run = i + 1;
         switch (c) {
         case '"':
             strbuf_append_str(sb, "\\\"");
@@ -127,17 +177,15 @@ static void strbuf_append_json_string(StrBuf *sb, const char *str, size_t len)
         case '\t':
             strbuf_append_str(sb, "\\t");
             break;
-        default:
-            if (c < 0x20) {
-                char esc[8];
-                snprintf(esc, sizeof(esc), "\\u%04x", c);
-                strbuf_append_str(sb, esc);
-            } else {
-                strbuf_append_char(sb, (char)c);
-            }
+        default: {
+            char esc[8];
+            snprintf(esc, sizeof(esc), "\\u%04x", c);
+            strbuf_append_str(sb, esc);
             break;
         }
+        }
     }
+    strbuf_append(sb, str + run, len - run);
     strbuf_append_char(sb, '"');
 }
 
@@ -362,325 +410,31 @@ static EastType *json_flat_option_payload(EastType *type)
 }
 
 /* ================================================================== */
-/*  JSON Encoder (type-driven)                                         */
-/* ================================================================== */
-
-static void json_encode_value(StrBuf *sb, EastValue *value, EastType *type);
-
-static void json_encode_value(StrBuf *sb, EastValue *value, EastType *type)
-{
-    if (!value || !type) {
-        strbuf_append_str(sb, "null");
-        return;
-    }
-
-    switch (type->kind) {
-    case EAST_TYPE_NEVER:
-        strbuf_append_str(sb, "null");
-        break;
-
-    case EAST_TYPE_NULL:
-        strbuf_append_str(sb, "null");
-        break;
-
-    case EAST_TYPE_BOOLEAN:
-        strbuf_append_str(sb, value->data.boolean ? "true" : "false");
-        break;
-
-    case EAST_TYPE_INTEGER: {
-        /* Encode integer as JSON string to preserve 64-bit precision */
-        char numbuf[32];
-        snprintf(numbuf, sizeof(numbuf), "\"%lld\"", (long long)value->data.integer);
-        strbuf_append_str(sb, numbuf);
-        break;
-    }
-
-    case EAST_TYPE_FLOAT: {
-        double f = value->data.float64;
-        if (f != f) {
-            /* NaN */
-            strbuf_append_str(sb, "\"NaN\"");
-        } else if (isinf(f)) {
-            strbuf_append_str(sb, f > 0 ? "\"Infinity\"" : "\"-Infinity\"");
-        } else if (f == 0.0 && signbit(f)) {
-            strbuf_append_str(sb, "\"-0.0\"");
-        } else {
-            char numbuf[64];
-            /* If the float is an exact integer in safe range, emit as integer */
-            if (f == (double)(long long)f && f >= -9007199254740992.0 && f <= 9007199254740992.0) {
-                snprintf(numbuf, sizeof(numbuf), "%lld", (long long)f);
-            } else {
-                east_fmt_double(numbuf, sizeof(numbuf), f);
-            }
-            strbuf_append_str(sb, numbuf);
-        }
-        break;
-    }
-
-    case EAST_TYPE_STRING:
-        strbuf_append_json_string(sb, value->data.string.data, value->data.string.len);
-        break;
-
-    case EAST_TYPE_DATETIME: {
-        /* ISO 8601 with milliseconds and +00:00 timezone */
-        int64_t millis = value->data.datetime;
-        int64_t secs = millis / 1000;
-        int64_t ms = millis % 1000;
-        if (ms < 0) {
-            ms += 1000;
-            secs--;
-        }
-
-        /* Convert epoch seconds to date components */
-        /* Using a simple gmtime-style calculation */
-        struct {
-            int year, month, day, hour, min, sec;
-        } dt;
-
-        /* Days from epoch */
-        int64_t days = secs / 86400;
-        int64_t rem = secs % 86400;
-        if (rem < 0) {
-            rem += 86400;
-            days--;
-        }
-
-        dt.hour = (int)(rem / 3600);
-        rem %= 3600;
-        dt.min = (int)(rem / 60);
-        dt.sec = (int)(rem % 60);
-
-        /* Convert days since epoch to year/month/day */
-        /* Algorithm from http://howardhinnant.github.io/date_algorithms.html */
-        int64_t z = days + 719468;
-        int64_t era = (z >= 0 ? z : z - 146096) / 146097;
-        int64_t doe = z - era * 146097;
-        int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-        int64_t y = yoe + era * 400;
-        int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        int64_t mp = (5 * doy + 2) / 153;
-        int64_t d = doy - (153 * mp + 2) / 5 + 1;
-        int64_t m = mp + (mp < 10 ? 3 : -9);
-        y += (m <= 2) ? 1 : 0;
-
-        dt.year = (int)y;
-        dt.month = (int)m;
-        dt.day = (int)d;
-
-        char datebuf[64];
-        snprintf(datebuf, sizeof(datebuf), "\"%04d-%02d-%02dT%02d:%02d:%02d.%03d+00:00\"", dt.year,
-                 dt.month, dt.day, dt.hour, dt.min, dt.sec, (int)ms);
-        strbuf_append_str(sb, datebuf);
-        break;
-    }
-
-    case EAST_TYPE_BLOB: {
-        /* Encode as hex string "0x..." (matches TypeScript East JSON format) */
-        strbuf_append_str(sb, "\"0x");
-        for (size_t i = 0; i < value->data.blob.len; i++) {
-            char hex[3];
-            snprintf(hex, sizeof(hex), "%02x", value->data.blob.data[i]);
-            strbuf_append_str(sb, hex);
-        }
-        strbuf_append_char(sb, '"');
-        break;
-    }
-
-    case EAST_TYPE_ARRAY: {
-        EastType *elem_type = type->data.element;
-        strbuf_append_char(sb, '[');
-        for (size_t i = 0; i < value->data.array.len; i++) {
-            if (i > 0) strbuf_append_char(sb, ',');
-            json_encode_value(sb, value->data.array.items[i], elem_type);
-        }
-        strbuf_append_char(sb, ']');
-        break;
-    }
-
-    case EAST_TYPE_SET: {
-        EastType *elem_type = type->data.element;
-        strbuf_append_char(sb, '[');
-        for (size_t i = 0; i < value->data.set.len; i++) {
-            if (i > 0) strbuf_append_char(sb, ',');
-            json_encode_value(sb, east_set_at(value, i), elem_type);
-        }
-        strbuf_append_char(sb, ']');
-        break;
-    }
-
-    case EAST_TYPE_DICT: {
-        EastType *key_type = type->data.dict.key;
-        EastType *val_type = type->data.dict.value;
-        strbuf_append_char(sb, '[');
-        for (size_t i = 0; i < value->data.dict.len; i++) {
-            if (i > 0) strbuf_append_char(sb, ',');
-            strbuf_append_str(sb, "{\"key\":");
-            json_encode_value(sb, east_dict_key_at(value, i), key_type);
-            strbuf_append_str(sb, ",\"value\":");
-            json_encode_value(sb, east_dict_val_at(value, i), val_type);
-            strbuf_append_char(sb, '}');
-        }
-        strbuf_append_char(sb, ']');
-        break;
-    }
-
-    case EAST_TYPE_STRUCT: {
-        strbuf_append_char(sb, '{');
-        size_t nf = type->data.struct_.num_fields;
-        /* Struct values always have fields in type schema order */
-        for (size_t i = 0; i < nf; i++) {
-            if (i > 0) strbuf_append_char(sb, ',');
-            const char *fname = type->data.struct_.fields[i].name;
-            EastType *ftype = type->data.struct_.fields[i].type;
-            strbuf_append_json_string(sb, fname, strlen(fname));
-            strbuf_append_char(sb, ':');
-            EastValue *fval = (value->kind == EAST_VAL_STRUCT && i < value->data.struct_.num_fields)
-                                  ? value->data.struct_.field_values[i]
-                                  : NULL;
-            json_encode_value(sb, fval, ftype);
-        }
-        strbuf_append_char(sb, '}');
-        break;
-    }
-
-    case EAST_TYPE_VARIANT: {
-        EastType *flat = json_flat_option_payload(type);
-        if (flat) {
-            /* An Option whose payload never encodes as null: none is null and
-             * some is the payload itself, at the Option's own position. */
-            if (strcmp(east_variant_case_name(value), "none") == 0) {
-                strbuf_append_str(sb, "null");
-            } else {
-                json_encode_value(sb, value->data.variant.value, flat);
-            }
-            break;
-        }
-        size_t ci = value->data.variant.case_idx;
-        const char *case_name = east_variant_case_name(value);
-        EastType *case_type =
-            (ci < type->data.variant.num_cases) ? type->data.variant.cases[ci].type : NULL;
-        strbuf_append_str(sb, "{\"type\":");
-        strbuf_append_json_string(sb, case_name, strlen(case_name));
-        strbuf_append_str(sb, ",\"value\":");
-        json_encode_value(sb, value->data.variant.value, case_type);
-        strbuf_append_char(sb, '}');
-        break;
-    }
-
-    case EAST_TYPE_REF:
-        /* Encode as single-element JSON array [value] */
-        strbuf_append_char(sb, '[');
-        json_encode_value(sb, value->data.ref.value, type->data.element);
-        strbuf_append_char(sb, ']');
-        break;
-
-    case EAST_TYPE_VECTOR: {
-        EastType *elem_type = type->data.element;
-        size_t vlen = value->data.vector.len;
-        strbuf_append_char(sb, '[');
-        for (size_t i = 0; i < vlen; i++) {
-            if (i > 0) strbuf_append_char(sb, ',');
-            if (elem_type->kind == EAST_TYPE_FLOAT) {
-                double v = ((double *)value->data.vector.data)[i];
-                char numbuf[64];
-                if (v != v) {
-                    strbuf_append_str(sb, "\"NaN\"");
-                } else if (isinf(v)) {
-                    strbuf_append_str(sb, v > 0 ? "\"Infinity\"" : "\"-Infinity\"");
-                } else {
-                    east_fmt_double(numbuf, sizeof(numbuf), v);
-                    strbuf_append_str(sb, numbuf);
-                }
-            } else if (elem_type->kind == EAST_TYPE_INTEGER) {
-                char numbuf[32];
-                snprintf(numbuf, sizeof(numbuf), "\"%lld\"",
-                         (long long)((int64_t *)value->data.vector.data)[i]);
-                strbuf_append_str(sb, numbuf);
-            } else if (elem_type->kind == EAST_TYPE_BOOLEAN) {
-                bool bv = ((bool *)value->data.vector.data)[i];
-                strbuf_append_str(sb, bv ? "true" : "false");
-            }
-        }
-        strbuf_append_char(sb, ']');
-        break;
-    }
-
-    case EAST_TYPE_MATRIX: {
-        EastType *elem_type = type->data.element;
-        size_t rows = value->data.matrix.rows;
-        size_t cols = value->data.matrix.cols;
-        strbuf_append_char(sb, '[');
-        for (size_t r = 0; r < rows; r++) {
-            if (r > 0) strbuf_append_char(sb, ',');
-            strbuf_append_char(sb, '[');
-            for (size_t c = 0; c < cols; c++) {
-                if (c > 0) strbuf_append_char(sb, ',');
-                size_t idx = r * cols + c;
-                if (elem_type->kind == EAST_TYPE_FLOAT) {
-                    double v = ((double *)value->data.matrix.data)[idx];
-                    char numbuf[64];
-                    if (v != v) {
-                        strbuf_append_str(sb, "\"NaN\"");
-                    } else if (isinf(v)) {
-                        strbuf_append_str(sb, v > 0 ? "\"Infinity\"" : "\"-Infinity\"");
-                    } else {
-                        east_fmt_double(numbuf, sizeof(numbuf), v);
-                        strbuf_append_str(sb, numbuf);
-                    }
-                } else if (elem_type->kind == EAST_TYPE_INTEGER) {
-                    char numbuf[32];
-                    snprintf(numbuf, sizeof(numbuf), "\"%lld\"",
-                             (long long)((int64_t *)value->data.matrix.data)[idx]);
-                    strbuf_append_str(sb, numbuf);
-                } else if (elem_type->kind == EAST_TYPE_BOOLEAN) {
-                    bool bv = ((bool *)value->data.matrix.data)[idx];
-                    strbuf_append_str(sb, bv ? "true" : "false");
-                }
-            }
-            strbuf_append_char(sb, ']');
-        }
-        strbuf_append_char(sb, ']');
-        break;
-    }
-
-    case EAST_TYPE_RECURSIVE:
-        /* Unwrap: encode via the inner node type */
-        if (type->data.recursive.node) {
-            json_encode_value(sb, value, type->data.recursive.node);
-        } else {
-            strbuf_append_str(sb, "null");
-        }
-        break;
-
-    case EAST_TYPE_FUNCTION:
-    case EAST_TYPE_ASYNC_FUNCTION:
-        /* Functions cannot be JSON-encoded */
-        strbuf_append_str(sb, "null");
-        break;
-    }
-}
-
-char *east_json_encode(EastValue *value, EastType *type)
-{
-    StrBuf sb = strbuf_new(256);
-    json_encode_value(&sb, value, type);
-    return strbuf_finish(&sb);
-}
-
-/* ================================================================== */
 /*  Minimal JSON Parser                                                */
 /* ================================================================== */
+
+/* Where each object and array a skip has passed over ends, by where it
+ * starts: slots hold start + 1 (0 is empty) and the end, in pairs. */
+typedef struct {
+    size_t *slots;
+    size_t cap; /* pairs: a power of two, or 0 */
+    size_t count;
+} JSkipMemo;
 
 typedef struct {
     const char *input;
     size_t pos;
     size_t len;
-    int depth; /* current jp_decode recursion depth (untrusted-input guard) */
+    int depth;       /* current jp_decode recursion depth (untrusted-input guard) */
+    JSkipMemo *memo; /* the decoder's, once a skip has noted anything; else NULL */
 } JsonParser;
 
-/* Maximum jp_decode recursion depth. JSON is an untrusted-input boundary;
- * a deeply nested document must fail cleanly rather than exhaust the C stack. */
-#define JSON_MAX_DEPTH 2048
+/* Maximum JSON nesting depth, the one bound every reader and the writer here
+ * share (and east-node's reader: json_reader.ts MAX_DEPTH), defined once for
+ * JSON and East text in nesting.h. JSON is an untrusted-input boundary; a
+ * deeply nested document must fail cleanly rather than exhaust the C stack,
+ * and no value is written deeper than it can be read back. */
+#define JSON_MAX_DEPTH EAST_TEXT_MAX_DEPTH
 
 static void jp_skip_ws(JsonParser *p)
 {
@@ -722,11 +476,74 @@ static bool jp_match_str(JsonParser *p, const char *s)
     return false;
 }
 
+static size_t jp_memo_hash(size_t start)
+{
+    uint64_t h = (uint64_t)start * UINT64_C(0x9E3779B97F4A7C15);
+    return (size_t)(h ^ (h >> 32));
+}
+
+/* Where the object or array starting at `start` ends, if a skip noted it. */
+static bool jp_memo_get(const JSkipMemo *memo, size_t start, size_t *end)
+{
+    if (!memo || !memo->cap) return false;
+    size_t mask = memo->cap - 1;
+    for (size_t h = jp_memo_hash(start) & mask; memo->slots[2 * h]; h = (h + 1) & mask) {
+        if (memo->slots[2 * h] == start + 1) {
+            *end = memo->slots[2 * h + 1];
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Notes where the object or array starting at `start` ends. Without memory
+ * for it the note is not kept, which only costs a later skip its scan. */
+static void jp_memo_put(JSkipMemo *memo, size_t start, size_t end)
+{
+    if ((memo->count + 1) * 2 > memo->cap) {
+        size_t cap = 64;
+        if (memo->cap && !east_size_mul(memo->cap, 2, &cap)) return;
+        size_t bytes_per_pair = 2 * sizeof(size_t);
+        size_t *slots = east_calloc_array(cap, bytes_per_pair);
+        if (!slots) return;
+        for (size_t i = 0; i < memo->cap; i++) {
+            if (!memo->slots[2 * i]) continue;
+            size_t h = jp_memo_hash(memo->slots[2 * i] - 1) & (cap - 1);
+            while (slots[2 * h])
+                h = (h + 1) & (cap - 1);
+            slots[2 * h] = memo->slots[2 * i];
+            slots[2 * h + 1] = memo->slots[2 * i + 1];
+        }
+        free(memo->slots);
+        memo->slots = slots;
+        memo->cap = cap;
+    }
+    size_t mask = memo->cap - 1;
+    size_t h = jp_memo_hash(start) & mask;
+    while (memo->slots[2 * h])
+        h = (h + 1) & mask;
+    memo->slots[2 * h] = start + 1;
+    memo->slots[2 * h + 1] = end;
+    memo->count++;
+}
+
+static void jp_memo_free(JSkipMemo *memo)
+{
+    if (!memo) return;
+    free(memo->slots);
+    free(memo);
+}
+
 /* Skip a JSON value of any type (for skipping unknown struct fields) */
 static void jp_skip_json_value(JsonParser *p)
 {
     jp_skip_ws(p);
     if (p->pos >= p->len) return;
+    size_t noted_end;
+    if (jp_memo_get(p->memo, p->pos, &noted_end)) {
+        p->pos = noted_end; /* passed over before, and its end noted */
+        return;
+    }
     char c = p->input[p->pos];
 
     if (c == '"') {
@@ -802,8 +619,87 @@ static void jp_skip_json_value(JsonParser *p)
     }
 }
 
+/* Passes over the value at the cursor as jp_skip_json_value does, noting
+ * where each object and array in it ends — for a value that is read after it
+ * has been passed over (a variant's value written before its type). Reading
+ * it, and anything in it passed over the same way, then finds each of their
+ * ends noted, so however such values nest nothing is scanned more than twice.
+ * Without memory for the notes it passes over plainly: only slower. */
+static void jp_skip_noting(JsonParser *p)
+{
+    jp_skip_ws(p);
+    size_t start = p->pos;
+    if (start >= p->len || (p->input[start] != '{' && p->input[start] != '[')) {
+        jp_skip_json_value(p);
+        return;
+    }
+    if (!p->memo) p->memo = calloc(1, sizeof(JSkipMemo));
+    if (!p->memo) {
+        jp_skip_json_value(p);
+        return;
+    }
+    size_t *open = NULL; /* where each object or array still open starts */
+    size_t cap = 0;
+    size_t depth = 0;
+    while (p->pos < p->len) {
+        char c = p->input[p->pos];
+        if (c == '"') {
+            p->pos++;
+            while (p->pos < p->len) {
+                char sc = p->input[p->pos++];
+                if (sc == '\\' && p->pos < p->len)
+                    p->pos++;
+                else if (sc == '"')
+                    break;
+            }
+        } else if (c == '{' || c == '[') {
+            size_t end;
+            if (jp_memo_get(p->memo, p->pos, &end)) {
+                p->pos = end;
+                if (depth == 0) break;
+                continue;
+            }
+            void *grown = open;
+            if (!east_grow(&grown, &cap, depth + 1, sizeof(size_t))) {
+                free(open);
+                p->pos = start;
+                jp_skip_json_value(p);
+                return;
+            }
+            open = grown;
+            open[depth++] = p->pos++;
+        } else if (c == '}' || c == ']') {
+            p->pos++;
+            jp_memo_put(p->memo, open[--depth], p->pos);
+            if (depth == 0) break;
+        } else {
+            p->pos++;
+        }
+    }
+    free(open);
+}
+
+/* The four hex digits of a \u escape at s, as a code unit; false unless all
+ * four are hex digits, as JSON.parse requires. */
+static bool jp_hex4(const char *s, unsigned int *out)
+{
+    unsigned int value = 0;
+    for (int i = 0; i < 4; i++) {
+        int digit = east_hex_digit(s[i]);
+        if (digit < 0) return false;
+        value = value << 4 | (unsigned int)digit;
+    }
+    *out = value;
+    return true;
+}
+
 /* Parse a JSON string, returning a newly allocated C string.
- * Sets *out_len to the string length (excluding null terminator). */
+ * Sets *out_len to the string length (excluding null terminator).
+ *
+ * Its raw bytes are read as TypeScript reads a document's (TextDecoder, before
+ * JSON.parse): well-formed UTF-8 is kept, and each maximal part of a sequence
+ * that is not is replaced by U+FFFD, so a decoded string is always UTF-8 (or
+ * the WTF-8 a lone escaped surrogate gives, as a JavaScript string holds it). */
 static char *jp_parse_string(JsonParser *p, size_t *out_len)
 {
     jp_skip_ws(p);
@@ -811,12 +707,58 @@ static char *jp_parse_string(JsonParser *p, size_t *out_len)
     p->pos++; /* skip opening quote */
 
     StrBuf sb = strbuf_new(64);
+    /* A multi-byte sequence under way: the continuation bytes still due, the
+     * range the next must fall in, and where in `sb` the sequence starts. */
+    int need = 0;
+    unsigned char lo = 0x80, hi = 0xBF;
+    size_t seq_start = 0;
     while (p->pos < p->len) {
-        char c = p->input[p->pos];
+        unsigned char b = (unsigned char)p->input[p->pos];
+        if (need > 0) {
+            if (b >= lo && b <= hi) {
+                strbuf_append_char(&sb, (char)b);
+                p->pos++;
+                need--;
+                lo = 0x80;
+                hi = 0xBF;
+                continue;
+            }
+            /* Ill-formed: what came of the sequence becomes U+FFFD, and this
+             * byte is read afresh. */
+            if (!sb.failed) {
+                sb.len = seq_start;
+                sb.data[sb.len] = '\0';
+            }
+            strbuf_append(&sb, "\xEF\xBF\xBD", 3);
+            need = 0;
+            lo = 0x80;
+            hi = 0xBF;
+        }
+        char c = (char)b;
         if (c == '"') {
             p->pos++;
             if (out_len) *out_len = sb.len;
             return strbuf_finish(&sb);
+        }
+        if (b >= 0x80) {
+            p->pos++;
+            if (b >= 0xC2 && b <= 0xDF) {
+                need = 1;
+            } else if (b >= 0xE0 && b <= 0xEF) {
+                need = 2;
+                if (b == 0xE0) lo = 0xA0;
+                if (b == 0xED) hi = 0x9F;
+            } else if (b >= 0xF0 && b <= 0xF4) {
+                need = 3;
+                if (b == 0xF0) lo = 0x90;
+                if (b == 0xF4) hi = 0x8F;
+            } else {
+                strbuf_append(&sb, "\xEF\xBF\xBD", 3); /* no sequence starts so */
+                continue;
+            }
+            seq_start = sb.len;
+            strbuf_append_char(&sb, c);
+            continue;
         }
         if (c == '\\') {
             p->pos++;
@@ -851,31 +793,25 @@ static char *jp_parse_string(JsonParser *p, size_t *out_len)
                 strbuf_append_char(&sb, '\t');
                 break;
             case 'u': {
-                /* Parse 4-digit hex */
-                if (p->pos + 4 > p->len) {
+                /* Exactly four hex digits, as JSON.parse requires: a sign, a
+                 * space or a short run of digits is no escape. */
+                unsigned int cp;
+                if (p->len - p->pos < 4 || !jp_hex4(p->input + p->pos, &cp)) {
                     free(sb.data);
                     return NULL;
                 }
-                char hex[5];
-                memcpy(hex, p->input + p->pos, 4);
-                hex[4] = '\0';
                 p->pos += 4;
-                unsigned int cp = (unsigned int)strtoul(hex, NULL, 16);
                 /* A high surrogate followed by an escaped low surrogate is ONE
                  * astral codepoint — JSON.parse and python's json join the
                  * pair, and decoding the halves separately produced CESU-8
                  * that doubled lengths and broke matching (#477). An unpaired
                  * surrogate keeps its 3-byte WTF-8 form, like JS strings. */
-                if (cp >= 0xD800 && cp <= 0xDBFF && p->pos + 6 <= p->len &&
-                    p->input[p->pos] == '\\' && p->input[p->pos + 1] == 'u') {
-                    char hex_lo[5];
-                    memcpy(hex_lo, p->input + p->pos + 2, 4);
-                    hex_lo[4] = '\0';
-                    unsigned int lo = (unsigned int)strtoul(hex_lo, NULL, 16);
-                    if (lo >= 0xDC00 && lo <= 0xDFFF) {
-                        p->pos += 6;
-                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                    }
+                unsigned int low;
+                if (cp >= 0xD800 && cp <= 0xDBFF && p->len - p->pos >= 6 &&
+                    p->input[p->pos] == '\\' && p->input[p->pos + 1] == 'u' &&
+                    jp_hex4(p->input + p->pos + 2, &low) && low >= 0xDC00 && low <= 0xDFFF) {
+                    p->pos += 6;
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
                 }
                 /* UTF-8 encode (1-4 bytes) */
                 if (cp < 0x80) {
@@ -942,1081 +878,644 @@ static double jp_parse_number(JsonParser *p, char *raw_buf, size_t raw_cap)
 }
 
 /* ================================================================== */
-/*  $ref decode context for structural sharing in recursive types      */
+/*  Paths: where a value stands in a document                          */
 /* ================================================================== */
 
-#include "east/hashmap.h"
+/*
+ * A document may write a container it has written before as
+ * {"$ref": "N#a/b"}: climb N steps from where the reference stands, then go
+ * down a, then b. The steps are TypeScript's (json.ts): an element of an
+ * Array or Set is its position, a Dict entry's value is its position and then
+ * "value" (and its key the position and "key"), a struct field is its name, a
+ * variant's value is its case's name, and — written, not read — a Ref's value
+ * is "0". A flat Option's payload, a Ref's value as it is read, and a Vector or
+ * Matrix element take no step.
+ *
+ * The path walked is a stack of steps, each naming its step without copying
+ * it: a position, or a name the type owns (or a literal). A step is given a
+ * node — a place that outlives the walk past it — only when a container is
+ * recorded at or below it, so a walk that records nothing allocates nothing,
+ * and a node holds its own step alone, sharing its parent's: what the places
+ * cost is proportional to the document, however deeply it nests, never to
+ * containers times depth.
+ */
+typedef struct JPathNode JPathNode;
+struct JPathNode {
+    JPathNode *parent; /* NULL at the root */
+    const char *name;  /* the step's name, or NULL for a position */
+    size_t index;      /* the position, when there is no name */
+    size_t depth;      /* steps from the root */
+    EastValue *value;  /* reading: the container read here (a reference held), or NULL */
+    EastType *type;    /* reading: the type it was read as */
+};
 
 typedef struct {
-    char **segments; /* path segment stack */
-    size_t len;
+    const char *name; /* borrowed, or NULL for a position */
+    size_t index;
+    JPathNode *node; /* the step's node, once it has one */
+} JPathStep;
+
+/* Nodes are carved from blocks, so a node never moves. */
+#define JPATH_BLOCK_NODES 128
+
+typedef struct JPathBlock {
+    struct JPathBlock *next;
+    size_t used;
+    JPathNode nodes[JPATH_BLOCK_NODES];
+} JPathBlock;
+
+typedef struct {
+    JPathStep *steps; /* the path walked to where the walk stands */
+    size_t depth;
     size_t cap;
-    Hashmap *cache; /* path_key -> EastValue* (retained) */
-} JRefCtx;
+    JPathNode root;
+    JPathBlock *blocks;
+    /* Reading: every node by its parent and its step as text, so a reference
+     * finds the place it names. A later node for one place replaces an
+     * earlier one, as a later entry replaces an earlier one in TypeScript's
+     * map of paths. */
+    bool indexed;
+    JPathNode **index;
+    size_t index_cap; /* a power of two, or 0 */
+    size_t index_count;
+} JPath;
 
-static JRefCtx *jref_ctx_new(void)
+static void jpath_init(JPath *path, bool indexed)
 {
-    JRefCtx *ctx = calloc(1, sizeof(JRefCtx));
-    if (!ctx) return NULL;
-    ctx->cap = 64;
-    ctx->segments = calloc(ctx->cap, sizeof(char *));
-    ctx->cache = hashmap_new();
-    return ctx;
+    memset(path, 0, sizeof *path);
+    path->indexed = indexed;
 }
 
-static void jref_ctx_free(JRefCtx *ctx)
+static void jpath_free(JPath *path)
 {
-    if (!ctx) return;
-    for (size_t i = 0; i < ctx->len; i++)
-        free(ctx->segments[i]);
-    free(ctx->segments);
-    hashmap_free(ctx->cache, (void (*)(void *))east_value_release);
-    free(ctx);
-}
-
-static void jref_push(JRefCtx *ctx, const char *seg)
-{
-    if (ctx->len >= ctx->cap) {
-        ctx->cap *= 2;
-        ctx->segments = realloc(ctx->segments, ctx->cap * sizeof(char *));
+    east_value_release(path->root.value);
+    JPathBlock *b = path->blocks;
+    while (b) {
+        JPathBlock *next = b->next;
+        for (size_t i = 0; i < b->used; i++)
+            east_value_release(b->nodes[i].value);
+        free(b);
+        b = next;
     }
-    ctx->segments[ctx->len++] = strdup(seg);
+    free(path->steps);
+    free(path->index);
 }
 
-static void jref_pop(JRefCtx *ctx)
+/* One step down; false, nothing pushed, when the stack cannot grow. */
+static bool jpath_push(JPath *path, const char *name, size_t index)
 {
-    if (ctx->len > 0) {
-        free(ctx->segments[--ctx->len]);
+    if (path->depth == path->cap) {
+        void *grown = path->steps;
+        size_t cap = path->cap;
+        if (!east_grow(&grown, &cap, path->depth < 16 ? 16 : path->depth + 1, sizeof(JPathStep)))
+            return false;
+        path->steps = grown;
+        path->cap = cap;
     }
+    path->steps[path->depth++] = (JPathStep){name, index, NULL};
+    return true;
 }
 
-/* Build the path key for current position: "/seg1/seg2/..." */
-static char *jref_path_key(JRefCtx *ctx)
+static void jpath_pop(JPath *path)
 {
-    StrBuf sb = strbuf_new(128);
-    for (size_t i = 0; i < ctx->len; i++) {
-        strbuf_append_char(&sb, '/');
-        /* RFC 6901 escaping: ~ -> ~0, / -> ~1 */
-        const char *s = ctx->segments[i];
-        for (; *s; s++) {
-            if (*s == '~')
-                strbuf_append_str(&sb, "~0");
-            else if (*s == '/')
-                strbuf_append_str(&sb, "~1");
-            else
-                strbuf_append_char(&sb, *s);
+    path->depth--;
+}
+
+/* A step as TypeScript spells it: its name, or its position in decimal. */
+static const char *jpath_text(const char *name, size_t index, char buf[24], size_t *len)
+{
+    if (name) {
+        *len = strlen(name);
+        return name;
+    }
+    *len = (size_t)snprintf(buf, 24, "%zu", index);
+    return buf;
+}
+
+static size_t jpath_hash(const JPathNode *parent, const char *text, size_t len)
+{
+    uint64_t h = UINT64_C(14695981039346656037) ^ (uint64_t)(uintptr_t)parent;
+    h *= UINT64_C(1099511628211);
+    for (size_t i = 0; i < len; i++) {
+        h ^= (unsigned char)text[i];
+        h *= UINT64_C(1099511628211);
+    }
+    return (size_t)(h ^ (h >> 29));
+}
+
+/* Whether `node` is the step `text` down from `parent`. */
+static bool jpath_node_is(const JPathNode *node, const JPathNode *parent, const char *text,
+                          size_t len)
+{
+    if (node->parent != parent) return false;
+    char buf[24];
+    size_t node_len;
+    const char *node_text = jpath_text(node->name, node->index, buf, &node_len);
+    return node_len == len && memcmp(node_text, text, len) == 0;
+}
+
+static bool jpath_index_grow(JPath *path)
+{
+    size_t cap = 64;
+    if (path->index_cap && !east_size_mul(path->index_cap, 2, &cap)) return false;
+    JPathNode **table = east_calloc_array(cap, sizeof(JPathNode *));
+    if (!table) return false;
+    for (size_t i = 0; i < path->index_cap; i++) {
+        JPathNode *node = path->index[i];
+        if (!node) continue;
+        char buf[24];
+        size_t len;
+        const char *text = jpath_text(node->name, node->index, buf, &len);
+        size_t h = jpath_hash(node->parent, text, len) & (cap - 1);
+        while (table[h])
+            h = (h + 1) & (cap - 1);
+        table[h] = node;
+    }
+    free(path->index);
+    path->index = table;
+    path->index_cap = cap;
+    return true;
+}
+
+/* Files `node` under its parent and step, in place of one filed there before. */
+static bool jpath_index_put(JPath *path, JPathNode *node)
+{
+    if ((path->index_count + 1) * 2 > path->index_cap && !jpath_index_grow(path)) return false;
+    char buf[24];
+    size_t len;
+    const char *text = jpath_text(node->name, node->index, buf, &len);
+    size_t mask = path->index_cap - 1;
+    for (size_t h = jpath_hash(node->parent, text, len) & mask;; h = (h + 1) & mask) {
+        if (!path->index[h]) {
+            path->index[h] = node;
+            path->index_count++;
+            return true;
+        }
+        if (jpath_node_is(path->index[h], node->parent, text, len)) {
+            path->index[h] = node;
+            return true;
         }
     }
-    return strbuf_finish(&sb);
 }
 
-static void jref_register(JRefCtx *ctx, EastValue *val)
+/* The node one step `text` down from `parent`, or NULL when there is none. */
+static JPathNode *jpath_find(const JPath *path, const JPathNode *parent, const char *text,
+                             size_t len)
 {
-    char *key = jref_path_key(ctx);
-    east_value_retain(val);
-    hashmap_set(ctx->cache, key, val);
-    free(key);
+    if (!path->index_cap) return NULL;
+    size_t mask = path->index_cap - 1;
+    for (size_t h = jpath_hash(parent, text, len) & mask; path->index[h]; h = (h + 1) & mask) {
+        if (jpath_node_is(path->index[h], parent, text, len)) return path->index[h];
+    }
+    return NULL;
 }
 
-/* Resolve a relative reference like "10#0/Let/variable/Variable/location" */
-static EastValue *jref_resolve(JRefCtx *ctx, const char *ref_str)
+static JPathNode *jpath_new_node(JPath *path, JPathNode *parent, const JPathStep *step)
 {
-    /* Parse "N#remaining_path" */
-    const char *hash = strchr(ref_str, '#');
-    if (!hash) return NULL;
-
-    int up_levels = atoi(ref_str);
-    const char *remaining = hash + 1;
-
-    /* Compute base: current path minus up_levels */
-    size_t base_len = ctx->len;
-    if ((size_t)up_levels > base_len) return NULL;
-    base_len -= (size_t)up_levels;
-
-    /* Build target path key */
-    StrBuf sb = strbuf_new(128);
-    for (size_t i = 0; i < base_len; i++) {
-        strbuf_append_char(&sb, '/');
-        const char *s = ctx->segments[i];
-        for (; *s; s++) {
-            if (*s == '~')
-                strbuf_append_str(&sb, "~0");
-            else if (*s == '/')
-                strbuf_append_str(&sb, "~1");
-            else
-                strbuf_append_char(&sb, *s);
-        }
+    JPathBlock *b = path->blocks;
+    if (!b || b->used == JPATH_BLOCK_NODES) {
+        b = malloc(sizeof(JPathBlock));
+        if (!b) return NULL;
+        b->next = path->blocks;
+        b->used = 0;
+        path->blocks = b;
     }
+    JPathNode *node = &b->nodes[b->used];
+    *node = (JPathNode){parent, step->name, step->index, parent->depth + 1, NULL, NULL};
+    if (path->indexed && !jpath_index_put(path, node)) return NULL;
+    b->used++;
+    return node;
+}
 
-    /* Append remaining path components */
-    if (*remaining) {
-        strbuf_append_char(&sb, '/');
-        /* remaining is already in escaped JSON Pointer form */
-        strbuf_append_str(&sb, remaining);
+/* The node of the path's first `depth` steps — the root for none — giving
+ * each of those steps that has none its node. NULL when memory cannot be
+ * had. The steps with nodes are always the path's first ones. */
+static JPathNode *jpath_node(JPath *path, size_t depth)
+{
+    size_t i = depth;
+    while (i > 0 && !path->steps[i - 1].node)
+        i--;
+    JPathNode *node = i > 0 ? path->steps[i - 1].node : &path->root;
+    for (; i < depth; i++) {
+        node = jpath_new_node(path, node, &path->steps[i]);
+        if (!node) return NULL;
+        path->steps[i].node = node;
     }
+    return node;
+}
 
-    char *key = strbuf_finish(&sb);
-    EastValue *val = hashmap_get(ctx->cache, key);
-    free(key);
-
-    if (val) east_value_retain(val);
-    return val;
+/* Records `value`, read as `type`, as the container where the walk stands,
+ * in place of one recorded there before: a Ref and a container read as its
+ * value stand in one place, and the later takes it, as in TypeScript. */
+static bool jpath_record(JPath *path, EastValue *value, EastType *type)
+{
+    JPathNode *node = jpath_node(path, path->depth);
+    if (!node) return false;
+    east_value_retain(value);
+    EastValue *old = node->value;
+    node->value = value;
+    node->type = type;
+    east_value_release(old);
+    return true;
 }
 
 /* ================================================================== */
-/*  JSON decode error context                                          */
+/*  Vector and Matrix elements                                         */
 /* ================================================================== */
 
+#define JSON_TENSOR_ELEMENT_MSG "a Vector or Matrix element must be Float, Integer or Boolean"
+
+/* The bytes one element of a Vector or Matrix of `elem` takes; 0 for an
+ * element type no Vector or Matrix has (Float, Integer and Boolean are all
+ * there are, as TypeScript's VectorType and MatrixType say). */
+static size_t json_tensor_elem_size(const EastType *elem)
+{
+    if (!elem) return 0;
+    switch (elem->kind) {
+    case EAST_TYPE_FLOAT:
+        return sizeof(double);
+    case EAST_TYPE_INTEGER:
+        return sizeof(int64_t);
+    case EAST_TYPE_BOOLEAN:
+        return sizeof(bool);
+    default:
+        return 0;
+    }
+}
+
+/* Stores a decoded element at position `i` of a buffer of `kind` elements. */
+static void json_tensor_store(void *buf, size_t i, EastTypeKind kind, const EastValue *elem)
+{
+    if (kind == EAST_TYPE_FLOAT)
+        ((double *)buf)[i] = elem->data.float64;
+    else if (kind == EAST_TYPE_INTEGER)
+        ((int64_t *)buf)[i] = elem->data.integer;
+    else
+        ((bool *)buf)[i] = elem->data.boolean;
+}
+
+/* ================================================================== */
+/*  Type-driven JSON decoder                                           */
+/* ================================================================== */
+
+/*
+ * One decoder reads a whole document for both east_json_decode and
+ * east_json_decode_with_error: the second only says why it refuses. Between
+ * them they accept what TypeScript's decodeJSONFor accepts and refuse what it
+ * refuses, with its words. A refusal never depends on whether a message is
+ * wanted.
+ */
+
+/* Why a decode fails: TypeScript's message, and the path to the value it is
+ * about ("[1].value"), each level prefixing its step as the failure rises. */
 typedef struct {
-    char *message; /* e.g. "expected null, got 123" */
-    char *path;    /* e.g. "[1].value" or "" */
+    char *message;
+    char *path;
 } JDecodeErr;
 
-static void jde_init(JDecodeErr *e)
-{
-    e->message = NULL;
-    e->path = NULL;
-}
+typedef struct {
+    JsonParser p;
+    JPath refs;      /* where each container read stands, for $ref */
+    JDecodeErr *err; /* NULL when no message is wanted */
+} JDecoder;
 
-static void jde_free(JDecodeErr *e)
+/* Takes `msg` as why the decode fails, with no path yet. */
+static void jd_say(JDecoder *d, char *msg)
 {
-    free(e->message);
-    free(e->path);
-    e->message = NULL;
-    e->path = NULL;
-}
-
-/* Set error message (takes ownership of msg) */
-static void jde_set_msg(JDecodeErr *e, char *msg)
-{
-    free(e->message);
-    e->message = msg;
-    free(e->path);
-    e->path = NULL;
-}
-
-/* Set error with path */
-static void jde_set_msg_path(JDecodeErr *e, char *msg, char *path)
-{
-    free(e->message);
-    e->message = msg;
-    free(e->path);
-    e->path = path;
-}
-
-/* Prepend a path segment to existing error path.
- * segment is like "[0]", ".fieldname", ".casename" */
-static void jde_prepend_path(JDecodeErr *e, const char *segment)
-{
-    if (!e->message) return;
-    if (!e->path || e->path[0] == '\0') {
-        free(e->path);
-        e->path = strdup(segment);
-    } else {
-        size_t slen = strlen(segment);
-        size_t plen = strlen(e->path);
-        char *np = malloc(slen + plen + 1);
-        memcpy(np, segment, slen);
-        memcpy(np + slen, e->path, plen + 1);
-        free(e->path);
-        e->path = np;
+    if (!d->err) {
+        free(msg);
+        return;
     }
+    free(d->err->message);
+    free(d->err->path);
+    d->err->message = msg;
+    d->err->path = NULL;
 }
 
-/* Extract the raw JSON text for the value at current position.
- * Advances p->pos past the value. Returns allocated string. */
+/* The document from `start` to the cursor, as a message quotes it. */
+static char *jp_raw_since(const JsonParser *p, size_t start)
+{
+    size_t n = p->pos > start ? p->pos - start : 0;
+    char *raw = malloc(n + 1);
+    if (!raw) return NULL;
+    memcpy(raw, p->input + start, n);
+    raw[n] = '\0';
+    return raw;
+}
+
+/* The value at the cursor as written, passing over it; "null" where none is. */
 static char *jp_extract_raw_value(JsonParser *p)
 {
     jp_skip_ws(p);
     size_t start = p->pos;
     jp_skip_json_value(p);
-    size_t end = p->pos;
-    if (end <= start) return strdup("null");
-    char *raw = malloc(end - start + 1);
-    memcpy(raw, p->input + start, end - start);
-    raw[end - start] = '\0';
-    return raw;
+    if (p->pos <= start) return strdup("null");
+    return jp_raw_since(p, start);
 }
 
-/* Format: "expected X, got Y" — Y is the raw JSON at current position */
-static char *jp_fmt_error(JsonParser *p, const char *reason)
+/* Fails with "reason, got VALUE", VALUE the value at the cursor as written. */
+static void jd_fail_got(JDecoder *d, const char *reason)
 {
-    char *raw = jp_extract_raw_value(p);
-    size_t rlen = strlen(reason);
-    size_t rawlen = strlen(raw);
-    char *msg = malloc(rlen + rawlen + 8);
-    snprintf(msg, rlen + rawlen + 8, "%s, got %s", reason, raw);
+    if (!d->err) return;
+    char *raw = jp_extract_raw_value(&d->p);
+    if (!raw) return;
+    jd_say(d, east_strfmt("%s, got %s", reason, raw));
     free(raw);
-    return msg;
 }
 
-/* Format error without "got" part */
-static char *jp_fmt_error_no_got(const char *reason)
+/* Fails with `fmt` taking first `arg` and then the document from `start` to
+ * the cursor — "unexpected field \"x\" in Struct, got {...}". */
+static void jd_fail_since(JDecoder *d, size_t start, const char *fmt, const char *arg)
+    EAST_PRINTF_FMT(3, 0);
+static void jd_fail_since(JDecoder *d, size_t start, const char *fmt, const char *arg)
 {
-    return strdup(reason);
+    if (!d->err) return;
+    char *raw = jp_raw_since(&d->p, start);
+    if (!raw) return;
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
+#endif
+    jd_say(d, arg ? east_strfmt(fmt, arg, raw) : east_strfmt(fmt, raw));
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+    free(raw);
 }
 
-/* Format: "reason, got RAW" where RAW is already a string */
-static char *jp_fmt_error_raw(const char *reason, const char *raw)
+/* Puts a step in front of the failure's path, as each level the failure
+ * rises through does. */
+static void jd_prefix(JDecoder *d, const char *fmt, ...) EAST_PRINTF_FMT(2, 3);
+static void jd_prefix(JDecoder *d, const char *fmt, ...)
 {
-    size_t rlen = strlen(reason);
-    size_t rawlen = strlen(raw);
-    char *msg = malloc(rlen + rawlen + 8);
-    snprintf(msg, rlen + rawlen + 8, "%s, got %s", reason, raw);
-    return msg;
+    if (!d->err || !d->err->message) return;
+    va_list ap;
+    va_start(ap, fmt);
+    char *step = east_vstrfmt(fmt, ap);
+    va_end(ap);
+    if (!step) return;
+    char *path = d->err->path ? east_strfmt("%s%s", step, d->err->path) : step;
+    if (path != step) free(step);
+    if (!path) return;
+    free(d->err->path);
+    d->err->path = path;
 }
 
-/* ================================================================== */
-/*  Type-driven JSON decoder with $ref support                         */
-/* ================================================================== */
-
-static int jp_debug = 0;
-
-/* Forward declarations */
-static EastValue *jp_decode(JsonParser *p, EastType *type, JRefCtx *ctx);
-static EastValue *jp_decode_inner(JsonParser *p, EastType *type, JRefCtx *ctx);
-static EastValue *jp_decode_err_inner(JsonParser *p, EastType *type, JRefCtx *ctx, JDecodeErr *err);
-static EastValue *jp_decode_err(JsonParser *p, EastType *type, JRefCtx *ctx, JDecodeErr *err);
-
-/* Try to parse {"$ref":"..."} — returns resolved value or NULL (restoring pos) */
-static EastValue *jp_try_ref(JsonParser *p, JRefCtx *ctx)
+/* Whether `name`, read with its length — a JSON name may hold an escaped NUL
+ * — is `want`. strcmp alone would let a name whose first NUL falls where
+ * `want` ends stand for `want`. */
+static bool jp_name_is(const char *name, size_t len, const char *want)
 {
-    if (!ctx) return NULL;
-    jp_skip_ws(p);
-    if (p->pos >= p->len || p->input[p->pos] != '{') return NULL;
+    size_t n = strlen(want);
+    return n == len && memcmp(name, want, n) == 0;
+}
 
-    size_t save = p->pos;
-    p->pos++; /* skip { */
-    jp_skip_ws(p);
+static EastValue *jd_value(JDecoder *d, EastType *type, bool refs);
+static EastValue *jd_inner(JDecoder *d, EastType *type, bool refs);
 
-    /* Check for "$ref" key */
-    if (p->pos + 5 < p->len && p->input[p->pos] == '"' &&
-        memcmp(p->input + p->pos, "\"$ref\"", 6) == 0) {
-        p->pos += 6;
-        jp_skip_ws(p);
-        if (p->pos < p->len && p->input[p->pos] == ':') {
-            p->pos++;
-            size_t ref_len;
-            char *ref_str = jp_parse_string(p, &ref_len);
-            if (ref_str) {
-                jp_skip_ws(p);
-                if (p->pos < p->len && p->input[p->pos] == '}') {
-                    p->pos++; /* skip } */
-                    EastValue *resolved = jref_resolve(ctx, ref_str);
-                    free(ref_str);
-                    return resolved;
-                }
-                free(ref_str);
-            }
+/* ---- $ref ---- */
+
+typedef enum { JREF_NONE, JREF_FOUND, JREF_FAILED } JRefResult;
+
+/* The steps "N#rest" climbs, N read as JavaScript's parseInt reads it —
+ * TypeScript's decoder does: white space, a sign, then decimal digits, or hex
+ * digits after 0x, as far as they go. False when it is below zero or climbs
+ * past `depth`. *from_root when there is no digit at all, which TypeScript
+ * resolves from the document's root. */
+static bool jref_climb(const char *s, size_t len, size_t depth, size_t *up, bool *from_root)
+{
+    size_t i = 0;
+    while (i < len && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r' ||
+                       s[i] == '\v' || s[i] == '\f'))
+        i++;
+    bool negative = false;
+    if (i < len && (s[i] == '+' || s[i] == '-')) negative = s[i++] == '-';
+    size_t base = 10;
+    if (i + 1 < len && s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X')) {
+        base = 16;
+        i += 2;
+    }
+    size_t value = 0;
+    size_t digits = 0;
+    for (; i < len; i++, digits++) {
+        int digit = east_hex_digit(s[i]);
+        if (digit < 0 || (size_t)digit >= base) break;
+        /* Past `depth` the count only matters for being past it. */
+        if (value <= depth) value = value * base + (size_t)digit;
+    }
+    *from_root = digits == 0;
+    *up = 0;
+    if (digits == 0) return true;
+    if ((negative && value != 0) || value > depth) return false;
+    *up = value;
+    return true;
+}
+
+/* A component of a reference's path as TypeScript reads it: every "~1" made
+ * "/", then every "~0" made "~". Written to `out`, which holds `len` bytes;
+ * returns its length. */
+static size_t jref_unescape(const char *s, size_t len, char *out)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (s[i] == '~' && i + 1 < len && s[i + 1] == '1') {
+            out[n++] = '/';
+            i++;
+        } else {
+            out[n++] = s[i];
         }
     }
-
-    /* Not a $ref — backtrack */
-    p->pos = save;
-    return NULL;
+    size_t m = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (out[i] == '~' && i + 1 < n && out[i + 1] == '0') {
+            out[m++] = '~';
+            i++;
+        } else {
+            out[m++] = out[i];
+        }
+    }
+    return m;
 }
 
-/* Parse a JSON array/set with $ref + path tracking */
-static EastValue *jp_decode_array(JsonParser *p, EastType *type, JRefCtx *ctx)
+/* The container `ref` names, where it was read as `type` — the type the
+ * position the reference stands in reads — or a failure, TypeScript's
+ * "invalid reference" or "undefined reference". TypeScript returns whatever
+ * the path names; a container read as another type is refused here, so no
+ * reference puts a value where its kind cannot stand. */
+static JRefResult jd_resolve(JDecoder *d, const char *ref, size_t len, EastType *type,
+                             EastValue **out)
 {
-    /* Check for $ref */
-    EastValue *ref = jp_try_ref(p, ctx);
-    if (ref) return ref;
-
-    EastType *elem_type = type->data.element;
-    EastValue *arr;
-
-    if (type->kind == EAST_TYPE_SET) {
-        arr = east_set_new(elem_type);
+    const char *why;
+    const char *hash = memchr(ref, '#', len);
+    size_t up;
+    bool from_root;
+    if (!hash || !jref_climb(ref, (size_t)(hash - ref), d->refs.depth, &up, &from_root)) {
+        why = "invalid reference %s";
     } else {
-        arr = east_array_new(elem_type);
-    }
-    if (!arr) return NULL;
-
-    /* Register in cache BEFORE parsing elements (for forward refs) */
-    if (ctx) jref_register(ctx, arr);
-
-    if (!jp_match(p, '[')) {
-        east_value_release(arr);
-        return NULL;
-    }
-
-    if (jp_peek(p) != ']') {
-        size_t idx = 0;
-        for (;;) {
-            char idx_str[24];
-            snprintf(idx_str, sizeof(idx_str), "%zu", idx);
-            if (ctx) jref_push(ctx, idx_str);
-
-            EastValue *elem = jp_decode(p, elem_type, ctx);
-
-            if (ctx) jref_pop(ctx);
-
-            if (!elem) {
-                east_value_release(arr);
-                return NULL;
+        JPathNode *node = jpath_node(&d->refs, from_root ? 0 : d->refs.depth - up);
+        if (!node) return JREF_FAILED;
+        const char *rest = hash + 1;
+        size_t rest_len = len - (size_t)(rest - ref);
+        if (rest_len > 0) {
+            char *component = malloc(rest_len);
+            if (!component) return JREF_FAILED;
+            for (size_t at = 0;;) {
+                const char *slash = memchr(rest + at, '/', rest_len - at);
+                size_t n = slash ? (size_t)(slash - (rest + at)) : rest_len - at;
+                node =
+                    jpath_find(&d->refs, node, component, jref_unescape(rest + at, n, component));
+                if (!node || !slash) break;
+                at += n + 1;
             }
-            if (type->kind == EAST_TYPE_SET) {
-                east_set_insert(arr, elem);
-            } else {
-                east_array_push(arr, elem);
-            }
-            east_value_release(elem);
-            idx++;
-            if (!jp_match(p, ',')) break;
+            free(component);
+        }
+        if (!node || !node->value) {
+            why = "undefined reference %s";
+        } else if (!east_type_equal(node->type, type)) {
+            why = "reference %s names a value of another type";
+        } else {
+            east_value_retain(node->value);
+            *out = node->value;
+            return JREF_FOUND;
         }
     }
-
-    if (!jp_match(p, ']')) {
-        east_value_release(arr);
-        return NULL;
+    if (d->err) {
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
+#endif
+        jd_say(d, east_strfmt(why, ref));
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
     }
-    return arr;
+    return JREF_FAILED;
 }
 
-/* Parse a JSON value guided by the East type, with $ref context */
-static EastValue *jp_decode(JsonParser *p, EastType *type, JRefCtx *ctx)
+/* Whether the value at the cursor is a reference — {"$ref": "N#path"}, which
+ * TypeScript reads where an Array, Set, Dict or Ref stands. JREF_NONE leaves
+ * the cursor where it was; JREF_FOUND passes the object, *out the container
+ * it names (a reference held); JREF_FAILED says why it names none. */
+static JRefResult jd_ref(JDecoder *d, EastType *type, EastValue **out)
 {
-    if (!type) return NULL;
-    if (p->depth >= JSON_MAX_DEPTH) return NULL;
-    p->depth++;
-    EastValue *r = jp_decode_inner(p, type, ctx);
-    p->depth--;
-    return r;
-}
-
-static EastValue *jp_decode_inner(JsonParser *p, EastType *type, JRefCtx *ctx)
-{
-    switch (type->kind) {
-    case EAST_TYPE_NULL: {
-        if (jp_match_str(p, "null")) return east_null();
-        return NULL;
+    JsonParser *p = &d->p;
+    jp_skip_ws(p);
+    size_t save = p->pos;
+    if (p->pos >= p->len || p->input[p->pos] != '{') return JREF_NONE;
+    p->pos++;
+    jp_skip_ws(p);
+    if (p->len - p->pos < 6 || memcmp(p->input + p->pos, "\"$ref\"", 6) != 0) {
+        p->pos = save;
+        return JREF_NONE;
     }
-
-    case EAST_TYPE_BOOLEAN: {
-        if (jp_match_str(p, "true")) return east_boolean(true);
-        if (jp_match_str(p, "false")) return east_boolean(false);
-        return NULL;
+    p->pos += 6;
+    if (!jp_match(p, ':') || jp_peek(p) != '"') {
+        p->pos = save;
+        return JREF_NONE;
     }
-
-    case EAST_TYPE_INTEGER: {
-        size_t slen;
-        char *s = jp_parse_string(p, &slen);
-        if (!s) return NULL;
-        char *end;
-        long long val = strtoll(s, &end, 10);
-        free(s);
-        return east_integer((int64_t)val);
+    size_t len;
+    char *ref = jp_parse_string(p, &len);
+    if (!ref || !jp_match(p, '}')) {
+        free(ref);
+        p->pos = save;
+        return JREF_NONE;
     }
-
-    case EAST_TYPE_FLOAT: {
-        jp_skip_ws(p);
-        char c = jp_peek(p);
-        if (c == '"') {
-            size_t slen;
-            char *s = jp_parse_string(p, &slen);
-            if (!s) return NULL;
-            double v = 0.0;
-            if (strcmp(s, "NaN") == 0)
-                v = NAN;
-            else if (strcmp(s, "Infinity") == 0)
-                v = INFINITY;
-            else if (strcmp(s, "-Infinity") == 0)
-                v = -INFINITY;
-            else if (strcmp(s, "-0.0") == 0)
-                v = -0.0;
-            else
-                v = east_strtod_c(s, NULL);
-            free(s);
-            return east_float(v);
-        }
-        double v = jp_parse_number(p, NULL, 0);
-        return east_float(v);
-    }
-
-    case EAST_TYPE_STRING: {
-        size_t slen;
-        char *s = jp_parse_string(p, &slen);
-        if (!s) return NULL;
-        EastValue *val = east_string_len(s, slen);
-        free(s);
-        return val;
-    }
-
-    case EAST_TYPE_DATETIME: {
-        size_t slen;
-        char *s = jp_parse_string(p, &slen);
-        if (!s) return NULL;
-        int64_t epoch_ms = 0;
-        int fault = json_parse_datetime(s, slen, &epoch_ms);
-        free(s);
-        if (fault != JSON_DATETIME_OK) return NULL;
-        return east_datetime(epoch_ms);
-    }
-
-    case EAST_TYPE_BLOB: {
-        /* Decode hex string "0x..." (matches TypeScript East JSON format) */
-        size_t slen;
-        char *s = jp_parse_string(p, &slen);
-        if (!s) return NULL;
-        /* Strip "0x" prefix */
-        const char *hex = s;
-        size_t hex_len = slen;
-        if (hex_len >= 2 && hex[0] == '0' && hex[1] == 'x') {
-            hex += 2;
-            hex_len -= 2;
-        }
-        size_t blob_len = hex_len / 2;
-        uint8_t *decoded = malloc(blob_len > 0 ? blob_len : 1);
-        if (!decoded) {
-            free(s);
-            return NULL;
-        }
-        for (size_t i = 0; i < blob_len; i++) {
-            unsigned int byte_val = 0;
-            char byte_hex[3] = {hex[i * 2], hex[i * 2 + 1], '\0'};
-            sscanf(byte_hex, "%02x", &byte_val);
-            decoded[i] = (uint8_t)byte_val;
-        }
-        free(s);
-        EastValue *val = east_blob(decoded, blob_len);
-        free(decoded);
-        return val;
-    }
-
-    case EAST_TYPE_ARRAY:
-    case EAST_TYPE_SET:
-        return jp_decode_array(p, type, ctx);
-
-    case EAST_TYPE_DICT: {
-        EastValue *ref = jp_try_ref(p, ctx);
-        if (ref) return ref;
-
-        EastType *key_type = type->data.dict.key;
-        EastType *val_type = type->data.dict.value;
-        EastValue *dict = east_dict_new(key_type, val_type);
-        if (!dict) return NULL;
-
-        if (ctx) jref_register(ctx, dict);
-
-        if (!jp_match(p, '[')) {
-            east_value_release(dict);
-            return NULL;
-        }
-
-        if (jp_peek(p) != ']') {
-            size_t idx = 0;
-            for (;;) {
-                if (!jp_match(p, '{')) {
-                    east_value_release(dict);
-                    return NULL;
-                }
-
-                EastValue *k = NULL;
-                EastValue *v = NULL;
-
-                for (int fi = 0; fi < 2; fi++) {
-                    size_t fname_len;
-                    char *fname = jp_parse_string(p, &fname_len);
-                    if (!fname) {
-                        east_value_release(dict);
-                        return NULL;
-                    }
-                    jp_match(p, ':');
-                    if (strcmp(fname, "key") == 0) {
-                        char seg[32];
-                        snprintf(seg, sizeof(seg), "%zu", idx);
-                        if (ctx) {
-                            jref_push(ctx, seg);
-                            jref_push(ctx, "key");
-                        }
-                        k = jp_decode(p, key_type, ctx);
-                        if (ctx) {
-                            jref_pop(ctx);
-                            jref_pop(ctx);
-                        }
-                    } else if (strcmp(fname, "value") == 0) {
-                        char seg[32];
-                        snprintf(seg, sizeof(seg), "%zu", idx);
-                        if (ctx) {
-                            jref_push(ctx, seg);
-                            jref_push(ctx, "value");
-                        }
-                        v = jp_decode(p, val_type, ctx);
-                        if (ctx) {
-                            jref_pop(ctx);
-                            jref_pop(ctx);
-                        }
-                    }
-                    free(fname);
-                    if (fi == 0) jp_match(p, ',');
-                }
-
-                if (!jp_match(p, '}')) {
-                    if (k) east_value_release(k);
-                    if (v) east_value_release(v);
-                    east_value_release(dict);
-                    return NULL;
-                }
-
-                if (k && v) east_dict_set(dict, k, v);
-                if (k) east_value_release(k);
-                if (v) east_value_release(v);
-                idx++;
-
-                if (!jp_match(p, ',')) break;
-            }
-        }
-
-        if (!jp_match(p, ']')) {
-            east_value_release(dict);
-            return NULL;
-        }
-        return dict;
-    }
-
-    case EAST_TYPE_STRUCT: {
-        EastValue *ref = jp_try_ref(p, ctx);
-        if (ref) return ref;
-
-        if (!jp_match(p, '{')) return NULL;
-
-        size_t nf = type->data.struct_.num_fields;
-        const char **names = calloc(nf, sizeof(char *));
-        EastValue **values = calloc(nf, sizeof(EastValue *));
-        if (!names || !values) {
-            free(names);
-            free(values);
-            return NULL;
-        }
-
-        for (size_t i = 0; i < nf; i++) {
-            names[i] = type->data.struct_.fields[i].name;
-            values[i] = NULL;
-        }
-
-        if (jp_peek(p) != '}') {
-            for (;;) {
-                size_t fname_len;
-                char *fname = jp_parse_string(p, &fname_len);
-                if (!fname) goto struct_fail;
-                jp_match(p, ':');
-
-                EastType *ftype = NULL;
-                size_t fidx = 0;
-                for (size_t i = 0; i < nf; i++) {
-                    if (strcmp(names[i], fname) == 0) {
-                        ftype = type->data.struct_.fields[i].type;
-                        fidx = i;
-                        break;
-                    }
-                }
-
-                if (ftype) {
-                    if (ctx) jref_push(ctx, fname);
-                    values[fidx] = jp_decode(p, ftype, ctx);
-                    if (ctx) jref_pop(ctx);
-                } else {
-                    /* Skip unknown field — use generic JSON skip */
-                    jp_skip_json_value(p);
-                }
-                free(fname);
-
-                if (!jp_match(p, ',')) break;
-            }
-        }
-
-        if (!jp_match(p, '}')) goto struct_fail;
-
-        for (size_t i = 0; i < nf; i++) {
-            if (!values[i]) values[i] = east_null();
-        }
-
-        EastValue *result = east_struct_new(names, values, nf, type);
-        for (size_t i = 0; i < nf; i++) {
-            east_value_release(values[i]);
-        }
-        free(names);
-        free(values);
-        return result;
-
-    struct_fail:
-        for (size_t i = 0; i < nf; i++) {
-            if (values[i]) east_value_release(values[i]);
-        }
-        free(names);
-        free(values);
-        return NULL;
-    }
-
-    case EAST_TYPE_VARIANT: {
-        EastType *flat = json_flat_option_payload(type);
-        if (flat) {
-            /* null is none; anything else is the payload, read where the
-             * Option stands — the same document value, so the same depth and
-             * no aliasing-path segment. */
-            if (jp_match_str(p, "null")) {
-                EastValue *nothing = east_null();
-                EastValue *result = east_variant_new("none", nothing, type);
-                east_value_release(nothing);
-                return result;
-            }
-            EastValue *inner = jp_decode_inner(p, flat, ctx);
-            if (!inner) return NULL;
-            EastValue *result = east_variant_new("some", inner, type);
-            east_value_release(inner);
-            return result;
-        }
-
-        EastValue *ref = jp_try_ref(p, ctx);
-        if (ref) return ref;
-
-        if (!jp_match(p, '{')) return NULL;
-
-        char *case_name = NULL;
-        EastValue *case_value = NULL;
-
-        for (int fi = 0; fi < 2; fi++) {
-            size_t fname_len;
-            char *fname = jp_parse_string(p, &fname_len);
-            if (!fname) {
-                free(case_name);
-                return NULL;
-            }
-            jp_match(p, ':');
-
-            if (strcmp(fname, "type") == 0) {
-                size_t cn_len;
-                case_name = jp_parse_string(p, &cn_len);
-            } else if (strcmp(fname, "value") == 0) {
-                EastType *case_type = NULL;
-                if (case_name) {
-                    for (size_t i = 0; i < type->data.variant.num_cases; i++) {
-                        if (strcmp(type->data.variant.cases[i].name, case_name) == 0) {
-                            case_type = type->data.variant.cases[i].type;
-                            break;
-                        }
-                    }
-                }
-                if (case_type) {
-                    if (ctx) jref_push(ctx, case_name);
-                    case_value = jp_decode(p, case_type, ctx);
-                    if (ctx) jref_pop(ctx);
-                } else {
-                    jp_skip_json_value(p);
-                }
-            }
-            free(fname);
-            if (fi == 0) jp_match(p, ',');
-        }
-
-        if (!jp_match(p, '}')) {
-            free(case_name);
-            if (case_value) east_value_release(case_value);
-            return NULL;
-        }
-
-        if (!case_name) {
-            if (case_value) east_value_release(case_value);
-            return NULL;
-        }
-        if (!case_value) case_value = east_null();
-
-        EastValue *result = east_variant_new(case_name, case_value, type);
-        east_value_release(case_value);
-        free(case_name);
-        return result;
-    }
-
-    case EAST_TYPE_REF: {
-        EastValue *ref = jp_try_ref(p, ctx);
-        if (ref) return ref;
-
-        /* Ref is encoded as single-element JSON array [value] */
-        if (!jp_match(p, '[')) return NULL;
-        EastValue *inner = jp_decode(p, type->data.element, ctx);
-        if (!inner) return NULL;
-        if (!jp_match(p, ']')) {
-            east_value_release(inner);
-            return NULL;
-        }
-
-        if (ctx) jref_register(ctx, inner);
-
-        EastValue *result = east_ref_new(inner);
-        east_value_release(inner);
-        return result;
-    }
-
-    case EAST_TYPE_VECTOR: {
-        EastType *elem_type = type->data.element;
-        if (!jp_match(p, '[')) return NULL;
-
-        size_t cap = 16, len = 0;
-        void *tmp_data = NULL;
-        size_t elem_size = 0;
-
-        if (elem_type->kind == EAST_TYPE_FLOAT) {
-            elem_size = sizeof(double);
-        } else if (elem_type->kind == EAST_TYPE_INTEGER) {
-            elem_size = sizeof(int64_t);
-        } else if (elem_type->kind == EAST_TYPE_BOOLEAN) {
-            elem_size = sizeof(bool);
-        }
-
-        tmp_data = malloc(cap * elem_size);
-        if (!tmp_data) return NULL;
-
-        if (jp_peek(p) != ']') {
-            for (;;) {
-                if (len >= cap) {
-                    cap *= 2;
-                    void *nd = realloc(tmp_data, cap * elem_size);
-                    if (!nd) {
-                        free(tmp_data);
-                        return NULL;
-                    }
-                    tmp_data = nd;
-                }
-
-                EastValue *elem = jp_decode(p, elem_type, ctx);
-                if (!elem) {
-                    free(tmp_data);
-                    return NULL;
-                }
-
-                if (elem_type->kind == EAST_TYPE_FLOAT) {
-                    ((double *)tmp_data)[len] = elem->data.float64;
-                } else if (elem_type->kind == EAST_TYPE_INTEGER) {
-                    ((int64_t *)tmp_data)[len] = elem->data.integer;
-                } else if (elem_type->kind == EAST_TYPE_BOOLEAN) {
-                    ((bool *)tmp_data)[len] = elem->data.boolean;
-                }
-                east_value_release(elem);
-                len++;
-
-                if (!jp_match(p, ',')) break;
-            }
-        }
-
-        if (!jp_match(p, ']')) {
-            free(tmp_data);
-            return NULL;
-        }
-
-        EastValue *vec = east_vector_new(elem_type, len);
-        if (vec && len > 0) {
-            memcpy(vec->data.vector.data, tmp_data, len * elem_size);
-        }
-        free(tmp_data);
-        return vec;
-    }
-
-    case EAST_TYPE_MATRIX: {
-        EastType *elem_type = type->data.element;
-        if (!jp_match(p, '[')) return NULL;
-
-        size_t rows = 0, cols = 0;
-        size_t cap_flat = 64;
-        size_t elem_size = 0;
-
-        if (elem_type->kind == EAST_TYPE_FLOAT) {
-            elem_size = sizeof(double);
-        } else if (elem_type->kind == EAST_TYPE_INTEGER) {
-            elem_size = sizeof(int64_t);
-        } else if (elem_type->kind == EAST_TYPE_BOOLEAN) {
-            elem_size = sizeof(bool);
-        }
-
-        void *flat_data = malloc(cap_flat * elem_size);
-        if (!flat_data) return NULL;
-        size_t flat_len = 0;
-
-        if (jp_peek(p) != ']') {
-            for (;;) {
-                if (!jp_match(p, '[')) {
-                    free(flat_data);
-                    return NULL;
-                }
-
-                size_t row_cols = 0;
-                if (jp_peek(p) != ']') {
-                    for (;;) {
-                        if (flat_len >= cap_flat) {
-                            cap_flat *= 2;
-                            void *nd = realloc(flat_data, cap_flat * elem_size);
-                            if (!nd) {
-                                free(flat_data);
-                                return NULL;
-                            }
-                            flat_data = nd;
-                        }
-
-                        EastValue *elem = jp_decode(p, elem_type, ctx);
-                        if (!elem) {
-                            free(flat_data);
-                            return NULL;
-                        }
-
-                        if (elem_type->kind == EAST_TYPE_FLOAT) {
-                            ((double *)flat_data)[flat_len] = elem->data.float64;
-                        } else if (elem_type->kind == EAST_TYPE_INTEGER) {
-                            ((int64_t *)flat_data)[flat_len] = elem->data.integer;
-                        } else if (elem_type->kind == EAST_TYPE_BOOLEAN) {
-                            ((bool *)flat_data)[flat_len] = elem->data.boolean;
-                        }
-                        east_value_release(elem);
-                        flat_len++;
-                        row_cols++;
-
-                        if (!jp_match(p, ',')) break;
-                    }
-                }
-
-                if (!jp_match(p, ']')) {
-                    free(flat_data);
-                    return NULL;
-                }
-
-                if (rows == 0) cols = row_cols;
-                rows++;
-
-                if (!jp_match(p, ',')) break;
-            }
-        }
-
-        if (!jp_match(p, ']')) {
-            free(flat_data);
-            return NULL;
-        }
-
-        EastValue *mat = east_matrix_new(elem_type, rows, cols);
-        if (mat && flat_len > 0) {
-            memcpy(mat->data.matrix.data, flat_data, flat_len * elem_size);
-        }
-        free(flat_data);
-        return mat;
-    }
-
-    case EAST_TYPE_RECURSIVE:
-        /* Unwrap: decode via the inner node type */
-        if (type->data.recursive.node) {
-            return jp_decode(p, type->data.recursive.node, ctx);
-        }
-        return NULL;
-
-    case EAST_TYPE_NEVER:
-    case EAST_TYPE_FUNCTION:
-    case EAST_TYPE_ASYNC_FUNCTION:
-        return NULL;
-    }
-
-    return NULL;
-}
-
-EastValue *east_json_decode(const char *json, EastType *type)
-{
-    if (!json || !type) return NULL;
-
-    JsonParser parser;
-    parser.input = json;
-    parser.pos = 0;
-    parser.len = strlen(json);
-    parser.depth = 0;
-
-    jp_debug = (getenv("EAST_JSON_DEBUG") != NULL);
-
-    /* Always create $ref context — cheap and handles recursive types */
-    JRefCtx *ctx = jref_ctx_new();
-
-    EastValue *result = jp_decode(&parser, type, ctx);
-    jref_ctx_free(ctx);
+    JRefResult result = jd_resolve(d, ref, len, type, out);
+    free(ref);
     return result;
 }
 
-/* ================================================================== */
-/*  Error-enhanced JSON decoder                                        */
-/* ================================================================== */
+/* ---- scalars ---- */
 
-/* Forward declarations for error-enhanced array/set decode */
-static EastValue *jp_decode_array_err(JsonParser *p, EastType *type, JRefCtx *ctx, JDecodeErr *err);
-
-static EastValue *jp_decode_err(JsonParser *p, EastType *type, JRefCtx *ctx, JDecodeErr *err)
+static EastValue *jd_integer(JDecoder *d)
 {
-    if (!type) return NULL;
-    if (p->depth >= JSON_MAX_DEPTH) {
-        if (err) jde_set_msg(err, jp_fmt_error(p, "maximum nesting depth exceeded"));
-        return NULL;
+    JsonParser *p = &d->p;
+    jp_skip_ws(p);
+    size_t save = p->pos;
+    const char *reason = "expected string representing integer";
+    if (p->pos < p->len && p->input[p->pos] == '"') {
+        size_t slen;
+        char *s = jp_parse_string(p, &slen);
+        /* A spelling the encoder never writes — "007", "+7", "-0", "0x10",
+         * surrounding space — is malformed, not out of range: the form is
+         * checked first so the two faults report as themselves. */
+        if (s && east_json_integer_form(s, slen)) {
+            errno = 0;
+            long long value = strtoll(s, NULL, 10);
+            bool fits = errno != ERANGE;
+            free(s);
+            if (fits) return east_integer((int64_t)value);
+            reason = "integer out of range (must be 64-bit signed)";
+        } else {
+            free(s);
+        }
+        p->pos = save;
     }
-    p->depth++;
-    EastValue *r = jp_decode_err_inner(p, type, ctx, err);
-    p->depth--;
-    return r;
+    jd_fail_got(d, reason);
+    return NULL;
 }
 
-static EastValue *jp_decode_err_inner(JsonParser *p, EastType *type, JRefCtx *ctx, JDecodeErr *err)
+static EastValue *jd_float(JDecoder *d)
 {
-    switch (type->kind) {
-    case EAST_TYPE_NULL: {
-        if (jp_match_str(p, "null")) return east_null();
-        if (err) jde_set_msg(err, jp_fmt_error(p, "expected null"));
-        return NULL;
-    }
-
-    case EAST_TYPE_BOOLEAN: {
-        if (jp_match_str(p, "true")) return east_boolean(true);
-        if (jp_match_str(p, "false")) return east_boolean(false);
-        if (err) jde_set_msg(err, jp_fmt_error(p, "expected boolean"));
-        return NULL;
-    }
-
-    case EAST_TYPE_INTEGER: {
-        jp_skip_ws(p);
+    JsonParser *p = &d->p;
+    char c = jp_peek(p);
+    if (c == '"') {
         size_t save = p->pos;
-        if (p->pos < p->len && p->input[p->pos] == '"') {
-            size_t slen;
-            char *s = jp_parse_string(p, &slen);
-            if (!s) {
-                if (err) {
-                    p->pos = save;
-                    jde_set_msg(err, jp_fmt_error(p, "expected string representing integer"));
-                }
-                return NULL;
-            }
-            /* Check empty string */
-            if (slen == 0) {
-                free(s);
-                if (err) {
-                    p->pos = save;
-                    jde_set_msg(err, jp_fmt_error(p, "expected string representing integer"));
-                }
-                return NULL;
-            }
-            /* A spelling the encoder never writes — "007", "+7", "-0", "0x10",
-             * surrounding space — is malformed, not out of range. Checking the
-             * form first keeps those two faults reporting as themselves. */
-            if (!east_json_integer_form(s, slen)) {
-                free(s);
-                if (err) {
-                    p->pos = save;
-                    jde_set_msg(err, jp_fmt_error(p, "expected string representing integer"));
-                }
-                return NULL;
-            }
-            /* Try to parse as integer */
-            char *end;
-            long long val = strtoll(s, &end, 10);
-            if (*end != '\0') {
-                /* Non-numeric string */
-                free(s);
-                if (err) {
-                    p->pos = save;
-                    jde_set_msg(err, jp_fmt_error(p, "expected string representing integer"));
-                }
-                return NULL;
-            }
-            /* Check for overflow: strtoll saturates at LLONG_MAX/LLONG_MIN
-             * but we can also check the string representation */
-            /* Simple overflow check: if the string doesn't round-trip */
-            char check[32];
-            snprintf(check, sizeof(check), "%lld", val);
-            if (strcmp(check, s) != 0) {
-                /* Overflow */
-                free(s);
-                if (err) {
-                    p->pos = save;
-                    jde_set_msg(err,
-                                jp_fmt_error(p, "integer out of range (must be 64-bit signed)"));
-                }
-                return NULL;
-            }
-            free(s);
-            return east_integer((int64_t)val);
+        size_t slen;
+        char *s = jp_parse_string(p, &slen);
+        bool known = s != NULL;
+        double value = 0.0;
+        if (known) {
+            if (jp_name_is(s, slen, "NaN"))
+                value = NAN;
+            else if (jp_name_is(s, slen, "Infinity"))
+                value = INFINITY;
+            else if (jp_name_is(s, slen, "-Infinity"))
+                value = -INFINITY;
+            else if (jp_name_is(s, slen, "-0.0"))
+                value = -0.0;
+            else
+                known = false;
         }
-        /* Not a string at all */
-        if (err) jde_set_msg(err, jp_fmt_error(p, "expected string representing integer"));
-        return NULL;
+        free(s);
+        if (known) return east_float(value);
+        p->pos = save;
+    } else if (c == '-' || (c >= '0' && c <= '9')) {
+        return east_float(jp_parse_number(p, NULL, 0));
     }
+    jd_fail_got(d, "expected number or string representing special float value");
+    return NULL;
+}
 
-    case EAST_TYPE_FLOAT: {
-        jp_skip_ws(p);
-        char c = jp_peek(p);
-        if (c == '"') {
-            size_t save = p->pos;
-            size_t slen;
-            char *s = jp_parse_string(p, &slen);
-            if (!s) {
-                if (err) {
-                    p->pos = save;
-                    jde_set_msg(
-                        err, jp_fmt_error(
-                                 p, "expected number or string representing special float value"));
-                }
-                return NULL;
-            }
-            double v = 0.0;
-            if (strcmp(s, "NaN") == 0)
-                v = NAN;
-            else if (strcmp(s, "Infinity") == 0)
-                v = INFINITY;
-            else if (strcmp(s, "-Infinity") == 0)
-                v = -INFINITY;
-            else if (strcmp(s, "-0.0") == 0)
-                v = -0.0;
-            else {
-                /* Unknown string value for float */
-                free(s);
-                if (err) {
-                    p->pos = save;
-                    jde_set_msg(
-                        err, jp_fmt_error(
-                                 p, "expected number or string representing special float value"));
-                }
-                return NULL;
-            }
-            free(s);
-            return east_float(v);
+static EastValue *jd_string(JDecoder *d)
+{
+    JsonParser *p = &d->p;
+    jp_skip_ws(p);
+    if (p->pos < p->len && p->input[p->pos] == '"') {
+        size_t slen;
+        char *s = jp_parse_string(p, &slen);
+        if (!s) {
+            if (d->err) jd_say(d, strdup("expected string"));
+            return NULL;
         }
-        if (c == '-' || (c >= '0' && c <= '9')) {
-            double v = jp_parse_number(p, NULL, 0);
-            return east_float(v);
-        }
-        if (err)
-            jde_set_msg(
-                err, jp_fmt_error(p, "expected number or string representing special float value"));
-        return NULL;
+        EastValue *value = east_string_len(s, slen);
+        free(s);
+        return value;
     }
+    jd_fail_got(d, "expected string");
+    return NULL;
+}
 
-    case EAST_TYPE_STRING: {
-        jp_skip_ws(p);
-        if (p->pos < p->len && p->input[p->pos] == '"') {
-            size_t slen;
-            char *s = jp_parse_string(p, &slen);
-            if (!s) {
-                if (err) jde_set_msg(err, jp_fmt_error_no_got("expected string"));
-                return NULL;
-            }
-            EastValue *val = east_string_len(s, slen);
-            free(s);
-            return val;
-        }
-        if (err) jde_set_msg(err, jp_fmt_error(p, "expected string"));
-        return NULL;
-    }
-
-    case EAST_TYPE_DATETIME: {
-        jp_skip_ws(p);
-        size_t save = p->pos;
-        if (p->pos < p->len && p->input[p->pos] == '"') {
-            size_t slen;
-            char *s = jp_parse_string(p, &slen);
-            if (!s) {
-                if (err) {
-                    p->pos = save;
-                    jde_set_msg(err, jp_fmt_error(p, "expected string for DateTime"));
-                }
-                return NULL;
-            }
+static EastValue *jd_datetime(JDecoder *d)
+{
+    JsonParser *p = &d->p;
+    jp_skip_ws(p);
+    size_t save = p->pos;
+    const char *reason = "expected string for DateTime";
+    if (p->pos < p->len && p->input[p->pos] == '"') {
+        size_t slen;
+        char *s = jp_parse_string(p, &slen);
+        if (s) {
             /* Any RFC 3339 date-time, through the parser the strict reader
              * shares — the words are the TypeScript decoder's. A day its month
              * does not have is refused rather than rolled forward, which the
@@ -2024,915 +1523,1457 @@ static EastValue *jp_decode_err_inner(JsonParser *p, EastType *type, JRefCtx *ct
             int64_t epoch_ms = 0;
             int fault = json_parse_datetime(s, slen, &epoch_ms);
             free(s);
-            if (fault != JSON_DATETIME_OK) {
-                if (err) {
-                    p->pos = save;
-                    const char *reason =
-                        fault == JSON_DATETIME_SHAPE
-                            ? "expected RFC 3339 date-time string (e.g. "
-                              "\"2022-06-29T13:43:00.123Z\" or \"2022-06-29T13:43:00.123+05:00\")"
-                        : fault == JSON_DATETIME_RANGE
-                            ? "date outside DateTime's range 0001-01-01T00:00:00.000Z to "
-                              "9999-12-31T23:59:59.999Z"
-                            : "invalid date string";
-                    jde_set_msg(err, jp_fmt_error(p, reason));
-                }
-                return NULL;
-            }
-            return east_datetime(epoch_ms);
+            if (fault == JSON_DATETIME_OK) return east_datetime(epoch_ms);
+            reason = fault == JSON_DATETIME_SHAPE
+                         ? "expected RFC 3339 date-time string (e.g. "
+                           "\"2022-06-29T13:43:00.123Z\" or \"2022-06-29T13:43:00.123+05:00\")"
+                     : fault == JSON_DATETIME_RANGE
+                         ? "date outside DateTime's range 0001-01-01T00:00:00.000Z to "
+                           "9999-12-31T23:59:59.999Z"
+                         : "invalid date string";
         }
-        if (err) jde_set_msg(err, jp_fmt_error(p, "expected string for DateTime"));
-        return NULL;
+        p->pos = save;
     }
+    jd_fail_got(d, reason);
+    return NULL;
+}
 
-    case EAST_TYPE_BLOB: {
-        jp_skip_ws(p);
-        size_t save = p->pos;
-        if (p->pos < p->len && p->input[p->pos] == '"') {
-            size_t slen;
-            char *s = jp_parse_string(p, &slen);
-            if (!s) {
-                if (err) {
-                    p->pos = save;
-                    jde_set_msg(err, jp_fmt_error(p, "expected hex string starting with 0x"));
-                }
-                return NULL;
-            }
-            if (slen < 2 || s[0] != '0' || s[1] != 'x') {
-                free(s);
-                if (err) {
-                    p->pos = save;
-                    jde_set_msg(err, jp_fmt_error(p, "expected hex string starting with 0x"));
-                }
-                return NULL;
-            }
+static EastValue *jd_blob(JDecoder *d)
+{
+    JsonParser *p = &d->p;
+    jp_skip_ws(p);
+    size_t save = p->pos;
+    const char *reason = "expected hex string starting with 0x";
+    if (p->pos < p->len && p->input[p->pos] == '"') {
+        size_t slen;
+        char *s = jp_parse_string(p, &slen);
+        if (s && slen >= 2 && s[0] == '0' && s[1] == 'x') {
+            /* An even count of hex digits, either case, as TypeScript reads. */
             const char *hex = s + 2;
             size_t hex_len = slen - 2;
-            /* Validate hex characters and length */
-            bool valid_hex = true;
-            for (size_t i = 0; i < hex_len; i++) {
-                char c = hex[i];
-                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
-                    valid_hex = false;
+            bool valid = hex_len % 2 == 0;
+            for (size_t i = 0; valid && i < hex_len; i++)
+                valid = east_hex_digit(hex[i]) >= 0;
+            if (valid) {
+                size_t n = hex_len / 2;
+                uint8_t *bytes = n ? malloc(n) : NULL;
+                EastValue *value = NULL;
+                if (bytes || n == 0) {
+                    for (size_t i = 0; i < n; i++)
+                        bytes[i] = (uint8_t)(east_hex_digit(hex[2 * i]) << 4 |
+                                             east_hex_digit(hex[2 * i + 1]));
+                    value = east_blob(bytes, n);
+                }
+                free(bytes);
+                free(s);
+                return value;
+            }
+            reason = "invalid hex string";
+        }
+        free(s);
+        p->pos = save;
+    }
+    jd_fail_got(d, reason);
+    return NULL;
+}
+
+/* ---- collections ---- */
+
+/* Adds a decoded element to an array or set; false when it could not be
+ * had (out of memory) — a set that already held it holds it once. */
+static bool jd_add(EastValue *coll, EastValue *elem)
+{
+    if (coll->kind == EAST_VAL_ARRAY) {
+        size_t n = coll->data.array.len;
+        east_array_push(coll, elem);
+        return coll->data.array.len > n;
+    }
+    return east_codec_set_insert(coll, elem);
+}
+
+/* Sets a decoded entry; false when it could not be had. A key written twice
+ * keeps its last value, as TypeScript's map does. */
+static bool jd_put(EastValue *dict, EastValue *key, EastValue *value)
+{
+    return east_codec_dict_set(dict, key, value);
+}
+
+/* A reference standing where a container of `type` may: what it names, a
+ * reference held, or NULL with *failed when it names nothing it may. */
+static EastValue *jd_referenced(JDecoder *d, EastType *type, bool refs, bool *failed)
+{
+    *failed = false;
+    if (!refs) return NULL;
+    EastValue *found = NULL;
+    JRefResult r = jd_ref(d, type, &found);
+    *failed = r == JREF_FAILED;
+    return r == JREF_FOUND ? found : NULL;
+}
+
+/* An Array or Set. The elements of a Set are its keys, and they are read
+ * where no reference can stand: no key type holds an Array, Set, Dict or Ref,
+ * so TypeScript reads none there either, and so no reference can make a key
+ * a container something else changes. */
+static EastValue *jd_collection(JDecoder *d, EastType *type, bool refs)
+{
+    JsonParser *p = &d->p;
+    bool is_set = type->kind == EAST_TYPE_SET;
+    EastType *elem = type->data.element;
+    bool failed;
+    EastValue *found = jd_referenced(d, type, refs, &failed);
+    if (found || failed) return found;
+
+    jp_skip_ws(p);
+    if (p->pos >= p->len || p->input[p->pos] != '[') {
+        jd_fail_got(d, is_set ? "expected array for Set" : "expected array");
+        return NULL;
+    }
+    EastValue *coll = is_set ? east_set_new(elem) : east_array_new(elem);
+    if (!coll) return NULL;
+    /* Recorded before its elements, so one of them may name it. */
+    if (refs && !jpath_record(&d->refs, coll, type)) goto fail;
+    p->pos++;
+    if (jp_peek(p) != ']') {
+        for (size_t i = 0;; i++) {
+            EastValue *el;
+            if (is_set) {
+                el = jd_value(d, elem, false);
+            } else {
+                if (refs && !jpath_push(&d->refs, NULL, i)) goto fail;
+                el = jd_value(d, elem, refs);
+                if (refs) jpath_pop(&d->refs);
+            }
+            if (!el) {
+                jd_prefix(d, "[%zu]", i);
+                goto fail;
+            }
+            bool added = jd_add(coll, el);
+            east_value_release(el);
+            if (!added) goto fail;
+            if (!jp_match(p, ',')) break;
+        }
+    }
+    if (!jp_match(p, ']')) goto fail;
+    return coll;
+fail:
+    east_value_release(coll);
+    return NULL;
+}
+
+/* One {"key": ..., "value": ...} entry of a Dict, set in `dict`. Its key is
+ * read where no reference can stand, as a Set's elements are. */
+static bool jd_dict_entry(JDecoder *d, EastValue *dict, EastType *key_type, EastType *val_type,
+                          size_t i, bool refs)
+{
+    JsonParser *p = &d->p;
+    jp_skip_ws(p);
+    size_t start = p->pos;
+    if (p->pos >= p->len || p->input[p->pos] != '{') {
+        jd_fail_got(d, "expected object with key and value for Dict entry");
+        jd_prefix(d, "[%zu]", i);
+        return false;
+    }
+    p->pos++;
+    EastValue *key = NULL;
+    EastValue *val = NULL;
+    char *extra = NULL; /* the first field that is neither */
+    bool ok = false;
+    if (jp_peek(p) != '}') {
+        for (;;) {
+            size_t flen;
+            char *fname = jp_parse_string(p, &flen);
+            if (!fname || !jp_match(p, ':')) {
+                free(fname);
+                goto done;
+            }
+            if (jp_name_is(fname, flen, "key")) {
+                EastValue *k = jd_value(d, key_type, false);
+                if (!k) {
+                    jd_prefix(d, "[%zu].key", i);
+                    free(fname);
+                    goto done;
+                }
+                east_value_release(key); /* written twice: the last stands */
+                key = k;
+            } else if (jp_name_is(fname, flen, "value")) {
+                if (refs && !jpath_push(&d->refs, NULL, i)) {
+                    free(fname);
+                    goto done;
+                }
+                if (refs && !jpath_push(&d->refs, "value", 0)) {
+                    jpath_pop(&d->refs);
+                    free(fname);
+                    goto done;
+                }
+                EastValue *v = jd_value(d, val_type, refs);
+                if (refs) {
+                    jpath_pop(&d->refs);
+                    jpath_pop(&d->refs);
+                }
+                if (!v) {
+                    jd_prefix(d, "[%zu].value", i);
+                    free(fname);
+                    goto done;
+                }
+                east_value_release(val);
+                val = v;
+            } else {
+                if (!extra) {
+                    extra = fname;
+                    fname = NULL;
+                }
+                jp_skip_json_value(p);
+            }
+            free(fname);
+            if (!jp_match(p, ',')) break;
+        }
+    }
+    if (!jp_match(p, '}')) goto done;
+    /* TypeScript asks for both fields before it looks for others. */
+    if (!key || !val) {
+        jd_fail_since(d, start, "expected object with key and value for Dict entry, got %s", NULL);
+        jd_prefix(d, "[%zu]", i);
+        goto done;
+    }
+    if (extra) {
+        jd_fail_since(d, start, "unexpected field \"%s\" in Dict entry, got %s", extra);
+        jd_prefix(d, "[%zu]", i);
+        goto done;
+    }
+    ok = jd_put(dict, key, val);
+done:
+    east_value_release(key);
+    east_value_release(val);
+    free(extra);
+    return ok;
+}
+
+static EastValue *jd_dict(JDecoder *d, EastType *type, bool refs)
+{
+    JsonParser *p = &d->p;
+    bool failed;
+    EastValue *found = jd_referenced(d, type, refs, &failed);
+    if (found || failed) return found;
+
+    jp_skip_ws(p);
+    if (p->pos >= p->len || p->input[p->pos] != '[') {
+        jd_fail_got(d, "expected array for Dict");
+        return NULL;
+    }
+    EastValue *dict = east_dict_new(type->data.dict.key, type->data.dict.value);
+    if (!dict) return NULL;
+    if (refs && !jpath_record(&d->refs, dict, type)) goto fail;
+    p->pos++;
+    if (jp_peek(p) != ']') {
+        for (size_t i = 0;; i++) {
+            if (!jd_dict_entry(d, dict, type->data.dict.key, type->data.dict.value, i, refs))
+                goto fail;
+            if (!jp_match(p, ',')) break;
+        }
+    }
+    if (!jp_match(p, ']')) goto fail;
+    return dict;
+fail:
+    east_value_release(dict);
+    return NULL;
+}
+
+/* A Struct. Every field the type has, none it lacks, as TypeScript decodes
+ * one; a field written twice keeps its last value, as JSON.parse keeps it. A
+ * struct is never named by a reference (TypeScript reads none here), so
+ * {"$ref": ...} is an object with a field the type lacks. */
+static EastValue *jd_struct(JDecoder *d, EastType *type, bool refs)
+{
+    JsonParser *p = &d->p;
+    jp_skip_ws(p);
+    size_t start = p->pos;
+    if (p->pos >= p->len || p->input[p->pos] != '{') {
+        jd_fail_got(d, "expected object for Struct");
+        return NULL;
+    }
+    p->pos++;
+    size_t nf = type->data.struct_.num_fields;
+    const EastTypeField *fields = type->data.struct_.fields;
+    EastValue **values = east_calloc_array(nf, sizeof(EastValue *));
+    if (!values) return NULL;
+    char *extra = NULL; /* the first field the type lacks */
+    if (jp_peek(p) != '}') {
+        for (;;) {
+            size_t flen;
+            char *fname = jp_parse_string(p, &flen);
+            if (!fname || !jp_match(p, ':')) {
+                free(fname);
+                goto fail;
+            }
+            size_t at = nf;
+            for (size_t i = 0; i < nf; i++) {
+                if (jp_name_is(fname, flen, fields[i].name)) {
+                    at = i;
                     break;
                 }
             }
-            if (!valid_hex || hex_len % 2 != 0) {
-                free(s);
-                if (err) {
-                    p->pos = save;
-                    jde_set_msg(err, jp_fmt_error(p, "invalid hex string"));
+            if (at < nf) {
+                if (refs && !jpath_push(&d->refs, fields[at].name, 0)) {
+                    free(fname);
+                    goto fail;
                 }
-                return NULL;
-            }
-            size_t blob_len = hex_len / 2;
-            uint8_t *decoded = malloc(blob_len > 0 ? blob_len : 1);
-            if (!decoded) {
-                free(s);
-                return NULL;
-            }
-            for (size_t i = 0; i < blob_len; i++) {
-                unsigned int byte_val = 0;
-                char byte_hex[3] = {hex[i * 2], hex[i * 2 + 1], '\0'};
-                sscanf(byte_hex, "%02x", &byte_val);
-                decoded[i] = (uint8_t)byte_val;
-            }
-            free(s);
-            EastValue *val = east_blob(decoded, blob_len);
-            free(decoded);
-            return val;
-        }
-        if (err) jde_set_msg(err, jp_fmt_error(p, "expected hex string starting with 0x"));
-        return NULL;
-    }
-
-    case EAST_TYPE_ARRAY:
-    case EAST_TYPE_SET:
-        return jp_decode_array_err(p, type, ctx, err);
-
-    case EAST_TYPE_DICT: {
-        EastValue *ref = jp_try_ref(p, ctx);
-        if (ref) return ref;
-
-        jp_skip_ws(p);
-        if (p->pos >= p->len || p->input[p->pos] != '[') {
-            const char *ename =
-                (type->kind == EAST_TYPE_DICT) ? "expected array for Dict" : "expected array";
-            if (err) jde_set_msg(err, jp_fmt_error(p, ename));
-            return NULL;
-        }
-
-        EastType *key_type = type->data.dict.key;
-        EastType *val_type = type->data.dict.value;
-        EastValue *dict = east_dict_new(key_type, val_type);
-        if (!dict) return NULL;
-
-        if (ctx) jref_register(ctx, dict);
-
-        if (!jp_match(p, '[')) {
-            east_value_release(dict);
-            return NULL;
-        }
-
-        if (jp_peek(p) != ']') {
-            size_t idx = 0;
-            for (;;) {
-                /* Each dict entry must be an object with "key" and "value" */
-                jp_skip_ws(p);
-                if (p->pos >= p->len || p->input[p->pos] != '{') {
-                    /* Not an object */
-                    if (err) {
-                        char *raw = jp_extract_raw_value(p);
-                        char reason[128];
-                        snprintf(reason, sizeof(reason),
-                                 "expected object with key and value for Dict entry");
-                        jde_set_msg(err, jp_fmt_error_raw(reason, raw));
-                        char pathbuf[32];
-                        snprintf(pathbuf, sizeof(pathbuf), "[%zu]", idx);
-                        jde_prepend_path(err, pathbuf);
-                        free(raw);
-                    }
-                    east_value_release(dict);
-                    return NULL;
+                EastValue *v = jd_value(d, fields[at].type, refs);
+                if (refs) jpath_pop(&d->refs);
+                if (!v) {
+                    jd_prefix(d, ".%s", fields[at].name);
+                    free(fname);
+                    goto fail;
                 }
-
-                /* Parse entry: save raw for error messages */
-                size_t obj_start = p->pos;
-                if (!jp_match(p, '{')) {
-                    east_value_release(dict);
-                    return NULL;
+                east_value_release(values[at]);
+                values[at] = v;
+            } else {
+                if (!extra) {
+                    extra = fname;
+                    fname = NULL;
                 }
-
-                EastValue *k = NULL;
-                EastValue *v = NULL;
-                bool has_key = false, has_value = false;
-                bool has_extra = false;
-                char extra_name[64] = {0};
-
-                /* Parse all fields in the entry */
-                if (jp_peek(p) != '}') {
-                    for (;;) {
-                        size_t fname_len;
-                        char *fname = jp_parse_string(p, &fname_len);
-                        if (!fname) {
-                            east_value_release(dict);
-                            return NULL;
-                        }
-                        jp_match(p, ':');
-                        if (strcmp(fname, "key") == 0) {
-                            char seg[32];
-                            snprintf(seg, sizeof(seg), "%zu", idx);
-                            if (ctx) {
-                                jref_push(ctx, seg);
-                                jref_push(ctx, "key");
-                            }
-                            JDecodeErr inner_err;
-                            jde_init(&inner_err);
-                            k = jp_decode_err(p, key_type, ctx, err ? &inner_err : NULL);
-                            if (ctx) {
-                                jref_pop(ctx);
-                                jref_pop(ctx);
-                            }
-                            if (!k && err && inner_err.message) {
-                                char pathbuf[64];
-                                snprintf(pathbuf, sizeof(pathbuf), "[%zu].key", idx);
-                                jde_set_msg_path(err, inner_err.message, inner_err.path);
-                                inner_err.message = NULL;
-                                inner_err.path = NULL;
-                                jde_prepend_path(err, pathbuf);
-                                jde_free(&inner_err);
-                                free(fname);
-                                if (k) east_value_release(k);
-                                if (v) east_value_release(v);
-                                east_value_release(dict);
-                                return NULL;
-                            }
-                            jde_free(&inner_err);
-                            has_key = true;
-                        } else if (strcmp(fname, "value") == 0) {
-                            char seg[32];
-                            snprintf(seg, sizeof(seg), "%zu", idx);
-                            if (ctx) {
-                                jref_push(ctx, seg);
-                                jref_push(ctx, "value");
-                            }
-                            JDecodeErr inner_err;
-                            jde_init(&inner_err);
-                            v = jp_decode_err(p, val_type, ctx, err ? &inner_err : NULL);
-                            if (ctx) {
-                                jref_pop(ctx);
-                                jref_pop(ctx);
-                            }
-                            if (!v && err && inner_err.message) {
-                                char pathbuf[64];
-                                snprintf(pathbuf, sizeof(pathbuf), "[%zu].value", idx);
-                                jde_set_msg_path(err, inner_err.message, inner_err.path);
-                                inner_err.message = NULL;
-                                inner_err.path = NULL;
-                                jde_prepend_path(err, pathbuf);
-                                jde_free(&inner_err);
-                                free(fname);
-                                if (k) east_value_release(k);
-                                east_value_release(dict);
-                                return NULL;
-                            }
-                            jde_free(&inner_err);
-                            has_value = true;
-                        } else {
-                            if (!has_extra) {
-                                snprintf(extra_name, sizeof(extra_name), "%s", fname);
-                                has_extra = true;
-                            }
-                            jp_skip_json_value(p);
-                        }
-                        free(fname);
-                        if (!jp_match(p, ',')) break;
-                    }
-                }
-
-                if (!jp_match(p, '}')) {
-                    if (k) east_value_release(k);
-                    if (v) east_value_release(v);
-                    east_value_release(dict);
-                    return NULL;
-                }
-
-                /* Check for extra fields */
-                if (has_extra && err) {
-                    /* Extract raw entry text */
-                    size_t obj_end = p->pos;
-                    size_t raw_len = obj_end - obj_start;
-                    char *raw = malloc(raw_len + 1);
-                    memcpy(raw, p->input + obj_start, raw_len);
-                    raw[raw_len] = '\0';
-                    char *reason = malloc(128 + strlen(extra_name));
-                    sprintf(reason, "unexpected field \"%s\" in Dict entry, got %s", extra_name,
-                            raw);
-                    free(raw);
-                    char pathbuf[32];
-                    snprintf(pathbuf, sizeof(pathbuf), "[%zu]", idx);
-                    jde_set_msg_path(err, reason, strdup(pathbuf));
-                    if (k) east_value_release(k);
-                    if (v) east_value_release(v);
-                    east_value_release(dict);
-                    return NULL;
-                }
-
-                /* Check missing key/value */
-                if ((!has_key || !has_value) && err) {
-                    size_t obj_end = p->pos;
-                    size_t raw_len = obj_end - obj_start;
-                    char *raw = malloc(raw_len + 1);
-                    memcpy(raw, p->input + obj_start, raw_len);
-                    raw[raw_len] = '\0';
-                    char *reason = malloc(128 + raw_len);
-                    sprintf(reason, "expected object with key and value for Dict entry, got %s",
-                            raw);
-                    free(raw);
-                    char pathbuf[32];
-                    snprintf(pathbuf, sizeof(pathbuf), "[%zu]", idx);
-                    jde_set_msg_path(err, reason, strdup(pathbuf));
-                    if (k) east_value_release(k);
-                    if (v) east_value_release(v);
-                    east_value_release(dict);
-                    return NULL;
-                }
-
-                if (k && v) east_dict_set(dict, k, v);
-                if (k) east_value_release(k);
-                if (v) east_value_release(v);
-                idx++;
-
-                if (!jp_match(p, ',')) break;
-            }
-        }
-
-        if (!jp_match(p, ']')) {
-            east_value_release(dict);
-            return NULL;
-        }
-        return dict;
-    }
-
-    case EAST_TYPE_STRUCT: {
-        EastValue *ref = jp_try_ref(p, ctx);
-        if (ref) return ref;
-
-        jp_skip_ws(p);
-        size_t obj_start = p->pos;
-        if (p->pos >= p->len || p->input[p->pos] != '{') {
-            if (err) jde_set_msg(err, jp_fmt_error(p, "expected object for Struct"));
-            return NULL;
-        }
-        /* Check for null */
-        if (jp_match_str(p, "null")) {
-            if (err) jde_set_msg(err, jp_fmt_error_raw("expected object for Struct", "null"));
-            return NULL;
-        }
-        if (!jp_match(p, '{')) {
-            if (err) jde_set_msg(err, jp_fmt_error(p, "expected object for Struct"));
-            return NULL;
-        }
-
-        size_t nf = type->data.struct_.num_fields;
-        const char **names = calloc(nf, sizeof(char *));
-        EastValue **values = calloc(nf, sizeof(EastValue *));
-        if (!names || !values) {
-            free(names);
-            free(values);
-            return NULL;
-        }
-
-        for (size_t i = 0; i < nf; i++) {
-            names[i] = type->data.struct_.fields[i].name;
-            values[i] = NULL;
-        }
-
-        /* Track which fields we see */
-        bool *seen = calloc(nf, sizeof(bool));
-        char first_extra[128] = {0};
-        bool has_extra = false;
-
-        if (jp_peek(p) != '}') {
-            for (;;) {
-                size_t fname_len;
-                char *fname = jp_parse_string(p, &fname_len);
-                if (!fname) goto struct_err_fail;
-                jp_match(p, ':');
-
-                EastType *ftype = NULL;
-                size_t fidx = 0;
-                for (size_t i = 0; i < nf; i++) {
-                    if (strcmp(names[i], fname) == 0) {
-                        ftype = type->data.struct_.fields[i].type;
-                        fidx = i;
-                        break;
-                    }
-                }
-
-                if (ftype) {
-                    seen[fidx] = true;
-                    if (ctx) jref_push(ctx, fname);
-                    JDecodeErr inner_err;
-                    jde_init(&inner_err);
-                    values[fidx] = jp_decode_err(p, ftype, ctx, err ? &inner_err : NULL);
-                    if (ctx) jref_pop(ctx);
-                    if (!values[fidx] && err && inner_err.message) {
-                        char pathbuf[256];
-                        snprintf(pathbuf, sizeof(pathbuf), ".%s", fname);
-                        jde_set_msg_path(err, inner_err.message, inner_err.path);
-                        inner_err.message = NULL;
-                        inner_err.path = NULL;
-                        jde_prepend_path(err, pathbuf);
-                        jde_free(&inner_err);
-                        free(fname);
-                        free(seen);
-                        goto struct_err_fail;
-                    }
-                    jde_free(&inner_err);
-                } else {
-                    if (!has_extra) {
-                        snprintf(first_extra, sizeof(first_extra), "%s", fname);
-                        has_extra = true;
-                    }
-                    jp_skip_json_value(p);
-                }
-                free(fname);
-
-                if (!jp_match(p, ',')) break;
-            }
-        }
-
-        if (!jp_match(p, '}')) {
-            free(seen);
-            goto struct_err_fail;
-        }
-
-        /* Check for extra fields */
-        if (has_extra && err) {
-            size_t obj_end = p->pos;
-            size_t raw_len = obj_end - obj_start;
-            char *raw = malloc(raw_len + 1);
-            memcpy(raw, p->input + obj_start, raw_len);
-            raw[raw_len] = '\0';
-            char *reason = malloc(256 + raw_len);
-            sprintf(reason, "unexpected field \"%s\" in Struct, got %s", first_extra, raw);
-            free(raw);
-            jde_set_msg(err, reason);
-            free(seen);
-            goto struct_err_fail;
-        }
-
-        /* Check for missing fields */
-        for (size_t i = 0; i < nf; i++) {
-            if (!seen[i] && err) {
-                size_t obj_end = p->pos;
-                size_t raw_len = obj_end - obj_start;
-                char *raw = malloc(raw_len + 1);
-                memcpy(raw, p->input + obj_start, raw_len);
-                raw[raw_len] = '\0';
-                char *reason = malloc(256 + raw_len);
-                sprintf(reason, "missing field \"%s\" in Struct, got %s", names[i], raw);
-                free(raw);
-                jde_set_msg(err, reason);
-                free(seen);
-                goto struct_err_fail;
-            }
-            if (!values[i]) values[i] = east_null();
-        }
-
-        free(seen);
-        {
-            EastValue *result = east_struct_new(names, values, nf, type);
-            for (size_t i = 0; i < nf; i++) {
-                east_value_release(values[i]);
-            }
-            free(names);
-            free(values);
-            return result;
-        }
-
-    struct_err_fail:
-        for (size_t i = 0; i < nf; i++) {
-            if (values[i]) east_value_release(values[i]);
-        }
-        free(names);
-        free(values);
-        return NULL;
-    }
-
-    case EAST_TYPE_VARIANT: {
-        EastType *flat = json_flat_option_payload(type);
-        if (flat) {
-            /* null is none; anything else is the payload, read where the
-             * Option stands. A tagged object here is refused by the payload's
-             * own decoder, as the type says it must be, and the error path
-             * gains no segment: the payload sits where the Option does. */
-            if (jp_match_str(p, "null")) {
-                EastValue *nothing = east_null();
-                EastValue *result = east_variant_new("none", nothing, type);
-                east_value_release(nothing);
-                return result;
-            }
-            EastValue *inner = jp_decode_err_inner(p, flat, ctx, err);
-            if (!inner) return NULL;
-            EastValue *result = east_variant_new("some", inner, type);
-            east_value_release(inner);
-            return result;
-        }
-
-        EastValue *ref = jp_try_ref(p, ctx);
-        if (ref) return ref;
-
-        jp_skip_ws(p);
-        size_t obj_start = p->pos;
-        if (p->pos >= p->len || p->input[p->pos] != '{') {
-            if (err)
-                jde_set_msg(err,
-                            jp_fmt_error(p, "expected object with type and value for Variant"));
-            return NULL;
-        }
-
-        if (!jp_match(p, '{')) return NULL;
-
-        char *case_name = NULL;
-        EastValue *case_value = NULL;
-        bool has_type = false, has_value = false;
-
-        for (int fi = 0; fi < 2; fi++) {
-            jp_skip_ws(p);
-            if (p->pos < p->len && p->input[p->pos] == '}') break; /* fewer than 2 fields */
-            size_t fname_len;
-            char *fname = jp_parse_string(p, &fname_len);
-            if (!fname) {
-                free(case_name);
-                return NULL;
-            }
-            jp_match(p, ':');
-
-            if (strcmp(fname, "type") == 0) {
-                size_t cn_len;
-                case_name = jp_parse_string(p, &cn_len);
-                has_type = true;
-            } else if (strcmp(fname, "value") == 0) {
-                if (case_name) {
-                    EastType *case_type = NULL;
-                    for (size_t i = 0; i < type->data.variant.num_cases; i++) {
-                        if (strcmp(type->data.variant.cases[i].name, case_name) == 0) {
-                            case_type = type->data.variant.cases[i].type;
-                            break;
-                        }
-                    }
-                    if (case_type) {
-                        if (ctx) jref_push(ctx, case_name);
-                        JDecodeErr inner_err;
-                        jde_init(&inner_err);
-                        case_value = jp_decode_err(p, case_type, ctx, err ? &inner_err : NULL);
-                        if (ctx) jref_pop(ctx);
-                        if (!case_value && err && inner_err.message) {
-                            char pathbuf[256];
-                            snprintf(pathbuf, sizeof(pathbuf), ".%s", case_name);
-                            jde_set_msg_path(err, inner_err.message, inner_err.path);
-                            inner_err.message = NULL;
-                            inner_err.path = NULL;
-                            jde_prepend_path(err, pathbuf);
-                            jde_free(&inner_err);
-                            free(fname);
-                            free(case_name);
-                            return NULL;
-                        }
-                        jde_free(&inner_err);
-                        has_value = true;
-                    } else {
-                        /* Unknown case name — will handle after parsing */
-                        jp_skip_json_value(p);
-                        has_value = true;
-                    }
-                } else {
-                    jp_skip_json_value(p);
-                    has_value = true;
-                }
+                jp_skip_json_value(p);
             }
             free(fname);
-            if (fi == 0) jp_match(p, ',');
+            if (!jp_match(p, ',')) break;
         }
-
-        if (!jp_match(p, '}')) {
-            free(case_name);
-            if (case_value) east_value_release(case_value);
-            return NULL;
-        }
-
-        /* Check for missing type/value fields */
-        if (!has_type || !has_value) {
-            if (err) {
-                size_t obj_end = p->pos;
-                size_t raw_len = obj_end - obj_start;
-                char *raw = malloc(raw_len + 1);
-                memcpy(raw, p->input + obj_start, raw_len);
-                raw[raw_len] = '\0';
-                jde_set_msg(
-                    err, jp_fmt_error_raw("expected object with type and value for Variant", raw));
-                free(raw);
-            }
-            free(case_name);
-            if (case_value) east_value_release(case_value);
-            return NULL;
-        }
-
-        if (!case_name) {
-            if (case_value) east_value_release(case_value);
-            return NULL;
-        }
-
-        /* Check if case name is known */
-        bool known_case = false;
-        for (size_t i = 0; i < type->data.variant.num_cases; i++) {
-            if (strcmp(type->data.variant.cases[i].name, case_name) == 0) {
-                known_case = true;
-                break;
-            }
-        }
-        if (!known_case) {
-            if (err) {
-                size_t obj_end = p->pos;
-                size_t raw_len = obj_end - obj_start;
-                char *raw = malloc(raw_len + 1);
-                memcpy(raw, p->input + obj_start, raw_len);
-                raw[raw_len] = '\0';
-                char *reason = malloc(256 + raw_len + strlen(case_name));
-                sprintf(reason, "unknown variant type \"%s\", got %s", case_name, raw);
-                free(raw);
-                jde_set_msg(err, reason);
-            }
-            free(case_name);
-            if (case_value) east_value_release(case_value);
-            return NULL;
-        }
-
-        if (!case_value) case_value = east_null();
-        EastValue *result = east_variant_new(case_name, case_value, type);
-        east_value_release(case_value);
-        free(case_name);
-        return result;
     }
+    if (!jp_match(p, '}')) goto fail;
+    if (extra) {
+        jd_fail_since(d, start, "unexpected field \"%s\" in Struct, got %s", extra);
+        goto fail;
+    }
+    for (size_t i = 0; i < nf; i++) {
+        if (!values[i]) {
+            jd_fail_since(d, start, "missing field \"%s\" in Struct, got %s", fields[i].name);
+            goto fail;
+        }
+    }
+    {
+        const char **names = east_alloc_array(nf, sizeof(char *));
+        EastValue *result = NULL;
+        if (names) {
+            for (size_t i = 0; i < nf; i++)
+                names[i] = fields[i].name;
+            result = east_struct_new_owned(names, values, nf, type);
+            free(names);
+        }
+        if (result) {
+            free(values);
+            free(extra);
+            return result;
+        }
+    }
+fail:
+    for (size_t i = 0; i < nf; i++)
+        east_value_release(values[i]);
+    free(values);
+    free(extra);
+    return NULL;
+}
 
-    case EAST_TYPE_REF: {
-        EastValue *ref = jp_try_ref(p, ctx);
-        if (ref) return ref;
+/* A variant's value read as case `ci`, one step down named by the case. */
+static EastValue *jd_case(JDecoder *d, EastType *type, size_t ci, bool refs)
+{
+    const char *name = type->data.variant.cases[ci].name;
+    if (refs && !jpath_push(&d->refs, name, 0)) return NULL;
+    EastValue *value = jd_value(d, type->data.variant.cases[ci].type, refs);
+    if (refs) jpath_pop(&d->refs);
+    if (!value) jd_prefix(d, ".%s", name);
+    return value;
+}
 
-        jp_skip_ws(p);
-        if (p->pos >= p->len || p->input[p->pos] != '[') {
-            if (err) jde_set_msg(err, jp_fmt_error(p, "expected array with 1 entry"));
-            return NULL;
-        }
-        if (!jp_match(p, '[')) return NULL;
-        JDecodeErr inner_err;
-        jde_init(&inner_err);
-        EastValue *inner = jp_decode_err(p, type->data.element, ctx, err ? &inner_err : NULL);
-        if (!inner) {
-            if (err && inner_err.message) {
-                jde_set_msg_path(err, inner_err.message, inner_err.path);
-                inner_err.message = NULL;
-                inner_err.path = NULL;
-            }
-            jde_free(&inner_err);
-            return NULL;
-        }
-        jde_free(&inner_err);
-        if (!jp_match(p, ']')) {
-            east_value_release(inner);
-            return NULL;
-        }
-        if (ctx) jref_register(ctx, inner);
-        EastValue *result = east_ref_new(inner);
+/* A Variant: {"type": case, "value": ...}, the two in either order and other
+ * fields passed over, as TypeScript reads one. A value before its type is
+ * passed over and read once the type is known, noting its containers' ends
+ * as it is passed, so nothing in it is scanned more than twice however such
+ * values nest. */
+static EastValue *jd_variant(JDecoder *d, EastType *type, bool refs)
+{
+    JsonParser *p = &d->p;
+    EastType *flat = json_flat_option_payload(type);
+    if (flat) {
+        /* null is none; anything else is the payload, read where the Option
+         * stands — the same document value, so the same depth and no step. A
+         * tagged object here is refused by the payload's own decoder, as the
+         * type says it must be. */
+        if (jp_match_str(p, "null")) return east_variant_new("none", east_null(), type);
+        EastValue *inner = jd_inner(d, flat, refs);
+        if (!inner) return NULL;
+        EastValue *result = east_variant_new("some", inner, type);
         east_value_release(inner);
         return result;
     }
 
-    case EAST_TYPE_VECTOR: {
-        /* Vectors use the same format as arrays in JSON */
-        EastType *elem_type = type->data.element;
-        if (!jp_match(p, '[')) {
-            if (err) jde_set_msg(err, jp_fmt_error(p, "expected array for Vector"));
-            return NULL;
-        }
-
-        size_t cap = 16, len = 0;
-        void *tmp_data = NULL;
-        size_t elem_size = 0;
-
-        if (elem_type->kind == EAST_TYPE_FLOAT)
-            elem_size = sizeof(double);
-        else if (elem_type->kind == EAST_TYPE_INTEGER)
-            elem_size = sizeof(int64_t);
-        else if (elem_type->kind == EAST_TYPE_BOOLEAN)
-            elem_size = sizeof(bool);
-
-        tmp_data = malloc(cap * elem_size);
-        if (!tmp_data) return NULL;
-
-        if (jp_peek(p) != ']') {
-            for (;;) {
-                if (len >= cap) {
-                    cap *= 2;
-                    void *nd = realloc(tmp_data, cap * elem_size);
-                    if (!nd) {
-                        free(tmp_data);
-                        return NULL;
-                    }
-                    tmp_data = nd;
-                }
-                JDecodeErr inner_err;
-                jde_init(&inner_err);
-                EastValue *elem = jp_decode_err(p, elem_type, ctx, err ? &inner_err : NULL);
-                if (!elem) {
-                    if (err && inner_err.message) {
-                        char pathbuf[32];
-                        snprintf(pathbuf, sizeof(pathbuf), "[%zu]", len);
-                        jde_set_msg_path(err, inner_err.message, inner_err.path);
-                        inner_err.message = NULL;
-                        inner_err.path = NULL;
-                        jde_prepend_path(err, pathbuf);
-                    }
-                    jde_free(&inner_err);
-                    free(tmp_data);
-                    return NULL;
-                }
-                jde_free(&inner_err);
-
-                if (elem_type->kind == EAST_TYPE_FLOAT)
-                    ((double *)tmp_data)[len] = elem->data.float64;
-                else if (elem_type->kind == EAST_TYPE_INTEGER)
-                    ((int64_t *)tmp_data)[len] = elem->data.integer;
-                else if (elem_type->kind == EAST_TYPE_BOOLEAN)
-                    ((bool *)tmp_data)[len] = elem->data.boolean;
-                east_value_release(elem);
-                len++;
-                if (!jp_match(p, ',')) break;
+    jp_skip_ws(p);
+    size_t start = p->pos;
+    if (p->pos >= p->len || p->input[p->pos] != '{') {
+        jd_fail_got(d, "expected object with type and value for Variant");
+        return NULL;
+    }
+    p->pos++;
+    bool has_type = false;
+    bool has_value = false;
+    char *tag = NULL;     /* the case named, when "type" is a string */
+    size_t tag_start = 0; /* where "type"'s value is written */
+    size_t tag_end = 0;
+    size_t ci = SIZE_MAX;    /* the case it names, when the type has it */
+    size_t value_start = 0;  /* where "value"'s value is written */
+    EastValue *value = NULL; /* the value, once read as case ci */
+    EastValue *result = NULL;
+    if (jp_peek(p) != '}') {
+        for (;;) {
+            size_t flen;
+            char *fname = jp_parse_string(p, &flen);
+            if (!fname || !jp_match(p, ':')) {
+                free(fname);
+                goto done;
             }
+            if (jp_name_is(fname, flen, "type")) {
+                has_type = true;
+                free(tag);
+                tag = NULL;
+                jp_skip_ws(p);
+                tag_start = p->pos;
+                size_t tag_len = 0;
+                if (jp_peek(p) == '"') tag = jp_parse_string(p, &tag_len);
+                if (!tag) {
+                    p->pos = tag_start;
+                    jp_skip_json_value(p);
+                }
+                tag_end = p->pos;
+                ci = tag && strlen(tag) == tag_len ? east_variant_type_case_idx(type, tag)
+                                                   : SIZE_MAX;
+                /* A value read under an earlier "type" no longer stands. */
+                east_value_release(value);
+                value = NULL;
+            } else if (jp_name_is(fname, flen, "value")) {
+                has_value = true;
+                jp_skip_ws(p);
+                value_start = p->pos;
+                east_value_release(value);
+                value = NULL;
+                if (ci != SIZE_MAX) {
+                    value = jd_case(d, type, ci, refs);
+                    if (!value) {
+                        free(fname);
+                        goto done;
+                    }
+                } else {
+                    jp_skip_noting(p); /* its case is not known yet */
+                }
+            } else {
+                jp_skip_json_value(p);
+            }
+            free(fname);
+            if (!jp_match(p, ',')) break;
         }
+    }
+    if (!jp_match(p, '}')) goto done;
+    if (!has_type || !has_value) {
+        jd_fail_since(d, start, "expected object with type and value for Variant, got %s", NULL);
+        goto done;
+    }
+    if (ci == SIZE_MAX) {
+        if (d->err) {
+            /* A tag that is no string is named as written, as TypeScript
+             * names the value it coerces. */
+            char *named = tag ? NULL : malloc(tag_end - tag_start + 1);
+            if (named) {
+                memcpy(named, p->input + tag_start, tag_end - tag_start);
+                named[tag_end - tag_start] = '\0';
+            }
+            if (tag || named)
+                jd_fail_since(d, start, "unknown variant type \"%s\", got %s", tag ? tag : named);
+            free(named);
+        }
+        goto done;
+    }
+    if (!value) {
+        /* The value came before its type: read it now, where it is written. */
+        size_t end = p->pos;
+        p->pos = value_start;
+        value = jd_case(d, type, ci, refs);
+        p->pos = end;
+        if (!value) goto done;
+    }
+    result = east_variant_new(type->data.variant.cases[ci].name, value, type);
+done:
+    east_value_release(value);
+    free(tag);
+    return result;
+}
 
-        if (!jp_match(p, ']')) {
-            free(tmp_data);
-            return NULL;
+/* A Ref: a one-entry array. The Ref is recorded before its value is read,
+ * so the value may name it; the value is read where the Ref stands, as
+ * TypeScript reads it, so a container read as the value takes the place over
+ * from the Ref. */
+static EastValue *jd_ref_value(JDecoder *d, EastType *type, bool refs)
+{
+    JsonParser *p = &d->p;
+    bool failed;
+    EastValue *found = jd_referenced(d, type, refs, &failed);
+    if (found || failed) return found;
+
+    jp_skip_ws(p);
+    size_t start = p->pos;
+    if (p->pos < p->len && p->input[p->pos] == '[') {
+        p->pos++;
+        if (jp_peek(p) != ']') {
+            EastValue *ref = east_ref_new(east_null());
+            if (!ref) return NULL;
+            if (refs && !jpath_record(&d->refs, ref, type)) {
+                east_value_release(ref);
+                return NULL;
+            }
+            EastValue *inner = jd_value(d, type->data.element, refs);
+            if (!inner) {
+                east_value_release(ref);
+                return NULL;
+            }
+            east_ref_set(ref, inner);
+            east_value_release(inner);
+            if (jp_match(p, ']')) return ref;
+            east_value_release(ref);
         }
-        EastValue *vec = east_vector_new(elem_type, len);
-        if (vec && len > 0) memcpy(vec->data.vector.data, tmp_data, len * elem_size);
-        free(tmp_data);
+    }
+    p->pos = start;
+    jd_fail_got(d, "expected array with 1 entry");
+    return NULL;
+}
+
+/* A Vector: its elements read as the scalars they are, with no step. */
+static EastValue *jd_vector(JDecoder *d, EastType *type)
+{
+    JsonParser *p = &d->p;
+    EastType *elem = type->data.element;
+    size_t esize = json_tensor_elem_size(elem);
+    if (esize == 0) {
+        /* Refused before anything is read or allocated. */
+        if (d->err) jd_say(d, strdup(JSON_TENSOR_ELEMENT_MSG));
+        return NULL;
+    }
+    jp_skip_ws(p);
+    if (p->pos >= p->len || p->input[p->pos] != '[') {
+        jd_fail_got(d, "expected array for Vector");
+        return NULL;
+    }
+    p->pos++;
+    void *buf = NULL;
+    size_t cap = 0;
+    size_t len = 0;
+    if (jp_peek(p) != ']') {
+        for (;;) {
+            EastValue *el = jd_value(d, elem, false);
+            if (!el) {
+                jd_prefix(d, "[%zu]", len);
+                goto fail;
+            }
+            bool room = east_grow(&buf, &cap, len + 1, esize);
+            if (room) json_tensor_store(buf, len, elem->kind, el);
+            east_value_release(el);
+            if (!room) goto fail;
+            len++;
+            if (!jp_match(p, ',')) break;
+        }
+    }
+    if (!jp_match(p, ']')) goto fail;
+    {
+        EastValue *vec = east_vector_new_uninit(elem, len);
+        /* Copied as the vector holds it: its own length, which is `len`. */
+        if (vec && vec->data.vector.len > 0)
+            memcpy(vec->data.vector.data, buf, vec->data.vector.len * esize);
+        free(buf);
         return vec;
     }
+fail:
+    free(buf);
+    return NULL;
+}
 
-    case EAST_TYPE_MATRIX: {
-        EastType *elem_type = type->data.element;
-        if (!jp_match(p, '[')) {
-            if (err) jde_set_msg(err, jp_fmt_error(p, "expected array for Matrix"));
-            return NULL;
-        }
-        /* Reuse non-error path for matrix since test coverage is minimal */
-        size_t rows = 0, cols = 0;
-        size_t cap_flat = 64, elem_size = 0;
-        if (elem_type->kind == EAST_TYPE_FLOAT)
-            elem_size = sizeof(double);
-        else if (elem_type->kind == EAST_TYPE_INTEGER)
-            elem_size = sizeof(int64_t);
-        else if (elem_type->kind == EAST_TYPE_BOOLEAN)
-            elem_size = sizeof(bool);
+/* Refuses row `r` of a matrix for having `n` columns where the first has
+ * `cols`, as TypeScript does. */
+static void jd_ragged(JDecoder *d, size_t r, size_t n, size_t cols)
+{
+    if (!d->err) return;
+    jd_say(d, east_strfmt("matrix row %zu has %zu columns, expected %zu", r, n, cols));
+    jd_prefix(d, "[%zu]", r);
+}
 
-        void *flat_data = malloc(cap_flat * elem_size);
-        if (!flat_data) return NULL;
-        size_t flat_len = 0;
-
-        if (jp_peek(p) != ']') {
-            for (;;) {
-                if (!jp_match(p, '[')) {
-                    free(flat_data);
-                    return NULL;
-                }
-                size_t row_cols = 0;
-                if (jp_peek(p) != ']') {
-                    for (;;) {
-                        if (flat_len >= cap_flat) {
-                            cap_flat *= 2;
-                            void *nd = realloc(flat_data, cap_flat * elem_size);
-                            if (!nd) {
-                                free(flat_data);
-                                return NULL;
-                            }
-                            flat_data = nd;
-                        }
-                        EastValue *elem = jp_decode_err(p, elem_type, ctx, err);
-                        if (!elem) {
-                            free(flat_data);
-                            return NULL;
-                        }
-                        if (elem_type->kind == EAST_TYPE_FLOAT)
-                            ((double *)flat_data)[flat_len] = elem->data.float64;
-                        else if (elem_type->kind == EAST_TYPE_INTEGER)
-                            ((int64_t *)flat_data)[flat_len] = elem->data.integer;
-                        else if (elem_type->kind == EAST_TYPE_BOOLEAN)
-                            ((bool *)flat_data)[flat_len] = elem->data.boolean;
-                        east_value_release(elem);
-                        flat_len++;
-                        row_cols++;
-                        if (!jp_match(p, ',')) break;
-                    }
-                }
-                if (!jp_match(p, ']')) {
-                    free(flat_data);
-                    return NULL;
-                }
-                if (rows == 0) cols = row_cols;
-                rows++;
-                if (!jp_match(p, ',')) break;
+/* A Matrix: an array of rows, every one as wide as the first. A row that is
+ * not is refused when it is read, so the elements gathered are always rows
+ * times columns, which is what the matrix allocated holds. */
+static EastValue *jd_matrix(JDecoder *d, EastType *type)
+{
+    JsonParser *p = &d->p;
+    EastType *elem = type->data.element;
+    size_t esize = json_tensor_elem_size(elem);
+    if (esize == 0) {
+        if (d->err) jd_say(d, strdup(JSON_TENSOR_ELEMENT_MSG));
+        return NULL;
+    }
+    jp_skip_ws(p);
+    if (p->pos >= p->len || p->input[p->pos] != '[') {
+        jd_fail_got(d, "expected array for Matrix");
+        return NULL;
+    }
+    p->pos++;
+    void *buf = NULL;
+    size_t cap = 0;
+    size_t len = 0;
+    size_t rows = 0;
+    size_t cols = 0;
+    if (jp_peek(p) != ']') {
+        for (size_t r = 0;; r++) {
+            jp_skip_ws(p);
+            if (p->pos >= p->len || p->input[p->pos] != '[') {
+                jd_fail_got(d, "expected array for Matrix row");
+                jd_prefix(d, "[%zu]", r);
+                goto fail;
             }
+            p->pos++;
+            size_t c = 0;
+            if (jp_peek(p) != ']') {
+                for (;;) {
+                    if (r > 0 && c == cols) {
+                        /* Wider than the first row: counted to its end, for
+                         * the message, and nothing more of it is read. */
+                        size_t n = c;
+                        do {
+                            jp_skip_json_value(p);
+                            n++;
+                        } while (jp_match(p, ','));
+                        jd_ragged(d, r, n, cols);
+                        goto fail;
+                    }
+                    EastValue *el = jd_value(d, elem, false);
+                    if (!el) {
+                        jd_prefix(d, "[%zu][%zu]", r, c);
+                        goto fail;
+                    }
+                    bool room = east_grow(&buf, &cap, len + 1, esize);
+                    if (room) json_tensor_store(buf, len, elem->kind, el);
+                    east_value_release(el);
+                    if (!room) goto fail;
+                    len++;
+                    c++;
+                    if (!jp_match(p, ',')) break;
+                }
+            }
+            if (!jp_match(p, ']')) goto fail;
+            if (r == 0) {
+                cols = c;
+            } else if (c != cols) {
+                jd_ragged(d, r, c, cols);
+                goto fail;
+            }
+            rows++;
+            if (!jp_match(p, ',')) break;
         }
-        if (!jp_match(p, ']')) {
-            free(flat_data);
-            return NULL;
-        }
-        EastValue *mat = east_matrix_new(elem_type, rows, cols);
-        if (mat && flat_len > 0) memcpy(mat->data.matrix.data, flat_data, flat_len * elem_size);
-        free(flat_data);
+    }
+    if (!jp_match(p, ']')) goto fail;
+    {
+        EastValue *mat = east_matrix_new_uninit(elem, rows, cols);
+        /* Copied as the matrix holds it: rows times columns, the product its
+         * constructor checked, and what the rows above gathered. */
+        size_t count = mat ? mat->data.matrix.rows * mat->data.matrix.cols : 0;
+        if (count > 0) memcpy(mat->data.matrix.data, buf, count * esize);
+        free(buf);
         return mat;
     }
+fail:
+    free(buf);
+    return NULL;
+}
+
+/* ---- dispatch ---- */
+
+/* The value at the cursor read as `type`. `refs` says whether the place it
+ * stands is one a reference may stand in, and its containers be recorded. */
+static EastValue *jd_value(JDecoder *d, EastType *type, bool refs)
+{
+    if (!type) return NULL;
+    if (d->p.depth >= JSON_MAX_DEPTH) {
+        jd_fail_got(d, "maximum nesting depth exceeded");
+        return NULL;
+    }
+    d->p.depth++;
+    EastValue *result = jd_inner(d, type, refs);
+    d->p.depth--;
+    return result;
+}
+
+static EastValue *jd_inner(JDecoder *d, EastType *type, bool refs)
+{
+    JsonParser *p = &d->p;
+    switch (type->kind) {
+    case EAST_TYPE_NULL:
+        if (jp_match_str(p, "null")) return east_null();
+        jd_fail_got(d, "expected null");
+        return NULL;
+
+    case EAST_TYPE_BOOLEAN:
+        if (jp_match_str(p, "true")) return east_boolean(true);
+        if (jp_match_str(p, "false")) return east_boolean(false);
+        jd_fail_got(d, "expected boolean");
+        return NULL;
+
+    case EAST_TYPE_INTEGER:
+        return jd_integer(d);
+    case EAST_TYPE_FLOAT:
+        return jd_float(d);
+    case EAST_TYPE_STRING:
+        return jd_string(d);
+    case EAST_TYPE_DATETIME:
+        return jd_datetime(d);
+    case EAST_TYPE_BLOB:
+        return jd_blob(d);
+    case EAST_TYPE_ARRAY:
+    case EAST_TYPE_SET:
+        return jd_collection(d, type, refs);
+    case EAST_TYPE_DICT:
+        return jd_dict(d, type, refs);
+    case EAST_TYPE_STRUCT:
+        return jd_struct(d, type, refs);
+    case EAST_TYPE_VARIANT:
+        return jd_variant(d, type, refs);
+    case EAST_TYPE_REF:
+        return jd_ref_value(d, type, refs);
+    case EAST_TYPE_VECTOR:
+        return jd_vector(d, type);
+    case EAST_TYPE_MATRIX:
+        return jd_matrix(d, type);
 
     case EAST_TYPE_RECURSIVE:
-        if (type->data.recursive.node) {
-            return jp_decode_err(p, type->data.recursive.node, ctx, err);
-        }
-        return NULL;
+        /* Transparent: the value read as the type it wraps. */
+        return type->data.recursive.node ? jd_value(d, type->data.recursive.node, refs) : NULL;
 
     case EAST_TYPE_NEVER:
     case EAST_TYPE_FUNCTION:
     case EAST_TYPE_ASYNC_FUNCTION:
         return NULL;
     }
-
     return NULL;
 }
 
-static EastValue *jp_decode_array_err(JsonParser *p, EastType *type, JRefCtx *ctx, JDecodeErr *err)
+/* A whole document read as `type`, for both entry points. */
+static EastValue *json_decode_document(const char *json, EastType *type, JDecodeErr *err)
 {
-    /* Check for $ref */
-    EastValue *ref = jp_try_ref(p, ctx);
-    if (ref) return ref;
+    JDecoder d;
+    memset(&d, 0, sizeof d);
+    d.p.input = json;
+    d.p.len = strlen(json);
+    d.err = err;
+    jpath_init(&d.refs, true);
+    EastValue *result = jd_value(&d, type, true);
+    jpath_free(&d.refs);
+    jp_memo_free(d.p.memo);
+    return result;
+}
 
-    jp_skip_ws(p);
-    if (p->pos >= p->len || p->input[p->pos] != '[') {
-        const char *ename =
-            (type->kind == EAST_TYPE_SET) ? "expected array for Set" : "expected array";
-        if (err) jde_set_msg(err, jp_fmt_error(p, ename));
-        return NULL;
-    }
-
-    EastType *elem_type = type->data.element;
-    EastValue *arr;
-    if (type->kind == EAST_TYPE_SET) {
-        arr = east_set_new(elem_type);
-    } else {
-        arr = east_array_new(elem_type);
-    }
-    if (!arr) return NULL;
-
-    if (ctx) jref_register(ctx, arr);
-
-    if (!jp_match(p, '[')) {
-        east_value_release(arr);
-        return NULL;
-    }
-
-    if (jp_peek(p) != ']') {
-        size_t idx = 0;
-        for (;;) {
-            char idx_str[24];
-            snprintf(idx_str, sizeof(idx_str), "%zu", idx);
-            if (ctx) jref_push(ctx, idx_str);
-
-            JDecodeErr inner_err;
-            jde_init(&inner_err);
-            EastValue *elem = jp_decode_err(p, elem_type, ctx, err ? &inner_err : NULL);
-
-            if (ctx) jref_pop(ctx);
-
-            if (!elem) {
-                if (err && inner_err.message) {
-                    char pathbuf[32];
-                    snprintf(pathbuf, sizeof(pathbuf), "[%zu]", idx);
-                    jde_set_msg_path(err, inner_err.message, inner_err.path);
-                    inner_err.message = NULL;
-                    inner_err.path = NULL;
-                    jde_prepend_path(err, pathbuf);
-                }
-                jde_free(&inner_err);
-                east_value_release(arr);
-                return NULL;
-            }
-            jde_free(&inner_err);
-
-            if (type->kind == EAST_TYPE_SET) {
-                east_set_insert(arr, elem);
-            } else {
-                east_array_push(arr, elem);
-            }
-            east_value_release(elem);
-            idx++;
-            if (!jp_match(p, ',')) break;
-        }
-    }
-
-    if (!jp_match(p, ']')) {
-        east_value_release(arr);
-        return NULL;
-    }
-    return arr;
+EastValue *east_json_decode(const char *json, EastType *type)
+{
+    if (!json || !type) return NULL;
+    return json_decode_document(json, type, NULL);
 }
 
 EastValue *east_json_decode_with_error(const char *json, EastType *type, char **error_out)
 {
+    if (error_out) *error_out = NULL;
     if (!json || !type) return NULL;
 
-    JsonParser parser;
-    parser.input = json;
-    parser.pos = 0;
-    parser.len = strlen(json);
-    parser.depth = 0;
-
-    jp_debug = (getenv("EAST_JSON_DEBUG") != NULL);
-
-    JRefCtx *ctx = jref_ctx_new();
-    JDecodeErr err;
-    jde_init(&err);
-
-    EastValue *result = jp_decode_err(&parser, type, ctx, error_out ? &err : NULL);
-    jref_ctx_free(ctx);
-
+    JDecodeErr err = {NULL, NULL};
+    EastValue *result = json_decode_document(json, type, error_out ? &err : NULL);
     if (!result && error_out && err.message) {
-        /* Build the complete error string */
         char *type_str = east_print_type(type);
-        const char *path_str = (err.path && err.path[0]) ? err.path : NULL;
-        size_t total = strlen(err.message) + 200;
-        if (path_str) total += strlen(path_str);
-        if (type_str) total += strlen(type_str);
-        char *full_msg = malloc(total);
-        if (path_str) {
-            snprintf(full_msg, total,
-                     "Error occurred because %s at %s (line 1, col 1) while parsing value of type "
-                     "\"%s\"",
-                     err.message, path_str, type_str ? type_str : "?");
-        } else {
-            snprintf(full_msg, total,
-                     "Error occurred because %s (line 1, col 1) while parsing value of type \"%s\"",
-                     err.message, type_str ? type_str : "?");
-        }
+        const char *printed = type_str ? type_str : "?";
+        *error_out =
+            err.path && err.path[0]
+                ? east_strfmt("Error occurred because %s at %s (line 1, col 1) while parsing "
+                              "value of type \"%s\"",
+                              err.message, err.path, printed)
+                : east_strfmt("Error occurred because %s (line 1, col 1) while parsing value of "
+                              "type \"%s\"",
+                              err.message, printed);
         free(type_str);
-        *error_out = full_msg;
-    } else if (error_out) {
-        *error_out = NULL;
+    }
+    free(err.message);
+    free(err.path);
+    return result;
+}
+
+/* ================================================================== */
+/*  JSON Encoder (type-driven)                                         */
+/* ================================================================== */
+
+/*
+ * The type says how each value is written. A container written before —
+ * the same Array, Set, Dict or Ref, by identity — is written as a reference to
+ * where it was, {"$ref": "N#a/b"}, exactly as TypeScript's toJSONFor writes it,
+ * so a value that holds itself is written once and referred to, never walked
+ * for ever. A container reached only once — held by nothing but the one place
+ * the walk reaches it from — cannot be written twice. A value in which every
+ * container is so, the usual case, is written by a walk that builds no path
+ * and remembers nothing; a value in which one is not is written again, whole,
+ * by the walk that does, which still neither looks for nor remembers a
+ * container reached once, and whose path to where it stands is the chain of
+ * its callers' frames, given nodes only when a place is remembered: what the
+ * references cost is paid only where something is shared.
+ *
+ * Each value is written as the kind its type says, checked once per container
+ * (never per scalar). A variant's case is found by its name in the type it is
+ * written as, so a value built as a narrower variant is written under its own
+ * case. Nesting is bounded as the decoders bound it (JSON_MAX_DEPTH, a level
+ * per value and per Recursive wrapper, none for a flat Option's payload), so
+ * nothing written here is deeper than they read. Any failure fails the encode.
+ */
+
+/* Containers written so far, by identity, with where each was written. */
+typedef struct {
+    const EastValue *value; /* NULL: empty */
+    JPathNode *place;
+} JSeenSlot;
+
+/* Where the value being written stands: a step down from the place above
+ * it, held in the frame of the call writing it, so walking down costs a
+ * store per element. A place is given its node only when something written
+ * at or below it is remembered. */
+typedef struct JFrame JFrame;
+struct JFrame {
+    JFrame *up;       /* NULL at the root */
+    const char *name; /* the step's name, or NULL for a position */
+    size_t index;
+    size_t depth;    /* steps from the root */
+    JPathNode *node; /* this place's node, once it has one */
+};
+
+typedef struct {
+    StrBuf sb;
+    int depth;
+    bool shared;     /* the fast walk met a value held more than once */
+    JPath places;    /* the nodes of places remembered (unindexed) */
+    JSeenSlot *seen; /* open addressing; a power of two slots, or none */
+    size_t seen_cap;
+    size_t seen_count;
+    JPathNode **chain; /* a reference's target, its steps root first */
+    size_t chain_cap;
+    JFrame **frames; /* where a reference is written, its steps root first */
+    size_t frames_cap;
+} JsonEncoder;
+
+/* The node of the place `f` is, made — and its parents' — if it has none. */
+static JPathNode *je_place(JsonEncoder *e, JFrame *f)
+{
+    if (f->node) return f->node;
+    JPathNode *parent = je_place(e, f->up); /* the root's node is set from the start */
+    if (!parent) return NULL;
+    JPathStep step = {f->name, f->index, NULL};
+    f->node = jpath_new_node(&e->places, parent, &step);
+    return f->node;
+}
+
+static size_t je_hash(const EastValue *value)
+{
+    uint64_t h = (uint64_t)(uintptr_t)value;
+    h ^= h >> 33;
+    h *= UINT64_C(0xff51afd7ed558ccd);
+    h ^= h >> 33;
+    return (size_t)h;
+}
+
+static JPathNode *je_seen_get(const JsonEncoder *e, const EastValue *value)
+{
+    if (!e->seen_cap) return NULL;
+    size_t mask = e->seen_cap - 1;
+    for (size_t h = je_hash(value) & mask; e->seen[h].value; h = (h + 1) & mask) {
+        if (e->seen[h].value == value) return e->seen[h].place;
+    }
+    return NULL;
+}
+
+static bool je_seen_put(JsonEncoder *e, const EastValue *value, JPathNode *place)
+{
+    if ((e->seen_count + 1) * 2 > e->seen_cap) {
+        size_t cap = 64;
+        if (e->seen_cap && !east_size_mul(e->seen_cap, 2, &cap)) return false;
+        JSeenSlot *table = east_calloc_array(cap, sizeof(JSeenSlot));
+        if (!table) return false;
+        for (size_t i = 0; i < e->seen_cap; i++) {
+            if (!e->seen[i].value) continue;
+            size_t h = je_hash(e->seen[i].value) & (cap - 1);
+            while (table[h].value)
+                h = (h + 1) & (cap - 1);
+            table[h] = e->seen[i];
+        }
+        free(e->seen);
+        e->seen = table;
+        e->seen_cap = cap;
+    }
+    size_t mask = e->seen_cap - 1;
+    size_t h = je_hash(value) & mask;
+    while (e->seen[h].value)
+        h = (h + 1) & mask;
+    e->seen[h] = (JSeenSlot){value, place};
+    e->seen_count++;
+    return true;
+}
+
+/* Writes {"$ref": "N#a/b"} at `at`, naming `target`: N the steps up to the
+ * place the two share, then the target's steps below it, each escaped as RFC
+ * 6901 says — TypeScript's encodeRelativeRef. */
+static bool je_write_ref(JsonEncoder *e, JFrame *at, JPathNode *target)
+{
+    size_t n = target->depth;
+    size_t depth = at->depth;
+    void *grown = e->chain;
+    if (!east_grow(&grown, &e->chain_cap, n ? n : 1, sizeof(JPathNode *))) return false;
+    e->chain = grown;
+    grown = e->frames;
+    if (!east_grow(&grown, &e->frames_cap, depth ? depth : 1, sizeof(JFrame *))) return false;
+    e->frames = grown;
+    for (JPathNode *t = target; t->parent; t = t->parent)
+        e->chain[t->depth - 1] = t;
+    for (JFrame *f = at; f->up; f = f->up)
+        e->frames[f->depth - 1] = f;
+    /* A place shared with the target is one it was written under, so the
+     * frame there still holds the node the target's own path holds. */
+    size_t common = 0;
+    while (common < depth && common < n && e->frames[common]->node == e->chain[common])
+        common++;
+
+    StrBuf ref = strbuf_new(32);
+    char head[32];
+    snprintf(head, sizeof head, "%zu#", depth - common);
+    strbuf_append_str(&ref, head);
+    for (size_t i = common; i < n; i++) {
+        if (i > common) strbuf_append_char(&ref, '/');
+        char buf[24];
+        size_t len;
+        const char *text = jpath_text(e->chain[i]->name, e->chain[i]->index, buf, &len);
+        for (size_t k = 0; k < len; k++) {
+            if (text[k] == '~')
+                strbuf_append_str(&ref, "~0");
+            else if (text[k] == '/')
+                strbuf_append_str(&ref, "~1");
+            else
+                strbuf_append_char(&ref, text[k]);
+        }
+    }
+    size_t ref_len = ref.len;
+    char *ref_text = strbuf_finish(&ref);
+    if (!ref_text) return false;
+    strbuf_append_str(&e->sb, "{\"$ref\":");
+    strbuf_append_json_string(&e->sb, ref_text, ref_len);
+    strbuf_append_char(&e->sb, '}');
+    free(ref_text);
+    return !e->sb.failed;
+}
+
+/* Inlined where it is called, so the walk's body is compiled once for each
+ * walk with what the walk does not do left out, and a value is written in
+ * its container's own loop when it holds no other. */
+#if defined(__GNUC__) || defined(__clang__)
+#define JE_INLINE __attribute__((always_inline)) inline
+#elif defined(_MSC_VER)
+#define JE_INLINE __forceinline
+#else
+#define JE_INLINE inline
+#endif
+
+/* Before a container is written: its kind checked against the type's, a
+ * paged one read whole, and — unless it is reached only once — the
+ * containers written so far searched for it. 1: write it, *value what to
+ * read; 0: it was written before, and a reference to there is written; -1:
+ * fail. `once` says the place it is reached from is written once, so a
+ * container held by nothing else is reached once. The fast walk writes only
+ * such containers, and stops at any other (e->shared). */
+static JE_INLINE int je_container(JsonEncoder *e, EastValue **value, EastValueKind kind, bool once,
+                                  JFrame *at, const bool tracking)
+{
+    EastValue *self = *value;
+    if (self->kind != kind) {
+        if (self->kind != EAST_VAL_PAGED || kind == EAST_VAL_REF) return -1;
+        EastValue *v = east_paged_hydrated(self);
+        if (!v || v->kind != kind) return -1;
+        *value = v;
+    }
+    if (once && self->ref_count == 1) return 1;
+    if (!tracking) {
+        e->shared = true;
+        return -1;
+    }
+    JPathNode *place = je_seen_get(e, self);
+    if (place) return je_write_ref(e, at, place) ? 0 : -1;
+    place = je_place(e, at);
+    if (!place || !je_seen_put(e, self, place)) return -1;
+    return 1;
+}
+
+static void json_write_float(StrBuf *sb, double f)
+{
+    if (f != f) {
+        strbuf_append_str(sb, "\"NaN\"");
+    } else if (isinf(f)) {
+        strbuf_append_str(sb, f > 0 ? "\"Infinity\"" : "\"-Infinity\"");
+    } else if (f == 0.0 && signbit(f)) {
+        strbuf_append_str(sb, "\"-0.0\"");
+    } else {
+        char numbuf[64];
+        /* An integer a double holds exactly is written as one. The range is
+         * tested before the conversion, which is undefined outside it. */
+        if (f >= -9007199254740992.0 && f <= 9007199254740992.0 && f == (double)(long long)f)
+            snprintf(numbuf, sizeof(numbuf), "%lld", (long long)f);
+        else
+            east_fmt_double(numbuf, sizeof(numbuf), f);
+        strbuf_append_str(sb, numbuf);
+    }
+}
+
+static void json_write_integer(StrBuf *sb, int64_t n)
+{
+    /* As a string, to keep all 64 bits */
+    char numbuf[32];
+    snprintf(numbuf, sizeof(numbuf), "\"%lld\"", (long long)n);
+    strbuf_append_str(sb, numbuf);
+}
+
+static void json_write_datetime(StrBuf *sb, int64_t millis)
+{
+    /* ISO 8601 with milliseconds and +00:00 timezone */
+    int64_t secs = millis / 1000;
+    int64_t ms = millis % 1000;
+    if (ms < 0) {
+        ms += 1000;
+        secs--;
     }
 
-    jde_free(&err);
-    return result;
+    /* Days from epoch */
+    int64_t days = secs / 86400;
+    int64_t rem = secs % 86400;
+    if (rem < 0) {
+        rem += 86400;
+        days--;
+    }
+    int hour = (int)(rem / 3600);
+    rem %= 3600;
+    int min = (int)(rem / 60);
+    int sec = (int)(rem % 60);
+
+    /* Convert days since epoch to year/month/day */
+    /* Algorithm from http://howardhinnant.github.io/date_algorithms.html */
+    int64_t z = days + 719468;
+    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    int64_t doe = z - era * 146097;
+    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t y = yoe + era * 400;
+    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    int64_t mp = (5 * doy + 2) / 153;
+    int64_t d = doy - (153 * mp + 2) / 5 + 1;
+    int64_t m = mp + (mp < 10 ? 3 : -9);
+    y += (m <= 2) ? 1 : 0;
+
+    char datebuf[64];
+    snprintf(datebuf, sizeof(datebuf), "\"%04d-%02d-%02dT%02d:%02d:%02d.%03d+00:00\"", (int)y,
+             (int)m, (int)d, hour, min, sec, (int)ms);
+    strbuf_append_str(sb, datebuf);
+}
+
+/* The kind of element a vector's or matrix's buffer holds: Integer, Boolean,
+ * or Float for any other element type (values.c sizes it so). */
+static EastTypeKind json_buffer_kind(const EastType *elem_type)
+{
+    if (elem_type && (elem_type->kind == EAST_TYPE_INTEGER || elem_type->kind == EAST_TYPE_BOOLEAN))
+        return elem_type->kind;
+    return EAST_TYPE_FLOAT;
+}
+
+/* Element `i` of a buffer of `kind` elements, as its scalar is written. */
+static void json_write_element(StrBuf *sb, const void *data, size_t i, EastTypeKind kind)
+{
+    if (kind == EAST_TYPE_FLOAT)
+        json_write_float(sb, ((const double *)data)[i]);
+    else if (kind == EAST_TYPE_INTEGER)
+        json_write_integer(sb, ((const int64_t *)data)[i]);
+    else
+        strbuf_append_str(sb, ((const unsigned char *)data)[i] ? "true" : "false");
+}
+
+static void json_write_blob(StrBuf *sb, const uint8_t *data, size_t len)
+{
+    /* Encode as hex string "0x..." (matches TypeScript East JSON format) */
+    strbuf_append_str(sb, "\"0x");
+    for (size_t i = 0; i < len; i++) {
+        char hex[3];
+        snprintf(hex, sizeof(hex), "%02x", data[i]);
+        strbuf_append_str(sb, hex);
+    }
+    strbuf_append_char(sb, '"');
+}
+
+/* A value whose type holds no other value, written; false, nothing written,
+ * for one whose type does. Most of what a document holds is such values, so
+ * each container writes them in its own loop (je_write), with no call. A
+ * value of no type, or of a type with no JSON form, is null. */
+static JE_INLINE bool je_scalar(StrBuf *sb, const EastValue *value, const EastType *type)
+{
+    if (!value || !type) {
+        strbuf_append(sb, "null", 4);
+        return true;
+    }
+    switch (type->kind) {
+    case EAST_TYPE_NEVER:
+    case EAST_TYPE_NULL:
+    case EAST_TYPE_FUNCTION:
+    case EAST_TYPE_ASYNC_FUNCTION:
+        strbuf_append(sb, "null", 4);
+        return true;
+    case EAST_TYPE_BOOLEAN:
+        if (value->data.boolean)
+            strbuf_append(sb, "true", 4);
+        else
+            strbuf_append(sb, "false", 5);
+        return true;
+    case EAST_TYPE_INTEGER:
+        json_write_integer(sb, value->data.integer);
+        return true;
+    case EAST_TYPE_FLOAT:
+        json_write_float(sb, value->data.float64);
+        return true;
+    case EAST_TYPE_STRING:
+        strbuf_append_json_string(sb, value->data.string.data, value->data.string.len);
+        return true;
+    case EAST_TYPE_DATETIME:
+        json_write_datetime(sb, value->data.datetime);
+        return true;
+    case EAST_TYPE_BLOB:
+        json_write_blob(sb, value->data.blob.data, value->data.blob.len);
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* One level down, into a value's children, counted as the decoders count
+ * levels: false when the children would lie deeper than JSON_MAX_DEPTH, which
+ * no decoder reads. Only a value with children goes down, so a scalar costs
+ * no count; e->depth is the level of the value being written, less one. */
+static inline bool je_descend(JsonEncoder *e)
+{
+    if (e->depth + 1 >= JSON_MAX_DEPTH) return false;
+    e->depth++;
+    return true;
+}
+
+static bool je_fast(JsonEncoder *e, EastValue *value, EastType *type);
+static bool je_track(JsonEncoder *e, EastValue *value, EastType *type, bool once, JFrame *at);
+
+/* Whether a type's values may hold others: what je_scalar does not write. */
+static JE_INLINE bool je_holds_others(EastTypeKind kind)
+{
+    switch (kind) {
+    case EAST_TYPE_ARRAY:
+    case EAST_TYPE_SET:
+    case EAST_TYPE_DICT:
+    case EAST_TYPE_STRUCT:
+    case EAST_TYPE_VARIANT:
+    case EAST_TYPE_REF:
+    case EAST_TYPE_VECTOR:
+    case EAST_TYPE_MATRIX:
+    case EAST_TYPE_RECURSIVE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* Writes `value` as `type` where `at` stands. `once`: that place is written
+ * once, so a container nothing else holds is reached once. False for a value
+ * that cannot be written, or that the fast walk stops at; the buffer's own
+ * failure is read once, at the end, since a failed buffer takes nothing
+ * more. */
+static JE_INLINE bool je_write(JsonEncoder *e, EastValue *value, EastType *type, bool once,
+                               JFrame *at, const bool tracking)
+{
+    if (!value || !type || !je_holds_others(type->kind)) return je_scalar(&e->sb, value, type);
+    if (tracking) return je_track(e, value, type, once, at);
+    if (!once) {
+        /* Held twice, it may hold a container reached twice. */
+        e->shared = true;
+        return false;
+    }
+    return je_fast(e, value, type);
+}
+
+/* je_write for a value that holds others, the body of both walks. The fast
+ * walk (tracking false) builds no path and remembers nothing: it writes a
+ * value in which every container, and every struct or variant holding one,
+ * is held once — so nothing in it can be reached twice — and stops at the
+ * first that is not, for the tracking walk to write the value whole. */
+static JE_INLINE bool je_body(JsonEncoder *e, EastValue *value, EastType *type, bool once,
+                              JFrame *at, const bool tracking)
+{
+    StrBuf *sb = &e->sb;
+    switch (type->kind) {
+    case EAST_TYPE_NEVER:
+    case EAST_TYPE_NULL:
+    case EAST_TYPE_BOOLEAN:
+    case EAST_TYPE_INTEGER:
+    case EAST_TYPE_FLOAT:
+    case EAST_TYPE_STRING:
+    case EAST_TYPE_DATETIME:
+    case EAST_TYPE_BLOB:
+    case EAST_TYPE_FUNCTION:
+    case EAST_TYPE_ASYNC_FUNCTION:
+        return je_scalar(sb, value, type);
+
+    case EAST_TYPE_ARRAY: {
+        int r = je_container(e, &value, EAST_VAL_ARRAY, once, at, tracking);
+        if (r <= 0) return r == 0;
+        EastType *elem_type = type->data.element;
+        size_t len = value->data.array.len;
+        if (len > 0 && !je_descend(e)) return false;
+        JFrame elem;
+        if (tracking) elem = (JFrame){at, NULL, 0, at->depth + 1, NULL};
+        strbuf_append_char(sb, '[');
+        for (size_t i = 0; i < len; i++) {
+            if (i > 0) strbuf_append_char(sb, ',');
+            if (tracking) {
+                elem.index = i;
+                elem.node = NULL;
+            }
+            if (!je_write(e, value->data.array.items[i], elem_type, true, &elem, tracking))
+                return false;
+        }
+        strbuf_append_char(sb, ']');
+        if (len > 0) e->depth--;
+        break;
+    }
+
+    case EAST_TYPE_SET: {
+        int r = je_container(e, &value, EAST_VAL_SET, once, at, tracking);
+        if (r <= 0) return r == 0;
+        /* In order once, so each element below is read without a sync. */
+        if (!east_set_sync(value)) return false;
+        EastType *elem_type = type->data.element;
+        size_t len = value->data.set.len;
+        if (len > 0 && !je_descend(e)) return false;
+        JFrame elem;
+        if (tracking) elem = (JFrame){at, NULL, 0, at->depth + 1, NULL};
+        strbuf_append_char(sb, '[');
+        for (size_t i = 0; i < len; i++) {
+            if (i > 0) strbuf_append_char(sb, ',');
+            if (tracking) {
+                elem.index = i;
+                elem.node = NULL;
+            }
+            if (!je_write(e, east_set_at(value, i), elem_type, true, &elem, tracking)) return false;
+        }
+        strbuf_append_char(sb, ']');
+        if (len > 0) e->depth--;
+        break;
+    }
+
+    case EAST_TYPE_DICT: {
+        int r = je_container(e, &value, EAST_VAL_DICT, once, at, tracking);
+        if (r <= 0) return r == 0;
+        if (!east_dict_sync(value)) return false;
+        EastType *key_type = type->data.dict.key;
+        EastType *val_type = type->data.dict.value;
+        size_t len = value->data.dict.len;
+        if (len > 0 && !je_descend(e)) return false;
+        JFrame entry, key, val;
+        if (tracking) {
+            entry = (JFrame){at, NULL, 0, at->depth + 1, NULL};
+            key = (JFrame){&entry, "key", 0, at->depth + 2, NULL};
+            val = (JFrame){&entry, "value", 0, at->depth + 2, NULL};
+        }
+        strbuf_append_char(sb, '[');
+        for (size_t i = 0; i < len; i++) {
+            if (i > 0) strbuf_append_char(sb, ',');
+            if (tracking) {
+                entry.index = i;
+                entry.node = key.node = val.node = NULL;
+            }
+            strbuf_append_str(sb, "{\"key\":");
+            if (!je_write(e, east_dict_key_at(value, i), key_type, true, &key, tracking))
+                return false;
+            strbuf_append_str(sb, ",\"value\":");
+            if (!je_write(e, east_dict_val_at(value, i), val_type, true, &val, tracking))
+                return false;
+            strbuf_append_char(sb, '}');
+        }
+        strbuf_append_char(sb, ']');
+        if (len > 0) e->depth--;
+        break;
+    }
+
+    case EAST_TYPE_STRUCT: {
+        size_t nf = type->data.struct_.num_fields;
+        /* Struct values always have fields in type schema order */
+        if (value->kind != EAST_VAL_STRUCT || value->data.struct_.num_fields != nf) return false;
+        bool fields_once = once && value->ref_count == 1;
+        if (nf > 0 && !je_descend(e)) return false;
+        JFrame field;
+        if (tracking) field = (JFrame){at, NULL, 0, at->depth + 1, NULL};
+        strbuf_append_char(sb, '{');
+        for (size_t i = 0; i < nf; i++) {
+            if (i > 0) strbuf_append_char(sb, ',');
+            const char *fname = type->data.struct_.fields[i].name;
+            strbuf_append_json_string(sb, fname, strlen(fname));
+            strbuf_append_char(sb, ':');
+            if (tracking) {
+                field.name = fname;
+                field.node = NULL;
+            }
+            if (!je_write(e, value->data.struct_.field_values[i], type->data.struct_.fields[i].type,
+                          fields_once, &field, tracking))
+                return false;
+        }
+        strbuf_append_char(sb, '}');
+        if (nf > 0) e->depth--;
+        break;
+    }
+
+    case EAST_TYPE_VARIANT: {
+        if (value->kind != EAST_VAL_VARIANT) return false;
+        bool value_once = once && value->ref_count == 1;
+        EastType *flat = json_flat_option_payload(type);
+        if (flat) {
+            /* An Option whose payload never encodes as null: none is null and
+             * some is the payload itself, at the Option's own position. */
+            if (strcmp(east_variant_case_name(value), "none") == 0) {
+                strbuf_append_str(sb, "null");
+                break;
+            }
+            return je_write(e, value->data.variant.value, flat, value_once, at, tracking);
+        }
+        /* The case by its name in this type: the value's own index counts the
+         * cases of the type it was made as, which may be a narrower one. The
+         * index stands when this type's case there is the value's own tag —
+         * a typed variant's tag is its type's copy of the name — and is
+         * looked up by name otherwise. */
+        size_t ci = value->data.variant.case_idx;
+        if (ci >= type->data.variant.num_cases ||
+            type->data.variant.cases[ci].name != value->data.variant.case_tag)
+            ci = east_variant_type_case_idx(type, east_variant_case_name(value));
+        if (ci == SIZE_MAX) return false;
+        const char *case_name = type->data.variant.cases[ci].name;
+        strbuf_append_str(sb, "{\"type\":");
+        strbuf_append_json_string(sb, case_name, strlen(case_name));
+        strbuf_append_str(sb, ",\"value\":");
+        if (!je_descend(e)) return false;
+        JFrame payload;
+        if (tracking) payload = (JFrame){at, case_name, 0, at->depth + 1, NULL};
+        if (!je_write(e, value->data.variant.value, type->data.variant.cases[ci].type, value_once,
+                      &payload, tracking))
+            return false;
+        e->depth--;
+        strbuf_append_char(sb, '}');
+        break;
+    }
+
+    case EAST_TYPE_REF: {
+        int r = je_container(e, &value, EAST_VAL_REF, once, at, tracking);
+        if (r <= 0) return r == 0;
+        /* Encode as single-element JSON array [value] — one step down, "0",
+         * as TypeScript writes it. */
+        if (!je_descend(e)) return false;
+        JFrame held;
+        if (tracking) held = (JFrame){at, "0", 0, at->depth + 1, NULL};
+        strbuf_append_char(sb, '[');
+        if (!je_write(e, value->data.ref.value, type->data.element, true, &held, tracking))
+            return false;
+        strbuf_append_char(sb, ']');
+        e->depth--;
+        break;
+    }
+
+    case EAST_TYPE_VECTOR: {
+        /* Read as the buffer the vector holds, which must be the type's. */
+        EastTypeKind kind = type->data.element ? type->data.element->kind : EAST_TYPE_NEVER;
+        if (value->kind != EAST_VAL_VECTOR || !json_tensor_elem_size(type->data.element) ||
+            json_buffer_kind(value->data.vector.elem_type) != kind)
+            return false;
+        strbuf_append_char(sb, '[');
+        for (size_t i = 0; i < value->data.vector.len; i++) {
+            if (i > 0) strbuf_append_char(sb, ',');
+            json_write_element(sb, value->data.vector.data, i, kind);
+        }
+        strbuf_append_char(sb, ']');
+        break;
+    }
+
+    case EAST_TYPE_MATRIX: {
+        EastTypeKind kind = type->data.element ? type->data.element->kind : EAST_TYPE_NEVER;
+        if (value->kind != EAST_VAL_MATRIX || !json_tensor_elem_size(type->data.element) ||
+            json_buffer_kind(value->data.matrix.elem_type) != kind)
+            return false;
+        size_t rows = value->data.matrix.rows;
+        size_t cols = value->data.matrix.cols;
+        strbuf_append_char(sb, '[');
+        for (size_t r = 0; r < rows; r++) {
+            if (r > 0) strbuf_append_char(sb, ',');
+            strbuf_append_char(sb, '[');
+            for (size_t c = 0; c < cols; c++) {
+                if (c > 0) strbuf_append_char(sb, ',');
+                json_write_element(sb, value->data.matrix.data, r * cols + c, kind);
+            }
+            strbuf_append_char(sb, ']');
+        }
+        strbuf_append_char(sb, ']');
+        break;
+    }
+
+    case EAST_TYPE_RECURSIVE: {
+        /* Unwrap: encode via the inner node type, a level down as the
+         * decoders count a wrapper */
+        if (!type->data.recursive.node) {
+            strbuf_append_str(sb, "null");
+            break;
+        }
+        if (!je_descend(e)) return false;
+        bool ok = je_write(e, value, type->data.recursive.node, once, at, tracking);
+        e->depth--;
+        return ok;
+    }
+    }
+    return true;
+}
+
+static bool je_fast(JsonEncoder *e, EastValue *value, EastType *type)
+{
+    return je_body(e, value, type, true, NULL, false);
+}
+
+static bool je_track(JsonEncoder *e, EastValue *value, EastType *type, bool once, JFrame *at)
+{
+    return je_body(e, value, type, once, at, true);
+}
+
+char *east_json_encode(EastValue *value, EastType *type)
+{
+    JsonEncoder e;
+    memset(&e, 0, sizeof e);
+    e.sb = strbuf_new(256);
+    jpath_init(&e.places, false);
+    bool ok = je_write(&e, value, type, true, NULL, false);
+    if (!ok && e.shared && !e.sb.failed) {
+        /* Something in it is held more than once: written again, whole, by
+         * the walk that remembers where each such container is written. */
+        e.sb.len = 0;
+        e.sb.data[0] = '\0';
+        e.depth = 0;
+        JFrame root = {NULL, NULL, 0, 0, &e.places.root};
+        ok = je_write(&e, value, type, true, &root, true);
+    }
+    jpath_free(&e.places);
+    free(e.seen);
+    free(e.chain);
+    free(e.frames);
+    if (!ok) {
+        free(e.sb.data);
+        return NULL;
+    }
+    return strbuf_finish(&e.sb);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2956,17 +2997,21 @@ EastSourceMap *east_source_map_from_value(EastValue *sm_val)
 
     EastSourceMap *sm = east_source_map_new();
     if (!sm) return NULL;
+    /* Each count is set once its stack is held, and the stack count once both
+     * tables are, so a map released part-built frees exactly what it holds. */
+    sm->stacks = east_calloc_array(ns, sizeof(EastLocation *));
+    sm->stack_counts = east_calloc_array(ns, sizeof(size_t));
+    if (!sm->stacks || !sm->stack_counts) goto fail;
     sm->num_stacks = ns;
-    sm->stacks = calloc(ns, sizeof(EastLocation *));
-    sm->stack_counts = calloc(ns, sizeof(size_t));
 
     for (size_t i = 0; i < ns; i++) {
         EastValue *stack = stacks_val->data.array.items[i];
         if (!stack || stack->kind != EAST_VAL_ARRAY) continue;
         size_t nf = stack->data.array.len;
-        sm->stack_counts[i] = nf;
         if (nf == 0) continue;
-        sm->stacks[i] = calloc(nf, sizeof(EastLocation));
+        sm->stacks[i] = east_calloc_array(nf, sizeof(EastLocation));
+        if (!sm->stacks[i]) goto fail;
+        sm->stack_counts[i] = nf;
         for (size_t j = 0; j < nf; j++) {
             EastValue *frame = stack->data.array.items[j];
             if (!frame || frame->kind != EAST_VAL_STRUCT) continue;
@@ -2974,14 +3019,20 @@ EastSourceMap *east_source_map_from_value(EastValue *sm_val)
             EastValue *fn_v = east_struct_get_field_idx(frame, 0);
             EastValue *ln_v = east_struct_get_field_idx(frame, 1);
             EastValue *col_v = east_struct_get_field_idx(frame, 2);
-            if (fn_v && fn_v->kind == EAST_VAL_STRING)
+            if (fn_v && fn_v->kind == EAST_VAL_STRING) {
                 sm->stacks[i][j].filename = strdup(fn_v->data.string.data);
+                if (!sm->stacks[i][j].filename) goto fail;
+            }
             if (ln_v && ln_v->kind == EAST_VAL_INTEGER) sm->stacks[i][j].line = ln_v->data.integer;
             if (col_v && col_v->kind == EAST_VAL_INTEGER)
                 sm->stacks[i][j].column = col_v->data.integer;
         }
     }
     return sm;
+
+fail:
+    east_source_map_release(sm);
+    return NULL;
 }
 
 IRNode *east_json_decode_ir(const char *json, EastValue **ir_value_out,
@@ -3001,6 +3052,7 @@ IRNode *east_json_decode_ir(const char *json, EastValue **ir_value_out,
     EastType *sm_type = east_struct_type((const char *[]){"stacks"}, (EastType *[]){stacks_arr}, 1);
     EastType *wrapper_type = east_struct_type((const char *[]){"ir", "source_map"},
                                               (EastType *[]){east_ir_type, sm_type}, 2);
+    if (!wrapper_type) return NULL; /* its parts could not be had */
 
     EastValue *wrapper_val = east_json_decode(json, wrapper_type);
 
@@ -3094,13 +3146,11 @@ struct EastJsonReader {
 
 static void jr_path_push_len(EastJsonReader *r, const char *seg, size_t len)
 {
-    if (r->path_len >= r->path_cap) {
-        size_t cap = r->path_cap ? r->path_cap * 2 : 16;
-        JrSegment *np = realloc(r->path, cap * sizeof(JrSegment));
-        if (!np) return;
-        r->path = np;
-        r->path_cap = cap;
-    }
+    void *grown = r->path;
+    if (!east_grow(&grown, &r->path_cap, r->path_len < 16 ? 16 : r->path_len + 1,
+                   sizeof(JrSegment)))
+        return;
+    r->path = grown;
     char *copy = malloc(len + 1);
     if (!copy) return;
     memcpy(copy, seg, len);
@@ -3160,33 +3210,29 @@ static void *jr_fail(EastJsonReader *r, char **error_out, const char *fmt, ...)
     if (!error_out) return NULL;
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(NULL, 0, fmt, ap);
+    char *body = east_vstrfmt(fmt, ap);
     va_end(ap);
-    if (n < 0) {
-        *error_out = NULL;
-        return NULL;
-    }
-    char *body = malloc((size_t)n + 1);
     if (!body) {
         *error_out = NULL;
         return NULL;
     }
-    va_start(ap, fmt);
-    vsnprintf(body, (size_t)n + 1, fmt, ap);
-    va_end(ap);
 
     char *ptr = jr_pointer(r);
     if (ptr && ptr[0]) {
-        size_t total = strlen(ptr) + 2 + (size_t)n + 1;
-        char *msg = malloc(total);
-        if (msg) snprintf(msg, total, "%s: %s", ptr, body);
+        *error_out = east_strfmt("%s: %s", ptr, body);
         free(body);
-        *error_out = msg;
     } else {
         *error_out = body;
     }
     free(ptr);
     return NULL;
+}
+
+/* A part of a message that may be missing — a quote or description that
+ * memory could not be had for — as text a %s can take. */
+static const char *jr_text(const char *s)
+{
+    return s ? s : "";
 }
 
 /* ---- UTF-8 ---- */
@@ -3433,7 +3479,14 @@ static bool jr_scan_string(EastJsonReader *r, StrBuf *sb, char **error_out)
             return false;
         }
         p->pos++;
-        if (b == '"') return true;
+        if (b == '"') {
+            /* A string the buffer could not grow to hold is not read short. */
+            if (sb && sb->failed) {
+                jr_fail(r, error_out, "out of memory");
+                return false;
+            }
+            return true;
+        }
 
         if (p->pos >= p->len) {
             jr_fail(r, error_out, "unexpected end of document");
@@ -3517,7 +3570,7 @@ static char *jr_read_name(EastJsonReader *r, const char *what, size_t *len_out, 
     jp_skip_ws(&r->p);
     if (jp_peek(&r->p) != '"') {
         char *got = jr_describe(r);
-        jr_fail(r, error_out, "expected a %s name, got %s", what, got);
+        jr_fail(r, error_out, "expected a %s name, got %s", what, jr_text(got));
         free(got);
         return NULL;
     }
@@ -3536,7 +3589,7 @@ static bool jr_skip_name(EastJsonReader *r, char **error_out)
     jp_skip_ws(&r->p);
     if (jp_peek(&r->p) != '"') {
         char *got = jr_describe(r);
-        jr_fail(r, error_out, "expected a field name, got %s", got);
+        jr_fail(r, error_out, "expected a field name, got %s", jr_text(got));
         free(got);
         return false;
     }
@@ -3549,7 +3602,7 @@ static bool jr_expect_colon(EastJsonReader *r, const char *what, char **error_ou
     jp_skip_ws(&r->p);
     if (jp_peek(&r->p) != ':') {
         char *got = jr_describe(r);
-        jr_fail(r, error_out, "expected \":\" after a %s name, got %s", what, got);
+        jr_fail(r, error_out, "expected \":\" after a %s name, got %s", what, jr_text(got));
         free(got);
         return false;
     }
@@ -3577,7 +3630,7 @@ static bool jr_scan_number(EastJsonReader *r, char **text_out, char **error_out)
             p->pos++;
     } else {
         char *got = jr_describe(r);
-        jr_fail(r, error_out, "expected a number, got %s", got);
+        jr_fail(r, error_out, "expected a number, got %s", jr_text(got));
         free(got);
         return false;
     }
@@ -3681,7 +3734,7 @@ static bool jr_skip_value(EastJsonReader *r, char **error_out)
             }
         } else {
             char *got = jr_describe(r);
-            jr_fail(r, error_out, "unexpected character %s", got);
+            jr_fail(r, error_out, "unexpected character %s", jr_text(got));
             free(got);
             return false;
         }
@@ -3744,18 +3797,6 @@ static bool jr_blob_form(const char *s, size_t len)
     return true;
 }
 
-/* Name equality that respects an embedded NUL.
- *
- * A parsed name carries a length because a JSON name may legally contain an
- * escaped NUL; comparing with strcmp alone lets a name whose first NUL falls
- * where a declared name ends alias that declared name, which is exactly the
- * aliasing a contract boundary must refuse. */
-static bool jr_name_eq(const char *parsed, size_t parsed_len, const char *declared)
-{
-    size_t n = strlen(declared);
-    return n == parsed_len && memcmp(parsed, declared, n) == 0;
-}
-
 /* ---- the strict typed read ---- */
 
 static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_out);
@@ -3776,7 +3817,7 @@ static char *jr_read_string_value(EastJsonReader *r, size_t *len_out, char **err
 static void *jr_fail_expected(EastJsonReader *r, char **error_out, const char *expected)
 {
     char *got = jr_describe(r);
-    jr_fail(r, error_out, "expected %s, got %s", expected, got);
+    jr_fail(r, error_out, "expected %s, got %s", expected, jr_text(got));
     free(got);
     return NULL;
 }
@@ -3828,20 +3869,19 @@ static bool jr_collect_element(EastJsonReader *r, size_t index, void *vctx, char
         jr_path_pop(r);
         return false;
     }
-    if (c->is_set) {
-        if (east_set_has(c->out, elem)) {
-            east_value_release(elem);
-            jr_fail(r, error_out, "duplicate element in Set");
-            jr_path_pop(r);
-            return false;
-        }
-        east_set_insert(c->out, elem);
-    } else {
-        east_array_push(c->out, elem);
+    if (c->is_set && east_set_has(c->out, elem)) {
+        east_value_release(elem);
+        jr_fail(r, error_out, "duplicate element in Set");
+        jr_path_pop(r);
+        return false;
     }
+    /* No duplicate gets here, so an add that leaves the length as it was
+     * could not be had. */
+    bool added = jd_add(c->out, elem);
     east_value_release(elem);
+    if (!added) jr_fail(r, error_out, "out of memory");
     jr_path_pop(r);
-    return true;
+    return added;
 }
 
 static EastValue *jr_read_struct(EastJsonReader *r, EastType *type, char **error_out)
@@ -3874,21 +3914,21 @@ static EastValue *jr_read_struct(EastJsonReader *r, EastType *type, char **error
             }
             size_t idx = nf;
             for (size_t i = 0; i < nf; i++) {
-                if (jr_name_eq(fname, fname_len, names[i])) {
+                if (jp_name_is(fname, fname_len, names[i])) {
                     idx = i;
                     break;
                 }
             }
             if (idx == nf) {
                 char *q = jr_quote(fname, fname_len);
-                jr_fail(r, error_out, "unexpected field %s", q);
+                jr_fail(r, error_out, "unexpected field %s", jr_text(q));
                 free(q);
                 free(fname);
                 goto fail;
             }
             if (seen[idx]) {
                 char *q = jr_quote(fname, fname_len);
-                jr_fail(r, error_out, "duplicate field %s", q);
+                jr_fail(r, error_out, "duplicate field %s", jr_text(q));
                 free(q);
                 free(fname);
                 goto fail;
@@ -3919,7 +3959,7 @@ static EastValue *jr_read_struct(EastJsonReader *r, EastType *type, char **error
     for (size_t i = 0; i < nf; i++) {
         if (!seen[i]) {
             char *q = jr_quote(names[i], strlen(names[i]));
-            jr_fail(r, error_out, "missing field %s", q);
+            jr_fail(r, error_out, "missing field %s", jr_text(q));
             free(q);
             goto fail;
         }
@@ -3963,7 +4003,7 @@ static EastValue *jr_read_variant(EastJsonReader *r, EastType *type, char **erro
             free(fname);
             goto fail;
         }
-        if (jr_name_eq(fname, fname_len, "type")) {
+        if (jp_name_is(fname, fname_len, "type")) {
             free(fname);
             if (tag) {
                 jr_fail(r, error_out, "duplicate \"type\" in Variant");
@@ -3978,14 +4018,14 @@ static EastValue *jr_read_variant(EastJsonReader *r, EastType *type, char **erro
             if (!tag) goto fail;
             bool known = false;
             for (size_t i = 0; i < type->data.variant.num_cases; i++) {
-                if (jr_name_eq(tag, tag_len, type->data.variant.cases[i].name)) {
+                if (jp_name_is(tag, tag_len, type->data.variant.cases[i].name)) {
                     known = true;
                     break;
                 }
             }
             if (!known) {
                 char *q = jr_quote(tag, tag_len);
-                jr_fail(r, error_out, "unknown variant case %s", q);
+                jr_fail(r, error_out, "unknown variant case %s", jr_text(q));
                 free(q);
                 goto fail;
             }
@@ -3994,7 +4034,7 @@ static EastValue *jr_read_variant(EastJsonReader *r, EastType *type, char **erro
                 jr_fail(r, error_out, "a Variant must carry \"type\" before \"value\"");
                 goto fail;
             }
-        } else if (jr_name_eq(fname, fname_len, "value")) {
+        } else if (jp_name_is(fname, fname_len, "value")) {
             free(fname);
             if (have_value) {
                 jr_fail(r, error_out, "duplicate \"value\" in Variant");
@@ -4006,7 +4046,7 @@ static EastValue *jr_read_variant(EastJsonReader *r, EastType *type, char **erro
             }
             EastType *case_type = NULL;
             for (size_t i = 0; i < type->data.variant.num_cases; i++) {
-                if (jr_name_eq(tag, tag_len, type->data.variant.cases[i].name)) {
+                if (jp_name_is(tag, tag_len, type->data.variant.cases[i].name)) {
                     case_type = type->data.variant.cases[i].type;
                     break;
                 }
@@ -4018,7 +4058,7 @@ static EastValue *jr_read_variant(EastJsonReader *r, EastType *type, char **erro
             have_value = true;
         } else {
             char *q = jr_quote(fname, fname_len);
-            jr_fail(r, error_out, "unexpected field %s in Variant", q);
+            jr_fail(r, error_out, "unexpected field %s in Variant", jr_text(q));
             free(q);
             free(fname);
             goto fail;
@@ -4084,7 +4124,7 @@ static bool jr_read_entry(EastJsonReader *r, size_t index, void *vctx, char **er
             free(fname);
             goto entry_fail;
         }
-        if (jr_name_eq(fname, fname_len, "key")) {
+        if (jp_name_is(fname, fname_len, "key")) {
             free(fname);
             if (have_key) {
                 jr_fail(r, error_out, "duplicate \"key\" in Dict entry");
@@ -4095,7 +4135,7 @@ static bool jr_read_entry(EastJsonReader *r, size_t index, void *vctx, char **er
             jr_path_pop(r);
             if (!key) goto entry_fail;
             have_key = true;
-        } else if (jr_name_eq(fname, fname_len, "value")) {
+        } else if (jp_name_is(fname, fname_len, "value")) {
             free(fname);
             if (have_val) {
                 jr_fail(r, error_out, "duplicate \"value\" in Dict entry");
@@ -4108,7 +4148,7 @@ static bool jr_read_entry(EastJsonReader *r, size_t index, void *vctx, char **er
             have_val = true;
         } else {
             char *q = jr_quote(fname, fname_len);
-            jr_fail(r, error_out, "unexpected field %s in Dict entry", q);
+            jr_fail(r, error_out, "unexpected field %s in Dict entry", jr_text(q));
             free(q);
             free(fname);
             goto entry_fail;
@@ -4133,7 +4173,10 @@ static bool jr_read_entry(EastJsonReader *r, size_t index, void *vctx, char **er
         jr_fail(r, error_out, "duplicate key in Dict");
         goto entry_fail;
     }
-    east_dict_set(d->dict, key, val);
+    if (!jd_put(d->dict, key, val)) {
+        jr_fail(r, error_out, "out of memory");
+        goto entry_fail;
+    }
     east_value_release(key);
     east_value_release(val);
     jr_path_pop(r);
@@ -4161,34 +4204,15 @@ static bool jr_tensor_element(EastJsonReader *r, size_t index, void *vctx, char 
     EastValue *elem = jr_read_value(r, t->elem, error_out);
     jr_path_pop(r);
     if (!elem) return false;
-    if (t->len >= t->cap) {
-        size_t cap = t->cap ? t->cap * 2 : 16;
-        void *nd = realloc(t->data, cap * t->elem_size);
-        if (!nd) {
-            east_value_release(elem);
-            jr_fail(r, error_out, "out of memory");
-            return false;
-        }
-        t->data = nd;
-        t->cap = cap;
+    if (!east_grow(&t->data, &t->cap, t->len < 16 ? 16 : t->len + 1, t->elem_size)) {
+        east_value_release(elem);
+        jr_fail(r, error_out, "out of memory");
+        return false;
     }
-    if (t->elem->kind == EAST_TYPE_FLOAT)
-        ((double *)t->data)[t->len] = elem->data.float64;
-    else if (t->elem->kind == EAST_TYPE_INTEGER)
-        ((int64_t *)t->data)[t->len] = elem->data.integer;
-    else
-        ((bool *)t->data)[t->len] = elem->data.boolean;
+    json_tensor_store(t->data, t->len, t->elem->kind, elem);
     t->len++;
     east_value_release(elem);
     return true;
-}
-
-static size_t jr_elem_size(EastType *elem)
-{
-    if (elem->kind == EAST_TYPE_FLOAT) return sizeof(double);
-    if (elem->kind == EAST_TYPE_INTEGER) return sizeof(int64_t);
-    if (elem->kind == EAST_TYPE_BOOLEAN) return sizeof(bool);
-    return 0;
 }
 
 typedef struct {
@@ -4265,7 +4289,7 @@ static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_
         if (!s) break;
         if (!jr_integer_form(s, slen)) {
             char *q = jr_quote(s, slen);
-            jr_fail(r, error_out, "%s is not a 64-bit integer in East JSON's form", q);
+            jr_fail(r, error_out, "%s is not a 64-bit integer in East JSON's form", jr_text(q));
             free(q);
             free(s);
             break;
@@ -4293,7 +4317,8 @@ static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_
                 v = -0.0;
             else {
                 char *q = jr_quote(s, slen);
-                jr_fail(r, error_out, "%s is not one of the non-finite float spellings", q);
+                jr_fail(r, error_out, "%s is not one of the non-finite float spellings",
+                        jr_text(q));
                 free(q);
                 free(s);
                 break;
@@ -4347,7 +4372,7 @@ static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_
                         ? "%s is outside DateTime's range, 0001-01-01T00:00:00.000Z to "
                           "9999-12-31T23:59:59.999Z"
                         : "%s is not an RFC 3339 date-time",
-                    q);
+                    jr_text(q));
             free(q);
             free(s);
             break;
@@ -4368,7 +4393,8 @@ static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_
         if (!s) break;
         if (!jr_blob_form(s, slen)) {
             char *q = jr_quote(s, slen);
-            jr_fail(r, error_out, "%s is not East JSON's 0x-prefixed lowercase hex form", q);
+            jr_fail(r, error_out, "%s is not East JSON's 0x-prefixed lowercase hex form",
+                    jr_text(q));
             free(q);
             free(s);
             break;
@@ -4376,12 +4402,10 @@ static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_
         size_t blob_len = (slen - 2) / 2;
         uint8_t *bytes = malloc(blob_len ? blob_len : 1);
         if (bytes) {
-            for (size_t i = 0; i < blob_len; i++) {
-                unsigned int b = 0;
-                char pair[3] = {s[2 + i * 2], s[3 + i * 2], '\0'};
-                sscanf(pair, "%02x", &b);
-                bytes[i] = (uint8_t)b;
-            }
+            /* jr_blob_form has held every digit to lowercase hex. */
+            for (size_t i = 0; i < blob_len; i++)
+                bytes[i] =
+                    (uint8_t)(east_hex_digit(s[2 + i * 2]) << 4 | east_hex_digit(s[3 + i * 2]));
             result = east_blob(bytes, blob_len);
             free(bytes);
         } else {
@@ -4485,24 +4509,26 @@ static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_
     }
 
     case EAST_TYPE_VECTOR: {
-        size_t esize = jr_elem_size(type->data.element);
+        size_t esize = json_tensor_elem_size(type->data.element);
         if (esize == 0) {
-            jr_fail(r, error_out, "a Vector or Matrix element must be Float, Integer or Boolean");
+            jr_fail(r, error_out, JSON_TENSOR_ELEMENT_MSG);
             break;
         }
         JrTensor t = {.elem = type->data.element, .elem_size = esize};
         if (jr_each_element(r, jr_tensor_element, &t, error_out)) {
+            /* Copied as the vector holds it: its own length, which is t.len. */
             result = east_vector_new(type->data.element, t.len);
-            if (result && t.len > 0) memcpy(result->data.vector.data, t.data, t.len * esize);
+            if (result && result->data.vector.len > 0)
+                memcpy(result->data.vector.data, t.data, result->data.vector.len * esize);
         }
         free(t.data);
         break;
     }
 
     case EAST_TYPE_MATRIX: {
-        size_t esize = jr_elem_size(type->data.element);
+        size_t esize = json_tensor_elem_size(type->data.element);
         if (esize == 0) {
-            jr_fail(r, error_out, "a Vector or Matrix element must be Float, Integer or Boolean");
+            jr_fail(r, error_out, JSON_TENSOR_ELEMENT_MSG);
             break;
         }
         JrMatrix m = {0};
@@ -4513,9 +4539,11 @@ static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_
                 jr_fail(r, error_out, "Matrix row %zu has %zu columns, expected %zu", m.ragged_row,
                         m.ragged_cols, m.cols);
             } else {
+                /* Copied as the matrix holds it: rows times columns, which
+                 * is every element gathered once no row is ragged. */
                 result = east_matrix_new(type->data.element, m.rows, m.cols);
-                if (result && m.flat.len > 0)
-                    memcpy(result->data.matrix.data, m.flat.data, m.flat.len * esize);
+                size_t count = result ? result->data.matrix.rows * result->data.matrix.cols : 0;
+                if (count > 0) memcpy(result->data.matrix.data, m.flat.data, count * esize);
             }
         }
         free(m.flat.data);
@@ -4523,9 +4551,13 @@ static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_
     }
 
     case EAST_TYPE_RECURSIVE:
-        /* The wrapper is transparent, as it is for the whole-document decode. */
+        /* The wrapper is transparent, as it is for the whole-document decode:
+         * the value is read as the type its chain of wrappers stands for, at
+         * the wrapper's own depth. A chain that is not closed, or that comes
+         * back round to a wrapper on it, stands for no type (NULL), and is
+         * refused rather than followed for ever. */
         r->p.depth--;
-        return jr_read_value(r, type->data.recursive.node, error_out);
+        return jr_read_value(r, east_type_unwrap_recursive(type), error_out);
 
     case EAST_TYPE_NEVER:
         jr_fail(r, error_out, "Never has no values, so no document satisfies it");
@@ -4549,7 +4581,7 @@ static bool jr_enter_member(EastJsonReader *r, const char *key, char **error_out
     jp_skip_ws(&r->p);
     if (jp_peek(&r->p) == '}') {
         char *q = jr_quote(key, strlen(key));
-        jr_fail(r, error_out, "no member %s", q);
+        jr_fail(r, error_out, "no member %s", jr_text(q));
         free(q);
         return false;
     }
@@ -4561,7 +4593,7 @@ static bool jr_enter_member(EastJsonReader *r, const char *key, char **error_out
             free(name);
             return false;
         }
-        bool hit = jr_name_eq(name, nlen, key);
+        bool hit = jp_name_is(name, nlen, key);
         free(name);
         if (hit) return true;
         if (!jr_skip_value(r, error_out)) return false;
@@ -4573,7 +4605,7 @@ static bool jr_enter_member(EastJsonReader *r, const char *key, char **error_out
         char sep = r->p.input[r->p.pos++];
         if (sep == '}') {
             char *q = jr_quote(key, strlen(key));
-            jr_fail(r, error_out, "no member %s", q);
+            jr_fail(r, error_out, "no member %s", jr_text(q));
             free(q);
             return false;
         }
@@ -4596,7 +4628,7 @@ static bool jr_enter_index(EastJsonReader *r, const char *segment, char **error_
     }
     if (!well_formed) {
         char *q = jr_quote(segment, seg_len);
-        jr_fail(r, error_out, "expected an array index, got %s", q);
+        jr_fail(r, error_out, "expected an array index, got %s", jr_text(q));
         free(q);
         return false;
     }
@@ -4644,7 +4676,8 @@ EastJsonReader *east_json_reader_open(const char *data, size_t len, const char *
     const char *pt = pointer ? pointer : "";
     if (pt[0] != '\0' && pt[0] != '/') {
         char *q = jr_quote(pt, strlen(pt));
-        jr_fail(r, error_out, "a JSON Pointer must be empty or start with \"/\", got %s", q);
+        jr_fail(r, error_out, "a JSON Pointer must be empty or start with \"/\", got %s",
+                jr_text(q));
         free(q);
         east_json_reader_free(r);
         return NULL;
@@ -4667,6 +4700,11 @@ EastJsonReader *east_json_reader_open(const char *data, size_t len, const char *
             }
         }
         char *segment = strbuf_finish(&seg);
+        if (!segment) {
+            jr_fail(r, error_out, "out of memory");
+            east_json_reader_free(r);
+            return NULL;
+        }
 
         char c = jp_peek(&r->p);
         bool ok;
@@ -4679,7 +4717,8 @@ EastJsonReader *east_json_reader_open(const char *data, size_t len, const char *
         } else {
             char *got = jr_describe(r);
             char *q = jr_quote(segment, strlen(segment));
-            jr_fail(r, error_out, "cannot descend into %s looking for %s", got, q);
+            jr_fail(r, error_out, "cannot descend into %s looking for %s", jr_text(got),
+                    jr_text(q));
             free(q);
             free(got);
             ok = false;
@@ -4792,6 +4831,10 @@ EastValue *east_json_reader_next(EastJsonReader *r, EastType *type, char **error
         }
         EastValue *key = east_string_len(name, nlen);
         free(name);
+        if (!key) {
+            east_value_release(value);
+            return jr_fail(r, error_out, "out of memory");
+        }
         const char *names[2];
         EastValue *values[2];
         for (size_t i = 0; i < 2; i++) {

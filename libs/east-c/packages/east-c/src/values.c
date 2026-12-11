@@ -1,17 +1,18 @@
 #include "east/values.h"
 #include "east/value_slab.h"
 #include "east/arena.h"
+#include "east/checked.h"
 #include "east/gc.h"
 #include "east/types.h"
 #include "east/serialization.h" /* Beast2Pages API for EAST_VAL_PAGED */
-#include "east/compat.h"        /* EAST_PRINTF_FMT */
+#include "east/compat.h"        /* __atomic_* on MSVC */
 
 #include "btree.h" /* tidwall/btree.c — Set's ordered store */
 
 #include <inttypes.h>
+#include <limits.h>
 #include <locale.h>
 #include <math.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -114,6 +115,10 @@ static void fmt_normalize_point(char *buf)
     memmove(at + 1, at + dplen, strlen(at + dplen) + 1);
 }
 
+/* The longest text fmt_double_text writes, with its terminator: a sign, "0.",
+ * five zeros and 21 digits is 29 characters, and nothing else is longer. */
+#define FMT_DOUBLE_TEXT_MAX 40
+
 /*
  * Format a double identically to ECMAScript Number::toString(x).
  * Implements the algorithm from ECMA-262 section 6.1.6.1.20 exactly:
@@ -122,9 +127,12 @@ static void fmt_normalize_point(char *buf)
  *   3. Negative → "-" + ToString(-x)
  *   4. Infinity → "Infinity"
  *   5. Find minimal k significant digits, then format per spec rules.
+ * Writes into `out`, which holds FMT_DOUBLE_TEXT_MAX bytes, and returns the
+ * length written.
  */
-int east_fmt_double(char *out, size_t out_size, double val)
+static int fmt_double_text(char *out, double val)
 {
+    const size_t out_size = FMT_DOUBLE_TEXT_MAX;
     if (isnan(val)) return snprintf(out, out_size, "NaN");
     if (val == 0.0) return snprintf(out, out_size, "0"); /* both +0 and -0 */
     if (isinf(val)) return snprintf(out, out_size, val > 0 ? "Infinity" : "-Infinity");
@@ -202,9 +210,24 @@ int east_fmt_double(char *out, size_t out_size, double val)
             for (int i = 1; i < k; i++)
                 out[pos++] = digits[i];
         }
-        pos += snprintf(out + pos, out_size - pos, "e%c%d", e >= 0 ? '+' : '-', e >= 0 ? e : -e);
+        pos += snprintf(out + pos, out_size - (size_t)pos, "e%c%d", e >= 0 ? '+' : '-',
+                        e >= 0 ? e : -e);
     }
     return pos;
+}
+
+int east_fmt_double(char *out, size_t out_size, double val)
+{
+    /* Formatted whole into a buffer the longest text fits, then copied out
+     * cut to fit, so a short `out` is never written past. */
+    char text[FMT_DOUBLE_TEXT_MAX];
+    int len = fmt_double_text(text, val);
+    if (out && out_size > 0) {
+        size_t n = (size_t)len < out_size ? (size_t)len : out_size - 1;
+        memcpy(out, text, n);
+        out[n] = '\0';
+    }
+    return len;
 }
 
 /* Return the byte size of a single element for vector/matrix storage. */
@@ -273,7 +296,10 @@ EastValue *east_string_len(const char *str, size_t len)
          * bytes. string_is_inline() is what keeps release from freeing it. */
         v->data.string.data = v->data.string.inline_data;
     } else {
-        v->data.string.data = east_alloc(len + 1);
+        /* The bytes and their terminator: a length no size holds one more
+         * than is refused, not wrapped to an allocation of nothing. */
+        size_t bytes;
+        v->data.string.data = east_size_add(len, 1, &bytes) ? east_alloc(bytes) : NULL;
         if (!v->data.string.data) {
             abort_value(v);
             return NULL;
@@ -345,13 +371,14 @@ EastValue *east_array_new_with_capacity(EastType *elem_type, size_t capacity)
     /* Reject capacities whose byte size would overflow: cap would keep the
      * huge value while the buffer wrapped to a tiny allocation, and pushes
      * would then write past it. */
-    if (capacity > SIZE_MAX / sizeof(EastValue *)) return NULL;
+    size_t bytes;
+    if (!east_size_mul(capacity, sizeof(EastValue *), &bytes)) return NULL;
     EastValue *v = alloc_value(EAST_VAL_ARRAY);
     if (!v) return NULL;
     v->data.array.len = 0;
     v->data.array.cap = capacity;
     if (capacity > 0) {
-        v->data.array.items = east_alloc(capacity * sizeof(EastValue *));
+        v->data.array.items = east_alloc(bytes);
         if (!v->data.array.items) {
             abort_value(v);
             return NULL;
@@ -369,13 +396,20 @@ void east_array_push(EastValue *arr, EastValue *val)
 {
     if (!arr || arr->kind != EAST_VAL_ARRAY) return;
     if (arr->data.array.len >= arr->data.array.cap) {
+        /* Four at first, doubling after; out of memory, or a size that cannot
+         * be represented, the push is lost and the array stands as it was.
+         * Grown here rather than through east_grow: every array a decode or a
+         * builtin fills grows by this path, a few times each, and the call
+         * through pointers to the capacity costs more than the growth's own
+         * arithmetic. The byte size is still checked (east_size_mul). */
         size_t old_cap = arr->data.array.cap;
-        if (old_cap > SIZE_MAX / 2 / sizeof(EastValue *)) return; /* cannot grow */
         size_t new_cap = old_cap > 0 ? old_cap * 2 : 4;
-        EastValue **new_items = east_realloc(arr->data.array.items, old_cap * sizeof(EastValue *),
-                                             new_cap * sizeof(EastValue *));
-        if (!new_items) return;
-        arr->data.array.items = new_items;
+        size_t bytes;
+        if (new_cap <= old_cap || !east_size_mul(new_cap, sizeof(EastValue *), &bytes)) return;
+        EastValue **items =
+            east_realloc(arr->data.array.items, old_cap * sizeof(EastValue *), bytes);
+        if (!items) return;
+        arr->data.array.items = items;
         arr->data.array.cap = new_cap;
     }
     if (val) east_value_retain(val);
@@ -453,29 +487,16 @@ static struct btree *value_btree_new(void)
     return t;
 }
 
-/* The capacity `cap` grows to for `need` elements: exactly `need` for the first
- * allocation, doubling after that; 0 when the bytes would overflow. */
-static size_t grown_capacity(size_t cap, size_t need)
-{
-    if (need > SIZE_MAX / 2 / sizeof(EastValue *)) return 0;
-    size_t new_cap = cap ? cap : need;
-    while (new_cap < need)
-        new_cap *= 2;
-    return new_cap;
-}
-
-/* Room in `items` for `need` elements; false when out of memory. */
+/* Room in `items` for `need` elements — exactly `need` for the first
+ * allocation, doubling after that (east_grow); false when out of memory, with
+ * `items` and `cap` as they were. */
 static bool set_reserve(EastValue *set, size_t need)
 {
+    void *items = set->data.set.items;
     size_t cap = set->data.set.cap;
-    if (need <= cap) return true;
-    size_t new_cap = grown_capacity(cap, need);
-    EastValue **items = new_cap ? east_realloc(set->data.set.items, cap * sizeof(EastValue *),
-                                               new_cap * sizeof(EastValue *))
-                                : NULL;
-    if (!items) return false;
+    if (!east_grow(&items, &cap, need, sizeof(EastValue *))) return false;
     set->data.set.items = items;
-    set->data.set.cap = new_cap;
+    set->data.set.cap = cap;
     return true;
 }
 
@@ -558,14 +579,18 @@ static bool set_cache_collect(const void *item, void *udata)
     return true;
 }
 
-void east_set_sync(EastValue *set)
+bool east_set_sync(EastValue *set)
 {
     /* Only a tree's cache goes stale: a small set's `items` is its store. */
-    if (!set || set->kind != EAST_VAL_SET || !set->data.set.dirty) return;
-    if (!set_reserve(set, set->data.set.len)) return; /* OOM — stay dirty, try again next read */
+    if (!set || set->kind != EAST_VAL_SET || !set->data.set.dirty) return true;
+    /* Out of memory, the set stays dirty — the previous cache untouched and
+     * never read, since every reader asks first — and the next read tries
+     * again. */
+    if (!set_reserve(set, set->data.set.len)) return false;
     EastValue **cursor = set->data.set.items;
     btree_ascend(set->data.set.tree, NULL, set_cache_collect, &cursor);
     set->data.set.dirty = false;
+    return true;
 }
 
 typedef struct {
@@ -872,8 +897,7 @@ bool east_set_extend_sorted(EastValue *set, EastValue *from, size_t lo, size_t h
         hi > from->data.set.len)
         return false;
     if (lo == hi) return true;
-    east_set_sync(from);
-    if (from->data.set.dirty) return false; /* the cache could not be had */
+    if (!east_set_sync(from)) return false; /* the cache could not be had */
     EastValue *const *items = from->data.set.items;
     /* The run is in order, so one comparison holds every element of it past
      * the set's last. */
@@ -935,17 +959,16 @@ static bool dict_reserve(EastValue *dict, size_t need)
 {
     size_t cap = dict->data.dict.cap;
     if (need <= cap) return true;
-    size_t new_cap = grown_capacity(cap, need);
-    if (!new_cap) return false;
-    EastValue **keys = east_realloc(dict->data.dict.keys, cap * sizeof(EastValue *),
-                                    new_cap * sizeof(EastValue *));
-    if (!keys) return false;
+    /* Both grow from one `cap` to the same capacity, as set_reserve grows. */
+    void *keys = dict->data.dict.keys;
+    size_t keys_cap = cap;
+    if (!east_grow(&keys, &keys_cap, need, sizeof(EastValue *))) return false;
     dict->data.dict.keys = keys;
-    EastValue **values = east_realloc(dict->data.dict.values, cap * sizeof(EastValue *),
-                                      new_cap * sizeof(EastValue *));
-    if (!values) return false;
+    void *values = dict->data.dict.values;
+    size_t values_cap = cap;
+    if (!east_grow(&values, &values_cap, need, sizeof(EastValue *))) return false;
     dict->data.dict.values = values;
-    dict->data.dict.cap = new_cap;
+    dict->data.dict.cap = values_cap;
     return true;
 }
 
@@ -1038,14 +1061,17 @@ static bool dict_cache_collect(const void *item, void *udata)
     return true;
 }
 
-void east_dict_sync(EastValue *dict)
+bool east_dict_sync(EastValue *dict)
 {
     /* Only a tree's caches go stale: a small dict's arrays are its store. */
-    if (!dict || dict->kind != EAST_VAL_DICT || !dict->data.dict.dirty) return;
-    if (!dict_reserve(dict, dict->data.dict.len)) return; /* OOM — stay dirty, retry next read */
+    if (!dict || dict->kind != EAST_VAL_DICT || !dict->data.dict.dirty) return true;
+    /* Out of memory, the dict stays dirty and its caches are never read, as
+     * east_set_sync leaves a set's. */
+    if (!dict_reserve(dict, dict->data.dict.len)) return false;
     DictCacheCtx c = {dict->data.dict.keys, dict->data.dict.values, 0};
     btree_ascend(dict->data.dict.tree, NULL, dict_cache_collect, &c);
     dict->data.dict.dirty = false;
+    return true;
 }
 
 typedef struct {
@@ -1413,8 +1439,7 @@ bool east_dict_extend_sorted(EastValue *dict, EastValue *from, size_t lo, size_t
         hi > from->data.dict.len)
         return false;
     if (lo == hi) return true;
-    east_dict_sync(from);
-    if (from->data.dict.dirty) return false; /* the caches could not be had */
+    if (!east_dict_sync(from)) return false; /* the caches could not be had */
     EastValue *const *keys = from->data.dict.keys;
     EastValue *const *values = from->data.dict.values;
     /* The run is in key order, so one comparison holds every key of it past
@@ -1453,8 +1478,7 @@ void east_dict_release_contents(EastValue *v)
  * A mismatch simply falls back to per-instance copies. */
 static bool struct_names_match_type(const char **names, size_t count, EastType *type)
 {
-    while (type && type->kind == EAST_TYPE_RECURSIVE)
-        type = type->data.recursive.node;
+    type = east_type_unwrap_recursive(type);
     if (!type || type->kind != EAST_TYPE_STRUCT) return false;
     if (type->data.struct_.num_fields != count) return false;
     for (size_t i = 0; i < count; i++) {
@@ -1478,6 +1502,32 @@ EastValue *east_struct_new_owned(const char **names, EastValue **values, size_t 
     return struct_new_impl(names, values, count, type, false);
 }
 
+/* Frees a list of `count` field names a struct owns. */
+static void struct_free_names(char **names, size_t count)
+{
+    for (size_t i = 0; i < count; i++)
+        east_free(names[i]);
+    east_free(names);
+}
+
+/* A copy of `names` for a struct to own: `count` copies, an empty list for
+ * none. NULL, with nothing left allocated, when memory cannot be had. Only a
+ * struct whose fields are not its type's comes here; one that borrows its
+ * type's names never does. */
+static char **struct_copy_names(const char **names, size_t count)
+{
+    char **own = east_alloc_array(count, sizeof(char *));
+    if (!own) return NULL;
+    for (size_t i = 0; i < count; i++) {
+        own[i] = east_strdup(names[i]);
+        if (!own[i] && names[i]) {
+            struct_free_names(own, i);
+            return NULL;
+        }
+    }
+    return own;
+}
+
 static EastValue *struct_new_impl(const char **names, EastValue **values, size_t count,
                                   EastType *type, bool retain_values)
 {
@@ -1487,24 +1537,35 @@ static EastValue *struct_new_impl(const char **names, EastValue **values, size_t
     v->data.struct_.field_names = NULL;
     v->data.struct_.field_values = NULL;
 
-    bool borrow_names = count == 0 || struct_names_match_type(names, count, type);
-
+    /* The names are borrowed only from a type of exactly these fields. A
+     * struct with no names of its own is read as borrowing its type's, by
+     * index (east_struct_field_name, a GetField node's cache), so one whose
+     * fields are not its type's — none of them, beside a type that has some,
+     * included — keeps its own, an empty list if it has no fields. The names
+     * are copied before any value is taken, so a failed copy leaves every
+     * value the caller's. */
+    if (!struct_names_match_type(names, count, type) && (count > 0 || type != NULL)) {
+        v->data.struct_.field_names = struct_copy_names(names, count);
+        if (!v->data.struct_.field_names) {
+            abort_value(v);
+            return NULL;
+        }
+    }
     if (count > 0) {
-        v->data.struct_.field_values = east_alloc(count * sizeof(EastValue *));
-        if (!borrow_names) v->data.struct_.field_names = east_alloc(count * sizeof(char *));
-        if (!v->data.struct_.field_values || (!borrow_names && !v->data.struct_.field_names)) {
-            east_free(v->data.struct_.field_names);
-            east_free(v->data.struct_.field_values);
+        size_t bytes;
+        EastValue **slots =
+            east_size_mul(count, sizeof(EastValue *), &bytes) ? east_alloc(bytes) : NULL;
+        if (!slots) {
+            if (v->data.struct_.field_names) struct_free_names(v->data.struct_.field_names, count);
             v->data.struct_.field_names = NULL;
-            v->data.struct_.field_values = NULL;
             abort_value(v);
             return NULL;
         }
         for (size_t i = 0; i < count; i++) {
-            if (!borrow_names) v->data.struct_.field_names[i] = east_strdup(names[i]);
-            v->data.struct_.field_values[i] = values[i];
+            slots[i] = values[i];
             if (retain_values && values[i]) east_value_retain(values[i]);
         }
+        v->data.struct_.field_values = slots;
     }
 
     v->data.struct_.type = type;
@@ -1577,17 +1638,16 @@ EastValue *east_variant_new(const char *case_name, EastValue *value, EastType *t
     /* Resolve case index via the VariantType's tag→idx hash. O(1) amortised.
      * Unwrap Recursive if needed (tag hash lives on the inner variant). */
     size_t idx = SIZE_MAX;
-    const char *tag = case_name; /* default: caller's string (not owned) */
-    EastType *vt = type;
-    while (vt && vt->kind == EAST_TYPE_RECURSIVE)
-        vt = vt->data.recursive.node;
-    if (case_name && vt && vt->kind == EAST_TYPE_VARIANT) {
+    const char *tag = case_name; /* untyped: the caller's name, a literal */
+    EastType *vt = east_type_unwrap_recursive(type);
+    if (type) {
+        /* A typed variant's tag is its type's own copy of the case name, so it
+         * outlives the caller's buffer. A name that is no case of the type is
+         * refused, as TypeScript refuses it — the value is left the caller's. */
+        if (!case_name || !vt || vt->kind != EAST_TYPE_VARIANT) return NULL;
         idx = east_variant_type_case_idx(vt, case_name);
-        if (idx != SIZE_MAX) {
-            /* Point tag into the type's storage so it outlives the caller's
-             * string buffer (matches prior behaviour). */
-            tag = vt->data.variant.cases[idx].name;
-        }
+        if (idx == SIZE_MAX) return NULL;
+        tag = vt->data.variant.cases[idx].name;
     }
     /* Only when the caller passed the variant type itself: a Recursive wrapper
      * and its inner node are different `type` values to every reader, so they
@@ -1610,9 +1670,7 @@ EastValue *east_variant_new(const char *case_name, EastValue *value, EastType *t
 
 EastValue *east_variant_new_idx(size_t case_idx, EastValue *value, EastType *type)
 {
-    EastType *vt = type;
-    while (vt && vt->kind == EAST_TYPE_RECURSIVE)
-        vt = vt->data.recursive.node;
+    EastType *vt = east_type_unwrap_recursive(type);
     if (value == &east_null_value && vt == type) {
         EastValue *shared = shared_nullary_case(type, case_idx);
         if (shared) return shared;
@@ -1661,15 +1719,32 @@ void east_ref_set(EastValue *ref, EastValue *value)
 /*  Vector / Matrix                                                    */
 /* ------------------------------------------------------------------ */
 
+/* The widest a matrix dimension may be: every row or column index, and every
+ * element count a builtin derives from one, fits the Integer East indexes it
+ * by. A dimension past it is refused even beside a zero one, where the
+ * buffer itself is empty. */
+#define EAST_MATRIX_DIM_MAX ((uint64_t)(INT64_MAX / 16))
+
+/* The element count and byte size of a rows x cols matrix; false when a
+ * dimension is past EAST_MATRIX_DIM_MAX or either product does not fit. */
+static bool matrix_size(EastType *elem_type, size_t rows, size_t cols, size_t *count, size_t *bytes)
+{
+    if ((uint64_t)rows > EAST_MATRIX_DIM_MAX || (uint64_t)cols > EAST_MATRIX_DIM_MAX) return false;
+    return east_size_mul(rows, cols, count) &&
+           east_size_mul(*count, elem_size_for_type(elem_type), bytes);
+}
+
 EastValue *east_vector_new(EastType *elem_type, size_t len)
 {
+    size_t esize = elem_size_for_type(elem_type);
+    size_t bytes;
+    if (!east_size_mul(len, esize, &bytes)) return NULL;
     EastValue *v = alloc_value(EAST_VAL_VECTOR);
     if (!v) return NULL;
     v->data.vector.len = len;
     v->data.vector.frozen = false;
     v->data.vector.elem_type = elem_type;
     if (elem_type) east_type_retain(elem_type);
-    size_t esize = elem_size_for_type(elem_type);
     if (len > 0) {
         v->data.vector.data = east_calloc(len, esize);
         if (!v->data.vector.data) {
@@ -1689,15 +1764,16 @@ EastValue *east_vector_new(EastType *elem_type, size_t len)
  * (#598) would otherwise pay on every operation. */
 EastValue *east_vector_new_uninit(EastType *elem_type, size_t len)
 {
+    size_t bytes;
+    if (!east_size_mul(len, elem_size_for_type(elem_type), &bytes)) return NULL;
     EastValue *v = alloc_value(EAST_VAL_VECTOR);
     if (!v) return NULL;
     v->data.vector.len = len;
     v->data.vector.frozen = false;
     v->data.vector.elem_type = elem_type;
     if (elem_type) east_type_retain(elem_type);
-    size_t esize = elem_size_for_type(elem_type);
     if (len > 0) {
-        v->data.vector.data = east_alloc(len * esize);
+        v->data.vector.data = east_alloc(bytes);
         if (!v->data.vector.data) {
             if (elem_type) east_type_release(elem_type);
             abort_value(v);
@@ -1711,10 +1787,12 @@ EastValue *east_vector_new_uninit(EastType *elem_type, size_t len)
 
 EastValue *east_matrix_new(EastType *elem_type, size_t rows, size_t cols)
 {
-    /* Reject dimension products that overflow: rows/cols would keep their
+    /* Reject dimensions whose products overflow: rows/cols would keep their
      * full values while the buffer was sized from the wrapped product, and
      * consumers iterating the declared dimensions would read past it. */
-    if (cols != 0 && rows > SIZE_MAX / cols) return NULL;
+    size_t count;
+    size_t bytes;
+    if (!matrix_size(elem_type, rows, cols, &count, &bytes)) return NULL;
     EastValue *v = alloc_value(EAST_VAL_MATRIX);
     if (!v) return NULL;
     v->data.matrix.rows = rows;
@@ -1722,10 +1800,8 @@ EastValue *east_matrix_new(EastType *elem_type, size_t rows, size_t cols)
     v->data.matrix.frozen = false;
     v->data.matrix.elem_type = elem_type;
     if (elem_type) east_type_retain(elem_type);
-    size_t count = rows * cols;
-    size_t esize = elem_size_for_type(elem_type);
     if (count > 0) {
-        v->data.matrix.data = east_calloc(count, esize);
+        v->data.matrix.data = east_calloc(count, elem_size_for_type(elem_type));
         if (!v->data.matrix.data) {
             if (elem_type) east_type_release(elem_type);
             abort_value(v);
@@ -1741,7 +1817,9 @@ EastValue *east_matrix_new(EastType *elem_type, size_t rows, size_t cols)
  * east_vector_new_uninit. */
 EastValue *east_matrix_new_uninit(EastType *elem_type, size_t rows, size_t cols)
 {
-    if (cols != 0 && rows > SIZE_MAX / cols) return NULL;
+    size_t count;
+    size_t bytes;
+    if (!matrix_size(elem_type, rows, cols, &count, &bytes)) return NULL;
     EastValue *v = alloc_value(EAST_VAL_MATRIX);
     if (!v) return NULL;
     v->data.matrix.rows = rows;
@@ -1749,10 +1827,8 @@ EastValue *east_matrix_new_uninit(EastType *elem_type, size_t rows, size_t cols)
     v->data.matrix.frozen = false;
     v->data.matrix.elem_type = elem_type;
     if (elem_type) east_type_retain(elem_type);
-    size_t count = rows * cols;
-    size_t esize = elem_size_for_type(elem_type);
     if (count > 0) {
-        v->data.matrix.data = east_alloc(count * esize);
+        v->data.matrix.data = east_alloc(bytes);
         if (!v->data.matrix.data) {
             if (elem_type) east_type_release(elem_type);
             abort_value(v);
@@ -1969,6 +2045,109 @@ void east_value_release(EastValue *v)
 /*  Structural equality                                                */
 /* ------------------------------------------------------------------ */
 
+/* A Boolean's truth, read as the byte it is stored in. Every decoder, builtin
+ * and literal stores 0 or 1, but a host that fills a Vector<Boolean> or
+ * Matrix<Boolean> buffer itself can leave another byte there — east-py copies
+ * a numpy bool buffer as it stands, and a bool view of other bytes holds
+ * them — which reads as true everywhere; so equality and order read every
+ * nonzero byte as true too, and stay one total order. */
+static inline int bool_byte(const bool *b)
+{
+    return *(const unsigned char *)b != 0;
+}
+
+/* The element kind a vector or matrix buffer holds, which sizes it
+ * (elem_size_for_type): Integer, Boolean, or Float for any other type. */
+static inline EastTypeKind elem_kind_for_type(const EastType *elem_type)
+{
+    if (elem_type && (elem_type->kind == EAST_TYPE_INTEGER || elem_type->kind == EAST_TYPE_BOOLEAN))
+        return elem_type->kind;
+    return EAST_TYPE_FLOAT;
+}
+
+/* The order of two operands' element kinds: 0 when they hold one kind. Two
+ * values of one element type — the case every typed program has — are told
+ * apart by one pointer comparison. */
+static inline int cmp_elem_kinds(const EastType *a, const EastType *b)
+{
+    if (a == b) return 0;
+    EastTypeKind ka = elem_kind_for_type(a);
+    EastTypeKind kb = elem_kind_for_type(b);
+    return ka == kb ? 0 : ka < kb ? -1 : 1;
+}
+
+/* The high bit of each nonzero byte of `w`, every other bit clear. */
+static inline uint64_t nonzero_bytes(uint64_t w)
+{
+    const uint64_t low7 = 0x7f7f7f7f7f7f7f7fULL;
+    return (((w & low7) + low7) | w) & ~low7;
+}
+
+/* Orders the eight Boolean bytes at x and y as zero or nonzero: 0 when every
+ * byte holds the same truth. */
+static inline int cmp_bool_word(const unsigned char *x, const unsigned char *y)
+{
+    uint64_t a;
+    uint64_t b;
+    memcpy(&a, x, sizeof a);
+    memcpy(&b, y, sizeof b);
+    if (a == b) return 0;
+    uint64_t differ = nonzero_bytes(a) ^ nonzero_bytes(b);
+    if (differ == 0) return 0; /* only which true a byte holds differs */
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__BYTE_ORDER__) &&                        \
+    __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    /* The first byte in memory is the word's lowest. */
+    size_t k = (size_t)__builtin_ctzll(differ) / 8;
+#else
+    size_t k = 0;
+    while ((x[k] != 0) == (y[k] != 0))
+        k++;
+#endif
+    return x[k] != 0 ? 1 : -1; /* the truths differ at k */
+}
+
+/* Orders two buffers of `n` Boolean bytes as zero or nonzero, so a byte that
+ * is neither 0 nor 1 orders as true, and canonical bytes order as memcmp
+ * orders them. Blocks of 32 bytes equal byte for byte are skipped whole; a
+ * word whose bytes differ only in which true they hold is skipped by its
+ * truth mask. */
+static int cmp_bool_bytes(const unsigned char *x, const unsigned char *y, size_t n)
+{
+    size_t i = 0;
+    for (; i + 32 <= n; i += 32) {
+        uint64_t a[4];
+        uint64_t b[4];
+        memcpy(a, x + i, sizeof a);
+        memcpy(b, y + i, sizeof b);
+        if (((a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) | (a[3] ^ b[3])) == 0) continue;
+        for (size_t w = 0; w < 32; w += 8) {
+            int c = cmp_bool_word(x + i + w, y + i + w);
+            if (c != 0) return c;
+        }
+    }
+    for (; i + 8 <= n; i += 8) {
+        int c = cmp_bool_word(x + i, y + i);
+        if (c != 0) return c;
+    }
+    for (; i < n; i++) {
+        int bx = x[i] != 0;
+        int by = y[i] != 0;
+        if (bx != by) return bx < by ? -1 : 1;
+    }
+    return 0;
+}
+
+/* Orders two buffers of `n` elements of one kind: byte by byte, as before,
+ * except that Boolean bytes compare as zero or nonzero. */
+static inline int cmp_elems(const void *a, const void *b, size_t n, EastTypeKind kind)
+{
+    if (n == 0) return 0;
+    if (kind == EAST_TYPE_BOOLEAN) return cmp_bool_bytes(a, b, n);
+    /* The buffer was allocated for n elements of this kind, so n * size fits. */
+    int m = memcmp(a, b, n * (kind == EAST_TYPE_INTEGER ? sizeof(int64_t) : sizeof(double)));
+    return m < 0 ? -1 : m > 0 ? 1 : 0;
+}
+
 bool east_value_equal(EastValue *a, EastValue *b)
 {
     if (a == b) return true;
@@ -1992,7 +2171,7 @@ bool east_value_equal(EastValue *a, EastValue *b)
         return true;
 
     case EAST_VAL_BOOLEAN:
-        return a->data.boolean == b->data.boolean;
+        return bool_byte(&a->data.boolean) == bool_byte(&b->data.boolean);
 
     case EAST_VAL_INTEGER:
         return a->data.integer == b->data.integer;
@@ -2026,8 +2205,9 @@ bool east_value_equal(EastValue *a, EastValue *b)
 
     case EAST_VAL_SET:
         if (a->data.set.len != b->data.set.len) return false;
-        east_set_sync(a);
-        east_set_sync(b);
+        /* Out of memory for a cache there is no answer to give: unequal,
+         * which nothing reads past. */
+        if (!east_set_sync(a) || !east_set_sync(b)) return false;
         for (size_t i = 0; i < a->data.set.len; i++) {
             if (!east_value_equal(a->data.set.items[i], b->data.set.items[i])) return false;
         }
@@ -2035,8 +2215,7 @@ bool east_value_equal(EastValue *a, EastValue *b)
 
     case EAST_VAL_DICT:
         if (a->data.dict.len != b->data.dict.len) return false;
-        east_dict_sync(a);
-        east_dict_sync(b);
+        if (!east_dict_sync(a) || !east_dict_sync(b)) return false; /* as for a Set */
         for (size_t i = 0; i < a->data.dict.len; i++) {
             if (!east_value_equal(a->data.dict.keys[i], b->data.dict.keys[i])) return false;
             if (!east_value_equal(a->data.dict.values[i], b->data.dict.values[i])) return false;
@@ -2061,20 +2240,21 @@ bool east_value_equal(EastValue *a, EastValue *b)
         return east_value_equal(a->data.ref.value, b->data.ref.value);
 
     case EAST_VAL_VECTOR: {
+        /* Sized from both: buffers of two element kinds are never equal, and
+         * neither is read past its own length. */
         if (a->data.vector.len != b->data.vector.len) return false;
-        size_t n = a->data.vector.len;
-        size_t esize = elem_size_for_type(a->data.vector.elem_type);
-        if (n == 0) return true;
-        return memcmp(a->data.vector.data, b->data.vector.data, n * esize) == 0;
+        if (cmp_elem_kinds(a->data.vector.elem_type, b->data.vector.elem_type) != 0) return false;
+        return cmp_elems(a->data.vector.data, b->data.vector.data, a->data.vector.len,
+                         elem_kind_for_type(a->data.vector.elem_type)) == 0;
     }
 
     case EAST_VAL_MATRIX: {
         if (a->data.matrix.rows != b->data.matrix.rows) return false;
         if (a->data.matrix.cols != b->data.matrix.cols) return false;
-        size_t n = a->data.matrix.rows * a->data.matrix.cols;
-        size_t esize = elem_size_for_type(a->data.matrix.elem_type);
-        if (n == 0) return true;
-        return memcmp(a->data.matrix.data, b->data.matrix.data, n * esize) == 0;
+        if (cmp_elem_kinds(a->data.matrix.elem_type, b->data.matrix.elem_type) != 0) return false;
+        size_t n = a->data.matrix.rows * a->data.matrix.cols; /* fits: east_matrix_new checked */
+        return cmp_elems(a->data.matrix.data, b->data.matrix.data, n,
+                         elem_kind_for_type(a->data.matrix.elem_type)) == 0;
     }
 
     case EAST_VAL_FUNCTION:
@@ -2201,10 +2381,12 @@ int east_value_compare(EastValue *a, EastValue *b)
     case EAST_VAL_NULL:
         return 0;
 
-    case EAST_VAL_BOOLEAN:
-        /* false < true */
-        if (a->data.boolean == b->data.boolean) return 0;
-        return a->data.boolean ? 1 : -1;
+    case EAST_VAL_BOOLEAN: {
+        /* false < true, every nonzero byte true */
+        int x = bool_byte(&a->data.boolean);
+        int y = bool_byte(&b->data.boolean);
+        return (x > y) - (x < y);
+    }
 
     case EAST_VAL_INTEGER:
         return cmp_int64(a->data.integer, b->data.integer);
@@ -2243,8 +2425,9 @@ int east_value_compare(EastValue *a, EastValue *b)
     }
 
     case EAST_VAL_SET: {
-        east_set_sync(a);
-        east_set_sync(b);
+        /* Out of memory for a cache, the two are ordered by identity: an
+         * order east_value_equal agrees with, and nothing is read past. */
+        if (!east_set_sync(a) || !east_set_sync(b)) return a < b ? -1 : 1;
         size_t min_len = a->data.set.len < b->data.set.len ? a->data.set.len : b->data.set.len;
         for (size_t i = 0; i < min_len; i++) {
             int c = east_value_compare(a->data.set.items[i], b->data.set.items[i]);
@@ -2254,8 +2437,7 @@ int east_value_compare(EastValue *a, EastValue *b)
     }
 
     case EAST_VAL_DICT: {
-        east_dict_sync(a);
-        east_dict_sync(b);
+        if (!east_dict_sync(a) || !east_dict_sync(b)) return a < b ? -1 : 1; /* as for a Set */
         size_t min_len = a->data.dict.len < b->data.dict.len ? a->data.dict.len : b->data.dict.len;
         for (size_t i = 0; i < min_len; i++) {
             int c = east_value_compare(a->data.dict.keys[i], b->data.dict.keys[i]);
@@ -2301,15 +2483,15 @@ int east_value_compare(EastValue *a, EastValue *b)
         return east_value_compare(a->data.ref.value, b->data.ref.value);
 
     case EAST_VAL_VECTOR: {
+        /* By length, then element kind (Boolean < Integer < Float, the order
+         * of their type kinds), then elements: sized from both, never read
+         * past the shorter buffer. */
         int c = cmp_size(a->data.vector.len, b->data.vector.len);
         if (c != 0) return c;
-        size_t n = a->data.vector.len;
-        size_t esize = elem_size_for_type(a->data.vector.elem_type);
-        if (n == 0) return 0;
-        int m = memcmp(a->data.vector.data, b->data.vector.data, n * esize);
-        if (m < 0) return -1;
-        if (m > 0) return 1;
-        return 0;
+        c = cmp_elem_kinds(a->data.vector.elem_type, b->data.vector.elem_type);
+        if (c != 0) return c;
+        return cmp_elems(a->data.vector.data, b->data.vector.data, a->data.vector.len,
+                         elem_kind_for_type(a->data.vector.elem_type));
     }
 
     case EAST_VAL_MATRIX: {
@@ -2317,13 +2499,11 @@ int east_value_compare(EastValue *a, EastValue *b)
         if (c != 0) return c;
         c = cmp_size(a->data.matrix.cols, b->data.matrix.cols);
         if (c != 0) return c;
-        size_t n = a->data.matrix.rows * a->data.matrix.cols;
-        size_t esize = elem_size_for_type(a->data.matrix.elem_type);
-        if (n == 0) return 0;
-        int m = memcmp(a->data.matrix.data, b->data.matrix.data, n * esize);
-        if (m < 0) return -1;
-        if (m > 0) return 1;
-        return 0;
+        c = cmp_elem_kinds(a->data.matrix.elem_type, b->data.matrix.elem_type);
+        if (c != 0) return c;
+        size_t n = a->data.matrix.rows * a->data.matrix.cols; /* fits: east_matrix_new checked */
+        return cmp_elems(a->data.matrix.data, b->data.matrix.data, n,
+                         elem_kind_for_type(a->data.matrix.elem_type));
     }
 
     case EAST_VAL_FUNCTION:
@@ -2341,238 +2521,221 @@ int east_value_compare(EastValue *a, EastValue *b)
 /*  Printing                                                           */
 /* ------------------------------------------------------------------ */
 
-/*
- * Helper: append to buffer safely. Returns number of characters that
- * *would* have been written (like snprintf). `pos` is the current write
- * position, `buf_size` is total capacity.
- */
-static int buf_append(char *buf, size_t buf_size, int pos, const char *fmt, ...)
-    EAST_PRINTF_FMT(4, 5);
-static int buf_append(char *buf, size_t buf_size, int pos, const char *fmt, ...)
+/* Whether the print buffer is full: east_buf_appendf has left `pos` at its
+ * last byte, the terminator's. A walk stops there, so a value far larger
+ * than the buffer is not walked to its end. */
+static inline bool print_full(size_t buf_size, size_t pos)
 {
-    va_list ap;
-    va_start(ap, fmt);
-    int remaining = (int)buf_size - pos;
-    int n;
-    if (remaining > 0) {
-        n = vsnprintf(buf + pos, (size_t)remaining, fmt, ap);
-    } else {
-        /* Buffer already full; measure how much space we would need. */
-        n = vsnprintf(NULL, 0, fmt, ap);
-    }
-    va_end(ap);
-    return (n > 0) ? n : 0;
+    return pos + 1 >= buf_size;
 }
 
-static int print_value(EastValue *v, char *buf, size_t buf_size, int pos)
+/* Appends `v` printed at buf[*pos] (east_buf_appendf: cut short at the end of
+ * the buffer, which stays terminated, and *pos never past its last byte). */
+static void print_value(EastValue *v, char *buf, size_t buf_size, size_t *pos)
 {
+    if (print_full(buf_size, *pos)) return;
     if (!v) {
-        return pos + buf_append(buf, buf_size, pos, "null");
+        east_buf_appendf(buf, buf_size, pos, "null");
+        return;
     }
 
     switch (v->kind) {
     case EAST_VAL_NULL:
-        return pos + buf_append(buf, buf_size, pos, "null");
+        east_buf_appendf(buf, buf_size, pos, "null");
+        return;
 
     case EAST_VAL_BOOLEAN:
-        return pos + buf_append(buf, buf_size, pos, "%s", v->data.boolean ? "true" : "false");
+        east_buf_appendf(buf, buf_size, pos, "%s", bool_byte(&v->data.boolean) ? "true" : "false");
+        return;
 
     case EAST_VAL_INTEGER:
-        return pos + buf_append(buf, buf_size, pos, "%" PRId64, v->data.integer);
+        east_buf_appendf(buf, buf_size, pos, "%" PRId64, v->data.integer);
+        return;
 
     case EAST_VAL_FLOAT: {
         char numbuf[64];
         east_fmt_double(numbuf, sizeof(numbuf), v->data.float64);
-        return pos + buf_append(buf, buf_size, pos, "%s", numbuf);
+        east_buf_appendf(buf, buf_size, pos, "%s", numbuf);
+        return;
     }
 
     case EAST_VAL_STRING: {
-        pos += buf_append(buf, buf_size, pos, "\"");
-        for (size_t i = 0; i < v->data.string.len; i++) {
+        east_buf_appendf(buf, buf_size, pos, "\"");
+        for (size_t i = 0; i < v->data.string.len && !print_full(buf_size, *pos); i++) {
             char c = v->data.string.data[i];
             switch (c) {
             case '"':
-                pos += buf_append(buf, buf_size, pos, "\\\"");
+                east_buf_appendf(buf, buf_size, pos, "\\\"");
                 break;
             case '\\':
-                pos += buf_append(buf, buf_size, pos, "\\\\");
+                east_buf_appendf(buf, buf_size, pos, "\\\\");
                 break;
             case '\n':
-                pos += buf_append(buf, buf_size, pos, "\\n");
+                east_buf_appendf(buf, buf_size, pos, "\\n");
                 break;
             case '\r':
-                pos += buf_append(buf, buf_size, pos, "\\r");
+                east_buf_appendf(buf, buf_size, pos, "\\r");
                 break;
             case '\t':
-                pos += buf_append(buf, buf_size, pos, "\\t");
+                east_buf_appendf(buf, buf_size, pos, "\\t");
                 break;
             default:
                 if ((unsigned char)c < 0x20) {
-                    pos += buf_append(buf, buf_size, pos, "\\u%04x", (unsigned char)c);
+                    east_buf_appendf(buf, buf_size, pos, "\\u%04x", (unsigned char)c);
                 } else {
-                    pos += buf_append(buf, buf_size, pos, "%c", c);
+                    east_buf_appendf(buf, buf_size, pos, "%c", c);
                 }
                 break;
             }
         }
-        pos += buf_append(buf, buf_size, pos, "\"");
-        return pos;
+        east_buf_appendf(buf, buf_size, pos, "\"");
+        return;
     }
 
     case EAST_VAL_DATETIME:
-        return pos + buf_append(buf, buf_size, pos, "%" PRId64, v->data.datetime);
+        east_buf_appendf(buf, buf_size, pos, "%" PRId64, v->data.datetime);
+        return;
 
-    case EAST_VAL_BLOB: {
-        pos += buf_append(buf, buf_size, pos, "0x");
-        for (size_t i = 0; i < v->data.blob.len; i++) {
-            pos += buf_append(buf, buf_size, pos, "%02x", v->data.blob.data[i]);
+    case EAST_VAL_BLOB:
+        east_buf_appendf(buf, buf_size, pos, "0x");
+        for (size_t i = 0; i < v->data.blob.len && !print_full(buf_size, *pos); i++)
+            east_buf_appendf(buf, buf_size, pos, "%02x", v->data.blob.data[i]);
+        return;
+
+    case EAST_VAL_ARRAY:
+        east_buf_appendf(buf, buf_size, pos, "[");
+        for (size_t i = 0; i < v->data.array.len && !print_full(buf_size, *pos); i++) {
+            if (i > 0) east_buf_appendf(buf, buf_size, pos, ", ");
+            print_value(v->data.array.items[i], buf, buf_size, pos);
         }
-        return pos;
-    }
+        east_buf_appendf(buf, buf_size, pos, "]");
+        return;
 
-    case EAST_VAL_ARRAY: {
-        pos += buf_append(buf, buf_size, pos, "[");
-        for (size_t i = 0; i < v->data.array.len; i++) {
-            if (i > 0) pos += buf_append(buf, buf_size, pos, ", ");
-            pos = print_value(v->data.array.items[i], buf, buf_size, pos);
-        }
-        pos += buf_append(buf, buf_size, pos, "]");
-        return pos;
-    }
-
-    case EAST_VAL_SET: {
-        east_set_sync(v);
-        pos += buf_append(buf, buf_size, pos, "{");
-        for (size_t i = 0; i < v->data.set.len; i++) {
-            if (i > 0) pos += buf_append(buf, buf_size, pos, ", ");
-            pos = print_value(v->data.set.items[i], buf, buf_size, pos);
-        }
-        pos += buf_append(buf, buf_size, pos, "}");
-        return pos;
-    }
-
-    case EAST_VAL_DICT: {
-        east_dict_sync(v);
-        pos += buf_append(buf, buf_size, pos, "{");
-        for (size_t i = 0; i < v->data.dict.len; i++) {
-            if (i > 0) pos += buf_append(buf, buf_size, pos, ", ");
-            pos = print_value(v->data.dict.keys[i], buf, buf_size, pos);
-            pos += buf_append(buf, buf_size, pos, ": ");
-            pos = print_value(v->data.dict.values[i], buf, buf_size, pos);
-        }
-        pos += buf_append(buf, buf_size, pos, "}");
-        return pos;
-    }
-
-    case EAST_VAL_STRUCT: {
-        pos += buf_append(buf, buf_size, pos, "{");
-        for (size_t i = 0; i < v->data.struct_.num_fields; i++) {
-            if (i > 0) pos += buf_append(buf, buf_size, pos, ", ");
-            pos += buf_append(buf, buf_size, pos, "%s: ", east_struct_field_name(v, i));
-            pos = print_value(v->data.struct_.field_values[i], buf, buf_size, pos);
-        }
-        pos += buf_append(buf, buf_size, pos, "}");
-        return pos;
-    }
-
-    case EAST_VAL_VARIANT: {
-        const char *cn = east_variant_case_name(v);
-        pos += buf_append(buf, buf_size, pos, ".%s", cn);
-        /* (debug removed) */
-        if (v->data.variant.value && v->data.variant.value->kind != EAST_VAL_NULL) {
-            pos += buf_append(buf, buf_size, pos, " ");
-            pos = print_value(v->data.variant.value, buf, buf_size, pos);
-        }
-        return pos;
-    }
-
-    case EAST_VAL_REF: {
-        pos += buf_append(buf, buf_size, pos, "ref(");
-        pos = print_value(v->data.ref.value, buf, buf_size, pos);
-        pos += buf_append(buf, buf_size, pos, ")");
-        return pos;
-    }
-
-    case EAST_VAL_VECTOR: {
-        pos += buf_append(buf, buf_size, pos, "[");
-        size_t n = v->data.vector.len;
-        EastType *et = v->data.vector.elem_type;
-        for (size_t i = 0; i < n; i++) {
-            if (i > 0) pos += buf_append(buf, buf_size, pos, ", ");
-            if (et && et->kind == EAST_TYPE_INTEGER) {
-                int64_t *arr = (int64_t *)v->data.vector.data;
-                pos += buf_append(buf, buf_size, pos, "%" PRId64, arr[i]);
-            } else if (et && et->kind == EAST_TYPE_BOOLEAN) {
-                bool *arr = (bool *)v->data.vector.data;
-                pos += buf_append(buf, buf_size, pos, "%s", arr[i] ? "true" : "false");
-            } else {
-                double *arr = (double *)v->data.vector.data;
-                {
-                    char nb[64];
-                    east_fmt_double(nb, sizeof(nb), arr[i]);
-                    pos += buf_append(buf, buf_size, pos, "%s", nb);
-                }
+    case EAST_VAL_SET:
+        east_buf_appendf(buf, buf_size, pos, "{");
+        /* Without its cache a large set prints no elements. */
+        if (east_set_sync(v)) {
+            for (size_t i = 0; i < v->data.set.len && !print_full(buf_size, *pos); i++) {
+                if (i > 0) east_buf_appendf(buf, buf_size, pos, ", ");
+                print_value(v->data.set.items[i], buf, buf_size, pos);
             }
         }
-        pos += buf_append(buf, buf_size, pos, "]");
-        return pos;
+        east_buf_appendf(buf, buf_size, pos, "}");
+        return;
+
+    case EAST_VAL_DICT:
+        east_buf_appendf(buf, buf_size, pos, "{");
+        if (east_dict_sync(v)) { /* as for a Set */
+            for (size_t i = 0; i < v->data.dict.len && !print_full(buf_size, *pos); i++) {
+                if (i > 0) east_buf_appendf(buf, buf_size, pos, ", ");
+                print_value(v->data.dict.keys[i], buf, buf_size, pos);
+                east_buf_appendf(buf, buf_size, pos, ": ");
+                print_value(v->data.dict.values[i], buf, buf_size, pos);
+            }
+        }
+        east_buf_appendf(buf, buf_size, pos, "}");
+        return;
+
+    case EAST_VAL_STRUCT:
+        east_buf_appendf(buf, buf_size, pos, "{");
+        for (size_t i = 0; i < v->data.struct_.num_fields && !print_full(buf_size, *pos); i++) {
+            if (i > 0) east_buf_appendf(buf, buf_size, pos, ", ");
+            east_buf_appendf(buf, buf_size, pos, "%s: ", east_struct_field_name(v, i));
+            print_value(v->data.struct_.field_values[i], buf, buf_size, pos);
+        }
+        east_buf_appendf(buf, buf_size, pos, "}");
+        return;
+
+    case EAST_VAL_VARIANT:
+        east_buf_appendf(buf, buf_size, pos, ".%s", east_variant_case_name(v));
+        if (v->data.variant.value && v->data.variant.value->kind != EAST_VAL_NULL) {
+            east_buf_appendf(buf, buf_size, pos, " ");
+            print_value(v->data.variant.value, buf, buf_size, pos);
+        }
+        return;
+
+    case EAST_VAL_REF:
+        east_buf_appendf(buf, buf_size, pos, "ref(");
+        print_value(v->data.ref.value, buf, buf_size, pos);
+        east_buf_appendf(buf, buf_size, pos, ")");
+        return;
+
+    case EAST_VAL_VECTOR: {
+        east_buf_appendf(buf, buf_size, pos, "[");
+        size_t n = v->data.vector.len;
+        EastType *et = v->data.vector.elem_type;
+        for (size_t i = 0; i < n && !print_full(buf_size, *pos); i++) {
+            if (i > 0) east_buf_appendf(buf, buf_size, pos, ", ");
+            if (et && et->kind == EAST_TYPE_INTEGER) {
+                int64_t *arr = (int64_t *)v->data.vector.data;
+                east_buf_appendf(buf, buf_size, pos, "%" PRId64, arr[i]);
+            } else if (et && et->kind == EAST_TYPE_BOOLEAN) {
+                bool *arr = (bool *)v->data.vector.data;
+                east_buf_appendf(buf, buf_size, pos, "%s", bool_byte(&arr[i]) ? "true" : "false");
+            } else {
+                double *arr = (double *)v->data.vector.data;
+                char nb[64];
+                east_fmt_double(nb, sizeof(nb), arr[i]);
+                east_buf_appendf(buf, buf_size, pos, "%s", nb);
+            }
+        }
+        east_buf_appendf(buf, buf_size, pos, "]");
+        return;
     }
 
     case EAST_VAL_MATRIX: {
         size_t rows = v->data.matrix.rows;
         size_t cols = v->data.matrix.cols;
         EastType *et = v->data.matrix.elem_type;
-        pos += buf_append(buf, buf_size, pos, "[");
-        for (size_t r = 0; r < rows; r++) {
-            if (r > 0) pos += buf_append(buf, buf_size, pos, ", ");
-            pos += buf_append(buf, buf_size, pos, "[");
-            for (size_t c = 0; c < cols; c++) {
-                if (c > 0) pos += buf_append(buf, buf_size, pos, ", ");
+        east_buf_appendf(buf, buf_size, pos, "[");
+        for (size_t r = 0; r < rows && !print_full(buf_size, *pos); r++) {
+            if (r > 0) east_buf_appendf(buf, buf_size, pos, ", ");
+            east_buf_appendf(buf, buf_size, pos, "[");
+            for (size_t c = 0; c < cols && !print_full(buf_size, *pos); c++) {
+                if (c > 0) east_buf_appendf(buf, buf_size, pos, ", ");
                 size_t idx = r * cols + c;
                 if (et && et->kind == EAST_TYPE_INTEGER) {
                     int64_t *arr = (int64_t *)v->data.matrix.data;
-                    pos += buf_append(buf, buf_size, pos, "%" PRId64, arr[idx]);
+                    east_buf_appendf(buf, buf_size, pos, "%" PRId64, arr[idx]);
                 } else if (et && et->kind == EAST_TYPE_BOOLEAN) {
                     bool *arr = (bool *)v->data.matrix.data;
-                    pos += buf_append(buf, buf_size, pos, "%s", arr[idx] ? "true" : "false");
+                    east_buf_appendf(buf, buf_size, pos, "%s",
+                                     bool_byte(&arr[idx]) ? "true" : "false");
                 } else {
                     double *arr = (double *)v->data.matrix.data;
-                    {
-                        char nb[64];
-                        east_fmt_double(nb, sizeof(nb), arr[idx]);
-                        pos += buf_append(buf, buf_size, pos, "%s", nb);
-                    }
+                    char nb[64];
+                    east_fmt_double(nb, sizeof(nb), arr[idx]);
+                    east_buf_appendf(buf, buf_size, pos, "%s", nb);
                 }
             }
-            pos += buf_append(buf, buf_size, pos, "]");
+            east_buf_appendf(buf, buf_size, pos, "]");
         }
-        pos += buf_append(buf, buf_size, pos, "]");
-        return pos;
+        east_buf_appendf(buf, buf_size, pos, "]");
+        return;
     }
 
     case EAST_VAL_FUNCTION:
-        return pos + buf_append(buf, buf_size, pos, "<function>");
+        east_buf_appendf(buf, buf_size, pos, "<function>");
+        return;
 
     case EAST_VAL_PAGED: {
         EastValue *h = east_paged_hydrated(v);
-        if (h) return print_value(h, buf, buf_size, pos);
-        return pos + buf_append(buf, buf_size, pos, "<paged>");
+        if (h)
+            print_value(h, buf, buf_size, pos);
+        else
+            east_buf_appendf(buf, buf_size, pos, "<paged>");
+        return;
     }
     }
-
-    return pos;
 }
 
 int east_value_print(EastValue *v, char *buf, size_t buf_size)
 {
-    int written = print_value(v, buf, buf_size, 0);
-    /* Ensure null termination. */
-    if (buf && buf_size > 0) {
-        if ((size_t)written >= buf_size) {
-            buf[buf_size - 1] = '\0';
-        }
-    }
-    return written;
+    size_t pos = 0;
+    if (!buf) buf_size = 0;
+    if (buf_size > 0) buf[0] = '\0';
+    print_value(v, buf, buf_size, &pos);
+    return pos > (size_t)INT_MAX ? INT_MAX : (int)pos;
 }
 
 /* ------------------------------------------------------------------ */

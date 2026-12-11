@@ -154,20 +154,42 @@ uint64_t east_profile_now_ns(void);
 // Top-level API
 EastCompiledFn *east_compile(IRNode *ir, PlatformRegistry *platform, BuiltinRegistry *builtins);
 
-/* east_compile with platform-signature validation reporting. Every Platform
- * node in `ir` whose registry entry carries declared types
- * (platform_registry_add_typed) is cross-checked against the IR's declared
- * argument/output types. On mismatch returns NULL and, when `error_out` is
- * non-NULL, sets *error_out to a malloc'd message identical to the TypeScript
- * reference analyzer's error text (caller frees). east_compile performs the
- * same validation but discards the message. */
+/* east_compile with its checks reported. A compile walks `ir` once and
+ * checks, at each node, what the evaluator relies on and never checks again
+ * per call:
+ *   - every Builtin node whose builtin TypeScript declares is called with the
+ *     number of arguments it takes (east_builtin_arities);
+ *   - every Platform node whose registry entry carries declared types
+ *     (platform_registry_add_typed) matches them, argument count, argument
+ *     types and output type — when `platform` is given;
+ *   - every Function / AsyncFunction node's type is a function type.
+ * A closure decoded from data is checked the same way when it is first called.
+ * On a failed check returns NULL and, when `error_out` is non-NULL, sets
+ * *error_out to a malloc'd message in the TypeScript reference analyzer's
+ * words (caller frees). A NULL `ir` is refused the same way. east_compile
+ * performs the same checks but discards the message. */
 EastCompiledFn *east_compile_checked(IRNode *ir, PlatformRegistry *platform,
                                      BuiltinRegistry *builtins, char **error_out);
-/* Compile a Function / AsyncFunction NODE: the body with the platform check
- * of east_compile_checked, plus the node's parameter names, its scope and
- * its function type, so east_call binds arguments into resolved cells. */
+/* Compile a Function / AsyncFunction NODE: the body with the checks of
+ * east_compile_checked, plus the node's parameter names, its scope and its
+ * function type, so east_call binds arguments into resolved cells. The node's
+ * own type must be a function type of its kind — an AsyncFunction node's an
+ * async one — since the compiled function hands it on as fn_type. */
 EastCompiledFn *east_compile_fn(IRNode *fn_node, PlatformRegistry *platform,
                                 BuiltinRegistry *builtins, char **error_out);
+
+/* A builtin TypeScript declares (libs/east/src/builtins.ts), and the number of
+ * arguments it takes. */
+typedef struct {
+    const char *name;
+    size_t num_args;
+} EastBuiltinArity;
+
+/* Every builtin TypeScript declares, with its argument count, sorted by name
+ * in byte order: the table a compile checks each Builtin node against. It is
+ * generated from builtins.ts (src/builtin_arity.inc, by
+ * `make -C libs/east-c gen-builtin-arity`), never written by hand. */
+const EastBuiltinArity *east_builtin_arities(size_t *count_out);
 EvalResult east_call(EastCompiledFn *fn, EastValue **args, size_t num_args);
 void east_compiled_fn_free(EastCompiledFn *fn);
 

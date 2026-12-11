@@ -74,6 +74,17 @@ export async function writeVisuals(page: Page, write: (seeded: StudioPage) => St
 }
 
 /**
+ * Waits for e3 in the page to have answered the page of visuals: every form drawn, on the page or on the canvas of a
+ * builder over it. Until then a tile's body is its loading blocks, which its answer replaces — a press on them that is
+ * let go once they have gone clicks nothing, so nothing is selected by it.
+ *
+ * @param scope - What draws the forms: the page's grid, or the builder's entry
+ */
+export async function everyFormDrawn(scope: Locator): Promise<void> {
+    await expect.poll(() => scope.evaluate((root, drawn) => root.querySelectorAll(drawn).length, DRAWN), { timeout: 60_000 }).toBe(FORMS);
+}
+
+/**
  * Opens the page of visuals in a theme, every form drawn, at rest — and, where
  * a spec asks, the two tiles that cannot draw after its own, each saying why.
  *
@@ -95,7 +106,7 @@ export async function openVisuals(page: Page, mode: Mode, { cannotDraw = false }
         await expect.poll(() => grid.evaluate((root, said) => root.querySelectorAll(said).length, SAID), { timeout: 60_000 }).toBe(CANNOT_DRAW.length);
     }
     // e3 in the page answers each visual's programs: every form drawn.
-    await expect.poll(() => grid.evaluate((root, drawn) => root.querySelectorAll(drawn).length, DRAWN), { timeout: 60_000 }).toBe(FORMS);
+    await everyFormDrawn(grid);
     await settled(page);
     expect(await page.evaluate(() => document.documentElement.classList.contains("dark")), `the page is in ${mode}`).toBe(mode === "dark");
     return grid;
