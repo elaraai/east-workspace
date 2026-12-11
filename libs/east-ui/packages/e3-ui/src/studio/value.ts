@@ -6,14 +6,17 @@
 /**
  * `Studio.value` (#1759) — the value of the pages record a solution ships:
  * each page and template it writes inline, built as every write of the record
- * builds an entry.
+ * builds an entry — and `Studio.across` and `Studio.down` (#1962), which nest
+ * its placements in rows and columns without a `parent` written by hand.
  *
  * @packageDocumentation
  */
 
 import {
-    East, SortedMap, SortedSet, StringType, compareFor, decodeBeast2For, encodeBeast2For, none, printFor, some, variant, type EastType, type ValueTypeOf,
+    East, OptionType, SortedMap, SortedSet, StringType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, none, printFor, some, variant,
+    type EastType, type ValueTypeOf,
 } from "@elaraai/east";
+import type { SnapGrid } from "@elaraai/east-ui/internal";
 import { keptTags } from "../utils/tags.js";
 import { StudioKeyType, StudioLiveType, StudioPageType, studioEntry, type StudioEntryType, type StudioPagesType } from "./pages.js";
 
@@ -29,12 +32,15 @@ type Entry = ValueTypeOf<StudioEntryType>;
 type Tags = Entry["tags"];
 /** One placement of a layout. */
 type Cell = Layout["cells"][number];
+/** A placement's size: a share, a px size, or its content's own. */
+type Size = ValueTypeOf<typeof SnapGrid.Types.Size>;
 
 /**
- * A placement as a solution writes one: its `through` may be left out, which keeps it to its own row — a page written
- * before a placement could reach down the page is written as it was (#1868).
+ * A placement as a solution writes one (#1962): its `parent` may be left out, which places it on the page — a layout of
+ * placements none of which names a group is a column — or, given to {@link studioAcross} or {@link studioDown}, in the
+ * group it makes.
  */
-export type StudioCellInput = Omit<Cell, "through"> & { readonly through?: Cell["through"] };
+export type StudioCellInput = Omit<Cell, "parent"> & { readonly parent?: Cell["parent"] };
 
 /** A layout as a solution writes one: its title, its placements ({@link StudioCellInput}) and its starting filters. */
 export type StudioLayoutInput = Omit<Layout, "cells"> & { readonly cells: readonly StudioCellInput[] };
@@ -86,20 +92,20 @@ function written<T extends EastType>(key: Key, field: string, what: string, type
 }
 
 /**
- * A layout as written, each placement that leaves its `through` out reaching no row past its own (#1868). What holds no
- * placements is left as it is, for its codec to refuse ({@link written}).
+ * A layout as written, each placement that leaves its `parent` out on the page (#1962). What holds no placements is
+ * left as it is, for its codec to refuse ({@link written}).
  *
  * @param layout - What was written
- * @returns The layout, each placement's `through` written
+ * @returns The layout, each placement's `parent` written
  */
-function reachingNone(layout: unknown): unknown {
+function parentsWritten(layout: unknown): unknown {
     const cells = (layout as { readonly cells?: unknown } | null | undefined)?.cells;
     if (!Array.isArray(cells)) return layout;
     return {
         ...(layout as object),
         cells: cells.map((cell: unknown) => {
             if (cell === null || typeof cell !== "object" || Array.isArray(cell)) return cell;
-            return (cell as { readonly through?: unknown }).through === undefined ? { ...cell, through: none } : cell;
+            return (cell as { readonly parent?: unknown }).parent === undefined ? { ...cell, parent: none } : cell;
         }),
     };
 }
@@ -174,8 +180,10 @@ interface Written {
  *   project is its key's and its title its layout's, so the record's indexes
  *   on them list it where it is. Neither is written here.
  * - **Its tags** are the ones given, each without the spaces around it.
- * - **A placement's content** is built with `Studio.visual`, and its `through`
- *   may be left out: it then reaches no row past its own (#1868).
+ * - **A placement's content** is built with `Studio.visual`, and its `parent`
+ *   may be left out: it then sits on the page, and a layout of such
+ *   placements is a column (#1962). `Studio.across` and `Studio.down` nest
+ *   placements in rows and columns, writing each one's `parent`.
  *
  * @param entries - The pages and the templates, each its key, its layout, and its published version and tags ({@link StudioPageInput}, {@link StudioTemplateInput})
  * @returns The entries, by key: a value of the record's type, `Studio.Types.Pages`
@@ -189,7 +197,7 @@ interface Written {
  * import { Studio } from "@elaraai/e3-ui";
  * import e3 from "@elaraai/e3";
  *
- * const trend = { key: "trend", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: Studio.visual.component("revenue_trend") };
+ * const trend = { key: "trend", width: variant("share", 100.0), height: variant("content", null), title: none, content: Studio.visual.component("revenue_trend") };
  *
  * // The record ships with one page, published as it was drafted, and one template.
  * export const pages = e3.record("pages", Studio.Types.Pages, {
@@ -225,12 +233,12 @@ export function studioPagesValue(entries: readonly (StudioPageInput | StudioTemp
         }
         // What it holds, read past the compiler: a seed from data holds what its file held.
         const layout = given.template !== undefined
-            ? written(entry.key, "template", "layout — its title, its placements and its starting filters, `Studio.Types.Page`", StudioPageType, reachingNone(given.template))
-            : written(entry.key, "draft", "layout — its title, its placements and its starting filters, `Studio.Types.Page`", StudioPageType, reachingNone(given.draft));
+            ? written(entry.key, "template", "layout — its title, its placements and its starting filters, `Studio.Types.Page`", StudioPageType, parentsWritten(given.template))
+            : written(entry.key, "draft", "layout — its title, its placements and its starting filters, `Studio.Types.Page`", StudioPageType, parentsWritten(given.draft));
         const held = given.live as { readonly page?: unknown } | null | undefined;
         const live = given.live === undefined ? none
             : some(written(entry.key, "live", "published version — its number, an Integer, and the layout it published, `Studio.Types.Live`; a page not yet published is written with no `live`", StudioLiveType,
-                held?.page === undefined ? given.live : { ...(given.live as object), page: reachingNone(held.page) }));
+                held?.page === undefined ? given.live : { ...(given.live as object), page: parentsWritten(held.page) }));
         const keep = (tagsOf ??= East.compile(keptTags, []));
         // A tag nothing is kept of is the author's slip, never dropped in silence.
         if ((entry.tags ?? []).some(tag => keep(new SortedSet([tag], compareStrings)).size === 0)) {
@@ -241,4 +249,94 @@ export function studioPagesValue(entries: readonly (StudioPageInput | StudioTemp
         pages.set(entry.key, build(entry.key, given.template !== undefined ? variant("template", null) : variant("page", null), layout, live, tags));
     }
     return pages;
+}
+
+/** Whether a placement's `parent` is `none`: it names no group. */
+const sameParent = equalFor(OptionType(StringType));
+
+/** Whether what a group is given is the placements of a group made by {@link studioAcross} or {@link studioDown}, rather than one placement. */
+function isPlacements(child: StudioCellInput | readonly StudioCellInput[]): child is readonly StudioCellInput[] {
+    return Array.isArray(child);
+}
+
+/** A group's own sizes, as {@link studioAcross} and {@link studioDown} take them: each a full share unless given. */
+export interface StudioGroupSize {
+    /** Its width: a share of the room its group gives it, a px size, or its content's own; `share(100)` unless given. */
+    readonly width?: Size;
+    /** Its height: a share of the room its group gives it, a px size, or its content's own; `share(100)` unless given. */
+    readonly height?: Size;
+}
+
+/**
+ * A group of placements, laid out one way, as the flat placements a layout holds (#1962).
+ *
+ * @param direction - The way the group lays out its placements
+ * @param children - Its placements, in order: each a placement, or the placements of a group made here
+ * @param size - The group's own sizes
+ * @returns The group, then each placement given, in order — every one that names no group sitting in this one
+ * @throws {Error} When no placement is given
+ */
+function groupOf(direction: "across" | "down", children: readonly (StudioCellInput | readonly StudioCellInput[])[], size: StudioGroupSize = {}): Cell[] {
+    const cells = children.flatMap((child): readonly StudioCellInput[] => (isPlacements(child) ? child : [child]));
+    const first = cells[0];
+    if (first === undefined) throw new Error(`Studio.${direction}: a group holds a placement at least — give it its placements`);
+    const key = `${direction}-${first.key}`;
+    const group: Cell = {
+        key, parent: none,
+        width: size.width ?? variant("share", 100.0), height: size.height ?? variant("share", 100.0),
+        title: none, content: variant("group", variant(direction, null)),
+    };
+    return [group, ...cells.map((cell): Cell => ({ ...cell, parent: cell.parent === undefined || sameParent(cell.parent, none) ? some(key) : cell.parent }))];
+}
+
+/**
+ * A row of placements — a group that lays them out across, left to right — as the flat placements a layout holds
+ * (#1962): what `Studio.value` takes, nested without a `parent` written by hand.
+ *
+ * @remarks
+ * The group is keyed `across-<the first placement's key>`, and its title is `none`. Each placement given that names no
+ * group sits in it; a group made by `Studio.across` or `Studio.down` and given here keeps its own placements, and
+ * itself sits in this one. A layout's placements that sit in no group are a column, so a page of rows needs no group
+ * around them.
+ *
+ * @param children - Its placements, left to right: each a placement, or what `Studio.across` or `Studio.down` made
+ * @param size - The row's own sizes: each `share(100)` unless given
+ * @returns The row, then its placements — the flat placements a layout holds
+ * @throws {Error} When no placement is given
+ *
+ * @example
+ * ```ts
+ * import { none, variant } from "@elaraai/east";
+ * import { Studio } from "@elaraai/e3-ui";
+ *
+ * // A list 320 px wide beside a table over a chart, the table 40 of the height and the chart 60.
+ * const cells = Studio.across([
+ *     { key: "tickets", width: variant("fixed", 320n), height: variant("share", 100.0), title: none, content: Studio.visual.component("ticket_list") },
+ *     Studio.down([
+ *         { key: "messages", width: variant("share", 100.0), height: variant("share", 40.0), title: none, content: Studio.visual.component("messages") },
+ *         { key: "response", width: variant("share", 100.0), height: variant("share", 60.0), title: none, content: Studio.visual.component("response_times") },
+ *     ]),
+ * ]);
+ * ```
+ */
+export function studioAcross(children: readonly (StudioCellInput | readonly StudioCellInput[])[], size?: StudioGroupSize): Cell[] {
+    return groupOf("across", children, size);
+}
+
+/**
+ * A column of placements — a group that lays them out down, top to bottom — as the flat placements a layout holds
+ * (#1962), as {@link studioAcross} makes a row.
+ *
+ * @remarks
+ * The group is keyed `down-<the first placement's key>`, and its title is `none`. Each placement given that names no
+ * group sits in it; a group made by `Studio.across` or `Studio.down` and given here keeps its own placements, and
+ * itself sits in this one.
+ *
+ * @param children - Its placements, top to bottom: each a placement, or what `Studio.across` or `Studio.down` made
+ * @param size - The column's own sizes: each `share(100)` unless given
+ * @returns The column, then its placements — the flat placements a layout holds
+ * @throws {Error} When no placement is given
+ */
+export function studioDown(children: readonly (StudioCellInput | readonly StudioCellInput[])[], size?: StudioGroupSize): Cell[] {
+    return groupOf("down", children, size);
 }

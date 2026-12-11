@@ -4,7 +4,7 @@
  */
 
 /**
- * The pages record's migrations (#1669, #1759, #1894, #1960), which a
+ * The pages record's migrations (#1669, #1759, #1894, #1960, #1962), which a
  * solution's record declares as rows steps, in order.
  *
  * - `Studio.migrations.cellContent` carries an entry whose placements hold a
@@ -19,10 +19,10 @@
  *   lines its series (#1873), and nothing else changed.
  * - `Studio.migrations.chartAxes` carries that entry to one whose charts hold
  *   their axes, each with nothing set (#1960), and nothing else changed.
- * - `entryLayout` (#1962), not yet a step a record lists, carries that entry to
- *   one whose pages lay their tiles out in rows and columns that nest: its
- *   draft and published version converted cell for cell as Reference 2 of
- *   #1962 converts them, its worked examples A to G the fixtures.
+ * - `Studio.migrations.entryLayout` (#1962) carries that entry to one whose
+ *   pages lay their tiles out in rows and columns that nest: its draft and
+ *   published version converted cell for cell as Reference 2 of #1962
+ *   converts them, its worked examples A to G the fixtures.
  *
  * The types each takes and leaves are frozen copies. The last step's is the
  * pages record's own today, which a test holds it to, and stays as it is when
@@ -42,7 +42,7 @@ import {
 import e3 from "@elaraai/e3";
 
 import { Studio } from "@elaraai/e3-ui";
-import { Studio as StudioInternal, StudioEntryV2Type, StudioEntryV3Type, StudioEntryV4Type, StudioEntryV5Type, entryLayout } from "@elaraai/e3-ui/internal";
+import { Studio as StudioInternal, StudioEntryV2Type, StudioEntryV3Type, StudioEntryV4Type, StudioEntryV5Type } from "@elaraai/e3-ui/internal";
 
 type Key = ValueTypeOf<typeof Studio.Types.Key>;
 type Entry = ValueTypeOf<typeof Studio.Types.Entry>;
@@ -50,15 +50,22 @@ type Entry = ValueTypeOf<typeof Studio.Types.Entry>;
 type FieldsEntry = ValueTypeOf<typeof StudioEntryV2Type>;
 /** An entry as `entry_published` leaves it: before a chart held its axes. */
 type PublishedEntry = ValueTypeOf<typeof StudioEntryV3Type>;
+/** An entry as `chart_axes` leaves it: before a page laid its tiles out in rows and columns that nest. */
+type AxesEntry = ValueTypeOf<typeof StudioEntryV4Type>;
+/** A layout as `chart_axes` leaves it. */
+type AxesPage = AxesEntry["draft"];
 type Page = ValueTypeOf<typeof Studio.Types.Page>;
 
 const carry = East.compile(Studio.migrations.cellContent, []);
 const withFields = East.compile(Studio.migrations.entryFields, []);
 const withPublished = East.compile(Studio.migrations.entryPublished, []);
 const withAxes = East.compile(Studio.migrations.chartAxes, []);
+const withLayout = East.compile(Studio.migrations.entryLayout, []);
 const build = East.compile(StudioInternal.entry, []);
 const sameEntry = equalFor(Studio.Types.Entry);
 const printEntry = printFor(Studio.Types.Entry);
+const sameAxesEntry = equalFor(StudioEntryV4Type);
+const printAxesEntry = printFor(StudioEntryV4Type);
 const sameFieldsEntry = equalFor(StudioEntryV2Type);
 const printFieldsEntry = printFor(StudioEntryV2Type);
 const samePublishedEntry = equalFor(StudioEntryV3Type);
@@ -90,6 +97,17 @@ type FieldsContent = FieldsPage["cells"][number]["content"];
 type FieldsView = Extract<FieldsContent, { type: "visual" }>["value"]["view"];
 /** What a placement holds, as the Studio declares it. */
 type Content = Page["cells"][number]["content"];
+/** What a placement holds as `chart_axes` leaves it. */
+type AxesContent = AxesPage["cells"][number]["content"];
+
+/**
+ * Content the Studio's own builders build, as `chart_axes` leaves it: every kind but a group, which no form before
+ * `entry_layout` holds.
+ */
+function storedContent(content: Content): AxesContent {
+    if (content.type === "group") assert.fail("a group is no placement's content before entry_layout");
+    return content;
+}
 
 /** A value as `entry_fields` leaves it: a field's total, over the page's range unless another period is given, its other options their defaults. */
 const total = (field: string, period: "current" | "previous" = "current") => ({
@@ -105,9 +123,9 @@ const onOrders = (view: FieldsView, select = false): FieldsContent =>
 /** A placement as `entry_fields` leaves it, holding some content. */
 const heldBefore = (key: string, content: FieldsContent): FieldsPage["cells"][number] =>
     ({ key, row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content });
-/** The same placement, carried. */
-const heldAfter = (key: string, content: Content): Page["cells"][number] =>
-    ({ key, row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content });
+/** The same placement, carried, as `chart_axes` leaves it. */
+const heldAfter = (key: string, content: Content): AxesPage["cells"][number] =>
+    ({ key, row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content: storedContent(content) });
 
 /** A layout of one placement of every kind, as `entry_fields` leaves it: a visual of every view over the orders, a text block and a component. */
 const EVERY_KIND: FieldsPage = {
@@ -135,12 +153,12 @@ const EVERY_KIND: FieldsPage = {
     filters: [{ key: "f-region", source: "orders", where: jq(`.region == "North"`) }],
 };
 
-/** The same layout, carried: each placement as the Studio declares it, as its own builders build it. */
+/** The same layout, carried: each placement as `chart_axes` leaves it, as the Studio's own builders build what it holds. */
 const vis = Studio.visual;
 /** A measure axis with nothing set, and a time axis's span with neither end set (#1960): what `chart_axes` gives every chart. */
 const NO_AXIS: ValueTypeOf<typeof Studio.Types.Axis> = { least: none, greatest: none, zero: variant("auto", null), ticks: none };
 const NO_SPAN: ValueTypeOf<typeof Studio.Types.AxisSpan> = { start: none, end: none };
-const EVERY_KIND_CARRIED: Page = {
+const EVERY_KIND_CARRIED: AxesPage = {
     title: "Every kind",
     cells: [
         heldAfter("c-kpi", vis.of("orders", vis.kpi({ value: vis.sum("revenue"), compare: vis.sum("revenue", { period: "previous" }), trend: "ordered_at" }))),
@@ -228,18 +246,23 @@ describe("Studio.migrations.entryPublished (#1894)", () => {
     const OVERVIEW: FieldsPage = { title: "Overview", cells: [after("c-kpi", "kpi_rail", 8n), after("c-trend", "revenue_trend", 4n)], filters: [] };
     const PUBLISHED: FieldsPage = { title: "Overview (v3)", cells: [after("c-kpi", "kpi_rail")], filters: [] };
     const STARTER: FieldsPage = { title: "Starter", cells: [after("t-kpi", "kpi_rail")], filters: [] };
-    const afterCarried = (key: string, component: string, span = 12n): Page["cells"][number] =>
+    const afterCarried = (key: string, component: string, span = 12n): AxesPage["cells"][number] =>
         ({ key, row: "r1", through: none, span, height: some(96n), align: variant("stretch", null), title: some("Headline"), content: variant("component", component) });
-    const OVERVIEW_CARRIED: Page = { title: "Overview", cells: [afterCarried("c-kpi", "kpi_rail", 8n), afterCarried("c-trend", "revenue_trend", 4n)], filters: [] };
-    const PUBLISHED_CARRIED: Page = { title: "Overview (v3)", cells: [afterCarried("c-kpi", "kpi_rail")], filters: [] };
-    const STARTER_CARRIED: Page = { title: "Starter", cells: [afterCarried("t-kpi", "kpi_rail")], filters: [] };
+    const OVERVIEW_CARRIED: AxesPage = { title: "Overview", cells: [afterCarried("c-kpi", "kpi_rail", 8n), afterCarried("c-trend", "revenue_trend", 4n)], filters: [] };
+    const PUBLISHED_CARRIED: AxesPage = { title: "Overview (v3)", cells: [afterCarried("c-kpi", "kpi_rail")], filters: [] };
+    const STARTER_CARRIED: AxesPage = { title: "Starter", cells: [afterCarried("t-kpi", "kpi_rail")], filters: [] };
 
     /** Holds a carried entry to the one expected, field for field, as the step leaves it. */
     const assertPublished = (carried: PublishedEntry, expected: PublishedEntry) =>
         assert.ok(samePublishedEntry(carried, expected), `got ${printPublishedEntry(carried)}, expected ${printPublishedEntry(expected)}`);
-    /** Holds an entry carried on through `chart_axes` to the one expected, as the Studio reads it. */
-    const assertCarried = (carried: Entry, expected: Entry) =>
-        assert.ok(sameEntry(carried, expected), `got ${printEntry(carried)}, expected ${printEntry(expected)}`);
+    /** Holds an entry carried on through `chart_axes` to the one expected, as that step leaves it. */
+    const assertCarried = (carried: AxesEntry, expected: AxesEntry) =>
+        assert.ok(sameAxesEntry(carried, expected), `got ${printAxesEntry(carried)}, expected ${printAxesEntry(expected)}`);
+    /** Holds an entry carried on through `entry_layout` to the one every write of the record builds of its own layouts. */
+    const assertBuilt = (laid: Entry) => {
+        const built = build(KEY, laid.kind, laid.draft, laid.live, laid.tags);
+        assert.ok(sameEntry(laid, built), `got ${printEntry(laid)}, expected ${printEntry(built)}`);
+    };
 
     test("a page with a published version is carried published, and everything else of it as it was", () => {
         assertPublished(withPublished(KEY, {
@@ -269,12 +292,18 @@ describe("Studio.migrations.entryPublished (#1894)", () => {
             [["c-kpi", none], ["c-trend", none], ["c-kpi", none], ["t-kpi", none]]);
     });
 
-    test("it leaves an entry that `chart_axes` carries to one every write of the record builds", () => {
-        assertCarried(withAxes(KEY, withPublished(KEY, withFields(KEY, variant("page", { draft: OVERVIEW, live: some({ version: 3n, page: PUBLISHED }) })))),
-            build(KEY, variant("page", null), OVERVIEW_CARRIED, some({ version: 3n, page: PUBLISHED_CARRIED }), noTags()));
-        assertCarried(withAxes(KEY, withPublished(KEY, withFields(KEY, variant("page", { draft: OVERVIEW, live: none })))),
-            build(KEY, variant("page", null), OVERVIEW_CARRIED, none, noTags()));
-        assertCarried(withAxes(KEY, withPublished(KEY, withFields(KEY, variant("template", STARTER)))), build(KEY, variant("template", null), STARTER_CARRIED, none, noTags()));
+    test("it leaves an entry that `chart_axes`, then `entry_layout`, carry to one every write of the record builds", () => {
+        const published = withAxes(KEY, withPublished(KEY, withFields(KEY, variant("page", { draft: OVERVIEW, live: some({ version: 3n, page: PUBLISHED }) }))));
+        assertCarried(published, {
+            kind: variant("page", null), project: "ops", title: "Overview", tags: noTags(), draft: OVERVIEW_CARRIED, live: some({ version: 3n, page: PUBLISHED_CARRIED }), published: true,
+        });
+        assertBuilt(withLayout(KEY, published));
+        const drafted = withAxes(KEY, withPublished(KEY, withFields(KEY, variant("page", { draft: OVERVIEW, live: none }))));
+        assertCarried(drafted, { kind: variant("page", null), project: "ops", title: "Overview", tags: noTags(), draft: OVERVIEW_CARRIED, live: none, published: false });
+        assertBuilt(withLayout(KEY, drafted));
+        const template = withAxes(KEY, withPublished(KEY, withFields(KEY, variant("template", STARTER))));
+        assertCarried(template, { kind: variant("template", null), project: "ops", title: "Starter", tags: noTags(), draft: STARTER_CARRIED, live: none, published: false });
+        assertBuilt(withLayout(KEY, template));
     });
 
     test("each placement is carried, and what it holds as it was: a visual of every view, a text block and a component, in its draft and its published version", () => {
@@ -294,8 +323,8 @@ describe("Studio.migrations.entryPublished (#1894)", () => {
             item: vis.group("line"), caption: "team", values: [vis.mean("temperature")], status: "state", read: "ranked",
             statuses: [{ value: "fault", color: "danger", pulse: true }], fill: vis.mean("load", { goal: 1 }), group: "team", layout: "list",
         }));
-        const lines: Page = { title: "Lines", cells: [heldAfter("c-deck", deck)], filters: [] };
-        const entry = build(KEY, variant("page", null), lines, some({ version: 1n, page: lines }), noTags());
+        const lines: AxesPage = { title: "Lines", cells: [heldAfter("c-deck", deck)], filters: [] };
+        const entry: AxesEntry = { kind: variant("page", null), project: "ops", title: "Lines", tags: noTags(), draft: lines, live: some({ version: 1n, page: lines }), published: true };
         assert.ok(isValueOf(entry, StudioEntryV3Type));
         // `chart_axes` carries it as it was: a deck holds no axes.
         assertCarried(withAxes(KEY, entry), entry);
@@ -315,7 +344,7 @@ describe("Studio.migrations.entryPublished (#1894)", () => {
         const noStyle = { color: none, opacity: none, width: none, dash: none, curve: none, size: none, fill: none };
         const drawn = (field: string, mark: "column" | "line_points", right: boolean) =>
             ({ value: vis.sum(field), high: none, mark: variant(mark, null), right, style: noStyle, legend: true, split: none });
-        const CARRIED: Page = {
+        const CARRIED: AxesPage = {
             title: "Combo",
             cells: [heldAfter("c-combo", variant("visual", {
                 source: "orders", where: none, click: variant("filter", null), follow: none,
@@ -353,9 +382,9 @@ describe("Studio.migrations.entryPublished (#1894)", () => {
 });
 
 describe("Studio.migrations.chartAxes (#1960)", () => {
-    /** Holds a carried entry to the one expected, field for field, as the Studio reads it. */
-    const assertCarried = (carried: Entry, expected: Entry) =>
-        assert.ok(sameEntry(carried, expected), `got ${printEntry(carried)}, expected ${printEntry(expected)}`);
+    /** Holds a carried entry to the one expected, field for field, as the step leaves it. */
+    const assertCarried = (carried: AxesEntry, expected: AxesEntry) =>
+        assert.ok(sameAxesEntry(carried, expected), `got ${printAxesEntry(carried)}, expected ${printAxesEntry(expected)}`);
 
     /** What a placement holds as `entry_published` leaves it, and a visual's view in it. */
     type PublishedContent = PublishedEntry["draft"]["cells"][number]["content"];
@@ -393,7 +422,7 @@ describe("Studio.migrations.chartAxes (#1960)", () => {
     };
     /** The same layout, carried: each chart as the Studio's own builders build it, its axes with nothing set. */
     const series = { x: vis.group("ordered_at", { bucket: "month" }), values: [vis.sum("revenue")] };
-    const CHARTS_CARRIED: Page = {
+    const CHARTS_CARRIED: AxesPage = {
         title: "Charts",
         cells: [
             heldAfter("c-column", vis.of("orders", vis.column(series))),
@@ -423,18 +452,19 @@ describe("Studio.migrations.chartAxes (#1960)", () => {
         assert.ok(equalFor(Studio.Types.RightAxis)(combo.value.view.value.value.axes.right, variant("own", NO_AXIS)));
     });
 
-    test("the four steps chain — a record held before a placement held content is carried through all four to the entry every write builds", () => {
+    test("the four steps chain — a record held before a placement held content is carried through all four to the entry `entry_layout` takes", () => {
         const first = carry(KEY, variant("page", {
             draft: { title: "Overview", cells: [before("c-kpi", "kpi_rail", 8n)] },
             live: some({ version: 3n, page: { title: "Overview (v3)", cells: [before("c-kpi", "kpi_rail")] } }),
         }));
-        const cell = (span: bigint): Page["cells"][number] =>
+        const cell = (span: bigint): AxesPage["cells"][number] =>
             ({ key: "c-kpi", row: "r1", through: none, span, height: some(96n), align: variant("stretch", null), title: some("Headline"), content: variant("component", "kpi_rail") });
-        assertCarried(withAxes(KEY, withPublished(KEY, withFields(KEY, first))), build(
-            KEY, variant("page", null), { title: "Overview", cells: [cell(8n)], filters: [] },
-            some({ version: 3n, page: { title: "Overview (v3)", cells: [cell(12n)], filters: [] } }), noTags(),
-        ));
-        assert.ok(isTypeEqual(StudioEntryV4Type, Studio.Types.Entry), "the entry it leaves is the pages record's entry");
+        assertCarried(withAxes(KEY, withPublished(KEY, withFields(KEY, first))), {
+            kind: variant("page", null), project: "ops", title: "Overview", tags: noTags(),
+            draft: { title: "Overview", cells: [cell(8n)], filters: [] },
+            live: some({ version: 3n, page: { title: "Overview (v3)", cells: [cell(12n)], filters: [] } }), published: true,
+        });
+        assert.ok(isTypeEqual(StudioEntryV4Type, stepTypes(Expr.type(Studio.migrations.entryLayout)).takes), "the entry it leaves is the one the step after takes");
     });
 
     test("a record that stops at `entry_published` is refused where it is declared: that step leaves the type the release before read", () => {
@@ -449,10 +479,24 @@ describe("Studio.migrations.chartAxes (#1960)", () => {
             ],
         }), /^Error: e3\.record 'pages_before_axes' is declared as .+, but its last migration, 'entry_published', leaves it as /);
     });
+
+    test("a record that stops at `chart_axes` is refused where it is declared: that step leaves the type the release before read (#1962)", () => {
+        assert.throws(() => e3.record("pages_before_layout", Studio.Types.Pages, {
+            initial: Studio.value([]),
+            mutations: (mutation) => ({
+                patch: mutation.patch(),
+            }),
+            migrations: (migration) => [
+                migration.rows("entry_fields", Studio.migrations.entryFields),
+                migration.rows("entry_published", Studio.migrations.entryPublished),
+                migration.rows("chart_axes", Studio.migrations.chartAxes),
+            ],
+        }), /^Error: e3\.record 'pages_before_layout' is declared as .+, but its last migration, 'chart_axes', leaves it as /);
+    });
 });
 
-describe("the pages record's migration steps, as a record declares them (#1669, #1759, #1894, #1960)", () => {
-    test("the four steps, in order, leave the record as the type the Studio reads, so a solution lists them as its pages record's rows steps", () => {
+describe("the pages record's migration steps, as a record declares them (#1669, #1759, #1894, #1960, #1962)", () => {
+    test("the five steps, in order, leave the record as the type the Studio reads, so a solution lists them as its pages record's rows steps", () => {
         const pages = e3.record("pages", Studio.Types.Pages, {
             initial: Studio.value([]),
             mutations: (mutation) => ({
@@ -463,12 +507,13 @@ describe("the pages record's migration steps, as a record declares them (#1669, 
                 migration.rows("entry_fields", Studio.migrations.entryFields),
                 migration.rows("entry_published", Studio.migrations.entryPublished),
                 migration.rows("chart_axes", Studio.migrations.chartAxes),
+                migration.rows("entry_layout", Studio.migrations.entryLayout),
             ],
         });
         assert.ok(isTypeEqual(pages.type, Studio.Types.Pages));
     });
 
-    test("a record that never listed the first step — one first declared once a placement held content — lists the last three, which leave the type the Studio reads", () => {
+    test("a record that never listed the first step — one first declared once a placement held content — lists the last four, which leave the type the Studio reads", () => {
         const pages = e3.record("pages_two_steps", Studio.Types.Pages, {
             initial: Studio.value([]),
             mutations: (mutation) => ({
@@ -478,12 +523,13 @@ describe("the pages record's migration steps, as a record declares them (#1669, 
                 migration.rows("entry_fields", Studio.migrations.entryFields),
                 migration.rows("entry_published", Studio.migrations.entryPublished),
                 migration.rows("chart_axes", Studio.migrations.chartAxes),
+                migration.rows("entry_layout", Studio.migrations.entryLayout),
             ],
         });
         assert.ok(isTypeEqual(pages.type, Studio.Types.Pages));
     });
 
-    test("a record first declared once an entry held its fields lists the last two steps", () => {
+    test("a record first declared once an entry held its fields lists the last three steps", () => {
         const pages = e3.record("pages_two_last_steps", Studio.Types.Pages, {
             initial: Studio.value([]),
             mutations: (mutation) => ({
@@ -492,18 +538,33 @@ describe("the pages record's migration steps, as a record declares them (#1669, 
             migrations: (migration) => [
                 migration.rows("entry_published", Studio.migrations.entryPublished),
                 migration.rows("chart_axes", Studio.migrations.chartAxes),
+                migration.rows("entry_layout", Studio.migrations.entryLayout),
             ],
         });
         assert.ok(isTypeEqual(pages.type, Studio.Types.Pages));
     });
 
-    test("a record first declared once an entry said whether it is published lists the last step alone", () => {
+    test("a record first declared once an entry said whether it is published lists the last two steps", () => {
+        const pages = e3.record("pages_last_two_steps", Studio.Types.Pages, {
+            initial: Studio.value([]),
+            mutations: (mutation) => ({
+                patch: mutation.patch(),
+            }),
+            migrations: (migration) => [
+                migration.rows("chart_axes", Studio.migrations.chartAxes),
+                migration.rows("entry_layout", Studio.migrations.entryLayout),
+            ],
+        });
+        assert.ok(isTypeEqual(pages.type, Studio.Types.Pages));
+    });
+
+    test("a record first declared once a chart held its axes lists the last step alone (#1962)", () => {
         const pages = e3.record("pages_one_step", Studio.Types.Pages, {
             initial: Studio.value([]),
             mutations: (mutation) => ({
                 patch: mutation.patch(),
             }),
-            migrations: (migration) => [migration.rows("chart_axes", Studio.migrations.chartAxes)],
+            migrations: (migration) => [migration.rows("entry_layout", Studio.migrations.entryLayout)],
         });
         assert.ok(isTypeEqual(pages.type, Studio.Types.Pages));
     });
@@ -532,11 +593,13 @@ describe("the pages record's migration steps, as a record declares them (#1669, 
         const first = stepTypes(Expr.type(Studio.migrations.cellContent));
         const second = stepTypes(Expr.type(Studio.migrations.entryFields));
         const third = stepTypes(Expr.type(Studio.migrations.entryPublished));
-        const last = stepTypes(Expr.type(Studio.migrations.chartAxes));
-        assert.ok([first, second, third, last].every((step) => isTypeEqual(step.key, Studio.Types.Key)), "the key each takes is the pages record's key");
+        const fourth = stepTypes(Expr.type(Studio.migrations.chartAxes));
+        const last = stepTypes(Expr.type(Studio.migrations.entryLayout));
+        assert.ok([first, second, third, fourth, last].every((step) => isTypeEqual(step.key, Studio.Types.Key)), "the key each takes is the pages record's key");
         assert.ok(isTypeEqual(second.takes, first.leaves), "the second takes the entry the first leaves");
         assert.ok(isTypeEqual(third.takes, second.leaves), "the third takes the entry the second leaves");
-        assert.ok(isTypeEqual(last.takes, third.leaves), "the fourth takes the entry the third leaves");
+        assert.ok(isTypeEqual(fourth.takes, third.leaves), "the fourth takes the entry the third leaves");
+        assert.ok(isTypeEqual(last.takes, fourth.leaves), "the fifth takes the entry the fourth leaves");
         assert.ok(isTypeEqual(last.leaves, Studio.Types.Entry), "the entry the last leaves is the pages record's entry");
     });
 
@@ -556,8 +619,9 @@ describe("the pages record's migration steps, as a record declares them (#1669, 
                 migration.rows("entry_fields", Studio.migrations.entryFields),
                 migration.rows("entry_published", Studio.migrations.entryPublished),
                 migration.rows("chart_axes", Studio.migrations.chartAxes),
+                migration.rows("entry_layout", Studio.migrations.entryLayout),
             ],
-        }), /^Error: e3\.record 'pages_wider' is declared as .+, but its last migration, 'chart_axes', leaves it as /);
+        }), /^Error: e3\.record 'pages_wider' is declared as .+, but its last migration, 'entry_layout', leaves it as /);
     });
 });
 
@@ -569,7 +633,6 @@ describe("Studio.migrations.entryLayout (#1962)", () => {
     type LaidCell = LaidPage["cells"][number];
     type Size = LaidCell["width"];
 
-    const withLayout = East.compile(entryLayout, []);
     const sameLaid = equalFor(StudioEntryV5Type);
     const printLaid = printFor(StudioEntryV5Type);
     const sameLaidPage = equalFor(StudioEntryV5Type.fields.draft);
@@ -901,12 +964,27 @@ describe("Studio.migrations.entryLayout (#1962)", () => {
         assertCells([], []);
     });
 
+    test("the five steps chain — a record held before a placement held content is carried through all five to the entry every write builds, the Studio's own", () => {
+        const first = carry(KEY, variant("page", {
+            draft: { title: "Overview", cells: [before("c-kpi", "kpi_rail", 8n)] },
+            live: some({ version: 3n, page: { title: "Overview (v3)", cells: [before("c-kpi", "kpi_rail")] } }),
+        }));
+        // One placement alone on its line, 96 px high: the nearest cell, 100 px.
+        const cell = (width: Size): LaidCell => ({ ...tile("c-kpi", null, width, fixed(100n)), title: some("Headline"), content: variant("component", "kpi_rail") });
+        const carried = withLayout(KEY, withAxes(KEY, withPublished(KEY, withFields(KEY, first))));
+        assertLaid(carried, build(
+            KEY, variant("page", null), { title: "Overview", cells: [cell(share(800 / 12))], filters: [] },
+            some({ version: 3n, page: { title: "Overview (v3)", cells: [cell(share(100))], filters: [] } }), noTags(),
+        ));
+        assert.ok(isTypeEqual(StudioEntryV5Type, Studio.Types.Entry), "the entry it leaves is the pages record's entry");
+    });
+
     test("a template, with no published version, is carried: its draft converted, a placement's title and what it holds as they were", () => {
         const text = vis.text("Read the month's revenue against the quarter's goal.", "Notes");
         const kpi = vis.of("orders", vis.kpi({ value: vis.sum("revenue") }));
         const cells: StoredCell[] = [
-            { ...stored("t-note", "r1", 6n, null, "top"), title: some("Notes"), content: text },
-            { ...stored("t-kpi", "r1", 6n, 160n, "top"), content: kpi },
+            { ...stored("t-note", "r1", 6n, null, "top"), title: some("Notes"), content: storedContent(text) },
+            { ...stored("t-kpi", "r1", 6n, 160n, "top"), content: storedContent(kpi) },
         ];
         const template: StoredEntry = { kind: variant("template", null), project: "retail", title: "Starter", tags: noTags(), draft: { title: "Starter", cells, filters: [] }, live: none, published: false };
         assertLaid(withLayout({ project: "retail", page: "tpl-starter" }, template), {

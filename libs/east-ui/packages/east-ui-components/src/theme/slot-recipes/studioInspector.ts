@@ -143,7 +143,7 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
         "root", "selection", "eyebrow", "lbl", "name", "meta",
         "data", "reads", "read", "noReads",
         "config", "configHead", "lockNote", "description",
-        "layout", "field", "fieldLabel", "rowField", "heightField",
+        "layout", "field", "fieldLabel", "heightField",
         "footer", "empty", "emptyTitle", "emptyHint",
         "part", "form", "fld", "fldLabel", "fldHint",
         "box", "boxIcon", "boxName", "boxCaret", "match", "matchEquals", "stop",
@@ -224,7 +224,7 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             gap: "{spacing.3}",
         },
         fieldLabel: { textStyle: "body.sm", color: "fg" },
-        rowField: { flex: "none", width: "72px" },
+        /* The width's and the height's amount fields (#1962). */
         heightField: { flex: "none", width: "96px" },
         footer: {
             textStyle: "mono.xs",

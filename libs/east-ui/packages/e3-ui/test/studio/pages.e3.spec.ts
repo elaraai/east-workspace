@@ -85,8 +85,8 @@ const revenueTrend = Studio.component("revenue_trend", { name: "Revenue trend", 
 const OVERVIEW: Page = {
     title: "Overview",
     cells: [
-        { key: "c-kpi", row: "r1", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-        { key: "c-trend", row: "r2", through: none, span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+        { key: "c-kpi", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "kpi_rail") },
+        { key: "c-trend", parent: none, width: variant("share", 66.67), height: variant("content", null), title: none, content: variant("component", "revenue_trend") },
     ],
     filters: [],
 };
@@ -135,7 +135,7 @@ describe("the pages record in e3 (#992)", () => {
         const before = (await current()).get(OVERVIEW_KEY)!;
         if (before.kind.type !== "page") assert.fail("expected a page");
         // The canvas's Apply: the page alone, before and after its draft's cells changed.
-        const after: Entry = { ...before, draft: { ...before.draft, cells: [{ ...before.draft.cells[0]!, span: 8n }, before.draft.cells[1]!] } };
+        const after: Entry = { ...before, draft: { ...before.draft, cells: [{ ...before.draft.cells[0]!, width: variant("share", 66.67) }, before.draft.cells[1]!] } };
         const saved = await commit(diffPages(new SortedMap([[OVERVIEW_KEY, before]], keys), new SortedMap([[OVERVIEW_KEY, after]], keys)), "ana");
         assert.equal(saved.kind, "committed");
 
@@ -153,8 +153,8 @@ describe("the pages record in e3 (#992)", () => {
     it("R2: a save drafted before another landed is a conflict, and the other stands", async () => {
         const before = (await current()).get(OVERVIEW_KEY)!;
         if (before.kind.type !== "page") assert.fail("expected a page");
-        const first: Entry = { ...before, draft: { ...before.draft, cells: [before.draft.cells[0]!, { ...before.draft.cells[1]!, span: 6n }] } };
-        const second: Entry = { ...before, draft: { ...before.draft, cells: [before.draft.cells[0]!, { ...before.draft.cells[1]!, span: 10n }] } };
+        const first: Entry = { ...before, draft: { ...before.draft, cells: [before.draft.cells[0]!, { ...before.draft.cells[1]!, width: variant("share", 50.0) }] } };
+        const second: Entry = { ...before, draft: { ...before.draft, cells: [before.draft.cells[0]!, { ...before.draft.cells[1]!, width: variant("share", 83.33) }] } };
         assert.equal((await commit(diffPages(new SortedMap([[OVERVIEW_KEY, before]], keys), new SortedMap([[OVERVIEW_KEY, first]], keys)), "ana")).kind, "committed");
         const stale = await commit(diffPages(new SortedMap([[OVERVIEW_KEY, before]], keys), new SortedMap([[OVERVIEW_KEY, second]], keys)), "ben");
         if (stale.kind !== "conflict") assert.fail(`expected a conflict, got ${stale.kind}`);
@@ -218,13 +218,13 @@ describe("the pages record in e3 (#992)", () => {
         // The trend resized to 6 over the cells the canvas read: one commit.
         const applied = await save(handle, OVERVIEW_KEY, {
             requestId: "resize-6", base: variant("snapshot", [...cells]), label: "Resize Revenue trend",
-            changes: [{ id: "c-trend", patch: entryPatch(some(cells[1]!), some({ ...cells[1]!, span: 6n })), place: none }],
+            changes: [{ id: "c-trend", patch: entryPatch(some(cells[1]!), some({ ...cells[1]!, width: variant("share", 50.0) })), place: none }],
         });
         assert.equal(applied.type, "applied");
         const history = await recordHistory(storage, repo, "main", "pages");
         assert.deepEqual(history.map((entry) => [entry.commit.mutation, entry.commit.actor]).slice(0, 1), [["patch", "ana"]]);
         const saved = (await current()).get(OVERVIEW_KEY)!;
-        assert.deepEqual(saved.draft.cells.map((c) => [c.key, c.span]), [["c-kpi", 12n], ["c-trend", 6n]]);
+        assert.deepEqual(saved.draft.cells.map((c) => [c.key, c.width]), [["c-kpi", variant("share", 100.0)], ["c-trend", variant("share", 50.0)]]);
         // The Save's patch reaches the placements alone: the page's fields are as they were.
         assert.ok(sameEntry(saved, { ...overview, draft: saved.draft }), "what it is, its project, its title, its tags and its published version as they were");
 
@@ -233,12 +233,12 @@ describe("the pages record in e3 (#992)", () => {
         // first save stands.
         const stale = await save(handle, OVERVIEW_KEY, {
             requestId: "resize-10", base: variant("snapshot", [...cells]), label: "Resize Revenue trend",
-            changes: [{ id: "c-trend", patch: entryPatch(some(cells[1]!), some({ ...cells[1]!, span: 10n })), place: none }],
+            changes: [{ id: "c-trend", patch: entryPatch(some(cells[1]!), some({ ...cells[1]!, width: variant("share", 83.33) })), place: none }],
         });
         assert.equal(stale.type, "conflict");
         assert.deepEqual((stale.value as { message: string }[]).map((issue) => issue.message), ["The entry changed since this edit began"]);
         const after = (await current()).get(OVERVIEW_KEY)!;
-        assert.deepEqual(after.draft.cells.map((c) => c.span), [12n, 6n]);
+        assert.deepEqual(after.draft.cells.map((c) => c.width), [variant("share", 100.0), variant("share", 50.0)]);
         assert.equal((await recordHistory(storage, repo, "main", "pages")).length, history.length, "the refused save made no commit");
     });
 
@@ -284,12 +284,12 @@ describe("the pages record in e3 (#992)", () => {
         });
         const resized = await save(handle, OVERVIEW_KEY, {
             requestId: "resize-6", base: variant("snapshot", [...cells]), label: "Resize Revenue trend",
-            changes: [{ id: "c-trend", patch: cellPatch(some(cells[1]!), some({ ...cells[1]!, span: 6n })), place: none }],
+            changes: [{ id: "c-trend", patch: cellPatch(some(cells[1]!), some({ ...cells[1]!, width: variant("share", 50.0) })), place: none }],
         });
         assert.deepEqual([filtered.type, resized.type], ["applied", "applied"]);
         const saved = (await current()).get(OVERVIEW_KEY)!;
         assert.deepEqual(saved.draft.filters, [nsw]);
-        assert.deepEqual(saved.draft.cells.map((c) => [c.key, c.span]), [["c-kpi", 12n], ["c-trend", 6n]]);
+        assert.deepEqual(saved.draft.cells.map((c) => [c.key, c.width]), [["c-kpi", variant("share", 100.0)], ["c-trend", variant("share", 50.0)]]);
         // Neither patch reaches a field the other writes, so both land over the one read (#1759).
         assert.ok(sameEntry(saved, { ...overview, draft: saved.draft }), "what it is, its project, its title, its tags and its published version as they were");
         const history = await recordHistory(storage, repo, "main", "pages");
@@ -353,20 +353,20 @@ describe("the pages record in e3 (#992)", () => {
         // The trend resized to 6 over the cells the canvas read: one commit, the page's fields as they were.
         const applied = await saveAt(handle, OVERVIEW_KEY, read, {
             requestId: "resize-6", base: variant("snapshot", [...cells]), label: "Resize Revenue trend",
-            changes: [{ id: "c-trend", patch: cellPatch(some(cells[1]!), some({ ...cells[1]!, span: 6n })), place: none }],
+            changes: [{ id: "c-trend", patch: cellPatch(some(cells[1]!), some({ ...cells[1]!, width: variant("share", 50.0) })), place: none }],
         });
         assert.equal(applied.type, "applied");
         const history = await recordHistory(storage, repo, "main", "pages");
         assert.deepEqual(history.map((commit) => [commit.commit.mutation, commit.commit.actor]).slice(0, 1), [["patch", "ana"]]);
         const saved = (await current()).get(OVERVIEW_KEY)!;
-        assert.deepEqual(saved.draft.cells.map((c) => [c.key, c.span]), [["c-kpi", 12n], ["c-trend", 6n]]);
+        assert.deepEqual(saved.draft.cells.map((c) => [c.key, c.width]), [["c-kpi", variant("share", 100.0)], ["c-trend", variant("share", 50.0)]]);
         assert.ok(sameEntry(saved, { ...overview, draft: saved.draft }), "what it is, its project, its title, its tags and its published version as they were");
 
         // A surface still holding the entry it read before that save resizes the trend to 10: its Apply reaches e3,
         // which refuses it, and the first save stands.
         const stale = await saveAt(handle, OVERVIEW_KEY, read, {
             requestId: "resize-10", base: variant("snapshot", [...cells]), label: "Resize Revenue trend",
-            changes: [{ id: "c-trend", patch: cellPatch(some(cells[1]!), some({ ...cells[1]!, span: 10n })), place: none }],
+            changes: [{ id: "c-trend", patch: cellPatch(some(cells[1]!), some({ ...cells[1]!, width: variant("share", 83.33) })), place: none }],
         });
         if (stale.type !== "conflict") assert.fail(`expected a conflict, got ${stale.type}`);
         assert.deepEqual(stale.value.map((issue) => issue.message), ["The entry changed since this edit began"]);
@@ -374,11 +374,11 @@ describe("the pages record in e3 (#992)", () => {
         entry = some(saved);
         const refused = await saveAt(handle, OVERVIEW_KEY, read, {
             requestId: "resize-4", base: variant("snapshot", [...cells]), label: "Resize Revenue trend",
-            changes: [{ id: "c-trend", patch: cellPatch(some(cells[1]!), some({ ...cells[1]!, span: 4n })), place: none }],
+            changes: [{ id: "c-trend", patch: cellPatch(some(cells[1]!), some({ ...cells[1]!, width: variant("share", 33.33) })), place: none }],
         });
         if (refused.type !== "conflict") assert.fail(`expected a conflict, got ${refused.type}`);
         assert.deepEqual(refused.value.map((issue) => issue.message), ["The entry changed since this edit began"]);
-        assert.deepEqual((await current()).get(OVERVIEW_KEY)!.draft.cells.map((c) => c.span), [12n, 6n]);
+        assert.deepEqual((await current()).get(OVERVIEW_KEY)!.draft.cells.map((c) => c.width), [variant("share", 100.0), variant("share", 50.0)]);
         assert.equal((await recordHistory(storage, repo, "main", "pages")).length, history.length, "the refused saves made no commit");
 
         // Its starting filters save the same way, beside the placements.
@@ -396,7 +396,7 @@ describe("the pages record in e3 (#992)", () => {
         entry = none;
         const gone = await saveAt(handle, OVERVIEW_KEY, read, {
             requestId: "resize-8", base: variant("snapshot", [...saved.draft.cells]), label: "Resize Revenue trend",
-            changes: [{ id: "c-trend", patch: cellPatch(some(saved.draft.cells[1]!), some({ ...saved.draft.cells[1]!, span: 8n })), place: none }],
+            changes: [{ id: "c-trend", patch: cellPatch(some(saved.draft.cells[1]!), some({ ...saved.draft.cells[1]!, width: variant("share", 66.67) })), place: none }],
         });
         if (gone.type !== "conflict") assert.fail(`expected a conflict, got ${gone.type}`);
         assert.deepEqual(gone.value.map((issue) => issue.message), ["The entry was removed since this edit began"]);

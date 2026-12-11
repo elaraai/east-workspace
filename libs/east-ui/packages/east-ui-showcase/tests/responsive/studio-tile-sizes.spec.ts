@@ -7,18 +7,19 @@
  * Studio tiles at every size (#1692), measured in a real browser: the
  * showcase's page of visuals, over which the spec writes a page of its own as
  * another session's publish would — each tile the Studio draws, in its
- * configurations, at a narrow, a small and a wide span. The page is the test's
- * alone: the showcase lists the page of visuals, never this one. The page's
- * grid is set to each width a page could give it, a wide desktop's to a
- * phone's (the showcase's own frame, which holds an example to under a
- * thousand pixels, aside). From 960px the grid gives a tile its span — a
- * narrow one 153px wide at 960 — and under it half the grid or all of it,
- * then under 480px all of it: every width a tile can be drawn at on a page is
- * read. Its pages: every KPI configuration; every kind of donut — its legend
+ * configurations, at a narrow, a small and a wide share of the page's width.
+ * The page is the test's alone: the showcase lists the page of visuals, never
+ * this one. The page is given each width a page could give it, a wide
+ * desktop's to a phone's (the showcase's own frame, which holds an example to
+ * under a thousand pixels, aside). A tile is its share of its row's width,
+ * ending on a grid line (L4), never under its least width (L6), and the page
+ * is one column under 480px or under its least width, every tile its whole
+ * width (L8) (#1962): every width a tile can be drawn at on a page is read.
+ * Its pages: every KPI configuration; every kind of donut — its legend
  * of values, of names or none, Other among its slices; every list
  * configuration; records, summaries and pivots; and every kind of chart, its
  * legend of few series and of many long names, its value axis over small
- * numbers and large — each at a narrow, a small, a mid and a wide span. In
+ * numbers and large — each at a narrow, a small, a mid and a wide share. In
  * every tile, every part:
  *
  *  - T1 lies inside its tile's frame;
@@ -48,17 +49,54 @@
  */
 
 import { expect, type Locator, type Page } from "playwright/test";
-import { none, some, variant } from "@elaraai/east";
+import { none, variant } from "@elaraai/east";
 import { Studio } from "@elaraai/e3-ui";
 import { installE3Faults } from "./e3-faults";
 import { test } from "./kept-page";
 import { settled } from "./settle";
 import { HASH, writeVisuals, type Cells } from "./studio-visuals-page";
 
-/** The widths a page's grid is read at: a wide desktop's, through the grid's half and whole tiers, to a phone's. */
+/** The widths a page is read at: a wide desktop's, through the widths its tiles reach their least, to a phone's one column. */
 const WIDTHS = [1800, 1600, 1440, 1320, 1200, 1120, 1040, 960, 900, 800, 700, 600, 520, 480, 440, 390, 360, 320] as const;
 
 const vis = Studio.visual;
+
+/** A size of a placement. */
+type Size = Cells[number]["width"];
+/** What a placement shows. */
+type Content = Cells[number]["content"];
+/** The whole of a group's room. */
+const FULL: Size = variant("share", 100.0);
+/** A share of the page's width: what a span of twelve columns gave a tile, `span × 100 / 12` (#1962). */
+const shareOf = (span: number): Size => variant("share", (span * 100) / 12);
+
+/**
+ * One kind's tiles, as a page lays them out in lines of twelve columns' shares (#1962, Reference 2): a line of several
+ * tiles a row, as tall as its tallest, each tile its `height` in it — a row short of twelve keeps its end empty — and a
+ * tile alone on its line the page's own placement at its share, its content's height where `height` is the row's.
+ *
+ * @param key - The tiles' keys' stem; each tile's is `<key>-<span>`
+ * @param spans - The columns of twelve each tile takes, in order: a line ends where the next would pass twelve
+ * @param height - A tile's height in its row: the row's (`FULL`), or px
+ * @param content - What every tile shows
+ */
+function linesOf(key: string, spans: readonly number[], height: Size, content: Content): Cells {
+    const lines: number[][] = [];
+    for (const span of spans) {
+        const line = lines.at(-1);
+        if (line !== undefined && line.reduce((sum, s) => sum + s, 0) + span <= 12) line.push(span);
+        else lines.push([span]);
+    }
+    return lines.flatMap((line) => {
+        const tiles = line.map((span) => ({ key: `${key}-${span}`, width: shareOf(span), height, title: none, content }));
+        return tiles.length > 1
+            ? Studio.across(tiles, { height: variant("content", null) })
+            : tiles.map((tile) => ({ ...tile, parent: none, height: height.type === "share" ? variant("content", null) : height }));
+    });
+}
+
+/** How many tiles placements draw: the placements that are not groups. */
+const tilesIn = (cells: Cells): number => cells.filter((cell) => cell.content.type !== "group").length;
 
 /**
  * Each KPI the spec's page places, on a row of its own: its value alone — a
@@ -84,8 +122,8 @@ const KPIS = {
     }),
 };
 
-/** The spans each KPI is placed at, on its row: narrow, small and wide. */
-const SPANS = [2n, 3n, 7n];
+/** The shares each KPI is placed at, on its row, as columns of twelve: narrow, small and wide. */
+const SPANS = [2, 3, 7];
 
 /** The parts of a tile's eyebrow the rules read, by name. */
 const EYEBROW: Readonly<Record<string, string>> = {
@@ -111,13 +149,10 @@ interface TilePage {
     readonly wraps?: readonly string[] | undefined;
 }
 
-/** Every KPI configuration, each at a narrow, a small and a wide span, over the page of visuals' orders. */
-const KPI_CELLS: Cells = Object.entries(KPIS).flatMap(([name, kpi]) => SPANS.map((span) => ({
-    key: `kpi-${name}-${span}`, row: `r-${name}`, through: none, span, height: none, align: variant("stretch", null), title: none,
-    content: vis.of("orders", kpi),
-})));
+/** Every KPI configuration, each at a narrow, a small and a wide share, as tall as its row, over the page of visuals' orders. */
+const KPI_CELLS: Cells = Object.entries(KPIS).flatMap(([name, kpi]) => linesOf(`kpi-${name}`, SPANS, FULL, vis.of("orders", kpi)));
 const KPI_SIZES: TilePage = {
-    cells: KPI_CELLS, tiles: KPI_CELLS.length, drawn: "[data-studio-kpi]",
+    cells: KPI_CELLS, tiles: tilesIn(KPI_CELLS), drawn: "[data-studio-kpi]",
     parts: {
         ...EYEBROW,
         value: "[data-studio-kpi-value]",
@@ -146,13 +181,10 @@ const DONUTS = {
     alone: vis.pie({ slice: vis.group("region"), value: vis.sum("revenue"), donut: true, legend: "hidden" }),
 };
 
-/** Every donut, each at a narrow, a small, a mid and a wide span, 240 tall, over the page of visuals' orders. */
-const DONUT_CELLS: Cells = Object.entries(DONUTS).flatMap(([name, pie]) => [2n, 3n, 4n, 7n].map((span) => ({
-    key: `donut-${name}-${span}`, row: `r-${name}`, through: none, span, height: some(240n), align: variant("stretch", null), title: none,
-    content: vis.of("orders", pie),
-})));
+/** Every donut, each at a narrow, a small, a mid and a wide share, 240 tall, over the page of visuals' orders. */
+const DONUT_CELLS: Cells = Object.entries(DONUTS).flatMap(([name, pie]) => linesOf(`donut-${name}`, [2, 3, 4, 7], variant("fixed", 240n), vis.of("orders", pie)));
 const DONUT_SIZES: TilePage = {
-    cells: DONUT_CELLS, tiles: DONUT_CELLS.length, drawn: "[data-chart-pie]",
+    cells: DONUT_CELLS, tiles: tilesIn(DONUT_CELLS), drawn: "[data-chart-pie]",
     parts: {
         ...EYEBROW,
         total: "[data-chart-pie-total]",
@@ -179,13 +211,10 @@ const LISTS = {
     top: vis.list({ item: vis.group("customer", { sort: "high", top: 4n }), values: [vis.sum("revenue")], bar: true }),
 };
 
-/** Every list, each at a narrow, a small, a mid and a wide span, 240 tall, over the page of visuals' orders. */
-const LIST_CELLS: Cells = Object.entries(LISTS).flatMap(([name, list]) => [2n, 3n, 4n, 7n].map((span) => ({
-    key: `list-${name}-${span}`, row: `r-${name}`, through: none, span, height: some(240n), align: variant("stretch", null), title: none,
-    content: vis.of("orders", list),
-})));
+/** Every list, each at a narrow, a small, a mid and a wide share, 240 tall, over the page of visuals' orders. */
+const LIST_CELLS: Cells = Object.entries(LISTS).flatMap(([name, list]) => linesOf(`list-${name}`, [2, 3, 4, 7], variant("fixed", 240n), vis.of("orders", list)));
 const LIST_SIZES: TilePage = {
-    cells: LIST_CELLS, tiles: LIST_CELLS.length, drawn: "[data-studio-list]",
+    cells: LIST_CELLS, tiles: tilesIn(LIST_CELLS), drawn: "[data-studio-list]",
     parts: {
         ...EYEBROW,
         item: "[data-studio-list-name]",
@@ -214,13 +243,10 @@ const TABLES = {
     months: vis.pivot({ rows: vis.group("region"), columns: vis.group("ordered_at", { bucket: "month" }), value: vis.count(), heat: true }),
 };
 
-/** Every table, each at a narrow, a small, a mid and a wide span, 300 tall, over the page of visuals' orders. */
-const TABLE_CELLS: Cells = Object.entries(TABLES).flatMap(([name, table]) => [2n, 3n, 4n, 7n].map((span) => ({
-    key: `table-${name}-${span}`, row: `r-${name}`, through: none, span, height: some(300n), align: variant("stretch", null), title: none,
-    content: vis.of("orders", table),
-})));
+/** Every table, each at a narrow, a small, a mid and a wide share, 300 tall, over the page of visuals' orders. */
+const TABLE_CELLS: Cells = Object.entries(TABLES).flatMap(([name, table]) => linesOf(`table-${name}`, [2, 3, 4, 7], variant("fixed", 300n), vis.of("orders", table)));
 const TABLE_SIZES: TilePage = {
-    cells: TABLE_CELLS, tiles: TABLE_CELLS.length, drawn: "[data-studio-records=''], [data-studio-summary], [data-studio-pivot]",
+    cells: TABLE_CELLS, tiles: tilesIn(TABLE_CELLS), drawn: "[data-studio-records=''], [data-studio-summary], [data-studio-pivot]",
     parts: {
         ...EYEBROW,
         head: "th span",
@@ -260,13 +286,10 @@ const CHARTS = {
     pie: vis.pie({ slice: vis.group("category"), value: vis.sum("revenue") }),
 };
 
-/** Every chart, each at a narrow, a small, a mid and a wide span, 240 tall, over the page of visuals' orders. */
-const CHART_CELLS: Cells = Object.entries(CHARTS).flatMap(([name, chart]) => [2n, 3n, 4n, 7n].map((span) => ({
-    key: `chart-${name}-${span}`, row: `r-${name}`, through: none, span, height: some(240n), align: variant("stretch", null), title: none,
-    content: vis.of("orders", chart),
-})));
+/** Every chart, each at a narrow, a small, a mid and a wide share, 240 tall, over the page of visuals' orders. */
+const CHART_CELLS: Cells = Object.entries(CHARTS).flatMap(([name, chart]) => linesOf(`chart-${name}`, [2, 3, 4, 7], variant("fixed", 240n), vis.of("orders", chart)));
 const CHART_SIZES: TilePage = {
-    cells: CHART_CELLS, tiles: CHART_CELLS.length, drawn: "[data-studio-chart]",
+    cells: CHART_CELLS, tiles: tilesIn(CHART_CELLS), drawn: "[data-studio-chart]",
     parts: {
         ...EYEBROW,
         caption: "[data-studio-chart-caption]",
@@ -503,8 +526,8 @@ async function readEveryWidth(page: Page, at: TilePage): Promise<string[]> {
     const grid = await openTiles(page, at);
     const found: string[] = [];
     for (const width of WIDTHS) {
-        // The grid at the width a page that wide gives it: its tiers answer the grid's own width.
-        await grid.evaluate((root, w) => { root.querySelector<HTMLElement>("[data-snap-grid-body]")!.style.width = `${w}px`; }, width);
+        // The page given the width a screen that wide gives it: it lays itself out to its own box's width (#1962).
+        await grid.evaluate((root, w) => { const el = root as HTMLElement; el.style.width = `${w}px`; el.style.maxWidth = `${w}px`; }, width);
         await settled(page);
         found.push(...await faultsOf(grid, at, width));
     }

@@ -87,6 +87,8 @@ const tiles = (c: HTMLElement) => [...shown(c)!.querySelectorAll("[data-snap-gri
 const placed = (c: HTMLElement) => [...shown(c)!.querySelectorAll("[data-snap-grid-cell]")].map((cell) => cell.getAttribute("data-snap-grid-cell"));
 /** The open popover. */
 const popover = () => within(screen.getByRole("dialog"));
+/** A layout's placements' keys, its groups left out (#1962). */
+const tileKeys = (cells: NonNullable<ReturnType<Pages["get"]>>["draft"]["cells"]) => cells.filter((cell) => cell.content.type !== "group").map((cell) => cell.key);
 
 /** A press on an element, as a pointer does, and what it leads to settled. */
 async function press(el: Element) {
@@ -285,17 +287,18 @@ describe("<Studio.Library> in place — by key (#1892)", () => {
         await act(async () => { fireEvent.click(visits); });
         await act(async () => { fireEvent.keyDown(visits, { key: "Delete" }); });
         await settle();
-        expect([tiles(container), viewEdit(container)]).toEqual([["r-trend", "r-bars"], [["View", "false"], ["Edit, 1 unsaved change", "true"]]]);
+        // The visits go, and so does the row they shared with the bars, which now stand on the page: three entries changed.
+        expect([tiles(container), viewEdit(container)]).toEqual([["r-trend", "r-bars"], [["View", "false"], ["Edit, 3 unsaved changes", "true"]]]);
         // Viewed, the page is its live version still, and Edit counts what waits.
         await switchTo(container, /^View$/);
         await vi.waitFor(() => expect(placed(container)).toEqual(["r-trend", "r-bars", "r-visits"]));
-        expect(viewEdit(container)).toEqual([["View", "true"], ["Edit, 1 unsaved change", "false"]]);
-        expect(shown(container)!.querySelector("[data-seg-count]")!.textContent).toBe("1");
+        expect(viewEdit(container)).toEqual([["View", "true"], ["Edit, 3 unsaved changes", "false"]]);
+        expect(shown(container)!.querySelector("[data-seg-count]")!.textContent).toBe("3");
         await switchTo(container, /^Edit/);
         await vi.waitFor(() => expect(tiles(container)).toEqual(["r-trend", "r-bars"]));
         const before = await commits();
         await press(within(shown(container)!).getByRole("button", { name: "Save" }));
-        await vi.waitFor(async () => expect((await readRecord()).get(REGIONAL)!.draft.cells.map((cell) => cell.key)).toEqual(["r-trend", "r-bars"]));
+        await vi.waitFor(async () => expect(tileKeys((await readRecord()).get(REGIONAL)!.draft.cells)).toEqual(["r-trend", "r-bars"]));
         expect(await commits()).toEqual(["patch", ...before]);
         // Its live version is as it was, and every other entry too.
         const record = await readRecord();
@@ -321,7 +324,7 @@ describe("<Studio.Library> in place — by key (#1892)", () => {
         await press(popover().getByRole("button", { name: "Publish v1" }));
         await vi.waitFor(async () => expect((await readRecord()).get(DETAIL)!.published).toBe(true));
         const entry = (await readRecord()).get(DETAIL)!;
-        expect([entry.live.type === "some" && entry.live.value.version, entry.live.type === "some" && entry.live.value.page.cells.length]).toEqual([1n, 4]);
+        expect([entry.live.type === "some" && entry.live.value.version, entry.live.type === "some" && tileKeys(entry.live.value.page.cells).length]).toEqual([1n, 4]);
         expect(wholeReads()).toEqual([]);
     });
 });
@@ -339,7 +342,7 @@ describe("<Studio.Library> in place — a page's actions (#1895)", () => {
         await vi.waitFor(async () => expect((await readRecord()).has(copy)).toBe(true));
         const record = await readRecord();
         const made = record.get(copy)!;
-        expect([made.kind.type, made.live.type, made.published, [...made.tags], made.draft.cells.map((cell) => cell.key)])
+        expect([made.kind.type, made.live.type, made.published, [...made.tags], tileKeys(made.draft.cells)])
             .toEqual(["page", "none", false, ["operations", "weekly"], ["o-kpi", "o-trend", "o-bars", "o-board"]]);
         expect(await commits()).toEqual(["patch", ...before]);
         await vi.waitFor(() => expect(crumb(container)).toBe("Library / Overview copy / Edit"));
@@ -353,7 +356,7 @@ describe("<Studio.Library> in place — a page's actions (#1895)", () => {
         await press(popover().getByRole("button", { name: "Save template" }));
         const template: Key = { project: "Ops console", page: "Rollup" };
         await vi.waitFor(async () => expect((await readRecord()).get(template)?.kind.type).toBe("template"));
-        expect((await readRecord()).get(template)!.draft.cells.map((cell) => cell.key)).toEqual(["r-trend", "r-bars", "r-visits"]);
+        expect(tileKeys((await readRecord()).get(template)!.draft.cells)).toEqual(["r-trend", "r-bars", "r-visits"]);
         // The page stays as it is, and the frame on the library.
         expect([(await readRecord()).has(REGIONAL), shown(container)]).toEqual([true, null]);
     });
@@ -427,7 +430,7 @@ describe("<Studio.Library> in place — a page's actions (#1895)", () => {
         await settle();
         await pickFromMenu(within(slotIn(shown(container)!, "toolbar")).getByRole("button", { name: "More" }), "Delete…");
         expect([...screen.getByRole("dialog").querySelectorAll("[data-confirm-consequence]")].map((p) => p.textContent)).toEqual([
-            "Readers lose it now, with its live version, v1.", "Its 1 unsaved change goes too.", "A visual that opens it will show No page.",
+            "Readers lose it now, with its live version, v1.", "Its 3 unsaved changes go too.", "A visual that opens it will show No page.",
         ]);
         await press(popover().getByRole("button", { name: "Delete page" }));
         await vi.waitFor(async () => expect((await readRecord()).has(REGIONAL)).toBe(false));

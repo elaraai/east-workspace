@@ -70,21 +70,19 @@ const VISUAL_CARD = "visual:";
  * @property key - Its card's key — `visual:column`, `visual:text`
  * @property label - Its name — "Column", "Text"
  * @property icon - A Font Awesome solid icon name
- * @property span - The span it is placed at (BLD-2)
  * @property kind - The kind it places; `undefined` for the text block
  */
 export interface VisualCard {
     readonly key: string;
     readonly label: string;
     readonly icon: string;
-    readonly span: bigint;
     readonly kind: StudioKind | undefined;
 }
 
 /**
  * The palette's visual cards (BLD-1): each kind of each view's editors, in
  * order, while the surface lists a source for them to read, then the text
- * block at the full width — less any whose key a listed component holds,
+ * block — less any whose key a listed component holds,
  * which keeps its own card.
  *
  * @param editors - Each view's editors
@@ -95,9 +93,9 @@ export interface VisualCard {
  */
 export function visualCards(editors: readonly StudioViewEditor[], sources: number, components: readonly Component[], text: string): VisualCard[] {
     const kinds = sources === 0 ? [] : editors.flatMap((view) => view.kinds.map((editor): VisualCard => ({
-        key: `${VISUAL_CARD}${editor.kind.type}`, label: editor.label, icon: editor.icon, span: editor.span, kind: editor.kind,
+        key: `${VISUAL_CARD}${editor.kind.type}`, label: editor.label, icon: editor.icon, kind: editor.kind,
     })));
-    const cards = [...kinds, { key: `${VISUAL_CARD}text`, label: text, icon: "heading", span: 12n, kind: undefined }];
+    const cards = [...kinds, { key: `${VISUAL_CARD}text`, label: text, icon: "heading", kind: undefined }];
     const held = new Set(components.map((component) => component.key));
     for (const card of cards) {
         if (held.has(card.key)) console.warn(`[Studio.Builder] a listed component holds the key "${card.key}": its card stands for it, not the visual's`);
@@ -105,11 +103,10 @@ export function visualCards(editors: readonly StudioViewEditor[], sources: numbe
     return cards.filter((card) => !held.has(card.key));
 }
 
-/** A card a phone's tap starts placing: its key, its name and its span. */
+/** A card a phone's tap starts placing: its key and its name. */
 export interface PlacedCard {
     readonly key: string;
     readonly label: string;
-    readonly span: number;
 }
 
 /** What {@link useStudioPalette} lists, and what its clicks do. */
@@ -214,8 +211,8 @@ export function useStudioPalette({
         onCardClick: some((key: string) => {
             const component = components.find((c) => c.key === key);
             const visual = component === undefined ? visuals.find((card) => card.key === key) : undefined;
-            if (phone !== undefined && component !== undefined) phone.onPlace({ key: component.key, label: component.name, span: Number(component.span) });
-            else if (phone !== undefined && visual !== undefined) phone.onPlace({ key: visual.key, label: visual.label, span: Number(visual.span) });
+            if (phone !== undefined && component !== undefined) phone.onPlace({ key: component.key, label: component.name });
+            else if (phone !== undefined && visual !== undefined) phone.onPlace({ key: visual.key, label: visual.label });
             else if (component !== undefined) onSelect(key);
             return null;
         }),

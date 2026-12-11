@@ -4,15 +4,18 @@
  */
 
 /**
- * SnapGrid — the 12-column snap grid of tiles (#989), its editing (#990),
- * and the editing canvas's chrome (#995).
+ * SnapGrid — a page of tiles laid out as rows and columns that nest, on a px
+ * grid (#989, #1962), its editing (#990), and the editing canvas's chrome
+ * (#995).
  *
- * `SnapGrid.Root(data, config)` lays the host's rows out as tiles in rows on a
- * 12-column grid: the canvas under the Studio's builder, a published page, and
- * — `variant: "wireframe"` — the page library's thumbnails. The host's
+ * `SnapGrid.Root(data, config)` lays the host's rows out as a tree of tiles
+ * and groups, every tile and group sized in px, as a share of its room, or by
+ * its content: the canvas under the Studio's builder, a published page, and —
+ * `variant: "wireframe"` — the page library's thumbnails. The host's
  * collection is the source, as for the Sheet and the Plan: `cell` maps one row
- * to its {@link SnapGridCellType}, reified once into an East function and called
- * for every row, never spliced.
+ * to its {@link SnapGridCellType} — a tile with `SnapGrid.cell`, a group with
+ * `SnapGrid.group` — reified once into an East function and called for every
+ * row, never spliced.
  *
  * Declared with `edit` and `editing`, the SnapGrid is the builder's canvas: a
  * tile moves, resizes and drops as a draft of the shared editing session, and
@@ -65,15 +68,18 @@ import {
     type EditingSaveExpr,
 } from "../../contracts/editing.js";
 import {
-    SnapGridAlignType,
     SnapGridApplyBindType,
     SnapGridApplyStateType,
     SnapGridCellOf,
+    SnapGridDirectionType,
     SnapGridEditingOf,
+    SnapGridGroupPlaceType,
     SnapGridPlaceType,
     SnapGridReadyEntryType,
     SnapGridRequestType,
     SnapGridRootOf,
+    SnapGridSizeKindType,
+    SnapGridSizeType,
     SnapGridSurfaceType,
     SnapGridUiBindType,
     SnapGridUiStateType,
@@ -81,17 +87,20 @@ import {
     SnapGridViewBindType,
     SnapGridViewStateType,
     SnapGridWidthType,
-    type SnapGridAlignLiteral,
+    type SnapGridDirectionLiteral,
     type SnapGridSurfaceLiteral,
     type SnapGridVariantLiteral,
 } from "./types.js";
 
 export {
-    SnapGridAlignType,
     SnapGridApplyBindType,
     SnapGridApplyStateType,
+    SnapGridDirectionType,
+    SnapGridGroupPlaceType,
     SnapGridPlaceType,
     SnapGridRequestType,
+    SnapGridSizeKindType,
+    SnapGridSizeType,
     SnapGridSurfaceType,
     SnapGridUiBindType,
     SnapGridUiStateType,
@@ -99,7 +108,7 @@ export {
     SnapGridViewBindType,
     SnapGridViewStateType,
     SnapGridWidthType,
-    type SnapGridAlignLiteral,
+    type SnapGridDirectionLiteral,
     type SnapGridSurfaceLiteral,
     type SnapGridVariantLiteral,
 } from "./types.js";
@@ -109,25 +118,26 @@ export {
 // ============================================================================
 
 /**
- * One tile: its identity, where it sits, and what it shows.
+ * One node of the page — a tile or a group: its identity, the group it sits
+ * in, its sizes, and what it shows (#1962).
  *
  * @remarks
- * Rows order by their first appearance among the cells, and the cells of a
- * row by their order in the SnapGrid's `data`. A cell whose `through` names a
- * row after its own reaches down the grid to that row (#1868).
+ * A node's children are the cells whose `parent` names it, in their order in
+ * the SnapGrid's `data`. A cell whose `parent` is `none`, or names no group,
+ * is a root; several roots are a column.
  *
  * @property key - The cell's identity
- * @property row - The key of the row it sits in
- * @property through - The key of the last row it reaches down the grid (#1868); `none`, or a key that names no row after its own, keeps it to its own row
- * @property span - Its width, in columns of 12
- * @property height - Its height in px; `none` is its content's height — unused while it reaches down the grid, where it is as tall as its rows
- * @property minHeight - The least height a height drag leaves it, in px; `none` stops it at its content's height
- * @property align - Where it sits in a taller row
+ * @property parent - The key of the group it sits in; `none`, the page itself
+ * @property width - Its width: a share of its room, fixed px, or its content's
+ * @property height - Its height: a share of its room, fixed px, or its content's
+ * @property direction - `some` for a group — across or down; `none` for a tile
+ * @property minWidth - The visible tile's least width in px; `none`, one grid cell
+ * @property minHeight - The visible tile's least height in px; `none`, one grid cell
  * @property frame - Drawn in a tile frame, or bare
  * @property label - Its name — the drag ghost's, the announcements' and the history's; `none` names it by its key
  * @property icon - A Font Awesome solid icon name, which the editing canvas's selection bar shows beside its name
  * @property meta - A line the selection bar shows after its name
- * @property content - What it shows
+ * @property content - What a tile shows; `none` for a group
  */
 export const SnapGridCellType = SnapGridCellOf(UIComponentType);
 
@@ -158,7 +168,7 @@ export type SnapGridEditingType = typeof SnapGridEditingType;
  * @property height - A pinned height, a CSS length; the grid scrolls within
  * @property maxHeight - A height cap, a CSS length; the grid scrolls past it
  * @property zoom - The scale the canvas draws at (`1.0` actual size)
- * @property guides - Draw the column ruler and the column bands
+ * @property guides - Draw the px grid behind the tiles
  * @property editing - The editing session (#990); `none` takes no gesture
  * @property ui - The bound selection; `none` keeps it in the canvas
  * @property view - The bound design width and zoom (#995); `none` keeps them in the canvas
@@ -242,15 +252,14 @@ export type SnapGridFieldOf<R, T> = R extends StructType<infer F>
     : never;
 
 /**
- * The fields of one cell, as {@link SnapGrid.cell} takes them.
+ * The fields of one tile, as {@link SnapGrid.cell} takes them.
  *
  * @property key - The cell's identity
- * @property row - The key of the row it sits in
- * @property through - The key of the last row it reaches down the grid (#1868); omitted or `none`, its own row alone
- * @property span - Its width, in columns of 12
- * @property height - Its height in px; omitted or `none` is its content's height
- * @property minHeight - The least height a height drag leaves it; omitted or `none` stops it at its content's height
- * @property align - Where it sits in a taller row; `top` when omitted
+ * @property parent - The key of the group it sits in; omitted or `none`, the page itself
+ * @property width - Its width; `share(100)` when omitted
+ * @property height - Its height; `share(100)` when omitted
+ * @property minWidth - The visible tile's least width in px; omitted or `none`, one grid cell
+ * @property minHeight - The visible tile's least height in px; omitted or `none`, one grid cell
  * @property frame - Drawn in a tile frame (the default), or bare
  * @property label - Its name, for the drag ghost, the announcements and the history; omitted, its key
  * @property icon - A Font Awesome solid icon name, beside its name in the editing canvas's selection bar
@@ -260,23 +269,19 @@ export type SnapGridFieldOf<R, T> = R extends StructType<infer F>
 export interface SnapGridCellFields {
     /** The cell's identity. */
     key: SubtypeExprOrValue<StringType>;
-    /** The key of the row it sits in. */
-    row: SubtypeExprOrValue<StringType>;
+    /** The key of the group it sits in — a cell built with {@link SnapGrid.group}; omitted or `none`, the page itself. */
+    parent?: SubtypeExprOrValue<OptionType<StringType>>;
     /**
-     * The key of the last row it reaches down the grid (#1868): it runs from its row's top to that row's bottom, beside
-     * the cells of the rows between, which take the columns it leaves them — a list down the page's side beside a stack
-     * of tables. While it reaches, it is as tall as those rows. Omitted or `none` — or a key that names no row after its
-     * own — it keeps to its own row.
+     * Its width — `variant("share", 40.0)` for 40 percent of its room, `variant("fixed", 320n)` for 320 px,
+     * `variant("content", null)` for its content's; `share(100)` when omitted.
      */
-    through?: SubtypeExprOrValue<OptionType<StringType>>;
-    /** Its width, in columns of 12. */
-    span: SubtypeExprOrValue<IntegerType>;
-    /** Its height in px; omitted or `none` is its content's height. */
-    height?: SubtypeExprOrValue<OptionType<IntegerType>>;
-    /** The least height a height drag leaves it, in px — a chart's plot, say; omitted or `none` stops it at its content's height. */
+    width?: SubtypeExprOrValue<SnapGridSizeType>;
+    /** Its height, as `width` is given; `share(100)` when omitted. */
+    height?: SubtypeExprOrValue<SnapGridSizeType>;
+    /** The visible tile's least width in px — a table's columns, say: nothing lays it out narrower; omitted or `none`, one grid cell. */
+    minWidth?: SubtypeExprOrValue<OptionType<IntegerType>>;
+    /** The visible tile's least height in px — a chart's plot, say: nothing lays it out shorter; omitted or `none`, one grid cell. */
     minHeight?: SubtypeExprOrValue<OptionType<IntegerType>>;
-    /** Where it sits in a taller row; `top` when omitted. */
-    align?: SnapGridAlignLiteral | SubtypeExprOrValue<SnapGridAlignType>;
     /** Drawn in a tile frame (the default), or bare. */
     frame?: SubtypeExprOrValue<BooleanType>;
     /** Its name, for the drag ghost, the announcements and the history; omitted, its key. */
@@ -290,37 +295,67 @@ export interface SnapGridCellFields {
 }
 
 /**
- * What a gesture writes into the SnapGrid's rows (#990) — the fields it names,
- * and the new row a dropped card becomes.
+ * The fields of one group, as {@link SnapGrid.group} takes them (#1962).
+ *
+ * @property key - The group's identity
+ * @property parent - The key of the group it sits in; omitted or `none`, the page itself
+ * @property direction - How it lays its children out: `across`, side by side, or `down`, one under another
+ * @property width - Its width; `share(100)` when omitted
+ * @property height - Its height; `share(100)` when omitted
+ * @property label - Its name, for the announcements and the history; omitted, its key
+ */
+export interface SnapGridGroupFields {
+    /** The group's identity — what its children's `parent` names. */
+    key: SubtypeExprOrValue<StringType>;
+    /** The key of the group it sits in; omitted or `none`, the page itself. */
+    parent?: SubtypeExprOrValue<OptionType<StringType>>;
+    /** How it lays its children out, in their order in `data`: `across`, side by side, or `down`, one under another. */
+    direction: SnapGridDirectionLiteral | SubtypeExprOrValue<SnapGridDirectionType>;
+    /** Its width, as a tile's is given; `share(100)` when omitted. */
+    width?: SubtypeExprOrValue<SnapGridSizeType>;
+    /** Its height, as a tile's is given; `share(100)` when omitted. */
+    height?: SubtypeExprOrValue<SnapGridSizeType>;
+    /** Its name, for the announcements and the history; omitted, its key. */
+    label?: SubtypeExprOrValue<OptionType<StringType>>;
+}
+
+/**
+ * What a gesture writes into the SnapGrid's rows (#990, #1962) — the fields it
+ * names, the new row a dropped card becomes, and the row a group the canvas
+ * makes becomes.
  *
  * @typeParam R - The row type
  */
 export interface SnapGridEditConfig<R extends EastType> {
     /** The String identity field — what the session and `Editing.apply` address a row by. */
     key: SnapGridFieldOf<R, StringType>;
-    /** The String field holding the row key a tile sits in. */
-    row: SnapGridFieldOf<R, StringType>;
-    /** The Integer field holding a tile's span. */
-    span: SnapGridFieldOf<R, IntegerType>;
-    /** The `Option<Integer>` field holding a tile's height; omitted, a tile's height is not edited. */
-    height?: SnapGridFieldOf<R, OptionType<IntegerType>>;
-    /** The `SnapGrid.Types.Align` field an align request writes (#996); omitted, a request to align a tile is refused. */
-    align?: SnapGridFieldOf<R, SnapGridAlignType>;
-    /**
-     * The `Option<String>` field holding the key of the last row a tile reaches down the grid (#1868) — what its cell's
-     * `through` reads. A drag of a tile's bottom edge past its row's bottom, the `{` and `}` keys and a `rows` request
-     * write it, each one gesture; a tile moved, copied or added reaches no row, and a tile whose last row goes is kept
-     * to the rows it still reaches. Omitted, a tile's reach is not edited.
-     */
-    through?: SnapGridFieldOf<R, OptionType<StringType>>;
+    /** The `Option<String>` field holding the key of the group a row sits in — what its cell's `parent` reads. */
+    parent: SnapGridFieldOf<R, OptionType<StringType>>;
+    /** The `SnapGrid.Types.Size` field holding a row's width — what its cell's `width` reads. */
+    width: SnapGridFieldOf<R, SnapGridSizeType>;
+    /** The `SnapGrid.Types.Size` field holding a row's height — what its cell's `height` reads. */
+    height: SnapGridFieldOf<R, SnapGridSizeType>;
     /**
      * A dropped card's new row, built in the block `$` — bind a lookup once with
      * `$.let`, as in any East function body: `card` is the drag grammar's
-     * `{ library, key }`, `at` a fresh key and the row it lands in. The canvas
-     * then writes `at.row` into `row` and holds the span to the room the row
-     * has. Omitted, no card lands.
+     * `{ library, key }`, `at` a fresh key, the group it lands in and the sizes
+     * the drop gives it ({@link SnapGridPlaceType}). The canvas then writes
+     * `at.key` into `key` and `at.parent` into `parent`, and keeps the sizes
+     * the row holds — `at.width` and `at.height`, or the author's own. Omitted,
+     * no card lands.
      */
     create?: ($: BlockBuilder<R>, card: ExprType<LibraryRefType>, at: ExprType<SnapGridPlaceType>) => SubtypeExprOrValue<R>;
+    /**
+     * A group's row, built in the block `$` (#1962): `at` is its key, the group
+     * it sits in, its direction and its sizes ({@link SnapGridGroupPlaceType}).
+     * The canvas calls it to make a group — where a tile lands beside a node
+     * whose group does not run that way — and to turn one across or down, and
+     * writes `at.key`, `at.parent`, `at.width` and `at.height` into the fields
+     * named above. The row's cell must be a group of `at.direction`. Omitted,
+     * the canvas nests nothing: a drop that would make a group lands nowhere,
+     * and a request to turn a group is refused.
+     */
+    group?: ($: BlockBuilder<R>, at: ExprType<SnapGridGroupPlaceType>) => SubtypeExprOrValue<R>;
 }
 
 /**
@@ -381,10 +416,10 @@ export interface SnapGridConfig<R extends EastType> {
     /** `tiles` (the default), or `wireframe`: each cell an outline at its tile's size, its content not drawn. */
     variant?: SnapGridVariantLiteral | SubtypeExprOrValue<SnapGridVariantType>;
     /**
-     * The design width, a CSS length (`"1440px"`): a page's grid is that wide.
-     * On the editing canvas it is the most the grid lays out at — a narrower
-     * column lays it out at the column's width, a wider one centres it — and
-     * the toolbar reads it out.
+     * The design width, a CSS length (`"1440px"`): a page is laid out in a
+     * room that wide. On the editing canvas it is the most the page lays out
+     * at — a narrower column lays it out at the column's width, a wider one
+     * centres it — and the toolbar reads it out.
      */
     width?: SubtypeExprOrValue<StringType>;
     /** A pinned height, a CSS length; the grid scrolls within. */
@@ -393,7 +428,7 @@ export interface SnapGridConfig<R extends EastType> {
     maxHeight?: SubtypeExprOrValue<StringType>;
     /** The scale the canvas draws at — `1.0` is actual size, `0.5` half. */
     zoom?: number | SubtypeExprOrValue<FloatType>;
-    /** Draw the column ruler above the rows and the column bands behind them. */
+    /** Draw the px grid behind the tiles: a line each grid cell, every tile's edges on one. */
     guides?: boolean | SubtypeExprOrValue<BooleanType>;
     /** What a gesture writes into the rows (#990) — give it with `editing`. */
     edit?: SnapGridEditConfig<R>;
@@ -428,9 +463,10 @@ export interface SnapGridConfig<R extends EastType> {
      * each, such as Desktop, Tablet and Mobile. The one the canvas draws at is
      * pressed, and pressing another draws it at that width. Under 480px — a
      * phone's — the canvas lays the page out as a phone shows it: every tile
-     * the full width, stacked in reading order. A tile is selected and edited
-     * there, but neither dragged nor resized, and a card lands only between
-     * rows, a row of its own.
+     * the full width, one column in reading order. A tile is selected and
+     * edited there, but neither dragged nor resized, and a card lands before
+     * the first tile or after one, a sibling in that tile's group: nesting is
+     * made on a wider screen.
      */
     widths?: SnapGridWidthInput[];
     /**
@@ -476,24 +512,25 @@ export interface SnapGridWidthInput {
 }
 
 /**
- * Builds one cell's value, with the defaults filled in.
+ * Builds one tile's cell, with the defaults filled in.
  *
- * @param fields - The cell's fields ({@link SnapGridCellFields})
- * @returns The cell, a {@link SnapGridCellType} value
+ * @param fields - The tile's fields ({@link SnapGridCellFields})
+ * @returns The cell, a {@link SnapGridCellType} value: no `direction`, its `content` held
  *
  * @example
  * ```tsx
- * import { ArrayType, East, IntegerType, StringType, StructType } from "@elaraai/east";
+ * import { ArrayType, East, IntegerType, StringType, StructType, variant } from "@elaraai/east";
  * import { SnapGrid, Stat, UIComponentType } from "@elaraai/east-ui";
  *
- * const Kpi = StructType({ id: StringType, row: StringType, span: IntegerType, label: StringType, value: IntegerType });
+ * const Kpi = StructType({ id: StringType, label: StringType, value: IntegerType });
  *
+ * // Cells with no parent are a column: each KPI the page's width, as tall as its content.
  * const kpis = East.function([], UIComponentType, ($) => {
  *     const tiles = $.const([
- *         { id: "orders", row: "top", span: 6n, label: "Orders", value: 128n },
- *         { id: "returns", row: "top", span: 6n, label: "Returns", value: 4n },
+ *         { id: "orders", label: "Orders", value: 128n },
+ *         { id: "returns", label: "Returns", value: 4n },
  *     ], ArrayType(Kpi));
- *     return <SnapGrid data={tiles} cell={t => SnapGrid.cell({ key: t.id, row: t.row, span: t.span,
+ *     return <SnapGrid data={tiles} cell={t => SnapGrid.cell({ key: t.id, height: variant("content", null),
  *         content: <Stat label={t.label} value={t.value} /> })} />;
  * });
  * ```
@@ -501,17 +538,73 @@ export interface SnapGridWidthInput {
 function createCell(fields: SnapGridCellFields): ExprType<SnapGridCellType> {
     return East.value({
         key: fields.key,
-        row: fields.row,
-        through: fields.through ?? none,
-        span: fields.span,
-        height: fields.height ?? none,
+        parent: fields.parent ?? none,
+        width: fields.width ?? variant("share", 100.0),
+        height: fields.height ?? variant("share", 100.0),
+        direction: none,
+        minWidth: fields.minWidth ?? none,
         minHeight: fields.minHeight ?? none,
-        align: typeof fields.align === "string" ? variant(fields.align, null) : (fields.align ?? variant("top", null)),
         frame: fields.frame ?? true,
         label: fields.label ?? none,
         icon: fields.icon ?? none,
         meta: fields.meta ?? none,
-        content: fields.content,
+        content: some(fields.content),
+    }, SnapGridCellType);
+}
+
+/**
+ * Builds one group's cell, with the defaults filled in (#1962): a node that
+ * lays the cells whose `parent` names it out across or down, in their order in
+ * `data`.
+ *
+ * @remarks
+ * A group has no content and no tile frame. Its children share its room along
+ * it — a row's widths, a column's heights — and each is sized across it by its
+ * own share, px or content. A row whose height is `content` is as tall as its
+ * tallest tile's content, and the tiles in it whose height is `share(100)` are
+ * as tall as the row.
+ *
+ * @param fields - The group's fields ({@link SnapGridGroupFields})
+ * @returns The cell, a {@link SnapGridCellType} value: its `direction` held, no `content`
+ *
+ * @example
+ * ```tsx
+ * import { ArrayType, East, OptionType, StringType, StructType, VariantType, NullType, none, some, variant } from "@elaraai/east";
+ * import { SnapGrid, Text, UIComponentType } from "@elaraai/east-ui";
+ *
+ * // A list 320 px wide beside a column of a table over a chart, at 40 and 60 of its height.
+ * const Node = VariantType({ group: SnapGrid.Types.Direction, tile: NullType });
+ * const Placement = StructType({ id: StringType, parent: OptionType(StringType), width: SnapGrid.Types.Size, height: SnapGrid.Types.Size, node: Node });
+ *
+ * const desk = East.function([], UIComponentType, ($) => {
+ *     const placements = $.const([
+ *         { id: "desk", parent: none, width: variant("share", 100.0), height: variant("share", 100.0), node: variant("group", variant("across", null)) },
+ *         { id: "tickets", parent: some("desk"), width: variant("fixed", 320n), height: variant("share", 100.0), node: variant("tile", null) },
+ *         { id: "detail", parent: some("desk"), width: variant("share", 100.0), height: variant("share", 100.0), node: variant("group", variant("down", null)) },
+ *         { id: "messages", parent: some("detail"), width: variant("share", 100.0), height: variant("share", 40.0), node: variant("tile", null) },
+ *         { id: "response", parent: some("detail"), width: variant("share", 100.0), height: variant("share", 60.0), node: variant("tile", null) },
+ *     ], ArrayType(Placement));
+ *     return <SnapGrid data={placements} cell={p => p.node.match({
+ *         group: (_$, direction) => SnapGrid.group({ key: p.id, parent: p.parent, direction, width: p.width, height: p.height }),
+ *         tile: () => SnapGrid.cell({ key: p.id, parent: p.parent, width: p.width, height: p.height, content: <Text>{p.id}</Text> }),
+ *     })} />;
+ * });
+ * ```
+ */
+function createGroup(fields: SnapGridGroupFields): ExprType<SnapGridCellType> {
+    return East.value({
+        key: fields.key,
+        parent: fields.parent ?? none,
+        width: fields.width ?? variant("share", 100.0),
+        height: fields.height ?? variant("share", 100.0),
+        direction: some(typeof fields.direction === "string" ? variant(fields.direction, null) : fields.direction),
+        minWidth: none,
+        minHeight: none,
+        frame: false,
+        label: fields.label ?? none,
+        icon: none,
+        meta: none,
+        content: none,
     }, SnapGridCellType);
 }
 
@@ -525,20 +618,29 @@ function createCell(fields: SnapGridCellFields): ExprType<SnapGridCellType> {
  *
  * @example
  * ```ts
- * import { East, IntegerType, NullType, StringType, StructType, variant } from "@elaraai/east";
+ * import { East, NullType, OptionType, StringType, StructType, none, variant } from "@elaraai/east";
  * import { SnapGrid, State } from "@elaraai/east-ui";
  *
- * const select = East.function([], NullType, ($) => {
+ * const select =East.function([], NullType, ($) => {
  *     const ui = $.const(State.bind([SnapGrid.Types.UiState], "builder.selection", SnapGrid.uiState()));
  *     $(ui.write(SnapGrid.uiState({ selected: "revenue-trend" })));
  * });
  *
- * // An inspector's edit: the canvas widens the tile to 8 columns, as one undoable gesture.
+ * // An inspector's edit: the canvas sets the tile to 320 px wide, as one undoable gesture.
  * const widen = East.function([], NullType, ($) => {
  *     const ui = $.const(State.bind([SnapGrid.Types.UiState], "builder.selection", SnapGrid.uiState()));
  *     $(ui.write(SnapGrid.uiState({
  *         selected: "revenue-trend",
- *         request: { key: "revenue-trend", change: variant("span", 8n) },
+ *         request: { key: "revenue-trend", change: variant("width", variant("fixed", 320n)) },
+ *     })));
+ * });
+ *
+ * // Its Width set to a share: the share it measures now, the other shares of its group scaled to make room.
+ * const share = East.function([], NullType, ($) => {
+ *     const ui = $.const(State.bind([SnapGrid.Types.UiState], "builder.selection", SnapGrid.uiState()));
+ *     $(ui.write(SnapGrid.uiState({
+ *         selected: "revenue-trend",
+ *         request: { key: "revenue-trend", change: variant("widthAs", variant("share", null)) },
  *     })));
  * });
  *
@@ -551,12 +653,12 @@ function createCell(fields: SnapGridCellFields): ExprType<SnapGridCellType> {
  *     })));
  * });
  *
- * // A tile of the host's own, in a new row after it (#1673): the entry, encoded at the rows' type. The canvas
- * // gives it a fresh key made from the one it holds, and the new row's.
- * const Tile = StructType({ id: StringType, row: StringType, span: IntegerType });
+ * // A tile of the host's own, below it (#1673): the entry, encoded at the rows' type. The canvas gives it a fresh
+ * // key made from the one it holds, and its group.
+ * const Tile = StructType({ id: StringType, parent: OptionType(StringType), width: SnapGrid.Types.Size, height: SnapGrid.Types.Size });
  * const add = East.function([], NullType, ($) => {
  *     const ui = $.const(State.bind([SnapGrid.Types.UiState], "builder.selection", SnapGrid.uiState()));
- *     const entry = $.const({ id: "revenue-by-region", row: "", span: 6n }, Tile);
+ *     const entry = $.const({ id: "revenue-by-region", parent: none, width: variant("share", 100.0), height: variant("content", null) }, Tile);
  *     $(ui.write(SnapGrid.uiState({
  *         selected: "revenue-trend",
  *         request: { key: "revenue-trend", change: variant("add", East.Blob.encodeBeast(entry, "v2")) },
@@ -603,27 +705,23 @@ function createViewState(state?: {
 }
 
 /**
- * Creates a SnapGrid — the host's rows as tiles, in rows on a 12-column grid.
+ * Creates a SnapGrid — the host's rows as a page of tiles laid out as rows and
+ * columns that nest, on a px grid (#1962).
  *
  * @remarks
- * Rows order by their first appearance among the cells, and the cells of a
- * row by their order in `data`, a `Dict`'s by key. A row's cells sit left to
- * right by span, with a gap between columns and between rows; a row whose
- * spans pass 12 continues on a line below and never overlaps. A row is as
- * tall as its tallest cell, and `align` places the shorter ones. Under a
- * narrow container every cell takes the full width, in row order; under a
- * medium one a span under 6 takes 6 and any other 12; from a wide one on, the
- * spans declared.
- *
- * A cell reaches down the grid when its `through` names a later row (#1868):
- * from a wide container on, it runs from its row's top to that row's bottom,
- * and the cells of every row it reaches take the columns it leaves them, left
- * to right — a list down the page's side beside a table and a chart stacked.
- * It takes no part in how tall those rows are, so its own height and `align`
- * give way to theirs; a row whose cells all reach further shares the next
- * row's line. Under a medium or a narrow container it stands in its own row's
- * place, as any cell does there. A grid in which no cell reaches is laid out
- * exactly as before.
+ * A page is one tree: a node is a tile ({@link SnapGrid.cell}) or a group
+ * ({@link SnapGrid.group}), and a group lays the cells whose `parent` names it
+ * out across or down, in their order in `data`, a `Dict`'s by key. Cells with
+ * no parent are a column. Every tile and group has a width and a height, each
+ * a share of its room, fixed px, or its content's own size; every edge rests
+ * on a grid line, with one grid cell of gap between tiles. Along a group the
+ * fixed and content sizes are taken first and the shares divide the room left,
+ * an empty end where they total under 100; across it each child takes its own
+ * share, px or content from the group's start. Nothing is laid out under its
+ * least size (`minWidth`, `minHeight`). On a screen too narrow a fixed width
+ * gives way and a fixed height holds, the page scrolling down, never
+ * sideways; under a narrow container, or one narrower than the page's least
+ * width, every tile takes the full width, one column in reading order.
  *
  * A framed tile has no header strip: the SnapGrid draws no chrome of its own and
  * no outer border — the host draws the panel around it.
@@ -642,18 +740,24 @@ function createViewState(state?: {
  * `widths` and the host's `toolbar.end` items. The selection bar names the
  * selected tile with its `icon`, `label` and `meta`.
  *
+ * A tile's three handles resize it on the grid: along its group, with a
+ * neighbour after it, room moves between the two; otherwise it alone changes,
+ * into the empty room at most. A drag changes an amount, never a kind. A tile
+ * dropped beside another lands on its nearest side: a sibling where the group
+ * runs that way, else in a new group of that direction in the other's place,
+ * which `edit.group` builds. Every edit leaves the tree tidy: a group left
+ * with no children goes, and one left with one child gives the child its
+ * place.
+ *
  * A pane beside the canvas works with it through the host's state (#996): it
  * reads the rows the canvas draws, which `editing.onDrafted` hears, and asks
- * for a change by writing a `request` to the bound `ui` — a span, a row, a
- * height or an alignment, a field of the tile's row that sets what it shows,
- * a copy of the tile (#1672), an entry of its own to add in a new row after
- * the tile (#1673), or how many rows it reaches (#1868) — taken as one
- * gesture of the session. Where `edit.through` names the field a tile's reach
- * is held in, a drag of its bottom edge past its row's bottom reaches the row
- * whose bottom is nearest the pointer, and `{` and `}` take a row off its
- * reach and add one. A screen that
- * must not leave drafts behind asks for an Apply through the bound `apply`
- * (#998), and the canvas answers once its drafts land or cannot.
+ * for a change by writing a `request` to the bound `ui` — a width or a height,
+ * the kind of either, a group's direction or its shares made equal, a field of
+ * the tile's row that sets what it shows, a copy of the tile (#1672), or an
+ * entry of its own to add below the tile (#1673) — taken as one gesture of
+ * the session. A screen that must not leave drafts behind asks for an Apply
+ * through the bound `apply` (#998), and the canvas answers once its drafts
+ * land or cannot.
  *
  * @typeParam T - The `data` passed
  * @param data - The rows: an `Array` or a `Dict`, inline or through a bound handle
@@ -666,19 +770,24 @@ function createViewState(state?: {
  *
  * @example
  * ```tsx
- * import { ArrayType, East, IntegerType, StringType, StructType } from "@elaraai/east";
+ * import { ArrayType, East, IntegerType, OptionType, StringType, StructType, VariantType, none, some, variant } from "@elaraai/east";
  * import { SnapGrid, Stat, UIComponentType } from "@elaraai/east-ui";
  *
- * const Tile = StructType({ id: StringType, row: StringType, span: IntegerType, label: StringType, value: IntegerType });
+ * // A row as tall as its tallest KPI, each KPI a third of the page's width.
+ * const Node = VariantType({ group: SnapGrid.Types.Direction, kpi: StructType({ label: StringType, value: IntegerType }) });
+ * const Placement = StructType({ id: StringType, parent: OptionType(StringType), width: SnapGrid.Types.Size, node: Node });
  *
  * const page = East.function([], UIComponentType, ($) => {
- *     const tiles = $.const([
- *         { id: "orders", row: "kpis", span: 4n, label: "Orders", value: 128n },
- *         { id: "returns", row: "kpis", span: 4n, label: "Returns", value: 4n },
- *         { id: "late", row: "kpis", span: 4n, label: "Late", value: 9n },
- *     ], ArrayType(Tile));
- *     return <SnapGrid data={tiles} width="1440px"
- *         cell={t => SnapGrid.cell({ key: t.id, row: t.row, span: t.span, content: <Stat label={t.label} value={t.value} /> })} />;
+ *     const placements = $.const([
+ *         { id: "kpis", parent: none, width: variant("share", 100.0), node: variant("group", variant("across", null)) },
+ *         { id: "orders", parent: some("kpis"), width: variant("share", 33.33), node: variant("kpi", { label: "Orders", value: 128n }) },
+ *         { id: "returns", parent: some("kpis"), width: variant("share", 33.33), node: variant("kpi", { label: "Returns", value: 4n }) },
+ *         { id: "late", parent: some("kpis"), width: variant("share", 33.34), node: variant("kpi", { label: "Late", value: 9n }) },
+ *     ], ArrayType(Placement));
+ *     return <SnapGrid data={placements} width="1440px" cell={p => p.node.match({
+ *         group: (_$, direction) => SnapGrid.group({ key: p.id, parent: p.parent, direction, width: p.width, height: variant("content", null) }),
+ *         kpi: (_$, k) => SnapGrid.cell({ key: p.id, parent: p.parent, width: p.width, content: <Stat label={k.label} value={k.value} /> }),
+ *     })} />;
  * });
  * ```
  */
@@ -755,10 +864,10 @@ function createSnapGrid<T extends SnapGridData>(data: T, config: SnapGridConfig<
 // ============================================================================
 
 /**
- * The SnapGrid's editing declaration (#990) — the shared session's fields over
- * the source's rows, and the canvas's own: the fields a gesture writes, the
- * cells of a drafted collection, a dropped card's new row and the author's
- * readiness check.
+ * The SnapGrid's editing declaration (#990, #1962) — the shared session's
+ * fields over the source's rows, and the canvas's own: the fields a gesture
+ * writes, the cells of a drafted collection, a dropped card's new row, a
+ * group's row and the author's readiness check.
  *
  * @remarks
  * Everything crosses as bytes at the exact row type the wire names, so the arm
@@ -766,7 +875,7 @@ function createSnapGrid<T extends SnapGridData>(data: T, config: SnapGridConfig<
  * tiles, and a move is a placement in it.
  *
  * @param resolved - The resolved `data` — inline
- * @param edit - The fields a gesture writes, and `create`
+ * @param edit - The fields a gesture writes, `create` and `group`
  * @param input - The author's editing declaration
  * @param toCell - The reified cell accessor
  * @returns The editing declaration, on the wire
@@ -812,11 +921,9 @@ function snapGridEditing(
         }
     };
     field(edit.key, StringType, "key", "a String");
-    field(edit.row, StringType, "row", "a String");
-    field(edit.span, IntegerType, "span", "an Integer");
-    field(edit.height, OptionType(IntegerType), "height", "an Option<Integer>");
-    field(edit.align, SnapGridAlignType, "align", "a SnapGrid.Types.Align");
-    field(edit.through, OptionType(StringType), "through", "an Option<String>");
+    field(edit.parent, OptionType(StringType), "parent", "an Option<String>");
+    field(edit.width, SnapGridSizeType, "width", "a SnapGrid.Types.Size");
+    field(edit.height, SnapGridSizeType, "height", "a SnapGrid.Types.Size");
     if (input.onApply !== undefined && input.onUpdate !== undefined) {
         throw new Error("SnapGrid: editing takes onApply or the inline onUpdate adapter, not both");
     }
@@ -851,10 +958,16 @@ function snapGridEditing(
         return drafted.map((_$2, row) => cellOf(row));
     });
 
-    // A dropped card's new row, at the fresh key and the row it lands in.
+    // A dropped card's new row, at the fresh key, the group it lands in and the sizes the drop gives it.
     const author = edit.create;
     const create = author === undefined ? undefined : East.function([LibraryRefType, SnapGridPlaceType], BlobType, ($, card, at) => {
         const entry = $.const(author($ as unknown as BlockBuilder<EastType>, card, at), entryType);
+        return East.Blob.encodeBeast(entry, "v2");
+    });
+    // A group's row, where it sits and how it is sized (#1962): the canvas makes and turns groups with it.
+    const grouper = edit.group;
+    const group = grouper === undefined ? undefined : East.function([SnapGridGroupPlaceType], BlobType, ($, at) => {
+        const entry = $.const(grouper($ as unknown as BlockBuilder<EastType>, at), entryType);
         return East.Blob.encodeBeast(entry, "v2");
     });
 
@@ -916,14 +1029,10 @@ function snapGridEditing(
         onApply: onApply !== undefined ? some(onApply) : none,
         // A page's tiles are handed to nothing as a draft: no function is called over them.
         toDraft: none,
-        fields: {
-            key: keyField, row: edit.row, span: edit.span,
-            height: edit.height !== undefined ? some(edit.height) : none,
-            align: edit.align !== undefined ? some(edit.align) : none,
-            through: edit.through !== undefined ? some(edit.through) : none,
-        },
+        fields: { key: keyField, parent: edit.parent, width: edit.width, height: edit.height },
         derive,
         create: create !== undefined ? some(create) : none,
+        group: group !== undefined ? some(group) : none,
         ready: ready !== undefined ? some(ready) : none,
         onDrafted: onDrafted !== undefined ? some(onDrafted) : none,
     } as never, SnapGridEditingType);
@@ -940,8 +1049,10 @@ function snapGridEditing(
 export interface SnapGridNamespace {
     /** Creates a SnapGrid ({@link createSnapGrid}). */
     Root: typeof createSnapGrid;
-    /** Builds one cell's value, with the defaults filled in ({@link createCell}). */
+    /** Builds one tile's cell, with the defaults filled in ({@link createCell}). */
     cell: typeof createCell;
+    /** Builds one group's cell, with the defaults filled in ({@link createGroup}). */
+    group: typeof createGroup;
     /** Builds the seed of a bound selection ({@link createUiState}). */
     uiState: typeof createUiState;
     /** Builds the seed of a bound design width and zoom ({@link createViewState}). */
@@ -950,10 +1061,14 @@ export interface SnapGridNamespace {
     Types: {
         /** A SnapGrid's value ({@link SnapGridRootType}). */
         Root: typeof SnapGridRootType;
-        /** One tile ({@link SnapGridCellType}). */
+        /** One node of the page, a tile or a group ({@link SnapGridCellType}). */
         Cell: typeof SnapGridCellType;
-        /** Where a cell sits in a taller row ({@link SnapGridAlignType}). */
-        Align: typeof SnapGridAlignType;
+        /** A tile's or a group's size on one axis: a share, fixed px, or its content's ({@link SnapGridSizeType}). */
+        Size: typeof SnapGridSizeType;
+        /** How a group lays its children out: across or down ({@link SnapGridDirectionType}). */
+        Direction: typeof SnapGridDirectionType;
+        /** The kind of a size, without its amount ({@link SnapGridSizeKindType}). */
+        SizeKind: typeof SnapGridSizeKindType;
         /** Tiles or a wireframe ({@link SnapGridVariantType}). */
         Variant: typeof SnapGridVariantType;
         /** The bound selection's value ({@link SnapGridUiStateType}). */
@@ -970,6 +1085,8 @@ export interface SnapGridNamespace {
         Surface: typeof SnapGridSurfaceType;
         /** Where a dropped card lands — `edit.create`'s second argument ({@link SnapGridPlaceType}). */
         Place: typeof SnapGridPlaceType;
+        /** A group the editing canvas makes or turns — `edit.group`'s argument ({@link SnapGridGroupPlaceType}). */
+        GroupPlace: typeof SnapGridGroupPlaceType;
         /** `PatchEvent(R)` — what `editing.onPatch` receives ({@link SnapGridPatchEventTypeFor}). */
         PatchEvent: typeof SnapGridPatchEventTypeFor;
         /** The editing declaration on the wire ({@link SnapGridEditingType}). */
@@ -978,18 +1095,22 @@ export interface SnapGridNamespace {
 }
 
 /**
- * SnapGrid — the host's rows as tiles, in rows on a 12-column grid: the Studio's
- * canvas, a published page, and the page library's wireframe thumbnails.
+ * SnapGrid — the host's rows as a page of tiles laid out as rows and columns
+ * that nest, on a px grid: the Studio's canvas, a published page, and the page
+ * library's wireframe thumbnails.
  */
 export const SnapGrid: SnapGridNamespace = {
     Root: createSnapGrid,
     cell: createCell,
+    group: createGroup,
     uiState: createUiState,
     viewState: createViewState,
     Types: {
         Root: SnapGridRootType,
         Cell: SnapGridCellType,
-        Align: SnapGridAlignType,
+        Size: SnapGridSizeType,
+        Direction: SnapGridDirectionType,
+        SizeKind: SnapGridSizeKindType,
         Variant: SnapGridVariantType,
         UiState: SnapGridUiStateType,
         Request: SnapGridRequestType,
@@ -998,6 +1119,7 @@ export const SnapGrid: SnapGridNamespace = {
         Width: SnapGridWidthType,
         Surface: SnapGridSurfaceType,
         Place: SnapGridPlaceType,
+        GroupPlace: SnapGridGroupPlaceType,
         PatchEvent: SnapGridPatchEventTypeFor,
         Editing: SnapGridEditingType,
     },

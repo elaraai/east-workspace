@@ -39,6 +39,7 @@ import { expect, type Locator, type Page } from "playwright/test";
 import { test } from "./kept-page";
 import { settled } from "./settle";
 import { openConfigure } from "./studio-configure-page";
+import { DESKTOP_PAGE, pageWidth } from "./studio-visuals-page";
 
 /** The showcase's page of chart options. */
 const PAGE = "e3/studio/studio/studioChartOptions";
@@ -59,6 +60,9 @@ async function openOptions(page: Page): Promise<Locator> {
     await entry.scrollIntoViewIfNeeded();
     const grid = entry.locator("[data-snap-grid]").first();
     await expect(grid).toBeVisible({ timeout: 20_000 });
+    // The page at the width a desktop's specs read a Studio page at, a third of it as wide as they read a tile of 4 of the
+    // 12 columns (#1962).
+    await pageWidth(page, grid, DESKTOP_PAGE);
     await expect.poll(() => grid.evaluate((root) => root.querySelectorAll("[data-chart-pie], [data-studio-summary], [data-studio-chart] svg.visx-svg, [data-studio-chart] svg").length), { timeout: 60_000 }).toBeGreaterThanOrEqual(4);
     await expect(grid.locator('[data-snap-grid-cell="c-formats"] tbody tr').first()).toBeVisible({ timeout: 30_000 });
     await settled(page);

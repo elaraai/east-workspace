@@ -2556,3 +2556,64 @@ Each wire changed under this rule, with the kind it is.
     an optional `task`, a step task's name within its loop, and e3-core's
     `ExecuteOptions` and `TaskExecuteOptions` gain `loopScope` and `width`;
     none is encoded.
+- **east-ui's `SnapGrid` and e3-ui's Studio pages lay out as rows and columns
+  that nest, on a px grid (#1962)** — an application's record, and
+  package-borne.
+  - **An application's record.** A placement of `Studio.Types.Entry` — in an
+    entry's draft, its live version and its templates (`Studio.Types.Cell`)
+    — trades `row`, `through`, `span`, `height` and `align` for `parent`, an
+    `Option<String>` after `key` (the group it sits in, by key; `none`, the
+    page), and `width` and `height`, each a `SnapGrid.Types.Size` (`share`, a
+    Float percent; `fixed`, Integer px on the 20 px grid; `content`, Null): it
+    is `{ key, parent, width, height, title, content }`. What a placement
+    holds (`Studio.Types.Content`) gains `group`, a `SnapGrid.Types.Direction`
+    (`across | down`), which sorts after `component`, so `text` and `visual`
+    each move down one: a group is a placement that lays out the placements
+    whose `parent` names it, in the page's order. A pages record an earlier
+    release wrote is carried by that record's own migration: the release ships
+    the step, `Studio.migrations.entryLayout` — listed as
+    `migration.rows("entry_layout", …)`, its types frozen copies (`e3-ui`'s
+    `studio/migrations.ts`: `SizeV5`, `DirectionV5`, `ContentV5`, `CellV5`,
+    `PageV5`, `LiveV5` and `EntryV5Impl`; a visual and a text block read from
+    `chart_axes`'s copies) — which a deploy runs, laying out each entry's draft
+    and its live version by `layoutCells`, where today's layout draws each
+    placement: its rows and the rows a placement reaches become `down` and
+    `across` groups, each placement's columns a share and its px height
+    snapped to 20 px, so a page draws as it did, but for `center` alignment,
+    the 960 px rule and a px height as a stretched placement's floor, which
+    are not carried. A page whose draft is its live version stays published.
+    The step takes an entry as `StudioEntryV4Type` and leaves it as
+    `StudioEntryV5Type`, which is `Studio.Types.Entry`; the step,
+    `StudioEntryV5Type` and `layoutCells` are exported from `@elaraai/e3-ui`'s
+    internal entry, and the step from the `Studio` namespace. A record lists
+    the steps it has not applied and no others, in order: `entry_layout` after
+    `chart_axes` where it lists that step or still holds the form before it,
+    and alone where it was first declared once a chart held its axes. A record
+    declared at the new type without the step is refused at the deploy, the
+    workspace keeping what it held; a seed written by hand writes the new
+    form, or `Studio.value`, with `Studio.across` and `Studio.down` to build
+    its groups.
+  - **Package-borne.** east-ui's SnapGrid cell (`SnapGridCellOf`) trades
+    `row`, `through`, `span`, `height` and `align` for `parent`, `width`,
+    `height` (`SnapGridSizeType`) and `direction` (an `Option` of
+    `SnapGridDirectionType`, `some` for a group), gains `minWidth`, and holds
+    its `content` as an `Option`, `none` for a group; `SnapGridAlignType` is
+    gone. The editing session's fields (`SnapGridEditFieldsType`) are `key`,
+    `parent`, `width` and `height`; a drop's place (`SnapGridPlaceType`) holds
+    `parent`, `direction`, `edge`, `width` and `height` where it held `row`;
+    the session gains `group` (`SnapGridGroupPlaceType`), the author's builder
+    of a group's entry; and a host's request (`SnapGridRequestType`) changes a
+    tile's or a group's `width`, `height`, `widthAs`, `heightAs`, `direction`
+    or `equal` where it changed `span`, `row`, `height`, `align` and `rows`.
+    In e3-ui, `Studio.Types.Change` loses `height`, `aligned` and `reached`;
+    the inspector's layout (`InspectorLayoutType`) is `{ width, height,
+    direction, children, within }` where it held a placement's columns, rows
+    and reach; what the inspector shows (`InspectorContentType`) gains
+    `group`; and the inspector's payload gains `onSelect`. They travel in
+    east-ui's `SnapGrid` arm and in Studio's `StudioBuilder`, `StudioLibrary`
+    and `StudioPage` extensions' payloads, which carry the pages record's
+    entry, so a UI value encoded under either type does not decode under the
+    other: packages are re-exported, and the dataflow computes each UI task's
+    output again under the new type. Because `historyKeyOf` hashes the
+    entry's type, a Studio draft a browser kept under the earlier cell is not
+    restored after the upgrade.

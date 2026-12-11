@@ -42,7 +42,7 @@ import {
     type ValueTypeOf,
 } from "@elaraai/east";
 import { Deck, StatusTokenType, TimeResolutionType, type StatusTokenLiteral, type TimeResolutionLiteral } from "@elaraai/east-ui";
-import { ChartCurveType, ValueFormatType, toValueFormat, type ChartCurveLiteral, type SliceFieldFormat } from "@elaraai/east-ui/internal";
+import { ChartCurveType, SnapGrid, ValueFormatType, toValueFormat, type ChartCurveLiteral, type SliceFieldFormat } from "@elaraai/east-ui/internal";
 import { StudioKeyType } from "./key.js";
 import { sourceName } from "./source.js";
 
@@ -746,6 +746,7 @@ const StudioContentTypeImpl = VariantType({
     component: StringType,
     visual: StudioVisualType,
     text: StudioTextType,
+    group: SnapGrid.Types.Direction,
 });
 type StudioContentTypeImpl = typeof StudioContentTypeImpl;
 
@@ -767,6 +768,7 @@ export interface StudioContentType extends StudioContentTypeImpl {}
  * @property component - A developer's component, by its key
  * @property visual - A visual an operator builds
  * @property text - A text block
+ * @property group - Nothing drawn: the placement is a group of the page (#1962), laying the placements whose `parent` names it out `across` or `down`
  */
 export const StudioContentType: StudioContentType = StudioContentTypeImpl;
 
@@ -871,7 +873,8 @@ export const visualWords = East.function(
 /**
  * What a placement holds, in words: a component by its name, its key where
  * the surface lists none of that key; a visual by its view and its source
- * ({@link visualWords}); a text block as "Text".
+ * ({@link visualWords}); a text block as "Text"; a group as "Row" where it
+ * lays its placements out across, "Column" where down (#1962).
  *
  * @remarks
  * `sources` is each listed source's name, by its key (`sourceNames`), and
@@ -887,6 +890,10 @@ export const contentWords = East.function(
         }),
         visual: (_$2, visual) => visualWords(visual, sources),
         text: (_$2) => East.value("Text"),
+        group: (_$2, direction) => direction.match({
+            across: (_$3) => East.value("Row"),
+            down: (_$3) => East.value("Column"),
+        }),
     }),
 );
 
@@ -1323,7 +1330,7 @@ function seriesOf(kind: "column" | "bar" | "line" | "area", chart: {
  *     split: "region",
  *     stack: "stacked",
  * }));
- * const cell = { key: "c-revenue", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: revenue };
+ * const cell = { key: "c-revenue", parent: none, width: variant("share", 50.0), height: variant("content", null), title: none, content: revenue };
  *
  * // A combo of daily units as points, split historic | predicted — predicted dashed — the
  * // forecast's median as a dashed line inside its 50% band, and the price on the right axis.

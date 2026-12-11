@@ -4,38 +4,46 @@
  */
 
 /**
- * SnapGrid renderer (#989) — the 12-column snap grid of tiles.
+ * SnapGrid renderer (#989, #1962) — a page laid out to its screen as rows and
+ * columns that nest, on a px grid.
  *
- * Rows stack in the order their keys first appear among the cells, and each
- * row is a 12-column grid of its cells, in their order. The `snapGrid` slot
- * recipe owns every design value — the gaps, the tile frame, the wireframe's
- * outline, and the container widths the spans answer to; the renderer sets
- * each cell's spans and height, and nothing else. A SnapGrid that declares
- * `editing` is the builder's canvas instead ({@link SnapGridEditor}, #990).
+ * The cells are one tree ({@link pageTree}): a group lays its children out
+ * across or down, a tile shows its content. The page measures its room — its
+ * width, and the height its host gives it — and lays the tree out with the
+ * pure model (`layout.ts`) before it paints, and again when the room changes:
+ * once for the widths, then each tile's content measured at its width, then
+ * again. Each group is a box and each tile a box, sized by the variables
+ * `--snap-grid-w` and `--snap-grid-h`, which the `snapGrid` slot recipe reads;
+ * the renderer sets those and nothing else. Under 480 px, or narrower than the
+ * page's least width, the page is one column, every tile the full width in
+ * reading order (`data-stacked`). A SnapGrid that declares `editing` is the
+ * builder's canvas instead ({@link SnapGridEditor}, #990).
  *
- * A cell that reaches down the grid (#1868) joins the rows it reaches into a
- * run: one grid, its cells in reading order, each at the place the pure
- * layout gives it ({@link layoutRows}), set as variables the recipe reads. A
- * grid where no cell reaches has no run, and draws as it always did.
+ * A wireframe measures nothing of its tiles: it is laid out in a room 1440 px
+ * wide — a `width` given in px, that — and 0.625 of it high, a `content` size
+ * its least size; each box's width is a percent of its parent's, and its height
+ * its laid-out px by a scale — the one given, else its box's width over the
+ * room's, so the page is drawn at its box's width.
  *
  * @packageDocumentation
  */
 
-import { memo, useMemo, type CSSProperties, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useRef, useState, useLayoutEffect, type CSSProperties, type ReactNode } from "react";
 import { Box, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
-import { IntegerType, compareFor, equivalentFor, type option, type ValueTypeOf } from "@elaraai/east";
+import { equivalentFor, type option, type ValueTypeOf } from "@elaraai/east";
 import { SnapGrid } from "@elaraai/east-ui/internal";
 import { EastChakraComponent } from "../../component";
 import { getSomeorUndefined } from "../../utils";
 import { parseCssSize } from "../../style/parse-size.js";
 import { SnapGridEditor } from "./editor.js";
-import { AUTO_HEIGHT, LEAST_HEIGHT, frameHeight, reachHeight } from "./natural.js";
-import { NO_RUNS, SNAP_GRID_STACKED_BELOW, layoutRows, type SnapGridLayout, type SnapGridPlace } from "./model.js";
+import { AUTO_HEIGHT, contentHeight, contentWidth } from "./natural.js";
+import { LAYOUT_DEFAULTS, layoutPage, walk, type LayoutBox, type LayoutNode, type PageLayout } from "./layout.js";
+import { SNAP_GRID_GAP_PX, pageTree, usePageLayout, type PageMeasure, type SnapGridLayoutCell } from "./page-layout.js";
 import { useTileGrows } from "./tile-grows.js";
-import { runMarks, runPlace, wrappedLines } from "./run.js";
+
+export type { SnapGridLayoutCell } from "./page-layout.js";
 
 const snapGridEqual = equivalentFor(SnapGrid.Types.Root);
-const compareSpan = compareFor(IntegerType);
 
 /** A SnapGrid's decoded value. */
 export type SnapGridValue = ValueTypeOf<typeof SnapGrid.Types.Root>;
@@ -66,56 +74,6 @@ export type SnapGridEditorValue = Omit<SnapGridValue, "cells" | "editing"> & {
     readonly editing: option<SnapGridEditorEditing>;
 };
 
-/**
- * A cell as {@link SnapGridTiles} lays it out: where it sits — and the last
- * row it reaches, when it reaches down the grid (#1868) — and whether it is
- * framed; its content is the host's to draw.
- */
-export type SnapGridLayoutCell = Pick<SnapGridCellValue, "key" | "row" | "span" | "height" | "align" | "frame">
-    & { readonly through?: SnapGridCellValue["through"] | undefined };
-
-/** The layout of a grid's cells (#1868): {@link NO_RUNS}, read in one pass, where none reaches. */
-export function snapGridLayout(cells: readonly SnapGridLayoutCell[]): SnapGridLayout {
-    if (!cells.some((cell) => cell.through?.type === "some")) return NO_RUNS;
-    return layoutRows(cells.map((cell) => ({
-        key: cell.key,
-        row: cell.row,
-        span: snapGridSpans(cell.span).span,
-        through: cell.through === undefined ? undefined : getSomeorUndefined(cell.through),
-    })));
-}
-
-/** A row of the grid: its key, and its cells in their order. */
-interface SnapGridRow<C extends SnapGridLayoutCell> {
-    key: string;
-    cells: C[];
-}
-
-/** The cells grouped into rows, the rows in the order their keys first appear. */
-export function snapGridRows<C extends SnapGridLayoutCell>(cells: readonly C[]): SnapGridRow<C>[] {
-    const rows: SnapGridRow<C>[] = [];
-    const at = new Map<string, number>();
-    for (const cell of cells) {
-        let index = at.get(cell.row);
-        if (index === undefined) {
-            index = rows.length;
-            at.set(cell.row, index);
-            rows.push({ key: cell.row, cells: [] });
-        }
-        rows[index]!.cells.push(cell);
-    }
-    return rows;
-}
-
-/**
- * A cell's spans: the one declared, held to the grid's 1–12, and the one it
- * takes at a medium width — 6 for a span under 6, 12 for any other.
- */
-export function snapGridSpans(span: bigint): { span: number; medium: number } {
-    const held = compareSpan(span, 1n) < 0 ? 1n : compareSpan(span, 12n) > 0 ? 12n : span;
-    return { span: Number(held), medium: compareSpan(held, 6n) < 0 ? 6 : 12 };
-}
-
 /** Props for {@link EastChakraSnapGrid}. */
 export interface EastChakraSnapGridProps {
     /** The SnapGrid's value. */
@@ -125,10 +83,9 @@ export interface EastChakraSnapGridProps {
 }
 
 /**
- * Renders a SnapGrid: its rows of tiles on the 12-column grid, or — the
- * `wireframe` variant — each cell as an outline at its tile's size, and the
- * blank page when it has none; the builder's canvas when it declares
- * `editing`.
+ * Renders a SnapGrid: its page of tiles laid out to its room, or — the
+ * `wireframe` variant — each tile as an outline at its size, and the blank
+ * page when it has none; the builder's canvas when it declares `editing`.
  */
 export const EastChakraSnapGrid = memo(function EastChakraSnapGrid({ value, storageKey }: EastChakraSnapGridProps) {
     return value.editing.type === "some"
@@ -145,151 +102,221 @@ function SnapGridView({ value, storageKey }: EastChakraSnapGridProps) {
             width={getSomeorUndefined(value.width)}
             height={getSomeorUndefined(value.height)}
             maxHeight={getSomeorUndefined(value.maxHeight)}
-            content={(cell) => <EastChakraComponent value={cell.content} storageKey={`${storageKey}.${cell.key}`} />}
+            content={(cell) => (cell.content.type === "some"
+                ? <EastChakraComponent value={cell.content.value} storageKey={`${storageKey}.${cell.key}`} />
+                : null)}
         />
     );
 }
 
-/** Whether a page's cell stands on the stacked grid: its row's width under the recipe's first breakpoint. */
-const isStacked = (el: HTMLElement) => (el.parentElement?.clientWidth ?? Infinity) < SNAP_GRID_STACKED_BELOW;
+/** The room a wireframe is laid out in when no px `width` is given (#1962). */
+export const SNAP_GRID_WIREFRAME_WIDTH = 1440;
+/** A wireframe's room's height, as a part of its width. */
+const WIREFRAME_HEIGHT = 0.625;
+
+/** A CSS length in whole px, when it is one. */
+function pxOf(width: string | undefined): number | undefined {
+    const px = width === undefined ? undefined : /^(\d+(?:\.\d+)?)px$/.exec(width);
+    return px ? Number(px[1]) : undefined;
+}
+
+/** A node's box as the recipe reads it: its width and height, in px, or its width as a percent of its parent's. */
+function boxVars(box: LayoutBox, parent: LayoutBox | undefined, wireframe: boolean, scale: number): CSSProperties {
+    if (!wireframe) return { "--snap-grid-w": `${box.w}px`, "--snap-grid-h": `${box.h}px` } as CSSProperties;
+    const w = parent === undefined || parent.w <= 0 ? 100 : (box.w / parent.w) * 100;
+    return { "--snap-grid-w": `${w}%`, "--snap-grid-h": `${box.h * scale}px` } as CSSProperties;
+}
+
+/** Props of {@link SnapGridTiles}. */
+export interface SnapGridTilesProps<C extends SnapGridLayoutCell> {
+    /** The cells, in order: groups and tiles, each tile's group its `parent`. */
+    cells: readonly C[];
+    /** Draws a tile's content in its box. */
+    content: (cell: C) => ReactNode;
+    /** Each tile an outline at its size, its content not drawn, and with no cells the blank page. */
+    wireframe?: boolean | undefined;
+    /** The design width, a CSS length; one in px is the room the page is laid out in. */
+    width?: string | undefined;
+    /** A pinned height, a CSS length; the page scrolls within, and one in px is the room's height. */
+    height?: string | undefined;
+    /** A height cap, a CSS length; the page scrolls past it. */
+    maxHeight?: string | undefined;
+    /**
+     * A wireframe's scale: each box's height is its laid-out px by it. Omitted,
+     * the wireframe's box's width over the room's — the page drawn at its box's
+     * width. Ignored but in `wireframe`.
+     */
+    scale?: number | undefined;
+}
 
 /**
- * One cell of the grid: its spans and its height — a stretched one's the least it takes — a stacked one's giving way to
- * what it holds; in a run (#1868), its place there, and where it reaches, its height in the variables the recipe gives it
- * where it does not.
+ * One tile: its box, its content in it; in one column, the full width, a fixed
+ * height given way to what it holds.
  */
-function SnapGridCellBox<C extends SnapGridLayoutCell>({ cell, styles, wireframe, place, children }: {
-    cell: C; styles: Record<string, SystemStyleObject>; wireframe: boolean; place?: SnapGridPlace | undefined; children: ReactNode;
+function SnapGridCellBox<C extends SnapGridLayoutCell>({ cell, styles, wireframe, vars, stacked, register, children }: {
+    cell: C; styles: Record<string, SystemStyleObject>; wireframe: boolean; vars: CSSProperties | undefined; stacked: boolean;
+    register: (key: string, el: HTMLElement | null) => void; children: ReactNode;
 }) {
-    const spans = snapGridSpans(cell.span);
-    const declared = getSomeorUndefined(cell.height);
-    const { ref, height } = useTileGrows<HTMLDivElement>(wireframe || declared === undefined ? undefined : Number(declared), isStacked);
-    const shown = wireframe ? declared : height;
-    // A stretched cell is as tall as its row: its height is the least it takes.
-    const held = (place?.reaches === true ? reachHeight : frameHeight)(shown === undefined ? undefined : Number(shown), cell.align.type === "stretch");
-    const style = {
-        "--snap-grid-span": String(spans.span),
-        "--snap-grid-span-medium": String(spans.medium),
-        ...(place === undefined ? {} : runPlace(place)),
-        ...held.style,
-    } as CSSProperties;
+    const fixedHeight = cell.height.type === "fixed" ? Number(cell.height.value) : undefined;
+    // One column, a fixed height is kept and gives way to content that overflows it (L8); a share or content height is the content's own.
+    const grows = useTileGrows<HTMLDivElement>(stacked && !wireframe ? fixedHeight : undefined, () => true);
+    const own = stacked ? (wireframe ? undefined : grows.height) : undefined;
+    const ref = useCallback((el: HTMLDivElement | null) => {
+        grows.ref.current = el;
+        register(cell.key, el);
+    }, [grows.ref, register, cell.key]);
+    const auto = stacked ? fixedHeight === undefined : cell.height.type === "content";
     return (
         <Box
             ref={ref}
-            css={place === undefined ? styles.cell : [styles.cell, styles.runCell]}
-            style={style}
+            css={styles.cell}
+            style={{ ...vars, ...(own === undefined ? {} : { height: `${own}px` }) }}
             data-snap-grid-cell={cell.key}
-            data-snap-grid-span={spans.span}
-            data-align={cell.align.type}
-            {...(shown === undefined ? { [AUTO_HEIGHT]: "" } : {})}
-            {...(held.least ? { [LEAST_HEIGHT]: "" } : {})}
+            {...(auto ? { [AUTO_HEIGHT]: "" } : {})}
             data-frame={!wireframe && cell.frame ? "" : undefined}
-            {...(place === undefined ? {} : runMarks(place))}
         >
             {children}
         </Box>
     );
 }
 
-/** Props of {@link SnapGridTiles}. */
-export interface SnapGridTilesProps<C extends SnapGridLayoutCell> {
-    /** The cells, in order — rows in the order their keys first appear. */
-    cells: readonly C[];
-    /** Draws a cell's content in its tile. */
-    content: (cell: C) => ReactNode;
-    /** Each cell an outline at its tile's size, its content not drawn, and with no cells the blank page. */
-    wireframe?: boolean | undefined;
-    /** The design width, a CSS length. */
-    width?: string | undefined;
-    /** A pinned height, a CSS length; the grid scrolls within. */
-    height?: string | undefined;
-    /** A height cap, a CSS length; the grid scrolls past it. */
-    maxHeight?: string | undefined;
-    /**
-     * Whether the last row grows to fill leftover vertical room in its frame
-     * when the grid is shorter than the frame, keeping any pinned height as its
-     * least height. Ignored in `wireframe` mode. Defaults to `false`.
-     */
-    fillLastRow?: boolean | undefined;
-}
-
 /**
- * The snap grid's tiles as React — the SnapGrid's page, and the grid a host
- * renderer lays out whose tiles it draws itself: rows of cells on the
- * 12-column grid, each cell's content the host's. The rows a cell reaches
- * down the grid joins (#1868) are drawn as one run, its cells in reading
- * order.
+ * The snap grid's tiles as React — the SnapGrid's page, and the page a host
+ * renderer lays out whose tiles it draws itself: a box for each group and each
+ * tile, laid out to the room the page is given, each tile's content the
+ * host's.
  *
- * @param props - The cells, how a cell's content is drawn, and the grid's sizes
- * @returns The grid
+ * @param props - The cells, how a tile's content is drawn, and the page's sizes
+ * @returns The page
  */
-export function SnapGridTiles<C extends SnapGridLayoutCell>({ cells, content, wireframe = false, fillLastRow = false, ...sizes }: SnapGridTilesProps<C>) {
+export function SnapGridTiles<C extends SnapGridLayoutCell>({ cells, content, wireframe = false, scale: givenScale, ...sizes }: SnapGridTilesProps<C>) {
     const styles = useSlotRecipe({ key: "snapGrid" })({ variant: wireframe ? "wireframe" : "tiles" }) as Record<string, SystemStyleObject>;
-    const rows = useMemo(() => snapGridRows(cells), [cells]);
-    const layout = useMemo(() => snapGridLayout(cells), [cells]);
+    const tree = useMemo(() => pageTree(cells), [cells]);
+    const byKey = useMemo(() => new Map(cells.map((cell) => [cell.key, cell] as const)), [cells]);
     const width = parseCssSize(sizes.width);
     const height = parseCssSize(sizes.height);
     const maxHeight = parseCssSize(sizes.maxHeight);
     const bounded = height !== undefined || maxHeight !== undefined;
-    const fill = fillLastRow && !wireframe;
+    const widthPx = pxOf(width);
+    const heightPx = pxOf(height);
+
+    const rootEl = useRef<HTMLDivElement | null>(null);
+    const bodyEl = useRef<HTMLDivElement | null>(null);
+    const cellEls = useRef(new Map<string, HTMLElement>());
+    const register = useCallback((key: string, el: HTMLElement | null) => {
+        if (el === null) cellEls.current.delete(key);
+        else cellEls.current.set(key, el);
+    }, []);
+
+    // ── A page: its room measured, and its tiles' content at their widths ──
+    const measure = useCallback((laid: PageLayout | null): PageMeasure | undefined => {
+        const root = rootEl.current;
+        const body = bodyEl.current;
+        if (wireframe || root === null || body === null) return undefined;
+        // The height the host gives it, read with the page let go: in a host that takes its content's height, none (L9).
+        const display = body.style.display;
+        body.style.display = "none";
+        const w = widthPx ?? root.clientWidth;
+        const h = heightPx ?? root.clientHeight;
+        body.style.display = display;
+        const measuredContent = new Map<string, number>();
+        if (laid !== null && !laid.column) {
+            walk(laid.root, (node) => {
+                const el = cellEls.current.get(node.key);
+                if (el === undefined) return;
+                const ch = contentHeight(el);
+                if (ch > 0) measuredContent.set(`${node.key}h`, ch + SNAP_GRID_GAP_PX);
+                if (node.w.kind === "content") {
+                    const cw = contentWidth(el);
+                    if (cw > 0) measuredContent.set(`${node.key}w`, cw + SNAP_GRID_GAP_PX);
+                }
+            });
+        }
+        return { room: { w, h }, content: measuredContent };
+    }, [wireframe, widthPx, heightPx]);
+    const observe = useCallback(() => [...(rootEl.current === null ? [] : [rootEl.current]), ...cellEls.current.values()], []);
+    const { layout: pageLayout } = usePageLayout(wireframe ? null : tree, measure, observe, { w: widthPx ?? 0, h: heightPx ?? 0 });
+
+    // ── A wireframe: laid out at a desktop's room, drawn at its box's width ──
+    const wireRoom = widthPx ?? SNAP_GRID_WIREFRAME_WIDTH;
+    const wireLayout = useMemo(() => (!wireframe || tree === null ? null
+        : layoutPage(tree, { w: wireRoom, h: wireRoom * WIREFRAME_HEIGHT }, LAYOUT_DEFAULTS)), [wireframe, tree, wireRoom]);
+    const [fitted, setFitted] = useState<number | undefined>(undefined);
+    useLayoutEffect(() => {
+        if (!wireframe || givenScale !== undefined) return undefined;
+        const root = rootEl.current;
+        if (root === null) return undefined;
+        const fit = () => { if (root.clientWidth > 0) setFitted(root.clientWidth / wireRoom); };
+        fit();
+        if (typeof ResizeObserver === "undefined") return undefined;
+        const ro = new ResizeObserver(fit);
+        ro.observe(root);
+        return () => ro.disconnect();
+    }, [wireframe, givenScale, wireRoom]);
+    const scale = givenScale ?? fitted ?? 1 / 12;
+
+    const layout = wireframe ? wireLayout : pageLayout;
+    // One column (L8): under 480 px, or narrower than the page's least width.
+    const stacked = layout !== null && layout.column;
+    const gap = wireframe ? SNAP_GRID_GAP_PX * scale : SNAP_GRID_GAP_PX;
+    const margin = layout === null || layout.column || wireframe ? undefined : {
+        "--snap-grid-ox": `${layout.area.ox + gap / 2}px`,
+        "--snap-grid-oy": `${layout.area.oy + gap / 2}px`,
+    };
+
+    const tile = (cell: C, vars: CSSProperties | undefined) => (
+        <SnapGridCellBox key={cell.key} cell={cell} styles={styles} wireframe={wireframe} vars={vars} stacked={stacked} register={register}>
+            {wireframe ? null : content(cell)}
+        </SnapGridCellBox>
+    );
+    // A box for each group, a box for each tile, nested as the tree is.
+    const draw = (node: LayoutNode, parent: LayoutBox | undefined, laid: PageLayout): ReactNode => {
+        const box = laid.boxes.get(node.key);
+        if (box === undefined) return null;
+        const vars = boxVars(box, parent, wireframe, scale);
+        if (!("children" in node)) {
+            const cell = byKey.get(node.key);
+            return cell === undefined ? null : tile(cell, vars);
+        }
+        return (
+            <Box key={`group:${node.key}`} css={styles.row} style={vars} data-snap-grid-group={node.key} data-direction={node.dir}>
+                {node.children.map((child) => draw(child, box, laid))}
+            </Box>
+        );
+    };
+    // One column: every tile, in reading order (L8) — in a wireframe, at its fixed or least height.
+    const column = (root: LayoutNode): ReactNode[] => {
+        const out: ReactNode[] = [];
+        walk(root, (node) => {
+            if ("children" in node) return;
+            const cell = byKey.get(node.key);
+            if (cell === undefined) return;
+            const h = node.h.kind === "fixed" ? node.h.px : node.least.h;
+            out.push(tile(cell, wireframe ? { "--snap-grid-w": "100%", "--snap-grid-h": `${(h + SNAP_GRID_GAP_PX) * scale}px` } as CSSProperties : undefined));
+        });
+        return out;
+    };
+
     return (
         <Box
+            ref={rootEl}
             css={styles.root}
             data-snap-grid=""
             data-snap-grid-variant={wireframe ? "wireframe" : "tiles"}
-            data-fill-last-row={fill ? "" : undefined}
             height={height}
             maxHeight={maxHeight}
             overflowY={bounded ? "auto" : undefined}
+            style={{ "--snap-grid-gap": `${gap}px` } as CSSProperties}
         >
-            <Box css={styles.grid} data-snap-grid-body="" width={width}>
-                {wireframe && rows.length === 0 && (
+            <Box ref={bodyEl} css={styles.grid} data-snap-grid-body="" width={width} style={margin as CSSProperties | undefined}
+                data-stacked={stacked ? "" : undefined}>
+                {wireframe && cells.length === 0 && (
                     <>
                         <Box css={styles.blankBand} data-snap-grid-blank="band" />
                         <Box css={styles.blankBody} data-snap-grid-blank="body" />
                     </>
                 )}
-                {rows.map((row, i) => {
-                    const at = layout.runOf[i];
-                    if (at === undefined) {
-                        const isLast = fill && i === rows.length - 1;
-                        const lastMarks = isLast ? {
-                            "data-snap-grid-last": "",
-                            "data-snap-grid-lines-wide": wrappedLines(row.cells.map((c) => snapGridSpans(c.span).span)),
-                            "data-snap-grid-lines-medium": wrappedLines(row.cells.map((c) => snapGridSpans(c.span).medium)),
-                            "data-snap-grid-lines-narrow": row.cells.length,
-                        } : {};
-                        return (
-                            <Box key={row.key} css={styles.row} data-snap-grid-row={row.key} {...lastMarks}>
-                                {row.cells.map(cell => (
-                                    <SnapGridCellBox key={cell.key} cell={cell} styles={styles} wireframe={wireframe}>
-                                        {wireframe ? null : content(cell)}
-                                    </SnapGridCellBox>
-                                ))}
-                            </Box>
-                        );
-                    }
-                    // A run is drawn once, where its first row stands: its rows' cells, in reading order.
-                    const run = layout.runs[at]!;
-                    if (run.rows[0]!.index !== i) return null;
-                    const runCells = run.rows.flatMap((r) => rows[r.index]!.cells);
-                    const isLast = fill && run.rows[run.rows.length - 1]!.index === rows.length - 1;
-                    const lastMarks = isLast ? {
-                        "data-snap-grid-last": "",
-                        "data-snap-grid-lines-wide": run.lines,
-                        "data-snap-grid-lines-medium": run.rows.reduce((sum, r) => sum + wrappedLines(rows[r.index]!.cells.map((c) => snapGridSpans(c.span).medium)), 0),
-                        "data-snap-grid-lines-narrow": runCells.length,
-                    } : {};
-                    return (
-                        <Box key={`run:${row.key}`} css={styles.run} data-snap-grid-run={row.key} {...lastMarks}>
-                            {runCells.map(cell => (
-                                <SnapGridCellBox key={cell.key} cell={cell} styles={styles} wireframe={wireframe} place={run.places.get(cell.key)}>
-                                    {wireframe ? null : content(cell)}
-                                </SnapGridCellBox>
-                            ))}
-                        </Box>
-                    );
-                })}
+                {layout !== null && (layout.column ? column(layout.root) : draw(layout.root, undefined, layout))}
             </Box>
         </Box>
     );

@@ -75,14 +75,14 @@ const EDITORS: StudioViewEditor[] = [{
 
 /** A line of the revenue by month, placed and saved. */
 const LINE_VISUAL = v.of("orders", v.line({ x: v.group("ordered_at", { bucket: "month" }), values: [v.sum("revenue")] }));
-const CELL: ValueTypeOf<typeof StudioCellType> = { key: "c1", row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content: LINE_VISUAL };
+const CELL: ValueTypeOf<typeof StudioCellType> = { key: "c1", parent: none, width: variant("share", 50.0), height: variant("content", null), title: none, content: LINE_VISUAL };
 
 /** The tab over the line, the test's declarations its kinds', and the requests it makes. */
 function mount() {
     const east = studioEast();
     const requests: Request[] = [];
     const selection = east.inspectorSelection([], east.sourceNames([SOURCE]), [CELL], some("c1"));
-    const value = { selection, sources: [SOURCE], editors: EDITORS, onRequest: (request: Request) => { requests.push(request); return null; } };
+    const value = { selection, sources: [SOURCE], editors: EDITORS, onRequest: (request: Request) => { requests.push(request); return null; }, onSelect: () => null };
     const { container } = render(
         <ChakraProvider value={system}>
             <StudioConfigure value={value} saved={CELL.content} pages={[]} placements={[{ cell: CELL, name: "The line" }]} dnd={{ wells: "test.wells", fields: "test.fields" }} />

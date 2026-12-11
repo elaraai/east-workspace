@@ -9,9 +9,13 @@
  *   - bar, status, target, box, more (ST1–ST3): the first row, 44 — the status
  *     in mono caps, each button a 32 box in a 44 target, 8 apart, ⋯ a 44 ghost;
  *   - intro (ST22, ST23): a pane's first line;
- *   - field*, heights, height* (ST24, ST25): the inspector's layout at touch size;
+ *   - layout*, rowControl, move, alignSeg, alignItem (ST24, ST25): the
+ *     inspector's layout at touch size — Within, Width, Height and Arrangement
+ *     (#1962);
  *   - inspectorEmpty*, meta (ST24, ST26);
- *   - preview* (ST30–ST31): the in-place preview in the builder's place.
+ *   - preview* (ST30–ST31): the in-place preview in the builder's place; wire*
+ *     its wireframe, a group's box laying out its tiles the way its
+ *     `data-direction` says.
  *
  * @packageDocumentation
  */
@@ -39,9 +43,9 @@ const CONTROL = {
 export const studioPhoneSlotRecipe = defineSlotRecipe({
     className: "elara-studio-phone",
     slots: ["bar", "status", "statusDot", "target", "box", "more", "paneBody", "intro",
-        "meta", "layoutRows", "layoutRow", "layoutLabel", "readout", "rowControl", "rowValue", "move", "heightTrigger", "heights", "heightRow", "alignSeg", "alignItem", "inspectorEmpty", "inspectorEmptyGlyph", "inspectorEmptyTitle", "inspectorEmptyList",
+        "meta", "layoutRows", "layoutRow", "layoutLabel", "readout", "rowControl", "move", "alignSeg", "alignItem", "inspectorEmpty", "inspectorEmptyGlyph", "inspectorEmptyTitle", "inspectorEmptyList",
         "preview", "previewHead", "previewBack", "previewTitle", "previewSub", "previewBody", "devices", "device", "pageHead", "pageEyebrow", "pageTitle", "pageBody",
-        "wireCaption", "wire", "wireRow", "wireTile", "wireName", "wireSpan", "wireFree"],
+        "wireCaption", "wire", "wireRow", "wireTile", "wireName", "wireSpan"],
     base: {
         bar: {
             flex: "1", minWidth: "0", height: "44px", display: "flex", alignItems: "center", gap: "8px", paddingInlineStart: "16px", paddingInlineEnd: "12px", boxSizing: "border-box",
@@ -72,25 +76,14 @@ export const studioPhoneSlotRecipe = defineSlotRecipe({
         layoutRow: { minHeight: "52px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", paddingY: "4px" },
         layoutLabel: { fontSize: "body", color: "fg" },
         rowControl: { display: "inline-flex", alignItems: "center", gap: "12px" },
-        rowValue: { fontFamily: "mono", fontSize: "body", fontWeight: "500", color: "fg", whiteSpace: "nowrap" },
-        move: { ...CONTROL, "& svg": { fontSize: "14px" } },
-        heightTrigger: {
-            ...CONTROL, minWidth: "132px", justifyContent: "space-between", fontFamily: "mono", fontSize: "body", fontWeight: "500",
-            "& svg": { fontSize: "12px", color: "fg.muted" },
-        },
-        heights: { display: "flex", flexDirection: "column", marginX: "-16px", marginY: "-12px" },
-        heightRow: {
-            width: "100%", minHeight: "44px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", paddingX: "16px", border: "none", background: "transparent", cursor: "pointer",
-            fontFamily: "mono", fontSize: "body", fontWeight: "500", color: "fg", textAlign: "start",
-            borderBottomWidth: "1px", borderBottomStyle: "solid", borderBottomColor: "border.subtle",
-            "& svg": { fontSize: "14px", color: "brand.solid" }, _focusVisible: { outline: "none", boxShadow: "focusInset" },
-        },
+        move: { ...CONTROL, "& svg": { fontSize: "14px" }, _disabled: { cursor: "default", color: "fg.faint", borderColor: "border.subtle" } },
         alignSeg: { display: "inline-flex", height: "44px", boxSizing: "border-box", borderWidth: "1px", borderStyle: "solid", borderColor: "border.strong", borderRadius: "md", overflow: "hidden" },
         alignItem: {
             width: "48px", height: "100%", display: "inline-flex", alignItems: "center", justifyContent: "center", padding: "0", border: "none", background: "bg.surface", cursor: "pointer", color: "fg.muted",
             "& + &": { borderInlineStartWidth: "1px", borderInlineStartStyle: "solid", borderInlineStartColor: "border.strong" },
             "&[data-state=on]": { background: "brandTint", color: "brandPressed" },
             "& svg": { fontSize: "14px" }, _focusVisible: { outline: "none", boxShadow: "focusInset" },
+            _disabled: { cursor: "default", color: "fg.faint" },
         },
         inspectorEmpty: { display: "flex", flexDirection: "column", gap: "8px", padding: "20px" },
         /* Its empty square, drawn: never a text glyph (#1263). */
@@ -119,10 +112,12 @@ export const studioPhoneSlotRecipe = defineSlotRecipe({
         pageBody: { flex: "1 0 auto", display: "flex", flexDirection: "column", paddingX: "16px", paddingBottom: "16px" },
         wireCaption: { paddingBottom: "8px", fontFamily: "mono", fontSize: "label.md", lineHeight: "16px", color: "fg.muted" },
         wire: { display: "flex", flexDirection: "column", gap: "4px", padding: "8px", background: "bg.surface", borderWidth: "1px", borderStyle: "solid", borderColor: "border.strong", borderRadius: "10px" },
-        wireRow: { display: "grid", gridTemplateColumns: "repeat(12, minmax(0, 1fr))", columnGap: "4px", rowGap: "4px" },
+        wireRow: {
+            minWidth: "0", display: "flex", flexDirection: "column", gap: "4px",
+            "&[data-direction=across]": { flexDirection: "row" },
+        },
         wireTile: { minWidth: "0", minHeight: "56px", display: "flex", flexDirection: "column", gap: "4px", padding: "8px", boxSizing: "border-box", overflow: "hidden", background: "bg.canvas", borderWidth: "1px", borderStyle: "solid", borderColor: "border.strong", borderRadius: "md" },
         wireName: { fontSize: "body.sm", lineHeight: "16px", color: "fg", whiteSpace: "nowrap", overflow: "hidden", "&[data-unfit]": { visibility: "hidden" } },
         wireSpan: { fontFamily: "mono", fontSize: "label.md", color: "fg.subtle" },
-        wireFree: { minWidth: "0", borderWidth: "1px", borderStyle: "dashed", borderColor: "border.strong", borderRadius: "md" },
     },
 });

@@ -19,14 +19,19 @@
  * alone works in place. {@link sizeBy} and {@link sizeAs} return the very tree
  * given when they change nothing, so the canvas writes nothing.
  *
- * Plain values, as `SnapGridTile` in `model.ts` is: the renderer reads
- * East values once, at its boundary. It sits beside `model.ts`, which the
- * change of `<SnapGrid>` (#1967) deletes; nothing imports it yet.
+ * Plain values: the renderer reads East values once, at its boundary
+ * (`index.tsx`, `use-snap-grid-editing.ts`).
  *
  * @packageDocumentation
  */
 
-import { EDGE_BAND, SNAP_GRID_STACKED_BELOW } from "./model.js";
+/** Within this many px of the page area's edge, a drop lands beside the page (L11). */
+export const EDGE_BAND = 28;
+/**
+ * Under this width, in px, a page is one column (L8): every tile the full
+ * width, in reading order — the canvas at a phone's design width as well.
+ */
+export const SNAP_GRID_STACKED_BELOW = 480;
 
 /** A grid cell, in px: every edge of every box rests on a multiple of it (L3). */
 export const SNAP_GRID_CELL = 20;

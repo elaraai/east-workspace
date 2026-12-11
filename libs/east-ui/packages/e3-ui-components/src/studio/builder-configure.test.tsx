@@ -24,7 +24,7 @@ const { offers, openSlot, pick } = slotActions(act, settle);
 
 import { describe, test, expect } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { East, NullType, some } from "@elaraai/east";
+import { East, NullType, none, some } from "@elaraai/east";
 import { Reactive, State, UIComponentType } from "@elaraai/east-ui/internal";
 import { Data, Record, Studio, StudioKeyType } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/studio/studio";
@@ -32,20 +32,26 @@ import { act, settle } from "../e3-web-mount.test-utils.js";
 import { slotActions } from "../query/slots.test-utils.js";
 import { condition } from "../query/visual/visual.test-utils.js";
 import {
-    components, PAGES, h, ASKED, withEntry, readRecord, commits, tile, palette, cardOf, inspector, openTabName, openTab, groupHeads, spanOf,
-    rowsDrawn, textIn, placed, select, press, dragOnto, dropCard, pageAt, type Key,
+    components, PAGES, h, ASKED, withEntry, readRecord, commits, tile, palette, cardOf, inspector, openTabName, openTab, groupHeads, sizeOf,
+    tilesDrawn, textIn, placed, share, FULL, CONTENT, select, press, dragOnto, dropCard, pageAt, type Key,
 } from "./builder.test-utils.js";
 
 describe("<Studio.Builder> — the Configure tab (#1672)", () => {
     const BOARD: Key = { project: "ops", page: "h-board" };
     const bars = Studio.visual.of("sales", Studio.visual.bar({ x: Studio.visual.group("region"), values: [Studio.visual.sum("revenue")] }));
     const note = Studio.visual.text("Figures are to last night.", "About these numbers");
-    /** The Board, never published: a note over the sales as bars, the KPI rail beside them. */
+    /** The Board, never published: a note over the sales as bars, the KPI rail beside them in a row. */
     const BOARD_PAGE = pageAt(BOARD, {
         title: "Board",
-        cells: [placed("b-note", "r1", 12n, note), placed("b-sales", "r2", 8n, bars), placed("b-kpi", "r2", 4n, Studio.visual.component("kpi_rail"))],
+        cells: [
+            placed("b-note", note),
+            ...Studio.across([placed("b-sales", bars, share(66.67), FULL), placed("b-kpi", Studio.visual.component("kpi_rail"), share(33.33), FULL)], { height: CONTENT }),
+        ],
         filters: [],
     });
+
+    /** The sizes the canvas names a Column, a KPI and a Text dropped at the page's foot by, in turn: the page is a column, so a KPI and a text block are their content's height (L13). */
+    const DROPPED_SIZES: readonly (readonly [string, string])[] = [["100%", "100%"], ["100%", "content"], ["100%", "content"]];
 
     /** A builder that lists two sources — the revenue by day first, then the sales — its surface holding the Board open. */
     const boardBuilder = {
@@ -119,19 +125,19 @@ describe("<Studio.Builder> — the Configure tab (#1672)", () => {
         expect(visuals.filter(([name]) => within(cardOf(container, name)).queryByRole("img", { name: "Logic fixed by the developer" }) !== null)).toEqual([]);
     });
 
-    test("BLD-2: a visual dropped from the palette is placed at its kind's span, empty, over the source the page's visuals read most — not the first listed; the text block at the full width — and Save commits them", async () => {
+    test("BLD-2: a visual dropped at the page's foot is placed there at the drop's sizes — a KPI and a text block at their content's height — empty, over the source the page's visuals read most — not the first listed — and Save commits them", async () => {
         const { container, was } = await mountBoard();
         for (const name of ["Column", "KPI", "Text"]) await dropCard(container, name);
-        const rows = rowsDrawn(container);
-        expect(rows).toHaveLength(5);
-        const dropped = rows.slice(2).map((row) => row[0]!);
-        expect(dropped.map((key) => spanOf(container, key))).toEqual(["6", "3", "12"]);
+        const drawn = tilesDrawn(container);
+        expect(drawn).toHaveLength(6);
+        const dropped = drawn.slice(3).map((key) => key!);
+        expect(dropped.map((key) => sizeOf(container, key))).toEqual(DROPPED_SIZES.map(([width, height]) => ({ width, height })));
         await press("Save");
         expect(await commits()).toEqual(["patch", ...was]);
-        expect((await boardCells()).slice(3).map((cell) => [cell.key, cell.span, cell.content])).toEqual([
-            [dropped[0], 6n, Studio.visual.of("sales", Studio.visual.column({ x: Studio.visual.group(""), values: [] }))],
-            [dropped[1], 3n, Studio.visual.of("sales", Studio.visual.kpi({ value: Studio.visual.count() }))],
-            [dropped[2], 12n, Studio.visual.text("Write here what the page says.")],
+        expect((await boardCells()).slice(4).map((cell) => [cell.key, cell.parent, cell.content])).toEqual([
+            [dropped[0], none, Studio.visual.of("sales", Studio.visual.column({ x: Studio.visual.group(""), values: [] }))],
+            [dropped[1], none, Studio.visual.of("sales", Studio.visual.kpi({ value: Studio.visual.count() }))],
+            [dropped[2], none, Studio.visual.text("Write here what the page says.")],
         ]);
     });
 
@@ -169,16 +175,16 @@ describe("<Studio.Builder> — the Configure tab (#1672)", () => {
         expect(openTabName(container)).toBe("Configure");
     });
 
-    test("a visual's frame's Duplicate is the canvas's copy: after it — in a row of its own, its row being full — selected, one gesture Undo takes back", async () => {
+    test("a visual's frame's Duplicate is the canvas's copy: beside it in its row, at its sizes, selected, one gesture Undo takes back", async () => {
         const { container } = await mountBoard();
         await select(container, "b-sales");
         await act(async () => { fireEvent.click(within(tile(container, "b-sales")).getByRole("button", { name: "Duplicate" })); });
         await settle();
-        expect(rowsDrawn(container)).toEqual([["b-note"], ["b-sales", "b-kpi"], ["b-sales-1"]]);
+        expect(tilesDrawn(container)).toEqual(["b-note", "b-sales", "b-sales-1", "b-kpi"]);
         expect(tile(container, "b-sales-1").hasAttribute("data-selected")).toBe(true);
-        expect(spanOf(container, "b-sales-1")).toBe("8");
+        expect(sizeOf(container, "b-sales-1")).toEqual(sizeOf(container, "b-sales"));
         await press("Undo");
-        expect(rowsDrawn(container)).toEqual([["b-note"], ["b-sales", "b-kpi"]]);
+        expect(tilesDrawn(container)).toEqual(["b-note", "b-sales", "b-kpi"]);
     });
 
     test("a text block's heading and body are a form over it — each one edit as the keyboard leaves it, never one a key: a draft drawn on the canvas at once, Undo taking it back, tinted until Save stores it (EDT-10)", async () => {
@@ -336,7 +342,7 @@ describe("<Studio.Builder> — the Configure tab (#1672)", () => {
     test("an operator places a column chart, picks a source, drops a date on its X axis and a number on its values — the canvas draws it, each a gesture Undo takes back, and Save writes one patch (EDT-3, EDT-5, MOD-6)", async () => {
         const { container, was } = await mountBoard();
         await dropCard(container, "Column");
-        const key = rowsDrawn(container)[2]![0]!;
+        const key = tilesDrawn(container)[3]!;
         await select(container, key);
         await chooseSource(container, "Daily revenue");
         await dragOnto(fieldCard(container, "Day"), wellCell(container, "x"));
@@ -597,7 +603,7 @@ describe("<Studio.Builder> — the Configure tab (#1672)", () => {
         const left = [["filter", "true"], ["options", "false"], ["axes", "true"], ["clicks", "false"], ["fields", "true"]];
         expect(sections().map(([name, open]) => [name, open])).toEqual(left);
         await dropCard(container, "Column");
-        await select(container, rowsDrawn(container)[2]![0]!);
+        await select(container, tilesDrawn(container)[3]!);
         expect(sections().map(([name, open]) => [name, open])).toEqual(left);
         await select(container, "b-note");
         await select(container, "b-sales");

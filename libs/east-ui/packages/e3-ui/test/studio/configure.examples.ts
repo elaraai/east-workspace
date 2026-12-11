@@ -159,7 +159,7 @@ export const studioSwitchedAxes = example({
 
 export const studioMostUsedSource = example({
     keywords: ["Studio", "Configure", "mostUsedSource", "source", "palette", "drop", "most used", "BLD-2"],
-    description: "The source a dropped visual reads: the one the page's visuals read most — here the assets, which two of three read",
+    description: "The source a dropped visual reads: the one the page's visuals read most — here the assets, which two of the three KPIs in a row read; the row, a group, holds no visual and counts for none",
     fn: East.function([], OptionType(StringType), ($) => {
         const sources = $.const([
             {
@@ -176,17 +176,19 @@ export const studioMostUsedSource = example({
         const count = $.const({
             measure: variant("count", null), label: none, period: variant("current", null), goal: none, better: variant("higher", null), format: none,
         }, Studio.Types.Value);
+        // A row of three KPIs: the row is no placement a visual reads, and counts for no source.
         const cells = $.const([
+            { key: "r1", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
             {
-                key: "c-assets", row: "r1", through: none, span: 3n, height: none, align: variant("top", null), title: none,
+                key: "c-assets", parent: some("r1"), width: variant("share", 25.0), height: variant("share", 100.0), title: none,
                 content: variant("visual", { source: "assets", where: none, view: variant("kpi", { value: count, compare: none, trend: none }), click: variant("filter", null), follow: none }),
             },
             {
-                key: "c-orders", row: "r1", through: none, span: 3n, height: none, align: variant("top", null), title: none,
+                key: "c-orders", parent: some("r1"), width: variant("share", 25.0), height: variant("share", 100.0), title: none,
                 content: variant("visual", { source: "orders", where: none, view: variant("kpi", { value: count, compare: none, trend: none }), click: variant("filter", null), follow: none }),
             },
             {
-                key: "c-assets-2", row: "r1", through: none, span: 3n, height: none, align: variant("top", null), title: none,
+                key: "c-assets-2", parent: some("r1"), width: variant("share", 25.0), height: variant("share", 100.0), title: none,
                 content: variant("visual", { source: "assets", where: none, view: variant("kpi", { value: count, compare: none, trend: none }), click: variant("filter", null), follow: none }),
             },
         ], ArrayType(StudioCellType));

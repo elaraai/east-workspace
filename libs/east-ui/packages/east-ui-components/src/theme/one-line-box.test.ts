@@ -351,7 +351,6 @@ describe("the small boxes whose words are centred in them (#1638)", () => {
         ["a gallery card's foot", at(librarySlotRecipe.base, "galleryFoot"), "18px"],
         ["a Value tree's row", at(valueTreeSlotRecipe.base, "row"), "20px"],
         ["a Value tree's toolbar button", at(valueTreeSlotRecipe.base, "toolbarBtn"), "18px"],
-        ["a Snap grid's column number", at(snapGridSlotRecipe.base, "rulerMark"), "14px"],
         ["a Calendar event's title", at(calendarSlotRecipe.base, "eventTitle"), "16px"],
         ["a Calendar event's detail", at(calendarSlotRecipe.base, "eventDetail"), "12px"],
         ["a Calendar event's resource", at(calendarSlotRecipe.base, "eventResource"), "14px"],

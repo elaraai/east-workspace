@@ -43,11 +43,13 @@ const DRAWN = "[data-studio-chart], [data-studio-kpi], [data-studio-list], [data
 
 const vis = Studio.visual;
 
-/** Two tiles that cannot draw, on a row of their own: a chart with no value yet, and a KPI of a field its source lacks. */
-const CANNOT_DRAW: Cells = [
-    { key: "v-empty", row: "r7", through: none, span: 6n, height: none, align: variant("stretch", null), title: none, content: vis.of("orders", vis.column({ x: vis.group("region"), values: [] })) },
-    { key: "v-missing", row: "r7", through: none, span: 6n, height: none, align: variant("stretch", null), title: none, content: vis.of("orders", vis.kpi({ value: vis.sum("net_revenue") })) },
+/** Two tiles that cannot draw: a chart with no value yet, and a KPI of a field its source lacks. */
+const UNDRAWABLE = [
+    { key: "v-empty", width: variant("share", 50.0), height: variant("share", 100.0), title: none, content: vis.of("orders", vis.column({ x: vis.group("region"), values: [] })) },
+    { key: "v-missing", width: variant("share", 50.0), height: variant("share", 100.0), title: none, content: vis.of("orders", vis.kpi({ value: vis.sum("net_revenue") })) },
 ];
+/** The two, side by side in a row of their own after the page's placements, as tall as the taller one's content (#1962). */
+const CANNOT_DRAW: Cells = Studio.across(UNDRAWABLE, { height: variant("content", null) });
 
 /** What each of them says in its place: the wells it needs, and the field its source lacks. */
 const SAID = "[data-studio-visual=empty], [data-studio-visual=missing]";
@@ -74,15 +76,68 @@ export async function writeVisuals(page: Page, write: (seeded: StudioPage) => St
 }
 
 /**
+ * The width a desktop's specs give a Studio page: a half of it 680 wide, a third 440 or more.
+ *
+ * At the showcase's 686px the 12 columns a page was laid out in fell to their
+ * middle width's two a row, so the specs read a tile of 6 columns the page's
+ * whole 686 and one of 4 columns 337. A page laid out as nested rows and
+ * columns keeps its shares at every width over 480 (#1962 L8), so at 686 a
+ * half of it stands 320 and a third 200: the specs give it the width at which
+ * a half stands as wide as they read it, and a third no narrower.
+ */
+export const DESKTOP_PAGE = 1440;
+
+/** The width at which a third of a Studio page stands 340, as the specs read a tile of 4 of the 12 columns. */
+export const THIRDS_PAGE = 1120;
+
+/**
+ * Gives a Studio page a width of its own on a desktop: its box that wide —
+ * past the showcase's entry, which stands 978 at the most — every box around
+ * it widened to hold it, so none scrolls it sideways, and the screen widened
+ * until the page's end is on it, so every part of it can be pointed at. The
+ * page is laid out to its own box's width. A phone's page keeps the screen's
+ * width: one column (L8).
+ *
+ * @param page - The browser's page
+ * @param grid - The page's grid
+ * @param width - The px the page is to stand
+ */
+export async function pageWidth(page: Page, grid: Locator, width: number): Promise<void> {
+    if ((page.viewportSize()?.width ?? 0) < 1000) return;
+    await grid.evaluate((root, px) => {
+        const el = root as HTMLElement;
+        el.style.width = `${px}px`;
+        el.style.maxWidth = `${px}px`;
+        // Each box around it, from the nearest out, as wide as what it holds.
+        for (let box = el.parentElement; box !== null && box !== document.body; box = box.parentElement) {
+            const over = box.scrollWidth - box.clientWidth;
+            if (over <= 0) continue;
+            box.style.maxWidth = "none";
+            box.style.minWidth = `${Math.ceil(box.getBoundingClientRect().width + over)}px`;
+        }
+    }, width);
+    // The screen widened past the page's end, and again while widening it moves the page.
+    for (let tries = 0; tries < 4; tries++) {
+        const end = await grid.evaluate((root) => root.getBoundingClientRect().right + window.scrollX);
+        const screen = page.viewportSize()!;
+        if (end + 40 <= screen.width) break;
+        await page.setViewportSize({ width: Math.ceil(end + 40), height: screen.height });
+    }
+    await expect.poll(() => grid.evaluate((root) => root.getBoundingClientRect().width)).toBe(width);
+    await grid.scrollIntoViewIfNeeded();
+}
+
+/**
  * Opens the page of visuals in a theme, every form drawn, at rest — and, where
  * a spec asks, the two tiles that cannot draw after its own, each saying why.
  *
  * @param page - The browser's page
  * @param mode - The theme
- * @param options - `cannotDraw`: the two tiles that cannot draw written after the page's own
+ * @param options - `cannotDraw`: the two tiles that cannot draw written after the page's own; `width`: the px the page
+ *   stands on a desktop ({@link pageWidth}), or the showcase's entry's width
  * @returns The page's grid
  */
-export async function openVisuals(page: Page, mode: Mode, { cannotDraw = false }: { cannotDraw?: boolean } = {}): Promise<Locator> {
+export async function openVisuals(page: Page, mode: Mode, { cannotDraw = false, width }: { cannotDraw?: boolean; width?: number } = {}): Promise<Locator> {
     if (cannotDraw) await installE3Faults(page);
     await page.goto(`/?theme=${mode}#${HASH}`);
     await page.waitForSelector("header", { timeout: 20_000 });
@@ -90,9 +145,10 @@ export async function openVisuals(page: Page, mode: Mode, { cannotDraw = false }
     await entry.scrollIntoViewIfNeeded();
     const grid = entry.locator("[data-snap-grid]").first();
     await expect(grid).toBeVisible({ timeout: 20_000 });
+    if (width !== undefined) await pageWidth(page, grid, width);
     if (cannotDraw) {
         await writeVisuals(page, (seeded) => ({ ...seeded, cells: [...seeded.cells, ...CANNOT_DRAW] }));
-        await expect.poll(() => grid.evaluate((root, said) => root.querySelectorAll(said).length, SAID), { timeout: 60_000 }).toBe(CANNOT_DRAW.length);
+        await expect.poll(() => grid.evaluate((root, said) => root.querySelectorAll(said).length, SAID), { timeout: 60_000 }).toBe(UNDRAWABLE.length);
     }
     // e3 in the page answers each visual's programs: every form drawn.
     await expect.poll(() => grid.evaluate((root, drawn) => root.querySelectorAll(drawn).length, DRAWN), { timeout: 60_000 }).toBe(FORMS);

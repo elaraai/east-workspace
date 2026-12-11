@@ -20,11 +20,11 @@
  * without leaving the canvas or preview (E1, E3). The page sits 24 / 28px in,
  * at each device's width — laid out at it and scaled down to a narrower panel
  * (ruled 23 November 2026), every chart still its tile's width — Desktop and
- * Tablet laying the page out at its declared spans, Mobile stacking its
- * placements in row order at 390px (E2).
+ * Tablet laying the page out at its shares (#1962), Mobile one column of its
+ * placements in reading order at 390px (E2, L8).
  * The canvas's Mobile does as the preview's: the canvas 390px wide, every tile
- * its rows' width in row order, no column ruler, and a selected tile with no
- * handles (B14). The design widths' icons and the preview's devices' stand at
+ * the page's width in reading order, no grid drawn, and a selected tile with no
+ * handles (B14, L8). The design widths' icons and the preview's devices' stand at
  * their segments' middles on whole pixels, as an icon button's do (I1, I2).
  * The builder is set to the Studio's width, 1440px, and measured on the page
  * it opens at rest. Its builder frame (#1125 F3): on a desktop the palette
@@ -253,7 +253,7 @@ test.describe("Studio builder (#1000)", () => {
         }).toEqual({ frame: 1024, centred: true, oneLine: true });
     });
 
-    test("E2: Mobile — the page 390px wide, centred in its panel, every placement the page's width, in row order", async ({ page }) => {
+    test("E2: Mobile — the page 390px wide, centred in its panel, one column: every placement the page's width, in reading order (L8)", async ({ page }) => {
         const preview = await openPreview(page);
         await preview.locator('[data-publish-device="mobile"]').click();
         await expect.poll(async () => {
@@ -262,7 +262,8 @@ test.describe("Studio builder (#1000)", () => {
             return {
                 frame: at.frame, centred: at.centred,
                 keys: at.cells.map((c) => c.key),
-                full: at.cells.every((c) => c.x === 0 && c.w === 390),
+                // Each tile's box is the page's width, its visible box half a 20px gap inside it on each side (L3).
+                full: at.cells.every((c) => c.x === 10 && c.w === 370),
                 stacked: ys.every((y, i) => i === 0 || y > ys[i - 1]!),
             };
         }).toEqual({ frame: 390, centred: true, keys: ["a-kpi", "a-orders", "a-bars", "a-trend"], full: true, stacked: true });
@@ -297,10 +298,10 @@ test.describe("Studio builder (#1000)", () => {
         }
     });
 
-    test("B14: the canvas's Mobile lays the page out as the preview's does — 390px wide, every tile its rows' width, in row order, no column ruler; a tile selected there wears no handles; Desktop puts it back on its columns", async ({ page }) => {
+    test("B14: the canvas's Mobile lays the page out as the preview's does — 390px wide, every tile the page's width, in reading order, no grid drawn (L8); a tile selected there wears no handles; Desktop puts it back on its shares", async ({ page }) => {
         const builder = await openBuilder(page);
         const widths = builder.locator("[data-snap-grid-widths]");
-        /** The canvas's width, its ruler, and its tiles: their keys, whether each is its rows' width, and whether each stands under the one before. */
+        /** The canvas's width, its grid drawn, and its tiles: their keys, whether each is the page's width, and whether each stands under the one before. */
         const laidOut = () => builder.evaluate((root) => {
             const canvas = root.querySelector("[data-snap-grid-canvas]")!;
             const rows = root.querySelector("[data-snap-grid-rows]")!.getBoundingClientRect();
@@ -308,15 +309,16 @@ test.describe("Studio builder (#1000)", () => {
             const boxes = tiles.map((t) => t.getBoundingClientRect());
             return {
                 canvas: Math.round(canvas.getBoundingClientRect().width),
-                ruler: canvas.querySelector("[data-snap-grid-ruler]") !== null,
+                grid: canvas.querySelector("[data-snap-grid-bands]") !== null,
                 keys: tiles.map((t) => t.getAttribute("data-snap-grid-tile")),
-                full: boxes.every((b) => Math.abs(b.left - rows.left) < 0.5 && Math.abs(b.width - rows.width) < 0.5),
+                // Each tile's box is the page's width, its visible box half a 20px gap inside it on each side (L3).
+                full: boxes.every((b) => Math.abs(b.left - rows.left - 10) < 0.5 && Math.abs(b.width + 20 - rows.width) < 0.5),
                 stacked: boxes.every((b, i) => i === 0 || b.top >= boxes[i - 1]!.bottom),
             };
         });
         await widths.getByRole("button", { name: "Mobile" }).click();
         await settled(page);
-        await expect.poll(laidOut).toEqual({ canvas: 390, ruler: false, keys: ["a-kpi", "a-orders", "a-bars", "a-trend"], full: true, stacked: true });
+        await expect.poll(laidOut).toEqual({ canvas: 390, grid: false, keys: ["a-kpi", "a-orders", "a-bars", "a-trend"], full: true, stacked: true });
         await builder.locator('[data-snap-grid-tile="a-orders"]').click();
         await settled(page);
         await expect(builder.locator('[data-snap-grid-tile="a-orders"] [data-snap-grid-tile-bar]')).toBeVisible();
@@ -325,8 +327,8 @@ test.describe("Studio builder (#1000)", () => {
         await settled(page);
         await expect.poll(async () => {
             const at = await laidOut();
-            return { canvas: at.canvas > 390, ruler: at.ruler, full: at.full, stacked: at.stacked };
-        }).toEqual({ canvas: true, ruler: true, full: false, stacked: false });
+            return { canvas: at.canvas > 390, grid: at.grid, full: at.full, stacked: at.stacked };
+        }).toEqual({ canvas: true, grid: true, full: false, stacked: false });
     });
 
     test("I1: the design widths, Desktop · Tablet · Mobile, in the toolbar's row: each icon at its segment's middle on whole pixels — a 10px glyph, 8 rows either side", async ({ page }) => {
@@ -395,21 +397,19 @@ test.describe("Studio on a phone (`Studio Mobile Spec.md`)", () => {
     /** What no popover may be, on this phone. */
     const nothingFloats = (page: Page) => expect(page.locator('[data-scope="popover"][data-part="content"][data-state="open"], [data-scope="menu"][data-part="content"][data-state="open"]:not([data-frame-layer-content])')).toHaveCount(0);
 
-    test("the first row by width (ST1–ST3), the canvas's stack and captions (ST8–ST10), no grid, no drag, no zoom (D1, D3); select, the bar, the stepper as one undo step (ST12–ST16)", async ({ page }) => {
+    test("the first row by width (ST1–ST3), the canvas's one column and captions (ST8–ST10, L8), no grid, no drag, no zoom (D1, D3); select, the bar, the width stepper by 5 as one undo step (ST12–ST16, L17)", async ({ page }) => {
         const { builder, frame } = await openPhone(page);
         expect(await frame.evaluate((root) => {
             const bar = root.querySelector("[data-studio-phone-bar]")!.getBoundingClientRect();
             const box = root.querySelector("[data-studio-preview] > span")!.getBoundingClientRect();
             const target = root.querySelector("[data-studio-preview]")!.getBoundingClientRect();
             const publish = root.querySelector("[data-studio-open-publish] > span")!.getBoundingClientRect();
-            const meter = root.querySelector("[data-span-meter]")!;
             return {
                 bar: bar.height, box: box.height, target: target.height, fromEdge: Math.round(root.getBoundingClientRect().right - publish.right), template: root.querySelector("[data-studio-save-template]") !== null,
                 grid: root.querySelector("[data-snap-grid-ruler], [data-snap-grid-bands], [data-snap-grid-zoom], [data-snap-grid-widths], [data-draggable]") === null,
-                cells: meter.children.length,
                 caption: Math.round(root.querySelector("[data-tile-caption]")!.getBoundingClientRect().height),
             };
-        })).toEqual({ bar: 44, box: 32, target: 44, fromEdge: 12, template: true, grid: true, cells: 12, caption: 24 });
+        })).toEqual({ bar: 44, box: 32, target: 44, fromEdge: 12, template: true, grid: true, caption: 24 });
         // Below 372 Save as template is ⋯'s, whose view it goes straight to: nothing floats (ST3, ST27, ST28).
         await builder.evaluate((root) => { (root as HTMLElement).style.width = "324px"; });
         await settled(page);
@@ -426,43 +426,45 @@ test.describe("Studio on a phone (`Studio Mobile Spec.md`)", () => {
         const tile = frame.locator("[data-snap-grid-tile]").nth(1);
         await tile.click(); await settled(page);
         const bar = frame.locator("[data-snap-grid-tile-bar]");
-        await expect(bar).toContainText("Row 2 · Orders by week");
-        await expect(frame.locator("[data-tile-consequence]")).toHaveText("Columns 1–8 of 12 · row 2 is full");
-        await expect(frame.locator("[data-span-plus]")).toBeDisabled();
+        // Its group's name, then its own; its sizes in words.
+        await expect(bar).toContainText("Row · Orders by week");
+        await expect(frame.locator("[data-tile-consequence]")).toHaveText("67% wide · 240 px high");
+        // A share under 100 steps wider: its row's other share gives way (L17).
+        await expect(frame.locator("[data-span-plus]")).toBeEnabled();
         expect(await frame.evaluate((root) => {
             const inSight = root.querySelector("[data-selected]")!.getBoundingClientRect();
             const main = root.querySelector("[data-snap-grid-phone-scroll]")!.getBoundingClientRect();
             return { inSight: inSight.top >= main.top - 1 && inSight.bottom <= main.bottom + 1, targets: [...root.querySelectorAll("[data-snap-grid-tile-bar] button")].every((b) => b.getBoundingClientRect().height >= 42) };
         })).toEqual({ inSight: true, targets: true });
-        // Two steps: one Undo; the value marked dirty.
+        // Two steps of 5: one Undo; the value marked dirty.
         await frame.locator("[data-span-minus]").click();
         await frame.locator("[data-span-minus]").click();
-        await expect(frame.locator("[data-span-value]")).toHaveText("6 / 12");
+        await expect(frame.locator("[data-span-value]")).toHaveText("57%");
         await expect(frame.locator("[data-span-value]")).toHaveAttribute("data-dirty", "");
-        await expect(frame.locator("[data-tile-consequence]")).toHaveText("Columns 1–6 of 12 · 2 free in row 2");
+        await expect(frame.locator("[data-tile-consequence]")).toHaveText("57% wide · 240 px high");
         await frame.locator('[data-frame-slot="sessionRow"]').getByRole("button", { name: "Undo" }).click();
-        await expect(frame.locator("[data-span-value]")).toHaveText("8 / 12");
+        await expect(frame.locator("[data-span-value]")).toHaveText("67%");
         // Again taps it off.
         await tile.click();
         await expect(bar).toHaveCount(0);
     });
 
-    test("pick, then place: Move's outline, no slot in a full row, a slot's tap places and selects (ST17–ST20, D4); a card starts it and Inspector's Move too (ST21–ST24); Height a view, Save as template a view (ruled)", async ({ page }) => {
+    test("pick, then place: Move's outline, no slot that leaves the tile where it is, a slot's tap places and selects (ST17–ST20, D4); a card starts it and Inspector's Move too (ST21–ST24); Height's kind and its stepper, nothing floating (ruled, L16)", async ({ page }) => {
         const { frame } = await openPhone(page);
-        // Row 2 is full: moving the row's first tile offers its own row only by its own span.
+        // A slot before the first tile and after each, in its tile's group: none that leaves the moved tile where it is.
         await frame.locator("[data-snap-grid-tile]").nth(1).click(); await settled(page);
         await frame.locator("[data-span-minus]").click();
         await frame.locator("[data-tile-move]").click(); await settled(page);
         const outline = frame.locator("[data-snap-grid-outline]");
         await expect(outline).toBeVisible();
         await expect(frame.locator("[data-snap-grid-place-bar]")).toContainText("Moving · Orders by week");
-        // Row 1, full, has no slot; the count is what is drawn.
+        // Right of itself would leave it where it is: no slot names it; the count is what is drawn.
         const slots = await outline.locator("[data-place-slot]").count();
-        await expect(frame.locator("[data-place-count]")).toContainText(`${slots} slots · span 7 of 12`);
-        await expect(outline.locator('[data-place-slot="join"]', { hasText: "row 1" })).toHaveCount(0);
+        await expect(frame.locator("[data-place-count]")).toHaveText(`${slots} slots`);
+        await expect(outline.locator("[data-place-slot]", { hasText: "Orders by week" })).toHaveCount(0);
         expect(await outline.locator("[data-place-slot]").evaluateAll((all) => all.every((s) => s.getBoundingClientRect().height >= 44))).toBe(true);
-        // Its own row keeps it in place: Into row 2 only past the row's next tile.
-        await outline.locator('[data-place-slot="join"]', { hasText: "row 2" }).first().click(); await settled(page);
+        // Right of the breakdown: a sibling in its row, past it.
+        await outline.locator('[data-place-slot="right"]', { hasText: "Right of Breakdown bars" }).click(); await settled(page);
         await expect(frame.locator("[data-snap-grid-tile-bar]")).toContainText("Orders by week");
         await expect(outline).toHaveCount(0);
         await frame.locator('[data-frame-slot="sessionRow"]').getByRole("button", { name: "Undo" }).click(); await settled(page);
@@ -491,21 +493,27 @@ test.describe("Studio on a phone (`Studio Mobile Spec.md`)", () => {
         await pane.locator("[data-clickable]", { hasText: "Visits sparkline" }).click(); await settled(page);
         await expect(frame.locator("[data-frame-drawer][data-open]")).toHaveCount(0);
         await expect(frame.locator("[data-snap-grid-place-bar]")).toContainText("Adding · Visits sparkline");
-        await outline.locator('[data-place-slot="gap"]').last().click(); await settled(page);
+        await outline.locator("[data-place-slot]").last().click(); await settled(page);
         await expect(frame.locator("[data-snap-grid-tile]")).toHaveCount(before + 1);
         await expect(frame.locator("[data-snap-grid-tile-bar]")).toContainText("Visits sparkline");
 
-        // The Inspector: its row a readout, Move starts placing; Height a view of its options, nothing floating.
+        // The Inspector: where it stands, Move starts placing; Height's kind a strip of segments and its amount a stepper,
+        // nothing floating.
         await frame.locator("[data-pane-tab='end']").click(); await settled(page);
         const inspector = frame.locator("[data-frame-drawer][data-open]");
         // It opens on what the placement holds (#1672): its layout is its second tab.
         await inspector.getByRole("tab", { name: "Layout" }).click(); await settled(page);
-        await expect(inspector.locator("[data-inspector-row]")).toHaveText(/of/);
-        await inspector.locator("[data-inspector-height]").click(); await settled(page);
-        await expect(frame.locator('[data-frame-slot="overlay"] [data-inspector-heights] [role=option]').first()).toBeVisible();
+        // Placed after the last tile, on the page itself.
+        await expect(inspector.locator("[data-inspector-within]")).toContainText("Page");
+        // Fixed keeps the height it stands at (L16); a step is a grid cell.
+        await inspector.locator('[data-inspector-kind="height"] [data-seg="fixed"]').click(); await settled(page);
         await nothingFloats(page);
-        await frame.locator('[data-frame-slot="overlay"] [role=option]', { hasText: "240 px" }).click(); await settled(page);
-        await expect(inspector.locator("[data-inspector-height]")).toContainText("240 px");
+        await expect(inspector.locator('[data-inspector-kind="height"] [data-seg="fixed"]')).toHaveAttribute("aria-pressed", "true");
+        const amount = inspector.locator('[data-inspector-amount="height"]');
+        await expect(amount).toHaveText(/^\d+ px$/);
+        const px = Number.parseInt((await amount.textContent())!, 10);
+        await inspector.getByRole("button", { name: "Increase height" }).click(); await settled(page);
+        await expect(amount).toHaveText(`${px + 20} px`);
         await inspector.locator("[data-inspector-move]").click(); await settled(page);
         await expect(frame.locator("[data-frame-drawer][data-open]")).toHaveCount(0);
         await expect(frame.locator("[data-snap-grid-place-bar]")).toContainText("Moving");
@@ -558,11 +566,11 @@ test.describe("Studio on a phone (`Studio Mobile Spec.md`)", () => {
         await frame.locator("[data-history-discard-confirm]").click(); await settled(page);
         await expect(tiles.first()).toBeVisible();
 
-        // Save's band.
+        // Save's band: a step off a tile's share scales its neighbour's (L17), so two tiles change.
         await tiles.nth(1).click(); await settled(page);
         await frame.locator("[data-span-minus]").click();
         await frame.locator('[data-frame-slot="sessionRow"]').getByRole("button", { name: "Save" }).click();
-        await expect(frame.locator("[data-snap-grid-saved-band]")).toHaveText("Saved 1 change");
+        await expect(frame.locator("[data-snap-grid-saved-band]")).toHaveText("Saved 2 changes");
     });
 
     test("a change that meets someone else's save waits: its frame dashed, Conflict in its caption, the band over the strip, Issues counting it and opening the Inspector's tab, mine against theirs, either clearing it (ST7, ST37)", async ({ page }) => {
@@ -574,25 +582,33 @@ test.describe("Studio on a phone (`Studio Mobile Spec.md`)", () => {
         const frame = entry.locator("[data-builder-frame][data-phone]");
         await expect(frame.locator("[data-snap-grid-tile]").first()).toBeVisible({ timeout: 20_000 });
         await settled(page);
+        // Two steps off the second tile's share, which scale its neighbour's (L17); theirs narrows every tile a share 5:
+        // both tiles of the row conflict.
         await frame.locator("[data-snap-grid-tile]").nth(1).click();
         await frame.locator("[data-span-minus]").click();
         await frame.locator("[data-span-minus]").click();
         await entry.getByRole("button", { name: "Someone else saves" }).click();
-        await expect(frame.locator("[data-tile-conflict]")).toHaveText("Conflict");
-        expect(await frame.locator("[data-snap-grid-tile][data-conflict] > [data-snap-grid-phone-frame]").evaluate((el) => getComputedStyle(el).borderTopStyle)).toBe("dashed");
-        // Issues counts it and opens the Inspector's Issues tab; nothing floats, no conflicts button. The band's Choose goes there too.
+        await expect(frame.locator("[data-tile-conflict]")).toHaveText(["Conflict", "Conflict"]);
+        const conflicted = frame.locator("[data-snap-grid-tile][data-conflict] > [data-snap-grid-phone-frame]");
+        await expect(conflicted).toHaveCount(2);
+        expect(await conflicted.evaluateAll((els) => els.map((el) => getComputedStyle(el).borderTopStyle))).toEqual(["dashed", "dashed"]);
+        // Issues counts them and opens the Inspector's Issues tab; nothing floats, no conflicts button. The band's Choose goes there too.
         await expect(frame.locator("[data-conflicts]")).toHaveCount(0);
-        await expect(frame.locator("[data-history-issues]")).toHaveText("1");
+        await expect(frame.locator("[data-history-issues]")).toHaveText("2");
         await frame.locator("[data-banner-action=choose]").click(); await settled(page);
         const pane = frame.locator("[data-frame-drawer][data-open]");
         const issue = pane.locator("[data-snap-grid-issue]");
-        await expect(issue).toContainText("Conflict · Row 2");
-        await expect(issue).toContainText("Orders by week · column span");
-        await expect(issue).toContainText("6 / 12 · columns 1–6");
-        await expect(issue).toContainText("7 / 12");
+        await expect(issue).toHaveCount(2);
+        // Its width's share: mine, two steps of 5 off its two thirds; theirs, one.
+        const orders = issue.filter({ hasText: "Conflict · Orders by week" });
+        await expect(orders).toContainText("Orders by week · width · share");
+        await expect(orders).toContainText(/Mine\s*56\.67/);
+        await expect(orders).toContainText(/Theirs\s*61\.67/);
         await expect(page.locator('[data-scope="popover"][data-part="content"][data-state="open"]')).toHaveCount(0);
-        // Either clears it, and Save no longer waits.
-        await issue.locator('[data-issue-keep="draft"]').click();
+        // Either clears each, and Save no longer waits.
+        await issue.first().locator('[data-issue-keep="draft"]').click();
+        await expect(issue).toHaveCount(1);
+        await issue.first().locator('[data-issue-keep="draft"]').click();
         await expect(issue).toHaveCount(0);
         await expect(pane.locator("[data-snap-grid-issues][data-empty]")).toBeVisible();
         await page.keyboard.press("Escape"); await settled(page);

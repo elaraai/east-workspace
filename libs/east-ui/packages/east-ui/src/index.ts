@@ -139,8 +139,8 @@ export {
     Sticky, ScrollArea, Expandable, Dock, Configurator, SnapGrid,
 } from "./runtime/layout/index.js";
 export type {
-    SnapGridConfig, SnapGridCellFields, SnapGridEditConfig, SnapGridEditingConfig, SnapGridFieldOf, SnapGridData, SnapGridRowOf,
-    SnapGridBindHandle, SnapGridAlignLiteral, SnapGridVariantLiteral,
+    SnapGridConfig, SnapGridCellFields, SnapGridGroupFields, SnapGridEditConfig, SnapGridEditingConfig, SnapGridFieldOf, SnapGridData, SnapGridRowOf,
+    SnapGridBindHandle, SnapGridDirectionLiteral, SnapGridVariantLiteral,
 } from "./layout/index.js";
 
 // Buttons

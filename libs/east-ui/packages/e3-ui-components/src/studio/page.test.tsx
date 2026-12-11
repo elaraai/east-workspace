@@ -45,7 +45,7 @@ const PAGES = Studio.value([
         draft: {
             title: "Overview",
             cells: [
-                { key: "o-note", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "note") },
+                { key: "o-note", width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "note") },
             ],
             filters: [],
         },
@@ -54,10 +54,12 @@ const PAGES = Studio.value([
             page: {
                 title: "Overview",
                 cells: [
-                    { key: "o-kpi", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi") },
-                    { key: "o-count-1", row: "r2", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "counter") },
-                    { key: "o-count-2", row: "r2", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "counter") },
-                    { key: "o-gone", row: "r3", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "retired") },
+                    { key: "o-kpi", width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "kpi") },
+                    ...Studio.across([
+                        { key: "o-count-1", width: variant("share", 50.0), height: variant("share", 100.0), title: none, content: variant("component", "counter") },
+                        { key: "o-count-2", width: variant("share", 50.0), height: variant("share", 100.0), title: none, content: variant("component", "counter") },
+                    ], { height: variant("content", null) }),
+                    { key: "o-gone", width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "retired") },
                 ],
                 filters: [],
             },
@@ -68,7 +70,7 @@ const PAGES = Studio.value([
         draft: {
             title: "Detail",
             cells: [
-                { key: "d-note", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "note") },
+                { key: "d-note", width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "note") },
             ],
             filters: [],
         },
@@ -81,11 +83,13 @@ const PAGES = Studio.value([
             page: {
                 title: "Notes",
                 cells: [
-                    { key: "n-note", row: "r1", span: 12n, height: none, align: variant("top", null), title: none,
+                    { key: "n-note", width: variant("share", 100.0), height: variant("content", null), title: none,
                         content: Studio.visual.text("Figures are to last night.\n\nAsk the desk for more.", "About these numbers") },
-                    { key: "n-plain", row: "r2", span: 6n, height: none, align: variant("top", null), title: none, content: Studio.visual.text("   \n\n  ") },
-                    { key: "n-sales", row: "r2", span: 6n, height: none, align: variant("top", null), title: none,
-                        content: Studio.visual.of("sales", Studio.visual.column({ x: Studio.visual.group("region"), values: [Studio.visual.sum("revenue")] })) },
+                    ...Studio.across([
+                        { key: "n-plain", width: variant("share", 50.0), height: variant("share", 100.0), title: none, content: Studio.visual.text("   \n\n  ") },
+                        { key: "n-sales", width: variant("share", 50.0), height: variant("share", 100.0), title: none,
+                            content: Studio.visual.of("sales", Studio.visual.column({ x: Studio.visual.group("region"), values: [Studio.visual.sum("revenue")] })) },
+                    ], { height: variant("content", null) }),
                 ],
                 filters: [],
             },
@@ -96,7 +100,7 @@ const PAGES = Studio.value([
         template: {
             title: "Starter",
             cells: [
-                { key: "t-kpi", row: "t1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi") },
+                { key: "t-kpi", width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "kpi") },
             ],
             filters: [],
         },

@@ -4,7 +4,7 @@
  */
 
 /**
- * The pages record's migrations (#1669, #1759, #1894, #1960) — the steps a
+ * The pages record's migrations (#1669, #1759, #1894, #1960, #1962) — the steps a
  * solution lists in its record's `migrations`, in order, so a deploy carries a
  * workspace's pages from the type an earlier release stored them as to the
  * one this release reads.
@@ -17,6 +17,7 @@
  *         migration.rows("entry_fields", Studio.migrations.entryFields),
  *         migration.rows("entry_published", Studio.migrations.entryPublished),
  *         migration.rows("chart_axes", Studio.migrations.chartAxes),
+ *         migration.rows("entry_layout", Studio.migrations.entryLayout),
  *     ],
  * });
  * ```
@@ -28,17 +29,20 @@
  *
  * - a record first declared once a placement held content has applied no
  *   step, and holds the form `entry_fields` takes: it lists `entry_fields`,
- *   then `entry_published`, then `chart_axes`, as above;
+ *   then `entry_published`, then `chart_axes`, then `entry_layout`, as above;
  * - a record that listed `cell_content` lists `entry_fields` after it, then
- *   `entry_published`, then `chart_axes`;
+ *   `entry_published`, then `chart_axes`, then `entry_layout`;
  * - a record that never listed a step and still holds the form before
  *   `cell_content`, a placement a component's key — its solution skipped the
  *   release that shipped that step — lists `cell_content`, then
- *   `entry_fields`, then `entry_published`, then `chart_axes`;
+ *   `entry_fields`, then `entry_published`, then `chart_axes`, then
+ *   `entry_layout`;
  * - a record first declared once an entry held its fields, which listed no
- *   step, lists `entry_published`, then `chart_axes`;
+ *   step, lists `entry_published`, then `chart_axes`, then `entry_layout`;
  * - a record first declared once an entry said whether it is published,
- *   which listed no step, lists `chart_axes` alone.
+ *   which listed no step, lists `chart_axes`, then `entry_layout`;
+ * - a record first declared once a chart held its axes, which listed no
+ *   step, lists `entry_layout` alone.
  *
  * What decides is the form the workspace's record holds. Listing
  * `cell_content` on a record first declared at the content form has the
@@ -54,8 +58,8 @@
  * release that changes the pages record's type adds a step that takes the type
  * the last one leaves, and spells out its own.
  *
- * Every type the Studio declares is copied, and the snap grid's alignment with
- * them. A date's resolution, a value's format, a status colour, a deck's
+ * Every type the Studio declares is copied, and the snap grid's alignment,
+ * size and direction with them. A date's resolution, a value's format, a status colour, a deck's
  * layout and jq are east's and east-ui's own wires, read here by name: a
  * change of one changes every record that holds it, and is those packages' to
  * migrate.
@@ -585,9 +589,8 @@ export const entryPublished = East.function(
 // The pages record's type as `chart_axes` leaves it — frozen
 // ============================================================================
 //
-// A copy, never edited once the step has shipped: the pages record's type the
-// release that ships `chart_axes` reads (#1960). Until then it follows the
-// Studio's types, held to them by `migrations.spec.ts`. A chart of series, a
+// A copy, never edited: the pages record's type the release that shipped
+// `chart_axes` read (#1960), and the type `entry_layout` takes. A chart of series, a
 // combo and a scatter are copied here with their axes; a pie and a deck are
 // as `entry_published` left them, and so is everything else, read from its
 // copy.
@@ -681,9 +684,8 @@ export const StudioEntryV4Type: StudioEntryV4Type = EntryV4Impl;
  * entry said whether it is published (the module docs say which). A
  * workspace applies it once, at the deploy that brings the release in. It
  * takes an entry as {@link StudioEntryV3Type} and leaves it as
- * {@link StudioEntryV4Type}, whatever the pages record's type is now: while
- * that is the Studio's own, the step is the record's last; once the Studio's
- * type moves on, the release that moves it ships the step after.
+ * {@link StudioEntryV4Type}, whatever the pages record's type is now: the
+ * step after it, {@link entryLayout}, takes it from there.
  */
 export const chartAxes = East.function(
     [KeyV1, StudioEntryV3Type],
@@ -766,7 +768,8 @@ export const chartAxes = East.function(
 //
 // A copy, never edited once the step has shipped: the pages record's type the
 // release that ships `entry_layout` reads (#1962), a page's tiles in rows and
-// columns that nest. A size, a direction, what a placement holds — with its
+// columns that nest. Until then it follows the Studio's types, held to them by
+// `migrations.spec.ts`. A size, a direction, what a placement holds — with its
 // `group` case — a placement, a layout, a published version and an entry are
 // copied here; a visual and a text block are as `chart_axes` left them, read
 // from its copy.
@@ -1316,9 +1319,15 @@ export const layoutCells = East.function(
  * changes.
  *
  * @remarks
- * It takes an entry as {@link StudioEntryV4Type} and leaves it as
- * {@link StudioEntryV5Type}. Not yet a step a record lists: the Studio's own
- * type moves to the one it leaves in the release that lists it.
+ * A solution lists it as a rows step of its pages record,
+ * `migration.rows("entry_layout", Studio.migrations.entryLayout)`, after
+ * `chart_axes` — alone where the record was first declared once a chart held
+ * its axes (the module docs say which). A workspace applies it once, at the
+ * deploy that brings the release in. It takes an entry as
+ * {@link StudioEntryV4Type} and leaves it as {@link StudioEntryV5Type},
+ * whatever the pages record's type is now: while that is the Studio's own, the
+ * step is the record's last; once the Studio's type moves on, the release that
+ * moves it ships the step after.
  */
 export const entryLayout = East.function(
     [KeyV1, StudioEntryV4Type],
@@ -1367,11 +1376,17 @@ export interface StudioMigrationsNamespace {
      * was first declared once an entry said whether it is published.
      */
     chartAxes: typeof chartAxes;
+    /**
+     * A page's rows become rows and columns that nest (#1962, {@link entryLayout}):
+     * `migration.rows("entry_layout", Studio.migrations.entryLayout)`, after `chart_axes` — alone where the record was
+     * first declared once a chart held its axes.
+     */
+    entryLayout: typeof entryLayout;
 }
 
 /**
  * The pages record's migration steps, in the order they shipped. A record lists the ones it has not applied, never
- * all by rote: `entryFields`, `entryPublished` then `chartAxes` where it was first declared once a placement held
- * content (the module docs).
+ * all by rote: `entryFields`, `entryPublished`, `chartAxes` then `entryLayout` where it was first declared once a
+ * placement held content (the module docs).
  */
-export const StudioMigrations: StudioMigrationsNamespace = { cellContent, entryFields, entryPublished, chartAxes };
+export const StudioMigrations: StudioMigrationsNamespace = { cellContent, entryFields, entryPublished, chartAxes, entryLayout };

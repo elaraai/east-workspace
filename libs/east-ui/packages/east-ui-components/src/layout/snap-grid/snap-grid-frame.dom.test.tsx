@@ -15,11 +15,10 @@
 
 import { describe, test, expect, beforeEach, beforeAll, afterAll, vi } from "vitest";
 import { act, fireEvent, waitFor } from "@testing-library/react";
-import { layOut } from "../../testing/drag-layer.js";
 import { faIcons } from "../../testing/icons.js";
 import {
-    SEED, SEED_ROWS, canvasTestSetup, labels, type EditingSnapGrid,
-    announced, clickTile, drop, gapEl, history, hold, key, layRows, mountSnapGrid, rowsDrawn, selectedTile, settle, spanOf, tileEl,
+    SEED_TILES, canvasTestSetup, labels, type EditingSnapGrid,
+    announced, clickTile, drop, endZone, history, hold, key, mountSnapGrid, pageEl, selectedTile, settle, tileEl, tilesDrawn,
 } from "./snap-grid-editing.test-utils.js";
 
 canvasTestSetup();
@@ -42,7 +41,7 @@ describe("the builder's frame (#995)", () => {
         expect(toolbarItems(c)).toEqual(["start-0", "grid", "readout", "zoom", "rule", "history", "widths", "end-0"]);
         const item = (key: string) => c.querySelector(`[data-toolbar-item="${key}"]`)!.textContent;
         expect([item("start-0"), item("grid"), item("readout"), item("zoom"), item("end-0")])
-            .toEqual(["Draft", "12 col · snap on", "1440 px", "100%", "Publish"]);
+            .toEqual(["Draft", "20 px grid · snap on", "1440 px", "100%", "Publish"]);
         expect([button(canvas, "Desktop"), button(canvas, "Tablet")].map((b) => b.getAttribute("aria-pressed"))).toEqual(["true", "false"]);
         // The frame is the canvas's own: a card, the toolbar across it.
         expect(c.querySelector("[data-snap-grid-editor]")!.getAttribute("data-surface")).toBe("card");
@@ -79,8 +78,8 @@ describe("the builder's frame (#995)", () => {
         await act(async () => { fireEvent.click(button(canvas, "Zoom in")); });
         expect(drawn(c).zoom).toBe("1.1");
         expect(canvas.boundView()).toEqual({ width: null, zoom: null });
-        // No design width, so no readout; no widths, so no presets.
-        expect(toolbarItems(c)).toEqual(["grid", "zoom", "rule", "history"]);
+        // Its design width read out; no widths, so no presets.
+        expect(toolbarItems(c)).toEqual(["grid", "readout", "zoom", "rule", "history"]);
     }, 30_000);
 
     test("the selection bar names the selected tile — its icon, name and meta — and, with nothing selected, says what to do", async () => {
@@ -100,7 +99,7 @@ describe("the builder's frame (#995)", () => {
         const c = canvas.container;
         const saved = () => c.querySelector("[data-snap-grid-saved]")?.textContent;
         expect(saved()).toBeUndefined();
-        await drop(tileEl(c, "board"), gapEl(c, 0));
+        await drop(tileEl(c, "kpi"), endZone(c));
         await history(canvas, "Save");
         await canvas.confirm();
         expect(saved()).toMatch(/^Saved · \d\d:\d\d$/);
@@ -153,32 +152,34 @@ describe("at a phone's design width (#1673)", () => {
         return { stacked: el.hasAttribute("data-stacked"), width: el.style.maxWidth };
     };
     /** The tiles a pointer picks up. */
-    const draggable = (c: HTMLElement) => SEED.filter((t) => tileEl(c, t.id).hasAttribute("data-draggable")).map((t) => t.id);
+    const draggable = (c: HTMLElement) => SEED_TILES.filter((id) => tileEl(c, id).hasAttribute("data-draggable"));
 
-    test("Mobile lays the page out as a phone shows it — stacked at 390px, no column ruler, nothing to pick up — and Desktop puts it back on its columns", async () => {
+    test("Mobile lays the page out as a phone shows it — one column at 390px, no grid behind it, nothing to pick up — and Desktop puts it back on its grid", async () => {
         const canvas = await onMobile();
         const c = canvas.container;
         expect(canvas.boundView()).toEqual({ width: "390px", zoom: null });
         expect(laidOut(c)).toEqual({ stacked: true, width: "390px" });
-        expect(c.querySelector("[data-snap-grid-ruler], [data-snap-grid-bands]")).toBeNull();
+        expect(c.querySelector("[data-snap-grid-bands]")).toBeNull();
+        expect(c.querySelectorAll("[data-snap-grid-group]")).toHaveLength(0);
         expect(draggable(c)).toEqual([]);
-        // The rows as the page holds them: a phone only stacks them, and pressing Mobile is no gesture.
-        expect([rowsDrawn(c), canvas.patches.length]).toEqual([SEED_ROWS, 0]);
+        // The tiles in reading order: a phone only stacks them, and pressing Mobile is no gesture.
+        expect([tilesDrawn(c), canvas.patches.length]).toEqual([SEED_TILES, 0]);
         await act(async () => { fireEvent.click(canvas.getByRole("button", { name: "Desktop" })); });
-        expect([laidOut(c), c.querySelector("[data-snap-grid-ruler]") !== null, draggable(c)])
+        expect([laidOut(c), c.querySelector("[data-snap-grid-bands]") !== null, draggable(c)])
             .toEqual([{ stacked: false, width: "1440px" }, true, ["kpi", "trend", "region", "board"]]);
     }, 30_000);
 
-    test("a tile is selected there, wearing its badge and its toolbar but no handles; [ and ] leave its span, and up and down step through the column", async () => {
+    test("a tile is selected there, wearing its badge and its toolbar but no handles; [ and ] leave its width, and up and down step through the column", async () => {
         const canvas = await onMobile();
         const c = canvas.container;
         await clickTile(c, "trend");
         const tile = tileEl(c, "trend");
         expect([selectedTile(c), tile.querySelector("[data-handle]"), tile.querySelector("[data-snap-grid-badge]")!.textContent, tile.querySelector("[data-snap-grid-tile-bar]") !== null])
-            .toEqual(["trend", null, "Revenue trend · 8/12", true]);
+            .toEqual(["trend", null, "Revenue trend · 60% × 100%", true]);
         await key(c, { key: "]" }, "trend");
         await key(c, { key: "[" }, "trend");
-        expect([spanOf(c, "trend"), canvas.patches.length]).toEqual([8, 0]);
+        await key(c, { key: "}" }, "trend");
+        expect(canvas.patches).toHaveLength(0);
         // One column in reading order: down from the trend to the breakdown a desktop draws beside it.
         await key(c, { key: "ArrowDown" }, "trend");
         expect(selectedTile(c)).toBe("region");
@@ -190,21 +191,20 @@ describe("at a phone's design width (#1673)", () => {
         expect([selectedTile(c), announced(c)]).toEqual(["region", "Selected Breakdown bars"]);
         // Removing a tile is a phone's gesture too.
         await key(c, { key: "Delete" }, "region");
-        expect(rowsDrawn(c)).toEqual([["kpi"], ["trend"], ["board"]]);
+        expect(tilesDrawn(c)).toEqual(["kpi", "trend", "board"]);
         expect(labels(canvas)).toEqual(["Remove Breakdown bars"]);
     }, 30_000);
 
-    test("a card lands only between rows, a row of its own: resting in a row it is refused (⊘) and nothing is drafted; in the gap it makes a new row there", async () => {
+    test("a card lands only on the end zone, at the page's foot: resting on the page it is refused (⊘) and nothing is drafted", async () => {
         const canvas = await onMobile();
         const c = canvas.container;
-        layOut(layRows(c));
-        const charts = c.querySelector<HTMLElement>('[data-snap-grid-row="charts"]')!;
-        const letGo = await hold(canvas.getByTestId("card-orders"), charts, { x: 1000, y: 160 });
-        expect(charts.hasAttribute("data-drop-invalid")).toBe(true);
+        const page = pageEl(c);
+        const letGo = await hold(canvas.getByTestId("card-orders"), page, { x: 100, y: 5 });
+        expect(page.hasAttribute("data-drop-invalid")).toBe(true);
         await letGo();
         expect(canvas.patches).toHaveLength(0);
-        await drop(canvas.getByTestId("card-orders"), gapEl(c, 1));
-        expect(rowsDrawn(c)).toEqual([["kpi"], ["orders-1"], ["trend", "region"], ["board"]]);
+        await drop(canvas.getByTestId("card-orders"), endZone(c));
+        expect(tilesDrawn(c)).toEqual([...SEED_TILES, "orders-1"]);
         expect(labels(canvas)).toEqual(["Add orders"]);
     }, 30_000);
 });

@@ -29,6 +29,7 @@
  *         migration.rows("entry_fields", Studio.migrations.entryFields),
  *         migration.rows("entry_published", Studio.migrations.entryPublished),
  *         migration.rows("chart_axes", Studio.migrations.chartAxes),
+ *         migration.rows("entry_layout", Studio.migrations.entryLayout),
  *     ],
  * });
  * ```
@@ -58,14 +59,18 @@
  * A placement holds its content (#1669): a component's key, a visual an
  * operator builds, or a text block. A page holds its starting filters too
  * (#1673): the filters every reader of it starts with, which its builder sets
- * over its canvas and saves with it. A record an earlier release wrote is
- * carried by the steps of `Studio.migrations`: `chartAxes`, for charts that
- * held no axes (#1960), after `entryPublished`, for entries that did not say
- * whether they are published, after `entryFields`, for entries that held no
- * fields of their own — the three listed as above by a record that never
- * listed a step, and after `cellContent` by one that listed
- * that step, for placements that held a component's key alone
- * (`studio/migrations.ts`).
+ * over its canvas and saves with it. A page lays its placements out in rows
+ * and columns that nest (#1962): a group is a placement of the same `cells`,
+ * holding nothing but the way it lays out the placements whose `parent` names
+ * it, so a page stays one keyed collection, edited by one session and saved
+ * whole by key. A record an earlier release wrote is carried by the steps of
+ * `Studio.migrations`: `entryLayout`, for pages laid out in rows of 12 columns
+ * (#1962), after `chartAxes`, for charts that held no axes (#1960), after
+ * `entryPublished`, for entries that did not say whether they are published,
+ * after `entryFields`, for entries that held no fields of their own — the four
+ * listed as above by a record that never listed a step, and after
+ * `cellContent` by one that listed that step, for placements that held a
+ * component's key alone (`studio/migrations.ts`).
  *
  * @packageDocumentation
  */
@@ -107,33 +112,30 @@ export { StudioKeyType };
 // ============================================================================
 
 /**
- * One placement on a page: what it holds, and where it sits on the
- * 12-column grid.
+ * One placement on a page — a tile or a group — what it holds, the group it
+ * sits in, and its sizes (#1962).
  *
  * @remarks
- * Rows order by their first appearance among the cells, and the cells of a row
- * by their order in the page's `cells` — the SnapGrid's own layout, so a page's
- * cells are the rows the canvas edits. A placement whose `through` names a row
- * after its own reaches down the page to that row (#1868): a list down the
- * page's side beside a table and a chart stacked, which take the columns it
- * leaves them.
+ * A page is rows and columns that nest, as the SnapGrid lays them out: a group
+ * is a placement whose content is `group`, laying the placements whose
+ * `parent` names it out `across` or `down`, in their order among the page's
+ * `cells`; its title is `none`. A placement whose `parent` is `none`, names no
+ * group, or names itself sits on the page: one such is the page, and several
+ * are a column that fills it. Each size is a share of the room its group
+ * gives it, a px size on the 20 px grid, or its content's own.
  *
  * @property key - The placement's identity on the page
- * @property row - The key of the row it sits in
- * @property through - The key of the last row it reaches down the page (#1868); `none`, or a key that names no row after its own, keeps it to its own row
- * @property span - Its width, in columns of 12
- * @property height - Its height in px; `none` is its content's height — unused while it reaches down the page, where it is as tall as its rows
- * @property align - Where it sits in a taller row
+ * @property parent - The key of the group it sits in; `none`, the page
+ * @property width - Its width: `share(p)`, `fixed(px)` or `content`
+ * @property height - Its height: `share(p)`, `fixed(px)` or `content`
  * @property title - Its title; `none` is its content's own name: its component's, or one made from its visual's view
- * @property content - What it holds: a component's key, a visual or a text block
+ * @property content - What it holds: a component's key, a visual or a text block — or, a group, the way it lays out its placements
  */
 export const StudioCellType = StructType({
     key: StringType,
-    row: StringType,
-    through: OptionType(StringType),
-    span: IntegerType,
-    height: OptionType(IntegerType),
-    align: SnapGrid.Types.Align,
+    parent: OptionType(StringType),
+    width: SnapGrid.Types.Size,
+    height: SnapGrid.Types.Size,
     title: OptionType(StringType),
     content: StudioContentType,
 });
@@ -382,7 +384,7 @@ export type StudioPagesWriteType = typeof StudioPagesWriteType;
  *
  * @property cell - The placement's key
  * @property content - What it holds, in the later layout where both hold it
- * @property detail - What changed, such as "row 2 · span 4" or "span 12 → 8"
+ * @property detail - What changed, such as "row 1 · 33% × content" or "width 33% → 320 px"
  */
 export const StudioCellChangeType = StructType({
     cell: StringType,
@@ -397,15 +399,12 @@ export type StudioCellChangeType = typeof StudioCellChangeType;
  * One change between two layouts of a page, as {@link pageChanges} lists them.
  *
  * @property filters - Its starting filters changed (#1673): how many it starts with, `0 → 2`, or that they changed
- * @property added - Placed on the page — its row and span
- * @property removed - Taken off the page — the row and span it had
- * @property moved - Moved into another row or a new one, with its row among the rows, or to another place in its row
- * @property resized - Its span changed
- * @property height - Its height changed; `auto` is its content's height
- * @property aligned - Where it sits in a taller row changed
- * @property retitled - Its title changed; `default` is its content's own name
- * @property configured - What it holds changed: a visual's source, view, values, filter or click; a text block's text; or another component
- * @property reached - How many rows it reaches down the page changed, counting its own: `rows 1 → 3` (#1868)
+ * @property added - A tile placed on the page — the group it sits in and its sizes
+ * @property removed - A tile taken off the page — the group it sat in and the sizes it had
+ * @property moved - A tile moved into another group, or to another place among its group's placements
+ * @property resized - A tile's or a group's width or height changed: `width 33% → 320 px`
+ * @property retitled - A tile's title changed; `default` is its content's own name
+ * @property configured - What a tile holds changed: a visual's source, view, values, filter or click; a text block's text; or another component — or a group turned across or down
  */
 export const StudioChangeType = VariantType({
     filters: StructType({ detail: StringType }),
@@ -413,11 +412,8 @@ export const StudioChangeType = VariantType({
     removed: StudioCellChangeType,
     moved: StudioCellChangeType,
     resized: StudioCellChangeType,
-    height: StudioCellChangeType,
-    aligned: StudioCellChangeType,
     retitled: StudioCellChangeType,
     configured: StudioCellChangeType,
-    reached: StudioCellChangeType,
 });
 
 /** Type representing one change between two layouts of a page. */
@@ -810,115 +806,90 @@ export const saveFiltersAt = East.asyncFunction(
 // ============================================================================
 
 /**
- * Where a placement sits: its row's number, counting from 1 in the order rows
- * first appear, its place in the row counting from 1, its place in reading
- * order counting from 0, and how many rows it reaches down the page, counting
- * its own (#1868).
+ * A page's placements that are not groups (#1962): its tiles, in the page's
+ * order — what every reader that walks a page's placements walks.
  */
-const PlaceType = StructType({ row: IntegerType, position: IntegerType, order: IntegerType, rows: IntegerType });
+export const placements = East.function(
+    [ArrayType(StudioCellType)],
+    ArrayType(StudioCellType),
+    (_$, cells) => cells.filter((_$2, cell) => cell.content.hasTag("group").not()),
+);
 
-/** A layout's placements by key, and their keys in reading order. */
+/**
+ * Where a placement sits: the group it sits in — `none`, the page — its place
+ * among that group's placements counting from 1, and its place in the page's
+ * order counting from 0.
+ */
+const PlaceType = StructType({ parent: OptionType(StringType), position: IntegerType, order: IntegerType });
+
+/** A layout's placements by key, their keys in the page's order, and each group's words — `row 1`, `column 2` — by key. */
 const LayoutType = StructType({
     places: DictType(StringType, PlaceType),
     order: ArrayType(StringType),
+    groups: DictType(StringType, StringType),
 });
 
-/** A placement's span as the grid draws it: 1 to 12 columns. */
-export const spanHeld = East.function(
-    [IntegerType],
-    IntegerType,
-    (_$, span) => span.less(1n).ifElse(() => East.value(1n), () => span.greater(12n).ifElse(() => East.value(12n), () => span)),
-);
-
 /**
- * How far each placement reaches down the page, as the grid draws it (#1868):
- * the 1-based row number of the last row it reaches, by placement key — its
- * own row's for one that reaches no other.
- *
- * @remarks
- * Matches `east-ui-components`' `reachOf`: the placements reaching into a row
- * and its own reaching past it hold at most 10 of its 12 columns between them,
- * so its other tiles keep room; past that, the last of them in reading order
- * stops at the row before.
- */
-export const cellReaches = East.function(
-    [ArrayType(StudioCellType), DictType(StringType, IntegerType)],
-    DictType(StringType, IntegerType),
-    ($, cells, numbers) => {
-        const heldSpanOf = $.const(spanHeld);
-        const reach = $.let(new Map(), DictType(StringType, IntegerType));
-        const anyReaches = $.let(false);
-        $.for(cells, ($2, cell) => {
-            const own = $2.let(numbers.get(cell.row));
-            const last = $2.let(cell.through.match({
-                some: (_$3, through) => numbers.has(through).and(() => numbers.get(through).greater(own)).ifElse(() => numbers.get(through), () => own),
-                none: (_$3) => own,
-            }));
-            $2.if(last.greater(own), ($3) => {
-                $3.assign(anyReaches, true);
-            });
-            $2(reach.insertOrUpdate(cell.key, last, (_$3, _existing) => last));
-        });
-        $.if(anyReaches.not(), ($2) => {
-            $2.return(reach);
-        });
-        const rowCount = $.let(numbers.size());
-        const r = $.let(1n);
-        $.while(r.lessEqual(rowCount), ($2) => {
-            const holding = $2.let(cells.filter(($3, cell) => {
-                const own = $3.let(numbers.get(cell.row));
-                const last = $3.let(reach.get(cell.key));
-                return last.greater(own).and(() => own.lessEqual(r)).and(() => r.lessEqual(last));
-            }));
-            const held = $2.let(0n);
-            $2.for(holding, ($3, cell) => {
-                $3.assign(held, held.add(heldSpanOf(cell.span)));
-            });
-            const i = $2.let(holding.size().subtract(1n));
-            $2.while(i.greaterEqual(0n).and(() => held.greater(10n)), ($3) => {
-                const cell = $3.let(holding.get(i));
-                const own = $3.let(numbers.get(cell.row));
-                const before = $3.let(r.subtract(1n));
-                const trimmed = $3.let(before.greater(own).ifElse(() => before, () => own));
-                $3(reach.update(cell.key, trimmed));
-                $3.assign(held, held.subtract(heldSpanOf(cell.span)));
-                $3.assign(i, i.subtract(1n));
-            });
-            $2.assign(r, r.add(1n));
-        });
-        return reach;
-    },
-);
-
-/**
- * Where each placement of a layout sits, as the SnapGrid lays it out: a
- * placement reaches the row its `through` names when that row comes after its
- * own and the rows keep room ({@link cellReaches}), and its own row alone
- * otherwise (#1868).
+ * Where each placement of a layout sits, as the SnapGrid lays it out (#1962):
+ * in the group its `parent` names, or on the page where it names none, names
+ * no group or names itself; among its group's placements in the page's order.
+ * A group is named by its direction and its number among the page's groups of
+ * that direction, in the page's order: `row 1`, `column 2`.
  */
 const layoutOf = East.function([StudioPageType], LayoutType, ($, page) => {
-    const numbers = $.let(new Map(), DictType(StringType, IntegerType));
-    const rows = $.let(new Map(), DictType(IntegerType, ArrayType(StringType)));
+    const groups = $.let(new Map(), DictType(StringType, StringType));
+    const rows = $.let(0n);
+    const columns = $.let(0n);
     $.for(page.cells, ($2, cell) => {
-        $2.if(numbers.has(cell.row).not(), ($3) => {
-            $3(numbers.insert(cell.row, numbers.size().add(1n)));
-            $3(rows.insert(numbers.get(cell.row), East.value([], ArrayType(StringType))));
+        $2.match(cell.content, {
+            group: ($3, direction) => {
+                $3.match(direction, {
+                    across: ($4) => {
+                        $4.assign(rows, rows.add(1n));
+                        $4(groups.insertOrUpdate(cell.key, East.str`row ${East.print(rows)}`, (_$5, existing) => existing));
+                    },
+                    down: ($4) => {
+                        $4.assign(columns, columns.add(1n));
+                        $4(groups.insertOrUpdate(cell.key, East.str`column ${East.print(columns)}`, (_$5, existing) => existing));
+                    },
+                });
+            },
         });
-        $2(rows.get(numbers.get(cell.row)).pushLast(cell.key));
     });
-    // How many rows each placement reaches, counting its own, by key.
-    const reaches = $.const(cellReaches);
-    const lastOf = $.let(reaches(page.cells, numbers));
+    const counts = $.let(new Map(), DictType(OptionType(StringType), IntegerType));
     const places = $.let(new Map(), DictType(StringType, PlaceType));
     const order = $.let([], ArrayType(StringType));
-    $.for(rows, ($2, keys, number) => {
-        $2.for(keys, ($3, key, index) => {
-            $3(places.insertOrUpdate(key, { row: number, position: index.add(1n), order: order.size(), rows: lastOf.get(key).subtract(number).add(1n) }, (_$4, existing) => existing));
-            $3(order.pushLast(key));
-        });
+    $.for(page.cells, ($2, cell) => {
+        const parent = $2.let(cell.parent.match({
+            some: (_$3, key) => groups.has(key).and(() => key.notEqual(cell.key)).ifElse(
+                () => East.value(some(key), OptionType(StringType)),
+                () => East.value(none, OptionType(StringType)),
+            ),
+            none: (_$3) => East.value(none, OptionType(StringType)),
+        }), OptionType(StringType));
+        $2(counts.insertOrUpdate(parent, 1n, (_$3, count) => count.add(1n)));
+        $2(places.insertOrUpdate(cell.key, { parent, position: counts.get(parent), order: order.size() }, (_$3, existing) => existing));
+        $2(order.pushLast(cell.key));
     });
-    return { places, order };
+    return { places, order, groups };
 });
+
+/** A size, in words: `33%`, `320 px`, `content`. */
+const sizeWords = East.function([SnapGrid.Types.Size], StringType, (_$, size) => size.match({
+    share: (_$2, percent) => East.str`${East.print(East.Float.roundHalf(percent))}%`,
+    fixed: (_$2, px) => East.str`${East.print(px)} px`,
+    content: (_$2) => East.value("content"),
+}));
+
+/** Where a placement sits, in words: its group's, of a layout's groups' words by key — or `page`. */
+const whereWords = East.function(
+    [DictType(StringType, StringType), OptionType(StringType)],
+    StringType,
+    (_$, groups, parent) => parent.match({
+        some: (_$2, key) => groups.get(key),
+        none: (_$2) => East.value("page"),
+    }),
+);
 
 /**
  * The changes from one layout of a page to another — what the builder counts
@@ -926,65 +897,69 @@ const layoutOf = East.function([StudioPageType], LayoutType, ($, page) => {
  *
  * @remarks
  * The page's starting filters come first — how many it starts with, or that
- * they changed — then each placement's changes in the later layout's reading
- * order, then the placements it no longer has. A placement moved when its row changed, or when
- * it left the longest run of placements still in their reading order, so a
- * move reports the placement moved and not the ones around it; which of two
- * placements that swapped places moved is ambiguous, and one is reported. A
- * placement whose content changed is configured, its detail saying what
- * changed in words; `sources` is each listed source's name, by its key, and
- * `components` each listed component's, which those words name a visual's
- * source and a component by. A placement that reaches down the page (#1868)
- * is added with how many rows it reaches, and one whose count of rows changed
- * — its own counted — is reached.
+ * they changed — then each placement's changes in the later layout's order,
+ * then the tiles it no longer has. A tile is added and removed with the group
+ * it sits in and its sizes ("row 1 · 33% × content", "page · 320 px × 50%").
+ * A tile moved when its group changed, or when it left the longest run of its
+ * group's placements still in it and in their order, so a move reports the
+ * tile moved and not the ones around it; which of two that swapped places
+ * moved is ambiguous, and one is reported — a group, never listed, among them. A tile or a group is resized when its width
+ * or its height changed ("width 33% → 320 px"). A tile whose content changed
+ * is configured, its detail saying what changed in words; a group turned
+ * across or down is too ("Row → Column"). A group added or removed is not
+ * listed: the tiles it holds say so. `sources` is each listed source's name,
+ * by its key, and `components` each listed component's, which those words
+ * name a visual's source and a component by.
  */
 export const pageChanges = East.function(
     [StudioPageType, StudioPageType, DictType(StringType, StringType), DictType(StringType, StringType)],
     ArrayType(StudioChangeType),
     ($, before, after, sources, components) => {
         const layout = $.const(layoutOf);
-        const was = $.let(layout(before));
-        const now = $.let(layout(after));
+        const sized = $.const(sizeWords);
+        const was = $.const(layout(before));
+        const now = $.const(layout(after));
         const cellsBefore = $.let(before.cells.toDict((_$2, cell) => cell.key, (_$2, cell) => cell, (_$2, existing) => existing));
         const cellsAfter = $.let(after.cells.toDict((_$2, cell) => cell.key, (_$2, cell) => cell, (_$2, existing) => existing));
-        const rowsBefore = $.let(new Set<string>(), SetType(StringType));
-        $.for(before.cells, ($2, cell) => {
-            $2(rowsBefore.tryInsert(cell.row));
-        });
+        const where = $.const(whereWords);
 
-        // The placements both layouts hold in the same row, in the later one's
-        // reading order, and where each sat in the earlier one's. The longest
-        // run whose earlier places still increase kept its order; the rest
-        // moved. One that changed rows moved already, and is left out so it
-        // cannot take a neighbour's place in the run.
+        // The placements — tiles and groups — both layouts hold in the same group, in the later one's order, and where
+        // each sat in the earlier one's. In each group the longest run whose earlier places still increase kept its
+        // order; the rest moved. One that changed groups moved already, and is left out so it cannot take a
+        // neighbour's place in the run. A group in the run lets a group that moved past tiles be the one that moved.
         const common = $.let(now.order.filter((_$2, key) => cellsBefore.has(key)
-            .and(() => East.equal(cellsBefore.get(key).row, cellsAfter.get(key).row))));
+            .and(() => East.equal(was.places.get(key).parent, now.places.get(key).parent))));
         const earlier = $.let(common.map((_$2, key) => was.places.get(key).order));
+        const parents = $.let(common.map((_$2, key) => now.places.get(key).parent));
         const lengths = $.let(new Map(), DictType(IntegerType, IntegerType));
         const previous = $.let(new Map(), DictType(IntegerType, IntegerType));
         $.for(earlier, ($2, place, i) => {
             $2(lengths.insert(i, 1n));
             $2(previous.insert(i, -1n));
             $2.for(earlier, ($3, other, j) => {
-                $3.if(j.less(i).and(() => other.less(place)).and(() => lengths.get(j).add(1n).greater(lengths.get(i))), ($4) => {
+                $3.if(j.less(i)
+                    .and(() => East.equal(parents.get(j), parents.get(i)))
+                    .and(() => other.less(place))
+                    .and(() => lengths.get(j).add(1n).greater(lengths.get(i))), ($4) => {
                     $4(lengths.update(i, lengths.get(j).add(1n)));
                     $4(previous.update(i, j));
                 });
             });
         });
-        const best = $.let(-1n);
-        const longest = $.let(0n);
+        // Each group's longest run ends where its length is greatest, the first such.
+        const ends = $.let(new Map(), DictType(OptionType(StringType), IntegerType));
         $.for(lengths, ($2, length, i) => {
-            $2.if(length.greater(longest), ($3) => {
-                $3.assign(best, i);
-                $3.assign(longest, length);
+            const parent = $2.let(parents.get(i));
+            $2.if(ends.has(parent).not().or(() => length.greater(lengths.get(ends.get(parent)))), ($3) => {
+                $3(ends.insertOrUpdate(parent, i, (_$4, _held) => i));
             });
         });
         const kept = $.let(new Set<string>(), SetType(StringType));
-        $.for(earlier, ($2) => {
-            $2.if(best.greaterEqual(0n), ($3) => {
-                $3(kept.insert(common.get(best)));
-                $3.assign(best, previous.get(best));
+        $.for(ends, ($2, end) => {
+            const at = $2.let(end);
+            $2.while(at.greaterEqual(0n), ($3) => {
+                $3(kept.insert(common.get(at)));
+                $3.assign(at, previous.get(at));
             });
         });
 
@@ -1000,49 +975,39 @@ export const pageChanges = East.function(
         $.for(now.order, ($2, key) => {
             const cell = $2.let(cellsAfter.get(key));
             const place = $2.let(now.places.get(key));
+            const group = $2.let(cell.content.hasTag("group"));
             $2.match(cellsBefore.tryGet(key), {
                 none: ($3) => {
-                    // How many rows it reaches, where it reaches past its own (#1868).
-                    const reach = $3.let(place.rows.greater(1n).ifElse(() => East.str` · rows ${East.print(place.rows)}`, () => East.value("")));
-                    $3(changes.pushLast(variant("added", {
-                        cell: key, content: cell.content,
-                        detail: East.str`row ${East.print(place.row)} · span ${East.print(cell.span)}${reach}`,
-                    })));
+                    // A group added is not listed: the tiles it holds say so.
+                    $3.if(group.not(), ($4) => {
+                        $4(changes.pushLast(variant("added", {
+                            cell: key, content: cell.content,
+                            detail: East.str`${where(now.groups, place.parent)} · ${sized(cell.width)} × ${sized(cell.height)}`,
+                        })));
+                    });
                 },
                 some: ($3, old) => {
                     const from = $3.let(was.places.get(key));
-                    $3.if(East.notEqual(old.row, cell.row).or(() => kept.has(key).not()), ($4) => {
-                        // Into another row, or a new one; its own row moved among
-                        // the rows; or a new place in its row.
-                        const detail = $4.let(East.notEqual(old.row, cell.row).ifElse(
-                            () => rowsBefore.has(cell.row).ifElse(
-                                () => East.str`row ${East.print(from.row)} → row ${East.print(place.row)}`,
-                                () => East.str`row ${East.print(from.row)} → new row ${East.print(place.row)}`,
-                            ),
-                            () => East.equal(from.row, place.row).ifElse(
-                                () => East.str`row ${East.print(place.row)} · position ${East.print(from.position)} → ${East.print(place.position)}`,
-                                () => East.str`row ${East.print(from.row)} → row ${East.print(place.row)}`,
-                            ),
+                    $3.if(group.not().and(() => East.notEqual(from.parent, place.parent).or(() => kept.has(key).not())), ($4) => {
+                        // Into another group; or a new place among its group's placements.
+                        const detail = $4.let(East.notEqual(from.parent, place.parent).ifElse(
+                            () => East.str`${where(was.groups, from.parent)} → ${where(now.groups, place.parent)}`,
+                            () => East.str`${where(now.groups, place.parent)} · position ${East.print(from.position)} → ${East.print(place.position)}`,
                         ));
                         $4(changes.pushLast(variant("moved", { cell: key, content: cell.content, detail })));
                     });
-                    $3.if(East.notEqual(old.span, cell.span), ($4) => {
-                        $4(changes.pushLast(variant("resized", {
-                            cell: key, content: cell.content,
-                            detail: East.str`span ${East.print(old.span)} → ${East.print(cell.span)}`,
-                        })));
+                    // Its width and its height, each said where it changed.
+                    const sizes = $3.let([], ArrayType(StringType));
+                    $3.if(East.notEqual(old.width, cell.width), ($4) => {
+                        $4(sizes.pushLast(East.str`width ${sized(old.width)} → ${sized(cell.width)}`));
                     });
                     $3.if(East.notEqual(old.height, cell.height), ($4) => {
-                        const oldHeight = $4.let(old.height.match({ some: (_$5, px) => East.print(px), none: (_$5) => East.value("auto") }));
-                        const newHeight = $4.let(cell.height.match({ some: (_$5, px) => East.print(px), none: (_$5) => East.value("auto") }));
-                        $4(changes.pushLast(variant("height", { cell: key, content: cell.content, detail: East.str`height ${oldHeight} → ${newHeight}` })));
+                        $4(sizes.pushLast(East.str`height ${sized(old.height)} → ${sized(cell.height)}`));
                     });
-                    $3.if(East.notEqual(old.align, cell.align), ($4) => {
-                        const oldAlign = $4.let(old.align.match({ top: (_$5) => East.value("top"), center: (_$5) => East.value("center"), stretch: (_$5) => East.value("stretch") }));
-                        const newAlign = $4.let(cell.align.match({ top: (_$5) => East.value("top"), center: (_$5) => East.value("center"), stretch: (_$5) => East.value("stretch") }));
-                        $4(changes.pushLast(variant("aligned", { cell: key, content: cell.content, detail: East.str`align ${oldAlign} → ${newAlign}` })));
+                    $3.if(sizes.size().greater(0n), ($4) => {
+                        $4(changes.pushLast(variant("resized", { cell: key, content: cell.content, detail: sizes.stringJoin(" · ") })));
                     });
-                    $3.if(East.notEqual(old.title, cell.title), ($4) => {
+                    $3.if(group.not().and(() => East.notEqual(old.title, cell.title)), ($4) => {
                         const oldTitle = $4.let(old.title.match({ some: (_$5, text) => East.str`"${text}"`, none: (_$5) => East.value("default") }));
                         const newTitle = $4.let(cell.title.match({ some: (_$5, text) => East.str`"${text}"`, none: (_$5) => East.value("default") }));
                         $4(changes.pushLast(variant("retitled", { cell: key, content: cell.content, detail: East.str`title ${oldTitle} → ${newTitle}` })));
@@ -1050,22 +1015,17 @@ export const pageChanges = East.function(
                     $3.if(East.notEqual(old.content, cell.content), ($4) => {
                         $4(changes.pushLast(variant("configured", { cell: key, content: cell.content, detail: contentChange(old.content, cell.content, sources, components) })));
                     });
-                    $3.if(East.notEqual(from.rows, place.rows), ($4) => {
-                        $4(changes.pushLast(variant("reached", {
-                            cell: key, content: cell.content,
-                            detail: East.str`rows ${East.print(from.rows)} → ${East.print(place.rows)}`,
-                        })));
-                    });
                 },
             });
         });
         $.for(was.order, ($2, key) => {
-            $2.if(cellsAfter.has(key).not(), ($3) => {
-                const cell = $3.let(cellsBefore.get(key));
+            const cell = $2.let(cellsBefore.get(key));
+            // A group removed is not listed: the tiles it held say so.
+            $2.if(cellsAfter.has(key).not().and(() => cell.content.hasTag("group").not()), ($3) => {
                 const place = $3.let(was.places.get(key));
                 $3(changes.pushLast(variant("removed", {
                     cell: key, content: cell.content,
-                    detail: East.str`row ${East.print(place.row)} · span ${East.print(cell.span)}`,
+                    detail: East.str`${where(was.groups, place.parent)} · ${sized(cell.width)} × ${sized(cell.height)}`,
                 })));
             });
         });

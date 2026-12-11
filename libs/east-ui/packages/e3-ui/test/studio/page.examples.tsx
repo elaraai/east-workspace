@@ -55,9 +55,10 @@ export const studioPage = example({
                 draft: {
                     title: "Overview",
                     cells: [
-                        { key: "c-kpi", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-                        { key: "c-trend", row: "r2", span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
-                        { key: "c-bars", row: "r2", span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "breakdown_bars") },
+                        { key: "c-kpi", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "kpi_rail") },
+                        { key: "r2", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+                        { key: "c-trend", parent: some("r2"), width: variant("share", 66.67), height: variant("content", null), title: none, content: variant("component", "revenue_trend") },
+                        { key: "c-bars", parent: some("r2"), width: variant("share", 33.33), height: variant("content", null), title: none, content: variant("component", "breakdown_bars") },
                     ],
                     filters: [],
                 },
@@ -66,9 +67,10 @@ export const studioPage = example({
                     page: {
                         title: "Overview",
                         cells: [
-                            { key: "c-kpi", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-                            { key: "c-trend", row: "r2", span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
-                            { key: "c-bars", row: "r2", span: 4n, height: none, align: variant("top", null), title: some("Revenue by region"), content: variant("component", "breakdown_bars") },
+                            { key: "c-kpi", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "kpi_rail") },
+                            { key: "r2", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+                            { key: "c-trend", parent: some("r2"), width: variant("share", 66.67), height: variant("content", null), title: none, content: variant("component", "revenue_trend") },
+                            { key: "c-bars", parent: some("r2"), width: variant("share", 33.33), height: variant("content", null), title: some("Revenue by region"), content: variant("component", "breakdown_bars") },
                         ],
                         filters: [],
                     },

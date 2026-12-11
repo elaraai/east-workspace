@@ -18,9 +18,9 @@
  * card's cell (B11), Save as one patch commit and a save another session's
  * overtakes (B12), the panes (B13), Preview, Publish, Desktop, Tablet and
  * Mobile — the page laid out as a phone shows it (B14). The inspector (#996): its pane and rail (B15), the selected placement
- * (B16–B18), its layout edits (B20, B12) — the height select's chevron and
- * check Font Awesome's (#1263) — nothing selected (B21), and the palette
- * counting unsaved drafts.
+ * (B16–B18), its Layout tab (B20, B12, #1962) — the groups a placement sits in,
+ * its width and its height, a group's arrangement and its shares made equal —
+ * nothing selected (B21), and the palette counting unsaved drafts.
  *
  * Its other parts are tested beside it: `builder-publish.test.tsx`,
  * `builder-toolbar.test.tsx`, `builder-content.test.tsx` and
@@ -31,15 +31,18 @@ import { describe, test, expect } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { SortedMap, variant } from "@elaraai/east";
 import { editingMessages } from "@elaraai/east-ui-components";
-import { foreignIcons, markOf } from "@elaraai/east-ui-components/testing";
+import { foreignIcons } from "@elaraai/east-ui-components/testing";
 import { Studio } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/studio/studio";
 import { act, reloadPage, settle } from "../e3-web-mount.test-utils.js";
 import {
     RECORD_NAMED, keys, OVERVIEW, PAGES, h, before, ASKED, heldBuilder, ownBuilder, twoBuilders, mountBuilder, withEntry, openPage, held, sharedEntry, readRecord, commits, click,
-    toolbarItems, item, tile, palette, cardOf, inspectorPane, inspector, openTabName, openTab, groupHeads, spanOf, rowsDrawn, select, keyOn, press,
-    pickFromMenu, dropCard, type Entry,
+    toolbarItems, item, tile, palette, cardOf, inspectorPane, inspector, openTabName, openTab, groupHeads, sizeOf, widthOf, tilesDrawn, select, keyOn, press,
+    pickFromMenu, dropCard, FULL, share, type Entry,
 } from "./builder.test-utils.js";
+
+/** `within`, where a test names a local `within`. */
+const within_ = within;
 
 describe("<Studio.Builder> — the palette (#994)", () => {
     test("B1: the row holds the Components and Pages tabs and the collapse control; collapsed, the rail shows the icon, the count and the name", async () => {
@@ -236,12 +239,18 @@ describe("<Studio.Builder> — the page it shows (#1668)", () => {
     });
 });
 
+/** The sizes the canvas names a component dropped at the page's foot by. */
+const DROPPED = { width: "100%", height: "100%" };
+/** The Overview's trend's width a grid cell wider, as the canvas names it and as the record holds it. */
+const WIDER = "68%";
+const WIDER_SIZE = share(67.6056338028169);
+
 describe("<Studio.Builder> — the canvas (#995)", () => {
     test("B8: one toolbar — the page's status and the grid chip; the width readout, the zoom, the history item, Desktop · Tablet · Mobile, Save as template, Preview and Publish", async () => {
         const { container } = await mountBuilder();
         expect(toolbarItems(container)).toEqual(["status", "grid", "readout", "zoom", "rule", "history", "widths", "save-template", "preview", "publish"]);
         expect(item(container, "status").textContent).toBe("Draft");
-        expect(item(container, "grid").textContent).toBe("12 col · snap on");
+        expect(item(container, "grid").textContent).toBe("20 px grid · snap on");
         expect(item(container, "readout").textContent).toBe("1440 px");
         expect(item(container, "zoom").textContent).toBe("100%");
         expect(within(item(container, "widths")).getAllByRole("button").map((b) => [b.textContent, b.getAttribute("aria-pressed")]))
@@ -277,36 +286,36 @@ describe("<Studio.Builder> — the canvas (#995)", () => {
     test("B10: the grid panel holds the page's cells on the editing canvas — each its component's own UI — with its guides and its end zone", async () => {
         const { container } = await mountBuilder();
         const main = container.querySelector("[data-snap-grid-main]")!;
-        expect(main.querySelector("[data-snap-grid-canvas] [data-snap-grid-ruler]")).not.toBeNull();
+        expect(main.querySelector("[data-snap-grid-canvas] [data-snap-grid-bands]")).not.toBeNull();
         expect(main.querySelector("[data-snap-grid-end]")).not.toBeNull();
         expect([...main.querySelectorAll("[data-snap-grid-tile]")].map((t) => t.getAttribute("data-snap-grid-tile"))).toEqual(["c-kpi", "c-trend"]);
         expect(tile(container, "c-kpi").textContent).toBe("KPIs");
         await waitFor(() => expect(tile(container, "c-trend").textContent).toBe("7 pages"));
     });
 
-    test("B11: a component dropped from the palette becomes a cell at its span — Save commits it", async () => {
+    test("B11: a component dropped at the page's foot becomes a cell there, on the page, at the drop's sizes — Save commits it", async () => {
         const { container } = await mountBuilder();
         await dropCard(container, "Orders by week");
-        const rows = rowsDrawn(container);
-        expect(rows).toHaveLength(3);
-        const dropped = rows[2]![0]!;
-        expect(spanOf(container, dropped)).toBe("6");
+        const drawn = tilesDrawn(container);
+        expect(drawn).toHaveLength(3);
+        const dropped = drawn[2]!;
+        expect(sizeOf(container, dropped)).toEqual(DROPPED);
         await press("Save");
         const overview = (await readRecord()).get(OVERVIEW)!;
         if (overview.kind.type !== "page") throw new Error("expected a page");
         const cell = overview.draft.cells.at(-1)!;
-        expect([cell.key, cell.content, cell.span]).toEqual([dropped, Studio.visual.component("orders_by_week"), 6n]);
+        expect([cell.key, cell.content, cell.parent.type]).toEqual([dropped, Studio.visual.component("orders_by_week"), "none"]);
     });
 
     test("B12: Save is one patch commit on the page, and the toolbar says when it saved", async () => {
         const { container } = await mountBuilder();
         await keyOn(container, "c-trend", { key: "]" });
-        expect(spanOf(container, "c-trend")).toBe("9");
+        expect(widthOf(container, "c-trend")).toBe(WIDER);
         await press("Save");
         expect(await commits()).toEqual(["patch", ...before]);
         const overview = (await readRecord()).get(OVERVIEW)!;
         if (overview.kind.type !== "page") throw new Error("expected a page");
-        expect(overview.draft.cells.map((c) => [c.key, c.span])).toEqual([["c-kpi", 12n], ["c-trend", 9n]]);
+        expect(overview.draft.cells.map((c) => [c.key, c.width])).toEqual([["c-kpi", FULL], ["c-trend", WIDER_SIZE]]);
         expect(container.querySelector("[data-snap-grid-saved]")!.textContent).toMatch(/^Saved · \d\d:\d\d$/);
         expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
     });
@@ -333,20 +342,20 @@ describe("<Studio.Builder> — the canvas (#995)", () => {
     test("B12: two Saves at once, of different fields of one tile: the one that lands first reads its own back beside the other's and is done, never left waiting on it", async () => {
         const { container } = await mountBuilder();
         await keyOn(container, "c-trend", { key: "]" });
-        // The other session's alignment of the same tile commits just after this Save, before this session has read its own back.
+        // The other session's height of the same tile commits just after this Save, before this session has read its own back.
         await h.followed(ex.studioPages, () => click(screen.getByRole("button", { name: "Save" })), (now) => {
             const stored = now.get(OVERVIEW)!;
             if (stored.kind.type !== "page") throw new Error("expected a page");
-            const cells = stored.draft.cells.map((cell) => (cell.key === "c-trend" ? { ...cell, align: variant("center", null) } : cell));
+            const cells = stored.draft.cells.map((cell) => (cell.key === "c-trend" ? { ...cell, height: variant("fixed", 240n) } : cell));
             return withEntry(OVERVIEW, { ...stored, draft: { ...stored.draft, cells } })(now);
         });
         const overview = (await readRecord()).get(OVERVIEW)!;
         if (overview.kind.type !== "page") throw new Error("expected a page");
         const trend = overview.draft.cells.find((c) => c.key === "c-trend")!;
-        expect([trend.span, trend.align.type]).toEqual([9n, "center"]);
+        expect([trend.width, trend.height]).toEqual([WIDER_SIZE, variant("fixed", 240n)]);
         await waitFor(() => {
             expect(container.querySelector("[data-frame-slot=toolbar]")!.textContent).not.toContain(editingMessages.historyStatus({ status: "reconciling" }));
-            expect([spanOf(container, "c-trend"), tile(container, "c-trend").getAttribute("data-align")]).toEqual(["9", "center"]);
+            expect(sizeOf(container, "c-trend")).toEqual({ width: WIDER, height: "240 px" });
         });
         expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
         expect(container.querySelector("[data-session-banner]")).toBeNull();
@@ -392,12 +401,35 @@ describe("<Studio.Builder> — the canvas (#995)", () => {
         await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Mobile" })); });
         await settle();
         const canvasEl = container.querySelector<HTMLElement>("[data-snap-grid-canvas]")!;
-        expect([width(), item(container, "readout").textContent, canvasEl.hasAttribute("data-stacked"), canvasEl.querySelector("[data-snap-grid-ruler]")])
-            .toEqual(["390px", "390 px", true, null]);
+        expect([width(), item(container, "readout").textContent, canvasEl.hasAttribute("data-stacked"), canvasEl.querySelector("[data-snap-grid-bands]")])
+            .toEqual(["390px", "390 px · one column", true, null]);
     });
 });
 
 describe("<Studio.Builder> — the inspector (#996)", () => {
+    /** The kind a size's strip has pressed, by its word. */
+    const kindOn = (c: HTMLElement, axis: "width" | "height") =>
+        inspector(c).querySelector(`[data-seg-strip="${axis}-kind"] [aria-pressed=true]`)?.textContent;
+    /** Press a kind of a size's strip. */
+    async function pickKind(c: HTMLElement, axis: "width" | "height", name: string) {
+        await act(async () => { fireEvent.click(within_(inspector(c).querySelector<HTMLElement>(`[data-seg-strip="${axis}-kind"]`)!).getByRole("button", { name })); });
+        await settle();
+    }
+    /** A key pressed in a field. */
+    async function keyIn(field: HTMLElement, key: string) {
+        await act(async () => { field.focus(); fireEvent.keyDown(field, { key }); });
+        await settle();
+    }
+    /** A number typed into a field, and Enter. */
+    async function typeIn(field: HTMLInputElement, typed: string) {
+        await act(async () => {
+            field.focus();
+            fireEvent.change(field, { target: { value: typed } });
+            fireEvent.keyDown(field, { key: "Enter" });
+        });
+        await settle();
+    }
+
     test("B15, B21: a headerless pane — its one row the Configure and Layout tabs and its collapse control; with nothing selected each says what to do", async () => {
         const { container } = await mountBuilder();
         expect(within(inspectorPane(container)).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Configure", "Layout"]);
@@ -410,7 +442,7 @@ describe("<Studio.Builder> — the inspector (#996)", () => {
         }
     });
 
-    test("B15: collapsed, the rail — the sliders tile and the span badge in the brand while a placement is selected, and its name; else Nothing selected", async () => {
+    test("B15: collapsed, the rail — the sliders tile in the brand while a placement is selected, and its name; else Nothing selected", async () => {
         const { container } = await mountBuilder();
         await press("Collapse Inspector");
         const detail = () => inspectorPane(container).querySelector<HTMLElement>("[data-dock-detail]")!;
@@ -419,7 +451,7 @@ describe("<Studio.Builder> — the inspector (#996)", () => {
         await select(container, "c-trend");
         const rail = detail().parentElement!;
         expect(rail.hasAttribute("data-active")).toBe(true);
-        expect([...rail.children].map((el) => el.textContent)).toEqual(["", "8/12", "Inspector", "Revenue trend"]);
+        expect([...rail.children].map((el) => el.textContent)).toEqual(["", "Inspector", "Revenue trend"]);
         expect(rail.querySelector("svg[data-icon=sliders]")).not.toBeNull();
     });
 
@@ -439,93 +471,97 @@ describe("<Studio.Builder> — the inspector (#996)", () => {
         expect(inspector(container).querySelector('[data-inspector="config"] p')!.textContent).toBe("No description");
     });
 
-    test("B20: the span stepper asks the canvas — each step a draft, held to the row's room — and Undo takes one back", async () => {
+    test("B20: the width's amount asks the canvas — ↑ and ↓ a step each, a number typed its own — each a draft, a share held to 100%, and Undo takes one back", async () => {
         const { container } = await mountBuilder();
         await select(container, "c-trend");
         await openTab(container, "Layout");
-        const span = () => inspector(container).querySelector("[data-inspector-span]")!.textContent;
-        expect(span()).toBe("8 / 12");
-        await press("Increase span");
-        expect(spanOf(container, "c-trend")).toBe("9");
-        expect(span()).toBe("9 / 12");
-        // A row of its own leaves it all 12, and no more.
-        for (let i = 0; i < 3; i++) await press("Increase span");
-        expect(spanOf(container, "c-trend")).toBe("12");
-        expect((screen.getByRole("button", { name: "Increase span" }) as HTMLButtonElement).disabled).toBe(true);
+        const amount = () => inspector(container).querySelector<HTMLInputElement>("[data-inspector-amount=width]")!;
+        expect([kindOn(container, "width"), amount().value]).toEqual(["Share", "67%"]);
+        await keyIn(amount(), "ArrowUp");
+        expect([widthOf(container, "c-trend"), amount().value]).toEqual(["72%", "72%"]);
+        // A number typed, and Enter: the share it says, and no more than the whole.
+        await typeIn(amount(), "120");
+        expect([widthOf(container, "c-trend"), amount().value]).toEqual(["100%", "100%"]);
+        await keyIn(amount(), "ArrowUp");
+        expect(amount().value).toBe("100%");
         await press("Undo");
-        expect(spanOf(container, "c-trend")).toBe("11");
-        expect(span()).toBe("11 / 12");
+        expect([widthOf(container, "c-trend"), amount().value]).toEqual(["72%", "72%"]);
     });
 
-    test("B20: the row field moves the placement — into row 1, beside the KPI rail and fitted to it", async () => {
+    test("B20: a size's kind asks the canvas for it — Fixed at the px it is drawn at, Content its content's — each a draft, a fixed size saying what a smaller screen does", async () => {
         const { container } = await mountBuilder();
         await select(container, "c-trend");
         await openTab(container, "Layout");
-        const row = inspector(container).querySelector<HTMLInputElement>("[data-inspector-row]")!;
-        expect(row.value).toBe("2");
-        await act(async () => {
-            fireEvent.change(row, { target: { value: "1" } });
-            fireEvent.keyDown(row, { key: "Enter" });
-        });
+        expect(kindOn(container, "height")).toBe("Content");
+        expect(inspector(container).querySelector<HTMLInputElement>("[data-inspector-amount=height]")!.readOnly).toBe(true);
+        await pickKind(container, "height", "Fixed");
+        expect(kindOn(container, "height")).toBe("Fixed");
+        expect(sizeOf(container, "c-trend")!.height).toMatch(/^\d+ px$/);
+        expect(inspector(container).querySelector("[data-inspector-note=height]")!.textContent).toBe("A shorter screen scrolls");
+        await pickKind(container, "height", "Content");
+        expect([kindOn(container, "height"), sizeOf(container, "c-trend")!.height, inspector(container).querySelector("[data-inspector-note=height]")])
+            .toEqual(["Content", "content", null]);
+    });
+
+    test("B20: Within names the groups a placement sits in — the page, disabled, for one in none — and selects the one picked; a tile's arrangement is shown disabled, saying why", async () => {
+        const { container } = await mountBuilder();
+        await select(container, "c-trend");
+        await openTab(container, "Layout");
+        const within = () => [...inspector(container).querySelectorAll<HTMLButtonElement>('[data-seg-strip="within"] button')].map((b) => [b.textContent, b.disabled]);
+        const arrangement = () => [...inspector(container).querySelectorAll<HTMLButtonElement>('[data-seg-strip="arrangement"] button')].map((b) => [b.textContent, b.disabled]);
+        expect(within()).toEqual([["Page", true]]);
+        expect(arrangement()).toEqual([["Across", true], ["Down", true]]);
+        expect(inspector(container).querySelector("[data-inspector-arrangement-note]")!.textContent).toBe("A group's own: pick one under Within");
+        expect((inspector(container).querySelector("[data-inspector-equal]") as HTMLButtonElement).disabled).toBe(true);
+
+        await openPage("f-regional");
+        await select(container, "p-trend");
+        expect(within()).toEqual([["Row", false]]);
+        await act(async () => { fireEvent.click(within_(inspector(container).querySelector<HTMLElement>('[data-seg-strip="within"]')!).getByRole("button", { name: "Row" })); });
         await settle();
-        expect(rowsDrawn(container)).toEqual([["c-kpi", "c-trend"]]);
-        expect([spanOf(container, "c-kpi"), spanOf(container, "c-trend")]).toEqual(["6", "6"]);
-        expect(inspector(container).querySelector<HTMLInputElement>("[data-inspector-row]")!.value).toBe("1");
+        expect(container.querySelector('[data-snap-grid-group="across-p-trend"]')!.hasAttribute("data-selected")).toBe(true);
+        expect(inspector(container).querySelector('[data-inspector="selection"]')!.textContent).toBe("Selected groupRow");
+        expect(arrangement()).toEqual([["Across", false], ["Down", false]]);
+        expect(inspector(container).querySelector("[data-inspector-arrangement-note]")).toBeNull();
     });
 
-    test("B20: the height select sets the placement's height, and Auto returns it to its content's", async () => {
+    test("B20: a group's arrangement turns it, and Make shares equal shares its room evenly — each a draft, Undo taking it back", async () => {
+        const { container } = await mountBuilder();
+        await openPage("f-regional");
+        await select(container, "p-trend");
+        await openTab(container, "Layout");
+        await act(async () => { fireEvent.click(within_(inspector(container).querySelector<HTMLElement>('[data-seg-strip="within"]')!).getByRole("button", { name: "Row" })); });
+        await settle();
+        await press("Make shares equal");
+        expect([widthOf(container, "p-trend"), widthOf(container, "p-bars")]).toEqual(["50%", "50%"]);
+        await press("Undo");
+        expect([widthOf(container, "p-trend"), widthOf(container, "p-bars")]).toEqual(["67%", "33%"]);
+        await act(async () => { fireEvent.click(within_(inspector(container).querySelector<HTMLElement>('[data-seg-strip="arrangement"]')!).getByRole("button", { name: "Down" })); });
+        await settle();
+        expect(container.querySelector('[data-snap-grid-group="across-p-trend"]')!.getAttribute("data-direction")).toBe("down");
+        await press("Undo");
+        expect(container.querySelector('[data-snap-grid-group="across-p-trend"]')!.getAttribute("data-direction")).toBe("across");
+    });
+
+    test("B20: the Layout tab's marks are Font Awesome's, never Chakra's own (#1263)", async () => {
         const { container } = await mountBuilder();
         await select(container, "c-trend");
         await openTab(container, "Layout");
-        const frame = () => tile(container, "c-trend").firstElementChild as HTMLElement;
-        const pick = async (name: string) => {
-            await act(async () => { fireEvent.click(inspector(container).querySelector("[data-inspector-height]")!); });
-            await act(async () => { fireEvent.click(screen.getByRole("option", { name })); });
-            await settle();
-        };
-        await pick("240 px");
-        expect(frame().style.height).toBe("240px");
-        await pick("Auto");
-        expect(frame().style.height).toBe("");
-    });
-
-    test("B20: the height select's chevron and the picked height's check are Font Awesome's, never Chakra's own (#1263)", async () => {
-        const { container } = await mountBuilder();
-        await select(container, "c-trend");
-        await openTab(container, "Layout");
-        const trigger = inspector(container).querySelector<HTMLElement>("[data-inspector-height]")!;
-        const control = trigger.closest<HTMLElement>('[data-scope="select"][data-part="control"]')!;
-        expect(markOf(control.querySelector('[data-part="indicator"]'))).toBe("fas chevron-down");
-        await act(async () => { fireEvent.click(trigger); });
-        const checks = screen.getAllByRole("option").map((option) => [option.textContent, option.querySelector<HTMLElement>('[data-part="item-indicator"]')!] as const);
-        expect([...new Set(checks.map(([, check]) => markOf(check)))]).toEqual(["fas check"]);
-        // Shown on the height the placement has: its content's.
-        expect(checks.filter(([, check]) => !check.hidden).map(([name]) => name)).toEqual(["Auto"]);
-        expect([...foreignIcons(control), ...foreignIcons(screen.getByRole("listbox"))]).toEqual([]);
-    });
-
-    test("B20: the alignment segments set where the placement sits in a taller row", async () => {
-        const { container } = await mountBuilder();
-        await select(container, "c-trend");
-        await openTab(container, "Layout");
-        expect(screen.getByRole("button", { name: "Top" }).getAttribute("aria-pressed")).toBe("true");
-        await press("Center");
-        expect(tile(container, "c-trend").getAttribute("data-align")).toBe("center");
-        expect(screen.getByRole("button", { name: "Center" }).getAttribute("aria-pressed")).toBe("true");
+        expect(foreignIcons(inspector(container))).toEqual([]);
     });
 
     test("B12: the inspector's edits are drafts of the page's session — Save commits them in the page's one patch", async () => {
         const { container } = await mountBuilder();
         await select(container, "c-trend");
         await openTab(container, "Layout");
-        await press("Increase span");
-        await press("Stretch");
+        await keyIn(inspector(container).querySelector<HTMLInputElement>("[data-inspector-amount=width]")!, "ArrowUp");
+        await pickKind(container, "height", "Fixed");
         await press("Save");
         expect(await commits()).toEqual(["patch", ...before]);
         const overview = (await readRecord()).get(OVERVIEW)!;
         if (overview.kind.type !== "page") throw new Error("expected a page");
         const trend = overview.draft.cells.find((c) => c.key === "c-trend")!;
-        expect([trend.span, trend.align.type]).toEqual([9n, "stretch"]);
+        expect([trend.width, trend.height.type]).toEqual([share(71.67), "fixed"]);
     });
 
     test("the palette counts the canvas's unsaved drafts: a placement removed and not yet saved leaves ON CANVAS · ×1", async () => {
@@ -536,9 +572,9 @@ describe("<Studio.Builder> — the inspector (#996)", () => {
         await keyOn(container, "d-trend-1", { key: "Delete" });
         await select(container, "d-trend-2");
         expect(within(palette(container)).getByText("ON CANVAS · ×1")).toBeTruthy();
-        // Nothing saved yet: the record still places it twice.
+        // Nothing saved yet: the record still places it twice, in its row.
         const double = (await readRecord()).get({ project: "ops", page: "d-double" })!;
         if (double.kind.type !== "page") throw new Error("expected a page");
-        expect(double.draft.cells).toHaveLength(2);
+        expect(double.draft.cells.map((c) => c.key)).toEqual(["across-d-trend-1", "d-trend-1", "d-trend-2"]);
     });
 });

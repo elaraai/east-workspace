@@ -302,9 +302,20 @@ export { WordsLine, wordsCut, type WordsLineProps } from "./typography/words-lin
 export { FrameMenuLayer, FramePhoneLayer, FrameSelectLayer, type FrameMenuLayerProps, type FrameSelectLayerProps } from "./layout/builder-frame/frame-layer.js";
 // Whether a portaled layer is open over the frame, or a control in it takes Esc itself (#1817).
 export { escapeTakenWithin, layerOpen } from "./layout/builder-frame/view-escape.js";
-// The snap grid's pure row-span layout (#1868): what the phone inspector's column readout, the phone preview's
-// wireframe, and Studio's layout parity tests share with the grid renderer.
+// The snap grid's pure layout model (#1962): a page's tree of tiles and groups, laid out to its room on a px grid, and
+// what each gesture does to it — what a builder's inspector, its phone preview's wireframe, a page's publish check and
+// Studio's layout tests share with the grid renderer; and the cells read as that tree, and a size written back as East
+// holds it, and said in the canvas's words.
 export {
-    heldReach, heldSpan, layoutRows, reachOf,
-    type SnapGridLayout, type SnapGridPlace, type SnapGridReachCell, type SnapGridTile,
-} from "./layout/snap-grid/model.js";
+    EDGE_BAND, FIXED_MOST, LAYOUT_DEFAULTS, SHARE_LEAST, SNAP_GRID_CELL, SNAP_GRID_GAP, SNAP_GRID_STACKED_BELOW,
+    content as layoutContent, dropAt, equalShares, find as findNode, fixed as layoutFixed, landingOf, layoutPage, neighbourOf,
+    pageArea, placeSlots, placeTile, removeTile, share as layoutShare, sizeAs, sizeBy, sizeTo, tidy, treeOf, turn, walk as walkNodes,
+    type LayoutArrow, type LayoutAxis, type LayoutBox, type LayoutDirection, type LayoutDrop, type LayoutEntry, type LayoutExtent,
+    type LayoutGroup, type LayoutLanding, type LayoutNode, type LayoutOptions, type LayoutPrefer, type LayoutRoom, type LayoutSide,
+    type LayoutSize, type LayoutSizeKind, type LayoutTile, type PageArea, type PageLayout, type TileContent,
+} from "./layout/snap-grid/layout.js";
+export {
+    SNAP_GRID_GAP_PX, entryOf as snapGridEntryOf, layoutSize, leastOf as snapGridLeastOf, pageTree, sizeText as snapGridSizeText,
+    sizeValue, type SnapGridDirectionValue, type SnapGridSizeValue,
+} from "./layout/snap-grid/page-layout.js";
+export { freshKey as snapGridFreshKey, type SnapGridNode } from "./layout/snap-grid/use-snap-grid-editing.js";

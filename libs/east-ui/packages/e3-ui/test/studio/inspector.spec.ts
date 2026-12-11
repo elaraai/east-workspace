@@ -6,9 +6,10 @@
 /**
  * The builder's inspector (#996): what it shows of the selected placement —
  * its name and its component's key (B16), the datasets it reads (B17), its
- * description (B18) and its layout (B20) — computed in East over the listed
- * components, the listed sources' names and the placements as the canvas
- * draws them; and of a placement that holds a visual or a text block (#1669).
+ * description (B18) and its layout (B20) — its sizes and the groups it sits
+ * in (#1962) — computed in East over the listed components, the listed
+ * sources' names and the placements as the canvas draws them; of a placement
+ * that holds a visual or a text block (#1669); and of a group (#1962).
  */
 
 import { ArrayType, East, FloatType, none, some, variant } from "@elaraai/east";
@@ -53,9 +54,10 @@ const aboutNote = Studio.visual.text("Figures are to last night.", "About");
 describeEast("The builder's inspector — what it shows of the selected placement (#996)", (test) => {
     test("B16–B18: the placement's name, its component's key, the data its code reads in words — never a keypath — and its description", $ => {
         const cells = $.const([
-            { key: "c-kpi", row: "r1", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-            { key: "c-trend", row: "r2", through: none, span: 8n, height: some(240n), align: variant("stretch", null), title: none, content: variant("component", "revenue_trend") },
-            { key: "c-regions", row: "r2", through: none, span: 3n, height: none, align: variant("top", null), title: some("Regions"), content: variant("component", "kpi_rail") },
+            { key: "c-kpi", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "kpi_rail") },
+            { key: "charts", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+            { key: "c-trend", parent: some("charts"), width: variant("share", 66.67), height: variant("fixed", 240n), title: none, content: variant("component", "revenue_trend") },
+            { key: "c-regions", parent: some("charts"), width: variant("share", 33.33), height: variant("share", 100.0), title: some("Regions"), content: variant("component", "kpi_rail") },
         ], ArrayType(Studio.Types.Cell));
         const listed = $.let([revenueTrend, kpiRail]);
         const trend = $.let(inspectorSelection(listed, SOURCES, cells, some("c-trend")).unwrap("some"));
@@ -64,38 +66,44 @@ describeEast("The builder's inspector — what it shows of the selected placemen
         $(Assert.equal(trend.content, variant("component", {
             key: "revenue_trend", reads: ["Inspector sales daily"], description: some("Weekly revenue, as an area."),
         })));
-        // B20: row 2 of 2; the 3 columns the row's other placement spans leave it 9 at most.
-        $(Assert.equal(trend.layout, { span: 8n, most: 9n, row: 2n, rows: 2n, height: some(240n), align: variant("stretch", null), reach: 1n, reachMost: 1n }));
+        // B20 (#1962): its sizes, as it holds them; a tile lays nothing out and holds nothing; it sits in the row.
+        $(Assert.equal(trend.layout, {
+            width: variant("share", 66.67), height: variant("fixed", 240n), direction: none, children: 0n,
+            within: [{ key: "charts", name: "Row" }],
+        }));
         // The placement itself, as the canvas draws it: what the Configure tab edits (#1672).
-        $(Assert.equal(trend.cell, cells.get(1n)));
+        $(Assert.equal(trend.cell, cells.get(2n)));
         // A placement's own title names it; a component that reads nothing lists nothing, and has no description.
         const regions = $.let(inspectorSelection(listed, SOURCES, cells, some("c-regions")).unwrap("some"));
         $(Assert.equal(regions.name, "Regions"));
         $(Assert.equal(regions.content, variant("component", { key: "kpi_rail", reads: [], description: none })));
-        $(Assert.equal(regions.layout.most, 4n));
+        // A placement on the page sits in no group.
+        const kpi = $.let(inspectorSelection(listed, SOURCES, cells, some("c-kpi")).unwrap("some"));
+        $(Assert.equal(kpi.layout.within.size(), 0n));
     });
 
     test("a placement whose component the surface does not list is named by its component's key, and reads nothing", $ => {
         const cells = $.const([
-            { key: "c-gone", row: "r1", through: none, span: 6n, height: none, align: variant("center", null), title: none, content: variant("component", "retired_chart") },
+            { key: "c-gone", parent: none, width: variant("share", 50.0), height: variant("content", null), title: none, content: variant("component", "retired_chart") },
         ], ArrayType(Studio.Types.Cell));
         const gone = $.let(inspectorSelection([revenueTrend], SOURCES, cells, some("c-gone")).unwrap("some"));
         $(Assert.equal(gone.name, "retired_chart"));
         $(Assert.equal(gone.content, variant("component", { key: "retired_chart", reads: [], description: none })));
-        $(Assert.equal(gone.layout, { span: 6n, most: 12n, row: 1n, rows: 1n, height: none, align: variant("center", null), reach: 1n, reachMost: 1n }));
+        $(Assert.equal(gone.layout, { width: variant("share", 50.0), height: variant("content", null), direction: none, children: 0n, within: [] }));
     });
 
     test("#1669: a visual is named by its view and its source, and shows its view and its source's name — its key where the surface lists none of it; a text block is named Text; a title names either", $ => {
         const cells = $.const([
-            { key: "c-revenue", row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content: revenueByMonth },
-            { key: "c-stock", row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: some("Stock on hand"), content: stockOnHand },
-            { key: "c-note", row: "r2", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: aboutNote },
+            { key: "top", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+            { key: "c-revenue", parent: some("top"), width: variant("share", 50.0), height: variant("share", 100.0), title: none, content: revenueByMonth },
+            { key: "c-stock", parent: some("top"), width: variant("share", 50.0), height: variant("share", 100.0), title: some("Stock on hand"), content: stockOnHand },
+            { key: "c-note", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: aboutNote },
         ], ArrayType(Studio.Types.Cell));
         const listed = $.let([kpiRail]);
         const revenue = $.let(inspectorSelection(listed, SOURCES, cells, some("c-revenue")).unwrap("some"));
         $(Assert.equal(revenue.name, "Column chart · Orders"));
         $(Assert.equal(revenue.content, variant("visual", { view: "Column chart", source: "Orders" })));
-        $(Assert.equal(revenue.layout.most, 6n));
+        $(Assert.equal(revenue.layout.width, variant("share", 50.0)));
         const stock = $.let(inspectorSelection(listed, SOURCES, cells, some("c-stock")).unwrap("some"));
         $(Assert.equal(stock.name, "Stock on hand"));
         $(Assert.equal(stock.content, variant("visual", { view: "KPI", source: "stock" })));
@@ -106,38 +114,50 @@ describeEast("The builder's inspector — what it shows of the selected placemen
 
     test("nothing selected, or a key the page does not hold, shows nothing", $ => {
         const cells = $.const([
-            { key: "c-kpi", row: "r1", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
+            { key: "c-kpi", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "kpi_rail") },
         ], ArrayType(Studio.Types.Cell));
         const listed = $.let([kpiRail]);
         $(Assert.equal(inspectorSelection(listed, SOURCES, cells, none).hasTag("none"), true));
         $(Assert.equal(inspectorSelection(listed, SOURCES, cells, some("c-elsewhere")).hasTag("none"), true));
     });
 
-    test("#1868: reach, reachMost and most for placements reaching down the page and beside them", $ => {
+    test("#1962: a group answers as a tile does — named Row or Column, its sizes, its direction, the placements it holds and the groups it sits in, outermost first", $ => {
+        // A list 320 px wide beside a column of a table over a chart, 40 and 60 of its height.
         const cells = $.const([
-            { key: "c-tickets", row: "detail", through: some("trend"), span: 3n, height: none, align: variant("top", null), title: some("Open tickets"), content: variant("component", "kpi_rail") },
-            { key: "c-messages", row: "detail", through: none, span: 9n, height: none, align: variant("top", null), title: some("Messages"), content: variant("component", "revenue_trend") },
-            { key: "c-response", row: "trend", through: none, span: 6n, height: some(220n), align: variant("top", null), title: some("Response times"), content: variant("component", "revenue_trend") },
-            { key: "c-notes", row: "notes", through: none, span: 12n, height: none, align: variant("top", null), title: some("Notes"), content: variant("component", "kpi_rail") },
+            { key: "desk", parent: none, width: variant("share", 100.0), height: variant("share", 100.0), title: none, content: variant("group", variant("across", null)) },
+            { key: "c-tickets", parent: some("desk"), width: variant("fixed", 320n), height: variant("share", 100.0), title: some("Open tickets"), content: variant("component", "kpi_rail") },
+            { key: "detail", parent: some("desk"), width: variant("share", 100.0), height: variant("share", 100.0), title: none, content: variant("group", variant("down", null)) },
+            { key: "c-messages", parent: some("detail"), width: variant("share", 100.0), height: variant("share", 40.0), title: some("Messages"), content: variant("component", "revenue_trend") },
+            { key: "c-response", parent: some("detail"), width: variant("share", 100.0), height: variant("share", 60.0), title: some("Response times"), content: variant("component", "revenue_trend") },
         ], ArrayType(Studio.Types.Cell));
         const listed = $.let([revenueTrend, kpiRail]);
-        // Tickets reaches row 2 of 3; messages (span 9) in row 1 caps its most at 3; it may reach down to row 3.
-        const tickets = $.let(inspectorSelection(listed, SOURCES, cells, some("c-tickets")).unwrap("some"));
-        $(Assert.equal(tickets.layout, { span: 3n, most: 3n, row: 1n, rows: 3n, height: none, align: variant("top", null), reach: 2n, reachMost: 3n }));
-        // Messages (span 9) beside tickets (span 3 reaching row 2): 3 + 9 > 10, so messages cannot reach past row 1.
-        const messages = $.let(inspectorSelection(listed, SOURCES, cells, some("c-messages")).unwrap("some"));
-        $(Assert.equal(messages.layout.most, 9n));
-        $(Assert.equal(messages.layout.reach, 1n));
-        $(Assert.equal(messages.layout.reachMost, 1n));
-        // Response times in row 2: tickets reaches into row 2 with span 3, leaving 9 columns; it can reach row 3 (3 + 6 <= 10).
+        const detail = $.let(inspectorSelection(listed, SOURCES, cells, some("detail")).unwrap("some"));
+        $(Assert.equal(detail.name, "Column"));
+        $(Assert.equal(detail.content, variant("group", null)));
+        $(Assert.equal(detail.layout, {
+            width: variant("share", 100.0), height: variant("share", 100.0), direction: some(variant("down", null)), children: 2n,
+            within: [{ key: "desk", name: "Row" }],
+        }));
+        const desk = $.let(inspectorSelection(listed, SOURCES, cells, some("desk")).unwrap("some"));
+        $(Assert.equal(desk.name, "Row"));
+        $(Assert.equal(desk.layout.children, 2n));
+        $(Assert.equal(desk.layout.within.size(), 0n));
+        // The chart sits in the column, which sits in the row: outermost first.
         const response = $.let(inspectorSelection(listed, SOURCES, cells, some("c-response")).unwrap("some"));
-        $(Assert.equal(response.layout.most, 9n));
-        $(Assert.equal(response.layout.reach, 1n));
-        $(Assert.equal(response.layout.reachMost, 2n));
-        // Notes in the last row: reachMost is 1.
-        const notes = $.let(inspectorSelection(listed, SOURCES, cells, some("c-notes")).unwrap("some"));
-        $(Assert.equal(notes.layout.most, 12n));
-        $(Assert.equal(notes.layout.reach, 1n));
-        $(Assert.equal(notes.layout.reachMost, 1n));
+        $(Assert.equal(response.layout.within, [{ key: "desk", name: "Row" }, { key: "detail", name: "Column" }]));
+        $(Assert.equal(response.layout.height, variant("share", 60.0)));
+    });
+
+    test("#1962: a parent that names no group, or the placement itself, sits it on the page — and parents that come round again end the walk", $ => {
+        const cells = $.const([
+            { key: "c-kpi", parent: some("c-kpi"), width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "kpi_rail") },
+            { key: "c-trend", parent: some("c-kpi"), width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "revenue_trend") },
+            { key: "a", parent: some("b"), width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+            { key: "b", parent: some("a"), width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("down", null)) },
+        ], ArrayType(Studio.Types.Cell));
+        const listed = $.let([revenueTrend, kpiRail]);
+        $(Assert.equal(inspectorSelection(listed, SOURCES, cells, some("c-kpi")).unwrap("some").layout.within.size(), 0n));
+        $(Assert.equal(inspectorSelection(listed, SOURCES, cells, some("c-trend")).unwrap("some").layout.within.size(), 0n));
+        $(Assert.equal(inspectorSelection(listed, SOURCES, cells, some("a")).unwrap("some").layout.within, [{ key: "b", name: "Column" }]));
     });
 }, { platformFns: TestImpl });

@@ -13,7 +13,7 @@
 
 import { describe, test, expect } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
-import { East, NullType, encodeBeast2For, none } from "@elaraai/east";
+import { East, NullType, encodeBeast2For, none, variant } from "@elaraai/east";
 import { Reactive, State, UIComponentType } from "@elaraai/east-ui/internal";
 import { StateRuntime } from "@elaraai/east-ui-components";
 import { markOf } from "@elaraai/east-ui-components/testing";
@@ -22,7 +22,7 @@ import * as ex from "@elaraai/e3-ui/examples/studio/studio";
 import { act, settle } from "../e3-web-mount.test-utils.js";
 import { condition } from "../query/visual/visual.test-utils.js";
 import {
-    components, PAGES, h, ASKED, withEntry, pageAt, readRecord, tile, inspector, openTabName, openTab, spanOf, textIn, placed, select, keyOn, press, type Key,
+    components, PAGES, h, ASKED, withEntry, pageAt, readRecord, tile, inspector, openTabName, openTab, widthOf, textIn, placed, share, FULL, CONTENT, select, keyOn, press, type Key,
 } from "./builder.test-utils.js";
 
 /** A page's reader's filters, as the UI store holds them. */
@@ -37,15 +37,16 @@ describe("<Studio.Builder> — what a placement holds (#1669)", () => {
     const stock = Studio.visual.of("stock", Studio.visual.kpi({ value: Studio.visual.sum("units") }));
     const noteWas = Studio.visual.text("Figures are to last night.", "About these numbers");
     const note = Studio.visual.text("Figures are to last night.\nRefreshed at six.\n\n\nAsk the desk for more.", "About these numbers");
-    /** The Notes page: live as v1 — the note over the sales as columns — and its draft since: the note edited, the sales as bars, the KPI beside them, and a component under them. */
+    /** The Notes page: live as v1 — the note over a row of the sales as columns — and its draft since: the note edited, the sales as bars, the KPI beside them in the row, and a component under them. */
     const NOTES_PAGE = pageAt(NOTES, {
         title: "Notes",
         cells: [
-            placed("n-note", "r1", 12n, note), placed("n-sales", "r2", 8n, bars), placed("n-stock", "r2", 4n, stock),
-            placed("n-kpi", "r3", 12n, Studio.visual.component("kpi_rail")),
+            placed("n-note", note),
+            ...Studio.across([placed("n-sales", bars, share(66.67), FULL), placed("n-stock", stock, share(33.33), FULL)], { height: CONTENT }),
+            placed("n-kpi", Studio.visual.component("kpi_rail")),
         ],
         filters: [],
-    }, { version: 1n, page: { title: "Notes", cells: [placed("n-note", "r1", 12n, noteWas), placed("n-sales", "r2", 8n, columns)], filters: [] } });
+    }, { version: 1n, page: { title: "Notes", cells: [placed("n-note", noteWas), ...Studio.across([placed("n-sales", columns, share(66.67), FULL)], { height: CONTENT })], filters: [] } });
 
     /** A builder that lists the sales as a source, its surface holding the Notes page open. */
     const notesBuilder = {
@@ -67,6 +68,8 @@ describe("<Studio.Builder> — what a placement holds (#1669)", () => {
         await h.patch(ex.studioPages, withEntry(NOTES, NOTES_PAGE)(PAGES));
         return h.mount(notesBuilder, { storageKey: "studio-builder" });
     }
+    /** The sales' width a grid cell narrower, as the canvas names it. */
+    const NARROWER = "65%";
     /** Whether a canvas tile draws a frame. */
     const framed = (c: HTMLElement, key: string) => tile(c, key).querySelector("[data-frame]") !== null;
 
@@ -117,7 +120,7 @@ describe("<Studio.Builder> — what a placement holds (#1669)", () => {
         expect([pressed(part("view")!), pressed(part("kind")!)]).toEqual([["Chart"], ["Bar"]]);
         expect([block("data"), block("config"), block("footer")]).toEqual([null, null, null]);
         await openTab(container, "Layout");
-        expect(inspector(container).querySelector("[data-inspector-span]")!.textContent).toBe("8 / 12");
+        expect(inspector(container).querySelector<HTMLInputElement>("[data-inspector-amount=width]")!.value).toBe("67%");
 
         // A visual selected opens its Configure tab (EDT-1); a source the surface does not list is named by its key.
         await select(container, "n-stock");
@@ -142,15 +145,16 @@ describe("<Studio.Builder> — what a placement holds (#1669)", () => {
         expect(block("footer")!.textContent).toBe("Published component · logic immutable");
     });
 
-    test("a layout edit of a visual is a draft like any other, and Save keeps what it holds", async () => {
+    test("a layout edit of a visual is a draft like any other — a share narrowed, the room going to the tile beside it — and Save keeps what it holds", async () => {
         const { container } = await mountNotes();
         await keyOn(container, "n-sales", { key: "[" });
-        expect(spanOf(container, "n-sales")).toBe("7");
+        expect(widthOf(container, "n-sales")).toBe(NARROWER);
         await press("Save");
         const notes = (await readRecord()).get(NOTES)!;
         if (notes.kind.type !== "page") throw new Error("expected a page");
-        expect(notes.draft.cells.map((c) => [c.key, c.span, c.content])).toEqual([
-            ["n-note", 12n, note], ["n-sales", 7n, bars], ["n-stock", 4n, stock], ["n-kpi", 12n, Studio.visual.component("kpi_rail")],
+        expect(notes.draft.cells.map((c) => [c.key, c.width, c.content])).toEqual([
+            ["n-note", FULL, note], ["across-n-sales", FULL, variant("group", variant("across", null))], ["n-sales", share(64.7887323943662), bars], ["n-stock", share(35.2112676056338), stock],
+            ["n-kpi", FULL, Studio.visual.component("kpi_rail")],
         ]);
     });
 
@@ -168,8 +172,8 @@ describe("<Studio.Builder> — what a placement holds (#1669)", () => {
         expect([...dialog.querySelectorAll("[data-publish-change]")].map((row) => [row.getAttribute("data-publish-change"), row.textContent])).toEqual([
             ["configured", "Configured Texttext edited"],
             ["configured", "Configured Bar chart · Salesview Column chart → Bar chart · values 1 → 2"],
-            ["added", "Added KPI · stockrow 2 · span 4"],
-            ["added", "Added KPI railrow 3 · span 12"],
+            ["added", "Added KPI · stockrow 1 · 33% × 100%"],
+            ["added", "Added KPI railpage · 100% × content"],
         ]);
         expect(markOf(dialog.querySelector('[data-publish-change="configured"] [data-sign]'))).toBe("fas plus-minus");
     });
@@ -195,8 +199,8 @@ describe("<Studio.Builder> — what a placement holds (#1669)", () => {
     test("the publish popover's change list says a component by its name, never its key: one swapped for another names both", async () => {
         // The Notes page, live with the KPI rail; its draft holds the revenue trend in its place.
         const swapped = pageAt(NOTES,
-            { title: "Notes", cells: [placed("n-kpi", "r1", 12n, Studio.visual.component("revenue_trend"))], filters: [] },
-            { version: 1n, page: { title: "Notes", cells: [placed("n-kpi", "r1", 12n, Studio.visual.component("kpi_rail"))], filters: [] } });
+            { title: "Notes", cells: [placed("n-kpi", Studio.visual.component("revenue_trend"))], filters: [] },
+            { version: 1n, page: { title: "Notes", cells: [placed("n-kpi", Studio.visual.component("kpi_rail"))], filters: [] } });
         await h.patch(ex.studioPages, withEntry(NOTES, swapped)(PAGES));
         await h.mount(notesBuilder, { storageKey: "studio-builder" });
         await press("Publish…");

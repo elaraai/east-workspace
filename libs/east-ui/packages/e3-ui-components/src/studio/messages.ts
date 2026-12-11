@@ -70,8 +70,6 @@ export interface StudioMessages {
     collections: () => string;
     /** The inspector's pane — its tab and its rail's name. */
     inspector: () => string;
-    /** The inspector's rail badge — the selected placement's span, `8/12`. */
-    spanBadge: (p: { span: string }) => string;
     /** A placement whose component the surface does not list — its heading. */
     noComponent: (p: { key: string }) => string;
     /** Under it. */
@@ -619,6 +617,8 @@ export interface StudioMessages {
     selectedVisual: () => string;
     /** Its eyebrow while a text block is selected. */
     selectedText: () => string;
+    /** Its eyebrow while a group is selected (#1962). */
+    selectedGroup: () => string;
     /** The eyebrow over a visual's view. */
     view: () => string;
     /** The Data block's eyebrow. */
@@ -633,40 +633,48 @@ export interface StudioMessages {
     noDescription: () => string;
     /** The Layout block's eyebrow. */
     layout: () => string;
-    /** The span stepper's label. */
-    columnSpan: () => string;
-    /** The span as the stepper shows it — `8 / 12`. */
-    spanOf: (p: { span: string }) => string;
-    /** The stepper's minus button. */
-    decreaseSpan: () => string;
-    /** The stepper's plus button. */
-    increaseSpan: () => string;
-    /** The row field's label. */
-    row: () => string;
-    /** The row-reach stepper's label (#1868). */
-    reachRows: () => string;
-    /** How many rows a placement reaches, as the stepper shows it — `1 row`, `3 rows`. */
-    reachOf: (p: { n: number; rows: string }) => string;
-    /** The row-reach stepper's minus button. */
-    decreaseRows: () => string;
-    /** The row-reach stepper's plus button. */
-    increaseRows: () => string;
-    /** Under the row-reach stepper while a placement spans rows — `Fills rows 1–2; height and align apply under 960 px`. */
-    reachHint: (p: { first: string; last: string }) => string;
-    /** The height field's label. */
+    /** The Within row's label: the groups a placement sits in, outermost first (#1962). */
+    within: () => string;
+    /** The Within row of a placement that sits on the page itself, in no group. */
+    withinPage: () => string;
+    /** The width's label. */
+    width: () => string;
+    /** The height's label. */
     height: () => string;
-    /** A height that is its content's own. */
-    auto: () => string;
-    /** A height in px — `240 px`. */
+    /** A size that is a share of its group's room. */
+    sizeShare: () => string;
+    /** A size fixed in px. */
+    sizeFixed: () => string;
+    /** A size that is its content's own. */
+    sizeContent: () => string;
+    /** A share, as its amount field shows it — `33%`. */
+    percent: (p: { percent: string }) => string;
+    /** A size in px — `320 px`. */
     px: (p: { px: string }) => string;
-    /** The alignment's label. */
-    align: () => string;
-    /** At the row's top. */
-    alignTop: () => string;
-    /** Centred in the row. */
-    alignCenter: () => string;
-    /** As tall as the row. */
-    alignStretch: () => string;
+    /** A phone's size stepper's minus button. */
+    decreaseSize: (p: { axis: "width" | "height" }) => string;
+    /** A phone's size stepper's plus button. */
+    increaseSize: (p: { axis: "width" | "height" }) => string;
+    /** Under a fixed width: a screen too narrow takes it down. */
+    fixedWidthNote: () => string;
+    /** Under a fixed height: a shorter screen scrolls. */
+    fixedHeightNote: () => string;
+    /** The Arrangement row's label: the way a group lays out its placements. */
+    arrangement: () => string;
+    /** A group laying out its placements side by side. */
+    across: () => string;
+    /** A group laying out its placements one under another. */
+    down: () => string;
+    /** The button that makes a group's shares equal. */
+    equalShares: () => string;
+    /** Under the Arrangement row while a tile is selected: why its controls are disabled. */
+    arrangementGroupOnly: () => string;
+    /** A group laying out across, as its tile on the canvas names it. */
+    groupRow: () => string;
+    /** A group laying out down, as its tile on the canvas names it. */
+    groupColumn: () => string;
+    /** A group's tile's meta on the canvas — how many placements it lays out, and which way: `3 across`. */
+    groupMeta: (p: { n: number; count: string; across: boolean }) => string;
     /** The inspector's footer. */
     published: () => string;
     /** The inspector with nothing selected — its heading. */
@@ -766,7 +774,7 @@ export interface StudioMessages {
     /** How many changes while nothing changed — `No changes since v4`. */
     noChangesSince: (p: { version: string }) => string;
     /** A change's verb, before the placement's name — `Added`, `Resized` — or the page's starting filters' — `Changed`. */
-    changeVerb: (p: { change: "filters" | "added" | "removed" | "moved" | "resized" | "height" | "reached" | "aligned" | "retitled" | "configured" }) => string;
+    changeVerb: (p: { change: "filters" | "added" | "removed" | "moved" | "resized" | "retitled" | "configured" }) => string;
     /** The publish popover's Apply. */
     saveAsDraft: () => string;
     /** The publish popover's commit button — `Publish v4`; for a template, `Publish`. */
@@ -779,12 +787,6 @@ export interface StudioMessages {
     phoneOnPage: () => string;
     /** A phone's inspector's one tab. */
     phoneDetails: () => string;
-    /** The strip's Inspector meta — `row 2`. */
-    phoneRowMeta: (p: { row: string }) => string;
-    /** The inspector's meta line — `row 2 · columns 1–8`. */
-    phoneWhere: (p: { row: string; first: string; last: string }) => string;
-    /** The inspector's Row readout — `2 of 3`. */
-    phoneRowOf: (p: { row: string; rows: string }) => string;
     /** The inspector's Move. */
     phoneMove: () => string;
     /** Nothing selected on a phone: first. */
@@ -985,7 +987,7 @@ export interface StudioMessagesProviderProps {
  * ```tsx
  * const GERMAN: Partial<StudioMessages> = {
  *     nothingSelected: () => "Nichts ausgewählt",
- *     columnSpan: () => "Spaltenbreite",
+ *     width: () => "Breite",
  * };
  *
  * <I18nProvider locale="de-DE">

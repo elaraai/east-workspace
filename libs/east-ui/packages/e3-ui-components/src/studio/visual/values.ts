@@ -10,8 +10,9 @@
  * from its measure and its fields' labels — and the format its numbers take,
  * its own or else its field's; a change against a compare, coloured by which way is better
  * (KPI-2); how a value stands to its goal; a number where room is short and
- * the unit said beside it; and a KPI's whole model, read from its answers,
- * its words made.
+ * the unit said beside it; a KPI's whole model, read from its answers,
+ * its words made; and the least size a placement's tile is laid out at
+ * (#1962).
  *
  * It imports neither React nor the renderers.
  *
@@ -19,7 +20,7 @@
  */
 
 import { none, printJq, some, variant, type EastType, type ValueTypeOf, type option } from "@elaraai/east";
-import type { StudioSourceType, StudioVisualType } from "@elaraai/e3-ui/internal";
+import type { StudioContentType, StudioSourceType, StudioVisualType } from "@elaraai/e3-ui/internal";
 import { tickFormatOf, type Formatters, type TickFormatOpt, type ValueFormat } from "@elaraai/east-ui-components";
 import { pagePlace, type PagePlace } from "@elaraai/east-ui-components/internal";
 import { human, plural, type QueryWords } from "../../query/model/words.js";
@@ -41,14 +42,48 @@ export type Visual = ValueTypeOf<typeof StudioVisualType>;
 
 /**
  * Whether a visual draws a vertically scrollable collection (a table — records,
- * summary or pivot — a list, or a deck): bounded when its placement height is
- * `Auto` and allowed to shrink to the smallest Layout height preset (`160 px`).
+ * summary or pivot — a list, or a deck): bounded when its placement's height is
+ * its content's, and scrolled inside a tile down to its least height
+ * ({@link leastSize}).
  *
  * @param visual - The visual
  * @returns `true` when the visual scrolls its items inside its tile
  */
 export function isScrollableVisual(visual: Visual): boolean {
     return visual.view.type === "table" || visual.view.type === "list" || visual.view.type === "deck";
+}
+
+/** What a placement holds, decoded. */
+type Content = ValueTypeOf<typeof StudioContentType>;
+
+/** The least sizes of what a placement holds, in px, each a whole number of grid cells (#1962). */
+const LEAST: Readonly<Record<VisualView["type"] | "text" | "component", { readonly w: bigint; readonly h: bigint }>> = {
+    kpi: { w: 140n, h: 100n },
+    chart: { w: 200n, h: 140n },
+    table: { w: 240n, h: 160n },
+    list: { w: 160n, h: 160n },
+    deck: { w: 160n, h: 160n },
+    text: { w: 160n, h: 60n },
+    component: { w: 160n, h: 60n },
+};
+
+/**
+ * The least width and height a placement's tile is laid out at (#1962): the
+ * smallest at which every part of it holds — a KPI 140 × 100 px, a chart
+ * 200 × 140, a table 240 × 160, a list or a deck 160 × 160, a text block or a
+ * component of the solution's own 160 × 60. The one table of them: the canvas,
+ * the page, a library card's wireframe and the phone's preview read it.
+ *
+ * @param content - What the placement holds
+ * @returns Its least width and height, in px; `undefined` for a group, whose least size is its placements'
+ */
+export function leastSize(content: Content): { readonly w: bigint; readonly h: bigint } | undefined {
+    switch (content.type) {
+        case "visual": return LEAST[content.value.view.type];
+        case "text": return LEAST.text;
+        case "component": return LEAST.component;
+        case "group": return undefined;
+    }
 }
 
 /** What a visual draws. */

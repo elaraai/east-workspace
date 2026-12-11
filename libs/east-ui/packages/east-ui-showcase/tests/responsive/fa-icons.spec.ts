@@ -504,29 +504,6 @@ test.describe("a Chakra part's icon is Font Awesome's, in the box Chakra's own t
             expect(unlike(steppers, /^chevron-(up|down)$/, [19, 13], [9, 9]), "a stepper not 9px in its 19 × 13 trigger").toEqual([]);
         });
 
-        test(`Studio's height select: its chevron and the picked item's check 16px square (${theme})`, async ({ page }) => {
-            test.setTimeout(120_000);
-            const row = await openExample(page, "e3/studio/studio/studioBuilder", theme);
-            const builder = page.locator(row).locator("[data-studio-builder]").first();
-            await expect(builder.locator("[data-snap-grid-tile]").first()).toBeVisible({ timeout: 30_000 });
-            // The mock's width: the inspector shows its layout's fields beside the canvas.
-            await builder.evaluate((root) => { (root as HTMLElement).style.width = "1440px"; });
-            await settled(page);
-            await builder.locator("[data-snap-grid-tile]").first().click();
-            await settled(page);
-            // The inspector opens on what the tile holds (#1672): its height is on its Layout tab.
-            await builder.getByRole("tab", { name: "Layout" }).click();
-            const height = page.locator(row).locator("[data-inspector-height]").first();
-            await expect(height).toBeVisible();
-            await settled(page);
-            expect(unlike(await partIcons(page, row, "[data-studio-inspector] [data-scope='select'][data-part='indicator']"), "chevron-down", [16, 16], [16, 16]), "the height's chevron not 16px square").toEqual([]);
-            await height.click();
-            await page.locator(openList("select")).waitFor();
-            await settled(page);
-            const checks = shown(await partIcons(page, openList("select"), "[data-part='item-indicator']"));
-            expect([checks.length, unlike(checks, "check", [16, 16], [16, 16])], "the picked height's check not 16px square").toEqual([1, []]);
-        });
-
         test(`the query builder's note close is a 14px xmark in its 24px button (${theme})`, async ({ page }) => {
             test.setTimeout(120_000);
             const row = await openExample(page, "e3/query/query/queryBuilder", theme);

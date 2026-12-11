@@ -70,7 +70,7 @@ export type StudioFrameLiteral = "card" | "none";
  * @property name - Its name, in the palette and the inspector
  * @property category - The palette group it sits in
  * @property icon - A Font Awesome solid icon name
- * @property span - The span a new placement takes, in columns of 12
+ * @property span - The span a new placement took, in columns of 12 — declared still, and read by nothing since a page lays out in rows and columns that nest (#1962)
  * @property description - What it shows — the inspector's "fixed by developer" block
  * @property frame - Drawn in a tile frame, or bare
  * @property tags - Its tags, which the palette's Filter menu offers
@@ -156,7 +156,7 @@ export const componentNames = East.function(
  * @property name - Its name, in the palette and the inspector
  * @property category - The palette group it sits in
  * @property icon - A Font Awesome solid icon name
- * @property span - The span a new placement takes; `12n` when omitted
+ * @property span - The span a new placement took; `12n` when omitted — read by nothing since a page lays out in rows and columns that nest (#1962)
  * @property description - What it shows — the inspector's "fixed by developer" block
  * @property frame - `"card"` (the default) or `"none"`, which renders bare
  * @property tags - Its tags, which the palette's Filter menu offers
@@ -170,7 +170,7 @@ export interface StudioComponentMeta {
     category: string;
     /** A Font Awesome solid icon name. */
     icon: string;
-    /** The span a new placement takes, in columns of 12; `12n` when omitted. */
+    /** The span a new placement took, in columns of 12; `12n` when omitted — read by nothing since a page lays out in rows and columns that nest (#1962). */
     span?: bigint;
     /** What it shows — the inspector's "fixed by developer" block. */
     description?: string;

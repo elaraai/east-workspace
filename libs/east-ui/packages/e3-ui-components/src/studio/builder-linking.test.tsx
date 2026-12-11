@@ -21,19 +21,21 @@ import { Reactive, State, UIComponentType } from "@elaraai/east-ui/internal";
 import { Data, Record, Studio, StudioKeyType } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/studio/studio";
 import { act, settle } from "../e3-web-mount.test-utils.js";
-import { components, PAGES, h, ASKED, withEntry, pageAt, readRecord, tile, placed, press, type Key } from "./builder.test-utils.js";
+import { components, PAGES, h, ASKED, withEntry, pageAt, readRecord, tile, tilesDrawn, placed, press, share, FULL, CONTENT, type Key } from "./builder.test-utils.js";
 
 describe("<Studio.Builder> — linking on the canvas (#1673)", () => {
     const LINKS: Key = { project: "ops", page: "h-links" };
     const v = Studio.visual;
-    /** The Links page, never published: the regions as a list, whose click selects; the sales as bars, whose click filters; their count; and a note. */
+    /** The Links page, never published: a row of the regions as a list, whose click selects, the sales as bars, whose click filters, and their count; and a note under it. */
     const LINKS_PAGE = pageAt(LINKS, {
         title: "Links",
         cells: [
-            placed("l-regions", "r1", 4n, v.of("sales", v.list({ item: v.group("region"), values: [v.sum("revenue")] }))),
-            placed("l-channels", "r1", 4n, v.of("sales", v.bar({ x: v.group("channel"), values: [v.sum("revenue")] }))),
-            placed("l-count", "r1", 4n, v.of("sales", v.kpi({ value: v.count() }))),
-            placed("l-note", "r2", 12n, v.text("Figures are to last night.")),
+            ...Studio.across([
+                placed("l-regions", v.of("sales", v.list({ item: v.group("region"), values: [v.sum("revenue")] })), share(33.33), FULL),
+                placed("l-channels", v.of("sales", v.bar({ x: v.group("channel"), values: [v.sum("revenue")] })), share(33.33), FULL),
+                placed("l-count", v.of("sales", v.kpi({ value: v.count() })), share(33.34), FULL),
+            ], { height: CONTENT }),
+            placed("l-note", v.text("Figures are to last night.")),
         ],
         filters: [],
     });
@@ -136,19 +138,18 @@ describe("<Studio.Builder> — linking on the canvas (#1673)", () => {
         expect(now.get("l-channels")!.click).toEqual(variant("select", null));
     });
 
-    test("LNK-8: a leader's frame's Add a linked visual places a new chart in a new row after it, on its source, already following it, selected; a leader whose click was not select is switched; a KPI offers none", async () => {
+    test("LNK-8: a leader's frame's Add a linked visual places a new chart under it, on its source, already following it, selected; a leader whose click was not select is switched; a KPI offers none", async () => {
         const { container } = await mountLinks();
         await waitFor(() => expect(tile(container, "l-regions")).not.toBeNull());
-        const rows = () => [...container.querySelectorAll("[data-snap-grid-rows] [data-snap-grid-row]")].map((row) => [...row.querySelectorAll(":scope > [data-snap-grid-tile]")].map((el) => el.getAttribute("data-snap-grid-tile")));
-        expect(rows()).toEqual([["l-regions", "l-channels", "l-count"], ["l-note"]]);
+        expect(tilesDrawn(container)).toEqual(["l-regions", "l-channels", "l-count", "l-note"]);
         await frameAction(container, "l-regions", "Add a linked visual");
-        // A new row after the leader's, before the note's; the new chart selected, saying what it follows.
-        await waitFor(() => expect(rows()).toEqual([["l-regions", "l-channels", "l-count"], ["linked-1"], ["l-note"]]));
+        // Under the leader, in a column of the two in the row; the new chart selected, saying what it follows.
+        await waitFor(() => expect(tilesDrawn(container)).toEqual(["l-regions", "linked-1", "l-channels", "l-count", "l-note"]));
         expect(tile(container, "linked-1").hasAttribute("data-selected")).toBe(true);
         expect(follows(container, "linked-1")).toBe("follows Regions");
         // The bars' click filters: adding a chart that follows them switches it to select.
         await frameAction(container, "l-channels", "Add a linked visual");
-        await waitFor(() => expect(rows()).toEqual([["l-regions", "l-channels", "l-count"], ["linked-2"], ["linked-1"], ["l-note"]]));
+        await waitFor(() => expect(tilesDrawn(container)).toEqual(["l-regions", "linked-1", "l-channels", "linked-2", "l-count", "l-note"]));
         // A KPI's clicks tell no field: nothing can follow it, and its frame offers Link alone.
         await clickTile(container, "l-count");
         expect([...tile(container, "l-count").querySelectorAll("[data-snap-grid-action]")].map((b) => b.getAttribute("data-snap-grid-action"))).toEqual(["link"]);

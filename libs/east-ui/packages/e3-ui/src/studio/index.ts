@@ -5,8 +5,9 @@
 
 /**
  * The Studio (#787) — components developers publish as code, the sources a
- * surface lists, and the pages operators build on the 12-column snap grid
- * from components, visuals over those sources, and text blocks (#1669).
+ * surface lists, and the pages operators build from components, visuals over
+ * those sources, and text blocks (#1669), in rows and columns that nest
+ * (#1962).
  *
  * @packageDocumentation
  */
@@ -29,8 +30,9 @@ import {
     StudioPages,
     StudioPagesType,
     StudioStatusType,
+    placements,
 } from "./pages.js";
-import { studioPagesValue } from "./value.js";
+import { studioAcross, studioDown, studioPagesValue } from "./value.js";
 import { StudioPage, StudioVersionType } from "./page.js";
 import { StudioBuilder } from "./builder.js";
 import { StudioLibrary, StudioShowsType } from "./library.js";
@@ -126,9 +128,13 @@ export {
     saveFilters,
     saveFiltersAt,
     studioEntry,
+    placements,
     type StudioPagesHandle,
 } from "./pages.js";
-export { studioPagesValue, type StudioPageInput, type StudioTemplateInput, type StudioCellInput, type StudioLayoutInput, type StudioLiveInput } from "./value.js";
+export {
+    studioAcross, studioDown, studioPagesValue,
+    type StudioPageInput, type StudioTemplateInput, type StudioCellInput, type StudioGroupSize, type StudioLayoutInput, type StudioLiveInput,
+} from "./value.js";
 export {
     StudioAxisSpanType,
     StudioAxisType,
@@ -243,8 +249,8 @@ export {
     type StudioStyleField,
 } from "./series.js";
 export {
-    StudioEntryV1Type, StudioEntryV2Type, StudioEntryV3Type, StudioEntryV4Type, StudioMigrations, cellContent, entryFields, entryPublished,
-    chartAxes, type StudioMigrationsNamespace,
+    StudioEntryV1Type, StudioEntryV2Type, StudioEntryV3Type, StudioEntryV4Type, StudioEntryV5Type, StudioMigrations, cellContent, entryFields,
+    entryPublished, chartAxes, entryLayout, type StudioMigrationsNamespace,
 } from "./migrations.js";
 export {
     StudioPage,
@@ -359,7 +365,7 @@ export interface StudioTypes {
     Live: typeof StudioLiveType;
     /** A page's layout: its title, its placements and its starting filters ({@link StudioPageType}). */
     Page: typeof StudioPageType;
-    /** One placement on a page ({@link StudioCellType}). */
+    /** One placement on a page, a tile or a group: the group it sits in, its sizes, its title and what it holds ({@link StudioCellType}). */
     Cell: typeof StudioCellType;
     /** One of a page's starting filters: what every reader's filters of it start as ({@link StudioPageFilterType}). */
     PageFilter: typeof StudioPageFilterType;
@@ -367,7 +373,7 @@ export interface StudioTypes {
     Version: typeof StudioVersionType;
     /** What a page library's frame shows in place: the library, a page, or a page in the builder ({@link StudioShowsType}). */
     Shows: typeof StudioShowsType;
-    /** What a placement holds: a component's key, a visual or a text block ({@link StudioContentType}). */
+    /** What a placement holds: a component's key, a visual, a text block, or — a group — the way it lays out its placements ({@link StudioContentType}). */
     Content: StudioContentType;
     /** A visual: its source, its filter, its view, its click and the visual it follows ({@link StudioVisualType}). */
     Visual: StudioVisualType;
@@ -427,12 +433,17 @@ export interface StudioNamespace {
     visual: typeof StudioVisuals;
     /** The pages record's value: every page and template a solution ships in it, each built as every write builds an entry ({@link studioPagesValue}). */
     value: typeof studioPagesValue;
+    /** A row of placements, as the flat placements a layout holds: a group laying them out across, each placement's `parent` written ({@link studioAcross}). */
+    across: typeof studioAcross;
+    /** A column of placements, as the flat placements a layout holds: a group laying them out down, each placement's `parent` written ({@link studioDown}). */
+    down: typeof studioDown;
     /**
      * The pages record's migration steps ({@link StudioMigrations}). A record lists the ones it has not applied:
      * `migration.rows("entry_fields", Studio.migrations.entryFields)`, then
      * `migration.rows("entry_published", Studio.migrations.entryPublished)`, then
-     * `migration.rows("chart_axes", Studio.migrations.chartAxes)` where it was first declared once a placement held
-     * content, and all three after `migration.rows("cell_content", Studio.migrations.cellContent)` where it lists that
+     * `migration.rows("chart_axes", Studio.migrations.chartAxes)`, then
+     * `migration.rows("entry_layout", Studio.migrations.entryLayout)` where it was first declared once a placement held
+     * content, and all four after `migration.rows("cell_content", Studio.migrations.cellContent)` where it lists that
      * step or still holds the form before it.
      */
     migrations: typeof StudioMigrations;
@@ -491,7 +502,8 @@ const types: StudioTypes = {
  * The Studio — components developers publish as code (`Studio.component`),
  * the sources a surface lists (`Studio.source`), the pages record operators
  * build (`Studio.Types.Pages`, the entries it ships `Studio.value`, their
- * content built with `Studio.visual`, its migrations `Studio.migrations`), the
+ * content built with `Studio.visual` and nested with `Studio.across` and
+ * `Studio.down`, its migrations `Studio.migrations`), the
  * alerts record it may declare
  * (`Studio.Types.Alerts`, #1674), and the components a solution mounts: the
  * builder (`<Studio.Builder>`), the page library (`<Studio.Library>`), one
@@ -502,6 +514,8 @@ export const Studio: StudioNamespace = {
     source: createSource,
     visual: StudioVisuals,
     value: studioPagesValue,
+    across: studioAcross,
+    down: studioDown,
     migrations: StudioMigrations,
     Builder: StudioBuilder,
     Library: StudioLibrary,
@@ -545,6 +559,8 @@ export interface StudioInternalNamespace extends Omit<StudioNamespace, "Types"> 
     deleteAlertsOf: typeof deleteAlertsOf;
     /** The changes from one layout of a page to another. */
     changes: typeof StudioPages.changes;
+    /** A page's placements that are not groups, in its order: what every reader that walks a page's placements walks (#1962, {@link placements}). */
+    placements: typeof placements;
     /** A page's status: live or draft. */
     status: typeof StudioPages.status;
     /** Saves a batch of writes to alerts — a Save, a pause, a delete, a firing — one patch through the alerts record (#1674). */
@@ -577,6 +593,8 @@ export const StudioInternal: StudioInternalNamespace = {
     source: createSource,
     visual: StudioVisuals,
     value: studioPagesValue,
+    across: studioAcross,
+    down: studioDown,
     migrations: StudioMigrations,
     Builder: StudioBuilder,
     Library: StudioLibrary,
@@ -597,6 +615,7 @@ export const StudioInternal: StudioInternalNamespace = {
     deleteEntry: StudioPages.deleteEntry,
     deleteAlertsOf,
     changes: StudioPages.changes,
+    placements,
     status: StudioPages.status,
     saveAlerts,
     alertFiring,

@@ -28,7 +28,7 @@ import { Data, Record, Studio, StudioKeyType } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/studio/studio";
 import { act, retypeNumber, settle } from "../e3-web-mount.test-utils.js";
 import {
-    ASKED, PAGES, commits, components, h, inspector, pageAt, placed, press, readRecord, select, withEntry, type Key,
+    ASKED, PAGES, commits, components, h, inspector, pageAt, placed, press, readRecord, select, withEntry, share, FULL, CONTENT, type Key,
 } from "./builder.test-utils.js";
 
 describe("<Studio.Builder> — combo series well & series settings (#1873, #1961)", () => {
@@ -47,10 +47,10 @@ describe("<Studio.Builder> — combo series well & series settings (#1873, #1961
 
     const COMBO_PAGE = pageAt(COMBO_KEY, {
         title: "Combo",
-        cells: [
-            placed("c-combo", "r1", 6n, initialCombo),
-            placed("c-status", "r1", 6n, statusCombo),
-        ],
+        cells: Studio.across([
+            placed("c-combo", initialCombo, share(50), FULL),
+            placed("c-status", statusCombo, share(50), FULL),
+        ], { height: CONTENT }),
         filters: [],
     });
 

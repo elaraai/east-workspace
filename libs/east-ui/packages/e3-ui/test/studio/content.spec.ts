@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 
 import { ArrayType, East, FloatType, OptionType, SortedMap, StringType, StructType, checkJq, compareFor, equalFor, isTypeEqual, none, some, variant, type ValueTypeOf } from "@elaraai/east";
 import { describeEast, Assert, TestImpl } from "@elaraai/east-node-std";
-import { Text, UIComponentType } from "@elaraai/east-ui/internal";
+import { SnapGrid, Text, UIComponentType } from "@elaraai/east-ui/internal";
 
 import { Studio } from "@elaraai/e3-ui";
 import {
@@ -218,13 +218,16 @@ describe("Studio.visual — a visual's parts, each with its defaults (#1669)", (
         assert.ok(isTypeEqual(Studio.Types.Visual, StudioVisualType));
         assert.ok(isTypeEqual(Studio.Types.View, StudioViewType));
         // A variant's cases are held in name order.
-        assert.deepEqual(Object.keys(Studio.Types.Content.cases), ["component", "text", "visual"]);
+        assert.deepEqual(Object.keys(Studio.Types.Content.cases), ["component", "group", "text", "visual"]);
         assert.deepEqual(Object.keys(Studio.Types.View.cases), ["chart", "deck", "kpi", "list", "table"]);
         // A page's filter: a jq condition on one source's rows, and the placement whose click made it.
         assert.deepEqual(Object.keys(Studio.Types.Filter.fields), ["source", "where", "from"]);
         assert.deepEqual(Object.keys(Studio.Types.Chart.cases), ["area", "bar", "column", "combo", "line", "pie", "scatter"]);
         assert.deepEqual(Object.keys(Studio.Types.Table.cases), ["pivot", "records", "summary"]);
-        assert.deepEqual(Object.keys(Studio.Types.Cell.fields), ["key", "row", "through", "span", "height", "align", "title", "content"]);
+        // A placement (#1962): the group it sits in, its sizes, its title and what it holds — a group's content the way it lays out.
+        assert.deepEqual(Object.keys(Studio.Types.Cell.fields), ["key", "parent", "width", "height", "title", "content"]);
+        assert.ok(isTypeEqual(Studio.Types.Content.cases.group, SnapGrid.Types.Direction));
+        assert.ok(isTypeEqual(Studio.Types.Cell.fields.width, SnapGrid.Types.Size));
         // An axis (#1960): nothing set is every Option `none`, zero's first case `auto`, the right axis's first case its own.
         assert.deepEqual(Object.keys(Studio.Types.Axis.fields), ["least", "greatest", "zero", "ticks"]);
         assert.deepEqual(Object.keys(Studio.Types.Axis.fields.zero.cases), ["auto", "include", "omit"]);
@@ -241,6 +244,9 @@ const RAIL = v.component("kpi_rail");
 const TREND = v.component("revenue_trend");
 const RETIRED = v.component("retired");
 const NOTE = v.text("A note");
+/** A row and a column: a group's content, the way it lays out its placements (#1962). */
+const ROW = variant("group", variant("across", null));
+const COLUMN_GROUP = variant("group", variant("down", null));
 /** Each form's view, words and icon, in order. */
 const VIEWS = FORMS.map((form) => form.view);
 const WORDS = FORMS.map((form) => form.words);
@@ -264,7 +270,7 @@ describeEast("A placement's content, in words (#1669)", (test) => {
         $(Assert.equal(views.map((_$2, view) => viewIcon(view)), ICONS));
     });
 
-    test("a visual is its view and its source's name — its source's key where the surface lists none of it; a component its name — its key where the surface lists none of it; a text block Text", $ => {
+    test("a visual is its view and its source's name — its source's key where the surface lists none of it; a component its name — its key where the surface lists none of it; a text block Text; a group Row or Column", $ => {
         const sources = $.const(new Map([["orders", "Orders"]]));
         const components = $.let(componentNames([kpiRail, trend]));
         $(Assert.equal(components, new Map([["kpi_rail", "KPI rail"], ["revenue_trend", "Revenue trend"]])));
@@ -273,6 +279,9 @@ describeEast("A placement's content, in words (#1669)", (test) => {
         $(Assert.equal(contentWords(RAIL, sources, components), "KPI rail"));
         $(Assert.equal(contentWords(RETIRED, sources, components), "retired"));
         $(Assert.equal(contentWords(NOTE, sources, components), "Text"));
+        // A group by the way it lays out (#1962).
+        $(Assert.equal(contentWords(ROW, sources, components), "Row"));
+        $(Assert.equal(contentWords(COLUMN_GROUP, sources, components), "Column"));
         // A visual alone, as its tile and a page's placeholder name it.
         $(Assert.equal(visualWords(East.value(COLUMN_VISUAL, StudioVisualType), sources), "Column chart · Orders"));
         $(Assert.equal(visualWords(East.value(UNLISTED_VISUAL, StudioVisualType), sources), "KPI · stock"));
@@ -286,16 +295,18 @@ describeEast("A placement's content, in words (#1669)", (test) => {
         $(Assert.equal(textParagraphs("").size(), 0n));
     });
 
-    test("a placement's tile: a listed component's own, none for one not listed; a visual's framed, named and iconed by its view, its source its meta; a text block's bare", $ => {
+    test("a placement's tile: a listed component's own, none for one not listed; a visual's framed, named and iconed by its view, its source its meta; a text block's bare; none for a group", $ => {
         const tiles = $.let(canvasTiles([kpiRail]));
         const sources = $.const(new Map([["orders", "Orders"]]));
         $(Assert.equal(contentTile(RAIL, tiles, sources), some({ frame: false, name: "KPI rail", icon: "gauge-high", meta: "" })));
         $(Assert.equal(contentTile(RETIRED, tiles, sources), none));
         $(Assert.equal(contentTile(LINE, tiles, sources), some({ frame: true, name: "Line chart · Orders", icon: "chart-line", meta: "Orders" })));
         $(Assert.equal(contentTile(NOTE, tiles, sources), some({ frame: false, name: "Text", icon: "align-left", meta: "" })));
+        // A group is no tile (#1962).
+        $(Assert.equal(contentTile(ROW, tiles, sources), none));
     });
 
-    test("whether a placement is framed is read by what it holds alone: a listed component as it chose, one not listed in a frame, a visual in one, a text block bare", $ => {
+    test("whether a placement is framed is read by what it holds alone: a listed component as it chose, one not listed in a frame, a visual in one, a text block and a group bare", $ => {
         const frames = $.let(componentFrames([kpiRail, trend]));
         $(Assert.equal(frames, new Map([["kpi_rail", false], ["revenue_trend", true]])));
         $(Assert.equal(contentFramed(RAIL, frames), false));
@@ -303,5 +314,6 @@ describeEast("A placement's content, in words (#1669)", (test) => {
         $(Assert.equal(contentFramed(RETIRED, frames), true));
         $(Assert.equal(contentFramed(LINE, frames), true));
         $(Assert.equal(contentFramed(NOTE, frames), false));
+        $(Assert.equal(contentFramed(COLUMN_GROUP, frames), false));
     });
 }, { platformFns: TestImpl });

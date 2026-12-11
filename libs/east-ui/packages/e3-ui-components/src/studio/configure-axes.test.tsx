@@ -69,9 +69,9 @@ const COMBO = v.of("orders", v.combo({ x: v.group("region"), columns: [v.left(v.
 function tabOf(content: Content, source: ValueTypeOf<typeof StudioSourceType>) {
     const east = studioEast();
     const requests: Request[] = [];
-    const cell: ValueTypeOf<typeof StudioCellType> = { key: "c1", row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content };
+    const cell: ValueTypeOf<typeof StudioCellType> = { key: "c1", parent: none, width: variant("share", 50.0), height: variant("content", null), title: none, content };
     const selection = east.inspectorSelection([], east.sourceNames([source]), [cell], some("c1"));
-    const value = { selection, sources: [source], editors: [...studioEditors], onRequest: (request: Request) => { requests.push(request); return null; } };
+    const value = { selection, sources: [source], editors: [...studioEditors], onRequest: (request: Request) => { requests.push(request); return null; }, onSelect: () => null };
     const tab = <StudioConfigure value={value} saved={content} pages={[]} placements={[{ cell, name: "The chart" }]} dnd={{ wells: "test.wells", fields: "test.fields" }} />;
     return { tab, requests };
 }

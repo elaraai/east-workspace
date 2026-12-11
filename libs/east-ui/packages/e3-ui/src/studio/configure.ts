@@ -45,7 +45,7 @@ import {
     type StudioView,
 } from "./content.js";
 import { StudioKindType, StudioPillType, StudioWellType, type StudioKind, type StudioKindLiteral } from "./editors.js";
-import { StudioCellType } from "./pages.js";
+import { StudioCellType, placements } from "./pages.js";
 import { EMPTY_SERIES_STYLE } from "./series.js";
 import { StudioFieldType, StudioSourceType } from "./source.js";
 import { COUNT, EMPTY_GROUP } from "./wells.js";
@@ -421,10 +421,11 @@ export const mostUsedSource = East.function(
     [ArrayType(StudioCellType), ArrayType(StudioSourceType)],
     OptionType(StringType),
     ($, cells, sources) => {
+        const tiles = $.let(placements(cells));
         const best = $.let(none, OptionType(StringType));
         const most = $.let(-1n);
         $.for(sources, ($2, source) => {
-            const uses = $2.let(cells.filter((_$3, cell) => cell.content.match({
+            const uses = $2.let(tiles.filter((_$3, cell) => cell.content.match({
                 visual: (_$4, visual) => visual.source.equal(source.key),
             }, (_$4) => false)).size());
             $2.if(uses.greater(most), ($3) => {

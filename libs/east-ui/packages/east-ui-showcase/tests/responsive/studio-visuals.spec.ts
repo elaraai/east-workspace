@@ -32,14 +32,14 @@
 
 import { expect } from "playwright/test";
 import { test } from "./kept-page";
-import { MODES, openVisuals } from "./studio-visuals-page";
+import { DESKTOP_PAGE, MODES, openVisuals } from "./studio-visuals-page";
 
 test.describe("Studio visuals (#1671)", () => {
     test.skip(({ viewport }) => (viewport?.width ?? 0) < 1000, "read once, at the desktop width");
 
     for (const mode of MODES) {
         test(`V1 (${mode}): every text a tile draws holds 4.5:1 on what it is drawn over`, async ({ page }) => {
-            const grid = await openVisuals(page, mode, { cannotDraw: true });
+            const grid = await openVisuals(page, mode, { cannotDraw: true, width: DESKTOP_PAGE });
             const bad = await grid.evaluate((root) => {
                 const canvas = document.createElement("canvas");
                 canvas.width = 1;
@@ -91,7 +91,7 @@ test.describe("Studio visuals (#1671)", () => {
         });
 
         test(`V2 (${mode}): every numeral is mono and tabular — a value, a cell, a tick`, async ({ page }) => {
-            const grid = await openVisuals(page, mode, { cannotDraw: true });
+            const grid = await openVisuals(page, mode, { cannotDraw: true, width: DESKTOP_PAGE });
             const bad = await grid.evaluate((root) => {
                 // The mono family, as the theme names it.
                 const probe = document.createElement("span");
@@ -116,7 +116,7 @@ test.describe("Studio visuals (#1671)", () => {
         });
 
         test(`V3 (${mode}): every colour a tile sets on an element is a token's`, async ({ page }) => {
-            const grid = await openVisuals(page, mode, { cannotDraw: true });
+            const grid = await openVisuals(page, mode, { cannotDraw: true, width: DESKTOP_PAGE });
             const bad = await grid.evaluate((root) => {
                 // A token's, or none: the theme's variable, or a keyword that paints nothing of its own.
                 const token = /^(transparent|inherit|initial|currentcolor|none|var\(--chakra-colors-[\w-]+.*\)|url\(#.+\))$/iu;
@@ -139,7 +139,7 @@ test.describe("Studio visuals (#1671)", () => {
     }
 
     test("V4: a chart's tooltip says a share as a percent, to two decimals — never the fraction it is held as — and an amount whole, grouped", async ({ page }) => {
-        const grid = await openVisuals(page, "light");
+        const grid = await openVisuals(page, "light", { width: DESKTOP_PAGE });
         // The combo: each region's revenue in columns, and its average margin — a share — on the right axis.
         const plot = grid.locator('[data-studio-placement="v-combo"] svg[data-chart-plot]');
         await plot.scrollIntoViewIfNeeded();
@@ -156,7 +156,7 @@ test.describe("Studio visuals (#1671)", () => {
     });
 
     test("V5: a table's number is drawn in the case it is written — a group's row in upper case, its numbers not: 117k, never 117K", async ({ page }) => {
-        const grid = await openVisuals(page, "light");
+        const grid = await openVisuals(page, "light", { width: DESKTOP_PAGE });
         // The summary: revenue by region and category, each region a group's row over its categories.
         const summary = grid.locator('[data-studio-placement="v-summary"]');
         await summary.scrollIntoViewIfNeeded();

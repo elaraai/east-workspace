@@ -7,7 +7,8 @@
  * The Studio's pages (#992): each write is one patch of the one entry it
  * writes, and publish and revert are exact (R3); a write drafted on a stale
  * page no longer applies (R2); `Studio.changes` is exact for every layout edit
- * and a retitle (R5), for a placement whose content changed (#1669), and for
+ * of a page's rows and columns that nest (#1962) and a retitle (R5), for a
+ * placement whose content changed (#1669), and for
  * the page's starting filters (#1673), which a template and a new page from it
  * carry; and a page's status. An entry holds what it is, its project, its
  * title and its tags beside its layout (#1759): every write builds it so, and
@@ -66,16 +67,24 @@ function jq(text: string): JqNode {
 /** A starting filter on the orders: New South Wales's (#1673). */
 const NSW = { key: "f-nsw", source: "orders", where: jq(`.region == "NSW"`) };
 
-/** The Overview: a KPI rail alone on row 1, a chart and bars on row 2, three tiles on row 3. */
+/** A row of placements: a group laying them out across (#1962). */
+const across = variant("group", variant("across", null));
+
+/**
+ * The Overview: a KPI rail alone on the page, two thirds of its width; a row of a chart and bars, two thirds and a
+ * third; and a row of three tiles, a third each — a column of the three, as placements on the page are.
+ */
 const OVERVIEW: Page = {
     title: "Overview",
     cells: [
-        { key: "c-kpi", row: "r1", through: none, span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-        { key: "c-trend", row: "r2", through: none, span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
-        { key: "c-bars", row: "r2", through: none, span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "breakdown_bars") },
-        { key: "c-orders", row: "r3", through: none, span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "orders_by_week") },
-        { key: "c-spark", row: "r3", through: none, span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "visits_sparkline") },
-        { key: "c-roster", row: "r3", through: none, span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "shift_roster") },
+        { key: "c-kpi", parent: none, width: variant("share", 66.67), height: variant("content", null), title: none, content: variant("component", "kpi_rail") },
+        { key: "r2", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: across },
+        { key: "c-trend", parent: some("r2"), width: variant("share", 66.67), height: variant("share", 100.0), title: none, content: variant("component", "revenue_trend") },
+        { key: "c-bars", parent: some("r2"), width: variant("share", 33.33), height: variant("share", 100.0), title: none, content: variant("component", "breakdown_bars") },
+        { key: "r3", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: across },
+        { key: "c-orders", parent: some("r3"), width: variant("share", 33.33), height: variant("share", 100.0), title: none, content: variant("component", "orders_by_week") },
+        { key: "c-spark", parent: some("r3"), width: variant("share", 33.33), height: variant("share", 100.0), title: none, content: variant("component", "visits_sparkline") },
+        { key: "c-roster", parent: some("r3"), width: variant("share", 33.33), height: variant("share", 100.0), title: none, content: variant("component", "shift_roster") },
     ],
     filters: [],
 };
@@ -90,7 +99,7 @@ const TEMPLATE_KEY: Key = { project: "ops", page: "tpl-kpis" };
 const KPIS: Page = {
     title: "KPIs",
     cells: [
-        { key: "t-kpi", row: "t1", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
+        { key: "t-kpi", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "kpi_rail") },
     ],
     filters: [NSW],
 };
@@ -248,87 +257,87 @@ describe("Studio.changes (#992, R5)", () => {
         assert.deepEqual(changes(OVERVIEW, OVERVIEW), []);
     });
 
-    test("a card dropped in a new row is added, with its row and span", () => {
-        const after: Page = {
-            ...OVERVIEW,
-            cells: [
-                ...OVERVIEW.cells,
-                { key: "c-board", row: "r4", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "assignment_board") },
-            ],
-        };
-        assert.deepEqual(changes(OVERVIEW, after), [variant("added", { cell: "c-board", content: variant("component", "assignment_board"), detail: "row 4 · span 12" })]);
+    test("a card dropped on the page or in a row is added, with the group it sits in and its sizes — the page's groups named row 1, row 2 in its order", () => {
+        const board = { key: "c-board", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "assignment_board") } as const;
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [...OVERVIEW.cells, board] }),
+            [variant("added", { cell: "c-board", content: variant("component", "assignment_board"), detail: "page · 100% × content" })]);
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [...OVERVIEW.cells, { ...board, parent: some("r3"), width: variant("fixed", 320n), height: variant("share", 100.0) }] }),
+            [variant("added", { cell: "c-board", content: variant("component", "assignment_board"), detail: "row 2 · 320 px × 100%" })]);
     });
 
-    test("a removed tile is removed, with the row and span it had", () => {
+    test("a removed tile is removed, with the group it sat in and the sizes it had", () => {
         const after: Page = { ...OVERVIEW, cells: OVERVIEW.cells.filter((cell) => cell.key !== "c-bars") };
-        assert.deepEqual(changes(OVERVIEW, after), [variant("removed", { cell: "c-bars", content: variant("component", "breakdown_bars"), detail: "row 2 · span 4" })]);
+        assert.deepEqual(changes(OVERVIEW, after), [variant("removed", { cell: "c-bars", content: variant("component", "breakdown_bars"), detail: "row 1 · 33% × 100%" })]);
     });
 
     test("a tile moved along its row is moved — and the tiles it passed are not", () => {
-        const [kpi, trend, bars, orders, spark, roster] = OVERVIEW.cells;
-        const after: Page = { ...OVERVIEW, cells: [kpi!, trend!, bars!, spark!, roster!, orders!] };
-        assert.deepEqual(changes(OVERVIEW, after), [variant("moved", { cell: "c-orders", content: variant("component", "orders_by_week"), detail: "row 3 · position 1 → 3" })]);
+        const [kpi, r2, trend, bars, r3, orders, spark, roster] = OVERVIEW.cells;
+        const after: Page = { ...OVERVIEW, cells: [kpi!, r2!, trend!, bars!, r3!, spark!, roster!, orders!] };
+        assert.deepEqual(changes(OVERVIEW, after), [variant("moved", { cell: "c-orders", content: variant("component", "orders_by_week"), detail: "row 2 · position 1 → 3" })]);
     });
 
     test("a tile moved into another row is moved — and the row's tiles are not", () => {
-        const [kpi, trend, bars, orders, spark, roster] = OVERVIEW.cells;
-        const after: Page = { ...OVERVIEW, cells: [kpi!, { ...bars!, row: "r1" }, trend!, orders!, spark!, roster!] };
-        assert.deepEqual(changes(OVERVIEW, after), [variant("moved", { cell: "c-bars", content: variant("component", "breakdown_bars"), detail: "row 2 → row 1" })]);
+        const [kpi, r2, trend, bars, r3, orders, spark, roster] = OVERVIEW.cells;
+        const after: Page = { ...OVERVIEW, cells: [kpi!, r2!, trend!, r3!, { ...bars!, parent: some("r3") }, orders!, spark!, roster!] };
+        assert.deepEqual(changes(OVERVIEW, after), [variant("moved", { cell: "c-bars", content: variant("component", "breakdown_bars"), detail: "row 1 → row 2" })]);
     });
 
-    test("a tile moved into a new row between rows is moved into a new row", () => {
-        const [kpi, trend, bars, orders, spark, roster] = OVERVIEW.cells;
-        const after: Page = { ...OVERVIEW, cells: [kpi!, { ...trend!, row: "row-1" }, bars!, orders!, spark!, roster!] };
-        assert.deepEqual(changes(OVERVIEW, after), [variant("moved", { cell: "c-trend", content: variant("component", "revenue_trend"), detail: "row 2 → new row 2" })]);
+    test("a tile moved out of its row onto the page is moved; a parent that names no group, or the tile itself, sits it on the page", () => {
+        const [kpi, r2, trend, bars, r3, orders, spark, roster] = OVERVIEW.cells;
+        const after: Page = { ...OVERVIEW, cells: [kpi!, { ...trend!, parent: none }, r2!, bars!, r3!, orders!, spark!, roster!] };
+        assert.deepEqual(changes(OVERVIEW, after), [variant("moved", { cell: "c-trend", content: variant("component", "revenue_trend"), detail: "row 1 → page" })]);
+        // The KPI rail sits on the page whether its parent is none, a key no group holds, or its own.
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [{ ...kpi!, parent: some("gone") }, ...OVERVIEW.cells.slice(1)] }), []);
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [{ ...kpi!, parent: some("c-kpi") }, ...OVERVIEW.cells.slice(1)] }), []);
     });
 
-    test("a tile alone in its row, moved to another gap, keeps its row and is moved", () => {
-        const [kpi, trend, bars, orders, spark, roster] = OVERVIEW.cells;
-        const after: Page = { ...OVERVIEW, cells: [trend!, bars!, kpi!, orders!, spark!, roster!] };
-        assert.deepEqual(changes(OVERVIEW, after), [variant("moved", { cell: "c-kpi", content: variant("component", "kpi_rail"), detail: "row 1 → row 2" })]);
+    test("a tile alone on the page, moved past a row, keeps its group and is moved — and the row is not listed", () => {
+        const [kpi, r2, trend, bars, r3, orders, spark, roster] = OVERVIEW.cells;
+        const after: Page = { ...OVERVIEW, cells: [r2!, trend!, bars!, kpi!, r3!, orders!, spark!, roster!] };
+        assert.deepEqual(changes(OVERVIEW, after), [variant("moved", { cell: "c-kpi", content: variant("component", "kpi_rail"), detail: "page · position 1 → 2" })]);
     });
 
-    test("a span, a height, an alignment and a title each change alone", () => {
-        const [kpi, trend, bars, orders, spark, roster] = OVERVIEW.cells;
-        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [kpi!, { ...trend!, span: 6n }, bars!, orders!, spark!, roster!] }),
-            [variant("resized", { cell: "c-trend", content: variant("component", "revenue_trend"), detail: "span 8 → 6" })]);
-        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [kpi!, { ...trend!, height: some(240n) }, bars!, orders!, spark!, roster!] }),
-            [variant("height", { cell: "c-trend", content: variant("component", "revenue_trend"), detail: "height auto → 240" })]);
-        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [kpi!, trend!, { ...bars!, align: variant("stretch", null) }, orders!, spark!, roster!] }),
-            [variant("aligned", { cell: "c-bars", content: variant("component", "breakdown_bars"), detail: "align top → stretch" })]);
-        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [kpi!, { ...trend!, title: some("Revenue") }, bars!, orders!, spark!, roster!] }),
+    test("a row moved, its tiles with it, moves none of them", () => {
+        const [kpi, r2, trend, bars, r3, orders, spark, roster] = OVERVIEW.cells;
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [kpi!, r3!, orders!, spark!, roster!, r2!, trend!, bars!] }), []);
+    });
+
+    test("a width, a height and a title each change alone, of a tile or of a group; a group turned across or down is configured", () => {
+        const [kpi, r2, trend, bars, r3, orders, spark, roster] = OVERVIEW.cells;
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [kpi!, r2!, { ...trend!, width: variant("fixed", 320n) }, bars!, r3!, orders!, spark!, roster!] }),
+            [variant("resized", { cell: "c-trend", content: variant("component", "revenue_trend"), detail: "width 67% → 320 px" })]);
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [kpi!, r2!, { ...trend!, height: variant("fixed", 240n) }, bars!, r3!, orders!, spark!, roster!] }),
+            [variant("resized", { cell: "c-trend", content: variant("component", "revenue_trend"), detail: "height 100% → 240 px" })]);
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [kpi!, r2!, { ...trend!, width: variant("share", 50.0), height: variant("content", null) }, bars!, r3!, orders!, spark!, roster!] }),
+            [variant("resized", { cell: "c-trend", content: variant("component", "revenue_trend"), detail: "width 67% → 50% · height 100% → content" })]);
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [kpi!, { ...r2!, height: variant("fixed", 300n) }, trend!, bars!, r3!, orders!, spark!, roster!] }),
+            [variant("resized", { cell: "r2", content: across, detail: "height content → 300 px" })]);
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [kpi!, r2!, { ...trend!, title: some("Revenue") }, bars!, r3!, orders!, spark!, roster!] }),
             [variant("retitled", { cell: "c-trend", content: variant("component", "revenue_trend"), detail: 'title default → "Revenue"' })]);
+        const down = variant("group", variant("down", null));
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [kpi!, r2!, trend!, bars!, { ...r3!, content: down }, orders!, spark!, roster!] }),
+            [variant("configured", { cell: "r3", content: down, detail: "Row → Column" })]);
     });
 
-    test("a tile moved into a row and fitted to it lists the move and the span, in reading order, then what was removed", () => {
-        const [kpi, trend, , orders, spark, roster] = OVERVIEW.cells;
-        const after: Page = { ...OVERVIEW, cells: [kpi!, { ...trend!, row: "r1", span: 4n }, orders!, spark!, roster!] };
+    test("a tile moved into a row and fitted to it lists the move and the size, in reading order, then what was removed", () => {
+        const [kpi, r2, trend, bars, r3, orders, , roster] = OVERVIEW.cells;
+        const after: Page = { ...OVERVIEW, cells: [kpi!, r2!, bars!, r3!, { ...trend!, parent: some("r3"), width: variant("share", 33.33) }, orders!, roster!] };
         assert.deepEqual(changes(OVERVIEW, after), [
-            variant("moved", { cell: "c-trend", content: variant("component", "revenue_trend"), detail: "row 2 → row 1" }),
-            variant("resized", { cell: "c-trend", content: variant("component", "revenue_trend"), detail: "span 8 → 4" }),
-            variant("removed", { cell: "c-bars", content: variant("component", "breakdown_bars"), detail: "row 2 · span 4" }),
+            variant("moved", { cell: "c-trend", content: variant("component", "revenue_trend"), detail: "row 1 → row 2" }),
+            variant("resized", { cell: "c-trend", content: variant("component", "revenue_trend"), detail: "width 67% → 33%" }),
+            variant("removed", { cell: "c-spark", content: variant("component", "visits_sparkline"), detail: "row 2 · 33% × 100%" }),
         ]);
     });
 
-    test("#1868: a placement that reaches down the page reports reached (`rows 1 → 3`), and an added reaching placement names its rows", () => {
-        const [kpi, trend, bars, orders, spark, roster] = OVERVIEW.cells;
-        const spanning: Page = {
-            ...OVERVIEW,
-            cells: [{ ...kpi!, through: some("r3") }, trend!, bars!, orders!, spark!, roster!],
-        };
-        assert.deepEqual(changes(OVERVIEW, spanning), [
-            variant("reached", { cell: "c-kpi", content: variant("component", "kpi_rail"), detail: "rows 1 → 3" }),
-        ]);
-        assert.deepEqual(changes(spanning, OVERVIEW), [
-            variant("reached", { cell: "c-kpi", content: variant("component", "kpi_rail"), detail: "rows 3 → 1" }),
-        ]);
-        // A `through` naming its own row or an unknown row spans 1 row alone — no change.
-        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [{ ...kpi!, through: some("r1") }, trend!, bars!, orders!, spark!, roster!] }), []);
-        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [{ ...kpi!, through: some("gone") }, trend!, bars!, orders!, spark!, roster!] }), []);
-        // Added while reaching: detail carries ` · rows 3`; added without reaching omits it.
-        const added = changes({ title: "Overview", cells: [trend!, bars!, orders!, spark!, roster!], filters: [] }, spanning);
-        assert.deepEqual(added, [
-            variant("added", { cell: "c-kpi", content: variant("component", "kpi_rail"), detail: "row 1 · span 8 · rows 3" }),
+    test("a group added or removed is not listed: the tiles it holds say so", () => {
+        const [kpi, , , , r3, orders, spark, roster] = OVERVIEW.cells;
+        const r4 = { key: "r4", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: across } as const;
+        const board = { key: "c-board", parent: some("r4"), width: variant("share", 100.0), height: variant("share", 100.0), title: none, content: variant("component", "assignment_board") } as const;
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [...OVERVIEW.cells, r4, board] }),
+            [variant("added", { cell: "c-board", content: variant("component", "assignment_board"), detail: "row 3 · 100% × 100%" })]);
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [kpi!, r3!, orders!, spark!, roster!] }), [
+            variant("removed", { cell: "c-trend", content: variant("component", "revenue_trend"), detail: "row 1 · 67% × 100%" }),
+            variant("removed", { cell: "c-bars", content: variant("component", "breakdown_bars"), detail: "row 1 · 33% × 100%" }),
         ]);
     });
 });
@@ -337,10 +346,10 @@ describe("Studio.changes — a page's starting filters (#1673)", () => {
     const SA = { key: "f-sa", source: "orders", where: jq(`.region == "SA"`) };
 
     test("starting filters added or taken off say how many the page starts with, before any placement's change", () => {
-        const [kpi, trend, bars, orders, spark, roster] = OVERVIEW.cells;
+        const [kpi, r2, trend, bars, r3, orders, spark, roster] = OVERVIEW.cells;
         assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, filters: [NSW, SA] }), [variant("filters", { detail: "0 → 2" })]);
         assert.deepEqual(changes({ ...OVERVIEW, filters: [NSW, SA] }, { ...OVERVIEW, filters: [SA] }), [variant("filters", { detail: "2 → 1" })]);
-        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [kpi!, { ...trend!, span: 6n }, bars!, orders!, spark!, roster!], filters: [NSW] }).map((change) => change.type),
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [kpi!, r2!, { ...trend!, width: variant("share", 50.0) }, bars!, r3!, orders!, spark!, roster!], filters: [NSW] }).map((change) => change.type),
             ["filters", "resized"]);
     });
 
@@ -357,7 +366,7 @@ describe("Studio.changes — a placement's content (#1669)", () => {
     }));
     const at = (content: Page["cells"][number]["content"]): Page => ({
         title: "Board",
-        cells: [{ key: "c-1", row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content }],
+        cells: [{ key: "c-1", parent: none, width: variant("share", 50.0), height: variant("content", null), title: none, content }],
         filters: [],
     });
     const configured = (before: Page["cells"][number]["content"], after: Page["cells"][number]["content"]) => {
@@ -418,8 +427,46 @@ describe("Studio.changes — a placement's content (#1669)", () => {
 
     test("a placement whose content is as it was is not configured, whatever else of it changed", () => {
         const before = at(column);
-        const after: Page = { ...before, cells: [{ ...before.cells[0]!, span: 8n }] };
+        const after: Page = { ...before, cells: [{ ...before.cells[0]!, width: variant("share", 66.67) }] };
         assert.deepEqual(changes(before, after).map((change) => change.type), ["resized"]);
+    });
+});
+
+describe("A page's rows and columns, written and read (#1962)", () => {
+    const samePage = equalFor(Studio.Types.Page);
+    const placementsOf = East.compile(Studio.placements, []);
+    const tickets = { key: "tickets", width: variant("fixed", 320n), height: variant("share", 100.0), title: none, content: variant("component", "ticket_list") } as const;
+    const messages = { key: "messages", width: variant("share", 100.0), height: variant("share", 40.0), title: none, content: variant("component", "messages") } as const;
+    const response = { key: "response", width: variant("share", 100.0), height: variant("share", 60.0), title: none, content: variant("component", "response_times") } as const;
+
+    test("Studio.across and Studio.down are the flat placements a layout holds: each group first, keyed by its first placement, each placement in the group it is given to", () => {
+        const cells = Studio.across([tickets, Studio.down([messages, response])]);
+        const expected: Page["cells"] = [
+            { key: "across-tickets", parent: none, width: variant("share", 100.0), height: variant("share", 100.0), title: none, content: variant("group", variant("across", null)) },
+            { ...tickets, parent: some("across-tickets") },
+            { key: "down-messages", parent: some("across-tickets"), width: variant("share", 100.0), height: variant("share", 100.0), title: none, content: variant("group", variant("down", null)) },
+            { ...messages, parent: some("down-messages") },
+            { ...response, parent: some("down-messages") },
+        ];
+        assert.ok(samePage({ title: "Desk", cells, filters: [] }, { title: "Desk", cells: expected, filters: [] }));
+        // A group's own sizes, where given.
+        const row = Studio.across([messages, response], { height: variant("fixed", 300n) });
+        assert.deepEqual([row[0]!.width, row[0]!.height], [variant("share", 100.0), variant("fixed", 300n)]);
+        // A group holds a placement at least.
+        assert.throws(() => Studio.down([]), /Studio\.down: a group holds a placement at least/);
+    });
+
+    test("a layout's placements that name no group are a column: Studio.value writes each `parent` left out as none", () => {
+        const built = Studio.value([{ key: OVERVIEW_KEY, draft: { title: "Column", cells: [tickets, messages], filters: [] } }]).get(OVERVIEW_KEY)!;
+        assert.deepEqual(built.draft.cells.map((cell) => cell.parent), [none, none]);
+        // Nested with across and down, the page is written as given.
+        const desk = Studio.across([tickets, Studio.down([messages, response])]);
+        assert.ok(samePage(Studio.value([{ key: OVERVIEW_KEY, draft: { title: "Desk", cells: desk, filters: [] } }]).get(OVERVIEW_KEY)!.draft, { title: "Desk", cells: desk, filters: [] }));
+    });
+
+    test("a page's placements are its tiles, in its order — its groups left out", () => {
+        assert.deepEqual(placementsOf(OVERVIEW.cells).map((cell) => cell.key), ["c-kpi", "c-trend", "c-bars", "c-orders", "c-spark", "c-roster"]);
+        assert.deepEqual(placementsOf(Studio.across([tickets, Studio.down([messages, response])])).map((cell) => cell.key), ["tickets", "messages", "response"]);
     });
 });
 
@@ -476,10 +523,10 @@ describe("Studio.value (#1759)", () => {
 
     test("a layout's fields may be written in any order: the entry built is the one East holds, its fields in its type's order", () => {
         const [first, ...rest] = OVERVIEW.cells;
-        // The filters before the placements, and a placement's span before its key.
+        // The filters before the placements, and a placement's width before its key.
         const shuffled = {
             title: OVERVIEW.title, filters: OVERVIEW.filters,
-            cells: [{ span: first!.span, key: first!.key, row: first!.row, height: first!.height, align: first!.align, title: first!.title, content: first!.content }, ...rest],
+            cells: [{ width: first!.width, key: first!.key, height: first!.height, title: first!.title, content: first!.content, parent: first!.parent }, ...rest],
         };
         const built = Studio.value([{ key: OVERVIEW_KEY, draft: shuffled, live: { page: shuffled, version: 1n } }]).get(OVERVIEW_KEY);
         assertEntry(built, pageEntry(OVERVIEW_KEY, OVERVIEW, some({ version: 1n, page: OVERVIEW })));
