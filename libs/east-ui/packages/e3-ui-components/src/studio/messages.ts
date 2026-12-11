@@ -38,6 +38,8 @@ export interface StudioMessages {
     statusLive: () => string;
     /** Published, its draft changed since. */
     statusLiveEdited: () => string;
+    /** View's status while the draft has changed since the page was published (#1958): what View shows is the version last published. */
+    statusPublishedEdited: () => string;
     /** A template is open. */
     statusTemplate: () => string;
     /** The publish popover's head, before the page's title, and the commit word for a template. */
@@ -563,6 +565,10 @@ export interface StudioMessages {
     viewOrEdit: () => string;
     /** The switch's View: the page as its readers see it. */
     viewPage: () => string;
+    /** The switch's View while the draft has changed since the page was published (#1958): the version last published. */
+    viewPublished: () => string;
+    /** Its tooltip: what it shows, and when the draft's changes show there. */
+    viewPublishedHint: () => string;
     /** The switch's Edit — the page in the builder — a card's Edit, and the action of the card of a page never published. */
     editPage: () => string;
     /** Edit's name while changes wait unsaved — `Edit, 3 unsaved changes`; `count` is formatted. */

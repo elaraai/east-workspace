@@ -208,8 +208,12 @@ describe("<Studio.Library> in place — one frame (#1893)", () => {
         // The library waits: mounted, its cards as they were, out of sight and inert.
         expect([stage(container).hasAttribute("data-waiting"), stage(container).hasAttribute("inert"), titles(container).includes("Overview")]).toEqual([true, true, true]);
         const toolbar = slotIn(shown(container)!, "toolbar");
-        expect(controls(toolbar)).toEqual(["Back to library", "View", "Edit", "More"]);
-        expect([toolbar.querySelector("[data-studio-status]")!.textContent, viewEdit(container)]).toEqual(["Live · edited", [["View", "true"], ["Edit", "false"]]]);
+        // Published and edited since (#1958): View shows the version last published, and says so.
+        expect(controls(toolbar)).toEqual(["Back to library", "Published", "Edit", "More"]);
+        expect([toolbar.querySelector("[data-studio-status]")!.textContent, viewEdit(container)])
+            .toEqual(["Published · draft has changes", [["Published", "true"], ["Edit", "false"]]]);
+        expect(within(toolbar).getByRole("radio", { name: "Published" }).getAttribute("title"))
+            .toBe("Shows the version last published. The draft's changes show once it is published.");
         // The page as its readers see it: its live version's three placements.
         await vi.waitFor(() => expect(placed(container)).toEqual(["o-kpi", "o-trend", "o-board"]));
         expect(await menuOf(within(toolbar).getByRole("button", { name: "More" }))).toEqual(["Duplicate…", "Save as template…", "—", "Delete…"]);
@@ -228,12 +232,39 @@ describe("<Studio.Library> in place — one frame (#1893)", () => {
         await open(container, "Overview");
         await switchTo(container, /^Edit$/);
         await vi.waitFor(() => expect(tiles(container)).toEqual(["o-kpi", "o-trend", "o-bars", "o-board"]));
-        expect([crumb(container), viewEdit(container)]).toEqual(["Library / Overview / Edit", [["View", "false"], ["Edit", "true"]]]);
+        expect([crumb(container), viewEdit(container)]).toEqual(["Library / Overview / Edit", [["Published", "false"], ["Edit", "true"]]]);
         const toolbar = slotIn(shown(container)!, "toolbar");
-        expect(controls(toolbar).slice(0, 3)).toEqual(["Back to library", "View", "Edit"]);
+        expect(controls(toolbar).slice(0, 3)).toEqual(["Back to library", "Published", "Edit"]);
+        // Edit's status stays the builder's own words (#1958).
+        expect(toolbar.querySelector("[data-studio-status]")!.textContent).toBe("Live · edited");
         expect(within(slotIn(shown(container)!, "start")).queryByRole("tab", { name: /Pages/ })).toBeNull();
         await press(within(toolbar).getByRole("button", { name: "Back to library" }));
         expect([shown(container), crumb(container)]).toEqual([null, "Library"]);
+    });
+
+    test("a page whose draft is its live version reads Live and View · Edit, and View has no tooltip (#1958)", async () => {
+        const { container } = await mountAuthors();
+        await open(container, "Regional rollup");
+        const toolbar = slotIn(shown(container)!, "toolbar");
+        expect([toolbar.querySelector("[data-studio-status]")!.textContent, viewEdit(container)]).toEqual(["Live", [["View", "true"], ["Edit", "false"]]]);
+        expect(within(toolbar).getByRole("radio", { name: "View" }).hasAttribute("title")).toBe(false);
+    });
+
+    test("once published from Edit, the page reads View · Edit, and View its new live version under Live (#1958)", async () => {
+        const { container } = await mountAuthors();
+        await open(container, "Overview");
+        await switchTo(container, /^Edit$/);
+        await vi.waitFor(() => expect(tiles(container)).toEqual(["o-kpi", "o-trend", "o-bars", "o-board"]));
+        await press(within(shown(container)!).getByRole("button", { name: "Publish…" }));
+        await press(popover().getByRole("button", { name: "Publish v4" }));
+        await vi.waitFor(async () => {
+            const live = (await readRecord()).get(OVERVIEW)!.live;
+            expect(live.type === "some" && live.value.version).toBe(4n);
+        });
+        await vi.waitFor(() => expect(viewEdit(container)).toEqual([["View", "false"], ["Edit", "true"]]));
+        await switchTo(container, /^View$/);
+        await vi.waitFor(() => expect(placed(container)).toEqual(["o-kpi", "o-trend", "o-bars", "o-board"]));
+        expect(slotIn(shown(container)!, "toolbar").querySelector("[data-studio-status]")!.textContent).toBe("Live");
     });
 
     test("a card's pen opens its page in the builder at once", async () => {
@@ -269,7 +300,8 @@ describe("<Studio.Library> in place — by key (#1892)", () => {
         // Its live version is as it was, and every other entry too.
         const record = await readRecord();
         expect([record.get(REGIONAL)!.live.type, record.size]).toEqual(["some", ex.studioPages.default!.size]);
-        await vi.waitFor(() => expect(viewEdit(container)).toEqual([["View", "false"], ["Edit", "true"]]));
+        // The saved draft now differs from the live version: View reads Published (#1958).
+        await vi.waitFor(() => expect(viewEdit(container)).toEqual([["Published", "false"], ["Edit", "true"]]));
         expect(wholeReads()).toEqual([]);
     });
 
