@@ -38,17 +38,20 @@ function world(given = {}) {
     earlier: {},
     labelMade: false,
     failing: new Set(),
-    queries: [], asked: [], pages: 0, calls: [], posted: [],
+    // GitHub gives up (504) on a history request of more than `batch` nodes, or of more than `page` versions a node
+    heavy: { batch: Infinity, page: Infinity },
+    queries: [], asked: [], pages: 0, gaveUp: [], calls: [], posted: [],
     ...given,
   };
 }
 
-/** A node's history as GraphQL gives it, two versions a page so that a short history has several. */
-function nodeOf(state, id, from) {
+/** A node's history as GraphQL gives it: at most two versions a page, so that a short history has several, and fewer where fewer are asked for. */
+function nodeOf(state, id, from, first) {
   const { edits = [], titles = [] } = state.earlier[id] ?? {};
+  const size = Math.min(2, first);
   return {
     id,
-    userContentEdits: { pageInfo: { hasNextPage: from + 2 < edits.length, endCursor: String(from + 2) }, nodes: edits.slice(from, from + 2) },
+    userContentEdits: { pageInfo: { hasNextPage: from + size < edits.length, endCursor: String(from + size) }, nodes: edits.slice(from, from + size) },
     ...(/^(I|PR)_/.test(id) ? { timelineItems: { nodes: titles.map((previousTitle) => ({ previousTitle })) } } : {}),
   };
 }
@@ -79,12 +82,17 @@ function fetcherOf(state) {
       return answer(state.reviews[number] ?? []);
     }
     if (method === 'POST' && path === '/graphql') {
-      if (body.variables.ids) {
-        state.asked.push(...body.variables.ids);
-        return answer({ data: { nodes: body.variables.ids.map((id) => nodeOf(state, id, 0)) } });
+      const { ids, id, after, first } = body.variables;
+      if (first > state.heavy.page || (ids !== undefined && ids.length > state.heavy.batch)) {
+        state.gaveUp.push(ids === undefined ? `page of ${first}` : `${ids.length} at ${first}`);
+        return answer({ message: 'timed out' }, 504);
+      }
+      if (ids !== undefined) {
+        state.asked.push(...ids);
+        return answer({ data: { nodes: ids.map((one) => nodeOf(state, one, 0, first)) } });
       }
       state.pages++;
-      return answer({ data: { node: nodeOf(state, body.variables.id, Number(body.variables.after)) } });
+      return answer({ data: { node: nodeOf(state, id, Number(after), first) } });
     }
     state.calls.push(body === undefined ? [`${method} ${path}`] : [`${method} ${path}`, body]);
     if (method === 'POST' && path === '/repos/pub/repo/labels') {
@@ -252,6 +260,29 @@ test('a comment an earlier run posted again and could not delete is not posted t
   assert.equal(code, 0);
   assert.deepEqual(did(state).filter((call) => /issues\/(8\/)?comments/.test(call)), ['DELETE /repos/pub/repo/issues/comments/31']);
   assert.deepEqual(did(state).slice(-4), ['POST /repos/pub/repo/labels', 'POST /repos/pub/repo/issues/7/labels', 'POST /repos/pub/repo/issues/9/labels', 'POST /repos/pub/repo/issues/10/labels']);
+});
+
+test('a history request GitHub gives up on is asked again in halves, and one node\'s in smaller pages: every history is still read', async () => {
+  const live = (diff) => ({ deletedAt: null, diff });
+  const earlier = { I_8: { edits: [live('nothing here'), live('clean'), live('about zorblatt')] }, R_51: { edits: [live('fine'), live('zorblatt')] } };
+  const state = world({
+    issues: world().issues.map((issue) => ({ ...issue, title: 'clean', body: 'clean' })),
+    comments: [], reviewComments: [], reviews: { 10: [{ id: 51, node_id: 'R_51', user: { login: 'cy' }, body: 'fine' }] },
+    earlier, heavy: { batch: 2, page: 25 },
+  });
+  const { code, lines } = await check(state, { APPLY: '1' });
+  assert.equal(code, 0);
+  // Five nodes at a hundred versions each: given up on whole, in halves, and alone, until two nodes at 25 a page go through
+  assert.deepEqual(state.gaveUp.slice(0, 3), ['5 at 100', '3 at 100', '2 at 100']);
+  assert.deepEqual([...state.asked].sort(), ['I_7', 'I_8', 'PR_10', 'PR_9', 'R_51']);
+  assert.deepEqual(did(state), ['POST /repos/pub/repo/labels', 'POST /repos/pub/repo/issues/8/labels', 'POST /repos/pub/repo/issues/10/labels']);
+  assert.equal(lines.at(-1), '0 texts to blank out; 2 histories still holding one');
+
+  // A history that cannot be read even a few versions at a time fails the run, and says so once
+  const stuck = world({ comments: [], reviewComments: [], reviews: {}, heavy: { batch: Infinity, page: 0 } });
+  const refused = await check(stuck, { APPLY: '1' });
+  assert.equal(refused.code, 1);
+  assert.ok(refused.lines.includes('could not read the edit histories: POST /graphql answered 504'));
 });
 
 test('the line that names a comment\'s author is blanked out as its text is', async () => {

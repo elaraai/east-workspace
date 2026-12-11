@@ -114,19 +114,34 @@ export async function checkPull(api, rules, { repo, number }) {
   return { places: [...places], warnings };
 }
 
-const HISTORY = `query($ids: [ID!]!) { nodes(ids: $ids) { id
-  ... on Comment { userContentEdits(first: 100) { pageInfo { hasNextPage endCursor } nodes { deletedAt diff } } }
+const HISTORY = `query($ids: [ID!]!, $first: Int!) { nodes(ids: $ids) { id
+  ... on Comment { userContentEdits(first: $first) { pageInfo { hasNextPage endCursor } nodes { deletedAt diff } } }
   ... on Issue { timelineItems(itemTypes: [RENAMED_TITLE_EVENT], first: 100) { nodes { ... on RenamedTitleEvent { previousTitle } } } }
   ... on PullRequest { timelineItems(itemTypes: [RENAMED_TITLE_EVENT], first: 100) { nodes { ... on RenamedTitleEvent { previousTitle } } } }
 } }`;
-const MORE = `query($id: ID!, $after: String!) { node(id: $id) {
-  ... on Comment { userContentEdits(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { deletedAt diff } } }
+const MORE = `query($id: ID!, $after: String!, $first: Int!) { node(id: $id) {
+  ... on Comment { userContentEdits(first: $first, after: $after) { pageInfo { hasNextPage endCursor } nodes { deletedAt diff } } }
 } }`;
+
+/** How many are asked of at once, and how many versions a page of one's history holds. */
+const HISTORY_BATCH = 50;
+const HISTORY_PAGE = 100;
+/** The fewest versions a page is cut to before a history that still cannot be read is a failure. */
+const HISTORY_PAGE_FLOOR = 5;
+
+/** Whether GitHub gave up on a request it found too heavy to answer in time: asked again in smaller parts. */
+const tooHeavy = (error) => error?.status === 502 || error?.status === 504;
 
 /**
  * What each of some issues, pull requests, comments and reviews said before
  * it was edited: every version of its text that has not been deleted from its
  * history, and for an issue or a pull request its earlier titles.
+ *
+ * A description edited many times is long many times over, and GitHub gives
+ * up on a request that asks too much of it (502, 504). A batch it gives up on
+ * is asked again as two halves, down to one; one it gives up on alone is read
+ * in smaller pages. Only a history that cannot be read a few versions at a
+ * time fails.
  *
  * @param api - A {@link client}
  * @param {string[]} ids - Their node ids
@@ -134,20 +149,46 @@ const MORE = `query($id: ID!, $after: String!) { node(id: $id) {
  */
 async function histories(api, ids) {
   const earlier = new Map();
-  for (let at = 0; at < ids.length; at += 50) {
-    const data = await api.graphql(HISTORY, { ids: ids.slice(at, at + 50) });
+  /** The page of one's history after a cursor, in pages cut smaller while GitHub gives up on them. */
+  const next = async (id, after, first) => {
+    try {
+      return { page: (await api.graphql(MORE, { id, after, first })).node?.userContentEdits, first };
+    } catch (error) {
+      if (!tooHeavy(error) || first <= HISTORY_PAGE_FLOOR) throw error;
+      return next(id, after, Math.max(HISTORY_PAGE_FLOOR, Math.floor(first / 4)));
+    }
+  };
+  const read = async (batch, first) => {
+    let data;
+    try {
+      data = await api.graphql(HISTORY, { ids: batch, first });
+    } catch (error) {
+      if (!tooHeavy(error)) throw error;
+      if (batch.length > 1) {
+        const half = Math.ceil(batch.length / 2);
+        await read(batch.slice(0, half), first);
+        await read(batch.slice(half), first);
+        return;
+      }
+      if (first <= HISTORY_PAGE_FLOOR) throw error;
+      await read(batch, Math.max(HISTORY_PAGE_FLOOR, Math.floor(first / 4)));
+      return;
+    }
     for (const node of data.nodes ?? []) {
       if (!node) continue;
       const texts = [];
       let page = node.userContentEdits;
+      let size = first;
       while (page) {
         for (const edit of page.nodes ?? []) if (edit.deletedAt === null && edit.diff) texts.push(edit.diff);
-        page = page.pageInfo?.hasNextPage ? (await api.graphql(MORE, { id: node.id, after: page.pageInfo.endCursor })).node?.userContentEdits : null;
+        if (!page.pageInfo?.hasNextPage) break;
+        ({ page, first: size } = await next(node.id, page.pageInfo.endCursor, size));
       }
       for (const renamed of node.timelineItems?.nodes ?? []) if (renamed?.previousTitle) texts.push(renamed.previousTitle);
       earlier.set(node.id, texts);
     }
-  }
+  };
+  for (let at = 0; at < ids.length; at += HISTORY_BATCH) await read(ids.slice(at, at + HISTORY_BATCH), HISTORY_PAGE);
   return earlier;
 }
 
