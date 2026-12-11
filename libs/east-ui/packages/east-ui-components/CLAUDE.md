@@ -1232,6 +1232,21 @@ it — the selection let go mid-drag — never ended, its preview left standing.
 Esc lets go of a resize in flight, landing nothing, before it lets go of the
 selection.
 
+There are still three handles (#1962 L15), on a selected tile and on a group
+a host's inspector selects (`editor-tile.tsx`, `editor-cells.tsx`): the width
+handle (`data-handle="span"`, at the middle of the right edge) drags the right
+edge, the height handle (`height`, at the middle of the bottom edge) the
+bottom edge, and the corner (`both`, at the bottom right) both. The other three corners are marks
+and drag nothing. Each move snaps to the grid, a whole number of cells, and
+previews as it goes; letting go writes one step (`layout.ts`' `sizeBy`).
+Along its group, with a neighbour after it, the room moves between the two,
+neither going under its least size. Otherwise the node alone changes, growing
+no further than the group's empty room, or than the group's room across it: a
+tile as tall as its row grows no taller by its height handle. A move that
+snaps to nothing writes nothing and adds no step to the history. `[` and `]`
+move the width handle one cell, `{` and `}` the height handle. The showcase's
+`snap-grid-handles.spec.ts` drags each handle and holds that edge to the grid.
+
 The page's held pointers are read through the same record. The automatic
 Save waits while a pointer is down (`editing/use-autosave.ts`), and counts
 the fingers down by `makeTouches`: counted by hand, one finger whose lift a
