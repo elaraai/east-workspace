@@ -24,10 +24,11 @@
  *  - K3 a click on the leader links: the mode is left, the canvas's selection
  *    is still the follower, its tile's eyebrow says whom it follows, and the
  *    leader's how many follow it.
- *  - K4 the Configure tab's Follows block then shows the leader, the match —
- *    two boxes sharing the row, 32px, an equals sign between — what it shows
- *    with nothing selected, and Stop following, all inside the tab's width;
- *    Stop following takes the link off, tile and block alike.
+ *  - K4 the Configure tab's Follows block, in its Clicks and links section
+ *    (#1961), then shows the leader, the match — two boxes sharing the row,
+ *    32px, an equals sign between — what it shows with nothing selected, and
+ *    Stop following, all inside the tab's width; Stop following takes the
+ *    link off, tile and block alike.
  *  - K5 a leader's frame's Add a linked visual places a new chart in a row of
  *    its own after the leader's row, at the row's start, selected, its
  *    eyebrow saying it follows; one Undo takes it back.
@@ -153,7 +154,8 @@ test.describe("Linking two visuals on the Studio's canvas (#1673)", () => {
         if (await expand.count() > 0) await expand.click();
         const tab = entry.locator("[data-studio-configure]");
         await expect(tab.locator("[data-configure=fields] [data-field-row]").first()).toBeVisible({ timeout: 20_000 });
-        const section = tab.locator("[data-configure-section=follows]");
+        // The Clicks and links section (#1961): what a click does, then whom it follows.
+        const section = tab.locator("[data-configure-section=clicks]");
         await section.scrollIntoViewIfNeeded();
         await settled(page);
         const read = await section.evaluate((el) => {

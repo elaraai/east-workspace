@@ -11,8 +11,16 @@
  * as the spec's editor draws it: its field's kind, its name, what it is set
  * to beyond its aggregate in a note (`goal 450k`, `top 2 + Other`), a value's
  * aggregate or a date's bucket on a chip, and its remove. Its name and what
- * it is set to are one button, which opens its menu: a value's (EDT-6) or a
- * group's popover (EDT-7).
+ * it is set to are one button, which opens its settings in place, under the
+ * pill, in the pane (#1961): a value's (EDT-6), a combo series'
+ * (`series-menu.tsx`) or a group's (EDT-7). One pill's settings are open at a
+ * time, whatever its well; the pill's edge turns the brand's while they are.
+ * The button is a disclosure: a click, Enter or Space opens or closes them,
+ * the focus staying on it; Esc in them, or on the pill's own row, closes them
+ * and gives the button the focus — a short pick's Esc, or the ratio's
+ * chooser's, stays theirs. ⌥↑ and ⌥↓ take them along with their pill;
+ * removing it, a drag in its well, a change of kind or another visual
+ * selected closes them. Opening and closing them is no edit.
  *
  * A field reaches a well three ways, each the same edit (EDT-3): dragged from
  * the source's Fields list onto it — a single well's pill replaced, a list
@@ -35,7 +43,7 @@
  * @packageDocumentation
  */
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
 import { Box, chakra, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import type { IconName } from "@fortawesome/fontawesome-svg-core";
@@ -53,7 +61,7 @@ import { Chooser, type ChooserOption, type ChooserSection } from "@elaraai/east-
 
 import { useStudioMessages, type StudioMessages } from "./messages.js";
 import { GroupMenu, ValueMenu, aggregateWords, groupWords, type PillGroup, type PillValue } from "./pill-menus.js";
-import { SeriesMenu, type PillSeries } from "./series-menu.js";
+import { SeriesSettings, type PillSeries } from "./series-menu.js";
 import { Tip } from "./seg.js";
 import { studioEast } from "./studio-east.js";
 import { kindIcon } from "./fields-list.js";
@@ -99,6 +107,13 @@ export interface StudioWellsProps {
     undrawn?: ReadonlyMap<number, readonly string[]> | undefined;
 }
 
+/** The pill whose settings are open: its well, its place in it, and the kind the wells were of. */
+interface OpenPill {
+    readonly kind: string;
+    readonly well: string;
+    readonly at: number;
+}
+
 /** A pill's index from a drop cell's slot: none past its pills. */
 function slotIndex(slot: string): number | undefined {
     return stringEqual(slot, END) ? undefined : Number(slot);
@@ -115,6 +130,12 @@ export function StudioWells({ view, editor, source, sourceKey, changed, dnd, onV
     const m = useStudioMessages();
     const east = studioEast();
     const fields = source?.fields ?? NO_FIELDS;
+    // The pill whose settings are open — one, whatever its well — while the wells are of the kind it was opened in.
+    const [opened, setOpened] = useState<OpenPill | undefined>(undefined);
+    const open = opened !== undefined && stringEqual(opened.kind, editor.kind.type) ? opened : undefined;
+    const openIn = useCallback((well: string, at: number | undefined) => {
+        setOpened(at === undefined ? undefined : { kind: editor.kind.type, well, at });
+    }, [editor.kind.type]);
     // A field placed in a well: its pill, made with its defaults (MOD-6), where it lands.
     const place = useCallback((held: StudioWell, id: string, at?: number) => {
         const field = fields.find((f) => stringEqual(f.id, id));
@@ -130,12 +151,15 @@ export function StudioWells({ view, editor, source, sourceKey, changed, dnd, onV
         if (field === undefined || !fieldFits(held, field)) return;
         onView(replacedInWell(view, held, at, east.placedPill(held, field)));
     }, [fields, view, east, onView]);
-    // What the wells take: a field from the Fields list, and a list well's pill along its own list.
+    // What the wells take: a field from the Fields list, and a list well's pill along its own list. A drag in the well
+    // a pill's settings are open in closes them.
     const onDrag = useCallback((event: DragEventValue) => {
         if (event.type === "add") {
             const into = event.value.into;
             const held = editor.wells.find((w) => stringEqual(w.field, into.row));
-            return held !== undefined && place(held, event.value.from.key, slotIndex(into.slot));
+            const placed = held !== undefined && place(held, event.value.from.key, slotIndex(into.slot));
+            if (placed) setOpened((was) => (was !== undefined && stringEqual(was.well, into.row) ? undefined : was));
+            return placed;
         }
         if (event.type === "move") {
             const { from, to } = event.value;
@@ -143,6 +167,7 @@ export function StudioWells({ view, editor, source, sourceKey, changed, dnd, onV
             if (held === undefined || !stringEqual(from.row, to.row)) return false;
             const last = wellPills(view, held).length - 1;
             const next = movedInWell(view, held, Number(from.slot), slotIndex(to.slot) ?? last);
+            setOpened((was) => (was !== undefined && stringEqual(was.well, from.row) ? undefined : was));
             onView(next);
             return true;
         }
@@ -155,7 +180,8 @@ export function StudioWells({ view, editor, source, sourceKey, changed, dnd, onV
             {editor.wells.map((held) => (
                 <Well key={held.field} held={held} editor={editor} view={view} fields={fields} source={source} sourceKey={sourceKey}
                     changed={changed.has(held.field)} dnd={dnd} onView={onView} place={place} replace={replace}
-                    undrawn={held.holds.type === "series" ? undrawn : undefined} />
+                    undrawn={held.holds.type === "series" ? undrawn : undefined}
+                    open={open !== undefined && stringEqual(open.well, held.field) ? open.at : undefined} onOpen={openIn} />
             ))}
         </Box>
     );
@@ -176,6 +202,10 @@ interface WellProps {
     replace: (held: StudioWell, at: number, id: string) => void;
     /** A series well's series that drew nothing, by index; `undefined` for any other well. */
     undrawn: ReadonlyMap<number, readonly string[]> | undefined;
+    /** The place of its pill whose settings are open; `undefined` where none of its pills' are. */
+    open: number | undefined;
+    /** Opens a pill's settings, by its well and its place — closing any other's — or, given no place, closes them. */
+    onOpen: (well: string, at: number | undefined) => void;
 }
 
 /** The words a field is called by: its source's label, else its id. */
@@ -208,7 +238,7 @@ function needsHigh(pill: StudioPill): boolean {
 }
 
 /** One well: its label, its pills and its slot, and what it says under them. */
-function Well({ held, editor, view, fields, source, sourceKey, changed, dnd, onView, place, replace, undrawn }: WellProps) {
+function Well({ held, editor, view, fields, source, sourceKey, changed, dnd, onView, place, replace, undrawn, open, onOpen }: WellProps) {
     const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
     const m = useStudioMessages();
     const labelId = useId();
@@ -224,8 +254,8 @@ function Well({ held, editor, view, fields, source, sourceKey, changed, dnd, onV
         onHover: (_x, _y, payload) => setOver(payload.kind === "item" ? labelOf(source, payload.from.key) : undefined),
         onLeave: () => setOver(undefined),
     });
-    // Each pill is drawn in its place, so an edit in its menu keeps the menu open; a pill moved by the keyboard takes it
-    // with it — its grip, in the place it moved to, has it once the well draws again.
+    // Each pill is drawn in its place, so an edit in its settings keeps them open; a pill moved by the keyboard takes the
+    // focus with it — its grip, in the place it moved to, has it once the well draws again — and its settings, open, too.
     const grips = useRef(new Map<number, HTMLElement>());
     const focusAt = useRef<number | undefined>(undefined);
     useEffect(() => {
@@ -234,7 +264,16 @@ function Well({ held, editor, view, fields, source, sourceKey, changed, dnd, onV
         focusAt.current = undefined;
         grips.current.get(at)?.focus();
     });
-    const moved = useCallback((to: number) => { focusAt.current = to; }, []);
+    const moved = useCallback((from: number, to: number) => {
+        focusAt.current = to;
+        if (open === from) onOpen(held.field, to);
+        else if (open === to) onOpen(held.field, from);
+    }, [open, onOpen, held.field]);
+    // A pill removed: its settings close; an open pill after it moves up one.
+    const removed = useCallback((at: number) => {
+        if (open === undefined || open < at) return;
+        onOpen(held.field, open === at ? undefined : open - 1);
+    }, [open, onOpen, held.field]);
     const gripAt = useCallback((at: number, el: HTMLElement | null) => {
         if (el === null) grips.current.delete(at);
         else grips.current.set(at, el);
@@ -251,7 +290,8 @@ function Well({ held, editor, view, fields, source, sourceKey, changed, dnd, onV
             <Box ref={cell} css={styles.wellSlots} role="list" aria-labelledby={labelId}>
                 {pills.map((pill, at) => (
                     <WellPill key={at} held={held} pill={pill} at={at} count={pills.length} view={view} fields={fields} source={source}
-                        dnd={dnd} onView={onView} replace={replace} onMoved={moved} gripAt={gripAt} noValues={undrawn?.get(at)} />
+                        dnd={dnd} onView={onView} replace={replace} onMoved={moved} onRemoved={removed} gripAt={gripAt} noValues={undrawn?.get(at)}
+                        open={open === at} onOpen={(next) => onOpen(held.field, next ? at : undefined)} />
                 ))}
                 {room && (
                     <Box role="listitem">
@@ -291,16 +331,25 @@ interface WellPillProps {
     dnd: WellsDnd;
     onView: (view: View) => void;
     replace: (held: StudioWell, at: number, id: string) => void;
-    /** Told where a pill the keyboard moved goes, before the move is made. */
-    onMoved: (to: number) => void;
+    /** Told where a pill the keyboard moved goes, from where, before the move is made. */
+    onMoved: (from: number, to: number) => void;
+    /** Told a pill's place as it is removed, before the removal is made. */
+    onRemoved: (at: number) => void;
     /** Told a pill's grip, by its place. */
     gripAt: (at: number, el: HTMLElement | null) => void;
     /** A series pill that drew nothing: `[]` where none of it drew, else its split values that drew none; `undefined` where it drew whole. */
     noValues: readonly string[] | undefined;
+    /** Whether its settings are open under it. */
+    open: boolean;
+    /** Opens or closes its settings. */
+    onOpen: (open: boolean) => void;
 }
 
-/** One pill of a well: its field's kind — a list well's grip, a single well's chooser of another field — its name and what it is set to, which open its menu, and its remove. */
-function WellPill({ held, pill, at, count, view, fields, source, dnd, onView, replace, onMoved, gripAt, noValues }: WellPillProps) {
+/**
+ * One pill of a well: its field's kind — a list well's grip, a single well's chooser of another field — its name and
+ * what it is set to, which open its settings under it, and its remove; then, while open, its settings.
+ */
+function WellPill({ held, pill, at, count, view, fields, source, dnd, onView, replace, onMoved, onRemoved, gripAt, noValues, open, onOpen }: WellPillProps) {
     const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
     const m = useStudioMessages();
     const words = useFormatters();
@@ -322,7 +371,7 @@ function WellPill({ held, pill, at, count, view, fields, source, dnd, onView, re
         const to = event.key === "ArrowUp" ? at - 1 : event.key === "ArrowDown" ? at + 1 : undefined;
         if (to === undefined || to < 0 || to >= count) return false;
         event.preventDefault();
-        onMoved(to);
+        onMoved(at, to);
         onView(movedInWell(view, held, at, to));
         return true;
     };
@@ -334,6 +383,14 @@ function WellPill({ held, pill, at, count, view, fields, source, dnd, onView, re
     const edit = (next: StudioPill) => onView(replacedInWell(view, held, at, next));
     const field = pillFields(pill)[0];
     const listed = field === undefined ? undefined : fields.find((f) => stringEqual(f.id, field));
+    // Its settings, where it has any: a value's, a series' or a group's — drawn under it while open.
+    const areaId = useId();
+    const opener = useRef<HTMLButtonElement | null>(null);
+    const settings: ReactNode = pill.type === "value" && source !== undefined
+        ? <ValueMenu value={pill.value} source={source} onChange={(value: PillValue) => edit(variant("value", value))} />
+        : pill.type === "series" && source !== undefined
+            ? <SeriesSettings series={pill.value} source={source} onChange={(series: PillSeries) => edit(variant("series", series))} />
+            : pill.type === "group" ? <GroupMenu group={pill.value} field={listed} onChange={(group: PillGroup) => edit(variant("group", group))} /> : undefined;
     // Its kind's mark: the danger's for a field its source lacks or a band missing High; a list well's pill moves by it.
     const mark = <FontAwesomeIcon icon={missing || incomplete || listed === undefined ? faCircleExclamation : ["fas", kindIcon(listed) as IconName]} />;
     const note = pillNote(pill, source, words, m, noValues);
@@ -364,47 +421,87 @@ function WellPill({ held, pill, at, count, view, fields, source, dnd, onView, re
             {chipEl}
         </>
     );
+    // Closing its settings, from in them or from its own row, gives its button the keyboard.
+    const close = () => {
+        onOpen(false);
+        opener.current?.focus();
+    };
+    // Esc on its row — its button, its remove — while its settings are open closes them, as Esc in them does; a chooser of
+    // another field's Esc, portalled, stays the chooser's.
+    const onRowKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+        if (!open || event.key !== "Escape" || event.defaultPrevented || !(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+    };
     return (
-        <Box ref={cell} css={styles.pill} role="listitem" data-well-pill={at} data-pill-stacked={stacked ? "" : undefined} data-missing={missing || incomplete ? "" : undefined} data-needs-high={incomplete ? "" : undefined}>
-            {held.list ? (
-                <Tip tip={m.movePill({ label: name })}>
-                    <chakra.button type="button" css={styles.pillKind} aria-label={m.movePill({ label: name })} data-pill-grip=""
-                        {...grip} ref={gripRef} onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => { if (!onKeyDown(event)) grip?.onKeyDown?.(event); }}>
-                        {mark}
-                    </chakra.button>
-                </Tip>
-            ) : (
-                <FieldChooser held={held} fields={fields} current={field} label={held.label} onPick={(id) => replace(held, at, id)} trigger={(
-                    <chakra.button type="button" css={styles.pillKind} aria-label={m.changeField({ label: name })} data-pill-field="" onKeyDown={onKeyDown}>
-                        {mark}
-                    </chakra.button>
-                )} />
-            )}
-            {pill.type === "value" && source !== undefined ? (
-                <PillMenu label={held.label} name={name} onKeyDown={onKeyDown} face={face}>
-                    <ValueMenu value={pill.value} source={source} onChange={(value: PillValue) => edit(variant("value", value))} />
-                </PillMenu>
-            ) : pill.type === "series" && source !== undefined ? (
-                <PillMenu label={held.label} name={name} onKeyDown={onKeyDown} face={face}>
-                    <SeriesMenu series={pill.value} source={source} onChange={(series: PillSeries) => edit(variant("series", series))} />
-                </PillMenu>
-            ) : pill.type === "group" ? (
-                <PillMenu label={held.label} name={name} onKeyDown={onKeyDown} face={face}>
-                    <GroupMenu group={pill.value} field={listed} onChange={(group: PillGroup) => edit(variant("group", group))} />
-                </PillMenu>
-            ) : held.list ? (
-                <FieldChooser held={held} fields={fields} current={field} label={held.label} onPick={(id) => replace(held, at, id)} trigger={(
-                    <chakra.button type="button" css={styles.pillOpen} aria-label={m.changeField({ label: name })} data-pill-open="" onKeyDown={onKeyDown}>
+        <Box css={styles.pillItem} role="listitem" data-escape-layer={open ? "" : undefined} onKeyDown={onRowKeyDown}>
+            <Box ref={cell} css={styles.pill} data-well-pill={at} data-pill-stacked={stacked ? "" : undefined} data-missing={missing || incomplete ? "" : undefined}
+                data-needs-high={incomplete ? "" : undefined} data-open={open ? "" : undefined}>
+                {held.list ? (
+                    <Tip tip={m.movePill({ label: name })}>
+                        <chakra.button type="button" css={styles.pillKind} aria-label={m.movePill({ label: name })} data-pill-grip=""
+                            {...grip} ref={gripRef} onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => { if (!onKeyDown(event)) grip?.onKeyDown?.(event); }}>
+                            {mark}
+                        </chakra.button>
+                    </Tip>
+                ) : (
+                    <FieldChooser held={held} fields={fields} current={field} label={held.label} onPick={(id) => replace(held, at, id)} trigger={(
+                        <chakra.button type="button" css={styles.pillKind} aria-label={m.changeField({ label: name })} data-pill-field="" onKeyDown={onKeyDown}>
+                            {mark}
+                        </chakra.button>
+                    )} />
+                )}
+                {settings !== undefined ? (
+                    <chakra.button ref={opener} type="button" css={styles.pillOpen} aria-label={m.editPill({ label: name })} aria-expanded={open}
+                        aria-controls={areaId} data-pill-open="" onClick={() => onOpen(!open)} onKeyDown={onKeyDown}>
                         {face}
                     </chakra.button>
-                )} />
-            ) : <Box css={styles.pillOpen} data-pill-face="">{face}</Box>}
-            <Tip tip={m.removeFromWell({ label: name, well: held.label })}>
-                <chakra.button type="button" css={styles.pillRemove} aria-label={m.removeFromWell({ label: name, well: held.label })} data-pill-remove=""
-                    onClick={() => onView(removedFromWell(view, held, at))}>
-                    <FontAwesomeIcon icon={faXmark} />
-                </chakra.button>
-            </Tip>
+                ) : held.list ? (
+                    <FieldChooser held={held} fields={fields} current={field} label={held.label} onPick={(id) => replace(held, at, id)} trigger={(
+                        <chakra.button type="button" css={styles.pillOpen} aria-label={m.changeField({ label: name })} data-pill-open="" onKeyDown={onKeyDown}>
+                            {face}
+                        </chakra.button>
+                    )} />
+                ) : <Box css={styles.pillOpen} data-pill-face="">{face}</Box>}
+                <Tip tip={m.removeFromWell({ label: name, well: held.label })}>
+                    <chakra.button type="button" css={styles.pillRemove} aria-label={m.removeFromWell({ label: name, well: held.label })} data-pill-remove=""
+                        onClick={() => {
+                            onRemoved(at);
+                            onView(removedFromWell(view, held, at));
+                        }}>
+                        <FontAwesomeIcon icon={faXmark} />
+                    </chakra.button>
+                </Tip>
+            </Box>
+            {open && settings !== undefined && (
+                <PillArea id={areaId} name={name} type={pill.type} onClose={close}>
+                    {settings}
+                </PillArea>
+            )}
+        </Box>
+    );
+}
+
+/**
+ * A pill's settings, open under it in the pane (#1961): no edge of their own, a start rule tying them to their pill.
+ * Esc in them — one no pick or chooser inside took first, and not a portalled popover's, whose keys React carries
+ * through here — closes them; they mark themselves an Esc layer and take the key, so neither the pane over the canvas
+ * nor a phone's drawer closes first.
+ */
+function PillArea({ id, name, type, onClose, children }: { id: string; name: string; type: StudioPill["type"]; onClose: () => void; children: ReactNode }) {
+    const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
+    const m = useStudioMessages();
+    const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+        if (event.key !== "Escape" || event.defaultPrevented || !(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+    };
+    return (
+        <Box id={id} css={styles.pillArea} role="group" aria-label={m.pillSettings({ name })} data-pill-area={type}
+            data-series-area={type === "series" ? "" : undefined} data-escape-layer="" onKeyDown={onKeyDown}>
+            {children}
         </Box>
     );
 }
@@ -453,22 +550,6 @@ function pillChip(pill: StudioPill, listed: Field | undefined, source: VisualSou
         case "group": return pill.value.bucket.type === "some" ? groupWords(pill.value, listed, m) : undefined;
         case "field": return undefined;
     }
-}
-
-/** A pill's name and what it is set to, as one button, which opens its menu. */
-function PillMenu({ label, name, face, onKeyDown, children }: { label: string; name: string; face: ReactElement; onKeyDown: (event: KeyboardEvent<HTMLElement>) => boolean; children: ReactElement }) {
-    const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
-    const m = useStudioMessages();
-    const [open, setOpen] = useState(false);
-    return (
-        <SliceEditPopover open={open} onOpenChange={setOpen} label={label} flush trigger={(
-            <chakra.button type="button" css={styles.pillOpen} aria-label={m.editPill({ label: name })} data-pill-open="" onKeyDown={onKeyDown}>
-                {face}
-            </chakra.button>
-        )}>
-            {children}
-        </SliceEditPopover>
-    );
 }
 
 /** Props of {@link FieldChooser}. */

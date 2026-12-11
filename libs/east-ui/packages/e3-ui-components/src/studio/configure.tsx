@@ -18,15 +18,21 @@
  *   view, then its kind — a change of kind keeps every well that fits, a
  *   change of view starts the kind empty (EDT-8); its wells
  *   ({@link StudioWells}), a series pill saying what of it drew nothing in
- *   its tile's answer (#1959); its own filter, written with the condition rows
- *   in place ({@link StudioOwnFilter}, ruled 19 November 2026); its options, a
- *   form over its kind's struct — a deck's statuses a row a value of its
- *   status field (`deck-statuses.tsx`, #1879); a chart's axes, a section that
- *   folds ({@link StudioAxes}, #1960), a part Set there starting at what its axis
- *   draws in its tile's answer; what a click on it does; its alerts, where
- *   the builder was given an alerts record ({@link StudioVisualAlerts}) — the
- *   record's own, saved as each is written, no part of the page's draft; and
- *   its source's fields, which drag onto its wells ({@link StudioFieldsList}).
+ *   its tile's answer (#1959), a pill's settings opening in place under it
+ *   (#1961). Under the wells, each section is a heading that folds in place
+ *   ({@link ConfigureSection}, #1961), saying while closed what is set under
+ *   it, and kept open or closed as the author leaves it, across selections:
+ *   its own filter, written with the condition rows in place
+ *   ({@link StudioOwnFilter}, ruled 19 November 2026); its Display, its
+ *   options, a form over its kind's struct — a deck's statuses a row a value
+ *   of its status field (`deck-statuses.tsx`, #1879); a chart's axes
+ *   ({@link StudioAxes}, #1960), a part Set there starting at what its axis
+ *   draws in its tile's answer; its Clicks and links, what a click on it does
+ *   and the visual it follows; its alerts, where the builder was given an
+ *   alerts record ({@link StudioVisualAlerts}) — the record's own, saved as
+ *   each is written, no part of the page's draft; and its source's fields,
+ *   which drag onto its wells ({@link StudioFieldsList}). Its source, view,
+ *   kind and wells stand over them, never folded.
  *
  * Every edit is the placement's content written whole through `onRequest` —
  * a `field` request the canvas takes as one gesture of the page's session,
@@ -51,26 +57,28 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import type { IconName } from "@fortawesome/fontawesome-svg-core";
 import { faArrowUpRightFromSquare, faLock } from "@fortawesome/free-solid-svg-icons";
 import {
-    DateTimeType, FloatType, IntegerType, OptionType, StringType, compareFor, defaultValue, encodeBeast2For, equalFor, isValueOf, some, variant, type ValueTypeOf,
+    BooleanType, DateTimeType, FloatType, IntegerType, OptionType, StringType, compareFor, defaultValue, encodeBeast2For, equalFor, isValueOf, isVariant, some, variant,
+    type ValueTypeOf,
 } from "@elaraai/east";
 import { Fields, Textarea, type FieldSpecValue } from "@elaraai/east-ui/internal";
 import {
-    StudioAxisSpanType, StudioAxisType, StudioContentType, StudioRightAxisType, StudioKeyType, StudioTextType, changedParts, kindEditor, kindStruct, optionSpecs, placedFields,
-    savedKindFields, withKindField,
-    type StudioAxis, type StudioAxisSpan, type StudioKind, type StudioRightAxis, type StudioViewEditor,
+    StudioAxisSpanType, StudioAxisType, StudioContentType, StudioRightAxisType, StudioKeyType, StudioTextType, StudioViewType, changedParts, kindEditor, kindStruct,
+    optionSpecs, placedFields, savedKindFields, withKindField,
+    type StudioAxis, type StudioAxisSpan, type StudioKind, type StudioKindEditor, type StudioRightAxis, type StudioViewEditor,
 } from "@elaraai/e3-ui/internal";
 import { EastChakraTextarea, FieldForm, type TextareaValue } from "@elaraai/east-ui-components";
 import type { ChooserSection } from "@elaraai/east-ui-components/internal";
 
 import { StudioVisualAlerts } from "./alert-section.js";
+import { ConfigureFoldsProvider, ConfigureSection, useConfigureFolds, type ConfigureFolds } from "./configure-sections.js";
 import { withDeckStatuses } from "./deck-statuses.js";
 import { StudioFieldsList } from "./fields-list.js";
 import { StudioFollows, type ConfigurePlacement } from "./follows.js";
 import { InspectorEmpty, InspectorHead, type InspectorPhone, type Selection, type StudioInspectorValue } from "./inspector.js";
-import { useStudioMessages } from "./messages.js";
+import { useStudioMessages, type StudioMessages } from "./messages.js";
 import { StudioOwnFilter } from "./own-filter.js";
 import { PickBox } from "./pick-box.js";
-import { Fold, SegStrip, segControls } from "./seg.js";
+import { SegStrip, segControls } from "./seg.js";
 import { studioEast } from "./studio-east.js";
 import { useChartModel } from "./visual/chart.js";
 import type { DrawnAxes, DrawnMeasure, DrawnSpan } from "./visual/chart-spec.js";
@@ -94,6 +102,7 @@ type StudioKey = ValueTypeOf<typeof StudioKeyType>;
 const encodeContent = encodeBeast2For(StudioContentType);
 const stringEqual = equalFor(StringType);
 const keyEqual = equalFor(StudioKeyType);
+const sameView = equalFor(StudioViewType);
 /** The body's box with nothing set: East's default for the shared Textarea. */
 const TEXTAREA: TextareaValue = defaultValue(Textarea.Types.Textarea);
 /** The clicks a visual's On click offers that open no page, in its select's order. */
@@ -137,16 +146,22 @@ export interface StudioConfigureProps {
     phone?: InspectorPhone | undefined;
     /** Starts linking a visual on the canvas (#1673, LNK-6): its Follows block's button; omitted, the block has none. */
     onLink?: ((placement: string) => void) | undefined;
+    /**
+     * The sections the author opened or closed (#1961), held by the builder for its life ({@link useConfigureFolds}) so
+     * they stay as left across selections; omitted, the tab holds its own.
+     */
+    folds?: ConfigureFolds | undefined;
 }
 
 /**
  * Renders the inspector's Configure tab — see the module docs.
  *
- * @param props - The selected placement, what it holds saved, the project's pages, the page's placements, its drags' ids and, on a phone, where it stands
+ * @param props - The selected placement, what it holds saved, the project's pages, the page's placements, its drags' ids, on a phone where it stands, what starts linking, and the sections the author opened or closed
  * @returns The tab's body
  */
-export const StudioConfigure = memo(function StudioConfigure({ value, saved, pages, placements, dnd, phone, onLink }: StudioConfigureProps) {
+export const StudioConfigure = memo(function StudioConfigure({ value, saved, pages, placements, dnd, phone, onLink, folds }: StudioConfigureProps) {
     const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
+    const ownFolds = useConfigureFolds();
     const selection = value.selection.type === "some" ? value.selection.value : undefined;
     const onRequest = value.onRequest;
     const key = selection?.key;
@@ -164,15 +179,17 @@ export const StudioConfigure = memo(function StudioConfigure({ value, saved, pag
     if (selection === undefined) return <InspectorEmpty phone={phone !== undefined} />;
     const content = selection.cell.content;
     return (
-        <Box css={styles.root} data-studio-inspector="" data-studio-configure="">
-            <InspectorHead selection={selection} phone={phone} />
-            {content.type === "component" && <ComponentInfo selection={selection} />}
-            {content.type === "text" && <TextEditor text={content.value} saved={saved?.type === "text" ? saved.value : undefined} onEdit={editText} />}
-            {content.type === "visual" && (
-                <VisualEditor placement={selection.key} title={selection.cell.title.type === "some" ? selection.cell.title.value : undefined} visual={content.value} saved={saved} sources={value.sources} editors={value.editors} pages={pages}
-                    placements={placements} dnd={dnd} onEdit={editVisual} onLink={onLink} />
-            )}
-        </Box>
+        <ConfigureFoldsProvider folds={folds ?? ownFolds}>
+            <Box css={styles.root} data-studio-inspector="" data-studio-configure="">
+                <InspectorHead selection={selection} phone={phone} />
+                {content.type === "component" && <ComponentInfo selection={selection} />}
+                {content.type === "text" && <TextEditor text={content.value} saved={saved?.type === "text" ? saved.value : undefined} onEdit={editText} />}
+                {content.type === "visual" && (
+                    <VisualEditor placement={selection.key} title={selection.cell.title.type === "some" ? selection.cell.title.value : undefined} visual={content.value} saved={saved} sources={value.sources} editors={value.editors} pages={pages}
+                        placements={placements} dnd={dnd} onEdit={editVisual} onLink={onLink} />
+                )}
+            </Box>
+        </ConfigureFoldsProvider>
     );
 });
 
@@ -215,12 +232,18 @@ function ComponentInfo({ selection }: { selection: Selection }) {
     );
 }
 
-/** One field of the Configure tab: its label over its control, its hint under it; tinted while an edit changed it. */
-function Fld({ label, part, changed, hint, children }: { label: string; part: string; changed?: string | undefined; hint?: string | undefined; children: ReactNode }) {
+/**
+ * One field of the Configure tab: its label over its control, its hint under it; tinted while an edit changed it. A field
+ * that is its whole section — the Filter, the Alerts — shows no label under the section's heading, which says it (#1961);
+ * its group is still named by it.
+ */
+function Fld({ label, part, changed, hint, heading, children }: {
+    label: string; part: string; changed?: string | undefined; hint?: string | undefined; heading?: boolean | undefined; children: ReactNode;
+}) {
     const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
     return (
         <Box css={styles.fld} data-configure={part} data-changed={changed} role="group" aria-label={label}>
-            <Box as="span" css={styles.fldLabel} aria-hidden>{label}</Box>
+            {heading !== true && <Box as="span" css={styles.fldLabel} aria-hidden>{label}</Box>}
             {children}
             {hint !== undefined && <Box as="span" css={styles.fldHint} data-configure-hint="">{hint}</Box>}
         </Box>
@@ -293,7 +316,7 @@ interface VisualEditorProps {
     onLink: ((placement: string) => void) | undefined;
 }
 
-/** A visual's stack: its source, its view and kind, its wells, its own filter, its options, its click, the visual it follows, its alerts and its source's fields. */
+/** A visual's stack: its source, its view and kind, its wells, its own filter, its options, its axes, its click and the visual it follows, its alerts and its source's fields. */
 function VisualEditor({ placement, title, placements, visual, saved, sources, editors, pages, dnd, onEdit, onLink }: VisualEditorProps) {
     const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
     const m = useStudioMessages();
@@ -330,6 +353,11 @@ function VisualEditor({ placement, title, placements, visual, saved, sources, ed
     // A group of icons says what its chosen kind is for under it; one of names needs no more.
     const iconic = kinds.length > 3;
     const kindLabel = viewEditor?.kinds.find((k) => at !== undefined && stringEqual(k.kind.type, at.kind))?.label;
+    // What the closed Display says: each option its kind's empty view holds otherwise (#1961).
+    const empty = useMemo(() => (editor === undefined ? undefined : east.emptyView(editor.kind)), [east, editor]);
+    const displaySaid = useMemo(() => (editor === undefined || empty === undefined ? [] : optionWords(editor, specs, visual.view, empty, m)), [editor, specs, visual.view, empty, m]);
+    // What the closed Clicks and links says: a click other than its view's own, and the visual it follows.
+    const clicksSaid = clickWords(visual, pages, placements, m);
     return (
         <>
             <Box css={styles.part} data-configure-section="kind">
@@ -353,34 +381,84 @@ function VisualEditor({ placement, title, placements, visual, saved, sources, ed
                 )}
             </Box>
             {editor !== undefined && (
-                <StudioWells view={visual.view} editor={editor} source={source} sourceKey={visual.source} changed={parts} dnd={dnd} onView={onView} undrawn={model?.undrawn} />
+                <StudioWells key={`wells:${placement}`} view={visual.view} editor={editor} source={source} sourceKey={visual.source} changed={parts} dnd={dnd} onView={onView}
+                    undrawn={model?.undrawn} />
             )}
-            <Box css={styles.part} data-configure-section="filter">
-                <StudioOwnFilter placement={placement} visual={visual} source={source} onEdit={onEdit}
-                    field={({ label, part, hint, children }) => <Fld key={label} label={label} part={part} changed={changed(part)} hint={hint}>{children}</Fld>} />
-            </Box>
-            <Box css={styles.part} data-configure-section="options">
-                {specs.length > 0 && at !== undefined && (
+            <StudioOwnFilter placement={placement} visual={visual} source={source} onEdit={onEdit}
+                field={({ label, part, hint, heading, children }) => <Fld key={label} label={label} part={part} changed={changed(part)} hint={hint} heading={heading}>{children}</Fld>} />
+            {specs.length > 0 && at !== undefined && (
+                <ConfigureSection name="options" label={m.display()} said={displaySaid}>
                     <Box css={styles.form} data-configure="options" role="group" aria-label={m.options()}>
                         <FieldForm specs={specs} value={at.struct} baseline={baseline} renderControl={withDeckStatuses(segControls(at.struct), at.struct, visual, source)} onChange={onOption} />
                     </Box>
-                )}
+                </ConfigureSection>
+            )}
+            <StudioAxes key={`axes:${placement}`} visual={visual} saved={baseline["axes"]} changed={changed("axes")} drawn={model?.axes} onEdit={onEdit} />
+            <ConfigureSection name="clicks" label={m.clicksAndLinks()} said={clicksSaid}>
                 <ClickPicker click={visual.click} changed={changed("click")} pages={pages} onPick={(click) => onEdit({ ...visual, click })} />
-            </Box>
-            <StudioAxes key={placement} visual={visual} saved={baseline["axes"]} changed={changed("axes")} drawn={model?.axes} onEdit={onEdit} />
-            <Box css={styles.part} data-configure-section="follows">
                 <StudioFollows placement={placement} visual={visual} placements={placements} sources={sources} onEdit={onEdit}
                     onLink={onLink === undefined ? undefined : () => onLink(placement)}
                     field={({ label, part, hint, children }) => <Fld key={label} label={label} part={part} changed={changed(part)} hint={hint}>{children}</Fld>} />
-            </Box>
+            </ConfigureSection>
             {/* Its alerts: the record's, another visual's in another's place. */}
-            <StudioVisualAlerts key={placement} placement={placement} visual={visual} title={title} source={source}
-                field={({ label, part, hint, children }) => <Fld key={label} label={label} part={part} hint={hint}>{children}</Fld>} />
+            <StudioVisualAlerts key={`alerts:${placement}`} placement={placement} visual={visual} title={title} source={source}
+                field={({ label, part, hint, heading, children }) => <Fld key={label} label={label} part={part} hint={hint} heading={heading}>{children}</Fld>} />
             {source !== undefined && (
                 <StudioFieldsList source={source} placed={placed} library={dnd.fields} />
             )}
         </>
     );
+}
+
+/**
+ * What a closed Display says (#1961): each option set otherwise than its kind's
+ * empty view holds it, in its order, mid-sentence — a choice by its name
+ * (`legend hidden`), a yes by the option's (`donut`), a no or a cleared option
+ * as none (`no total row`), any other by the option's name alone.
+ */
+function optionWords(editor: StudioKindEditor, specs: readonly FieldSpecValue[], view: Visual["view"], empty: Visual["view"], m: StudioMessages): string[] {
+    const struct = kindStruct(view).struct;
+    return editor.options.flatMap((option) => {
+        const value = struct[option.field];
+        let same: boolean;
+        try {
+            same = sameView(withKindField(empty, option.field, value), empty);
+        } catch {
+            same = false;
+        }
+        if (same) return [];
+        const name = option.label.toLowerCase();
+        const spec = specs.find((held) => held.path.length === 1 && stringEqual(held.path[0] ?? "", option.field));
+        const held = spec?.optional === true ? (isVariant(value) && stringEqual(value.type, "some") ? value.value : undefined) : value;
+        if (held === undefined) return [m.optionOff({ option: name })];
+        if (spec?.editor.type === "select" && isVariant(held)) {
+            const choice = spec.editor.value.find((offered) => stringEqual(offered.case, held.type));
+            return [choice === undefined ? name : m.optionSaid({ option: name, choice: choice.label.toLowerCase() })];
+        }
+        if (isValueOf(held, BooleanType)) return [held ? name : m.optionOff({ option: name })];
+        return [name];
+    });
+}
+
+/** What a click on a visual does unless it says otherwise (e3-ui's own rule): a table, a list or a deck selects; a chart or a KPI filters. */
+function ownClick(view: Visual["view"]): "select" | "filter" {
+    switch (view.type) {
+        case "table": case "list": case "deck": return "select";
+        case "chart": case "kpi": return "filter";
+    }
+}
+
+/** What a closed Clicks and links says (#1961): a click other than its view's own (`opens Region detail`), and the visual it follows (`follows Regions`). */
+function clickWords(visual: Visual, pages: readonly ConfigurePage[], placements: readonly ConfigurePlacement[], m: StudioMessages): string[] {
+    const click = visual.click;
+    const opened = click.type === "open" ? click.value : undefined;
+    const page = opened === undefined ? "" : pages.find((p) => keyEqual(p.key, opened))?.title ?? opened.page;
+    const follow = visual.follow.type === "some" ? visual.follow.value : undefined;
+    const leader = follow === undefined ? undefined : placements.find((placed) => stringEqual(placed.cell.key, follow.leader))?.name;
+    return [
+        ...(stringEqual(click.type, ownClick(visual.view)) ? [] : [m.clickSaid({ click: click.type, page })]),
+        ...(follow === undefined ? [] : [leader === undefined ? m.followRemoved() : m.followsLeader({ leader })]),
+    ];
 }
 
 // ── A chart's axes (#1960) ───────────────────────────────────────────────────
@@ -467,10 +545,10 @@ function drawnPart(drawn: DrawnMeasure | undefined, part: string): number | bigi
 }
 
 /**
- * A chart's Axes section (#1960): a heading that folds in place ({@link Fold}) — closed, which axes have something set —
- * over a group a axis, each a head over a form of its struct. Open as the placement is selected with an axis set, and
- * as left while it stays selected. Each edit writes the chart's axes whole: one gesture, as any option's; a part Set
- * starts at what its axis draws (`drawn`).
+ * A chart's Axes section (#1960): a heading that folds in place ({@link ConfigureSection}) — closed, which axes have
+ * something set — over a group a axis, each a head over a form of its struct. Open as the placement is selected with an
+ * axis set, until the author opens or closes it: then as left, across selections (#1961). Each edit writes the chart's
+ * axes whole: one gesture, as any option's; a part Set starts at what its axis draws (`drawn`).
  */
 function StudioAxes({ visual, saved, changed, drawn, onEdit }: {
     visual: Visual; saved: unknown; changed: string | undefined; drawn: DrawnAxes | undefined; onEdit: (visual: Visual) => void;
@@ -479,7 +557,8 @@ function StudioAxes({ visual, saved, changed, drawn, onEdit }: {
     const m = useStudioMessages();
     const groups = axisGroups(visual.view);
     const said = groups.filter(groupSet).map((group) => m.axisWord({ axis: group.name }));
-    const [open, setOpen] = useState(said.length > 0);
+    // How it starts: as the placement is selected — the section is drawn again for each.
+    const [start] = useState(said.length > 0);
     const axes = kindStruct(visual.view).struct["axes"];
     // One axis's next value, the chart's axes written whole.
     const onAxis = useCallback((name: AxisName, value: unknown): string | undefined => {
@@ -492,20 +571,18 @@ function StudioAxes({ visual, saved, changed, drawn, onEdit }: {
     }, [visual, axes, onEdit, m]);
     if (groups.length === 0) return null;
     return (
-        <Box css={styles.part} data-configure-section="axes">
-            <Fold label={m.axes()} said={said} open={open} onOpen={setOpen} data-changed={changed}>
-                {groups.map((group) => (
-                    <Box key={group.name} css={styles.form} role="group" aria-label={m.axisName({ axis: group.name })} data-configure-axis={group.name}>
-                        <Box as="span" css={styles.lbl} data-fields-group="">{m.axisName({ axis: group.name })}</Box>
-                        {group.kind === "measure" && (
-                            <AxisForm axis={group.axis} saved={savedAxis(saved, group.name)} scatterX={group.scatterX} drawn={drawn?.[group.name]} onAxis={(axis) => onAxis(group.name, axis)} />
-                        )}
-                        {group.kind === "right" && <RightAxisForm axis={group.axis} saved={savedAxis(saved, "right")} drawn={drawn?.right} onAxis={(axis) => onAxis("right", axis)} />}
-                        {group.kind === "span" && <SpanForm span={group.span} saved={savedAxis(saved, "x")} drawn={drawn?.span} onAxis={(span) => onAxis("x", span)} />}
-                    </Box>
-                ))}
-            </Fold>
-        </Box>
+        <ConfigureSection name="axes" label={m.axes()} said={said} start={start} changed={changed}>
+            {groups.map((group) => (
+                <Box key={group.name} css={styles.form} role="group" aria-label={m.axisName({ axis: group.name })} data-configure-axis={group.name}>
+                    <Box as="span" css={styles.lbl} data-fields-group="">{m.axisName({ axis: group.name })}</Box>
+                    {group.kind === "measure" && (
+                        <AxisForm axis={group.axis} saved={savedAxis(saved, group.name)} scatterX={group.scatterX} drawn={drawn?.[group.name]} onAxis={(axis) => onAxis(group.name, axis)} />
+                    )}
+                    {group.kind === "right" && <RightAxisForm axis={group.axis} saved={savedAxis(saved, "right")} drawn={drawn?.right} onAxis={(axis) => onAxis("right", axis)} />}
+                    {group.kind === "span" && <SpanForm span={group.span} saved={savedAxis(saved, "x")} drawn={drawn?.span} onAxis={(span) => onAxis("x", span)} />}
+                </Box>
+            ))}
+        </ConfigureSection>
     );
 }
 

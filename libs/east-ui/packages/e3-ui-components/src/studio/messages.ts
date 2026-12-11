@@ -460,17 +460,11 @@ export interface StudioMessages {
     seriesSplitBy: () => string;
     /** The unsplit choice in Split by. */
     seriesSplitNone: () => string;
-    /** A split series' per-value style picker label. */
-    seriesSplitValueStyle: () => string;
-    /** Its picker's words while no value is chosen. */
-    seriesSplitPickValue: () => string;
-    /** Its picker's search placeholder. */
+    /** A split series' picker of its values past the six unstyled rows it lists (#1961): its words, and its search. */
     seriesSplitFindValue: () => string;
-    /** Its picker's section of already-styled values. */
-    seriesSplitStyled: () => string;
-    /** Its picker's section of values from the field's cases or summary. */
+    /** That picker's section of the values from the field's cases or summary. */
     seriesSplitValues: () => string;
-    /** Under the picker while no values are known yet. */
+    /** Under Split by while no values are known yet. */
     seriesSplitNoValues: () => string;
     /** A series pill's right-axis note — `right`. */
     pillRightAxis: () => string;
@@ -884,6 +878,38 @@ export interface StudioMessages {
     statusesHint: () => string;
     /** What a folded heading holds set, after its label while it is closed — `· value, x` (#1960, #1961). */
     foldSaid: (p: { words: readonly string[] }) => string;
+    /** A pill's settings, opened in place under it (#1961) — their group's name, `Revenue settings`. */
+    pillSettings: (p: { name: string }) => string;
+    /** A combo series' folding heading over its value's period, goal, better, format and label (#1961). */
+    seriesGoalFormat: () => string;
+    /** A colour a style sets, as its closed heading says it — `series 3`. */
+    styleSwatch: (p: { index: number }) => string;
+    /** A dash a style sets, as its closed heading says it — `dashed`. */
+    styleDash: (p: { dash: "solid" | "dashed" | "dotted" }) => string;
+    /** A curve a style sets, as its closed heading says it — `step before`. */
+    styleCurve: (p: { curve: "smooth" | "straight" | "step_before" | "step_after" }) => string;
+    /** An opacity a style sets, as its closed heading says it — `opacity 0.75`; `value` is formatted. */
+    styleOpacity: (p: { value: string }) => string;
+    /** A point size a style sets — `size 6`; `value` is formatted. */
+    styleSize: (p: { value: string }) => string;
+    /** A fill a style sets — `fill 0.3`; `value` is formatted. */
+    styleFill: (p: { value: string }) => string;
+    /** A value's own format, as its closed heading says it — `money`. */
+    pillFormat: (p: { format: "number" | "percent" | "currency" }) => string;
+    /** A value's own label, as its closed heading says it — `label Units`. */
+    pillLabel: (p: { label: string }) => string;
+    /** The Configure tab's section of a kind's options (#1961). */
+    display: () => string;
+    /** The Configure tab's section of what a click does and what the visual follows (#1961). */
+    clicksAndLinks: () => string;
+    /** What a click does, as the closed section says it where it is not the kind's own — `opens Region detail`. */
+    clickSaid: (p: { click: "select" | "filter" | "open" | "none"; page: string }) => string;
+    /** An option set to a choice, as the closed Display section says it — `legend hidden`; both mid-sentence. */
+    optionSaid: (p: { option: string; choice: string }) => string;
+    /** A yes or no option turned off, or an optional one cleared, as the closed Display section says it — `no total row`. */
+    optionOff: (p: { option: string }) => string;
+    /** How many alerts a visual has, as its closed section says it — `2 alerts`; `count` is formatted. */
+    alertsSaid: (p: { n: number; count: string }) => string;
     /** A chart's Axes section's heading (#1960). */
     axes: () => string;
     /** An axis's group head in it — `Value axis`, `Right axis`. */

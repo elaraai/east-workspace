@@ -126,6 +126,7 @@ import { startingOf, type PageFilter, type StartingFilter } from "../query/visua
 import { useUnsavedChanges, type LibraryActions } from "../shared/library-frame.js";
 import { openCodec, useOpen } from "../shared/open.js";
 import { StudioConfigure } from "./configure.js";
+import { useConfigureFolds } from "./configure-sections.js";
 import { sourcesRead, useStudioFilterItems } from "./filter-rail.js";
 import { StudioInspector } from "./inspector.js";
 import { useStudioMessages } from "./messages.js";
@@ -884,13 +885,16 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
             },
         };
     }, [phone, cells, saved, selected?.key]);
+    // The Configure tab's sections the author opened or closed (#1961): the builder's for its life, so they stay as left
+    // across selections, and as the tab is drawn again — a phone's drawer closed and opened.
+    const configureFolds = useConfigureFolds();
     // Two tabs, 320px wide as the spec's builder draws it — Configure and Layout (#1672); its rail names the selected placement, in the brand
     // while there is one.
     const inspectorTabs = [
         {
             key: "configure", label: m.configure(),
             body: <StudioConfigure value={inspector} saved={savedContent} pages={configurePages} placements={configurePlacements} dnd={wellsDnd}
-                phone={inspectorPhone} onLink={linkPlacement} />,
+                phone={inspectorPhone} onLink={linkPlacement} folds={configureFolds} />,
         },
         { key: "layout", label: m.layout(), body: <StudioInspector value={inspector} phone={inspectorPhone} /> },
     ];
@@ -914,7 +918,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         tab: inspectorTab,
         onTabChange: onInspectorTab,
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the tabs' bodies are made again with what they read.
-    }), [m, words, selected, inspector, inspectorPhone, inspectorTab, savedContent, configurePages, wellsDnd, storageKey, onInspectorTab]);
+    }), [m, words, selected, inspector, inspectorPhone, inspectorTab, savedContent, configurePages, wellsDnd, storageKey, onInspectorTab, configureFolds]);
     // The panes' collapse is the builder's, so a card's tap can close its view; every width's goes through here.
     const panePaletteCollapse = (next: boolean) => {
         setCollapsed((was) => (was.start === next ? was : { ...was, start: next }));

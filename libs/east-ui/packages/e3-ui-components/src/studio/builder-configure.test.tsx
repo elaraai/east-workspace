@@ -10,10 +10,12 @@
  * block's form; a visual's kind, view, options, click and source, each one
  * gesture of the page's session, tinted until saved (EDT-8–EDT-10); its wells
  * — a field dropped on one, placed from the keyboard, moved, changed and taken
- * out (EDT-3–EDT-5), a field a well refuses (EDT-4), a pill's menu (EDT-6,
- * EDT-7), a field its source lacks (MOD-5) — its own filter, written with the
- * condition rows in place (ruled 19 November 2026) and removed with its last
- * condition (ruled 22 November 2026), and the Fields list. The
+ * out (EDT-3–EDT-5), a field a well refuses (EDT-4), a pill's settings, open
+ * in place under it (EDT-6, EDT-7, #1961), a field its source lacks (MOD-5) —
+ * its own filter, written with the condition rows in place (ruled 19 November
+ * 2026) and removed with its last condition (ruled 22 November 2026), the
+ * Fields list, and the sections under the wells, each folding and saying what
+ * is set while closed, kept as the author leaves them (#1961). The
  * record and the builders are `builder.test-utils.tsx`'s; the tab drawn from a
  * declaration alone (EDT-2) is `configure.test.tsx`'s.
  */
@@ -403,12 +405,17 @@ describe("<Studio.Builder> — the Configure tab (#1672)", () => {
         expect(pillNames(container, "trend")).toEqual([]);
     });
 
-    test("a value pill's menu sets its aggregate, its period, which way is better and its label; a group pill's popover its order (EDT-6, EDT-7)", async () => {
+    test("a value pill's settings set its aggregate, its period, which way is better and its label; a group pill's its order — each open in place under its pill, no popover, one at a time (EDT-6, EDT-7, #1961)", async () => {
         const { container, was } = await mountBoard();
         await select(container, "b-sales");
-        // A pill's name and what it is set to are one button, which opens its menu.
+        // A pill's name and what it is set to are one button, which opens its settings under it, in the pane.
         expect(within(well(container, "values")).getByRole("button", { name: "Edit Revenue" }).textContent).toBe("RevenueSum");
         await pressOn(well(container, "values").querySelector("[data-pill-chip]")!);
+        const valueArea = document.querySelector<HTMLElement>("[data-pill-area=value]")!;
+        expect([
+            valueArea.previousElementSibling === well(container, "values").querySelector("[data-well-pill]"), valueArea.getAttribute("aria-label"),
+            valueArea.querySelector("[data-pill-menu=value]") !== null, valueArea.hasAttribute("data-series-area"), document.querySelector("[data-slice-edit-body]"),
+        ]).toEqual([true, "Revenue settings", true, false, null]);
         const menu = () => within(document.querySelector<HTMLElement>("[data-pill-menu=value]")!);
         const aggregates = () => [...menu().getByRole("radiogroup", { name: "Aggregate" }).querySelectorAll("button")]
             .map((b) => `${b.textContent?.trim()}${b.getAttribute("aria-checked") === "true" ? " (on)" : ""}`);
@@ -426,9 +433,11 @@ describe("<Studio.Builder> — the Configure tab (#1672)", () => {
         await settle();
         expect(pillNames(container, "values")).toEqual(["Takings"]);
 
-        // A group by a text field has no chip — only a date's bucket has one: its name opens its popover.
+        // A group by a text field has no chip — only a date's bucket has one: its name opens its settings, under it, closing the value's.
         expect(chips(container, "x")).toEqual([]);
         await pressOn(within(well(container, "x")).getByRole("button", { name: "Edit Region" }));
+        expect([[...document.querySelectorAll("[data-pill-area]")].map((el) => el.getAttribute("data-pill-area")), well(container, "x").contains(document.querySelector("[data-pill-menu=group]")),
+            document.querySelector("[data-slice-edit-body]")]).toEqual([["group"], true, null]);
         const group = () => within(document.querySelector<HTMLElement>("[data-pill-menu=group]")!);
         // Its order is the shared form's choice of four: a radio group.
         expect((group().getAllByRole("radio") as HTMLInputElement[]).map((radio) => radio.checked)).toEqual([true, false, false, false]);
@@ -532,8 +541,8 @@ describe("<Studio.Builder> — the Configure tab (#1672)", () => {
         const { container } = await mountBoard();
         await select(container, "b-sales");
         const fields = configurePart(container, "fields");
-        // Under its source's name and how many it has, each group's fields in order.
-        expect([fields.getAttribute("aria-label"), fields.querySelector("[data-fields-count]")!.textContent]).toEqual(["Sales fields", "3"]);
+        // Under its heading — its source's name, and how many it has — each group's fields in order.
+        expect([fields.getAttribute("aria-label"), fields.querySelector(":scope > [data-fold] > button")!.textContent]).toEqual(["Sales fields", "Sales fields · 3"]);
         expect([...fields.querySelectorAll("ul")].map((list) => [list.getAttribute("aria-label"), ...[...list.querySelectorAll("[data-field-row]")].map((row) => row.textContent)]))
             .toEqual([["Dimensions", "Region", "Channel"], ["Numbers", "Revenue"]]);
         // Its search narrows them, by a field's label.
@@ -543,5 +552,55 @@ describe("<Studio.Builder> — the Configure tab (#1672)", () => {
         expect(["Region", "Channel", "Revenue"].map((name) => fieldCard(container, name).hasAttribute("data-placed"))).toEqual([true, false, true]);
         expect(within(fieldCard(container, "Region")).getByRole("img", { name: "In use" })).toBeTruthy();
         expect(within(fieldCard(container, "Channel")).queryByRole("img", { name: "In use" })).toBeNull();
+    });
+
+    test("the sections under the wells fold: open as a visual is selected, Axes closed while it sets none; closed, each says what is set; kept as the author leaves them across selections (#1961)", async () => {
+        const { container } = await mountBoard();
+        await select(container, "b-sales");
+        const section = (name: string) => inspector(container).querySelector<HTMLElement>(`[data-configure-section="${name}"]`)!;
+        const head = (name: string) => section(name).querySelector<HTMLElement>(":scope > [data-fold] > button")!;
+        /** Each folding section, in order: its name, whether open, and what its heading says. */
+        const sections = () => [...inspector(container).querySelectorAll<HTMLElement>("[data-configure-section]")]
+            .filter((el) => el.querySelector(":scope > [data-fold=heading]") !== null)
+            .map((el) => [el.getAttribute("data-configure-section"), head(el.getAttribute("data-configure-section")!).getAttribute("aria-expanded"), head(el.getAttribute("data-configure-section")!).textContent]);
+        // No label under a heading says what the heading says (#1961): the Filter's field is named by its heading alone.
+        expect([configurePart(container, "where").getAttribute("aria-label"), [...configurePart(container, "where").querySelectorAll(":scope > span")].map((said) => said.textContent)])
+            .toEqual(["Filter", ["Narrows this visual alone, before the page's filters."]]);
+        // The top — source, view, kind and the wells — never folds.
+        expect([section("kind").querySelector("[data-fold]"), inspector(container).querySelector("[data-well]")!.closest("[data-fold]")]).toEqual([null, null]);
+        expect(sections()).toEqual([
+            ["filter", "true", "Filter"], ["options", "true", "Display"], ["axes", "false", "Axes"], ["clicks", "true", "Clicks and links"], ["fields", "true", "Sales fields · 3"],
+        ]);
+
+        // Its own filter, its legend hidden and its click a selection: each heading, closed, says it.
+        const rows = () => configurePart(container, "where").querySelector<HTMLElement>("[data-studio-filter-rows]")!;
+        await openSlot(rows(), "field");
+        await pick("region");
+        await waitFor(() => expect(offers()).toContain("North"));
+        await pick("North");
+        await pressOn(within(configurePart(container, "options").querySelector<HTMLElement>('[data-seg-strip="legend"]')!).getByRole("button", { name: "Hidden" }));
+        await pressOn(configurePart(container, "click").querySelector("[data-configure-click]")!);
+        await pressOn(screen.getByRole("option", { name: "Select it" }));
+        for (const name of ["filter", "options", "clicks", "fields"]) await pressOn(head(name));
+        expect(sections()).toEqual([
+            ["filter", "false", "Filter · region is North"], ["options", "false", "Display · legend hidden"], ["axes", "false", "Axes"],
+            ["clicks", "false", "Clicks and links · selects"], ["fields", "false", "Sales fields · 3"],
+        ]);
+        // Closed, a section draws nothing under its heading.
+        expect([configurePart(container, "where"), configurePart(container, "options"), configurePart(container, "click"), configurePart(container, "fields").querySelector("[data-fold-body]")])
+            .toEqual([null, null, null, null]);
+
+        // Filter and Fields opened again, Axes opened: another visual selected finds them as left, and so does this one again.
+        await pressOn(head("filter"));
+        await pressOn(head("fields"));
+        await pressOn(head("axes"));
+        const left = [["filter", "true"], ["options", "false"], ["axes", "true"], ["clicks", "false"], ["fields", "true"]];
+        expect(sections().map(([name, open]) => [name, open])).toEqual(left);
+        await dropCard(container, "Column");
+        await select(container, rowsDrawn(container)[2]![0]!);
+        expect(sections().map(([name, open]) => [name, open])).toEqual(left);
+        await select(container, "b-note");
+        await select(container, "b-sales");
+        expect(sections().map(([name, open]) => [name, open])).toEqual(left);
     });
 });

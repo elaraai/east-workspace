@@ -109,12 +109,12 @@ describe("A chart's Axes section (#1960)", () => {
         expect(fold.getAttribute("aria-expanded")).toBe("false");
         expect(fold.querySelector("[data-fold-label]")?.textContent).toBe("Axes");
         expect(fold.querySelector("[data-fold-said]")).toBeNull();
-        expect(container.querySelector("[data-fold-body]")).toBeNull();
+        expect(container.querySelector('[data-configure-section="axes"] [data-fold-body]')).toBeNull();
         cleanup();
         const set = mount(v.of("orders", v.line({ x: BY_MONTH, values: [v.sum("revenue")], axes: { value: { greatest: 100 } } })));
         expect(heading(set.container).getAttribute("aria-expanded")).toBe("true");
         expect(heading(set.container).querySelector("[data-fold-said]")?.textContent).toBe("· value");
-        expect(set.container.querySelector("[data-fold-body]")).not.toBeNull();
+        expect(set.container.querySelector('[data-configure-section="axes"] [data-fold-body]')).not.toBeNull();
     });
 
     test("each kind shows its axes' groups, in order; a pie has no section", async () => {
