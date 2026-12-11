@@ -19,6 +19,10 @@
  *   lines its series (#1873), and nothing else changed.
  * - `Studio.migrations.chartAxes` carries that entry to one whose charts hold
  *   their axes, each with nothing set (#1960), and nothing else changed.
+ * - `entryLayout` (#1962), not yet a step a record lists, carries that entry to
+ *   one whose pages lay their tiles out in rows and columns that nest: its
+ *   draft and published version converted cell for cell as Reference 2 of
+ *   #1962 converts them, its worked examples A to G the fixtures.
  *
  * The types each takes and leaves are frozen copies. The last step's is the
  * pages record's own today, which a test holds it to, and stays as it is when
@@ -38,7 +42,7 @@ import {
 import e3 from "@elaraai/e3";
 
 import { Studio } from "@elaraai/e3-ui";
-import { Studio as StudioInternal, StudioEntryV2Type, StudioEntryV3Type, StudioEntryV4Type } from "@elaraai/e3-ui/internal";
+import { Studio as StudioInternal, StudioEntryV2Type, StudioEntryV3Type, StudioEntryV4Type, StudioEntryV5Type, entryLayout } from "@elaraai/e3-ui/internal";
 
 type Key = ValueTypeOf<typeof Studio.Types.Key>;
 type Entry = ValueTypeOf<typeof Studio.Types.Entry>;
@@ -554,5 +558,368 @@ describe("the pages record's migration steps, as a record declares them (#1669, 
                 migration.rows("chart_axes", Studio.migrations.chartAxes),
             ],
         }), /^Error: e3\.record 'pages_wider' is declared as .+, but its last migration, 'chart_axes', leaves it as /);
+    });
+});
+
+describe("Studio.migrations.entryLayout (#1962)", () => {
+    type StoredEntry = ValueTypeOf<typeof StudioEntryV4Type>;
+    type StoredCell = StoredEntry["draft"]["cells"][number];
+    type LaidEntry = ValueTypeOf<typeof StudioEntryV5Type>;
+    type LaidPage = LaidEntry["draft"];
+    type LaidCell = LaidPage["cells"][number];
+    type Size = LaidCell["width"];
+
+    const withLayout = East.compile(entryLayout, []);
+    const sameLaid = equalFor(StudioEntryV5Type);
+    const printLaid = printFor(StudioEntryV5Type);
+    const sameLaidPage = equalFor(StudioEntryV5Type.fields.draft);
+
+    /** A placement as `chart_axes` leaves it, holding a component of its own key: its row, span, px height, alignment, and the row it reaches. */
+    const stored = (key: string, row: string, span: bigint, height: bigint | null, align: "top" | "center" | "stretch", through?: string): StoredCell => ({
+        key, row, through: through === undefined ? none : some(through), span, height: height === null ? none : some(height),
+        align: variant(align, null), title: none, content: variant("component", key),
+    });
+    /** The sizes the step writes. */
+    const share = (p: number): Size => variant("share", p);
+    const fixed = (px: bigint): Size => variant("fixed", px);
+    const content: Size = variant("content", null);
+    /** A placement as the step leaves it: in a group, or on the page where `parent` is null. */
+    const tile = (key: string, parent: string | null, width: Size, height: Size): LaidCell =>
+        ({ key, parent: parent === null ? none : some(parent), width, height, title: none, content: variant("component", key) });
+    /** A group as the step makes it. */
+    const group = (key: string, parent: string | null, direction: "across" | "down", width: Size, height: Size): LaidCell =>
+        ({ key, parent: parent === null ? none : some(parent), width, height, title: none, content: variant("group", variant(direction, null)) });
+
+    /** A page never published, of these placements, as `chart_axes` leaves it. */
+    const entryOf = (cells: StoredCell[]): StoredEntry =>
+        ({ kind: variant("page", null), project: "ops", title: "Page", tags: noTags(), draft: { title: "Page", cells, filters: [] }, live: none, published: false });
+    /** Holds an entry carried to the one expected. */
+    const assertLaid = (carried: LaidEntry, expected: LaidEntry) =>
+        assert.ok(sameLaid(carried, expected), `got ${printLaid(carried)}, expected ${printLaid(expected)}`);
+    /** Holds a page of these placements to the placements expected, everything else of its entry as it was. */
+    const assertCells = (cells: StoredCell[], expected: LaidCell[]) =>
+        assertLaid(withLayout(KEY, entryOf(cells)), {
+            kind: variant("page", null), project: "ops", title: "Page", tags: noTags(), draft: { title: "Page", cells: expected, filters: [] }, live: none, published: false,
+        });
+
+    // ---------- Reference 2's worked examples ----------
+
+    test("A: a list reaching two rows beside a table over a chart — cut between columns, the list as tall as what it reaches", () => {
+        assertCells([
+            stored("d-tickets", "detail", 3n, null, "stretch", "trend"),
+            stored("d-messages", "detail", 9n, 220n, "stretch"),
+            stored("d-response", "trend", 9n, 220n, "stretch"),
+        ], [
+            group("run-detail", null, "across", share(100), share(100)),
+            tile("d-tickets", "run-detail", share(300 / 12), share(100)),
+            group("run-detail-1", "run-detail", "down", share(900 / 12), share(100)),
+            tile("d-messages", "run-detail-1", share(100), fixed(220n)),
+            tile("d-response", "run-detail-1", share(100), fixed(220n)),
+        ]);
+    });
+
+    test("B: rows of stretched tiles with no heights, the last row not stretched", () => {
+        assertCells([
+            stored("o-kpi", "r1", 12n, null, "top"),
+            stored("o-trend", "r2", 8n, null, "stretch"),
+            stored("o-bars", "r2", 4n, null, "stretch"),
+            stored("o-board", "r3", 12n, null, "top"),
+        ], [
+            group("page", null, "down", share(100), share(100)),
+            tile("o-kpi", "page", share(100), content),
+            group("row-r2", "page", "across", share(100), content),
+            tile("o-trend", "row-r2", share(800 / 12), share(100)),
+            tile("o-bars", "row-r2", share(400 / 12), share(100)),
+            tile("o-board", "page", share(100), content),
+        ]);
+    });
+
+    test("C: px heights, a stretched cell beside one, and a last row that fills", () => {
+        assertCells([
+            stored("s-note", "r1", 12n, null, "top"),
+            stored("s-revenue", "r2", 8n, 240n, "top"),
+            stored("s-top", "r2", 4n, 240n, "stretch"),
+            stored("s-kpi", "r3", 12n, null, "top"),
+            stored("s-reasons", "r4", 8n, 220n, "top"),
+            stored("s-returned", "r4", 4n, null, "stretch"),
+        ], [
+            group("page", null, "down", share(100), share(100)),
+            tile("s-note", "page", share(100), content),
+            group("row-r2", "page", "across", share(100), content),
+            tile("s-revenue", "row-r2", share(800 / 12), fixed(240n)),
+            tile("s-top", "row-r2", share(400 / 12), fixed(240n)),
+            tile("s-kpi", "page", share(100), content),
+            group("row-r4", "page", "across", share(100), share(100)),
+            tile("s-reasons", "row-r4", share(800 / 12), fixed(220n)),
+            tile("s-returned", "row-r4", share(400 / 12), share(100)),
+        ]);
+    });
+
+    test("D: a stretched cell with a px height beside taller and shorter ones; a row short of 12; a row that wraps", () => {
+        assertCells([
+            stored("a", "r1", 4n, 200n, "stretch"),
+            stored("b", "r1", 4n, 320n, "stretch"),
+            stored("c", "r1", 2n, null, "stretch"),
+            stored("d", "r2", 8n, null, "top"),
+            stored("e", "r2", 6n, 160n, "center"),
+            stored("f", "r2", 6n, null, "top"),
+        ], [
+            group("page", null, "down", share(100), share(100)),
+            group("row-r1", "page", "across", share(100), content),
+            tile("a", "row-r1", share(400 / 12), share(100)),
+            tile("b", "row-r1", share(400 / 12), fixed(320n)),
+            tile("c", "row-r1", share(200 / 12), share(100)),
+            tile("d", "page", share(800 / 12), content),
+            group("row-r2-2", "page", "across", share(100), content),
+            tile("e", "row-r2-2", share(600 / 12), fixed(160n)),
+            tile("f", "row-r2-2", share(600 / 12), content),
+        ]);
+    });
+
+    test("E: two reaches, one from the second row — cut between columns, then between lines", () => {
+        assertCells([
+            stored("side", "r1", 3n, null, "stretch", "r3"),
+            stored("top", "r1", 9n, 200n, "top"),
+            stored("mid", "r2", 4n, null, "top", "r3"),
+            stored("m2", "r2", 5n, 180n, "top"),
+            stored("low", "r3", 5n, null, "stretch"),
+        ], [
+            group("run-r1", null, "across", share(100), share(100)),
+            tile("side", "run-r1", share(300 / 12), share(100)),
+            group("run-r1-1", "run-r1", "down", share(900 / 12), share(100)),
+            tile("top", "run-r1-1", share(100), fixed(200n)),
+            group("run-r1-2", "run-r1-1", "across", share(100), share(100)),
+            tile("mid", "run-r1-2", share(400 / 9), share(100)),
+            group("run-r1-3", "run-r1-2", "down", share(500 / 9), share(100)),
+            tile("m2", "run-r1-3", share(100), fixed(180n)),
+            tile("low", "run-r1-3", share(100), share(100)),
+        ]);
+    });
+
+    test("F: a run no straight line divides — the last reaching cell keeps to its own line", () => {
+        assertCells([
+            stored("a", "r1", 8n, 120n, "top"),
+            stored("b", "r1", 4n, null, "stretch", "r2"),
+            stored("c", "r2", 4n, null, "stretch", "r3"),
+            stored("d", "r2", 4n, 120n, "top"),
+            stored("e", "r3", 8n, 120n, "top"),
+        ], [
+            group("run-r1", null, "down", share(100), share(100)),
+            group("run-r1-1", "run-r1", "across", share(100), content),
+            group("run-r1-2", "run-r1-1", "down", share(800 / 12), share(100)),
+            tile("a", "run-r1-2", share(100), fixed(120n)),
+            group("run-r1-3", "run-r1-2", "across", share(100), content),
+            tile("c", "run-r1-3", share(50), share(100)),
+            tile("d", "run-r1-3", share(50), fixed(120n)),
+            tile("b", "run-r1-1", share(400 / 12), share(100)),
+            tile("e", "run-r1", share(800 / 12), fixed(120n)),
+        ]);
+    });
+
+    test("G: a key a placement already holds — the group takes the next free one", () => {
+        assertCells([
+            stored("page", "r1", 12n, null, "top"),
+            stored("row-r2", "r2", 6n, null, "top"),
+            stored("x", "r2", 6n, null, "top"),
+        ], [
+            group("page-1", null, "down", share(100), share(100)),
+            tile("page", "page-1", share(100), content),
+            group("row-r2-1", "page-1", "across", share(100), content),
+            tile("row-r2", "row-r2-1", share(50), content),
+            tile("x", "row-r2-1", share(50), content),
+        ]);
+    });
+
+    // ---------- The specification's section 3, a test a row ----------
+
+    test("rows, top to bottom, are the children of a `down` group keyed `page`, both sizes `share(100)`; a page of one line has none", () => {
+        assertCells([stored("a", "r1", 12n, null, "top"), stored("b", "r2", 12n, null, "top")], [
+            group("page", null, "down", share(100), share(100)),
+            tile("a", "page", share(100), content),
+            tile("b", "page", share(100), content),
+        ]);
+        assertCells([stored("a", "r1", 6n, null, "top"), stored("b", "r1", 6n, null, "top")], [
+            group("row-r1", null, "across", share(100), content),
+            tile("a", "row-r1", share(50), content),
+            tile("b", "row-r1", share(50), content),
+        ]);
+    });
+
+    test("a row's line of two cells or more is an `across` group `row-<row key>`, a wrapped row's later lines `row-<row key>-2`, width `share(100)`, height `content`", () => {
+        assertCells([
+            stored("a", "r1", 8n, null, "top"), stored("b", "r1", 8n, null, "top"), stored("c", "r1", 4n, null, "top"), stored("x", "r2", 12n, null, "top"),
+        ], [
+            group("page", null, "down", share(100), share(100)),
+            tile("a", "page", share(800 / 12), content),
+            group("row-r1-2", "page", "across", share(100), content),
+            tile("b", "row-r1-2", share(800 / 12), content),
+            tile("c", "row-r1-2", share(400 / 12), content),
+            tile("x", "page", share(100), content),
+        ]);
+    });
+
+    test("a line of one cell is the cell itself, in the `page` group", () => {
+        assertCells([stored("a", "r1", 6n, null, "top"), stored("b", "r2", 12n, null, "top")], [
+            group("page", null, "down", share(100), share(100)),
+            tile("a", "page", share(50), content),
+            tile("b", "page", share(100), content),
+        ]);
+    });
+
+    test("a span of s is a width of `share(s × 100 / 12)`, and a row short of 12 keeps its end empty", () => {
+        assertCells([stored("a", "r1", 3n, null, "top"), stored("b", "r1", 6n, null, "top"), stored("x", "r2", 12n, null, "top")], [
+            group("page", null, "down", share(100), share(100)),
+            group("row-r1", "page", "across", share(100), content),
+            tile("a", "row-r1", share(25), content),
+            tile("b", "row-r1", share(50), content),
+            tile("x", "page", share(100), content),
+        ]);
+    });
+
+    test("a px height not stretched is a `fixed` height, to the nearest cell and one cell at least", () => {
+        assertCells([stored("a", "r1", 6n, 230n, "top"), stored("b", "r1", 6n, 225n, "center"), stored("x", "r2", 12n, 5n, "top")], [
+            group("page", null, "down", share(100), share(100)),
+            group("row-r1", "page", "across", share(100), content),
+            tile("a", "row-r1", share(50), fixed(240n)),
+            tile("b", "row-r1", share(50), fixed(220n)),
+            tile("x", "page", share(100), fixed(20n)),
+        ]);
+    });
+
+    test("no px height, not stretched, is a `content` height", () => {
+        assertCells([stored("a", "r1", 6n, null, "top"), stored("b", "r1", 6n, null, "center"), stored("x", "r2", 12n, null, "top")], [
+            group("page", null, "down", share(100), share(100)),
+            group("row-r1", "page", "across", share(100), content),
+            tile("a", "row-r1", share(50), content),
+            tile("b", "row-r1", share(50), content),
+            tile("x", "page", share(100), content),
+        ]);
+    });
+
+    test("stretched with no px height is `share(100)`: as tall as its line", () => {
+        assertCells([stored("a", "r1", 6n, null, "stretch"), stored("b", "r1", 6n, 240n, "top"), stored("x", "r2", 12n, null, "top")], [
+            group("page", null, "down", share(100), share(100)),
+            group("row-r1", "page", "across", share(100), content),
+            tile("a", "row-r1", share(50), share(100)),
+            tile("b", "row-r1", share(50), fixed(240n)),
+            tile("x", "page", share(100), content),
+        ]);
+    });
+
+    test("stretched with a px height is `fixed` where no cell of its line has a greater one, else `share(100)`", () => {
+        assertCells([
+            stored("a", "r1", 4n, 200n, "stretch"), stored("b", "r1", 4n, 320n, "stretch"), stored("c", "r1", 4n, null, "top"), stored("x", "r2", 12n, null, "top"),
+        ], [
+            group("page", null, "down", share(100), share(100)),
+            group("row-r1", "page", "across", share(100), content),
+            tile("a", "row-r1", share(400 / 12), share(100)),
+            tile("b", "row-r1", share(400 / 12), fixed(320n)),
+            tile("c", "row-r1", share(400 / 12), content),
+            tile("x", "page", share(100), content),
+        ]);
+    });
+
+    test("a cell alone on its line is `fixed` or `content`, whatever its alignment", () => {
+        assertCells([stored("a", "r1", 12n, null, "stretch"), stored("b", "r2", 12n, 200n, "stretch"), stored("x", "r3", 12n, null, "top")], [
+            group("page", null, "down", share(100), share(100)),
+            tile("a", "page", share(100), content),
+            tile("b", "page", share(100), fixed(200n)),
+            tile("x", "page", share(100), content),
+        ]);
+    });
+
+    test("the page's last line, a cell of it stretched with no px height, takes the room left; a cell with a px height keeps it", () => {
+        assertCells([stored("a", "r1", 12n, null, "top"), stored("b", "r2", 6n, null, "stretch"), stored("c", "r2", 6n, 200n, "stretch")], [
+            group("page", null, "down", share(100), share(100)),
+            tile("a", "page", share(100), content),
+            group("row-r2", "page", "across", share(100), share(100)),
+            tile("b", "row-r2", share(50), share(100)),
+            tile("c", "row-r2", share(50), fixed(200n)),
+        ]);
+        assertCells([stored("a", "r1", 12n, null, "top"), stored("b", "r2", 12n, null, "stretch")], [
+            group("page", null, "down", share(100), share(100)),
+            tile("a", "page", share(100), content),
+            tile("b", "page", share(100), share(100)),
+        ]);
+        assertCells([stored("a", "r1", 12n, null, "top"), stored("b", "r2", 12n, 300n, "stretch")], [
+            group("page", null, "down", share(100), share(100)),
+            tile("a", "page", share(100), content),
+            tile("b", "page", share(100), fixed(300n)),
+        ]);
+    });
+
+    test("a run is cut by straight lines into nested groups `run-<first row key>`, `-1`: a cell that reaches is `share(100)` high beside a `down` group of what it reaches", () => {
+        assertCells([
+            stored("side", "r1", 4n, null, "top", "r2"), stored("p", "r1", 8n, 120n, "top"), stored("q", "r2", 8n, null, "top"), stored("x", "r3", 12n, null, "top"),
+        ], [
+            group("page", null, "down", share(100), share(100)),
+            group("run-r1", "page", "across", share(100), content),
+            tile("side", "run-r1", share(400 / 12), share(100)),
+            group("run-r1-1", "run-r1", "down", share(800 / 12), share(100)),
+            tile("p", "run-r1-1", share(100), fixed(120n)),
+            tile("q", "run-r1-1", share(100), content),
+            tile("x", "page", share(100), content),
+        ]);
+    });
+
+    test("a run no straight line divides: the last reaching cell in the page's order keeps to its own line, and the run is cut again", () => {
+        assertCells([
+            stored("a", "r1", 4n, 200n, "top", "r2"), stored("b", "r1", 4n, null, "top"), stored("c", "r2", 6n, null, "top", "r3"), stored("d", "r3", 8n, null, "stretch"),
+        ], [
+            group("run-r1", null, "down", share(100), share(100)),
+            group("run-r1-1", "run-r1", "across", share(800 / 12), content),
+            tile("a", "run-r1-1", share(50), fixed(200n)),
+            tile("b", "run-r1-1", share(50), content),
+            group("run-r1-2", "run-r1", "across", share(100), share(100)),
+            tile("c", "run-r1-2", share(50), content),
+            tile("d", "run-r1-2", share(50), share(100)),
+        ]);
+    });
+
+    // ---------- What the step carries ----------
+
+    test("a page whose draft is its published version converts to a draft that is its published version, everything else as it was", () => {
+        const cells = [stored("o-kpi", "r1", 12n, null, "top"), stored("o-trend", "r2", 8n, null, "stretch"), stored("o-bars", "r2", 4n, null, "stretch")];
+        const page = { title: "Overview", cells, filters: [{ key: "f-region", source: "orders", where: jq(`.region == "North"`) }] };
+        const laid = withLayout(KEY, { kind: variant("page", null), project: "ops", title: "Overview", tags: noTags(), draft: page, live: some({ version: 3n, page }), published: true });
+        const laidPage: LaidPage = {
+            title: "Overview",
+            cells: [
+                group("page", null, "down", share(100), share(100)),
+                tile("o-kpi", "page", share(100), content),
+                group("row-r2", "page", "across", share(100), share(100)),
+                tile("o-trend", "row-r2", share(800 / 12), share(100)),
+                tile("o-bars", "row-r2", share(400 / 12), share(100)),
+            ],
+            filters: page.filters,
+        };
+        assertLaid(laid, { kind: variant("page", null), project: "ops", title: "Overview", tags: noTags(), draft: laidPage, live: some({ version: 3n, page: laidPage }), published: true });
+        assert.ok(laid.live.type === "some" && sameLaidPage(laid.draft, laid.live.value.page), "the draft is still its published version");
+    });
+
+    test("an empty page converts to an empty page", () => {
+        assertCells([], []);
+    });
+
+    test("a template, with no published version, is carried: its draft converted, a placement's title and what it holds as they were", () => {
+        const text = vis.text("Read the month's revenue against the quarter's goal.", "Notes");
+        const kpi = vis.of("orders", vis.kpi({ value: vis.sum("revenue") }));
+        const cells: StoredCell[] = [
+            { ...stored("t-note", "r1", 6n, null, "top"), title: some("Notes"), content: text },
+            { ...stored("t-kpi", "r1", 6n, 160n, "top"), content: kpi },
+        ];
+        const template: StoredEntry = { kind: variant("template", null), project: "retail", title: "Starter", tags: noTags(), draft: { title: "Starter", cells, filters: [] }, live: none, published: false };
+        assertLaid(withLayout({ project: "retail", page: "tpl-starter" }, template), {
+            kind: variant("template", null), project: "retail", title: "Starter", tags: noTags(), live: none, published: false,
+            draft: {
+                title: "Starter",
+                cells: [
+                    group("row-r1", null, "across", share(100), content),
+                    { ...tile("t-note", "row-r1", share(50), content), title: some("Notes"), content: text },
+                    { ...tile("t-kpi", "row-r1", share(50), fixed(160n)), content: kpi },
+                ],
+                filters: [],
+            },
+        });
     });
 });

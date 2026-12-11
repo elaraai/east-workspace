@@ -361,6 +361,9 @@ export {
     type StudioViewEditor,
     type StudioWell,
 } from './studio/index.js';
+// A page's rows laid out as rows and columns that nest (#1962): the conversion, the step that carries an entry to it and
+// the entry it leaves — listed by no record until the Studio's own type moves to it.
+export { StudioEntryV5Type, entryLayout, layoutCells } from './studio/migrations.js';
 
 // The query builder and the query library (#875): their factories and
 // carriers, the payloads the renderers take, the East they call, and the types
