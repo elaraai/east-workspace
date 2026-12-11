@@ -882,6 +882,46 @@ export interface StudioMessages {
     statusesNeedField: () => string;
     /** Under the statuses: what the order is, and what a value with no colour draws. */
     statusesHint: () => string;
+    /** What a folded heading holds set, after its label while it is closed — `· value, x` (#1960, #1961). */
+    foldSaid: (p: { words: readonly string[] }) => string;
+    /** A chart's Axes section's heading (#1960). */
+    axes: () => string;
+    /** An axis's group head in it — `Value axis`, `Right axis`. */
+    axisName: (p: { axis: "value" | "x" | "left" | "right" | "y" }) => string;
+    /** An axis as the closed heading names what is set, mid-sentence — `value`, `x`. */
+    axisWord: (p: { axis: "value" | "x" | "left" | "right" | "y" }) => string;
+    /** A measure axis's least value. */
+    axisLeast: () => string;
+    /** Its greatest value. */
+    axisGreatest: () => string;
+    /** Under each: what an empty one does. */
+    axisFits: () => string;
+    /** Whether it starts at zero. */
+    axisZero: () => string;
+    /** A choice of it, as its segment says it. */
+    axisZeroName: (p: { zero: "auto" | "include" | "omit" }) => string;
+    /** Under it: what Auto does. */
+    axisZeroHelp: () => string;
+    /** How many ticks it draws. */
+    axisTicks: () => string;
+    /** Under it: how many it draws unless set — 4 on a scatter's x axis, 3 on any other. */
+    axisTicksHelp: (p: { scatterX: boolean }) => string;
+    /** A combo's right axis's scale: its own, or its left axis's. */
+    axisScale: () => string;
+    /** A scale, as its segment says it. */
+    axisScaleName: (p: { shared: boolean }) => string;
+    /** A time axis's start. */
+    axisStart: () => string;
+    /** Under it: what an empty one does. */
+    axisStartHelp: () => string;
+    /** A time axis's end. */
+    axisEnd: () => string;
+    /** Under it: what an empty one does. */
+    axisEndHelp: () => string;
+    /** A least not under its greatest, refused. */
+    axisBoundsRefused: () => string;
+    /** A start not before its end, refused. */
+    axisSpanRefused: () => string;
 }
 
 const StudioMessagesContext = createContext<StudioMessages>(studioMessages);

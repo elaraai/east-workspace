@@ -8,8 +8,9 @@
  * segment group — a visual's view, its kind, an option, a value's period —
  * filling its row: 24px of names (an icon before one that has it) while it has
  * three segments or fewer, else 32px of icons, each named by its tooltip; a
- * switch for a yes or no; and the tooltip an icon-only button carries (NFR-1),
- * as the builder's history bar's.
+ * switch for a yes or no; the tooltip an icon-only button carries (NFR-1),
+ * as the builder's history bar's; and a heading that folds in place, saying
+ * while closed what it holds set ({@link Fold}, #1960).
  *
  * A group is the `studioInspector` recipe's `seg` — the design system's
  * segment group, which the spec's editor draws; the switch is the shared
@@ -20,13 +21,16 @@
  * @packageDocumentation
  */
 
-import { useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
-import { Portal, Tooltip, chakra, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { Box, Portal, Tooltip, chakra, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import type { IconName } from "@fortawesome/fontawesome-svg-core";
+import { faChevronDown } from "@fortawesome/free-solid-svg-icons";
 import { BooleanType, StringType, defaultValue, equalFor, isValueOf, isVariant, none, some, variant } from "@elaraai/east";
 import { Switch, type FieldSpecValue } from "@elaraai/east-ui/internal";
 import { EastChakraSwitch, type SwitchValue } from "@elaraai/east-ui-components";
+import { WordsLine } from "@elaraai/east-ui-components/internal";
+import { useStudioMessages } from "./messages.js";
 
 type Styles = Record<string, SystemStyleObject>;
 
@@ -168,6 +172,47 @@ export function YesNo({ checked, onChange, label }: { checked: boolean; onChange
         onChange: some((next: boolean) => { onChange(next); return null; }),
     }), [checked, onChange, label]);
     return <EastChakraSwitch value={value} />;
+}
+
+/** Props of {@link Fold}: besides these, its `data-*` attributes, set on its box. */
+export interface FoldProps {
+    /** Its heading's words, and its body's name. */
+    label: string;
+    /** What it holds set, said after its heading while it is closed — none says nothing. */
+    said: readonly string[];
+    /** Whether it is open: its host holds it. */
+    open: boolean;
+    /** Told whether it is to be open, as its heading is pressed. */
+    onOpen: (open: boolean) => void;
+    /** Its body, drawn while it is open. */
+    children?: ReactNode;
+    /** Its box's `data-*` attributes. */
+    [data: `data-${string}`]: string | undefined;
+}
+
+/**
+ * A heading that folds in place (#1960, #1961): one row — a chevron, its
+ * label and, closed, what it holds set (`Axes · value, x`) cut at a whole word
+ * — that opens its body under it, a form column. Its host holds whether it is
+ * open. Its looks are the `studioInspector` recipe's `fold` slots.
+ *
+ * @param props - Its label, what it holds set, whether it is open, what a press does, its body and its box's data attributes
+ * @returns The heading, and its body while open
+ */
+export function Fold({ label, said, open, onOpen, children, ...data }: FoldProps) {
+    const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
+    const m = useStudioMessages();
+    const id = useId();
+    return (
+        <Box data-fold="heading" {...data}>
+            <chakra.button type="button" css={styles.fold} aria-expanded={open} aria-controls={id} onClick={() => onOpen(!open)}>
+                <chakra.span css={styles.foldMark} aria-hidden><FontAwesomeIcon icon={faChevronDown} /></chakra.span>
+                <chakra.span css={styles.foldLabel} data-fold-label="">{label}</chakra.span>
+                {said.length > 0 && <>{" "}<WordsLine css={styles.foldSaid} data-fold-said="" text={m.foldSaid({ words: said })} /></>}
+            </chakra.button>
+            {open && <Box id={id} css={styles.menuForm} role="group" aria-label={label} data-fold-body="">{children}</Box>}
+        </Box>
+    );
 }
 
 /**

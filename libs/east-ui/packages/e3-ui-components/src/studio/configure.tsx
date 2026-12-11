@@ -21,7 +21,9 @@
  *   its tile's answer (#1959); its own filter, written with the condition rows
  *   in place ({@link StudioOwnFilter}, ruled 19 November 2026); its options, a
  *   form over its kind's struct — a deck's statuses a row a value of its
- *   status field (`deck-statuses.tsx`, #1879); what a click on it does; its alerts, where
+ *   status field (`deck-statuses.tsx`, #1879); a chart's axes, a section that
+ *   folds ({@link StudioAxes}, #1960), a part Set there starting at what its axis
+ *   draws in its tile's answer; what a click on it does; its alerts, where
  *   the builder was given an alerts record ({@link StudioVisualAlerts}) — the
  *   record's own, saved as each is written, no part of the page's draft; and
  *   its source's fields, which drag onto its wells ({@link StudioFieldsList}).
@@ -43,18 +45,19 @@
  * @packageDocumentation
  */
 
-import { memo, useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Box, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import type { IconName } from "@fortawesome/fontawesome-svg-core";
 import { faArrowUpRightFromSquare, faLock } from "@fortawesome/free-solid-svg-icons";
 import {
-    StringType, defaultValue, encodeBeast2For, equalFor, isValueOf, some, variant, type ValueTypeOf,
+    DateTimeType, FloatType, IntegerType, OptionType, StringType, compareFor, defaultValue, encodeBeast2For, equalFor, isValueOf, some, variant, type ValueTypeOf,
 } from "@elaraai/east";
 import { Fields, Textarea, type FieldSpecValue } from "@elaraai/east-ui/internal";
 import {
-    StudioContentType, StudioKeyType, StudioTextType, changedParts, kindEditor, kindStruct, optionSpecs, placedFields, savedKindFields, withKindField,
-    type StudioKind, type StudioViewEditor,
+    StudioAxisSpanType, StudioAxisType, StudioContentType, StudioRightAxisType, StudioKeyType, StudioTextType, changedParts, kindEditor, kindStruct, optionSpecs, placedFields,
+    savedKindFields, withKindField,
+    type StudioAxis, type StudioAxisSpan, type StudioKind, type StudioRightAxis, type StudioViewEditor,
 } from "@elaraai/e3-ui/internal";
 import { EastChakraTextarea, FieldForm, type TextareaValue } from "@elaraai/east-ui-components";
 import type { ChooserSection } from "@elaraai/east-ui-components/internal";
@@ -67,9 +70,10 @@ import { InspectorEmpty, InspectorHead, type InspectorPhone, type Selection, typ
 import { useStudioMessages } from "./messages.js";
 import { StudioOwnFilter } from "./own-filter.js";
 import { PickBox } from "./pick-box.js";
-import { SegStrip, segControls } from "./seg.js";
+import { Fold, SegStrip, segControls } from "./seg.js";
 import { studioEast } from "./studio-east.js";
-import { useChartUndrawn } from "./visual/chart.js";
+import { useChartModel } from "./visual/chart.js";
+import type { DrawnAxes, DrawnMeasure, DrawnSpan } from "./visual/chart-spec.js";
 import { StudioWells, type WellsDnd } from "./wells.js";
 
 type Styles = Record<string, SystemStyleObject>;
@@ -96,6 +100,13 @@ const TEXTAREA: TextareaValue = defaultValue(Textarea.Types.Textarea);
 const CLICKS = ["filter", "select", "none"] as const;
 /** What a page's option is keyed by in the click's chooser, before its name. */
 const PAGE = "page:";
+const compareFloat = compareFor(FloatType);
+const compareDateTime = compareFor(DateTimeType);
+/** A measure axis with nothing set: a combo's right axis made its own again starts here. */
+const NO_AXIS: StudioAxis = defaultValue(StudioAxisType);
+const OptionFloat = OptionType(FloatType);
+const OptionInteger = OptionType(IntegerType);
+const OptionDateTime = OptionType(DateTimeType);
 
 /** Whether a value is a text block — `isValueOf`, which TypeScript then reads it as. */
 function isText(value: unknown): value is Text {
@@ -292,8 +303,8 @@ function VisualEditor({ placement, title, placements, visual, saved, sources, ed
     const changed = (part: string) => (parts.has(part) ? part : undefined);
     const source = sources.find((s) => stringEqual(s.key, visual.source));
     const fields = useMemo(() => [...(source?.fields ?? [])], [source]);
-    // The series its tile's answer drew nothing of (#1959).
-    const undrawn = useChartUndrawn(placement, visual, source);
+    // The chart as its tile's answer drew it: the series it drew nothing of (#1959), and what each axis draws (#1960).
+    const model = useChartModel(placement, visual, source);
     const at = kindStruct(visual.view);
     const editor = kindEditor(visual.view, editors);
     const viewEditor = editors.find((v) => stringEqual(v.view, visual.view.type));
@@ -342,7 +353,7 @@ function VisualEditor({ placement, title, placements, visual, saved, sources, ed
                 )}
             </Box>
             {editor !== undefined && (
-                <StudioWells view={visual.view} editor={editor} source={source} sourceKey={visual.source} changed={parts} dnd={dnd} onView={onView} undrawn={undrawn} />
+                <StudioWells view={visual.view} editor={editor} source={source} sourceKey={visual.source} changed={parts} dnd={dnd} onView={onView} undrawn={model?.undrawn} />
             )}
             <Box css={styles.part} data-configure-section="filter">
                 <StudioOwnFilter placement={placement} visual={visual} source={source} onEdit={onEdit}
@@ -356,6 +367,7 @@ function VisualEditor({ placement, title, placements, visual, saved, sources, ed
                 )}
                 <ClickPicker click={visual.click} changed={changed("click")} pages={pages} onPick={(click) => onEdit({ ...visual, click })} />
             </Box>
+            <StudioAxes key={placement} visual={visual} saved={baseline["axes"]} changed={changed("axes")} drawn={model?.axes} onEdit={onEdit} />
             <Box css={styles.part} data-configure-section="follows">
                 <StudioFollows placement={placement} visual={visual} placements={placements} sources={sources} onEdit={onEdit}
                     onLink={onLink === undefined ? undefined : () => onLink(placement)}
@@ -369,6 +381,194 @@ function VisualEditor({ placement, title, placements, visual, saved, sources, ed
             )}
         </>
     );
+}
+
+// ── A chart's axes (#1960) ───────────────────────────────────────────────────
+
+/** An axis of a chart, as its Axes section names it. */
+type AxisName = "value" | "x" | "left" | "right" | "y";
+
+/** One group of a chart's Axes section: an axis, and what it is — a measure axis, a combo's right axis, or a time axis's span. */
+type AxisGroup =
+    | { readonly name: AxisName; readonly kind: "measure"; readonly axis: StudioAxis; readonly scatterX: boolean }
+    | { readonly name: "right"; readonly kind: "right"; readonly axis: StudioRightAxis }
+    | { readonly name: "x"; readonly kind: "span"; readonly span: StudioAxisSpan };
+
+/** A chart's axes, as its Axes section's groups, in its order: none for a pie, or a visual that is no chart. */
+function axisGroups(view: Visual["view"]): readonly AxisGroup[] {
+    if (view.type !== "chart") return [];
+    const chart = view.value;
+    const measure = (name: AxisName, axis: StudioAxis, scatterX = false): AxisGroup => ({ name, kind: "measure", axis, scatterX });
+    switch (chart.type) {
+        case "column": case "bar": return [measure("value", chart.value.axes.value)];
+        case "line": case "area": return [measure("value", chart.value.axes.value), { name: "x", kind: "span", span: chart.value.axes.x }];
+        case "combo": return [
+            measure("left", chart.value.axes.left), { name: "right", kind: "right", axis: chart.value.axes.right }, { name: "x", kind: "span", span: chart.value.axes.x },
+        ];
+        case "scatter": return [measure("x", chart.value.axes.x, true), measure("y", chart.value.axes.y)];
+        case "pie": return [];
+    }
+}
+
+/** Whether a measure axis has anything set. */
+function axisSet(axis: StudioAxis): boolean {
+    return axis.least.type === "some" || axis.greatest.type === "some" || axis.ticks.type === "some" || axis.zero.type !== "auto";
+}
+
+/** Whether a group of the Axes section has anything set: a right axis sharing the left's scale has. */
+function groupSet(group: AxisGroup): boolean {
+    switch (group.kind) {
+        case "measure": return axisSet(group.axis);
+        case "right": return group.axis.type === "shared" || axisSet(group.axis.value);
+        case "span": return group.span.start.type === "some" || group.span.end.type === "some";
+    }
+}
+
+/** Whether a value is a combo's right axis — `isValueOf`, which TypeScript then reads it as. */
+function isRightAxis(value: unknown): value is StudioRightAxis {
+    return isValueOf(value, StudioRightAxisType);
+}
+
+/** An axis as the saved chart's axes hold it — what `savedKindFields` kept of them, at their type — or none. */
+function savedAxis(saved: unknown, name: AxisName): unknown {
+    return (saved as Readonly<Record<string, unknown>> | undefined)?.[name];
+}
+
+/**
+ * A part an author Sets (#1960): one none until now, given a value, starts at what its axis draws in its tile's answer —
+ * so pressing Set changes nothing on the chart, and the author edits from the number they see. Any other edit, or one
+ * where the tile has no answer yet, is as given.
+ *
+ * @param was - The part as it stands
+ * @param next - Its next value, as the form gives it
+ * @param drawn - What its axis draws there; `undefined` where the tile has no answer, or the axis no scale
+ * @returns Its next value
+ */
+function startedAt(was: unknown, next: unknown, drawn: number | bigint | Date | undefined): unknown {
+    if (drawn === undefined) return next;
+    for (const [type, inner] of [[OptionFloat, FloatType], [OptionInteger, IntegerType], [OptionDateTime, DateTimeType]] as const) {
+        if (isOption(was, type) && was.type === "none" && isOption(next, type) && next.type === "some" && isValueOf(drawn, inner)) return some(drawn);
+    }
+    return next;
+}
+
+/** Whether a value is an option of a part's type — `isValueOf`, which TypeScript then reads it as. */
+function isOption(value: unknown, type: typeof OptionFloat | typeof OptionInteger | typeof OptionDateTime): value is ValueTypeOf<typeof type> {
+    return isValueOf(value, type);
+}
+
+/** What a measure axis draws of one part of it: its lowest tick, its highest, or how many; `undefined` for any other part. */
+function drawnPart(drawn: DrawnMeasure | undefined, part: string): number | bigint | undefined {
+    if (drawn === undefined) return undefined;
+    if (stringEqual(part, "least")) return drawn.least;
+    if (stringEqual(part, "greatest")) return drawn.greatest;
+    if (stringEqual(part, "ticks")) return BigInt(drawn.ticks);
+    return undefined;
+}
+
+/**
+ * A chart's Axes section (#1960): a heading that folds in place ({@link Fold}) — closed, which axes have something set —
+ * over a group a axis, each a head over a form of its struct. Open as the placement is selected with an axis set, and
+ * as left while it stays selected. Each edit writes the chart's axes whole: one gesture, as any option's; a part Set
+ * starts at what its axis draws (`drawn`).
+ */
+function StudioAxes({ visual, saved, changed, drawn, onEdit }: {
+    visual: Visual; saved: unknown; changed: string | undefined; drawn: DrawnAxes | undefined; onEdit: (visual: Visual) => void;
+}) {
+    const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
+    const m = useStudioMessages();
+    const groups = axisGroups(visual.view);
+    const said = groups.filter(groupSet).map((group) => m.axisWord({ axis: group.name }));
+    const [open, setOpen] = useState(said.length > 0);
+    const axes = kindStruct(visual.view).struct["axes"];
+    // One axis's next value, the chart's axes written whole.
+    const onAxis = useCallback((name: AxisName, value: unknown): string | undefined => {
+        try {
+            onEdit({ ...visual, view: withKindField(visual.view, "axes", { ...(axes as Record<string, unknown>), [name]: value }) });
+            return undefined;
+        } catch {
+            return m.cannotSet({ label: m.axisName({ axis: name }) });
+        }
+    }, [visual, axes, onEdit, m]);
+    if (groups.length === 0) return null;
+    return (
+        <Box css={styles.part} data-configure-section="axes">
+            <Fold label={m.axes()} said={said} open={open} onOpen={setOpen} data-changed={changed}>
+                {groups.map((group) => (
+                    <Box key={group.name} css={styles.form} role="group" aria-label={m.axisName({ axis: group.name })} data-configure-axis={group.name}>
+                        <Box as="span" css={styles.lbl} data-fields-group="">{m.axisName({ axis: group.name })}</Box>
+                        {group.kind === "measure" && (
+                            <AxisForm axis={group.axis} saved={savedAxis(saved, group.name)} scatterX={group.scatterX} drawn={drawn?.[group.name]} onAxis={(axis) => onAxis(group.name, axis)} />
+                        )}
+                        {group.kind === "right" && <RightAxisForm axis={group.axis} saved={savedAxis(saved, "right")} drawn={drawn?.right} onAxis={(axis) => onAxis("right", axis)} />}
+                        {group.kind === "span" && <SpanForm span={group.span} saved={savedAxis(saved, "x")} drawn={drawn?.span} onAxis={(span) => onAxis("x", span)} />}
+                    </Box>
+                ))}
+            </Fold>
+        </Box>
+    );
+}
+
+/** A measure axis's form: its least, its greatest, whether it starts at zero, and its ticks — each Set at what the axis draws, a least not under its greatest refused. */
+function AxisForm({ axis, saved, scatterX, drawn, onAxis }: {
+    axis: StudioAxis; saved: unknown; scatterX: boolean; drawn: DrawnMeasure | undefined; onAxis: (axis: StudioAxis) => string | undefined;
+}) {
+    const m = useStudioMessages();
+    const specs = useMemo(() => Fields.specs(StudioAxisType, {
+        least: Fields.number({ label: m.axisLeast(), help: m.axisFits() }),
+        greatest: Fields.number({ label: m.axisGreatest(), help: m.axisFits() }),
+        zero: Fields.select({ label: m.axisZero(), help: m.axisZeroHelp(), labels: { auto: m.axisZeroName({ zero: "auto" }), include: m.axisZeroName({ zero: "include" }), omit: m.axisZeroName({ zero: "omit" }) } }),
+        ticks: Fields.number({ label: m.axisTicks(), help: m.axisTicksHelp({ scatterX }), min: 2n, max: 10n }),
+    }), [m, scatterX]);
+    const renderControl = useMemo(() => segControls(axis), [axis]);
+    const onChange = useCallback((path: readonly string[], value: unknown) => {
+        const part = path[0] ?? "";
+        const next = { ...axis, [part]: startedAt((axis as Readonly<Record<string, unknown>>)[part], value, drawnPart(drawn, part)) };
+        if (!isValueOf(next, StudioAxisType)) return m.cannotSet({ label: part });
+        if (next.least.type === "some" && next.greatest.type === "some" && compareFloat(next.least.value, next.greatest.value) >= 0) return m.axisBoundsRefused();
+        return onAxis(next);
+    }, [axis, drawn, onAxis, m]);
+    return <FieldForm specs={specs} value={axis} baseline={saved} renderControl={renderControl} onChange={onChange} refusesBreaches />;
+}
+
+/** A combo's right axis's form: its scale, its own or its left axis's, and, its own, a measure axis's form. */
+function RightAxisForm({ axis, saved, drawn, onAxis }: {
+    axis: StudioRightAxis; saved: unknown; drawn: DrawnMeasure | undefined; onAxis: (axis: StudioRightAxis) => string | undefined;
+}) {
+    const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
+    const m = useStudioMessages();
+    const options = [{ key: "own", label: m.axisScaleName({ shared: false }) }, { key: "shared", label: m.axisScaleName({ shared: true }) }];
+    const savedOwn = isRightAxis(saved) && saved.type === "own" ? saved.value : undefined;
+    return (
+        <>
+            <Box css={styles.fld} data-configure="axis-scale" role="group" aria-label={m.axisScale()}>
+                <Box as="span" css={styles.fldLabel} aria-hidden>{m.axisScale()}</Box>
+                <SegStrip label={m.axisScale()} name="scale" options={options} current={axis.type}
+                    onPick={(key) => { onAxis(stringEqual(key, "shared") ? variant("shared", null) : variant("own", NO_AXIS)); }} />
+            </Box>
+            {axis.type === "own" && <AxisForm axis={axis.value} saved={savedOwn} scatterX={false} drawn={drawn} onAxis={(own) => onAxis(variant("own", own))} />}
+        </>
+    );
+}
+
+/** A time axis's span's form: its start and its end, each a date — each Set at the date the axis draws there, a start not before its end refused. */
+function SpanForm({ span, saved, drawn, onAxis }: {
+    span: StudioAxisSpan; saved: unknown; drawn: DrawnSpan | undefined; onAxis: (span: StudioAxisSpan) => string | undefined;
+}) {
+    const m = useStudioMessages();
+    const specs = useMemo(() => Fields.specs(StudioAxisSpanType, {
+        start: Fields.date({ label: m.axisStart(), help: m.axisStartHelp(), precision: "date" }),
+        end: Fields.date({ label: m.axisEnd(), help: m.axisEndHelp(), precision: "date" }),
+    }), [m]);
+    const onChange = useCallback((path: readonly string[], value: unknown) => {
+        const part = path[0] ?? "";
+        const at = drawn === undefined ? undefined : stringEqual(part, "start") ? drawn.start : stringEqual(part, "end") ? drawn.end : undefined;
+        const next = { ...span, [part]: startedAt((span as Readonly<Record<string, unknown>>)[part], value, at) };
+        if (!isValueOf(next, StudioAxisSpanType)) return m.cannotSet({ label: part });
+        if (next.start.type === "some" && next.end.type === "some" && compareDateTime(next.start.value, next.end.value) >= 0) return m.axisSpanRefused();
+        return onAxis(next);
+    }, [span, drawn, onAxis, m]);
+    return <FieldForm specs={specs} value={span} baseline={saved} onChange={onChange} />;
 }
 
 /** A visual's source: its picker, the sources the surface lists in a Chooser, each with its icon and what one row is. */

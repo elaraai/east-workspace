@@ -34,6 +34,14 @@ const STATUS_COLOR: Readonly<Record<"success" | "warning" | "danger" | "info" | 
     success: "Success", warning: "Warning", danger: "Danger", info: "Info", neutral: "Neutral",
 };
 
+/** A chart's axes, mid-sentence: what the closed Axes heading names. */
+const AXIS_WORD: Readonly<Record<"value" | "x" | "left" | "right" | "y", string>> = { value: "value", x: "x", left: "left", right: "right", y: "y" };
+
+/** A chart's axes, as each group in its Axes section is headed. */
+const AXIS_NAME: Readonly<Record<"value" | "x" | "left" | "right" | "y", string>> = {
+    value: "Value axis", x: "X axis", left: "Left axis", right: "Right axis", y: "Y axis",
+};
+
 /** The Studio's English messages — the default table. */
 export const studioMessages: StudioMessages = {
     statusDraft: () => "Draft",
@@ -567,4 +575,24 @@ export const studioMessages: StudioMessages = {
     statusRows: ({ n, count }) => (n === 1 ? "1 row" : `${count} rows`),
     statusesNeedField: () => "Put a text field in Status to colour its values.",
     statusesHint: () => "By rank shows the first of these an item's rows hold; ⌥↑ and ⌥↓ move one. A value with no colour is neutral.",
+    foldSaid: ({ words }) => `· ${words.join(", ")}`,
+    axes: () => "Axes",
+    axisName: ({ axis }) => AXIS_NAME[axis],
+    axisWord: ({ axis }) => AXIS_WORD[axis],
+    axisLeast: () => "Least",
+    axisGreatest: () => "Greatest",
+    axisFits: () => "Empty fits the values",
+    axisZero: () => "Starts at zero",
+    axisZeroName: ({ zero }) => (zero === "auto" ? "Auto" : zero === "include" ? "Always" : "Never"),
+    axisZeroHelp: () => "Auto: columns and areas from zero, lines near it",
+    axisTicks: () => "Ticks",
+    axisTicksHelp: ({ scatterX }) => (scatterX ? "4 unless set" : "3 unless set"),
+    axisScale: () => "Scale",
+    axisScaleName: ({ shared }) => (shared ? "Left's" : "Own"),
+    axisStart: () => "Start",
+    axisStartHelp: () => "Empty: the first date",
+    axisEnd: () => "End",
+    axisEndHelp: () => "Empty: the last date",
+    axisBoundsRefused: () => "Least must be under Greatest",
+    axisSpanRefused: () => "Start must be before End",
 };

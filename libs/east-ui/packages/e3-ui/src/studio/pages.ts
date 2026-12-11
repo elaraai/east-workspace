@@ -28,6 +28,7 @@
  *     migrations: (migration) => [
  *         migration.rows("entry_fields", Studio.migrations.entryFields),
  *         migration.rows("entry_published", Studio.migrations.entryPublished),
+ *         migration.rows("chart_axes", Studio.migrations.chartAxes),
  *     ],
  * });
  * ```
@@ -58,10 +59,11 @@
  * operator builds, or a text block. A page holds its starting filters too
  * (#1673): the filters every reader of it starts with, which its builder sets
  * over its canvas and saves with it. A record an earlier release wrote is
- * carried by the steps of `Studio.migrations`: `entryPublished`, for entries
- * that did not say whether they are published, after `entryFields`, for
- * entries that held no fields of their own — the two listed as above by a
- * record that never listed a step, and after `cellContent` by one that listed
+ * carried by the steps of `Studio.migrations`: `chartAxes`, for charts that
+ * held no axes (#1960), after `entryPublished`, for entries that did not say
+ * whether they are published, after `entryFields`, for entries that held no
+ * fields of their own — the three listed as above by a record that never
+ * listed a step, and after `cellContent` by one that listed
  * that step, for placements that held a component's key alone
  * (`studio/migrations.ts`).
  *

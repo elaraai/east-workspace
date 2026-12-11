@@ -40,6 +40,8 @@ import {
     StudioValueType,
     StudioViewType,
     StudioVisuals,
+    type StudioAxis,
+    type StudioAxisSpan,
     type StudioView,
 } from "./content.js";
 import { StudioKindType, StudioPillType, StudioWellType, type StudioKind, type StudioKindLiteral } from "./editors.js";
@@ -217,12 +219,20 @@ const groupOfId = East.function([StringType, ArrayType(StudioFieldType)], Studio
     });
 });
 
+/** A measure axis with nothing set (#1960): it fits the values, starts at zero as its kind draws it, and draws its default ticks. */
+const EMPTY_AXIS: StudioAxis = { least: none, greatest: none, zero: variant("auto", null), ticks: none };
+
+/** A time axis's span with neither end set (#1960): the data's first date to its last. */
+const EMPTY_SPAN: StudioAxisSpan = { start: none, end: none };
+
 /**
  * A chart's wells as the four series kinds hold them — what a change of chart
  * kind carries: a combo's series' values, in order — neither a band's high
  * nor a series' split; a scatter's
  * point as the axis and its two values; a pie's slices as the axis and its
- * value. Its legend stays hidden where it was, and is drawn where it was.
+ * value. Its legend stays hidden where it was, and is drawn where it was. Its
+ * axes (#1960): a combo's left axis and its span, a scatter's y axis, as the
+ * value axis — a combo's right axis and a scatter's x are left behind.
  */
 const chartWells = East.function([StudioChartType], StudioSeriesChartType, (_$, chart) => chart.match({
     column: (_$2, series) => series,
@@ -235,6 +245,7 @@ const chartWells = East.function([StudioChartType], StudioSeriesChartType, (_$, 
         split: none,
         stack: combo.stack,
         legend: combo.legend,
+        axes: { value: combo.axes.left, x: combo.axes.x },
     }, StudioSeriesChartType),
     scatter: (_$2, scatter) => East.value({
         x: { field: scatter.point, bucket: none, sort: variant("natural", null), top: none },
@@ -242,6 +253,7 @@ const chartWells = East.function([StudioChartType], StudioSeriesChartType, (_$, 
         split: scatter.split,
         stack: variant("none", null),
         legend: scatter.legend,
+        axes: { value: scatter.axes.y, x: EMPTY_SPAN },
     }, StudioSeriesChartType),
     pie: (_$2, pie) => East.value({
         x: pie.slice,
@@ -252,6 +264,7 @@ const chartWells = East.function([StudioChartType], StudioSeriesChartType, (_$, 
             () => East.value(variant("hidden", null), StudioLegendType),
             () => East.value(variant("auto", null), StudioLegendType),
         ),
+        axes: { value: EMPTY_AXIS, x: EMPTY_SPAN },
     }, StudioSeriesChartType),
 }));
 
@@ -262,7 +275,9 @@ const chartWells = East.function([StudioChartType], StudioSeriesChartType, (_$, 
  * column series split by the same field; a scatter takes the axis's field as its
  * point and the first two values as its X and Y; a pie takes the axis as its
  * slices and the first value, its legend each slice's value and share unless
- * the series' was hidden. `none` for a kind that is no chart.
+ * the series' was hidden. The value axis (#1960) is a combo's left axis — its
+ * span its span, its right axis its own with nothing set — and a scatter's y
+ * axis, its x axis with nothing set. `none` for a kind that is no chart.
  */
 const chartOfKind = East.function([StudioKindType, StudioSeriesChartType], OptionType(StudioChartType), (_$, kind, series) => kind.match({
     column: (_$2) => East.value(some(variant("column", series)), OptionType(StudioChartType)),
@@ -278,6 +293,7 @@ const chartOfKind = East.function([StudioKindType, StudioSeriesChartType], Optio
         }),
         stack: series.stack,
         legend: series.legend,
+        axes: { left: series.axes.value, right: variant("own", EMPTY_AXIS), x: series.axes.x },
     })), OptionType(StudioChartType)),
     scatter: (_$2) => East.value(some(variant("scatter", {
         point: series.x.field,
@@ -285,6 +301,7 @@ const chartOfKind = East.function([StudioKindType, StudioSeriesChartType], Optio
         y: series.values.get(1n, (_$3) => COUNT),
         split: series.split,
         legend: series.legend,
+        axes: { x: EMPTY_AXIS, y: series.axes.value },
     })), OptionType(StudioChartType)),
     pie: (_$2) => East.value(some(variant("pie", {
         slice: series.x,

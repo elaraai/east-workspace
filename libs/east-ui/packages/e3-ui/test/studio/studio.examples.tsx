@@ -388,10 +388,11 @@ export const studioPages = e3.record("studio_pages", Studio.Types.Pages, {
         pages_by_kind_published_title: index.on(["kind", "published", "title"]),
     }),
     // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
-    // each saying whether it is published. The record never listed a step before them.
+    // each saying whether it is published, then each chart holding its axes. The record never listed a step before them.
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
     ],
 });
 
@@ -473,10 +474,11 @@ export const studioConflictPages = e3.record("studio_conflict_pages", Studio.Typ
         })),
     }),
     // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
-    // each saying whether it is published. The record never listed a step before them.
+    // each saying whether it is published, then each chart holding its axes. The record never listed a step before them.
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
     ],
 });
 
@@ -574,10 +576,11 @@ export const studioPlacePages = e3.record("studio_place_pages", Studio.Types.Pag
         pages_by_kind_published_title: index.on(["kind", "published", "title"]),
     }),
     // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
-    // each saying whether it is published. The record never listed a step before them.
+    // each saying whether it is published, then each chart holding its axes. The record never listed a step before them.
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
     ],
 });
 
@@ -692,7 +695,8 @@ const itemsReturned = Studio.visual.of("returns", Studio.visual.kpi({
  * component key becomes `component(key)` — then `entry_fields`, for entries
  * stored before one held what it is, its project, its title and its tags, then
  * `entry_published`, for entries stored before one said whether it is
- * published. A workspace deployed fresh counts all three applied.
+ * published, then `chart_axes`, for charts stored before one held its axes.
+ * A workspace deployed fresh counts all four applied.
  */
 export const studioContentPages = e3.record("studio_content_pages", Studio.Types.Pages, {
     initial: Studio.value([
@@ -722,6 +726,7 @@ export const studioContentPages = e3.record("studio_content_pages", Studio.Types
         migration.rows("cell_content", Studio.migrations.cellContent),
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
     ],
 });
 
@@ -913,10 +918,11 @@ export const studioVisualPages = e3.record("studio_visual_pages", Studio.Types.P
         patch: mutation.patch(),
     }),
     // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
-    // each saying whether it is published. The record never listed a step before them.
+    // each saying whether it is published, then each chart holding its axes. The record never listed a step before them.
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
     ],
 });
 
@@ -973,10 +979,11 @@ export const studioChartOptionPages = e3.record("studio_chart_option_pages", Stu
         patch: mutation.patch(),
     }),
     // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
-    // each saying whether it is published. The record never listed a step before them.
+    // each saying whether it is published, then each chart holding its axes. The record never listed a step before them.
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
     ],
 });
 
@@ -1060,10 +1067,11 @@ export const studioClickPages = e3.record("studio_click_pages", Studio.Types.Pag
         patch: mutation.patch(),
     }),
     // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
-    // each saying whether it is published. The record never listed a step before them.
+    // each saying whether it is published, then each chart holding its axes. The record never listed a step before them.
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
     ],
 });
 
@@ -1145,10 +1153,11 @@ export const studioStatusPages = e3.record("studio_status_pages", Studio.Types.P
         patch: mutation.patch(),
     }),
     // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
-    // each saying whether it is published. The record never listed a step before them.
+    // each saying whether it is published, then each chart holding its axes. The record never listed a step before them.
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
     ],
 });
 
@@ -1273,10 +1282,11 @@ export const studioDeckPages = e3.record("studio_deck_pages", Studio.Types.Pages
         patch: mutation.patch(),
     }),
     // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
-    // each saying whether it is published. The record never listed a step before them.
+    // each saying whether it is published, then each chart holding its axes. The record never listed a step before them.
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
     ],
 });
 
@@ -1321,10 +1331,11 @@ export const studioDeckBuilderPages = e3.record("studio_deck_builder_pages", Stu
         patch: mutation.patch(),
     }),
     // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
-    // each saying whether it is published. The record never listed a step before them.
+    // each saying whether it is published, then each chart holding its axes. The record never listed a step before them.
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
     ],
 });
 
@@ -1438,6 +1449,7 @@ export const studioComboSeriesPages = e3.record("studio_combo_series_pages", Stu
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
     ],
 });
 
@@ -1524,6 +1536,7 @@ export const studioComboNoValuesPages = e3.record("studio_combo_no_values_pages"
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
     ],
 });
 
@@ -1602,6 +1615,7 @@ export const studioSupportPages = e3.record("studio_support_pages", Studio.Types
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
     ],
 });
 
@@ -1617,6 +1631,96 @@ export const studioSupportDesk = example({
             const tickets = $.let(Data.bind(studioSupportTickets));
             return (
                 <Studio.Page pages={pages.read()} components={[]} page={{ project: "Support desk", page: "Support desk" }}
+                    sources={{
+                        tickets: Studio.source(tickets, {
+                            name: "Tickets", icon: "ticket", description: "Support ticket messages and response times",
+                            fields: {
+                                logged_at: { label: "Logged" },
+                                ticket: { label: "Ticket" },
+                                subject: { label: "Subject" },
+                                priority: { label: "Priority" },
+                                sender: { label: "From" },
+                                response_min: { label: "Response min" },
+                            },
+                        }),
+                    }} />
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+// ============================================================================
+// Axes — a chart's bounds, its zero, its ticks and a time axis's span (#1960)
+// ============================================================================
+
+/**
+ * The Response axes page's placements: response times by day on a fixed scale over the whole of March, the mean and the
+ * longest response by priority on one scale, each ticket's total response capped below its largest, and each ticket's
+ * messages against its mean response on a fixed range both ways.
+ */
+const axesCells = [
+    { key: "x-response", row: "r1", span: 12n, height: some(240n), align: variant("stretch", null), title: some("Response times, March"),
+        content: vis.of("tickets", vis.line({
+            x: vis.group("logged_at", { bucket: "day" }), values: [vis.mean("response_min", { label: "Response min", better: "lower" })],
+            axes: {
+                value: { least: 0, greatest: 60, ticks: 4n },
+                x: { start: new Date("2026-03-01T00:00:00Z"), end: new Date("2026-03-31T00:00:00Z") },
+            },
+        })) },
+    { key: "x-priority", row: "r2", span: 4n, height: some(240n), align: variant("stretch", null), title: some("Mean and longest by priority"),
+        content: vis.of("tickets", vis.combo({
+            x: vis.group("priority"),
+            series: [
+                vis.series(vis.mean("response_min", { label: "Mean min" }), { mark: "column" }),
+                vis.series(vis.max("response_min", { label: "Longest min" }), { mark: "line_points", right: true }),
+            ],
+            axes: { right: "shared" },
+        })) },
+    { key: "x-tickets", row: "r2", span: 4n, height: some(240n), align: variant("stretch", null), title: some("Response by ticket, capped at 60"),
+        content: vis.of("tickets", vis.bar({
+            x: vis.group("ticket", { sort: "high" }), values: [vis.sum("response_min", { label: "Response min" })],
+            axes: { value: { greatest: 60 } },
+        })) },
+    { key: "x-scatter", row: "r2", span: 4n, height: some(240n), align: variant("stretch", null), title: some("Messages and mean response by ticket"),
+        content: vis.of("tickets", vis.scatter({
+            point: "ticket", x: vis.count({ label: "Messages" }), y: vis.mean("response_min", { label: "Mean response min" }),
+            axes: { x: { least: 0, greatest: 3 }, y: { least: 0, greatest: 60, ticks: 4n } },
+        })) },
+];
+
+/** The pages of the response axes' project: one page, Response axes, live as it was drafted. */
+export const studioAxesPages = e3.record("studio_axes_pages", Studio.Types.Pages, {
+    initial: Studio.value([
+        {
+            key: { project: "Support desk", page: "Response axes" },
+            draft: { title: "Response axes", cells: axesCells, filters: [] },
+            live: { version: 1n, page: { title: "Response axes", cells: axesCells, filters: [] } },
+        },
+    ]),
+    mutations: (mutation) => ({
+        patch: mutation.patch(),
+    }),
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
+    ],
+});
+
+export const studioChartAxes = example({
+    keywords: [
+        "Studio", "Studio.Page", "Studio.visual", "axes", "axis", "least", "greatest", "bounds", "domain", "scale", "fixed scale", "zero",
+        "starts at zero", "ticks", "span", "start", "end", "time axis", "right axis", "shared", "combo", "line", "bar", "scatter", "range", "cut", "clip",
+        "Studio.Types.Axis", "Studio.migrations.chartAxes", "chart_axes",
+    ],
+    description: "A chart's axes as its author sets them (`axes`, #1960), on a published page over a support desk's tickets: response times by day as a line whose value axis runs from 0 to 60 minutes in 4 ticks (`axes: { value: { least: 0, greatest: 60, ticks: 4n } }`) over the whole of March (`x: { start, end }`), so the line stops where the data does with the rest of the month empty, its dates labelled across the whole month from its first day — a set span is labelled in whole buckets from its start, as many as its width fits; the mean response as columns and the longest as a line on the right axis, which shares the left's scale (`axes: { right: \"shared\" }`), its ticks at the left's heights; and each ticket's total response as bars capped at 60 (`axes: { value: { greatest: 60 } }`), the bars past it cut at the plot's edge and the axis drawn; and each ticket's messages against its mean response as a scatter on a fixed range both ways — x from 0 to 3 messages, y from 0 to 60 minutes in 4 ticks (`axes: { x: { least: 0, greatest: 3 }, y: { least: 0, greatest: 60, ticks: 4n } }`). Each measure axis takes a least, a greatest, whether it starts at zero (`zero: \"auto\" | \"include\" | \"omit\"`) and its ticks (2–10); a part left out fits the values, so a chart with nothing set draws as it always has; a stored chart is given its axes, nothing set, by `Studio.migrations.chartAxes`",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const pages = $.let(Data.bind(studioAxesPages));
+            const tickets = $.let(Data.bind(studioSupportTickets));
+            return (
+                <Studio.Page pages={pages.read()} components={[]} page={{ project: "Support desk", page: "Response axes" }}
                     sources={{
                         tickets: Studio.source(tickets, {
                             name: "Tickets", icon: "ticket", description: "Support ticket messages and response times",

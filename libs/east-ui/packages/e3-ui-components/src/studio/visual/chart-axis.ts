@@ -6,12 +6,16 @@
 /**
  * A Studio chart's measure axis (#1671, TIL-5): three ticks — its start, its
  * middle and its end — on a step a reader takes in at a glance, over a domain
- * that holds every value drawn. A mark filled from a baseline — a column, a
+ * that holds every value drawn, unless its author set its bounds (#1960). A mark filled from a baseline — a column, a
  * bar, an area — starts at zero; a line and a scatter's points start at zero
  * only where their values lie near it, and else over their own extent, so a
  * series of 68k to 115k reads on 60k, 90k and 120k. Where its numbers say no
  * finer than a unit — a share's whole percents — its step is a whole number
  * of them, so no tick prints rounded and no two print alike.
+ *
+ * Its author may set either bound, whether it starts at zero and how many
+ * ticks it draws (#1960): a bound set holds whatever the values, and zero never
+ * moves it.
  *
  * It imports neither React nor the renderers.
  *
@@ -37,9 +41,37 @@ export interface AxisTicks {
     readonly ticks: readonly number[];
 }
 
+/**
+ * Whether a measure axis holds zero (#1960).
+ *
+ * @property always - Always: a mark filled from zero, or an author's `include`
+ * @property near - Where the values start within half their own range of it: a line's and a point's, unless set
+ * @property never - Never: an author's `omit`
+ */
+export type AxisZero = "always" | "near" | "never";
+
+/**
+ * The bounds an author set of a measure axis (#1960): each one left out is
+ * worked out from the values.
+ *
+ * @property least - Its least value
+ * @property greatest - Its greatest value
+ */
+export interface AxisSet {
+    /** Its least value; worked out from the values unless given. */
+    readonly least?: number;
+    /** Its greatest value; worked out from the values unless given. */
+    readonly greatest?: number;
+}
+
 /** A tick as it is meant: the float arithmetic of its step taken off. */
 function clean(n: number): number {
     return Number(n.toPrecision(12));
+}
+
+/** Whether two ticks are one, the float arithmetic of their steps taken off. */
+function sameTick(a: number, b: number): boolean {
+    return clean(a) === clean(b);
 }
 
 /**
@@ -47,15 +79,28 @@ function clean(n: number): number {
  *
  * @param min - The least value drawn
  * @param max - The greatest value drawn
- * @param zero - Whether the marks are filled from zero, so the axis holds it
+ * @param zero - Whether the axis holds zero: always, near the values, or never
  * @param intervals - How many steps the ticks make: one fewer than the ticks; 2 unless given
  * @param unit - The least its ticks' numbers say apart — 0.01 for whole percents — which its step is a whole number of; 0, unless given, for any step
+ * @param set - The bounds its author set (#1960); none unless given
  * @returns The domain and its ticks
  *
  * @remarks
- * - The axis holds zero when `zero` says so, and where the values start
- *   within half their own range of it: 3k to 58k reads from zero, 68k to
- *   115k does not.
+ * - The axis holds zero when `zero` is `always`, and, when it is `near`,
+ *   where the values start within half their own range of it: 3k to 58k reads
+ *   from zero, 68k to 115k does not. `never` holds it only where the values
+ *   reach it. Zero never moves a bound that is set.
+ * - Both bounds set, the domain is exactly theirs, its ticks evenly spaced
+ *   across it. A least not under its greatest is as though neither were set.
+ * - One bound set, it is the domain's end on its side; the other end is the
+ *   first tick past the values on the smallest step that reaches them from
+ *   it. Where every value lies past the bound set, the other end is a step
+ *   from it, as one value alone's is. A bound set where the axis the values
+ *   draw already ends is that axis, whole: setting a bound to the tick the
+ *   axis shows changes nothing it draws. Where zero is the values' own end
+ *   on the other side — a filled mark's, or values that lie near it — the
+ *   domain runs from zero to the bound exactly, its ticks evenly across it:
+ *   an axis that starts at zero never starts past it.
  * - The step is the smallest of 1, 2, 2.5, 3, 5 and 10 times a power of ten
  *   whose ticks, started on a multiple of it at or under the least value,
  *   reach the greatest.
@@ -64,14 +109,42 @@ function clean(n: number): number {
  *   read on 19%, 20% and 21%, never on three ticks that each print `19%`;
  *   and 15% to 20% on 15%, 18% and 21%, never through 17.5%.
  */
-export function axisTicks(min: number, max: number, zero: boolean, intervals = 2, unit = 0): AxisTicks {
+export function axisTicks(min: number, max: number, zero: AxisZero, intervals = 2, unit = 0, set: AxisSet = {}): AxisTicks {
+    let least = set.least !== undefined && Number.isFinite(set.least) ? set.least : undefined;
+    let greatest = set.greatest !== undefined && Number.isFinite(set.greatest) ? set.greatest : undefined;
+    // A pair that does not hold is no setting at all.
+    if (least !== undefined && greatest !== undefined && !(least < greatest)) [least, greatest] = [undefined, undefined];
+    // Both set: exactly the author's domain, its ticks evenly across it.
+    if (least !== undefined && greatest !== undefined) return evenTicks(least, greatest, intervals);
+    // One set where the axis the values draw already stands: that axis, so pinning a bound changes nothing drawn.
+    if (least !== undefined || greatest !== undefined) {
+        const free = axisTicks(min, max, zero, intervals, unit);
+        if (least !== undefined ? sameTick(free.min, least) : sameTick(free.max, greatest!)) return free;
+    }
     let lo = Number.isFinite(min) ? min : 0;
     let hi = Number.isFinite(max) ? max : 0;
     if (lo > hi) [lo, hi] = [hi, lo];
     const range = hi - lo;
-    // Zero belongs on the axis of a mark filled from it, and of values that lie near it.
-    if (zero || (lo >= 0 && lo <= range / 2)) lo = Math.min(0, lo);
-    if (zero || (hi <= 0 && -hi <= range / 2)) hi = Math.max(0, hi);
+    // Zero belongs on the axis of a mark filled from it, and of values that lie near it — unless its author says never.
+    if (zero === "always" || (zero === "near" && lo >= 0 && lo <= range / 2)) lo = Math.min(0, lo);
+    if (zero === "always" || (zero === "near" && hi <= 0 && -hi <= range / 2)) hi = Math.max(0, hi);
+    // One set, and zero the values' own end on the other side: from zero to it exactly, as both set are — a clean step
+    // counted out from the bound would pass zero, and an axis that starts at zero would start under it.
+    if (greatest !== undefined && lo === 0 && greatest > 0) return evenTicks(0, greatest, intervals);
+    if (least !== undefined && hi === 0 && least < 0) return evenTicks(least, 0, intervals);
+    // One set: that end pinned, the other the first tick past the values — a step from it where every value lies past it.
+    if (least !== undefined) {
+        const reach = hi > least ? hi : least === 0 ? 1 : least + Math.abs(least);
+        const step = stepOver(reach - least, intervals, unit);
+        const ticks = Array.from({ length: intervals + 1 }, (_, i) => clean(least + i * step));
+        return { min: least, max: ticks[intervals]!, ticks };
+    }
+    if (greatest !== undefined) {
+        const reach = lo < greatest ? lo : greatest === 0 ? -1 : greatest - Math.abs(greatest);
+        const step = stepOver(greatest - reach, intervals, unit);
+        const ticks = Array.from({ length: intervals + 1 }, (_, i) => clean(greatest - (intervals - i) * step));
+        return { min: ticks[0]!, max: greatest, ticks };
+    }
     // One value alone: a step above it, from zero where it is one.
     if (hi === lo) hi = lo === 0 ? 1 : lo + Math.abs(lo);
     const power = 10 ** Math.floor(Math.log10(Math.max((hi - lo) / intervals, unit)));
@@ -91,4 +164,29 @@ export function axisTicks(min: number, max: number, zero: boolean, intervals = 2
     }
     // Unreachable: ten times the power's step always reaches. Kept total.
     return { min: lo, max: hi, ticks: Array.from({ length: intervals + 1 }, (_, i) => clean(lo + (i * (hi - lo)) / intervals)) };
+}
+
+/** A domain's ticks evenly across it (#1960): its ends exactly, the float arithmetic of the steps between them taken off. */
+function evenTicks(from: number, to: number, intervals: number): AxisTicks {
+    const ticks = Array.from({ length: intervals + 1 }, (_, i) => (i === intervals ? to : clean(from + (i * (to - from)) / intervals)));
+    return { min: from, max: to, ticks };
+}
+
+/**
+ * The smallest step of 1, 2, 2.5, 3, 5 and 10 times a power of ten — a whole
+ * number of `unit`, where one is given — whose `intervals` steps cover `span`
+ * (#1960): what an axis pinned at one bound counts its ticks out from it on.
+ */
+function stepOver(span: number, intervals: number, unit: number): number {
+    const power = 10 ** Math.floor(Math.log10(Math.max(span / intervals, unit)));
+    for (const scale of [power, power * 10]) {
+        for (const multiple of STEPS) {
+            const step = multiple * scale;
+            if (unit > 0 && Math.abs(step / unit - Math.round(step / unit)) > 1e-9) continue;
+            // The float's own error is no shortfall: a billionth of a step.
+            if (intervals * step >= span - step * 1e-9) return step;
+        }
+    }
+    // Unreachable: ten times the power's step always covers it. Kept total.
+    return span / intervals;
 }

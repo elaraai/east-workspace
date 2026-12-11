@@ -12,8 +12,9 @@
  * on a mark, a slice or a legend row tells the tile (CHT-8). While the tile
  * marks a group — its selection, or what the filter its click made holds —
  * the chart draws its other marks in the muted mark (#1673). A legend row whose
- * series drew no point says so and takes no click; {@link useChartUndrawn} tells
- * the Configure tab which series drew none (#1959).
+ * series drew no point says so and takes no click; {@link useChartModel} gives
+ * the Configure tab the model its tile drew — which series drew none (#1959),
+ * and what each axis draws (#1960).
  *
  * @packageDocumentation
  */
@@ -30,7 +31,7 @@ import { printSourceOf } from "../../query/visual/source.js";
 import { useQueryWords } from "../../query/words.js";
 import { useStudioMessages } from "../messages.js";
 import { useTileState } from "../page-clicks.js";
-import { chartModel, type ChartView } from "./chart-spec.js";
+import { chartModel, type ChartModel, type ChartView } from "./chart-spec.js";
 import { useGroupClicks, useVisualClicks } from "./clicks.js";
 import { VisualMeta } from "./meta.js";
 import { ShownNote } from "./notes.js";
@@ -82,20 +83,19 @@ export function ChartVisual({ chart, asks, answers, source }: ChartVisualProps) 
 
 /** Asks nothing: a visual that is no chart. */
 const NO_ASKS: readonly VisualAsk[] = [];
-/** No series undrawn. */
-const NONE_UNDRAWN: ReadonlyMap<number, readonly string[]> = new Map();
 
 /**
- * A chart's undrawn series, as its tile's answer says; empty while it waits or fails, or for a visual that is no chart.
+ * A chart's model as its tile drew it; `undefined` while it waits or fails, or for a visual that is no chart.
  *
- * It asks what the visual's tile asks — under the same state — so the answer the tile drew is the one it reads (#1959).
+ * It asks what the visual's tile asks — under the same state — so the answer the tile drew is the one it reads: which
+ * series drew no point (#1959), and what each axis draws, where its Axes section's Set starts a part (#1960).
  *
  * @param placement - The visual's placement's key; `undefined` outside a layout
  * @param visual - The visual
  * @param source - Its source, as the surface lists it; `undefined` for one it does not list
- * @returns Each combo series that drew no point, by its index in the chart's series, as its model's `undrawn` says
+ * @returns The chart's model, as its tile's answer makes it
  */
-export function useChartUndrawn(placement: string | undefined, visual: Visual, source: VisualSource | undefined): ReadonlyMap<number, readonly string[]> {
+export function useChartModel(placement: string | undefined, visual: Visual, source: VisualSource | undefined): ChartModel | undefined {
     const m = useStudioMessages();
     const words = useQueryWords();
     const read = useMemo(() => (source === undefined ? undefined : printSourceOf(source)), [source]);
@@ -104,8 +104,8 @@ export function useChartUndrawn(placement: string | undefined, visual: Visual, s
     const asks = printed?.kind === "asks" ? printed.asks : NO_ASKS;
     const asked = useVisualAnswers(asks, visual.source);
     return useMemo(() => {
-        if (source === undefined || visual.view.type !== "chart" || asks.length === 0 || asked.status !== "answered") return NONE_UNDRAWN;
-        if (asked.answers.some((answer) => answer.kind === "problem") || !visualReadRows(asked.answers)) return NONE_UNDRAWN;
-        return chartModel(visual.view.value, asks, asked.answers, source, words, m)?.undrawn ?? NONE_UNDRAWN;
+        if (source === undefined || visual.view.type !== "chart" || asks.length === 0 || asked.status !== "answered") return undefined;
+        if (asked.answers.some((answer) => answer.kind === "problem") || !visualReadRows(asked.answers)) return undefined;
+        return chartModel(visual.view.value, asks, asked.answers, source, words, m);
     }, [source, visual, asks, asked, words, m]);
 }

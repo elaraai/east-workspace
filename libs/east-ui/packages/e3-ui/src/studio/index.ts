@@ -35,6 +35,8 @@ import { StudioPage, StudioVersionType } from "./page.js";
 import { StudioBuilder } from "./builder.js";
 import { StudioLibrary, StudioShowsType } from "./library.js";
 import {
+    StudioAxisSpanType,
+    StudioAxisType,
     StudioChartType,
     StudioClickType,
     StudioContentType,
@@ -45,6 +47,7 @@ import {
     StudioKpiType,
     StudioListType,
     StudioMeasureType,
+    StudioRightAxisType,
     StudioTableType,
     StudioTextType,
     StudioValueType,
@@ -127,7 +130,10 @@ export {
 } from "./pages.js";
 export { studioPagesValue, type StudioPageInput, type StudioTemplateInput, type StudioCellInput, type StudioLayoutInput, type StudioLiveInput } from "./value.js";
 export {
+    StudioAxisSpanType,
+    StudioAxisType,
     StudioAxisValueType,
+    StudioAxisZeroType,
     StudioBetterType,
     StudioChartType,
     StudioClickType,
@@ -146,6 +152,7 @@ export {
     StudioPeriodType,
     StudioPieChartType,
     StudioPieLegendType,
+    StudioRightAxisType,
     StudioScatterChartType,
     StudioSeriesChartType,
     StudioSeriesMarkType,
@@ -166,6 +173,10 @@ export {
     viewIcon,
     viewWords,
     visualWords,
+    type StudioAxis,
+    type StudioAxisOptions,
+    type StudioAxisSpan,
+    type StudioAxisSpanOptions,
     type StudioAxisValue,
     type StudioComboOptions,
     type StudioContent,
@@ -174,6 +185,7 @@ export {
     type StudioDeckStatusOptions,
     type StudioGroup,
     type StudioGroupOptions,
+    type StudioRightAxis,
     type StudioSeries,
     type StudioSeriesMarkLiteral,
     type StudioSeriesOptions,
@@ -231,8 +243,8 @@ export {
     type StudioStyleField,
 } from "./series.js";
 export {
-    StudioEntryV1Type, StudioEntryV2Type, StudioEntryV3Type, StudioMigrations, cellContent, entryFields, entryPublished,
-    type StudioMigrationsNamespace,
+    StudioEntryV1Type, StudioEntryV2Type, StudioEntryV3Type, StudioEntryV4Type, StudioMigrations, cellContent, entryFields, entryPublished,
+    chartAxes, type StudioMigrationsNamespace,
 } from "./migrations.js";
 export {
     StudioPage,
@@ -365,6 +377,12 @@ export interface StudioTypes {
     Kpi: typeof StudioKpiType;
     /** A chart, by its kind ({@link StudioChartType}). */
     Chart: typeof StudioChartType;
+    /** A measure axis as its chart's author set it: its least and greatest values, whether it starts at zero and its ticks (#1960, {@link StudioAxisType}). */
+    Axis: typeof StudioAxisType;
+    /** A combo chart's right axis: its own scale or the left's (#1960, {@link StudioRightAxisType}). */
+    RightAxis: typeof StudioRightAxisType;
+    /** A time axis's span: where it starts and where it ends (#1960, {@link StudioAxisSpanType}). */
+    AxisSpan: typeof StudioAxisSpanType;
     /** A table, by its kind ({@link StudioTableType}). */
     Table: typeof StudioTableType;
     /** A list ({@link StudioListType}). */
@@ -411,9 +429,10 @@ export interface StudioNamespace {
     value: typeof studioPagesValue;
     /**
      * The pages record's migration steps ({@link StudioMigrations}). A record lists the ones it has not applied:
-     * `migration.rows("entry_fields", Studio.migrations.entryFields)` then
-     * `migration.rows("entry_published", Studio.migrations.entryPublished)` where it was first declared once a placement
-     * held content, and both after `migration.rows("cell_content", Studio.migrations.cellContent)` where it lists that
+     * `migration.rows("entry_fields", Studio.migrations.entryFields)`, then
+     * `migration.rows("entry_published", Studio.migrations.entryPublished)`, then
+     * `migration.rows("chart_axes", Studio.migrations.chartAxes)` where it was first declared once a placement held
+     * content, and all three after `migration.rows("cell_content", Studio.migrations.cellContent)` where it lists that
      * step or still holds the form before it.
      */
     migrations: typeof StudioMigrations;
@@ -447,6 +466,9 @@ const types: StudioTypes = {
     View: StudioViewType,
     Kpi: StudioKpiType,
     Chart: StudioChartType,
+    Axis: StudioAxisType,
+    RightAxis: StudioRightAxisType,
+    AxisSpan: StudioAxisSpanType,
     Table: StudioTableType,
     List: StudioListType,
     Deck: StudioDeckType,

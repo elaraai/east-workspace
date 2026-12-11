@@ -1999,6 +1999,43 @@ Each wire changed under this rule, with the kind it is.
   under either type does not decode under the other: packages are
   re-exported, and the dataflow computes each UI task's output again under
   the new type.
+- **e3-ui's Studio charts store their axes (#1960)** — an application's
+  record, and package-borne. Every chart of series (`column`, `bar`, `line`
+  and `area`), every combo and every scatter in `Studio.Types.Entry` gains
+  `axes`, last: a chart of series `{ value, x }`, a combo `{ left, right, x }`
+  and a scatter `{ x, y }`. A measure axis is `StudioAxisType` — `least` and
+  `greatest`, each an `Option<Float>`, `zero` (`StudioAxisZeroType`: `auto`,
+  `include` or `omit`) and `ticks`, an `Option<Integer>`; a combo's right axis
+  is `StudioRightAxisType`, `own`, an axis of its own, or `shared`, the left's
+  scale; and a time axis's span is `StudioAxisSpanType`, `start` and `end`,
+  each an `Option<DateTime>`. A pie keeps its form. A pages record an earlier
+  release wrote is carried by that record's own migration: the release ships
+  the step, `Studio.migrations.chartAxes` — listed as
+  `migration.rows("chart_axes", …)`, its types frozen copies (`e3-ui`'s
+  `studio/migrations.ts`: `AxisZeroV4`, `AxisV4`, `RightAxisV4` and
+  `AxisSpanV4`; `SeriesV4`, `ComboV4` and `ScatterV4`, each the fields
+  `entry_published` left it, then `axes`; `ChartV4`, its pie `cell_content`'s;
+  `ViewV4`, its deck `entry_published`'s; `VisualV4`, `ContentV4`, `CellV4`,
+  `PageV4`, `LiveV4` and `EntryV4Impl`) — which a deploy runs, giving every
+  chart of series, combo and scatter in an entry's draft, its live version
+  and its templates its axes with nothing set: each measure axis fitting its
+  values, `zero` `auto` and no `ticks`, a combo's right axis `own` with
+  nothing set, and a time axis's span neither end, so each draws as it did. A
+  pie, every other view and everything else are carried as they were. The
+  step takes an entry as `StudioEntryV3Type` and leaves it as
+  `StudioEntryV4Type`, which is `Studio.Types.Entry`; the step and
+  `StudioEntryV4Type` are exported from `@elaraai/e3-ui` and
+  `@elaraai/e3-ui/internal`. A record lists the steps it has not applied and
+  no others, in order: `chart_axes` after `entry_published` where it lists
+  that step or still holds the form before it, and alone where it was first
+  declared once an entry said whether it is published. A record declared at
+  the new type without the step is refused at the deploy, the workspace
+  keeping what it held; a seed written by hand writes the new form, or
+  `Studio.value`, which builds it. The type travels in the builder's, the
+  page library's and the page's payloads, as before, so a UI value encoded
+  under either type does not decode under the other: packages are
+  re-exported, and the dataflow computes each UI task's output again under
+  the new type.
 - **e3-ui's page library and query library show what a card opens in their
   own frame (#1890)** — package-borne. The `StudioLibrary` extension's
   payload: `pages`, the record's write, becomes an option of its history and

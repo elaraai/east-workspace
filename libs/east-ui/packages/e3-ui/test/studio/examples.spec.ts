@@ -9,7 +9,7 @@ import * as component from "./component.examples.js";
 import * as page from "./page.examples.js";
 import * as studio from "./studio.examples.js";
 
-describeEast("Studio examples (#991–#1000, #1669, #1671, #1672, #1674, #1873, #1874, #1879, #1890, #1959)", (test) => {
+describeEast("Studio examples (#991–#1000, #1669, #1671, #1672, #1674, #1873, #1874, #1879, #1890, #1959, #1960)", (test) => {
     Assert.examples(test, {
         studioAlertsPage: alerts.studioAlertsPage,
         studioAlertsBuilder: alerts.studioAlertsBuilder,
@@ -32,5 +32,6 @@ describeEast("Studio examples (#991–#1000, #1669, #1671, #1672, #1674, #1873, 
         studioComboSeries: studio.studioComboSeries,
         studioComboNoValues: studio.studioComboNoValues,
         studioSupportDesk: studio.studioSupportDesk,
+        studioChartAxes: studio.studioChartAxes,
     });
 }, { platformFns: TestImpl });

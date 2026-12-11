@@ -67,6 +67,7 @@ export const studioKindOfView = example({
             split: none,
             stack: variant("none", null),
             legend: variant("auto", null),
+            axes: { value: { least: none, greatest: none, zero: variant("auto", null), ticks: none }, x: { start: none, end: none } },
         })), StudioViewType);
         return kindOfView(view);
     }),
@@ -100,6 +101,7 @@ export const studioSwitchedView = example({
             split: some("channel"),
             stack: variant("stacked", null),
             legend: variant("auto", null),
+            axes: { value: { least: none, greatest: none, zero: variant("auto", null), ticks: none }, x: { start: none, end: none } },
         })), StudioViewType);
         const line = $.const(variant("line", null), StudioKindType);
         return switchedView(column, line, []);
@@ -111,6 +113,47 @@ export const studioSwitchedView = example({
         split: some("channel"),
         stack: variant("stacked", null),
         legend: variant("auto", null),
+        axes: { value: { least: none, greatest: none, zero: variant("auto", null), ticks: none }, x: { start: none, end: none } },
+    })),
+});
+
+export const studioSwitchedAxes = example({
+    keywords: ["Studio", "Configure", "switchedView", "switch kind", "carry over", "axes", "axis", "least", "greatest", "ticks", "span", "line", "combo", "left axis"],
+    description: "A change of kind carries the axes (#1960): a line whose value axis runs from 0 to 60 in 4 ticks over March becomes a combo whose left axis keeps the setting, its span the line's, and its right axis its own with nothing set",
+    fn: East.function([], StudioViewType, ($) => {
+        const line = $.const(variant("chart", variant("line", {
+            x: { field: "logged_at", bucket: some(variant("day", null)), sort: variant("natural", null), top: none },
+            values: [{ measure: variant("mean", "response_min"), label: none, period: variant("current", null), goal: none, better: variant("lower", null), format: none }],
+            split: none,
+            stack: variant("none", null),
+            legend: variant("auto", null),
+            axes: {
+                value: { least: some(0.0), greatest: some(60.0), zero: variant("auto", null), ticks: some(4n) },
+                x: { start: some(new Date("2026-03-01T00:00:00Z")), end: some(new Date("2026-03-31T00:00:00Z")) },
+            },
+        })), StudioViewType);
+        const combo = $.const(variant("combo", null), StudioKindType);
+        return switchedView(line, combo, []);
+    }),
+    inputs: [],
+    returns: variant("chart", variant("combo", {
+        x: { field: "logged_at", bucket: some(variant("day", null)), sort: variant("natural", null), top: none },
+        series: [{
+            value: { measure: variant("mean", "response_min"), label: none, period: variant("current", null), goal: none, better: variant("lower", null), format: none },
+            high: none,
+            mark: variant("column", null),
+            right: false,
+            style: { color: none, opacity: none, width: none, dash: none, curve: none, size: none, fill: none },
+            legend: true,
+            split: none,
+        }],
+        stack: variant("none", null),
+        legend: variant("auto", null),
+        axes: {
+            left: { least: some(0.0), greatest: some(60.0), zero: variant("auto", null), ticks: some(4n) },
+            right: variant("own", { least: none, greatest: none, zero: variant("auto", null), ticks: none }),
+            x: { start: some(new Date("2026-03-01T00:00:00Z")), end: some(new Date("2026-03-31T00:00:00Z")) },
+        },
     })),
 });
 

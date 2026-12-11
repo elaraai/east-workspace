@@ -135,6 +135,7 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
         "wells", "well", "wellSlots", "wellSlot", "wellHelp", "wellError",
         "pill", "pillKind", "pillOpen", "pillHead", "pillFoot", "pillName", "pillNote", "pillAgg", "pillAggText", "pillRemove",
         "menu", "menuHead", "menuItem", "menuItemIcon", "menuRule", "menuForm", "swatches", "swatch", "swatchDot",
+        "fold", "foldMark", "foldLabel", "foldSaid",
         "fields", "fieldsHead", "count", "fieldSearch", "fieldSearchIcon", "fieldSearchInput", "fieldRows", "fieldRow", "fieldGrip", "fieldKind", "fieldName",
         "fieldUnit", "fieldCheck", "fieldNone",
         "alerts", "alertEditor", "alertFoot", "alertFootStart", "alertFootActions",
@@ -151,8 +152,9 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
         /* The selected placement: its name and its component's key. */
         selection: { ...SECTION, gap: "{spacing.1}" },
         eyebrow: { textStyle: "caption.eyebrow" },
-        /* The tab's small label: the head's, a well's, a menu's and the fields' — a group of fields' 6px further under what is over it. */
-        lbl: { ...LBL, "&[data-fields-group]": { paddingTop: "6px" } },
+        /* The tab's small label: the head's, a well's, a menu's and the fields' — a group of fields' 6px further under what is over it;
+           an axis's group's (#1960) 6px over its first field, as a well's label stands over its pills. */
+        lbl: { ...LBL, "&[data-fields-group]": { paddingTop: "6px" }, "[data-configure-axis] > &": { marginBottom: "6px" } },
         /* The placement's name: DM Sans 16 / 600 on a 21px line. */
         name: { fontFamily: "heading", fontSize: "{fontSizes.title.sm}", fontWeight: "{fontWeights.semibold}", lineHeight: "21px", color: "fg", overflowWrap: "anywhere" },
         /* What it is — `chart · column · orders` — mono 10.5 on a 13px line. */
@@ -547,6 +549,21 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
         menuItemIcon: { ...icon("11px"), width: "14px", color: "fg.subtle", '[aria-checked="true"] > &': { color: "brand.fg" } },
         menuRule: { height: "1px", marginBlock: "{spacing.1}", background: "border.subtle" },
         menuForm: { display: "flex", flexDirection: "column", gap: "10px", padding: "6px {spacing.2} {spacing.2}", minWidth: 0 },
+        /* A heading that folds in place (#1960, #1961): a chevron, its label and, closed, what it holds set — one 32px row. */
+        fold: {
+            display: "flex",
+            alignItems: "center",
+            gap: "{spacing.2}",
+            width: "100%",
+            minHeight: "{spacing.8}",
+            paddingInline: "{spacing.2}",
+            borderRadius: "{radii.sm}",
+            _hover: { background: "bg.canvas" },
+            _focusVisible: { outline: "none", boxShadow: "focus" },
+        },
+        foldMark: { ...icon("10px"), color: "fg.subtle", transform: "rotate(-90deg)", "[aria-expanded=true] > &": { transform: "rotate(0deg)" } },
+        foldLabel: { ...LBL },
+        foldSaid: { flex: 1, minWidth: 0, fontFamily: "mono", fontSize: "{fontSizes.label.sm}", color: "fg.subtle" },
         /* A series' colour swatches (#1873): Auto / As the series + the five series tokens. */
         swatches: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: "{spacing.1}" },
         swatch: {
