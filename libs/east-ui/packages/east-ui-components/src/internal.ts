@@ -308,7 +308,7 @@ export { escapeTakenWithin, layerOpen } from "./layout/builder-frame/view-escape
 // holds it, and said in the canvas's words.
 export {
     EDGE_BAND, FIXED_MOST, LAYOUT_DEFAULTS, SHARE_LEAST, SNAP_GRID_CELL, SNAP_GRID_GAP, SNAP_GRID_STACKED_BELOW,
-    content as layoutContent, dropAt, equalShares, find as findNode, fixed as layoutFixed, landingOf, layoutPage, neighbourOf,
+    content as layoutContent, dropAt, equalShares, fill as layoutFill, find as findNode, fixed as layoutFixed, landingOf, layoutPage, neighbourOf,
     pageArea, placeSlots, placeTile, removeTile, share as layoutShare, sizeAs, sizeBy, sizeTo, tidy, treeOf, turn, walk as walkNodes,
     type LayoutArrow, type LayoutAxis, type LayoutBox, type LayoutDirection, type LayoutDrop, type LayoutEntry, type LayoutExtent,
     type LayoutGroup, type LayoutLanding, type LayoutNode, type LayoutOptions, type LayoutPrefer, type LayoutRoom, type LayoutSide,

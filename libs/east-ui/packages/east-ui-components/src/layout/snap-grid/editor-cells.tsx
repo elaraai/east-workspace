@@ -6,7 +6,7 @@
 /**
  * The SnapGrid editing canvas's drop cells (#990, #1962): the page's box — one
  * continuous cell that names, where a drag rests, the node a drop lands beside
- * and the side (L11) — and the end zone under it; a group's box, which a
+ * and the side (L11) — and, over an empty page's room, the end zone; a group's box, which a
  * selected group wears its outline, handles and badge on; and the brand line
  * with its "+" badge, which the page, the tiles and the groups draw where a
  * drop would land: beside a node, the line at its edge; above or below one,
@@ -183,7 +183,10 @@ interface EndProps {
     endRef: (el: HTMLDivElement | null) => void;
 }
 
-/** The end zone under the page: a drop there lands at the page's foot, a row of its own (L11). */
+/**
+ * The end zone over an empty page's room, saying what to do there: a drop on it is the page's first tile, as a drop
+ * anywhere in that room is (L11). A page that holds a tile draws none.
+ */
 export const SnapGridGapCell = memo(function SnapGridGapCell(p: EndProps) {
     const { surface, words, hover, styles, endRef } = p;
     const el = useRef<HTMLDivElement | null>(null);

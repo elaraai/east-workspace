@@ -39,20 +39,23 @@ import { EditingReadinessType, EditingSessionFields } from "../../contracts/edit
  * @remarks
  * Every edge a size lays out at rests on the page's px grid. Along a group the
  * `fixed` and `content` sizes are taken first and the shares divide the room
- * left; shares totalling under 100 leave the rest empty at the group's end,
- * and shares totalling over 100 are scaled to 100. Across a group a share is
- * that percent of the group's room. Nothing is laid out under its least size.
- * On a screen too narrow a fixed width gives way, never under its tile's least
- * width; a fixed height holds and the page scrolls down.
+ * left; the fills take what the shares leave, in equal parts. With no fill,
+ * shares totalling under 100 leave the rest empty at the group's end, and
+ * shares totalling over 100 are scaled to 100. Across a group a share is that
+ * percent of the group's room, and a fill all of it. Nothing is laid out under
+ * its least size. On a screen too narrow a fixed width gives way, never under
+ * its tile's least width; a fixed height holds and the page scrolls down.
  *
  * @property share - That percent of the room, 5 to 100
  * @property fixed - The visible tile's size in px: a whole number of grid cells, one cell at least, 4000 px at most
  * @property content - Its content's own size, rounded up to a grid cell: a tile's measured, a group's worked out from its children
+ * @property fill - The room left: along its group what the other sizes leave, across it the whole of it
  */
 export const SnapGridSizeType = VariantType({
     share: FloatType,
     fixed: IntegerType,
     content: NullType,
+    fill: NullType,
 });
 
 /** Type representing a SnapGrid tile's or group's size on one axis. */
@@ -80,16 +83,18 @@ export type SnapGridDirectionLiteral = "across" | "down";
  * The kind of a {@link SnapGridSizeType}, without its amount (#1962) — what a
  * request to change a size's kind names. Changing a kind keeps the size: to
  * `fixed`, the px it measures; to `share`, the share it measures; to
- * `content`, its content's.
+ * `content`, its content's. To `fill` it takes the room left.
  *
  * @property share - A share of the room
  * @property fixed - A fixed px size
  * @property content - Its content's own size
+ * @property fill - The room left
  */
 export const SnapGridSizeKindType = VariantType({
     share: NullType,
     fixed: NullType,
     content: NullType,
+    fill: NullType,
 });
 
 /** Type representing the kind of a SnapGrid size. */
@@ -129,7 +134,8 @@ export type SnapGridVariantLiteral = "tiles" | "wireframe";
  *   most; a size of another kind than its own takes that kind at the amount
  *   given; its `widthAs` or its `heightAs`, the kind of its size changed and
  *   the size kept — to `fixed` the px it measures, to `share` the share it
- *   measures, to `content` its content's; a group's `direction`, turned across
+ *   measures, to `content` its content's — or, to `fill`, the room left
+ *   taken; a group's `direction`, turned across
  *   or down; a group's shares made `equal`; a `field` of its entry, by name,
  *   its value encoded at the field's type — what it shows, edited (#1672):
  *   never a field `edit` names, which is its identity, its place or its size;

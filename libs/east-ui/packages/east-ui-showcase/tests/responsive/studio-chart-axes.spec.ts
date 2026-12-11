@@ -17,7 +17,7 @@
  *  - A3 a combo whose right axis shares the left's scale: the left's and the
  *    right's tick labels stand at the same heights.
  *  - A4 in the builder, the Axes heading is one 32px row, its summary one line
- *    inside it; opened, its group's head as far over its first field as a
+ *    inside it, beside its label; opened, its group's head as far over its first field as a
  *    well's label is over its pills, its rows in 24px strips with no name cut,
  *    on whole pixels; Set on Greatest starts at the top tick and leaves every
  *    tick where it was, typing a value moves the top tick, and Undo puts it
@@ -222,10 +222,19 @@ test.describe("A Studio chart's axes as its author sets them (#1960)", () => {
                 const b = button.getBoundingClientRect();
                 const line = button.querySelector("[data-fold-said]")!;
                 const s = line.getBoundingClientRect();
-                return { h: b.height, text: line.textContent, inside: s.top >= b.top && s.bottom <= b.bottom && s.right <= b.right, lines: line.getClientRects().length, lineH: s.height };
+                // Where its words start, read over the words themselves: its box takes the room the row has left.
+                const words = document.createRange();
+                words.selectNodeContents(line);
+                const after = words.getBoundingClientRect().left - button.querySelector("[data-fold-label]")!.getBoundingClientRect().right;
+                return {
+                    h: b.height, text: line.textContent, inside: s.top >= b.top && s.bottom <= b.bottom && s.right <= b.right, lines: line.getClientRects().length, lineH: s.height,
+                    after,
+                };
             });
             expect([said.h, said.text, said.inside, said.lines]).toEqual([32, "· value", true, 1]);
             expect(said.lineH).toBeLessThan(20);
+            // Its words stand beside the label, the row's 8px after it: never centred in the room left.
+            expect(Math.abs(said.after - 8), `the summary starts ${said.after}px after its label`).toBeLessThanOrEqual(1);
 
             // Undo puts the tick back: two steps — Greatest set, at the top tick, then typed.
             const undo = page.getByRole("button", { name: "Undo" }).first();

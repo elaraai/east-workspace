@@ -22,10 +22,12 @@
  *   bottom publish rail). Its toolbar carries the frame's lead (`Back to
  *   library`, status, `View · Edit` when in place), `Desktop · Tablet · Mobile`
  *   using the shared `seg` recipe (folding to icons), `Exit preview`, `Publish…`
- *   (opening {@link StudioPublishPopover}), and `More`. Where the frame is
- *   narrower than the chosen device width (1440 / 1024 / 390 px), the page is
- *   laid out at the device's width and scaled down to fit. On a phone it renders
- *   the interactive page on Mobile and named tile wireframes on Tablet / Desktop.
+ *   (opening {@link StudioPublishPopover}), and `More`. Desktop lays the page
+ *   out at the panel's own width, unscaled, as the published page and the
+ *   editor's canvas do. Tablet and Mobile lay it out at the device's width
+ *   (1024 / 390 px), centred, and scale it down to fit a narrower frame. On a
+ *   phone it renders the interactive page on Mobile and named tile wireframes
+ *   on Tablet / Desktop.
  *
  * Every word is the Studio's message table's; numbers print in the locale.
  * Every mark is Font Awesome's (#1263). All styling comes from the shared
@@ -72,7 +74,10 @@ function changeName(row: ChangeRow, m: StudioMessages): string {
     return row.change.type === "filters" ? m.startingFilters() : row.name;
 }
 
-/** The devices Preview offers, and the width each lays the page out at, in px. */
+/**
+ * The devices Preview offers, each with its width in px: the width Tablet and Mobile lay the page out at, and the
+ * width a phone's wireframe draws Desktop at — in a wide frame Desktop is the panel's own width.
+ */
 const DEVICES = [
     { device: "desktop", icon: faDesktop, width: 1440 },
     { device: "tablet", icon: faTabletScreenButton, width: 1024 },
@@ -129,7 +134,7 @@ export interface StudioPublishPhone {
 const WIRE_ROOM_HIGH = 0.625;
 
 /**
- * A size as a wireframe's tile says it: `33%`, `320 px` or content.
+ * A size as a wireframe's tile says it: `33%`, `320 px`, content or fill.
  *
  * @param size - The size
  * @param m - The words
@@ -141,6 +146,7 @@ function sizeWords(size: SnapGridSizeValue, m: StudioMessages, words: Formatters
         case "share": return m.percent({ percent: words.number(Math.round(size.value)) });
         case "fixed": return m.px({ px: words.number(size.value) });
         case "content": return m.sizeContent();
+        case "fill": return m.sizeFill();
     }
 }
 
@@ -441,11 +447,11 @@ export const StudioPreview = memo(function StudioPreview({ value, page, storageK
     const width = DEVICES.find((d) => d.device === device)!.width;
     const roomRef = useRef<HTMLDivElement | null>(null);
     const room = useContainerWidth(roomRef);
-    // Desktop fills a panel wider than 1440 px (matching published View), while
-    // laying out at 1440 px and scaling down in a narrower panel; Tablet and
-    // Mobile always preview at their fixed widths (1024 / 390 px), centred.
-    const full = device === "desktop" && room >= width;
-    const scale = room > 0 && room < width ? room / width : 1;
+    // Desktop is the panel's own width, unscaled, as the published View and the
+    // editor's canvas lay the page out; Tablet and Mobile lay it out at their
+    // fixed widths (1024 / 390 px), centred, scaled down in a narrower panel.
+    const full = device === "desktop";
+    const scale = !full && room > 0 && room < width ? room / width : 1;
 
     const onExit = useCallback(() => {
         if (exit !== undefined) queueMicrotask(() => exit());

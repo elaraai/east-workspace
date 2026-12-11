@@ -647,6 +647,8 @@ export interface StudioMessages {
     sizeFixed: () => string;
     /** A size that is its content's own. */
     sizeContent: () => string;
+    /** A size that is the room left. */
+    sizeFill: () => string;
     /** A share, as its amount field shows it — `33%`. */
     percent: (p: { percent: string }) => string;
     /** A size in px — `320 px`. */

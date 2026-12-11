@@ -122,12 +122,13 @@ export { StudioKeyType };
  * `cells`; its title is `none`. A placement whose `parent` is `none`, names no
  * group, or names itself sits on the page: one such is the page, and several
  * are a column that fills it. Each size is a share of the room its group
- * gives it, a px size on the 20 px grid, or its content's own.
+ * gives it, a px size on the 20 px grid, its content's own, or a fill: the
+ * room left.
  *
  * @property key - The placement's identity on the page
  * @property parent - The key of the group it sits in; `none`, the page
- * @property width - Its width: `share(p)`, `fixed(px)` or `content`
- * @property height - Its height: `share(p)`, `fixed(px)` or `content`
+ * @property width - Its width: `share(p)`, `fixed(px)`, `content` or `fill`
+ * @property height - Its height: `share(p)`, `fixed(px)`, `content` or `fill`
  * @property title - Its title; `none` is its content's own name: its component's, or one made from its visual's view
  * @property content - What it holds: a component's key, a visual or a text block — or, a group, the way it lays out its placements
  */
@@ -874,11 +875,12 @@ const layoutOf = East.function([StudioPageType], LayoutType, ($, page) => {
     return { places, order, groups };
 });
 
-/** A size, in words: `33%`, `320 px`, `content`. */
+/** A size, in words: `33%`, `320 px`, `content`, `fill`. */
 const sizeWords = East.function([SnapGrid.Types.Size], StringType, (_$, size) => size.match({
     share: (_$2, percent) => East.str`${East.print(East.Float.roundHalf(percent))}%`,
     fixed: (_$2, px) => East.str`${East.print(px)} px`,
     content: (_$2) => East.value("content"),
+    fill: (_$2) => East.value("fill"),
 }));
 
 /** Where a placement sits, in words: its group's, of a layout's groups' words by key — or `page`. */

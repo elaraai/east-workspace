@@ -158,7 +158,7 @@ function SnapGridCellBox<C extends SnapGridLayoutCell>({ cell, styles, wireframe
     register: (key: string, el: HTMLElement | null) => void; children: ReactNode;
 }) {
     const fixedHeight = cell.height.type === "fixed" ? Number(cell.height.value) : undefined;
-    // One column, a fixed height is kept and gives way to content that overflows it (L8); a share or content height is the content's own.
+    // One column, a fixed height is kept and gives way to content that overflows it (L8); a share, content or fill height is the content's own.
     const grows = useTileGrows<HTMLDivElement>(stacked && !wireframe ? fixedHeight : undefined, () => true);
     const own = stacked ? (wireframe ? undefined : grows.height) : undefined;
     const ref = useCallback((el: HTMLDivElement | null) => {

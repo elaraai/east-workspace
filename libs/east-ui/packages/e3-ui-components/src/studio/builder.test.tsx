@@ -239,8 +239,8 @@ describe("<Studio.Builder> — the page it shows (#1668)", () => {
     });
 });
 
-/** The sizes the canvas names a component dropped at the page's foot by. */
-const DROPPED = { width: "100%", height: "100%" };
+/** The sizes the canvas names a component dropped at the page's foot by: the page's width, and a fill — the height the page's tiles, each its content's, leave (L13). */
+const DROPPED = { width: "100%", height: "fill" };
 /** The Overview's trend's width a grid cell wider, as the canvas names it and as the record holds it. */
 const WIDER = "68%";
 const WIDER_SIZE = share(67.6056338028169);
@@ -283,11 +283,11 @@ describe("<Studio.Builder> — the canvas (#995)", () => {
         expect([...bar().children].slice(1).map((el) => el.textContent)).toEqual(["Revenue trend", RECORD_NAMED]);
     });
 
-    test("B10: the grid panel holds the page's cells on the editing canvas — each its component's own UI — with its guides and its end zone", async () => {
+    test("B10, L11: the grid panel holds the page's cells on the editing canvas — each its component's own UI — with its guides, and no end zone: a page that holds a tile draws none", async () => {
         const { container } = await mountBuilder();
         const main = container.querySelector("[data-snap-grid-main]")!;
         expect(main.querySelector("[data-snap-grid-canvas] [data-snap-grid-bands]")).not.toBeNull();
-        expect(main.querySelector("[data-snap-grid-end]")).not.toBeNull();
+        expect(main.querySelector("[data-snap-grid-end]")).toBeNull();
         expect([...main.querySelectorAll("[data-snap-grid-tile]")].map((t) => t.getAttribute("data-snap-grid-tile"))).toEqual(["c-kpi", "c-trend"]);
         expect(tile(container, "c-kpi").textContent).toBe("KPIs");
         await waitFor(() => expect(tile(container, "c-trend").textContent).toBe("7 pages"));
@@ -488,19 +488,21 @@ describe("<Studio.Builder> — the inspector (#996)", () => {
         expect([widthOf(container, "c-trend"), amount().value]).toEqual(["72%", "72%"]);
     });
 
-    test("B20: a size's kind asks the canvas for it — Fixed at the px it is drawn at, Content its content's — each a draft, a fixed size saying what a smaller screen does", async () => {
+    test("B20: a size's kind asks the canvas for it — Fixed at the px it is drawn at, Content its content's, which has no amount — each a draft, a fixed size saying what a smaller screen does", async () => {
         const { container } = await mountBuilder();
+        const amount = () => inspector(container).querySelector<HTMLInputElement>("[data-inspector-amount=height]");
         await select(container, "c-trend");
         await openTab(container, "Layout");
         expect(kindOn(container, "height")).toBe("Content");
-        expect(inspector(container).querySelector<HTMLInputElement>("[data-inspector-amount=height]")!.readOnly).toBe(true);
+        expect(amount()).toBeNull();
         await pickKind(container, "height", "Fixed");
         expect(kindOn(container, "height")).toBe("Fixed");
+        expect(amount()!.value).toMatch(/^\d+ px$/);
         expect(sizeOf(container, "c-trend")!.height).toMatch(/^\d+ px$/);
         expect(inspector(container).querySelector("[data-inspector-note=height]")!.textContent).toBe("A shorter screen scrolls");
         await pickKind(container, "height", "Content");
-        expect([kindOn(container, "height"), sizeOf(container, "c-trend")!.height, inspector(container).querySelector("[data-inspector-note=height]")])
-            .toEqual(["Content", "content", null]);
+        expect([kindOn(container, "height"), sizeOf(container, "c-trend")!.height, inspector(container).querySelector("[data-inspector-note=height]"), amount()])
+            .toEqual(["Content", "content", null, null]);
     });
 
     test("B20: Within names the groups a placement sits in — the page, disabled, for one in none — and selects the one picked; a tile's arrangement is shown disabled, saying why", async () => {

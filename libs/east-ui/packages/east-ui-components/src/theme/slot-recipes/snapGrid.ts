@@ -33,11 +33,14 @@
  * cell apart from there, so every tile's visible edge lies on one (L3) — each
  * node at its place in the page's box (`rows`,
  * the one cell a drag rests on), each tile a placement box holding its frame,
- * its handles and the insertion lines a drag beside it draws, and the end zone
- * under the page. Its values are the mock's builder markup, in theme tokens. A
- * drag's indicators show only on the cell the drag layer marks active, so they
- * are drawn and hidden by CSS alone; the shared candidate and active frames
- * give way to them, and the shared ⊘ refusal stays.
+ * its handles and the insertion lines a drag beside it draws, and over the room
+ * of a page of no tiles the end zone. Its values are the mock's builder markup, in theme
+ * tokens. A drag's indicators show only on the cell the drag layer marks
+ * active, so they are drawn and hidden by CSS alone; the shared candidate and
+ * active frames give way to them, and the shared ⊘ refusal stays. A drop's mark
+ * — its line and its "+" — stands over everything in the page: every tile, and
+ * the selected tile's outline, handles, badge and bar; a tile's content keeps
+ * its own stacking inside its frame.
  *
  * The canvas is the builder's frame (#995), laid out by the shared
  * `builderFrame` recipe's frame (#1125) — the toolbar row, the panes and main
@@ -67,14 +70,17 @@ const OWN_INDICATORS = {
     "&[data-drag-cell][data-drop-active]:not([data-drop-invalid])": { background: "transparent" },
 } as const;
 
-/** A brand line with the "+" badge on it — beside a tile, between rows. */
+/**
+ * A brand line with the "+" badge on it — beside a tile, between rows. Over everything in the page: the tiles and their
+ * content, the selected node's handles, badge and bar (3), and the drag layer's own stage overlay (4) and ⊘ badge (5).
+ */
 const INDICATOR = {
     position: "absolute",
     display: "none",
     alignItems: "center",
     gap: "{spacing.2}",
     pointerEvents: "none",
-    zIndex: 2,
+    zIndex: 6,
 } as const;
 
 /** Where a drop is taken, and not refused — the stage every indicator shows on. */
@@ -368,10 +374,12 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             // On a stacked canvas, as a phone shows the page: in reading order, the full width, and nothing to drag.
             "[data-stacked] &": { position: "relative", left: "auto", top: "auto", width: "auto", height: "auto", cursor: "default" },
         },
+        // Its content's own stacking stays inside it, under a drop's mark (INDICATOR).
         frame: {
             height: "100%",
             display: "flex",
             flexDirection: "column",
+            isolation: "isolate",
             ...TILE_BODY,
             borderRadius: "10px",
             transitionProperty: "border-color, box-shadow",
@@ -530,7 +538,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             height: "{spacing.5}",
             [`${TAKEN}[data-snap-grid-drop='stack'] > &`]: { display: "flex" },
         },
-        // Under the page, inside the panel's edges, as it stood under the rows.
+        // Over the room of a page of no tiles, inside the panel's edges: what to do there, a drop target as the room is.
         endZone: {
             flex: "none",
             position: "relative",
@@ -561,7 +569,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             [`${TAKEN}:not([data-snap-grid-drop='none']) > &`]: { borderColor: "brand.solid", bg: "bg.brand.subtle", color: "brand.fg" },
         },
         // The end zone's words: at rest, while a drag can land, and while a
-        // drop there would make a new row at the page's foot. The two
+        // drop there would land the page's first tile. The two
         // under a drag lead with Font Awesome's caret, in their words' ink and
         // size, its own width, not Font Awesome's fixed 1.25em (#1263).
         endZoneRest: {

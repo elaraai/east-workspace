@@ -25,17 +25,17 @@ import { UIStore } from "../../platform/state-store.js";
 import { faIcons } from "../../testing/icons.js";
 import {
     SEED, SEED_TILES, Tile, canvasTestSetup, fixedOf, labels, origins, shareOf, storedNode, storedTree, tileOf, type TileValue,
-    announced, boxOf, clickTile, drop, endZone, history, historyButton, hostWrites, key, marks,
-    mountSnapGrid, selectedTile, tileEl, tilesDrawn,
+    PAGE_FOOT, announced, boxOf, clickTile, drop, history, historyButton, hostWrites, key, marks,
+    mountSnapGrid, pageEl, selectedTile, tileEl, tilesDrawn,
 } from "./snap-grid-editing.test-utils.js";
 
 canvasTestSetup();
 
 /** A tile's width as drawn, its gap in it. */
 const widthOf = (c: HTMLElement, key: string): number => boxOf(c, key).w;
-/** A size in a word: `60%`, `120px`, `content`. */
+/** A size in a word: `60%`, `120px`, `content`, `fill`. */
 const word = (size: TileValue["width"]): string =>
-    size.type === "share" ? `${Math.round(size.value)}%` : size.type === "fixed" ? `${size.value}px` : "content";
+    size.type === "share" ? `${Math.round(size.value)}%` : size.type === "fixed" ? `${size.value}px` : size.type;
 /** The rows as the author hears them: each tile's key and width. */
 const widths = (rows: readonly TileValue[]) => rows.filter((t) => t.dir.type === "none").map((t) => `${t.id}:${word(t.width)}`);
 
@@ -69,6 +69,31 @@ describe("a pane beside the canvas (#996, #1962)", () => {
         await history(canvas, "Save");
         expect([storedNode(canvas, "board").height, storedNode(canvas, "region").width, storedNode(canvas, "kpi").height.type])
             .toEqual([fixedOf(200), fixedOf(380), "share"]);
+    }, 30_000);
+
+    test("a fill asked for takes the room left — along its row what the shares leave it, which a share set beside it changes — holds no amount, and is saved a fill", async () => {
+        const canvas = await mountSnapGrid();
+        const c = canvas.container;
+        await canvas.hostAsks({ key: "region", change: variant("widthAs", variant("fill", null)) });
+        // The breakdown takes what the trend's 60% leaves: drawn as it was.
+        expect([widthOf(c, "trend"), widthOf(c, "region")]).toEqual([600, 400]);
+        expect(canvas.boundRequest()).toBeNull();
+        // Its own kind asks nothing.
+        await canvas.hostAsks({ key: "region", change: variant("widthAs", variant("fill", null)) });
+        expect([labels(canvas), origins(canvas)]).toEqual([["Resize Breakdown bars"], ["resize"]]);
+        // A share set beside it: the fill gives the room, where another share would be scaled.
+        await canvas.hostAsks({ key: "trend", change: variant("width", shareOf(30)) });
+        expect([widthOf(c, "trend"), widthOf(c, "region")]).toEqual([300, 700]);
+        // Selected, it says its kind over its top edge: a fill has no amount.
+        await clickTile(c, "region");
+        expect(tileEl(c, "region").querySelector("[data-snap-grid-badge]")!.textContent).toBe("Breakdown bars · fill × 100%");
+        // Down the page, and asked for as a size: the kind alone.
+        await canvas.hostAsks({ key: "board", change: variant("heightAs", variant("fill", null)) });
+        await canvas.hostAsks({ key: "kpi", change: variant("width", variant("fill", null)) });
+        expect(origins(canvas)).toEqual(["resize", "resize", "resize", "resize"]);
+        await history(canvas, "Save");
+        expect([storedNode(canvas, "region").width, storedNode(canvas, "trend").width, storedNode(canvas, "board").height, storedNode(canvas, "kpi").width].map(word))
+            .toEqual(["fill", "30%", "fill", "fill"]);
     }, 30_000);
 
     test("a direction asked of a group turns it, one gesture of edit.group's row; without edit.group it is refused, and written back none", async () => {
@@ -135,7 +160,7 @@ describe("a pane beside the canvas (#996, #1962)", () => {
         expect(widths(canvas.heard()!)).toEqual(["kpi:100%", "trend:58%", "region:42%", "board:100%"]);
         await history(canvas, "Undo");
         expect(widths(canvas.drafts[2]!)).toEqual(["kpi:100%", "trend:60%", "region:40%", "board:100%"]);
-        await drop(tileEl(c, "kpi"), endZone(c));
+        await drop(tileEl(c, "kpi"), pageEl(c), PAGE_FOOT);
         expect(canvas.drafts.at(-1)!.map((t) => t.id)).toEqual(["charts", "trend", "region", "board", "kpi"]);
         await history(canvas, "Discard");
         expect(canvas.drafts.at(-1)!.map((t) => t.id)).toEqual(["kpi", "charts", "trend", "region", "board"]);

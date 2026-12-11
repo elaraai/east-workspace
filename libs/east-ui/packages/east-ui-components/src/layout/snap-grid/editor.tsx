@@ -14,8 +14,13 @@
  * every node drawn at its box. Moves and card drops go through the shared drag
  * layer — pointer and keyboard pickup, the ⊘ veto, edge scrolling and the
  * announcements: the page is one continuous cell that names where a drag rests
- * — beside a node, on its nearest side, or beside the page within 28 px of its
- * edge (L11) — and the end zone under it lands a tile at the page's foot. A
+ * — beside a node, on its nearest side; beside the page within 28 px of its
+ * edge; on the page's empty room, beside the node nearest it (L11). That cell
+ * is the page's whole room, never less: a page sized short of its room takes a
+ * drop on the room beside it or under it, which lands beside the page and fills
+ * that room, and an empty page takes one anywhere in its room. A page of
+ * no tiles draws the end zone over that room, which says what to do; a page
+ * that holds a tile draws none, and gives the page the room it took. A
  * drop that would make a group the canvas cannot make (`edit.group` not given)
  * is refused. The three resize handles are the canvas's own, snapping a grid
  * cell at a time, live (L15): a resize lands nowhere. A resize is its pointer's (`followPointer`,
@@ -77,8 +82,8 @@
  * reading order, its height given way to what it holds. A tile is selected and
  * edited there — its pane, its bar, up and down through the column — but its
  * sizes and its place are the wider layout's, which one column only stacks:
- * nothing drags or resizes, and a card lands only in the end zone, at the
- * page's foot.
+ * nothing drags or resizes, and a card lands only in an empty page's end
+ * zone: a page that holds a tile takes no drop there.
  *
  * Its parts are drawn apart: a tile (`./editor-tile.tsx`), the drop cells
  * (`./editor-cells.tsx`) and the toolbar (`./editor-toolbar.tsx`).
@@ -123,8 +128,8 @@ import { useSnapGridEditing, type SnapGridJoined } from "./use-snap-grid-editing
 import { useSnapGridWords, type SnapGridWords } from "./messages.js";
 import {
     LAYOUT_DEFAULTS, SNAP_GRID_CELL, SNAP_GRID_STACKED_BELOW, dropAt as dropAtLayout, find, landingOf, layoutPage, neighbourOf,
-    sizeAs, sizeBy, sizeTo, walk,
-    type LayoutAxis, type LayoutDrop, type LayoutNode, type LayoutSize, type PageLayout,
+    pageArea, sizeAs, sizeBy, sizeTo, walk,
+    type LayoutAxis, type LayoutDrop, type LayoutNode, type LayoutSize, type LayoutSizeKind, type PageLayout,
 } from "./layout.js";
 import { SNAP_GRID_GAP_PX, layoutSize, sizeText, usePageLayout, type PageMeasure, type SnapGridSizeValue } from "./page-layout.js";
 import type { SnapGridEditorCell, SnapGridEditorValue } from "./index.js";
@@ -364,8 +369,8 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         const canvas = canvasEl.current;
         const rows = rowsEl.current;
         if (phone || canvas === null || rows === null) return undefined;
-        // The room: the canvas's width, and the height its frame gives it under the end zone, read with the page let
-        // go — in a frame that takes its content's height, none (L9).
+        // The room: the canvas's width, and the height its frame gives it — less an empty page's end zone — read with
+        // the page let go; in a frame that takes its content's height, none (L9). A page that holds a tile has no end zone.
         const display = rows.style.display;
         rows.style.display = "none";
         const w = canvas.clientWidth > 0 ? canvas.clientWidth : widthPx ?? 0;
@@ -407,7 +412,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
     const canDropFn = useMemo(() => getSomeorUndefined(value.canDrop) as CanDropFn | undefined, [value.canDrop]);
     const irVeto = useIRCanDrop(canDropFn);
     // A drop that lands nowhere, beside itself, or that would make a group the canvas cannot make: the ⊘ stage. In one
-    // column, only the end zone takes a drop. Then the host's word.
+    // column, only an empty page's end zone takes a drop. Then the host's word.
     const veto = useCallback<DropVeto>((event) => {
         const into = event.type === "add" ? event.value.into : event.type === "move" ? event.value.to : undefined;
         if (into !== undefined) {
@@ -489,7 +494,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
     };
     /**
      * Mark what a drop where the drag rests would do: beside a node, the line at its edge; above or below one, the
-     * line across it; at the page's top or foot, the line across the page; the end zone its own — or nothing, beside
+     * line across it; at the page's top or foot, the line across the page; an empty page's end zone its own — or nothing, beside
      * itself, nowhere, or where the canvas cannot make the group it would.
      */
     const hover = useCallback<Hover>((el, drop, payload) => {
@@ -510,7 +515,17 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
             return;
         }
         if (drop.edge) {
-            rows.setAttribute("data-snap-grid-drop", drop.side === "above" ? "before" : "after");
+            // Under a page shorter than its room: the line across the room at the page's foot, where the drop lands.
+            const page = laid === null || laid.column ? undefined : laid.boxes.get(laid.root.key);
+            if (drop.side === "below" && laid !== null && page !== undefined && page.h < laid.area.h) {
+                rows.setAttribute("data-snap-grid-drop", "stack");
+                rows.style.setProperty("--snap-grid-stack-left", `${SNAP_GRID_GAP_PX / 2}px`);
+                rows.style.setProperty("--snap-grid-stack-width", `${Math.max(0, Math.max(page.w, laid.area.w) - SNAP_GRID_GAP_PX)}px`);
+                rows.style.setProperty("--snap-grid-stack-top", `${page.y + page.h}px`);
+                return;
+            }
+            // An empty page: the line at its room's top, under the end zone.
+            rows.setAttribute("data-snap-grid-drop", drop.side === "above" || now === null ? "before" : "after");
             return;
         }
         // Above or below a node: the line across it, at the gap's middle.
@@ -601,7 +616,8 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
             const wide = layoutPage(now, DESKTOP_ROOM, LAYOUT_DEFAULTS, (k, axis) => room.content.get(k + axis));
             return wide.column ? undefined : wide;
         };
-        // A size set (L17): of its own kind, its amount; of another, that kind at the amount given (L16).
+        // A size set (L17): of its own kind, its amount; of another, that kind at the amount given (L16). A content
+        // size and a fill hold no amount.
         const setSize = (axis: LayoutAxis, asked: SnapGridSizeValue) => {
             if (now === null || node === undefined) return;
             const want: LayoutSize = layoutSize(asked);
@@ -611,10 +627,10 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                 if (at === undefined) return;
                 next = sizeAs(now, node.key, axis, want.kind, at);
             }
-            if (next !== null && want.kind !== "content") next = sizeTo(next, node.key, axis, want.kind === "share" ? want.p : want.px);
+            if (next !== null && (want.kind === "share" || want.kind === "fixed")) next = sizeTo(next, node.key, axis, want.kind === "share" ? want.p : want.px);
             size(node.key, next);
         };
-        const setKind = (axis: LayoutAxis, kind: "share" | "fixed" | "content") => {
+        const setKind = (axis: LayoutAxis, kind: LayoutSizeKind) => {
             const at = measuredAt();
             if (now === null || node === undefined || at === undefined) return;
             size(node.key, sizeAs(now, node.key, axis, kind, at));
@@ -881,11 +897,14 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
 
     // ── The page: every group's box, then every tile at its box — in one column, the tiles in reading order ──
     const guides = value.guides;
-    const pageStyle: CSSProperties | undefined = layout === null || layout.column ? undefined : {
-        "--snap-grid-w": `${layout.width ?? 0}px`,
-        "--snap-grid-h": `${layout.height ?? 0}px`,
-        "--snap-grid-ox": `${layout.area.ox + SNAP_GRID_GAP_PX / 2}px`,
-        "--snap-grid-oy": `${layout.area.oy + SNAP_GRID_GAP_PX / 2}px`,
+    // The page's box is its whole room, and more where the page is taller: a page sized short of its room — and an
+    // empty one — takes a drop anywhere in the room (L11).
+    const area = layout !== null ? layout.area : pageArea(measured.room, LAYOUT_DEFAULTS);
+    const pageStyle: CSSProperties | undefined = phone || (layout !== null && layout.column) ? undefined : {
+        "--snap-grid-w": `${Math.max(layout?.width ?? 0, area.w)}px`,
+        "--snap-grid-h": `${Math.max(layout?.height ?? 0, area.h)}px`,
+        "--snap-grid-ox": `${area.ox + SNAP_GRID_GAP_PX / 2}px`,
+        "--snap-grid-oy": `${area.oy + SNAP_GRID_GAP_PX / 2}px`,
     } as CSSProperties;
     const groupBoxes: ReactNode[] = [];
     const tileBoxes: ReactNode[] = [];
@@ -982,6 +1001,8 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                     <Box css={styles.viewport} onKeyDown={onKeyDown} onPointerDown={onPointerDown} onClick={onClick}>
                         <Box ref={canvasEl} css={styles.canvas} style={canvasStyle} role="group" aria-label={m.canvasLabel()} data-snap-grid-canvas=""
                             data-stacked={stacked ? "" : undefined}>
+                            {/* The end zone: over an empty page's room, saying what to do; a page that holds a tile draws none. */}
+                            {tree === null && <SnapGridGapCell surface={surface} veto={veto} styles={styles} words={words} hover={hover} endRef={endRef} />}
                             <SnapGridRowCell surface={surface} veto={veto} styles={styles} dropAt={dropAt} name={nameOf} hover={hover} stops={stops}
                                 style={pageStyle} stacked={stacked} pageRef={pageRef}>
                                 {/* The grid's cells under the page, a line a cell (L3). */}
@@ -989,7 +1010,6 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                                 {groupBoxes}
                                 {tileBoxes}
                             </SnapGridRowCell>
-                            <SnapGridGapCell surface={surface} veto={veto} styles={styles} words={words} hover={hover} endRef={endRef} />
                         </Box>
                     </Box>
                 </Box>

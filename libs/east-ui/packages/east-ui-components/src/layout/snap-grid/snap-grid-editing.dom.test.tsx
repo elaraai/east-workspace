@@ -21,7 +21,7 @@ import { faIcons, loneGlyphs } from "../../testing/icons.js";
 import { snapGridSlotRecipe } from "../../theme/slot-recipes/snapGrid.js";
 import {
     BLOCKED, SEED_TILES, SEED_TREE, canvasTestSetup, fixedOf, labels, origins, shareOf, storedNode, storedTree,
-    announced, boxOf, clickTile, drop, dragHandle, endZone, history, historyButton, hold, key, marks, mountSnapGrid, pageEl,
+    PAGE_FOOT, announced, boxOf, clickTile, drop, dragHandle, endZone, history, historyButton, hold, key, marks, mountSnapGrid, pageEl,
     selectedTile, tileEl, tilesDrawn,
 } from "./snap-grid-editing.test-utils.js";
 
@@ -169,10 +169,10 @@ describe("L15 — the handles and the keys", () => {
 });
 
 describe("L11 to L14 — moves", () => {
-    test("a tile dropped on the end zone lands at the page's foot; the group it leaves with one tile is gone, the tile in its place", async () => {
+    test("a tile dropped at the page's foot lands there; the group it leaves with one tile is gone, the tile in its place", async () => {
         const canvas = await mountSnapGrid();
         const c = canvas.container;
-        await drop(tileEl(c, "trend"), endZone(c));
+        await drop(tileEl(c, "trend"), pageEl(c), PAGE_FOOT);
         expect(tilesDrawn(c)).toEqual(["kpi", "region", "board", "trend"]);
         expect(labels(canvas)).toEqual(["Move Revenue trend"]);
         expect(origins(canvas)).toEqual(["move"]);
@@ -241,25 +241,40 @@ describe("L11 to L14 — moves", () => {
 });
 
 describe("the drop stages", () => {
-    test("while a tile rests on the end zone it is the drop's target, and a drop leaves no mark behind", async () => {
-        const canvas = await mountSnapGrid();
+    test("L11: an empty page's end zone takes a drop — a card resting on it is the drop's target, and a drop leaves no mark behind", async () => {
+        const canvas = await mountSnapGrid({ seed: [] });
         const c = canvas.container;
         const zone = endZone(c);
-        const letGo = await hold(tileEl(c, "trend"), zone);
+        expect(zone).not.toBeNull();
+        const letGo = await hold(canvas.getByTestId("card-orders"), zone);
         expect(zone.hasAttribute("data-drop-active")).toBe(true);
         expect(zone.hasAttribute("data-drop-invalid")).toBe(false);
-        // Its words: at rest, while dragging, and as the target — CSS shows the one that applies. The two
-        // under a drag lead with Font Awesome's caret, never a written ▾ (#1263).
+        // Its words, none of them of rows: at rest, while dragging, and as the target — CSS shows the one that applies.
+        // The two under a drag lead with Font Awesome's caret, never a written ▾ (#1263).
         expect([...zone.querySelectorAll("span")].map((s) => [s.textContent, faIcons(s, "caret-down").length, s.firstElementChild?.tagName.toLowerCase() ?? null])).toEqual([
-            ["Drag from the library · new row", 0, null],
-            ["Drop between rows, beside a tile, or here", 1, "svg"],
-            ["Drop component here · snaps to a new row", 1, "svg"],
+            ["Drag from the library", 0, null],
+            ["Drop here", 1, "svg"],
+            ["Drop component here", 1, "svg"],
         ]);
         expect(loneGlyphs(zone)).toEqual([]);
         await letGo();
-        expect(zone.hasAttribute("data-drop-active")).toBe(false);
+        expect(tilesDrawn(c)).toEqual(["orders-1"]);
         expect(c.querySelector("[data-snap-grid-insert]")).toBeNull();
         expect(c.querySelector("[data-snap-grid-drop]")).toBeNull();
+        // The page holds a tile: the end zone is gone.
+        expect(c.querySelector("[data-snap-grid-end]")).toBeNull();
+    }, 30_000);
+
+    test("L11: a page that holds a tile draws no end zone; resting at its foot marks the line across the page", async () => {
+        const canvas = await mountSnapGrid();
+        const c = canvas.container;
+        expect(c.querySelector("[data-snap-grid-end]")).toBeNull();
+        const page = pageEl(c);
+        const letGo = await hold(tileEl(c, "trend"), page, PAGE_FOOT);
+        expect(page.hasAttribute("data-drop-active")).toBe(true);
+        expect(page.getAttribute("data-snap-grid-drop")).toBe("after");
+        await letGo();
+        expect(page.hasAttribute("data-snap-grid-drop")).toBe(false);
     }, 30_000);
 
     test("at the page's left edge the line stands at the page's own left", async () => {
@@ -277,10 +292,10 @@ describe("the drop stages", () => {
 });
 
 describe("a dropped card", () => {
-    test("a card dropped on the end zone becomes a tile — create's row, its height kept — and one Undo takes it back", async () => {
+    test("a card dropped at the page's foot becomes a tile — create's row, its height kept — and one Undo takes it back", async () => {
         const canvas = await mountSnapGrid();
         const c = canvas.container;
-        await drop(canvas.getByTestId("card-orders"), endZone(c));
+        await drop(canvas.getByTestId("card-orders"), pageEl(c), PAGE_FOOT);
         expect(tilesDrawn(c)).toEqual([...SEED_TILES, "orders-1"]);
         expect(boxOf(c, "orders-1")).toEqual({ x: 0, y: 520, w: 1000, h: 140 });
         expect(labels(canvas)).toEqual(["Add orders"]);
@@ -301,19 +316,19 @@ describe("a dropped card", () => {
     test("canDrop refuses a destination before a draft — the ⊘ stage, and nothing is drafted", async () => {
         const canvas = await mountSnapGrid({ veto: true });
         const c = canvas.container;
-        const letGo = await hold(canvas.getByTestId(`card-${BLOCKED}`), endZone(c));
-        expect(endZone(c).hasAttribute("data-drop-invalid")).toBe(true);
+        const letGo = await hold(canvas.getByTestId(`card-${BLOCKED}`), pageEl(c), PAGE_FOOT);
+        expect(pageEl(c).hasAttribute("data-drop-invalid")).toBe(true);
         await letGo();
         expect(canvas.patches).toHaveLength(0);
         // Another card lands there.
-        await drop(canvas.getByTestId("card-orders"), endZone(c));
+        await drop(canvas.getByTestId("card-orders"), pageEl(c), PAGE_FOOT);
         expect(labels(canvas)).toEqual(["Add orders"]);
     }, 30_000);
 
     test("without create no card lands", async () => {
         const canvas = await mountSnapGrid({ creates: false });
         const c = canvas.container;
-        await drop(canvas.getByTestId("card-orders"), endZone(c));
+        await drop(canvas.getByTestId("card-orders"), pageEl(c), PAGE_FOOT);
         expect(canvas.patches).toHaveLength(0);
         expect(tilesDrawn(c)).toEqual(SEED_TILES);
     }, 30_000);
@@ -366,7 +381,7 @@ describe("every gesture is one transaction", () => {
     test("Undo and Redo restore exactly — through the history item and the keys", async () => {
         const canvas = await mountSnapGrid();
         const c = canvas.container;
-        await drop(tileEl(c, "trend"), endZone(c));
+        await drop(tileEl(c, "trend"), pageEl(c), PAGE_FOOT);
         await clickTile(c, "region");
         await key(c, { key: "[" }, "region");
         await drop(canvas.getByTestId("card-orders"), pageEl(c), { x: 500, y: 5 });
@@ -393,7 +408,7 @@ describe("every gesture is one transaction", () => {
     test("Discard returns to the source", async () => {
         const canvas = await mountSnapGrid();
         const c = canvas.container;
-        await drop(tileEl(c, "kpi"), endZone(c));
+        await drop(tileEl(c, "kpi"), pageEl(c), PAGE_FOOT);
         await clickTile(c, "trend");
         await key(c, { key: "Delete" }, "trend");
         expect(canvas.patches).toHaveLength(2);
@@ -408,7 +423,7 @@ describe("every gesture is one transaction", () => {
         const canvas = await mountSnapGrid();
         const c = canvas.container;
         await drop(tileEl(c, "board"), pageEl(c), { x: 500, y: 121 });
-        await drop(canvas.getByTestId("card-orders"), endZone(c));
+        await drop(canvas.getByTestId("card-orders"), pageEl(c), PAGE_FOOT);
         await clickTile(c, "trend");
         await key(c, { key: "[" }, "trend");
         const drawn = tilesDrawn(c);

@@ -60,7 +60,7 @@ export type InspectorGroupType = typeof InspectorGroupType;
  * The selected placement's layout, as the canvas draws it (#1962): the same
  * for a tile and a group, wherever it sits.
  *
- * @property width - Its width: a share of the room its group gives it, a px size, or its content's
+ * @property width - Its width: a share of the room its group gives it, a px size, its content's, or a fill: the room left
  * @property height - Its height, as its width
  * @property direction - The way it lays out its placements, a group; `none`, a tile
  * @property children - How many placements sit directly in it: `0` for a tile

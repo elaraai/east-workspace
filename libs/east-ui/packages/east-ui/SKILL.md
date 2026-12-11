@@ -94,7 +94,7 @@ Task → Which tag?
 │   ├─ <Flex> — flexbox container
 │   ├─ <Stack> / <VStack> / <HStack> — flex with stacking defaults (VStack = column, HStack = row)
 │   ├─ <Grid> — CSS grid container; Grid.Item(children, { colSpan?, rowSpan?, … }) places one child
-│   ├─ <SnapGrid data={rows} cell={r => SnapGrid.cell({ key, parent?, width?, height?, content })} /> — a page of tiles held as data in nested rows and columns on a 20 px grid; SnapGrid.group({ key, parent?, direction: "across" | "down", width?, height? }) is a row or column its children name as `parent`, laid out in `data` order; a size is share(5–100), fixed(px) or content (omitted: share 100); entries with no parent stack as the page's column; variant="wireframe" draws its thumbnail; edit ({ key, parent, width, height, create?, group? }) + editing make it an editing canvas, `edit.group` building the row a drop or a turn makes
+│   ├─ <SnapGrid data={rows} cell={r => SnapGrid.cell({ key, parent?, width?, height?, content })} /> — a page of tiles held as data in nested rows and columns on a 20 px grid; SnapGrid.group({ key, parent?, direction: "across" | "down", width?, height? }) is a row or column its children name as `parent`, laid out in `data` order; a size is share(5–100), fixed(px), content or fill — the room left (omitted: share 100); entries with no parent stack as the page's column; variant="wireframe" draws its thumbnail; edit ({ key, parent, width, height, create?, group? }) + editing make it an editing canvas, `edit.group` building the row a drop or a turn makes
 │   ├─ <Splitter> — resizable panel group (collapseBelow stacks it on narrow screens)
 │   ├─ <Configurator> — labelled control table + live preview + derived spec readout
 │   ├─ <Separator> — 1px rule

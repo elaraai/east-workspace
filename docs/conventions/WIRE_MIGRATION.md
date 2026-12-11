@@ -2564,8 +2564,9 @@ Each wire changed under this rule, with the kind it is.
     — trades `row`, `through`, `span`, `height` and `align` for `parent`, an
     `Option<String>` after `key` (the group it sits in, by key; `none`, the
     page), and `width` and `height`, each a `SnapGrid.Types.Size` (`share`, a
-    Float percent; `fixed`, Integer px on the 20 px grid; `content`, Null): it
-    is `{ key, parent, width, height, title, content }`. What a placement
+    Float percent; `fixed`, Integer px on the 20 px grid; `content`, Null;
+    `fill`, Null, the room left): it is `{ key, parent, width, height, title,
+    content }`. What a placement
     holds (`Studio.Types.Content`) gains `group`, a `SnapGrid.Types.Direction`
     (`across | down`), which sorts after `component`, so `text` and `visual`
     each move down one: a group is a placement that lays out the placements

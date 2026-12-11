@@ -9,11 +9,11 @@
  * px, as a share or by its content, every edge on a px grid; and what each
  * gesture does to that tree.
  *
- * It is Reference 1 of #1962 written in TypeScript, function for function.
- * Rule numbers (L1 to L17) are the specification's. A node is a tile or a
- * group (L1); its width and height are each a {@link LayoutSize} (L2). A
- * node's box is its visible size plus the gap, so a tile's visible edges sit
- * half a gap inside its box (L3).
+ * It is Reference 1 of #1962 written in TypeScript, function for function,
+ * and the `fill` size added to it. Rule numbers (L1 to L17) are the
+ * specification's. A node is a tile or a group (L1); its width and height are
+ * each a {@link LayoutSize} (L2). A node's box is its visible size plus the
+ * gap, so a tile's visible edges sit half a gap inside its box (L3).
  *
  * Edits return a new tree and leave the one given untouched; {@link tidy}
  * alone works in place. {@link sizeBy} and {@link sizeAs} return the very tree
@@ -45,12 +45,15 @@ export const FIXED_MOST = 4000;
 /**
  * A node's size on one axis (L2): `share`, `p` percent of the room; `fixed`,
  * the visible tile's px; `content`, its content's own size, rounded up to a
- * cell.
+ * cell; `fill`, the room left — along its group what the fixed, content and
+ * share sizes leave, in equal parts among the group's fills, and across its
+ * group all of it.
  */
 export type LayoutSize =
     | { kind: "share"; p: number }
     | { kind: "fixed"; px: number }
-    | { kind: "content" };
+    | { kind: "content" }
+    | { kind: "fill" };
 
 /** The kind of a {@link LayoutSize}, without its amount (L16). */
 export type LayoutSizeKind = LayoutSize["kind"];
@@ -251,8 +254,17 @@ export const fixed = (px: number): LayoutSize => ({ kind: "fixed", px });
  * @returns The size
  */
 export const content = (): LayoutSize => ({ kind: "content" });
+/**
+ * The room left.
+ *
+ * @returns The size
+ */
+export const fill = (): LayoutSize => ({ kind: "fill" });
 
-const isFull = (s: LayoutSize): boolean => s.kind === "share" && s.p >= 99.999;
+/** Whether a size takes all of its room across a group: a fill, or a share of 100. */
+const isFull = (s: LayoutSize): boolean => s.kind === "fill" || (s.kind === "share" && s.p >= 99.999);
+/** Whether a size takes what room it is given: a share or a fill. */
+const flexes = (s: LayoutSize): boolean => s.kind === "share" || s.kind === "fill";
 const isGroup = (n: LayoutNode): n is LayoutGroup => Array.isArray((n as Partial<LayoutGroup>).children);
 const clone = <T>(tree: T): T => JSON.parse(JSON.stringify(tree)) as T;
 const optionsOf = (opts: Partial<LayoutOptions> | undefined): LayoutOptions => ({ ...LAYOUT_DEFAULTS, ...opts });
@@ -331,15 +343,16 @@ export function walk(node: LayoutNode | null, fn: (node: LayoutNode) => void): v
 
 const shares = (group: LayoutGroup): LayoutNode[] => group.children.filter((c) => c[KEY[group.dir]].kind === "share");
 const shareTotal = (group: LayoutGroup): number => shares(group).reduce((a, c) => a + pOf(c[KEY[group.dir]]), 0);
+const fills = (group: LayoutGroup): LayoutNode[] => group.children.filter((c) => c[KEY[group.dir]].kind === "fill");
 
 /**
  * Tidies a tree (L10), in place: a group with no children goes; a group with
  * one child goes, the child taking the group's size on each axis where its
- * own is a full share and a part share scaled by it; a group in a group of the
- * same direction, a share along it, a full share across it, whose children
- * are all shares totalling 100, dissolves into its parent, its children's
- * shares scaled by its own. Shares along a group totalling over 100 are scaled
- * to 100.
+ * own is a fill or a full share and a part share scaled by it; a group in a
+ * group of the same direction, a share along it, a fill or a full share across
+ * it, whose children are all shares totalling 100, dissolves into its parent,
+ * its children's shares scaled by its own. Shares along a group totalling over
+ * 100 are scaled to 100.
  *
  * @param node - The tree; changed in place
  * @returns The node that stands in `node`'s place, or `null` when nothing is left
@@ -359,9 +372,9 @@ export function tidy(node: LayoutNode): LayoutNode | null {
     if (out.length === 1) {
         for (const a of ["w", "h"] as const) {
             const own = only[a], group = node[a];
+            if (isFull(own)) { only[a] = group; continue; }
             if (own.kind !== "share") continue;
-            if (isFull(own)) only[a] = group;
-            else if (group.kind === "share") only[a] = share(group.p * own.p / 100);
+            if (group.kind === "share") only[a] = share(group.p * own.p / 100);
             else if (group.kind === "fixed") only[a] = fixed(Math.round(group.px * own.p / 100));
         }
         return only;
@@ -421,7 +434,8 @@ function ownSize(node: LayoutNode, k: LayoutAxis, Q: number, MIN: ReadonlyMap<st
     const s = node[k], m = leastOf(MIN, node.key);
     if (s.kind === "fixed") { const f = fixedOf(node, k, m, o); return k === "h" ? f : Math.max(least(node, k, m, fit, o), Math.min(Q, f)); }
     if (s.kind === "content") return Math.max(m[k], Math.min(Q, up(fit.get(node.key + k) || 0, o)));
-    return isFull(s) ? Q : Math.max(m[k], Math.min(Q, near(Q * s.p / 100, o)));
+    if (s.kind === "fill" || isFull(s)) return Q;
+    return Math.max(m[k], Math.min(Q, near(Q * s.p / 100, o)));
 }
 
 /** Gives a node its box, then shares its room among its children: every edge on a grid line. */
@@ -433,10 +447,11 @@ function pin(
     if (!isGroup(node)) return;
     const k = KEY[node.dir], c = other(k), kids = node.children, Q = k === "w" ? h : w;
     let L = k === "w" ? w : h, total = 0, floor = 0;
-    const z: number[] = kids.map(() => 0), sharing: number[] = [], fixing: number[] = [];
+    const z: number[] = kids.map(() => 0), sharing: number[] = [], filling: number[] = [], fixing: number[] = [];
     kids.forEach((ch, i) => {
         const s = ch[k], m = leastOf(MIN, ch.key);
         if (s.kind === "share") { sharing.push(i); total += s.p; floor += m[k]; return; }
+        if (s.kind === "fill") { filling.push(i); floor += m[k]; return; }
         z[i] = s.kind === "fixed" ? fixedOf(ch, k, m, o) : Math.max(m[k], up(fit.get(ch.key + k) || 0, o));
         if (s.kind === "fixed") fixing.push(i);
         L -= z[i]!;
@@ -463,12 +478,20 @@ function pin(
         const end = n === sharing.length - 1 && total > 99.999 ? L : Math.max(prev, Math.min(L, near(acc, o)));
         z[i] = end - prev; prev = end;
     });
+    // The fills take the room the shares leave, in equal parts, each ending on a grid line.
+    const rest = L - prev;
+    let filled = 0;
+    filling.forEach((i, n) => {
+        const end = n === filling.length - 1 ? rest : Math.max(filled, Math.min(rest, near(rest * (n + 1) / filling.length, o)));
+        z[i] = end - filled; filled = end;
+    });
     // L6: nothing under its least size: the empty room pays first, then whoever has most to give.
-    for (const i of sharing) { const l = leastOf(MIN, kids[i]!.key)[k]; if (z[i]! < l) { need += l - z[i]!; z[i] = l; } }
-    need -= Math.min(L - prev, need);
+    const flexing = [...sharing, ...filling];
+    for (const i of flexing) { const l = leastOf(MIN, kids[i]!.key)[k]; if (z[i]! < l) { need += l - z[i]!; z[i] = l; } }
+    need -= Math.min(rest - filled, need);
     while (need > 0.5) {
         let from = -1, most = 0.5;
-        for (const i of sharing) { const give = z[i]! - leastOf(MIN, kids[i]!.key)[k]; if (give > most) { most = give; from = i; } }
+        for (const i of flexing) { const give = z[i]! - leastOf(MIN, kids[i]!.key)[k]; if (give > most) { most = give; from = i; } }
         if (from < 0) break;
         const take = Math.min(o.cell, most, need);
         z[from] = z[from]! - take; need -= take;
@@ -484,9 +507,9 @@ function pin(
 /**
  * L2: the size a node's content asks for on an axis, as a box (content and gap), for every node, by key + axis.
  * A tile's is measured. A group's is worked out: along itself the sum of what its children claim, across itself the
- * largest. A child claims its fixed size, or its content's; a share claims its least size along its group (it takes
- * the room left, whatever that is) and its content's size across it (it is as tall as the group, and the group is
- * as tall as its tallest child's content).
+ * largest. A child claims its fixed size, or its content's; a share or a fill claims its least size along its group
+ * (it takes the room left, whatever that is) and its content's size across it (it is as tall as the group, and the
+ * group is as tall as its tallest child's content).
  */
 function contents(root: LayoutNode, tileContent: TileContent | undefined, o: LayoutOptions): Map<string, number> {
     const pure = new Map<string, LayoutExtent>();
@@ -500,7 +523,7 @@ function contents(root: LayoutNode, tileContent: TileContent | undefined, o: Lay
             v = 0;
             for (const ch of node.children) {
                 const s = ch[k], m = leastOf(pure, ch.key)[k], asks = of(ch, k);
-                const claim = s.kind === "fixed" ? fixedOf(ch, k, leastOf(pure, ch.key), o) : s.kind === "share" && along ? m : Math.max(m, up(asks, o));
+                const claim = s.kind === "fixed" ? fixedOf(ch, k, leastOf(pure, ch.key), o) : flexes(s) && along ? m : Math.max(m, up(asks, o));
                 v = along ? v + claim : Math.max(v, claim);
             }
         }
@@ -583,36 +606,54 @@ interface Kept {
     cross: LayoutSize;
 }
 
-/** L14: takes a node out, handing its share to the shares beside it. Mutates `t`. Returns the node. */
+/**
+ * L14: takes a node out, handing its share to the shares beside it. A fill left in the group takes the room
+ * instead, and the group's only fill hands the shares the room it took. Mutates `t`. Returns the node.
+ */
 function detach(t: Holder, key: string): LayoutNode | null {
     const f = find(t.root, key);
     if (!f) return null;
     if (!f.parent) { t.root = null; return f.node; }
     const p = f.parent, k = KEY[p.dir], T = shareTotal(p);
     p.children.splice(f.index, 1);
-    const rest = shareTotal(p);
-    if (f.node[k].kind === "share" && rest > 0) for (const c of p.children) if (c[k].kind === "share") c[k] = share(pOf(c[k]) * T / rest);
+    const rest = shareTotal(p), was = f.node[k].kind;
+    const total = was === "share" ? T : was === "fill" ? Math.max(T, 100) : rest;
+    if (!fills(p).length && rest > 0 && total !== rest) for (const c of p.children) if (c[k].kind === "share") c[k] = share(pOf(c[k]) * total / rest);
     return f.node;
 }
 
-/** L13.4: a newcomer among shares takes an equal share; the others make room. */
+/**
+ * L13.4: a newcomer among shares takes an equal share; the others make room. Among fills it is one more fill, and
+ * in a group of neither — fixed sizes and content sizes alone — the fill that takes the room they leave.
+ */
 function giveShare(p: LayoutGroup, node: LayoutNode, k: LayoutAxis): void {
     const fs = shares(p), T = shareTotal(p), n = fs.length;
-    if (!n) { node[k] = share(); return; }
+    if (fills(p).length || !n) { node[k] = fill(); return; }
     for (const c of fs) c[k] = share(pOf(c[k]) * n / (n + 1));
     node[k] = share(T / (n + 1));
 }
 
-/** L12: the target's group does not run that way: a new group takes its place. */
+/**
+ * L12: the target's group does not run that way: a new group takes its place, and its size along the group it sat
+ * in. The page's own node sits in none, and is placed as the one child of a column the page's width: a row made
+ * of it takes its height, as a row in a column does, and a column made of it is that column — the page's width,
+ * the node keeping its own.
+ *
+ * Along the new group the newcomer never narrows the room: a target that filled its room shares it with the
+ * newcomer; a target sized as part of its room, or fixed, or by its content, keeps that size, the new group takes
+ * the whole room, and the newcomer is a fill: the room beside the target.
+ */
 function wrapWith(
     t: Holder, f: LayoutFound, axis: LayoutDirection, before: boolean, node: LayoutNode,
     d: LayoutSize | null, part: number, newKey: () => string,
 ): void {
     const target = f.node, k = KEY[axis], c = other(k);
     const group: LayoutGroup = { key: newKey(), dir: axis, children: [], w: share(), h: share() };
-    group[c] = target[c]; target[c] = share();
-    if (target[k].kind === "share") { group[k] = target[k]; target[k] = share(d ? 100 : 100 - part); node[k] = d || share(part); }
-    else { group[k] = share(); node[k] = d || share(); }
+    if (f.parent || axis === "across") { group[c] = target[c]; target[c] = share(); }
+    const own = target[k];
+    if (own.kind === "fill") { group[k] = own; node[k] = d || share(part); }
+    else if (isFull(own)) { group[k] = own; target[k] = share(d ? 100 : 100 - part); node[k] = d || share(part); }
+    else node[k] = d || fill();
     group.children = before ? [node, target] : [target, node];
     if (f.parent) f.parent.children[f.index] = group; else t.root = group;
 }
@@ -630,9 +671,12 @@ function insert(
     const same = keep !== null && keep.axis === axis;
     const d = (same && keep.main.kind !== "share" ? keep.main : null) || (prefer ? prefer(node, axis, edge) || null : null);
     node[c] = same ? keep.cross : share();
-    const group = edge ? (isGroup(t.root) && t.root.dir === axis ? t.root : null) : (f.parent && f.parent.dir === axis ? f.parent : null);
+    // Beside the page: a sibling in the page's own group where it runs that way and takes the page's whole room along
+    // it; a page sized short of its room is wrapped instead, and the newcomer takes the room beside it (L12).
+    const group = edge ? (isGroup(t.root) && t.root.dir === axis && isFull(t.root[k]) ? t.root : null) : (f.parent && f.parent.dir === axis ? f.parent : null);
     if (!group) { wrapWith(t, f, axis, before, node, d, edge ? 25 : 50, newKey); return; }
     if (d) node[k] = d;
+    else if (!fills(group).length && shares(group).length && shareTotal(group) < 99.999) node[k] = fill();
     else if (!edge && f.node[k].kind === "share") { const half = pOf(f.node[k]) / 2; f.node[k] = share(half); node[k] = share(half); }
     else giveShare(group, node, k);
     if (edge) { if (before) group.children.unshift(node); else group.children.push(node); }
@@ -643,9 +687,10 @@ function insert(
  * A drop (L12, L13, then L10): a new node put beside its target, or a node of
  * the tree moved there. A newcomer's size along its group is, first that
  * applies: what a tile moved between groups of the same direction had, if not
- * a share; what its author gives it (`prefer`); half the target's share; an
- * equal share. A target the tree no longer holds lands it at the page's right
- * edge.
+ * a share; what its author gives it (`prefer`); where its group's shares leave
+ * room empty, a fill, which takes that room; half the target's share; among
+ * fills, or beside fixed and content sizes alone, a fill; an equal share. A
+ * target the tree no longer holds lands it at the page's right edge.
  *
  * @param tree - The page; `null` for an empty one
  * @param node - The newcomer; for a move, ignored unless the tree does not hold `movingKey`
@@ -706,21 +751,31 @@ function snapshot(p: LayoutGroup, boxes: ReadonlyMap<string, LayoutBox>): Snapsh
     return { p, k, px, blank: blank > 1 ? blank : 0 };
 }
 
-/** Shares written from px: each is its part of the room the shares and the empty room make. */
+/** Shares written from px: each is its part of the room the shares, the fills and the empty room make. */
 function sharesFromPx(ctx: Snapshot, px: readonly number[]): void {
     const k = ctx.k;
     let room = ctx.blank;
-    ctx.p.children.forEach((c, i) => { if (c[k].kind === "share") room += px[i]!; });
+    ctx.p.children.forEach((c, i) => { if (flexes(c[k])) room += px[i]!; });
     if (room > 0) ctx.p.children.forEach((c, i) => { if (c[k].kind === "share") c[k] = share(Math.max(px[i]!, 1) / room * 100); });
 }
 
 /**
- * A handle moved (L15). Along its group with a neighbour after it, room moves
- * between the two, neither going under its least size; otherwise the node
- * alone changes, growing no further than the empty room or its group's room
- * across. A drag changes an amount, never a kind: a fixed size takes the new
+ * A handle moved (L15). A node that takes its group's whole room across it —
+ * a tile as tall as its row, as wide as its column — grows only as its group
+ * does, so a move that makes it bigger is the group's: and that group's
+ * group's, while it too takes the whole room across. Along its group with a
+ * neighbour after it, room moves between the two, neither going under its
+ * least size; otherwise the node alone changes, growing no further than the
+ * empty room or its group's room across — but a height in px holds whatever
+ * its row's (L7), so a fixed or a content height across its group grows past
+ * that room, to {@link FIXED_MOST}, and its group is as tall as it. A drag
+ * changes an amount, never a kind: a fixed size takes the new
  * px, a content size becomes fixed, and the group's shares are written again
- * from the px they then measure.
+ * from the px they then measure. A fill holds no amount: its group's only
+ * fill stays one beside a line that moves, taking what the move leaves, and
+ * any other fill a move resizes becomes the share it then measures — as
+ * every fill of a group does when its last node is made smaller, so the room
+ * it gives up stays empty.
  *
  * @param tree - The page
  * @param key - The node whose handle moves
@@ -733,8 +788,10 @@ function sharesFromPx(ctx: Snapshot, px: readonly number[]): void {
 export function sizeBy(
     tree: LayoutNode, key: string, axis: LayoutAxis, delta: number, layout: PageLayout, opts?: Partial<LayoutOptions>,
 ): LayoutNode | null {
-    const o = optionsOf(opts), root = clone(tree), f = find(root, key), k = axis, MIN = layout.least, boxes = layout.boxes;
+    const o = optionsOf(opts), root = clone(tree), k = axis, MIN = layout.least, boxes = layout.boxes;
+    let f = find(root, key);
     if (!f) return tree;
+    if (delta > 0) while (f.parent && KEY[f.parent.dir] !== k && isFull(f.node[k])) f = find(root, f.parent.key)!;
     const along = f.parent !== null && KEY[f.parent.dir] === k;
     const ctx = along ? snapshot(f.parent!, boxes) : null;
     let d = delta;
@@ -743,7 +800,12 @@ export function sizeBy(
         d = Math.max(-Math.max(0, px[i]! - leastOf(MIN, a.key)[k]), Math.min(Math.max(0, px[i + 1]! - leastOf(MIN, b.key)[k]), d));
         if (d === 0) return tree;
         const next = px.slice(); next[i] = px[i]! + d; next[i + 1] = px[i + 1]! - d;
-        for (const j of [i, i + 1]) { const c = p.children[j]!; if (c[k].kind !== "share") c[k] = fixedFrom(next[j]!, o); }
+        const sole = fills(p).length === 1;
+        for (const j of [i, i + 1]) {
+            const c = p.children[j]!;
+            if (c[k].kind === "fill") { if (!sole) c[k] = share(); }
+            else if (c[k].kind !== "share") c[k] = fixedFrom(next[j]!, o);
+        }
         sharesFromPx(ctx, next);
         return tidy(root);
     }
@@ -753,22 +815,28 @@ export function sizeBy(
         d = Math.max(Math.min(0, lo - px[i]!), Math.min(ctx.blank, d));
         if (d === 0) return tree;
         const next = px.slice(); next[i] = px[i]! + d;
+        for (const c of ctx.p.children) if (c[k].kind === "fill") c[k] = share();
         if (N[k].kind !== "share") N[k] = fixedFrom(next[i]!, o);
         sharesFromPx({ p: ctx.p, k, px: ctx.px, blank: ctx.blank - d }, next);
         return tidy(root);
     }
     const cur = boxOf(boxes, N.key)[k], room = f.parent ? boxOf(boxes, f.parent.key)[k] : layout.area[k];
-    const size = Math.max(Math.min(lo, cur), Math.min(room, cur + d));
+    const most = k === "h" && !flexes(N[k]) ? Math.max(room, FIXED_MOST + gapPx(o)) : room;
+    const size = Math.max(Math.min(lo, cur), Math.min(most, cur + d));
     if (size === cur) return tree;
-    if (N[k].kind === "share") N[k] = share(size >= room - 0.5 ? 100 : size / room * 100);
+    if (flexes(N[k])) N[k] = share(size >= room - 0.5 ? 100 : size / room * 100);
     else N[k] = fixedFrom(size, o);
     return tidy(root);
 }
 
 /**
  * Changes a size's kind and keeps what it measures (L16): to fixed, the px it
- * measures; to a share, the share it measures; to content, its content's. The
- * shares of its group are written again from the px they measure.
+ * measures; to a share, the share it measures; to content, its content's. To
+ * a fill it takes the room left: along its group the empty room, across it
+ * the whole of it — and a node is no bigger than the group it sits across, so
+ * that group becomes a fill on that axis too, and the group that one sits
+ * across in turn, up to the group that runs along the axis and shares out its
+ * room. The shares of that group are written again from the px they measure.
  *
  * @param tree - The page
  * @param key - The node
@@ -786,6 +854,13 @@ export function sizeAs(
     const N = f.node;
     if (N[k].kind === kind) return tree;
     const along = f.parent !== null && KEY[f.parent.dir] === k, now = boxOf(boxes, N.key)[k], room = f.parent ? boxOf(boxes, f.parent.key)[k] : layout.area[k];
+    if (kind === "fill") {
+        let at: LayoutFound = f;
+        N[k] = fill();
+        while (at.parent && KEY[at.parent.dir] !== k) { at.parent[k] = fill(); at = find(root, at.parent.key)!; }
+        if (at.parent) { const held = snapshot(at.parent, boxes); sharesFromPx(held, held.px); }
+        return tidy(root);
+    }
     const ctx = along ? snapshot(f.parent!, boxes) : null;
     if (kind === "fixed") N[k] = fixedFrom(now, o);
     else if (kind === "content") N[k] = content();
@@ -798,15 +873,17 @@ export function sizeAs(
  * Sets a size's amount (L17, L2): a fixed size's px, to whole cells and at
  * most {@link FIXED_MOST}; or a share's percent, {@link SHARE_LEAST} to 100,
  * the other shares of its group scaled so their total stands — into empty room
- * the total grows, to 100 at most — none under {@link SHARE_LEAST}. A content
- * size has no amount.
+ * the total grows, to 100 at most — none under {@link SHARE_LEAST}. In a
+ * group that holds a fill the other shares stand, and the fill gives or takes
+ * the room, {@link SHARE_LEAST} left to each. A content size and a fill have
+ * no amount.
  *
  * @param tree - The page
  * @param key - The node
  * @param axis - Which of its sizes
  * @param amount - The px, or the percent
  * @param opts - The grid; {@link LAYOUT_DEFAULTS} for what is not given
- * @returns The tidy tree, or `tree` itself for a content size or a node the tree does not hold
+ * @returns The tidy tree, or `tree` itself for a content size, a fill or a node the tree does not hold
  */
 export function sizeTo(tree: LayoutNode, key: string, axis: LayoutAxis, amount: number, opts?: Partial<LayoutOptions>): LayoutNode | null {
     const o = optionsOf(opts), root = clone(tree), f = find(root, key), k = axis;
@@ -817,7 +894,9 @@ export function sizeTo(tree: LayoutNode, key: string, axis: LayoutAxis, amount: 
     let p = Math.min(100, Math.max(SHARE_LEAST, amount));
     if (f.parent && KEY[f.parent.dir] === k) {
         const others = shares(f.parent).filter((c) => c !== N), O = others.reduce((a, c) => a + pOf(c[k]), 0);
-        if (others.length) {
+        const taking = fills(f.parent).length;
+        if (taking) p = Math.max(SHARE_LEAST, Math.min(p, 100 - O - SHARE_LEAST * taking));
+        else if (others.length) {
             let T = O + pOf(N[k]);
             T += Math.max(0, Math.min(100 - T, p - pOf(N[k])));
             p = Math.min(p, T - SHARE_LEAST * others.length);
@@ -829,7 +908,8 @@ export function sizeTo(tree: LayoutNode, key: string, axis: LayoutAxis, amount: 
 }
 
 /**
- * A group's shares made equal.
+ * A group's shares made equal: every share and every fill along it an equal
+ * share of the room.
  *
  * @param tree - The page
  * @param key - The group's key
@@ -838,7 +918,7 @@ export function sizeTo(tree: LayoutNode, key: string, axis: LayoutAxis, amount: 
 export function equalShares(tree: LayoutNode, key: string): LayoutNode | null {
     const root = clone(tree), g = find(root, key)?.node;
     if (!g || !isGroup(g)) return tree;
-    const fs = shares(g), k = KEY[g.dir];
+    const k = KEY[g.dir], fs = g.children.filter((c) => flexes(c[k]));
     for (const c of fs) c[k] = share(100 / fs.length);
     return tidy(root);
 }
@@ -860,7 +940,7 @@ export function turn(tree: LayoutNode, key: string, dir: LayoutDirection): Layou
 
 // ---------- where a drag lands (L11), the arrows, a phone's slots ----------
 
-/** The drop that is the page itself: an empty page's, and the end zone's. */
+/** The drop that is the page itself: an empty page's, and its end zone's. */
 const PAGE_DROP: LayoutDrop = { target: "", side: "below", edge: true };
 
 const axisOf = (side: LayoutSide): LayoutDirection => (side === "left" || side === "right" ? "across" : "down");
@@ -888,17 +968,27 @@ function nearestSide(sides: readonly (readonly [LayoutSide, number])[]): readonl
  * Where a drag resting at a point lands (L11), in this order: within
  * {@link EDGE_BAND} of the page's edge, beside the page, on the nearest edge;
  * on the gap between two neighbours of a group, between them, in that group;
- * over a tile, on its nearest side; on an empty page, the page. The end zone is
- * the renderer's own: its drop is the page's bottom edge.
+ * over a tile, on its nearest side; on the page's empty room, beside the node
+ * nearest it in the tree; on an empty page, the page — the drop the end zone
+ * an empty page draws takes.
  *
  * @remarks
  * Between two neighbours, the drop lands after the first, unless the first
  * holds the tile being moved: the group it is in may go once the tile leaves
  * it (L10), so the drop lands before the second. Where gaps meet, the gap
- * whose line is nearest wins, the outer on a tie. A point no rule covers —
- * empty room a group's shares leave — lands nowhere, and so does any point of
- * a page laid out as one column, which holds no boxes ({@link placeSlots} is
- * the phone's).
+ * whose line is nearest wins, the outer on a tie.
+ *
+ * Empty room — what a group's shares, a short tile beside a taller one, or the
+ * page under its last node leave — is found from the root down: at each group,
+ * the child whose extent along the group holds the point; a group whose box
+ * holds it is gone into, and beside any other the drop lands, on the side
+ * across the group the point is on — under or over it in an `across` group,
+ * right or left of it in a `down` one. Past a group's last child, the drop
+ * lands after that child, in that group. So a point under the page's last node
+ * lands under it, one under a short tile in a taller row lands under that
+ * tile, and one right of a row's last fixed tile lands after it. Any point of
+ * a page laid out as one column, which holds no boxes, lands nowhere
+ * ({@link placeSlots} is the phone's).
  *
  * @param layout - What {@link layoutPage} returned; `null` for an empty page
  * @param x - The point's x, in the page's own px (its boxes')
@@ -945,6 +1035,29 @@ export function dropAt(layout: PageLayout | null, x: number, y: number, moving?:
         if (x < b.x || x >= b.x + b.w || y < b.y || y >= b.y + b.h) continue;
         const [side] = nearestSide([["left", x - b.x], ["right", b.x + b.w - x], ["above", y - b.y], ["below", b.y + b.h - y]]);
         return { target: tile.key, side, edge: false };
+    }
+    // 4. On the page's empty room, beside the node nearest it in the tree.
+    if (x < page.x || x >= page.x + page.w || y < page.y || y >= page.y + page.h) return undefined;
+    return roomDrop(root, x, y, boxes);
+}
+
+/** Rule 4 of {@link dropAt}: a point of the page's empty room, from the root down. */
+function roomDrop(root: LayoutNode, x: number, y: number, boxes: ReadonlyMap<string, LayoutBox>): LayoutDrop | undefined {
+    let node = root;
+    while (isGroup(node) && node.children.length > 0) {
+        const k = KEY[node.dir], along = k === "w" ? x : y;
+        const [beforeSide, afterSide] = sidesOf(node.dir);
+        const [overSide, underSide] = sidesOf(node.dir === "across" ? "down" : "across");
+        const child = node.children.find((c) => { const b = boxOf(boxes, c.key); const start = k === "w" ? b.x : b.y; return along >= start && along < start + b[k]; });
+        if (child === undefined) {
+            const first = boxOf(boxes, node.children[0]!.key);
+            if (along < (k === "w" ? first.x : first.y)) return { target: node.children[0]!.key, side: beforeSide, edge: false };
+            return { target: node.children[node.children.length - 1]!.key, side: afterSide, edge: false };
+        }
+        const b = boxOf(boxes, child.key);
+        if (isGroup(child) && x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) { node = child; continue; }
+        const across = k === "w" ? y : x, start = k === "w" ? b.y : b.x;
+        return { target: child.key, side: across < start ? overSide : underSide, edge: false };
     }
     return undefined;
 }

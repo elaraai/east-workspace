@@ -32,7 +32,7 @@ type Entry = ValueTypeOf<StudioEntryType>;
 type Tags = Entry["tags"];
 /** One placement of a layout. */
 type Cell = Layout["cells"][number];
-/** A placement's size: a share, a px size, or its content's own. */
+/** A placement's size: a share, a px size, its content's own, or a fill: the room left. */
 type Size = ValueTypeOf<typeof SnapGrid.Types.Size>;
 
 /**
@@ -261,9 +261,9 @@ function isPlacements(child: StudioCellInput | readonly StudioCellInput[]): chil
 
 /** A group's own sizes, as {@link studioAcross} and {@link studioDown} take them: each a full share unless given. */
 export interface StudioGroupSize {
-    /** Its width: a share of the room its group gives it, a px size, or its content's own; `share(100)` unless given. */
+    /** Its width: a share of the room its group gives it, a px size, its content's own, or a fill, the room left; `share(100)` unless given. */
     readonly width?: Size;
-    /** Its height: a share of the room its group gives it, a px size, or its content's own; `share(100)` unless given. */
+    /** Its height: a share of the room its group gives it, a px size, its content's own, or a fill, the room left; `share(100)` unless given. */
     readonly height?: Size;
 }
 

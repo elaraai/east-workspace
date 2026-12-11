@@ -580,8 +580,8 @@ const DRAGS: readonly { name: string; tile: string; to: (b: Record<string, Box>)
         mark: '[data-snap-grid-rows][data-snap-grid-drop="before"]', line: "[data-snap-grid-rows] > [data-snap-grid-gap-line]@0",
     },
     {
-        // The page is taller than the canvas's scroller shows: once the drag is under way, the page's foot is scrolled
-        // into view, and where it is read then.
+        // The page is taller than the canvas's scroller shows: once the drag is under way, the scroller is scrolled to its
+        // end and stood in the window's middle, and the page's foot read there.
         name: "edgeAfter", tile: "s-kpi", end: true,
         // 6 px over the page's foot, within its edge band (L11.1): the page's box fills the canvas's room, its foot under
         // the last row's tiles.
@@ -640,8 +640,15 @@ for (const theme of ["light", "dark"] as const) {
                 await page.mouse.down();
                 await page.mouse.move(at.x + 20, at.y + 20, { steps: 4 });
                 if (drag.end === true) {
-                    // The end zone brought into view, every scroller over it scrolled: the page's foot is in sight above it.
-                    await entry.locator("[data-snap-grid-end]").evaluate((el) => el.scrollIntoView({ block: "end" }));
+                    // A page that holds a tile draws no end zone (L11): its box reaches the canvas's foot, at the scroller's
+                    // foot, so a pointer at the page's foot rests in the scroller's edge band, where a drag scrolls it. The
+                    // scroller at its end scrolls no further, and stood in the window's middle no scroller out of it is
+                    // near its own edge: the page holds still under the pointer.
+                    await entry.locator("[data-snap-grid-canvas]").evaluate((el) => {
+                        const scroller = el.parentElement!;
+                        scroller.scrollTop = scroller.scrollHeight;
+                        scroller.scrollIntoView({ block: "center" });
+                    });
                     await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
                 }
                 const target = early ?? drag.to(await boxes(editor));

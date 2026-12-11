@@ -17,7 +17,7 @@ import { describe, test, expect, beforeEach, beforeAll, afterAll, vi } from "vit
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { faIcons } from "../../testing/icons.js";
 import {
-    SEED_TILES, canvasTestSetup, labels, type EditingSnapGrid,
+    PAGE_FOOT, SEED_TILES, canvasTestSetup, labels, type EditingSnapGrid, type TileValue,
     announced, clickTile, drop, endZone, history, hold, key, mountSnapGrid, pageEl, selectedTile, settle, tileEl, tilesDrawn,
 } from "./snap-grid-editing.test-utils.js";
 
@@ -99,7 +99,7 @@ describe("the builder's frame (#995)", () => {
         const c = canvas.container;
         const saved = () => c.querySelector("[data-snap-grid-saved]")?.textContent;
         expect(saved()).toBeUndefined();
-        await drop(tileEl(c, "kpi"), endZone(c));
+        await drop(tileEl(c, "kpi"), pageEl(c), PAGE_FOOT);
         await history(canvas, "Save");
         await canvas.confirm();
         expect(saved()).toMatch(/^Saved · \d\d:\d\d$/);
@@ -140,8 +140,8 @@ describe("the builder's frame (#995)", () => {
 
 describe("at a phone's design width (#1673)", () => {
     /** The canvas with Mobile pressed: its design width a phone's. */
-    async function onMobile(): Promise<EditingSnapGrid> {
-        const canvas = await mountSnapGrid({ chrome: true });
+    async function onMobile(seed?: readonly TileValue[]): Promise<EditingSnapGrid> {
+        const canvas = await mountSnapGrid({ chrome: true, ...(seed === undefined ? {} : { seed }) });
         await act(async () => { fireEvent.click(canvas.getByRole("button", { name: "Mobile" })); });
         await settle();
         return canvas;
@@ -195,17 +195,27 @@ describe("at a phone's design width (#1673)", () => {
         expect(labels(canvas)).toEqual(["Remove Breakdown bars"]);
     }, 30_000);
 
-    test("a card lands only on the end zone, at the page's foot: resting on the page it is refused (⊘) and nothing is drafted", async () => {
+    test("L11: a page that holds a tile takes no drop there: it draws no end zone, and resting on the page a card is refused (⊘) and nothing is drafted", async () => {
         const canvas = await onMobile();
         const c = canvas.container;
+        expect(c.querySelector("[data-snap-grid-end]")).toBeNull();
         const page = pageEl(c);
-        const letGo = await hold(canvas.getByTestId("card-orders"), page, { x: 100, y: 5 });
-        expect(page.hasAttribute("data-drop-invalid")).toBe(true);
-        await letGo();
+        for (const at of [{ x: 100, y: 5 }, { x: 100, y: 400 }]) {
+            const letGo = await hold(canvas.getByTestId("card-orders"), page, at);
+            expect(page.hasAttribute("data-drop-invalid"), `${at.y}`).toBe(true);
+            await letGo();
+        }
         expect(canvas.patches).toHaveLength(0);
+        expect(tilesDrawn(c)).toEqual(SEED_TILES);
+    }, 30_000);
+
+    test("L11: an empty page takes a card in its end zone", async () => {
+        const canvas = await onMobile([]);
+        const c = canvas.container;
         await drop(canvas.getByTestId("card-orders"), endZone(c));
-        expect(tilesDrawn(c)).toEqual([...SEED_TILES, "orders-1"]);
+        expect(tilesDrawn(c)).toEqual(["orders-1"]);
         expect(labels(canvas)).toEqual(["Add orders"]);
+        expect(c.querySelector("[data-snap-grid-end]")).toBeNull();
     }, 30_000);
 });
 

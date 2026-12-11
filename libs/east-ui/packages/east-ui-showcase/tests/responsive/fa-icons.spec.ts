@@ -228,13 +228,14 @@ test.describe("a converted icon takes the room its glyph took (#1263)", () => {
             ["collections/library", { add: { icons: "[data-library-footer-add] svg" } }],
             ["e3/decision/queue", { caret: { icons: "[data-collapsible] > span > svg" } }],
             ["e3/query/query", { slotCaret: { icons: "button[aria-haspopup='listbox'] > span[aria-hidden] > svg" } }],
-            ["layout/snap-grid", { endZone: { icons: "[data-snap-grid-end] svg" } }],
+            // The end zone's caret is an empty page's alone (L11), which no example of `layout/snap-grid` holds:
+            // `snap-grid-geometry.spec.ts` empties the builder's page and measures it there.
         ];
         for (const [file, sites] of pages) {
             await openFile(page, file);
             const icons = await measure(page, file, sites);
             expect(new Set(icons.map((i) => i.site)), `the places drawn on ${file}`).toEqual(new Set(Object.keys(sites)));
-            // An icon its example hides — an end zone's words at rest, a collapsed pane's slots — has no box: its width is still its own.
+            // An icon its example hides — a collapsed pane's slots — has no box: its width is still its own.
             expect(icons.filter((i) => !(i.fa === "auto" && near(i.w, i.own))), `an icon on ${file} in Font Awesome's fixed cell`).toEqual([]);
         }
     });

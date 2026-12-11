@@ -14,7 +14,7 @@
  *   you would drag on a desktop — Move, the width stepper, Remove — and the
  *   page scrolls so the tile stays in sight above it (ST12–ST16). The stepper
  *   steps a share by 5 and a fixed width by a grid cell; a width that is its
- *   content's has no step.
+ *   content's, or a fill, has no step.
  * - **Pick, then place** (ST17–ST20): Move, or a card a host hands in, draws
  *   the page as its outline, with a dashed slot before the first tile and
  *   after each ({@link placeSlots}): a sibling in that tile's group. One tap
@@ -136,9 +136,10 @@ function readingOrder(tree: LayoutNode | null): ReadTile[] {
     return out;
 }
 
-/** The room a group's shares leave along it, in percent; 0 when they fill it. */
+/** The room a group's shares leave along it, in percent; 0 when they fill it, and when a fill among its children takes it. */
 function freeOf(group: LayoutGroup): number {
     const k = group.dir === "across" ? "w" : "h";
+    if (group.children.some((c) => c[k].kind === "fill")) return 0;
     const total = group.children.reduce((sum, c) => sum + (c[k].kind === "share" ? c[k].p : 0), 0);
     return group.children.some((c) => c[k].kind === "share") ? Math.max(0, Math.round(100 - total)) : 0;
 }
@@ -299,7 +300,7 @@ export const SnapGridPhoneCanvas = memo(function SnapGridPhoneCanvas(props: Snap
         const label = labelOf(tile.key);
         const w = tile.w;
         const joins = `width:${tile.key}`;
-        // A share steps by 5, a fixed width by a grid cell; a content width has no step.
+        // A share steps by 5, a fixed width by a grid cell; a content width and a fill have no step.
         const step = (dir: 1 | -1) => {
             if (w.kind === "share") size(tile.key, sizeTo(tree, tile.key, "w", w.p + dir * SHARE_STEP), joins);
             else if (w.kind === "fixed") size(tile.key, sizeTo(tree, tile.key, "w", w.px + dir * SNAP_GRID_CELL), joins);

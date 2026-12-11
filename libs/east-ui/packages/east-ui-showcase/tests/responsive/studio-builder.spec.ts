@@ -17,11 +17,13 @@
  * same light BuilderFrame (44px toolbar across the frame, page panel filling
  * the full height below with no bottom rail); Publish… opens an anchored
  * SliceEditPopover from the toolbar (or a full-frame FramePhoneView on phone)
- * without leaving the canvas or preview (E1, E3). The page sits 24 / 28px in,
- * at each device's width — laid out at it and scaled down to a narrower panel
- * (ruled 23 November 2026), every chart still its tile's width — Desktop and
- * Tablet laying the page out at its shares (#1962), Mobile one column of its
- * placements in reading order at 390px (E2, L8).
+ * without leaving the canvas or preview (E1, E3). The page sits 24 / 28px in:
+ * on Desktop the panel's own width, unscaled, as the published page and the
+ * canvas lay it out; on Tablet and Mobile the device's width — laid out at it
+ * and scaled down to a narrower panel (ruled 23 November 2026) — every chart
+ * its tile's width; Desktop and Tablet laying the page out at its shares
+ * (#1962), Mobile one column of its placements in reading order at 390px
+ * (E2, L8).
  * The canvas's Mobile does as the preview's: the canvas 390px wide, every tile
  * the page's width in reading order, no grid drawn, and a selected tile with no
  * handles (B14, L8). The design widths' icons and the preview's devices' stand at
@@ -64,7 +66,18 @@ async function openBuilder(page: Page, width: number | null = 1440): Promise<Loc
 /** A difference of boxes' edges, to a tenth of a pixel — subtraction leaves float noise. */
 const tenth = (n: number) => Math.round(n * 10) / 10;
 
+/** The grid's cell, and its gap: one cell (L3). */
+const CELL = 20;
 
+/**
+ * Whether a tile's box is twice another's, as near as the grid lets it be. A box is its tile's visible width and the
+ * gap, and the line between two shares stands on the nearest grid line (L4), half a cell at most from where the shares
+ * put it: the wide box is that much off its two thirds and the narrow one as much off its third the other way, a cell
+ * and a half between the one and twice the other. The page frame is drawn at `zoom`, where a cell is that part of
+ * 20px; the widths are read to the pixel, which leaves a pixel and a half more.
+ */
+const twiceWide = (wide: number, narrow: number, zoom: number) =>
+    Math.abs((wide + CELL * zoom) - 2 * (narrow + CELL * zoom)) <= 1.5 * CELL * zoom + 1.5;
 
 /** A box's place within another, to a tenth of a pixel. */
 const within = (box: Box, frame: Box): Box => ({ x: tenth(box.x - frame.x), y: tenth(box.y - frame.y), w: box.w, h: box.h });
@@ -90,7 +103,7 @@ function box(builder: Locator, selector: string): Promise<{ w: number; h: number
 /**
  * Where the page sits in the preview's panel, and its placements — each box relative to the page frame, to the pixel.
  * Its column is the room inside the panel: its paddings and its scrollbar's room aside, which it keeps whether it
- * scrolls or not, since the page's scale follows that room.
+ * scrolls or not, since the page's width on Desktop, and its scale on a device wider than the panel, follow that room.
  */
 function measure(preview: Locator) {
     return preview.evaluate((root) => {
@@ -222,24 +235,27 @@ test.describe("Studio builder (#1000)", () => {
         await expectWholeBoxWords(preview.locator("[data-frame-slot=toolbar]"), "the preview's toolbar");
     });
 
-    test("E2: Desktop — the page 24 / 28px into its panel, filling a wider panel unscaled and scaling a narrower one down from 1440px, at its declared spans", async ({ page }) => {
+    test("E2: Desktop — the page 24 / 28px into its panel, the panel's own width, unscaled, in a panel narrower than 1440px and in a wider one, at its declared spans", async ({ page }) => {
         const preview = await openPreview(page);
+        /** The page frame's zoom: 1, unscaled. */
+        const zoomOf = () => preview.evaluate((root) => Number(getComputedStyle(root.querySelector<HTMLElement>("[data-publish-frame]")!).zoom) || 1);
+        // The builder 1440px wide: its panel's room is narrower, and the page is laid out at that room, unscaled.
         await expect.poll(async () => {
             const at = await measure(preview);
             const row2 = at.cells.filter((c) => c.key === "a-orders" || c.key === "a-bars");
+            const zoom = await zoomOf();
             return {
-                padding: at.padding, frameIsColumn: at.frame === at.column,
-                // The orders' 8 columns beside the bars' 4, on one line.
-                row2: row2.map((c) => c.key), oneLine: new Set(row2.map((c) => c.y)).size === 1, twice: Math.abs(row2[0]!.w / row2[1]!.w - 2) < 0.1,
+                padding: at.padding, narrow: at.column < 1440, frameIsColumn: at.frame === at.column, zoom,
+                // The orders' two thirds beside the bars' third, on one line: twice its box, as near as the grid lets it be.
+                row2: row2.map((c) => c.key), oneLine: new Set(row2.map((c) => c.y)).size === 1, twice: twiceWide(row2[0]!.w, row2[1]!.w, zoom),
             };
-        }).toEqual({ padding: [24, 28], frameIsColumn: true, row2: ["a-orders", "a-bars"], oneLine: true, twice: true });
+        }).toEqual({ padding: [24, 28], narrow: true, frameIsColumn: true, zoom: 1, row2: ["a-orders", "a-bars"], oneLine: true, twice: true });
         // Wider than 1440px: Desktop takes the full panel width unscaled (no left/right margin).
         await preview.evaluate((root) => { (root.closest("[data-studio-builder]") as HTMLElement).style.width = "1800px"; });
         await settled(page);
         await expect.poll(async () => {
             const at = await measure(preview);
-            const zoom = await preview.evaluate((root) => Number(getComputedStyle(root.querySelector<HTMLElement>("[data-publish-frame]")!).zoom) || 1);
-            return { wide: at.column > 1440, frameIsColumn: at.frame === at.column, zoom };
+            return { wide: at.column > 1440, frameIsColumn: at.frame === at.column, zoom: await zoomOf() };
         }).toEqual({ wide: true, frameIsColumn: true, zoom: 1 });
     });
 
@@ -269,33 +285,45 @@ test.describe("Studio builder (#1000)", () => {
         }).toEqual({ frame: 390, centred: true, keys: ["a-kpi", "a-orders", "a-bars", "a-trend"], full: true, stacked: true });
     });
 
-    test("E2: Desktop and Tablet in a panel narrower than they are — the page laid out at the device's width and scaled down to the panel: at its declared spans, as the canvas draws them, every chart its tile's width", async ({ page }) => {
-        // The manual test of 22 Nov (5.10): laid out at the panel's own 844px, under the grid's 960, the orders took a row
-        // of their own, where the canvas drew them beside the bars.
+    test("E2: Desktop and Tablet in a panel narrower than they are — Desktop laid out at the panel's own width, unscaled, as the canvas lays it out; Tablet laid out at its 1024px and scaled down to the panel: each at its declared spans, every chart its tile's width", async ({ page }) => {
+        // The builder 900px wide: its panel's room is narrower than a tablet's 1024px, and there the page lays out at
+        // its shares, the orders beside the bars, as the canvas draws them there (#1962).
         const preview = await openPreview(page, 900);
-        for (const [device, width] of [["desktop", 1440], ["tablet", 1024]] as const) {
-            await preview.locator(`[data-publish-device="${device}"]`).click();
-            await settled(page);
-            await expect.poll(async () => {
-                const at = await measure(preview);
-                const row2 = at.cells.filter((c) => c.key === "a-orders" || c.key === "a-bars");
-                const laid = await preview.evaluate((root) => {
-                    const frame = root.querySelector<HTMLElement>("[data-publish-frame]")!;
-                    // Each chart against its tile: drawn at the width it is laid out at, never measured at its scaled width
-                    // and scaled again.
-                    const charts = [...frame.querySelectorAll<SVGElement>("[data-snap-grid-cell] svg[data-chart-plot]")].map((svg) => {
-                        const cell = svg.closest("[data-snap-grid-cell]")!.getBoundingClientRect();
-                        return svg.getBoundingClientRect().width / cell.width;
-                    });
-                    return { width: Number.parseFloat(getComputedStyle(frame).width), zoom: Number(getComputedStyle(frame).zoom), charts };
+        /** The page frame as laid out — its own width and its zoom — its second row's tiles, and each chart against its tile. */
+        const read = async () => {
+            const at = await measure(preview);
+            const row2 = at.cells.filter((c) => c.key === "a-orders" || c.key === "a-bars");
+            const laid = await preview.evaluate((root) => {
+                const frame = root.querySelector<HTMLElement>("[data-publish-frame]")!;
+                // Each chart against its tile: drawn at the width it is laid out at, never measured at its scaled width
+                // and scaled again.
+                const charts = [...frame.querySelectorAll<SVGElement>("[data-snap-grid-cell] svg[data-chart-plot]")].map((svg) => {
+                    const cell = svg.closest("[data-snap-grid-cell]")!.getBoundingClientRect();
+                    return svg.getBoundingClientRect().width / cell.width;
                 });
-                return {
-                    device, laidOut: laid.width, scaledToPanel: Math.abs(laid.zoom * width - at.column) <= 1, frameIsColumn: Math.abs(at.frame - at.column) <= 1,
-                    oneLine: new Set(row2.map((c) => c.y)).size === 1, twice: Math.abs(row2[0]!.w / row2[1]!.w - 2) < 0.1,
-                    chartsFill: laid.charts.length > 0 && laid.charts.every((share) => share > 0.8),
-                };
-            }, { message: device }).toEqual({ device, laidOut: width, scaledToPanel: true, frameIsColumn: true, oneLine: true, twice: true, chartsFill: true });
-        }
+                return { width: Number.parseFloat(getComputedStyle(frame).width), zoom: Number(getComputedStyle(frame).zoom) || 1, charts };
+            });
+            return {
+                column: at.column, laidOut: laid.width, zoom: laid.zoom, frameIsColumn: Math.abs(at.frame - at.column) <= 1,
+                // The orders' box twice the bars', as near as the grid of the frame as drawn lets it be.
+                oneLine: new Set(row2.map((c) => c.y)).size === 1, twice: twiceWide(row2[0]!.w, row2[1]!.w, laid.zoom),
+                chartsFill: laid.charts.length > 0 && laid.charts.every((share) => share > 0.8),
+            };
+        };
+        // Desktop: the panel's own width, unscaled.
+        await preview.locator('[data-publish-device="desktop"]').click();
+        await settled(page);
+        await expect.poll(async () => {
+            const { column, laidOut, ...at } = await read();
+            return { ...at, narrow: column < 1024, laidOutAtPanel: Math.abs(laidOut - column) <= 1 };
+        }, { message: "desktop" }).toEqual({ narrow: true, laidOutAtPanel: true, zoom: 1, frameIsColumn: true, oneLine: true, twice: true, chartsFill: true });
+        // Tablet: laid out at 1024px, scaled down to the panel.
+        await preview.locator('[data-publish-device="tablet"]').click();
+        await settled(page);
+        await expect.poll(async () => {
+            const { column, zoom, ...at } = await read();
+            return { ...at, scaledToPanel: Math.abs(zoom * 1024 - column) <= 1 };
+        }, { message: "tablet" }).toEqual({ laidOut: 1024, scaledToPanel: true, frameIsColumn: true, oneLine: true, twice: true, chartsFill: true });
     });
 
     test("B14: the canvas's Mobile lays the page out as the preview's does — 390px wide, every tile the page's width, in reading order, no grid drawn (L8); a tile selected there wears no handles; Desktop puts it back on its shares", async ({ page }) => {

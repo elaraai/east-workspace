@@ -437,6 +437,7 @@ export const studioMessages: StudioMessages = {
     sizeShare: () => "Share",
     sizeFixed: () => "Fixed",
     sizeContent: () => "Content",
+    sizeFill: () => "Fill",
     percent: ({ percent }) => `${percent}%`,
     px: ({ px }) => `${px} px`,
     decreaseSize: ({ axis }) => (axis === "width" ? "Decrease width" : "Decrease height"),

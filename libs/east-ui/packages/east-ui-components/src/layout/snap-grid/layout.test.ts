@@ -3,14 +3,14 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  *
  * The SnapGrid's layout model (#1962): Reference 1's worked numbers, a group
- * sized by its content, where a drop lands, the reader's rule for a flat list,
- * and a seeded property test that every edit leaves a tidy tree laid out with
+ * sized by its content, a size that fills the room left, where a drop lands,
+ * the reader's rule for a flat list, and a seeded property test that every edit leaves a tidy tree laid out with
  * no overlap, every edge on a grid line and nothing under its least size.
  */
 
 import { expect, test } from "vitest";
 import {
-    content, dropAt, equalShares, find, fixed, landingOf, layoutPage, neighbourOf, pageArea, placeSlots, placeTile, removeTile,
+    content, dropAt, equalShares, fill, find, fixed, landingOf, layoutPage, neighbourOf, pageArea, placeSlots, placeTile, removeTile,
     share, sizeAs, sizeBy, sizeTo, tidy, treeOf, turn, walk,
     type LayoutAxis, type LayoutDrop, type LayoutExtent, type LayoutGroup, type LayoutNode, type LayoutPrefer, type LayoutSize,
     type LayoutTile, type PageLayout,
@@ -235,6 +235,200 @@ test("content 5: nested — a column of content height inside a row of content h
     expect(heights(layout, ["row", "a", "inner", "p", "q", "foot"])).toEqual([200, 200, 200, 80, 120, 400]);
 });
 
+// ── A size that fills the room left ─────────────────────────────────────────
+
+const widths = (layout: PageLayout, keys: string[]): number[] => keys.map((key) => layout.boxes.get(key)!.w);
+const row = (...children: LayoutNode[]): LayoutGroup => group("page", "across", children);
+const kpi = (key: string, w: LayoutSize, h: LayoutSize = share()): LayoutTile => tile(key, w, h, KPI);
+
+test("fill 1: along a group a fill takes what the fixed sizes and the shares leave; several fills take equal parts, each ending on a grid line", () => {
+    // 1000 of area: the fixed tile's box is 320, the share's 30% of the 680 left is 200, and the fill takes the 480 after it.
+    expect(widths(layoutPage(row(kpi("a", share(30)), kpi("b", fill()), kpi("c", fixed(300))), AREA), ["a", "b", "c"])).toEqual([200, 480, 320]);
+    expect(widths(layoutPage(row(kpi("a", fixed(300)), kpi("b", fill()), kpi("c", fill())), AREA), ["a", "b", "c"])).toEqual([320, 340, 340]);
+    expect(widths(layoutPage(row(kpi("a", fill()), kpi("b", fill()), kpi("c", fill())), AREA), ["a", "b", "c"])).toEqual([340, 320, 340]);
+});
+
+test("fill 2: across a group a fill is the whole of it; shares that leave no room hold a fill to its least size", () => {
+    const column = group("page", "down", [kpi("t", fill(), fixed(200)), kpi("u", share(50), share(100))]);
+    expect(widths(layoutPage(column, AREA), ["t", "u"])).toEqual([1000, 500]);
+    // Shares of 100 and a fill: the fill is its least box (140 + 20), which the two shares pay for a cell at a time.
+    expect(widths(layoutPage(row(kpi("a", share(50)), kpi("b", share(50)), kpi("c", fill())), AREA), ["a", "b", "c"])).toEqual([420, 420, 160]);
+});
+
+test("fill 3: a card dropped beside the page's only tile, half the page wide: the tile keeps its width and the card fills the room beside it (L12)", () => {
+    const line = tile("line", share(50), share(), CHART);
+    const before = layoutPage(line, ROOM);
+    const tree = placeTile(line, tile("bar", share(), share(), CHART), { target: "line", side: "right", edge: false }, undefined, studio, keys()) as LayoutGroup;
+    expect([tree.dir, tree.w, tree.h]).toEqual(["across", share(), share()]);
+    expect(tree.children.map((c) => [c.key, c.w, c.h])).toEqual([["line", share(50), share()], ["bar", fill(), share()]]);
+    const after = layoutPage(tree, ROOM);
+    expect(after.boxes.get("line")!.w).toBe(before.boxes.get("line")!.w);
+    expect(after.boxes.get("bar")!.x + after.boxes.get("bar")!.w).toBe(after.area.w);
+    // Under it: the tile keeps its half width, and the card is the page's width.
+    const under = placeTile(line, tile("table", share(), share(), TABLE), { target: "line", side: "below", edge: false }, undefined, studio, keys()) as LayoutGroup;
+    expect([under.dir, under.w, under.h]).toEqual(["down", share(), share()]);
+    expect(under.children.map((c) => [c.key, c.w, c.h])).toEqual([["line", share(50), share(50)], ["table", share(), share(50)]]);
+});
+
+test("fill 4: beside a tile half its column wide, the new row takes the column's width, the tile keeps its half and the card fills the rest (L12)", () => {
+    const page = group("page", "down", [tile("t", share(50), share(50), CHART), tile("foot", share(), share(50), TEXT)]);
+    const tree = placeTile(page, tile("bar", share(), share(), CHART), { target: "t", side: "right", edge: false }, undefined, studio, keys());
+    const made = at(tree, "group-1") as LayoutGroup;
+    expect([made.dir, made.w, made.h]).toEqual(["across", share(), share(50)]);
+    expect(made.children.map((c) => [c.key, c.w, c.h])).toEqual([["t", share(50), share()], ["bar", fill(), share()]]);
+    // A fixed width keeps its px, and the card fills the room left; a third card beside them is one more fill.
+    const fixedPage = group("page", "down", [tile("t", fixed(320), share(50), CHART), tile("foot", share(), share(50), TEXT)]);
+    const two = placeTile(fixedPage, tile("bar", share(), share(), CHART), { target: "t", side: "right", edge: false }, undefined, studio, keys());
+    expect((at(two, "group-1") as LayoutGroup).children.map((c) => [c.key, c.w])).toEqual([["t", fixed(320)], ["bar", fill()]]);
+    const three = placeTile(two, tile("pie", share(), share(), CHART), { target: "t", side: "left", edge: false }, undefined, studio, keys());
+    expect((at(three, "group-1") as LayoutGroup).children.map((c) => [c.key, c.w])).toEqual([["pie", fill()], ["t", fixed(320)], ["bar", fill()]]);
+    // The page's only tile, fixed on both axes: a card beside it makes a row of the tile's height, and fills its width.
+    const lone = placeTile(tile("t", fixed(300), fixed(160), CHART), tile("bar", share(), share(), CHART), { target: "", side: "right", edge: true }, undefined, studio, keys()) as LayoutGroup;
+    expect([lone.dir, lone.w, lone.h]).toEqual(["across", share(), fixed(160)]);
+    expect(lone.children.map((c) => [c.key, c.w, c.h])).toEqual([["t", fixed(300), share()], ["bar", fill(), share()]]);
+});
+
+test("fill 11: a tile as tall as its row grows only as the row does: its handle moved down is the row's, and moved up the tile's alone (L15)", () => {
+    // A row 160 px high, the page's own node: a tile of it made taller makes the row taller, its neighbour with it.
+    const lone = group("page", "across", [kpi("a", fixed(300)), kpi("b", fill())], share(), fixed(160));
+    const laid = layoutPage(lone, ROOM);
+    const taller = sizeBy(lone, "b", "h", 100, laid) as LayoutGroup;
+    expect([taller.h, at(taller, "a").h, at(taller, "b").h]).toEqual([fixed(260), share(), share()]);
+    const drawn = layoutPage(taller, ROOM);
+    expect([drawn.boxes.get("a")!.h, drawn.boxes.get("b")!.h]).toEqual([280, 280]);
+    // Made shorter, the tile alone changes: the row keeps its height.
+    const shorter = sizeBy(lone, "b", "h", -40, laid) as LayoutGroup;
+    expect(shorter.h).toEqual(fixed(160));
+    expect(layoutPage(shorter, ROOM).boxes.get("b")!.h).toBe(140);
+    // A row over a chart in a column: the tile's handle moves the line under the row, and the chart gives the room.
+    const page = group("page", "down", [group("top", "across", [kpi("a", share(50)), kpi("b", share(50))], share(), fixed(160)), tile("chart", share(), share(), CHART)]);
+    const before = layoutPage(page, ROOM);
+    const moved = sizeBy(page, "a", "h", 60, before)!;
+    expect(at(moved, "top").h).toEqual(fixed(220));
+    const after = layoutPage(moved, ROOM);
+    expect(after.boxes.get("top")!.h - before.boxes.get("top")!.h).toBe(60);
+    expect(before.boxes.get("chart")!.h - after.boxes.get("chart")!.h).toBe(60);
+    // A height in px holds whatever its row's (L7): a fixed tile's handle takes it past its row, the row as tall as it.
+    const held = group("page", "down", [group("top", "across", [kpi("a", share(50), fixed(160)), kpi("b", share(50))], share(), content()), tile("chart", share(), share(), CHART)]);
+    const grown = sizeBy(held, "a", "h", 100, layoutPage(held, ROOM))!;
+    expect(at(grown, "a").h).toEqual(fixed(260));
+    const grownLaid = layoutPage(grown, ROOM);
+    expect([grownLaid.boxes.get("top")!.h, grownLaid.boxes.get("b")!.h]).toEqual([280, 280]);
+    // A tile as wide as its column: its handle moved right is the line between the columns.
+    const columns = group("page", "across", [group("left", "down", [kpi("a", share(), share(50)), kpi("b", share(), share(50))], share(40), share()), tile("chart", share(60), share(), CHART)]);
+    const wider = sizeBy(columns, "a", "w", 100, layoutPage(columns, ROOM))!;
+    const widened = layoutPage(wider, ROOM);
+    expect([widened.boxes.get("a")!.w, widened.boxes.get("b")!.w]).toEqual([860, 860]);
+    expect(at(wider, "a").w).toEqual(share());
+});
+
+test("fill 5: a card dropped in a group whose shares leave room empty fills that room; among fills it is one more fill (L13)", () => {
+    const short = row(kpi("a", share(30)), kpi("b", share(30)));
+    const card = kpi("c", share());
+    const beside = placeTile(short, card, { target: "b", side: "right", edge: false }, undefined, studio, keys()) as LayoutGroup;
+    expect(beside.children.map((c) => [c.key, c.w])).toEqual([["a", share(30)], ["b", share(30)], ["c", fill()]]);
+    const edge = placeTile(short, card, { target: "", side: "left", edge: true }, undefined, studio, keys()) as LayoutGroup;
+    expect(edge.children.map((c) => [c.key, c.w])).toEqual([["c", fill()], ["a", share(30)], ["b", share(30)]]);
+    const filled = placeTile(row(kpi("a", fill()), kpi("b", fill())), card, { target: "b", side: "right", edge: false }, undefined, studio, keys()) as LayoutGroup;
+    expect(filled.children.map((c) => c.w)).toEqual([fill(), fill(), fill()]);
+    // Beside a page that is a row 60% of its room wide: its tiles keep their widths — as shares of the room now, the row
+    // dissolved into the one the drop makes (L10) — and the card fills the room beside them.
+    const part = group("page", "across", [kpi("a", share(50)), kpi("b", share(50))], share(60), share());
+    const besidePage = placeTile(part, card, { target: "", side: "right", edge: true }, undefined, studio, keys()) as LayoutGroup;
+    expect(besidePage.children.map((c) => [c.key, c.w])).toEqual([["a", share(30)], ["b", share(30)], ["c", fill()]]);
+    expect(widths(layoutPage(part, ROOM), ["a", "b"])).toEqual([580, 560]);
+    expect(widths(layoutPage(besidePage, ROOM), ["a", "b", "c"])).toEqual([580, 560, 760]);
+    // Beside a share that has a fill for a neighbour: half that share, as beside any share.
+    const halved = placeTile(row(kpi("a", share(40)), kpi("b", fill())), card, { target: "a", side: "right", edge: false }, undefined, studio, keys()) as LayoutGroup;
+    expect(halved.children.map((c) => [c.key, c.w])).toEqual([["a", share(20)], ["c", share(20)], ["b", fill()]]);
+});
+
+test("fill 6: a size made a fill takes the room left — along its group the empty room, across it the whole — and has no amount (L16, L17)", () => {
+    // 1900 of area: the shares measure 580 and 560, and 760 is empty.
+    const short = row(kpi("a", share(30)), kpi("b", share(30)));
+    const filled = sizeAs(short, "b", "w", "fill", layoutPage(short, ROOM))!;
+    expect(at(filled, "b").w).toEqual(fill());
+    const laid = layoutPage(filled, ROOM);
+    expect(widths(laid, ["a", "b"])).toEqual([580, 1320]);
+    expect(sizeTo(filled, "b", "w", 50)).toBe(filled);
+    expect(sizeAs(filled, "b", "w", "fill", laid)).toBe(filled);
+    // Back to a share: the share it measures.
+    const shared = at(sizeAs(filled, "b", "w", "share", laid), "b").w;
+    expect(shared.kind === "share" ? shared.p : NaN).toBeCloseTo(1320 / 1900 * 100, 6);
+    // Across its group.
+    const column = group("page", "down", [kpi("t", share(50), share(50)), kpi("u", share(), share(50))]);
+    const wide = sizeAs(column, "t", "w", "fill", layoutPage(column, ROOM))!;
+    expect(layoutPage(wide, ROOM).boxes.get("t")!.w).toBe(1900);
+});
+
+test("fill 6: a tile made a fill across its row takes the row with it: the row fills the room its column leaves, and the tile is as tall as the row (L16)", () => {
+    // 1060 of area down: a row 200 high over a foot 200 high leaves 620 empty under them.
+    const page = (): LayoutNode => group("page", "down", [
+        group("row", "across", [kpi("a", share(50), share()), kpi("b", share(50), fixed(100))], share(), fixed(200)),
+        kpi("foot", share(), fixed(200)),
+    ]);
+    const before = layoutPage(page(), ROOM);
+    expect([before.boxes.get("row")!.h, before.boxes.get("a")!.h, before.boxes.get("foot")!.h]).toEqual([220, 220, 220]);
+    const filled = sizeAs(page(), "a", "h", "fill", before)!;
+    expect([at(filled, "a").h, at(filled, "row").h, at(filled, "b").h, at(filled, "foot").h]).toEqual([fill(), fill(), fixed(100), fixed(200)]);
+    const after = layoutPage(filled, ROOM);
+    expect([after.boxes.get("row")!.h, after.boxes.get("a")!.h, after.boxes.get("b")!.h, after.boxes.get("foot")!.h]).toEqual([840, 840, 120, 220]);
+    // A column in a row, likewise: a tile made a fill across the column widens the column into the row's empty room.
+    const wide = (): LayoutNode => group("page", "across", [
+        group("column", "down", [kpi("t", share(), share(50)), kpi("u", share(), share(50))], share(40), share()),
+        kpi("side", fixed(300), share()),
+    ]);
+    const widened = sizeAs(wide(), "t", "w", "fill", layoutPage(wide(), ROOM))!;
+    expect([at(widened, "t").w, at(widened, "column").w, at(widened, "side").w]).toEqual([fill(), fill(), fixed(300)]);
+    expect(layoutPage(widened, ROOM).boxes.get("t")!.w).toBe(1900 - 320);
+});
+
+test("fill 7: a line moved beside a group's only fill leaves it a fill; two fills a line moves between become the shares they measure (L15)", () => {
+    const one = row(kpi("a", share(50)), kpi("b", fill()));
+    const moved = sizeBy(one, "a", "w", 100, layoutPage(one, ROOM))!;
+    const a = at(moved, "a").w;
+    expect(a.kind === "share" ? a.p : NaN).toBeCloseTo(1060 / 1900 * 100, 6);
+    expect(at(moved, "b").w).toEqual(fill());
+    expect(widths(layoutPage(moved, ROOM), ["a", "b"])).toEqual([1060, 840]);
+    const two = row(kpi("a", fill()), kpi("b", fill()), kpi("c", fill()));
+    const before = layoutPage(two, ROOM);
+    const split = sizeBy(two, "a", "w", 100, before)!;
+    expect([at(split, "a").w.kind, at(split, "b").w.kind, at(split, "c").w]).toEqual(["share", "share", fill()]);
+    const after = layoutPage(split, ROOM);
+    expect(widths(after, ["a", "b", "c"])).toEqual([before.boxes.get("a")!.w + 100, before.boxes.get("b")!.w - 100, before.boxes.get("c")!.w]);
+});
+
+test("fill 8: a group's last node made smaller leaves the room empty: its fills become the shares they measure; across its group a fill made smaller is a share (L15)", () => {
+    const two = row(kpi("a", fill()), kpi("b", fill()));
+    const before = layoutPage(two, ROOM);
+    expect(widths(before, ["a", "b"])).toEqual([960, 940]);
+    const smaller = sizeBy(two, "b", "w", -100, before)!;
+    expect([at(smaller, "a").w.kind, at(smaller, "b").w.kind]).toEqual(["share", "share"]);
+    const after = layoutPage(smaller, ROOM);
+    expect(widths(after, ["a", "b"])).toEqual([960, 840]);
+    expect(after.boxes.get("b")!.x).toBe(960);
+    // A fill fills its room: its free edge moves no further out.
+    expect(sizeBy(two, "b", "w", 100, before)).toBe(two);
+    const column = group("page", "down", [kpi("t", fill(), share(50)), kpi("u", share(), share(50))]);
+    const narrowed = at(sizeBy(column, "t", "w", -200, layoutPage(column, ROOM)), "t").w;
+    expect(narrowed.kind === "share" ? narrowed.p : NaN).toBeCloseTo(1700 / 1900 * 100, 6);
+});
+
+test("fill 9: beside a fill a share set leaves the other shares as they are; a fill taken out hands the shares its room, and a share taken out hands a fill its own (L17, L14)", () => {
+    const page = row(kpi("a", share(30)), kpi("b", share(30)), kpi("c", fill()));
+    expect((sizeTo(page, "a", "w", 50) as LayoutGroup).children.map((c) => c.w)).toEqual([share(50), share(30), fill()]);
+    // The fill keeps 5 at least.
+    expect((sizeTo(page, "a", "w", 100) as LayoutGroup).children.map((c) => c.w)).toEqual([share(65), share(30), fill()]);
+    expect((removeTile(page, "c") as LayoutGroup).children.map((c) => [c.key, c.w])).toEqual([["a", share(50)], ["b", share(50)]]);
+    expect((removeTile(page, "a") as LayoutGroup).children.map((c) => [c.key, c.w])).toEqual([["b", share(30)], ["c", fill()]]);
+});
+
+test("fill 10: a group's shares made equal take its fills with them; a group of one fill goes, the fill taking the group's sizes (L10)", () => {
+    const page = row(kpi("a", share(20)), kpi("b", fill()), kpi("c", share(30)));
+    expect((equalShares(page, "page") as LayoutGroup).children.map((c) => c.w)).toEqual([share(100 / 3), share(100 / 3), share(100 / 3)]);
+    expect(tidy(group("g", "across", [kpi("a", fill(), fill())], share(40), fixed(200)))).toEqual(kpi("a", share(40), fixed(200)));
+});
+
 // ── Where a drop lands (L11) ────────────────────────────────────────────────
 
 // Example 1 at 1920 × 1080: tickets 0..340 across; messages 340..1900 × 0..420; response × 420..1060.
@@ -267,14 +461,46 @@ test("L11.3: over a tile, on its nearest side", () => {
     expect(dropAt(layout, 400, 300)).toEqual({ target: "messages", side: "left", edge: false });
     expect(dropAt(layout, 1000, 1000)).toEqual({ target: "response", side: "below", edge: false });
     expect(dropAt(layout, 1850, 700)).toEqual({ target: "response", side: "right", edge: false });
-    // Empty room a group's shares leave lands nowhere.
-    const short = layoutPage(group("page", "across", [tile("a", share(50), share(), KPI), tile("b", share(25), share(), KPI)]), ROOM);
-    expect(dropAt(short, 1600, 500)).toBeUndefined();
-    // One column holds no boxes: the phone's slots serve it.
-    expect(dropAt(layoutPage(desk(), { w: 400, h: 800 }), 100, 100)).toBeUndefined();
 });
 
-test("L11.4: on an empty page, it is the page — and a page whose only tile is the one moved is empty", () => {
+test("L11.4: a point under the page's last node lands after that node, across the page", () => {
+    // a 0..220 high, b 220..440; the page 1060 high.
+    const layout = layoutPage(group("page", "down", [tile("a", share(), fixed(200), KPI), tile("b", share(), fixed(200), KPI)]), ROOM);
+    expect(layout.boxes.get("b")!.y + layout.boxes.get("b")!.h).toBe(440);
+    expect(dropAt(layout, 900, 700)).toEqual({ target: "b", side: "below", edge: false });
+    expect(dropAt(layout, 100, 1000)).toEqual({ target: "b", side: "below", edge: false });
+});
+
+test("L11.4: a point under a short tile in a taller row lands below that tile", () => {
+    const layout = layoutPage(group("page", "across", [tile("short", share(50), fixed(200), KPI), tile("tall", share(50), share(), KPI)]), ROOM);
+    expect(layout.boxes.get("short")!.h).toBe(220);
+    expect(dropAt(layout, 400, 700)).toEqual({ target: "short", side: "below", edge: false });
+    // In a row inside a column: the descent goes into the row, and lands beside its short tile.
+    const nested = layoutPage(group("page", "down", [
+        group("row", "across", [tile("s", share(50), fixed(200), KPI), tile("t", share(50), fixed(600), KPI)], share(), content()),
+        tile("foot", share(), share(100), KPI),
+    ]), ROOM);
+    const s = nested.boxes.get("s")!, row = nested.boxes.get("row")!;
+    expect(row.h).toBeGreaterThan(s.h + 100);
+    expect(dropAt(nested, s.x + 100, s.y + s.h + 60)).toEqual({ target: "s", side: "below", edge: false });
+});
+
+test("L11.4: a point right of a row's last fixed tile lands after it, and room a group's shares leave lands after its last child", () => {
+    const fixedRow = layoutPage(group("page", "across", [tile("a", fixed(320), share(), KPI), tile("b", fixed(320), share(), KPI)]), ROOM);
+    expect(fixedRow.boxes.get("b")!.x + fixedRow.boxes.get("b")!.w).toBe(680);
+    expect(dropAt(fixedRow, 1200, 500)).toEqual({ target: "b", side: "right", edge: false });
+    const short = layoutPage(group("page", "across", [tile("a", share(50), share(), KPI), tile("b", share(25), share(), KPI)]), ROOM);
+    expect(dropAt(short, 1600, 500)).toEqual({ target: "b", side: "right", edge: false });
+});
+
+test("L11.4: a page laid out as one column still lands nowhere: it holds no boxes, and the phone's slots serve it", () => {
+    expect(dropAt(layoutPage(desk(), { w: 400, h: 800 }), 100, 100)).toBeUndefined();
+    const column = layoutPage(group("page", "down", [tile("a", share(), fixed(200), KPI), tile("b", share(), fixed(200), KPI)]), { w: 400, h: 800 });
+    expect(column.column).toBe(true);
+    expect(dropAt(column, 200, 700)).toBeUndefined();
+});
+
+test("L11.5: on an empty page, it is the page — and a page whose only tile is the one moved is empty", () => {
     expect(dropAt(null, 300, 300)).toEqual({ target: "", side: "below", edge: true });
     const alone = layoutPage(tile("only", share(), share(), KPI), ROOM);
     expect(dropAt(alone, 500, 500, "only")).toEqual({ target: "", side: "below", edge: true });
@@ -389,7 +615,7 @@ function untidy(node: LayoutNode, parent: LayoutGroup | null): string | undefine
     if (!isGroupNode(node)) return undefined;
     if (node.children.length < 2) return `${node.key} holds ${node.children.length}`;
     const k = along(node.dir), c = k === "w" ? "h" : "w";
-    if (parent !== null && parent.dir === node.dir && node[k].kind === "share" && shareOf(node[c]) >= 99.999
+    if (parent !== null && parent.dir === node.dir && node[k].kind === "share" && (node[c].kind === "fill" || shareOf(node[c]) >= 99.999)
         && node.children.every((g) => g[k].kind === "share") && node.children.reduce((a, g) => a + shareOf(g[k]), 0) > 99.999) {
         return `${node.key} dissolves into ${parent.key}`;
     }
@@ -441,7 +667,7 @@ test("every edit leaves a tidy tree, laid out with no overlap, every edge on a g
     let n = 0;
     const size = (): LayoutSize => {
         const r = next();
-        return r < 0.6 ? share(next() < 0.4 ? 100 : 5 + next() * 95) : r < 0.85 ? fixed(next() < 0.5 ? int(1, 30) * 20 : int(10, 900)) : content();
+        return r < 0.5 ? share(next() < 0.4 ? 100 : 5 + next() * 95) : r < 0.65 ? fill() : r < 0.87 ? fixed(next() < 0.5 ? int(1, 30) * 20 : int(10, 900)) : content();
     };
     const random = (depth: number): LayoutNode => depth >= 3 || next() < 0.35
         ? tile(`t${n++}`, size(), size(), pick(LEASTS))
@@ -479,7 +705,7 @@ test("every edit leaves a tidy tree, laid out with no overlap, every edge on a g
             else if (kind === "px") after = sizeTo(tree, pick(nodes).key, axis, int(0, 1200), undefined);
             else if (kind === "equal") after = groups.length ? equalShares(tree, pick(groups).key) : tree;
             else if (kind === "turn") after = groups.length ? turn(tree, pick(groups).key, pick(["across", "down"] as const)) : tree;
-            else if (kind === "kind") after = sizeAs(tree, pick(nodes).key, axis, pick(["share", "fixed", "content"] as const), layout);
+            else if (kind === "kind") after = sizeAs(tree, pick(nodes).key, axis, pick(["share", "fixed", "content", "fill"] as const), layout);
             else {
                 // A line between two neighbours (a node with one after it), or a free edge (any other).
                 const found = find(tree, target.key)!;

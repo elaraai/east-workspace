@@ -224,8 +224,8 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             gap: "{spacing.3}",
         },
         fieldLabel: { textStyle: "body.sm", color: "fg" },
-        /* The width's and the height's amount fields (#1962). */
-        heightField: { flex: "none", width: "96px" },
+        /* The width's and the height's amount fields (#1962): as wide as the strip over them, as every control of the pane is. */
+        heightField: { flex: "none", width: "100%" },
         footer: {
             textStyle: "mono.xs",
             marginTop: "auto",
@@ -592,7 +592,8 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
         /* A menu's form, and a folding heading's body: inset 8 — but in a pill's settings (#1961), which stand in the pane at its
            own width, none inline. */
         menuForm: { display: "flex", flexDirection: "column", gap: "10px", padding: "6px {spacing.2} {spacing.2}", minWidth: 0, "[data-pill-area] &": { paddingInline: "0" } },
-        /* A heading that folds in place (#1960, #1961): a chevron, its label and, closed, what it holds set — one 32px row. */
+        /* A heading that folds in place (#1960, #1961): a chevron, its label and, closed, what it holds set — one 32px row, its
+           words from its start: what is set stands beside the label, never centred in the room after it. */
         fold: {
             display: "flex",
             alignItems: "center",
@@ -601,6 +602,7 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             minHeight: "{spacing.8}",
             paddingInline: "{spacing.2}",
             borderRadius: "{radii.sm}",
+            textAlign: "start",
             _hover: { background: "bg.canvas" },
             _focusVisible: { outline: "none", boxShadow: "focus" },
         },

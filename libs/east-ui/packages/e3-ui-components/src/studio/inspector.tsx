@@ -19,23 +19,25 @@
  * - **Within** — the groups it sits in, outermost first, each a button that
  *   selects it (`onSelect`): a group is selected from here alone. A placement
  *   on the page itself names the page, disabled.
- * - **Width** and **Height** — Share, Fixed or Content, which asks for the
- *   size's kind (`widthAs`, `heightAs`); and its amount with its unit, `33%` or
- *   `320 px`, which asks for the size (`width`, `height`) — read-only for
- *   Content. A share steps by 5 and a fixed size by a grid cell (↑ / ↓). Under
- *   a fixed width, that a screen too narrow takes it down; under a fixed
- *   height, that a shorter screen scrolls.
+ * - **Width** and **Height** — Share, Fixed, Content or Fill, which asks for
+ *   the size's kind (`widthAs`, `heightAs`); and, under a Share or a Fixed
+ *   size, its amount with its unit, `33%` or `320 px`, a field as wide as the
+ *   strip over it, which asks for the size (`width`, `height`). A size of
+ *   Content or of Fill — the room left in its row or its column — holds no
+ *   amount, so it has no field. A share steps by 5 and a fixed size
+ *   by a grid cell (↑ / ↓). Under a fixed width, that a screen too narrow
+ *   takes it down; under a fixed height, that a shorter screen scrolls.
  * - **Arrangement** — Across or Down (`direction`) and Make shares equal
  *   (`equal`): a group's own, disabled for a tile, which says why.
  *
  * Its layout is the `studioInspector` recipe's; its controls are the theme's
- * shared ones — the segment strip ({@link SegStrip}), the numeric `input` and
- * the outline button.
+ * shared ones — the segment strip ({@link SegStrip}), the `input` as the
+ * Configure tab's number fields draw it, and the outline button.
  *
  * In a phone's frame (`Studio Mobile Spec.md` ST24–ST26) its rows stay and its
  * layout is at touch size: Within with Move, which starts placing a tile; each
- * size's kind three 48 segments, over its amount as the tile bar's stepper;
- * the arrangement two 48 segments over Make shares equal. With nothing
+ * size's kind four 48 segments, over its amount as the tile bar's stepper
+ * where it holds one; the arrangement two 48 segments over Make shares equal. With nothing
  * selected, a checklist that says tap.
  *
  * @packageDocumentation
@@ -45,7 +47,7 @@ import { memo, useCallback, useEffect, useId, useState, type KeyboardEvent } fro
 import { Box, Button as ChakraButton, chakra, useRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
-    faArrowsLeftRight, faArrowsUpDown, faCompress, faEquals, faMinus, faPercent, faPlus, faRulerHorizontal, faUpDownLeftRight,
+    faArrowsLeftRight, faArrowsUpDown, faCompress, faEquals, faExpand, faMinus, faPercent, faPlus, faRulerHorizontal, faUpDownLeftRight,
     type IconDefinition,
 } from "@fortawesome/free-solid-svg-icons";
 import { FloatType, IntegerType, equalFor, lessFor, variant, type ValueTypeOf } from "@elaraai/east";
@@ -83,6 +85,7 @@ const KINDS = [
     { kind: "share", icon: faPercent, name: (m: StudioMessages) => m.sizeShare() },
     { kind: "fixed", icon: faRulerHorizontal, name: (m: StudioMessages) => m.sizeFixed() },
     { kind: "content", icon: faCompress, name: (m: StudioMessages) => m.sizeContent() },
+    { kind: "fill", icon: faExpand, name: (m: StudioMessages) => m.sizeFill() },
 ] as const satisfies readonly { kind: Kind; icon: IconDefinition; name: (m: StudioMessages) => string }[];
 /** The directions a group lays out its placements, in the strip's order, with their icons on a phone. */
 const DIRECTIONS = [
@@ -90,9 +93,12 @@ const DIRECTIONS = [
     { direction: "down", icon: faArrowsUpDown, name: (m: StudioMessages) => m.down() },
 ] as const;
 
+/** Whether a size holds an amount: a share's percent or a fixed size's px. A size of content or of fill holds none. */
+const holdsAmount = (size: Size): boolean => size.type === "share" || size.type === "fixed";
+
 /**
  * A size's amount as its field and its stepper say it: `33%`, `320 px`, or the
- * word for its content's.
+ * word for its content's or for the room left.
  *
  * @param size - The size
  * @param m - The words
@@ -104,6 +110,7 @@ function amountWords(size: Size, m: StudioMessages, words: Formatters): string {
         case "share": return m.percent({ percent: words.bare(Math.round(size.value)) });
         case "fixed": return m.px({ px: words.bare(Number(size.value)) });
         case "content": return m.sizeContent();
+        case "fill": return m.sizeFill();
     }
 }
 
@@ -120,6 +127,7 @@ function stepped(size: Size, by: 1 | -1): Size {
         case "share": return variant("share", Math.min(SHARE_MOST, Math.max(SHARE_LEAST, size.value + by * SHARE_STEP)));
         case "fixed": return variant("fixed", BigInt(Math.min(FIXED_MOST, Math.max(SNAP_GRID_CELL, Number(size.value) + by * SNAP_GRID_CELL))));
         case "content": return size;
+        case "fill": return size;
     }
 }
 
@@ -129,7 +137,7 @@ function stepped(size: Size, by: 1 | -1): Size {
  *
  * @param size - The size as it stands
  * @param typed - What was typed: a number, its decimal point a point or a comma
- * @returns The size; `undefined` where nothing is asked — no number, or a size of content
+ * @returns The size; `undefined` where nothing is asked — no number, or a size of content or of fill
  */
 function typedSize(size: Size, typed: string): Size | undefined {
     const amount = Number.parseFloat(typed.replace(",", "."));
@@ -138,6 +146,7 @@ function typedSize(size: Size, typed: string): Size | undefined {
         case "share": return variant("share", Math.min(SHARE_MOST, Math.max(SHARE_LEAST, amount)));
         case "fixed": return variant("fixed", BigInt(Math.min(FIXED_MOST, Math.max(SNAP_GRID_CELL, Math.round(amount)))));
         case "content": return undefined;
+        case "fill": return undefined;
     }
 }
 
@@ -147,6 +156,7 @@ function steps(size: Size): { smaller: boolean; larger: boolean } {
         case "share": return { smaller: floatLess(SHARE_LEAST, size.value), larger: floatLess(size.value, SHARE_MOST) };
         case "fixed": return { smaller: intLess(BigInt(SNAP_GRID_CELL), size.value), larger: intLess(size.value, BigInt(FIXED_MOST)) };
         case "content": return { smaller: false, larger: false };
+        case "fill": return { smaller: false, larger: false };
     }
 }
 
@@ -162,10 +172,10 @@ export interface StudioInspectorProps {
 export type InspectorPhone = NonNullable<StudioInspectorProps["phone"]>;
 
 /**
- * A size's amount, as a field: its number with its unit while it is not being
- * typed in, its number alone while it is. Enter or leaving it asks for the
- * amount typed; Esc puts the amount back; ↑ / ↓ step it. Read-only for a size
- * of content, which holds no amount.
+ * A share's or a fixed size's amount, as a field: its number with its unit
+ * while it is not being typed in, its number alone while it is. Enter or
+ * leaving it asks for the amount typed; Esc puts the amount back; ↑ / ↓ step
+ * it. A size of content or of fill holds no amount and is given no field.
  */
 function AmountField({ id, axis, size, onSize, css }: { id: string; axis: Axis; size: Size; onSize: (size: Size) => void; css: SystemStyleObject[] }) {
     const m = useStudioMessages();
@@ -175,12 +185,10 @@ function AmountField({ id, axis, size, onSize, css }: { id: string; axis: Axis; 
     // What is typed, while the field is being typed in; `undefined` while it shows the amount.
     const [typed, setTyped] = useState<string | undefined>(undefined);
     useEffect(() => { setTyped(undefined); }, [size]);
-    const content = size.type === "content";
     const ask = (next: Size | undefined) => {
         if (next !== undefined && !sizeEqual(next, size)) onSize(next);
     };
     const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-        if (content) return;
         if (e.key === "Enter") {
             e.preventDefault();
             if (typed !== undefined) ask(typedSize(size, typed));
@@ -197,11 +205,10 @@ function AmountField({ id, axis, size, onSize, css }: { id: string; axis: Axis; 
             id={id}
             css={css}
             value={typed ?? shown}
-            readOnly={content}
             inputMode="decimal"
             autoComplete="off"
             data-inspector-amount={axis}
-            onFocus={() => { if (!content) setTyped(bare); }}
+            onFocus={() => setTyped(bare)}
             onChange={(e) => setTyped(e.target.value.replace(/[^0-9.,]/g, ""))}
             onBlur={() => {
                 if (typed !== undefined) ask(typedSize(size, typed));
@@ -283,7 +290,8 @@ export const StudioInspector = memo(function StudioInspector({ value, phone }: S
     const styles = useSlotStyles("studioInspector");
     const ps = useSlotStyles("studioPhone");
     const grid = useSlotStyles("snapGridPhone");
-    const input = useRecipe({ key: "input" })({ variant: "numeric", size: "sm" }) as SystemStyleObject;
+    // The field the Configure tab's numbers are typed in: the input at its own size, its words from its start.
+    const input = useRecipe({ key: "input" })({}) as SystemStyleObject;
     const m = useStudioMessages();
     const words = useFormatters();
     const widthId = useId();
@@ -341,17 +349,20 @@ export const StudioInspector = memo(function StudioInspector({ value, phone }: S
                             ))}
                         </Box>
                     </Box>
-                    <Box css={ps.layoutRow}>
-                        <Box as="span" css={ps.layoutLabel}>{kind?.name(m)}</Box>
-                        <Box css={grid.stepper} role="group" aria-label={label(axis)}>
-                            <chakra.button type="button" css={grid.stepperButton} aria-label={m.decreaseSize({ axis })} disabled={!can.smaller}
-                                onClick={() => askSize(axis, stepped(size, -1))}><FontAwesomeIcon icon={faMinus} /></chakra.button>
-                            <Box as="output" css={grid.stepperValue} data-dirty={(axis === "width" ? phone.dirtyWidth : phone.dirtyHeight) ? "" : undefined}
-                                data-inspector-amount={axis}>{amountWords(size, m, words)}</Box>
-                            <chakra.button type="button" css={grid.stepperButton} aria-label={m.increaseSize({ axis })} disabled={!can.larger}
-                                onClick={() => askSize(axis, stepped(size, 1))}><FontAwesomeIcon icon={faPlus} /></chakra.button>
+                    {/* A size of content or of fill holds no amount: no stepper. */}
+                    {holdsAmount(size) && (
+                        <Box css={ps.layoutRow}>
+                            <Box as="span" css={ps.layoutLabel}>{kind?.name(m)}</Box>
+                            <Box css={grid.stepper} role="group" aria-label={label(axis)}>
+                                <chakra.button type="button" css={grid.stepperButton} aria-label={m.decreaseSize({ axis })} disabled={!can.smaller}
+                                    onClick={() => askSize(axis, stepped(size, -1))}><FontAwesomeIcon icon={faMinus} /></chakra.button>
+                                <Box as="output" css={grid.stepperValue} data-dirty={(axis === "width" ? phone.dirtyWidth : phone.dirtyHeight) ? "" : undefined}
+                                    data-inspector-amount={axis}>{amountWords(size, m, words)}</Box>
+                                <chakra.button type="button" css={grid.stepperButton} aria-label={m.increaseSize({ axis })} disabled={!can.larger}
+                                    onClick={() => askSize(axis, stepped(size, 1))}><FontAwesomeIcon icon={faPlus} /></chakra.button>
+                            </Box>
                         </Box>
-                    </Box>
+                    )}
                     {said !== undefined && <Box as="span" css={styles.fldHint} data-inspector-note={axis}>{said}</Box>}
                 </>
             );
@@ -403,15 +414,17 @@ export const StudioInspector = memo(function StudioInspector({ value, phone }: S
     const sizeField = (axis: Axis, id: string) => {
         const size = sizeOf(axis);
         const said = note(axis);
+        // A size of content or of fill holds no amount: no field, and the label names no control.
+        const amount = holdsAmount(size);
         return (
             <Box css={styles.fld} data-inspector-size={axis}>
-                <chakra.label css={styles.fldLabel} htmlFor={id}>{label(axis)}</chakra.label>
+                <chakra.label css={styles.fldLabel} htmlFor={amount ? id : undefined}>{label(axis)}</chakra.label>
                 <SegStrip label={label(axis)} name={`${axis}-kind`} options={KINDS.map((k) => ({ key: k.kind, label: k.name(m) }))} current={size.type}
                     onPick={(picked) => {
                         const kind = KINDS.find((k) => k.kind === picked)?.kind;
                         if (kind !== undefined) askKind(axis, kind);
                     }} />
-                <AmountField id={id} axis={axis} size={size} onSize={(next) => askSize(axis, next)} css={[input, styles.heightField!]} />
+                {amount && <AmountField id={id} axis={axis} size={size} onSize={(next) => askSize(axis, next)} css={[input, styles.heightField!]} />}
                 {said !== undefined && <Box as="span" css={styles.fldHint} data-inspector-note={axis}>{said}</Box>}
             </Box>
         );

@@ -310,6 +310,11 @@ describe("Studio.changes (#992, R5)", () => {
             [variant("resized", { cell: "c-trend", content: variant("component", "revenue_trend"), detail: "height 100% → 240 px" })]);
         assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [kpi!, r2!, { ...trend!, width: variant("share", 50.0), height: variant("content", null) }, bars!, r3!, orders!, spark!, roster!] }),
             [variant("resized", { cell: "c-trend", content: variant("component", "revenue_trend"), detail: "width 67% → 50% · height 100% → content" })]);
+        // A fill, the room left, has no amount: it is said by its kind, as a content size is.
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [kpi!, r2!, { ...trend!, width: variant("fill", null) }, bars!, r3!, orders!, spark!, roster!] }),
+            [variant("resized", { cell: "c-trend", content: variant("component", "revenue_trend"), detail: "width 67% → fill" })]);
+        assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [{ ...kpi!, height: variant("fill", null) }, r2!, trend!, bars!, r3!, orders!, spark!, roster!] }),
+            [variant("resized", { cell: "c-kpi", content: variant("component", "kpi_rail"), detail: "height content → fill" })]);
         assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [kpi!, { ...r2!, height: variant("fixed", 300n) }, trend!, bars!, r3!, orders!, spark!, roster!] }),
             [variant("resized", { cell: "r2", content: across, detail: "height content → 300 px" })]);
         assert.deepEqual(changes(OVERVIEW, { ...OVERVIEW, cells: [kpi!, r2!, { ...trend!, title: some("Revenue") }, bars!, r3!, orders!, spark!, roster!] }),

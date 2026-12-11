@@ -21,7 +21,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { variant, type ValueTypeOf } from "@elaraai/east";
 import type { SnapGrid } from "@elaraai/east-ui/internal";
 import {
-    LAYOUT_DEFAULTS, SNAP_GRID_CELL, SNAP_GRID_GAP, content, fixed, layoutPage, share, treeOf,
+    LAYOUT_DEFAULTS, SNAP_GRID_CELL, SNAP_GRID_GAP, content, fill, fixed, layoutPage, share, treeOf,
     type LayoutEntry, type LayoutExtent, type LayoutNode, type LayoutRoom, type LayoutSize, type PageLayout,
 } from "./layout.js";
 import type { SnapGridWords } from "./messages.js";
@@ -56,6 +56,7 @@ export function layoutSize(size: SnapGridSizeValue): LayoutSize {
         case "share": return share(size.value);
         case "fixed": return fixed(Number(size.value));
         case "content": return content();
+        case "fill": return fill();
     }
 }
 
@@ -70,6 +71,7 @@ export function sizeValue(size: LayoutSize): SnapGridSizeValue {
         case "share": return variant("share", size.p);
         case "fixed": return variant("fixed", BigInt(Math.round(size.px)));
         case "content": return variant("content", null);
+        case "fill": return variant("fill", null);
     }
 }
 
@@ -116,8 +118,8 @@ export function pageTree(cells: readonly Pick<SnapGridLayoutCell, "key" | "paren
 }
 
 /**
- * A size in the canvas's words: `33%`, `320 px` or `content`; a fixed width that
- * gave way to the room, `320 px (300 now)`.
+ * A size in the canvas's words: `33%`, `320 px`, `content` or `fill`; a fixed
+ * width that gave way to the room, `320 px (300 now)`.
  *
  * @param size - The size
  * @param words - The canvas's words
@@ -128,6 +130,7 @@ export function sizeText(size: LayoutSize, words: SnapGridWords, now?: number): 
     switch (size.kind) {
         case "share": return words.m.sizeShare({ p: words.number(Math.round(size.p)) });
         case "content": return words.m.sizeContent();
+        case "fill": return words.m.sizeFill();
         case "fixed": {
             const px = words.m.sizeFixed({ px: words.number(Math.round(size.px)) });
             return now !== undefined && now < size.px - 0.5 ? words.m.sizeSqueezed({ size: px, now: words.number(Math.round(now)) }) : px;

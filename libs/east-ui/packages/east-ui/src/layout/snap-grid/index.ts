@@ -9,8 +9,9 @@
  * (#995).
  *
  * `SnapGrid.Root(data, config)` lays the host's rows out as a tree of tiles
- * and groups, every tile and group sized in px, as a share of its room, or by
- * its content: the canvas under the Studio's builder, a published page, and —
+ * and groups, every tile and group sized in px, as a share of its room, by
+ * its content, or to the room left: the canvas under the Studio's builder, a
+ * published page, and —
  * `variant: "wireframe"` — the page library's thumbnails. The host's
  * collection is the source, as for the Sheet and the Plan: `cell` maps one row
  * to its {@link SnapGridCellType} — a tile with `SnapGrid.cell`, a group with
@@ -128,8 +129,8 @@ export {
  *
  * @property key - The cell's identity
  * @property parent - The key of the group it sits in; `none`, the page itself
- * @property width - Its width: a share of its room, fixed px, or its content's
- * @property height - Its height: a share of its room, fixed px, or its content's
+ * @property width - Its width: a share of its room, fixed px, its content's, or the room left
+ * @property height - Its height: a share of its room, fixed px, its content's, or the room left
  * @property direction - `some` for a group — across or down; `none` for a tile
  * @property minWidth - The visible tile's least width in px; `none`, one grid cell
  * @property minHeight - The visible tile's least height in px; `none`, one grid cell
@@ -273,7 +274,8 @@ export interface SnapGridCellFields {
     parent?: SubtypeExprOrValue<OptionType<StringType>>;
     /**
      * Its width — `variant("share", 40.0)` for 40 percent of its room, `variant("fixed", 320n)` for 320 px,
-     * `variant("content", null)` for its content's; `share(100)` when omitted.
+     * `variant("content", null)` for its content's, `variant("fill", null)` for the room left; `share(100)` when
+     * omitted.
      */
     width?: SubtypeExprOrValue<SnapGridSizeType>;
     /** Its height, as `width` is given; `share(100)` when omitted. */
@@ -560,7 +562,7 @@ function createCell(fields: SnapGridCellFields): ExprType<SnapGridCellType> {
  * @remarks
  * A group has no content and no tile frame. Its children share its room along
  * it — a row's widths, a column's heights — and each is sized across it by its
- * own share, px or content. A row whose height is `content` is as tall as its
+ * own share, px, content or fill. A row whose height is `content` is as tall as its
  * tallest tile's content, and the tiles in it whose height is `share(100)` are
  * as tall as the row.
  *
@@ -713,11 +715,13 @@ function createViewState(state?: {
  * ({@link SnapGrid.group}), and a group lays the cells whose `parent` names it
  * out across or down, in their order in `data`, a `Dict`'s by key. Cells with
  * no parent are a column. Every tile and group has a width and a height, each
- * a share of its room, fixed px, or its content's own size; every edge rests
- * on a grid line, with one grid cell of gap between tiles. Along a group the
- * fixed and content sizes are taken first and the shares divide the room left,
- * an empty end where they total under 100; across it each child takes its own
- * share, px or content from the group's start. Nothing is laid out under its
+ * a share of its room, fixed px, its content's own size, or a fill — the room
+ * left; every edge rests on a grid line, with one grid cell of gap between
+ * tiles. Along a group the fixed and content sizes are taken first and the
+ * shares divide the room left; the fills take what the shares leave, in equal
+ * parts, and with no fill the end is empty where the shares total under 100.
+ * Across it each child takes its own share, px or content from the group's
+ * start, and a fill all of it. Nothing is laid out under its
  * least size (`minWidth`, `minHeight`). On a screen too narrow a fixed width
  * gives way and a fixed height holds, the page scrolling down, never
  * sideways; under a narrow container, or one narrower than the page's least
@@ -1063,7 +1067,7 @@ export interface SnapGridNamespace {
         Root: typeof SnapGridRootType;
         /** One node of the page, a tile or a group ({@link SnapGridCellType}). */
         Cell: typeof SnapGridCellType;
-        /** A tile's or a group's size on one axis: a share, fixed px, or its content's ({@link SnapGridSizeType}). */
+        /** A tile's or a group's size on one axis: a share, fixed px, its content's, or the room left ({@link SnapGridSizeType}). */
         Size: typeof SnapGridSizeType;
         /** How a group lays its children out: across or down ({@link SnapGridDirectionType}). */
         Direction: typeof SnapGridDirectionType;

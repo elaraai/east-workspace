@@ -17,10 +17,11 @@
  *    fixed height keeps it (L2, L4, L5).
  *  - F2 Long page in View: when fixed heights are taller than the room, each
  *    holds its height and the frame scrolls (L7).
- *  - F3 Builder canvas and Preview (unscaled Tablet and scaled Desktop): the
- *    same page fills the canvas's room above the end zone
- *    (`[data-snap-grid-end]`), which stays visible without scrolling; a long
- *    page scrolls and keeps its fixed heights.
+ *  - F3 Builder canvas and Preview (Desktop at its panel's width and Tablet at
+ *    its 1024 px, both unscaled): the same page fills the canvas's room
+ *    without scrolling — a page that holds a tile draws no end zone
+ *    (`[data-snap-grid-end]`), and its room is the page's, to the canvas's foot
+ *    (L11); a long page scrolls and keeps its fixed heights.
  *  - F4 A tile beside a column (L1), the place of a row-spanning cell before
  *    #1962: the column's first tile keeps its fixed height, its last takes the
  *    room left, and the tile beside the column is as tall as the column, top
@@ -157,7 +158,7 @@ test.describe("Studio last-row vertical fill", () => {
             await expect.poll(readLong).toEqual({ scrolls: true, cellHeight: 240 });
         });
 
-        test("F3: Builder Editor Canvas fills the last row with the end zone visible without scrolling, and Preview fills at both scaled Desktop and unscaled Tablet widths", async ({ page }) => {
+        test("F3: Builder Editor Canvas fills the last row to the canvas's foot without scrolling — no end zone on a page that holds a tile (L11) — and Preview fills at Desktop's panel width and at Tablet's 1024 px, both unscaled", async ({ page }) => {
             const { frame, writeCells } = await openLibrary(page, 1240);
             // A KPI rail 100 high over a row that takes the room left (L4).
             await writeCells([
@@ -177,18 +178,19 @@ test.describe("Studio last-row vertical fill", () => {
                 const row = root.querySelector<HTMLElement>('[data-library-shown] [data-snap-grid-rows] [data-snap-grid-group="f-row"]');
                 const stretched = root.querySelector<HTMLElement>('[data-library-shown] [data-snap-grid-tile="f-stretch"] > [data-frame]');
                 const pinned = root.querySelector<HTMLElement>('[data-library-shown] [data-snap-grid-tile="f-top"] > [data-frame]');
-                const end = root.querySelector<HTMLElement>("[data-library-shown] [data-snap-grid-end]");
-                if (!canvas || !viewport || !row || !stretched || !pinned || !end) return null;
-                const vpRect = viewport.getBoundingClientRect();
+                if (!canvas || !viewport || !row || !stretched || !pinned) return null;
                 const rowRect = row.getBoundingClientRect();
-                const endRect = end.getBoundingClientRect();
+                // The canvas's foot, inside its edge: the page's room reaches it, no end zone taking any (L11). Under the
+                // row's visible foot, the half gap its box keeps and what is left of the room past its whole cells.
+                const inner = canvas.getBoundingClientRect().bottom - Number.parseFloat(getComputedStyle(canvas).borderBottomWidth);
+                const left = inner - rowRect.bottom;
                 return {
                     scrolls: viewport.scrollHeight > viewport.clientHeight + 1,
                     rowGrew: Math.round(rowRect.height) > 300,
                     stretchFillsRow: Math.abs(stretched.getBoundingClientRect().height - rowRect.height) <= 1.5,
                     topHeight: Math.round(pinned.getBoundingClientRect().height),
-                    endBelowRow: endRect.top >= rowRect.bottom - 1,
-                    endVisible: endRect.bottom <= vpRect.bottom + 1.5,
+                    noEndZone: root.querySelector("[data-library-shown] [data-snap-grid-end]") === null,
+                    endsWithinACell: left >= 0 && left <= 40,
                 };
             });
             await expect.poll(readCanvas).toEqual({
@@ -196,11 +198,11 @@ test.describe("Studio last-row vertical fill", () => {
                 rowGrew: true,
                 stretchFillsRow: true,
                 topHeight: 160,
-                endBelowRow: true,
-                endVisible: true,
+                noEndZone: true,
+                endsWithinACell: true,
             });
 
-            // Open Preview and verify both scaled Desktop (1440 in ~1240 frame) and unscaled Tablet (1024).
+            // Open Preview and verify both Desktop (the ~1240 frame's own panel width) and Tablet (1024), each unscaled.
             await frame.locator("[data-library-shown] [data-studio-preview]").click();
             await settled(page);
             const readPreview = () => frame.evaluate((root) => {
@@ -217,6 +219,7 @@ test.describe("Studio last-row vertical fill", () => {
                 const left = (innerBottom - rowRect.bottom) / zoom;
                 return {
                     device: pFrame.getAttribute("data-publish-frame"),
+                    zoom,
                     scrolls: main.scrollHeight > main.clientHeight + 2,
                     endsWithinACell: left >= -1 && left <= 21,
                     rowGrew: rowRect.height / zoom > 300,
@@ -226,6 +229,7 @@ test.describe("Studio last-row vertical fill", () => {
             });
             await expect.poll(readPreview).toEqual({
                 device: "desktop",
+                zoom: 1,
                 scrolls: false,
                 endsWithinACell: true,
                 rowGrew: true,
@@ -237,6 +241,7 @@ test.describe("Studio last-row vertical fill", () => {
             await settled(page);
             await expect.poll(readPreview).toEqual({
                 device: "tablet",
+                zoom: 1,
                 scrolls: false,
                 endsWithinACell: true,
                 rowGrew: true,
@@ -311,20 +316,22 @@ test.describe("Studio last-row vertical fill", () => {
                 const reach = root.querySelector<HTMLElement>('[data-library-shown] [data-snap-grid-tile="f-reach"] > [data-frame]');
                 const first = root.querySelector<HTMLElement>('[data-library-shown] [data-snap-grid-tile="f-first"] > [data-frame]');
                 const last = root.querySelector<HTMLElement>('[data-library-shown] [data-snap-grid-tile="f-last"] > [data-frame]');
-                const end = root.querySelector<HTMLElement>("[data-library-shown] [data-snap-grid-end]");
-                if (!viewport || !reach || !first || !last || !end) return null;
-                const vpRect = viewport.getBoundingClientRect();
+                const canvas = root.querySelector<HTMLElement>("[data-library-shown] [data-snap-grid-canvas]");
+                if (!viewport || !reach || !first || !last || !canvas) return null;
                 const rRect = reach.getBoundingClientRect();
                 const fRect = first.getBoundingClientRect();
                 const lRect = last.getBoundingClientRect();
-                const endRect = end.getBoundingClientRect();
+                // The page's room reaches the canvas's foot: no end zone takes any (L11).
+                const inner = canvas.getBoundingClientRect().bottom - Number.parseFloat(getComputedStyle(canvas).borderBottomWidth);
+                const left = inner - lRect.bottom;
                 return {
                     scrolls: viewport.scrollHeight > viewport.clientHeight + 1,
                     firstHeight: Math.round(fRect.height),
                     lastGrew: Math.round(lRect.height) > 260,
                     reachAlignedTop: Math.abs(rRect.top - fRect.top) <= 1.5,
                     reachAlignedBottom: Math.abs(rRect.bottom - lRect.bottom) <= 1.5,
-                    endVisible: endRect.top >= lRect.bottom - 1 && endRect.bottom <= vpRect.bottom + 1.5,
+                    noEndZone: root.querySelector("[data-library-shown] [data-snap-grid-end]") === null,
+                    endsWithinACell: left >= 0 && left <= 40,
                 };
             });
             await expect.poll(readCanvasRun).toEqual({
@@ -333,7 +340,8 @@ test.describe("Studio last-row vertical fill", () => {
                 lastGrew: true,
                 reachAlignedTop: true,
                 reachAlignedBottom: true,
-                endVisible: true,
+                noEndZone: true,
+                endsWithinACell: true,
             });
         });
     });

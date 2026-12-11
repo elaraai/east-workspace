@@ -130,7 +130,7 @@ const look = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>("[dat
 /** A tile's look, by its key. */
 const lookOf = (root: HTMLElement, key: string) => look(root).find(([held]) => held === key);
 
-/** A tile's width as its name says it: `48%`, `320 px`, `content`. */
+/** A tile's width as its name says it: `48%`, `320 px`, `content`, `fill`. */
 const widthSaid = (root: HTMLElement, key: string) => /, (.+) wide, /.exec(tile(root, key)?.getAttribute("aria-label") ?? "")?.[1];
 
 /** A width as the canvas names it. */
@@ -139,6 +139,7 @@ function widthWords(size: Size): string {
         case "share": return `${printWhole(BigInt(Math.round(size.value)))}%`;
         case "fixed": return `${printWhole(size.value)} px`;
         case "content": return "content";
+        case "fill": return "fill";
     }
 }
 
@@ -176,20 +177,27 @@ async function moveBeside(root: HTMLElement, key: string, beside: string) {
     await settle();
 }
 
-/** Drops a palette card on the canvas's end zone, as a pointer drags it there. */
+/**
+ * Drops a palette card at the page's foot, as a pointer drags it there (L11): 10 px over the page's bottom edge, inside
+ * the band along it — a page that holds a tile draws no end zone.
+ */
 async function dropCard(root: HTMLElement, name: string) {
     const palette = root.querySelector<HTMLElement>('[data-frame-slot="start"]')!;
     const card = within(palette).getByText(name).closest("[data-clickable]") as HTMLElement;
-    const end = root.querySelector<HTMLElement>("[data-snap-grid-end]")!;
+    const page = root.querySelector<HTMLElement>("[data-snap-grid-rows]")!;
+    const px = (property: string) => Number.parseFloat(page.style.getPropertyValue(property));
+    // The page's own px are the client's: jsdom lays the page at 0, unscaled.
+    const x = px("--snap-grid-w") / 2;
+    const y = px("--snap-grid-h") - 10;
     const hadOwn = Object.prototype.hasOwnProperty.call(document, "elementFromPoint");
     const previous = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
     try {
         await act(async () => {
             fireEvent.pointerDown(card, { clientX: 0, clientY: 0 });
-            Object.defineProperty(document, "elementFromPoint", { configurable: true, writable: true, value: () => end });
-            fireEvent.pointerMove(document, { clientX: 10, clientY: 10 });
+            Object.defineProperty(document, "elementFromPoint", { configurable: true, writable: true, value: () => page });
+            fireEvent.pointerMove(document, { clientX: x, clientY: y });
         });
-        await act(async () => { fireEvent.pointerUp(document, { clientX: 10, clientY: 10 }); });
+        await act(async () => { fireEvent.pointerUp(document, { clientX: x, clientY: y }); });
     } finally {
         if (hadOwn && previous !== undefined) Object.defineProperty(document, "elementFromPoint", previous);
         else delete (document as { elementFromPoint?: unknown }).elementFromPoint;

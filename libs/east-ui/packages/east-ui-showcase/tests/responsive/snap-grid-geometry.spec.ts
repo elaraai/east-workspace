@@ -14,11 +14,14 @@
  * on a page at rest; no screenshot is read.
  *
  * The editing canvas (#990, #1962), on the builder example: the 20 px grid
- * drawn behind the page, the end zone under the page's box and the stage a
+ * drawn behind the page; a page that holds a tile drawing no end zone, laid
+ * out in the room it took, and a drag resting at its foot (L11); an empty
+ * page's end zone at the panel's top, over the page's room, and the stage a
  * drag resting on it draws — its words led by Font Awesome's caret, centred on
- * their line (#1263) — and the canvas under a design width and a zoom, where a
- * width drag is read in the canvas's unzoomed px: pointer gestures a real
- * browser lays out, where the DOM tests fake the layout.
+ * their line (#1263) — and the canvas under a design width and a zoom, where
+ * a width drag is read in the canvas's unzoomed px: pointer gestures a real
+ * browser lays out, where the DOM tests fake the layout. Where a drop's mark
+ * draws, over everything in the page, is `snap-grid-drop-marks.spec.ts`'s.
  *
  * Every edge on a grid line at each device width, one column under 480 px,
  * fixed widths on a narrower screen and the handles landing on the grid are
@@ -223,8 +226,9 @@ function boxOf(el: Locator): Promise<{ x: number; y: number; w: number; h: numbe
 
 test.describe("SnapGrid editing canvas (#990, #1962)", () => {
     // Keyed on the device, not the width: the viewport below is this block's own —
-    // tall enough that the builder's frame (#995) holds the end zone clear of
-    // the window's edge, where a resting drag would scroll the page.
+    // tall enough that the builder's frame (#995) holds the page's foot and an
+    // empty page's end zone clear of the window's edge, where a resting drag
+    // would scroll the page.
     test.skip(({ isMobile }) => isMobile, "the builder is a desktop surface, measured with a mouse");
     test.use({ viewport: { width: 1600, height: 1200 } });
 
@@ -245,41 +249,33 @@ test.describe("SnapGrid editing canvas (#990, #1962)", () => {
         })).toEqual({ size: "20px 20px, 20px 20px", lines: 2, behind: true, coversPage: true });
     });
 
-    test("the end zone: 64px, dashed, a 10px radius, 12px under the page's box; resting a tile on it makes it the target, and the tile takes a row of its own at the page's foot (L11)", async ({ page }) => {
+    test("L11: a page that holds a tile draws no end zone, and lays the page out in the room it took; a tile resting at the page's foot marks the line across it, and takes a row of its own there", async ({ page }) => {
         const editor = await openEditor(page);
-        const zone = editor.locator("[data-snap-grid-end]");
-        const box = zone.locator(":scope > *").first();
-        const words = () => zone.evaluate((z) => [...z.querySelectorAll("span")].filter((s) => getComputedStyle(s).display !== "none").map((s) => s.textContent));
-        await expect.poll(() => box.evaluate((el) => {
-            const s = getComputedStyle(el);
-            return { h: el.getBoundingClientRect().height, border: `${s.borderTopWidth} ${s.borderTopStyle}`, radius: s.borderTopLeftRadius };
-        })).toEqual({ h: 64, border: "1px dashed", radius: "10px" });
-        await expect.poll(async () => {
-            const pageBox = await boxOf(editor.locator("[data-snap-grid-rows]"));
-            const b = await boxOf(box);
-            return tenth(b.y - (pageBox.y + pageBox.h));
-        }).toBe(12);
-        await expect.poll(words).toEqual(["Drag from the library · new row"]);
-        const rest = await box.evaluate((el) => getComputedStyle(el).backgroundColor);
-        // Pick the breakdown up by its body and rest it on the end zone.
+        const rows = editor.locator("[data-snap-grid-rows]");
+        await expect(editor.locator("[data-snap-grid-end]")).toHaveCount(0);
+        // The page's box reaches the canvas's foot: under it, only what is left of the room past its whole cells and the
+        // half gap a page keeps at its edge — less than a cell and a half.
+        await expect.poll(() => editor.evaluate((root) => {
+            const canvas = root.querySelector<HTMLElement>("[data-snap-grid-canvas]")!;
+            const inner = canvas.getBoundingClientRect().bottom - Number.parseFloat(getComputedStyle(canvas).borderBottomWidth);
+            const under = inner - root.querySelector("[data-snap-grid-rows]")!.getBoundingClientRect().bottom;
+            return under >= 0 && under < 30;
+        })).toBe(true);
+        // Pick the breakdown up by its body and rest it 10 px over the page's foot, inside the band along its edge.
         const tile = await boxOf(editor.locator('[data-snap-grid-tile="region"]'));
-        const target = await boxOf(box);
+        const pageBox = await boxOf(rows);
         await page.mouse.move(tile.x + tile.w / 2, tile.y + tile.h / 2);
         await page.mouse.down();
         await page.mouse.move(tile.x + tile.w / 2 + 20, tile.y + tile.h / 2 + 20, { steps: 4 });
-        await page.mouse.move(target.x + target.w / 2, target.y + target.h / 2, { steps: 8 });
-        await expect.poll(words).toEqual(["Drop component here · snaps to a new row"]);
-        // The words lead with Font Awesome's caret, never a written ▾, centred on their line (#1263).
-        await expect.poll(() => zone.evaluate((z) => [...z.querySelectorAll("span")].filter((s) => getComputedStyle(s).display !== "none").map((s) => {
-            const caret = s.querySelector('svg[data-prefix="fas"][data-icon="caret-down"]');
-            if (caret === null) return null;
-            const c = caret.getBoundingClientRect(), line = s.getBoundingClientRect();
-            return { first: s.firstElementChild === caret, centred: Math.abs((c.top + c.bottom) / 2 - (line.top + line.bottom) / 2) <= 1 };
-        }))).toEqual([{ first: true, centred: true }]);
-        // The zone takes the target's fill through its transition, which moves on only at a frame: read before the next,
-        // as a CI run's was, the fill was still the one at rest. Read once the transition has run.
-        await box.evaluate((el) => Promise.all(el.getAnimations().map((animation) => animation.finished.then(() => undefined, () => undefined))));
-        expect(await box.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toBe(rest);
+        await page.mouse.move(pageBox.x + pageBox.w / 2, pageBox.y + pageBox.h - 10, { steps: 8 });
+        await expect.poll(() => rows.getAttribute("data-snap-grid-drop")).toBe("after");
+        // The line across the page's foot: as wide as the page, its middle on the page's bottom edge.
+        await expect.poll(async () => {
+            const line = rows.locator(":scope > [data-snap-grid-gap-line]").nth(1);
+            if (await line.evaluate((el) => getComputedStyle(el).display) === "none") return null;
+            const b = await boxOf(line);
+            return { wide: near(b.w, pageBox.w), middle: near(b.y + b.h / 2, pageBox.y + pageBox.h + 6, 1) };
+        }).toEqual({ wide: true, middle: true });
         await page.mouse.up();
         // The breakdown stands at the page's foot, under the board and the page's width, the trend alone in its place.
         await expect.poll(() => editor.evaluate((root) => {
@@ -292,7 +288,67 @@ test.describe("SnapGrid editing canvas (#990, #1962)", () => {
                 trendFull: near(trend.left, board.left) && near(trend.width, board.width),
             };
         })).toEqual({ order: [true, true, true], regionFull: true, trendFull: true });
-        await expect.poll(words).toEqual(["Drag from the library · new row"]);
+        await expect(editor.locator("[data-snap-grid-end]")).toHaveCount(0);
+    });
+
+    test("L11: an empty page's end zone, over the page's room: 64px, dashed, a 10px radius, 12px under the panel's top edge, the page's box — its room — under it; words of no rows — at rest, while a card is dragged, and as the target, led by Font Awesome's caret (#1263)", async ({ page }) => {
+        const editor = await openEditor(page);
+        // Every tile removed from the keyboard: the page holds none.
+        // The trend, selected, first: Delete removes the selected tile wherever the focus is.
+        for (const key of ["trend", "kpi", "region", "board"]) {
+            await editor.locator(`[data-snap-grid-tile="${key}"]`).focus();
+            await page.keyboard.press("Delete");
+        }
+        await expect(editor.locator("[data-snap-grid-tile]")).toHaveCount(0);
+        const zone = editor.locator("[data-snap-grid-end]");
+        await expect(zone).toHaveCount(1);
+        const box = zone.locator(":scope > *").first();
+        const words = () => zone.evaluate((z) => [...z.querySelectorAll("span")].filter((s) => getComputedStyle(s).display !== "none").map((s) => s.textContent));
+        await expect.poll(() => box.evaluate((el) => {
+            const s = getComputedStyle(el);
+            return { h: el.getBoundingClientRect().height, border: `${s.borderTopWidth} ${s.borderTopStyle}`, radius: s.borderTopLeftRadius };
+        })).toEqual({ h: 64, border: "1px dashed", radius: "10px" });
+        // The zone stands first in the panel: its box 12px under the panel's top edge, inside its border — the zone's own
+        // padding (`endZone`). The page's box is the room under it, where a drop lands too: at least 100px of it.
+        await expect.poll(async () => {
+            const panelTop = await editor.locator("[data-snap-grid-canvas]").evaluate((el) => el.getBoundingClientRect().top + Number.parseFloat(getComputedStyle(el).borderTopWidth));
+            const pageBox = await boxOf(editor.locator("[data-snap-grid-rows]"));
+            const b = await boxOf(box);
+            return { fromTop: tenth(b.y - panelTop), pageUnder: pageBox.y >= b.y + b.h, room: pageBox.h >= 100 };
+        }).toEqual({ fromTop: 12, pageUnder: true, room: true });
+        await expect.poll(words).toEqual(["Drag from the library"]);
+        const rest = await box.evaluate((el) => getComputedStyle(el).backgroundColor);
+        // A card picked up from the palette: held over the selection bar, the zone says where it may go.
+        const card = await boxOf(editor.locator('[data-library-item="orders"]'));
+        const bar = await boxOf(editor.locator("[data-snap-grid-selection]"));
+        await page.mouse.move(card.x + card.w / 2, card.y + card.h / 2);
+        await page.mouse.down();
+        await page.mouse.move(card.x + card.w / 2 + 20, card.y + card.h / 2 + 20, { steps: 4 });
+        await page.mouse.move(bar.x + bar.w / 2, bar.y + bar.h / 2, { steps: 8 });
+        await expect.poll(words).toEqual(["Drop here"]);
+        // Rested on the zone, it is the target.
+        const target = await boxOf(box);
+        await page.mouse.move(target.x + target.w / 2, target.y + target.h / 2, { steps: 8 });
+        await expect.poll(words).toEqual(["Drop component here"]);
+        // The words lead with Font Awesome's caret, never a written ▾, centred on their line, its own width as its shape
+        // gives it — never Font Awesome's fixed cell (#1263).
+        await expect.poll(() => zone.evaluate((z) => [...z.querySelectorAll("span")].filter((s) => getComputedStyle(s).display !== "none").map((s) => {
+            const caret = s.querySelector<SVGSVGElement>('svg[data-prefix="fas"][data-icon="caret-down"]');
+            if (caret === null) return null;
+            const c = caret.getBoundingClientRect(), line = s.getBoundingClientRect(), view = caret.viewBox.baseVal;
+            return {
+                first: s.firstElementChild === caret, centred: Math.abs((c.top + c.bottom) / 2 - (line.top + line.bottom) / 2) <= 1,
+                own: getComputedStyle(caret).getPropertyValue("--fa-width").trim() === "auto" && Math.abs(c.width - c.height * view.width / view.height) <= 0.34,
+            };
+        }))).toEqual([{ first: true, centred: true, own: true }]);
+        // The zone takes the target's fill through its transition, which moves on only at a frame: read before the next,
+        // as a CI run's was, the fill was still the one at rest. Read once the transition has run.
+        await box.evaluate((el) => Promise.all(el.getAnimations().map((animation) => animation.finished.then(() => undefined, () => undefined))));
+        expect(await box.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toBe(rest);
+        await page.mouse.up();
+        // The card is the page's first tile, and the zone is gone.
+        await expect(editor.locator("[data-snap-grid-tile]")).toHaveCount(1);
+        await expect(zone).toHaveCount(0);
     });
 
     test("under a design width and a zoom the canvas draws at the width times the zoom, scrolls in its host, and a width drag is read in the canvas's own px", async ({ page }) => {

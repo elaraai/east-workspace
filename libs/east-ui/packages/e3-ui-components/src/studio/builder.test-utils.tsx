@@ -64,7 +64,7 @@ export const components = [
 export const OVERVIEW: Key = { project: "ops", page: "a-overview" };
 export const REGIONAL: Key = { project: "ops", page: "f-regional" };
 
-/** A size: a share of the room its group gives a placement, a px size, or its content's own. */
+/** A size: a share of the room its group gives a placement, a px size, its content's own, or the room its group has left. */
 export type Size = Cell["width"];
 /** The whole of a group's room. */
 export const FULL: Size = variant("share", 100.0);
@@ -298,7 +298,7 @@ export async function openTab(c: HTMLElement, name: "Configure" | "Layout") {
 export const groupHeads = (c: HTMLElement, names: readonly string[]) => [...palette(c).querySelectorAll(`[data-library='${builderKeys(undefined).components}'] span`)]
     .filter((span) => names.includes(span.textContent ?? ""))
     .map((span) => `${span.textContent} ${span.nextElementSibling?.textContent}`);
-/** A tile's width and height as the canvas names it — `33%`, `320 px`, `content` — read from its name. */
+/** A tile's width and height as the canvas names it — `33%`, `320 px`, `content`, `fill` — read from its name. */
 export const sizeOf = (c: HTMLElement, key: string): { width: string; height: string } | undefined => {
     const said = /, (.+) wide, (.+) high$/.exec(tile(c, key).getAttribute("aria-label") ?? "");
     return said === null ? undefined : { width: said[1]!, height: said[2]! };
@@ -345,17 +345,27 @@ export async function pickFromMenu(trigger: HTMLElement, name: string) {
     await act(async () => { fireEvent.keyDown(menu, { key: "Enter" }); });
 }
 
-/** Drag an element onto another, as a pointer does: let go there, or held over it. */
-export async function dragOnto(from: HTMLElement, onto: Element, drop = true) {
+/** Drag an element onto another, as a pointer does: let go there, or held over it — at a client point, (10, 10) unless given. */
+export async function dragOnto(from: HTMLElement, onto: Element, drop = true, at: { x: number; y: number } = { x: 10, y: 10 }) {
     await act(async () => {
         fireEvent.pointerDown(from, { clientX: 0, clientY: 0 });
         (document as unknown as { elementFromPoint: () => Element | null }).elementFromPoint = () => onto;
-        fireEvent.pointerMove(document, { clientX: 10, clientY: 10 });
+        fireEvent.pointerMove(document, { clientX: at.x, clientY: at.y });
     });
     if (!drop) return;
-    await act(async () => { fireEvent.pointerUp(document, { clientX: 10, clientY: 10 }); });
+    await act(async () => { fireEvent.pointerUp(document, { clientX: at.x, clientY: at.y }); });
     await settle();
 }
 
-/** Drop a palette card on the canvas's end zone, as a pointer drags it there. */
-export const dropCard = (c: HTMLElement, name: string) => dragOnto(cardOf(c, name), c.querySelector<HTMLElement>("[data-snap-grid-end]")!);
+/**
+ * Drop a palette card at the page's foot, as a pointer drags it there (L11): on an empty page its end zone, which
+ * stands over the page's room; on a page that holds a tile — which draws no end zone — 10 px over the page's bottom edge,
+ * inside the band along it. jsdom lays the page at the client's origin, so its own px are the client's.
+ */
+export function dropCard(c: HTMLElement, name: string) {
+    const end = c.querySelector<HTMLElement>("[data-snap-grid-end]");
+    if (end !== null) return dragOnto(cardOf(c, name), end);
+    const page = c.querySelector<HTMLElement>("[data-snap-grid-rows]")!;
+    const px = (property: string) => Number.parseFloat(page.style.getPropertyValue(property));
+    return dragOnto(cardOf(c, name), page, true, { x: px("--snap-grid-w") / 2, y: px("--snap-grid-h") - 10 });
+}

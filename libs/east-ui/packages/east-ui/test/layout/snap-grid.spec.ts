@@ -52,10 +52,19 @@ describeEast("SnapGrid", (test) => {
         assert.ok(isTypeEqual(arm, SnapGrid.Types.Root), "the inline SnapGrid arm and SnapGrid.Types.Root are one East type");
     });
 
-    test("a size is a share, fixed px or its content's; a group runs across or down; a size's kind has no amount", _ => {
-        assert.ok(isTypeEqual(SnapGrid.Types.Size, VariantType({ share: FloatType, fixed: IntegerType, content: NullType })));
+    test("a size is a share, fixed px, its content's or a fill; a group runs across or down; a size's kind has no amount", _ => {
+        assert.ok(isTypeEqual(SnapGrid.Types.Size, VariantType({ share: FloatType, fixed: IntegerType, content: NullType, fill: NullType })));
         assert.ok(isTypeEqual(SnapGrid.Types.Direction, VariantType({ across: NullType, down: NullType })));
-        assert.ok(isTypeEqual(SnapGrid.Types.SizeKind, VariantType({ share: NullType, fixed: NullType, content: NullType })));
+        assert.ok(isTypeEqual(SnapGrid.Types.SizeKind, VariantType({ share: NullType, fixed: NullType, content: NullType, fill: NullType })));
+    });
+
+    test("a tile and a group take a fill — the room left — as a width or a height", $ => {
+        const tile = $.let(SnapGrid.cell({ key: "table", width: variant("fill", null), height: variant("fill", null), content: Text.Root("Table") }));
+        $(Assert.equal(tile.width, variant("fill", null)));
+        $(Assert.equal(tile.height, variant("fill", null)));
+        const column = $.let(SnapGrid.group({ key: "detail", direction: "down", width: variant("fill", null) }));
+        $(Assert.equal(column.width, variant("fill", null)));
+        $(Assert.equal(column.height, variant("share", 100.0)));
     });
 
     test("maps every row to its cell, in the order data holds them, with the defaults filled in", $ => {
@@ -320,6 +329,15 @@ describeEast("SnapGrid", (test) => {
         $(Assert.equal(
             SnapGrid.uiState({ request: { key: "a", change: variant("heightAs", variant("content", null)) } }).request.unwrap("some").change,
             variant("heightAs", variant("content", null)),
+        ));
+        // A fill, the room left, is a kind as the others are, and a size a pane asks for.
+        $(Assert.equal(
+            SnapGrid.uiState({ request: { key: "a", change: variant("widthAs", variant("fill", null)) } }).request.unwrap("some").change,
+            variant("widthAs", variant("fill", null)),
+        ));
+        $(Assert.equal(
+            SnapGrid.uiState({ request: { key: "a", change: variant("height", variant("fill", null)) } }).request.unwrap("some").change,
+            variant("height", variant("fill", null)),
         ));
         $(Assert.equal(
             SnapGrid.uiState({ request: { key: "row", change: variant("direction", variant("down", null)) } }).request.unwrap("some").change,

@@ -29,17 +29,17 @@ import { formatters } from "../../format/index.js";
  *
  * @remarks
  * Numbers and sizes arrive already formatted for the locale — a size in the
- * canvas's own words, `33%`, `320 px` or `content` ({@link SnapGridMessages.sizeShare}
+ * canvas's own words, `33%`, `320 px`, `content` or `fill` ({@link SnapGridMessages.sizeShare}
  * and its kin); `label` is a tile's or a group's name, as its author wrote it.
  */
 export interface SnapGridMessages extends EditingMessages {
     /** The canvas's accessible name. */
     canvasLabel: () => string;
-    /** The end zone at rest. */
+    /** The end zone at rest, over an empty page's room — what to do there (L11). */
     endZoneRest: () => string;
-    /** The end zone while a tile or a card that can land is dragged — words only: the canvas draws Font Awesome's caret beside them (#1263). */
+    /** The end zone while a card that can land is dragged — words only: the canvas draws Font Awesome's caret beside them (#1263). */
     endZoneDragging: () => string;
-    /** The end zone while a drop there would make a new row — words only, the caret beside them. */
+    /** The end zone while a drop there would land the page's first tile — words only, the caret beside them. */
     endZoneTarget: () => string;
     /** The selected tile's remove button. */
     remove: () => string;
@@ -55,6 +55,8 @@ export interface SnapGridMessages extends EditingMessages {
     sizeFixed: (p: { px: string }) => string;
     /** A size that is its content's. */
     sizeContent: () => string;
+    /** A size that is the room left. */
+    sizeFill: () => string;
     /** A fixed width that gave way to a screen too narrow — `320 px (300 now)`; `size` is the fixed size's words, `now` the px it is laid out at, formatted. */
     sizeSqueezed: (p: { size: string; now: string }) => string;
     /** A tile duplicated. */
@@ -176,9 +178,9 @@ export const snapGridMessages: SnapGridMessages = {
     conflictField: ({ field }) => (field === "width" ? "Width" : field === "height" ? "Height" : field === "parent" ? "Group"
         : editingMessages.conflictField({ field })),
     canvasLabel: () => "Page layout",
-    endZoneRest: () => "Drag from the library · new row",
-    endZoneDragging: () => "Drop between rows, beside a tile, or here",
-    endZoneTarget: () => "Drop component here · snaps to a new row",
+    endZoneRest: () => "Drag from the library",
+    endZoneDragging: () => "Drop here",
+    endZoneTarget: () => "Drop component here",
     remove: () => "Remove from page",
     duplicate: () => "Duplicate",
     edit: () => "Edit",
@@ -186,6 +188,7 @@ export const snapGridMessages: SnapGridMessages = {
     sizeShare: ({ p }) => `${p}%`,
     sizeFixed: ({ px }) => `${px} px`,
     sizeContent: () => "content",
+    sizeFill: () => "fill",
     sizeSqueezed: ({ size, now }) => `${size} (${now} now)`,
     announceDuplicated: ({ label }) => `Duplicated ${label}`,
     announceAdded: ({ label }) => `Added ${label}`,
@@ -279,7 +282,7 @@ export interface SnapGridMessagesProviderProps {
  * ```tsx
  * const GERMAN: Partial<SnapGridMessages> = {
  *     remove: () => "Von der Seite entfernen",
- *     endZoneRest: () => "Aus der Bibliothek ziehen · neue Zeile",
+ *     endZoneRest: () => "Aus der Bibliothek ziehen",
  * };
  *
  * <I18nProvider locale="de-DE">

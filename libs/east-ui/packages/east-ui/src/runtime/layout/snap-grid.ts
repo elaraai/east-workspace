@@ -16,7 +16,8 @@ import type { UIElement } from "../runtime.js";
 /**
  * `<SnapGrid>` — the host's rows as a page of tiles laid out as rows and
  * columns that nest, on a px grid, each tile and group sized as a share of its
- * room, in fixed px, or by its content: the Studio's canvas, a published page,
+ * room, in fixed px, by its content, or to fill the room left: the Studio's
+ * canvas, a published page,
  * and (`variant="wireframe"`) the page library's thumbnails. `data` is an
  * `Array` or a `Dict` of rows, inline or a bound handle; `cell` maps one row to
  * a tile with `SnapGrid.cell` or a group with `SnapGrid.group`, a child naming

@@ -145,17 +145,17 @@ describe("<Studio.Builder> — in-place preview and Publish… popover (#998)", 
         expect(container.querySelector<HTMLElement>("[data-studio-canvas]")!.hidden).toBe(false);
     });
 
-    test("E2: Preview draws the page as it will publish — its project, its title, and its layout at the device's width, unscaled where there is no room to measure", async () => {
+    test("E2: Preview draws the page as it will publish — its project, its title, and its layout: Desktop the panel's own width, Tablet and Mobile the device's, unscaled where there is no room to measure", async () => {
         const { container } = await mountBuilder();
         await previewPage("f-regional");
         const frame = () => partIn(preview(container), "frame")!;
         expect(frame().firstElementChild!.textContent).toBe("opsRegional");
         expect(frame().querySelector("h2")!.textContent).toBe("Regional");
-        expect([frame().style.width, frame().style.zoom]).toEqual(["1440px", ""]);
+        expect([frame().style.width, frame().style.zoom]).toEqual(["100%", ""]);
         expect([...frame().querySelectorAll("[data-snap-grid-cell]")].map((cell) => cell.getAttribute("data-snap-grid-cell")))
             .toEqual(["p-kpi", "p-trend", "p-bars"]);
         await act(async () => { fireEvent.click(partIn(preview(container), 'device="tablet"')!); });
-        expect(frame().style.width).toBe("1024px");
+        expect([frame().style.width, frame().style.zoom]).toEqual(["1024px", ""]);
         await act(async () => { fireEvent.click(partIn(preview(container), 'device="mobile"')!); });
         expect(frame().style.width).toBe("390px");
         expect(frame().getAttribute("data-publish-frame")).toBe("mobile");

@@ -774,8 +774,8 @@ export const chartAxes = East.function(
 // copied here; a visual and a text block are as `chart_axes` left them, read
 // from its copy.
 
-/** A size: a share of the room, in percent; a visible size in px; or its content's own. */
-const SizeV5 = VariantType({ share: FloatType, fixed: IntegerType, content: NullType });
+/** A size: a share of the room, in percent; a visible size in px; its content's own; or a fill, the room left. */
+const SizeV5 = VariantType({ share: FloatType, fixed: IntegerType, content: NullType, fill: NullType });
 /** The way a group lays out its children. */
 const DirectionV5 = VariantType({ across: NullType, down: NullType });
 /** What a placement holds: a component's key, a visual, a text block, or — a group — the way it lays out its children. */
@@ -817,8 +817,8 @@ export interface StudioEntryV5Type extends EntryV5Impl {}
 /**
  * One entry of the pages record as `entry_layout` leaves it: the first type
  * whose pages lay their tiles out in rows and columns that nest, each sized
- * as a share, in px or by its content (#1962). Frozen once the step ships —
- * see the module docs.
+ * as a share, in px, by its content or to the room left (#1962). Frozen once
+ * the step ships — see the module docs.
  */
 export const StudioEntryV5Type: StudioEntryV5Type = EntryV5Impl;
 

@@ -7,11 +7,13 @@
  * A tile's height on the snap grid, measured in a real browser over the
  * Studio's builder and its page of visuals:
  *
- *  - H1 a tile's height handle in a row grows it no further than its row's
- *    room across (L15): 240 dragged down 240 stands at 240. Typed 480 in the
- *    Layout inspector it stands at 480 (L17), and its handle makes it shorter
- *    again: dragged up 160 it stands at 320, up 80 more at 240, its plot
- *    taking each height.
+ *  - H1 a tile's height handle makes it taller, and its row with it — a
+ *    height in px holds whatever its row's (L7, L15): 240 dragged down 120
+ *    stands at 360. Typed 480 in the Layout inspector it stands at 480 (L17),
+ *    and its handle makes it shorter again: dragged up 160 it stands at 320,
+ *    up 80 more at 240, its plot taking each height. The Layout tab's amount, under a Fixed or a Share
+ *    size, is a field 32 px tall and as wide as the strip of kinds over it;
+ *    under Content (H5) there is none.
  *  - H2 a tile a share of 100 high is as tall as its row (L2): beside that
  *    tile, the list — made a share of 100 high, from the 240 it measures
  *    (L16) — stands at the row's 480, 320 and 240 with it.
@@ -23,9 +25,9 @@
  *    share of 100 high beside a taller sibling is as tall as its row.
  *  - H5 in the builder, a content-height deck, table or list with many items
  *    stays bounded at 400 px and scrolls inside its tile, can be dragged
- *    shorter via its height handle and taller up to its row's room across
- *    (L15), honours fixed heights typed in the Layout inspector, past 400 px
- *    too (L7, with zero jump between Content and 400 px), and picks up the
+ *    shorter via its height handle and taller past its row's room across
+ *    (L7, L15), honours fixed heights typed in the Layout inspector (with
+ *    zero jump between Content and 400 px), and picks up the
  *    160 px least height when a chart is switched to a deck.
  *  - H6 on a phone (390 px), the page one column (L8), tall content-height and
  *    160 px scrollable visuals stay bounded and scroll (even if `useTileGrows`
@@ -105,6 +107,41 @@ function readRow(entry: Locator): Promise<RowRead> {
     });
 }
 
+/** The Layout tab's amount field for a size, against the strip of its kinds over it. */
+interface AmountRead {
+    /** Whether it starts where the strip does and is as wide. */
+    readonly spans: boolean;
+    /** Its height, in px. */
+    readonly height: number;
+    /** Where its words start. */
+    readonly align: string;
+}
+
+/**
+ * Reads the Layout tab's amount field for a size: `null` where it draws none.
+ *
+ * @param scope - The builder, or the entry holding it
+ * @param axis - The size
+ * @returns The field, against its strip
+ */
+function readAmount(scope: Locator, axis: "width" | "height"): Promise<AmountRead | null> {
+    return scope.evaluate((root, axis): AmountRead | null => {
+        const layout = root.querySelector("[data-inspector='layout']")!;
+        const field = layout.querySelector(`input[data-inspector-amount="${axis}"]`);
+        if (field === null) return null;
+        const strip = layout.querySelector(`[data-seg-strip="${axis}-kind"]`)!.getBoundingClientRect();
+        const b = field.getBoundingClientRect();
+        return {
+            spans: Math.abs(b.left - strip.left) <= 0.5 && Math.abs(b.width - strip.width) <= 0.5,
+            height: Math.round(b.height),
+            align: getComputedStyle(field).textAlign,
+        };
+    }, axis);
+}
+
+/** A Share's or a Fixed size's amount field: as wide as its strip, the input's own 32 px, its words from its start. */
+const SPANS_STRIP: AmountRead = { spans: true, height: 32, align: "start" };
+
 /**
  * Presses the selected tile's height handle and drags it — scrolled to first,
  * as a person reaches it: the canvas scrolls, and a tile dragged taller can
@@ -131,7 +168,7 @@ async function holdHeight(page: Page, entry: Locator, by: number): Promise<void>
 test.describe("A tile's height on the snap grid", () => {
     test.skip(({ viewport }) => (viewport?.width ?? 0) < 1000, "read once, at the desktop width");
 
-    test("H1, H2: a tile's height handle grows it no further than its row, a height typed makes it taller and the handle shorter again, its plot following — and the tile a share of 100 high beside it stands as tall as the row throughout (L2, L15, L16, L17)", async ({ page }) => {
+    test("H1, H2: a tile's height handle makes it taller and its row with it, a height typed taller still and the handle shorter again, its plot following — and the tile a share of 100 high beside it stands as tall as the row throughout (L2, L7, L15, L16, L17)", async ({ page }) => {
         await page.setViewportSize({ width: 1440, height: 1100 });
         const entry = await openBuilder(page);
         // Give the builder the full desktop width so the inspector pane stays pinned open beside the canvas.
@@ -141,21 +178,30 @@ test.describe("A tile's height on the snap grid", () => {
         await entry.locator('[data-snap-grid-tile="s-top"]').click({ position: { x: 30, y: 60 } });
         await settled(page);
         await entry.getByRole("tab", { name: "Layout" }).click();
+        await settled(page);
+        // Its Fixed 240's amount, then its Share's: each field as wide as the strip over it.
+        await expect.poll(() => readAmount(entry, "height"), { message: "a Fixed size's amount spans its strip" }).toEqual(SPANS_STRIP);
         await entry.locator('[data-seg-strip="height-kind"] [data-seg="share"]').click();
         await settled(page);
         await expect(entry.locator('input[data-inspector-amount="height"]')).toHaveValue("100%");
+        await expect.poll(() => readAmount(entry, "height"), { message: "a Share's amount spans its strip" }).toEqual(SPANS_STRIP);
         const rest = await readRow(entry);
         expect([rest.row, rest.chart.frame, rest.list.frame], "at rest the row and its two tiles are 240").toEqual([240, 240, 240]);
 
         await entry.locator('[data-snap-grid-tile="s-revenue"]').click({ position: { x: 30, y: 60 } });
         await settled(page);
 
-        // Down 240: the chart grows no further than its row's room across, 240, held and let go (L15).
-        await holdHeight(page, entry, 240);
-        await expect.poll(() => readRow(entry), { message: "held 240 down" }).toEqual(rest);
+        // Down 120: the chart is 360, held and let go — a height in px holds, and its row is as tall as it (L7, L15).
+        const taller: RowRead = {
+            row: 360,
+            chart: { frame: 360, plot: rest.chart.plot + 120 },
+            list: { frame: 360, rows: rest.list.rows + 120 },
+        };
+        await holdHeight(page, entry, 120);
+        await expect.poll(() => readRow(entry), { message: "held 120 down" }).toEqual(taller);
         await page.mouse.up();
         await settled(page);
-        await expect.poll(() => readRow(entry), { message: "let go, still 240" }).toEqual(rest);
+        await expect.poll(() => readRow(entry), { message: "let go, 360" }).toEqual(taller);
 
         // 480 typed in the Layout inspector (L17): the chart is 480, and the stretched list with it (L2).
         const amount = entry.locator('input[data-inspector-amount="height"]');
@@ -445,7 +491,7 @@ test.describe("A tile's height on the snap grid", () => {
             await settled(page);
         };
 
-        // 2. Deck: drag UP to 240px, drag DOWN 280px to its row's room across, 400px (L15), Fixed 520px typed (L7), Fixed 400px
+        // 2. Deck: drag UP to 240px, drag DOWN 280px to 520px, past its row's 400px (L7, L15), Fixed 520px typed, Fixed 400px
         // (matches Content with zero 2px step), 160px, then Content.
         await selectTile("b-deck");
         await holdHeight(page, entry, -160);
@@ -457,10 +503,10 @@ test.describe("A tile's height on the snap grid", () => {
         await holdHeight(page, entry, 280);
         await page.mouse.up();
         await settled(page);
-        await expect.poll(() => readTile("b-deck"), { message: "deck grows from pinned 240 no further than its row's 400 (L15)" }).toMatchObject({ frame: 400, scrolls: true, moved: true });
+        await expect.poll(() => readTile("b-deck"), { message: "deck grows from pinned 240 to 520, past its row's 400 (L7, L15)" }).toMatchObject({ frame: 520 });
 
         await setInspectorHeight(520);
-        await expect.poll(() => readTile("b-deck"), { message: "deck holds a typed 520 px past the 400 cap (L7)" }).toMatchObject({ frame: 520 });
+        await expect.poll(() => readTile("b-deck"), { message: "deck holds a typed 520 px" }).toMatchObject({ frame: 520 });
 
         await setInspectorHeight(400);
         await expect.poll(() => readTile("b-deck"), { message: "fixed 400 px matches the content height to the pixel" }).toMatchObject({ frame: 400, scrolls: true, moved: true });
@@ -471,6 +517,9 @@ test.describe("A tile's height on the snap grid", () => {
 
         await setInspectorHeight("content");
         await expect.poll(() => readTile("b-deck"), { message: "deck returns to exact 400px bounded content height" }).toMatchObject({ frame: 400, scrolls: true, moved: true });
+        // A size of Content holds no amount: no field under its strip.
+        await expect(amount).toHaveCount(0);
+        expect(await readAmount(builder, "height"), "Content draws no amount field").toBeNull();
 
         // 3. Records, Summary, Pivot, and List: each can be dragged shorter to 240px and scrolled inside it, and honours 160 px in Inspector.
         for (const key of ["b-records", "b-summary", "b-pivot", "b-list"] as const) {

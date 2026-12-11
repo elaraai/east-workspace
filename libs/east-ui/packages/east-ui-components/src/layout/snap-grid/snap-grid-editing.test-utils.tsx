@@ -116,7 +116,7 @@ const NO_BLOCKED = East.function([DragEventType], BooleanType, ($, event) => {
 /** The author's check: a tile's share of its row is 37% at least. */
 const READY = East.function([Tile], Editing.Types.Readiness, ($, tile) => {
     const result = $.let(variant("ready", null), Editing.Types.Readiness);
-    const narrow = $.let(tile.width.match({ share: (_$2, p) => p.less(37.0), fixed: () => false, content: () => false }));
+    const narrow = $.let(tile.width.match({ share: (_$2, p) => p.less(37.0), fixed: () => false, content: () => false, fill: () => false }));
     $.if(narrow, ($2) => {
         $2.assign(result, variant("invalid", [{ field: "width", message: "A tile is 37% wide at least" }]));
     });
@@ -501,8 +501,14 @@ export function marks(c: HTMLElement): Record<string, string> {
     return out;
 }
 
-/** The end zone under the page — where a drop lands at the page's foot. */
+/** The end zone over an empty page's room — a drop on it is the page's first tile; a page that holds a tile draws none (L11). */
 export const endZone = (c: HTMLElement): HTMLElement => c.querySelector<HTMLElement>("[data-snap-grid-end]")!;
+
+/**
+ * Where a drag rests to land at the page's foot (L11): 10 px over the bottom edge of the {@link SEED}'s page, 1000 ×
+ * 520, inside the band along its edge — the drop a page that holds a tile takes there, as an empty page's end zone does.
+ */
+export const PAGE_FOOT = { x: 500, y: 510 };
 
 /** What the canvas's live region last said. */
 export const announced = (c: HTMLElement): string =>

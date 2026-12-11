@@ -50,8 +50,8 @@ describe("<Studio.Builder> — the Configure tab (#1672)", () => {
         filters: [],
     });
 
-    /** The sizes the canvas names a Column, a KPI and a Text dropped at the page's foot by, in turn: the page is a column, so a KPI and a text block are their content's height (L13). */
-    const DROPPED_SIZES: readonly (readonly [string, string])[] = [["100%", "100%"], ["100%", "content"], ["100%", "content"]];
+    /** The sizes the canvas names a Column, a KPI and a Text dropped at the page's foot by, in turn: the Column fills the height the page's tiles leave; a KPI and a text block are their content's height (L13). */
+    const DROPPED_SIZES: readonly (readonly [string, string])[] = [["100%", "fill"], ["100%", "content"], ["100%", "content"]];
 
     /** A builder that lists two sources — the revenue by day first, then the sales — its surface holding the Board open. */
     const boardBuilder = {
