@@ -9,10 +9,12 @@
  * A Studio combo chart's category x-axis order (#1925), measured on the SVG
  * rendered by `EastVisxChart` for the issue's reproduction: one row per day
  * (Integer 1–14), two split series where the first (`max(a)`) has no value on
- * day 1 and days 10–14 while the second (`sum(b)`) draws every day.
+ * day 1 and days 10–14 while the second (`sum(b)`) draws every day. And the
+ * series of such a combo that drew no point (#1959): its model's `undrawn`,
+ * and the legend rows the renderer says have no values.
  */
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, test } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import { ChakraProvider } from "@chakra-ui/react";
 import { ArrayType, FloatType, IntegerType, OptionType, StringType, StructType, none, some, toEastTypeValue, variant, type ValueTypeOf } from "@elaraai/east";
@@ -240,5 +242,52 @@ describe("Studio combo chart category x-axis order (#1925)", () => {
         const bottomTicks = [...container.querySelectorAll(".visx-axis-bottom .visx-axis-tick text")].map((t) => t.textContent ?? "");
         // Undrawn day 1 must not steal slot #2 from drawn day 6 or create an Other bucket.
         expect(bottomTicks).toEqual(["5", "6"]);
+    });
+});
+
+/** The model of a combo of `series` over `rows` — the reproduction's by default. */
+async function comboModel(series: ReturnType<typeof v.series>[], rows: ValueTypeOf<typeof DayRow>[] = ROWS) {
+    const seams = { call: createInMemoryQueryCall([{ path: PATH, type: ArrayType(DayRow), value: rows }]), split: undefined, collection: undefined, status: undefined };
+    const visual = visualOf(v.of("daily", v.combo({ x: v.group("day", { sort: "natural" }), series })));
+    if (visual.view.type !== "chart") throw new Error("not a chart");
+    const printed = printVisual(visual, SOURCE, { filters: [] });
+    if (printed.kind !== "asks") throw new Error(`printed ${printed.kind}`);
+    const answers = await Promise.all(printed.asks.map(async (ask) => {
+        const kept = await askProgram(ask.program, ROOT, seams, { now: QUARTER_NOW }, new AbortController().signal);
+        if (kept === undefined) throw new Error("abandoned");
+        return kept.value;
+    }));
+    const model = chartModel(visual.view.value, printed.asks, answers, LISTED_DAILY, words, m);
+    if (model === undefined) throw new Error("no model");
+    return model;
+}
+
+describe("A Studio combo's series that drew no point (#1959)", () => {
+    test("a split value no row holds a value of is its series' undrawn value: forecast, of max(a) and of max(b)", async () => {
+        const model = await comboModel([v.series(v.max("a"), { mark: "line_points", split: "kind" }), v.series(v.max("b"), { mark: "line_points", split: "kind" })]);
+        expect([...model.undrawn]).toEqual([[0, ["forecast"]], [1, ["forecast"]]]);
+    });
+
+    test("a series none of which drew is undrawn whole; one that drew whole is absent", async () => {
+        // `a` none on every day: max(a) draws no point; sum(b) draws every day it has a value.
+        const rows = ROWS.map((row): ValueTypeOf<typeof DayRow> => ({ ...row, a: none }));
+        const model = await comboModel([v.series(v.max("a"), { mark: "line_points" }), v.series(v.sum("b"), { mark: "line" })], rows);
+        expect([...model.undrawn]).toEqual([[0, []]]);
+    });
+
+    test("drawn with what a row with no points says, exactly the legend rows whose series have no points say so", async () => {
+        const model = await comboModel([v.series(v.max("a"), { mark: "line_points", split: "kind" }), v.series(v.max("b"), { mark: "line_points", split: "kind" })]);
+        if (model.spec.type !== "frame") throw new Error("not a frame");
+        const empty = new Set<string>();
+        for (const child of model.spec.value.children) {
+            if (child.type === "series") for (const s of child.value.data) if (s.points.length === 0) empty.add(s.key);
+        }
+        const sized: ChartSpec = variant("frame", { ...model.spec.value, width: some(900), height: 260 });
+        const { container } = render(<ChakraProvider value={system}><EastVisxChart value={sized} noValues={m.chartNoValues()} /></ChakraProvider>);
+        const rows = [...container.querySelectorAll("[data-chart-legend-entry]")];
+        expect(rows.length).toBeGreaterThan(empty.size);
+        expect(rows.filter((row) => row.hasAttribute("data-no-values")).map((row) => row.getAttribute("data-chart-legend-entry")).sort())
+            .toEqual([...empty].sort());
+        expect(empty.size).toBe(2);
     });
 });

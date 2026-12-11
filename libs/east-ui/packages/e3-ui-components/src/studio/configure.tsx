@@ -17,7 +17,8 @@
  *   EDT-2): its source, picked from those the surface lists (EDT-9); its
  *   view, then its kind — a change of kind keeps every well that fits, a
  *   change of view starts the kind empty (EDT-8); its wells
- *   ({@link StudioWells}); its own filter, written with the condition rows
+ *   ({@link StudioWells}), a series pill saying what of it drew nothing in
+ *   its tile's answer (#1959); its own filter, written with the condition rows
  *   in place ({@link StudioOwnFilter}, ruled 19 November 2026); its options, a
  *   form over its kind's struct — a deck's statuses a row a value of its
  *   status field (`deck-statuses.tsx`, #1879); what a click on it does; its alerts, where
@@ -68,6 +69,7 @@ import { StudioOwnFilter } from "./own-filter.js";
 import { PickBox } from "./pick-box.js";
 import { SegStrip, segControls } from "./seg.js";
 import { studioEast } from "./studio-east.js";
+import { useChartUndrawn } from "./visual/chart.js";
 import { StudioWells, type WellsDnd } from "./wells.js";
 
 type Styles = Record<string, SystemStyleObject>;
@@ -290,6 +292,8 @@ function VisualEditor({ placement, title, placements, visual, saved, sources, ed
     const changed = (part: string) => (parts.has(part) ? part : undefined);
     const source = sources.find((s) => stringEqual(s.key, visual.source));
     const fields = useMemo(() => [...(source?.fields ?? [])], [source]);
+    // The series its tile's answer drew nothing of (#1959).
+    const undrawn = useChartUndrawn(placement, visual, source);
     const at = kindStruct(visual.view);
     const editor = kindEditor(visual.view, editors);
     const viewEditor = editors.find((v) => stringEqual(v.view, visual.view.type));
@@ -338,7 +342,7 @@ function VisualEditor({ placement, title, placements, visual, saved, sources, ed
                 )}
             </Box>
             {editor !== undefined && (
-                <StudioWells view={visual.view} editor={editor} source={source} sourceKey={visual.source} changed={parts} dnd={dnd} onView={onView} />
+                <StudioWells view={visual.view} editor={editor} source={source} sourceKey={visual.source} changed={parts} dnd={dnd} onView={onView} undrawn={undrawn} />
             )}
             <Box css={styles.part} data-configure-section="filter">
                 <StudioOwnFilter placement={placement} visual={visual} source={source} onEdit={onEdit}

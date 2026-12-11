@@ -260,6 +260,8 @@ export interface StudioMessages {
     rightAxis: (p: { name: string }) => string;
     /** A combo's split series, as the legend names one value of it — `Units · predicted` (#1873). */
     seriesSplitName: (p: { name: string; value: string }) => string;
+    /** A legend row whose series drew no point, on hover — `No values`. */
+    chartNoValues: () => string;
     /** What a scatter's axes are, over its plot — `x units · y revenue per unit, AUD/unit`; each name mid-sentence, a unit where its value has one. */
     scatterCaption: (p: { x: string; xUnit?: string | undefined; y: string; yUnit?: string | undefined }) => string;
     /** Under a pie's legend, what its values are — `AUD · share of 3.84M`; with no unit, `share of 1,284`. */
@@ -478,6 +480,8 @@ export interface StudioMessages {
     pillSplitBy: (p: { field: string }) => string;
     /** A band pill's missing High note — `needs high`. */
     pillNeedsHigh: () => string;
+    /** A series pill's note where it, or some of its split values, drew nothing — `no values for predicted`. */
+    pillNoValues: (p: { values: readonly string[] }) => string;
     /** A value pill's goal, after its name — `goal 450k`. */
     pillGoal: (p: { goal: string }) => string;
     /** A value pill's period other than the page's, after its name — `year ago`. */

@@ -25,7 +25,8 @@
  * does not is refused, saying why, and its chooser offers such a field
  * refused. A list well's pill moves by its kind's mark, its grip, or ⌥↑ and
  * ⌥↓ on it. A pill whose field the source does not have is marked, and its
- * well says which (MOD-5).
+ * well says which (MOD-5). A series pill that, or some of whose split values,
+ * drew no point says so in its note (#1959).
  *
  * Every edit is the visual's view written whole — one gesture of the canvas —
  * through the wells' model in e3-ui (`placedInWell`, `movedInWell`,
@@ -94,6 +95,8 @@ export interface StudioWellsProps {
     dnd: WellsDnd;
     /** Told the view as an edit leaves it. */
     onView: (view: View) => void;
+    /** Series that drew nothing, by index in the series well. */
+    undrawn?: ReadonlyMap<number, readonly string[]> | undefined;
 }
 
 /** A pill's index from a drop cell's slot: none past its pills. */
@@ -104,10 +107,10 @@ function slotIndex(slot: string): number | undefined {
 /**
  * The visual's wells — see the module docs.
  *
- * @param props - The view, its kind's editor, its source, what changed, its drags' ids, and where an edit goes
+ * @param props - The view, its kind's editor, its source, what changed, its drags' ids, where an edit goes, and the series that drew nothing
  * @returns The wells
  */
-export function StudioWells({ view, editor, source, sourceKey, changed, dnd, onView }: StudioWellsProps) {
+export function StudioWells({ view, editor, source, sourceKey, changed, dnd, onView, undrawn }: StudioWellsProps) {
     const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
     const m = useStudioMessages();
     const east = studioEast();
@@ -151,7 +154,8 @@ export function StudioWells({ view, editor, source, sourceKey, changed, dnd, onV
         <Box css={styles.wells} data-configure="wells" role="group" aria-label={m.wells()}>
             {editor.wells.map((held) => (
                 <Well key={held.field} held={held} editor={editor} view={view} fields={fields} source={source} sourceKey={sourceKey}
-                    changed={changed.has(held.field)} dnd={dnd} onView={onView} place={place} replace={replace} />
+                    changed={changed.has(held.field)} dnd={dnd} onView={onView} place={place} replace={replace}
+                    undrawn={held.holds.type === "series" ? undrawn : undefined} />
             ))}
         </Box>
     );
@@ -170,6 +174,8 @@ interface WellProps {
     onView: (view: View) => void;
     place: (held: StudioWell, id: string, at?: number) => boolean;
     replace: (held: StudioWell, at: number, id: string) => void;
+    /** A series well's series that drew nothing, by index; `undefined` for any other well. */
+    undrawn: ReadonlyMap<number, readonly string[]> | undefined;
 }
 
 /** The words a field is called by: its source's label, else its id. */
@@ -202,7 +208,7 @@ function needsHigh(pill: StudioPill): boolean {
 }
 
 /** One well: its label, its pills and its slot, and what it says under them. */
-function Well({ held, editor, view, fields, source, sourceKey, changed, dnd, onView, place, replace }: WellProps) {
+function Well({ held, editor, view, fields, source, sourceKey, changed, dnd, onView, place, replace, undrawn }: WellProps) {
     const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
     const m = useStudioMessages();
     const labelId = useId();
@@ -245,7 +251,7 @@ function Well({ held, editor, view, fields, source, sourceKey, changed, dnd, onV
             <Box ref={cell} css={styles.wellSlots} role="list" aria-labelledby={labelId}>
                 {pills.map((pill, at) => (
                     <WellPill key={at} held={held} pill={pill} at={at} count={pills.length} view={view} fields={fields} source={source}
-                        dnd={dnd} onView={onView} replace={replace} onMoved={moved} gripAt={gripAt} />
+                        dnd={dnd} onView={onView} replace={replace} onMoved={moved} gripAt={gripAt} noValues={undrawn?.get(at)} />
                 ))}
                 {room && (
                     <Box role="listitem">
@@ -289,10 +295,12 @@ interface WellPillProps {
     onMoved: (to: number) => void;
     /** Told a pill's grip, by its place. */
     gripAt: (at: number, el: HTMLElement | null) => void;
+    /** A series pill that drew nothing: `[]` where none of it drew, else its split values that drew none; `undefined` where it drew whole. */
+    noValues: readonly string[] | undefined;
 }
 
 /** One pill of a well: its field's kind — a list well's grip, a single well's chooser of another field — its name and what it is set to, which open its menu, and its remove. */
-function WellPill({ held, pill, at, count, view, fields, source, dnd, onView, replace, onMoved, gripAt }: WellPillProps) {
+function WellPill({ held, pill, at, count, view, fields, source, dnd, onView, replace, onMoved, gripAt, noValues }: WellPillProps) {
     const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
     const m = useStudioMessages();
     const words = useFormatters();
@@ -328,7 +336,7 @@ function WellPill({ held, pill, at, count, view, fields, source, dnd, onView, re
     const listed = field === undefined ? undefined : fields.find((f) => stringEqual(f.id, field));
     // Its kind's mark: the danger's for a field its source lacks or a band missing High; a list well's pill moves by it.
     const mark = <FontAwesomeIcon icon={missing || incomplete || listed === undefined ? faCircleExclamation : ["fas", kindIcon(listed) as IconName]} />;
-    const note = pillNote(pill, source, words, m);
+    const note = pillNote(pill, source, words, m, noValues);
     const chip = pillChip(pill, listed, source, m);
     const stacked = note !== undefined;
     const chipEl = chip !== undefined && (
@@ -413,10 +421,11 @@ function pillName(pill: StudioPill, source: VisualSource | undefined, m: StudioM
 
 /**
  * What a pill is set to beyond its chip, after its name: a series' right axis,
- * dash, split and missing-high mark; a value's goal and period other than the
- * page's — `goal 450k · year ago`; a group's first N — `top 2 + Other`.
+ * dash, split, missing-high mark and what of it drew nothing (#1959); a value's
+ * goal and period other than the page's — `goal 450k · year ago`; a group's
+ * first N — `top 2 + Other`.
  */
-function pillNote(pill: StudioPill, source: VisualSource | undefined, words: ReturnType<typeof useFormatters>, m: StudioMessages): string | undefined {
+function pillNote(pill: StudioPill, source: VisualSource | undefined, words: ReturnType<typeof useFormatters>, m: StudioMessages, noValues?: readonly string[]): string | undefined {
     const value = pill.type === "value" ? pill.value : pill.type === "series" ? pill.value.value : undefined;
     const seriesNotes = pill.type === "series" ? [
         ...(pill.value.right ? [m.pillRightAxis()] : []),
@@ -424,6 +433,7 @@ function pillNote(pill: StudioPill, source: VisualSource | undefined, words: Ret
             ? [m.pillDash({ dash: pill.value.style.dash.value.type })] : []),
         ...(pill.value.split.type === "some" ? [m.pillSplitBy({ field: labelOf(source, pill.value.split.value.field) })] : []),
         ...(needsHigh(pill) ? [m.pillNeedsHigh()] : []),
+        ...(noValues !== undefined ? [m.pillNoValues({ values: noValues })] : []),
     ] : [];
     const said = value !== undefined ? [
         ...seriesNotes,

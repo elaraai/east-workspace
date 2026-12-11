@@ -1477,6 +1477,88 @@ export const studioComboSeries = example({
 });
 
 // ============================================================================
+// A series with no values — its legend row and its pill say so (#1959)
+// ============================================================================
+
+/** Daily units: measured on the historic days, none on the predicted ones, beside the forecast median every day. */
+export const studioDailyUnits = e3.input("studio_daily_units", ArrayType(StructType({
+    day: DateTimeType,
+    kind: ForecastKind,
+    units: OptionType(IntegerType),
+    median: FloatType,
+})), variant("value", [
+    { day: new Date("2026-08-01T00:00:00Z"), kind: variant("historic", null), units: some(118n), median: 120.0 },
+    { day: new Date("2026-08-02T00:00:00Z"), kind: variant("historic", null), units: some(126n), median: 123.0 },
+    { day: new Date("2026-08-03T00:00:00Z"), kind: variant("historic", null), units: some(122n), median: 126.0 },
+    { day: new Date("2026-08-04T00:00:00Z"), kind: variant("historic", null), units: some(134n), median: 130.0 },
+    { day: new Date("2026-08-05T00:00:00Z"), kind: variant("historic", null), units: some(129n), median: 133.0 },
+    { day: new Date("2026-08-06T00:00:00Z"), kind: variant("predicted", null), units: none, median: 137.0 },
+    { day: new Date("2026-08-07T00:00:00Z"), kind: variant("predicted", null), units: none, median: 140.0 },
+    { day: new Date("2026-08-08T00:00:00Z"), kind: variant("predicted", null), units: none, median: 144.0 },
+]));
+
+const comboNoValuesCells = [
+    {
+        key: "nv-units", row: "r1", span: 12n, height: some(320n), align: variant("stretch", null), title: some("Units sold and forecast"),
+        content: vis.of("daily_units", vis.combo({
+            x: vis.group("day", { bucket: "day" }),
+            series: [
+                vis.series(vis.max("units", { label: "Units sold" }), { mark: "line_points", split: "kind" }),
+                vis.series(vis.mean("median", { label: "Forecast median" }), { mark: "line", dash: "dashed" }),
+            ],
+        })),
+    },
+];
+
+/** The pages of the no-values example: one page, Units, drafted. */
+export const studioComboNoValuesPages = e3.record("studio_combo_no_values_pages", Studio.Types.Pages, {
+    initial: Studio.value([
+        {
+            key: { project: "Sales desk", page: "Units" },
+            draft: { title: "Units", cells: comboNoValuesCells, filters: [] },
+        },
+    ]),
+    mutations: (mutation) => ({
+        patch: mutation.patch(),
+    }),
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+    ],
+});
+
+export const studioComboNoValues = example({
+    keywords: [
+        "Studio", "Studio.Builder", "combo", "series", "split", "no values", "empty series", "none", "Option", "legend", "pill", "Configure",
+        "max", "forecast", "measured",
+    ],
+    description: "A combo series with no values, in the builder: units sold (`max(\"units\")`, an `Option` none on the predicted days) split by `kind` beside a dashed forecast median line — the predicted split draws no point, so its legend row says No values on hover, is drawn as having none and takes no click, and the series pill in the Configure tab's Series well says `split by Kind · no values for predicted`",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const pages = $.let(Record.bind(studioComboNoValuesPages));
+            const daily = $.let(Data.bind(studioDailyUnits));
+            return (
+                <Box height="760px">
+                    <Studio.Builder pages={pages} components={[]} project="Sales desk" id="studioComboNoValues"
+                        sources={{
+                            daily_units: Studio.source(daily, {
+                                name: "Daily units", icon: "chart-line", description: "One row per day: units measured on the historic days, and the forecast median",
+                                fields: {
+                                    day: { label: "Day" },
+                                    kind: { label: "Kind" },
+                                    units: { label: "Units" },
+                                    median: { label: "Forecast median" },
+                                },
+                            }),
+                        }} />
+                </Box>
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+// ============================================================================
 // Row-spanning placement — a support desk page with a tall list beside stacked detail (#1868)
 // ============================================================================
 

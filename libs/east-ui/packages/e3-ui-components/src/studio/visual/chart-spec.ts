@@ -119,6 +119,7 @@ const compareDate = compareFor(DateTimeType);
  * @property caption - A line over the plot that says what its axes are — a scatter's `x units · y revenue per unit, AUD/unit`; `undefined` for none
  * @property numbers - How its renderer's numbers read: an axis's `ticks`, with no zeros ending their decimals, or a pie's `values`, each to three figures
  * @property clicked - The groups a mark stands for (CHT-8): what a click on it is made on
+ * @property undrawn - A combo's series that drew no point, by index in its series (#1959)
  */
 export interface ChartModel {
     /** The chart, as east-ui-components' chart renderer draws it. */
@@ -136,7 +137,12 @@ export interface ChartModel {
      * names a value.
      */
     readonly clicked: (mark: ChartMark) => readonly ClickedGroup[] | undefined;
+    /** Combo series that drew no point, by index in the chart's series: `[]` where none of it drew, else the labels of its split values (Other as `m.other()`) that drew none. Absent when it drew whole; empty for other charts. */
+    readonly undrawn: ReadonlyMap<number, readonly string[]>;
 }
+
+/** A chart none of whose series is a combo's: none undrawn. */
+const NONE_UNDRAWN: ReadonlyMap<number, readonly string[]> = new Map();
 
 /**
  * What a chart's marks stand for, by their x's key and their series' key.
@@ -531,10 +537,10 @@ function seriesChart(kind: "column" | "bar" | "line" | "area", chart: SeriesChar
                 text: shortNumber(point.value, format, made.words.formatters, largest === 0 ? undefined : largest),
                 anchor: none, fill: none, fontSize: some(END_LABEL_SIZE), fontWeight: none,
             }));
-            return { spec: frameOf([...layers, ...goals, ...ends, axisOf("axisLeft", { style: CATEGORY_STYLE, categories })], { x: "linear", y: "band" }, legend, false), shown, caption: undefined, numbers: "ticks", clicked };
+            return { spec: frameOf([...layers, ...goals, ...ends, axisOf("axisLeft", { style: CATEGORY_STYLE, categories })], { x: "linear", y: "band" }, legend, false), shown, caption: undefined, numbers: "ticks", clicked, undrawn: NONE_UNDRAWN };
         }
         const children = [gridOf("gridColumns"), ...layers, ...goals, axisOf("axisBottom", { format, ticks: axis }), axisOf("axisLeft", { style: CATEGORY_STYLE, categories })];
-        return { spec: frameOf(children, { x: "linear", y: "band" }, legend, false), shown, caption: undefined, numbers: "ticks", clicked };
+        return { spec: frameOf(children, { x: "linear", y: "band" }, legend, false), shown, caption: undefined, numbers: "ticks", clicked, undrawn: NONE_UNDRAWN };
     }
     const children: ChartSpec[] = [
         gridOf("gridRows"),
@@ -543,7 +549,7 @@ function seriesChart(kind: "column" | "bar" | "line" | "area", chart: SeriesChar
         axisOf("axisBottom", { time, categories }),
         axisOf("axisLeft", { format, ticks: axis }),
     ];
-    return { spec: frameOf(children, { x: time === undefined ? "band" : "time", y: "linear" }, legend, false), shown, caption: undefined, numbers: "ticks", clicked };
+    return { spec: frameOf(children, { x: time === undefined ? "band" : "time", y: "linear" }, legend, false), shown, caption: undefined, numbers: "ticks", clicked, undrawn: NONE_UNDRAWN };
 }
 
 /**
@@ -969,6 +975,8 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
     const drawableBySide: Record<"left" | "right", VisualValue[]> = { left: [], right: [] };
     let drawnIndex = 0;
     let legendEntries = 0;
+    // Each series that drew no point, by its index (#1959).
+    const undrawn = new Map<number, readonly string[]>();
 
     const colorFor = (style: SeriesStyle, value: VisualValue, isOther: boolean): string => {
         const index = drawnIndex++;
@@ -984,7 +992,7 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
         drawnGroups: readonly ReadGroup[],
         style: SeriesStyle,
         isOther: boolean,
-    ) => {
+    ): boolean => {
         const sideKey = series.right ? "right" : "left";
         const side = sides[sideKey];
         const color = colorFor(style, series.value, isOther);
@@ -992,7 +1000,7 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
 
         const ordered = sortDrawn(drawnGroups);
         if (series.mark.type === "band") {
-            if (idx.high === undefined) return;
+            if (idx.high === undefined) return false;
             side.otherMarks = true;
             const points: ChartBandPoint[] = [];
             for (const group of ordered) {
@@ -1011,7 +1019,7 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
                 axis: series.right ? some(variant("right", null)) : none,
                 legend: series.legend ? none : some(false),
             }));
-            return;
+            return points.length > 0;
         }
 
         const points = ordered.flatMap((group) => {
@@ -1034,7 +1042,7 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
             bucket.data.push(chartSeries);
             bucket.legend ||= series.legend;
             side.zero = true;
-            return;
+            return points.length > 0;
         }
 
         const dash = style.dash.type === "some" ? SERIES_DASH[style.dash.value.type] : undefined;
@@ -1060,6 +1068,7 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
                 break;
         }
         side.values.push(...drawn([chartSeries], false));
+        return points.length > 0;
     };
 
     chart.series.forEach((series, i) => {
@@ -1073,7 +1082,7 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
         if (series.split.type === "none") {
             if (unsplitCat === undefined) return;
             drawableBySide[sideKey].push(series.value);
-            emitDrawn(series, idx, labelFor(baseName), unsplitCat.groups, series.style, false);
+            if (!emitDrawn(series, idx, labelFor(baseName), unsplitCat.groups, series.style, false)) undrawn.set(i, []);
             return;
         }
 
@@ -1094,19 +1103,25 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
         const ranked = [...totals.entries()].sort((a, b) => compareFloat(b[1], a[1])).map(([key]) => key);
         const kept = new SortedSet(ranked.slice(0, SERIES_COLORS.length), compare);
         const folded = foldRest(cat.read, 1, (key) => kept.has(key));
+        // The split values that drew no point, and how many it drew (#1959).
+        const missed: string[] = [];
+        let emitted = 0;
         for (const key of ranked.filter((k) => kept.has(k))) {
             const valueLabel = groupLabel(key, splitType, undefined, made.words, made.m);
             const seriesKey = labelFor(made.m.seriesSplitName({ name: baseName, value: valueLabel }));
             const styleKey = splitStyleKey(key, splitType);
             const merged = mergeStyle(series.style, styleKey === undefined ? undefined : splitStyles.get(styleKey));
             seriesClicked.set(seriesKey, { group: { field: splitField, bucket: none }, key, type: splitType });
-            emitDrawn(series, idx, seriesKey, folded.kept.filter((group) => compare(group.keys[1], key) === 0), merged, false);
+            emitted += 1;
+            if (!emitDrawn(series, idx, seriesKey, folded.kept.filter((group) => compare(group.keys[1], key) === 0), merged, false)) missed.push(valueLabel);
         }
         if (folded.other.length > 0) {
             const otherKey = labelFor(made.m.seriesSplitName({ name: baseName, value: made.m.other() }));
             otherSeriesKeys.add(otherKey);
-            emitDrawn(series, idx, otherKey, folded.other, series.style, true);
+            emitted += 1;
+            if (!emitDrawn(series, idx, otherKey, folded.other, series.style, true)) missed.push(made.m.other());
         }
+        if (missed.length > 0) undrawn.set(i, missed.length === emitted ? [] : missed);
     });
 
     // Finalise each side's grouped bar layer and accumulate its extent.
@@ -1161,6 +1176,7 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
         caption: undefined,
         numbers: "ticks",
         clicked,
+        undrawn,
     };
 }
 
@@ -1224,7 +1240,7 @@ function scatterChart(chart: ScatterChart, read: ReadGroups, made: Made): ChartM
         xs.set(key, { group: { field: chart.point, bucket: none }, key: group.keys[0], type: pointType });
     }
     for (const key of twice) xs.delete(key);
-    return { spec: frameOf(children, { x: "linear", y: "linear" }, chart.legend.type !== "hidden" && data.length > 1, false), shown, caption, numbers: "ticks", clicked: clickedBy(xs) };
+    return { spec: frameOf(children, { x: "linear", y: "linear" }, chart.legend.type !== "hidden" && data.length > 1, false), shown, caption, numbers: "ticks", clicked: clickedBy(xs), undrawn: NONE_UNDRAWN };
 }
 
 /**
@@ -1274,7 +1290,7 @@ function pieChart(chart: PieChart, read: ReadGroups, total: number | undefined, 
     const slices = new Map(read.groups.flatMap((group): [string, ClickedGroup][] => (
         group.keys[0] === undefined ? [] : [[groupLabel(group.keys[0], sliceType, chart.slice, made.words, made.m), { group: chart.slice, key: group.keys[0], type: sliceType }]]
     )));
-    return { spec, shown: cut ? { shown: read.groups.length, of: read.of } : undefined, caption: undefined, numbers: "values", clicked: clickedBy(slices) };
+    return { spec, shown: cut ? { shown: read.groups.length, of: read.of } : undefined, caption: undefined, numbers: "values", clicked: clickedBy(slices), undrawn: NONE_UNDRAWN };
 }
 
 /**
