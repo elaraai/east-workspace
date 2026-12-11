@@ -146,6 +146,14 @@ export interface IndexedBindingRead {
     readonly row: EastType;
     /** Each listed index's key type, by index name (`schema.keys`). */
     readonly indexKeys: Readonly<Record<string, EastType>>;
+    /**
+     * The row fields each listed plain index is declared on (`index.on([…])`), in its key's order, by index name — the
+     * binding's own metadata (#1432). An index declared on one field files each row under that field's value itself,
+     * whatever its type, and one declared on several under a struct of them: a reader tells the two apart by the
+     * declaration, here, never by the shape of the key's type — a field's value may be a struct too. An index of any
+     * other kind, or one whose key a function computes, is declared on no fields this way, and is not listed.
+     */
+    readonly indexFields: Readonly<Record<string, readonly string[]>>;
     /** The listed nested series index: its name, and its entries' type, `{ ik, value }`; none where the binding lists none. */
     readonly nested: { readonly index: string; readonly entry: StructType<{ ik: EastType; value: EastType }> } | undefined;
     /** Each listed entries index, by its name (#1522); empty where the binding lists none. */
@@ -314,6 +322,22 @@ export class IndexedPagedRuntime {
     private kind(schema: Schema, name: string): string | undefined {
         const kind = this.metadataOf(schema, name)?.kind;
         return kind?.type === "Variant" ? Object.keys(kind.cases)[0] : undefined;
+    }
+
+    /**
+     * The row fields each listed plain index is declared on, in its key's order ({@link IndexedBindingRead.indexFields}):
+     * its metadata's fields, where each is marked Null — a row's field. A computed key's parts are marked with their
+     * types, and are no fields of the rows.
+     */
+    private declaredFields(schema: Schema, metadata: Metadata): Readonly<Record<string, readonly string[]>> {
+        const declared: Record<string, readonly string[]> = {};
+        for (const name of Object.keys(metadata)) {
+            const fields = this.kind(schema, name) === "plain" ? this.fields(schema, name) : undefined;
+            if (fields === undefined) continue;
+            const names = Object.keys(fields);
+            if (names.length > 0 && names.every(field => fields[field]!.type === "Null")) declared[name] = names;
+        }
+        return declared;
     }
 
     /**
@@ -625,6 +649,7 @@ export class IndexedPagedRuntime {
                 const ik = nestedName === undefined ? undefined : schema.keys[nestedName];
                 bindingsById.set(id, {
                     path, handle, batches, key: args[0], row: args[1], indexKeys: schema.keys,
+                    indexFields: this.declaredFields(schema, metadata),
                     nested: nestedName === undefined || ik === undefined ? undefined : { index: nestedName, entry: StructType({ ik, value: args[6] }) },
                     entries: this.entriesIndexes(schema),
                     readsRows: joined,

@@ -5,7 +5,9 @@ description: >-
   until its job's 90 minutes ran out; here a try that stalls is stopped within
   minutes, and the next one usually finds the mirror answering. apt's own
   bounds are written to its configuration too, so they hold for every apt-get
-  on the runner from this step on.
+  on the runner from this step on. What decides a try is the install: a
+  runner's image lists sources of its own, and one of those refusing fails
+  `apt-get update` though nothing is installed from it.
 
 inputs:
   packages:
@@ -56,10 +58,15 @@ runs:
         bounded() { sudo timeout --signal=TERM --kill-after=30 "$@"; }
         # One try, whole: the lists read again, so a try that failed on stale
         # lists does not fail the next; a package a stopped try left half set
-        # up, set up; then the packages.
+        # up, set up; then the packages. Reading the lists does not decide
+        # the try: `apt-get update` fails when any source the runner's image
+        # lists fails — packages.microsoft.com answered 403 three times
+        # running and failed a job that installs nothing from it — so the
+        # install decides it, failing where a list it needs was not read.
         attempt() {
-          bounded 120 apt-get update &&
-            bounded 300 dpkg --configure -a &&
+          bounded 120 apt-get update ||
+            echo "::warning::apt-get update failed or stalled: installing ${packages[*]} from the lists that were read"
+          bounded 300 dpkg --configure -a &&
             bounded 300 apt-get install "${options[@]}" "${packages[@]}"
         }
         # Three tries, a little further apart each time

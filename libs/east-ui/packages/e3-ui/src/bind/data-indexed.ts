@@ -49,6 +49,18 @@ type IndexKind<D> = D extends { interval: { from: infer From extends string; to:
     : D extends { summary: object } ? VariantType<{ summary: StructType<Record<string, NullType>> }>
     : D extends { entries: object } ? VariantType<{ entries: NullType }>
     : VariantType<{ plain: NullType }>;
+/**
+ * How a computed index's key is made, stated beside its fields and its kind: `value`, the key is the one value its
+ * function gives; or `struct`, a struct whose fields are the rail's. Nothing else declares it — e3 holds no list of a
+ * computed key's fields — so the binding says it, and a reader never works it out from the shape of the key's type. An
+ * index of any other declaration states none: one declared on its rows' fields is keyed by its one field's value
+ * itself, whatever that value's type, or by a struct of several, as its listed fields say; a generated index by e3's
+ * own struct, its fields beneath `on`, and an entries index by the Dict's own key, as their kinds say.
+ */
+type ComputedKeyOf<D> = D extends { entries: object } | { on: readonly string[] } ? unknown
+    : D extends { name: string; keyType: infer K extends EastType }
+        ? { key: K extends StructType ? VariantType<{ struct: NullType }> : VariantType<{ value: NullType }> }
+        : unknown;
 /** The projection a binding's entries carry (D29): the one every index carries,
  *  or Null where each carries the whole row, as an area or a series index does,
  *  or nothing. A summary index's totals are its own (#1039), as a series index's
@@ -156,11 +168,12 @@ type OneOf<N extends string> = StructType<{ [K in N]: NullType }>;
 export type NestedPart<C extends EastType, Name extends string, Tile extends string = never, Summary extends string = never, Totals extends string = never> =
     ReturnType<typeof NestedPartType<C, OneOf<Name>, OneOf<Tile>, OneOf<Summary>, OneOf<Totals>>>;
 /**
- * Each named index's metadata, preserved in the source's East type (#1432): its row fields in order, and its kind — and
- * a series index's copy of each event, where it carries one (#1725).
+ * Each named index's metadata, preserved in the source's East type (#1432): its row fields in order, and its kind — a
+ * series index's copy of each event, where it carries one (#1725), and how a computed index's key is made
+ * ({@link ComputedKeyOf}).
  */
 type IndexFields<I extends FieldIndexes<EastType>> = StructType<{
-    [D in I[number] as D["name"]]: StructType<{ fields: StructType<DeclaredFields<D>>; kind: IndexKind<D> } & CopyOf<D>>
+    [D in I[number] as D["name"]]: StructType<{ fields: StructType<DeclaredFields<D>>; kind: IndexKind<D> } & CopyOf<D> & ComputedKeyOf<D>>
 }>;
 /** A common key space for a source that may read through any listed index. */
 type IndexKeys<K extends EastType, I extends FieldIndexes<EastType>> = VariantType<{
@@ -408,7 +421,7 @@ export function bindDataIndexed<T extends EastType, const I extends FieldIndexes
     // Each index's metadata, listed in the rail's order: every struct built here is a list of its fields, as an object
     // would list a field named like an integer first (#1574)
     const fields: (readonly [string, StructType])[] = [];
-    const metadata: Record<string, { fields: Record<string, unknown>; kind: variant<string, unknown>; copy?: readonly never[] }> = {};
+    const metadata: Record<string, { fields: Record<string, unknown>; kind: variant<string, unknown>; key?: variant<string, null>; copy?: readonly never[] }> = {};
     const keyTypes: Record<string, EastType> = { primary: type.key };
     const projection = nested === undefined && entries.length === 0 ? bindingProjection(options.indexes) : type.value;
     let singleEntryIndex = false;
@@ -464,11 +477,18 @@ export function bindDataIndexed<T extends EastType, const I extends FieldIndexes
             fields.push([index.name, StructType({ fields: StructType([[field, SetType(index.keyType)]]), kind: kindType })]);
             metadata[index.name] = { fields: { [field]: new Set() }, kind: kindValue };
         } else if (computed) {
-            const entries = index.keyType.type === "Struct"
-                ? Object.entries(index.keyType.fields as Record<string, EastType>) : [[index.name, index.keyType] as const];
+            // A computed key's fields, as its function gives them: a struct key supplies its own, each a field of the
+            // rail; any other key is one value, the rail's field named as the index is. Which it is, is stated beside
+            // them (`key`) — nothing else declares it, and no reader works it out from the key's type. An index declared
+            // on its rows' fields states none: its listed fields say it, one field's value itself or a struct of several.
+            const supplied = index.keyType.type === "Struct" ? Object.entries(index.keyType.fields as Record<string, EastType>) : undefined;
+            const entries = supplied ?? [[index.name, index.keyType] as const];
+            const made = supplied !== undefined ? "struct" : "value";
             fields.push([index.name, StructType({ fields: StructType(entries.map(([field, type]): readonly [string, EastType] =>
-                [field, index.multi ? SetType(type) : ArrayType(type)])), kind: kindType })]);
-            metadata[index.name] = { fields: Object.fromEntries(entries.map(([field]) => [field, index.multi ? new Set() : []])), kind: kindValue };
+                [field, index.multi ? SetType(type) : ArrayType(type)])), kind: kindType, key: VariantType({ [made]: NullType }) })]);
+            metadata[index.name] = {
+                fields: Object.fromEntries(entries.map(([field]) => [field, index.multi ? new Set() : []])), kind: kindValue, key: variant(made, null),
+            };
         } else {
             const led = StructType(index.on!.map(field => [field, NullType] as const));
             fields.push([index.name, StructType([["fields", led], ["kind", kindType], ...(copy ? [["copy", ArrayType(index.valueType)] as const] : [])])]);
