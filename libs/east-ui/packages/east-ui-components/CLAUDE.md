@@ -259,6 +259,12 @@ component, nothing in east-ui.
   (`data-footer-unit`, cut whole by `footerCut`, `FooterMore` ending a cut
   legend), or a footer's hints running on in one item (`data-footer-units`),
   stay whole; the line shows its full text, its short form or its dot alone.
+  Its dot form is its floor, and never shrinks: where the rail's own items
+  leave even that no room — the Record's counts ending with a save's date
+  beside its status line's echo — an item that may be cut gives way, the echo
+  with its words in its title, never the dot's link (the showcase's
+  `record-footer-earlier-day.spec.ts`, its page's clock held so the footer
+  says a date whenever the suite runs).
   Every builder's footer is one slot recipe, `builderFooter`
   (`builder-footer.ts`, east-workspace#1748, ruled 24 Nov 2026: one rail, one
   look): its rail (`FOOTER_RAIL`, the frame's cold-load footer's too) and its

@@ -149,7 +149,9 @@ export const FOOTER_RAIL = {
  *   - message: the last gesture's words, taking the rail's slack (`data-footer-slack`) and cut with an ellipsis there,
  *     at its end, in the danger ink while they say a gesture was refused. An echo of the toolbar's status line
  *     (`data-echo`) shows only on a phone, whose toolbar has no room for it, or where the toolbar's row cuts it
- *     (`data-band`) — there at its words' own width, leaving the slack to the spacer before a legend.
+ *     (`data-band`) — there at its words' own width, leaving the slack to the spacer before a legend; and where the
+ *     rail has not the room for them beside the line's dot, they are what gives way, cut with the ellipsis, whole in
+ *     their title.
  *   - spacer: the slack between the counts and a legend at the rail's end.
  *   - legend: a legend fitted as units (`data-footer-units`): its items, the rail's gap apart.
  *   - notices: live notices taking the rail's slack, wrapping within themselves item by item where they are narrow
@@ -280,7 +282,9 @@ const FOOTER_VOICE = {
  * 500) — on a touch screen a 44px tap target by its halo, risen from the
  * rail's foot, the rail as tall as ever. Its form (`data-form`) shows its full
  * text, its short form, or its dot alone — a failure's dot and Retry — its
- * full text kept for screen readers while it does not show. Idle (`data-idle`), it is an empty live region out
+ * full text kept for screen readers while it does not show. Its dot form is its floor and never shrinks: where
+ * the rail's own items leave even that no room — a count that ends with a save's date beside a status line's echo —
+ * an item that may be cut gives way, never the dot's link. Idle (`data-idle`), it is an empty live region out
  * of the flow, so it takes no width and no gap.
  *
  * A run of the app's optimiser out (#1409, `busy`) takes the same slot: the
@@ -319,6 +323,8 @@ export const builderFooterLineSlotRecipe = defineSlotRecipe({
             minWidth: "0",
             maxWidth: "64%",
             marginInlineStart: "auto",
+            // Its floor: a dot and a link have no word to give up, so the squeeze is an item's that may be cut.
+            "&[data-form=dot]": { flexShrink: 0 },
             "&[data-idle]": VISUALLY_HIDDEN,
         },
         dot: {
