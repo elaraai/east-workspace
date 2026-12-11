@@ -561,6 +561,75 @@ for (const theme of LAYOUT_THEMES) {
         expect(await labelsAt(frame)).toEqual(rest);
     });
 
+    test(`a group's label's box — its hover, its title and its press — is the part of its group in view and clear of the held columns, less the group's inset at each end: never wider, never over a neighbouring group's columns; and with its group whole in view its segment's whole width as before (B1-6) (${theme}) @desktop`, async ({ page }) => {
+        const { frame } = await openHold(page, theme, WIDE);
+        /**
+         * Each label's box against the part of its segment in view and clear of the held columns — a held segment's the
+         * whole of it — and the points just inside each end of every other segment's part in view, at the label's middle,
+         * that land on it.
+         */
+        const boxesAt = () => frame.evaluate((root) => {
+            const half = (n: number) => Math.round(n * 2) / 2;
+            const scroll = root.querySelector("[data-record] [data-virtual-rows]")!;
+            const left = scroll.getBoundingClientRect().left + scroll.clientLeft;
+            const heads = [...root.querySelectorAll('[data-record] [data-slot="headerCell"][data-held]')];
+            const starts = heads.filter((head) => head.getAttribute("data-held") === "start").map((head) => head.getBoundingClientRect().right - left);
+            const ends = heads.filter((head) => head.getAttribute("data-held") === "end").map((head) => head.getBoundingClientRect().left - left);
+            const clear = { from: starts.length === 0 ? 0 : Math.max(...starts), to: ends.length === 0 ? scroll.clientWidth : Math.min(...ends) };
+            const segs = [...root.querySelectorAll('[data-record] [data-slot="groupSeg"]')].map((seg) => {
+                const b = seg.getBoundingClientRect(), s = getComputedStyle(seg);
+                const at = { from: b.left - left, to: b.right - left };
+                const part = seg.hasAttribute("data-held") ? at : { from: Math.max(at.from, clear.from), to: Math.min(at.to, clear.to) };
+                // Its content box: inside its edge, if it draws one, and its inset.
+                const inner = { from: at.from + seg.clientLeft + Number.parseFloat(s.paddingLeft), to: at.from + seg.clientLeft + seg.clientWidth - Number.parseFloat(s.paddingRight) };
+                return { seg, at, part, inner };
+            });
+            return segs.filter(({ seg }) => seg.querySelector(':scope > [data-slot="groupLabel"]') !== null).map(({ seg, at, part, inner }) => {
+                const label = seg.querySelector<HTMLElement>(':scope > [data-slot="groupLabel"]')!;
+                const b = label.getBoundingClientRect();
+                const y = b.top + b.height / 2;
+                // A point 2 inside each end of every other segment's part in view: none lands on this label.
+                const over = segs.filter((other) => other.seg !== seg && other.part.to - other.part.from > 4)
+                    .flatMap((other) => [other.part.from + 2, other.part.to - 2])
+                    .filter((x) => { const hit = document.elementFromPoint(left + x, y); return hit !== null && label.contains(hit); })
+                    .map(half);
+                return {
+                    text: (label.textContent ?? "").trim(), held: seg.getAttribute("data-held"), folds: label.hasAttribute("data-fold-toggle"),
+                    dropped: label.hasAttribute("data-dropped"),
+                    seg: { from: half(at.from), to: half(at.to) }, inner: { from: half(inner.from), to: half(inner.to) }, part: { from: half(part.from), to: half(part.to) },
+                    box: { from: half(b.left - left), to: half(b.right - left) }, over,
+                };
+            });
+        });
+        /** Holds each drawn label's box to the part of its group in view, less the inset at each end; returns the labels drawn, with whether their part is cut. */
+        const boxed = async (): Promise<string[]> => {
+            const labels = await boxesAt();
+            for (const label of labels.filter((at) => !at.dropped)) {
+                const name = `${label.text}${label.held === null ? "" : " (held)"} over ${label.seg.from}–${label.seg.to}, in view ${label.part.from}–${label.part.to}, its box ${label.box.from}–${label.box.to}`;
+                // Inside the part less the inset at each end — a pixel of rounding either way — and no wider than it.
+                expect([label.box.from >= label.part.from + GROUP_INSET - 1, label.box.to <= label.part.to - GROUP_INSET + 1], `${name}: inside the part in view, less the inset`).toEqual([true, true]);
+                expect(label.box.to - label.box.from, `${name}: no wider than the part less the inset`).toBeLessThanOrEqual(label.part.to - label.part.from - GROUP_INSET * 2 + 0.5);
+                expect(label.over, `${name}: no point of a neighbour's part of the group row lands on it`).toEqual([]);
+                // Its group whole in view: the box its segment's content box, as it always was.
+                if (label.part.from === label.seg.from && label.part.to === label.seg.to) expect(label.box, `${name}: its segment's content width`).toEqual(label.inner);
+            }
+            return labels.filter((at) => !at.dropped).map((at) => `${at.text}${at.held === null ? "" : " (held)"}${at.folds ? " folds" : ""}${at.part.from === at.seg.from && at.part.to === at.seg.to ? "" : " cut"}`);
+        };
+
+        // At rest: Setup whole in view over the hall and the crew's lead, and over Status, held.
+        expect(await boxed()).toEqual(["Setup (held) folds", "Setup folds"]);
+        // Scrolled 156: Setup's hall and crew's lead 100 from going under the held columns at the left, and the inks cut by the
+        // day's plan at the right — each label's box the part of its group in view, never reaching over its neighbour's.
+        await scrollTo(page, frame, 156);
+        expect(await boxed()).toEqual(["Setup (held) folds", "Setup folds cut", "Process inks · kg folds cut"]);
+        // Further on the shifts stand whole between the held columns.
+        await scrollTo(page, frame, 600);
+        expect(await boxed()).toEqual(["Setup (held) folds", "Shifts · h folds"]);
+        // Back at rest each box is as it was.
+        await scrollTo(page, frame, 0);
+        expect(await boxed()).toEqual(["Setup (held) folds", "Setup folds"]);
+    });
+
     test(`a range runs across each held edge: its wash on the held cells and on the columns in view, the ring on its anchor, and the status line its size and the columns of it under the held ones — whole in the toolbar's row or else in the footer, on a narrow frame too (B1-7, B1-8, B1-15) (${theme}) @desktop`, async ({ page }) => {
         const { entry, frame } = await openHold(page, theme, WIDE);
         const v = await recordTheme(page);
