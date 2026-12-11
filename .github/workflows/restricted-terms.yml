@@ -1,88 +1,45 @@
 name: Restricted Terms
 
-# Fails when a pull request — its title, body, commit messages, added lines or
-# paths — or an issue, comment or review holds a term from the RESTRICTED_TERMS
-# repository secret: one regular expression per line, case-insensitive, "="
-# first for case-sensitive, "#" for a comment. The terms live only in the
-# secret; a failure names where a term was found, never the term nor which of
-# the secret's lines it matched.
+# Fails a pull request whose title, body, commit messages, added lines or
+# paths hold a term of the list in the TEXT_RULES repository secret, or whose
+# commits add a design document: design documents, specifications and mocks
+# are kept outside this repository. scripts/lib/text-rules.mjs has both rules.
+# The terms live only in the secret; a failure names where one was found,
+# never the term.
 #
-# pull_request_target runs this file as main has it, with the secret, for pull
-# requests from forks too. It checks nothing out and runs none of the pull
-# request's code: the text it reads comes from the API.
+# pull_request_target runs this file with the secret, for pull requests from
+# forks too. It checks out main's scripts, never the pull request, and runs
+# none of the pull request's code: the text it reads comes from the API.
+#
+# Issues and comments are text-check.yml's.
 on:
   pull_request_target:
     types: [opened, edited, synchronize, reopened]
-  issues:
-    types: [opened, edited]
-  issue_comment:
-    types: [created, edited]
-  pull_request_review:
-    types: [submitted, edited]
-  pull_request_review_comment:
-    types: [created, edited]
 
 permissions:
   contents: read
-  issues: read
   pull-requests: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number || github.run_id }}-${{ github.event.comment.id || github.event.review.id || '' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   scan:
     runs-on: ubuntu-latest
     steps:
-      - name: Scan for restricted terms
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
-        env:
-          TERMS: ${{ secrets.RESTRICTED_TERMS }}
+      # The default branch's scripts, named outright: the pull request's own
+      # tree is never checked out here.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          script: |
-            const terms = (process.env.TERMS || "").split("\n")
-              .map((line) => line.trim())
-              .filter((line) => line && !line.startsWith("#"))
-              .map((line) => line.startsWith("=") ? new RegExp(line.slice(1)) : new RegExp(line, "i"));
-            if (terms.length === 0) {
-              core.notice("RESTRICTED_TERMS is not set: nothing to check");
-              return;
-            }
-            const hits = new Set();
-            const matches = (text) => terms.some((re) => re.test(text || ""));
-            const scan = (text, where) => {
-              if (matches(text)) hits.add(where);
-            };
-            const { eventName, payload } = context;
-            if (eventName === "pull_request_target") {
-              const pr = payload.pull_request;
-              scan(pr.title, "the pull request's title");
-              scan(pr.body, "the pull request's body");
-              const commits = await github.paginate(github.rest.pulls.listCommits,
-                { ...context.repo, pull_number: pr.number, per_page: 100 });
-              for (const c of commits) scan(c.commit.message, `the message of commit ${c.sha.slice(0, 9)}`);
-              const files = await github.paginate(github.rest.pulls.listFiles,
-                { ...context.repo, pull_number: pr.number, per_page: 100 });
-              for (const [i, f] of files.entries()) {
-                const pathHit = matches(f.filename);
-                scan(f.filename, `the path of changed file ${i + 1}`);
-                const added = (f.patch || "").split("\n")
-                  .filter((l) => l.startsWith("+") && !l.startsWith("+++")).join("\n");
-                scan(added, pathHit ? `the lines changed file ${i + 1} adds` : `the lines ${f.filename} adds`);
-                if (!f.patch && f.status !== "removed") {
-                  core.warning(`${pathHit ? `changed file ${i + 1}` : f.filename}: GitHub gives no diff for it (binary or too large), so its lines were not read`);
-                }
-              }
-            } else if (eventName === "issues") {
-              scan(payload.issue.title, `the title of #${payload.issue.number}`);
-              scan(payload.issue.body, `the body of #${payload.issue.number}`);
-            } else if (eventName === "pull_request_review") {
-              scan(payload.review.body, `a review of #${payload.pull_request.number}`);
-            } else {
-              const number = (payload.issue || payload.pull_request).number;
-              scan(payload.comment.body, `a comment on #${number} (${payload.comment.html_url})`);
-            }
-            if (hits.size > 0) {
-              core.setFailed(`restricted term found — ${[...hits].join("; ")}`);
-            }
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Check the pull request's text
+        env:
+          TEXT_RULES: ${{ secrets.TEXT_RULES }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TEXT_CHECK_REPO: ${{ github.repository }}
+          PULL: ${{ github.event.pull_request.number }}
+        run: node scripts/text-check.mjs pull "$PULL"

@@ -1,0 +1,70 @@
+name: Text check
+
+# Issues and comments, held to the list in the TEXT_RULES repository secret
+# (scripts/lib/text-check.mjs). An issue or a comment cannot be refused before
+# it is written, so what meets the list is dealt with after: an issue is moved
+# to the repository the TEXT_CHECK_HOME variable names, a comment is copied
+# into an issue there and deleted here, and a pull request's own text or a
+# review's summary is reported in an issue there. A run says how many it
+# found, never which, and passes unless one could not be dealt with.
+#
+# - when an issue or a comment is written or edited, at once;
+# - every fifteen minutes, whatever changed in the last hour: review comments
+#   and reviews, which have no trigger that is safe to give the secrets to,
+#   and anything a run above missed;
+# - by hand (Run workflow): it changes nothing unless `apply` is ticked, and
+#   `all` reads every issue and comment instead of the last hour.
+#
+# These events run this file, and the script it checks out, as main has them.
+# The runs that are not by hand are off until the TEXT_CHECK variable is `on`:
+# set it once TEXT_RULES, TEXT_CHECK_TOKEN and TEXT_CHECK_HOME are in place.
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  issue_comment:
+    types: [created, edited]
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      all:
+        description: Read every issue and comment, not only the last hour
+        type: boolean
+        default: false
+      apply:
+        description: Move, copy and delete what is found (otherwise only count)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One run at a time: a run that starts while another reads waits its turn, and
+# several waiting become one.
+concurrency:
+  group: text-check
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    if: github.event_name == 'workflow_dispatch' || vars.TEXT_CHECK == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Check issues and comments
+        env:
+          TEXT_RULES: ${{ secrets.TEXT_RULES }}
+          TEXT_CHECK_TOKEN: ${{ secrets.TEXT_CHECK_TOKEN }}
+          TEXT_CHECK_REPO: ${{ github.repository }}
+          TEXT_CHECK_HOME: ${{ vars.TEXT_CHECK_HOME }}
+          SCAN_ALL: ${{ inputs.all && '1' || '' }}
+          APPLY: ${{ (github.event_name != 'workflow_dispatch' || inputs.apply) && '1' || '' }}
+          QUIET: "1"
+        run: node scripts/text-check.mjs sweep
