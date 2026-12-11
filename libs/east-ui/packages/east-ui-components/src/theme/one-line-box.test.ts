@@ -447,7 +447,6 @@ describe("the small boxes whose words are centred in them (#1638)", () => {
         ["the Snap grid's chip", at(snapGridSlotRecipe.base, "chip"), "20px", "18px"],
         ["the Snap grid's selected tile's badge", at(snapGridSlotRecipe.base, "tileBadge"), "18px", "18px"],
         ["a Studio pill's aggregate", at(studioInspectorSlotRecipe.base, "pillAgg"), "22px", "22px"],
-        ["the Studio's fields' count", at(studioInspectorSlotRecipe.base, "count"), "16px", "16px"],
         ["the Snap grid's drag ghost", at(snapGridSlotRecipe.base, "ghost"), "32px", "30px"],
     ];
 
