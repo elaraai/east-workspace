@@ -1,9 +1,9 @@
-// The rules' matching, over made-up words: no word of the real list is here.
-//
+// The rules' matching and blanking out, over made-up words: no word of the real
+// list is here.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { hits, isDesignDocument, loadRules, meets } from '../lib/text-rules.mjs';
+import { hits, isDesignDocument, loadRules, meets, redact } from '../lib/text-rules.mjs';
 
 /** A word as the list's own scanner bounds one: not inside a longer run of letters, digits or underscores. */
 const word = (source) => `(?<![A-Za-z0-9_])(?:${source})(?![A-Za-z0-9_])`;
@@ -14,6 +14,7 @@ const RULES = loadRules(JSON.stringify({
     { group: 'trade', source: word('brick\\w*') },
     { group: 'trade', source: word('brickmak\\w*') },
     { group: 'path', source: 'tenants/[a-z]+' },
+    { group: 'code', source: 'job-[0-9]+' },
   ],
   generic: ['bricks'],
   genericGroup: 'trade',
@@ -88,4 +89,21 @@ test('a design document is known by its folder or its name', () => {
     'docs/conventions/MAKEFILE_TARGETS.md', 'libs/thing/README.md', 'libs/thing/docs/usage.md', 'docs/picture.svg',
     'libs/thing/src/design.ts', 'libs/thing/src/spec.ts', 'libs/thing/test/thing.spec.ts', 'libs/thing/src/inspect.ts',
   ]) assert.equal(isDesignDocument(path), false, path);
+});
+
+test('a text is blanked out where it meets the rules, and is otherwise as it was, line ends and all', () => {
+  assert.deepEqual(redact(RULES, 'first\r\nabout Zorblatt and zorblatt\nlast line'), { text: 'first\r\nabout [redacted] and [redacted]\nlast line', count: 2 });
+  assert.deepEqual(redact(RULES, 'a brickmaking note at tenants/acme/readme.md'), { text: 'a [redacted] note at [redacted]/readme.md', count: 2 });
+  // What is let through stays: a generic word, an allowed text, an icon's name
+  const kept = 'two bricks, tenants/demo, icons: fa-brick, fa-leaf';
+  assert.deepEqual(redact(RULES, kept), { text: kept, count: 0 });
+  assert.deepEqual(redact(RULES, null), { text: '', count: 0 });
+  // What was blanked out meets no rule
+  assert.equal(meets(RULES, redact(RULES, 'Zorblatt, a brick and tenants/acme').text), false);
+});
+
+test('a line that still meets a rule once its spans are blanked out is blanked out whole', () => {
+  // "zorblatt" is no word of its own while a digit stands before it, and is one once the digit is blanked out
+  assert.deepEqual(hits(RULES, 'ok\nfor job-42zorblatt today'), [{ line: 2, group: 'code' }]);
+  assert.deepEqual(redact(RULES, 'ok\nfor job-42zorblatt today'), { text: 'ok\n[redacted]', count: 1 });
 });

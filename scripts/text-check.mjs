@@ -14,9 +14,13 @@
  *     GITHUB_TOKEN and TEXT_CHECK_REPO from the environment.
  *
  *   node scripts/text-check.mjs sweep
- *     Reads the repository's issues and comments, and deals with those that
- *     meet the rules. Reads TEXT_RULES, TEXT_CHECK_TOKEN, TEXT_CHECK_REPO and
- *     TEXT_CHECK_HOME, and WINDOW_MINUTES, SCAN_ALL, APPLY and QUIET.
+ *     Reads the repository's issues and comments, and blanks out what meets
+ *     the list: a comment is posted again blanked out and deleted; a title, a
+ *     body and a review's summary are edited where they stand, and the issue
+ *     or pull request is labelled while its edit history still holds the
+ *     text. Reads TEXT_RULES, GITHUB_TOKEN and TEXT_CHECK_REPO, and
+ *     TEXT_CHECK_ISSUE (the one issue or pull request to read),
+ *     WINDOW_MINUTES, SCAN_ALL, APPLY and QUIET.
  */
 
 import { pull, sweep } from './lib/text-check.mjs';

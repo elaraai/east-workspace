@@ -8,31 +8,30 @@
 // term.
 //
 // An issue or a comment cannot be refused before it is written, so `sweep`
-// deals with what it finds instead, and says nothing of it here: an issue that
-// meets the rules is moved to the home repository (a private one, named by a
-// setting), a comment is copied into an issue there and deleted here, and a
-// pull request's own text or a review's summary, which cannot be moved or
-// deleted from outside, is reported in an issue there.
+// blanks out what it finds instead:
+//
+// - a comment, on an issue, a pull request or a pull request's diff, is posted
+//   again with the term blanked out, under its author's name, and the one that
+//   held it is deleted: nothing of it is left, its earlier versions included;
+// - the title and body of an issue or a pull request, and a review's summary,
+//   are edited where they stand. GitHub keeps what they said before an edit,
+//   and gives no way to delete that from outside its pages, so the sweep reads
+//   those histories too and puts a label on the issue or pull request while
+//   one still holds a term. A maintainer clears it from the description's
+//   "edited" menu (Delete revision from history), and the label goes with the
+//   next sweep. An earlier title stays in the page's timeline, which nothing
+//   but deleting the issue removes: its label stays.
+//
+// A sweep reads the histories of everything it reads, so a term its author
+// took out by an edit is found as well.
 
-import { hits, isDesignDocument, loadRules } from './text-rules.mjs';
+import { hits, isDesignDocument, loadRules, redact } from './text-rules.mjs';
 
-const LABEL = 'text-check';
+/** What a comment the check posted again starts with: the comment it stands for. */
 const MARK = (key) => `<!-- text-check:${key} -->`;
-const MARKED = /<!-- text-check:(\S+) -->/g;
 
-/** The lines of a text's hits, each once, as a phrase: "line 3", "lines 3, 7 and 12". */
-function linesOf(found) {
-  const lines = [...new Set(found.map((hit) => hit.line))].sort((a, b) => a - b);
-  if (lines.length === 1) return `line ${lines[0]}`;
-  return `lines ${lines.slice(0, -1).join(', ')} and ${lines.at(-1)}`;
-}
-
-/** A fenced block holding `text` whole: its fence is longer than any run of backticks in it. */
-function fenced(text) {
-  const longest = Math.max(2, ...[...(text ?? '').matchAll(/`+/g)].map((run) => run[0].length));
-  const fence = '`'.repeat(longest + 1);
-  return `${fence}text\n${text ?? ''}\n${fence}`;
-}
+/** The label an issue or a pull request carries while its history still holds what was blanked out. */
+const LABEL = { name: 'text-check', color: 'ededed', description: 'Blanked out by the text check: its edit history or an earlier title still holds the text' };
 
 /** The number at the end of an API URL of an issue or pull request. */
 const numberOf = (url) => Number(/\/(\d+)$/.exec(url ?? '')?.[1]);
@@ -48,7 +47,7 @@ export function client(token, fetcher = fetch) {
   const headers = { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'text-check' };
   async function send(method, url, body) {
     const response = await fetcher(url, { method, headers: { ...headers, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) });
-    if (!response.ok) throw new Error(`${method} ${new URL(url).pathname} answered ${response.status}`);
+    if (!response.ok) throw Object.assign(new Error(`${method} ${new URL(url).pathname} answered ${response.status}`), { status: response.status });
     return response;
   }
   return {
@@ -115,154 +114,223 @@ export async function checkPull(api, rules, { repo, number }) {
   return { places: [...places], warnings };
 }
 
+const HISTORY = `query($ids: [ID!]!) { nodes(ids: $ids) { id
+  ... on Comment { userContentEdits(first: 100) { pageInfo { hasNextPage endCursor } nodes { deletedAt diff } } }
+  ... on Issue { timelineItems(itemTypes: [RENAMED_TITLE_EVENT], first: 100) { nodes { ... on RenamedTitleEvent { previousTitle } } } }
+  ... on PullRequest { timelineItems(itemTypes: [RENAMED_TITLE_EVENT], first: 100) { nodes { ... on RenamedTitleEvent { previousTitle } } } }
+} }`;
+const MORE = `query($id: ID!, $after: String!) { node(id: $id) {
+  ... on Comment { userContentEdits(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { deletedAt diff } } }
+} }`;
+
 /**
- * What a sweep finds: each issue, comment, review comment, pull request text
- * and review summary of the repository that meets the rules.
+ * What each of some issues, pull requests, comments and reviews said before
+ * it was edited: every version of its text that has not been deleted from its
+ * history, and for an issue or a pull request its earlier titles.
+ *
+ * @param api - A {@link client}
+ * @param {string[]} ids - Their node ids
+ * @returns {Promise<Map<string, string[]>>} The earlier texts, by node id
+ */
+async function histories(api, ids) {
+  const earlier = new Map();
+  for (let at = 0; at < ids.length; at += 50) {
+    const data = await api.graphql(HISTORY, { ids: ids.slice(at, at + 50) });
+    for (const node of data.nodes ?? []) {
+      if (!node) continue;
+      const texts = [];
+      let page = node.userContentEdits;
+      while (page) {
+        for (const edit of page.nodes ?? []) if (edit.deletedAt === null && edit.diff) texts.push(edit.diff);
+        page = page.pageInfo?.hasNextPage ? (await api.graphql(MORE, { id: node.id, after: page.pageInfo.endCursor })).node?.userContentEdits : null;
+      }
+      for (const renamed of node.timelineItems?.nodes ?? []) if (renamed?.previousTitle) texts.push(renamed.previousTitle);
+      earlier.set(node.id, texts);
+    }
+  }
+  return earlier;
+}
+
+/**
+ * One sweep of the repository's issues and comments: what meets the rules is
+ * blanked out, and an issue or a pull request whose history still holds it is
+ * labelled.
  *
  * @param api - A {@link client}
  * @param rules - The list's rules
- * @param {{ repo: string, since: string | undefined }} options - The repository, and how far back to read
- * @returns The finds: issues to move, comments to copy and delete, texts to report
+ * @param {{ repo: string, since?: string, only?: number, apply: boolean, log: (line: string) => void }} options - The
+ *   repository; how far back to read (everything when undefined), or the one issue or pull request to read; whether
+ *   to change anything; and where a line of what was done goes
+ * @returns {Promise<{ found: number, left: number, failed: number }>} How many texts were blanked out, how many
+ *   issues and pull requests have a history that still holds one, and how many things could not be done
  */
-export async function find(api, rules, { repo, since }) {
+export async function blankOut(api, rules, { repo, since, only, apply, log }) {
+  const base = `/repos/${repo}`;
   const query = since === undefined ? '' : `&since=${encodeURIComponent(since)}`;
-  const finds = [];
-  const pulls = [];
-  for (const issue of await api.all(`/repos/${repo}/issues?state=all&per_page=100${query}`)) {
-    const title = hits(rules, issue.title);
-    const body = hits(rules, issue.body);
-    if (issue.pull_request !== undefined) pulls.push(issue.number);
-    if (title.length + body.length === 0) continue;
-    const where = [title.length ? 'its title' : null, body.length ? `${linesOf(body)} of its body` : null].filter(Boolean).join(' and ');
-    if (issue.pull_request !== undefined) {
-      finds.push({ kind: 'report', key: `pull:${issue.number}`, number: issue.number, url: issue.html_url, what: 'pull request', where });
-    } else {
-      finds.push({ kind: 'move', number: issue.number, nodeId: issue.node_id, url: issue.html_url, what: 'issue', where });
-    }
-  }
-  for (const comment of await api.all(`/repos/${repo}/issues/comments?per_page=100${query}`)) {
-    const found = hits(rules, comment.body);
-    if (found.length === 0) continue;
-    finds.push({ kind: 'remove', key: `comment:${comment.id}`, path: `/repos/${repo}/issues/comments/${comment.id}`, number: numberOf(comment.issue_url),
-      url: comment.html_url, author: comment.user?.login ?? 'unknown', at: comment.created_at, body: comment.body, what: 'comment', where: linesOf(found) });
-  }
-  for (const comment of await api.all(`/repos/${repo}/pulls/comments?per_page=100${query}`)) {
-    const found = hits(rules, comment.body);
-    if (found.length === 0) continue;
-    finds.push({ kind: 'remove', key: `review-comment:${comment.id}`, path: `/repos/${repo}/pulls/comments/${comment.id}`, number: numberOf(comment.pull_request_url),
-      url: comment.html_url, author: comment.user?.login ?? 'unknown', at: comment.created_at, body: comment.body, what: 'review comment', where: linesOf(found) });
-  }
-  for (const number of pulls) {
-    for (const review of await api.all(`/repos/${repo}/pulls/${number}/reviews?per_page=100`)) {
-      const found = hits(rules, review.body);
-      if (found.length === 0) continue;
-      finds.push({ kind: 'report', key: `review:${review.id}`, number, url: review.html_url, what: `review by @${review.user?.login ?? 'unknown'}`, where: linesOf(found) });
-    }
-  }
-  return finds;
-}
-
-/**
- * Deals with what a sweep found, or says what it would do.
- *
- * @param api - A {@link client}
- * @param finds - What {@link find} gave
- * @param {{ repo: string, home: string, apply: boolean, log: (line: string) => void }} options - The repository,
- *   the home repository, whether to change anything, and where a line of what was done goes
- * @returns {Promise<number>} How many finds could not be dealt with
- */
-export async function deal(api, finds, { repo, home, apply, log }) {
-  if (finds.length === 0) return 0;
-  if (!apply) {
-    for (const found of finds) {
-      if (found.kind === 'move') log(`would move issue #${found.number} (${found.where})`);
-      else if (found.kind === 'remove') log(`would copy the ${found.what} ${found.key.split(':')[1]} on #${found.number} and delete it (${found.where})`);
-      else log(`would report the ${found.what} of #${found.number} (${found.where})`);
-    }
-    return 0;
-  }
-  const there = await api.rest('GET', `/repos/${home}`);
-  const marked = new Map();
-  for (const issue of await api.all(`/repos/${home}/issues?state=all&labels=${LABEL}&per_page=100`)) {
-    for (const mark of (issue.body ?? '').matchAll(MARKED)) marked.set(mark[1], issue);
-  }
-  const open = (title, body) => api.rest('POST', `/repos/${home}/issues`, { title, body, labels: [LABEL] });
-  let failed = 0;
-  for (const found of finds) {
+  const meets = (text) => hits(rules, text).length > 0;
+  const kind = (item) => (item.pull_request === undefined ? 'issue' : 'pull request');
+  const counts = { found: 0, left: 0, failed: 0 };
+  /** Blanks one thing out, or says it would; a failure is counted and the sweep goes on. */
+  async function act(what, change) {
+    counts.found++;
+    if (!apply) return log(`would blank out ${what}`);
     try {
-      if (found.kind === 'move') {
-        const moved = await api.graphql(
-          'mutation($issue: ID!, $to: ID!) { transferIssue(input: { issueId: $issue, repositoryId: $to, createLabelsIfMissing: true }) { issue { number } } }',
-          { issue: found.nodeId, to: there.node_id });
-        const number = moved.transferIssue.issue.number;
-        await api.rest('POST', `/repos/${home}/issues/${number}/comments`, { body: `Moved here from ${repo}#${found.number} by the text check: ${found.where} holds a listed term.` });
-        await api.rest('POST', `/repos/${home}/issues/${number}/labels`, { labels: [LABEL] });
-        log(`issue #${found.number} moved, now #${number} there (${found.where})`);
-      } else if (found.kind === 'remove') {
-        let copy = marked.get(found.key);
-        if (copy === undefined) {
-          copy = await open(`A ${found.what} removed from ${repo}#${found.number}`,
-            `${MARK(found.key)}\nThe text check removed a ${found.what} by @${found.author} on ${repo}#${found.number} (${found.url}, written ${found.at}): ${found.where} of it holds a listed term. Its text, to post again without the term:\n\n${fenced(found.body)}\n`);
-          marked.set(found.key, copy);
-        }
-        await api.rest('DELETE', found.path);
-        log(`${found.what} ${found.key.split(':')[1]} on #${found.number} deleted, its copy in #${copy.number} there (${found.where})`);
-      } else {
-        const report = marked.get(found.key);
-        if (report === undefined) {
-          const made = await open(`Text to edit in ${repo}#${found.number}`,
-            `${MARK(found.key)}\nThe ${found.what} of ${repo}#${found.number} (${found.url}) holds a listed term: ${found.where}. It cannot be moved or deleted from outside: edit it there, then close this.\n`);
-          marked.set(found.key, made);
-          log(`${found.what} of #${found.number} reported in #${made.number} there (${found.where})`);
-        } else if (report.state === 'closed') {
-          await api.rest('PATCH', `/repos/${home}/issues/${report.number}`, { state: 'open' });
-          await api.rest('POST', `/repos/${home}/issues/${report.number}/comments`, { body: `The text is still there: ${found.where}.` });
-          log(`${found.what} of #${found.number} still holds a term: #${report.number} there opened again`);
-        } else {
-          log(`${found.what} of #${found.number} still holds a term: #${report.number} there is open`);
-        }
-      }
+      await change();
+      log(`blanked out ${what}`);
     } catch (error) {
-      failed++;
-      log(`could not deal with the ${found.what} of #${found.number}: ${error.message}`);
+      counts.failed++;
+      log(`could not blank out ${what}: ${error.message}`);
     }
   }
-  return failed;
+
+  // What is read: one issue or pull request, or what changed since a time and what is still labelled
+  let items;
+  let comments;
+  let reviewComments;
+  if (only !== undefined) {
+    items = [await api.rest('GET', `${base}/issues/${only}`)];
+    comments = await api.all(`${base}/issues/${only}/comments?per_page=100`);
+    reviewComments = items[0].pull_request === undefined ? [] : await api.all(`${base}/pulls/${only}/comments?per_page=100`);
+  } else {
+    items = await api.all(`${base}/issues?state=all&per_page=100${query}`);
+    const read = new Set(items.map((item) => item.number));
+    for (const item of await api.all(`${base}/issues?state=all&labels=${LABEL.name}&per_page=100`)) if (!read.has(item.number)) items.push(item);
+    comments = await api.all(`${base}/issues/comments?per_page=100${query}`);
+    reviewComments = await api.all(`${base}/pulls/comments?per_page=100${query}`);
+  }
+  const reviews = [];
+  for (const item of items) {
+    if (item.pull_request === undefined) continue;
+    for (const review of await api.all(`${base}/pulls/${item.number}/reviews?per_page=100`)) if (review.body) reviews.push({ ...review, number: item.number });
+  }
+  const written = [
+    ...comments.map((comment) => ({ comment, number: numberOf(comment.issue_url), what: 'comment', path: `${base}/issues/comments/${comment.id}` })),
+    ...reviewComments.map((comment) => ({ comment, number: numberOf(comment.pull_request_url), what: 'review comment', path: `${base}/pulls/comments/${comment.id}` })),
+  ];
+
+  /** Posts a comment again, blanked out, under its author's name, and deletes the one it stands for. */
+  async function again({ comment, number, what, path }) {
+    const mark = MARK(`${what.replace(' ', '-')}:${comment.id}`);
+    // A run that posted it again and could not delete it has left its mark: it is not posted twice
+    const posted = (await api.all(`${base}/issues/${number}/comments?per_page=100`)).some((other) => (other.body ?? '').includes(mark));
+    if (!posted) {
+      const text = redact(rules, comment.body);
+      const where = what === 'review comment' ? ` on \`${comment.path}\`` : '';
+      const how = text.count > 0 ? 'with part of it blanked out' : 'without its earlier versions';
+      // The line that names the author and the file is blanked out as the text is: what is posted meets no rule
+      const head = redact(rules, `**@${comment.user?.login ?? 'unknown'}** wrote${where} (posted again by the text check, ${how}):`).text;
+      await api.rest('POST', `${base}/issues/${number}/comments`, { body: `${mark}\n${head}\n\n${text.text}` });
+    }
+    await api.rest('DELETE', path);
+  }
+
+  // Titles and bodies, and reviews' summaries: edited where they stand
+  const edited = new Set();
+  for (const item of items) {
+    const change = {};
+    if (meets(item.title)) change.title = redact(rules, item.title).text;
+    if (meets(item.body)) change.body = redact(rules, item.body).text;
+    const parts = Object.keys(change);
+    if (parts.length === 0) continue;
+    edited.add(item.number);
+    await act(`the ${parts.join(' and ')} of ${kind(item)} #${item.number}`, () => api.rest('PATCH', `${base}/issues/${item.number}`, change));
+  }
+  for (const review of reviews) {
+    if (!meets(review.body)) continue;
+    edited.add(review.number);
+    await act(`review ${review.id} of #${review.number}`, () => api.rest('PUT', `${base}/pulls/${review.number}/reviews/${review.id}`, { body: redact(rules, review.body).text }));
+  }
+
+  // Comments: posted again blanked out, and deleted
+  const handled = new Set();
+  for (const one of written) {
+    if (!meets(one.comment.body)) continue;
+    handled.add(one.comment.node_id);
+    await act(`${one.what} ${one.comment.id} on #${one.number}`, () => again(one));
+  }
+
+  // What each said before an edit. A comment that was edited is read; an issue, a pull request and a review always
+  const changed = written.filter((one) => !handled.has(one.comment.node_id) && one.comment.updated_at !== one.comment.created_at);
+  let earlier;
+  try {
+    earlier = await histories(api, [...items, ...reviews, ...changed.map((one) => one.comment)].map((node) => node.node_id));
+  } catch (error) {
+    counts.failed++;
+    log(`could not read the edit histories: ${error.message}`);
+    return counts;
+  }
+  const held = (node) => (earlier.get(node.node_id) ?? []).some(meets);
+  for (const one of changed) {
+    if (held(one.comment)) await act(`${one.what} ${one.comment.id} on #${one.number}, for what it said before an edit`, () => again(one));
+  }
+
+  // The label: on while a history still holds a term, off once none does
+  for (const review of reviews) if (held(review)) edited.add(review.number);
+  let made = false;
+  for (const item of items) {
+    const left = edited.has(item.number) || held(item);
+    const labelled = (item.labels ?? []).some((label) => label.name === LABEL.name);
+    if (left) counts.left++;
+    if (left === labelled) continue;
+    const what = left ? `label ${kind(item)} #${item.number}: its history still holds the text` : `take the label off ${kind(item)} #${item.number}: its history is clear`;
+    if (!apply) {
+      log(`would ${what}`);
+      continue;
+    }
+    try {
+      if (left && !made) {
+        // The label is made with its description the first time; 422 says it is there already
+        await api.rest('POST', `${base}/labels`, LABEL).catch((error) => (error.status === 422 ? null : Promise.reject(error)));
+        made = true;
+      }
+      if (left) await api.rest('POST', `${base}/issues/${item.number}/labels`, { labels: [LABEL.name] });
+      else await api.rest('DELETE', `${base}/issues/${item.number}/labels/${LABEL.name}`);
+      log(`did ${what}`);
+    } catch (error) {
+      counts.failed++;
+      log(`could not ${what} (${error.message})`);
+    }
+  }
+  return counts;
 }
 
 /**
- * One sweep of the repository's issues and comments.
+ * One sweep, as a run.
  *
- * Settings, from the environment: `TEXT_RULES` (the list), `TEXT_CHECK_TOKEN`
- * (a token that may write issues and pull requests here and in the home
- * repository), `TEXT_CHECK_REPO` (owner/name of this repository),
- * `TEXT_CHECK_HOME` (owner/name of the home repository), `WINDOW_MINUTES` (how
- * far back it reads, 60 unless given), `SCAN_ALL=1` (read everything instead),
- * `APPLY=1` (move, copy and delete; otherwise only say), `QUIET=1` (say how
- * many, never which: for a log anyone can read).
+ * Settings, from the environment: `TEXT_RULES` (the list), `GITHUB_TOKEN` (a
+ * token that may write this repository's issues and pull requests),
+ * `TEXT_CHECK_REPO` (owner/name of this repository), `TEXT_CHECK_ISSUE` (the
+ * one issue or pull request to read; without it, what changed in the last
+ * `WINDOW_MINUTES`, 60 unless given, or everything with `SCAN_ALL=1`),
+ * `APPLY=1` (blank out; otherwise only say), `QUIET=1` (say how many, never
+ * which).
  *
  * @param {NodeJS.ProcessEnv} env - The settings
  * @param {{ fetcher?: typeof fetch, log?: (line: string) => void, now?: () => number }} [options] - Stand-ins, for tests
- * @returns {Promise<number>} The exit code: 1 when a setting is missing or a find could not be dealt with
+ * @returns {Promise<number>} The exit code: 1 when a setting is missing or wrong, or something could not be done
  */
 export async function sweep(env, { fetcher = fetch, log = console.log, now = Date.now } = {}) {
-  for (const name of ['TEXT_RULES', 'TEXT_CHECK_TOKEN', 'TEXT_CHECK_REPO', 'TEXT_CHECK_HOME']) {
+  for (const name of ['TEXT_RULES', 'GITHUB_TOKEN', 'TEXT_CHECK_REPO']) {
     if (!env[name]) {
       log(`${name} is not set: nothing was read`);
       return 1;
     }
   }
+  const only = env.TEXT_CHECK_ISSUE ? Number(env.TEXT_CHECK_ISSUE) : undefined;
+  const minutes = Number(env.WINDOW_MINUTES || 60);
+  if ((only !== undefined && !(Number.isInteger(only) && only > 0)) || !(minutes > 0)) {
+    log(`${only !== undefined && !(Number.isInteger(only) && only > 0) ? 'TEXT_CHECK_ISSUE' : 'WINDOW_MINUTES'} is not a number above zero: nothing was read`);
+    return 1;
+  }
   const rules = loadRules(env.TEXT_RULES);
-  const api = client(env.TEXT_CHECK_TOKEN, fetcher);
-  const all = env.SCAN_ALL === '1';
-  const since = all ? undefined : new Date(now() - Number(env.WINDOW_MINUTES || 60) * 60_000).toISOString();
+  const since = only !== undefined || env.SCAN_ALL === '1' ? undefined : new Date(now() - minutes * 60_000).toISOString();
   const apply = env.APPLY === '1';
-  const quiet = env.QUIET === '1';
-  log(`reading ${all ? 'every issue and comment' : `what changed since ${since}`}${apply ? '' : ' (saying only, changing nothing)'}`);
-  const finds = await find(api, rules, { repo: env.TEXT_CHECK_REPO, since });
-  log(`${finds.length} text${finds.length === 1 ? '' : 's'} met the rules`);
-  const failed = await deal(api, finds, { repo: env.TEXT_CHECK_REPO, home: env.TEXT_CHECK_HOME, apply, log: quiet ? () => {} : log });
-  if (failed > 0) log(`${failed} could not be dealt with`);
+  const reading = only !== undefined ? `#${only}` : since === undefined ? 'every issue and comment' : `what changed since ${since}`;
+  log(`reading ${reading}${apply ? '' : ' (saying only, changing nothing)'}`);
+  const { found, left, failed } = await blankOut(client(env.GITHUB_TOKEN, fetcher), rules,
+    { repo: env.TEXT_CHECK_REPO, since, only, apply, log: env.QUIET === '1' ? () => {} : log });
+  log(`${found} text${found === 1 ? '' : 's'} to blank out; ${left} histor${left === 1 ? 'y' : 'ies'} still holding one`);
+  if (failed > 0) log(`${failed} thing${failed === 1 ? '' : 's'} could not be done`);
   return failed === 0 ? 0 : 1;
 }
 

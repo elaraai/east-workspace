@@ -1,5 +1,6 @@
-// The check's run, over a stand-in for the API and a made-up word: what it
-// reads, what it does about each find, and that it never prints a text.
+// The text check's two runs, over a stand-in for the API and a made-up word:
+// what a sweep reads and blanks out, where a pull request fails, and that
+// neither ever prints a text it read.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,174 +11,280 @@ const RULES = JSON.stringify({
   generic: [], genericGroup: 'none', icons: 'fa-[a-z]+', base64: '[A-Za-z0-9+/]{40,}',
 });
 
-/** What the two repositories hold, and what a run did to them. */
+const THEN = '2026-01-02T05:30:00Z';
+const LATER = '2026-01-02T05:40:00Z';
+const ISSUE = (number) => `https://api/repos/pub/repo/issues/${number}`;
+const PULL = (number) => `https://api/repos/pub/repo/pulls/${number}`;
+const LABELLED = [{ name: 'text-check' }];
+
+/** What the repository holds, and what a run asked of it and did to it. */
 function world(given = {}) {
   return {
     issues: [
-      { number: 7, node_id: 'I_7', html_url: 'https://h/pub/repo/issues/7', title: 'a title', body: 'first\nabout zorblatt\nlast' },
-      { number: 8, node_id: 'I_8', html_url: 'https://h/pub/repo/issues/8', title: 'clean', body: 'nothing here' },
-      { number: 9, node_id: 'PR_9', html_url: 'https://h/pub/repo/pull/9', title: 'Zorblatt again', body: 'clean', pull_request: {} },
-      { number: 10, node_id: 'PR_10', html_url: 'https://h/pub/repo/pull/10', title: 'clean', body: null, pull_request: {} },
+      { number: 7, node_id: 'I_7', title: 'a title', body: 'first\nabout zorblatt\nlast', labels: [] },
+      { number: 8, node_id: 'I_8', title: 'clean', body: 'nothing here', labels: [] },
+      { number: 9, node_id: 'PR_9', title: 'Zorblatt again', body: 'clean', labels: [], pull_request: {} },
+      { number: 10, node_id: 'PR_10', title: 'clean', body: null, labels: [], pull_request: {} },
     ],
     comments: [
-      { id: 31, issue_url: 'https://api/repos/pub/repo/issues/8', html_url: 'https://h/c31', user: { login: 'ann' }, created_at: '2026-01-02T03:04:05Z', body: 'see ``zorblatt``' },
-      { id: 32, issue_url: 'https://api/repos/pub/repo/issues/8', html_url: 'https://h/c32', user: { login: 'bob' }, created_at: '2026-01-02T03:04:06Z', body: 'fine' },
+      { id: 31, node_id: 'IC_31', issue_url: ISSUE(8), user: { login: 'ann' }, created_at: THEN, updated_at: THEN, body: 'see `zorblatt` here' },
+      { id: 32, node_id: 'IC_32', issue_url: ISSUE(8), user: { login: 'bob' }, created_at: THEN, updated_at: THEN, body: 'fine' },
     ],
     reviewComments: [
-      { id: 41, pull_request_url: 'https://api/repos/pub/repo/pulls/10', html_url: 'https://h/r41', user: { login: 'ann' }, created_at: '2026-01-02T03:04:07Z', body: 'zorblatt here' },
+      { id: 41, node_id: 'RC_41', pull_request_url: PULL(10), path: 'libs/thing/a.ts', user: { login: 'ann' }, created_at: THEN, updated_at: THEN, body: 'zorblatt here' },
     ],
-    reviews: { 10: [{ id: 51, html_url: 'https://h/v51', user: { login: 'cy' }, body: 'one\ntwo\nzorblatt' }, { id: 52, html_url: 'https://h/v52', user: { login: 'cy' }, body: '' }] },
-    privateIssues: [],
+    reviews: { 10: [{ id: 51, node_id: 'R_51', user: { login: 'cy' }, body: 'one\ntwo\nzorblatt' }, { id: 52, node_id: 'R_52', user: { login: 'cy' }, body: '' }] },
+    // What each said before an edit, by node id: `edits` (each `{ deletedAt, diff }`) and earlier `titles`
+    earlier: {},
+    labelMade: false,
     failing: new Set(),
-    moved: [], opened: [], notes: [], reopened: [], deleted: [], queries: [],
+    queries: [], asked: [], pages: 0, calls: [], posted: [],
     ...given,
+  };
+}
+
+/** A node's history as GraphQL gives it, two versions a page so that a short history has several. */
+function nodeOf(state, id, from) {
+  const { edits = [], titles = [] } = state.earlier[id] ?? {};
+  return {
+    id,
+    userContentEdits: { pageInfo: { hasNextPage: from + 2 < edits.length, endCursor: String(from + 2) }, nodes: edits.slice(from, from + 2) },
+    ...(/^(I|PR)_/.test(id) ? { timelineItems: { nodes: titles.map((previousTitle) => ({ previousTitle })) } } : {}),
   };
 }
 
 /** `fetch`, answered from a {@link world}. */
 function fetcherOf(state) {
   const answer = (data, status = 200) => new Response(status === 204 ? null : JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+  const numbered = (comments, url) => comments.filter((comment) => (comment.issue_url ?? comment.pull_request_url) === url);
   return async (url, init) => {
-    const { pathname: path, search } = new URL(url);
+    const { pathname: path, search, searchParams } = new URL(url);
     const method = init.method;
     const body = init.body === undefined ? undefined : JSON.parse(init.body);
     assert.equal(init.headers.authorization, 'Bearer token-of-the-run');
     if (state.failing.has(`${method} ${path}`)) return answer({ message: 'no' }, 500);
-    if (method === 'GET') state.queries.push(`${path}${search}`);
-    if (method === 'GET' && path === '/repos/pub/repo/issues') return answer(state.issues);
-    if (method === 'GET' && path === '/repos/pub/repo/issues/comments') return answer(state.comments);
-    if (method === 'GET' && path === '/repos/pub/repo/pulls/comments') return answer(state.reviewComments);
-    const reviews = /^\/repos\/pub\/repo\/pulls\/(\d+)\/reviews$/.exec(path);
-    if (method === 'GET' && reviews) return answer(state.reviews[reviews[1]] ?? []);
-    if (method === 'GET' && path === '/repos/priv/repo') return answer({ node_id: 'R_priv' });
-    if (method === 'GET' && path === '/repos/priv/repo/issues') return answer(state.privateIssues);
+    if (method === 'GET') {
+      state.queries.push(`${path}${search}`);
+      const part = /^\/repos\/pub\/repo\/(issues|pulls)(?:\/(\d+))?(?:\/(comments|reviews))?$/.exec(path);
+      if (!part) return answer({ message: 'not found' }, 404);
+      const [, of, number, what] = part;
+      if (of === 'issues' && number === undefined && what === undefined) {
+        // `old` is an issue outside every window: the list by label gives it, and the list of everything
+        if (searchParams.has('labels')) return answer(state.issues.filter((issue) => issue.labels.length > 0));
+        return answer(state.issues.filter((issue) => !issue.old || !searchParams.has('since')));
+      }
+      if (of === 'issues' && what === undefined) return answer(state.issues.find((issue) => issue.number === Number(number)));
+      if (of === 'issues') return answer(number === undefined ? state.comments : numbered([...state.comments, ...state.posted], ISSUE(number)));
+      if (what === 'comments') return answer(number === undefined ? state.reviewComments : numbered(state.reviewComments, PULL(number)));
+      return answer(state.reviews[number] ?? []);
+    }
     if (method === 'POST' && path === '/graphql') {
-      state.moved.push(body.variables);
-      return answer({ data: { transferIssue: { issue: { number: 900 + state.moved.length } } } });
+      if (body.variables.ids) {
+        state.asked.push(...body.variables.ids);
+        return answer({ data: { nodes: body.variables.ids.map((id) => nodeOf(state, id, 0)) } });
+      }
+      state.pages++;
+      return answer({ data: { node: nodeOf(state, body.variables.id, Number(body.variables.after)) } });
     }
-    if (method === 'POST' && path === '/repos/priv/repo/issues') {
-      const issue = { number: 500 + state.opened.length, state: 'open', ...body };
-      state.opened.push(issue);
-      return answer(issue, 201);
+    state.calls.push(body === undefined ? [`${method} ${path}`] : [`${method} ${path}`, body]);
+    if (method === 'POST' && path === '/repos/pub/repo/labels') {
+      if (state.labelMade) return answer({ message: 'already there' }, 422);
+      state.labelMade = true;
     }
-    if (method === 'POST' && /^\/repos\/priv\/repo\/issues\/\d+\/(comments|labels)$/.test(path)) {
-      state.notes.push({ path, body });
-      return answer({}, 201);
-    }
-    if (method === 'PATCH' && /^\/repos\/priv\/repo\/issues\/\d+$/.test(path)) {
-      state.reopened.push({ path, body });
-      return answer({});
-    }
-    if (method === 'DELETE') {
-      state.deleted.push(path);
-      return answer(null, 204);
-    }
-    return answer({ message: 'not found' }, 404);
+    const posted = /^\/repos\/pub\/repo\/issues\/(\d+)\/comments$/.exec(path);
+    if (method === 'POST' && posted) state.posted.push({ issue_url: ISSUE(posted[1]), body: body.body });
+    if (method === 'DELETE' && /\/comments\/\d+$/.test(path)) return answer(null, 204);
+    return answer({}, method === 'POST' ? 201 : 200);
   };
 }
 
-const ENV = { TEXT_RULES: RULES, TEXT_CHECK_TOKEN: 'token-of-the-run', TEXT_CHECK_REPO: 'pub/repo', TEXT_CHECK_HOME: 'priv/repo' };
+const ENV = { TEXT_RULES: RULES, GITHUB_TOKEN: 'token-of-the-run', TEXT_CHECK_REPO: 'pub/repo' };
 
-/** Runs the check over a world; its exit code and what it logged. */
+/** Runs a sweep over a world; its exit code and what it logged. */
 async function check(state, env = {}) {
   const lines = [];
   const code = await sweep({ ...ENV, ...env }, { fetcher: fetcherOf(state), log: (line) => lines.push(line), now: () => Date.parse('2026-01-02T06:00:00Z') });
   return { code, lines };
 }
 
-const changed = (state) => state.moved.length + state.opened.length + state.notes.length + state.reopened.length + state.deleted.length;
+const did = (state) => state.calls.map(([call]) => call);
+const LABEL_MADE = ['POST /repos/pub/repo/labels', { name: 'text-check', color: 'ededed', description: 'Blanked out by the text check: its edit history or an earlier title still holds the text' }];
 
-test('without APPLY it says what it would do, and changes nothing', async () => {
+test('without APPLY a sweep says what it would do, and changes nothing', async () => {
   const state = world();
   const { code, lines } = await check(state);
   assert.equal(code, 0);
-  assert.equal(changed(state), 0);
+  assert.deepEqual(state.calls, []);
   assert.deepEqual(lines, [
     'reading what changed since 2026-01-02T05:00:00.000Z (saying only, changing nothing)',
-    '5 texts met the rules',
-    'would move issue #7 (line 2 of its body)',
-    'would report the pull request of #9 (its title)',
-    'would copy the comment 31 on #8 and delete it (line 1)',
-    'would copy the review comment 41 on #10 and delete it (line 1)',
-    'would report the review by @cy of #10 (line 3)',
+    'would blank out the body of issue #7',
+    'would blank out the title of pull request #9',
+    'would blank out review 51 of #10',
+    'would blank out comment 31 on #8',
+    'would blank out review comment 41 on #10',
+    'would label issue #7: its history still holds the text',
+    'would label pull request #9: its history still holds the text',
+    'would label pull request #10: its history still holds the text',
+    '5 texts to blank out; 3 histories still holding one',
   ]);
 });
 
-test('it reads what changed in its window, or everything with SCAN_ALL', async () => {
+test('a sweep reads what changed in its window, everything with SCAN_ALL, or one issue or pull request', async () => {
   const windowed = world();
   await check(windowed, { WINDOW_MINUTES: '120' });
-  assert.ok(windowed.queries.slice(0, 3).every((query) => query.includes(`since=${encodeURIComponent('2026-01-02T04:00:00.000Z')}`)), windowed.queries.join(' '));
+  const since = `since=${encodeURIComponent('2026-01-02T04:00:00.000Z')}`;
+  assert.deepEqual(windowed.queries.slice(0, 4), [
+    `/repos/pub/repo/issues?state=all&per_page=100&${since}`,
+    '/repos/pub/repo/issues?state=all&labels=text-check&per_page=100',
+    `/repos/pub/repo/issues/comments?per_page=100&${since}`,
+    `/repos/pub/repo/pulls/comments?per_page=100&${since}`,
+  ]);
   const whole = world();
-  const { lines } = await check(whole, { SCAN_ALL: '1' });
+  const all = await check(whole, { SCAN_ALL: '1' });
   assert.ok(whole.queries.every((query) => !query.includes('since=')), whole.queries.join(' '));
-  assert.match(lines[0], /reading every issue and comment/);
+  assert.equal(all.lines[0], 'reading every issue and comment (saying only, changing nothing)');
+  const one = world();
+  const single = await check(one, { TEXT_CHECK_ISSUE: '10' });
+  assert.deepEqual(one.queries, [
+    '/repos/pub/repo/issues/10',
+    '/repos/pub/repo/issues/10/comments?per_page=100',
+    '/repos/pub/repo/pulls/10/comments?per_page=100',
+    '/repos/pub/repo/pulls/10/reviews?per_page=100',
+  ]);
+  assert.deepEqual(one.asked, ['PR_10', 'R_51']);
+  assert.deepEqual(single.lines, [
+    'reading #10 (saying only, changing nothing)',
+    'would blank out review 51 of #10',
+    'would blank out review comment 41 on #10',
+    'would label pull request #10: its history still holds the text',
+    '2 texts to blank out; 1 history still holding one',
+  ]);
 });
 
-test('with APPLY an issue is moved here, a comment copied here and deleted there, and what cannot be moved is reported', async () => {
+test('with APPLY a title, a body and a review are edited where they stand, a comment is posted again blanked out and deleted, and what was edited is labelled', async () => {
   const state = world();
   const { code, lines } = await check(state, { APPLY: '1' });
   assert.equal(code, 0);
-  assert.deepEqual(state.moved, [{ issue: 'I_7', to: 'R_priv' }]);
-  assert.deepEqual(state.notes, [
-    { path: '/repos/priv/repo/issues/901/comments', body: { body: 'Moved here from pub/repo#7 by the text check: line 2 of its body holds a listed term.' } },
-    { path: '/repos/priv/repo/issues/901/labels', body: { labels: ['text-check'] } },
+  assert.deepEqual(state.calls, [
+    ['PATCH /repos/pub/repo/issues/7', { body: 'first\nabout [redacted]\nlast' }],
+    ['PATCH /repos/pub/repo/issues/9', { title: '[redacted] again' }],
+    ['PUT /repos/pub/repo/pulls/10/reviews/51', { body: 'one\ntwo\n[redacted]' }],
+    ['POST /repos/pub/repo/issues/8/comments', { body: '<!-- text-check:comment:31 -->\n**@ann** wrote (posted again by the text check, with part of it blanked out):\n\nsee `[redacted]` here' }],
+    ['DELETE /repos/pub/repo/issues/comments/31'],
+    ['POST /repos/pub/repo/issues/10/comments', { body: '<!-- text-check:review-comment:41 -->\n**@ann** wrote on `libs/thing/a.ts` (posted again by the text check, with part of it blanked out):\n\n[redacted] here' }],
+    ['DELETE /repos/pub/repo/pulls/comments/41'],
+    LABEL_MADE,
+    ['POST /repos/pub/repo/issues/7/labels', { labels: ['text-check'] }],
+    ['POST /repos/pub/repo/issues/9/labels', { labels: ['text-check'] }],
+    ['POST /repos/pub/repo/issues/10/labels', { labels: ['text-check'] }],
   ]);
-  assert.deepEqual(state.deleted, ['/repos/pub/repo/issues/comments/31', '/repos/pub/repo/pulls/comments/41']);
-  assert.deepEqual(state.opened.map((issue) => issue.title), [
-    'Text to edit in pub/repo#9',
-    'A comment removed from pub/repo#8',
-    'A review comment removed from pub/repo#10',
-    'Text to edit in pub/repo#10',
-  ]);
-  assert.ok(state.opened.every((issue) => issue.labels.includes('text-check')));
-  // The copy holds the comment whole, in a fence its own backticks cannot close
-  assert.match(state.opened[1].body, /^<!-- text-check:comment:31 -->\n/);
-  assert.match(state.opened[1].body, /by @ann on pub\/repo#8 \(https:\/\/h\/c31, written 2026-01-02T03:04:05Z\): line 1 of it holds a listed term/);
-  assert.ok(state.opened[1].body.includes('```text\nsee ``zorblatt``\n```'), state.opened[1].body);
   // A line of the log is a place and what was done: never a text read
   assert.ok(lines.every((line) => !/zorblatt/i.test(line)), lines.join('\n'));
-  assert.deepEqual(lines.slice(2), [
-    'issue #7 moved, now #901 there (line 2 of its body)',
-    'pull request of #9 reported in #500 there (its title)',
-    'comment 31 on #8 deleted, its copy in #501 there (line 1)',
-    'review comment 41 on #10 deleted, its copy in #502 there (line 1)',
-    'review by @cy of #10 reported in #503 there (line 3)',
+  assert.deepEqual(lines, [
+    'reading what changed since 2026-01-02T05:00:00.000Z',
+    'blanked out the body of issue #7',
+    'blanked out the title of pull request #9',
+    'blanked out review 51 of #10',
+    'blanked out comment 31 on #8',
+    'blanked out review comment 41 on #10',
+    'did label issue #7: its history still holds the text',
+    'did label pull request #9: its history still holds the text',
+    'did label pull request #10: its history still holds the text',
+    '5 texts to blank out; 3 histories still holding one',
   ]);
 });
 
-test('a comment copied by an earlier run is not copied again, and a report is opened once', async () => {
+test('what a text said before an edit is read too: a comment is posted again without it, and a label follows its history', async () => {
+  const live = (diff) => ({ deletedAt: null, diff });
   const state = world({
-    privateIssues: [
-      { number: 60, state: 'open', body: '<!-- text-check:comment:31 -->\nthe copy' },
-      { number: 61, state: 'open', body: '<!-- text-check:pull:9 -->\nthe report' },
-      { number: 62, state: 'closed', body: '<!-- text-check:review:51 -->\nthe report' },
+    issues: [
+      // Clean now; the version that held the term is the last of three pages of its history
+      { number: 7, node_id: 'I_7', title: 'a title', body: 'clean now', labels: [] },
+      // Labelled by an earlier sweep; the version that held the term has been deleted from its history since
+      { number: 8, node_id: 'I_8', title: 'clean', body: 'nothing here', labels: LABELLED },
+      { number: 9, node_id: 'PR_9', title: 'clean', body: 'clean', labels: [], pull_request: {} },
+      { number: 10, node_id: 'PR_10', title: 'clean', body: null, labels: [], pull_request: {} },
+      // Outside the window, and labelled: an earlier title, which nothing removes
+      { number: 11, node_id: 'I_11', title: 'A plan', body: 'clean', labels: LABELLED, old: true },
     ],
+    comments: [
+      { id: 31, node_id: 'IC_31', issue_url: ISSUE(8), user: { login: 'ann' }, created_at: THEN, updated_at: LATER, body: 'see it' },
+      { id: 32, node_id: 'IC_32', issue_url: ISSUE(8), user: { login: 'bob' }, created_at: THEN, updated_at: LATER, body: 'fine' },
+      { id: 33, node_id: 'IC_33', issue_url: ISSUE(8), user: { login: 'bob' }, created_at: THEN, updated_at: THEN, body: 'never edited' },
+    ],
+    reviewComments: [],
+    reviews: { 10: [{ id: 51, node_id: 'R_51', user: { login: 'cy' }, body: 'fine now' }] },
+    earlier: {
+      I_7: { edits: [live('clean now'), live('clean'), live('clean'), live('clean'), live('about Zorblatt')] },
+      I_8: { edits: [live('nothing here'), { deletedAt: '2026-01-02T05:50:00Z', diff: null }] },
+      I_11: { titles: ['The Zorblatt plan'] },
+      IC_31: { edits: [live('see it'), live('see zorblatt')] },
+      IC_32: { edits: [live('fine'), live('fin')] },
+      R_51: { edits: [live('fine now'), live('zorblatt was here')] },
+    },
   });
   const { code, lines } = await check(state, { APPLY: '1' });
   assert.equal(code, 0);
-  assert.deepEqual(state.opened.map((issue) => issue.title), ['A review comment removed from pub/repo#10']);
-  assert.deepEqual(state.deleted, ['/repos/pub/repo/issues/comments/31', '/repos/pub/repo/pulls/comments/41']);
-  assert.deepEqual(state.reopened, [{ path: '/repos/priv/repo/issues/62', body: { state: 'open' } }]);
-  assert.ok(lines.includes('comment 31 on #8 deleted, its copy in #60 there (line 1)'));
-  assert.ok(lines.includes('pull request of #9 still holds a term: #61 there is open'));
-  assert.ok(lines.includes('review by @cy of #10 still holds a term: #62 there opened again'));
+  // An issue, a pull request and a review always have their history read; a comment when it was edited
+  assert.deepEqual(state.asked, ['I_7', 'I_8', 'PR_9', 'PR_10', 'I_11', 'R_51', 'IC_31', 'IC_32']);
+  assert.equal(state.pages, 2);
+  assert.deepEqual(state.calls, [
+    ['POST /repos/pub/repo/issues/8/comments', { body: '<!-- text-check:comment:31 -->\n**@ann** wrote (posted again by the text check, without its earlier versions):\n\nsee it' }],
+    ['DELETE /repos/pub/repo/issues/comments/31'],
+    LABEL_MADE,
+    ['POST /repos/pub/repo/issues/7/labels', { labels: ['text-check'] }],
+    ['DELETE /repos/pub/repo/issues/8/labels/text-check'],
+    ['POST /repos/pub/repo/issues/10/labels', { labels: ['text-check'] }],
+  ]);
+  assert.deepEqual(lines, [
+    'reading what changed since 2026-01-02T05:00:00.000Z',
+    'blanked out comment 31 on #8, for what it said before an edit',
+    'did label issue #7: its history still holds the text',
+    'did take the label off issue #8: its history is clear',
+    'did label pull request #10: its history still holds the text',
+    '1 text to blank out; 3 histories still holding one',
+  ]);
 });
 
-test('a find that cannot be dealt with fails the run, and the others are dealt with', async () => {
+test('a comment an earlier run posted again and could not delete is not posted twice, and a label that is there is not an error', async () => {
+  const state = world({ labelMade: true, posted: [{ issue_url: ISSUE(8), body: '<!-- text-check:comment:31 -->\n**@ann** wrote (...):\n\nsee `[redacted]` here' }] });
+  const { code } = await check(state, { APPLY: '1' });
+  assert.equal(code, 0);
+  assert.deepEqual(did(state).filter((call) => /issues\/(8\/)?comments/.test(call)), ['DELETE /repos/pub/repo/issues/comments/31']);
+  assert.deepEqual(did(state).slice(-4), ['POST /repos/pub/repo/labels', 'POST /repos/pub/repo/issues/7/labels', 'POST /repos/pub/repo/issues/9/labels', 'POST /repos/pub/repo/issues/10/labels']);
+});
+
+test('the line that names a comment\'s author is blanked out as its text is', async () => {
+  const state = world({
+    issues: [{ number: 8, node_id: 'I_8', title: 'clean', body: 'nothing here', labels: [] }],
+    comments: [{ id: 31, node_id: 'IC_31', issue_url: ISSUE(8), user: { login: 'zorblatt' }, created_at: THEN, updated_at: THEN, body: 'about zorblatt' }],
+    reviewComments: [], reviews: {},
+  });
+  await check(state, { APPLY: '1' });
+  assert.deepEqual(state.calls[0], ['POST /repos/pub/repo/issues/8/comments',
+    { body: '<!-- text-check:comment:31 -->\n**@[redacted]** wrote (posted again by the text check, with part of it blanked out):\n\nabout [redacted]' }]);
+});
+
+test('what cannot be done fails the run, and the rest is done', async () => {
   const state = world({ failing: new Set(['DELETE /repos/pub/repo/issues/comments/31']) });
   const { code, lines } = await check(state, { APPLY: '1' });
   assert.equal(code, 1);
-  assert.deepEqual(state.deleted, ['/repos/pub/repo/pulls/comments/41']);
-  assert.equal(state.moved.length, 1);
-  assert.ok(lines.includes('could not deal with the comment of #8: DELETE /repos/pub/repo/issues/comments/31 answered 500'));
-  assert.equal(lines.at(-1), '1 could not be dealt with');
+  assert.ok(did(state).includes('DELETE /repos/pub/repo/pulls/comments/41'));
+  assert.ok(did(state).includes('POST /repos/pub/repo/issues/10/labels'));
+  assert.ok(lines.includes('could not blank out comment 31 on #8: DELETE /repos/pub/repo/issues/comments/31 answered 500'));
+  assert.equal(lines.at(-1), '1 thing could not be done');
+
+  const unread = world({ failing: new Set(['POST /graphql']) });
+  const without = await check(unread, { APPLY: '1' });
+  assert.equal(without.code, 1);
+  assert.deepEqual(without.lines.slice(-3), ['could not read the edit histories: POST /graphql answered 500', '5 texts to blank out; 0 histories still holding one', '1 thing could not be done']);
 });
 
-test('a setting that is missing stops the run before anything is read', async () => {
+test('a setting that is missing or wrong stops the run before anything is read', async () => {
   const state = world();
-  const { code, lines } = await check(state, { TEXT_CHECK_TOKEN: '' });
-  assert.equal(code, 1);
-  assert.deepEqual(lines, ['TEXT_CHECK_TOKEN is not set: nothing was read']);
+  assert.deepEqual(await check(state, { GITHUB_TOKEN: '' }), { code: 1, lines: ['GITHUB_TOKEN is not set: nothing was read'] });
+  assert.deepEqual(await check(state, { TEXT_CHECK_ISSUE: 'seven' }), { code: 1, lines: ['TEXT_CHECK_ISSUE is not a number above zero: nothing was read'] });
+  assert.deepEqual(await check(state, { WINDOW_MINUTES: '0' }), { code: 1, lines: ['WINDOW_MINUTES is not a number above zero: nothing was read'] });
   assert.equal(state.queries.length, 0);
 });
 
@@ -185,8 +292,7 @@ test('with QUIET a run says how many, never which', async () => {
   const state = world({ failing: new Set(['DELETE /repos/pub/repo/issues/comments/31']) });
   const { code, lines } = await check(state, { APPLY: '1', QUIET: '1' });
   assert.equal(code, 1);
-  assert.equal(state.moved.length, 1);
-  assert.deepEqual(lines, ['reading what changed since 2026-01-02T05:00:00.000Z', '5 texts met the rules', '1 could not be dealt with']);
+  assert.deepEqual(lines, ['reading what changed since 2026-01-02T05:00:00.000Z', '5 texts to blank out; 3 histories still holding one', '1 thing could not be done']);
 });
 
 /** A pull request, as the API gives it, with one commit and its files. */

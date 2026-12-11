@@ -56,8 +56,38 @@ export function loadRules(json) {
 }
 
 /**
- * Where a text meets the rules: one hit per span of a line, the first pattern
- * to cover the span taking it.
+ * The spans of a line that meet the rules: one per span, the first pattern to
+ * cover a span taking it.
+ *
+ * @param rules - What {@link loadRules} gave
+ * @param {string} line - One line of a text
+ * @returns {{ start: number, end: number, group: string }[]} Each span, by where it starts and ends in the line, and its pattern's group
+ */
+function spans(rules, line) {
+  const found = [];
+  const taken = [];
+  for (const { group, re } of rules.patterns) {
+    for (const match of line.matchAll(re)) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (taken.some(([s, e]) => start < e && s < end)) continue;
+      taken.push([start, end]);
+      if (group === rules.genericGroup && rules.generic.has(match[0].toLowerCase())) continue;
+      if (rules.allowed.has(match[0].toLowerCase())) continue;
+      const from = Math.max(0, start - 80);
+      const within = [...line.slice(from, end + 80).matchAll(rules.base64)]
+        .some((run) => run.index <= start - from && end - from <= run.index + run[0].length);
+      if (within) continue;
+      const around = line.slice(Math.max(0, start - 60), end + 60);
+      if (rules.icons.test(around) && rules.icons.test(line.slice(Math.max(0, start - 20), end + 20))) continue;
+      found.push({ start, end, group });
+    }
+  }
+  return found;
+}
+
+/**
+ * Where a text meets the rules.
  *
  * @param rules - What {@link loadRules} gave
  * @param {string | null | undefined} text - The text
@@ -65,28 +95,38 @@ export function loadRules(json) {
  */
 export function hits(rules, text) {
   const found = [];
-  const lines = (text ?? '').split(LINE_END);
-  for (const [index, line] of lines.entries()) {
-    const taken = [];
-    for (const { group, re } of rules.patterns) {
-      for (const match of line.matchAll(re)) {
-        const start = match.index;
-        const end = start + match[0].length;
-        if (taken.some(([s, e]) => start < e && s < end)) continue;
-        taken.push([start, end]);
-        if (group === rules.genericGroup && rules.generic.has(match[0].toLowerCase())) continue;
-        if (rules.allowed.has(match[0].toLowerCase())) continue;
-        const from = Math.max(0, start - 80);
-        const within = [...line.slice(from, end + 80).matchAll(rules.base64)]
-          .some((run) => run.index <= start - from && end - from <= run.index + run[0].length);
-        if (within) continue;
-        const around = line.slice(Math.max(0, start - 60), end + 60);
-        if (rules.icons.test(around) && rules.icons.test(line.slice(Math.max(0, start - 20), end + 20))) continue;
-        found.push({ line: index + 1, group });
-      }
-    }
+  for (const [index, line] of (text ?? '').split(LINE_END).entries()) {
+    for (const span of spans(rules, line)) found.push({ line: index + 1, group: span.group });
   }
   return found;
+}
+
+/** What stands where a span that met the rules stood. */
+export const REDACTED = '[redacted]';
+
+/**
+ * A text with every span that meets the rules blanked out, the rest of it,
+ * its line ends among it, as it was. What it gives meets no rule: a line that
+ * still does once its spans are blanked out is blanked out whole.
+ *
+ * @param rules - What {@link loadRules} gave
+ * @param {string | null | undefined} text - The text
+ * @returns {{ text: string, count: number }} The text, and how many spans were blanked out
+ */
+export function redact(rules, text) {
+  let count = 0;
+  // Split with the line ends kept: lines at the even places, what ended each at the odd ones
+  const parts = (text ?? '').split(new RegExp(`(${LINE_END.source})`, 'u'));
+  for (let index = 0; index < parts.length; index += 2) {
+    const found = spans(rules, parts[index]).sort((a, b) => b.start - a.start);
+    if (found.length === 0) continue;
+    let line = parts[index];
+    for (const span of found) line = `${line.slice(0, span.start)}${REDACTED}${line.slice(span.end)}`;
+    // Blanking a span out moves what stands around the others: a match that was let through may not be now
+    parts[index] = spans(rules, line).length === 0 ? line : REDACTED;
+    count += found.length;
+  }
+  return { text: parts.join(''), count };
 }
 
 /**
