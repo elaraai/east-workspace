@@ -231,6 +231,18 @@ export type StudioAxisZeroType = typeof StudioAxisZeroType;
  * draws as it always has. A mark past a bound that is set is cut at the
  * plot's edge.
  *
+ * @remarks
+ * Along x — as a chart's `number`, the x axis of a line, an area or a combo
+ * with no column series whose x groups by an Integer or a Float field — it
+ * reads as a number scale: `least` and `greatest` are the axis's two ends,
+ * each the values' own least or greatest where `none`, so a line runs edge to
+ * edge; `zero` `include` runs the axis from zero, and `auto` and `omit` leave
+ * it over its values; `ticks` is the most ticks it draws, each on a clean
+ * step — a whole number for an Integer field — and `none` draws as many as
+ * fit, 10 at most. A field that holds IDs (`id`, a name ending `_id`, or
+ * `order`), a column or bar chart, and a combo with a column series keep
+ * labels, in the number's order.
+ *
  * @property least - Its least value; `none` fits the values
  * @property greatest - Its greatest value; `none` fits the values — a pair whose least is not under its greatest is drawn as though neither were set
  * @property zero - Whether it starts at zero; it never moves a bound that is set
@@ -300,7 +312,7 @@ export type StudioKpiType = typeof StudioKpiType;
  * @property split - A field to split the first value by; `none` draws each value as a series
  * @property stack - How the series stack
  * @property legend - Whether it draws its legend
- * @property axes - Its axes as its author set them (#1960): `value`, the measure axis, and `x`, a time axis's span — read by a line and an area alone
+ * @property axes - Its axes as its author set them (#1960): `value`, the measure axis; `x`, a time axis's span; and `number`, its x axis where x groups by a number — an Integer or a Float field — each of the last two read by a line and an area alone, and kept, unread, by a column and a bar chart
  */
 export const StudioSeriesChartType = StructType({
     x: StudioGroupType,
@@ -308,7 +320,7 @@ export const StudioSeriesChartType = StructType({
     split: OptionType(StringType),
     stack: StudioStackType,
     legend: StudioLegendType,
-    axes: StructType({ value: StudioAxisType, x: StudioAxisSpanType }),
+    axes: StructType({ value: StudioAxisType, x: StudioAxisSpanType, number: StudioAxisType }),
 });
 
 /** Type representing a chart of series along one axis. */
@@ -466,14 +478,14 @@ export const StudioSeriesType: StudioSeriesType = StudioSeriesTypeImpl;
  * @property series - Its series, in the order they are drawn
  * @property stack - How its columns stack
  * @property legend - Whether it draws its legend
- * @property axes - Its axes as its author set them (#1960): the `left`, the `right` — its own or the left's scale — and `x`, a time axis's span, read where it has no column series
+ * @property axes - Its axes as its author set them (#1960): the `left`, the `right` — its own or the left's scale — `x`, a time axis's span, and `number`, its x axis where x groups by a number — an Integer or a Float field — each of the last two read where it has no column series
  */
 export const StudioComboChartType = StructType({
     x: StudioGroupType,
     series: ArrayType(StudioSeriesType),
     stack: StudioStackType,
     legend: StudioLegendType,
-    axes: StructType({ left: StudioAxisType, right: StudioRightAxisType, x: StudioAxisSpanType }),
+    axes: StructType({ left: StudioAxisType, right: StudioRightAxisType, x: StudioAxisSpanType, number: StudioAxisType }),
 });
 
 /** Type representing a combo chart. */
@@ -1012,7 +1024,7 @@ export interface StudioAxisOptions {
     greatest?: number;
     /** Whether it starts at zero: as its chart's kind draws it (`auto`) unless given, always (`include`) or never (`omit`). */
     zero?: "auto" | "include" | "omit";
-    /** How many ticks it draws, 2–10; 3 unless given (4 along a scatter's x). */
+    /** How many ticks it draws, 2–10; 3 unless given (4 along a scatter's x, and as many as fit, 10 at most, along a number x axis). */
     ticks?: bigint;
 }
 
@@ -1267,10 +1279,11 @@ export type StudioComboOptions = {
     /** Whether it draws its legend; where it has more than one series to name unless given. */
     legend?: "auto" | "hidden";
     /**
-     * Its axes (#1960): the left, the right — its own, or the left's scale (`"shared"`) — and a time axis's span, read
-     * where it has no column series; nothing set unless given.
+     * Its axes (#1960): the left, the right — its own, or the left's scale (`"shared"`) — a time axis's span, and the
+     * x axis where x groups by a number — an Integer or a Float field — each of the last two read where it has no
+     * column series; nothing set unless given.
      */
-    axes?: { left?: StudioAxisOptions; right?: StudioAxisOptions | "shared"; x?: StudioAxisSpanOptions };
+    axes?: { left?: StudioAxisOptions; right?: StudioAxisOptions | "shared"; x?: StudioAxisSpanOptions; number?: StudioAxisOptions };
 } & (
     | {
         /** Its series, in the order they are drawn, each made with `series`. */
@@ -1295,17 +1308,19 @@ function comboOf(chart: StudioComboOptions): StudioView {
             left: axisOf(chart.axes?.left),
             right: chart.axes?.right === "shared" ? variant("shared", null) : variant("own", axisOf(chart.axes?.right)),
             x: spanOf(chart.axes?.x),
+            number: axisOf(chart.axes?.number),
         },
     }));
 }
 
 /**
  * A chart of series along one axis, as a view: its axis, its values, a field to split them by, its stack, its legend
- * and its axes (#1960) — the measure axis, and a time axis's span, which a line and an area read.
+ * and its axes (#1960) — the measure axis, a time axis's span, and the x axis where x groups by a number — an Integer
+ * or a Float field — the last two read by a line and an area.
  */
 function seriesOf(kind: "column" | "bar" | "line" | "area", chart: {
     x: StudioGroup; values: readonly StudioValue[]; split?: string; stack?: "none" | "stacked" | "percent"; legend?: "auto" | "hidden";
-    axes?: { value?: StudioAxisOptions; x?: StudioAxisSpanOptions };
+    axes?: { value?: StudioAxisOptions; x?: StudioAxisSpanOptions; number?: StudioAxisOptions };
 }): StudioView {
     return variant("chart", variant(kind, {
         x: chart.x,
@@ -1313,7 +1328,7 @@ function seriesOf(kind: "column" | "bar" | "line" | "area", chart: {
         split: chart.split === undefined ? none : some(chart.split),
         stack: variant(chart.stack ?? "none", null),
         legend: variant(chart.legend ?? "auto", null),
-        axes: { value: axisOf(chart.axes?.value), x: spanOf(chart.axes?.x) },
+        axes: { value: axisOf(chart.axes?.value), x: spanOf(chart.axes?.x), number: axisOf(chart.axes?.number) },
     }));
 }
 

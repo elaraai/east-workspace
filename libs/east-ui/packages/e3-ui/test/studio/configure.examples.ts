@@ -67,7 +67,11 @@ export const studioKindOfView = example({
             split: none,
             stack: variant("none", null),
             legend: variant("auto", null),
-            axes: { value: { least: none, greatest: none, zero: variant("auto", null), ticks: none }, x: { start: none, end: none } },
+            axes: {
+                value: { least: none, greatest: none, zero: variant("auto", null), ticks: none },
+                x: { start: none, end: none },
+                number: { least: none, greatest: none, zero: variant("auto", null), ticks: none },
+            },
         })), StudioViewType);
         return kindOfView(view);
     }),
@@ -101,7 +105,11 @@ export const studioSwitchedView = example({
             split: some("channel"),
             stack: variant("stacked", null),
             legend: variant("auto", null),
-            axes: { value: { least: none, greatest: none, zero: variant("auto", null), ticks: none }, x: { start: none, end: none } },
+            axes: {
+                value: { least: none, greatest: none, zero: variant("auto", null), ticks: none },
+                x: { start: none, end: none },
+                number: { least: none, greatest: none, zero: variant("auto", null), ticks: none },
+            },
         })), StudioViewType);
         const line = $.const(variant("line", null), StudioKindType);
         return switchedView(column, line, []);
@@ -113,7 +121,11 @@ export const studioSwitchedView = example({
         split: some("channel"),
         stack: variant("stacked", null),
         legend: variant("auto", null),
-        axes: { value: { least: none, greatest: none, zero: variant("auto", null), ticks: none }, x: { start: none, end: none } },
+        axes: {
+            value: { least: none, greatest: none, zero: variant("auto", null), ticks: none },
+            x: { start: none, end: none },
+            number: { least: none, greatest: none, zero: variant("auto", null), ticks: none },
+        },
     })),
 });
 
@@ -130,6 +142,7 @@ export const studioSwitchedAxes = example({
             axes: {
                 value: { least: some(0.0), greatest: some(60.0), zero: variant("auto", null), ticks: some(4n) },
                 x: { start: some(new Date("2026-03-01T00:00:00Z")), end: some(new Date("2026-03-31T00:00:00Z")) },
+                number: { least: none, greatest: none, zero: variant("auto", null), ticks: none },
             },
         })), StudioViewType);
         const combo = $.const(variant("combo", null), StudioKindType);
@@ -153,6 +166,7 @@ export const studioSwitchedAxes = example({
             left: { least: some(0.0), greatest: some(60.0), zero: variant("auto", null), ticks: some(4n) },
             right: variant("own", { least: none, greatest: none, zero: variant("auto", null), ticks: none }),
             x: { start: some(new Date("2026-03-01T00:00:00Z")), end: some(new Date("2026-03-31T00:00:00Z")) },
+            number: { least: none, greatest: none, zero: variant("auto", null), ticks: none },
         },
     })),
 });

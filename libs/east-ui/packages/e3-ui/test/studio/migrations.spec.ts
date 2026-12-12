@@ -353,7 +353,7 @@ describe("Studio.migrations.entryPublished (#1894)", () => {
                     series: [drawn("revenue", "column", false), drawn("margin", "column", true), drawn("units", "line_points", true), drawn("returns", "line_points", false)],
                     stack: variant("stacked", null), legend: variant("hidden", null),
                     // `chart_axes` gives it its axes, nothing set.
-                    axes: { left: NO_AXIS, right: variant("own", NO_AXIS), x: NO_SPAN },
+                    axes: { left: NO_AXIS, right: variant("own", NO_AXIS), x: NO_SPAN, number: NO_AXIS },
                 })),
             }))],
             filters: [],
@@ -450,6 +450,41 @@ describe("Studio.migrations.chartAxes (#1960)", () => {
         const combo = CHARTS_CARRIED.cells[4]!.content;
         assert.ok(combo.type === "visual" && combo.value.view.type === "chart" && combo.value.view.value.type === "combo");
         assert.ok(equalFor(Studio.Types.RightAxis)(combo.value.view.value.value.axes.right, variant("own", NO_AXIS)));
+    });
+
+    test("a chart of series and a combo are given a number x axis with nothing set, in a page's draft, its published version and a template; a scatter and a pie as before", () => {
+        const axisEqual = equalFor(Studio.Types.Axis);
+        const scatterAxesEqual = equalFor(Studio.Types.Chart.cases.scatter.fields.axes);
+        const pieEqual = equalFor(Studio.Types.Chart.cases.pie);
+        const page = withAxes(KEY, {
+            kind: variant("page", null), project: "ops", title: "Charts", tags: noTags(), draft: CHARTS, live: some({ version: 4n, page: CHARTS }), published: true,
+        });
+        const template = withAxes({ project: "ops", page: "tpl-charts" }, {
+            kind: variant("template", null), project: "ops", title: "Charts", tags: noTags(), draft: CHARTS, live: none, published: false,
+        });
+        if (page.live.type !== "some") assert.fail("the page is carried published");
+        for (const layout of [page.draft, page.live.value.page, template.draft]) {
+            const numbered: string[] = [];
+            for (const cell of layout.cells) {
+                if (cell.content.type !== "visual" || cell.content.value.view.type !== "chart") continue;
+                const chart = cell.content.value.view.value;
+                switch (chart.type) {
+                    case "column": case "bar": case "line": case "area": case "combo":
+                        assert.ok(axisEqual(chart.value.axes.number, NO_AXIS), `${cell.key}'s number x axis has nothing set`);
+                        numbered.push(cell.key);
+                        break;
+                    case "scatter":
+                        assert.ok(scatterAxesEqual(chart.value.axes, { x: NO_AXIS, y: NO_AXIS }), "a scatter's two measure axes, nothing set");
+                        break;
+                    case "pie": {
+                        const pie = vis.pie({ slice: vis.group("region"), value: vis.sum("revenue"), donut: true });
+                        assert.ok(pie.type === "chart" && pie.value.type === "pie" && pieEqual(chart.value, pie.value.value), "a pie as it was");
+                        break;
+                    }
+                }
+            }
+            assert.deepEqual(numbered, ["c-column", "c-bar", "c-line", "c-area", "c-combo"]);
+        }
     });
 
     test("the four steps chain — a record held before a placement held content is carried through all four to the entry `entry_layout` takes", () => {

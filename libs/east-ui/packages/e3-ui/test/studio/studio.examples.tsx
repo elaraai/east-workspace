@@ -1807,6 +1807,132 @@ export const studioChartAxes = example({
 });
 
 // ============================================================================
+// A number axis — a line's and a combo's x axis over an Integer or a Float field (#1960)
+// ============================================================================
+
+/**
+ * A call desk's day, a row an hour of each desk's: the calls it took, its load — calls an agent — and its mean wait in
+ * minutes. Hours 3, 4 and 5 hold no row, for either desk: the desks are closed.
+ */
+export const studioQueueHours = e3.input("studio_queue_hours", ArrayType(StructType({
+    desk: StringType, hour: IntegerType, calls: IntegerType, load: FloatType, wait_min: FloatType,
+})), variant("value", [
+    { desk: "Sales", hour: 0n, calls: 4n, load: 0.64, wait_min: 0.79 },
+    { desk: "Sales", hour: 1n, calls: 4n, load: 0.67, wait_min: 1.02 },
+    { desk: "Sales", hour: 2n, calls: 4n, load: 0.69, wait_min: 0.96 },
+    { desk: "Sales", hour: 6n, calls: 6n, load: 1.01, wait_min: 1.19 },
+    { desk: "Sales", hour: 7n, calls: 10n, load: 1.63, wait_min: 1.61 },
+    { desk: "Sales", hour: 8n, calls: 16n, load: 2.69, wait_min: 2.53 },
+    { desk: "Sales", hour: 9n, calls: 25n, load: 4.23, wait_min: 4.55 },
+    { desk: "Sales", hour: 10n, calls: 34n, load: 5.61, wait_min: 6.46 },
+    { desk: "Sales", hour: 11n, calls: 38n, load: 6.31, wait_min: 7.52 },
+    { desk: "Sales", hour: 12n, calls: 36n, load: 6.03, wait_min: 6.99 },
+    { desk: "Sales", hour: 13n, calls: 32n, load: 5.31, wait_min: 6.07 },
+    { desk: "Sales", hour: 14n, calls: 30n, load: 4.93, wait_min: 5.44 },
+    { desk: "Sales", hour: 15n, calls: 28n, load: 4.71, wait_min: 5.06 },
+    { desk: "Sales", hour: 16n, calls: 25n, load: 4.14, wait_min: 4.22 },
+    { desk: "Sales", hour: 17n, calls: 18n, load: 3.01, wait_min: 3.08 },
+    { desk: "Sales", hour: 18n, calls: 11n, load: 1.78, wait_min: 1.8 },
+    { desk: "Sales", hour: 19n, calls: 6n, load: 1.07, wait_min: 1.16 },
+    { desk: "Sales", hour: 20n, calls: 4n, load: 0.74, wait_min: 0.86 },
+    { desk: "Sales", hour: 21n, calls: 4n, load: 0.68, wait_min: 1.03 },
+    { desk: "Sales", hour: 22n, calls: 4n, load: 0.71, wait_min: 0.98 },
+    { desk: "Sales", hour: 23n, calls: 4n, load: 0.65, wait_min: 0.87 },
+    { desk: "Support", hour: 0n, calls: 5n, load: 0.66, wait_min: 0.8 },
+    { desk: "Support", hour: 1n, calls: 5n, load: 0.72, wait_min: 1.05 },
+    { desk: "Support", hour: 2n, calls: 5n, load: 0.73, wait_min: 0.99 },
+    { desk: "Support", hour: 6n, calls: 7n, load: 1.02, wait_min: 1.19 },
+    { desk: "Support", hour: 7n, calls: 11n, load: 1.59, wait_min: 1.57 },
+    { desk: "Support", hour: 8n, calls: 18n, load: 2.59, wait_min: 2.43 },
+    { desk: "Support", hour: 9n, calls: 28n, load: 4.04, wait_min: 4.3 },
+    { desk: "Support", hour: 10n, calls: 37n, load: 5.33, wait_min: 6.03 },
+    { desk: "Support", hour: 11n, calls: 42n, load: 5.98, wait_min: 6.98 },
+    { desk: "Support", hour: 12n, calls: 40n, load: 5.73, wait_min: 6.51 },
+    { desk: "Support", hour: 13n, calls: 35n, load: 5.05, wait_min: 5.68 },
+    { desk: "Support", hour: 14n, calls: 33n, load: 4.69, wait_min: 5.1 },
+    { desk: "Support", hour: 15n, calls: 31n, load: 4.49, wait_min: 4.75 },
+    { desk: "Support", hour: 16n, calls: 28n, load: 3.96, wait_min: 3.99 },
+    { desk: "Support", hour: 17n, calls: 20n, load: 2.89, wait_min: 2.95 },
+    { desk: "Support", hour: 18n, calls: 12n, load: 1.74, wait_min: 1.77 },
+    { desk: "Support", hour: 19n, calls: 8n, load: 1.08, wait_min: 1.17 },
+    { desk: "Support", hour: 20n, calls: 5n, load: 0.75, wait_min: 0.86 },
+    { desk: "Support", hour: 21n, calls: 5n, load: 0.76, wait_min: 1.08 },
+    { desk: "Support", hour: 22n, calls: 5n, load: 0.77, wait_min: 1.02 },
+    { desk: "Support", hour: 23n, calls: 5n, load: 0.78, wait_min: 0.95 },
+]));
+
+/**
+ * The Queue by hour page's placements: the mean wait by hour of day, a line over its hours with nothing set; under it,
+ * beside one another, the mean wait by load as a combo's line from 0 to 8 calls an agent in 5 ticks at most, and the
+ * calls by hour as columns.
+ */
+const numberAxisCells = [
+    { key: "n-wait", parent: none, width: variant("share", 100.0), height: variant("fixed", 240n), title: some("Wait by hour of day"),
+        content: vis.of("queue", vis.line({ x: vis.group("hour"), values: [vis.mean("wait_min", { label: "Wait min", better: "lower" })] })) },
+    { key: "r2", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+    { key: "n-load", parent: some("r2"), width: variant("share", 50.0), height: variant("fixed", 240n), title: some("Wait by load, 0 to 8 calls an agent"),
+        content: vis.of("queue", vis.combo({
+            x: vis.group("load"),
+            series: [vis.series(vis.mean("wait_min", { label: "Wait min" }), { mark: "line_points" })],
+            axes: { number: { least: 0, greatest: 8, ticks: 5n } },
+        })) },
+    { key: "n-calls", parent: some("r2"), width: variant("share", 50.0), height: variant("fixed", 240n), title: some("Calls by hour"),
+        content: vis.of("queue", vis.column({ x: vis.group("hour"), values: [vis.sum("calls", { label: "Calls" })] })) },
+];
+
+/** The pages of the call desk's project: one page, Queue by hour, live as it was drafted. */
+export const studioNumberAxisPages = e3.record("studio_number_axis_pages", Studio.Types.Pages, {
+    initial: Studio.value([
+        {
+            key: { project: "Call desk", page: "Queue by hour" },
+            draft: { title: "Queue by hour", cells: numberAxisCells, filters: [] },
+            live: { version: 1n, page: { title: "Queue by hour", cells: numberAxisCells, filters: [] } },
+        },
+    ]),
+    mutations: (mutation) => ({
+        patch: mutation.patch(),
+    }),
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
+        migration.rows("entry_layout", Studio.migrations.entryLayout),
+    ],
+});
+
+export const studioNumberAxis = example({
+    keywords: [
+        "Studio", "Studio.visual", "Studio.Builder", "number axis", "numeric x axis", "x axis", "Integer", "Float", "linear", "axes", "number",
+        "least", "greatest", "ticks", "zero", "line", "combo", "column", "hour", "gap", "Record.bind",
+    ],
+    description: "A chart's number x axis (`axes.number`, #1960), in the builder over a call desk's day, a row an hour of each desk's: a line, an area, or a combo with no column series, whose x groups by an Integer or a Float field that holds no IDs (not `id`, a name ending `_id`, or `order`), is drawn on a number scale, each point standing at its value — so the mean wait by hour of day leaves its gap at hours 3 to 5, which hold no row, rather than closing it up — the axis running edge to edge over its values with its ticks on a clean step, whole numbers for an Integer field, as many as fit, 10 at most, where nothing is set. Its x axis takes a measure axis's settings (`Studio.Types.Axis`), read along x: `least` and `greatest` are its two ends, each the values' own where left out; `zero: \"include\"` runs it from zero, and `\"auto\"` and `\"omit\"` leave it over its values; `ticks` is the most ticks it draws, 2–10 — here the mean wait by load as a combo's line from 0 to 8 calls an agent in 5 ticks at most (`axes: { number: { least: 0, greatest: 8, ticks: 5n } }`). A column chart keeps a label an hour, in the number's order, as do a bar chart and a combo with a column series; a stored chart is given its number x axis, nothing set, by `Studio.migrations.chartAxes`",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const pages = $.let(Record.bind(studioNumberAxisPages));
+            const queue = $.let(Data.bind(studioQueueHours));
+            return (
+                <Box height="760px">
+                    <Studio.Builder pages={pages} components={[]} project="Call desk" id="studioNumberAxis"
+                        sources={{
+                            queue: Studio.source(queue, {
+                                name: "Queue", icon: "headset", description: "One row per hour of each desk's day: its calls, its load and its mean wait",
+                                fields: {
+                                    desk: { label: "Desk" },
+                                    hour: { label: "Hour" },
+                                    calls: { label: "Calls" },
+                                    load: { label: "Load" },
+                                    wait_min: { label: "Wait min" },
+                                },
+                            }),
+                        }} />
+                </Box>
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+// ============================================================================
 // A component's least height — what a page fitted to a short screen takes its placement no lower than
 // ============================================================================
 

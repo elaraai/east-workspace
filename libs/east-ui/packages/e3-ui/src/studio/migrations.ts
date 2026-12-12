@@ -603,10 +603,10 @@ const AxisV4 = StructType({ least: OptionType(FloatType), greatest: OptionType(F
 const RightAxisV4 = VariantType({ own: AxisV4, shared: NullType });
 /** A time axis's span: each end `none` the data's. */
 const AxisSpanV4 = StructType({ start: OptionType(DateTimeType), end: OptionType(DateTimeType) });
-/** A chart of series along one axis, with its axes. */
-const SeriesV4 = StructType({ ...SeriesV1.fields, axes: StructType({ value: AxisV4, x: AxisSpanV4 }) });
-/** A combo chart, with its axes. */
-const ComboV4 = StructType({ ...ComboV3.fields, axes: StructType({ left: AxisV4, right: RightAxisV4, x: AxisSpanV4 }) });
+/** A chart of series along one axis, with its axes: `{ value, x, number }`, its measure axis, a time axis's span and its x axis where x groups by a number. */
+const SeriesV4 = StructType({ ...SeriesV1.fields, axes: StructType({ value: AxisV4, x: AxisSpanV4, number: AxisV4 }) });
+/** A combo chart, with its axes: `{ left, right, x, number }`, its two measure axes, a time axis's span and its x axis where x groups by a number. */
+const ComboV4 = StructType({ ...ComboV3.fields, axes: StructType({ left: AxisV4, right: RightAxisV4, x: AxisSpanV4, number: AxisV4 }) });
 /** A scatter chart, with its axes. */
 const ScatterV4 = StructType({ ...ViewV1.cases.chart.cases.scatter.fields, axes: StructType({ x: AxisV4, y: AxisV4 }) });
 /** A chart, by its kind. */
@@ -674,8 +674,10 @@ export const StudioEntryV4Type: StudioEntryV4Type = EntryV4Impl;
  * axes (#1960): every chart of series, combo and scatter, in its draft, its
  * published version or a template, holds its axes with nothing set — each
  * measure axis fitting its values and starting at zero as its kind draws it,
- * a combo's right axis its own, a time axis's span the data's — so each draws
- * as it did. Nothing else changes.
+ * a combo's right axis its own, a time axis's span the data's, and a chart of
+ * series' and a combo's number x axis — its x axis where x groups by a
+ * number — with nothing set as a measure axis is — so each draws as it did.
+ * Nothing else changes.
  *
  * @remarks
  * A solution lists it as a rows step of its pages record,
@@ -691,12 +693,12 @@ export const chartAxes = East.function(
     [KeyV1, StudioEntryV3Type],
     StudioEntryV4Type,
     ($, _key, entry) => {
-        // An axis with nothing set, and a span with neither end set.
+        // An axis with nothing set — a measure axis or a number x axis — and a span with neither end set.
         const axis = $.const(East.value({ least: none, greatest: none, zero: variant("auto", null), ticks: none }, AxisV4));
         const span = $.const(East.value({ start: none, end: none }, AxisSpanV4));
         // A chart of each kind, its axes with nothing set: a pie as it was.
         const series = $.const(East.function([SeriesV1], SeriesV4, (_$2, drawn) => ({
-            x: drawn.x, values: drawn.values, split: drawn.split, stack: drawn.stack, legend: drawn.legend, axes: { value: axis, x: span },
+            x: drawn.x, values: drawn.values, split: drawn.split, stack: drawn.stack, legend: drawn.legend, axes: { value: axis, x: span, number: axis },
         })));
         const chart = $.const(East.function([ChartV3], ChartV4, (_$2, drawn) => drawn.match({
             column: (_$3, held) => East.value(variant("column", series(held)), ChartV4),
@@ -705,7 +707,7 @@ export const chartAxes = East.function(
             area: (_$3, held) => East.value(variant("area", series(held)), ChartV4),
             combo: (_$3, combo) => East.value(variant("combo", {
                 x: combo.x, series: combo.series, stack: combo.stack, legend: combo.legend,
-                axes: { left: axis, right: East.value(variant("own", axis), RightAxisV4), x: span },
+                axes: { left: axis, right: East.value(variant("own", axis), RightAxisV4), x: span, number: axis },
             }), ChartV4),
             scatter: (_$3, scatter) => East.value(variant("scatter", {
                 point: scatter.point, x: scatter.x, y: scatter.y, split: scatter.split, legend: scatter.legend, axes: { x: axis, y: axis },

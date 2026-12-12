@@ -261,8 +261,12 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             ...SECTION, gap: "{spacing.3}", ...FORM,
             "& > [data-fold] > [data-fold-body]": { gap: "{spacing.3}", paddingInline: "0", paddingBottom: "0" },
         },
-        /* A form among a section's fields: a kind's options. */
-        form: { display: "flex", flexDirection: "column", minWidth: 0 },
+        /* A form among a section's fields: a kind's options. In an axis's group (#1960), a field of the tab's own standing
+           over the group's form — a combo's right axis's Scale — is 12px over it, as the form's own fields are apart. */
+        form: {
+            display: "flex", flexDirection: "column", minWidth: 0,
+            "&[data-configure-axis] > [data-configure] + [data-field-form]": { marginTop: "{spacing.3}" },
+        },
         /* A field: its label 6px over its control, its hint under it; tinted while changed. */
         fld: { display: "flex", flexDirection: "column", gap: "6px", minWidth: 0, ...CHANGED },
         fldLabel: FIELD_LABEL,

@@ -7,10 +7,12 @@
  * A Studio chart's measure axis (#1671, TIL-5): three ticks on a clean step
  * over a domain that holds what is drawn — each of the designed charts' axes,
  * from its values — and the bounds, zero and ticks its author sets (#1960).
+ * And a number x axis (#1960): its ends its values' own, its ticks a clean
+ * step apart inside them.
  */
 
 import { describe, expect, it } from "vitest";
-import { axisTicks } from "./chart-axis.js";
+import { axisTicks, spanTicks } from "./chart-axis.js";
 
 describe("axisTicks", () => {
     it("starts a filled mark's axis at zero, on the smallest clean step that reaches its greatest value", () => {
@@ -136,5 +138,96 @@ describe("axisTicks", () => {
         expect(axisTicks(120_000, 470_000, "always", 2, 0, { least: 60, greatest: 60 })).toEqual(axisTicks(120_000, 470_000, "always"));
         expect(axisTicks(68_000, 115_000, "near", 2, 0, { least: 10, greatest: 5 })).toEqual(axisTicks(68_000, 115_000, "near"));
         expect(axisTicks(68_000, 115_000, "near", 2, 0, {})).toEqual(axisTicks(68_000, 115_000, "near"));
+    });
+});
+
+describe("spanTicks", () => {
+    it("runs from its least value to its greatest, its ticks the multiples of a clean step inside them", () => {
+        // Days 2 to 14; hours 0 to 23; weeks 1 to 32: neither end need be a tick.
+        expect(spanTicks(2, 14, "never", 10, 1)).toEqual({ min: 2, max: 14, ticks: [2, 4, 6, 8, 10, 12, 14] });
+        expect(spanTicks(0, 23, "never", 10, 1)).toEqual({ min: 0, max: 23, ticks: [0, 5, 10, 15, 20] });
+        expect(spanTicks(1, 32, "never", 10, 1)).toEqual({ min: 1, max: 32, ticks: [5, 10, 15, 20, 25, 30] });
+        expect(spanTicks(0.6, 6.6, "never")).toEqual({ min: 0.6, max: 6.6, ticks: [1, 2, 3, 4, 5, 6] });
+        expect(spanTicks(-5, 5, "never", 10, 1).ticks).toEqual([-4, -2, 0, 2, 4]);
+    });
+
+    it("draws no more ticks than asked, on the smallest clean step that holds to it", () => {
+        expect(spanTicks(1, 32, "never", 4, 1).ticks).toEqual([10, 20, 30]);
+        expect(spanTicks(0, 23, "never", 3, 1).ticks).toEqual([0, 10, 20]);
+        expect(spanTicks(0, 23, "never", 2, 1).ticks).toEqual([0, 20]);
+        // A count outside 2–10 is held to it; ten unless given.
+        expect(spanTicks(0, 100, "never", 99, 1).ticks).toEqual(spanTicks(0, 100, "never", 10, 1).ticks);
+        expect(spanTicks(0, 100, "never", 0, 1).ticks).toEqual(spanTicks(0, 100, "never", 2, 1).ticks);
+        expect(spanTicks(0, 100, "never").ticks).toEqual([0, 20, 40, 60, 80, 100]);
+        for (const [lo, hi] of [[1, 7], [13, 9_999], [0.004, 0.0071], [123_456, 987_654], [-3, 2], [5, 5.01]] as const) {
+            for (const most of [2, 3, 5, 10]) {
+                const axis = spanTicks(lo, hi, "never", most);
+                expect(axis.ticks.length, `${lo}–${hi} in ${most}`).toBeLessThanOrEqual(most);
+                expect(axis.ticks.length, `${lo}–${hi} in ${most}`).toBeGreaterThan(0);
+            }
+        }
+    });
+
+    it("steps by whole units where its numbers say no finer: an Integer's ticks are whole numbers", () => {
+        // Two whole numbers apart by one: no tick at 2.2, 2.4 …
+        expect(spanTicks(2, 3, "never", 10, 1).ticks).toEqual([2, 3]);
+        expect(spanTicks(2, 3, "never").ticks).toEqual([2, 2.2, 2.4, 2.6, 2.8, 3]);
+        expect(spanTicks(2015, 2026, "never", 10, 1).ticks).toEqual([2016, 2018, 2020, 2022, 2024, 2026]);
+        // A share's whole percents.
+        expect(spanTicks(0.193, 0.216, "never", 10, 0.01).ticks).toEqual([0.2, 0.21]);
+        for (const tick of spanTicks(3, 1_234_567, "never", 10, 1).ticks) expect(Number.isInteger(tick)).toBe(true);
+    });
+
+    it("every tick lies inside its ends, a steady step apart, free of a float's own error", () => {
+        expect(spanTicks(0.012, 0.019, "never").ticks).toEqual([0.012, 0.013, 0.014, 0.015, 0.016, 0.017, 0.018, 0.019]);
+        expect(spanTicks(0.1, 0.7, "never").ticks).toEqual([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]);
+        for (const [lo, hi] of [[1, 7], [13, 9_999], [0.004, 0.0071], [123_456, 987_654], [-3, 2], [5, 5.01]] as const) {
+            const axis = spanTicks(lo, hi, "never");
+            expect([axis.min, axis.max]).toEqual([lo, hi]);
+            for (const tick of axis.ticks) {
+                expect(tick, `${lo}–${hi}`).toBeGreaterThanOrEqual(lo);
+                expect(tick, `${lo}–${hi}`).toBeLessThanOrEqual(hi);
+            }
+            const steps = axis.ticks.slice(1).map((tick, i) => tick - axis.ticks[i]!);
+            for (const step of steps) expect(step).toBeCloseTo(steps[0]!, 9);
+        }
+    });
+
+    it("holds zero only where its author says always", () => {
+        expect(spanTicks(2, 14, "always", 10, 1)).toEqual({ min: 0, max: 14, ticks: [0, 2, 4, 6, 8, 10, 12, 14] });
+        expect(spanTicks(-14, -2, "always", 10, 1)).toEqual({ min: -14, max: 0, ticks: [-14, -12, -10, -8, -6, -4, -2, 0] });
+        // Near zero or far from it, any other choice leaves it over its values.
+        expect(spanTicks(2, 14, "near", 10, 1).min).toBe(2);
+        expect(spanTicks(2, 14, "never", 10, 1).min).toBe(2);
+    });
+
+    it("an end set holds whatever the values, and zero never moves it", () => {
+        expect(spanTicks(0.6, 6.6, "never", 5, 0, { least: 0, greatest: 8 })).toEqual({ min: 0, max: 8, ticks: [0, 2, 4, 6, 8] });
+        // Values past either end leave it where it is.
+        expect(spanTicks(-30, 900, "always", 10, 1, { least: 10, greatest: 50 })).toEqual({ min: 10, max: 50, ticks: [10, 15, 20, 25, 30, 35, 40, 45, 50] });
+        // One end set: the other is the values' own.
+        expect(spanTicks(2, 14, "never", 10, 1, { greatest: 20 })).toEqual({ min: 2, max: 20, ticks: [2, 4, 6, 8, 10, 12, 14, 16, 18, 20] });
+        expect(spanTicks(2, 14, "always", 10, 1, { least: 1 }).min).toBe(1);
+    });
+
+    it("a least not under its greatest is as though neither were set", () => {
+        expect(spanTicks(2, 14, "never", 10, 1, { least: 9, greatest: 9 })).toEqual(spanTicks(2, 14, "never", 10, 1));
+        expect(spanTicks(2, 14, "never", 10, 1, { least: 9, greatest: 3 })).toEqual(spanTicks(2, 14, "never", 10, 1));
+    });
+
+    it("ends that meet stand a unit apart: one value alone, or an end set past every value", () => {
+        expect(spanTicks(7, 7, "never", 10, 1)).toEqual({ min: 7, max: 8, ticks: [7, 8] });
+        expect(spanTicks(2, 14, "never", 10, 1, { least: 50 })).toEqual({ min: 50, max: 51, ticks: [50, 51] });
+        expect(spanTicks(20, 40, "never", 10, 1, { greatest: 5 })).toEqual({ min: 4, max: 5, ticks: [4, 5] });
+        // With no unit: as far again as the value is from zero, and 1 from zero.
+        expect([spanTicks(2.5, 2.5, "never").min, spanTicks(2.5, 2.5, "never").max]).toEqual([2.5, 5]);
+        expect([spanTicks(0, 0, "never").min, spanTicks(0, 0, "never").max]).toEqual([0, 1]);
+        expect([spanTicks(Number.NaN, Number.POSITIVE_INFINITY, "never").min, spanTicks(Number.NaN, Number.POSITIVE_INFINITY, "never").max]).toEqual([0, 1]);
+    });
+
+    it("a domain no multiple of a step it may take lies in is ticked at its ends", () => {
+        // Two ticks at most between 2.1 and 2.9 is one, at 2.5; between 2.1 and 2.4 of whole numbers, none.
+        expect(spanTicks(2.1, 2.9, "never", 2).ticks).toEqual([2.5]);
+        expect(spanTicks(2.1, 2.4, "never", 10, 1).ticks).toEqual([2.1, 2.4]);
     });
 });

@@ -81,7 +81,7 @@ import { PickBox } from "./pick-box.js";
 import { SegStrip, segControls } from "./seg.js";
 import { studioEast } from "./studio-east.js";
 import { useChartModel } from "./visual/chart.js";
-import type { DrawnAxes, DrawnMeasure, DrawnSpan } from "./visual/chart-spec.js";
+import { alongAxis, type DrawnAxes, type DrawnMeasure, type DrawnSpan } from "./visual/chart-spec.js";
 import { StudioWells, type WellsDnd } from "./wells.js";
 
 type Styles = Record<string, SystemStyleObject>;
@@ -393,7 +393,7 @@ function VisualEditor({ placement, title, placements, visual, saved, sources, ed
                     </Box>
                 </ConfigureSection>
             )}
-            <StudioAxes key={`axes:${placement}`} visual={visual} saved={baseline["axes"]} changed={changed("axes")} drawn={model?.axes} onEdit={onEdit} />
+            <StudioAxes key={`axes:${placement}`} visual={visual} source={source} saved={baseline["axes"]} changed={changed("axes")} drawn={model?.axes} onEdit={onEdit} />
             <ConfigureSection name="clicks" label={m.clicksAndLinks()} said={clicksSaid}>
                 <ClickPicker click={visual.click} changed={changed("click")} pages={pages} onPick={(click) => onEdit({ ...visual, click })} />
                 <StudioFollows placement={placement} visual={visual} placements={placements} sources={sources} onEdit={onEdit}
@@ -466,24 +466,45 @@ function clickWords(visual: Visual, pages: readonly ConfigurePage[], placements:
 /** An axis of a chart, as its Axes section names it. */
 type AxisName = "value" | "x" | "left" | "right" | "y";
 
-/** One group of a chart's Axes section: an axis, and what it is — a measure axis, a combo's right axis, or a time axis's span. */
+/**
+ * What an axis form's settings are of, which its help says: a measure axis, a scatter's x — a measure axis of four
+ * ticks — or a number x axis: a line's, an area's or a combo's x that groups by a number (#1960).
+ */
+type AxisFormKind = "measure" | "scatter" | "number";
+
+/**
+ * One group of a chart's Axes section: an axis, and what it is — an axis set as a measure axis is, held under `field` of
+ * the chart's `axes`; a combo's right axis; or a time axis's span.
+ */
 type AxisGroup =
-    | { readonly name: AxisName; readonly kind: "measure"; readonly axis: StudioAxis; readonly scatterX: boolean }
+    | { readonly name: AxisName; readonly field: string; readonly kind: "measure"; readonly axis: StudioAxis; readonly form: AxisFormKind }
     | { readonly name: "right"; readonly kind: "right"; readonly axis: StudioRightAxis }
     | { readonly name: "x"; readonly kind: "span"; readonly span: StudioAxisSpan };
 
-/** A chart's axes, as its Axes section's groups, in its order: none for a pie, or a visual that is no chart. */
-function axisGroups(view: Visual["view"]): readonly AxisGroup[] {
+/**
+ * A chart's axes, as its Axes section's groups, in its order: none for a pie, or a visual that is no chart. A line's,
+ * an area's and a combo's x is a group of the axis it can stand on (`alongAxis`): a number axis — the chart's
+ * `axes.number`, set as a measure axis is — or a time axis's span; standing in bands — over names, or beside a combo's
+ * columns — it has nothing to set, and no group.
+ */
+function axisGroups(view: Visual["view"], source: Source | undefined): readonly AxisGroup[] {
     if (view.type !== "chart") return [];
     const chart = view.value;
-    const measure = (name: AxisName, axis: StudioAxis, scatterX = false): AxisGroup => ({ name, kind: "measure", axis, scatterX });
+    const measure = (name: AxisName, axis: StudioAxis, form: AxisFormKind = "measure", field: string = name): AxisGroup => ({ name, field, kind: "measure", axis, form });
+    const along = (axes: { readonly x: StudioAxisSpan; readonly number: StudioAxis }): readonly AxisGroup[] => {
+        switch (alongAxis(chart, source)) {
+            case "number": return [measure("x", axes.number, "number", "number")];
+            case "time": return [{ name: "x", kind: "span", span: axes.x }];
+            case "band": return [];
+        }
+    };
     switch (chart.type) {
         case "column": case "bar": return [measure("value", chart.value.axes.value)];
-        case "line": case "area": return [measure("value", chart.value.axes.value), { name: "x", kind: "span", span: chart.value.axes.x }];
+        case "line": case "area": return [measure("value", chart.value.axes.value), ...along(chart.value.axes)];
         case "combo": return [
-            measure("left", chart.value.axes.left), { name: "right", kind: "right", axis: chart.value.axes.right }, { name: "x", kind: "span", span: chart.value.axes.x },
+            measure("left", chart.value.axes.left), { name: "right", kind: "right", axis: chart.value.axes.right }, ...along(chart.value.axes),
         ];
-        case "scatter": return [measure("x", chart.value.axes.x, true), measure("y", chart.value.axes.y)];
+        case "scatter": return [measure("x", chart.value.axes.x, "scatter"), measure("y", chart.value.axes.y)];
         case "pie": return [];
     }
 }
@@ -507,9 +528,9 @@ function isRightAxis(value: unknown): value is StudioRightAxis {
     return isValueOf(value, StudioRightAxisType);
 }
 
-/** An axis as the saved chart's axes hold it — what `savedKindFields` kept of them, at their type — or none. */
-function savedAxis(saved: unknown, name: AxisName): unknown {
-    return (saved as Readonly<Record<string, unknown>> | undefined)?.[name];
+/** An axis as the saved chart's axes hold it under a field of them — what `savedKindFields` kept of them, at their type — or none. */
+function savedAxis(saved: unknown, field: string): unknown {
+    return (saved as Readonly<Record<string, unknown>> | undefined)?.[field];
 }
 
 /**
@@ -548,22 +569,24 @@ function drawnPart(drawn: DrawnMeasure | undefined, part: string): number | bigi
  * A chart's Axes section (#1960): a heading that folds in place ({@link ConfigureSection}) — closed, which axes have
  * something set — over a group a axis, each a head over a form of its struct. Open as the placement is selected with an
  * axis set, until the author opens or closes it: then as left, across selections (#1961). Each edit writes the chart's
- * axes whole: one gesture, as any option's; a part Set starts at what its axis draws (`drawn`).
+ * axes whole: one gesture, as any option's; a part Set starts at what its axis draws (`drawn`). Its x is the group of
+ * the axis it can stand on (`source`): a number's set as a measure axis is, a date's a time axis's span, and none where
+ * it stands in bands.
  */
-function StudioAxes({ visual, saved, changed, drawn, onEdit }: {
-    visual: Visual; saved: unknown; changed: string | undefined; drawn: DrawnAxes | undefined; onEdit: (visual: Visual) => void;
+function StudioAxes({ visual, source, saved, changed, drawn, onEdit }: {
+    visual: Visual; source: Source | undefined; saved: unknown; changed: string | undefined; drawn: DrawnAxes | undefined; onEdit: (visual: Visual) => void;
 }) {
     const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
     const m = useStudioMessages();
-    const groups = axisGroups(visual.view);
+    const groups = axisGroups(visual.view, source);
     const said = groups.filter(groupSet).map((group) => m.axisWord({ axis: group.name }));
     // How it starts: as the placement is selected — the section is drawn again for each.
     const [start] = useState(said.length > 0);
     const axes = kindStruct(visual.view).struct["axes"];
-    // One axis's next value, the chart's axes written whole.
-    const onAxis = useCallback((name: AxisName, value: unknown): string | undefined => {
+    // One axis's next value, under its field of the chart's axes, which are written whole.
+    const onAxis = useCallback((field: string, name: AxisName, value: unknown): string | undefined => {
         try {
-            onEdit({ ...visual, view: withKindField(visual.view, "axes", { ...(axes as Record<string, unknown>), [name]: value }) });
+            onEdit({ ...visual, view: withKindField(visual.view, "axes", { ...(axes as Record<string, unknown>), [field]: value }) });
             return undefined;
         } catch {
             return m.cannotSet({ label: m.axisName({ axis: name }) });
@@ -576,27 +599,31 @@ function StudioAxes({ visual, saved, changed, drawn, onEdit }: {
                 <Box key={group.name} css={styles.form} role="group" aria-label={m.axisName({ axis: group.name })} data-configure-axis={group.name}>
                     <Box as="span" css={styles.lbl} data-fields-group="">{m.axisName({ axis: group.name })}</Box>
                     {group.kind === "measure" && (
-                        <AxisForm axis={group.axis} saved={savedAxis(saved, group.name)} scatterX={group.scatterX} drawn={drawn?.[group.name]} onAxis={(axis) => onAxis(group.name, axis)} />
+                        <AxisForm axis={group.axis} saved={savedAxis(saved, group.field)} form={group.form} drawn={drawn?.[group.name]} onAxis={(axis) => onAxis(group.field, group.name, axis)} />
                     )}
-                    {group.kind === "right" && <RightAxisForm axis={group.axis} saved={savedAxis(saved, "right")} drawn={drawn?.right} onAxis={(axis) => onAxis("right", axis)} />}
-                    {group.kind === "span" && <SpanForm span={group.span} saved={savedAxis(saved, "x")} drawn={drawn?.span} onAxis={(span) => onAxis("x", span)} />}
+                    {group.kind === "right" && <RightAxisForm axis={group.axis} saved={savedAxis(saved, "right")} drawn={drawn?.right} onAxis={(axis) => onAxis("right", "right", axis)} />}
+                    {group.kind === "span" && <SpanForm span={group.span} saved={savedAxis(saved, "x")} drawn={drawn?.span} onAxis={(span) => onAxis("x", "x", span)} />}
                 </Box>
             ))}
         </ConfigureSection>
     );
 }
 
-/** A measure axis's form: its least, its greatest, whether it starts at zero, and its ticks — each Set at what the axis draws, a least not under its greatest refused. */
-function AxisForm({ axis, saved, scatterX, drawn, onAxis }: {
-    axis: StudioAxis; saved: unknown; scatterX: boolean; drawn: DrawnMeasure | undefined; onAxis: (axis: StudioAxis) => string | undefined;
+/**
+ * A measure axis's form: its least, its greatest, whether it starts at zero, and its ticks — each Set at what the axis
+ * draws, a least not under its greatest refused. A number x axis is set by the same four, its help saying what they are
+ * along x (`form`).
+ */
+function AxisForm({ axis, saved, form, drawn, onAxis }: {
+    axis: StudioAxis; saved: unknown; form: AxisFormKind; drawn: DrawnMeasure | undefined; onAxis: (axis: StudioAxis) => string | undefined;
 }) {
     const m = useStudioMessages();
     const specs = useMemo(() => Fields.specs(StudioAxisType, {
         least: Fields.number({ label: m.axisLeast(), help: m.axisFits() }),
         greatest: Fields.number({ label: m.axisGreatest(), help: m.axisFits() }),
-        zero: Fields.select({ label: m.axisZero(), help: m.axisZeroHelp(), labels: { auto: m.axisZeroName({ zero: "auto" }), include: m.axisZeroName({ zero: "include" }), omit: m.axisZeroName({ zero: "omit" }) } }),
-        ticks: Fields.number({ label: m.axisTicks(), help: m.axisTicksHelp({ scatterX }), min: 2n, max: 10n }),
-    }), [m, scatterX]);
+        zero: Fields.select({ label: m.axisZero(), help: m.axisZeroHelp({ number: form === "number" }), labels: { auto: m.axisZeroName({ zero: "auto" }), include: m.axisZeroName({ zero: "include" }), omit: m.axisZeroName({ zero: "omit" }) } }),
+        ticks: Fields.number({ label: m.axisTicks(), help: m.axisTicksHelp({ axis: form }), min: 2n, max: 10n }),
+    }), [m, form]);
     const renderControl = useMemo(() => segControls(axis), [axis]);
     const onChange = useCallback((path: readonly string[], value: unknown) => {
         const part = path[0] ?? "";
@@ -608,7 +635,10 @@ function AxisForm({ axis, saved, scatterX, drawn, onAxis }: {
     return <FieldForm specs={specs} value={axis} baseline={saved} renderControl={renderControl} onChange={onChange} refusesBreaches />;
 }
 
-/** A combo's right axis's form: its scale, its own or its left axis's, and, its own, a measure axis's form. */
+/**
+ * A combo's right axis's form: its scale, its own or its left axis's — tinted while it is not the saved chart's, as a
+ * field of a form is — and, its own, a measure axis's form.
+ */
 function RightAxisForm({ axis, saved, drawn, onAxis }: {
     axis: StudioRightAxis; saved: unknown; drawn: DrawnMeasure | undefined; onAxis: (axis: StudioRightAxis) => string | undefined;
 }) {
@@ -616,14 +646,16 @@ function RightAxisForm({ axis, saved, drawn, onAxis }: {
     const m = useStudioMessages();
     const options = [{ key: "own", label: m.axisScaleName({ shared: false }) }, { key: "shared", label: m.axisScaleName({ shared: true }) }];
     const savedOwn = isRightAxis(saved) && saved.type === "own" ? saved.value : undefined;
+    // A chart not saved yet has no scale to differ from, as its form has no baseline.
+    const scaleChanged = isRightAxis(saved) && !stringEqual(saved.type, axis.type);
     return (
         <>
-            <Box css={styles.fld} data-configure="axis-scale" role="group" aria-label={m.axisScale()}>
+            <Box css={styles.fld} data-configure="axis-scale" data-changed={scaleChanged ? "axis-scale" : undefined} role="group" aria-label={m.axisScale()}>
                 <Box as="span" css={styles.fldLabel} aria-hidden>{m.axisScale()}</Box>
                 <SegStrip label={m.axisScale()} name="scale" options={options} current={axis.type}
                     onPick={(key) => { onAxis(stringEqual(key, "shared") ? variant("shared", null) : variant("own", NO_AXIS)); }} />
             </Box>
-            {axis.type === "own" && <AxisForm axis={axis.value} saved={savedOwn} scatterX={false} drawn={drawn} onAxis={(own) => onAxis(variant("own", own))} />}
+            {axis.type === "own" && <AxisForm axis={axis.value} saved={savedOwn} form="measure" drawn={drawn} onAxis={(own) => onAxis(variant("own", own))} />}
         </>
     );
 }

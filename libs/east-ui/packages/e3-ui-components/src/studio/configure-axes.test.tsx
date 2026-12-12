@@ -11,7 +11,12 @@
  * edit the placement's content written whole, one request — a least not under
  * its greatest refused, with none. A part Set starts at what its axis draws in
  * its tile's answer, asked on e3 itself, so the press changes nothing the chart
- * draws; where the tile has no answer, where it starts today.
+ * draws; where the tile has no answer, where it starts today. A line's, an
+ * area's and a combo's x over a number is set as a measure axis is, and
+ * written to the chart's number axis; over dates, as a time axis's span; and
+ * standing in bands — over names, or beside a combo's columns — it has no
+ * group, there being nothing of it to set. A combo's right axis's scale is
+ * tinted while it is not the saved chart's.
  */
 
 import { useEffect } from "react";
@@ -65,14 +70,14 @@ const BY_MONTH = v.group("ordered_at", { bucket: "month" });
 const LINE = v.of("orders", v.line({ x: BY_MONTH, values: [v.sum("revenue")] }));
 const COMBO = v.of("orders", v.combo({ x: v.group("region"), columns: [v.left(v.sum("revenue"))], lines: [v.right(v.count())] }));
 
-/** The tab's props over one placement holding `content`, saved as it is, over `source`, and the requests it makes. */
-function tabOf(content: Content, source: ValueTypeOf<typeof StudioSourceType>) {
+/** The tab's props over one placement holding `content`, saved as it is unless `saved` says what is, over `source`, and the requests it makes. */
+function tabOf(content: Content, source: ValueTypeOf<typeof StudioSourceType>, saved: Content = content) {
     const east = studioEast();
     const requests: Request[] = [];
     const cell: ValueTypeOf<typeof StudioCellType> = { key: "c1", parent: none, width: variant("share", 50.0), height: variant("content", null), title: none, content };
     const selection = east.inspectorSelection([], east.sourceNames([source]), [cell], some("c1"));
     const value = { selection, sources: [source], editors: [...studioEditors], onRequest: (request: Request) => { requests.push(request); return null; }, onSelect: () => null };
-    const tab = <StudioConfigure value={value} saved={content} pages={[]} placements={[{ cell, name: "The chart" }]} dnd={{ wells: "test.wells", fields: "test.fields" }} />;
+    const tab = <StudioConfigure value={value} saved={saved} pages={[]} placements={[{ cell, name: "The chart" }]} dnd={{ wells: "test.wells", fields: "test.fields" }} />;
     return { tab, requests };
 }
 
@@ -129,7 +134,10 @@ describe("A chart's Axes section (#1960)", () => {
         expect(await groups(v.of("orders", v.bar({ x: v.group("region"), values: [v.sum("revenue")] })))).toEqual(["value"]);
         expect(await groups(LINE)).toEqual(["value", "x"]);
         expect(await groups(v.of("orders", v.area({ x: BY_MONTH, values: [v.sum("revenue")] })))).toEqual(["value", "x"]);
-        expect(await groups(COMBO)).toEqual(["left", "right", "x"]);
+        // A combo of lines over dates has its x; one with a column stands in bands, as a column chart does.
+        expect(await groups(v.of("orders", v.combo({ x: BY_MONTH, series: [v.series(v.sum("revenue"), { mark: "line" }), v.series(v.count(), { mark: "points", right: true })] })))).toEqual(["left", "right", "x"]);
+        expect(await groups(COMBO)).toEqual(["left", "right"]);
+        expect(await groups(v.of("orders", v.combo({ x: BY_MONTH, columns: [v.left(v.sum("revenue"))], lines: [v.right(v.count())] })))).toEqual(["left", "right"]);
         expect(await groups(v.of("orders", v.scatter({ point: "region", x: v.sum("revenue"), y: v.count() })))).toEqual(["x", "y"]);
         const pie = mount(v.of("orders", v.pie({ slice: v.group("region"), value: v.sum("revenue") })));
         expect(pie.container.querySelector('[data-configure-section="axes"]')).toBeNull();
@@ -152,6 +160,80 @@ describe("A chart's Axes section (#1960)", () => {
         expect(container.querySelector('[data-configure-axis="value"] [data-field="least"]')?.textContent).toContain("Least must be under Greatest");
     });
 
+    test("an x that groups by a number takes a measure axis's form, saying what its parts are along x; one by a date a span's; and one that stands in bands has no group", async () => {
+        const parts = async (content: Content, source = SOURCE) => {
+            const { tab } = tabOf(content, source);
+            const { container } = render(<ChakraProvider value={system}>{tab}</ChakraProvider>);
+            await act(async () => { fireEvent.click(heading(container)); });
+            const x = container.querySelector<HTMLElement>('[data-configure-axis="x"]');
+            const read = {
+                groups: [...container.querySelectorAll("[data-configure-axis]")].map((group) => group.getAttribute("data-configure-axis")),
+                fields: x === null ? undefined : [...x.querySelectorAll("[data-field]")].map((field) => field.getAttribute("data-field")),
+                text: x?.textContent ?? "",
+            };
+            cleanup();
+            return read;
+        };
+        const byRevenue = v.group("revenue");
+        const line = await parts(v.of("orders", v.line({ x: byRevenue, values: [v.count()] })));
+        expect([line.groups, line.fields]).toEqual([["value", "x"], ["least", "greatest", "zero", "ticks"]]);
+        // Along x, Auto leaves the axis over its values, and its ticks are the most it draws.
+        expect([line.text.includes("Auto: over its values"), line.text.includes("Up to this many; 10 unless set")]).toEqual([true, true]);
+        expect((await parts(v.of("orders", v.area({ x: byRevenue, values: [v.count()] })))).fields).toEqual(["least", "greatest", "zero", "ticks"]);
+        const combo = await parts(v.of("orders", v.combo({ x: byRevenue, series: [v.series(v.count(), { mark: "line" })] })));
+        expect([combo.groups, combo.fields]).toEqual([["left", "right", "x"], ["least", "greatest", "zero", "ticks"]]);
+        // A date: a span's two ends.
+        expect((await parts(LINE)).fields).toEqual(["start", "end"]);
+        // Names, a number that holds IDs, and a quarter, which no time axis says: bands, with nothing along x to set.
+        const byRegion = await parts(v.of("orders", v.line({ x: v.group("region"), values: [v.count()] })));
+        expect([byRegion.groups, byRegion.fields]).toEqual([["value"], undefined]);
+        const withId = { ...SOURCE, fields: [...SOURCE.fields, { id: "order_id", label: "Order", kind: variant("number", null), format: none }] };
+        expect((await parts(v.of("orders", v.line({ x: v.group("order_id"), values: [v.count()] })), withId)).groups).toEqual(["value"]);
+        expect((await parts(v.of("orders", v.area({ x: v.group("ordered_at", { bucket: "quarter" }), values: [v.count()] })))).groups).toEqual(["value"]);
+        // A combo with a column series stands in bands over a number too.
+        expect((await parts(v.of("orders", v.combo({ x: byRevenue, series: [v.series(v.count(), { mark: "column" }), v.series(v.sum("revenue"), { mark: "line" })] })))).groups).toEqual(["left", "right"]);
+        // A value axis's help is as it was.
+        const { container } = mount(v.of("orders", v.line({ x: byRevenue, values: [v.count()] })));
+        await act(async () => { fireEvent.click(heading(container)); });
+        const value = container.querySelector<HTMLElement>('[data-configure-axis="value"]')!.textContent ?? "";
+        expect([value.includes("3 unless set"), value.includes("Auto: from zero; lines when near it")]).toEqual([true, true]);
+    });
+
+    test("a number x axis's edits write the chart's number axis, one request each; set, the heading names x", async () => {
+        const byRevenue = v.group("revenue");
+        const line = (axes?: Parameters<typeof v.line>[0]["axes"]) => v.of("orders", v.line({ x: byRevenue, values: [v.count()], ...(axes === undefined ? {} : { axes }) }));
+        const { container, requests } = mount(line());
+        await act(async () => { fireEvent.click(heading(container)); });
+        const x = container.querySelector<HTMLElement>('[data-configure-axis="x"]')!;
+        await act(async () => { fireEvent.click(x.querySelector<HTMLElement>('[data-field="greatest"] [data-field-set]')!); });
+        await act(async () => { fireEvent.click(within(x.querySelector<HTMLElement>('[data-seg-strip="zero"]')!).getByRole("button", { name: "Always" })); });
+        expect(requests).toHaveLength(2);
+        expectWritten(requests[0]!, line({ number: { greatest: 0 } }));
+        expectWritten(requests[1]!, line({ number: { zero: "include" } }));
+        cleanup();
+        // The value axis beside it is still written to its own.
+        const both = mount(line({ number: { greatest: 100 } }));
+        expect(heading(both.container).getAttribute("aria-expanded")).toBe("true");
+        expect(heading(both.container).querySelector("[data-fold-said]")?.textContent).toBe("· x");
+        await act(async () => { fireEvent.click(both.container.querySelector<HTMLElement>('[data-configure-axis="value"] [data-field="least"] [data-field-set]')!); });
+        expectWritten(both.requests[0]!, line({ value: { least: 0 }, number: { greatest: 100 } }));
+        cleanup();
+        // A least not under its greatest is refused along x as along a value axis.
+        const refused = mount(line({ number: { greatest: 0 } }));
+        await act(async () => { fireEvent.click(refused.container.querySelector<HTMLElement>('[data-configure-axis="x"] [data-field="least"] [data-field-set]')!); });
+        expect(refused.requests).toHaveLength(0);
+        expect(refused.container.querySelector('[data-configure-axis="x"] [data-field="least"]')?.textContent).toContain("Least must be under Greatest");
+        cleanup();
+        // A combo's is written to its own number axis.
+        const comboOf = (axes?: Parameters<typeof v.combo>[0]["axes"]) => v.of("orders", v.combo({ x: byRevenue, series: [v.series(v.count(), { mark: "line" })], ...(axes === undefined ? {} : { axes }) }));
+        const combo = mount(comboOf());
+        await act(async () => { fireEvent.click(heading(combo.container)); });
+        await act(async () => { fireEvent.click(combo.container.querySelector<HTMLElement>('[data-configure-axis="x"] [data-field="ticks"] [data-field-set]')!); });
+        expect(combo.requests).toHaveLength(1);
+        const ticks = written(combo.requests[0]!);
+        expect(ticks.type === "visual" && ticks.value.view.type === "chart" && ticks.value.view.value.type === "combo" ? ticks.value.view.value.value.axes.number.ticks.type : "").toBe("some");
+    });
+
     test("Never is one request, and so is a right axis made to share the left's scale", async () => {
         const line = mount(LINE);
         await act(async () => { fireEvent.click(heading(line.container)); });
@@ -166,6 +248,20 @@ describe("A chart's Axes section (#1960)", () => {
         expectWritten(combo.requests[0]!, v.of("orders", v.combo({
             x: v.group("region"), columns: [v.left(v.sum("revenue"))], lines: [v.right(v.count())], axes: { right: "shared" },
         })));
+    });
+
+    test("a right axis's scale that is not the saved chart's is tinted, as a field of its form is; the saved one is not", async () => {
+        const shared = v.of("orders", v.combo({ x: v.group("region"), columns: [v.left(v.sum("revenue"))], lines: [v.right(v.count())], axes: { right: "shared" } }));
+        const tinted = async (content: Content, saved: Content) => {
+            const { tab } = tabOf(content, SOURCE, saved);
+            const { container } = render(<ChakraProvider value={system}>{tab}</ChakraProvider>);
+            // A scale shared is an axis set: its section starts open.
+            if (heading(container).getAttribute("aria-expanded") !== "true") await act(async () => { fireEvent.click(heading(container)); });
+            const changed = container.querySelector('[data-configure="axis-scale"]')!.hasAttribute("data-changed");
+            cleanup();
+            return changed;
+        };
+        expect([await tinted(shared, COMBO), await tinted(COMBO, shared), await tinted(COMBO, COMBO), await tinted(shared, shared)]).toEqual([true, true, false, false]);
     });
 });
 

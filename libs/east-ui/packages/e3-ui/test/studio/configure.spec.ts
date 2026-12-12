@@ -380,6 +380,12 @@ const EXPECTED = {
     axesComboAsScatter: v.scatter({ point: "ordered_at", x: revenue, y: v.count(), axes: { y: { zero: "omit" } } }),
     axesScatter: v.scatter({ point: "region", x: revenue, y: units, axes: { x: { least: 1 }, y: { greatest: 90 } } }),
     axesScatterAsColumn: v.column({ x: region, values: [revenue, units], axes: { value: { greatest: 90 } } }),
+    // A number x axis (#1960) carried between a series chart and a combo; a scatter's x is a value's measure axis, so none is
+    // carried into one, and a chart of series made from a scatter has nothing set.
+    numberLine: v.line({ x: v.group("hour"), values: [revenue], axes: { number: { least: 0, greatest: 8, ticks: 5n } } }),
+    numberLineAsCombo: v.combo({ x: v.group("hour"), series: [v.series(revenue, { mark: "column" })], axes: { number: { least: 0, greatest: 8, ticks: 5n } } }),
+    numberLineAsScatter: v.scatter({ point: "hour", x: revenue, y: v.count() }),
+    numberScatterAsLine: v.line({ x: v.group("hour"), values: [revenue, v.count()] }),
 };
 
 describeEast("The Configure tab's rules (#1672)", (test) => {
@@ -459,6 +465,13 @@ describeEast("The Configure tab's rules (#1672)", (test) => {
         $(Assert.equal(switchedView(EXPECTED.axesLineAsCombo, variant("line", null), FIELDS), EXPECTED.axesLine));
         $(Assert.equal(switchedView(EXPECTED.axesCombo, variant("scatter", null), FIELDS), EXPECTED.axesComboAsScatter));
         $(Assert.equal(switchedView(EXPECTED.axesScatter, variant("column", null), FIELDS), EXPECTED.axesScatterAsColumn));
+    });
+
+    test("a change of kind carries a number x axis between a chart of series and a combo, and back; a scatter takes none, and a line made from one has nothing set (#1960)", $ => {
+        $(Assert.equal(switchedView(EXPECTED.numberLine, variant("combo", null), FIELDS), EXPECTED.numberLineAsCombo));
+        $(Assert.equal(switchedView(EXPECTED.numberLineAsCombo, variant("line", null), FIELDS), EXPECTED.numberLine));
+        $(Assert.equal(switchedView(EXPECTED.numberLine, variant("scatter", null), FIELDS), EXPECTED.numberLineAsScatter));
+        $(Assert.equal(switchedView(EXPECTED.numberLineAsScatter, variant("line", null), FIELDS), EXPECTED.numberScatterAsLine));
     });
 
     test("a summary's groups become a pivot's rows and columns, its first value the pivot's value — and back", $ => {

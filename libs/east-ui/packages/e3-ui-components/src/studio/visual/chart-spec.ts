@@ -9,9 +9,10 @@
  * — a frame that fills its tile; its series layers; a measure axis of three
  * ticks on a clean step (`chart-axis.ts`), its gridlines on them; short
  * labels along its categories, and a line or an area over dates running edge
- * to edge on a time axis; a bar chart's values at its bars' ends, with no
- * axis under them; a goal's dashed rule with its label; and a pie's slices,
- * its note and a donut's caption.
+ * to edge on a time axis — over a number, on a number axis, each point at its
+ * value (#1960); a bar chart's values at its bars' ends, with no axis under
+ * them; a goal's dashed rule with its label; and a pie's slices, its note and
+ * a donut's caption.
  *
  * Colour is decided, never picked (TIL-4): series take the theme's `series`
  * tokens in the chart rules' order; a stacked split its first two and Other;
@@ -26,17 +27,17 @@
  * @packageDocumentation
  */
 
-import { DateTimeType, FloatType, IntegerType, SortedMap, SortedSet, StringType, compareFor, isValueOf, none, printFor, some, variant, type EastType, type ValueTypeOf, type option } from "@elaraai/east";
+import { DateTimeType, FloatType, IntegerType, SortedMap, SortedSet, StringType, compareFor, equalFor, isValueOf, none, printFor, some, variant, type EastType, type ValueTypeOf, type option } from "@elaraai/east";
 import type { Chart } from "@elaraai/east-ui/internal";
 import type { ChartMark, ValueFormat } from "@elaraai/east-ui-components";
-import type { QueryWords } from "../../query/model/words.js";
-import { optionPayload } from "../../query/steps/shape.js";
+import { isIdName, type QueryWords } from "../../query/model/words.js";
+import { baseType, optionPayload } from "../../query/steps/shape.js";
 import { foldParts, partsValue, type ValueParts, type VisualAnswer } from "../../query/visual/ask.js";
 import type { ClickedGroup } from "../../query/visual/clicks.js";
 import { seriesIndexes, visualValues, type VisualAsk, type VisualValue } from "../../query/visual/print.js";
 import { bucketStart, foldRest, partsAt, readGroups, readTotal, type ReadGroup, type ReadGroups } from "../../query/visual/read.js";
 import type { StudioMessages } from "../messages.js";
-import { axisTicks, type AxisSet, type AxisTicks, type AxisZero } from "./chart-axis.js";
+import { axisTicks, spanTicks, type AxisSet, type AxisTicks, type AxisZero } from "./chart-axis.js";
 import {
     axisLabel, bucketSpan, groupLabel, midSentence, shortNumber, unitLabel, valueFieldFormat, valueName, wrongSideOfGoal,
     type BucketSpan, type VisualGroup, type VisualShown, type VisualSource, type VisualView,
@@ -112,6 +113,7 @@ const compareInt = compareFor(IntegerType);
 const compareFloat = compareFor(FloatType);
 const compareString = compareFor(StringType);
 const compareDate = compareFor(DateTimeType);
+const stringEqual = equalFor(StringType);
 
 /**
  * A chart, read from its answers.
@@ -183,7 +185,7 @@ export interface DrawnSpan {
  * @property value - A chart of series' measure axis
  * @property left - A combo's left axis
  * @property right - A combo's right axis on a scale of its own
- * @property x - A scatter's x
+ * @property x - A scatter's x; a line's, an area's or a combo's number x axis
  * @property y - A scatter's y
  * @property span - A line's, an area's or a combo's time axis
  */
@@ -194,7 +196,7 @@ export interface DrawnAxes {
     readonly left?: DrawnMeasure | undefined;
     /** A combo's right axis, on a scale of its own. */
     readonly right?: DrawnMeasure | undefined;
-    /** A scatter's x. */
+    /** A scatter's x; a line's, an area's or a combo's number x axis. */
     readonly x?: DrawnMeasure | undefined;
     /** A scatter's y. */
     readonly y?: DrawnMeasure | undefined;
@@ -210,6 +212,11 @@ const NO_AXES: DrawnAxes = {};
 /** A measure axis's ticks, as what it draws. */
 function drawnOf(ticks: AxisTicks | undefined): DrawnMeasure | undefined {
     return ticks === undefined ? undefined : { least: ticks.min, greatest: ticks.max, ticks: ticks.ticks.length };
+}
+
+/** A number x axis, as what it draws: its ends, and its ticks — two at least, the fewest its author may ask for. */
+function numberDrawn(number: NumberAxis | undefined): DrawnMeasure | undefined {
+    return number === undefined ? undefined : { least: number.ticks.min, greatest: number.ticks.max, ticks: Math.max(2, number.ticks.ticks.length) };
 }
 
 /** A time axis, as the span it draws; none for a chart along categories. */
@@ -300,6 +307,80 @@ interface TimeAxis {
     readonly ticks?: readonly Date[] | undefined;
 }
 
+/** A number x axis (#1960): its ends and its ticks, and the format its field declares, which its ticks print by. */
+interface NumberAxis {
+    readonly ticks: AxisTicks;
+    readonly format: ValueFormat | undefined;
+}
+
+/**
+ * Whether a chart's x groups by a number its axis can scale (#1960): a number
+ * field in no bucket that holds no IDs, which are names and never amounts.
+ * A line, an area and a combo with no column series draw such an x on a
+ * number axis, and their Axes section sets it as a measure axis is set.
+ *
+ * @param x - What the chart groups by
+ * @param source - The source its field is of; `undefined` for a source the surface does not list
+ * @returns Whether its x is a number along a number axis
+ */
+export function numberAxisField(x: VisualGroup, source: VisualSource | undefined): boolean {
+    if (x.bucket.type === "some" || isIdName(x.field)) return false;
+    return source?.fields.find(field => stringEqual(field.id, x.field))?.kind.type === "number";
+}
+
+/** Whether a date bucket's unit is one a time axis says: any but a quarter, which no date pattern says. */
+function timeUnit(unit: BucketUnit | undefined): unit is Exclude<BucketUnit, "quarter"> {
+    return unit !== undefined && unit !== "quarter";
+}
+
+/**
+ * The axis a chart's x stands on (#1960).
+ *
+ * @property time - A time axis: dates, edge to edge
+ * @property number - A number axis: numbers, edge to edge
+ * @property band - Bands: a slot a group, labelled
+ */
+export type AlongAxis = "time" | "number" | "band";
+
+/**
+ * The axis a chart's x can stand on (#1960), which its Axes section sets it
+ * as: a time axis where a line, an area or a combo with no column series
+ * groups by a date's bucket — any but a quarter; a number axis where one
+ * groups by a number ({@link numberAxisField}); and bands for every other — a
+ * column or a bar chart, a combo with a column series, an x of names — which
+ * have nothing to set.
+ *
+ * @param chart - The chart
+ * @param source - The source its fields are of; `undefined` for a source the surface does not list
+ * @returns The axis its x can stand on; bands for a scatter and a pie, which have no such x
+ *
+ * @remarks
+ * What it draws keeps to bands where its groups have no place on such an
+ * axis: one that is Other or holds no date or number, or one alone with no
+ * end set.
+ */
+export function alongAxis(chart: ChartView, source: VisualSource | undefined): AlongAxis {
+    const of = (x: VisualGroup): AlongAxis => (
+        timeUnit(x.bucket.type === "some" ? x.bucket.value.type : undefined) ? "time" : numberAxisField(x, source) ? "number" : "band"
+    );
+    switch (chart.type) {
+        case "line": case "area": return of(chart.value.x);
+        case "combo": return chart.value.series.some(series => series.mark.type === "column") ? "band" : of(chart.value.x);
+        case "column": case "bar": case "scatter": case "pie": return "band";
+    }
+}
+
+/** A group's key as a number along a number axis: an Integer's or a Float's, through its option; `undefined` for none, and for a key of any other type. */
+function keyNumber(key: unknown, type: EastType): number | undefined {
+    const payload = optionPayload(type);
+    if (payload !== undefined) {
+        const held = key as option<unknown>;
+        return held.type === "some" ? keyNumber(held.value, payload) : undefined;
+    }
+    const at = isValueOf(key, IntegerType) ? Number(key as bigint) : isValueOf(key, FloatType) ? (key as number) : undefined;
+    return at !== undefined && Number.isFinite(at) ? at : undefined;
+}
+
 /** An hour, a day and a week, in ms; and the Monday a week's count starts from, past 1970's first instant — as `bucketStart` reads them. */
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
@@ -353,21 +434,23 @@ function datePattern(unit: Exclude<BucketUnit, "quarter">, span: BucketSpan): st
 /**
  * Where each group of a chart stands along its categories: on a time axis, at
  * its bucket's first instant, when the chart's marks run edge to edge over
- * dates; else at its category, labelled short ({@link axisLabel}) — Other with
- * how many it holds.
+ * dates; on a number axis, at its number, when they run over a number
+ * (#1960); else at its category, labelled short ({@link axisLabel}) — Other
+ * with how many it holds.
  *
  * @param groups - The chart's groups
  * @param read - The groups as read: their keys' types
  * @param x - What the chart groups by
  * @param folded - How many keys Other holds; 0 when it says no number
- * @param timed - Whether the chart's marks run over dates: a line's and an area's
+ * @param timed - Whether the chart's marks run edge to edge over dates or numbers: a line's and an area's
  * @param made - The source, the words and the Studio's words
  * @param set - The time axis's span its author set (#1960); neither end unless given
- * @returns Each group's place, and the time axis when the chart has one
+ * @param scale - The number axis as its author set it (#1960); `undefined` for a chart whose marks stand in bands
+ * @returns Each group's place, the time axis when the chart has one, and the number axis when it has one
  */
 function placesOf(
-    groups: readonly ReadGroup[], read: ReadGroups, x: VisualGroup, folded: number, timed: boolean, made: Made, set: SpanSet = {},
-): { readonly place: (group: ReadGroup) => Place; readonly time: TimeAxis | undefined } {
+    groups: readonly ReadGroup[], read: ReadGroups, x: VisualGroup, folded: number, timed: boolean, made: Made, set: SpanSet = {}, scale?: AxisSetting,
+): { readonly place: (group: ReadGroup) => Place; readonly time: TimeAxis | undefined; readonly number: NumberAxis | undefined } {
     const unit = x.bucket.type === "some" ? x.bucket.value.type : undefined;
     const keyed = groups.filter(group => group.keys[0] !== undefined);
     const starts = unit === undefined ? [] : keyed.map(group => bucketStart(group.keys[0] as bigint, unit));
@@ -376,7 +459,7 @@ function placesOf(
     // An end its author set makes a time axis of one bucket too (#1960).
     const pinned = set.start !== undefined || set.end !== undefined;
     // A time axis holds dates alone: every group a bucket, more than one of them, and no quarter, which no date pattern says.
-    if (timed && unit !== undefined && unit !== "quarter" && keyed.length === groups.length && starts.length > (pinned ? 0 : 1)) {
+    if (timed && timeUnit(unit) && keyed.length === groups.length && starts.length > (pinned ? 0 : 1)) {
         const sorted = [...new SortedSet(starts, compareDate)];
         const first = sorted[0]!;
         const last = sorted[sorted.length - 1]!;
@@ -393,7 +476,33 @@ function placesOf(
                 pattern: datePattern(unit, span),
                 ticks: pinned && moved ? bucketTicks(from, to, unit) : undefined,
             },
+            number: undefined,
         };
+    }
+    // A number axis holds numbers alone (#1960): every group a number of a field that holds no IDs, more than one of them —
+    // one alone stands in its band, as one date does — unless its author set an end of it.
+    const keyType = read.keyTypes[0];
+    if (timed && scale !== undefined && keyType !== undefined && numberAxisField(x, made.source) && keyed.length === groups.length) {
+        const at = (group: ReadGroup) => keyNumber(group.keys[0], keyType);
+        const numbers = keyed.flatMap((group) => { const n = at(group); return n === undefined ? [] : [n]; });
+        const ends = boundsOf(scale);
+        if (numbers.length === keyed.length && firstKeyCount(keyed, keyType) > (ends.least !== undefined || ends.greatest !== undefined ? 0 : 1)) {
+            const declared = made.source.fields.find(field => stringEqual(field.id, x.field))?.format ?? none;
+            const format = declared.type === "some" ? declared.value : undefined;
+            return {
+                place: group => ({ x: variant("number", at(group) ?? 0), other: false }),
+                time: undefined,
+                number: {
+                    // Over its values' own ends, from zero only where its author says always; its ticks whole numbers along
+                    // an Integer, and whole units of its format — a share's whole percents — along a Float.
+                    ticks: spanTicks(
+                        Math.min(...numbers), Math.max(...numbers), scale.zero.type === "include" ? "always" : "never",
+                        scale.ticks.type === "some" ? Number(scale.ticks.value) : undefined, baseType(keyType).type === "Integer" ? 1 : unitOf(format), ends,
+                    ),
+                    format,
+                },
+            };
+        }
     }
     return {
         place: (group) => {
@@ -403,6 +512,7 @@ function placesOf(
                 : { x: variant("category", axisLabel(key, read.keyTypes[0]!, x, span, made.words, made.m)), other: false };
         },
         time: undefined,
+        number: undefined,
     };
 }
 
@@ -427,6 +537,11 @@ function frameOf(children: ChartSpec[], scales: { readonly x: "band" | "linear" 
         slice: none,
         children,
     });
+}
+
+/** The scale a chart's categories stand on: a time axis's, a number axis's (#1960), or bands. */
+function scaleOf(time: TimeAxis | undefined, number: NumberAxis | undefined): "band" | "linear" | "time" {
+    return time !== undefined ? "time" : number !== undefined ? "linear" : "band";
 }
 
 /** What an axis node is given. None draws a title: a chart's eyebrow and its legend name what it measures. */
@@ -653,17 +768,18 @@ function seriesChart(kind: "column" | "bar" | "line" | "area", chart: SeriesChar
     const horizontal = kind === "bar";
     const mark = kind === "column" || kind === "bar" ? "bar" : kind;
     const stack = kind === "line" || chart.stack.type === "none" ? undefined : chart.stack.type;
-    // A line or an area over dates runs edge to edge on a time axis, over the span its author set; columns and bars stand in bands.
+    // A line or an area over dates runs edge to edge on a time axis, over the span its author set — and over a number
+    // on a number axis, as its author set it (#1960); columns and bars stand in bands.
     const timed = kind === "line" || kind === "area";
-    const { place, time } = placesOf(rawGroups, folded, chart.x, hidden, timed, made, timed ? spanOf(chart.axes.x) : {});
+    const { place, time, number } = placesOf(rawGroups, folded, chart.x, hidden, timed, made, timed ? spanOf(chart.axes.x) : {}, timed ? chart.axes.number : undefined);
 
     // On a category (band) axis, fix both the band domain and every series'
-    // point order to `chart.x.sort` (Other always last); a time axis sorts
-    // chronologically so lines/areas never zig-zag backward across periods.
-    const band = time === undefined && keyType !== undefined
+    // point order to `chart.x.sort` (Other always last); a time axis and a
+    // number axis sort by their keys so lines/areas never zig-zag backward.
+    const band = time === undefined && number === undefined && keyType !== undefined
         ? buildBandOrder(uniqueCategoryGroups([rawGroups], keyType), orderedKeys, keptKeySet, keyType, chart.x, place)
         : undefined;
-    const compareTimeKey = time !== undefined && keyType !== undefined ? compareFor(keyType) : undefined;
+    const compareTimeKey = (time !== undefined || number !== undefined) && keyType !== undefined ? compareFor(keyType) : undefined;
     const groups = band !== undefined
         ? band.sortGroups(rawGroups)
         : compareTimeKey !== undefined
@@ -736,11 +852,11 @@ function seriesChart(kind: "column" | "bar" | "line" | "area", chart: SeriesChar
         gridOf("gridRows"),
         ...layers,
         ...goals,
-        axisOf("axisBottom", { time, categories }),
+        axisOf("axisBottom", number === undefined ? { time, categories } : { format: number.format, ticks: number.ticks }),
         axisOf("axisLeft", { format, ticks: axis }),
     ];
-    return { spec: frameOf(children, { x: time === undefined ? "band" : "time", y: "linear" }, legend, false), shown, caption: undefined, numbers: "ticks", clicked, undrawn: NONE_UNDRAWN,
-        axes: { value: drawnOf(axis), span: spanDrawn(time) } };
+    return { spec: frameOf(children, { x: scaleOf(time, number), y: "linear" }, legend, false), shown, caption: undefined, numbers: "ticks", clicked, undrawn: NONE_UNDRAWN,
+        axes: { value: drawnOf(axis), span: spanDrawn(time), x: numberDrawn(number) } };
 }
 
 /**
@@ -1044,7 +1160,8 @@ function buildBandOrder(
  * layer, emitted where the first of them stands; other marks emit one layer
  * per drawn series in series order.
  *
- * Uses a time axis when no series is a column and x is a date bucket. On a
+ * Uses a time axis when no series is a column and x is a date bucket, and a
+ * number axis when none is and x is a number (#1960). On a
  * category (band) axis, the axis domain and every series' points follow
  * `chart.x.sort` after joining every read: `natural` in East's order for the
  * key type; `label` A to Z by displayed axis label; `high` / `low` by the
@@ -1129,14 +1246,16 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
 
     const hasColumns = chart.series.some((series) => series.mark.type === "column");
     const uniqueGroups = uniqueCategoryGroups(allGroups, keyType);
-    const { place, time } = placesOf(uniqueGroups, primaryCat.read, chart.x, foldedCount, !hasColumns, made, hasColumns ? {} : spanOf(chart.axes.x));
+    const { place, time, number } = placesOf(
+        uniqueGroups, primaryCat.read, chart.x, foldedCount, !hasColumns, made, hasColumns ? {} : spanOf(chart.axes.x), hasColumns ? undefined : chart.axes.number,
+    );
 
     // On a category (band) axis, fix both the band domain and each series' point
-    // order to `chart.x.sort` (Other always last); a time axis is unaffected.
-    const band = time === undefined && keyType !== undefined
+    // order to `chart.x.sort` (Other always last); a time axis and a number axis are unaffected.
+    const band = time === undefined && number === undefined && keyType !== undefined
         ? buildBandOrder(uniqueGroups, orderedKeys, keptKeySet, keyType, chart.x, place)
         : undefined;
-    const compareTimeKey = time !== undefined && keyType !== undefined ? compareFor(keyType) : undefined;
+    const compareTimeKey = (time !== undefined || number !== undefined) && keyType !== undefined ? compareFor(keyType) : undefined;
     const sortDrawn = (groups: readonly ReadGroup[]): readonly ReadGroup[] =>
         band !== undefined
             ? band.sortGroups(groups)
@@ -1351,7 +1470,7 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
         gridOf("gridRows"),
         ...layers,
         ...goalNodes(leftPercent ? [] : left, leftTicks, made),
-        axisOf("axisBottom", { time, categories }),
+        axisOf("axisBottom", number === undefined ? { time, categories } : { format: number.format, ticks: number.ticks }),
         axisOf("axisLeft", { format: leftFormat, ticks: leftTicks }),
         ...(right.length > 0 ? [axisOf("axisRight", { format: rightFormat, ticks: rightTicks })] : []),
     ];
@@ -1371,13 +1490,13 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
         return groups.length === 0 ? undefined : groups;
     };
     return {
-        spec: frameOf(children, { x: time === undefined ? "band" : "time", y: "linear" }, chart.legend.type !== "hidden" && legendEntries > 1, right.length > 0),
+        spec: frameOf(children, { x: scaleOf(time, number), y: "linear" }, chart.legend.type !== "hidden" && legendEntries > 1, right.length > 0),
         shown,
         caption: undefined,
         numbers: "ticks",
         clicked,
         undrawn,
-        axes: { left: drawnOf(leftTicks), right: shared ? undefined : drawnOf(rightTicks), span: spanDrawn(time) },
+        axes: { left: drawnOf(leftTicks), right: shared ? undefined : drawnOf(rightTicks), span: spanDrawn(time), x: numberDrawn(number) },
     };
 }
 

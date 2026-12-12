@@ -17,6 +17,11 @@
  * ticks it draws (#1960): a bound set holds whatever the values, and zero never
  * moves it.
  *
+ * A number along x — a line's, an area's or a combo's x that groups by a
+ * number (#1960) — is an axis of another kind ({@link spanTicks}): its ends
+ * are its values' own, so a line runs edge to edge as it does over dates, and
+ * its ticks stand inside them on a clean step.
+ *
  * It imports neither React nor the renderers.
  *
  * @packageDocumentation
@@ -24,20 +29,24 @@
 
 /** The steps a tick may be, of each power of ten: what three or four ticks read cleanly on. */
 const STEPS: readonly number[] = [1, 2, 2.5, 3, 5, 10];
+/** The steps a tick along a number x axis may be, of each power of ten: what a row of many ticks reads cleanly on. */
+const SPAN_STEPS: readonly number[] = [1, 2, 5];
+/** The most ticks a number x axis draws unless its author says: what its settings allow, which its renderer thins to its width. */
+const SPAN_MOST = 10;
 
 /**
- * A measure axis's domain and its ticks.
+ * An axis's domain and its ticks.
  *
- * @property min - The domain's start: the first tick
- * @property max - The domain's end: the last tick
- * @property ticks - The ticks, evenly spaced from the start to the end
+ * @property min - The domain's start: a measure axis's first tick
+ * @property max - The domain's end: a measure axis's last tick
+ * @property ticks - The ticks: a measure axis's evenly spaced from the start to the end, a number x axis's a clean step apart inside them
  */
 export interface AxisTicks {
-    /** The domain's start: the first tick. */
+    /** The domain's start: a measure axis's first tick. */
     readonly min: number;
-    /** The domain's end: the last tick. */
+    /** The domain's end: a measure axis's last tick. */
     readonly max: number;
-    /** The ticks, evenly spaced from the start to the end. */
+    /** The ticks: a measure axis's evenly spaced from the start to the end, a number x axis's a clean step apart inside them. */
     readonly ticks: readonly number[];
 }
 
@@ -189,4 +198,70 @@ function stepOver(span: number, intervals: number, unit: number): number {
     }
     // Unreachable: ten times the power's step always covers it. Kept total.
     return span / intervals;
+}
+
+/**
+ * A number x axis's domain and ticks (#1960): what a line, an area or a combo
+ * draws along an x that groups by a number.
+ *
+ * @param min - The least value along it
+ * @param max - The greatest value along it
+ * @param zero - Whether it holds zero: `always` runs it from zero; `near` and `never` leave it over its values
+ * @param most - The most ticks it draws, held to 2–10; 10 unless given
+ * @param unit - The least its ticks say apart — 1 for whole numbers — which its step is a whole number of; 0, unless given, for any step
+ * @param set - The ends its author set; none unless given
+ * @returns The domain — its two ends — and the ticks inside it
+ *
+ * @remarks
+ * - Its ends are its values' least and greatest, exactly: a line runs edge
+ *   to edge, as it does over dates. A measure axis's are its first and last
+ *   tick ({@link axisTicks}).
+ * - An end set holds whatever the values, and zero never moves it. A least
+ *   not under its greatest is as though neither were set.
+ * - Where its ends meet — one value alone, or an end set past every value —
+ *   the other end stands one unit from it; with no unit, as far again as the
+ *   value is from zero, and 1 from zero.
+ * - Its ticks are the multiples inside the domain of the smallest step of 1,
+ *   2 and 5 times a power of ten — a whole number of `unit` — that makes no
+ *   more than `most` of them: 2 to 14 reads on 2, 4 … 14, and 0 to 23 on 0,
+ *   5 … 20. A domain no multiple of such a step lies in is ticked at its ends.
+ */
+export function spanTicks(min: number, max: number, zero: AxisZero, most = SPAN_MOST, unit = 0, set: AxisSet = {}): AxisTicks {
+    let least = set.least !== undefined && Number.isFinite(set.least) ? set.least : undefined;
+    let greatest = set.greatest !== undefined && Number.isFinite(set.greatest) ? set.greatest : undefined;
+    // A pair that does not hold is no setting at all.
+    if (least !== undefined && greatest !== undefined && !(least < greatest)) [least, greatest] = [undefined, undefined];
+    let lo = Number.isFinite(min) ? min : 0;
+    let hi = Number.isFinite(max) ? max : 0;
+    if (lo > hi) [lo, hi] = [hi, lo];
+    if (zero === "always") [lo, hi] = [Math.min(0, lo), Math.max(0, hi)];
+    if (least !== undefined) lo = least;
+    if (greatest !== undefined) hi = greatest;
+    // Its ends meet: the end its author did not set stands a unit from the other.
+    if (!(lo < hi)) {
+        const from = greatest !== undefined && least === undefined ? hi : lo;
+        const pad = unit > 0 ? unit : from === 0 ? 1 : Math.abs(from);
+        if (greatest !== undefined && least === undefined) lo = hi - pad;
+        else hi = lo + pad;
+    }
+    const count = Math.min(SPAN_MOST, Math.max(2, Math.floor(Number.isFinite(most) ? most : SPAN_MOST)));
+    const span = hi - lo;
+    // No step under one that could make so few: from the power of ten under it, upward.
+    const power = 10 ** Math.floor(Math.log10(Math.max(span / (count + 1), unit)));
+    // A step as wide as the domain holds two multiples at most, so the search ends within two powers past it.
+    for (let scale = power; scale <= span * 100; scale *= 10) {
+        for (const multiple of SPAN_STEPS) {
+            const step = multiple * scale;
+            // A step its numbers cannot say: not a whole number of their unit.
+            if (unit > 0 && Math.abs(step / unit - Math.round(step / unit)) > 1e-9) continue;
+            // The float's own error is no step short either way.
+            const first = Math.ceil(lo / step - 1e-9) * step;
+            const held = first > hi + step * 1e-9 ? 0 : Math.floor((hi - first) / step + 1e-9) + 1;
+            if (held > count) continue;
+            if (held === 0) return { min: lo, max: hi, ticks: [lo, hi] };
+            return { min: lo, max: hi, ticks: Array.from({ length: held }, (_, i) => clean(first + i * step)) };
+        }
+    }
+    // Unreachable: a step as wide as the domain holds two at most. Kept total.
+    return { min: lo, max: hi, ticks: [lo, hi] };
 }

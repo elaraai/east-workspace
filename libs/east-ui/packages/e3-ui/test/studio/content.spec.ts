@@ -77,9 +77,12 @@ describe("Studio.visual — a visual's parts, each with its defaults (#1669)", (
 
     test("each view fills what it is not given: no split, side by side, its legend drawn, no compare or trend, a pie not a donut with its values in its legend, no total, no heat, no bar, ascending", () => {
         assert.deepEqual(v.column({ x: month, values: [revenue] }),
-            variant("chart", variant("column", { x: month, values: [revenue], split: none, stack: BESIDE, legend: variant("auto", null), axes: { value: NO_AXIS, x: NO_SPAN } })));
+            variant("chart", variant("column", {
+                x: month, values: [revenue], split: none, stack: BESIDE, legend: variant("auto", null), axes: { value: NO_AXIS, x: NO_SPAN, number: NO_AXIS },
+            })));
         assert.deepEqual(v.area({ x: month, values: [revenue], split: "region", stack: "percent", legend: "hidden" }), variant("chart", variant("area", {
-            x: month, values: [revenue], split: some("region"), stack: variant("percent", null), legend: variant("hidden", null), axes: { value: NO_AXIS, x: NO_SPAN },
+            x: month, values: [revenue], split: some("region"), stack: variant("percent", null), legend: variant("hidden", null),
+            axes: { value: NO_AXIS, x: NO_SPAN, number: NO_AXIS },
         })));
         assert.deepEqual(v.kpi({ value: revenue }), variant("kpi", { value: revenue, compare: none, trend: none }));
         // A combo's columns and lines are its column series, then its lines with their points, each against its axis (#1873).
@@ -89,7 +92,7 @@ describe("Studio.visual — a visual's parts, each with its defaults (#1669)", (
                 { value: revenue, high: none, mark: variant("column", null), right: false, style: NO_STYLE, legend: true, split: none },
                 { value: v.count(), high: none, mark: variant("line_points", null), right: true, style: NO_STYLE, legend: true, split: none },
             ],
-            stack: BESIDE, legend: variant("auto", null), axes: { left: NO_AXIS, right: variant("own", NO_AXIS), x: NO_SPAN },
+            stack: BESIDE, legend: variant("auto", null), axes: { left: NO_AXIS, right: variant("own", NO_AXIS), x: NO_SPAN, number: NO_AXIS },
         })));
         assert.deepEqual(v.scatter({ point: "customer", x: revenue, y: v.sum("units") }), variant("chart", variant("scatter", {
             point: "customer", x: revenue, y: v.sum("units"), split: none, legend: variant("auto", null), axes: { x: NO_AXIS, y: NO_AXIS },
@@ -143,7 +146,8 @@ describe("Studio.visual — a visual's parts, each with its defaults (#1669)", (
         const series = [v.series(v.sum("p25"), { mark: "band", high: v.sum("p75") }), v.series(v.sum("units"), { mark: "points" }), v.series(v.mean("price"), { right: true })];
         assert.deepEqual(v.combo({ x: month, series, stack: "stacked", legend: "hidden" }),
             variant("chart", variant("combo", {
-                x: month, series, stack: variant("stacked", null), legend: variant("hidden", null), axes: { left: NO_AXIS, right: variant("own", NO_AXIS), x: NO_SPAN },
+                x: month, series, stack: variant("stacked", null), legend: variant("hidden", null),
+                axes: { left: NO_AXIS, right: variant("own", NO_AXIS), x: NO_SPAN, number: NO_AXIS },
             })));
     });
 
@@ -155,12 +159,13 @@ describe("Studio.visual — a visual's parts, each with its defaults (#1669)", (
                 axes: {
                     value: { least: some(0), greatest: some(60), zero: variant("omit", null), ticks: some(4n) },
                     x: { start: some(march.start), end: some(march.end) },
+                    number: NO_AXIS,
                 },
             })));
         const combo = v.combo({ x: month, series: [], axes: { left: { greatest: 48 }, right: "shared", x: { end: march.end } } });
         assert.ok(combo.type === "chart" && combo.value.type === "combo");
         assert.deepEqual(combo.value.value.axes, {
-            left: { ...NO_AXIS, greatest: some(48) }, right: variant("shared", null), x: { start: none, end: some(march.end) },
+            left: { ...NO_AXIS, greatest: some(48) }, right: variant("shared", null), x: { start: none, end: some(march.end) }, number: NO_AXIS,
         });
         const own = v.combo({ x: month, series: [], axes: { right: { zero: "include" } } });
         assert.ok(own.type === "chart" && own.value.type === "combo");
@@ -180,6 +185,34 @@ describe("Studio.visual — a visual's parts, each with its defaults (#1669)", (
         // One end alone, and ticks at the edges of the range, hold.
         assert.doesNotThrow(() => v.line({ x: month, values: [revenue], axes: { value: { greatest: -5, ticks: 2n }, x: { start: day } } }));
         assert.doesNotThrow(() => v.line({ x: month, values: [revenue], axes: { value: { least: 7, ticks: 10n } } }));
+    });
+
+    test("a chart of series' and a combo's number x axis has nothing set unless given, holds what is given, and is refused as a measure axis is (#1960)", () => {
+        const axisEqual = equalFor(Studio.Types.Axis);
+        const hour = v.group("hour");
+        const set = { least: 0, greatest: 8, ticks: 5n };
+        const SET: ValueTypeOf<typeof Studio.Types.Axis> = { least: some(0), greatest: some(8), zero: variant("auto", null), ticks: some(5n) };
+        // Nothing set unless given.
+        const line = v.line({ x: hour, values: [revenue] });
+        assert.ok(line.type === "chart" && line.value.type === "line");
+        assert.ok(axisEqual(line.value.value.axes.number, NO_AXIS));
+        const combo = v.combo({ x: hour, series: [v.series(revenue)] });
+        assert.ok(combo.type === "chart" && combo.value.type === "combo");
+        assert.ok(axisEqual(combo.value.value.axes.number, NO_AXIS));
+        // What is given, and nothing else of the chart's axes.
+        const setLine = v.line({ x: hour, values: [revenue], axes: { number: set } });
+        assert.ok(setLine.type === "chart" && setLine.value.type === "line");
+        assert.ok(axisEqual(setLine.value.value.axes.number, SET));
+        assert.ok(axisEqual(setLine.value.value.axes.value, NO_AXIS));
+        const setCombo = v.combo({ x: hour, series: [v.series(revenue)], axes: { number: set } });
+        assert.ok(setCombo.type === "chart" && setCombo.value.type === "combo");
+        assert.ok(axisEqual(setCombo.value.value.axes.number, SET));
+        assert.ok(axisEqual(setCombo.value.value.axes.left, NO_AXIS));
+        // Refused as a measure axis is: a least not under its greatest, ticks outside 2 to 10.
+        assert.throws(() => v.line({ x: hour, values: [revenue], axes: { number: { least: 8, greatest: 8 } } }), /least \(8\) must be under its greatest \(8\)/);
+        assert.throws(() => v.combo({ x: hour, series: [], axes: { number: { least: 9, greatest: 1 } } }), /must be under its greatest/);
+        assert.throws(() => v.area({ x: hour, values: [revenue], axes: { number: { ticks: 1n } } }), /2 to 10 ticks, not 1/);
+        assert.throws(() => v.combo({ x: hour, series: [], axes: { number: { ticks: 11n } } }), /2 to 10 ticks, not 11/);
     });
 
     test("a visual over a source keeps every row, follows none, and takes its view's click: a chart and a KPI filter, a table, a list and a deck select", () => {
@@ -233,6 +266,9 @@ describe("Studio.visual — a visual's parts, each with its defaults (#1669)", (
         assert.deepEqual(Object.keys(Studio.Types.Axis.fields.zero.cases), ["auto", "include", "omit"]);
         assert.deepEqual(Object.keys(Studio.Types.RightAxis.cases), ["own", "shared"]);
         assert.deepEqual(Object.keys(Studio.Types.AxisSpan.fields), ["start", "end"]);
+        // A chart of series' and a combo's axes, the number x axis last.
+        assert.deepEqual(Object.keys(Studio.Types.Chart.cases.line.fields.axes.fields), ["value", "x", "number"]);
+        assert.deepEqual(Object.keys(Studio.Types.Chart.cases.combo.fields.axes.fields), ["left", "right", "x", "number"]);
     });
 });
 

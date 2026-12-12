@@ -930,12 +930,18 @@ export interface StudioMessages {
     axisZero: () => string;
     /** A choice of it, as its segment says it. */
     axisZeroName: (p: { zero: "auto" | "include" | "omit" }) => string;
-    /** Under it: what Auto does. */
-    axisZeroHelp: () => string;
+    /**
+     * Under it: what Auto does — on a measure axis or a scatter's x, columns and areas from zero and lines near it; on a
+     * number x axis (`number`: a line's, an area's or a combo's x that groups by a number), from its least value.
+     */
+    axisZeroHelp: (p: { number: boolean }) => string;
     /** How many ticks it draws. */
     axisTicks: () => string;
-    /** Under it: how many it draws unless set — 4 on a scatter's x axis, 3 on any other. */
-    axisTicksHelp: (p: { scatterX: boolean }) => string;
+    /**
+     * Under it: how many it draws unless set — 3 on a measure axis, 4 on a scatter's x, and on a number x axis (a line's,
+     * an area's or a combo's x that groups by a number) at most as many as fit on a clean step.
+     */
+    axisTicksHelp: (p: { axis: "measure" | "scatter" | "number" }) => string;
     /** A combo's right axis's scale: its own, or its left axis's. */
     axisScale: () => string;
     /** A scale, as its segment says it. */

@@ -2002,13 +2002,16 @@ Each wire changed under this rule, with the kind it is.
 - **e3-ui's Studio charts store their axes (#1960)** — an application's
   record, and package-borne. Every chart of series (`column`, `bar`, `line`
   and `area`), every combo and every scatter in `Studio.Types.Entry` gains
-  `axes`, last: a chart of series `{ value, x }`, a combo `{ left, right, x }`
-  and a scatter `{ x, y }`. A measure axis is `StudioAxisType` — `least` and
+  `axes`, last: a chart of series `{ value, x, number }`, a combo
+  `{ left, right, x, number }` and a scatter `{ x, y }`. A measure axis is
+  `StudioAxisType` — `least` and
   `greatest`, each an `Option<Float>`, `zero` (`StudioAxisZeroType`: `auto`,
   `include` or `omit`) and `ticks`, an `Option<Integer>`; a combo's right axis
   is `StudioRightAxisType`, `own`, an axis of its own, or `shared`, the left's
-  scale; and a time axis's span is `StudioAxisSpanType`, `start` and `end`,
-  each an `Option<DateTime>`. A pie keeps its form. A pages record an earlier
+  scale; a time axis's span is `StudioAxisSpanType`, `start` and `end`,
+  each an `Option<DateTime>`; and `number`, a `StudioAxisType`, is a chart
+  of series' and a combo's x axis where x groups by a number — an Integer or
+  a Float field. A pie keeps its form. A pages record an earlier
   release wrote is carried by that record's own migration: the release ships
   the step, `Studio.migrations.chartAxes` — listed as
   `migration.rows("chart_axes", …)`, its types frozen copies (`e3-ui`'s
@@ -2020,7 +2023,9 @@ Each wire changed under this rule, with the kind it is.
   chart of series, combo and scatter in an entry's draft, its live version
   and its templates its axes with nothing set: each measure axis fitting its
   values, `zero` `auto` and no `ticks`, a combo's right axis `own` with
-  nothing set, and a time axis's span neither end, so each draws as it did. A
+  nothing set, a time axis's span neither end, and a chart of series' and a
+  combo's `number` with nothing set as a measure axis is, so each draws as it
+  did. A
   pie, every other view and everything else are carried as they were. The
   step takes an entry as `StudioEntryV3Type` and leaves it as
   `StudioEntryV4Type`, which is `Studio.Types.Entry`; the step and
