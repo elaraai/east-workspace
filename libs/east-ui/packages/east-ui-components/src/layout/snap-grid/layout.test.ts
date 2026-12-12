@@ -322,6 +322,32 @@ test("fill 11: a tile as tall as its row grows only as the row does: its handle 
     expect(at(wider, "a").w).toEqual(share());
 });
 
+test("fill 12: no handle makes a page that fits its room outgrow it: a height in px stops where the page would start to scroll (L15)", () => {
+    // 1060 of area down. The page's only tile, 320 px high: its handle stops at the room's foot.
+    const lone = kpi("a", share(), fixed(320));
+    const grown = sizeBy(lone, "a", "h", 2000, layoutPage(lone, ROOM))!;
+    expect(grown.h).toEqual(fixed(1040));
+    expect(layoutPage(grown, ROOM).height).toBe(1060);
+    // At the foot it grows no further: the very tree.
+    expect(sizeBy(grown, "a", "h", 20, layoutPage(grown, ROOM))).toBe(grown);
+    // A fixed tile in a row over a chart: the row grows as the chart gives, down to the chart's least box (160), and stops.
+    const held = group("page", "down", [group("top", "across", [kpi("a", share(50), fixed(160)), kpi("b", share(50))], share(), content()), tile("chart", share(), share(), CHART)]);
+    const most = sizeBy(held, "a", "h", 2000, layoutPage(held, ROOM))!;
+    expect(at(most, "a").h).toEqual(fixed(880));
+    const laid = layoutPage(most, ROOM);
+    expect([laid.height, laid.boxes.get("top")!.h, laid.boxes.get("chart")!.h]).toEqual([1060, 900, 160]);
+    // A row that is the page's own node, 160 px high: a tile as tall as it takes the row to the room's foot, and no further.
+    const lowRow = group("page", "across", [kpi("a", fixed(300)), kpi("b", fill())], share(), fixed(160));
+    expect((sizeBy(lowRow, "b", "h", 2000, layoutPage(lowRow, ROOM)) as LayoutGroup).h).toEqual(fixed(1040));
+    // A page already taller than its room — a report, its height typed — is one read down: its handle makes it taller still, and shorter.
+    const report = sizeTo(lone, "a", "h", 2000)!;
+    const tall = layoutPage(report, ROOM);
+    expect(tall.height).toBe(2020);
+    expect(sizeBy(report, "a", "h", 100, tall)!.h).toEqual(fixed(2100));
+    expect(sizeBy(report, "a", "h", -100, tall)!.h).toEqual(fixed(1900));
+    expect(sizeBy(report, "a", "h", 9000, tall)!.h).toEqual(fixed(4000));
+});
+
 test("fill 5: a card dropped in a group whose shares leave room empty fills that room; among fills it is one more fill (L13)", () => {
     const short = row(kpi("a", share(30)), kpi("b", share(30)));
     const card = kpi("c", share());

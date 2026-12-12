@@ -760,6 +760,24 @@ function sharesFromPx(ctx: Snapshot, px: readonly number[]): void {
 }
 
 /**
+ * The px a node's box can grow by down the page before a page that fits its
+ * room outgrows it: across its group, up to the group's height; along it, the
+ * room no child takes and what the shares and the fills beside it hold over
+ * their least sizes; and then what its group can grow by in turn. The page's
+ * own node grows to the foot of the page's area. A page already taller than
+ * its room is one read down, which scrolls (L7): it grows as it is asked to.
+ */
+function spare(f: LayoutFound, root: LayoutNode, layout: PageLayout): number {
+    const boxes = layout.boxes, own = boxOf(boxes, f.node.key).h;
+    if (!f.parent) return own > layout.area.h + 0.5 ? Infinity : layout.area.h - own;
+    const p = f.parent, outer = spare(find(root, p.key)!, root, layout);
+    if (p.dir === "across") return Math.max(0, boxOf(boxes, p.key).h - own) + outer;
+    let room = boxOf(boxes, p.key).h;
+    for (const c of p.children) room -= c === f.node || !flexes(c.h) ? boxOf(boxes, c.key).h : leastOf(layout.least, c.key).h;
+    return Math.max(0, room) + outer;
+}
+
+/**
  * A handle moved (L15). A node that takes its group's whole room across it —
  * a tile as tall as its row, as wide as its column — grows only as its group
  * does, so a move that makes it bigger is the group's: and that group's
@@ -768,7 +786,11 @@ function sharesFromPx(ctx: Snapshot, px: readonly number[]): void {
  * least size; otherwise the node alone changes, growing no further than the
  * empty room or its group's room across — but a height in px holds whatever
  * its row's (L7), so a fixed or a content height across its group grows past
- * that room, to {@link FIXED_MOST}, and its group is as tall as it. A drag
+ * that room, its group as tall as it, the shares and the fills beside that
+ * group giving the room down to their least sizes. No move makes a page that
+ * fits its room outgrow it: the handle stops where the page would start to
+ * scroll. A page already taller than its room is one read down, and a height
+ * in px of it grows to {@link FIXED_MOST}. A drag
  * changes an amount, never a kind: a fixed size takes the new
  * px, a content size becomes fixed, and the group's shares are written again
  * from the px they then measure. A fill holds no amount: its group's only
@@ -821,7 +843,8 @@ export function sizeBy(
         return tidy(root);
     }
     const cur = boxOf(boxes, N.key)[k], room = f.parent ? boxOf(boxes, f.parent.key)[k] : layout.area[k];
-    const most = k === "h" && !flexes(N[k]) ? Math.max(room, FIXED_MOST + gapPx(o)) : room;
+    // A height in px may stand taller than its row, but never so tall that a page that fits its room outgrows it.
+    const most = k === "h" && !flexes(N[k]) ? Math.min(cur + spare(f, root, layout), Math.max(cur, FIXED_MOST + gapPx(o))) : room;
     const size = Math.max(Math.min(lo, cur), Math.min(most, cur + d));
     if (size === cur) return tree;
     if (flexes(N[k])) N[k] = share(size >= room - 0.5 ? 100 : size / room * 100);

@@ -22,6 +22,9 @@
  *    room's middle, under the end zone, marks the page, and dropped fills it.
  *  - F5 a tile as tall as its row grows only as the row does: its height
  *    handle dragged down 120 makes the row, and every tile of it, 120 taller.
+ *  - F6 no handle makes a page that fits its room outgrow it (L15): the
+ *    page's only tile, 320 px high, its height handle dragged well past the
+ *    room's foot, stops at that foot, and the canvas has nothing to scroll.
  *
  * Every measurement is taken from the laid-out page.
  *
@@ -298,5 +301,52 @@ test.describe("A size that fills the room left, and a page that takes a drop any
         await page.mouse.up();
         await settled(page);
         await expect.poll(heights, { message: "let go, 280" }).toEqual([280, 280]);
+    });
+
+    test("F6: no handle makes a page that fits its room outgrow it — a tile's height handle dragged well past the room's foot stops there, and the canvas has nothing to scroll", async ({ page }) => {
+        const builder = await openBuilder(page, [chart("t", undefined, FULL, fixed(320n))]);
+        await select(page, builder, "t");
+        const rest = await laid(builder);
+        const t = rest.tiles["t"]!;
+        expect(t.bottom - t.top, "as seeded, the page's only tile is 320 high").toBe(320);
+        const left = rest.page.h - GAP / 2 - t.bottom;
+        expect(left, "in a room well taller than it").toBeGreaterThan(100);
+        /** What the canvas can scroll down by, in px: the page's box in the nearest box that scrolls. */
+        const scrolls = () => builder.evaluate((root) => {
+            let el = root.querySelector("[data-snap-grid-rows]")!.parentElement;
+            while (el !== null && !["auto", "scroll"].includes(getComputedStyle(el).overflowY)) el = el.parentElement;
+            return el === null ? -1 : el.scrollHeight - el.clientHeight;
+        });
+        expect(await scrolls(), "at rest the canvas has nothing to scroll").toBe(0);
+
+        const handle = builder.locator("[data-snap-grid-tile][data-selected] [data-handle=height]");
+        const box = (await handle.boundingBox())!;
+        const x = box.x + box.width / 2;
+        const y = box.y + box.height / 2;
+        // Well past the room's foot, as far as the window lets the pointer go.
+        const by = Math.min(left + 200, page.viewportSize()!.height - 10 - y);
+        expect(by, "the pointer travels at least two cells past the room's foot").toBeGreaterThanOrEqual(left + 2 * GAP);
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        for (let step = 1; step <= 12; step++) await page.mouse.move(x, y + (by * step) / 12);
+        const stands = async () => {
+            const at = await laid(builder);
+            return { page: at.page, top: at.tiles["t"]!.top, bottom: at.tiles["t"]!.bottom };
+        };
+        const foot = { page: rest.page, top: t.top, bottom: rest.page.h - GAP / 2 };
+        await expect.poll(stands, { message: "held past the room's foot: the tile ends at the foot, the page's box as it was" }).toEqual(foot);
+        await page.mouse.up();
+        await settled(page);
+        await expect.poll(stands, { message: "let go: it stands at the foot" }).toEqual(foot);
+        expect(await scrolls(), "and the canvas still has nothing to scroll").toBe(0);
+        // Dragged again, it grows no further.
+        const again = (await handle.boundingBox())!;
+        await page.mouse.move(again.x + again.width / 2, again.y + again.height / 2);
+        await page.mouse.down();
+        for (let step = 1; step <= 6; step++) await page.mouse.move(again.x + again.width / 2, again.y + again.height / 2 + (60 * step) / 6);
+        await page.mouse.up();
+        await settled(page);
+        expect(await stands(), "dragged again from the foot, nothing changes").toEqual(foot);
+        expect(await scrolls(), "nor does the canvas scroll").toBe(0);
     });
 });
