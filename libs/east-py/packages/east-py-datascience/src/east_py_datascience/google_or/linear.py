@@ -29,17 +29,20 @@ from east.types.types import (
     DictType,
     FloatType,
     IntegerType,
-    NullType,
     OptionType,
     StringType,
     StructType,
-    VariantType,
     VectorType,
 )
 from east.types.values import EastArray, EastDict, EastStruct, EastVariant, EastVector
 
 from east_py_datascience.google_or.types import (
     GoogleOrStatusType,
+    LinearConstraintDefType,
+    LinearObjectiveType,
+    LinearSolverType,
+    LinearTermType,
+    LinearVarType,
     _check_google_or_columns_support,
     _check_google_or_support,
 )
@@ -47,59 +50,6 @@ from east_py_datascience.google_or.types import (
 # ============================================================================
 # Type Definitions
 # ============================================================================
-
-LinearVarType = StructType(
-    [
-        ("name", StringType),
-        ("lower_bound", FloatType),
-        ("upper_bound", FloatType),
-        ("is_integer", BooleanType),
-    ]
-)
-"""Declaration of a decision variable for an LP or MIP model.
-
-Fields: ``name`` (``String`` unique identifier), ``lower_bound``
-(``Float``), ``upper_bound`` (``Float``), ``is_integer`` (``Boolean`` —
-true triggers MIP mode for the whole model).
-"""
-
-LinearTermType = StructType(
-    [
-        ("var", StringType),
-        ("coeff", FloatType),
-    ]
-)
-"""One term in a linear expression: ``coeff * var``.
-
-Fields: ``var`` (``String`` variable name), ``coeff`` (``Float``
-coefficient).
-"""
-
-LinearConstraintDefType = StructType(
-    [
-        ("terms", ArrayType(LinearTermType)),
-        ("lower_bound", FloatType),
-        ("upper_bound", FloatType),
-    ]
-)
-"""A linear constraint expressed as a range: ``lower_bound <= expr <= upper_bound``.
-
-Fields: ``terms`` (``Array<LinearTermType>``), ``lower_bound`` (``Float``),
-``upper_bound`` (``Float`` — set equal to ``lower_bound`` for an equality
-constraint).
-"""
-
-LinearObjectiveType = StructType(
-    [
-        ("terms", ArrayType(LinearTermType)),
-        ("maximize", BooleanType),
-    ]
-)
-"""Objective function for an LP or MIP model.
-
-Fields: ``terms`` (``Array<LinearTermType>`` linear expression to optimize),
-``maximize`` (``Boolean`` — true maximizes, false minimizes).
-"""
 
 LinearModelType = StructType(
     [
@@ -114,20 +64,6 @@ Fields: ``variables`` (``Array<LinearVarType>`` decision variables),
 ``constraints`` (``Array<LinearConstraintDefType>``),
 ``objective`` (``LinearObjectiveType``). Any variable with ``is_integer =
 true`` promotes the problem to MIP.
-"""
-
-LinearSolverType = VariantType(
-    [
-        ("glop", NullType),
-        ("scip", NullType),
-        ("highs", NullType),
-    ]
-)
-"""Backend solver to use for the linear or MIP problem.
-
-Cases: ``glop`` (Google Simplex LP — pure LP only), ``scip`` (SCIP
-mixed-integer programming), ``highs`` (HiGHS LP/MIP). Defaults to ``glop``
-for pure-LP models and ``scip`` for MIP models when omitted.
 """
 
 LinearHintType = StructType(
@@ -1234,7 +1170,26 @@ def linear_solve_columns_with_duals(
 # Platform Function Registration
 # ============================================================================
 
-linear_impl = platform_functions(__name__)
+from east_py_datascience.google_or.linear_lex import (  # noqa: E402
+    LinearAlgorithmType,
+    LinearLazyGroupType,
+    LinearLexColumnsLockGroupType,
+    LinearLexColumnsModelType,
+    LinearLexColumnsPassType,
+    LinearLexColumnsResultType,
+    LinearLexConfigType,
+    LinearLexLazyGroupRangeType,
+    LinearLexLockGroupType,
+    LinearLexModelType,
+    LinearLexPassResultType,
+    LinearLexPassType,
+    LinearLexResultType,
+    linear_lex_impl,
+    linear_solve_columns_lexicographic,
+    linear_solve_lexicographic,
+)
+
+linear_impl = [*platform_functions(__name__), *linear_lex_impl]
 
 
 __all__ = [
@@ -1245,6 +1200,8 @@ __all__ = [
     "linear_solve_columns",
     "linear_solve_with_duals",
     "linear_solve_columns_with_duals",
+    "linear_solve_lexicographic",
+    "linear_solve_columns_lexicographic",
     # Types
     "LinearVarType",
     "LinearTermType",
@@ -1252,6 +1209,7 @@ __all__ = [
     "LinearObjectiveType",
     "LinearModelType",
     "LinearSolverType",
+    "LinearAlgorithmType",
     "LinearHintType",
     "LinearConfigType",
     "LinearResultType",
@@ -1261,4 +1219,16 @@ __all__ = [
     "LinearColumnsResultType",
     "LinearDualResultType",
     "LinearColumnsDualResultType",
+    "LinearLexConfigType",
+    "LinearLexPassResultType",
+    "LinearLexLazyGroupRangeType",
+    "LinearLexColumnsLockGroupType",
+    "LinearLexColumnsPassType",
+    "LinearLexColumnsModelType",
+    "LinearLexColumnsResultType",
+    "LinearLexLockGroupType",
+    "LinearLexPassType",
+    "LinearLazyGroupType",
+    "LinearLexModelType",
+    "LinearLexResultType",
 ]

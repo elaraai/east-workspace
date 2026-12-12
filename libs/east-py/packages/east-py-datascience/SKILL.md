@@ -72,7 +72,9 @@ Task → What do you need?
     │   ├─ Linear → .linearSolve() (LP, MIP) · in columns .linearSolveColumns() (bounds, rows by row_ptr/col_ix/coeff
     │   │   and the objective as vectors — nothing crosses an element at a time; values by index) · with exact LP duals
     │   │   (`row_duals` + `reduced_costs`), MIP warm-start hints, and MathOpt fallback .linearSolveWithDuals() /
-    │   │   .linearSolveColumnsWithDuals() (on both python and C runtimes)
+    │   │   .linearSolveColumnsWithDuals() · persistent incremental lexicographic LP/MIP with simplex basis warm-start,
+    │   │   lazy-cut separation (`island_midpoint`), multi-group locks, and 4-stage recovery
+    │   │   .linearSolveColumnsLexicographic() / .linearSolveLexicographic() (all on both python and C runtimes)
     │   └─ Graph → .minCostFlow(), .maxFlow(), .assignment() (dense cost matrix),
     │              .minCostAssignment() (sparse arcs, task capacity, opt-out penalty)
     ├─ Scipy (on the python and the C runtimes; portable E3INT001 / E3KDE001 blobs)

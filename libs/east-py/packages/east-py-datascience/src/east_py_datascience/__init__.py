@@ -29,7 +29,9 @@ from east_py_datascience.google_or.graph import (
 from east_py_datascience.google_or.linear import (
     linear_solve,
     linear_solve_columns,
+    linear_solve_columns_lexicographic,
     linear_solve_columns_with_duals,
+    linear_solve_lexicographic,
     linear_solve_with_duals,
 )
 from east_py_datascience.google_or.routing import (
@@ -246,7 +248,9 @@ __all__ = [
     "lightgbm_train_regressor",
     "linear_solve",
     "linear_solve_columns",
+    "linear_solve_columns_lexicographic",
     "linear_solve_columns_with_duals",
+    "linear_solve_lexicographic",
     "linear_solve_with_duals",
     "mads_optimize",
     "max_flow",
