@@ -377,9 +377,17 @@ void check_name(const std::string &name, const std::string &fn)
         throw err(fn, "'" + name + "' is not a valid name: names are non-empty and hold no '.'");
 }
 
+void check_param_name(const std::string &name, const std::string &fn)
+{
+    if (name.empty() || name.front() == '.' || name.back() == '.' ||
+        name.find("..") != std::string::npos)
+        throw err(fn, "'" + name + "' is not a valid parameter name");
+}
+
 void resolve(const Plan &plan, const std::string &operand, const std::string &fn,
              const std::string *node_name, const std::set<std::string> &later)
 {
+    if (plan.params.count(operand) || plan.inputs.count(operand)) return;
     std::string head = split_operand(operand).first;
     std::string where = node_name ? "node '" + *node_name + "'" : std::string("an output");
     if (plan.inputs.count(head) || plan.params.count(head) || plan.index.count(head)) return;
@@ -892,7 +900,7 @@ std::shared_ptr<Plan> build(EastValue *data, const std::string &fn_s, const Plan
     }
     for (const auto &kv : plan->params) {
         if (seen.count(kv.first)) throw err(fn_s, "'" + kv.first + "' is defined twice");
-        check_name(kv.first, fn_s);
+        check_param_name(kv.first, fn_s);
         seen.insert(kv.first);
     }
     EastValue *nodes = field(data, "nodes", fn);
@@ -1042,6 +1050,8 @@ std::vector<std::string> operands_of(const Node &node)
 
 DType dtype_of(const Plan &plan, const std::string &operand, const std::string &fn)
 {
+    if (plan.inputs.count(operand)) return plan.inputs.at(operand).dtype;
+    if (plan.params.count(operand)) return DType::Float;
     auto [head, sub] = split_operand(operand);
     auto in = plan.inputs.find(head);
     if (in != plan.inputs.end()) return in->second.dtype;
@@ -1073,11 +1083,13 @@ void collect_weights(const Plan &plan, const std::string &fn, const std::string 
         into[full] = kv.second;
     }
     for (const Node &node : plan.nodes) {
-        if (node.op == "call")
-            collect_weights(*plan.find_module(node.s("module")), fn,
-                            prefix + node.s("prefix") + ".", into);
-        else if (node.op == "loop")
+        if (node.op == "call") {
+            const std::string &cp = node.s("prefix");
+            std::string sub_prefix = cp.empty() ? prefix : prefix + cp + ".";
+            collect_weights(*plan.find_module(node.s("module")), fn, sub_prefix, into);
+        } else if (node.op == "loop") {
             collect_weights(*node.body, fn, prefix, into);
+        }
     }
 }
 
@@ -1089,6 +1101,7 @@ std::vector<const Node *> needed_nodes(const Plan &plan, const std::vector<std::
     while (!stack.empty()) {
         std::string operand = stack.back();
         stack.pop_back();
+        if (plan.params.count(operand) || plan.inputs.count(operand)) continue;
         auto [head, sub] = split_operand(operand);
         if (!plan.index.count(head)) continue;
         if (wanted) (*wanted)[head].insert(sub);

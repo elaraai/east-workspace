@@ -25,8 +25,8 @@ The package ships beside the runner, as the runner itself does
 
 - **`@elaraai/east-c-datascience`** — the package a project adds beside
   `@elaraai/east-c-cli`. Its command `east-c-datascience` fetches libtorch
-  (`fetch-libtorch [--variant cpu|cu128] [--force] [--archive <zip>]`) and
-  prints the libraries' directory (`path`).
+  (`fetch-libtorch [--variant cpu|cu130] [--force] [--archive <zip>] [--cudnn-archive <whl>]`)
+  and prints the libraries' directory (`path`).
 - **`@elaraai/east-c-datascience-linux-x64`** — its optional dependency, gated
   on os/cpu. `lib/` holds `libeast-c-datascience.so` (Google OR-Tools, XGBoost,
   LightGBM, GP, Scipy, Sklearn, PyMC, MADS, Optuna and the neural-network stubs),
@@ -35,9 +35,11 @@ The package ships beside the runner, as the runner itself does
   the first `nn_*` call) and every library they load, built on the runner's
   glibc floor (AlmaLinux 9: glibc 2.34, GCC 11's libstdc++). Its postinstall
   fetches the pinned libtorch into `libtorch/` beside `lib/`, verified by
-  SHA-256 (`EAST_LIBTORCH=skip` leaves it out; `EAST_LIBTORCH_VARIANT=cu128`
-  takes the CUDA build). The 9 CPU families need none of it, and an `nn_*`
-  call without it fails naming the fetch.
+  SHA-256 (`EAST_LIBTORCH=skip` leaves it out; `EAST_LIBTORCH_VARIANT=cu130`
+  takes the CUDA build and also fetches and unpacks the pinned cuDNN 9 runtime
+  sub-libraries into `libtorch/lib/` so `conv1d`/`conv2d` work on CUDA out of
+  the box). The 9 CPU families need none of it, and an `nn_*` call without it
+  fails naming the fetch.
 
 ```bash
 npm install @elaraai/east-c-cli @elaraai/east-c-datascience
@@ -82,8 +84,10 @@ downloads anything (`scripts/check-native-sources.mjs` at the workspace root).
 libtorch is linked from a prebuilt install too (`scripts/fetch-libtorch.sh`,
 pinned by version and SHA-256 in `scripts/libtorch-pins.json` at the torch
 version of `libs/east-py/uv.lock`); a CUDA build is chosen with
-`EAST_LIBTORCH_VARIANT` and its SHA-256, and the neural networks then run on
-the GPU with no other change.
+`EAST_LIBTORCH_VARIANT` and its SHA-256 (automatically fetching and extracting
+the pinned cuDNN 9 runtime sub-libraries alongside `libcudnn.so.9` in
+`libtorch/lib/`), and the neural networks then run on the GPU with no other
+change.
 
 With the package built, the CLI takes `-p east-c-datascience` (or
 `datascience`) beside `-p std`, and a unit whose runner lists

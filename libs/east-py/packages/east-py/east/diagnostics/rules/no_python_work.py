@@ -114,7 +114,7 @@ class NoPythonWork:
     def check(self, body: Body, ctx: Context) -> None:
         if _root(body).kind != "eager":
             return  # the capture refusal is the eager callback's alone
-        bound = body.expr_names | _enclosing_names(body) | ({body.block} if body.block else set())
+        bound = body.expr_names | body.builder_names | _enclosing_names(body) | ({body.block} if body.block else set())
         refused = _Refused(ctx)
         reported: set[str] = set()
         for node in body_nodes(body):
@@ -192,6 +192,7 @@ def _enclosing_names(body: Body) -> set[str]:
     parent = body.parent
     while parent is not None:
         names.update(parent.expr_names)
+        names.update(parent.builder_names)
         if parent.block is not None:
             names.add(parent.block)
         parent = parent.parent

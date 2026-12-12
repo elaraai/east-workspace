@@ -308,6 +308,8 @@ Tensors Interpreter::eval(const Plan &plan, const Tensors &bound, const std::str
 
 Tensor Interpreter::get(const Env &env, const std::string &operand)
 {
+    auto direct = env.find(operand);
+    if (direct != env.end() && !direct->second.many) return direct->second.one;
     auto [head, sub] = split_operand(operand);
     const Value &v = env.at(head);
     if (v.many) {
@@ -1166,7 +1168,8 @@ Interpreter::Value Interpreter::call(const Plan &plan, const Node &nd, Env &env,
         if (!operand) throw bad("the module has no output '" + out + "'");
         operands.push_back(*operand);
     }
-    std::string sub_prefix = prefix + nd.s("prefix") + ".";
+    const std::string &cp = nd.s("prefix");
+    std::string sub_prefix = cp.empty() ? prefix : prefix + cp + ".";
     // the call refines the draws' stream and may override training/precision (§4)
     uint64_t outer_path = path_;
     bool outer_training = training_;
