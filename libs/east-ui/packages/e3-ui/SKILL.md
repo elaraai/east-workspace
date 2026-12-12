@@ -522,7 +522,7 @@ end are `Option<DateTime>` when it can wait in the backlog. A
   queue (`modify`, `evidence`, `facets`, `groups`, an author-bound `slice` from
   `Slice.bind(key, handle.queue(), {…})`); `<DecisionJournal handle />` is the
   resolved read-back.
-- **The Studio.** `Studio.component(key, { name, category, icon, span?, … },
+- **The Studio.** `Studio.component(key, { name, category, icon, span?, minHeight?, … },
   fn)` declares a self-contained component written like a `ui()` body; the
   pages live in one `Studio.Types.Pages` record with a patch mutation.
   `<Studio.Builder>` takes `Record.bind(pages)` and reads it whole;

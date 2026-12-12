@@ -143,7 +143,7 @@ import { PageClicksProvider } from "./page-clicks.js";
 import { PageFiltersProvider, forgetPageFilters } from "./page-filters.js";
 import { pageStanding, pageStatusItem } from "./page-status.js";
 import { useStartingFilters, type StartingFilterLabels, type StartingFiltersBatch } from "./starting-filters.js";
-import { leastSize, visualName } from "./visual/values.js";
+import { componentLeastHeights, leastSize, visualName } from "./visual/values.js";
 import { useStudioPalette, visualCards, type PlacedCard } from "./palette.js";
 import { StudioPhoneBar } from "./phone.js";
 import { StudioPreview, StudioPublishPopover } from "./publish.js";
@@ -393,6 +393,8 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
     const sourceNames = useMemo(() => east.sourceNames(sources), [east, sources]);
     // Each listed component's name, by its key: what a placement of it is called in words.
     const componentNames = useMemo(() => east.componentNames(components), [east, components]);
+    // Each listed component's declared least height: what the canvas and the phone's preview lay a placement of it out at.
+    const leastHeights = useMemo(() => componentLeastHeights(components), [components]);
     const keys = useMemo(() => builderKeys(id), [id]);
     const openName = printKey(open);
 
@@ -559,8 +561,8 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
                 };
             }
             const tile = tileOf(cell.content);
-            // No smaller than every part of what it holds needs: a component's by whether it is given a height.
-            const least = leastSize(cell.content, cell.height);
+            // No smaller than every part of what it holds needs: a component's by whether it is given a height, and what it declares.
+            const least = leastSize(cell.content, cell.height, leastHeights);
             return {
                 ...sizes,
                 direction: none,
@@ -575,7 +577,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
                 meta: tile !== undefined ? (tile.meta.length === 0 ? none : some(tile.meta)) : cell.content.type === "component" ? some(cell.content.value) : none,
             };
         });
-    }, [tileOf, m, words]);
+    }, [tileOf, m, words, leastHeights]);
     const snapshot = useMemo(() => encodeCells([...saved]), [saved]);
     const saveCells = source.saveCells;
     const editing = useMemo((): SnapGridEditorEditing => ({
@@ -1004,7 +1006,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
                                 tiles: cells.map((cell) => ({
                                     key: cell.key, parent: cell.parent, width: cell.width, height: cell.height,
                                     direction: cell.content.type === "group" ? some(cell.content.value) : none,
-                                    least: leastSize(cell.content, cell.height),
+                                    least: leastSize(cell.content, cell.height, leastHeights),
                                     name: cell.title.type === "some" ? cell.title.value : tileOf(cell.content)?.name ?? east.contentWords(cell.content, sourceNames, componentNames),
                                 })),
                             }} />

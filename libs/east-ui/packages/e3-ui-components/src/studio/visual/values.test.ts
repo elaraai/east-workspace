@@ -12,7 +12,8 @@
  * standing, a number in short with its unit beside it, a date bucket's label
  * along an axis, and a KPI's model read from its answers, its words made
  * (KPI-1, KPI-3); and the least size a placement's tile is laid out at
- * (#1962), a component's by whether it is given a height.
+ * (#1962), a component's by whether it is given a height and what it
+ * declares.
  */
 
 import { describe, expect, it } from "vitest";
@@ -20,9 +21,10 @@ import { Studio } from "@elaraai/e3-ui";
 import { formatters } from "@elaraai/east-ui-components";
 import { LISTED_ORDERS, answered } from "../../query/visual/visual.test-utils.js";
 import { studioMessages } from "../messages-en.js";
-import { IntegerType, some, variant } from "@elaraai/east";
+import { ArrayType, East, IntegerType, some, variant } from "@elaraai/east";
+import { Text, UIComponentType } from "@elaraai/east-ui/internal";
 import { queryWords } from "../../query/model/words.js";
-import { CHANGE_FORMAT, axisLabel, bucketSpan, changeOf, columnHead, fieldLabel, goalOf, kpiModel, leastSize, shortNumber, shortValue, unitLabel, valueFieldFormat, valueFormat, valueHead, valueName, valueUnit, visualMeta, visualName, type KpiView } from "./values.js";
+import { CHANGE_FORMAT, axisLabel, bucketSpan, changeOf, columnHead, componentLeastHeights, fieldLabel, goalOf, kpiModel, leastSize, shortNumber, shortValue, unitLabel, valueFieldFormat, valueFormat, valueHead, valueName, valueUnit, visualMeta, visualName, type KpiView } from "./values.js";
 
 const v = Studio.visual;
 const m = studioMessages;
@@ -269,6 +271,39 @@ describe("leastSize (#1962)", () => {
         expect(heights.map((height) => leastSize(chart, height))).toEqual(heights.map(() => ({ w: 200n, h: 140n })));
         expect(heights.map((height) => leastSize(v.text("Notes"), height))).toEqual(heights.map(() => ({ w: 160n, h: 60n })));
         expect(leastSize(variant("group", variant("across", null)), given[0]!)).toBeUndefined();
+    });
+
+    /** A component that draws a line of text, declaring the least height given — none where it is omitted. */
+    const declaring = (key: string, minHeight?: bigint) => Studio.component(key, {
+        name: key, category: "Charts", icon: "chart-line", ...(minHeight === undefined ? {} : { minHeight }),
+    }, East.function([], UIComponentType, (_$) => Text.Root(key)));
+    /** The listed components, decoded as a surface's payload carries them. */
+    const listed = (...components: ReturnType<typeof declaring>[]) =>
+        East.compile(East.function([], ArrayType(Studio.Types.Component), ($) => $.let([...components])), [])();
+
+    it("holds a component given a height to the least height it declares, rounded up to a whole grid cell and never under one", () => {
+        const heights = componentLeastHeights(listed(declaring("exact", 100n), declaring("between", 130n), declaring("tiny", 5n), declaring("plain")));
+        const tall = (key: string) => given.map((height) => leastSize(v.component(key), height, heights));
+        // 100 px is five cells; 130 px rounds up to seven; 5 px to the one cell a tile is never under.
+        expect(tall("exact")).toEqual(given.map(() => ({ w: 160n, h: 100n })));
+        expect(tall("between")).toEqual(given.map(() => ({ w: 160n, h: 140n })));
+        expect(tall("tiny")).toEqual(given.map(() => ({ w: 160n, h: 20n })));
+        // One that declares none, and one the surface does not list, stay 160 px: the largest of the visuals' least heights.
+        expect(tall("plain")).toEqual(given.map(() => ({ w: 160n, h: 160n })));
+        expect(tall("unlisted")).toEqual(given.map(() => ({ w: 160n, h: 160n })));
+    });
+
+    it("holds a component sized by its content to 160 × 60 whatever it declares: its content sets its height", () => {
+        const heights = componentLeastHeights(listed(declaring("exact", 100n), declaring("tall", 300n)));
+        expect([leastSize(v.component("exact"), byContent, heights), leastSize(v.component("tall"), byContent, heights)])
+            .toEqual([{ w: 160n, h: 60n }, { w: 160n, h: 60n }]);
+    });
+
+    it("keeps the first listed component's least height where two share a key — none, where the first declares none", () => {
+        const first = componentLeastHeights(listed(declaring("shared", 100n), declaring("shared", 300n)));
+        expect(leastSize(v.component("shared"), given[0]!, first)).toEqual({ w: 160n, h: 100n });
+        const undeclared = componentLeastHeights(listed(declaring("shared"), declaring("shared", 100n)));
+        expect(leastSize(v.component("shared"), given[0]!, undeclared)).toEqual({ w: 160n, h: 160n });
     });
 });
 

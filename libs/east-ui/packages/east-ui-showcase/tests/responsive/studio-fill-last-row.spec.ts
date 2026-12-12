@@ -17,7 +17,8 @@
  *    fixed height keeps it (L2, L4, L5).
  *  - F2 Long page in View: fixed heights taller than the room give way
  *    together, none under its tile's least height — 160 px for a component
- *    given a height — and the page ends at the frame's foot with nothing to
+ *    given a height, unless its component declares one (F6) — and the page
+ *    ends at the frame's foot with nothing to
  *    scroll; where even the tiles' least heights are taller than the room — a
  *    report — each holds its height and the frame scrolls (L7).
  *  - F3 Builder canvas and Preview (Desktop at its panel's width and Tablet at
@@ -34,6 +35,10 @@
  *    kept and a share's is its content's: nothing fills, in View, the phone's
  *    canvas (keeping `+ Add a component` in view) and the phone Preview, and a
  *    long page scrolls.
+ *  - F6 A component's own least height (`minHeight`), on the builder's canvas
+ *    in a room too short for the written heights: the placement whose
+ *    component declares 100 px gives way to 100 px, under the 160 px of one
+ *    that declares none; and the one that declares none gives way to 160 px.
  *
  * Run: `pnpm exec playwright test studio-fill-last-row --project desktop --project mobile`.
  */
@@ -63,16 +68,26 @@ const share = (p: number): Size => variant("share", p);
 /** A size in px. */
 const fixed = (px: bigint): Size => variant("fixed", px);
 
-/** Stateful writer for `studio_place_pages`: replaces `Regional rollup`'s draft and live cells in place. */
-function makeWriter(page: Page) {
-    const { type, name, default: seeded } = studio.studioPlacePages;
-    if (seeded === undefined) throw new Error("studioPlacePages must be seeded");
+/** A pages record of the Studio examples, as a writer replaces a page's cells in it: its type, its name and its seed. */
+interface PagesRecord {
+    readonly type: typeof Studio.Types.Pages;
+    readonly name: string;
+    readonly default?: ValueTypeOf<typeof Studio.Types.Pages>;
+}
+
+/**
+ * Stateful writer for a pages record — `studio_place_pages` unless given another: replaces one page's draft and live
+ * cells in place — `Regional rollup`'s unless given another.
+ */
+function makeWriter(page: Page, record: PagesRecord = studio.studioPlacePages, target: Key = TARGET_KEY) {
+    const { type, name, default: seeded } = record;
+    if (seeded === undefined) throw new Error(`${name} must be seeded`);
     let current = new SortedMap<Key, Entry>(seeded, keyOrder);
     let version = 2n;
     return async (cells: readonly Cell[]): Promise<void> => {
         const nextVersion = version++;
         const next = new SortedMap<Key, Entry>([...current].map(([key, entry]): [Key, Entry] => {
-            if (keyOrder(key, TARGET_KEY) !== 0) return [key, entry];
+            if (keyOrder(key, target) !== 0) return [key, entry];
             const written = { title: entry.title, cells: [...cells], filters: [] };
             return [key, { ...entry, draft: written, live: some({ version: nextVersion, page: written }) }];
         }), keyOrder);
@@ -106,6 +121,17 @@ const LONG_KEYS = LONG_CELLS.map((cell) => cell.key);
 /** A report: twelve 240 px tiles down the page, whose least heights — twelve boxes of 180 px — are taller than the frame. */
 const REPORT_CELLS: readonly Cell[] = Array.from({ length: 12 }, (_, i) =>
     tile(`r-${i + 1}`, ["revenue_trend", "orders_by_week", "breakdown_bars", "visits_sparkline"][i % 4]!, FULL, fixed(240n)));
+
+/** A grid cell, in px: every height the layout gives a tile is a whole number of them (L3). */
+const CELL_PX = 20;
+/** The builder over the traffic desk's Visits page: a visits strip whose component declares a least height, over weekly orders whose component declares none. */
+const HEIGHTS_HASH = "e3/studio/studio/studioComponentHeights";
+/** The Visits page's key. */
+const HEIGHTS_KEY: Key = { project: "Traffic desk", page: "Visits" };
+/** The least height the visits strip's component declares, in px: a whole number of cells. */
+const DECLARED_LEAST = 100;
+/** The px the shorter placement is written at: over either least height, and far under the room. */
+const SHORT_PX = 200;
 
 /** Opens `studioLibraryInPlace` with the e3 mutation hook installed. */
 async function openLibrary(page: Page, width?: number): Promise<{ frame: Locator; writeCells: (cells: readonly Cell[]) => Promise<void> }> {
@@ -395,6 +421,79 @@ test.describe("Studio last-row vertical fill", () => {
                 noEndZone: true,
                 endsWithinACell: true,
             });
+        });
+
+        test("F6: on the builder's canvas, in a room too short for the written heights, a placement whose component declares a least height of 100 px gives way to it — under the 160 px of one that declares none — and one that declares none to 160 px", async ({ page }) => {
+            await installE3Faults(page);
+            await page.goto(`/?theme=light#${HEIGHTS_HASH}`);
+            await page.waitForSelector("header", { timeout: 20_000 });
+            const entry = page.locator("[data-index]", { has: page.locator(`a[href="#${HEIGHTS_HASH}"]`) });
+            await entry.scrollIntoViewIfNeeded();
+            const builder = entry.locator("[data-studio-builder]").first();
+            await expect(builder.locator('[data-snap-grid-tile="h-visits"] > [data-frame]')).toBeVisible({ timeout: 20_000 });
+            // As wide as the Studio's canvas, so the page is laid out in rows and columns, never one column (L8).
+            await builder.evaluate((root) => { (root as HTMLElement).style.width = "1440px"; });
+            await settled(page);
+            const writeCells = makeWriter(page, studio.studioComponentHeightPages, HEIGHTS_KEY);
+
+            // The canvas's room, in its own px: what the written heights are made too tall for.
+            const room = await builder.evaluate((root) => {
+                const canvas = root.querySelector<HTMLElement>("[data-snap-grid-canvas]");
+                const viewport = canvas?.parentElement ?? null;
+                if (!canvas || !viewport) return 0;
+                return viewport.clientHeight / (Number(getComputedStyle(canvas).zoom) || 1);
+            });
+            // It holds both least heights, their gaps and a cell more, so the page fits it by giving way, never scrolling (L7).
+            expect(room).toBeGreaterThan(DECLARED_LEAST + PANEL_LEAST + 4 * CELL_PX);
+            // A height three rooms tall, in whole cells: beside the other placement's, the page is far taller than its room.
+            const tall = BigInt(Math.min(4000, Math.ceil((3 * room) / CELL_PX) * CELL_PX));
+
+            const read = () => builder.evaluate((root) => {
+                const canvas = root.querySelector<HTMLElement>("[data-snap-grid-canvas]");
+                const viewport = canvas?.parentElement ?? null;
+                const visits = root.querySelector<HTMLElement>('[data-snap-grid-tile="h-visits"] > [data-frame]');
+                const orders = root.querySelector<HTMLElement>('[data-snap-grid-tile="h-orders"] > [data-frame]');
+                if (!canvas || !viewport || !visits || !orders) return null;
+                const zoom = Number(getComputedStyle(canvas).zoom) || 1;
+                return {
+                    scrolls: viewport.scrollHeight > viewport.clientHeight + 1,
+                    visits: Math.round(visits.getBoundingClientRect().height / zoom),
+                    orders: Math.round(orders.getBoundingClientRect().height / zoom),
+                };
+            });
+
+            // The visits strip written short, the orders three rooms tall. Giving way together, the strip's 200 px would
+            // come to under a third of them — under either least height — so it stops at its own: 100 px, not 160.
+            await writeCells([
+                tile("h-visits", "visits_strip", FULL, fixed(BigInt(SHORT_PX))),
+                tile("h-orders", "weekly_orders", FULL, fixed(tall)),
+            ]);
+            await settled(page);
+            await expect.poll(async () => {
+                const at = await read();
+                return at === null ? null : {
+                    scrolls: at.scrolls,
+                    visits: at.visits,
+                    ordersGaveWay: at.orders < Number(tall) && at.orders >= PANEL_LEAST,
+                    onCells: at.visits % CELL_PX === 0 && at.orders % CELL_PX === 0,
+                };
+            }).toEqual({ scrolls: false, visits: DECLARED_LEAST, ordersGaveWay: true, onCells: true });
+
+            // The other way about: the orders, whose component declares none, written short, stop at 160 px.
+            await writeCells([
+                tile("h-visits", "visits_strip", FULL, fixed(tall)),
+                tile("h-orders", "weekly_orders", FULL, fixed(BigInt(SHORT_PX))),
+            ]);
+            await settled(page);
+            await expect.poll(async () => {
+                const at = await read();
+                return at === null ? null : {
+                    scrolls: at.scrolls,
+                    orders: at.orders,
+                    visitsGaveWay: at.visits < Number(tall) && at.visits >= DECLARED_LEAST,
+                    onCells: at.visits % CELL_PX === 0 && at.orders % CELL_PX === 0,
+                };
+            }).toEqual({ scrolls: false, orders: PANEL_LEAST, visitsGaveWay: true, onCells: true });
         });
     });
 

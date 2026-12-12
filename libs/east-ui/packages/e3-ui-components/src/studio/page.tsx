@@ -62,7 +62,7 @@ import { studioEast } from "./studio-east.js";
 import { StudioText } from "./text.js";
 import { StudioVisualTile } from "./visual-tile.js";
 import { TileMessage } from "./visual/states.js";
-import { leastSize } from "./visual/values.js";
+import { componentLeastHeights, leastSize } from "./visual/values.js";
 
 /** The renderer's payload, decoded. */
 type StudioPageValue = ValueTypeOf<typeof StudioPageComponent.schema>;
@@ -229,8 +229,10 @@ export function StudioLayout({ cells, components, sources, page, storageKey, onO
     // Whether a placement is framed is read by what it holds alone (e3-ui's East): a page makes no tile — no name, no
     // meta line of what a component reads — to draw its placements.
     const frames = useMemo(() => east.componentFrames([...components]), [east, components]);
+    // Each listed component's declared least height: what a placement of it given a height is laid out no lower than.
+    const heights = useMemo(() => componentLeastHeights(components), [components]);
     const tiles = useMemo(() => cells.map((cell): SnapGridLayoutCell & { cell: Cell } => {
-        const least = leastSize(cell.content, cell.height);
+        const least = leastSize(cell.content, cell.height, heights);
         return {
             key: cell.key,
             parent: cell.parent,
@@ -244,7 +246,7 @@ export function StudioLayout({ cells, components, sources, page, storageKey, onO
             frame: east.contentFramed(cell.content, frames),
             cell,
         };
-    }), [east, cells, frames]);
+    }), [east, cells, frames, heights]);
     // The placements that are not groups: what a click, a follow and an alert walk.
     const placed = useMemo(() => east.placements([...cells]), [east, cells]);
     // The reader's filters of the page — its starting filters until the reader changes them — over the sources its

@@ -2618,3 +2618,17 @@ Each wire changed under this rule, with the kind it is.
     output again under the new type. Because `historyKeyOf` hashes the
     entry's type, a Studio draft a browser kept under the earlier cell is not
     restored after the upgrade.
+- **e3-ui's `StudioComponentType` gains `minHeight` (#1967)** —
+  package-borne. A Studio component gains `minHeight`, an `Option<Integer>`
+  after `frame`: a placement of it given a height is laid out no lower than
+  the least height it declares, in px, rounded up to the 20 px grid, and no
+  lower than 160 px where it declares none. A placement sized by its content
+  is laid out as it was. It travels in Studio's `StudioBuilder`,
+  `StudioLibrary` and `StudioPage` extensions' payloads, each of which lists
+  the solution's components, so a UI value encoded under either type does not
+  decode under the other: packages are re-exported, and the dataflow computes
+  each UI task's output again under the new type. A placement holds its
+  component's key alone (`Studio.Types.Content`'s `component`, a String), so
+  no pages record holds a component, and a UI task's output is not stored
+  state: no `Studio.migrations` step and no repository upgrade step ship with
+  it.

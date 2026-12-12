@@ -107,7 +107,7 @@ import { layoutOf } from "./page-entry.js";
 import { StudioEditFrame, StudioPageFrame, type StudioFrameAuthor } from "./page-frame.js";
 import { pageStanding, type PageStanding } from "./page-status.js";
 import { studioEast } from "./studio-east.js";
-import { leastSize } from "./visual/values.js";
+import { componentLeastHeights, leastSize } from "./visual/values.js";
 
 /** The renderer's payload, decoded. */
 type StudioLibraryValue = ValueTypeOf<typeof StudioLibraryComponent.schema>;
@@ -204,20 +204,29 @@ const noContent = () => null;
 /** A wireframe's heights: a twelfth of the page's. */
 const WIREFRAME_SCALE = 1 / 12;
 
+/** Props of {@link LayoutWireframe}. */
+interface LayoutWireframeProps {
+    /** The layout's placements, in order. */
+    readonly cells: readonly Cell[];
+    /** Each listed component's declared least height, in px, by its key ({@link componentLeastHeights}). */
+    readonly heights: ReadonlyMap<string, bigint>;
+}
+
 /**
  * A layout's wireframe — a card's media: the snap grid, a frame a placement, its groups nesting them across and down
- * (#1962), each tile at least its least size, its heights at a twelfth of the page's.
+ * (#1962), each tile at least its least size — a component's its own where it declares one, as the page draws it —
+ * its heights at a twelfth of the page's.
  */
-const LayoutWireframe = memo(function LayoutWireframe({ cells }: { cells: readonly Cell[] }) {
+const LayoutWireframe = memo(function LayoutWireframe({ cells, heights }: LayoutWireframeProps) {
     const tiles = useMemo(() => cells.map((cell): SnapGridLayoutCell => {
-        const least = leastSize(cell.content, cell.height);
+        const least = leastSize(cell.content, cell.height, heights);
         return {
             key: cell.key, parent: cell.parent, width: cell.width, height: cell.height,
             direction: cell.content.type === "group" ? some(cell.content.value) : none,
             minWidth: least === undefined ? none : some(least.w), minHeight: least === undefined ? none : some(least.h),
             frame: true,
         };
-    }), [cells]);
+    }), [cells, heights]);
     return <SnapGridTiles wireframe scale={WIREFRAME_SCALE} cells={tiles} content={noContent} />;
 });
 
@@ -366,6 +375,8 @@ function useEntryGallery({ view, open, components, place, onPress }: GalleryOpti
     const sources = place?.sources;
     const author = place?.author;
     const inPlace = place !== undefined;
+    // Each listed component's declared least height: what a card's wireframe lays a placement of it out at, as the page does.
+    const heights = useMemo(() => componentLeastHeights(components), [components]);
     const faceOf = useMemo(() => {
         const east = studioEast();
         const sourceNames = sources === undefined ? undefined : east.sourceNames(sources);
@@ -396,7 +407,7 @@ function useEntryGallery({ view, open, components, place, onPress }: GalleryOpti
         item: (row) => (inPlace
             ? placeItem(row, faceOf(row), actionOf(faceOf(row).primary), m, words)
             : entryItem(row, view, view === "pages" && open.type === "some" && keyEqual(open.value, row.key), faceOf(row).summary, m, words)),
-        media: (row) => <LayoutWireframe cells={faceOf(row).cells} />,
+        media: (row) => <LayoutWireframe cells={faceOf(row).cells} heights={heights} />,
         // In place a card is a group of buttons: its press its primary's, named for its card; an author's Edit and More after it.
         ...(inPlace ? {
             extras: (row): LibraryCardExtras => {
@@ -406,7 +417,7 @@ function useEntryGallery({ view, open, components, place, onPress }: GalleryOpti
             },
         } : {}),
         onOpen: (_key, row) => onPress(row),
-    }), [view, open, faceOf, actionOf, inPlace, author, onPress, m, words]);
+    }), [view, open, faceOf, actionOf, inPlace, author, onPress, heights, m, words]);
 }
 
 /** Props of {@link NewPage}. */

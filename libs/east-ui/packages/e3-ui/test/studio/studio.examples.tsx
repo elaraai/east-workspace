@@ -1805,3 +1805,65 @@ export const studioChartAxes = example({
     )),
     inputs: [],
 });
+
+// ============================================================================
+// A component's least height — what a page fitted to a short screen takes its placement no lower than
+// ============================================================================
+
+/** The visits sparkline as a strip: it reads at 100 px, so a placement of it given a height may go that low. */
+const visitsStrip = Studio.component("visits_strip", {
+    name: "Visits strip", category: "Charts", icon: "chart-line", minHeight: 100n,
+    description: "Visits by day, the last two weeks, as a strip that reads at 100 px.",
+}, visitsSparklineUi);
+
+/** Orders by week, declaring no least height: a placement of it given a height goes no lower than 160 px. */
+const weeklyOrders = Studio.component("weekly_orders", {
+    name: "Weekly orders", category: "Charts", icon: "chart-column",
+    description: "Orders placed each week.",
+}, ordersByWeekUi);
+
+/** The Visits page's placements, down the page, each a height in px: the visits strip 240 px, over the weekly orders 320 px. */
+const componentHeightCells = [
+    { key: "h-visits", parent: none, width: variant("share", 100.0), height: variant("fixed", 240n), title: none, content: variant("component", "visits_strip") },
+    { key: "h-orders", parent: none, width: variant("share", 100.0), height: variant("fixed", 320n), title: none, content: variant("component", "weekly_orders") },
+];
+
+/** The pages of the traffic desk's project: one page, Visits, live as it was drafted. */
+export const studioComponentHeightPages = e3.record("studio_component_height_pages", Studio.Types.Pages, {
+    initial: Studio.value([
+        {
+            key: { project: "Traffic desk", page: "Visits" },
+            draft: { title: "Visits", cells: componentHeightCells, filters: [] },
+            live: { version: 1n, page: { title: "Visits", cells: componentHeightCells, filters: [] } },
+        },
+    ]),
+    mutations: (mutation) => ({
+        patch: mutation.patch(),
+    }),
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
+        migration.rows("entry_layout", Studio.migrations.entryLayout),
+    ],
+});
+
+export const studioComponentHeights = example({
+    keywords: [
+        "Studio", "Studio.component", "minHeight", "least height", "min height", "component", "height", "fixed", "px", "fit",
+        "short screen", "give way", "160 px", "grid cell", "Studio.Builder", "Record.bind",
+    ],
+    description: "A component's least height, declared in `Studio.component`'s meta (`minHeight: 100n`, px): a page fitted to a screen too short for its heights (L7) gives its fixed heights way together, a placement of a component given a height — px, a share or a fill — going no lower than its component's least height, rounded up to a whole grid cell of 20 px and never under one; a component that declares none goes no lower than 160 px, since it may hold a chart, a table or a list. Here the builder's Visits page places a visits strip that declares 100 px over weekly orders that declare none, each a height in px; the canvas, the Preview, the published page and a library card's wireframe all lay them out so. A placement sized by its content is as tall as its content, whatever its component declares",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const components = $.let([visitsStrip, weeklyOrders]);
+            const pages = $.let(Record.bind(studioComponentHeightPages));
+            return (
+                <Box height="760px">
+                    <Studio.Builder pages={pages} components={components} project="Traffic desk" id="studioComponentHeights" />
+                </Box>
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
