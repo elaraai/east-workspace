@@ -260,6 +260,19 @@ export class AnswerCache<R extends KeptRequest, V> {
     }
 
     /**
+     * The hashes the answer the cache holds of a request is kept by: each data
+     * source its run read, by the hash it read. What an asker that knows
+     * another hash of one learns from: the run read the source after its
+     * asker last heard of it.
+     *
+     * @param request - the request
+     * @returns the hashes, or `undefined` when the cache holds no answer of it
+     */
+    keptBy(request: R): ReadonlyMap<string, string> | undefined {
+        return this.entries.get(request.prefix)?.hashes;
+    }
+
+    /**
      * Runs a request's program unless the cache holds its answer: once per
      * program and hashes, however often it is asked for while the run is in
      * flight ({@link serves}). The answer is kept by the hashes the run read,
