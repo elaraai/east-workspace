@@ -398,3 +398,54 @@ def test_bad_fixtures_build_or_refuse_as_the_category_says(rule):
             _exec_fixture(path)
     else:
         _exec_fixture(path)
+
+
+def test_block_bound_builder_callbacks_do_not_trigger_false_reinlined_warnings():
+    """Handles produced by a block-bound builder (``NetBuilder(b)``, ``g.module(..., fn)``)
+    are not East expressions, so reusing them stays clean — while a genuine reinlined
+    East expression inside the same callback is still caught."""
+    clean = """
+from east import East, IntegerType
+
+class Builder:
+    def __init__(self, b): ...
+    def input(self, name): ...
+    def module(self, name, fn): ...
+
+@East.function([IntegerType], IntegerType)
+def f(b, dim):
+    g = Builder(b)
+
+    def block(_mb, m):
+        x = m.input("x")
+        h = x.norm(dim)
+        q = h.proj(dim)
+        k = h.proj(dim)
+        return {"y": x + q + k}
+
+    g = g.module("blk", block)
+    return dim
+"""
+    assert diagnose(clean) == []
+
+    bad = """
+from east import East, IntegerType
+
+class Builder:
+    def __init__(self, b): ...
+    def input(self, name): ...
+    def module(self, name, fn): ...
+
+@East.function([IntegerType], IntegerType)
+def f(b, dim):
+    g = Builder(b)
+
+    def block(_mb, m):
+        doubled = dim * 2
+        x = m.input("x")
+        return {"y": x.proj(doubled) + x.proj(doubled)}
+
+    g = g.module("blk", block)
+    return dim
+"""
+    assert [d.rule for d in diagnose(bad)] == ["no-reinlined-east-binding"]

@@ -11,9 +11,9 @@ types, every operation's shapes and conventions, and what each function does,
 so that a network built once gives the same answers wherever it runs. Both
 interpreters call the same ATen kernels, so they agree to rounding.
 
-The TypeScript types live in `src/nn/nn.ts` (`NeuralNet.Types`), the python
-twins in `east_py_datascience/nn/types.py`; `test/nn.spec.ts` holds every
-operation to this document on both runners.
+The TypeScript types live in `src/nn/types.ts` (re-exported via `NeuralNet.Types`
+in `src/nn/nn.ts`), the python twins in `east_py_datascience/nn/types.py`;
+`test/nn.spec.ts` holds every operation to this document on both runners.
 
 ## 1. Types
 
@@ -55,17 +55,23 @@ Every `StringType` field of an operation, and every value of `outputs`, is an
 earlier in `nodes`. A `call` or `loop` node holds several tensors; `node.name`
 selects the module's output `name` (a call) or the carried value `name` (a
 loop); the bare node name selects its one tensor when it holds exactly one.
-Names of inputs, parameters and nodes may not contain `.`, and no name is
-defined twice in one network (inputs, parameters and nodes share one
-namespace).
+Names of inputs and nodes may not contain `.` (so `node.out` unambiguously
+selects an output of a `call` or `loop` node); parameter names may contain `.`
+(matching PyTorch `state_dict` keys such as `fc.weight` or `layers.0.conv.bias`),
+provided they do not begin or end with `.`, contain `..`, or collide with any
+input, parameter or node name in the same network (inputs, parameters and nodes
+share one namespace).
 
 Weights are named by the **call prefixes** on the way to a parameter: a
 network's own parameter `w` is weight `w`; the parameter `w` of a module called
-with prefix `enc` is `enc.w`; called from inside that module with prefix
-`attn`, `enc.attn.w`. A loop body adds no prefix: its parameters are named as
-the enclosing network's are, and a module it calls is named by the call's
-prefix alone, so a sampler's loop reuses the weights the training path
-trained. The same module called twice with the same prefix shares weights.
+with prefix `enc` is `enc.w`; called from inside that module with prefix `attn`,
+`enc.attn.w`. An empty call prefix (`prefix: ""`) adds no segment (so `w` stays
+`w` at top level, or `enc.w` when nested inside a call with prefix `enc`),
+matching PyTorch's top-level module composition. A loop body adds no prefix:
+its parameters are named as the enclosing network's are, and a module it calls
+is named by the call's prefix alone, so a sampler's loop reuses the weights the
+training path trained. The same module called twice with the same prefix shares
+weights.
 
 ## 2. Element types
 

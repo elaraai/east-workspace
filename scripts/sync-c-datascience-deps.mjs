@@ -129,30 +129,45 @@ async function syncLibtorch(expected, force) {
   const pinsPath = path.join(repoRoot, C_DATASCIENCE_PINS.libtorchPins);
   const current = JSON.parse(fs.readFileSync(pinsPath, 'utf8'));
   const wantedVariants = ['cpu', ...(expected.cudaVariant ? [expected.cudaVariant] : [])];
+  const expectedCudnn = expected.cudnn
+    ? { version: expected.cudnn.version, url: expected.cudnn.url, sha256: expected.cudnn.sha256 }
+    : null;
 
   const versionMatches = current.version === expected.torch;
   const variantsMatch = wantedVariants.every((v) => /^[0-9a-f]{64}$/.test(current.variants?.[v]?.sha256 ?? ''))
     && Object.keys(current.variants ?? {}).every((v) => wantedVariants.includes(v));
+  const cudnnMatches = !expected.cudaVariant || !expectedCudnn || (
+    current.variants?.[expected.cudaVariant]?.cudnn?.version === expectedCudnn.version
+    && current.variants?.[expected.cudaVariant]?.cudnn?.url === expectedCudnn.url
+    && current.variants?.[expected.cudaVariant]?.cudnn?.sha256 === expectedCudnn.sha256
+  );
 
-  if (!force && versionMatches && variantsMatch) {
+  if (!force && versionMatches && variantsMatch && cudnnMatches) {
     console.log(`libtorch: already aligned at ${expected.torch} (${wantedVariants.join(', ')})`);
     return false;
   }
 
   const nextVariants = {};
   for (const variant of wantedVariants) {
+    let sha256;
     if (!force && versionMatches && /^[0-9a-f]{64}$/.test(current.variants?.[variant]?.sha256 ?? '')) {
-      nextVariants[variant] = { sha256: current.variants[variant].sha256 };
+      sha256 = current.variants[variant].sha256;
       console.log(`libtorch (${variant}): keeping existing SHA-256 for ${expected.torch}`);
-      continue;
+    } else {
+      const url = LIBTORCH_URL_TEMPLATE
+        .replaceAll('{variant}', variant)
+        .replaceAll('{version}', expected.torch);
+      console.error(`libtorch (${variant}): hashing ${url}`);
+      const res = await streamUrlSha256(url);
+      sha256 = res.sha256;
+      console.log(`libtorch (${variant}): ${expected.torch} — ${(res.bytes / 1048576).toFixed(1)} MB — ${sha256}`);
     }
-    const url = LIBTORCH_URL_TEMPLATE
-      .replaceAll('{variant}', variant)
-      .replaceAll('{version}', expected.torch);
-    console.error(`libtorch (${variant}): hashing ${url}`);
-    const { sha256, bytes } = await streamUrlSha256(url);
-    console.log(`libtorch (${variant}): ${expected.torch} — ${(bytes / 1048576).toFixed(1)} MB — ${sha256}`);
-    nextVariants[variant] = { sha256 };
+    const entry = { sha256 };
+    if (variant === expected.cudaVariant && expectedCudnn) {
+      entry.cudnn = expectedCudnn;
+      console.log(`libtorch (${variant}): pinned ${expected.cudnn.package} ${expectedCudnn.version} wheel`);
+    }
+    nextVariants[variant] = entry;
   }
 
   const updated = {

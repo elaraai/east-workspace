@@ -230,10 +230,13 @@ def _build(data: dict[str, Any], fn: str, parent: Plan | None) -> Plan:
         plan.modules[name] = _build(module, fn, plan)
     later = {entry["name"] for entry in data["nodes"]}
     seen: set[str] = set()
-    for name in list(inputs) + list(params):
+    for name in inputs:
+        _check_name(name, fn)
+        seen.add(name)
+    for name in params:
         if name in seen:
             raise NnError(f"{fn}: '{name}' is defined twice")
-        _check_name(name, fn)
+        _check_param_name(name, fn)
         seen.add(name)
     for entry in data["nodes"]:
         name = entry["name"]
@@ -260,6 +263,11 @@ def _build(data: dict[str, Any], fn: str, parent: Plan | None) -> Plan:
 def _check_name(name: str, fn: str) -> None:
     if "." in name or name == "":
         raise NnError(f"{fn}: '{name}' is not a valid name: names are non-empty and hold no '.'")
+
+
+def _check_param_name(name: str, fn: str) -> None:
+    if name == "" or name.startswith(".") or name.endswith(".") or ".." in name:
+        raise NnError(f"{fn}: '{name}' is not a valid parameter name")
 
 
 def operands_of(node: Node) -> list[str]:
@@ -298,6 +306,8 @@ def split_operand(operand: str) -> tuple[str, str | None]:
 def _resolve(plan: Plan, operand: str, fn: str, node_name: str | None, later: set[str]) -> None:
     """An operand names an input, a parameter or a node defined earlier; a
     node defined later, or nothing, is refused."""
+    if operand in plan.params or operand in plan.inputs:
+        return
     head, _ = split_operand(operand)
     where = f"node '{node_name}'" if node_name is not None else "an output"
     if head in plan.inputs or head in plan.params or head in plan.index:
@@ -436,6 +446,10 @@ def _infer(plan: Plan, fn: str) -> None:
 
 def dtype_of(plan: Plan, operand: str, fn: str, node_name: str | None = None) -> str:
     """The element type an operand holds, or the one tensor of a many-tensor node."""
+    if operand in plan.inputs:
+        return plan.inputs[operand].dtype
+    if operand in plan.params:
+        return "float"
     head, sub = split_operand(operand)
     if head in plan.inputs:
         return plan.inputs[head].dtype
@@ -716,7 +730,9 @@ def collect_weights(plan: Plan, fn: str, prefix: str = "", into: dict[str, Param
         if node.op == "call":
             module = plan.find_module(node.args["module"])
             assert module is not None
-            collect_weights(module, fn, prefix + node.args["prefix"] + ".", weights)
+            call_prefix = node.args["prefix"]
+            sub_prefix = prefix if not call_prefix else prefix + call_prefix + "."
+            collect_weights(module, fn, sub_prefix, weights)
         elif node.op == "loop":
             collect_weights(node.args["body"], fn, prefix, weights)
     return weights
@@ -725,14 +741,17 @@ def collect_weights(plan: Plan, fn: str, prefix: str = "", into: dict[str, Param
 def needed_nodes(plan: Plan, operands: list[str]) -> list[Node]:
     """The nodes the operands depend on, in the plan's order."""
     needed: set[str] = set()
-    stack = [split_operand(o)[0] for o in operands]
+    stack = list(operands)
     while stack:
-        head = stack.pop()
+        operand = stack.pop()
+        if operand in plan.params or operand in plan.inputs:
+            continue
+        head = split_operand(operand)[0]
         if head in needed or head not in plan.index:
             continue
         needed.add(head)
         node = plan.nodes[plan.index[head]]
-        stack.extend(split_operand(o)[0] for o in operands_of(node))
+        stack.extend(operands_of(node))
     return [node for node in plan.nodes if node.name in needed]
 
 

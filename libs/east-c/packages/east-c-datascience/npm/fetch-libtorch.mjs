@@ -37,12 +37,20 @@ import zlib from 'node:zlib';
 
 /** Reads the command line; null when it is not understood. */
 export function parseArgs(argv) {
-    const out = { variant: undefined, force: false, archive: undefined, postinstall: false, dir: undefined };
+    const out = {
+        variant: undefined,
+        force: false,
+        archive: undefined,
+        cudnnArchive: undefined,
+        postinstall: false,
+        dir: undefined,
+    };
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         if (a === '--variant' && i + 1 < argv.length) out.variant = argv[++i];
         else if (a === '--force') out.force = true;
         else if (a === '--archive' && i + 1 < argv.length) out.archive = argv[++i];
+        else if (a === '--cudnn-archive' && i + 1 < argv.length) out.cudnnArchive = argv[++i];
         else if (a === '--dir' && i + 1 < argv.length) out.dir = argv[++i];
         else if (a === '--postinstall') out.postinstall = true;
         else return null;
@@ -222,16 +230,21 @@ export async function fetchLibtorch(options = {}) {
     const dir = options.dir ?? dirname(fileURLToPath(import.meta.url));
     const pins = JSON.parse(fs.readFileSync(join(dir, 'libtorch-pins.json'), 'utf8'));
     const variant = options.variant ?? process.env.EAST_LIBTORCH_VARIANT ?? 'cpu';
-    const expected = pins.variants[variant]?.sha256 ?? process.env.EAST_LIBTORCH_SHA256;
+    const variantPin = pins.variants[variant];
+    const expected = variantPin?.sha256 ?? process.env.EAST_LIBTORCH_SHA256;
     if (!expected) {
         throw new Error(
             `libtorch ${pins.version} (${variant}) has no pinned SHA-256; pass it as EAST_LIBTORCH_SHA256 ` +
             `(variants pinned: ${Object.keys(pins.variants).join(', ')})`,
         );
     }
+    const cudnnPin = variant !== 'cpu' && variantPin?.cudnn ? variantPin.cudnn : null;
+    const expectedStamp = cudnnPin
+        ? `${variant} ${expected} cudnn=${cudnnPin.version}:${cudnnPin.sha256}\n`
+        : `${variant} ${expected}\n`;
     const target = join(dir, 'libtorch');
     const stamp = join(target, `.east-libtorch-${pins.version}-${variant}`);
-    if (fs.existsSync(stamp) && !options.force) {
+    if (fs.existsSync(stamp) && !options.force && fs.readFileSync(stamp, 'utf8') === expectedStamp) {
         return `libtorch ${pins.version} (${variant}) is already at ${target}`;
     }
     const nnLibrary = join(dir, 'lib', process.platform === 'darwin' ? 'libeast-c-nn.dylib' : 'libeast-c-nn.so');
@@ -239,7 +252,7 @@ export async function fetchLibtorch(options = {}) {
 
     const scratch = fs.mkdtempSync(join(dir, '.libtorch-fetch-'));
     try {
-        let archive = options.archive;
+        let archive = options.archive ?? process.env.EAST_LIBTORCH_ARCHIVE;
         if (!archive) {
             const url = pins.url.replaceAll('{variant}', variant).replaceAll('{version}', pins.version);
             console.error(`east-c-datascience: fetching libtorch ${pins.version} (${variant}) from ${url}`);
@@ -255,13 +268,13 @@ export async function fetchLibtorch(options = {}) {
 
         // Extract what libeast-c-nn loads, and what that loads, from lib/.
         const fd = fs.openSync(archive, 'r');
+        const out = join(scratch, 'libtorch');
+        const taken = new Set();
         try {
             const entries = zipEntries(fd, fs.fstatSync(fd).size);
             const prefix = [...entries.keys()].find((n) => n.endsWith('/lib/libtorch.so'))?.replace(/lib\/libtorch\.so$/, '');
             if (prefix === undefined) throw new Error('the archive holds no lib/libtorch.so');
-            const out = join(scratch, 'libtorch');
             fs.mkdirSync(join(out, 'lib'), { recursive: true });
-            const taken = new Set();
             if (variant === 'cpu') {
                 // The CPU build: what libeast-c-nn loads, and what that loads, by
                 // their declared dependencies — a closure the clean-install CI job
@@ -294,13 +307,55 @@ export async function fetchLibtorch(options = {}) {
                 const entry = entries.get(`${prefix}${extra}`);
                 if (entry) await extractEntry(archive, fd, entry, join(out, extra));
             }
-            fs.rmSync(target, { recursive: true, force: true });
-            fs.renameSync(out, target);
-            fs.writeFileSync(stamp, `${variant} ${expected}\n`);
-            return `libtorch ${pins.version} (${variant}): ${taken.size} libraries at ${join(target, 'lib')}`;
         } finally {
             fs.closeSync(fd);
         }
+
+        // PyTorch's CUDA libtorch zip ships only the ~131 KB `libcudnn.so.9` loader
+        // shim and omits the cuDNN 9 sub-libraries (`libcudnn_cnn.so.9`,
+        // `libcudnn_ops.so.9`, `libcudnn_graph.so.9`, ...). Extract them from the
+        // pinned `nvidia-cudnn-cu*` wheel beside `libcudnn.so.9` (whose $ORIGIN
+        // RPATH finds every sub-library automatically without LD_LIBRARY_PATH).
+        let cudnnCount = 0;
+        if (cudnnPin) {
+            let cudnnArchive = options.cudnnArchive ?? process.env.EAST_CUDNN_ARCHIVE;
+            if (!cudnnArchive) {
+                console.error(`east-c-datascience: fetching cuDNN ${cudnnPin.version} from ${cudnnPin.url}`);
+                cudnnArchive = join(scratch, 'cudnn.whl');
+                const { sha256, bytes } = await download(cudnnPin.url, cudnnArchive);
+                if (sha256 !== cudnnPin.sha256) {
+                    throw new Error(`cuDNN ${cudnnPin.version}: SHA-256 ${sha256} does not match the pinned ${cudnnPin.sha256}`);
+                }
+                console.error(`east-c-datascience: cuDNN ${(bytes / 1048576).toFixed(0)} MB, SHA-256 verified`);
+            } else if (sha256Of(cudnnArchive) !== cudnnPin.sha256) {
+                throw new Error(`${cudnnArchive}: SHA-256 does not match the pinned ${cudnnPin.sha256} for cuDNN ${cudnnPin.version}`);
+            }
+            const cfd = fs.openSync(cudnnArchive, 'r');
+            try {
+                const cEntries = zipEntries(cfd, fs.fstatSync(cfd).size);
+                for (const [name, entry] of cEntries) {
+                    const m = /(?:^|\/)nvidia\/cudnn\/lib\/(libcudnn[^/]*\.so(?:\.[^/]+)*)$/.exec(name);
+                    if (!m) continue;
+                    const base = m[1];
+                    const dest = join(out, 'lib', base);
+                    await extractEntry(cudnnArchive, cfd, entry, dest);
+                    fs.chmodSync(dest, 0o755);
+                    taken.add(base);
+                    cudnnCount++;
+                }
+                if (cudnnCount === 0) {
+                    throw new Error(`cuDNN wheel ${cudnnArchive} holds no nvidia/cudnn/lib/libcudnn*.so* libraries`);
+                }
+            } finally {
+                fs.closeSync(cfd);
+            }
+        }
+
+        fs.rmSync(target, { recursive: true, force: true });
+        fs.renameSync(out, target);
+        fs.writeFileSync(stamp, expectedStamp);
+        const cudnnNote = cudnnCount > 0 ? ` (+ ${cudnnCount} cuDNN ${cudnnPin.version} libraries)` : '';
+        return `libtorch ${pins.version} (${variant}): ${taken.size} libraries${cudnnNote} at ${join(target, 'lib')}`;
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }
@@ -310,7 +365,7 @@ export async function fetchLibtorch(options = {}) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const options = parseArgs(process.argv.slice(2));
     if (!options) {
-        console.error('usage: node fetch-libtorch.mjs [--variant <variant>] [--force] [--archive <zip>] [--dir <package dir>] [--postinstall]');
+        console.error('usage: node fetch-libtorch.mjs [--variant <variant>] [--force] [--archive <zip>] [--cudnn-archive <whl>] [--dir <package dir>] [--postinstall]');
         process.exit(2);
     }
     if (options.postinstall && process.env.EAST_LIBTORCH === 'skip') {

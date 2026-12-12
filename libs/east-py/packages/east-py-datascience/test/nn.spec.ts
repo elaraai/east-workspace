@@ -13,9 +13,9 @@
  * float64 element type, the rotary conventions and the pair-proportional
  * attention paths are east-workspace#1357's R13–R17.
  */
-import { East, variant, some, none, BlobType, DictType, StringType, type BlockBuilder, type NullType, type ValueTypeOf } from "@elaraai/east";
+import { East, Expr, variant, some, none, ArrayType, BlobType, BooleanType, DictType, IntegerType, StringType, type BlockBuilder, type NullType, type ValueTypeOf } from "@elaraai/east";
 import { describeEast, Assert } from "@elaraai/east-node-std";
-import { NeuralNet, NetType, NnBatchType, NnWeightsType, NnRunConfigType } from "@elaraai/east-py-datascience";
+import { NeuralNet, NetType, NnBatchType, NnDeviceType, NnPrecisionType, NnWeightsType, NnRunConfigType } from "@elaraai/east-py-datascience";
 import * as ex from "./nn.examples.js";
 import * as ref from "./nn.reference.generated.js";
 import * as torchRef from "./nn.torch.reference.generated.js";
@@ -62,14 +62,14 @@ const batch = (entries: Record<string, Batch extends Map<string, infer V> ? V : 
     new Map(Object.entries(entries));
 
 const run = (
-    $: Block, net: Net, b: Batch, weights: Weights = new Map(), outputs: string[] = ["y"],
+    $: Block, net: Net | Expr<typeof NetType>, b: Batch, weights: Weights = new Map(), outputs: string[] = ["y"],
     seed = 0n, training = false, precision: "f32" | "bf16" = "f32",
 ) => {
-    const n = $.let(net, NetType);
-    const bb = $.let(b, NnBatchType);
-    const w = $.let(weights, NnWeightsType);
-    const c = $.let(NeuralNet.runConfig({ device: "cpu", seed, training, precision }), NnRunConfigType);
-    return $.let(NeuralNet.run(n, w, bb, outputs, c));
+    const n = net instanceof Expr ? $.const(net) : $.const(net, NetType);
+    const bb = $.const(b, NnBatchType);
+    const w = $.const(weights, NnWeightsType);
+    const c = $.const(NeuralNet.runConfig({ device: "cpu", seed, training, precision }));
+    return $.const(NeuralNet.run(n, w, bb, outputs, c));
 };
 
 const expectFloat = ($: Block, got: ReturnType<typeof run>, name: string, shape: bigint[], data: Float64Array, tol = 1e-5) => {
@@ -124,7 +124,12 @@ const ints = (n: number, k: number, seed: number) => {
 };
 
 describeEast("NeuralNet platform functions", test => {
-    Assert.examples(test, { nnInit: ex.nnInit, nnRun: ex.nnRun, nnTorchStateDict: ex.nnTorchStateDict });
+    Assert.examples(test, {
+        nnInit: ex.nnInit,
+        nnRun: ex.nnRun,
+        nnDynamicBuilder: ex.nnDynamicBuilder,
+        nnTorchStateDict: ex.nnTorchStateDict,
+    });
 
     // ========================================================================
     // Indexing and layout
@@ -1042,12 +1047,12 @@ describeEast("NeuralNet platform functions", test => {
                 }
             }
         }
-        const sparseNet = NeuralNet.build(g => {
+        const sparseNet = NeuralNet.build($, (_$, g) => {
             const qn = g.input("q", 2), kn = g.input("k", 2), vn = g.input("v", 2);
             const pn = g.input("ptr", 1, "integer"), ksn = g.input("keys", 1, "integer"), bn = g.input("bias", 2);
             return { y: g.attention(qn, kn, vn, heads, { mask: { key_sets: { ptr: pn, keys: ksn } }, bias: bn }) };
         });
-        const denseNet = NeuralNet.build(g => {
+        const denseNet = NeuralNet.build($, (_$, g) => {
             const qn = g.input("q", 2), kn = g.input("k", 2), vn = g.input("v", 2), bn = g.input("bias", 3);
             return { y: g.attention(qn, kn, vn, heads, { bias: bn }) };
         });
@@ -1102,7 +1107,7 @@ describeEast("NeuralNet platform functions", test => {
         const keys = it([12], [0, 1, 1, 2, 2, 2, 3, 4, 4, 5, 6, 7]);
 
         for (const maskSpec of ["none", "causal", { segments: { ids: "ids", causal: true } }, { key_sets: { ptr: "ptr", keys: "keys" } }] as const) {
-            const gqaNet = NeuralNet.build(g => {
+            const gqaNet = NeuralNet.build($, (_$, g) => {
                 const qn = g.input("q", 2), kn = g.input("k", 2), vn = g.input("v", 2);
                 g.input("ids", 1, "integer");
                 g.input("ptr", 1, "integer");
@@ -1116,7 +1121,7 @@ describeEast("NeuralNet platform functions", test => {
         }
 
         // Attention dropout variants: eval is identical to none; deterministic is seed-reproducible; fused works in training
-        const mkDrop = (dropout: "none" | { fused: number } | { deterministic: number }) => NeuralNet.build(g => {
+        const mkDrop = (dropout: "none" | { fused: number } | { deterministic: number }) => NeuralNet.build($, (_$, g) => {
             const qn = g.input("q", 2), kn = g.input("k", 2), vn = g.input("v", 2);
             return { y: g.attention(qn, kn, vn, heads, { mask: "causal", dropout }) };
         });
@@ -1146,12 +1151,12 @@ describeEast("NeuralNet platform functions", test => {
     });
 
     test("R33: rms_norm normalises by root-mean-square with optional weight", $ => {
-        const netNoW = NeuralNet.build(g => ({ y: g.rmsNormOp(g.input("x", 2), { eps: 0.0 }) }));
+        const netNoW = NeuralNet.build($, (_$, g) => ({ y: g.rmsNormOp(g.input("x", 2), { eps: 0.0 }) }));
         // x = [3, 4] -> rms = sqrt((9 + 16)/2) = sqrt(12.5)
         const rms = Math.sqrt(12.5);
         expectFloat($, run($, netNoW, batch({ x: ft([1, 2], [3, 4]) })), "y", sh(1, 2), f64(3 / rms, 4 / rms));
-        const netW = NeuralNet.build(g => ({ y: g.rmsNorm(g.input("x", 2), 2, { name: "rn", eps: 1e-6 }) }));
-        const w: Weights = new Map([["rn_weight", tensor([2], [2.0, -0.5])]]);
+        const netW = NeuralNet.build($, (_$, g) => ({ y: g.rmsNorm(g.input("x", 2), 2, { name: "rn", eps: 1e-6 }) }));
+        const w: Weights = new Map([["rn.weight", tensor([2], [2.0, -0.5])]]);
         const rmsEps = Math.sqrt(12.5 + 1e-6);
         expectFloat($, run($, netW, batch({ x: ft([1, 2], [3, 4]) }), w), "y", sh(1, 2), f64(6 / rmsEps, -2 / rmsEps));
         // Works in bf16 precision too (R37)
@@ -1160,15 +1165,15 @@ describeEast("NeuralNet platform functions", test => {
 
     test("R37 & R43: nn_run bf16 precision leaves float64 untouched, and call.precision overrides to f32", $ => {
         // 10000.0 + 0.25 is exact in f32 (10000.25) and float64, but rounds to 10000.0 in bf16 (7-bit mantissa)
-        const net = NeuralNet.build(g => {
-            g.module("adder", m => {
+        const net = NeuralNet.build($, (_$, g) => {
+            g.module("adder", (_$, m) => {
                 const a = m.input("a", 1), b = m.input("b", 1);
                 return { s: m.add(a, b) };
             });
             const a = g.input("a", 1), b = g.input("b", 1);
             const a64 = g.input("a64", 1, "float64"), b64 = g.input("b64", 1, "float64");
-            const sBf16 = g.call("adder", "m0", { a, b }).name;
-            const sF32 = g.call("adder", "m1", { a, b }, { precision: "f32" }).name;
+            const sBf16 = g.call("adder", { a, b }, { prefix: "m0" }).single();
+            const sF32 = g.call("adder", { a, b }, { prefix: "m1", precision: "f32" }).single();
             const s64 = g.add(a64, b64);
             return { s_bf16: sBf16, s_f32: sF32, s64 };
         });
@@ -1181,15 +1186,15 @@ describeEast("NeuralNet platform functions", test => {
         // test via linear layer which autocasts to bf16!
         expectFloat64($, out, "s64", sh(1), f64(1e15 + 0.125), 0);
 
-        const linNet = NeuralNet.build(g => {
-            g.module("lin", m => {
+        const linNet = NeuralNet.build($, (_$, g) => {
+            g.module("lin", (_$, m) => {
                 const x = m.input("x", 2);
                 const w = m.param("w", [1, 2], { init: "ones" });
                 return { y: m.linearOp(x, w) };
             });
             const x = g.input("x", 2);
-            const yBf16 = g.call("lin", "a", { x }).name;
-            const yF32 = g.call("lin", "b", { x }, { precision: "f32" }).name;
+            const yBf16 = g.call("lin", { x }, { prefix: "a" }).single();
+            const yF32 = g.call("lin", { x }, { prefix: "b", precision: "f32" }).single();
             return { y_bf16: yBf16, y_f32: yF32 };
         });
         const lw: Weights = new Map([["a.w", tensor([1, 2], [1, 1])], ["b.w", tensor([1, 2], [1, 1])]]);
@@ -1202,47 +1207,47 @@ describeEast("NeuralNet platform functions", test => {
     });
 
     test("R40: nn_init supports trunc_normal and orthogonal initialisers", $ => {
-        const net = NeuralNet.build(g => {
+        const net = $.const(NeuralNet.build($, (_$, g) => {
             const x = g.input("x", 2);
             g.param("tn", [40, 40], { init: { trunc_normal: 0.1 } });
             g.param("tn0", [4], { init: { trunc_normal: 0.0 } });
             g.param("otall", [5, 3], { init: { orthogonal: 2.0 } });
             g.param("owide", [3, 5], { init: { orthogonal: 1.5 } });
             return { y: g.neg(x) };
-        });
-        const w = $.let(NeuralNet.init($.let(net, NetType), 19n));
+        }));
+        const w = $.let(NeuralNet.init(net, 19n));
         // trunc_normal(0.1) bounded strictly within [-0.2, 0.2], non-zero variance
         const tn = $.let(w.get("tn").data);
         $(Assert.lessEqual(tn.map(($, v) => v.abs()).max(), 0.2 + 1e-12));
         $(Assert.greater(tn.map(($, v) => v.multiply(v)).sum().divide(1600.0), 0.005));
         $(Assert.equal(w.get("tn0").data, f64(0, 0, 0, 0)));
         // orthogonal tall [5, 3] with gain 2 -> Q^T Q = 4 I_3; verify via einsum in nn_run!
-        const checkOrtho = NeuralNet.build(g => {
+        const checkOrtho = $.const(NeuralNet.build($, (_$, g) => {
             const qt = g.param("otall", [5, 3], { init: { orthogonal: 2.0 } });
             const qw = g.param("owide", [3, 5], { init: { orthogonal: 1.5 } });
             return {
                 gram_tall: g.einsum("ik,ij->kj", [qt, qt]),
                 gram_wide: g.einsum("ik,jk->ij", [qw, qw]),
             };
-        });
+        }));
         const cfg = $.let(NeuralNet.runConfig({ device: "cpu" }), NnRunConfigType);
-        const grams = $.let(NeuralNet.run($.let(checkOrtho, NetType), w, $.let(new Map(), NnBatchType), ["gram_tall", "gram_wide"], cfg));
+        const grams = $.let(NeuralNet.run(checkOrtho, w, $.let(new Map(), NnBatchType), ["gram_tall", "gram_wide"], cfg));
         expectFloat($, grams, "gram_tall", sh(3, 3), f64(4, 0, 0, 0, 4, 0, 0, 0, 4), 1e-5);
         expectFloat($, grams, "gram_wide", sh(3, 3), f64(2.25, 0, 0, 0, 2.25, 0, 0, 0, 2.25), 1e-5);
         // Same seed draws identical weights
-        const w2 = $.let(NeuralNet.init($.let(net, NetType), 19n));
+        const w2 = $.let(NeuralNet.init(net, 19n));
         $(Assert.equal(w2.get("tn").data, w.get("tn").data));
         $(Assert.equal(w2.get("otall").data, w.get("otall").data));
         // Refusals: negative std, rank < 2 orthogonal
-        const badTn = $.let(NeuralNet.build(g => { g.param("p", [2], { init: { trunc_normal: -0.1 } }); return { y: g.input("x", 1) }; }), NetType);
+        const badTn = $.const(NeuralNet.build($, (_$, g) => { g.param("p", [2], { init: { trunc_normal: -0.1 } }); return { y: g.input("x", 1) }; }));
         $(Assert.throws(NeuralNet.init(badTn, 0n), /trunc_normal std must be non-negative/));
-        const badOrtho = $.let(NeuralNet.build(g => { g.param("p", [4], { init: { orthogonal: 1.0 } }); return { y: g.input("x", 1) }; }), NetType);
+        const badOrtho = $.const(NeuralNet.build($, (_$, g) => { g.param("p", [4], { init: { orthogonal: 1.0 } }); return { y: g.input("x", 1) }; }));
         $(Assert.throws(NeuralNet.init(badOrtho, 0n), /orthogonal initialisation requires rank at least 2/));
     });
 
     test("R41: shape_of, floor_div, argsort, argmin, lgamma, expm1, erf, maximum, minimum, is_finite", $ => {
         // shape_of including after dynamic mask_select
-        const shapeNet = NeuralNet.build(g => {
+        const shapeNet = NeuralNet.build($, (_$, g) => {
             const x = g.input("x", 2), m = g.input("m", 1, "boolean");
             const sel = g.maskSelect(x, m);
             return { rows: g.shapeOf(sel, 0), cols: g.shapeOf(sel, -1) };
@@ -1252,17 +1257,17 @@ describeEast("NeuralNet platform functions", test => {
         expectInteger($, shOut, "cols", sh(), i64(3));
 
         // floor_div (integer only, all sign combinations + refusals on zero & float)
-        const fdInt = NeuralNet.build(g => ({ y: g.floorDiv(g.input("a", 1, "integer"), g.input("b", 1, "integer")) }));
+        const fdInt = $.const(NeuralNet.build($, (_$, g) => ({ y: g.floorDiv(g.input("a", 1, "integer"), g.input("b", 1, "integer")) })));
         expectInteger($, run($, fdInt, batch({ a: it([4], [7, -7, 7, -7]), b: it([4], [3, 3, -3, -3]) })), "y", sh(4), i64(2, -3, -3, 2));
         const cfg = $.let(NeuralNet.runConfig({ device: "cpu" }), NnRunConfigType);
-        $(Assert.throws(NeuralNet.run($.let(fdInt, NetType), $.let(new Map(), NnWeightsType),
+        $(Assert.throws(NeuralNet.run(fdInt, $.let(new Map(), NnWeightsType),
             $.let(batch({ a: it([1], [5]), b: it([1], [0]) }), NnBatchType), ["y"], cfg), /integer division by zero/));
-        const fdFlt = NeuralNet.build(g => ({ y: g.floorDiv(g.input("a", 1), g.input("b", 1)) }));
-        $(Assert.throws(NeuralNet.run($.let(fdFlt, NetType), $.let(new Map(), NnWeightsType),
+        const fdFlt = $.const(NeuralNet.build($, (_$, g) => ({ y: g.floorDiv(g.input("a", 1), g.input("b", 1)) })));
+        $(Assert.throws(NeuralNet.run(fdFlt, $.let(new Map(), NnWeightsType),
             $.let(batch({ a: ft([1], [5]), b: ft([1], [2]) }), NnBatchType), ["y"], cfg), /takes integer operands/));
 
         // argsort (asc/desc + ties + take_along) and argmin
-        const sortNet = NeuralNet.build(g => {
+        const sortNet = NeuralNet.build($, (_$, g) => {
             const x = g.input("x", 2);
             const asc = g.argsort(x, 1, false);
             const desc = g.argsort(x, 1, true);
@@ -1277,7 +1282,7 @@ describeEast("NeuralNet platform functions", test => {
         expectInteger($, sOut, "amin", sh(2), i64(1, 0));
 
         // lgamma, expm1, erf, maximum, minimum, is_finite, non-finite constants
-        const mathNet = NeuralNet.build(g => {
+        const mathNet = NeuralNet.build($, (_$, g) => {
             const x = g.input("x", 1), y = g.input("y", 1);
             const cPosInf = g.constant(Infinity, "float");
             const cNegInf = g.constant(-Infinity, "float64");
@@ -1309,7 +1314,7 @@ describeEast("NeuralNet platform functions", test => {
     });
 
     test("R41: conv2d, max_pool1d, max_pool2d, and upsample_linear", $ => {
-        const convNet = NeuralNet.build(g => {
+        const convNet = NeuralNet.build($, (_$, g) => {
             const x = g.input("x", 4);
             const w = g.param("w", [1, 1, 2, 2], { init: "ones" });
             const b = g.param("b", [1], { init: "zeros" });
@@ -1320,20 +1325,20 @@ describeEast("NeuralNet platform functions", test => {
         // (0,0): 1+4+12+20+0.5 = 37.5; (0,1): 2+6+15+24+0.5 = 47.5; (1,0): 4+10+21+32+0.5 = 67.5; (1,1): 5+12+24+36+0.5 = 77.5
         expectFloat($, run($, convNet, batch({ x: ft([1, 1, 3, 3], [1, 2, 3, 4, 5, 6, 7, 8, 9]) }), cw), "y", sh(1, 1, 2, 2), f64(37.5, 47.5, 67.5, 77.5));
 
-        const mp1 = NeuralNet.build(g => ({ y: g.maxPool1d(g.input("x", 3), 2, 2) }));
+        const mp1 = NeuralNet.build($, (_$, g) => ({ y: g.maxPool1d(g.input("x", 3), 2, 2) }));
         expectFloat($, run($, mp1, batch({ x: ft([1, 1, 5], [1, 5, 3, 2, 9]) })), "y", sh(1, 1, 2), f64(5, 3));
 
-        const mp2 = NeuralNet.build(g => ({ y: g.maxPool2d(g.input("x", 4), 2, 2) }));
+        const mp2 = NeuralNet.build($, (_$, g) => ({ y: g.maxPool2d(g.input("x", 4), 2, 2) }));
         expectFloat($, run($, mp2, batch({ x: ft([1, 1, 4, 4], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]) })), "y", sh(1, 1, 2, 2), f64(6, 8, 14, 16));
 
-        const up = NeuralNet.build(g => ({ y: g.upsampleLinear(g.input("x", 3), 2) }));
+        const up = NeuralNet.build($, (_$, g) => ({ y: g.upsampleLinear(g.input("x", 3), 2) }));
         // PyTorch align_corners=False linear upsample [1, 3] by 2 -> [1.0, 1.5, 2.5, 3.0]
         expectFloat($, run($, up, batch({ x: ft([1, 1, 2], [1, 3]) })), "y", sh(1, 1, 4), f64(1.0, 1.5, 2.5, 3.0));
     });
 
     test("R42: scatter_update overwrites indexed rows across all four dtypes including NaN/-inf buffers", $ => {
         // float with NaN and -Infinity in target buffer (overwritten cleanly, untouched stays untouched)
-        const netF = NeuralNet.build(g => ({ y: g.scatterUpdate(g.input("t", 2), g.input("idx", 1, "integer"), g.input("v", 2)) }));
+        const netF = NeuralNet.build($, (_$, g) => ({ y: g.scatterUpdate(g.input("t", 2), g.input("idx", 1, "integer"), g.input("v", 2)) }));
         const outF = run($, netF, batch({
             t: ft([4, 2], [NaN, -Infinity, 1, 2, Infinity, NaN, 7, 8]),
             idx: it([2], [0, 2]),
@@ -1342,34 +1347,34 @@ describeEast("NeuralNet platform functions", test => {
         expectFloat($, outF, "y", sh(4, 2), f64(10, 20, 1, 2, 30, 40, 7, 8));
 
         // Broadcastable values (rank 0 scalar) + empty index
-        const netScalar = NeuralNet.build(g => ({ y: g.scatterUpdate(g.input("t", 2), g.input("idx", 1, "integer"), g.input("v", 0)) }));
+        const netScalar = NeuralNet.build($, (_$, g) => ({ y: g.scatterUpdate(g.input("t", 2), g.input("idx", 1, "integer"), g.input("v", 0)) }));
         expectFloat($, run($, netScalar, batch({ t: ft([3, 2], [1, 2, 3, 4, 5, 6]), idx: it([1], [1]), v: ft([], [-9]) })), "y", sh(3, 2), f64(1, 2, -9, -9, 5, 6));
         expectFloat($, run($, netScalar, batch({ t: ft([2, 2], [1, 2, 3, 4]), idx: it([0], []), v: ft([], [-9]) })), "y", sh(2, 2), f64(1, 2, 3, 4));
 
         // float64, integer, boolean
-        const net64 = NeuralNet.build(g => ({ y: g.scatterUpdate(g.input("t", 1, "float64"), g.input("idx", 1, "integer"), g.input("v", 1, "float64")) }));
+        const net64 = NeuralNet.build($, (_$, g) => ({ y: g.scatterUpdate(g.input("t", 1, "float64"), g.input("idx", 1, "integer"), g.input("v", 1, "float64")) }));
         expectFloat64($, run($, net64, batch({ t: f64t([3], [1e15, NaN, 3.0]), idx: it([1], [1]), v: f64t([1], [2.125]) })), "y", sh(3), f64(1e15, 2.125, 3.0), 0);
 
-        const netI = NeuralNet.build(g => ({ y: g.scatterUpdate(g.input("t", 1, "integer"), g.input("idx", 1, "integer"), g.input("v", 1, "integer")) }));
+        const netI = $.const(NeuralNet.build($, (_$, g) => ({ y: g.scatterUpdate(g.input("t", 1, "integer"), g.input("idx", 1, "integer"), g.input("v", 1, "integer")) })));
         expectInteger($, run($, netI, batch({ t: it([4], [1, 2, 3, 4]), idx: it([2], [3, 1]), v: it([2], [99, -5]) })), "y", sh(4), i64(1, -5, 3, 99));
 
-        const netB = NeuralNet.build(g => ({ y: g.scatterUpdate(g.input("t", 1, "boolean"), g.input("idx", 1, "integer"), g.input("v", 1, "boolean")) }));
+        const netB = NeuralNet.build($, (_$, g) => ({ y: g.scatterUpdate(g.input("t", 1, "boolean"), g.input("idx", 1, "integer"), g.input("v", 1, "boolean")) }));
         expectBoolean($, run($, netB, batch({ t: bt([3], [false, false, true]), idx: it([2], [0, 2]), v: bt([2], [true, false]) })), "y", sh(3), bools(true, false, false));
 
         // Out-of-range index refusal
         const cfg = $.let(NeuralNet.runConfig({ device: "cpu" }), NnRunConfigType);
-        $(Assert.throws(NeuralNet.run($.let(netI, NetType), $.let(new Map(), NnWeightsType),
+        $(Assert.throws(NeuralNet.run(netI, $.let(new Map(), NnWeightsType),
             $.let(batch({ t: it([3], [1, 2, 3]), idx: it([1], [3]), v: it([1], [9]) }), NnBatchType), ["y"], cfg), /index 3 is outside 0 \.\. 2/));
     });
 
     test("R44: random_uniform/random_normal dtype float64 and float64 segment_softmax/segment_log_softmax", $ => {
-        const netU64 = NeuralNet.build(g => ({
+        const netU64 = $.const(NeuralNet.build($, (_$, g) => ({
             u: g.randomUniform(g.input("like", 2), { keys: g.input("keys", 1, "integer"), dtype: "float64" }),
             n: g.randomNormal(g.input("like2", 2), { keys: g.input("keys2", 1, "integer"), dtype: "float64" }),
-        }));
-        const netU32 = NeuralNet.build(g => ({
+        })));
+        const netU32 = $.const(NeuralNet.build($, (_$, g) => ({
             u: g.randomUniform(g.input("like", 2), { keys: g.input("keys", 1, "integer"), dtype: "float" }),
-        }));
+        })));
         const likeT = ft([8, 4], new Array(32).fill(0));
         const keysT = it([8], [1, 2, 3, 4, 5, 6, 7, 8]);
         const out64 = run($, netU64, batch({ like: likeT, keys: keysT, like2: likeT, keys2: keysT }), new Map(), ["u", "n"], 42n);
@@ -1396,7 +1401,7 @@ describeEast("NeuralNet platform functions", test => {
             /dtype must be float or float64, got integer/));
 
         // float64 segment_softmax and segment_log_softmax
-        const netSeg64 = NeuralNet.build(g => {
+        const netSeg64 = NeuralNet.build($, (_$, g) => {
             const x = g.input("x", 1, "float64"), seg = g.input("seg", 1, "integer");
             return { sm: g.segmentSoftmax(x, seg), lsm: g.segmentLogSoftmax(x, seg) };
         });
@@ -1410,21 +1415,21 @@ describeEast("NeuralNet platform functions", test => {
         const cfg = $.let(NeuralNet.runConfig({ device: "cpu" }), NnRunConfigType);
 
         // 1. conv1d & conv2d kernel-fit boundary (L = K - 1 => output length 0 must be refused on both runners!)
-        const c1d = NeuralNet.build(g => ({
+        const c1d = $.const(NeuralNet.build($, (_$, g) => ({
             y: g.conv1dOp(g.input("x", 3), g.param("w", [1, 1, 3], { init: "ones" })),
-        }));
+        })));
         const w1d = $.let(new Map([["w", tensor([1, 1, 3], [1, 1, 1])]]), NnWeightsType);
         $(Assert.throws(
-            NeuralNet.run($.let(c1d, NetType), w1d, $.let(batch({ x: ft([1, 1, 2], [1, 2]) }), NnBatchType), ["y"], cfg),
+            NeuralNet.run(c1d, w1d, $.let(batch({ x: ft([1, 1, 2], [1, 2]) }), NnBatchType), ["y"], cfg),
             /the kernel does not fit/,
         ));
 
-        const c2d = NeuralNet.build(g => ({
+        const c2d = $.const(NeuralNet.build($, (_$, g) => ({
             y: g.conv2dOp(g.input("x", 4), g.param("w", [1, 1, 3, 2], { init: "ones" })),
-        }));
+        })));
         const w2d = $.let(new Map([["w", tensor([1, 1, 3, 2], [1, 1, 1, 1, 1, 1])]]), NnWeightsType);
         $(Assert.throws(
-            NeuralNet.run($.let(c2d, NetType), w2d, $.let(batch({ x: ft([1, 1, 2, 4], [1, 2, 3, 4, 5, 6, 7, 8]) }), NnBatchType), ["y"], cfg),
+            NeuralNet.run(c2d, w2d, $.let(batch({ x: ft([1, 1, 2, 4], [1, 2, 3, 4, 5, 6, 7, 8]) }), NnBatchType), ["y"], cfg),
             /the kernel does not fit/,
         ));
 
@@ -1444,8 +1449,7 @@ describeEast("NeuralNet platform functions", test => {
             ["b", tensor([2], [3.0, 4.0])],
         ]), NnWeightsType);
         const exported = $.let(NeuralNet.exportTorch(twoWeights, new Map()));
-        // Map weight "a" -> torch key "b", while torch key "a" also exists (or map two weights to same? Actually
-        // torch key "b" maps to weight "a", and torch key "a" isn't in mapping so it defaults to weight "a" -> COLLISION!)
+        // Map weight "a" -> torch key "b", while torch key "a" also exists -> COLLISION!
         const collidingMap = $.let(new Map([["a", "b"]]));
         $(Assert.throws(
             NeuralNet.importTorch(exported, collidingMap),
@@ -1453,33 +1457,146 @@ describeEast("NeuralNet platform functions", test => {
         ));
 
         // 4. nn_init xavier_normal empirical variance check on [50, 50] (expected var = 2 / (50 + 50) = 0.02)
-        const xnNet = $.let(NeuralNet.build(g => ({
+        const xnNet = $.const(NeuralNet.build($, (_$, g) => ({
             y: g.linearOp(g.input("x", 2), g.param("xn", [50, 50], { init: "xavier_normal" })),
-        })), NetType);
+        })));
         const xnW = $.let(NeuralNet.init(xnNet, 17n).get("xn").data);
         $(Assert.equal(xnW.length(), 2500n));
         $(Assert.between(xnW.map(($, v) => v.multiply(v)).sum().divide(2500.0), 0.014, 0.028));
 
         // 5. Non-square conv2d (H=3, W=4, KH=2, KW=3) and non-square max_pool2d (H=4, W=6, kernel=[2,3], stride=[2,3])
-        const rectConv = NeuralNet.build(g => ({
+        const rectConv = NeuralNet.build($, (_$, g) => ({
             y: g.conv2dOp(g.input("x", 4), g.param("w", [1, 1, 2, 3], { init: "ones" })),
         }));
         const rW: Weights = new Map([["w", tensor([1, 1, 2, 3], [1, 0, 1, 0, 1, 0])]]);
-        // Input 3x4:
-        // [1, 2, 3, 4]
-        // [5, 6, 7, 8]
-        // [9,10,11,12]
-        // Output 2x2:
-        // (0,0): 1 + 3 + 6 = 10; (0,1): 2 + 4 + 7 = 13
-        // (1,0): 5 + 7 + 10 = 22; (1,1): 6 + 8 + 11 = 25
         expectFloat($, run($, rectConv, batch({ x: ft([1, 1, 3, 4], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) }), rW),
             "y", sh(1, 1, 2, 2), f64(10, 13, 22, 25));
 
-        const rectPool = NeuralNet.build(g => ({ y: g.maxPool2d(g.input("x", 4), [2, 3], [2, 3]) }));
+        const rectPool = NeuralNet.build($, (_$, g) => ({ y: g.maxPool2d(g.input("x", 4), [2, 3], [2, 3]) }));
         const poolIn: number[] = [];
         for (let i = 1; i <= 24; i++) poolIn.push(i);
-        // 4x6 grid 1..24 split into 2x2 tiles of 2x3: maxes are 9, 12, 21, 24
         expectFloat($, run($, rectPool, batch({ x: ft([1, 1, 4, 6], poolIn) })),
             "y", sh(1, 1, 2, 2), f64(9, 12, 21, 24));
+    });
+
+    test("call(prefix='') resolves flat parameter names without leading dot, and dot-named auto-param layers work on both runners", $ => {
+        // Top-level call with empty prefix, nested empty prefix inside prefixed call, and prefixed call inside empty prefix
+        const net = $.const(NeuralNet.build($, (_$, g) => {
+            g.module("leaf", (_$, m) => {
+                const x = m.input("x", 2n);
+                return { y: x.linear(2n, 2n, { name: "fc" }) };
+            });
+            g.module("wrap_empty", (_$, m) => {
+                m.module("leaf", (_$, lm) => {
+                    const x = lm.input("x", 2n);
+                    return { y: x.linear(2n, 2n, { name: "inner" }) };
+                });
+                const x = m.input("x", 2n);
+                return { y: m.call("leaf", { x }).single() };
+            });
+            const x = g.input("x", 2n);
+            const yTop = g.call("leaf", { x }).single();
+            const yNested = g.call("wrap_empty", { x }, { prefix: "enc" }).single();
+            return { y_top: yTop, y_nested: yNested };
+        }));
+
+        const wInit = $.const(NeuralNet.init(net, 5n));
+        $(Assert.equal(wInit.has("fc.weight"), true));
+        $(Assert.equal(wInit.has("fc.bias"), true));
+        $(Assert.equal(wInit.has(".fc.weight"), false));
+        $(Assert.equal(wInit.has("enc.inner.weight"), true));
+        $(Assert.equal(wInit.has("enc..inner.weight"), false));
+
+        const wFixed = $.const(new Map([
+            ["fc.weight", tensor([2, 2], [2, 0, 0, 3])],
+            ["fc.bias", tensor([2], [1, -1])],
+            ["enc.inner.weight", tensor([2, 2], [1, 1, 0, 1])],
+            ["enc.inner.bias", tensor([2], [0.5, 0.25])],
+        ]), NnWeightsType);
+        const cfg = $.const(NeuralNet.runConfig({ device: "cpu" }));
+        const bIn = $.const(new Map([["x", NeuralNet.packFloat(East.Matrix.fromArray([[1.0, 2.0]]))]]), NnBatchType);
+        const out = $.const(NeuralNet.run(net, wFixed, bIn, ["y_top", "y_nested"], cfg));
+        expectFloat($, out, "y_top", sh(1, 2), f64(3.0, 5.0));
+        expectFloat($, out, "y_nested", sh(1, 2), f64(3.5, 2.25));
+
+        // Auto-param conv1d, conv2d, groupNorm, and embedding with dot-separated names
+        const layersNet = $.const(NeuralNet.build($, (_$, g) => {
+            const idx = g.input("idx", 1n, "integer");
+            const emb = idx.embedding(4n, 4n, { name: "tok.emb" });
+            const seq = emb.reshape([1n, 4n, 2n]);
+            const c1 = seq.conv1d(4n, 4n, 2n, { name: "enc.0" }).groupNorm(2n, 4n, { name: "enc.gn" });
+            return { y: c1 };
+        }));
+        const wLayers = $.const(NeuralNet.init(layersNet, 9n));
+        $(Assert.equal(wLayers.has("tok.emb.weight"), true));
+        $(Assert.equal(wLayers.has("enc.0.weight"), true));
+        $(Assert.equal(wLayers.has("enc.0.bias"), true));
+        $(Assert.equal(wLayers.has("enc.gn.weight"), true));
+        $(Assert.equal(wLayers.has("enc.gn.bias"), true));
+        const bLayers = $.const(new Map([["idx", NeuralNet.packInt(East.Vector.fromArray([0n, 3n]))]]), NnBatchType);
+        const outLayers = $.const(NeuralNet.run(layersNet, wLayers, bLayers, ["y"], cfg));
+        $(Assert.equal(NeuralNet.unwrapFloat(outLayers.get("y")).shape, sh(1, 4, 1)));
+    });
+
+    test("East-only pack/unwrap helpers handle vectors, matrices, scalars, zero-row/zero-col matrices, and typed config expressions", $ => {
+        const mF = $.const(East.Matrix.fromArray([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]));
+        const packedF = $.const(NeuralNet.packFloat(mF));
+        const unF = $.const(NeuralNet.unwrapFloatMatrix(packedF));
+        $(Assert.equal(unF.rows(), 2n));
+        $(Assert.equal(unF.cols(), 3n));
+        $(Assert.equal(unF.get(1n, 2n), 6.0));
+        $(Assert.equal(NeuralNet.unwrapFloatVector(packedF).length(), 6n));
+
+        const v64 = $.const(East.Vector.fromArray([1.25, 2.5, 3.75, 5.0]));
+        const un64 = $.const(NeuralNet.unwrapFloat64Matrix(NeuralNet.packFloat64(v64, [2n, 2n])));
+        $(Assert.equal(un64.get(1n, 0n), 3.75));
+        $(Assert.equal(NeuralNet.unwrapFloat64Vector(NeuralNet.packFloat64(v64)).length(), 4n));
+
+        const vI = $.const(East.Vector.fromArray([10n, 20n, 30n, 40n]));
+        const unI = $.const(NeuralNet.unwrapIntMatrix(NeuralNet.packInt(vI, [2n, 2n])));
+        $(Assert.equal(unI.get(0n, 1n), 20n));
+        $(Assert.equal(NeuralNet.unwrapIntVector(NeuralNet.packInt(vI)).length(), 4n));
+
+        const vB = $.const(East.Vector.fromArray([true, false, false, true]));
+        const unB = $.const(NeuralNet.unwrapBoolMatrix(NeuralNet.packBool(vB, [2n, 2n])));
+        $(Assert.equal(unB.get(0n, 0n), true));
+        $(Assert.equal(unB.get(0n, 1n), false));
+        $(Assert.equal(NeuralNet.unwrapBoolVector(NeuralNet.packBool(vB)).length(), 4n));
+
+        // Zero-row and zero-col matrices must not fail in unwrap*Matrix
+        const emptyF = $.const(NeuralNet.unwrapFloatMatrix(NeuralNet.packFloat(East.Vector.zeros(0n), [0n, 4n])));
+        $(Assert.equal(emptyF.rows(), 0n));
+        $(Assert.equal(emptyF.cols(), 4n));
+        const empty64 = $.const(NeuralNet.unwrapFloat64Matrix(NeuralNet.packFloat64(East.Vector.zeros(0n), [3n, 0n])));
+        $(Assert.equal(empty64.rows(), 3n));
+        $(Assert.equal(empty64.cols(), 0n));
+        const emptyI = $.const(NeuralNet.unwrapIntMatrix(NeuralNet.packInt(East.Vector.fill(0n, 0n), [0n, 2n])));
+        $(Assert.equal(emptyI.rows(), 0n));
+        $(Assert.equal(emptyI.cols(), 2n));
+        const emptyB = $.const(NeuralNet.unwrapBoolMatrix(NeuralNet.packBool(East.Vector.fill(0n, false), [2n, 0n])));
+        $(Assert.equal(emptyB.rows(), 2n));
+        $(Assert.equal(emptyB.cols(), 0n));
+
+        // Refusals: wrong dtype and wrong rank
+        $(Assert.throws(NeuralNet.unwrapFloat(NeuralNet.packInt(1n)), /expected 'float' tensor, got 'integer'/));
+        $(Assert.throws(NeuralNet.unwrapFloatMatrix(NeuralNet.packFloat(East.Vector.fromArray([1.0, 2.0]))), /expected rank-2 tensor, got rank 1/));
+
+        // Typed East expressions passed into runConfig and dynamic NetBuilder (runtime bias toggle + $.while)
+        const dev = $.const(East.inCase(NnDeviceType, "cpu", null));
+        const prec = $.const(East.inCase(NnPrecisionType, "f32", null));
+        const rCfg = $.const(NeuralNet.runConfig({ device: dev, precision: prec, seed: 3n, training: false }));
+        const useBias = $.const(true, BooleanType);
+        const dynShape = $.const([2n, 2n], ArrayType(IntegerType));
+        const dynNet = $.const(NeuralNet.build($, ($, g) => {
+            const x = g.input("x", 2n);
+            const p = g.param("extra.w", dynShape);
+            const y = x.linear(2n, 2n, { name: "dyn.fc", bias: useBias }).add(p.sum(0n));
+            return { y };
+        }));
+        const dynW = $.const(NeuralNet.init(dynNet, 1n));
+        $(Assert.equal(dynW.has("dyn.fc.bias"), true));
+        $(Assert.equal(dynW.has("extra.w"), true));
+        const dynOut = $.const(NeuralNet.run(dynNet, dynW, $.const(new Map([["x", NeuralNet.packFloat(East.Matrix.fromArray([[1.0, 2.0]]))]]), NnBatchType), ["y"], rCfg));
+        $(Assert.equal(NeuralNet.unwrapFloatMatrix(dynOut.get("y")).cols(), 2n));
     });
 }, { exportOnly: true });

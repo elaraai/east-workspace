@@ -56,7 +56,7 @@ function platformPackageDir() {
 function usage(code) {
     const out = code === 0 ? console.log : console.error;
     out(
-        'usage: east-c-datascience fetch-libtorch [--variant <variant>] [--force] [--archive <zip>]\n' +
+        'usage: east-c-datascience fetch-libtorch [--variant <variant>] [--force] [--archive <zip>] [--cudnn-archive <whl>]\n' +
         '       east-c-datascience path',
     );
     process.exit(code);

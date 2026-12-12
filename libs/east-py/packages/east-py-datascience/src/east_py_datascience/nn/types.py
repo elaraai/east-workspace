@@ -396,6 +396,12 @@ NetType = RecursiveType(
 )
 """A network as data: inputs, parameters, sub-networks, nodes in dependency order, outputs (spec §1)."""
 
+NnOpType = nn_op_type(NetType)
+"""Unrolled operation variant type for nodes in a :data:`NetType`."""
+
+NnNodeType = StructType([("name", StringType), ("op", NnOpType)])
+"""Unrolled node struct type ``{ name, op }`` in a :data:`NetType`."""
+
 # ============================================================================
 # Running and training
 # ============================================================================
@@ -506,20 +512,27 @@ __all__ = [
     "NetType",
     "NnAttentionDropoutType",
     "NnBatchType",
+    "NnConstantType",
     "NnDTypeType",
     "NnDeviceType",
     "NnEmaType",
+    "NnGeluType",
     "NnInitType",
     "NnInputSpecType",
     "NnMaskType",
+    "NnNodeType",
+    "NnOpType",
     "NnOptimizerType",
+    "NnPadModeType",
     "NnParamSpecType",
     "NnPrecisionType",
+    "NnReduceType",
     "NnRotaryType",
     "NnRunConfigType",
     "NnScheduleType",
     "NnScheduleUnitType",
     "NnSelectType",
+    "NnStepsType",
     "NnTrainConfigType",
     "NnTrainHistoryType",
     "NnTrainResultType",

@@ -6,7 +6,12 @@
       "sha256": "f26d7550019005bac238fec4ae316b220b006cfcca29b40d7313c50f26875f60"
     },
     "cu132": {
-      "sha256": "37935f5f267e4dcc8ea388a5cb13d63e3fb8365357e5d8bf22a68d747e0ee50d"
+      "sha256": "37935f5f267e4dcc8ea388a5cb13d63e3fb8365357e5d8bf22a68d747e0ee50d",
+      "cudnn": {
+        "version": "9.26.0.51",
+        "url": "https://files.pythonhosted.org/packages/ac/1b/ea72dd62f26ce3e0a7870b85148b75a5987507629b712deebeb87f7cce9a/nvidia_cudnn_cu13-9.26.0.51-py3-none-manylinux_2_27_x86_64.whl",
+        "sha256": "9c976d539786698c71d6bcdbe2053b7485fae062ff7e1215d2f2ff67b1a2149a"
+      }
     }
   }
 }

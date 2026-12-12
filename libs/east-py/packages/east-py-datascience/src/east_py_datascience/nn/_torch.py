@@ -201,6 +201,8 @@ class Interpreter:
         seen: set[str] = set()
         while stack:
             operand = stack.pop()
+            if operand in plan.params or operand in plan.inputs:
+                continue
             head, sub = split_operand(operand)
             if head not in plan.index:
                 continue
@@ -212,6 +214,8 @@ class Interpreter:
         return wanted
 
     def _get(self, env: dict[str, Any], operand: str) -> Any:
+        if operand in env and not isinstance(env[operand], dict):
+            return env[operand]
         head, sub = split_operand(operand)
         value = env[head]
         if isinstance(value, dict):
@@ -1097,7 +1101,8 @@ class Interpreter:
             if out not in module.outputs:
                 raise bad(f"the module has no output '{out}'")
         operands = [module.outputs[out] for out in outputs]
-        sub_prefix = prefix + a["prefix"] + "."
+        call_prefix = a["prefix"]
+        sub_prefix = prefix if not call_prefix else prefix + call_prefix + "."
         # the call refines the draws' stream and may override training/precision (spec §4)
         outer_path = self.path
         outer_training = self.training

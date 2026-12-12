@@ -4,30 +4,61 @@
  */
 
 /**
- * Host-side ergonomic builder utilities for constructing {@link NetType},
- * {@link NnTrainConfigType}, and {@link NnRunConfigType} values without
- * hand-assembling raw maps, variants, and 18-field structs.
+ * Strictly East-only fluent builder for {@link NetType}, {@link NnTrainConfigType},
+ * {@link NnRunConfigType}, and {@link NnValueType} pack/unwrap helpers.
  *
- * Pure TypeScript, zero wire or runtime impact: {@link buildNet} /
- * {@link NeuralNet.build} emits an ordinary JS representation accepted
- * directly by `$.let(net, NeuralNet.Types.NetType)` and runs identically on
- * both `east-py` and `east-c`.
+ * Every method emits pure East IR inside an `East.function` body (zero JS-side
+ * graph containers or host coercions on expressions), so networks whose
+ * topology, dimensions, layer counts, or configs depend on runtime inputs
+ * compile and run natively on both `east-py` and `east-c` (`east-c-datascience`).
  *
  * @module
  */
 
-import { variant, some, none, type ValueTypeOf } from "@elaraai/east";
-import type {
+import {
+    ArrayType,
+    BooleanType,
+    DictType,
+    East,
+    Expr,
+    FloatType,
+    IntegerType,
+    MatrixType,
+    OptionType,
+    SetType,
+    StringType,
+    VectorType,
+    isSubtype,
+    isTypeEqual,
+    none,
+    printType,
+    type ArrayExpr,
+    type BlockBuilder,
+    type BooleanExpr,
+    type DictExpr,
+    type EastType,
+    type ExprType,
+    type FloatExpr,
+    type IntegerExpr,
+    type SetExpr,
+    type StringExpr,
+    type VariantExpr,
+} from "@elaraai/east";
+import {
+    BooleanTensorType,
+    IntegerTensorType,
     NetType,
     NnAttentionDropoutType,
     NnConstantType,
-    NnDeviceType,
     NnDTypeType,
+    NnDeviceType,
     NnEmaType,
     NnGeluType,
     NnInitType,
     NnInputSpecType,
     NnMaskType,
+    NnNodeType,
+    NnOpType,
     NnOptimizerType,
     NnPadModeType,
     NnParamSpecType,
@@ -41,7 +72,13 @@ import type {
     NnStepsType,
     NnTrainConfigType,
     NnValidationType,
-} from "./nn.js";
+    NnValueType,
+    TensorType,
+} from "./types.js";
+
+// ============================================================================
+// Input types (accept literals/shorthands OR already-typed East expressions)
+// ============================================================================
 
 /** Element type name accepted by {@link NetBuilder}. */
 export type NnDTypeName = "float" | "float64" | "integer" | "boolean";
@@ -52,804 +89,1785 @@ export type NnPrecisionName = "f32" | "bf16";
 /** Device name accepted by {@link runConfig} and {@link trainConfig}. */
 export type NnDeviceName = "cpu" | "cuda" | "auto";
 
-/** Parameter initialiser shorthand accepted by {@link NetBuilder.param} and layer helpers. */
+/** String literal, East `StringExpr`, or {@link TensorRef}. */
+export type StrInput = TensorRef | Expr<typeof StringType> | string;
+
+/** Integer literal (`bigint` or `number`) or East `IntegerExpr`. */
+export type IntInput = Expr<typeof IntegerType> | bigint | number;
+
+/** Float literal or East `FloatExpr`. */
+export type FloatInput = Expr<typeof FloatType> | number;
+
+/** Boolean literal or East `BooleanExpr`. */
+export type BoolInput = Expr<typeof BooleanType> | boolean;
+
+/** Static sequence of integer inputs or dynamic East `ArrayExpr<IntegerType>`. */
+export type IntArrayInput = Expr<ArrayType<typeof IntegerType>> | readonly IntInput[];
+
+/** Static sequence of tensor refs / strings or dynamic East `ArrayExpr<StringType>`. */
+export type StrArrayInput = Expr<ArrayType<typeof StringType>> | readonly StrInput[];
+
+/** Static iterable of strings or dynamic East `SetExpr<StringType>` / `ArrayExpr<StringType>`. */
+export type StrSetInput = Expr<SetType<typeof StringType>> | Expr<ArrayType<typeof StringType>> | Iterable<StrInput>;
+
+/** Static record of operand bindings or dynamic East `DictExpr<StringType, StringType>`. */
+export type RefDictInput = Expr<DictType<typeof StringType, typeof StringType>> | Readonly<Record<string, StrInput>>;
+
+/** Optional input accepting `undefined`, a raw value/expression, or an already-typed `OptionType<T>` expression. */
+export type OptInput<T extends EastType, Raw> = Expr<OptionType<T>> | Raw | undefined;
+
+/** Parameter initialiser shorthand or already-typed {@link NnInitType} expression. */
 export type NnInitSpec =
+    | Expr<typeof NnInitType>
     | "zeros"
     | "ones"
     | "xavier_uniform"
     | "xavier_normal"
     | "kaiming_uniform"
     | "kaiming_normal"
-    | { constant: number }
-    | { normal: number }
-    | { uniform: number }
-    | { trunc_normal: number }
-    | { orthogonal: number };
+    | { constant: FloatInput }
+    | { normal: FloatInput }
+    | { uniform: FloatInput }
+    | { trunc_normal: FloatInput }
+    | { orthogonal: FloatInput };
 
-/** Attention mask shorthand accepted by {@link NetBuilder.attention}. */
+/** Attention mask shorthand or already-typed {@link NnMaskType} expression. */
 export type NnMaskSpec =
+    | Expr<typeof NnMaskType>
     | "none"
     | "causal"
-    | { segments: { ids: string; causal?: boolean } }
-    | { key_sets: { ptr: string; keys: string } };
+    | { segments: { ids: StrInput; causal?: BoolInput | undefined } }
+    | { key_sets: { ptr: StrInput; keys: StrInput } };
 
-/** Attention dropout shorthand accepted by {@link NetBuilder.attention}. */
+/** Attention dropout shorthand or already-typed {@link NnAttentionDropoutType} expression. */
 export type NnAttentionDropoutSpec =
+    | Expr<typeof NnAttentionDropoutType>
     | "none"
-    | { fused: number }
-    | { deterministic: number };
+    | { fused: FloatInput }
+    | { deterministic: FloatInput };
 
-/** Options for {@link NetBuilder.param}. */
+/** Schedule shorthand or already-typed {@link NnScheduleType} expression. */
+export type NnScheduleSpec =
+    | Expr<typeof NnScheduleType>
+    | "constant"
+    | { warmup_cosine: { warmupSteps: IntInput; minLr?: FloatInput | undefined; unit?: "step" | "epoch" | Expr<typeof NnScheduleUnitType> | undefined } }
+    | { warmup_linear: { warmupSteps: IntInput; unit?: "step" | "epoch" | Expr<typeof NnScheduleUnitType> | undefined } }
+    | { reduce_on_plateau: { factor: FloatInput; patience: IntInput; minLr?: FloatInput | undefined; threshold?: FloatInput | undefined } };
+
+/** Validation target shorthand or already-typed {@link NnValidationType} expression. */
+export type NnValidationSpec =
+    | Expr<typeof NnValidationType>
+    | StrInput
+    | { value: StrInput; weight?: OptInput<typeof StringType, StrInput> };
+
+/** EMA configuration shorthand or already-typed {@link NnEmaType} expression. */
+export type NnEmaSpec =
+    | Expr<typeof NnEmaType>
+    | { decay: FloatInput; warmup?: BoolInput | undefined };
+
+/** Loop step count shorthand or already-typed {@link NnStepsType} expression. */
+export type NnStepsSpec =
+    | Expr<typeof NnStepsType>
+    | IntInput
+    | { until: StrInput; max: IntInput };
+
+/** Options for constructing a {@link NetBuilder}. */
+export interface NetBuilderOptions {
+    /** Separator joining layer prefix and parameter suffix (`"."` by default for PyTorch compatibility). */
+    sep?: string | undefined;
+}
+
+/** Options for {@link NetBuilder.param} and {@link paramSpec}. */
 export interface ParamOptions {
     init?: NnInitSpec | undefined;
-    trainable?: boolean | undefined;
-    decay?: number | undefined;
-    lrScale?: number | undefined;
+    trainable?: BoolInput | undefined;
+    decay?: FloatInput | undefined;
+    lrScale?: FloatInput | undefined;
 }
 
 /** Options for {@link NetBuilder.linear}. */
 export interface LinearLayerOptions {
-    name?: string | undefined;
-    bias?: boolean | undefined;
+    name?: StrInput | undefined;
+    bias?: BoolInput | undefined;
     init?: NnInitSpec | undefined;
     biasInit?: NnInitSpec | undefined;
-    trainable?: boolean | undefined;
-    decay?: number | undefined;
-    biasDecay?: number | undefined;
-    lrScale?: number | undefined;
+    trainable?: BoolInput | undefined;
+    decay?: FloatInput | undefined;
+    biasDecay?: FloatInput | undefined;
+    lrScale?: FloatInput | undefined;
 }
 
 /** Options for {@link NetBuilder.layerNorm}, {@link NetBuilder.rmsNorm}, and {@link NetBuilder.groupNorm}. */
 export interface NormLayerOptions {
-    name?: string | undefined;
-    affine?: boolean | undefined;
-    eps?: number | undefined;
-    trainable?: boolean | undefined;
-    decay?: number | undefined;
-    lrScale?: number | undefined;
+    name?: StrInput | undefined;
+    affine?: BoolInput | undefined;
+    eps?: FloatInput | undefined;
+    trainable?: BoolInput | undefined;
+    decay?: FloatInput | undefined;
+    lrScale?: FloatInput | undefined;
 }
 
 /** Options for {@link NetBuilder.conv1d} and {@link NetBuilder.conv2d}. */
 export interface ConvLayerOptions {
-    name?: string | undefined;
-    bias?: boolean | undefined;
-    stride?: number | [number, number] | undefined;
-    dilation?: number | [number, number] | undefined;
-    groups?: number | undefined;
+    name?: StrInput | undefined;
+    bias?: BoolInput | undefined;
+    stride?: IntInput | readonly [IntInput, IntInput] | Expr<ArrayType<typeof IntegerType>> | undefined;
+    dilation?: IntInput | readonly [IntInput, IntInput] | Expr<ArrayType<typeof IntegerType>> | undefined;
+    groups?: IntInput | undefined;
     init?: NnInitSpec | undefined;
-    trainable?: boolean | undefined;
-    decay?: number | undefined;
-    lrScale?: number | undefined;
+    biasInit?: NnInitSpec | undefined;
+    trainable?: BoolInput | undefined;
+    decay?: FloatInput | undefined;
+    biasDecay?: FloatInput | undefined;
+    lrScale?: FloatInput | undefined;
+}
+
+/** Options for {@link NetBuilder.embedding}. */
+export interface EmbeddingLayerOptions {
+    name?: StrInput | undefined;
+    init?: NnInitSpec | undefined;
+    trainable?: BoolInput | undefined;
+    decay?: FloatInput | undefined;
+    lrScale?: FloatInput | undefined;
 }
 
 /** Options for {@link NetBuilder.attention}. */
 export interface AttentionOptions {
-    name?: string | undefined;
+    name?: StrInput | undefined;
     mask?: NnMaskSpec | undefined;
-    bias?: string | undefined;
-    scale?: number | undefined;
+    bias?: OptInput<typeof StringType, StrInput>;
+    scale?: OptInput<typeof FloatType, FloatInput>;
     dropout?: NnAttentionDropoutSpec | undefined;
 }
 
 /** Options for {@link NetBuilder.call}. */
 export interface CallOptions {
-    name?: string | undefined;
-    training?: boolean | undefined;
-    precision?: NnPrecisionName | undefined;
+    /** Weight prefix for the sub-module's parameters (defaults to `""`, resolving top-level names with no leading dot). */
+    prefix?: StrInput | undefined;
+    name?: StrInput | undefined;
+    training?: OptInput<typeof BooleanType, BoolInput>;
+    precision?: OptInput<typeof NnPrecisionType, NnPrecisionName | Expr<typeof NnPrecisionType>>;
 }
-
-/** Handle returned by {@link NetBuilder.call} and {@link NetBuilder.loop}. */
-export interface MultiOutputHandle {
-    /** Node name (selects the single output directly if the module/loop has only one). */
-    readonly name: string;
-    /** Operand `"<node>.<output>"` selecting one named output of the call or loop. */
-    out(outputName: string): string;
-}
-
-/** Schedule shorthand accepted by {@link trainConfig}. */
-export type NnScheduleSpec =
-    | "constant"
-    | { warmup_cosine: { warmupSteps: number | bigint; minLr?: number | undefined; unit?: "step" | "epoch" | undefined } }
-    | { warmup_linear: { warmupSteps: number | bigint; unit?: "step" | "epoch" | undefined } }
-    | { reduce_on_plateau: { factor: number; patience: number | bigint; minLr?: number | undefined; threshold?: number | undefined } };
 
 /** Options for {@link runConfig}. */
 export interface RunConfigOptions {
-    device?: NnDeviceName | undefined;
-    seed?: number | bigint | undefined;
-    training?: boolean | undefined;
-    precision?: NnPrecisionName | undefined;
+    device?: NnDeviceName | Expr<typeof NnDeviceType> | undefined;
+    seed?: IntInput | undefined;
+    training?: BoolInput | undefined;
+    precision?: NnPrecisionName | Expr<typeof NnPrecisionType> | undefined;
 }
 
 /** Options for {@link trainConfig}. */
 export interface TrainConfigOptions {
-    loss: string;
-    lossWeight?: string | undefined;
-    validation?: string | { value: string; weight?: string | undefined } | undefined;
-    metrics?: Record<string, string | { value: string; weight?: string | undefined }> | undefined;
-    lr?: number | undefined;
-    beta1?: number | undefined;
-    beta2?: number | undefined;
-    eps?: number | undefined;
-    weightDecay?: number | undefined;
+    loss: StrInput;
+    lossWeight?: OptInput<typeof StringType, StrInput>;
+    validation?: OptInput<typeof NnValidationType, NnValidationSpec>;
+    metrics?: Expr<DictType<typeof StringType, typeof NnValidationType>> | Readonly<Record<string, NnValidationSpec>> | undefined;
+    optimizer?: Expr<typeof NnOptimizerType> | undefined;
+    lr?: FloatInput | undefined;
+    beta1?: FloatInput | undefined;
+    beta2?: FloatInput | undefined;
+    eps?: FloatInput | undefined;
+    weightDecay?: FloatInput | undefined;
     schedule?: NnScheduleSpec | undefined;
-    clipNorm?: number | undefined;
-    ema?: { decay: number; warmup?: boolean | undefined } | undefined;
-    shuffle?: boolean | undefined;
-    epochs?: number | bigint | undefined;
-    patience?: number | bigint | undefined;
-    select?: "best" | "last" | undefined;
-    gradAccumSteps?: number | bigint | undefined;
-    precision?: NnPrecisionName | undefined;
-    seed?: number | bigint | undefined;
-    device?: NnDeviceName | undefined;
-    recompute?: Iterable<string> | undefined;
-    progress?: number | bigint | undefined;
+    clipNorm?: OptInput<typeof FloatType, FloatInput>;
+    ema?: OptInput<typeof NnEmaType, NnEmaSpec>;
+    shuffle?: BoolInput | undefined;
+    epochs?: IntInput | undefined;
+    patience?: OptInput<typeof IntegerType, IntInput>;
+    select?: "best" | "last" | Expr<typeof NnSelectType> | undefined;
+    gradAccumSteps?: IntInput | undefined;
+    precision?: NnPrecisionName | Expr<typeof NnPrecisionType> | undefined;
+    seed?: IntInput | undefined;
+    device?: NnDeviceName | Expr<typeof NnDeviceType> | undefined;
+    recompute?: StrSetInput | undefined;
+    progress?: OptInput<typeof IntegerType, IntInput>;
 }
 
-type NetValue = ValueTypeOf<typeof NetType>;
-type OpValue = NetValue["nodes"][number]["op"];
+/** Sub-network callback receiving the East block builder first, then the fresh sub-builder. */
+export type NetBuildCallback = (
+    $: BlockBuilder<any>,
+    g: NetBuilder,
+) => RefDictInput | Expr<typeof NetType>;
 
-function toBigInt(n: number | bigint): bigint {
-    return typeof n === "bigint" ? n : BigInt(n);
+// ============================================================================
+// Pure East IR conversion helpers (never coerce expressions in JS)
+// ============================================================================
+
+function exprType(e: Expr<any>): EastType {
+    return Expr.type(e);
 }
 
-function encodeInit(init: NnInitSpec): ValueTypeOf<typeof NnInitType> {
-    if (typeof init === "string") return variant(init, null);
-    if ("constant" in init) return variant("constant", init.constant);
-    if ("normal" in init) return variant("normal", init.normal);
-    if ("uniform" in init) return variant("uniform", init.uniform);
-    if ("trunc_normal" in init) return variant("trunc_normal", init.trunc_normal);
-    return variant("orthogonal", init.orthogonal);
-}
-
-function encodeMask(mask: NnMaskSpec): ValueTypeOf<typeof NnMaskType> {
-    if (mask === "none") return variant("none", null);
-    if (mask === "causal") return variant("causal", null);
-    if ("segments" in mask) return variant("segments", { ids: mask.segments.ids, causal: mask.segments.causal ?? false });
-    return variant("key_sets", { ptr: mask.key_sets.ptr, keys: mask.key_sets.keys });
-}
-
-function encodeAttentionDropout(drop: NnAttentionDropoutSpec): ValueTypeOf<typeof NnAttentionDropoutType> {
-    if (drop === "none") return variant("none", null);
-    if ("fused" in drop) return variant("fused", drop.fused);
-    return variant("deterministic", drop.deterministic);
-}
-
-/** Build a parameter specification value for {@link NnParamSpecType}. */
-export function paramSpec(
-    shape: readonly (number | bigint)[],
-    opts: ParamOptions = {},
-): ValueTypeOf<typeof NnParamSpecType> {
-    const init = opts.init ?? (shape.length >= 2 ? "xavier_uniform" : "zeros");
-    const decay = opts.decay ?? (shape.length >= 2 ? 1.0 : 0.0);
-    return {
-        shape: shape.map(toBigInt),
-        init: encodeInit(init),
-        trainable: opts.trainable ?? true,
-        decay,
-        lr_scale: opts.lrScale ?? 1.0,
-    };
-}
-
-/** Build an {@link NnRunConfigType} value with sensible defaults (`auto`, `seed: 0`, `training: false`, `f32`). */
-export function runConfig(opts: RunConfigOptions = {}): ValueTypeOf<typeof NnRunConfigType> {
-    return {
-        device: variant(opts.device ?? "auto", null) as ValueTypeOf<typeof NnDeviceType>,
-        seed: toBigInt(opts.seed ?? 0),
-        training: opts.training ?? false,
-        precision: variant(opts.precision ?? "f32", null) as ValueTypeOf<typeof NnPrecisionType>,
-    };
-}
-
-/** Build an {@link NnTrainConfigType} value with sensible defaults for every optional field. */
-export function trainConfig(opts: TrainConfigOptions): ValueTypeOf<typeof NnTrainConfigType> {
-    const toVal = (v: string | { value: string; weight?: string | undefined }): ValueTypeOf<typeof NnValidationType> =>
-        typeof v === "string"
-            ? { value: v, weight: none }
-            : { value: v.value, weight: v.weight !== undefined ? some(v.weight) : none };
-
-    const metricsMap = new Map<string, ValueTypeOf<typeof NnValidationType>>();
-    if (opts.metrics) {
-        for (const [k, v] of Object.entries(opts.metrics)) {
-            metricsMap.set(k, toVal(v));
-        }
+function widenExpr<T extends EastType>(e: Expr<any>, target: T): ExprType<T> {
+    const src = exprType(e);
+    if (isTypeEqual(src, target)) return e as ExprType<T>;
+    if (!isSubtype(src, target)) {
+        throw new Error(`Expected East expression of type ${printType(target)}, got ${printType(src)}`);
     }
+    return East.as(e as any, target);
+}
 
-    const schedSpec = opts.schedule ?? "constant";
-    let schedule: ValueTypeOf<typeof NnScheduleType>;
-    if (schedSpec === "constant") {
-        schedule = variant("constant", null);
-    } else if ("warmup_cosine" in schedSpec) {
-        schedule = variant("warmup_cosine", {
-            warmup_steps: toBigInt(schedSpec.warmup_cosine.warmupSteps),
-            min_lr: schedSpec.warmup_cosine.minLr ?? 0.0,
-            unit: variant(schedSpec.warmup_cosine.unit ?? "step", null) as ValueTypeOf<typeof NnScheduleUnitType>,
-        });
-    } else if ("warmup_linear" in schedSpec) {
-        schedule = variant("warmup_linear", {
-            warmup_steps: toBigInt(schedSpec.warmup_linear.warmupSteps),
-            unit: variant(schedSpec.warmup_linear.unit ?? "step", null) as ValueTypeOf<typeof NnScheduleUnitType>,
-        });
-    } else {
-        schedule = variant("reduce_on_plateau", {
-            factor: schedSpec.reduce_on_plateau.factor,
-            patience: toBigInt(schedSpec.reduce_on_plateau.patience),
-            min_lr: schedSpec.reduce_on_plateau.minLr ?? 0.0,
-            threshold: schedSpec.reduce_on_plateau.threshold ?? 0.0,
+function asInt(v: IntInput): IntegerExpr {
+    if (v instanceof Expr) return widenExpr(v, IntegerType) as IntegerExpr;
+    if (typeof v === "bigint") return East.value(v, IntegerType) as IntegerExpr;
+    if (typeof v === "number") return East.value(BigInt(Math.trunc(v)), IntegerType) as IntegerExpr;
+    throw new TypeError(`Expected Integer expression, bigint, or number`);
+}
+
+function asFloat(v: FloatInput): FloatExpr {
+    if (v instanceof Expr) return widenExpr(v, FloatType) as FloatExpr;
+    if (typeof v === "number") return East.value(v, FloatType) as FloatExpr;
+    throw new TypeError(`Expected Float expression or number`);
+}
+
+function asFloatOrFromInt(v: FloatInput | IntInput): FloatExpr {
+    if (v instanceof Expr) {
+        const t = exprType(v);
+        if (t.type === "Float") return v as FloatExpr;
+        if (t.type === "Integer") return (v as IntegerExpr).toFloat();
+        throw new Error(`Expected Float or Integer expression, got ${printType(t)}`);
+    }
+    if (typeof v === "bigint") return East.value(Number(v), FloatType) as FloatExpr;
+    return East.value(v, FloatType) as FloatExpr;
+}
+
+function asBool(v: BoolInput): BooleanExpr {
+    if (v instanceof Expr) return widenExpr(v, BooleanType) as BooleanExpr;
+    return East.value(v, BooleanType) as BooleanExpr;
+}
+
+function asStr(v: StrInput): StringExpr {
+    if (v instanceof TensorRef) return v.name;
+    if (v instanceof Expr) return widenExpr(v, StringType) as StringExpr;
+    return East.value(v, StringType) as StringExpr;
+}
+
+function refName(x: StrInput): StringExpr {
+    return asStr(x);
+}
+
+function asIntArray(v: IntArrayInput): ArrayExpr<typeof IntegerType> {
+    const target = ArrayType(IntegerType);
+    if (v instanceof Expr) return widenExpr(v, target) as ArrayExpr<typeof IntegerType>;
+    return East.value(v.map(asInt) as any, target) as ArrayExpr<typeof IntegerType>;
+}
+
+function asStrArray(v: StrArrayInput): ArrayExpr<typeof StringType> {
+    const target = ArrayType(StringType);
+    if (v instanceof Expr) return widenExpr(v, target) as ArrayExpr<typeof StringType>;
+    return East.value(v.map(refName) as any, target) as ArrayExpr<typeof StringType>;
+}
+
+function asStrSet(v: StrSetInput): SetExpr<typeof StringType> {
+    const setTarget = SetType(StringType);
+    if (v instanceof Expr) {
+        const t = exprType(v);
+        if (isTypeEqual(t, setTarget)) return v as SetExpr<typeof StringType>;
+        if (isTypeEqual(t, ArrayType(StringType))) return (v as ArrayExpr<typeof StringType>).toSet();
+        throw new Error(`Expected Set<String> or Array<String> expression, got ${printType(t)}`);
+    }
+    const items = Array.from(v, asStr);
+    return East.value(new Set(items as any) as any, setTarget) as SetExpr<typeof StringType>;
+}
+
+function asRefDict(v: RefDictInput): DictExpr<typeof StringType, typeof StringType> {
+    const target = DictType(StringType, StringType);
+    if (v instanceof Expr) return widenExpr(v, target) as DictExpr<typeof StringType, typeof StringType>;
+    const entries: [StringExpr, StringExpr][] = Object.entries(v).map(([k, val]) => [East.value(k, StringType) as StringExpr, refName(val)]);
+    return East.value(new Map(entries as any) as any, target) as DictExpr<typeof StringType, typeof StringType>;
+}
+
+function asEnum<T extends EastType>(v: string | Expr<any>, typ: T): ExprType<T> {
+    if (v instanceof Expr) return widenExpr(v, typ);
+    return East.inCase(typ, v, null);
+}
+
+function asOption<T extends EastType, Raw>(
+    v: OptInput<T, Raw>,
+    innerTyp: T,
+    convert: (raw: Raw) => Expr<any>,
+): VariantExpr<any> {
+    const optTyp = OptionType(innerTyp);
+    if (v === undefined) return East.value(none as any, optTyp) as VariantExpr<any>;
+    if (v instanceof Expr) {
+        if (isSubtype(exprType(v), optTyp)) return widenExpr(v, optTyp) as VariantExpr<any>;
+        return East.inCase(optTyp, "some", convert(v as unknown as Raw)) as VariantExpr<any>;
+    }
+    return East.inCase(optTyp, "some", convert(v as Raw)) as VariantExpr<any>;
+}
+
+function asInit(init: NnInitSpec): ExprType<typeof NnInitType> {
+    if (init instanceof Expr) return widenExpr(init, NnInitType);
+    if (typeof init === "string") return East.inCase(NnInitType, init, null);
+    if ("constant" in init) return East.inCase(NnInitType, "constant", asFloat(init.constant));
+    if ("normal" in init) return East.inCase(NnInitType, "normal", asFloat(init.normal));
+    if ("uniform" in init) return East.inCase(NnInitType, "uniform", asFloat(init.uniform));
+    if ("trunc_normal" in init) return East.inCase(NnInitType, "trunc_normal", asFloat(init.trunc_normal));
+    return East.inCase(NnInitType, "orthogonal", asFloat(init.orthogonal));
+}
+
+function asMask(mask: NnMaskSpec): ExprType<typeof NnMaskType> {
+    if (mask instanceof Expr) return widenExpr(mask, NnMaskType);
+    if (typeof mask === "string") return East.inCase(NnMaskType, mask, null);
+    if ("segments" in mask) {
+        return East.inCase(NnMaskType, "segments", {
+            ids: refName(mask.segments.ids),
+            causal: asBool(mask.segments.causal ?? false),
         });
     }
-
-    const optimizer: ValueTypeOf<typeof NnOptimizerType> = variant("adamw", {
-        lr: opts.lr ?? 1e-3,
-        beta1: opts.beta1 ?? 0.9,
-        beta2: opts.beta2 ?? 0.999,
-        eps: opts.eps ?? 1e-8,
-        weight_decay: opts.weightDecay ?? 0.0,
+    return East.inCase(NnMaskType, "key_sets", {
+        ptr: refName(mask.key_sets.ptr),
+        keys: refName(mask.key_sets.keys),
     });
+}
 
-    const ema: ValueTypeOf<typeof NnTrainConfigType>["ema"] =
-        opts.ema !== undefined ? some({ decay: opts.ema.decay, warmup: opts.ema.warmup ?? false } as ValueTypeOf<typeof NnEmaType>) : none;
+function asAttentionDropout(drop: NnAttentionDropoutSpec): ExprType<typeof NnAttentionDropoutType> {
+    if (drop instanceof Expr) return widenExpr(drop, NnAttentionDropoutType);
+    if (drop === "none") return East.inCase(NnAttentionDropoutType, "none", null);
+    if ("fused" in drop) return East.inCase(NnAttentionDropoutType, "fused", asFloat(drop.fused));
+    return East.inCase(NnAttentionDropoutType, "deterministic", asFloat(drop.deterministic));
+}
 
-    return {
-        loss: opts.loss,
-        loss_weight: opts.lossWeight !== undefined ? some(opts.lossWeight) : none,
-        validation: opts.validation !== undefined ? some(toVal(opts.validation)) : none,
-        metrics: metricsMap,
-        optimizer,
-        schedule,
-        clip_norm: opts.clipNorm !== undefined ? some(opts.clipNorm) : none,
-        ema,
-        shuffle: opts.shuffle ?? false,
-        epochs: toBigInt(opts.epochs ?? 1),
-        patience: opts.patience !== undefined ? some(toBigInt(opts.patience)) : none,
-        select: variant(opts.select ?? "best", null) as ValueTypeOf<typeof NnSelectType>,
-        grad_accum_steps: toBigInt(opts.gradAccumSteps ?? 1),
-        precision: variant(opts.precision ?? "f32", null) as ValueTypeOf<typeof NnPrecisionType>,
-        seed: toBigInt(opts.seed ?? 0),
-        device: variant(opts.device ?? "auto", null) as ValueTypeOf<typeof NnDeviceType>,
-        recompute: new Set<string>(opts.recompute ?? []),
-        progress: opts.progress !== undefined ? some(toBigInt(opts.progress)) : none,
-    };
+function asValidation(spec: NnValidationSpec): ExprType<typeof NnValidationType> {
+    if (spec instanceof Expr) {
+        if (isSubtype(exprType(spec), NnValidationType)) return widenExpr(spec, NnValidationType);
+        return East.struct(NnValidationType, {
+            value: widenExpr(spec, StringType),
+            weight: East.value(none as any, OptionType(StringType)),
+        });
+    }
+    if (typeof spec === "string" || spec instanceof TensorRef) {
+        return East.struct(NnValidationType, {
+            value: refName(spec),
+            weight: East.value(none as any, OptionType(StringType)),
+        });
+    }
+    return East.struct(NnValidationType, {
+        value: refName(spec.value),
+        weight: asOption(spec.weight, StringType, refName),
+    });
+}
+
+function asSchedule(spec: NnScheduleSpec): ExprType<typeof NnScheduleType> {
+    if (spec instanceof Expr) return widenExpr(spec, NnScheduleType);
+    if (spec === "constant") return East.inCase(NnScheduleType, "constant", null);
+    if ("warmup_cosine" in spec) {
+        return East.inCase(NnScheduleType, "warmup_cosine", {
+            warmup_steps: asInt(spec.warmup_cosine.warmupSteps),
+            min_lr: asFloat(spec.warmup_cosine.minLr ?? 0.0),
+            unit: asEnum(spec.warmup_cosine.unit ?? "step", NnScheduleUnitType),
+        });
+    }
+    if ("warmup_linear" in spec) {
+        return East.inCase(NnScheduleType, "warmup_linear", {
+            warmup_steps: asInt(spec.warmup_linear.warmupSteps),
+            unit: asEnum(spec.warmup_linear.unit ?? "step", NnScheduleUnitType),
+        });
+    }
+    return East.inCase(NnScheduleType, "reduce_on_plateau", {
+        factor: asFloat(spec.reduce_on_plateau.factor),
+        patience: asInt(spec.reduce_on_plateau.patience),
+        min_lr: asFloat(spec.reduce_on_plateau.minLr ?? 0.0),
+        threshold: asFloat(spec.reduce_on_plateau.threshold ?? 0.0),
+    });
+}
+
+function asEmaStruct(spec: NnEmaSpec): ExprType<typeof NnEmaType> {
+    if (spec instanceof Expr) return widenExpr(spec, NnEmaType);
+    return East.struct(NnEmaType, {
+        decay: asFloat(spec.decay),
+        warmup: asBool(spec.warmup ?? false),
+    });
+}
+
+function asSteps(spec: NnStepsSpec): ExprType<typeof NnStepsType> {
+    if (spec instanceof Expr) {
+        if (isSubtype(exprType(spec), NnStepsType)) return widenExpr(spec, NnStepsType);
+        return East.inCase(NnStepsType, "fixed", widenExpr(spec, IntegerType));
+    }
+    if (typeof spec === "object" && spec !== null && "until" in spec) {
+        return East.inCase(NnStepsType, "until", {
+            output: asStr(spec.until),
+            max: asInt(spec.max),
+        });
+    }
+    return East.inCase(NnStepsType, "fixed", asInt(spec));
+}
+
+function asIntPair(
+    v: IntInput | readonly [IntInput, IntInput] | Expr<ArrayType<typeof IntegerType>>,
+    $: BlockBuilder<any>,
+): ArrayExpr<typeof IntegerType> {
+    const target = ArrayType(IntegerType);
+    if (v instanceof Expr) {
+        if (isTypeEqual(exprType(v), target)) return v as ArrayExpr<typeof IntegerType>;
+        const s = $.const(widenExpr(v, IntegerType), IntegerType);
+        return East.value([s, s] as any, target) as ArrayExpr<typeof IntegerType>;
+    }
+    if (Array.isArray(v)) {
+        return East.value([asInt(v[0]), asInt(v[1])] as any, target) as ArrayExpr<typeof IntegerType>;
+    }
+    const scalar = asInt(v as IntInput);
+    return East.value([scalar, scalar] as any, target) as ArrayExpr<typeof IntegerType>;
+}
+
+// ============================================================================
+// Pure East config builders (NnParamSpecType, NnRunConfigType, NnTrainConfigType)
+// ============================================================================
+
+const _paramSpecDynamic = East.function(
+    [ArrayType(IntegerType), OptionType(NnInitType), BooleanType, OptionType(FloatType), FloatType],
+    NnParamSpecType,
+    ($, shape, initOpt, trainable, decayOpt, lrScale) => {
+        const isMatrix = $.const(East.greaterEqual(shape.size(), 2n));
+        const init = initOpt.match({
+            some: (_$, v) => v,
+            none: () => isMatrix.ifElse(
+                () => East.inCase(NnInitType, "xavier_uniform", null),
+                () => East.inCase(NnInitType, "zeros", null),
+            ),
+        });
+        const decay = decayOpt.match({
+            some: (_$, v) => v,
+            none: () => isMatrix.ifElse(() => East.value(1.0), () => East.value(0.0)),
+        });
+        return East.struct(NnParamSpecType, { shape, init, trainable, decay, lr_scale: lrScale });
+    },
+);
+
+/**
+ * Build an {@link NnParamSpecType} East expression with sensible defaults.
+ *
+ * Accepts literals or East expressions for every field, including a dynamic
+ * `ArrayExpr<IntegerType>` for `shape`.
+ *
+ * @param shape - Parameter dimensions (static array or dynamic `ArrayExpr<IntegerType>`)
+ * @param opts - Initialisation, trainability, weight-decay multiplier, and learning-rate scale
+ * @returns An East expression of {@link NnParamSpecType}
+ */
+export function paramSpec(
+    shape: IntArrayInput,
+    opts: ParamOptions = {},
+): ExprType<typeof NnParamSpecType> {
+    const shapeExpr = asIntArray(shape);
+    if (shape instanceof Expr && (opts.init === undefined || opts.decay === undefined)) {
+        return _paramSpecDynamic(
+            shapeExpr,
+            asOption<typeof NnInitType, NnInitSpec>(opts.init, NnInitType, asInit) as any,
+            asBool(opts.trainable ?? true),
+            asOption<typeof FloatType, FloatInput>(opts.decay, FloatType, asFloat) as any,
+            asFloat(opts.lrScale ?? 1.0),
+        );
+    }
+    const isMatrix = !Array.isArray(shape) ? false : shape.length >= 2;
+    const init = asInit(opts.init ?? (isMatrix ? "xavier_uniform" : "zeros"));
+    const decay = asFloat(opts.decay ?? (isMatrix ? 1.0 : 0.0));
+    return East.struct(NnParamSpecType, {
+        shape: shapeExpr,
+        init,
+        trainable: asBool(opts.trainable ?? true),
+        decay,
+        lr_scale: asFloat(opts.lrScale ?? 1.0),
+    });
 }
 
 /**
- * Fluent graph builder that emits plain {@link NetType} values.
+ * Build an {@link NnRunConfigType} East expression with sensible defaults
+ * (`device: "auto"`, `seed: 0n`, `training: false`, `precision: "f32"`).
  *
- * Auto-generates unique node names, provides sensible parameter defaults
- * (`decay: 1.0` for weights, `0.0` for biases/norms, `lr_scale: 1.0`), and
- * supports sub-module registration (`module` + `call`) and `loop` nodes.
+ * Every field accepts either a literal or an already-typed East expression.
+ *
+ * @param opts - Device, random seed, training mode, and forward precision
+ * @returns An East expression of {@link NnRunConfigType}
+ */
+export function runConfig(opts: RunConfigOptions = {}): ExprType<typeof NnRunConfigType> {
+    return East.struct(NnRunConfigType, {
+        device: asEnum(opts.device ?? "auto", NnDeviceType),
+        seed: asInt(opts.seed ?? 0n),
+        training: asBool(opts.training ?? false),
+        precision: asEnum(opts.precision ?? "f32", NnPrecisionType),
+    });
+}
+
+/**
+ * Build an {@link NnTrainConfigType} East expression with sensible defaults
+ * for every optional field.
+ *
+ * Every enum, optional, scalar, and collection field accepts either a shorthand
+ * literal or an already-typed East expression.
+ *
+ * @param opts - Training configuration options (`loss` is required)
+ * @returns An East expression of {@link NnTrainConfigType}
+ */
+export function trainConfig(opts: TrainConfigOptions): ExprType<typeof NnTrainConfigType> {
+    const metricsType = DictType(StringType, NnValidationType);
+    let metricsExpr: DictExpr<typeof StringType, typeof NnValidationType>;
+    if (opts.metrics === undefined) {
+        metricsExpr = East.value(new Map(), metricsType) as DictExpr<typeof StringType, typeof NnValidationType>;
+    } else if (opts.metrics instanceof Expr) {
+        metricsExpr = widenExpr(opts.metrics, metricsType) as DictExpr<typeof StringType, typeof NnValidationType>;
+    } else {
+        const entries = Object.entries(opts.metrics).map(([k, v]) => [East.value(k, StringType), asValidation(v)]);
+        metricsExpr = East.value(new Map(entries as any) as any, metricsType) as DictExpr<typeof StringType, typeof NnValidationType>;
+    }
+
+    const optimizer = opts.optimizer !== undefined
+        ? widenExpr(opts.optimizer, NnOptimizerType)
+        : East.inCase(NnOptimizerType, "adamw", {
+            lr: asFloat(opts.lr ?? 1e-3),
+            beta1: asFloat(opts.beta1 ?? 0.9),
+            beta2: asFloat(opts.beta2 ?? 0.999),
+            eps: asFloat(opts.eps ?? 1e-8),
+            weight_decay: asFloat(opts.weightDecay ?? 0.0),
+        });
+
+    return East.struct(NnTrainConfigType, {
+        loss: refName(opts.loss),
+        loss_weight: asOption(opts.lossWeight, StringType, refName),
+        validation: asOption(opts.validation, NnValidationType, asValidation),
+        metrics: metricsExpr,
+        optimizer,
+        schedule: asSchedule(opts.schedule ?? "constant"),
+        clip_norm: asOption(opts.clipNorm, FloatType, asFloat),
+        ema: asOption(opts.ema, NnEmaType, asEmaStruct),
+        shuffle: asBool(opts.shuffle ?? false),
+        epochs: asInt(opts.epochs ?? 1n),
+        patience: asOption(opts.patience, IntegerType, asInt),
+        select: asEnum(opts.select ?? "best", NnSelectType),
+        grad_accum_steps: asInt(opts.gradAccumSteps ?? 1n),
+        precision: asEnum(opts.precision ?? "f32", NnPrecisionType),
+        seed: asInt(opts.seed ?? 0n),
+        device: asEnum(opts.device ?? "auto", NnDeviceType),
+        recompute: asStrSet(opts.recompute ?? []),
+        progress: asOption(opts.progress, IntegerType, asInt),
+    });
+}
+
+// ============================================================================
+// NnValueType pack / unwrap East functions
+// ============================================================================
+
+function makePackers<E extends typeof FloatType | typeof IntegerType | typeof BooleanType>(
+    tag: NnDTypeName,
+    elemType: E,
+) {
+    const packVec = East.function([VectorType(elemType)], NnValueType, (_$, v) =>
+        East.inCase(NnValueType, tag, { shape: [v.length()], data: v }),
+    );
+    const packVecShape = East.function([VectorType(elemType), ArrayType(IntegerType)], NnValueType, (_$, v, shape) =>
+        East.inCase(NnValueType, tag, { shape, data: v }),
+    );
+    const packMat = East.function([MatrixType(elemType)], NnValueType, (_$, m) =>
+        East.inCase(NnValueType, tag, { shape: [m.rows(), m.cols()], data: m.toVector() }),
+    );
+    const packMatShape = East.function([MatrixType(elemType), ArrayType(IntegerType)], NnValueType, (_$, m, shape) =>
+        East.inCase(NnValueType, tag, { shape, data: m.toVector() }),
+    );
+    const packScalar = East.function([elemType], NnValueType, (_$, x) =>
+        East.inCase(NnValueType, tag, { shape: East.value([], ArrayType(IntegerType)), data: East.Vector.fill(1n, x) }),
+    );
+    return { packVec, packVecShape, packMat, packMatShape, packScalar };
+}
+
+const _packFloat = makePackers("float", FloatType);
+const _packFloat64 = makePackers("float64", FloatType);
+const _packInt = makePackers("integer", IntegerType);
+const _packBool = makePackers("boolean", BooleanType);
+
+function packDispatch<E extends typeof FloatType | typeof IntegerType | typeof BooleanType>(
+    packers: ReturnType<typeof makePackers<E>>,
+    elemType: E,
+    fnName: string,
+    data: Expr<MatrixType<E>> | Expr<VectorType<E>> | Expr<E> | number | bigint | boolean,
+    shape?: IntArrayInput,
+): ExprType<typeof NnValueType> {
+    const shapeExpr = shape !== undefined ? asIntArray(shape) : undefined;
+    if (data instanceof Expr) {
+        const t = exprType(data);
+        if (t.type === "Matrix") {
+            if (!isTypeEqual(t.element, elemType)) {
+                throw new Error(`${fnName}: expected Matrix<${printType(elemType)}>, got ${printType(t)}`);
+            }
+            return shapeExpr !== undefined ? packers.packMatShape(data as any, shapeExpr) : packers.packMat(data as any);
+        }
+        if (t.type === "Vector") {
+            if (!isTypeEqual(t.element, elemType)) {
+                throw new Error(`${fnName}: expected Vector<${printType(elemType)}>, got ${printType(t)}`);
+            }
+            return shapeExpr !== undefined ? packers.packVecShape(data as any, shapeExpr) : packers.packVec(data as any);
+        }
+        if (isTypeEqual(t, elemType)) {
+            if (shapeExpr !== undefined) {
+                return packers.packVecShape(East.Vector.fill(1n, data as any) as any, shapeExpr);
+            }
+            return packers.packScalar(data as any);
+        }
+        throw new Error(`${fnName}: expected Vector, Matrix, or ${printType(elemType)}, got ${printType(t)}`);
+    }
+    const scalar = elemType === FloatType
+        ? asFloat(data as number)
+        : elemType === IntegerType
+            ? asInt(data as bigint | number)
+            : asBool(data as boolean);
+    if (shapeExpr !== undefined) {
+        return packers.packVecShape(East.Vector.fill(1n, scalar as any) as any, shapeExpr);
+    }
+    return packers.packScalar(scalar as any);
+}
+
+/**
+ * Pack a `Vector<Float>`, `Matrix<Float>`, or `Float` scalar into {@link NnValueType} (`float` case).
+ *
+ * Defaults `shape` to `[length]` for a vector, `[rows, cols]` for a matrix, or `[]` for a scalar;
+ * pass `shape` explicitly for higher-rank tensors.
+ *
+ * @param data - Float vector, float matrix, or float scalar
+ * @param shape - Optional explicit tensor shape
+ * @returns An East expression of {@link NnValueType}
+ */
+export function packFloat(
+    data: Expr<MatrixType<typeof FloatType>> | Expr<VectorType<typeof FloatType>> | FloatInput,
+    shape?: IntArrayInput,
+): ExprType<typeof NnValueType> {
+    return packDispatch(_packFloat, FloatType, "packFloat", data, shape);
+}
+
+/**
+ * Pack a `Vector<Float>`, `Matrix<Float>`, or `Float` scalar into {@link NnValueType} (`float64` case).
+ *
+ * @param data - Float vector, float matrix, or float scalar
+ * @param shape - Optional explicit tensor shape
+ * @returns An East expression of {@link NnValueType}
+ */
+export function packFloat64(
+    data: Expr<MatrixType<typeof FloatType>> | Expr<VectorType<typeof FloatType>> | FloatInput,
+    shape?: IntArrayInput,
+): ExprType<typeof NnValueType> {
+    return packDispatch(_packFloat64, FloatType, "packFloat64", data, shape);
+}
+
+/**
+ * Pack a `Vector<Integer>`, `Matrix<Integer>`, or `Integer` scalar into {@link NnValueType} (`integer` case).
+ *
+ * @param data - Integer vector, integer matrix, or integer scalar
+ * @param shape - Optional explicit tensor shape
+ * @returns An East expression of {@link NnValueType}
+ */
+export function packInt(
+    data: Expr<MatrixType<typeof IntegerType>> | Expr<VectorType<typeof IntegerType>> | IntInput,
+    shape?: IntArrayInput,
+): ExprType<typeof NnValueType> {
+    return packDispatch(_packInt, IntegerType, "packInt", data, shape);
+}
+
+/**
+ * Pack a `Vector<Boolean>`, `Matrix<Boolean>`, or `Boolean` scalar into {@link NnValueType} (`boolean` case).
+ *
+ * @param data - Boolean vector, boolean matrix, or boolean scalar
+ * @param shape - Optional explicit tensor shape
+ * @returns An East expression of {@link NnValueType}
+ */
+export function packBool(
+    data: Expr<MatrixType<typeof BooleanType>> | Expr<VectorType<typeof BooleanType>> | BoolInput,
+    shape?: IntArrayInput,
+): ExprType<typeof NnValueType> {
+    return packDispatch(_packBool, BooleanType, "packBool", data, shape);
+}
+
+/** Extract the {@link TensorType} struct from a `float` {@link NnValueType} (errors on other cases). */
+export const unwrapFloat = East.function([NnValueType], TensorType, (_$, v) =>
+    v.match({
+        float: (_$, t) => t,
+        float64: () => East.error("unwrapFloat: expected 'float' tensor, got 'float64'"),
+        integer: () => East.error("unwrapFloat: expected 'float' tensor, got 'integer'"),
+        boolean: () => East.error("unwrapFloat: expected 'float' tensor, got 'boolean'"),
+    }),
+);
+
+/** Extract the {@link TensorType} struct from a `float64` {@link NnValueType} (errors on other cases). */
+export const unwrapFloat64 = East.function([NnValueType], TensorType, (_$, v) =>
+    v.match({
+        float: () => East.error("unwrapFloat64: expected 'float64' tensor, got 'float'"),
+        float64: (_$, t) => t,
+        integer: () => East.error("unwrapFloat64: expected 'float64' tensor, got 'integer'"),
+        boolean: () => East.error("unwrapFloat64: expected 'float64' tensor, got 'boolean'"),
+    }),
+);
+
+/** Extract the {@link IntegerTensorType} struct from an `integer` {@link NnValueType} (errors on other cases). */
+export const unwrapInt = East.function([NnValueType], IntegerTensorType, (_$, v) =>
+    v.match({
+        float: () => East.error("unwrapInt: expected 'integer' tensor, got 'float'"),
+        float64: () => East.error("unwrapInt: expected 'integer' tensor, got 'float64'"),
+        integer: (_$, t) => t,
+        boolean: () => East.error("unwrapInt: expected 'integer' tensor, got 'boolean'"),
+    }),
+);
+
+/** Extract the {@link BooleanTensorType} struct from a `boolean` {@link NnValueType} (errors on other cases). */
+export const unwrapBool = East.function([NnValueType], BooleanTensorType, (_$, v) =>
+    v.match({
+        float: () => East.error("unwrapBool: expected 'boolean' tensor, got 'float'"),
+        float64: () => East.error("unwrapBool: expected 'boolean' tensor, got 'float64'"),
+        integer: () => East.error("unwrapBool: expected 'boolean' tensor, got 'integer'"),
+        boolean: (_$, t) => t,
+    }),
+);
+
+/** Extract the flat `Vector<Float>` data from a `float` {@link NnValueType}. */
+export const unwrapFloatVector = East.function([NnValueType], VectorType(FloatType), (_$, v) => unwrapFloat(v).data);
+
+/** Extract the flat `Vector<Float>` data from a `float64` {@link NnValueType}. */
+export const unwrapFloat64Vector = East.function([NnValueType], VectorType(FloatType), (_$, v) => unwrapFloat64(v).data);
+
+/** Extract the flat `Vector<Integer>` data from an `integer` {@link NnValueType}. */
+export const unwrapIntVector = East.function([NnValueType], VectorType(IntegerType), (_$, v) => unwrapInt(v).data);
+
+/** Extract the flat `Vector<Boolean>` data from a `boolean` {@link NnValueType}. */
+export const unwrapBoolVector = East.function([NnValueType], VectorType(BooleanType), (_$, v) => unwrapBool(v).data);
+
+/** Extract a rank-2 `float` {@link NnValueType} as `Matrix<Float>` (safely handles 0-row / 0-col tensors). */
+export const unwrapFloatMatrix = East.function([NnValueType], MatrixType(FloatType), ($, v) => {
+    const t = $.const(unwrapFloat(v));
+    $.if(East.notEqual(t.shape.size(), 2n), ($) => {
+        $.error(East.str`unwrapFloatMatrix: expected rank-2 tensor, got rank ${t.shape.size()}`);
+    });
+    const rows = $.const(t.shape.get(0n));
+    const cols = $.const(t.shape.get(1n));
+    return East.equal(rows, 0n).bitOr(East.equal(cols, 0n)).ifElse(
+        () => East.Matrix.zeros(rows, cols),
+        () => t.data.toMatrix(rows, cols),
+    );
+});
+
+/** Extract a rank-2 `float64` {@link NnValueType} as `Matrix<Float>` (safely handles 0-row / 0-col tensors). */
+export const unwrapFloat64Matrix = East.function([NnValueType], MatrixType(FloatType), ($, v) => {
+    const t = $.const(unwrapFloat64(v));
+    $.if(East.notEqual(t.shape.size(), 2n), ($) => {
+        $.error(East.str`unwrapFloat64Matrix: expected rank-2 tensor, got rank ${t.shape.size()}`);
+    });
+    const rows = $.const(t.shape.get(0n));
+    const cols = $.const(t.shape.get(1n));
+    return East.equal(rows, 0n).bitOr(East.equal(cols, 0n)).ifElse(
+        () => East.Matrix.zeros(rows, cols),
+        () => t.data.toMatrix(rows, cols),
+    );
+});
+
+/** Extract a rank-2 `integer` {@link NnValueType} as `Matrix<Integer>` (safely handles 0-row / 0-col tensors). */
+export const unwrapIntMatrix = East.function([NnValueType], MatrixType(IntegerType), ($, v) => {
+    const t = $.const(unwrapInt(v));
+    $.if(East.notEqual(t.shape.size(), 2n), ($) => {
+        $.error(East.str`unwrapIntMatrix: expected rank-2 tensor, got rank ${t.shape.size()}`);
+    });
+    const rows = $.const(t.shape.get(0n));
+    const cols = $.const(t.shape.get(1n));
+    return East.equal(rows, 0n).bitOr(East.equal(cols, 0n)).ifElse(
+        () => East.Matrix.fill(rows, cols, 0n),
+        () => t.data.toMatrix(rows, cols),
+    );
+});
+
+/** Extract a rank-2 `boolean` {@link NnValueType} as `Matrix<Boolean>` (safely handles 0-row / 0-col tensors). */
+export const unwrapBoolMatrix = East.function([NnValueType], MatrixType(BooleanType), ($, v) => {
+    const t = $.const(unwrapBool(v));
+    $.if(East.notEqual(t.shape.size(), 2n), ($) => {
+        $.error(East.str`unwrapBoolMatrix: expected rank-2 tensor, got rank ${t.shape.size()}`);
+    });
+    const rows = $.const(t.shape.get(0n));
+    const cols = $.const(t.shape.get(1n));
+    return East.equal(rows, 0n).bitOr(East.equal(cols, 0n)).ifElse(
+        () => East.Matrix.fill(rows, cols, false),
+        () => t.data.toMatrix(rows, cols),
+    );
+});
+
+// ============================================================================
+// TensorRef & MultiOutputRef — fluent East-backed operand handles
+// ============================================================================
+
+/** Scalar or tensor operand accepted by {@link TensorRef} arithmetic methods. */
+export type TensorOrScalar = TensorRef | FloatInput | IntInput | BoolInput;
+
+/**
+ * Fluent handle to an input, parameter, or node inside a {@link NetBuilder}.
+ *
+ * `name` is an East `StringExpr` (already bound with `$.const` / `$.let` or a
+ * literal), so reusing a `TensorRef` never re-emits or re-evaluates its node.
+ */
+export class TensorRef {
+    readonly builder: NetBuilder;
+    readonly name: StringExpr;
+    readonly dtype: NnDTypeName | undefined;
+
+    constructor(builder: NetBuilder, name: StringExpr, dtype?: NnDTypeName) {
+        this.builder = builder;
+        this.name = name;
+        this.dtype = dtype;
+    }
+
+    /** Return a handle to the same tensor that emits subsequent ops into block `$`. */
+    at($: BlockBuilder<any>): TensorRef {
+        return new TensorRef(this.builder.at($), this.name, this.dtype);
+    }
+
+    private coerce(other: TensorOrScalar, forceDtype?: NnDTypeName): TensorRef {
+        if (other instanceof TensorRef) return other;
+        if (forceDtype !== undefined) return this.builder.constant(other, forceDtype);
+        if (other instanceof Expr) {
+            const t = exprType(other);
+            if (t.type === "Boolean") return this.builder.constant(other, "boolean");
+            if (t.type === "Integer") {
+                if (this.dtype === "integer") return this.builder.constant(other, "integer");
+                const target: NnDTypeName = this.dtype === "float64" ? "float64" : "float";
+                return this.builder.constant((other as IntegerExpr).toFloat(), target);
+            }
+            if (t.type === "Float") {
+                const target: NnDTypeName = this.dtype === "float64" ? "float64" : "float";
+                return this.builder.constant(other, target);
+            }
+            throw new Error(`TensorRef cannot coerce East expression of type ${printType(t)}`);
+        }
+        if (typeof other === "boolean") return this.builder.constant(other, "boolean");
+        if (typeof other === "bigint") {
+            const target: NnDTypeName = this.dtype === "integer" || this.dtype === "float64" ? this.dtype : "float";
+            return this.builder.constant(other, target);
+        }
+        const target: NnDTypeName = this.dtype === "float64" ? "float64" : "float";
+        return this.builder.constant(other, target);
+    }
+
+    // Binary element-wise
+    add(other: TensorOrScalar, name?: StrInput): TensorRef { return this.builder.add(this, this.coerce(other), name); }
+    sub(other: TensorOrScalar, name?: StrInput): TensorRef { return this.builder.sub(this, this.coerce(other), name); }
+    mul(other: TensorOrScalar, name?: StrInput): TensorRef { return this.builder.mul(this, this.coerce(other), name); }
+    div(other: TensorOrScalar, name?: StrInput): TensorRef {
+        const dt: NnDTypeName = this.dtype === "float64" ? "float64" : "float";
+        return this.builder.div(this, this.coerce(other, dt), name);
+    }
+    floorDiv(other: TensorOrScalar, name?: StrInput): TensorRef { return this.builder.floorDiv(this, this.coerce(other, "integer"), name); }
+    pow(other: TensorOrScalar, name?: StrInput): TensorRef {
+        const dt: NnDTypeName = this.dtype === "float64" ? "float64" : "float";
+        return this.builder.pow(this, this.coerce(other, dt), name);
+    }
+    remainder(other: TensorOrScalar, name?: StrInput): TensorRef { return this.builder.remainder(this, this.coerce(other), name); }
+    maximum(other: TensorOrScalar, name?: StrInput): TensorRef { return this.builder.maximum(this, this.coerce(other), name); }
+    minimum(other: TensorOrScalar, name?: StrInput): TensorRef { return this.builder.minimum(this, this.coerce(other), name); }
+    eq(other: TensorOrScalar, name?: StrInput): TensorRef { return this.builder.eq(this, this.coerce(other), name); }
+    ne(other: TensorOrScalar, name?: StrInput): TensorRef { return this.builder.ne(this, this.coerce(other), name); }
+    lt(other: TensorOrScalar, name?: StrInput): TensorRef { return this.builder.lt(this, this.coerce(other), name); }
+    le(other: TensorOrScalar, name?: StrInput): TensorRef { return this.builder.le(this, this.coerce(other), name); }
+    gt(other: TensorOrScalar, name?: StrInput): TensorRef { return this.builder.gt(this, this.coerce(other), name); }
+    ge(other: TensorOrScalar, name?: StrInput): TensorRef { return this.builder.ge(this, this.coerce(other), name); }
+    logicalNot(name?: StrInput): TensorRef { return this.builder.logicalNot(this, name); }
+    logicalAnd(other: TensorOrScalar, name?: StrInput): TensorRef { return this.builder.logicalAnd(this, this.coerce(other, "boolean"), name); }
+    logicalOr(other: TensorOrScalar, name?: StrInput): TensorRef { return this.builder.logicalOr(this, this.coerce(other, "boolean"), name); }
+
+    // Unary element-wise
+    neg(name?: StrInput): TensorRef { return this.builder.neg(this, name); }
+    abs(name?: StrInput): TensorRef { return this.builder.abs(this, name); }
+    floor(name?: StrInput): TensorRef { return this.builder.floor(this, name); }
+    ceil(name?: StrInput): TensorRef { return this.builder.ceil(this, name); }
+    round(name?: StrInput): TensorRef { return this.builder.round(this, name); }
+    exp(name?: StrInput): TensorRef { return this.builder.exp(this, name); }
+    expm1(name?: StrInput): TensorRef { return this.builder.expm1(this, name); }
+    log(name?: StrInput): TensorRef { return this.builder.log(this, name); }
+    log1p(name?: StrInput): TensorRef { return this.builder.log1p(this, name); }
+    sqrt(name?: StrInput): TensorRef { return this.builder.sqrt(this, name); }
+    erf(name?: StrInput): TensorRef { return this.builder.erf(this, name); }
+    lgamma(name?: StrInput): TensorRef { return this.builder.lgamma(this, name); }
+    softplus(name?: StrInput): TensorRef { return this.builder.softplus(this, name); }
+    sigmoid(name?: StrInput): TensorRef { return this.builder.sigmoid(this, name); }
+    tanh(name?: StrInput): TensorRef { return this.builder.tanh(this, name); }
+    relu(name?: StrInput): TensorRef { return this.builder.relu(this, name); }
+    gelu(approximate: "exact" | "tanh" | Expr<typeof NnGeluType> = "exact", name?: StrInput): TensorRef { return this.builder.gelu(this, approximate, name); }
+    silu(name?: StrInput): TensorRef { return this.builder.silu(this, name); }
+    clamp(min?: OptInput<typeof FloatType, FloatInput>, max?: OptInput<typeof FloatType, FloatInput>, name?: StrInput): TensorRef {
+        return this.builder.clamp(this, min, max, name);
+    }
+    sin(name?: StrInput): TensorRef { return this.builder.sin(this, name); }
+    cos(name?: StrInput): TensorRef { return this.builder.cos(this, name); }
+    nanToNum(opts?: { nan?: FloatInput | undefined; posinf?: FloatInput | undefined; neginf?: FloatInput | undefined }, name?: StrInput): TensorRef {
+        return this.builder.nanToNum(this, opts, name);
+    }
+    isNan(name?: StrInput): TensorRef { return this.builder.isNan(this, name); }
+    isFinite(name?: StrInput): TensorRef { return this.builder.isFinite(this, name); }
+    normalCdf(name?: StrInput): TensorRef { return this.builder.normalCdf(this, name); }
+    logNormalCdf(name?: StrInput): TensorRef { return this.builder.logNormalCdf(this, name); }
+    normalQuantile(name?: StrInput): TensorRef { return this.builder.normalQuantile(this, name); }
+    log1mexp(name?: StrInput): TensorRef { return this.builder.log1mexp(this, name); }
+
+    // Indexing, layout, and axis ops
+    takeAlong(index: StrInput, axis: IntInput, name?: StrInput): TensorRef { return this.builder.takeAlong(this, index, axis, name); }
+    maskSelect(mask: StrInput, name?: StrInput): TensorRef { return this.builder.maskSelect(this, mask, name); }
+    repeat(counts: StrInput, name?: StrInput): TensorRef { return this.builder.repeat(this, counts, name); }
+    split(axis: IntInput, sizes: IntArrayInput, part: IntInput, name?: StrInput): TensorRef { return this.builder.split(this, axis, sizes, part, name); }
+    slice(axis: IntInput, start: IntInput, stop?: OptInput<typeof IntegerType, IntInput>, name?: StrInput): TensorRef {
+        return this.builder.slice(this, axis, start, stop, name);
+    }
+    pad(axis: IntInput, before: IntInput, after: IntInput, mode: "zeros" | "replicate" | Expr<typeof NnPadModeType> = "zeros", name?: StrInput): TensorRef {
+        return this.builder.pad(this, axis, before, after, mode, name);
+    }
+    reshape(shape: IntArrayInput, name?: StrInput): TensorRef { return this.builder.reshape(this, shape, name); }
+    permute(axes: IntArrayInput, name?: StrInput): TensorRef { return this.builder.permute(this, axes, name); }
+    broadcast(like: StrInput, name?: StrInput): TensorRef { return this.builder.broadcast(this, like, name); }
+    cast(dtype: NnDTypeName | Expr<typeof NnDTypeType>, name?: StrInput): TensorRef { return this.builder.cast(this, dtype, name); }
+    shapeOf(axis: IntInput, name?: StrInput): TensorRef { return this.builder.shapeOf(this, axis, name); }
+    segmentReduce(segments: StrInput, size: StrInput, reduce: "sum" | "mean" | "max" | "min" | Expr<typeof NnReduceType>, name?: StrInput): TensorRef {
+        return this.builder.segmentReduce(this, segments, size, reduce, name);
+    }
+    segmentSoftmax(segments: StrInput, name?: StrInput): TensorRef { return this.builder.segmentSoftmax(this, segments, name); }
+    segmentLogSoftmax(segments: StrInput, name?: StrInput): TensorRef { return this.builder.segmentLogSoftmax(this, segments, name); }
+    scatterAdd(index: StrInput, size: StrInput, name?: StrInput): TensorRef { return this.builder.scatterAdd(this, index, size, name); }
+    sum(axis: IntInput = 0n, name?: StrInput): TensorRef { return this.builder.sum(this, axis, name); }
+    mean(axis: IntInput = 0n, name?: StrInput): TensorRef { return this.builder.mean(this, axis, name); }
+    max(axis: IntInput = 0n, name?: StrInput): TensorRef { return this.builder.max(this, axis, name); }
+    min(axis: IntInput = 0n, name?: StrInput): TensorRef { return this.builder.min(this, axis, name); }
+    logsumexp(axis: IntInput = 0n, name?: StrInput): TensorRef { return this.builder.logsumexp(this, axis, name); }
+    softmax(axis: IntInput = -1n, name?: StrInput): TensorRef { return this.builder.softmax(this, axis, name); }
+    logSoftmax(axis: IntInput = -1n, name?: StrInput): TensorRef { return this.builder.logSoftmax(this, axis, name); }
+    cumsum(axis: IntInput = 0n, name?: StrInput): TensorRef { return this.builder.cumsum(this, axis, name); }
+    cummax(axis: IntInput = 0n, name?: StrInput): TensorRef { return this.builder.cummax(this, axis, name); }
+    cummin(axis: IntInput = 0n, name?: StrInput): TensorRef { return this.builder.cummin(this, axis, name); }
+    argmax(axis: IntInput = -1n, name?: StrInput): TensorRef { return this.builder.argmax(this, axis, name); }
+    argmin(axis: IntInput = -1n, name?: StrInput): TensorRef { return this.builder.argmin(this, axis, name); }
+    argsort(axis: IntInput = -1n, descending: BoolInput = false, name?: StrInput): TensorRef { return this.builder.argsort(this, axis, descending, name); }
+
+    // Dense, pooling, norm, embedding, attention, and training
+    linear(inDim: IntInput, outDim: IntInput, opts?: LinearLayerOptions): TensorRef { return this.builder.linear(this, inDim, outDim, opts); }
+    linearOp(weight: StrInput, bias?: OptInput<typeof StringType, StrInput>, name?: StrInput): TensorRef { return this.builder.linearOp(this, weight, bias, name); }
+    conv1d(inChannels: IntInput, outChannels: IntInput, kernel: IntInput, opts?: ConvLayerOptions): TensorRef {
+        return this.builder.conv1d(this, inChannels, outChannels, kernel, opts);
+    }
+    conv1dOp(weight: StrInput, opts?: { bias?: OptInput<typeof StringType, StrInput>; stride?: IntInput | undefined; dilation?: IntInput | undefined; groups?: IntInput | undefined; name?: StrInput | undefined }): TensorRef {
+        return this.builder.conv1dOp(this, weight, opts);
+    }
+    conv2d(inChannels: IntInput, outChannels: IntInput, kernel: IntInput | readonly [IntInput, IntInput] | Expr<ArrayType<typeof IntegerType>>, opts?: ConvLayerOptions): TensorRef {
+        return this.builder.conv2d(this, inChannels, outChannels, kernel, opts);
+    }
+    conv2dOp(weight: StrInput, opts?: { bias?: OptInput<typeof StringType, StrInput>; stride?: IntInput | readonly [IntInput, IntInput] | Expr<ArrayType<typeof IntegerType>> | undefined; dilation?: IntInput | readonly [IntInput, IntInput] | Expr<ArrayType<typeof IntegerType>> | undefined; groups?: IntInput | undefined; name?: StrInput | undefined }): TensorRef {
+        return this.builder.conv2dOp(this, weight, opts);
+    }
+    avgPool1d(kernel: IntInput, stride?: IntInput, name?: StrInput): TensorRef { return this.builder.avgPool1d(this, kernel, stride, name); }
+    maxPool1d(kernel: IntInput, stride?: IntInput, name?: StrInput): TensorRef { return this.builder.maxPool1d(this, kernel, stride, name); }
+    maxPool2d(kernel: IntInput | readonly [IntInput, IntInput] | Expr<ArrayType<typeof IntegerType>>, stride?: IntInput | readonly [IntInput, IntInput] | Expr<ArrayType<typeof IntegerType>>, name?: StrInput): TensorRef {
+        return this.builder.maxPool2d(this, kernel, stride, name);
+    }
+    upsampleNearest(scale: IntInput, name?: StrInput): TensorRef { return this.builder.upsampleNearest(this, scale, name); }
+    upsampleLinear(scale: IntInput, name?: StrInput): TensorRef { return this.builder.upsampleLinear(this, scale, name); }
+    layerNorm(dim: IntInput, opts?: NormLayerOptions): TensorRef { return this.builder.layerNorm(this, dim, opts); }
+    layerNormOp(opts?: { weight?: OptInput<typeof StringType, StrInput>; bias?: OptInput<typeof StringType, StrInput>; eps?: FloatInput | undefined; name?: StrInput | undefined }): TensorRef {
+        return this.builder.layerNormOp(this, opts);
+    }
+    rmsNorm(dim: IntInput, opts?: NormLayerOptions): TensorRef { return this.builder.rmsNorm(this, dim, opts); }
+    rmsNormOp(opts?: { weight?: OptInput<typeof StringType, StrInput>; eps?: FloatInput | undefined; name?: StrInput | undefined }): TensorRef {
+        return this.builder.rmsNormOp(this, opts);
+    }
+    groupNorm(groups: IntInput, channels: IntInput, opts?: NormLayerOptions): TensorRef { return this.builder.groupNorm(this, groups, channels, opts); }
+    groupNormOp(groups: IntInput, opts?: { weight?: OptInput<typeof StringType, StrInput>; bias?: OptInput<typeof StringType, StrInput>; eps?: FloatInput | undefined; name?: StrInput | undefined }): TensorRef {
+        return this.builder.groupNormOp(this, groups, opts);
+    }
+    embedding(numEmbeddings: IntInput, embeddingDim: IntInput, opts?: EmbeddingLayerOptions): TensorRef {
+        return this.builder.embedding(this, numEmbeddings, embeddingDim, opts);
+    }
+    rotary(positions: StrInput, heads: IntInput, opts?: { base?: FloatInput | undefined; convention?: "halves" | "interleaved" | Expr<typeof NnRotaryType> | undefined; name?: StrInput | undefined }): TensorRef {
+        return this.builder.rotary(this, positions, heads, opts);
+    }
+    dropout(p: FloatInput, name?: StrInput): TensorRef { return this.builder.dropout(this, p, name); }
+    stopGradient(name?: StrInput): TensorRef { return this.builder.stopGradient(this, name); }
+}
+
+/** Handle returned by {@link NetBuilder.call} and {@link NetBuilder.loop}. */
+export class MultiOutputRef {
+    readonly builder: NetBuilder;
+    readonly name: StringExpr;
+
+    constructor(builder: NetBuilder, name: StringExpr) {
+        this.builder = builder;
+        this.name = name;
+    }
+
+    /** Return a view of this handle whose selected outputs emit into block `$`. */
+    at($: BlockBuilder<any>): MultiOutputRef {
+        return new MultiOutputRef(this.builder.at($), this.name);
+    }
+
+    /** Select one named output `"<node>.<outputName>"`. */
+    out(outputName: StrInput, dtype?: NnDTypeName): TensorRef {
+        return new TensorRef(this.builder, East.str`${this.name}.${asStr(outputName)}`, dtype);
+    }
+
+    /** Refer to the bare node name when the module or loop has exactly one output. */
+    single(dtype?: NnDTypeName): TensorRef {
+        return new TensorRef(this.builder, this.name, dtype);
+    }
+}
+
+// ============================================================================
+// NetBuilder — strictly East-IR graph builder
+// ============================================================================
+
+interface BuilderState {
+    readonly inputs: DictExpr<typeof StringType, typeof NnInputSpecType>;
+    readonly params: DictExpr<typeof StringType, typeof NnParamSpecType>;
+    readonly modules: DictExpr<typeof StringType, typeof NetType>;
+    readonly nodes: ArrayExpr<typeof NnNodeType>;
+    readonly sep: string;
+}
+
+/**
+ * Strictly East-only fluent graph builder emitting {@link NetType} IR inside
+ * an `East.function` body.
+ *
+ * All graph state (`inputs`, `params`, `modules`, `nodes`) lives in East IR
+ * collections allocated in the root block `$`, and node names are allocated
+ * dynamically from `nodes.size()`, making the builder safe inside `$.if`,
+ * `$.while`, and `$.for` via `g.at($)` and `g.let(ref)`.
+ *
+ * Auto-parameterised layers default to PyTorch-compatible dot-separated
+ * parameter names (`sep: "."`, e.g. `"fc.weight"`, `"layers.0.conv.bias"`).
  */
 export class NetBuilder {
-    private readonly inputs = new Map<string, ValueTypeOf<typeof NnInputSpecType>>();
-    private readonly params = new Map<string, ValueTypeOf<typeof NnParamSpecType>>();
-    private readonly modules = new Map<string, NetValue>();
-    private readonly nodes: { name: string; op: OpValue }[] = [];
-    private readonly usedNames = new Set<string>();
-    private counter = 0;
+    private readonly state: BuilderState;
+    private readonly $b: BlockBuilder<any>;
 
-    private fresh(hint: string, explicit?: string): string {
-        if (explicit !== undefined) {
-            if (this.usedNames.has(explicit)) throw new Error(`NetBuilder: duplicate name '${explicit}'`);
-            this.usedNames.add(explicit);
-            return explicit;
+    constructor($: BlockBuilder<any>, opts?: NetBuilderOptions, existingState?: BuilderState) {
+        this.$b = $;
+        if (existingState !== undefined) {
+            this.state = existingState;
+        } else {
+            this.state = {
+                inputs: $.const(new Map(), DictType(StringType, NnInputSpecType)) as DictExpr<typeof StringType, typeof NnInputSpecType>,
+                params: $.const(new Map(), DictType(StringType, NnParamSpecType)) as DictExpr<typeof StringType, typeof NnParamSpecType>,
+                modules: $.const(new Map(), DictType(StringType, NetType)) as DictExpr<typeof StringType, typeof NetType>,
+                nodes: $.const([], ArrayType(NnNodeType)) as ArrayExpr<typeof NnNodeType>,
+                sep: opts?.sep ?? ".",
+            };
         }
-        let candidate = `${hint}_${this.counter++}`;
-        while (this.usedNames.has(candidate)) candidate = `${hint}_${this.counter++}`;
-        this.usedNames.add(candidate);
-        return candidate;
     }
 
-    private emit(hint: string, op: OpValue, name?: string): string {
-        const n = this.fresh(hint, name);
-        this.nodes.push({ name: n, op });
-        return n;
+    /** Separator joining layer prefix and parameter suffix (`"."` by default). */
+    get sep(): string {
+        return this.state.sep;
     }
+
+    /** Return a lightweight view sharing this builder's state but emitting into block `$`. */
+    at($: BlockBuilder<any>): NetBuilder {
+        return new NetBuilder($, undefined, this.state);
+    }
+
+    /** Bind a mutable East `String` variable holding a tensor operand name (reassign with `$.assign(h.name, nxt.name)`). */
+    let(initial: StrInput, dtype?: NnDTypeName): TensorRef {
+        const variable = this.$b.let(refName(initial), StringType) as StringExpr;
+        const inferred = dtype ?? (initial instanceof TensorRef ? initial.dtype : undefined);
+        return new TensorRef(this, variable, inferred);
+    }
+
+    /** Wrap an existing operand name (static or dynamic `StringExpr`) as a {@link TensorRef}. */
+    ref(name: StrInput, dtype?: NnDTypeName): TensorRef {
+        const inferred = dtype ?? (name instanceof TensorRef ? name.dtype : undefined);
+        return new TensorRef(this, refName(name), inferred);
+    }
+
+    // ---- Internal IR emission -----------------------------------------------
+
+    private autoName(hint: string): StringExpr {
+        return East.str`${hint}_${this.state.nodes.size()}`;
+    }
+
+    private freshNodeName(hint: string, name?: StrInput): StringExpr {
+        if (name === undefined) {
+            return this.$b.const(this.autoName(hint), StringType) as StringExpr;
+        }
+        if (typeof name === "string") {
+            if (name.includes(".")) {
+                return this.$b.const(this.autoName(hint), StringType) as StringExpr;
+            }
+            return East.value(name, StringType) as StringExpr;
+        }
+        const nExpr = this.$b.const(asStr(name), StringType) as StringExpr;
+        return this.$b.const(
+            nExpr.contains(".").ifElse(() => this.autoName(hint), () => nExpr),
+            StringType,
+        ) as StringExpr;
+    }
+
+    private layerPrefix(hint: string, name?: StrInput): StringExpr {
+        if (name === undefined) return this.$b.const(this.autoName(hint), StringType) as StringExpr;
+        if (typeof name === "string") return East.value(name, StringType) as StringExpr;
+        return this.$b.const(asStr(name), StringType) as StringExpr;
+    }
+
+    private emit(hint: string, tag: string, payload: Record<string, unknown>, name?: StrInput, dtype?: NnDTypeName): TensorRef {
+        const nodeName = this.freshNodeName(hint, name);
+        const op = East.inCase(NnOpType, tag, payload);
+        this.$b(this.state.nodes.pushLast(East.struct(NnNodeType, { name: nodeName, op }) as any));
+        return new TensorRef(this, nodeName, dtype);
+    }
+
+    private optParam(
+        flag: BoolInput,
+        paramName: StringExpr,
+        shape: IntArrayInput,
+        opts: ParamOptions,
+    ): OptInput<typeof StringType, TensorRef> {
+        if (typeof flag === "boolean") {
+            if (!flag) return undefined;
+            return this.param(paramName, shape, opts);
+        }
+        const optVar = this.$b.let(East.value(none as any, OptionType(StringType)), OptionType(StringType));
+        this.$b.if(asBool(flag), ($tb) => {
+            const p = this.at($tb).param(paramName, shape, opts);
+            $tb.assign(optVar as any, East.inCase(OptionType(StringType), "some", p.name) as any);
+        });
+        return optVar as Expr<OptionType<typeof StringType>>;
+    }
+
+    // ---- Graph structure declarations ---------------------------------------
 
     /** Declare a network input (`dtype` defaults to `"float"`). */
-    input(name: string, rank: number | bigint, dtype: NnDTypeName = "float"): string {
-        if (this.usedNames.has(name)) throw new Error(`NetBuilder: duplicate name '${name}'`);
-        this.usedNames.add(name);
-        this.inputs.set(name, { dtype: variant(dtype, null) as ValueTypeOf<typeof NnDTypeType>, rank: toBigInt(rank) });
-        return name;
+    input(name: StrInput, rank: IntInput, dtype: NnDTypeName | Expr<typeof NnDTypeType> = "float"): TensorRef {
+        const nameExpr = typeof name === "string"
+            ? East.value(name, StringType) as StringExpr
+            : this.$b.const(asStr(name), StringType) as StringExpr;
+        const spec = East.struct(NnInputSpecType, { dtype: asEnum(dtype, NnDTypeType), rank: asInt(rank) });
+        this.$b(this.state.inputs.insert(nameExpr, spec as any));
+        return new TensorRef(this, nameExpr, typeof dtype === "string" ? dtype : undefined);
     }
 
-    /** Declare a parameter tensor directly. */
-    param(name: string, shape: readonly (number | bigint)[], opts: ParamOptions = {}): string {
-        if (this.usedNames.has(name)) throw new Error(`NetBuilder: duplicate name '${name}'`);
-        this.usedNames.add(name);
-        this.params.set(name, paramSpec(shape, opts));
-        return name;
+    /** Declare a parameter tensor directly (dot-separated names such as `"fc.weight"` are supported). */
+    param(name: StrInput, shape: IntArrayInput, opts: ParamOptions = {}): TensorRef {
+        const nameExpr = typeof name === "string"
+            ? East.value(name, StringType) as StringExpr
+            : this.$b.const(asStr(name), StringType) as StringExpr;
+        this.$b(this.state.params.insert(nameExpr, paramSpec(shape, opts) as any));
+        return new TensorRef(this, nameExpr, "float");
     }
 
-    /** Register a reusable sub-module by name. */
-    module(name: string, fn: (g: NetBuilder) => Record<string, string>): this {
-        this.modules.set(name, buildNet(fn));
+    /**
+     * Register a reusable sub-module by name (fluent: returns `this`).
+     *
+     * Accepts either a {@link NetType} expression directly or a block-first
+     * callback `($, sub) => outputs`.
+     */
+    module(name: StrInput, netOrFn: Expr<typeof NetType> | NetBuildCallback): this {
+        let subNet: ExprType<typeof NetType>;
+        if (typeof netOrFn === "function") {
+            const sub = new NetBuilder(this.$b, { sep: this.state.sep });
+            const res = netOrFn(this.$b, sub);
+            subNet = res instanceof Expr && isTypeEqual(exprType(res), NetType)
+                ? res as ExprType<typeof NetType>
+                : sub.build(res as RefDictInput);
+        } else {
+            subNet = widenExpr(netOrFn, NetType);
+        }
+        this.$b(this.state.modules.insert(asStr(name), subNet as any));
         return this;
     }
 
-    /** Finalise the network with its named outputs (`outputName → operand`). */
-    build(outputs: Record<string, string>): NetValue {
-        return {
-            inputs: this.inputs,
-            params: this.params,
-            modules: this.modules,
-            nodes: this.nodes,
-            outputs: new Map(Object.entries(outputs)),
-        };
+    /** Finalise and return a {@link NetType} East expression. */
+    build(outputs: RefDictInput): ExprType<typeof NetType> {
+        return East.struct(NetType, {
+            inputs: this.state.inputs,
+            params: this.state.params,
+            modules: this.state.modules,
+            nodes: this.state.nodes,
+            outputs: asRefDict(outputs),
+        });
     }
 
     // ---- Indexing and layout ------------------------------------------------
 
-    gather(table: string, index: string, name?: string): string {
-        return this.emit("gather", variant("gather", { table, index }), name);
+    gather(table: StrInput, index: StrInput, name?: StrInput): TensorRef {
+        return this.emit("gather", "gather", { table: refName(table), index: refName(index) }, name);
     }
 
-    takeAlong(x: string, index: string, axis: number | bigint, name?: string): string {
-        return this.emit("take_along", variant("take_along", { x, index, axis: toBigInt(axis) }), name);
+    takeAlong(x: StrInput, index: StrInput, axis: IntInput, name?: StrInput): TensorRef {
+        return this.emit("take_along", "take_along", { x: refName(x), index: refName(index), axis: asInt(axis) }, name);
     }
 
-    maskSelect(x: string, mask: string, name?: string): string {
-        return this.emit("mask_select", variant("mask_select", { x, mask }), name);
+    maskSelect(x: StrInput, mask: StrInput, name?: StrInput): TensorRef {
+        return this.emit("mask_select", "mask_select", { x: refName(x), mask: refName(mask) }, name);
     }
 
-    maskIndices(mask: string, name?: string): string {
-        return this.emit("mask_indices", variant("mask_indices", { mask }), name);
+    maskIndices(mask: StrInput, name?: StrInput): TensorRef {
+        return this.emit("mask_indices", "mask_indices", { mask: refName(mask) }, name, "integer");
     }
 
-    repeat(x: string, counts: string, name?: string): string {
-        return this.emit("repeat", variant("repeat", { x, counts }), name);
+    repeat(x: StrInput, counts: StrInput, name?: StrInput): TensorRef {
+        return this.emit("repeat", "repeat", { x: refName(x), counts: refName(counts) }, name);
     }
 
-    range(start: number | bigint, stop: string, step: number | bigint = 1, name?: string): string {
-        return this.emit("range", variant("range", { start: toBigInt(start), stop, step: toBigInt(step) }), name);
+    range(start: IntInput, stop: StrInput, step: IntInput = 1n, name?: StrInput): TensorRef {
+        return this.emit("range", "range", { start: asInt(start), stop: refName(stop), step: asInt(step) }, name, "integer");
     }
 
-    searchsorted(sorted: string, values: string, right = false, name?: string): string {
-        return this.emit("searchsorted", variant("searchsorted", { sorted, values, right }), name);
+    searchsorted(sorted: StrInput, values: StrInput, right: BoolInput = false, name?: StrInput): TensorRef {
+        return this.emit("searchsorted", "searchsorted", { sorted: refName(sorted), values: refName(values), right: asBool(right) }, name, "integer");
     }
 
     embeddingBag(
-        table: string, index: string, segments: string, size: string, weights?: string, name?: string,
-    ): string {
-        return this.emit("embedding_bag", variant("embedding_bag", {
-            table, index, weights: weights !== undefined ? some(weights) : none, segments, size,
-        }), name);
+        table: StrInput, index: StrInput, segments: StrInput, size: StrInput,
+        weights?: OptInput<typeof StringType, StrInput>, name?: StrInput,
+    ): TensorRef {
+        return this.emit("embedding_bag", "embedding_bag", {
+            table: refName(table),
+            index: refName(index),
+            weights: asOption(weights, StringType, refName),
+            segments: refName(segments),
+            size: refName(size),
+        }, name);
     }
 
     segmentReduce(
-        x: string, segments: string, size: string, reduce: "sum" | "mean" | "max" | "min", name?: string,
-    ): string {
-        return this.emit("segment_reduce", variant("segment_reduce", {
-            x, segments, size, reduce: variant(reduce, null) as ValueTypeOf<typeof NnReduceType>,
-        }), name);
+        x: StrInput, segments: StrInput, size: StrInput,
+        reduce: "sum" | "mean" | "max" | "min" | Expr<typeof NnReduceType>, name?: StrInput,
+    ): TensorRef {
+        return this.emit("segment_reduce", "segment_reduce", {
+            x: refName(x), segments: refName(segments), size: refName(size), reduce: asEnum(reduce, NnReduceType),
+        }, name);
     }
 
-    segmentSoftmax(x: string, segments: string, name?: string): string {
-        return this.emit("segment_softmax", variant("segment_softmax", { x, segments }), name);
+    segmentSoftmax(x: StrInput, segments: StrInput, name?: StrInput): TensorRef {
+        return this.emit("segment_softmax", "segment_softmax", { x: refName(x), segments: refName(segments) }, name);
     }
 
-    segmentLogSoftmax(x: string, segments: string, name?: string): string {
-        return this.emit("segment_log_softmax", variant("segment_log_softmax", { x, segments }), name);
+    segmentLogSoftmax(x: StrInput, segments: StrInput, name?: StrInput): TensorRef {
+        return this.emit("segment_log_softmax", "segment_log_softmax", { x: refName(x), segments: refName(segments) }, name);
     }
 
-    scatterAdd(x: string, index: string, size: string, name?: string): string {
-        return this.emit("scatter_add", variant("scatter_add", { x, index, size }), name);
+    scatterAdd(x: StrInput, index: StrInput, size: StrInput, name?: StrInput): TensorRef {
+        return this.emit("scatter_add", "scatter_add", { x: refName(x), index: refName(index), size: refName(size) }, name);
     }
 
-    scatterUpdate(target: string, index: string, values: string, name?: string): string {
-        return this.emit("scatter_update", variant("scatter_update", { target, index, values }), name);
+    scatterUpdate(target: StrInput, index: StrInput, values: StrInput, name?: StrInput): TensorRef {
+        return this.emit("scatter_update", "scatter_update", { target: refName(target), index: refName(index), values: refName(values) }, name);
     }
 
-    concat(inputs: readonly string[], axis: number | bigint, name?: string): string {
-        return this.emit("concat", variant("concat", { inputs: [...inputs], axis: toBigInt(axis) }), name);
+    concat(inputs: StrArrayInput, axis: IntInput, name?: StrInput): TensorRef {
+        return this.emit("concat", "concat", { inputs: asStrArray(inputs), axis: asInt(axis) }, name);
     }
 
-    split(x: string, axis: number | bigint, sizes: readonly (number | bigint)[], part: number | bigint, name?: string): string {
-        return this.emit("split", variant("split", {
-            x, axis: toBigInt(axis), sizes: sizes.map(toBigInt), part: toBigInt(part),
-        }), name);
+    split(x: StrInput, axis: IntInput, sizes: IntArrayInput, part: IntInput, name?: StrInput): TensorRef {
+        return this.emit("split", "split", { x: refName(x), axis: asInt(axis), sizes: asIntArray(sizes), part: asInt(part) }, name);
     }
 
-    slice(x: string, axis: number | bigint, start: number | bigint, stop?: number | bigint, name?: string): string {
-        return this.emit("slice", variant("slice", {
-            x, axis: toBigInt(axis), start: toBigInt(start), stop: stop !== undefined ? some(toBigInt(stop)) : none,
-        }), name);
+    slice(x: StrInput, axis: IntInput, start: IntInput, stop?: OptInput<typeof IntegerType, IntInput>, name?: StrInput): TensorRef {
+        return this.emit("slice", "slice", {
+            x: refName(x), axis: asInt(axis), start: asInt(start), stop: asOption(stop, IntegerType, asInt),
+        }, name);
     }
 
     pad(
-        x: string, axis: number | bigint, before: number | bigint, after: number | bigint,
-        mode: "zeros" | "replicate" = "zeros", name?: string,
-    ): string {
-        return this.emit("pad", variant("pad", {
-            x, axis: toBigInt(axis), before: toBigInt(before), after: toBigInt(after),
-            mode: variant(mode, null) as ValueTypeOf<typeof NnPadModeType>,
-        }), name);
+        x: StrInput, axis: IntInput, before: IntInput, after: IntInput,
+        mode: "zeros" | "replicate" | Expr<typeof NnPadModeType> = "zeros", name?: StrInput,
+    ): TensorRef {
+        return this.emit("pad", "pad", {
+            x: refName(x), axis: asInt(axis), before: asInt(before), after: asInt(after), mode: asEnum(mode, NnPadModeType),
+        }, name);
     }
 
-    reshape(x: string, shape: readonly (number | bigint)[], name?: string): string {
-        return this.emit("reshape", variant("reshape", { x, shape: shape.map(toBigInt) }), name);
+    reshape(x: StrInput, shape: IntArrayInput, name?: StrInput): TensorRef {
+        return this.emit("reshape", "reshape", { x: refName(x), shape: asIntArray(shape) }, name);
     }
 
-    permute(x: string, axes: readonly (number | bigint)[], name?: string): string {
-        return this.emit("permute", variant("permute", { x, axes: axes.map(toBigInt) }), name);
+    permute(x: StrInput, axes: IntArrayInput, name?: StrInput): TensorRef {
+        return this.emit("permute", "permute", { x: refName(x), axes: asIntArray(axes) }, name);
     }
 
-    broadcast(x: string, like: string, name?: string): string {
-        return this.emit("broadcast", variant("broadcast", { x, like }), name);
+    broadcast(x: StrInput, like: StrInput, name?: StrInput): TensorRef {
+        return this.emit("broadcast", "broadcast", { x: refName(x), like: refName(like) }, name);
     }
 
-    where(cond: string, a: string, b: string, name?: string): string {
-        return this.emit("where", variant("where", { cond, a, b }), name);
+    where(cond: StrInput, a: StrInput, b: StrInput, name?: StrInput): TensorRef {
+        return this.emit("where", "where", { cond: refName(cond), a: refName(a), b: refName(b) }, name);
     }
 
-    constant(value: number | bigint | boolean, dtype?: NnDTypeName, name?: string): string {
-        let payload: ValueTypeOf<typeof NnConstantType>;
-        if (dtype === "float64") payload = variant("float64", Number(value));
-        else if (dtype === "integer" || (dtype === undefined && typeof value === "bigint")) payload = variant("integer", toBigInt(value as number | bigint));
-        else if (dtype === "boolean" || (dtype === undefined && typeof value === "boolean")) payload = variant("boolean", Boolean(value));
-        else payload = variant("float", Number(value));
-        return this.emit("const", variant("constant", { value: payload }), name);
+    constant(
+        value: Expr<typeof NnConstantType> | FloatInput | IntInput | BoolInput,
+        dtype?: NnDTypeName,
+        name?: StrInput,
+    ): TensorRef {
+        let payload: ExprType<typeof NnConstantType>;
+        let dt: NnDTypeName | undefined = dtype;
+        if (value instanceof Expr && isSubtype(exprType(value), NnConstantType)) {
+            payload = widenExpr(value, NnConstantType);
+            dt = undefined;
+        } else if (dtype === "float64") {
+            payload = East.inCase(NnConstantType, "float64", asFloatOrFromInt(value as FloatInput | IntInput));
+        } else if (dtype === "float") {
+            payload = East.inCase(NnConstantType, "float", asFloatOrFromInt(value as FloatInput | IntInput));
+        } else if (dtype === "integer") {
+            payload = East.inCase(NnConstantType, "integer", asInt(value as IntInput));
+        } else if (dtype === "boolean") {
+            payload = East.inCase(NnConstantType, "boolean", asBool(value as BoolInput));
+        } else if (value instanceof Expr) {
+            const t = exprType(value);
+            if (t.type === "Boolean") {
+                dt = "boolean";
+                payload = East.inCase(NnConstantType, "boolean", value);
+            } else if (t.type === "Integer") {
+                dt = "integer";
+                payload = East.inCase(NnConstantType, "integer", value);
+            } else if (t.type === "Float") {
+                dt = "float";
+                payload = East.inCase(NnConstantType, "float", value);
+            } else {
+                throw new Error(`constant() cannot infer NnDType from East type ${printType(t)}`);
+            }
+        } else if (typeof value === "boolean") {
+            dt = "boolean";
+            payload = East.inCase(NnConstantType, "boolean", value);
+        } else if (typeof value === "bigint") {
+            dt = "integer";
+            payload = East.inCase(NnConstantType, "integer", value);
+        } else {
+            dt = "float";
+            payload = East.inCase(NnConstantType, "float", value as number);
+        }
+        return this.emit("const", "constant", { value: payload }, name, dt);
     }
 
-    cast(x: string, dtype: NnDTypeName, name?: string): string {
-        return this.emit("cast", variant("cast", { x, dtype: variant(dtype, null) as ValueTypeOf<typeof NnDTypeType> }), name);
+    cast(x: StrInput, dtype: NnDTypeName | Expr<typeof NnDTypeType>, name?: StrInput): TensorRef {
+        return this.emit("cast", "cast", { x: refName(x), dtype: asEnum(dtype, NnDTypeType) }, name, typeof dtype === "string" ? dtype : undefined);
     }
 
-    shapeOf(x: string, axis: number | bigint, name?: string): string {
-        return this.emit("shape", variant("shape_of", { x, axis: toBigInt(axis) }), name);
+    shapeOf(x: StrInput, axis: IntInput, name?: StrInput): TensorRef {
+        return this.emit("shape", "shape_of", { x: refName(x), axis: asInt(axis) }, name, "integer");
     }
 
-    // ---- Dense (low-level ops + auto-parameterised layer helpers) -----------
+    // ---- Dense (low-level ops + PyTorch-compatible auto-param layers) -------
 
-    linearOp(x: string, weight: string, bias?: string, name?: string): string {
-        return this.emit("linear", variant("linear", { x, weight, bias: bias !== undefined ? some(bias) : none }), name);
+    linearOp(x: StrInput, weight: StrInput, bias?: OptInput<typeof StringType, StrInput>, name?: StrInput): TensorRef {
+        return this.emit("linear", "linear", { x: refName(x), weight: refName(weight), bias: asOption(bias, StringType, refName) }, name);
     }
 
-    /** Linear layer `x·Wᵀ + b`, auto-declaring `weight` (`decay: 1.0`) and optional `bias` (`decay: 0.0`). */
-    linear(x: string, inDim: number | bigint, outDim: number | bigint, opts: LinearLayerOptions = {}): string {
-        const prefix = opts.name ?? `fc_${this.counter++}`;
-        const wName = opts.name !== undefined ? `${opts.name}_weight` : `${prefix}_weight`;
-        const w = this.param(wName, [outDim, inDim], {
+    /** Linear layer `x·Wᵀ + b`, auto-declaring `{name}{sep}weight` (`decay: 1.0`) and optional `{name}{sep}bias` (`decay: 0.0`). */
+    linear(x: StrInput, inDim: IntInput, outDim: IntInput, opts: LinearLayerOptions = {}): TensorRef {
+        const prefix = this.layerPrefix("fc", opts.name);
+        const sep = this.state.sep;
+        const w = this.param(East.str`${prefix}${sep}weight`, [outDim, inDim], {
             init: opts.init ?? "xavier_uniform",
             trainable: opts.trainable,
             decay: opts.decay ?? 1.0,
             lrScale: opts.lrScale,
         });
-        let b: string | undefined;
-        if (opts.bias ?? true) {
-            const bName = opts.name !== undefined ? `${opts.name}_bias` : `${prefix}_bias`;
-            b = this.param(bName, [outDim], {
-                init: opts.biasInit ?? "zeros",
-                trainable: opts.trainable,
-                decay: opts.biasDecay ?? 0.0,
-                lrScale: opts.lrScale,
-            });
-        }
-        return this.linearOp(x, w, b, opts.name);
+        const b = this.optParam(opts.bias ?? true, East.str`${prefix}${sep}bias`, [outDim], {
+            init: opts.biasInit ?? "zeros",
+            trainable: opts.trainable,
+            decay: opts.biasDecay ?? 0.0,
+            lrScale: opts.lrScale,
+        });
+        return this.linearOp(x, w, b, opts.name !== undefined ? prefix : undefined);
     }
 
-    einsum(subscripts: string, inputs: readonly string[], name?: string): string {
-        return this.emit("einsum", variant("einsum", { subscripts, inputs: [...inputs] }), name);
+    einsum(subscripts: StrInput, inputs: StrArrayInput, name?: StrInput): TensorRef {
+        return this.emit("einsum", "einsum", { subscripts: asStr(subscripts), inputs: asStrArray(inputs) }, name);
     }
 
     conv1dOp(
-        x: string, weight: string,
-        opts: { bias?: string | undefined; stride?: number | bigint | undefined; dilation?: number | bigint | undefined; groups?: number | bigint | undefined; name?: string | undefined } = {},
-    ): string {
-        return this.emit("conv1d", variant("conv1d", {
-            x, weight,
-            bias: opts.bias !== undefined ? some(opts.bias) : none,
-            stride: toBigInt(opts.stride ?? 1),
-            dilation: toBigInt(opts.dilation ?? 1),
-            groups: toBigInt(opts.groups ?? 1),
-        }), opts.name);
+        x: StrInput, weight: StrInput,
+        opts: { bias?: OptInput<typeof StringType, StrInput>; stride?: IntInput | undefined; dilation?: IntInput | undefined; groups?: IntInput | undefined; name?: StrInput | undefined } = {},
+    ): TensorRef {
+        return this.emit("conv1d", "conv1d", {
+            x: refName(x),
+            weight: refName(weight),
+            bias: asOption(opts.bias, StringType, refName),
+            stride: asInt(opts.stride ?? 1n),
+            dilation: asInt(opts.dilation ?? 1n),
+            groups: asInt(opts.groups ?? 1n),
+        }, opts.name);
     }
 
-    conv1d(x: string, inChannels: number | bigint, outChannels: number | bigint, kernel: number | bigint, opts: ConvLayerOptions = {}): string {
-        const groups = Number(opts.groups ?? 1);
-        const prefix = opts.name ?? `conv1d_${this.counter++}`;
-        const w = this.param(`${prefix}_weight`, [outChannels, Number(inChannels) / groups, kernel], {
+    /** 1D convolution auto-declaring `{name}{sep}weight` `[out, in/groups, kernel]` and optional `{name}{sep}bias`. */
+    conv1d(x: StrInput, inChannels: IntInput, outChannels: IntInput, kernel: IntInput, opts: ConvLayerOptions = {}): TensorRef {
+        const prefix = this.layerPrefix("conv1d", opts.name);
+        const sep = this.state.sep;
+        const groups = opts.groups ?? 1n;
+        const inPerGroup = (groups === 1n || groups === 1) ? asInt(inChannels) : asInt(inChannels).divide(asInt(groups));
+        const w = this.param(East.str`${prefix}${sep}weight`, [outChannels, inPerGroup, kernel], {
             init: opts.init ?? "kaiming_uniform", trainable: opts.trainable, decay: opts.decay ?? 1.0, lrScale: opts.lrScale,
         });
-        const b = (opts.bias ?? true)
-            ? this.param(`${prefix}_bias`, [outChannels], { init: "zeros", trainable: opts.trainable, decay: 0.0, lrScale: opts.lrScale })
-            : undefined;
-        const stride = Array.isArray(opts.stride) ? opts.stride[0] : (opts.stride ?? 1);
-        const dilation = Array.isArray(opts.dilation) ? opts.dilation[0] : (opts.dilation ?? 1);
-        return this.conv1dOp(x, w, { bias: b, stride, dilation, groups, name: opts.name });
+        const b = this.optParam(opts.bias ?? true, East.str`${prefix}${sep}bias`, [outChannels], {
+            init: opts.biasInit ?? "zeros", trainable: opts.trainable, decay: opts.biasDecay ?? 0.0, lrScale: opts.lrScale,
+        });
+        const stride = Array.isArray(opts.stride) ? opts.stride[0] : (opts.stride as IntInput | undefined);
+        const dilation = Array.isArray(opts.dilation) ? opts.dilation[0] : (opts.dilation as IntInput | undefined);
+        return this.conv1dOp(x, w, { bias: b, stride, dilation, groups, name: opts.name !== undefined ? prefix : undefined });
     }
 
     conv2dOp(
-        x: string, weight: string,
-        opts: { bias?: string | undefined; stride?: [number | bigint, number | bigint] | undefined; dilation?: [number | bigint, number | bigint] | undefined; groups?: number | bigint | undefined; name?: string | undefined } = {},
-    ): string {
-        const st = opts.stride ?? [1, 1];
-        const dl = opts.dilation ?? [1, 1];
-        return this.emit("conv2d", variant("conv2d", {
-            x, weight,
-            bias: opts.bias !== undefined ? some(opts.bias) : none,
-            stride: st.map(toBigInt),
-            dilation: dl.map(toBigInt),
-            groups: toBigInt(opts.groups ?? 1),
-        }), opts.name);
+        x: StrInput, weight: StrInput,
+        opts: { bias?: OptInput<typeof StringType, StrInput>; stride?: IntInput | readonly [IntInput, IntInput] | Expr<ArrayType<typeof IntegerType>> | undefined; dilation?: IntInput | readonly [IntInput, IntInput] | Expr<ArrayType<typeof IntegerType>> | undefined; groups?: IntInput | undefined; name?: StrInput | undefined } = {},
+    ): TensorRef {
+        return this.emit("conv2d", "conv2d", {
+            x: refName(x),
+            weight: refName(weight),
+            bias: asOption(opts.bias, StringType, refName),
+            stride: asIntPair(opts.stride ?? [1n, 1n], this.$b),
+            dilation: asIntPair(opts.dilation ?? [1n, 1n], this.$b),
+            groups: asInt(opts.groups ?? 1n),
+        }, opts.name);
     }
 
+    /** 2D convolution auto-declaring `{name}{sep}weight` `[out, in/groups, kh, kw]` and optional `{name}{sep}bias`. */
     conv2d(
-        x: string, inChannels: number | bigint, outChannels: number | bigint,
-        kernel: number | [number | bigint, number | bigint], opts: ConvLayerOptions = {},
-    ): string {
-        const [kh, kw] = Array.isArray(kernel) ? kernel : [kernel, kernel];
-        const groups = Number(opts.groups ?? 1);
-        const prefix = opts.name ?? `conv2d_${this.counter++}`;
-        const w = this.param(`${prefix}_weight`, [outChannels, Number(inChannels) / groups, kh, kw], {
+        x: StrInput, inChannels: IntInput, outChannels: IntInput,
+        kernel: IntInput | readonly [IntInput, IntInput] | Expr<ArrayType<typeof IntegerType>>,
+        opts: ConvLayerOptions = {},
+    ): TensorRef {
+        const prefix = this.layerPrefix("conv2d", opts.name);
+        const sep = this.state.sep;
+        const groups = opts.groups ?? 1n;
+        const inPerGroup = (groups === 1n || groups === 1) ? asInt(inChannels) : asInt(inChannels).divide(asInt(groups));
+        let kh: IntegerExpr;
+        let kw: IntegerExpr;
+        if (kernel instanceof Expr && isTypeEqual(exprType(kernel), ArrayType(IntegerType))) {
+            const kArr = this.$b.const(kernel as any, ArrayType(IntegerType)) as ArrayExpr<typeof IntegerType>;
+            kh = kArr.get(0n);
+            kw = kArr.get(1n);
+        } else if (kernel instanceof Expr) {
+            const kVal = this.$b.const(widenExpr(kernel, IntegerType), IntegerType) as IntegerExpr;
+            kh = kVal;
+            kw = kVal;
+        } else if (Array.isArray(kernel)) {
+            kh = asInt(kernel[0]);
+            kw = asInt(kernel[1]);
+        } else {
+            kh = asInt(kernel as IntInput);
+            kw = asInt(kernel as IntInput);
+        }
+        const w = this.param(East.str`${prefix}${sep}weight`, [outChannels, inPerGroup, kh, kw], {
             init: opts.init ?? "kaiming_uniform", trainable: opts.trainable, decay: opts.decay ?? 1.0, lrScale: opts.lrScale,
         });
-        const b = (opts.bias ?? true)
-            ? this.param(`${prefix}_bias`, [outChannels], { init: "zeros", trainable: opts.trainable, decay: 0.0, lrScale: opts.lrScale })
-            : undefined;
-        const st: [number, number] = Array.isArray(opts.stride) ? opts.stride : [opts.stride ?? 1, opts.stride ?? 1];
-        const dl: [number, number] = Array.isArray(opts.dilation) ? opts.dilation : [opts.dilation ?? 1, opts.dilation ?? 1];
-        return this.conv2dOp(x, w, { bias: b, stride: st, dilation: dl, groups, name: opts.name });
+        const b = this.optParam(opts.bias ?? true, East.str`${prefix}${sep}bias`, [outChannels], {
+            init: opts.biasInit ?? "zeros", trainable: opts.trainable, decay: opts.biasDecay ?? 0.0, lrScale: opts.lrScale,
+        });
+        return this.conv2dOp(x, w, {
+            bias: b, stride: opts.stride, dilation: opts.dilation, groups, name: opts.name !== undefined ? prefix : undefined,
+        });
     }
 
-    avgPool1d(x: string, kernel: number | bigint, stride?: number | bigint, name?: string): string {
-        return this.emit("avg_pool1d", variant("avg_pool1d", {
-            x, kernel: toBigInt(kernel), stride: toBigInt(stride ?? kernel),
-        }), name);
+    avgPool1d(x: StrInput, kernel: IntInput, stride?: IntInput, name?: StrInput): TensorRef {
+        const k = stride === undefined && kernel instanceof Expr ? this.$b.const(asInt(kernel), IntegerType) as IntegerExpr : asInt(kernel);
+        return this.emit("avg_pool1d", "avg_pool1d", { x: refName(x), kernel: k, stride: stride !== undefined ? asInt(stride) : k }, name);
     }
 
-    maxPool1d(x: string, kernel: number | bigint, stride?: number | bigint, name?: string): string {
-        return this.emit("max_pool1d", variant("max_pool1d", {
-            x, kernel: toBigInt(kernel), stride: toBigInt(stride ?? kernel),
-        }), name);
+    maxPool1d(x: StrInput, kernel: IntInput, stride?: IntInput, name?: StrInput): TensorRef {
+        const k = stride === undefined && kernel instanceof Expr ? this.$b.const(asInt(kernel), IntegerType) as IntegerExpr : asInt(kernel);
+        return this.emit("max_pool1d", "max_pool1d", { x: refName(x), kernel: k, stride: stride !== undefined ? asInt(stride) : k }, name);
     }
 
     maxPool2d(
-        x: string, kernel: number | [number | bigint, number | bigint],
-        stride?: number | [number | bigint, number | bigint], name?: string,
-    ): string {
-        const kn = Array.isArray(kernel) ? kernel : [kernel, kernel];
-        const st = stride === undefined ? kn : (Array.isArray(stride) ? stride : [stride, stride]);
-        return this.emit("max_pool2d", variant("max_pool2d", {
-            x, kernel: kn.map(toBigInt), stride: st.map(toBigInt),
-        }), name);
+        x: StrInput,
+        kernel: IntInput | readonly [IntInput, IntInput] | Expr<ArrayType<typeof IntegerType>>,
+        stride?: IntInput | readonly [IntInput, IntInput] | Expr<ArrayType<typeof IntegerType>>,
+        name?: StrInput,
+    ): TensorRef {
+        const kn = asIntPair(kernel, this.$b);
+        if (stride === undefined) {
+            const bound = this.$b.const(kn, ArrayType(IntegerType)) as ArrayExpr<typeof IntegerType>;
+            return this.emit("max_pool2d", "max_pool2d", { x: refName(x), kernel: bound, stride: bound }, name);
+        }
+        return this.emit("max_pool2d", "max_pool2d", { x: refName(x), kernel: kn, stride: asIntPair(stride, this.$b) }, name);
     }
 
-    upsampleNearest(x: string, scale: number | bigint, name?: string): string {
-        return this.emit("upsample_nearest", variant("upsample_nearest", { x, scale: toBigInt(scale) }), name);
+    upsampleNearest(x: StrInput, scale: IntInput, name?: StrInput): TensorRef {
+        return this.emit("upsample_nearest", "upsample_nearest", { x: refName(x), scale: asInt(scale) }, name);
     }
 
-    upsampleLinear(x: string, scale: number | bigint, name?: string): string {
-        return this.emit("upsample_linear", variant("upsample_linear", { x, scale: toBigInt(scale) }), name);
+    upsampleLinear(x: StrInput, scale: IntInput, name?: StrInput): TensorRef {
+        return this.emit("upsample_linear", "upsample_linear", { x: refName(x), scale: asInt(scale) }, name);
     }
 
-    layerNormOp(x: string, opts: { weight?: string | undefined; bias?: string | undefined; eps?: number | undefined; name?: string | undefined } = {}): string {
-        return this.emit("layer_norm", variant("layer_norm", {
-            x,
-            weight: opts.weight !== undefined ? some(opts.weight) : none,
-            bias: opts.bias !== undefined ? some(opts.bias) : none,
-            eps: opts.eps ?? 1e-5,
-        }), opts.name);
+    layerNormOp(x: StrInput, opts: { weight?: OptInput<typeof StringType, StrInput>; bias?: OptInput<typeof StringType, StrInput>; eps?: FloatInput | undefined; name?: StrInput | undefined } = {}): TensorRef {
+        return this.emit("layer_norm", "layer_norm", {
+            x: refName(x),
+            weight: asOption(opts.weight, StringType, refName),
+            bias: asOption(opts.bias, StringType, refName),
+            eps: asFloat(opts.eps ?? 1e-5),
+        }, opts.name);
     }
 
-    layerNorm(x: string, dim: number | bigint, opts: NormLayerOptions = {}): string {
-        const prefix = opts.name ?? `ln_${this.counter++}`;
+    /** LayerNorm auto-declaring `{name}{sep}weight` and `{name}{sep}bias` when `affine` is true. */
+    layerNorm(x: StrInput, dim: IntInput, opts: NormLayerOptions = {}): TensorRef {
+        const prefix = this.layerPrefix("ln", opts.name);
+        const sep = this.state.sep;
         const affine = opts.affine ?? true;
-        const w = affine ? this.param(`${prefix}_weight`, [dim], { init: "ones", trainable: opts.trainable, decay: opts.decay ?? 0.0, lrScale: opts.lrScale }) : undefined;
-        const b = affine ? this.param(`${prefix}_bias`, [dim], { init: "zeros", trainable: opts.trainable, decay: opts.decay ?? 0.0, lrScale: opts.lrScale }) : undefined;
-        return this.layerNormOp(x, { weight: w, bias: b, eps: opts.eps, name: opts.name });
+        const w = this.optParam(affine, East.str`${prefix}${sep}weight`, [dim], { init: "ones", trainable: opts.trainable, decay: opts.decay ?? 0.0, lrScale: opts.lrScale });
+        const b = this.optParam(affine, East.str`${prefix}${sep}bias`, [dim], { init: "zeros", trainable: opts.trainable, decay: opts.decay ?? 0.0, lrScale: opts.lrScale });
+        return this.layerNormOp(x, { weight: w, bias: b, eps: opts.eps, name: opts.name !== undefined ? prefix : undefined });
     }
 
-    rmsNormOp(x: string, opts: { weight?: string | undefined; eps?: number | undefined; name?: string | undefined } = {}): string {
-        return this.emit("rms_norm", variant("rms_norm", {
-            x,
-            weight: opts.weight !== undefined ? some(opts.weight) : none,
-            eps: opts.eps ?? 1e-6,
-        }), opts.name);
+    rmsNormOp(x: StrInput, opts: { weight?: OptInput<typeof StringType, StrInput>; eps?: FloatInput | undefined; name?: StrInput | undefined } = {}): TensorRef {
+        return this.emit("rms_norm", "rms_norm", {
+            x: refName(x),
+            weight: asOption(opts.weight, StringType, refName),
+            eps: asFloat(opts.eps ?? 1e-6),
+        }, opts.name);
     }
 
-    rmsNorm(x: string, dim: number | bigint, opts: NormLayerOptions = {}): string {
-        const prefix = opts.name ?? `rmsn_${this.counter++}`;
-        const w = (opts.affine ?? true)
-            ? this.param(`${prefix}_weight`, [dim], { init: "ones", trainable: opts.trainable, decay: opts.decay ?? 0.0, lrScale: opts.lrScale })
-            : undefined;
-        return this.rmsNormOp(x, { weight: w, eps: opts.eps, name: opts.name });
+    /** RMSNorm auto-declaring `{name}{sep}weight` when `affine` is true. */
+    rmsNorm(x: StrInput, dim: IntInput, opts: NormLayerOptions = {}): TensorRef {
+        const prefix = this.layerPrefix("rmsn", opts.name);
+        const sep = this.state.sep;
+        const w = this.optParam(opts.affine ?? true, East.str`${prefix}${sep}weight`, [dim], { init: "ones", trainable: opts.trainable, decay: opts.decay ?? 0.0, lrScale: opts.lrScale });
+        return this.rmsNormOp(x, { weight: w, eps: opts.eps, name: opts.name !== undefined ? prefix : undefined });
     }
 
-    groupNormOp(x: string, groups: number | bigint, opts: { weight?: string | undefined; bias?: string | undefined; eps?: number | undefined; name?: string | undefined } = {}): string {
-        return this.emit("group_norm", variant("group_norm", {
-            x,
-            groups: toBigInt(groups),
-            weight: opts.weight !== undefined ? some(opts.weight) : none,
-            bias: opts.bias !== undefined ? some(opts.bias) : none,
-            eps: opts.eps ?? 1e-5,
-        }), opts.name);
+    groupNormOp(x: StrInput, groups: IntInput, opts: { weight?: OptInput<typeof StringType, StrInput>; bias?: OptInput<typeof StringType, StrInput>; eps?: FloatInput | undefined; name?: StrInput | undefined } = {}): TensorRef {
+        return this.emit("group_norm", "group_norm", {
+            x: refName(x),
+            groups: asInt(groups),
+            weight: asOption(opts.weight, StringType, refName),
+            bias: asOption(opts.bias, StringType, refName),
+            eps: asFloat(opts.eps ?? 1e-5),
+        }, opts.name);
     }
 
-    groupNorm(x: string, groups: number | bigint, channels: number | bigint, opts: NormLayerOptions = {}): string {
-        const prefix = opts.name ?? `gn_${this.counter++}`;
+    /** GroupNorm auto-declaring `{name}{sep}weight` and `{name}{sep}bias` when `affine` is true. */
+    groupNorm(x: StrInput, groups: IntInput, channels: IntInput, opts: NormLayerOptions = {}): TensorRef {
+        const prefix = this.layerPrefix("gn", opts.name);
+        const sep = this.state.sep;
         const affine = opts.affine ?? true;
-        const w = affine ? this.param(`${prefix}_weight`, [channels], { init: "ones", trainable: opts.trainable, decay: opts.decay ?? 0.0, lrScale: opts.lrScale }) : undefined;
-        const b = affine ? this.param(`${prefix}_bias`, [channels], { init: "zeros", trainable: opts.trainable, decay: opts.decay ?? 0.0, lrScale: opts.lrScale }) : undefined;
-        return this.groupNormOp(x, groups, { weight: w, bias: b, eps: opts.eps, name: opts.name });
+        const w = this.optParam(affine, East.str`${prefix}${sep}weight`, [channels], { init: "ones", trainable: opts.trainable, decay: opts.decay ?? 0.0, lrScale: opts.lrScale });
+        const b = this.optParam(affine, East.str`${prefix}${sep}bias`, [channels], { init: "zeros", trainable: opts.trainable, decay: opts.decay ?? 0.0, lrScale: opts.lrScale });
+        return this.groupNormOp(x, groups, { weight: w, bias: b, eps: opts.eps, name: opts.name !== undefined ? prefix : undefined });
+    }
+
+    /** Embedding lookup auto-declaring `{name}{sep}weight` `[numEmbeddings, embeddingDim]` (`decay: 0.0`). */
+    embedding(index: StrInput, numEmbeddings: IntInput, embeddingDim: IntInput, opts: EmbeddingLayerOptions = {}): TensorRef {
+        const prefix = this.layerPrefix("emb", opts.name);
+        const sep = this.state.sep;
+        const w = this.param(East.str`${prefix}${sep}weight`, [numEmbeddings, embeddingDim], {
+            init: opts.init ?? { normal: 0.02 },
+            trainable: opts.trainable,
+            decay: opts.decay ?? 0.0,
+            lrScale: opts.lrScale,
+        });
+        return this.gather(w, index, opts.name !== undefined ? prefix : undefined);
     }
 
     // ---- Element-wise -------------------------------------------------------
 
-    add(a: string, b: string, name?: string): string { return this.emit("add", variant("add", { a, b }), name); }
-    sub(a: string, b: string, name?: string): string { return this.emit("sub", variant("sub", { a, b }), name); }
-    mul(a: string, b: string, name?: string): string { return this.emit("mul", variant("mul", { a, b }), name); }
-    div(a: string, b: string, name?: string): string { return this.emit("div", variant("div", { a, b }), name); }
-    floorDiv(a: string, b: string, name?: string): string { return this.emit("floor_div", variant("floor_div", { a, b }), name); }
-    pow(a: string, b: string, name?: string): string { return this.emit("pow", variant("pow", { a, b }), name); }
-    remainder(a: string, b: string, name?: string): string { return this.emit("remainder", variant("remainder", { a, b }), name); }
-    maximum(a: string, b: string, name?: string): string { return this.emit("maximum", variant("maximum", { a, b }), name); }
-    minimum(a: string, b: string, name?: string): string { return this.emit("minimum", variant("minimum", { a, b }), name); }
-
-    neg(x: string, name?: string): string { return this.emit("neg", variant("neg", { x }), name); }
-    abs(x: string, name?: string): string { return this.emit("abs", variant("abs", { x }), name); }
-    floor(x: string, name?: string): string { return this.emit("floor", variant("floor", { x }), name); }
-    ceil(x: string, name?: string): string { return this.emit("ceil", variant("ceil", { x }), name); }
-    round(x: string, name?: string): string { return this.emit("round", variant("round", { x }), name); }
-    exp(x: string, name?: string): string { return this.emit("exp", variant("exp", { x }), name); }
-    expm1(x: string, name?: string): string { return this.emit("expm1", variant("expm1", { x }), name); }
-    log(x: string, name?: string): string { return this.emit("log", variant("log", { x }), name); }
-    log1p(x: string, name?: string): string { return this.emit("log1p", variant("log1p", { x }), name); }
-    sqrt(x: string, name?: string): string { return this.emit("sqrt", variant("sqrt", { x }), name); }
-    erf(x: string, name?: string): string { return this.emit("erf", variant("erf", { x }), name); }
-    lgamma(x: string, name?: string): string { return this.emit("lgamma", variant("lgamma", { x }), name); }
-    softplus(x: string, name?: string): string { return this.emit("softplus", variant("softplus", { x }), name); }
-    sigmoid(x: string, name?: string): string { return this.emit("sigmoid", variant("sigmoid", { x }), name); }
-    tanh(x: string, name?: string): string { return this.emit("tanh", variant("tanh", { x }), name); }
-    relu(x: string, name?: string): string { return this.emit("relu", variant("relu", { x }), name); }
-    silu(x: string, name?: string): string { return this.emit("silu", variant("silu", { x }), name); }
-    sin(x: string, name?: string): string { return this.emit("sin", variant("sin", { x }), name); }
-    cos(x: string, name?: string): string { return this.emit("cos", variant("cos", { x }), name); }
-    isNan(x: string, name?: string): string { return this.emit("is_nan", variant("is_nan", { x }), name); }
-    isFinite(x: string, name?: string): string { return this.emit("is_finite", variant("is_finite", { x }), name); }
-    normalCdf(x: string, name?: string): string { return this.emit("normal_cdf", variant("normal_cdf", { x }), name); }
-    logNormalCdf(x: string, name?: string): string { return this.emit("log_normal_cdf", variant("log_normal_cdf", { x }), name); }
-    normalQuantile(x: string, name?: string): string { return this.emit("normal_quantile", variant("normal_quantile", { x }), name); }
-    log1mexp(x: string, name?: string): string { return this.emit("log1mexp", variant("log1mexp", { x }), name); }
-
-    gelu(x: string, approximate: "exact" | "tanh" = "exact", name?: string): string {
-        return this.emit("gelu", variant("gelu", { x, approximate: variant(approximate, null) as ValueTypeOf<typeof NnGeluType> }), name);
+    private binDtype(a: StrInput, b: StrInput): NnDTypeName | undefined {
+        const da = a instanceof TensorRef ? a.dtype : undefined;
+        const db = b instanceof TensorRef ? b.dtype : undefined;
+        if (da === "float64" || db === "float64") return "float64";
+        return da ?? db;
     }
 
-    clamp(x: string, min?: number, max?: number, name?: string): string {
-        return this.emit("clamp", variant("clamp", {
-            x, min: min !== undefined ? some(min) : none, max: max !== undefined ? some(max) : none,
-        }), name);
+    add(a: StrInput, b: StrInput, name?: StrInput): TensorRef { return this.emit("add", "add", { a: refName(a), b: refName(b) }, name, this.binDtype(a, b)); }
+    sub(a: StrInput, b: StrInput, name?: StrInput): TensorRef { return this.emit("sub", "sub", { a: refName(a), b: refName(b) }, name, this.binDtype(a, b)); }
+    mul(a: StrInput, b: StrInput, name?: StrInput): TensorRef { return this.emit("mul", "mul", { a: refName(a), b: refName(b) }, name, this.binDtype(a, b)); }
+    div(a: StrInput, b: StrInput, name?: StrInput): TensorRef { return this.emit("div", "div", { a: refName(a), b: refName(b) }, name, this.binDtype(a, b)); }
+    floorDiv(a: StrInput, b: StrInput, name?: StrInput): TensorRef { return this.emit("floor_div", "floor_div", { a: refName(a), b: refName(b) }, name, "integer"); }
+    pow(a: StrInput, b: StrInput, name?: StrInput): TensorRef { return this.emit("pow", "pow", { a: refName(a), b: refName(b) }, name, this.binDtype(a, b)); }
+    remainder(a: StrInput, b: StrInput, name?: StrInput): TensorRef { return this.emit("remainder", "remainder", { a: refName(a), b: refName(b) }, name, this.binDtype(a, b)); }
+    maximum(a: StrInput, b: StrInput, name?: StrInput): TensorRef { return this.emit("maximum", "maximum", { a: refName(a), b: refName(b) }, name, this.binDtype(a, b)); }
+    minimum(a: StrInput, b: StrInput, name?: StrInput): TensorRef { return this.emit("minimum", "minimum", { a: refName(a), b: refName(b) }, name, this.binDtype(a, b)); }
+
+    neg(x: StrInput, name?: StrInput): TensorRef { return this.emit("neg", "neg", { x: refName(x) }, name, x instanceof TensorRef ? x.dtype : undefined); }
+    abs(x: StrInput, name?: StrInput): TensorRef { return this.emit("abs", "abs", { x: refName(x) }, name, x instanceof TensorRef ? x.dtype : undefined); }
+    floor(x: StrInput, name?: StrInput): TensorRef { return this.emit("floor", "floor", { x: refName(x) }, name); }
+    ceil(x: StrInput, name?: StrInput): TensorRef { return this.emit("ceil", "ceil", { x: refName(x) }, name); }
+    round(x: StrInput, name?: StrInput): TensorRef { return this.emit("round", "round", { x: refName(x) }, name); }
+    exp(x: StrInput, name?: StrInput): TensorRef { return this.emit("exp", "exp", { x: refName(x) }, name); }
+    expm1(x: StrInput, name?: StrInput): TensorRef { return this.emit("expm1", "expm1", { x: refName(x) }, name); }
+    log(x: StrInput, name?: StrInput): TensorRef { return this.emit("log", "log", { x: refName(x) }, name); }
+    log1p(x: StrInput, name?: StrInput): TensorRef { return this.emit("log1p", "log1p", { x: refName(x) }, name); }
+    sqrt(x: StrInput, name?: StrInput): TensorRef { return this.emit("sqrt", "sqrt", { x: refName(x) }, name); }
+    erf(x: StrInput, name?: StrInput): TensorRef { return this.emit("erf", "erf", { x: refName(x) }, name); }
+    lgamma(x: StrInput, name?: StrInput): TensorRef { return this.emit("lgamma", "lgamma", { x: refName(x) }, name); }
+    softplus(x: StrInput, name?: StrInput): TensorRef { return this.emit("softplus", "softplus", { x: refName(x) }, name); }
+    sigmoid(x: StrInput, name?: StrInput): TensorRef { return this.emit("sigmoid", "sigmoid", { x: refName(x) }, name); }
+    tanh(x: StrInput, name?: StrInput): TensorRef { return this.emit("tanh", "tanh", { x: refName(x) }, name); }
+    relu(x: StrInput, name?: StrInput): TensorRef { return this.emit("relu", "relu", { x: refName(x) }, name); }
+    silu(x: StrInput, name?: StrInput): TensorRef { return this.emit("silu", "silu", { x: refName(x) }, name); }
+    sin(x: StrInput, name?: StrInput): TensorRef { return this.emit("sin", "sin", { x: refName(x) }, name); }
+    cos(x: StrInput, name?: StrInput): TensorRef { return this.emit("cos", "cos", { x: refName(x) }, name); }
+    isNan(x: StrInput, name?: StrInput): TensorRef { return this.emit("is_nan", "is_nan", { x: refName(x) }, name, "boolean"); }
+    isFinite(x: StrInput, name?: StrInput): TensorRef { return this.emit("is_finite", "is_finite", { x: refName(x) }, name, "boolean"); }
+    normalCdf(x: StrInput, name?: StrInput): TensorRef { return this.emit("normal_cdf", "normal_cdf", { x: refName(x) }, name); }
+    logNormalCdf(x: StrInput, name?: StrInput): TensorRef { return this.emit("log_normal_cdf", "log_normal_cdf", { x: refName(x) }, name); }
+    normalQuantile(x: StrInput, name?: StrInput): TensorRef { return this.emit("normal_quantile", "normal_quantile", { x: refName(x) }, name); }
+    log1mexp(x: StrInput, name?: StrInput): TensorRef { return this.emit("log1mexp", "log1mexp", { x: refName(x) }, name); }
+
+    gelu(x: StrInput, approximate: "exact" | "tanh" | Expr<typeof NnGeluType> = "exact", name?: StrInput): TensorRef {
+        return this.emit("gelu", "gelu", { x: refName(x), approximate: asEnum(approximate, NnGeluType) }, name);
     }
 
-    nanToNum(x: string, opts: { nan?: number | undefined; posinf?: number | undefined; neginf?: number | undefined } = {}, name?: string): string {
-        return this.emit("nan_to_num", variant("nan_to_num", {
-            x, nan: opts.nan ?? 0.0, posinf: opts.posinf ?? 0.0, neginf: opts.neginf ?? 0.0,
-        }), name);
+    clamp(x: StrInput, min?: OptInput<typeof FloatType, FloatInput>, max?: OptInput<typeof FloatType, FloatInput>, name?: StrInput): TensorRef {
+        return this.emit("clamp", "clamp", {
+            x: refName(x), min: asOption(min, FloatType, asFloat), max: asOption(max, FloatType, asFloat),
+        }, name);
     }
 
-    eq(a: string, b: string, name?: string): string { return this.emit("eq", variant("eq", { a, b }), name); }
-    ne(a: string, b: string, name?: string): string { return this.emit("ne", variant("ne", { a, b }), name); }
-    lt(a: string, b: string, name?: string): string { return this.emit("lt", variant("lt", { a, b }), name); }
-    le(a: string, b: string, name?: string): string { return this.emit("le", variant("le", { a, b }), name); }
-    gt(a: string, b: string, name?: string): string { return this.emit("gt", variant("gt", { a, b }), name); }
-    ge(a: string, b: string, name?: string): string { return this.emit("ge", variant("ge", { a, b }), name); }
-    logicalNot(x: string, name?: string): string { return this.emit("logical_not", variant("logical_not", { x }), name); }
-    logicalAnd(a: string, b: string, name?: string): string { return this.emit("logical_and", variant("logical_and", { a, b }), name); }
-    logicalOr(a: string, b: string, name?: string): string { return this.emit("logical_or", variant("logical_or", { a, b }), name); }
+    nanToNum(x: StrInput, opts: { nan?: FloatInput | undefined; posinf?: FloatInput | undefined; neginf?: FloatInput | undefined } = {}, name?: StrInput): TensorRef {
+        return this.emit("nan_to_num", "nan_to_num", {
+            x: refName(x), nan: asFloat(opts.nan ?? 0.0), posinf: asFloat(opts.posinf ?? 0.0), neginf: asFloat(opts.neginf ?? 0.0),
+        }, name);
+    }
+
+    eq(a: StrInput, b: StrInput, name?: StrInput): TensorRef { return this.emit("eq", "eq", { a: refName(a), b: refName(b) }, name, "boolean"); }
+    ne(a: StrInput, b: StrInput, name?: StrInput): TensorRef { return this.emit("ne", "ne", { a: refName(a), b: refName(b) }, name, "boolean"); }
+    lt(a: StrInput, b: StrInput, name?: StrInput): TensorRef { return this.emit("lt", "lt", { a: refName(a), b: refName(b) }, name, "boolean"); }
+    le(a: StrInput, b: StrInput, name?: StrInput): TensorRef { return this.emit("le", "le", { a: refName(a), b: refName(b) }, name, "boolean"); }
+    gt(a: StrInput, b: StrInput, name?: StrInput): TensorRef { return this.emit("gt", "gt", { a: refName(a), b: refName(b) }, name, "boolean"); }
+    ge(a: StrInput, b: StrInput, name?: StrInput): TensorRef { return this.emit("ge", "ge", { a: refName(a), b: refName(b) }, name, "boolean"); }
+    logicalNot(x: StrInput, name?: StrInput): TensorRef { return this.emit("logical_not", "logical_not", { x: refName(x) }, name, "boolean"); }
+    logicalAnd(a: StrInput, b: StrInput, name?: StrInput): TensorRef { return this.emit("logical_and", "logical_and", { a: refName(a), b: refName(b) }, name, "boolean"); }
+    logicalOr(a: StrInput, b: StrInput, name?: StrInput): TensorRef { return this.emit("logical_or", "logical_or", { a: refName(a), b: refName(b) }, name, "boolean"); }
 
     // ---- Along an axis ------------------------------------------------------
 
-    sum(x: string, axis: number | bigint, name?: string): string { return this.emit("sum", variant("sum", { x, axis: toBigInt(axis) }), name); }
-    mean(x: string, axis: number | bigint, name?: string): string { return this.emit("mean", variant("mean", { x, axis: toBigInt(axis) }), name); }
-    max(x: string, axis: number | bigint, name?: string): string { return this.emit("max", variant("max", { x, axis: toBigInt(axis) }), name); }
-    min(x: string, axis: number | bigint, name?: string): string { return this.emit("min", variant("min", { x, axis: toBigInt(axis) }), name); }
-    logsumexp(x: string, axis: number | bigint, name?: string): string { return this.emit("logsumexp", variant("logsumexp", { x, axis: toBigInt(axis) }), name); }
-    softmax(x: string, axis: number | bigint, name?: string): string { return this.emit("softmax", variant("softmax", { x, axis: toBigInt(axis) }), name); }
-    logSoftmax(x: string, axis: number | bigint, name?: string): string { return this.emit("log_softmax", variant("log_softmax", { x, axis: toBigInt(axis) }), name); }
-    cumsum(x: string, axis: number | bigint, name?: string): string { return this.emit("cumsum", variant("cumsum", { x, axis: toBigInt(axis) }), name); }
-    cummax(x: string, axis: number | bigint, name?: string): string { return this.emit("cummax", variant("cummax", { x, axis: toBigInt(axis) }), name); }
-    cummin(x: string, axis: number | bigint, name?: string): string { return this.emit("cummin", variant("cummin", { x, axis: toBigInt(axis) }), name); }
-    argmax(x: string, axis: number | bigint, name?: string): string { return this.emit("argmax", variant("argmax", { x, axis: toBigInt(axis) }), name); }
-    argmin(x: string, axis: number | bigint, name?: string): string { return this.emit("argmin", variant("argmin", { x, axis: toBigInt(axis) }), name); }
+    sum(x: StrInput, axis: IntInput, name?: StrInput): TensorRef { return this.emit("sum", "sum", { x: refName(x), axis: asInt(axis) }, name); }
+    mean(x: StrInput, axis: IntInput, name?: StrInput): TensorRef { return this.emit("mean", "mean", { x: refName(x), axis: asInt(axis) }, name); }
+    max(x: StrInput, axis: IntInput, name?: StrInput): TensorRef { return this.emit("max", "max", { x: refName(x), axis: asInt(axis) }, name); }
+    min(x: StrInput, axis: IntInput, name?: StrInput): TensorRef { return this.emit("min", "min", { x: refName(x), axis: asInt(axis) }, name); }
+    logsumexp(x: StrInput, axis: IntInput, name?: StrInput): TensorRef { return this.emit("logsumexp", "logsumexp", { x: refName(x), axis: asInt(axis) }, name); }
+    softmax(x: StrInput, axis: IntInput, name?: StrInput): TensorRef { return this.emit("softmax", "softmax", { x: refName(x), axis: asInt(axis) }, name); }
+    logSoftmax(x: StrInput, axis: IntInput, name?: StrInput): TensorRef { return this.emit("log_softmax", "log_softmax", { x: refName(x), axis: asInt(axis) }, name); }
+    cumsum(x: StrInput, axis: IntInput, name?: StrInput): TensorRef { return this.emit("cumsum", "cumsum", { x: refName(x), axis: asInt(axis) }, name); }
+    cummax(x: StrInput, axis: IntInput, name?: StrInput): TensorRef { return this.emit("cummax", "cummax", { x: refName(x), axis: asInt(axis) }, name); }
+    cummin(x: StrInput, axis: IntInput, name?: StrInput): TensorRef { return this.emit("cummin", "cummin", { x: refName(x), axis: asInt(axis) }, name); }
+    argmax(x: StrInput, axis: IntInput, name?: StrInput): TensorRef { return this.emit("argmax", "argmax", { x: refName(x), axis: asInt(axis) }, name, "integer"); }
+    argmin(x: StrInput, axis: IntInput, name?: StrInput): TensorRef { return this.emit("argmin", "argmin", { x: refName(x), axis: asInt(axis) }, name, "integer"); }
 
-    argsort(x: string, axis: number | bigint, descending = false, name?: string): string {
-        return this.emit("argsort", variant("argsort", { x, axis: toBigInt(axis), descending }), name);
+    argsort(x: StrInput, axis: IntInput, descending: BoolInput = false, name?: StrInput): TensorRef {
+        return this.emit("argsort", "argsort", { x: refName(x), axis: asInt(axis), descending: asBool(descending) }, name, "integer");
     }
 
     // ---- Attention ----------------------------------------------------------
 
-    attention(q: string, k: string, v: string, heads: number | bigint, opts: AttentionOptions = {}): string {
-        return this.emit("attn", variant("attention", {
-            q, k, v,
-            heads: toBigInt(heads),
-            mask: encodeMask(opts.mask ?? "none"),
-            bias: opts.bias !== undefined ? some(opts.bias) : none,
-            scale: opts.scale !== undefined ? some(opts.scale) : none,
-            dropout: encodeAttentionDropout(opts.dropout ?? "none"),
-        }), opts.name);
+    attention(q: StrInput, k: StrInput, v: StrInput, heads: IntInput, opts: AttentionOptions = {}): TensorRef {
+        return this.emit("attn", "attention", {
+            q: refName(q),
+            k: refName(k),
+            v: refName(v),
+            heads: asInt(heads),
+            mask: asMask(opts.mask ?? "none"),
+            bias: asOption(opts.bias, StringType, refName),
+            scale: asOption(opts.scale, FloatType, asFloat),
+            dropout: asAttentionDropout(opts.dropout ?? "none"),
+        }, opts.name);
     }
 
     rotary(
-        x: string, positions: string, heads: number | bigint,
-        opts: { base?: number | undefined; convention?: "halves" | "interleaved" | undefined; name?: string | undefined } = {},
-    ): string {
-        return this.emit("rotary", variant("rotary", {
-            x, positions,
-            heads: toBigInt(heads),
-            base: opts.base ?? 10000.0,
-            convention: variant(opts.convention ?? "halves", null) as ValueTypeOf<typeof NnRotaryType>,
-        }), opts.name);
+        x: StrInput, positions: StrInput, heads: IntInput,
+        opts: { base?: FloatInput | undefined; convention?: "halves" | "interleaved" | Expr<typeof NnRotaryType> | undefined; name?: StrInput | undefined } = {},
+    ): TensorRef {
+        return this.emit("rotary", "rotary", {
+            x: refName(x),
+            positions: refName(positions),
+            heads: asInt(heads),
+            base: asFloat(opts.base ?? 10000.0),
+            convention: asEnum(opts.convention ?? "halves", NnRotaryType),
+        }, opts.name);
     }
 
     // ---- Training and noise -------------------------------------------------
 
-    dropout(x: string, p: number, name?: string): string {
-        return this.emit("dropout", variant("dropout", { x, p }), name);
+    dropout(x: StrInput, p: FloatInput, name?: StrInput): TensorRef {
+        return this.emit("dropout", "dropout", { x: refName(x), p: asFloat(p) }, name);
     }
 
-    stopGradient(x: string, name?: string): string {
-        return this.emit("stop_grad", variant("stop_gradient", { x }), name);
+    stopGradient(x: StrInput, name?: StrInput): TensorRef {
+        return this.emit("stop_grad", "stop_gradient", { x: refName(x) }, name);
     }
 
-    randomNormal(like: string, opts: { keys?: string | undefined; dtype?: "float" | "float64" | undefined; name?: string | undefined } = {}): string {
-        return this.emit("randn", variant("random_normal", {
-            like,
-            keys: opts.keys !== undefined ? some(opts.keys) : none,
-            dtype: opts.dtype !== undefined ? some(variant(opts.dtype, null) as ValueTypeOf<typeof NnDTypeType>) : none,
-        }), opts.name);
+    randomNormal(like: StrInput, opts: { keys?: OptInput<typeof StringType, StrInput>; dtype?: OptInput<typeof NnDTypeType, NnDTypeName | Expr<typeof NnDTypeType>>; name?: StrInput | undefined } = {}): TensorRef {
+        return this.emit("randn", "random_normal", {
+            like: refName(like),
+            keys: asOption(opts.keys, StringType, refName),
+            dtype: asOption(opts.dtype, NnDTypeType, (d) => asEnum(d, NnDTypeType)),
+        }, opts.name, typeof opts.dtype === "string" ? opts.dtype : undefined);
     }
 
-    randomUniform(like: string, opts: { keys?: string | undefined; dtype?: "float" | "float64" | undefined; name?: string | undefined } = {}): string {
-        return this.emit("randu", variant("random_uniform", {
-            like,
-            keys: opts.keys !== undefined ? some(opts.keys) : none,
-            dtype: opts.dtype !== undefined ? some(variant(opts.dtype, null) as ValueTypeOf<typeof NnDTypeType>) : none,
-        }), opts.name);
+    randomUniform(like: StrInput, opts: { keys?: OptInput<typeof StringType, StrInput>; dtype?: OptInput<typeof NnDTypeType, NnDTypeName | Expr<typeof NnDTypeType>>; name?: StrInput | undefined } = {}): TensorRef {
+        return this.emit("randu", "random_uniform", {
+            like: refName(like),
+            keys: asOption(opts.keys, StringType, refName),
+            dtype: asOption(opts.dtype, NnDTypeType, (d) => asEnum(d, NnDTypeType)),
+        }, opts.name, typeof opts.dtype === "string" ? opts.dtype : undefined);
     }
 
     // ---- Structure ----------------------------------------------------------
 
-    call(
-        module: string, prefix: string, inputs: Record<string, string>, opts: CallOptions = {},
-    ): MultiOutputHandle {
-        const nodeName = this.emit("call", variant("call", {
-            module,
-            prefix,
-            inputs: new Map(Object.entries(inputs)),
-            training: opts.training !== undefined ? some(opts.training) : none,
-            precision: opts.precision !== undefined ? some(variant(opts.precision, null) as ValueTypeOf<typeof NnPrecisionType>) : none,
-        }), opts.name);
-        return { name: nodeName, out: (outputName: string) => `${nodeName}.${outputName}` };
+    /**
+     * Invoke a registered sub-module (`opts.prefix` defaults to `""`, resolving
+     * top-level parameter names with no leading dot).
+     */
+    call(module: StrInput, inputs: RefDictInput, opts: CallOptions = {}): MultiOutputRef {
+        const ref = this.emit("call", "call", {
+            module: asStr(module),
+            prefix: asStr(opts.prefix ?? ""),
+            inputs: asRefDict(inputs),
+            training: asOption(opts.training, BooleanType, asBool),
+            precision: asOption(opts.precision, NnPrecisionType, (p) => asEnum(p, NnPrecisionType)),
+        }, opts.name);
+        return new MultiOutputRef(this, ref.name);
     }
 
+    /** Iterate a body {@link NetType} (or block-first `($, sub) => outputs` callback) over carried tensors. */
     loop(opts: {
-        body: (g: NetBuilder) => Record<string, string>;
-        carried: Record<string, string>;
-        inputs?: Record<string, string> | undefined;
-        step?: string | undefined;
-        steps: number | bigint | { until: string; max: number | bigint };
-        name?: string | undefined;
-    }): MultiOutputHandle {
-        const stepsVal: ValueTypeOf<typeof NnStepsType> =
-            typeof opts.steps === "object"
-                ? variant("until", { output: opts.steps.until, max: toBigInt(opts.steps.max) })
-                : variant("fixed", toBigInt(opts.steps));
-        const nodeName = this.emit("loop", variant("loop", {
-            body: buildNet(opts.body),
-            carried: new Map(Object.entries(opts.carried)),
-            inputs: new Map(Object.entries(opts.inputs ?? {})),
-            step: opts.step !== undefined ? some(opts.step) : none,
-            steps: stepsVal,
-        }), opts.name);
-        return { name: nodeName, out: (outputName: string) => `${nodeName}.${outputName}` };
+        body: Expr<typeof NetType> | NetBuildCallback;
+        carried: RefDictInput;
+        inputs?: RefDictInput | undefined;
+        step?: OptInput<typeof StringType, StrInput>;
+        steps: NnStepsSpec;
+        name?: StrInput | undefined;
+    }): MultiOutputRef {
+        let bodyNet: ExprType<typeof NetType>;
+        if (typeof opts.body === "function") {
+            const sub = new NetBuilder(this.$b, { sep: this.state.sep });
+            const res = opts.body(this.$b, sub);
+            bodyNet = res instanceof Expr && isTypeEqual(exprType(res), NetType)
+                ? res as ExprType<typeof NetType>
+                : sub.build(res as RefDictInput);
+        } else {
+            bodyNet = widenExpr(opts.body, NetType);
+        }
+        const ref = this.emit("loop", "loop", {
+            body: bodyNet,
+            carried: asRefDict(opts.carried),
+            inputs: opts.inputs !== undefined ? asRefDict(opts.inputs) : East.value(new Map(), DictType(StringType, StringType)),
+            step: asOption(opts.step, StringType, asStr),
+            steps: asSteps(opts.steps),
+        }, opts.name);
+        return new MultiOutputRef(this, ref.name);
     }
 }
 
-/** Build a {@link NetType} value using a {@link NetBuilder} callback. */
-export function buildNet(fn: (g: NetBuilder) => Record<string, string>): NetValue {
-    const g = new NetBuilder();
-    const outputs = fn(g);
-    return g.build(outputs);
+/**
+ * Create a strictly East-only {@link NetBuilder} bound to the current East block `$`.
+ *
+ * @param $ - The block builder of the enclosing `East.function`
+ * @param opts - Optional builder settings (`sep`, defaulting to `"."`)
+ * @returns A fresh {@link NetBuilder}
+ */
+export function createNetBuilder($: BlockBuilder<any>, opts?: NetBuilderOptions): NetBuilder {
+    return new NetBuilder($, opts);
+}
+
+/**
+ * Build a {@link NetType} East expression inside an `East.function` body using
+ * a block-first callback `($, g) => outputs`.
+ *
+ * @param $ - The block builder of the enclosing `East.function`
+ * @param fn - Block-first callback receiving `($, g)` and returning the output bindings (or a built `NetType`)
+ * @param opts - Optional builder settings (`sep`, defaulting to `"."`)
+ * @returns A {@link NetType} East expression
+ */
+export function buildNet(
+    $: BlockBuilder<any>,
+    fn: NetBuildCallback,
+    opts?: NetBuilderOptions,
+): ExprType<typeof NetType> {
+    const g = new NetBuilder($, opts);
+    const res = fn($, g);
+    if (res instanceof Expr && isTypeEqual(exprType(res), NetType)) {
+        return res as ExprType<typeof NetType>;
+    }
+    return g.build(res as RefDictInput);
 }

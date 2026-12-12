@@ -245,6 +245,7 @@ endif()
 # without it says how to fetch it.
 add_library(east-c-datascience SHARED
     src/google_or_linear.cc
+    src/google_or_linear_lex.cc
     src/google_or_cpsat.cc
     src/google_or_routing.cc
     src/google_or_graph.cc

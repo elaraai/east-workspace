@@ -24,21 +24,24 @@ PINS="$here/libtorch-pins.json"
 VERSION="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$PINS")"
 VARIANT="${EAST_LIBTORCH_VARIANT:-cpu}"
 PINNED_SHA256="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["variants"].get(sys.argv[2], {}).get("sha256", ""))' "$PINS" "$VARIANT")"
+CUDNN_VERSION="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["variants"].get(sys.argv[2], {}).get("cudnn", {}).get("version", ""))' "$PINS" "$VARIANT")"
+CUDNN_URL="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["variants"].get(sys.argv[2], {}).get("cudnn", {}).get("url", ""))' "$PINS" "$VARIANT")"
+CUDNN_SHA256="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["variants"].get(sys.argv[2], {}).get("cudnn", {}).get("sha256", ""))' "$PINS" "$VARIANT")"
 
 prefix="${1:-$here/../build-deps/libtorch}"
 stamp="$prefix/.east-libtorch-$VERSION-$VARIANT"
+expected="${PINNED_SHA256:-${EAST_LIBTORCH_SHA256:-}}"
+expected_stamp="$VARIANT $expected${CUDNN_SHA256:+ cudnn=$CUDNN_VERSION:$CUDNN_SHA256}"
 
 if [ "$(uname -s)" != "Linux" ] || [ "$(uname -m)" != "x86_64" ]; then
     echo "fetch-libtorch: only Linux x86_64 is pinned here; install libtorch $VERSION yourself and point EAST_LIBTORCH_PREFIX at it" >&2
     exit 1
 fi
 
-if [ -f "$stamp" ]; then
+if [ -f "$stamp" ] && [ -n "$expected" ] && [ "$(cat "$stamp")" = "$expected_stamp" ]; then
     echo "fetch-libtorch: libtorch $VERSION ($VARIANT) already at $prefix"
     exit 0
 fi
-
-expected="${PINNED_SHA256:-${EAST_LIBTORCH_SHA256:-}}"
 
 archive="${EAST_LIBTORCH_ARCHIVE:-}"
 tmp="$(mktemp -d)"
@@ -61,9 +64,45 @@ if [ "$actual" != "$expected" ]; then
     exit 1
 fi
 
+python3 -I -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$archive" "$tmp/extract"
+
+# PyTorch's CUDA libtorch zip ships only the ~131 KB libcudnn.so.9 shim and
+# omits the cuDNN 9 runtime sub-libraries (libcudnn_cnn.so.9, libcudnn_ops.so.9,
+# ...). Extract them from the pinned nvidia-cudnn-cu* wheel into lib/.
+if [ "$VARIANT" != "cpu" ] && [ -n "$CUDNN_URL" ]; then
+    cudnn_archive="${EAST_CUDNN_ARCHIVE:-}"
+    if [ -z "$cudnn_archive" ]; then
+        echo "fetch-libtorch: downloading cuDNN $CUDNN_VERSION from $CUDNN_URL"
+        cudnn_archive="$tmp/cudnn.whl"
+        curl -fsSL --retry 3 -o "$cudnn_archive" "$CUDNN_URL"
+    fi
+    cudnn_actual="$(sha256sum "$cudnn_archive" | cut -d' ' -f1)"
+    if [ "$cudnn_actual" != "$CUDNN_SHA256" ]; then
+        echo "fetch-libtorch: SHA-256 mismatch for cuDNN $CUDNN_VERSION: expected $CUDNN_SHA256, got $cudnn_actual" >&2
+        exit 1
+    fi
+    python3 -I - "$cudnn_archive" "$tmp/extract/libtorch/lib" <<'PY'
+import os, re, shutil, sys, zipfile
+whl, out_lib = sys.argv[1], sys.argv[2]
+count = 0
+with zipfile.ZipFile(whl) as zf:
+    for info in zf.infolist():
+        m = re.search(r'(?:^|/)nvidia/cudnn/lib/(libcudnn[^/]*\.so(?:\.[^/]+)*)$', info.filename)
+        if not m:
+            continue
+        dest = os.path.join(out_lib, m.group(1))
+        with zf.open(info) as src, open(dest, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+        os.chmod(dest, 0o755)
+        count += 1
+if count == 0:
+    sys.exit(f"fetch-libtorch: cuDNN wheel {whl} holds no nvidia/cudnn/lib/libcudnn*.so* libraries")
+print(f"fetch-libtorch: extracted {count} cuDNN libraries into {out_lib}")
+PY
+fi
+
 rm -rf "$prefix"
 mkdir -p "$(dirname "$prefix")"
-python3 -I -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$archive" "$tmp/extract"
 mv "$tmp/extract/libtorch" "$prefix"
-touch "$stamp"
+printf '%s\n' "$expected_stamp" > "$stamp"
 echo "fetch-libtorch: libtorch $VERSION ($VARIANT) at $prefix"

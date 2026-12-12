@@ -31,6 +31,11 @@ import {
     LinearConfigType,
     LinearModelColumnsType,
     LinearColumnsConfigType,
+    LinearLexConfigType,
+    LinearLexColumnsModelType,
+    LinearLexColumnsPassType,
+    LinearLexModelType,
+    LinearLexPassType,
 } from "@elaraai/east-py-datascience";
 import * as cpsatEx from "./google_or.cpsat.examples.js";
 import * as routingEx from "./google_or.routing.examples.js";
@@ -1947,6 +1952,1122 @@ describeEast("GoogleOr platform functions", (test) => {
             source: 0n,
             sink: 2n,
         }), /length|entry per arc/i));
+    });
+
+    // ========================================================================
+    // Lexicographic Incremental MathOpt LP/MIP Solvers (#1971)
+    // ========================================================================
+
+    test(linearEx.linearSolveColumnsLexicographicExample.description, $ => {
+        $(Assert.equal(linearEx.linearSolveColumnsLexicographicExample.fn(), linearEx.linearSolveColumnsLexicographicExample.returns));
+    });
+
+    test(linearEx.linearSolveLexicographicExample.description, $ => {
+        $(Assert.equal(linearEx.linearSolveLexicographicExample.fn(), linearEx.linearSolveLexicographicExample.returns));
+    });
+
+    test("lexicographic #1: multi-pass max/min/max tie-breaking across degenerate faces (columnar + named)", $ => {
+        const cfg = $.const({
+            solver: some(variant("glop", null)),
+            fallback_solver: some(variant("highs", null)),
+            max_time_seconds: none,
+            relative_gap_limit: none,
+            lp_algorithm: none,
+            presolve_first_pass: some(true),
+            threads: none,
+            log_passes: some(false),
+        }, LinearLexConfigType);
+
+        // x0, x1, x2 in [0, 10]; x0 + x1 + x2 <= 10; x0 + 2*x1 <= 12
+        // Pass 1: max x0 + x1 + x2 -> 10 (face x0+x1+x2 = 10)
+        // Pass 2: min x2           -> 0  (face x0+x1 = 10, x2 = 0, x1 in [0, 2])
+        // Pass 3: max x1           -> 2  (unique optimum x0=8, x1=2, x2=0)
+        const colModel = $.const({
+            var_lower: new Float64Array([0.0, 0.0, 0.0]),
+            var_upper: new Float64Array([10.0, 10.0, 10.0]),
+            var_integer: new Uint8ClampedArray([0, 0, 0]),
+            row_lower: new Float64Array([-Infinity, -Infinity]),
+            row_upper: new Float64Array([10.0, 12.0]),
+            row_ptr: new BigInt64Array([0n, 3n, 5n]),
+            col_ix: new BigInt64Array([0n, 1n, 2n, 0n, 1n]),
+            coeff: new Float64Array([1.0, 1.0, 1.0, 1.0, 2.0]),
+            lazy_row_lower: new Float64Array([]),
+            lazy_row_upper: new Float64Array([]),
+            lazy_row_ptr: new BigInt64Array([0n]),
+            lazy_col_ix: new BigInt64Array([]),
+            lazy_coeff: new Float64Array([]),
+            lazy_groups: [],
+            lazy_tolerance: 1e-6,
+        }, LinearLexColumnsModelType);
+
+        const colPasses = $.const([
+            {
+                name: "p1_max_sum",
+                obj_col_ix: new BigInt64Array([0n, 1n, 2n]),
+                obj_coeff: new Float64Array([1.0, 1.0, 1.0]),
+                maximize: true,
+                lock: true,
+                lock_groups: none,
+                rel_tolerance: 1e-7,
+                abs_tolerance: 1e-7,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+            {
+                name: "p2_min_x2",
+                obj_col_ix: new BigInt64Array([2n]),
+                obj_coeff: new Float64Array([1.0]),
+                maximize: false,
+                lock: true,
+                lock_groups: none,
+                rel_tolerance: 1e-7,
+                abs_tolerance: 1e-7,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+            {
+                name: "p3_max_x1",
+                obj_col_ix: new BigInt64Array([1n]),
+                obj_coeff: new Float64Array([1.0]),
+                maximize: true,
+                lock: false,
+                lock_groups: none,
+                rel_tolerance: 1e-7,
+                abs_tolerance: 1e-7,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+        ], ArrayType(LinearLexColumnsPassType));
+
+        const colRes = $.const(GoogleOr.linearSolveColumnsLexicographic(colModel, colPasses, cfg));
+        $(Assert.equal(colRes.status, variant("optimal", null)));
+        $(Assert.equal(colRes.pass_results.size(), 3n));
+        $(Assert.equal(colRes.values.length(), 3n));
+        $(Assert.less(colRes.values.get(0n).subtract(8.0).abs(), 1e-5));
+        $(Assert.less(colRes.values.get(1n).subtract(2.0).abs(), 1e-5));
+        $(Assert.less(colRes.values.get(2n).abs(), 1e-5));
+        $(Assert.less(colRes.pass_results.get(0n).objective_value.unwrap().subtract(10.0).abs(), 1e-5));
+        $(Assert.less(colRes.pass_results.get(1n).objective_value.unwrap().abs(), 1e-5));
+        $(Assert.less(colRes.pass_results.get(2n).objective_value.unwrap().subtract(2.0).abs(), 1e-5));
+
+        const namedModel = $.const({
+            variables: [
+                { name: "x0", lower_bound: 0.0, upper_bound: 10.0, is_integer: false },
+                { name: "x1", lower_bound: 0.0, upper_bound: 10.0, is_integer: false },
+                { name: "x2", lower_bound: 0.0, upper_bound: 10.0, is_integer: false },
+            ],
+            constraints: [
+                {
+                    terms: [{ var: "x0", coeff: 1.0 }, { var: "x1", coeff: 1.0 }, { var: "x2", coeff: 1.0 }],
+                    lower_bound: -Infinity,
+                    upper_bound: 10.0,
+                },
+                {
+                    terms: [{ var: "x0", coeff: 1.0 }, { var: "x1", coeff: 2.0 }],
+                    lower_bound: -Infinity,
+                    upper_bound: 12.0,
+                },
+            ],
+            lazy_groups: [],
+            lazy_tolerance: 1e-6,
+        }, LinearLexModelType);
+
+        const namedPasses = $.const([
+            {
+                name: "p1_max_sum",
+                objective: { terms: [{ var: "x0", coeff: 1.0 }, { var: "x1", coeff: 1.0 }, { var: "x2", coeff: 1.0 }], maximize: true },
+                lock: true,
+                lock_groups: none,
+                rel_tolerance: 1e-7,
+                abs_tolerance: 1e-7,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+            {
+                name: "p2_min_x2",
+                objective: { terms: [{ var: "x2", coeff: 1.0 }], maximize: false },
+                lock: true,
+                lock_groups: none,
+                rel_tolerance: 1e-7,
+                abs_tolerance: 1e-7,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+            {
+                name: "p3_max_x1",
+                objective: { terms: [{ var: "x1", coeff: 1.0 }], maximize: true },
+                lock: false,
+                lock_groups: none,
+                rel_tolerance: 1e-7,
+                abs_tolerance: 1e-7,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+        ], ArrayType(LinearLexPassType));
+
+        const namedRes = $.const(GoogleOr.linearSolveLexicographic(namedModel, namedPasses, cfg));
+        $(Assert.equal(namedRes.status, variant("optimal", null)));
+        $(Assert.equal(namedRes.pass_results.size(), 3n));
+        $(Assert.less(namedRes.assignments.get("x0").subtract(8.0).abs(), 1e-5));
+        $(Assert.less(namedRes.assignments.get("x1").subtract(2.0).abs(), 1e-5));
+        // x2 is at most Pass 2's lock tolerance (<= 1e-6); exact zero omission is verified in #9 and #10
+        $(Assert.less(namedRes.assignments.tryGet("x2").match({ some: (_$, v) => v, none: () => 0.0 }), 1e-5));
+        $(Assert.less(namedRes.pass_results.get(0n).objective_value.unwrap().subtract(10.0).abs(), 1e-5));
+        $(Assert.less(namedRes.pass_results.get(1n).objective_value.unwrap().abs(), 1e-5));
+        $(Assert.less(namedRes.pass_results.get(2n).objective_value.unwrap().subtract(2.0).abs(), 1e-5));
+    });
+
+    test("lexicographic #2: multi-group lock_groups with use_objective_value=false decouples scale vs combined lock", $ => {
+        const cfg = $.const({
+            solver: some(variant("glop", null)),
+            fallback_solver: some(variant("highs", null)),
+            max_time_seconds: none,
+            relative_gap_limit: none,
+            lp_algorithm: none,
+            presolve_first_pass: some(true),
+            threads: none,
+            log_passes: some(false),
+        }, LinearLexConfigType);
+
+        // x0 in [0, 10], x1 in [0, 1], x2 in [0, 10], static: x1 + x2 <= 1
+        // Pass 1: max 1e4*x0 + 1e-2*x1 -> x0=10, x1=1, x2=0, obj=1e5 + 1e-2
+        // Pass 2: max x2
+        const model = $.const({
+            var_lower: new Float64Array([0.0, 0.0, 0.0]),
+            var_upper: new Float64Array([10.0, 1.0, 10.0]),
+            var_integer: new Uint8ClampedArray([0, 0, 0]),
+            row_lower: new Float64Array([-Infinity]),
+            row_upper: new Float64Array([1.0]),
+            row_ptr: new BigInt64Array([0n, 2n]),
+            col_ix: new BigInt64Array([1n, 2n]),
+            coeff: new Float64Array([1.0, 1.0]),
+            lazy_row_lower: new Float64Array([]),
+            lazy_row_upper: new Float64Array([]),
+            lazy_row_ptr: new BigInt64Array([]),
+            lazy_col_ix: new BigInt64Array([]),
+            lazy_coeff: new Float64Array([]),
+            lazy_groups: [],
+            lazy_tolerance: 1e-6,
+        }, LinearLexColumnsModelType);
+
+        // Decoupled lock groups (use_objective_value=false): x1 cannot degrade beyond 1e-6
+        const decoupledPasses = $.const([
+            {
+                name: "p1",
+                obj_col_ix: new BigInt64Array([0n, 1n]),
+                obj_coeff: new Float64Array([1e4, 1e-2]),
+                maximize: true,
+                lock: true,
+                lock_groups: some([
+                    {
+                        col_ix: new BigInt64Array([0n]),
+                        coeff: new Float64Array([1.0]),
+                        maximize: true,
+                        rel_tolerance: 1e-6,
+                        abs_tolerance: 1e-6,
+                        use_objective_value: false,
+                    },
+                    {
+                        col_ix: new BigInt64Array([1n]),
+                        coeff: new Float64Array([1.0]),
+                        maximize: true,
+                        rel_tolerance: 1e-6,
+                        abs_tolerance: 1e-6,
+                        use_objective_value: false,
+                    },
+                ]),
+                rel_tolerance: 1e-6,
+                abs_tolerance: 1e-6,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+            {
+                name: "p2",
+                obj_col_ix: new BigInt64Array([2n]),
+                obj_coeff: new Float64Array([1.0]),
+                maximize: true,
+                lock: false,
+                lock_groups: none,
+                rel_tolerance: 1e-6,
+                abs_tolerance: 1e-6,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+        ], ArrayType(LinearLexColumnsPassType));
+
+        const decRes = $.const(GoogleOr.linearSolveColumnsLexicographic(model, decoupledPasses, cfg));
+        $(Assert.equal(decRes.status, variant("optimal", null)));
+        $(Assert.greater(decRes.values.get(1n), 1.0 - 1e-5));
+        $(Assert.less(decRes.values.get(2n), 1e-5));
+
+        // Combined lock (use_objective_value=true): 1e-6 * 1e5 = 0.1 > 1e-2, so x2 steals all of x1
+        const combinedPasses = $.const([
+            {
+                name: "p1",
+                obj_col_ix: new BigInt64Array([0n, 1n]),
+                obj_coeff: new Float64Array([1e4, 1e-2]),
+                maximize: true,
+                lock: true,
+                lock_groups: none,
+                rel_tolerance: 1e-6,
+                abs_tolerance: 1e-6,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+            {
+                name: "p2",
+                obj_col_ix: new BigInt64Array([2n]),
+                obj_coeff: new Float64Array([1.0]),
+                maximize: true,
+                lock: false,
+                lock_groups: none,
+                rel_tolerance: 1e-6,
+                abs_tolerance: 1e-6,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+        ], ArrayType(LinearLexColumnsPassType));
+
+        const combRes = $.const(GoogleOr.linearSolveColumnsLexicographic(model, combinedPasses, cfg));
+        $(Assert.equal(combRes.status, variant("optimal", null)));
+        $(Assert.less(combRes.values.get(1n), 1e-5));
+        $(Assert.greater(combRes.values.get(2n), 0.99));
+
+        // Named API parity for decoupled lock_groups
+        const namedModel = $.const({
+            variables: [
+                { name: "x0", lower_bound: 0.0, upper_bound: 10.0, is_integer: false },
+                { name: "x1", lower_bound: 0.0, upper_bound: 1.0, is_integer: false },
+                { name: "x2", lower_bound: 0.0, upper_bound: 10.0, is_integer: false },
+            ],
+            constraints: [
+                { terms: [{ var: "x1", coeff: 1.0 }, { var: "x2", coeff: 1.0 }], lower_bound: -Infinity, upper_bound: 1.0 },
+            ],
+            lazy_groups: [],
+            lazy_tolerance: 1e-6,
+        }, LinearLexModelType);
+        const namedPasses = $.const([
+            {
+                name: "p1",
+                objective: { terms: [{ var: "x0", coeff: 1e4 }, { var: "x1", coeff: 1e-2 }], maximize: true },
+                lock: true,
+                lock_groups: some([
+                    { terms: [{ var: "x0", coeff: 1.0 }], maximize: true, rel_tolerance: 1e-6, abs_tolerance: 1e-6, use_objective_value: false },
+                    { terms: [{ var: "x1", coeff: 1.0 }], maximize: true, rel_tolerance: 1e-6, abs_tolerance: 1e-6, use_objective_value: false },
+                ]),
+                rel_tolerance: 1e-6,
+                abs_tolerance: 1e-6,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+            {
+                name: "p2",
+                objective: { terms: [{ var: "x2", coeff: 1.0 }], maximize: true },
+                lock: false,
+                lock_groups: none,
+                rel_tolerance: 1e-6,
+                abs_tolerance: 1e-6,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+        ], ArrayType(LinearLexPassType));
+        const namedDecRes = $.const(GoogleOr.linearSolveLexicographic(namedModel, namedPasses, cfg));
+        $(Assert.equal(namedDecRes.status, variant("optimal", null)));
+        $(Assert.greater(namedDecRes.assignments.get("x1"), 1.0 - 1e-5));
+    });
+
+    test("lexicographic #3: objective scale normalization round-trip at 1e-7 and 1e7 scales", $ => {
+        const cfg = $.const({
+            solver: some(variant("glop", null)),
+            fallback_solver: some(variant("highs", null)),
+            max_time_seconds: none,
+            relative_gap_limit: none,
+            lp_algorithm: none,
+            presolve_first_pass: some(true),
+            threads: none,
+            log_passes: some(false),
+        }, LinearLexConfigType);
+
+        const model = $.const({
+            var_lower: new Float64Array([0.0, 0.0]),
+            var_upper: new Float64Array([5.0, 5.0]),
+            var_integer: new Uint8ClampedArray([0, 0]),
+            row_lower: new Float64Array([-Infinity]),
+            row_upper: new Float64Array([6.0]),
+            row_ptr: new BigInt64Array([0n, 2n]),
+            col_ix: new BigInt64Array([0n, 1n]),
+            coeff: new Float64Array([1.0, 1.0]),
+            lazy_row_lower: new Float64Array([]),
+            lazy_row_upper: new Float64Array([]),
+            lazy_row_ptr: new BigInt64Array([]),
+            lazy_col_ix: new BigInt64Array([]),
+            lazy_coeff: new Float64Array([]),
+            lazy_groups: [],
+            lazy_tolerance: 1e-6,
+        }, LinearLexColumnsModelType);
+
+        const passes = $.const([
+            {
+                name: "tiny_scale",
+                obj_col_ix: new BigInt64Array([0n, 1n]),
+                obj_coeff: new Float64Array([1e-7, 1e-7]),
+                maximize: true,
+                lock: true,
+                lock_groups: none,
+                rel_tolerance: 1e-13,
+                abs_tolerance: 1e-13,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+            {
+                name: "huge_scale",
+                obj_col_ix: new BigInt64Array([1n]),
+                obj_coeff: new Float64Array([1e7]),
+                maximize: false,
+                lock: true,
+                lock_groups: none,
+                rel_tolerance: 1e-7,
+                abs_tolerance: 1e-7,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+            {
+                name: "unit_scale",
+                obj_col_ix: new BigInt64Array([0n]),
+                obj_coeff: new Float64Array([1.0]),
+                maximize: true,
+                lock: false,
+                lock_groups: none,
+                rel_tolerance: 1e-7,
+                abs_tolerance: 1e-7,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+        ], ArrayType(LinearLexColumnsPassType));
+
+        const res = $.const(GoogleOr.linearSolveColumnsLexicographic(model, passes, cfg));
+        $(Assert.equal(res.status, variant("optimal", null)));
+        $(Assert.less(res.pass_results.get(0n).objective_value.unwrap().subtract(6e-7).abs(), 1e-12));
+        $(Assert.less(res.pass_results.get(1n).objective_value.unwrap().subtract(1e7).abs(), 10.0));
+        $(Assert.less(res.pass_results.get(2n).objective_value.unwrap().subtract(5.0).abs(), 1e-5));
+        $(Assert.less(res.values.get(0n).subtract(5.0).abs(), 1e-5));
+        $(Assert.less(res.values.get(1n).subtract(1.0).abs(), 1e-5));
+    });
+
+    test("lexicographic #4: lazy constraints with island_midpoint=false (<=, >=, and ranged [lb, ub]) match static solve", $ => {
+        const cfg = $.const({
+            solver: some(variant("glop", null)),
+            fallback_solver: some(variant("highs", null)),
+            max_time_seconds: none,
+            relative_gap_limit: none,
+            lp_algorithm: none,
+            presolve_first_pass: some(true),
+            threads: none,
+            log_passes: some(false),
+        }, LinearLexConfigType);
+
+        // 3 vars in [0, 10], maximize 3*x0 + 2*x1 - x2
+        // Lazy group 0: x0 + x1 <= 6, x2 >= 3
+        // Lazy group 1: 4 <= x0 + x2 <= 7, x1 <= 4
+        // Optimum: x0=4, x1=2, x2=3, obj=13
+        const colModel = $.const({
+            var_lower: new Float64Array([0.0, 0.0, 0.0]),
+            var_upper: new Float64Array([10.0, 10.0, 10.0]),
+            var_integer: new Uint8ClampedArray([0, 0, 0]),
+            row_lower: new Float64Array([]),
+            row_upper: new Float64Array([]),
+            row_ptr: new BigInt64Array([]),
+            col_ix: new BigInt64Array([]),
+            coeff: new Float64Array([]),
+            lazy_row_lower: new Float64Array([-Infinity, 3.0, 4.0, -Infinity]),
+            lazy_row_upper: new Float64Array([6.0, Infinity, 7.0, 4.0]),
+            lazy_row_ptr: new BigInt64Array([0n, 2n, 3n, 5n, 6n]),
+            lazy_col_ix: new BigInt64Array([0n, 1n, 2n, 0n, 2n, 1n]),
+            lazy_coeff: new Float64Array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0]),
+            lazy_groups: [
+                { start: 0n, end: 2n, island_midpoint: false },
+                { start: 2n, end: 4n, island_midpoint: false },
+            ],
+            lazy_tolerance: 1e-6,
+        }, LinearLexColumnsModelType);
+
+        const colPasses = $.const([
+            {
+                name: "p1",
+                obj_col_ix: new BigInt64Array([0n, 1n, 2n]),
+                obj_coeff: new Float64Array([3.0, 2.0, -1.0]),
+                maximize: true,
+                lock: false,
+                lock_groups: none,
+                rel_tolerance: 1e-7,
+                abs_tolerance: 1e-7,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+        ], ArrayType(LinearLexColumnsPassType));
+
+        const colRes = $.const(GoogleOr.linearSolveColumnsLexicographic(colModel, colPasses, cfg));
+        $(Assert.equal(colRes.status, variant("optimal", null)));
+        $(Assert.greater(colRes.pass_results.get(0n).cut_rounds, 1n));
+        $(Assert.greater(colRes.pass_results.get(0n).cuts_added, 0n));
+        $(Assert.less(colRes.pass_results.get(0n).objective_value.unwrap().subtract(13.0).abs(), 1e-5));
+        $(Assert.less(colRes.values.get(0n).subtract(4.0).abs(), 1e-5));
+        $(Assert.less(colRes.values.get(1n).subtract(2.0).abs(), 1e-5));
+        $(Assert.less(colRes.values.get(2n).subtract(3.0).abs(), 1e-5));
+
+        // Compare against all constraints loaded statically
+        const staticModel = $.const({
+            var_lower: new Float64Array([0.0, 0.0, 0.0]),
+            var_upper: new Float64Array([10.0, 10.0, 10.0]),
+            var_integer: new Uint8ClampedArray([0, 0, 0]),
+            row_lower: new Float64Array([-Infinity, 3.0, 4.0, -Infinity]),
+            row_upper: new Float64Array([6.0, Infinity, 7.0, 4.0]),
+            row_ptr: new BigInt64Array([0n, 2n, 3n, 5n, 6n]),
+            col_ix: new BigInt64Array([0n, 1n, 2n, 0n, 2n, 1n]),
+            coeff: new Float64Array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0]),
+            objective: new Float64Array([3.0, 2.0, -1.0]),
+            maximize: true,
+        }, LinearModelColumnsType);
+        const staticRes = $.const(GoogleOr.linearSolveColumns(staticModel, {
+            solver: some(variant("glop", null)),
+            max_time_seconds: none,
+            relative_gap_limit: none,
+            hints: none,
+        }));
+        $(Assert.less(colRes.pass_results.get(0n).objective_value.unwrap().subtract(staticRes.objective_value.unwrap()).abs(), 1e-5));
+
+        // Named API parity
+        const namedModel = $.const({
+            variables: [
+                { name: "x0", lower_bound: 0.0, upper_bound: 10.0, is_integer: false },
+                { name: "x1", lower_bound: 0.0, upper_bound: 10.0, is_integer: false },
+                { name: "x2", lower_bound: 0.0, upper_bound: 10.0, is_integer: false },
+            ],
+            constraints: [],
+            lazy_groups: [
+                {
+                    constraints: [
+                        { terms: [{ var: "x0", coeff: 1.0 }, { var: "x1", coeff: 1.0 }], lower_bound: -Infinity, upper_bound: 6.0 },
+                        { terms: [{ var: "x2", coeff: 1.0 }], lower_bound: 3.0, upper_bound: Infinity },
+                    ],
+                    island_midpoint: false,
+                },
+                {
+                    constraints: [
+                        { terms: [{ var: "x0", coeff: 1.0 }, { var: "x2", coeff: 1.0 }], lower_bound: 4.0, upper_bound: 7.0 },
+                        { terms: [{ var: "x1", coeff: 1.0 }], lower_bound: -Infinity, upper_bound: 4.0 },
+                    ],
+                    island_midpoint: false,
+                },
+            ],
+            lazy_tolerance: 1e-6,
+        }, LinearLexModelType);
+        const namedPasses = $.const([
+            {
+                name: "p1",
+                objective: { terms: [{ var: "x0", coeff: 3.0 }, { var: "x1", coeff: 2.0 }, { var: "x2", coeff: -1.0 }], maximize: true },
+                lock: false,
+                lock_groups: none,
+                rel_tolerance: 1e-7,
+                abs_tolerance: 1e-7,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+        ], ArrayType(LinearLexPassType));
+        const namedRes = $.const(GoogleOr.linearSolveLexicographic(namedModel, namedPasses, cfg));
+        $(Assert.equal(namedRes.status, variant("optimal", null)));
+        $(Assert.less(namedRes.pass_results.get(0n).objective_value.unwrap().subtract(13.0).abs(), 1e-5));
+        $(Assert.less(namedRes.assignments.get("x0").subtract(4.0).abs(), 1e-5));
+        $(Assert.less(namedRes.assignments.get("x1").subtract(2.0).abs(), 1e-5));
+        $(Assert.less(namedRes.assignments.get("x2").subtract(3.0).abs(), 1e-5));
+    });
+
+    test("lexicographic #5: lazy constraints with island_midpoint=true select exact midpoints and split on active rows", $ => {
+        const cfg = $.const({
+            solver: some(variant("glop", null)),
+            fallback_solver: some(variant("highs", null)),
+            max_time_seconds: none,
+            relative_gap_limit: none,
+            lp_algorithm: none,
+            presolve_first_pass: some(true),
+            threads: none,
+            log_passes: some(false),
+        }, LinearLexConfigType);
+
+        // 15 vars x_0..x_14 in [0, 1], maximize sum(x_j).
+        // 15 lazy rows: x_r <= ub_r with two 5-row equal-violation plateaus:
+        // [1..5] (ub=0.2, viol=0.8) and [9..13] (ub=0.4, viol=0.6); others ub=1.0.
+        // Round 1 adds midpoints 3, 11 (2 cuts).
+        // Round 2 sees [1,2],[4,5] split by active 3, and [9,10],[12,13] split by active 11 -> adds 2, 5, 10, 13 (4 cuts).
+        // Round 3 adds singletons 1, 4, 9, 12 (4 cuts).
+        // Round 4 converges (0 cuts) -> cut_rounds=4, cuts_added=10, obj=8.0.
+        const ubs = new Float64Array([1.0, 0.2, 0.2, 0.2, 0.2, 0.2, 1.0, 1.0, 1.0, 0.4, 0.4, 0.4, 0.4, 0.4, 1.0]);
+        const colModel = $.const({
+            var_lower: new Float64Array(15).fill(0.0),
+            var_upper: new Float64Array(15).fill(1.0),
+            var_integer: new Uint8ClampedArray(15).fill(0),
+            row_lower: new Float64Array([]),
+            row_upper: new Float64Array([]),
+            row_ptr: new BigInt64Array([]),
+            col_ix: new BigInt64Array([]),
+            coeff: new Float64Array([]),
+            lazy_row_lower: new Float64Array(15).fill(-Infinity),
+            lazy_row_upper: ubs,
+            lazy_row_ptr: new BigInt64Array([0n, 1n, 2n, 3n, 4n, 5n, 6n, 7n, 8n, 9n, 10n, 11n, 12n, 13n, 14n, 15n]),
+            lazy_col_ix: new BigInt64Array([0n, 1n, 2n, 3n, 4n, 5n, 6n, 7n, 8n, 9n, 10n, 11n, 12n, 13n, 14n]),
+            lazy_coeff: new Float64Array(15).fill(1.0),
+            lazy_groups: [{ start: 0n, end: 15n, island_midpoint: true }],
+            lazy_tolerance: 1e-6,
+        }, LinearLexColumnsModelType);
+
+        const colPasses = $.const([
+            {
+                name: "islands",
+                obj_col_ix: new BigInt64Array([0n, 1n, 2n, 3n, 4n, 5n, 6n, 7n, 8n, 9n, 10n, 11n, 12n, 13n, 14n]),
+                obj_coeff: new Float64Array(15).fill(1.0),
+                maximize: true,
+                lock: false,
+                lock_groups: none,
+                rel_tolerance: 1e-7,
+                abs_tolerance: 1e-7,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+        ], ArrayType(LinearLexColumnsPassType));
+
+        const colRes = $.const(GoogleOr.linearSolveColumnsLexicographic(colModel, colPasses, cfg));
+        $(Assert.equal(colRes.status, variant("optimal", null)));
+        $(Assert.equal(colRes.pass_results.get(0n).cut_rounds, 4n));
+        $(Assert.equal(colRes.pass_results.get(0n).cuts_added, 10n));
+        $(Assert.less(colRes.pass_results.get(0n).objective_value.unwrap().subtract(8.0).abs(), 1e-5));
+        $(Assert.less(colRes.values.get(3n).subtract(0.2).abs(), 1e-5));
+        $(Assert.less(colRes.values.get(11n).subtract(0.4).abs(), 1e-5));
+        $(Assert.less(colRes.values.get(7n).subtract(1.0).abs(), 1e-5));
+    });
+
+    test("lexicographic #6: basis warm-start preserves zero-objective stability across 1000+ lazy-coupled variables", $ => {
+        const nZero = 1000n;
+        const nVars = 1002n;
+        const vLo = $.const(East.Vector.fill(nVars, 0.0));
+        const vHi = $.const(East.Vector.fill(nVars, 10.0));
+        const vInt = $.const(East.Vector.fill(nVars, false));
+        // 100 lazy constraints over groups of 10 zero-objective variables: sum <= 1.0,
+        // plus loose static bounds sum <= 100.0 (coupling the 1,000 vars into the static matrix)
+        const nLazy = 100n;
+        const lPtrArr = $.let(East.value([0n], ArrayType(IntegerType)));
+        const lColArr = $.let(East.value([], ArrayType(IntegerType)));
+        const lCfArr = $.let(East.value([], ArrayType(FloatType)));
+        const sRowLo = $.let(East.value([], ArrayType(FloatType)));
+        const sRowHi = $.let(East.value([], ArrayType(FloatType)));
+        const sPtrArr = $.let(East.value([0n], ArrayType(IntegerType)));
+        const sColArr = $.let(East.value([], ArrayType(IntegerType)));
+        const sCfArr = $.let(East.value([], ArrayType(FloatType)));
+        $.for(East.Array.range(0n, nLazy), ($b, r) => {
+            $b(sRowLo.pushLast(-Infinity));
+            $b(sRowHi.pushLast(100.0));
+            $b.for(East.Array.range(0n, 10n), ($c, k) => {
+                const ci = $c.const(r.multiply(10n).add(k));
+                $c(lColArr.pushLast(ci));
+                $c(lCfArr.pushLast(1.0));
+                $c(sColArr.pushLast(ci));
+                $c(sCfArr.pushLast(1.0));
+            });
+            const end = $b.const(r.add(1n).multiply(10n));
+            $b(lPtrArr.pushLast(end));
+            $b(sPtrArr.pushLast(end));
+        });
+        $(sRowLo.pushLast(-Infinity));
+        $(sRowHi.pushLast(10.0));
+        $(sColArr.pushLast(1000n));
+        $(sColArr.pushLast(1001n));
+        $(sCfArr.pushLast(1.0));
+        $(sCfArr.pushLast(1.0));
+        $(sPtrArr.pushLast(1002n));
+
+        const model = $.const({
+            var_lower: vLo,
+            var_upper: vHi,
+            var_integer: vInt,
+            row_lower: East.Vector.fromArray(sRowLo),
+            row_upper: East.Vector.fromArray(sRowHi),
+            row_ptr: East.Vector.fromArray(sPtrArr),
+            col_ix: East.Vector.fromArray(sColArr),
+            coeff: East.Vector.fromArray(sCfArr),
+            lazy_row_lower: East.Vector.fill(nLazy, -Infinity),
+            lazy_row_upper: East.Vector.fill(nLazy, 1.0),
+            lazy_row_ptr: East.Vector.fromArray(lPtrArr),
+            lazy_col_ix: East.Vector.fromArray(lColArr),
+            lazy_coeff: East.Vector.fromArray(lCfArr),
+            lazy_groups: [{ start: 0n, end: nLazy, island_midpoint: false }],
+            lazy_tolerance: 1e-6,
+        }, LinearLexColumnsModelType);
+
+        const passes = $.const([
+            {
+                name: "p1_active",
+                obj_col_ix: new BigInt64Array([1000n, 1001n]),
+                obj_coeff: new Float64Array([-1.0, -1.0]),
+                maximize: false,
+                lock: true,
+                lock_groups: none,
+                rel_tolerance: 1e-7,
+                abs_tolerance: 1e-7,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+            {
+                name: "p2_tiebreak",
+                obj_col_ix: new BigInt64Array([1000n]),
+                obj_coeff: new Float64Array([1.0]),
+                maximize: true,
+                lock: false,
+                lock_groups: none,
+                rel_tolerance: 1e-7,
+                abs_tolerance: 1e-7,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+        ], ArrayType(LinearLexColumnsPassType));
+
+        const cfg = $.const({
+            solver: some(variant("glop", null)),
+            fallback_solver: some(variant("highs", null)),
+            max_time_seconds: none,
+            relative_gap_limit: none,
+            lp_algorithm: none,
+            presolve_first_pass: some(true),
+            threads: none,
+            log_passes: some(false),
+        }, LinearLexConfigType);
+
+        const res = $.const(GoogleOr.linearSolveColumnsLexicographic(model, passes, cfg));
+        $(Assert.equal(res.status, variant("optimal", null)));
+        $(Assert.equal(res.pass_results.get(0n).warm_started, false));
+        $(Assert.equal(res.pass_results.get(0n).cuts_added, 0n));
+        $(Assert.equal(res.pass_results.get(1n).warm_started, true));
+        $(Assert.equal(res.pass_results.get(1n).cuts_added, 0n));
+        $(Assert.less(res.values.get(nZero).subtract(10.0).abs(), 1e-5));
+        $(Assert.less(res.values.get(1001n).abs(), 1e-5));
+    });
+
+    test("lexicographic #7: halt_on_failure=true preserves prior feasible solution vs halt_on_failure=false", $ => {
+        const cfg = $.const({
+            solver: some(variant("glop", null)),
+            fallback_solver: none,
+            max_time_seconds: none,
+            relative_gap_limit: none,
+            lp_algorithm: none,
+            presolve_first_pass: some(true),
+            threads: none,
+            log_passes: some(false),
+        }, LinearLexConfigType);
+
+        // Pass 1 maximizes 2*x0 (x0 in [0, 5] -> obj=10) and locks 1*x0 >= 10 (impossible -> Pass 2 infeasible).
+        const colModel = $.const({
+            var_lower: new Float64Array([0.0, 0.0]),
+            var_upper: new Float64Array([5.0, 5.0]),
+            var_integer: new Uint8ClampedArray([0, 0]),
+            row_lower: new Float64Array([]),
+            row_upper: new Float64Array([]),
+            row_ptr: new BigInt64Array([]),
+            col_ix: new BigInt64Array([]),
+            coeff: new Float64Array([]),
+            lazy_row_lower: new Float64Array([]),
+            lazy_row_upper: new Float64Array([]),
+            lazy_row_ptr: new BigInt64Array([]),
+            lazy_col_ix: new BigInt64Array([]),
+            lazy_coeff: new Float64Array([]),
+            lazy_groups: [],
+            lazy_tolerance: 1e-6,
+        }, LinearLexColumnsModelType);
+
+        const mkPasses = (halt: boolean) => [
+            {
+                name: "p1_ok",
+                obj_col_ix: new BigInt64Array([0n]),
+                obj_coeff: new Float64Array([2.0]),
+                maximize: true,
+                lock: true,
+                lock_groups: some([
+                    {
+                        col_ix: new BigInt64Array([0n]),
+                        coeff: new Float64Array([1.0]),
+                        maximize: true,
+                        rel_tolerance: 1e-6,
+                        abs_tolerance: 1e-6,
+                        use_objective_value: true,
+                    },
+                ]),
+                rel_tolerance: 1e-6,
+                abs_tolerance: 1e-6,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+            {
+                name: "p2_infeasible",
+                obj_col_ix: new BigInt64Array([1n]),
+                obj_coeff: new Float64Array([1.0]),
+                maximize: true,
+                lock: false,
+                lock_groups: none,
+                rel_tolerance: 1e-6,
+                abs_tolerance: 1e-6,
+                max_time_seconds: none,
+                halt_on_failure: halt,
+            },
+            {
+                name: "p3_skipped",
+                obj_col_ix: new BigInt64Array([0n]),
+                obj_coeff: new Float64Array([1.0]),
+                maximize: false,
+                lock: false,
+                lock_groups: none,
+                rel_tolerance: 1e-6,
+                abs_tolerance: 1e-6,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+        ];
+
+        const resHalt = $.const(GoogleOr.linearSolveColumnsLexicographic(
+            colModel,
+            $.const(mkPasses(true), ArrayType(LinearLexColumnsPassType)),
+            cfg,
+        ));
+        $(Assert.equal(resHalt.status, variant("feasible", null)));
+        $(Assert.equal(resHalt.pass_results.size(), 2n));
+        $(Assert.equal(resHalt.pass_results.get(0n).status, variant("optimal", null)));
+        $(Assert.equal(resHalt.pass_results.get(1n).status, variant("infeasible", null)));
+        $(Assert.equal(resHalt.values.length(), 2n));
+        $(Assert.less(resHalt.values.get(0n).subtract(5.0).abs(), 1e-5));
+
+        const resFail = $.const(GoogleOr.linearSolveColumnsLexicographic(
+            colModel,
+            $.const(mkPasses(false), ArrayType(LinearLexColumnsPassType)),
+            cfg,
+        ));
+        $(Assert.equal(resFail.status, variant("infeasible", null)));
+        $(Assert.equal(resFail.pass_results.size(), 2n));
+    });
+
+    test("lexicographic #8: ill-conditioned LP with GLOP->HiGHS fallback and direct HiGHS with threads=some(4)", $ => {
+        const model = $.const({
+            var_lower: new Float64Array([0.0, 0.0, 0.0]),
+            var_upper: new Float64Array([1e4, 1e4, 1e4]),
+            var_integer: new Uint8ClampedArray([0, 0, 0]),
+            row_lower: new Float64Array([-Infinity, -Infinity]),
+            row_upper: new Float64Array([1e5, 1.0]),
+            row_ptr: new BigInt64Array([0n, 2n, 4n]),
+            col_ix: new BigInt64Array([0n, 1n, 1n, 2n]),
+            coeff: new Float64Array([1e5, 1.0, 1e-5, 1.0]),
+            lazy_row_lower: new Float64Array([]),
+            lazy_row_upper: new Float64Array([]),
+            lazy_row_ptr: new BigInt64Array([]),
+            lazy_col_ix: new BigInt64Array([]),
+            lazy_coeff: new Float64Array([]),
+            lazy_groups: [],
+            lazy_tolerance: 1e-6,
+        }, LinearLexColumnsModelType);
+
+        const passes = $.const([
+            {
+                name: "p1",
+                obj_col_ix: new BigInt64Array([0n, 2n]),
+                obj_coeff: new Float64Array([1e5, 1.0]),
+                maximize: true,
+                lock: true,
+                lock_groups: none,
+                rel_tolerance: 1e-7,
+                abs_tolerance: 1e-7,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+            {
+                name: "p2",
+                obj_col_ix: new BigInt64Array([1n]),
+                obj_coeff: new Float64Array([1e-5]),
+                maximize: true,
+                lock: false,
+                lock_groups: none,
+                rel_tolerance: 1e-7,
+                abs_tolerance: 1e-7,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+        ], ArrayType(LinearLexColumnsPassType));
+
+        // GLOP primary with HiGHS fallback and threads=some(4)
+        const resGlopFb = $.const(GoogleOr.linearSolveColumnsLexicographic(model, passes, {
+            solver: some(variant("glop", null)),
+            fallback_solver: some(variant("highs", null)),
+            max_time_seconds: some(10.0),
+            relative_gap_limit: none,
+            lp_algorithm: some(variant("dual_simplex", null)),
+            presolve_first_pass: some(true),
+            threads: some(4n),
+            log_passes: some(false),
+        }));
+        $(Assert.equal(resGlopFb.status, variant("optimal", null)));
+        $(Assert.less(resGlopFb.pass_results.get(0n).objective_value.unwrap().subtract(1e5 + 1.0).abs(), 1e-2));
+
+        // Direct HiGHS with threads=some(4) (must silently omit unsupported HiGHS threads param)
+        const resHighsTh = $.const(GoogleOr.linearSolveColumnsLexicographic(model, passes, {
+            solver: some(variant("highs", null)),
+            fallback_solver: some(variant("glop", null)),
+            max_time_seconds: some(10.0),
+            relative_gap_limit: none,
+            lp_algorithm: some(variant("dual_simplex", null)),
+            presolve_first_pass: some(true),
+            threads: some(4n),
+            log_passes: some(false),
+        }));
+        $(Assert.equal(resHighsTh.status, variant("optimal", null)));
+        $(Assert.equal(resHighsTh.pass_results.get(1n).warm_started, true));
+
+        // Direct HiGHS with barrier and without threads
+        const resHighsBar = $.const(GoogleOr.linearSolveColumnsLexicographic(model, passes, {
+            solver: some(variant("highs", null)),
+            fallback_solver: none,
+            max_time_seconds: some(10.0),
+            relative_gap_limit: none,
+            lp_algorithm: some(variant("barrier", null)),
+            presolve_first_pass: some(true),
+            threads: none,
+            log_passes: some(false),
+        }));
+        $(Assert.equal(resHighsBar.status, variant("optimal", null)));
+    });
+
+    test("lexicographic #9: mixed-integer lexicographic MIP with lazy cuts routes glop->GSCIP and skips LP basis", $ => {
+        // 3 binary vars x0, x1, x2 in [0, 1]; static: 2*x0 + 2*x1 + 3*x2 <= 5; lazy: x0 + x1 <= 1
+        // Pass 1: max 4*x0 + 4*x1 + 5*x2 (lock=true) -> after lazy cut, opt=9 ({1,0,1} or {0,1,1})
+        // Pass 2: max x1 -> unique integer optimum [0, 1, 1], obj=1
+        const cfg = $.const({
+            solver: some(variant("glop", null)),
+            fallback_solver: some(variant("highs", null)),
+            max_time_seconds: some(10.0),
+            relative_gap_limit: some(1e-4),
+            lp_algorithm: none,
+            presolve_first_pass: some(true),
+            threads: none,
+            log_passes: some(false),
+        }, LinearLexConfigType);
+
+        const colModel = $.const({
+            var_lower: new Float64Array([0.0, 0.0, 0.0]),
+            var_upper: new Float64Array([1.0, 1.0, 1.0]),
+            var_integer: new Uint8ClampedArray([1, 1, 1]),
+            row_lower: new Float64Array([-Infinity]),
+            row_upper: new Float64Array([5.0]),
+            row_ptr: new BigInt64Array([0n, 3n]),
+            col_ix: new BigInt64Array([0n, 1n, 2n]),
+            coeff: new Float64Array([2.0, 2.0, 3.0]),
+            lazy_row_lower: new Float64Array([-Infinity]),
+            lazy_row_upper: new Float64Array([1.0]),
+            lazy_row_ptr: new BigInt64Array([0n, 2n]),
+            lazy_col_ix: new BigInt64Array([0n, 1n]),
+            lazy_coeff: new Float64Array([1.0, 1.0]),
+            lazy_groups: [{ start: 0n, end: 1n, island_midpoint: false }],
+            lazy_tolerance: 1e-6,
+        }, LinearLexColumnsModelType);
+
+        const colPasses = $.const([
+            {
+                name: "mip_p1",
+                obj_col_ix: new BigInt64Array([0n, 1n, 2n]),
+                obj_coeff: new Float64Array([4.0, 4.0, 5.0]),
+                maximize: true,
+                lock: true,
+                lock_groups: none,
+                rel_tolerance: 1e-6,
+                abs_tolerance: 1e-6,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+            {
+                name: "mip_p2",
+                obj_col_ix: new BigInt64Array([1n]),
+                obj_coeff: new Float64Array([1.0]),
+                maximize: true,
+                lock: false,
+                lock_groups: none,
+                rel_tolerance: 1e-6,
+                abs_tolerance: 1e-6,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+        ], ArrayType(LinearLexColumnsPassType));
+
+        const colRes = $.const(GoogleOr.linearSolveColumnsLexicographic(colModel, colPasses, cfg));
+        $(Assert.equal(colRes.status, variant("optimal", null)));
+        $(Assert.equal(colRes.pass_results.get(0n).warm_started, false));
+        $(Assert.equal(colRes.pass_results.get(1n).warm_started, false));
+        $(Assert.less(colRes.pass_results.get(0n).objective_value.unwrap().subtract(9.0).abs(), 1e-5));
+        $(Assert.less(colRes.pass_results.get(1n).objective_value.unwrap().subtract(1.0).abs(), 1e-5));
+        $(Assert.less(colRes.values.get(0n).abs(), 1e-5));
+        $(Assert.less(colRes.values.get(1n).subtract(1.0).abs(), 1e-5));
+        $(Assert.less(colRes.values.get(2n).subtract(1.0).abs(), 1e-5));
+
+        // Named MIP parity
+        const namedModel = $.const({
+            variables: [
+                { name: "x0", lower_bound: 0.0, upper_bound: 1.0, is_integer: true },
+                { name: "x1", lower_bound: 0.0, upper_bound: 1.0, is_integer: true },
+                { name: "x2", lower_bound: 0.0, upper_bound: 1.0, is_integer: true },
+            ],
+            constraints: [
+                { terms: [{ var: "x0", coeff: 2.0 }, { var: "x1", coeff: 2.0 }, { var: "x2", coeff: 3.0 }], lower_bound: -Infinity, upper_bound: 5.0 },
+            ],
+            lazy_groups: [
+                {
+                    constraints: [{ terms: [{ var: "x0", coeff: 1.0 }, { var: "x1", coeff: 1.0 }], lower_bound: -Infinity, upper_bound: 1.0 }],
+                    island_midpoint: false,
+                },
+            ],
+            lazy_tolerance: 1e-6,
+        }, LinearLexModelType);
+        const namedPasses = $.const([
+            {
+                name: "mip_p1",
+                objective: { terms: [{ var: "x0", coeff: 4.0 }, { var: "x1", coeff: 4.0 }, { var: "x2", coeff: 5.0 }], maximize: true },
+                lock: true,
+                lock_groups: none,
+                rel_tolerance: 1e-6,
+                abs_tolerance: 1e-6,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+            {
+                name: "mip_p2",
+                objective: { terms: [{ var: "x1", coeff: 1.0 }], maximize: true },
+                lock: false,
+                lock_groups: none,
+                rel_tolerance: 1e-6,
+                abs_tolerance: 1e-6,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+        ], ArrayType(LinearLexPassType));
+        const namedRes = $.const(GoogleOr.linearSolveLexicographic(namedModel, namedPasses, cfg));
+        $(Assert.equal(namedRes.status, variant("optimal", null)));
+        $(Assert.equal(namedRes.assignments.has("x0"), false));
+        $(Assert.less(namedRes.assignments.get("x1").subtract(1.0).abs(), 1e-5));
+        $(Assert.less(namedRes.assignments.get("x2").subtract(1.0).abs(), 1e-5));
+    });
+
+    test("lexicographic #10: edge cases — empty models, duplicate/cancelled terms, empty lazy rows, zero objective, time clamp", $ => {
+        const cfg = $.const({
+            solver: none,
+            fallback_solver: none,
+            max_time_seconds: some(5.0),
+            relative_gap_limit: none,
+            lp_algorithm: none,
+            presolve_first_pass: some(true),
+            threads: none,
+            log_passes: some(false),
+        }, LinearLexConfigType);
+
+        // 0 vars -> optimal, empty pass_results & empty values
+        const emptyCol = $.const({
+            var_lower: new Float64Array([]),
+            var_upper: new Float64Array([]),
+            var_integer: new Uint8ClampedArray([]),
+            row_lower: new Float64Array([]),
+            row_upper: new Float64Array([]),
+            row_ptr: new BigInt64Array([]),
+            col_ix: new BigInt64Array([]),
+            coeff: new Float64Array([]),
+            lazy_row_lower: new Float64Array([]),
+            lazy_row_upper: new Float64Array([]),
+            lazy_row_ptr: new BigInt64Array([]),
+            lazy_col_ix: new BigInt64Array([]),
+            lazy_coeff: new Float64Array([]),
+            lazy_groups: [],
+            lazy_tolerance: 1e-6,
+        }, LinearLexColumnsModelType);
+        const rEmptyVars = $.const(GoogleOr.linearSolveColumnsLexicographic(
+            emptyCol,
+            $.const([], ArrayType(LinearLexColumnsPassType)),
+            cfg,
+        ));
+        $(Assert.equal(rEmptyVars.status, variant("optimal", null)));
+        $(Assert.equal(rEmptyVars.pass_results.size(), 0n));
+        $(Assert.equal(rEmptyVars.values.length(), 0n));
+
+        // 0 vars named -> optimal, empty assignments
+        const rEmptyNamed = $.const(GoogleOr.linearSolveLexicographic(
+            $.const({ variables: [], constraints: [], lazy_groups: [], lazy_tolerance: 1e-6 }, LinearLexModelType),
+            $.const([], ArrayType(LinearLexPassType)),
+            cfg,
+        ));
+        $(Assert.equal(rEmptyNamed.status, variant("optimal", null)));
+        $(Assert.equal(rEmptyNamed.pass_results.size(), 0n));
+        $(Assert.equal(rEmptyNamed.assignments.size(), 0n));
+
+        // Duplicate column indices + exact cancellations + empty lazy row + zero pass objective with lock=true + time clamp
+        // Static row 0: (0.4 + 0.6)*x0 + (2.0 - 2.0)*x1 <= 3.0  -> x0 <= 3.0
+        // Lazy row 0: empty (0 terms, -inf <= 0 <= 5.0)
+        // Lazy row 1: (0.5 + 0.5)*x0 <= 2.0  -> x0 <= 2.0
+        const edgeModel = $.const({
+            var_lower: new Float64Array([0.0, 0.0]),
+            var_upper: new Float64Array([10.0, 10.0]),
+            var_integer: new Uint8ClampedArray([0, 0]),
+            row_lower: new Float64Array([-Infinity]),
+            row_upper: new Float64Array([3.0]),
+            row_ptr: new BigInt64Array([0n, 4n]),
+            col_ix: new BigInt64Array([0n, 0n, 1n, 1n]),
+            coeff: new Float64Array([0.4, 0.6, 2.0, -2.0]),
+            lazy_row_lower: new Float64Array([-Infinity, -Infinity]),
+            lazy_row_upper: new Float64Array([5.0, 2.0]),
+            lazy_row_ptr: new BigInt64Array([0n, 0n, 2n]),
+            lazy_col_ix: new BigInt64Array([0n, 0n]),
+            lazy_coeff: new Float64Array([0.5, 0.5]),
+            lazy_groups: [{ start: 0n, end: 2n, island_midpoint: false }],
+            lazy_tolerance: 1e-6,
+        }, LinearLexColumnsModelType);
+
+        const edgePasses = $.const([
+            {
+                name: "zero_obj_locked",
+                obj_col_ix: new BigInt64Array([]),
+                obj_coeff: new Float64Array([]),
+                maximize: true,
+                lock: true,
+                lock_groups: none,
+                rel_tolerance: 1e-6,
+                abs_tolerance: 1e-6,
+                max_time_seconds: some(100.0), // clamped against global 5.0s
+                halt_on_failure: false,
+            },
+            {
+                name: "dup_obj_with_cancel",
+                obj_col_ix: new BigInt64Array([0n, 0n, 1n, 1n]),
+                obj_coeff: new Float64Array([0.25, 0.75, 1.0, -1.0]),
+                maximize: true,
+                lock: true,
+                lock_groups: some([
+                    {
+                        col_ix: new BigInt64Array([0n, 0n, 1n, 1n]),
+                        coeff: new Float64Array([0.5, 0.5, 3.0, -3.0]),
+                        maximize: true,
+                        rel_tolerance: 1e-6,
+                        abs_tolerance: 1e-6,
+                        use_objective_value: false,
+                    },
+                ]),
+                rel_tolerance: 1e-6,
+                abs_tolerance: 1e-6,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+        ], ArrayType(LinearLexColumnsPassType));
+
+        const edgeRes = $.const(GoogleOr.linearSolveColumnsLexicographic(edgeModel, edgePasses, cfg));
+        $(Assert.equal(edgeRes.status, variant("optimal", null)));
+        $(Assert.equal(edgeRes.pass_results.size(), 2n));
+        $(Assert.equal(edgeRes.values.length(), 2n));
+        $(Assert.less(edgeRes.pass_results.get(1n).objective_value.unwrap().subtract(2.0).abs(), 1e-5));
+        $(Assert.less(edgeRes.values.get(0n).subtract(2.0).abs(), 1e-5));
     });
 
 }, { exportOnly: true });
