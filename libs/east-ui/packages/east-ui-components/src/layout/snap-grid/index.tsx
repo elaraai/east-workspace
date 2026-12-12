@@ -36,7 +36,7 @@ import { EastChakraComponent } from "../../component";
 import { getSomeorUndefined } from "../../utils";
 import { parseCssSize } from "../../style/parse-size.js";
 import { SnapGridEditor } from "./editor.js";
-import { AUTO_HEIGHT, contentHeight, contentWidth } from "./natural.js";
+import { AUTO_HEIGHT, contentHeight, contentWidth, pageLetGo } from "./natural.js";
 import { LAYOUT_DEFAULTS, layoutPage, walk, type LayoutBox, type LayoutNode, type PageLayout } from "./layout.js";
 import { SNAP_GRID_GAP_PX, pageTree, usePageLayout, type PageRead, type SnapGridLayoutCell } from "./page-layout.js";
 import { useTileGrows } from "./tile-grows.js";
@@ -216,12 +216,9 @@ export function SnapGridTiles<C extends SnapGridLayoutCell>({ cells, content, wi
         // The height the host gives it, read with the page let go: in a host that takes its content's height, none (L9).
         // And its width, read so and with the page drawn: a page taller than its room scrolls down — in its own box, or
         // its host's — and is laid out in the width that scrollbar leaves (`usePageLayout`), its margin the same on
-        // both sides. A width given in px is the room's, whatever stands in it.
-        const display = body.style.display;
-        body.style.display = "none";
-        const whole = root.clientWidth;
-        const h = heightPx ?? root.clientHeight;
-        body.style.display = display;
+        // both sides. A width given in px is the room's, whatever stands in it. A page scrolled down — in its own
+        // box, or its host's — stays where it stood through the read (`pageLetGo`).
+        const { whole, h } = pageLetGo(body, () => ({ whole: root.clientWidth, h: heightPx ?? root.clientHeight }));
         const room = widthPx === undefined ? { room: { w: whole, h }, drawn: root.clientWidth } : { room: { w: widthPx, h } };
         const measuredContent = new Map<string, number>();
         if (laid !== null && !laid.column) {

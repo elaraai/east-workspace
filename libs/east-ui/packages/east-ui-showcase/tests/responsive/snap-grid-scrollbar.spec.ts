@@ -19,6 +19,17 @@
  *    300 px that scrolls what overflows it, as an app's main area does.
  *  - S3 a page that fits draws no scrollbar, and stands the same.
  *
+ * And a page scrolled down stays where its reader left it. The page is measured
+ * again at every change — a tile selected, what a tile draws arriving — and its
+ * room is read with the page let go, when the box that scrolls it has nothing
+ * to scroll: it is where it stood once the page is drawn again.
+ *
+ *  - S4 the builder's canvas of S1, scrolled to its page's foot: a tile
+ *    selected there, then what a tile draws changing, and the canvas is where
+ *    it was scrolled to.
+ *  - S5 the page of S2, its host scrolled to the page's foot: what a tile draws
+ *    changing, and the host is where it was scrolled to.
+ *
  * To check it: `pnpm exec playwright test snap-grid-scrollbar`.
  */
 
@@ -119,4 +130,64 @@ test("S2: a page in a host that scrolls, its tiles' least heights taller than th
     expect(at.bar, "its scrollbar takes width").toBeGreaterThan(0);
     expect(at.sideways, "and nothing scrolls sideways").toEqual([0, 0]);
     expect(Math.abs(at.left - at.right), `the tiles' margin in the page is the same on both sides, to the px an odd width leaves: ${at.left} and ${at.right}`).toBeLessThanOrEqual(1);
+});
+
+/** What a visual's answer arriving does to a tile: something drawn in it changes, and the page is measured again. */
+function redraw(tile: Locator): Promise<void> {
+    return tile.evaluate(async (el) => {
+        const mark = document.createElement("span");
+        (el.firstElementChild ?? el).append(mark);
+        mark.remove();
+        // The page hears it a frame on, and is measured before the next paint.
+        for (let i = 0; i < 4; i++) await new Promise<void>((r) => requestAnimationFrame(() => r()));
+    });
+}
+
+test("S4: the builder's canvas scrolled to its page's foot — a tile selected there, then what a tile draws changing, and the canvas stays where it was scrolled to @desktop", async ({ page }) => {
+    const builder = await openCanvas(page);
+    await builder.evaluate((root) => Object.assign(root.parentElement!.style, { height: "460px", minHeight: "0" }));
+    await settled(page);
+    await steady(page, () => canvasStand(builder));
+    const stand = () => builder.evaluate((root) => {
+        const scroller = root.querySelector<HTMLElement>("[data-snap-grid-canvas]")!.parentElement!;
+        return { top: Math.round(scroller.scrollTop), down: scroller.scrollHeight - scroller.clientHeight, selected: root.querySelector("[data-snap-grid-tile][data-selected]")?.getAttribute("data-snap-grid-tile") ?? null };
+    });
+    await builder.evaluate((root) => {
+        const scroller = root.querySelector<HTMLElement>("[data-snap-grid-canvas]")!.parentElement!;
+        scroller.scrollTop = scroller.scrollHeight;
+    });
+    const foot = await steady(page, stand);
+    expect(foot.down, "the canvas scrolls down").toBeGreaterThan(0);
+    expect(foot, "scrolled to its page's foot, nothing selected").toEqual({ top: foot.down, down: foot.down, selected: null });
+
+    // The trend, the page's last tile, in sight at the foot: pressed at its corner, where a press selects the tile.
+    const trend = builder.locator('[data-snap-grid-tile="a-trend"]');
+    const box = (await trend.boundingBox())!;
+    await page.mouse.click(box.x + 8, box.y + 8);
+    await expect(trend).toHaveAttribute("data-selected", "");
+    expect(await steady(page, stand), "a tile selected, the page measured again").toEqual({ ...foot, selected: "a-trend" });
+
+    await redraw(builder.locator('[data-snap-grid-tile="a-orders"]'));
+    expect(await steady(page, stand), "what a tile draws changed, the page measured again").toEqual({ ...foot, selected: "a-trend" });
+});
+
+test("S5: a page in a host that scrolls, scrolled to the page's foot — what a tile draws changing, and the host stays where it was scrolled to @desktop", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    const entry = await openEntry(page, "e3/studio/studio/studioOrderStatusPage");
+    await giveRoom(entry, 1000, 300, { scrolls: true });
+    const stand = () => entry.evaluate((root) => {
+        const host = root.querySelector<HTMLElement>("[data-room]")!;
+        return { top: Math.round(host.scrollTop), down: host.scrollHeight - host.clientHeight };
+    });
+    await steady(page, stand);
+    await entry.evaluate((root) => {
+        const host = root.querySelector<HTMLElement>("[data-room]")!;
+        host.scrollTop = host.scrollHeight;
+    });
+    const foot = await steady(page, stand);
+    expect(foot.down, "the host scrolls down").toBeGreaterThan(0);
+    expect(foot.top, "scrolled to the page's foot").toBe(foot.down);
+
+    await redraw(entry.locator("[data-snap-grid-cell]").first());
+    expect(await steady(page, stand), "what a tile draws changed, the page measured again").toEqual(foot);
 });

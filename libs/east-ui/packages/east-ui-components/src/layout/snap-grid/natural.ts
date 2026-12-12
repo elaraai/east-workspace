@@ -14,6 +14,10 @@
  * alone takes. Its content width is read the same way, its width let go
  * ({@link contentWidth}).
  *
+ * The page's room — the height its frame or its host gives it — is read with
+ * the page itself let go ({@link pageLetGo}), and every box that scrolls the
+ * page is left where it stood.
+ *
  * @packageDocumentation
  */
 
@@ -70,4 +74,39 @@ export function contentWidth(frame: HTMLElement): number {
     frame.style.width = width;
     frame.style.minWidth = minWidth;
     return own;
+}
+
+/**
+ * Reads a page's room with the page let go: the page out of the layout for the
+ * read, and every box that scrolls it left where it stood.
+ *
+ * @typeParam T - What the read returns
+ * @param page - The page's box: what is let go for the read
+ * @param read - Reads the room, the page let go
+ * @returns What `read` returned
+ *
+ * @remarks
+ * With the page let go, a box the page alone gives something to scroll — the
+ * builder's canvas's, a host's main area, the page's own — has nothing left to
+ * scroll, and the browser brings it to its start as the room is read; left
+ * there, the page drawn again stands at its top under a reader who had
+ * scrolled down it, at every measure. So each box over the page that is
+ * scrolled from its start is put back where it stood once the page is drawn
+ * again, before the page paints.
+ */
+export function pageLetGo<T>(page: HTMLElement, read: () => T): T {
+    // A box at its start has no place to lose.
+    const stood: (readonly [HTMLElement, number, number])[] = [];
+    for (let el = page.parentElement; el !== null; el = el.parentElement) {
+        if (el.scrollTop !== 0 || el.scrollLeft !== 0) stood.push([el, el.scrollTop, el.scrollLeft]);
+    }
+    const display = page.style.display;
+    page.style.display = "none";
+    const room = read();
+    page.style.display = display;
+    for (const [el, top, left] of stood) {
+        if (el.scrollTop !== top) el.scrollTop = top;
+        if (el.scrollLeft !== left) el.scrollLeft = left;
+    }
+    return room;
 }

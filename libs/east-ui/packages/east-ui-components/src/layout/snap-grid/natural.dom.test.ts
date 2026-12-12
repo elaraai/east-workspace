@@ -7,11 +7,14 @@
  * @vitest-environment jsdom
  *
  * A tile's content's own size (`natural.ts`, L2): its height and its width are
- * read with the frame's let go, whatever it stands at, and put back.
+ * read with the frame's let go, whatever it stands at, and put back. And a
+ * page's room, read with the page let go: the page is out of the layout for
+ * the read alone, and a box over it that the read brought back to its start
+ * is where it stood again.
  */
 
 import { afterEach, describe, expect, test } from "vitest";
-import { AUTO_HEIGHT, contentHeight, contentWidth } from "./natural.js";
+import { AUTO_HEIGHT, contentHeight, contentWidth, pageLetGo } from "./natural.js";
 
 /**
  * A frame laid out as a browser would: at its height; with none of its own, at
@@ -87,5 +90,58 @@ describe("a tile's content's own width", () => {
         document.body.append(frame);
         expect(contentWidth(frame)).toBe(164);
         expect([frame.style.width, frame.style.minWidth]).toEqual(["300px", "120px"]);
+    });
+});
+
+describe("a page's room, read with the page let go", () => {
+    /** A host that scrolls a canvas that holds the page, as the builder's does. */
+    function scrolled(): { host: HTMLElement; canvas: HTMLElement; page: HTMLElement } {
+        const host = document.createElement("div");
+        const canvas = document.createElement("div");
+        const page = document.createElement("div");
+        canvas.append(page);
+        host.append(canvas);
+        document.body.append(host);
+        return { host, canvas, page };
+    }
+
+    test("the page is out of the layout for the read, and drawn as it was after it — a display of its own kept", () => {
+        const { page } = scrolled();
+        const seen: string[] = [];
+        expect(pageLetGo(page, () => { seen.push(page.style.display); return 460; })).toBe(460);
+        expect([seen, page.style.display]).toEqual([["none"], ""]);
+        page.style.display = "grid";
+        pageLetGo(page, () => { seen.push(page.style.display); });
+        expect([seen, page.style.display]).toEqual([["none", "none"], "grid"]);
+    });
+
+    test("a box scrolled down the page, brought to its start as the room is read, is put back where it stood — down and across", () => {
+        const { host, canvas, page } = scrolled();
+        host.scrollTop = 243;
+        host.scrollLeft = 17;
+        document.documentElement.scrollTop = 1200;
+        // As a browser does once the page gives its scrollers nothing to scroll.
+        const room = pageLetGo(page, () => {
+            host.scrollTop = 0;
+            host.scrollLeft = 0;
+            document.documentElement.scrollTop = 0;
+            return { h: 627 };
+        });
+        expect(room).toEqual({ h: 627 });
+        expect([host.scrollTop, host.scrollLeft, document.documentElement.scrollTop]).toEqual([243, 17, 1200]);
+        expect(canvas.scrollTop).toBe(0);
+        document.documentElement.scrollTop = 0;
+    });
+
+    test("a box at its start, and one the read left where it stood, is not written", () => {
+        const { host, canvas, page } = scrolled();
+        host.scrollTop = 243;
+        const written: string[] = [];
+        for (const [name, el] of [["host", host], ["canvas", canvas]] as const) {
+            let top = el.scrollTop;
+            Object.defineProperty(el, "scrollTop", { configurable: true, get: () => top, set: (v: number) => { written.push(`${name}=${v}`); top = v; } });
+        }
+        pageLetGo(page, () => undefined);
+        expect([written, host.scrollTop]).toEqual([[], 243]);
     });
 });

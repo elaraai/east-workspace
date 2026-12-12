@@ -135,7 +135,7 @@ import {
 } from "./layout.js";
 import { SNAP_GRID_GAP_PX, layoutSize, sizeText, usePageLayout, type PageRead, type SnapGridSizeValue } from "./page-layout.js";
 import type { SnapGridEditorCell, SnapGridEditorValue } from "./index.js";
-import { contentHeight, contentWidth } from "./natural.js";
+import { contentHeight, contentWidth, pageLetGo } from "./natural.js";
 import { SnapGridGapCell, SnapGridGroupBox, SnapGridRowCell, dropOfCoord, type Hover, type SnapGridStyles } from "./editor-cells.js";
 import { SnapGridTileBox, type ResizeKind, type SnapGridTileAction } from "./editor-tile.js";
 import { useCanvasToolbar, type ViewState } from "./editor-toolbar.js";
@@ -374,12 +374,12 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         // The room: the height the canvas's frame gives it — less an empty page's end zone — read with the page let go;
         // in a frame that takes its content's height, none (L9). A page that holds a tile has no end zone. And the
         // canvas's width, read so and with the page drawn: a page taller than its room scrolls down, and is laid out
-        // in the width its scrollbar leaves (`usePageLayout`), its margin the same on both sides.
-        const display = rows.style.display;
-        rows.style.display = "none";
-        const h = Math.max(0, canvas.clientHeight - (endEl.current?.offsetHeight ?? 0));
-        const whole = canvas.clientWidth;
-        rows.style.display = display;
+        // in the width its scrollbar leaves (`usePageLayout`), its margin the same on both sides. The canvas scrolled
+        // down its page stays where it stood through the read (`pageLetGo`).
+        const { h, whole } = pageLetGo(rows, () => ({
+            h: Math.max(0, canvas.clientHeight - (endEl.current?.offsetHeight ?? 0)),
+            whole: canvas.clientWidth,
+        }));
         const room = whole > 0 ? { room: { w: whole, h }, drawn: canvas.clientWidth } : { room: { w: widthPx ?? 0, h } };
         const measured = new Map<string, number>();
         if (laid !== null && !laid.column) {
