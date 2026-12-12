@@ -39,6 +39,11 @@
  *    made a cell shorter is drawn so, and the two over it — which take the
  *    room it gives up — still say 400 px; made taller again, past the
  *    room's foot, it is drawn so, the two giving way to it, 400 px still.
+ *  - F10 a card dropped under a page of px heights with no room for it comes
+ *    in 240 px high, never at its least height (L13): under two charts
+ *    240 px high it is written 240 px and drawn within a cell of them, the
+ *    page still as tall as its room; a fourth makes the page one read down,
+ *    and all four stand 240 px high.
  *
  * Every measurement is taken from the laid-out page.
  *
@@ -469,5 +474,59 @@ test.describe("A size that fills the room left, and a page that takes a drop any
             await select(page, builder, key);
             expect(await written(), `${key} still says 400 px`).toBe(400);
         }
+    });
+
+    test("F10: a card dropped under a page of px heights with no room for it comes in 240 px high, as tall as its neighbours — and on a page read down it stands 240 px high", async ({ page }) => {
+        const builder = await openBuilder(page, [chart("a", undefined, FULL, fixed(240n)), chart("b", undefined, FULL, fixed(240n))]);
+        // Selected, as every tile a drop makes is: the inspector stands open beside the canvas throughout.
+        await select(page, builder, "b");
+        const rest = await laid(builder);
+        expect(heightsOf(rest, ["a", "b"]), "as seeded the two are 240 high").toEqual([240, 240]);
+        const left = rest.page.h - 2 * (240 + GAP);
+        expect(left, "the room under them holds no more than a chart at its least height").toBeLessThanOrEqual(140 + GAP);
+        expect(rest.page.h, "though the room holds three charts at their least").toBeGreaterThanOrEqual(3 * (140 + GAP));
+        expect(4 * (140 + GAP), "and not four").toBeGreaterThan(rest.page.h);
+        /** The height the selected tile's badge says is written, and the height it says is drawn — none where they are one. */
+        const said = async () => {
+            const found = /× (\d+) px(?: \((\d+) now\))?$/.exec((await badge(builder)) ?? "");
+            return found === null ? null : { written: Number(found[1]), drawn: found[2] === undefined ? null : Number(found[2]) };
+        };
+
+        // Dropped under the last chart: over its lower part, well inside the page's edge.
+        await hold(page, builder, "visual:line", rest.at.x + rest.page.w / 2, rest.at.y + rest.tiles["b"]!.bottom - 30);
+        await page.mouse.up();
+        await expect(builder.locator("[data-snap-grid-tile]")).toHaveCount(3);
+        await settled(page);
+        const three = await laid(builder);
+        const third = newcomer(three, ["a", "b"]);
+        const [a, b] = heightsOf(three, ["a", "b"]) as [number, number];
+        const c = third.bottom - third.top;
+        expect(await said(), "the card is written 240 px high, as its neighbours are, and drawn shorter").toEqual({ written: 240, drawn: c });
+        expect(three.page, "the page's box stands as it was").toEqual(rest.page);
+        expect(third, "it stands under the last chart, across the page, and ends at the room's foot")
+            .toEqual({ left: GAP / 2, top: three.tiles["b"]!.bottom + GAP, right: three.page.w - GAP / 2, bottom: three.page.h - GAP / 2 });
+        expect(a + b + c + 3 * GAP, "the three fill the page's box").toBe(three.page.h);
+        expect(Math.max(a, b, c) - Math.min(a, b, c), "within a cell of each other").toBeLessThanOrEqual(GAP);
+        expect(Math.min(a, b, c), "none under a chart's least height").toBeGreaterThanOrEqual(140);
+        expect((await scroller(builder)).by, "and the canvas has nothing to scroll").toBe(0);
+        const thirdKey = Object.keys(three.tiles).find((key) => key !== "a" && key !== "b")!;
+        for (const key of ["a", "b"]) {
+            await select(page, builder, key);
+            expect((await said())?.written, `${key} still says 240 px`).toBe(240);
+        }
+
+        // A fourth, under the third: even at their least heights four charts are taller than the room, so the page is one
+        // read down — every height as written, the card's 240 px with them.
+        await hold(page, builder, "visual:bar", three.at.x + three.page.w / 2, three.at.y + third.bottom - 30);
+        await page.mouse.up();
+        await expect(builder.locator("[data-snap-grid-tile]")).toHaveCount(4);
+        await settled(page);
+        const four = await laid(builder);
+        const fourth = newcomer(four, ["a", "b", thirdKey]);
+        expect(await said(), "the card is written 240 px high, and drawn so").toEqual({ written: 240, drawn: null });
+        expect([...heightsOf(four, ["a", "b", thirdKey]), fourth.bottom - fourth.top], "all four stand 240 high").toEqual([240, 240, 240, 240]);
+        expect(four.page.h, "the page's box is as tall as they make it").toBe(4 * (240 + GAP));
+        expect(fourth.top, "the card under the third").toBe(four.tiles[thirdKey]!.bottom + GAP);
+        expect((await scroller(builder)).by, "and the canvas scrolls down").toBeGreaterThan(0);
     });
 });

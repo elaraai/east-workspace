@@ -50,8 +50,12 @@ describe("<Studio.Builder> — the Configure tab (#1672)", () => {
         filters: [],
     });
 
-    /** The sizes the canvas names a Column, a KPI and a Text dropped at the page's foot by, in turn: the Column fills the height the page's tiles leave; a KPI and a text block are their content's height (L13). */
-    const DROPPED_SIZES: readonly (readonly [string, string])[] = [["100%", "fill"], ["100%", "content"], ["100%", "content"]];
+    /**
+     * The sizes the canvas names a Column, a KPI and a Text dropped at the page's foot by, in turn. The drop gives the Column
+     * a fill, the height the page's tiles leave (L13); jsdom's canvas has no height, so they leave it none, and the canvas
+     * lands it 240 px high, never at its least height (#1967). A KPI and a text block are their content's height (L13).
+     */
+    const DROPPED_SIZES: readonly (readonly [string, string])[] = [["100%", "240 px"], ["100%", "content"], ["100%", "content"]];
 
     /** A builder that lists two sources — the revenue by day first, then the sales — its surface holding the Board open. */
     const boardBuilder = {
@@ -125,7 +129,7 @@ describe("<Studio.Builder> — the Configure tab (#1672)", () => {
         expect(visuals.filter(([name]) => within(cardOf(container, name)).queryByRole("img", { name: "Logic fixed by the developer" }) !== null)).toEqual([]);
     });
 
-    test("BLD-2: a visual dropped at the page's foot is placed there at the drop's sizes — a KPI and a text block at their content's height — empty, over the source the page's visuals read most — not the first listed — and Save commits them", async () => {
+    test("BLD-2: a visual dropped at the page's foot is placed there at the page's width — a chart 240 px high where its canvas has no height for it to fill, a KPI and a text block at their content's height — empty, over the source the page's visuals read most — not the first listed — and Save commits them", async () => {
         const { container, was } = await mountBoard();
         for (const name of ["Column", "KPI", "Text"]) await dropCard(container, name);
         const drawn = tilesDrawn(container);

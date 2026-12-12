@@ -18,7 +18,9 @@
  * edge; on the page's empty room, beside the node nearest it (L11). That cell
  * is the page's whole room, never less: a page sized short of its room takes a
  * drop on the room beside it or under it, which lands beside the page and fills
- * that room, and an empty page takes one anywhere in its room. A page of
+ * that room, and an empty page takes one anywhere in its room. A card that
+ * lands under a column of heights in px with no room left for it comes in
+ * 240 px high (`landedTile`), never at its least height. A page of
  * no tiles draws the end zone over that room, which says what to do; a page
  * that holds a tile draws none, and gives the page the room it took. A
  * drop that would make a group the canvas cannot make (`edit.group` not given)
@@ -429,7 +431,8 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
     const onDrag = useCallback((event: DragEventValue): boolean => {
         if (event.type === "add") {
             const drop = dropOfCoord(event.value.into);
-            return drop !== undefined && add({ library: event.value.from.library, key: event.value.from.key }, drop) !== undefined;
+            // The page as it is laid out: where a card lands in a column that is full, its height is the room's to say (L13).
+            return drop !== undefined && add({ library: event.value.from.library, key: event.value.from.key }, drop, live.current.layout ?? undefined) !== undefined;
         }
         if (event.type === "move") {
             const key = event.value.from.event.type === "some" ? event.value.from.event.value : undefined;

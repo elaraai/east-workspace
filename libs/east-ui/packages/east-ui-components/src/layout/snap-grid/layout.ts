@@ -779,7 +779,9 @@ function insert(
  * a share; what its author gives it (`prefer`); where its group's shares leave
  * room empty, a fill, which takes that room; half the target's share; among
  * fills, or beside fixed and content sizes alone, a fill; an equal share. A
- * target the tree no longer holds lands it at the page's right edge.
+ * target the tree no longer holds lands it at the page's right edge. What a
+ * fill comes to in a column that is full is the room's to say
+ * ({@link landedTile}).
  *
  * @param tree - The page; `null` for an empty one
  * @param node - The newcomer; for a move, ignored unless the tree does not hold `movingKey`
@@ -821,6 +823,37 @@ export function removeTile(tree: LayoutNode | null, key: string): LayoutNode | n
     const t: Holder = { root: clone(tree) };
     detach(t, key);
     return t.root ? tidy(t.root) : null;
+}
+
+/** The height, in px, a tile new to the page is given where the column it lands in has no room for it (L13). */
+export const NEWCOMER_HEIGHT = 240;
+
+/**
+ * A tile new to the page, in the room it lands in (L13). The newcomer of a
+ * column whose other heights are all in px or by content is a fill
+ * ({@link placeTile}), and takes the room they leave. Where they leave it no
+ * more than its least height — the column is full, or its page is in a host
+ * that gives it no height — it is given a height in px instead:
+ * {@link NEWCOMER_HEIGHT}, or its least height where that is more. A height
+ * as its neighbours hold one: it gives way with theirs on a page fitted to
+ * its room (L7), and stands on a page read down.
+ *
+ * @param tree - The page, the newcomer placed
+ * @param key - The newcomer's key
+ * @param layout - What {@link layoutPage} returned for the page before the newcomer landed: the room it lands in
+ * @param opts - The grid; {@link LAYOUT_DEFAULTS} for what is not given
+ * @returns The tree with that height, or `tree` itself where the newcomer is no such fill, has more room than its
+ *   least height, or lands on a page laid out as one column
+ */
+export function landedTile(tree: LayoutNode | null, key: string, layout: PageLayout, opts?: Partial<LayoutOptions>): LayoutNode | null {
+    const o = optionsOf(opts), f = find(tree, key);
+    if (!tree || !f || !f.parent || isGroup(f.node) || f.node.h.kind !== "fill" || f.parent.dir !== "down") return tree;
+    if (f.parent.children.some((c) => c !== f.node && flexes(c.h))) return tree;
+    const least = up(f.node.least.h, o), box = layout.again(tree).boxes.get(key);
+    if (box === undefined || box.h - gapPx(o) > least) return tree;
+    const next = clone(tree);
+    find(next, key)!.node.h = fixed(Math.max(NEWCOMER_HEIGHT, least));
+    return next;
 }
 
 // ---------- sizing (L15 to L17) ----------

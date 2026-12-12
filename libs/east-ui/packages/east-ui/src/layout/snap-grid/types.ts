@@ -338,6 +338,15 @@ export type SnapGridSurfaceLiteral = "card" | "shell";
  * author's own — a KPI's `content` height in a `down` group, a list's fixed
  * width at the page's left or right edge.
  *
+ * One height it does not keep (#1967): a `fill` in a `down` group whose other
+ * heights are all in px or by content, where they leave it no more room than
+ * its least height — a card dropped under a page that is full, or on a page
+ * whose host gives it no height. The canvas writes that height as 240 px, or
+ * the tile's least height where that is more, so the card comes in as tall
+ * as a tile and gives way with its neighbours. A canvas too narrow for rows
+ * and columns, which lays its page out as one column, has no such room to
+ * judge by, and keeps the height as returned.
+ *
  * @property key - A fresh key for the new entry, unique among the entries' identities
  * @property parent - The key of the group it lands in — an existing group's, or one the drop makes; `none`, the page itself
  * @property direction - The direction of the group it lands in: its `width` is along an `across` group, its `height` along a `down` one

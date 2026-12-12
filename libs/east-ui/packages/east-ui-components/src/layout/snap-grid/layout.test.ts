@@ -3,7 +3,7 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  *
  * The SnapGrid's layout model (#1962): Reference 1's worked numbers, a group
- * sized by its content, a size that fills the room left, where a drop lands,
+ * sized by its content, a size that fills the room left, a card landed in a column that is full, where a drop lands,
  * the reader's rule for a flat list, and a seeded property test that every edit leaves a tidy tree laid out with
  * no overlap, every edge on a grid line and nothing under its least size, and that no handle makes a page that fits
  * its room outgrow it.
@@ -11,7 +11,7 @@
 
 import { expect, test } from "vitest";
 import {
-    content, dropAt, equalShares, fill, find, fixed, landingOf, layoutPage, neighbourOf, pageArea, placeSlots, placeTile, removeTile,
+    NEWCOMER_HEIGHT, content, dropAt, equalShares, fill, find, fixed, landedTile, landingOf, layoutPage, neighbourOf, pageArea, placeSlots, placeTile, removeTile,
     share, sizeAs, sizeBy, sizeTo, tidy, treeOf, turn, walk,
     type LayoutAxis, type LayoutDrop, type LayoutExtent, type LayoutGroup, type LayoutNode, type LayoutPrefer, type LayoutSize,
     type LayoutTile, type PageLayout,
@@ -519,6 +519,53 @@ test("fill 5: a card dropped in a group whose shares leave room empty fills that
     expect(halved.children.map((c) => [c.key, c.w])).toEqual([["a", share(20)], ["c", share(20)], ["b", fill()]]);
 });
 
+test("fill 13: a card landed under a column of heights in px that leave it no more than its least height is 240 px high, and gives way with them; with room, it fills it (L13)", () => {
+    // Three charts 240 px high, boxes of 260: 780. A card dropped under them is the column's fill.
+    const three = group("page", "down", [chart("a", fixed(240)), chart("b", fixed(240)), chart("c", fixed(240))]);
+    const under: LayoutDrop = { target: "c", side: "below", edge: false };
+    const placed = placeTile(three, chart("d", share()), under, undefined, studio, keys())!;
+    const all = ["a", "b", "c", "d"];
+    expect(at(placed, "d").h).toEqual(fill());
+    // In a room of 880 they leave it 100: it is drawn at its least, 140 px, a box of 160, and the three give 20 px each.
+    const ROOMY = { w: 1040, h: 900 };
+    expect(heights(layoutPage(placed, ROOMY), all)).toEqual([240, 240, 240, 160]);
+    // Landed, it is 240 px as they are: the four give way together, each drawn 200 px high, and the page ends at the room's foot.
+    const before = JSON.stringify(placed);
+    const landed = landedTile(placed, "d", layoutPage(three, ROOMY))!;
+    expect(NEWCOMER_HEIGHT).toBe(240);
+    expect(all.map((key) => at(landed, key).h)).toEqual([fixed(240), fixed(240), fixed(240), fixed(240)]);
+    const laid = layoutPage(landed, ROOMY);
+    expect([laid.height, heights(laid, all)]).toEqual([880, [220, 220, 220, 220]]);
+    expect(JSON.stringify(placed)).toBe(before);
+    // In a room of 600 not even their least heights fit — 640 — and the page is read down: it stood 140 px high under
+    // three of 240, and stands 240.
+    const read = layoutPage(placed, SHORT);
+    expect([read.fitted, read.height, heights(read, ["c", "d"])]).toEqual([undefined, 940, [260, 160]]);
+    const down = landedTile(placed, "d", layoutPage(three, SHORT))!;
+    const downLaid = layoutPage(down, SHORT);
+    expect([at(down, "d").h, downLaid.fitted, downLaid.height, heights(downLaid, ["c", "d"])]).toEqual([fixed(240), undefined, 1040, [260, 260]]);
+    // A room of 960 leaves it 180, a cell more than its least: it stays the fill, and takes that room. So in a taller one.
+    expect(landedTile(placed, "d", layoutPage(three, { w: 1040, h: 980 }))).toBe(placed);
+    expect(landedTile(placed, "d", layoutPage(three, { w: 1040, h: 1100 }))).toBe(placed);
+    expect(heights(layoutPage(placed, { w: 1040, h: 1100 }), all)).toEqual([260, 260, 260, 300]);
+    // A tile whose least height is more than 240 px is that tall.
+    const big = placeTile(three, tile("d", share(), share(), { w: 200, h: 300 }), under, undefined, studio, keys())!;
+    expect(at(landedTile(big, "d", layoutPage(three, ROOMY)), "d").h).toEqual(fixed(300));
+    // No fill of a full column: beside a share it halves the share; among fills it is one more; in a row it is as tall as
+    // the row; and a page laid out as one column lands a card as the drop left it.
+    const shared = placeTile(group("page", "down", [chart("a", fixed(240)), chart("b", share(100))]), chart("d", share()), { target: "b", side: "below", edge: false }, undefined, studio, keys())!;
+    expect(at(shared, "d").h).toEqual(share(50));
+    expect(landedTile(shared, "d", layoutPage(shared, SHORT))).toBe(shared);
+    const filling = placeTile(group("page", "down", [chart("a", fixed(600)), chart("b", fill())]), chart("d", share()), { target: "b", side: "below", edge: false }, undefined, studio, keys())!;
+    expect([at(filling, "b").h, at(filling, "d").h]).toEqual([fill(), fill()]);
+    expect(landedTile(filling, "d", layoutPage(filling, SHORT))).toBe(filling);
+    const beside = placeTile(row(kpi("a", fixed(300)), kpi("b", fixed(300))), kpi("d", share()), { target: "b", side: "right", edge: false }, undefined, studio, keys())!;
+    expect([at(beside, "d").w, at(beside, "d").h]).toEqual([fill(), share()]);
+    expect(landedTile(beside, "d", layoutPage(beside, SHORT))).toBe(beside);
+    expect(landedTile(placed, "d", layoutPage(three, { w: 400, h: 800 }))).toBe(placed);
+    expect(landedTile(placed, "nowhere", layoutPage(three, ROOMY))).toBe(placed);
+});
+
 test("fill 6: a size made a fill takes the room left — along its group the empty room, across it the whole — and has no amount (L16, L17)", () => {
     // 1900 of area: the shares measure 580 and 560, and 760 is empty.
     const short = row(kpi("a", share(30)), kpi("b", share(30)));
@@ -893,6 +940,8 @@ test("every edit leaves a tidy tree, laid out with no overlap, every edge on a g
             if (kind === "drop" || kind === "edge") {
                 const fresh = tile(`t${n++}`, share(), share(), pick(LEASTS));
                 after = placeTile(tree, fresh, { target: kind === "edge" ? "" : target.key, side: pick(SIDES), edge: kind === "edge" }, undefined, studio, newKey);
+                // In the room it lands in, as the canvas lands a card (L13).
+                after = landedTile(after, fresh.key, layout);
             } else if (kind === "move") {
                 const drop: LayoutDrop = { target: target.key, side: pick(SIDES), edge: next() < 0.2 };
                 const moving = pick(tiles).key;

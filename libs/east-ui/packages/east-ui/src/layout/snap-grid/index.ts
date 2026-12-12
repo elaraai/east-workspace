@@ -343,8 +343,9 @@ export interface SnapGridEditConfig<R extends EastType> {
      * `{ library, key }`, `at` a fresh key, the group it lands in and the sizes
      * the drop gives it ({@link SnapGridPlaceType}). The canvas then writes
      * `at.key` into `key` and `at.parent` into `parent`, and keeps the sizes
-     * the row holds — `at.width` and `at.height`, or the author's own. Omitted,
-     * no card lands.
+     * the row holds — `at.width` and `at.height`, or the author's own — but
+     * for a height that fills a column with no room left for it, which it
+     * writes as 240 px ({@link SnapGridPlaceType}). Omitted, no card lands.
      */
     create?: ($: BlockBuilder<R>, card: ExprType<LibraryRefType>, at: ExprType<SnapGridPlaceType>) => SubtypeExprOrValue<R>;
     /**

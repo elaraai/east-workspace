@@ -45,8 +45,8 @@ import type { EditIssue, EditSession, EditSessionBinding, EntryUpdate, EntryVers
 import { kindOfIssue, wholeEntryReadiness } from "../../editing/draft.js";
 import type { HistoryAction } from "../../editing/HistoryBar.js";
 import {
-    equalShares, find, landingOf, placeTile, removeTile, share, turn, walk,
-    type LayoutDirection, type LayoutDrop, type LayoutGroup, type LayoutNode, type LayoutPrefer, type LayoutSize,
+    equalShares, find, landedTile, landingOf, placeTile, removeTile, share, turn, walk,
+    type LayoutDirection, type LayoutDrop, type LayoutGroup, type LayoutNode, type LayoutPrefer, type LayoutSize, type PageLayout,
 } from "./layout.js";
 import { layoutSize, leastOf, pageTree, sizeValue, type SnapGridSizeValue } from "./page-layout.js";
 import type { SnapGridEditorCell, SnapGridEditorValue } from "./index.js";
@@ -137,8 +137,14 @@ export interface SnapGridEditing {
     lands(drop: LayoutDrop, moving?: string): boolean;
     /** Move a tile to a drop (L12 to L14). Stable. @returns Whether it was drafted */
     move(key: string, drop: LayoutDrop): boolean;
-    /** Add a card's new row at a drop, its sizes the ones `edit.create` returns (L13). Stable. @returns The new tile's key, when it was drafted */
-    add(card: { library: string; key: string }, drop: LayoutDrop): string | undefined;
+    /**
+     * Add a card's new row at a drop, its sizes the ones `edit.create` returns
+     * (L13) — but for a height that fills a column with no room for it, as
+     * `laid`, the page as the canvas lays it out, tells: that one is given in
+     * px (`landedTile`). Stable.
+     * @returns The new tile's key, when it was drafted
+     */
+    add(card: { library: string; key: string }, drop: LayoutDrop, laid?: PageLayout): string | undefined;
     /**
      * Write a node's new sizes, and its group's: `sizes` is the page as
      * `sizeBy`, `sizeAs` or `sizeTo` left it (L15 to L17). Steps under one
@@ -500,7 +506,7 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
             const next = normalize(placeTile(tree, found.node, drop, nodeKey, undefined, fresh), fresh);
             return commit(next, "move", `Move ${labelOf(nodeKey)}`);
         },
-        add(card: { library: string; key: string }, drop: LayoutDrop): string | undefined {
+        add(card: { library: string; key: string }, drop: LayoutDrop, laid?: PageLayout): string | undefined {
             if (editing.create.type !== "some") return undefined;
             if (landingOf(tree, drop, undefined).kind !== "place") return undefined;
             const id = freshKey(card.key, takenKeys());
@@ -541,7 +547,9 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
             const next = normalize(placeTile(tree, tile.node, drop, undefined, prefer, again), again);
             const placedAt = find(next, tile.node.key);
             if (placedAt !== null) placedAt.node[axis === "w" ? "h" : "w"] = axis === "w" ? h : w;
-            return commit(next, "drop", `Add ${tile.label}`, new Map([[tile.node.key, entry]])) ? tile.node.key : undefined;
+            // In the room it lands in: the fill of a column that is full is given a height instead (L13).
+            const landed = laid === undefined ? next : landedTile(next, tile.node.key, laid);
+            return commit(landed, "drop", `Add ${tile.label}`, new Map([[tile.node.key, entry]])) ? tile.node.key : undefined;
         },
         size(nodeKey: string, sizes: LayoutNode | null, joins?: string): boolean {
             if (sizes === tree || !nodes.has(nodeKey)) return false;
@@ -630,7 +638,7 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
     current.current = gestures;
     const lands = useCallback((drop: LayoutDrop, moving?: string) => current.current.lands(drop, moving), []);
     const move = useCallback((nodeKey: string, drop: LayoutDrop) => current.current.move(nodeKey, drop), []);
-    const add = useCallback((card: { library: string; key: string }, drop: LayoutDrop) => current.current.add(card, drop), []);
+    const add = useCallback((card: { library: string; key: string }, drop: LayoutDrop, laid?: PageLayout) => current.current.add(card, drop, laid), []);
     const size = useCallback((nodeKey: string, sizes: LayoutNode | null, joins?: string) => current.current.size(nodeKey, sizes, joins), []);
     const turnGesture = useCallback((nodeKey: string, direction: LayoutDirection) => current.current.turn(nodeKey, direction), []);
     const equal = useCallback((nodeKey: string) => current.current.equal(nodeKey), []);

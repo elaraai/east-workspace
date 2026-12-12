@@ -239,8 +239,12 @@ describe("<Studio.Builder> — the page it shows (#1668)", () => {
     });
 });
 
-/** The sizes the canvas names a component dropped at the page's foot by: the page's width, and a fill — the height the page's tiles, each its content's, leave (L13). */
-const DROPPED = { width: "100%", height: "fill" };
+/**
+ * The sizes the canvas names a component dropped at the page's foot by: the page's width, and 240 px. The drop gives it a
+ * fill — the height the page's tiles, each its content's, leave (L13) — and jsdom's canvas has no height, so they leave
+ * it none: the canvas lands it 240 px high, never at its least height (#1967).
+ */
+const DROPPED = { width: "100%", height: "240 px" };
 /** The Overview's trend's width a grid cell wider, as the canvas names it and as the record holds it. */
 const WIDER = "68%";
 const WIDER_SIZE = share(67.6056338028169);
@@ -293,7 +297,7 @@ describe("<Studio.Builder> — the canvas (#995)", () => {
         await waitFor(() => expect(tile(container, "c-trend").textContent).toBe("7 pages"));
     });
 
-    test("B11: a component dropped at the page's foot becomes a cell there, on the page, at the drop's sizes — Save commits it", async () => {
+    test("B11: a component dropped at the page's foot becomes a cell there, on the page, at the page's width and — its canvas given no height for it to fill — 240 px high; Save commits it", async () => {
         const { container } = await mountBuilder();
         await dropCard(container, "Orders by week");
         const drawn = tilesDrawn(container);
@@ -304,7 +308,8 @@ describe("<Studio.Builder> — the canvas (#995)", () => {
         const overview = (await readRecord()).get(OVERVIEW)!;
         if (overview.kind.type !== "page") throw new Error("expected a page");
         const cell = overview.draft.cells.at(-1)!;
-        expect([cell.key, cell.content, cell.parent.type]).toEqual([dropped, Studio.visual.component("orders_by_week"), "none"]);
+        expect([cell.key, cell.content, cell.parent.type, cell.width, cell.height])
+            .toEqual([dropped, Studio.visual.component("orders_by_week"), "none", FULL, variant("fixed", 240n)]);
     });
 
     test("B12: Save is one patch commit on the page, and the toolbar says when it saved", async () => {
