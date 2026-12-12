@@ -16,8 +16,10 @@
  * written to the chart's number axis; over dates, as a time axis's span; and
  * standing in bands — over names, a number ordered another way than by its
  * values, or beside a combo's columns — it has no
- * group, there being nothing of it to set. A combo's right axis's scale is
- * tinted while it is not the saved chart's.
+ * group, there being nothing of it to set. Its x is the section's first
+ * group, over its measure axes; a combo's two are headed as its y axes, by
+ * their side. A combo's right axis's scale is tinted while it is not the saved
+ * chart's.
  */
 
 import { useEffect } from "react";
@@ -133,15 +135,30 @@ describe("A chart's Axes section (#1960)", () => {
         };
         expect(await groups(v.of("orders", v.column({ x: v.group("region"), values: [v.sum("revenue")] })))).toEqual(["value"]);
         expect(await groups(v.of("orders", v.bar({ x: v.group("region"), values: [v.sum("revenue")] })))).toEqual(["value"]);
-        expect(await groups(LINE)).toEqual(["value", "x"]);
-        expect(await groups(v.of("orders", v.area({ x: BY_MONTH, values: [v.sum("revenue")] })))).toEqual(["value", "x"]);
+        // Its x first, where it has one to set, then its measure axes.
+        expect(await groups(LINE)).toEqual(["x", "value"]);
+        expect(await groups(v.of("orders", v.area({ x: BY_MONTH, values: [v.sum("revenue")] })))).toEqual(["x", "value"]);
         // A combo of lines over dates has its x; one with a column stands in bands, as a column chart does.
-        expect(await groups(v.of("orders", v.combo({ x: BY_MONTH, series: [v.series(v.sum("revenue"), { mark: "line" }), v.series(v.count(), { mark: "points", right: true })] })))).toEqual(["left", "right", "x"]);
+        expect(await groups(v.of("orders", v.combo({ x: BY_MONTH, series: [v.series(v.sum("revenue"), { mark: "line" }), v.series(v.count(), { mark: "points", right: true })] })))).toEqual(["x", "left", "right"]);
         expect(await groups(COMBO)).toEqual(["left", "right"]);
         expect(await groups(v.of("orders", v.combo({ x: BY_MONTH, columns: [v.left(v.sum("revenue"))], lines: [v.right(v.count())] })))).toEqual(["left", "right"]);
         expect(await groups(v.of("orders", v.scatter({ point: "region", x: v.sum("revenue"), y: v.count() })))).toEqual(["x", "y"]);
         const pie = mount(v.of("orders", v.pie({ slice: v.group("region"), value: v.sum("revenue") })));
         expect(pie.container.querySelector('[data-configure-section="axes"]')).toBeNull();
+    });
+
+    test("each group is headed by its axis, and named by it: a combo's two measure axes as its y axes, by their side", async () => {
+        const heads = async (content: Content) => {
+            const { container } = mount(content);
+            await act(async () => { fireEvent.click(heading(container)); });
+            const read = [...container.querySelectorAll("[data-configure-axis]")].map((group) => [group.querySelector("[data-fields-group]")?.textContent, group.getAttribute("aria-label")]);
+            cleanup();
+            return read;
+        };
+        const combo = v.of("orders", v.combo({ x: BY_MONTH, series: [v.series(v.sum("revenue"), { mark: "line" }), v.series(v.count(), { mark: "points", right: true })] }));
+        expect(await heads(combo)).toEqual([["X axis", "X axis"], ["Y axis (left)", "Y axis (left)"], ["Y axis (right)", "Y axis (right)"]]);
+        expect(await heads(LINE)).toEqual([["X axis", "X axis"], ["Value axis", "Value axis"]]);
+        expect(await heads(v.of("orders", v.scatter({ point: "region", x: v.sum("revenue"), y: v.count() })))).toEqual([["X axis", "X axis"], ["Y axis", "Y axis"]]);
     });
 
     test("setting Greatest is one request, writing the placement's content whole — at 0, where its tile has no answer", async () => {
@@ -177,12 +194,12 @@ describe("A chart's Axes section (#1960)", () => {
         };
         const byRevenue = v.group("revenue");
         const line = await parts(v.of("orders", v.line({ x: byRevenue, values: [v.count()] })));
-        expect([line.groups, line.fields]).toEqual([["value", "x"], ["least", "greatest", "zero", "ticks"]]);
+        expect([line.groups, line.fields]).toEqual([["x", "value"], ["least", "greatest", "zero", "ticks"]]);
         // Along x, Auto leaves the axis over its values, and its ticks are the most it draws.
         expect([line.text.includes("Auto: over its values"), line.text.includes("Up to this many; 10 unless set")]).toEqual([true, true]);
         expect((await parts(v.of("orders", v.area({ x: byRevenue, values: [v.count()] })))).fields).toEqual(["least", "greatest", "zero", "ticks"]);
         const combo = await parts(v.of("orders", v.combo({ x: byRevenue, series: [v.series(v.count(), { mark: "line" })] })));
-        expect([combo.groups, combo.fields]).toEqual([["left", "right", "x"], ["least", "greatest", "zero", "ticks"]]);
+        expect([combo.groups, combo.fields]).toEqual([["x", "left", "right"], ["least", "greatest", "zero", "ticks"]]);
         // A date: a span's two ends.
         expect((await parts(LINE)).fields).toEqual(["start", "end"]);
         // Names, a number that holds IDs, and a quarter, which no time axis says: bands, with nothing along x to set.

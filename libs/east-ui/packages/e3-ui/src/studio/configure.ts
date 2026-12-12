@@ -11,7 +11,8 @@
  *   its wells** ({@link emptyView}, MOD-4).
  * - **A placed field's pill** ({@link placedPill}, MOD-6): a number in a value
  *   well summed, any other field counted by its values; a date grouped by month
- *   in time order, any other group highest first.
+ *   in time order, a number in its values' order, any other group highest
+ *   first.
  * - **The measures a field's value may take** ({@link fieldMeasures}, EDT-4).
  * - **A change of kind** ({@link switchedView}, EDT-8): within a view, every
  *   well that fits carries over; across views, the new kind starts empty.
@@ -138,8 +139,14 @@ export const emptyView = East.function([StudioKindType], StudioViewType, (_$, ki
 }));
 
 /**
- * A field as a group (MOD-6): a date bucketed by month in time order, any
- * other field highest first; every group kept.
+ * A field as a group (MOD-6): a date bucketed by month in time order, a
+ * number in its values' order, any other field highest first; every group
+ * kept.
+ *
+ * @remarks
+ * A number in its values' order is what a line, an area and a combo draw
+ * along a number axis, which their Axes section sets (#1960): ordered any
+ * other way it stands a slot a group, with no axis to set.
  */
 export const fieldGroup = East.function([StudioFieldType], StudioGroupType, (_$, field) => East.value({
     field: field.id,
@@ -147,7 +154,7 @@ export const fieldGroup = East.function([StudioFieldType], StudioGroupType, (_$,
         () => East.value(some(variant("month", null)), OptionType(TimeResolutionType)),
         () => East.value(none, OptionType(TimeResolutionType)),
     ),
-    sort: field.kind.hasTag("date").ifElse(
+    sort: field.kind.hasTag("date").or(() => field.kind.hasTag("number")).ifElse(
         () => East.value(variant("natural", null), StudioSortType),
         () => East.value(variant("high", null), StudioSortType),
     ),

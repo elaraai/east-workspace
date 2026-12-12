@@ -182,8 +182,9 @@ export interface VisualAsked {
 
 /**
  * What a visual holds of how many groups, when it holds fewer than its source
- * has (CHT-9): its first N, groups its program cut at its limit, or a rest no
- * fold makes — what its tile says under it.
+ * has (CHT-9): its first N, groups its program cut at its limit, a rest no
+ * fold makes, or a chart's number axis without the groups that hold no number
+ * (#1960) — what its tile says under it.
  *
  * @property shown - How many it holds
  * @property of - How many there are

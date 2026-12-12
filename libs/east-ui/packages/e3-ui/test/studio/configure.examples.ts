@@ -33,8 +33,8 @@ export const studioPlacedPill = example({
 });
 
 export const studioFieldGroup = example({
-    keywords: ["Studio", "Configure", "fieldGroup", "group", "bucket", "month", "date", "sort", "natural", "default", "MOD-6"],
-    description: "A field as a group: a date bucketed by month in time order; any other field would sort highest first",
+    keywords: ["Studio", "Configure", "fieldGroup", "group", "bucket", "month", "date", "number", "sort", "natural", "default", "MOD-6"],
+    description: "A field as a group: a date bucketed by month in time order; a number would keep its values' order, and any other field sort highest first",
     fn: East.function([], StudioPillType, ($) => {
         const ordered = $.const({ id: "ordered_at", label: "Ordered", kind: variant("date", null), format: none }, StudioFieldType);
         return variant("group", fieldGroup(ordered));

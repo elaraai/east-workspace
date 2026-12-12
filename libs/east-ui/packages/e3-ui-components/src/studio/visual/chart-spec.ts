@@ -119,7 +119,7 @@ const stringEqual = equalFor(StringType);
  * A chart, read from its answers.
  *
  * @property spec - The chart, as east-ui-components' chart renderer draws it
- * @property shown - What it holds of how many groups, when it holds fewer (CHT-9); `undefined` when it holds them all
+ * @property shown - What it holds of how many groups, when it holds fewer (CHT-9) — a group a number axis leaves out among those it does not hold (#1960); `undefined` when it holds them all
  * @property caption - A line over the plot that says what its axes are — a scatter's `x units · y revenue per unit, AUD/unit`; `undefined` for none
  * @property numbers - How its renderer's numbers read: an axis's `ticks`, with no zeros ending their decimals, or a pie's `values`, each to three figures
  * @property clicked - The groups a mark stands for (CHT-8): what a click on it is made on
@@ -129,7 +129,7 @@ const stringEqual = equalFor(StringType);
 export interface ChartModel {
     /** The chart, as east-ui-components' chart renderer draws it. */
     readonly spec: ChartSpec;
-    /** What it holds of how many groups, when it holds fewer (CHT-9); `undefined` when it holds them all. */
+    /** What it holds of how many groups, when it holds fewer (CHT-9) — a group a number axis leaves out among those it does not hold (#1960); `undefined` when it holds them all. */
     readonly shown: VisualShown | undefined;
     /** A line over the plot that says what its axes are; `undefined` for none. */
     readonly caption: string | undefined;
@@ -360,9 +360,11 @@ export type AlongAxis = "time" | "number" | "band";
  *
  * @remarks
  * What it draws keeps to bands where its groups have no place on such an
- * axis: one that is Other or holds no date or number, or one alone with no
- * end set. A time axis stands whatever its x's order, which it draws in
- * time's.
+ * axis: one that is Other or holds no date, or one alone with no end set. A
+ * group that holds no number is left out of a chart whose x can stand on a
+ * number axis ({@link numberedRead}), so one blank among its numbers never
+ * costs it its axis. A time axis stands whatever its x's order, which it
+ * draws in time's.
  */
 export function alongAxis(chart: ChartView, source: VisualSource | undefined): AlongAxis {
     const of = (x: VisualGroup): AlongAxis => (
@@ -397,6 +399,37 @@ function keyNumber(key: unknown, type: EastType): number | undefined {
     }
     const at = isValueOf(key, IntegerType) ? Number(key as bigint) : isValueOf(key, FloatType) ? (key as number) : undefined;
     return at !== undefined && Number.isFinite(at) ? at : undefined;
+}
+
+/**
+ * A read as a chart whose x can stand on a number axis holds it (#1960): without the groups whose number is missing,
+ * which have no place along one — as a scatter's point with no x has none — and how many numbers it leaves out, which
+ * the chart says it does not hold ({@link shownLess}). Other, the rest past a first N, is no such group: it keeps the
+ * chart to bands.
+ *
+ * @param read - The chart's groups, as answered
+ * @returns The groups that hold a number, counted as though the rest were never answered, and how many numbers were left out
+ */
+function numberedRead(read: ReadGroups): { readonly read: ReadGroups; readonly left: number } {
+    const type = read.keyTypes[0];
+    if (type === undefined) return { read, left: 0 };
+    const groups = read.groups.filter(group => group.keys[0] === undefined || keyNumber(group.keys[0], type) !== undefined);
+    const left = firstKeyCount(read.groups, type) - firstKeyCount(groups, type);
+    return left === 0 ? { read, left } : { read: { ...read, groups, of: read.of - left }, left };
+}
+
+/**
+ * What a chart holds of how many groups, the groups a number axis leaves out ({@link numberedRead}) among those it
+ * does not hold.
+ *
+ * @param shown - What the chart holds of how many, of the groups that hold a number; `undefined` when it holds them all
+ * @param held - How many groups that hold a number it holds
+ * @param left - How many groups were left out
+ * @returns What it holds of how many; `undefined` when it holds them all and none was left out
+ */
+function shownLess(shown: VisualShown | undefined, held: number, left: number): VisualShown | undefined {
+    if (left === 0) return shown;
+    return shown === undefined ? { shown: held, of: held + left } : { shown: shown.shown, of: shown.of + left };
 }
 
 /** An hour, a day and a week, in ms; and the Monday a week's count starts from, past 1970's first instant — as `bucketStart` reads them. */
@@ -498,8 +531,9 @@ function placesOf(
         };
     }
     // A number axis holds numbers alone (#1960): every group a number of a field that holds no IDs, in its values' own
-    // order. It runs over the numbers a series draws at — a group none draws is no end of it, as it is no band's (#1925) —
-    // more than one of them: one alone stands in its band, as one date does, unless its author set an end of it.
+    // order — a group that holds none is left out before it comes here (`numberedRead`). It runs over the numbers a
+    // series draws at — a group none draws is no end of it, as it is no band's (#1925) — more than one of them: one
+    // alone stands in its band, as one date does, unless its author set an end of it.
     const keyType = read.keyTypes[0];
     if (timed && scale !== undefined && keyType !== undefined && numberAxisField(x, made.source) && keyed.length === groups.length) {
         const at = (group: ReadGroup) => keyNumber(group.keys[0], keyType);
@@ -1201,17 +1235,27 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
     const drawable = chart.series.map((series, i) => ({ series, idx: indexes[i]! }))
         .filter(({ series, idx }) => !(series.mark.type === "band" && idx.high === undefined));
     const hasUnsplit = drawable.some(({ series }) => series.split.type === "none");
-    const unsplit = hasUnsplit ? readGroups(asks, answers, values, "groups") : undefined;
+    // Over a number its axis can scale, each read leaves out the groups that hold none (#1960): `leftOut` of them.
+    const numbered = !chart.series.some(series => series.mark.type === "column") && numberAxisField(chart.x, made.source);
+    let leftOut = 0;
+    const readOf = (split?: string): ReadGroups | undefined => {
+        const read = readGroups(asks, answers, values, "groups", split);
+        if (read === undefined || !numbered) return read;
+        const held = numberedRead(read);
+        leftOut = Math.max(leftOut, held.left);
+        return held.read;
+    };
+    const unsplit = hasUnsplit ? readOf() : undefined;
     const splitReads = new Map<string, ReadGroups>();
     for (const { series } of drawable) {
         if (series.split.type !== "some") continue;
         const field = series.split.value.field;
         if (splitReads.has(field)) continue;
-        const read = readGroups(asks, answers, values, "groups", field);
+        const read = readOf(field);
         if (read !== undefined) splitReads.set(field, read);
     }
     // Fall back to any answered read so an all-incomplete band combo still returns an empty model instead of undefined.
-    const primary = unsplit ?? splitReads.values().next().value ?? readGroups(asks, answers, values, "groups");
+    const primary = unsplit ?? splitReads.values().next().value ?? readOf();
     if (primary === undefined) return undefined;
 
     const keyType = primary.keyTypes[0];
@@ -1520,7 +1564,7 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
     };
     return {
         spec: frameOf(children, { x: scaleOf(time, number), y: "linear" }, chart.legend.type !== "hidden" && legendEntries > 1, right.length > 0),
-        shown,
+        shown: shownLess(shown, firstKeyCount(primary.groups, keyType), leftOut),
         caption: undefined,
         numbers: "ticks",
         clicked,
@@ -1666,7 +1710,13 @@ export function chartModel(chart: ChartView, asks: readonly VisualAsk[], answers
     const read = readGroups(asks, answers, values, "groups");
     if (read === undefined) return undefined;
     switch (chart.type) {
-        case "column": case "bar": case "line": case "area": return seriesChart(chart.type, chart.value, read, made);
+        case "column": case "bar": return seriesChart(chart.type, chart.value, read, made);
+        case "line": case "area": {
+            // Over a number its axis can scale, it leaves out the groups that hold none (#1960).
+            const held = alongAxis(chart, source) === "number" ? numberedRead(read) : { read, left: 0 };
+            const model = seriesChart(chart.type, chart.value, held.read, made);
+            return { ...model, shown: shownLess(model.shown, firstKeyCount(held.read.groups, held.read.keyTypes[0]), held.left) };
+        }
         case "scatter": return scatterChart(chart.value, read, made);
         case "pie": {
             const total = readTotal(asks, answers, values);

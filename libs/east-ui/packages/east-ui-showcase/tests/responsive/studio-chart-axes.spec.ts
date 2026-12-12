@@ -39,7 +39,8 @@
  *  - A8 columns over the hour keep a slot an hour: every column as far from
  *    the next as any other, the closed hours no wider, their labels in the
  *    number's order.
- *  - A9 in the builder, the line's X axis is set as a measure axis is: its
+ *  - A9 in the builder, the line's X axis is the Axes section's first group,
+ *    over its Value axis, and is set as a measure axis is: its
  *    Least, Greatest, Starts at zero and Ticks, the help under each on one
  *    line; Set on Greatest starts at 23, what it draws, and leaves every tick
  *    where it was; 12 typed draws `0 · 2 · … · 12`; Always and Never leave an
@@ -48,9 +49,20 @@
  *  - A10 a Least typed past the Greatest is refused, said in one line under
  *    it, inside its field; and the words go once the Greatest is cleared —
  *    the pair holds, and nothing is left to say.
- *  - A11 a combo's Right axis's Scale stands 12px over its Least, as far as
- *    the fields under it stand apart; made the left's, it is tinted until
- *    undone.
+ *  - A11 a combo's groups stand X axis, Y axis (left), Y axis (right), one
+ *    under another, each head on one line inside the pane; its right axis's
+ *    Scale stands 12px over its Least, as far as the fields under it stand
+ *    apart; made the left's, it is tinted until undone.
+ *
+ * And a combo's x changed to a number in the builder, over the showcase's
+ * builder of a week's units, measured on five days and blank on three:
+ *
+ *  - A12 the X axis pill's field changed from the day to the units is in its
+ *    values' order with nothing more chosen; the chart stands on a number
+ *    axis, its labels numbers in order, each where its number stands along
+ *    the plot, and none for the days with no number, which its tile says it
+ *    does not hold — `5 of 6`; its Axes section's first group is the X axis,
+ *    set as a measure axis is, and a Least typed there moves the axis's start.
  *
  * Every measurement is taken from the laid-out page.
  *
@@ -177,6 +189,9 @@ function readNumbers(canvas: Locator, placement: string) {
         };
     }, placement);
 }
+
+/** The showcase's builder over a week's units, measured on five days and blank on three: a combo whose x an author changes (#1960). */
+const UNITS = "e3/studio/studio/studioComboNoValues";
 
 /** A tile's bottom axis's labels, left to right. */
 function bottomTicks(tile: Locator) {
@@ -424,7 +439,8 @@ test.describe("A Studio chart's axes as its author sets them (#1960)", () => {
             await heading.click();
             await expect(section.locator("[data-fold-body]")).toBeVisible();
             await settled(page);
-            expect(await section.locator("[data-configure-axis]").evaluateAll((groups) => groups.map((group) => group.getAttribute("data-configure-axis")))).toEqual(["value", "x"]);
+            // Its x first, over its value axis.
+            expect(await section.locator("[data-configure-axis]").evaluateAll((groups) => groups.map((group) => group.getAttribute("data-configure-axis")))).toEqual(["x", "value"]);
             const x = section.locator('[data-configure-axis="x"]');
             expect(await x.locator("[data-field]").evaluateAll((fields) => fields.map((field) => field.getAttribute("data-field")))).toEqual(["least", "greatest", "zero", "ticks"]);
             expect(await readStrip(x, "zero")).toEqual({ h: 24, heights: [22, 22, 22], words: ["Auto*", "Always", "Never"], cut: false });
@@ -534,6 +550,24 @@ test.describe("A Studio chart's axes as its author sets them (#1960)", () => {
             const right = section.locator('[data-configure-axis="right"]');
             await expect(right.locator('[data-field="least"]')).toBeVisible();
             await settled(page);
+            // Its x first, then its two y axes by their side, one under another: each head one line of words, inside the pane.
+            const heads = await section.evaluate((root) => {
+                const pane = root.closest("[data-studio-configure]")!.getBoundingClientRect();
+                return [...root.querySelectorAll("[data-configure-axis]")].map((group) => {
+                    const head = group.querySelector("[data-fields-group]")!;
+                    const words = document.createRange();
+                    words.selectNodeContents(head);
+                    const at = words.getBoundingClientRect();
+                    return {
+                        axis: group.getAttribute("data-configure-axis"), text: head.textContent, top: group.getBoundingClientRect().top,
+                        lines: new Set([...words.getClientRects()].map((line) => Math.round(line.top))).size, inside: at.left >= pane.left && at.right <= pane.right,
+                    };
+                });
+            });
+            expect(heads.map((head) => [head.axis, head.text, head.lines, head.inside])).toEqual([
+                ["x", "X axis", 1, true], ["left", "Y axis (left)", 1, true], ["right", "Y axis (right)", 1, true],
+            ]);
+            expect(heads.slice(1).every((head, at) => head.top > heads[at]!.top), JSON.stringify(heads.map((head) => head.top))).toBe(true);
             const gaps = await right.evaluate((group) => {
                 const box = (selector: string) => group.querySelector(selector)!.getBoundingClientRect();
                 return {
@@ -552,6 +586,64 @@ test.describe("A Studio chart's axes as its author sets them (#1960)", () => {
             await page.getByRole("button", { name: "Undo" }).first().click();
             await expect(right.locator('[data-field="least"]')).toBeVisible();
             await expect.poll(tint).toBe(plain);
+        });
+
+        test(`A12 (${theme}): a combo's x changed to a number stands on a number axis at once — in its values' order, the days with no number left out and said, its X axis the Axes section's first group, set as a measure axis`, async ({ page }) => {
+            await page.setViewportSize({ width: 1440, height: 1100 });
+            await page.goto(`/?theme=${theme}#${UNITS}`);
+            await page.waitForSelector("header", { timeout: 20_000 });
+            const entry = page.locator("[data-index]", { has: page.locator(`a[href="#${UNITS}"]`) });
+            await entry.scrollIntoViewIfNeeded();
+            const canvas = entry.locator("[data-studio-canvas]").first();
+            await expect.poll(() => canvas.evaluate((root) => root.querySelectorAll("[data-studio-chart] svg[data-chart-plot]").length), { timeout: 60_000 }).toBe(1);
+            await settled(page);
+            expect(await page.evaluate(() => document.documentElement.classList.contains("dark")), `the page is in ${theme}`).toBe(theme === "dark");
+            const tile = canvas.locator("[data-snap-grid-tile]", { has: page.locator('[data-studio-placement="nv-units"]') });
+            // Over its days it stands on a time axis: its labels are dates.
+            expect((await bottomTicks(tile))[0]).toBe("Aug 01");
+            await tile.click({ position: { x: 30, y: 20 } });
+            const expand = entry.getByRole("button", { name: "Expand Inspector" });
+            if (await expand.count() > 0) await expand.click();
+            const tab = entry.locator("[data-studio-configure]");
+            const well = tab.locator('[data-well="x"]');
+            // The pill's field changed in place, as an author changes it: the day for the units.
+            await well.locator("[data-pill-field]").click();
+            const chooser = page.locator("[data-chooser]");
+            await expect(chooser).toBeVisible();
+            await chooser.getByRole("option", { name: "Units", exact: true }).click();
+            await expect(chooser).toBeHidden();
+            // A number axis at once: its labels numbers in order, each where its number stands, from the least units to the most.
+            await expect.poll(() => bottomTicks(tile), { timeout: 20_000 }).toEqual(["118", "120", "122", "124", "126", "128", "130", "132", "134"]);
+            await settled(page);
+            const chart = await readNumbers(canvas, "nv-units");
+            const at = (units: number) => chart.plot.x + (chart.plot.w * (units - 118)) / (134 - 118);
+            expect(chart.bottom.map((tick) => Math.abs(tick.x - at(Number(tick.text))) <= 1), JSON.stringify({ ticks: chart.bottom, plot: chart.plot })).toEqual(chart.bottom.map(() => true));
+            // A point a day that holds its units — five of them, the first at the plot's left edge and the last at its right.
+            expect(chart.points).toHaveLength(5);
+            expect([Math.abs(chart.points[0]! - at(118)) <= 1, Math.abs(chart.points[4]! - at(134)) <= 1], JSON.stringify({ points: chart.points, plot: chart.plot })).toEqual([true, true]);
+            // The days with no units are one group it does not hold, and its tile says so.
+            await expect(tile).toContainText("5 of 6");
+            // Its order is its values' own, with nothing more chosen.
+            await well.locator("[data-pill-open]").click();
+            await expect(well.getByRole("radio", { name: "Value order" })).toBeChecked();
+
+            // Its X axis is the Axes section's first group, over its two y axes, set as a measure axis is.
+            const section = tab.locator('[data-configure-section="axes"]');
+            const heading = section.locator("[data-fold] > button");
+            await heading.scrollIntoViewIfNeeded();
+            if (await heading.getAttribute("aria-expanded") !== "true") await heading.click();
+            await expect(section.locator("[data-fold-body]")).toBeVisible();
+            expect(await section.locator("[data-configure-axis]").evaluateAll((groups) => groups.map((group) => group.getAttribute("data-configure-axis")))).toEqual(["x", "left", "right"]);
+            const x = section.locator('[data-configure-axis="x"]');
+            expect(await x.locator("[data-field]").evaluateAll((fields) => fields.map((field) => field.getAttribute("data-field")))).toEqual(["least", "greatest", "zero", "ticks"]);
+            // A Least typed there is where the axis starts.
+            const least = x.locator('[data-field="least"]');
+            await least.locator("[data-field-set]").click();
+            const box = least.locator("input:not([type=hidden])");
+            await expect(box).toHaveValue("118");
+            await box.fill("100");
+            await box.press("Enter");
+            await expect.poll(async () => (await bottomTicks(tile))[0], { timeout: 20_000 }).toBe("100");
         });
     }
 });

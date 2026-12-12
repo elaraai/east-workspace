@@ -482,10 +482,10 @@ type AxisGroup =
     | { readonly name: "x"; readonly kind: "span"; readonly span: StudioAxisSpan };
 
 /**
- * A chart's axes, as its Axes section's groups, in its order: none for a pie, or a visual that is no chart. A line's,
- * an area's and a combo's x is a group of the axis it can stand on (`alongAxis`): a number axis — the chart's
- * `axes.number`, set as a measure axis is — or a time axis's span; standing in bands — over names, or beside a combo's
- * columns — it has nothing to set, and no group.
+ * A chart's axes, as its Axes section's groups, in its order — its x first, where it has one to set, then its measure
+ * axes: none for a pie, or a visual that is no chart. A line's, an area's and a combo's x is a group of the axis it can
+ * stand on (`alongAxis`): a number axis — the chart's `axes.number`, set as a measure axis is — or a time axis's span;
+ * standing in bands — over names, or beside a combo's columns — it has nothing to set, and no group.
  */
 function axisGroups(view: Visual["view"], source: Source | undefined): readonly AxisGroup[] {
     if (view.type !== "chart") return [];
@@ -500,9 +500,9 @@ function axisGroups(view: Visual["view"], source: Source | undefined): readonly 
     };
     switch (chart.type) {
         case "column": case "bar": return [measure("value", chart.value.axes.value)];
-        case "line": case "area": return [measure("value", chart.value.axes.value), ...along(chart.value.axes)];
+        case "line": case "area": return [...along(chart.value.axes), measure("value", chart.value.axes.value)];
         case "combo": return [
-            measure("left", chart.value.axes.left), { name: "right", kind: "right", axis: chart.value.axes.right }, ...along(chart.value.axes),
+            ...along(chart.value.axes), measure("left", chart.value.axes.left), { name: "right", kind: "right", axis: chart.value.axes.right },
         ];
         case "scatter": return [measure("x", chart.value.axes.x, "scatter"), measure("y", chart.value.axes.y)];
         case "pie": return [];
@@ -570,8 +570,8 @@ function drawnPart(drawn: DrawnMeasure | undefined, part: string): number | bigi
  * something set — over a group a axis, each a head over a form of its struct. Open as the placement is selected with an
  * axis set, until the author opens or closes it: then as left, across selections (#1961). Each edit writes the chart's
  * axes whole: one gesture, as any option's; a part Set starts at what its axis draws (`drawn`). Its x is the group of
- * the axis it can stand on (`source`): a number's set as a measure axis is, a date's a time axis's span, and none where
- * it stands in bands.
+ * the axis it can stand on (`source`), the section's first: a number's set as a measure axis is, a date's a time axis's
+ * span, and none where it stands in bands.
  */
 function StudioAxes({ visual, source, saved, changed, drawn, onEdit }: {
     visual: Visual; source: Source | undefined; saved: unknown; changed: string | undefined; drawn: DrawnAxes | undefined; onEdit: (visual: Visual) => void;

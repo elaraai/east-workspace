@@ -52044,7 +52044,7 @@
       "package": "e3-ui",
       "file": "east-ui/packages/e3-ui/test/studio/configure.examples.ts",
       "suite": "",
-      "test": "A field as a group: a date bucketed by month in time order; any other field would sort highest first",
+      "test": "A field as a group: a date bucketed by month in time order; a number would keep its values' order, and any other field sort highest first",
       "keywords": [
         "Studio",
         "Configure",
@@ -52053,6 +52053,7 @@
         "bucket",
         "month",
         "date",
+        "number",
         "sort",
         "natural",
         "default",
@@ -52065,7 +52066,7 @@
       "languages": [
         "typescript"
       ],
-      "source": "// A field as a group: a date bucketed by month in time order; any other field would sort highest first\n// inputs: []  returns: variant(\"group\", { field: \"ordered_at\", bucket: some(variant(\"month\", null)), sort: variant(\"natural\", null), top: none })\nEast.function([], StudioPillType, ($) => {\n        const ordered = $.const({ id: \"ordered_at\", label: \"Ordered\", kind: variant(\"date\", null), format: none }, StudioFieldType);\n        return variant(\"group\", fieldGroup(ordered));\n    })"
+      "source": "// A field as a group: a date bucketed by month in time order; a number would keep its values' order, and any other field sort highest first\n// inputs: []  returns: variant(\"group\", { field: \"ordered_at\", bucket: some(variant(\"month\", null)), sort: variant(\"natural\", null), top: none })\nEast.function([], StudioPillType, ($) => {\n        const ordered = $.const({ id: \"ordered_at\", label: \"Ordered\", kind: variant(\"date\", null), format: none }, StudioFieldType);\n        return variant(\"group\", fieldGroup(ordered));\n    })"
     },
     {
       "id": "e3-ui:configure.examples.ts:studioFieldMeasures",

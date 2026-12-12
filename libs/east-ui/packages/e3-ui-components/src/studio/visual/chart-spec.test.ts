@@ -15,7 +15,7 @@
  * line over dates edge to edge, a bar's value at its end, and the lines that
  * say what a scatter's axes and a pie's values are — and each axis as its
  * author set it (#1960), a line's, an area's and a combo's x over a number on
- * a number axis among them.
+ * a number axis among them, without the groups that hold no number.
  */
 
 import { describe, expect, it } from "vitest";
@@ -924,19 +924,48 @@ describe("chartModel — a chart's axes as its author set them (#1960)", () => {
         expect(withColumn.axes.x).toBeUndefined();
     });
 
-    it("keeps bands where a number axis has no place for a group: Other, a value that is missing, one number alone with no end set", async () => {
+    it("keeps bands where a number axis has no place for a group: Other, one number alone with no end set", async () => {
         // Past its first two, the rest are Other, which is no number.
         const folded = await modelOf(v.of("orders", v.line({ x: v.group("units", { top: 2n }), values: [v.sum("revenue")] })));
         expect(frameOf(folded.spec).xScale.type).toBe("band");
-        // One order has no margin.
-        const missing = await modelOf(v.of("orders", v.line({ x: v.group("margin"), values: [v.sum("revenue")] })));
-        expect(frameOf(missing.spec).xScale.type).toBe("band");
         // New South Wales's one order: one number alone stands in its band — until its author sets an end.
         const nsw = printStateOf([{ source: "orders", where: condition(`.region == "NSW"`), from: none }], "orders", ORDERS_SOURCE, QUARTER_NOW);
         const one = (axes?: Parameters<typeof v.line>[0]["axes"]) => modelOf(v.of("orders", v.line({ x: v.group("units"), values: [v.sum("revenue")], ...(axes === undefined ? {} : { axes }) })), nsw);
         expect(frameOf((await one()).spec).xScale.type).toBe("band");
         const pinned = await one({ number: { least: 0 } });
         expect([frameOf(pinned.spec).xScale.type, axisOf(pinned.spec, "axisBottom")]).toEqual(["linear", { ticks: [0, 1], domain: [0, 1], titled: false }]);
+    });
+
+    it("leaves a group that holds no number out of a number axis, and says it holds fewer groups: one blank never costs a chart its axis", async () => {
+        // Margins of 10%, 20%, 30% and 40%, and New South Wales's order, which has none.
+        const line = await modelOf(v.of("orders", v.line({ x: v.group("margin"), values: [v.sum("revenue")] })));
+        expect(frameOf(line.spec).xScale.type).toBe("linear");
+        expect(layersOf(line.spec)[0]!.data[0]!.points.map(p => [p.x.type, p.x.value, p.value])).toEqual([["number", 0.1, 70], ["number", 0.2, 100], ["number", 0.3, 30], ["number", 0.4, 20]]);
+        expect(axisOf(line.spec, "axisBottom")!.domain).toEqual([0.1, 0.4]);
+        // Its tile says it holds four of the five groups.
+        expect(line.shown).toEqual({ shown: 4, of: 5 });
+        // A combo with no column series leaves it out of every series, split or not.
+        const combo = await modelOf(v.of("orders", v.combo({
+            x: v.group("margin"), series: [v.series(v.sum("revenue"), { mark: "line" }), v.series(v.sum("units"), { mark: "points", split: "region" })],
+        })));
+        expect(frameOf(combo.spec).xScale.type).toBe("linear");
+        expect(layersOf(combo.spec).map(layer => [layer.data[0]!.key, layer.data[0]!.points.map(p => [p.x.value, p.value])])).toEqual([
+            ["Revenue", [[0.1, 70], [0.2, 100], [0.3, 30], [0.4, 20]]],
+            ["Units · SA", [[0.1, 2], [0.2, 3]]], ["Units · VIC", [[0.3, 5]]], ["Units · WA", [[0.4, 1]]],
+        ]);
+        expect(combo.shown).toEqual({ shown: 4, of: 5 });
+        // Where its numbers stand a slot each — columns, or an order its author chose — the group with none keeps its slot.
+        const slots = async (view: ReturnType<typeof v.column>) => {
+            const model = await modelOf(v.of("orders", view));
+            return [frameOf(model.spec).xScale.type, layersOf(model.spec)[0]!.data[0]!.points.length, model.shown];
+        };
+        expect(await slots(v.column({ x: v.group("margin"), values: [v.sum("revenue")] }))).toEqual(["band", 5, undefined]);
+        expect(await slots(v.line({ x: v.group("margin", { sort: "high" }), values: [v.sum("revenue")] }))).toEqual(["band", 5, undefined]);
+        // Kept to its first two, its rest is Other, which keeps it to bands: the two, and Other — of the four that hold a number.
+        const kept = await modelOf(v.of("orders", v.line({ x: v.group("margin", { top: 2n }), values: [v.sum("revenue")] })));
+        expect([frameOf(kept.spec).xScale.type, layersOf(kept.spec)[0]!.data[0]!.points.map(p => p.value), kept.shown]).toEqual(["band", [70, 100, 50], { shown: 4, of: 5 }]);
+        // A chart every group of which holds its number says nothing of how many it holds.
+        expect((await modelOf(v.of("orders", v.line({ x: v.group("units"), values: [v.sum("revenue")] })))).shown).toBeUndefined();
     });
 
     it("steps a number axis of shares by whole percents, every group a number", async () => {

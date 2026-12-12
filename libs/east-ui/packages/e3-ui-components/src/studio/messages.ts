@@ -916,7 +916,7 @@ export interface StudioMessages {
     alertsSaid: (p: { n: number; count: string }) => string;
     /** A chart's Axes section's heading (#1960). */
     axes: () => string;
-    /** An axis's group head in it — `Value axis`, `Right axis`. */
+    /** An axis's group head in it — `Value axis`, `X axis`; a combo's two measure axes by their side — `Y axis (left)`, `Y axis (right)`. */
     axisName: (p: { axis: "value" | "x" | "left" | "right" | "y" }) => string;
     /** An axis as the closed heading names what is set, mid-sentence — `value`, `x`. */
     axisWord: (p: { axis: "value" | "x" | "left" | "right" | "y" }) => string;

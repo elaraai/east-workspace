@@ -336,6 +336,7 @@ const EXPECTED = {
     distinctRegion: variant("value", v.distinct("region")),
     lineRevenue: variant("series", v.series(revenue, { mark: "line_points" })),
     regionHighest: variant("group", v.group("region", { sort: "high" })),
+    revenueInOrder: variant("group", v.group("revenue", { sort: "natural" })),
     views: Object.values(FULL),
     kinds: Object.keys(FULL),
     emptyColumn: v.column({ x: v.group(""), values: [] }),
@@ -406,9 +407,11 @@ describeEast("The Configure tab's rules (#1672)", (test) => {
         $(Assert.equal(placedPill(COMBO_SERIES, REVENUE), EXPECTED.lineRevenue));
     });
 
-    test("a placed field's pill: a date grouped by month in time order, any other group highest first; a field's well the field (MOD-6)", $ => {
+    test("a placed field's pill: a date grouped by month in time order, a number in its values' order, any other group highest first; a field's well the field (MOD-6)", $ => {
         $(Assert.equal(placedPill(COLUMN_X, ORDERED), variant("group", month)));
         $(Assert.equal(placedPill(PIE_SLICE, REGION), EXPECTED.regionHighest));
+        // A number keeps its values' order, which a number axis draws (#1960).
+        $(Assert.equal(placedPill(COLUMN_X, REVENUE), EXPECTED.revenueInOrder));
         $(Assert.equal(placedPill(COLUMN_SPLIT, REGION), variant("field", "region")));
     });
 

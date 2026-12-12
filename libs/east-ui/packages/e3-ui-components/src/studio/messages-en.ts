@@ -37,9 +37,9 @@ const STATUS_COLOR: Readonly<Record<"success" | "warning" | "danger" | "info" | 
 /** A chart's axes, mid-sentence: what the closed Axes heading names. */
 const AXIS_WORD: Readonly<Record<"value" | "x" | "left" | "right" | "y", string>> = { value: "value", x: "x", left: "left", right: "right", y: "y" };
 
-/** A chart's axes, as each group in its Axes section is headed. */
+/** A chart's axes, as each group in its Axes section is headed: a combo's two measure axes are its y axes, named by their side. */
 const AXIS_NAME: Readonly<Record<"value" | "x" | "left" | "right" | "y", string>> = {
-    value: "Value axis", x: "X axis", left: "Left axis", right: "Right axis", y: "Y axis",
+    value: "Value axis", x: "X axis", left: "Y axis (left)", right: "Y axis (right)", y: "Y axis",
 };
 
 /** The Studio's English messages — the default table. */
