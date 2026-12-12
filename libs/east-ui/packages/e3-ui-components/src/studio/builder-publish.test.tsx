@@ -21,10 +21,15 @@ import { Studio, StudioPagesType } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/studio/studio";
 import { conflictCards, act, settle } from "../e3-web-mount.test-utils.js";
 import {
-    REGIONAL, h, before, mountBuilder, withEntry, templateAt, openPage, readRecord, commits, tile, spanOf, keyOn, press, type Key,
+    REGIONAL, h, before, mountBuilder, withEntry, templateAt, openPage, readRecord, commits, tile, widthOf, keyOn, press, share, FULL, type Key,
 } from "./builder.test-utils.js";
 
 const applyPages = applyFor(StudioPagesType);
+
+/** The Overview's trend's width a grid cell wider, as the canvas names it. */
+const WIDER = "68%";
+/** The Regional's trend's width a grid cell narrower, as the canvas and the change list name it. */
+const NARROWER = "65%";
 
 describe("<Studio.Builder> — Save as template (#997)", () => {
     const TEMPLATE: Key = { project: "ops", page: "Overview template" };
@@ -52,9 +57,9 @@ describe("<Studio.Builder> — Save as template (#997)", () => {
         const template = (await readRecord()).get(TEMPLATE)!;
         if (template.kind.type !== "template") throw new Error("expected a template");
         expect(template.title).toBe("Overview template");
-        expect(template.draft.cells.map((c) => [c.key, c.span])).toEqual([["c-kpi", 12n], ["c-trend", 8n]]);
+        expect(template.draft.cells.map((c) => [c.key, c.width])).toEqual([["c-kpi", FULL], ["c-trend", share(66.67)]]);
         // The page's draft is still the canvas's to save.
-        expect(spanOf(container, "c-trend")).toBe("9");
+        expect(widthOf(container, "c-trend")).toBe(WIDER);
     });
 
     test("D7: a name the project holds is the field's error, an empty one asks for a name, and nothing is written", async () => {
@@ -140,17 +145,17 @@ describe("<Studio.Builder> — in-place preview and Publish… popover (#998)", 
         expect(container.querySelector<HTMLElement>("[data-studio-canvas]")!.hidden).toBe(false);
     });
 
-    test("E2: Preview draws the page as it will publish — its project, its title, and its layout at the device's width, unscaled where there is no room to measure", async () => {
+    test("E2: Preview draws the page as it will publish — its project, its title, and its layout: Desktop the panel's own width, Tablet and Mobile the device's, unscaled where there is no room to measure", async () => {
         const { container } = await mountBuilder();
         await previewPage("f-regional");
         const frame = () => partIn(preview(container), "frame")!;
         expect(frame().firstElementChild!.textContent).toBe("opsRegional");
         expect(frame().querySelector("h2")!.textContent).toBe("Regional");
-        expect([frame().style.width, frame().style.zoom]).toEqual(["1440px", ""]);
+        expect([frame().style.width, frame().style.zoom]).toEqual(["100%", ""]);
         expect([...frame().querySelectorAll("[data-snap-grid-cell]")].map((cell) => cell.getAttribute("data-snap-grid-cell")))
             .toEqual(["p-kpi", "p-trend", "p-bars"]);
         await act(async () => { fireEvent.click(partIn(preview(container), 'device="tablet"')!); });
-        expect(frame().style.width).toBe("1024px");
+        expect([frame().style.width, frame().style.zoom]).toEqual(["1024px", ""]);
         await act(async () => { fireEvent.click(partIn(preview(container), 'device="mobile"')!); });
         expect(frame().style.width).toBe("390px");
         expect(frame().getAttribute("data-publish-frame")).toBe("mobile");
@@ -190,10 +195,11 @@ describe("<Studio.Builder> — in-place preview and Publish… popover (#998)", 
         expect(partIn(publishDialog(), "head")!.textContent).toBe("Ready to publish");
         expect(partIn(publishDialog(), "versions")!.textContent).toBe("Regional · v3 → v4");
         expect(partIn(publishDialog(), "versions")!.lastElementChild!.textContent).toBe("v4");
-        expect(partIn(publishDialog(), "count")!.textContent).toBe("2 changes since v3");
+        expect(partIn(publishDialog(), "count")!.textContent).toBe("3 changes since v3");
         expect(rows()).toEqual([
-            ["fas plus-minus", "Resized Revenue trend", "span 12 → 8"],
-            ["fas plus", "Added Breakdown bars", "row 2 · span 4"],
+            ["fas plus-minus", "Moved Revenue trend", "page → row 1"],
+            ["fas plus-minus", "Resized Revenue trend", "width 100% → 67% · height content → 100%"],
+            ["fas plus", "Added Breakdown bars", "row 1 · 33% × 100%"],
         ]);
         expect(publishButton().textContent).toBe("Publish v4");
         expect(publishButton().disabled).toBe(false);
@@ -207,7 +213,7 @@ describe("<Studio.Builder> — in-place preview and Publish… popover (#998)", 
         expect(partIn(publishDialog(), "head")!.textContent).toBe("Ready to publish");
         expect(partIn(publishDialog(), "versions")!.textContent).toBe("Overview · v1");
         expect(partIn(publishDialog(), "count")!.textContent).toBe("2 changes · first version");
-        expect(rows()).toEqual([["fas plus", "Added KPI rail", "row 1 · span 12"], ["fas plus", "Added Revenue trend", "row 2 · span 8"]]);
+        expect(rows()).toEqual([["fas plus", "Added KPI rail", "page · 100% × content"], ["fas plus", "Added Revenue trend", "page · 67% × content"]]);
         expect(publishButton().textContent).toBe("Publish v1");
     });
 
@@ -217,6 +223,7 @@ describe("<Studio.Builder> — in-place preview and Publish… popover (#998)", 
         await keyOn(container, "p-kpi", { key: "Delete" });
         await openPublish();
         expect(rows().map((row) => row.slice(0, 2))).toEqual([
+            ["fas plus-minus", "Moved Revenue trend"],
             ["fas plus-minus", "Resized Revenue trend"],
             ["fas plus", "Added Breakdown bars"],
             ["fas minus", "Removed KPI rail"],
@@ -263,7 +270,7 @@ describe("<Studio.Builder> — in-place preview and Publish… popover (#998)", 
         await openPage("f-regional");
         await keyOn(container, "p-trend", { key: "[" });
         await openPublish();
-        expect(rows()[0]).toEqual(["fas plus-minus", "Resized Revenue trend", "span 12 → 7"]);
+        expect(rows()[1]).toEqual(["fas plus-minus", "Resized Revenue trend", `width 100% → ${NARROWER} · height content → 100%`]);
         expect(saveButton()).not.toBeNull();
         expect(saveButton()!.disabled).toBe(false);
         await act(async () => { fireEvent.click(publishButton()); });
@@ -273,7 +280,8 @@ describe("<Studio.Builder> — in-place preview and Publish… popover (#998)", 
         const regional = (await readRecord()).get(REGIONAL)!;
         if (regional.kind.type !== "page" || regional.live.type !== "some") throw new Error("expected a published page");
         expect(regional.live.value.version).toBe(4n);
-        expect(regional.live.value.page.cells.map((c) => [c.key, c.span])).toEqual([["p-kpi", 12n], ["p-trend", 7n], ["p-bars", 4n]]);
+        expect(regional.live.value.page.cells.map((c) => c.key)).toEqual(["p-kpi", "across-p-trend", "p-trend", "p-bars"]);
+        expect(regional.live.value.page.cells.find((c) => c.key === "p-trend")!.width).not.toEqual(share(66.67));
     });
 
     test("E6: Save as draft in the popover foot is the canvas's Save alone — one commit to the draft, nothing published", async () => {
@@ -287,7 +295,7 @@ describe("<Studio.Builder> — in-place preview and Publish… popover (#998)", 
         expect(await commits()).toEqual(["patch", ...before]);
         const regional = (await readRecord()).get(REGIONAL)!;
         if (regional.kind.type !== "page" || regional.live.type !== "some") throw new Error("expected a page");
-        expect(regional.draft.cells.find((c) => c.key === "p-trend")!.span).toBe(7n);
+        expect(regional.draft.cells.find((c) => c.key === "p-trend")!.width).not.toEqual(share(66.67));
         expect(regional.live.value.version).toBe(3n);
         expect(partIn(publishDialog(), "head")!.textContent).toBe("Ready to publish");
     });
@@ -309,13 +317,14 @@ describe("the conflicts example (studioConflicts)", () => {
         const { container } = await h.mount(ex.studioConflicts, { storageKey: "studio-conflicts" });
         await settle();
         await waitFor(() => expect(container.querySelector('[data-snap-grid-tile="a-orders"]')).not.toBeNull());
-        // Two columns narrower, 6: someone else's save makes it 7, a column narrower.
+        // Two grid cells narrower here, the room going to the bars beside it; someone else's save makes every tile a share
+        // 5 narrower: the orders conflict, and so do the bars.
         await keyOn(container, "a-orders", { key: "[" });
         await keyOn(container, "a-orders", { key: "[" });
         await act(async () => { fireEvent.click(within(container).getByRole("button", { name: "Someone else saves" })); });
         await settle();
         const [card, ...more] = await conflictCards(container);
-        expect(more).toEqual([]);
+        expect(more.map((other) => other.item)).toEqual(["Breakdown bars"]);
         expect(card!.item).toBe("Orders by week");
         expect(tile(container, "a-orders").hasAttribute("data-conflict")).toBe(true);
         await act(async () => { fireEvent.click(card!.radio("source")); });

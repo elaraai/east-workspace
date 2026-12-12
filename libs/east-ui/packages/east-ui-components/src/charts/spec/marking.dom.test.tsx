@@ -53,6 +53,17 @@ describe("Chart renderer — what its host marks: its other marks the muted mark
         expect(rows(container)).toEqual([["s0", "dimmed"], ["s1", "marked"]]);
     });
 
+    test("a legend row with no points, where its host says what such a row says, is neither marked nor off while the host marks another (#1959)", () => {
+        const node = frame([
+            barNode([series("s0", "series.1", [pt("Jan", 10), pt("Feb", 15)]), series("s1", "series.2", [pt("Jan", 20), pt("Feb", 5)]), series("s2", "series.3", [])]),
+            axisNode("axisBottom"), axisNode("axisLeft"),
+        ], { legend: true });
+        const marked: ChartMarkedTest = (mark) => mark.series === "s1";
+        const { container } = ui(<EastVisxChart value={node as never} marked={marked} noValues="No values" />);
+        expect(rows(container)).toEqual([["s0", "dimmed"], ["s1", "marked"], ["s2", "as is"]]);
+        expect(container.querySelector('[data-chart-legend-entry="s2"]')!.hasAttribute("data-no-values")).toBe(true);
+    });
+
     test("with nothing marked, or no host to ask, every mark is as it is", () => {
         const node = frame([twoBars(), axisNode("axisBottom"), axisNode("axisLeft")], { legend: true });
         for (const marked of [() => false, undefined]) {

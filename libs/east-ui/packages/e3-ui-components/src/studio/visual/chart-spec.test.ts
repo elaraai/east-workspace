@@ -13,7 +13,9 @@
  * slices, Other and total (CHT-7), and a category past its first N (CHT-9) —
  * and each as its mock draws it: a measure's three ticks, short labels, a
  * line over dates edge to edge, a bar's value at its end, and the lines that
- * say what a scatter's axes and a pie's values are.
+ * say what a scatter's axes and a pie's values are — and each axis as its
+ * author set it (#1960), a line's, an area's and a combo's x over a number on
+ * a number axis among them.
  */
 
 import { describe, expect, it } from "vitest";
@@ -24,9 +26,10 @@ import { formatters } from "@elaraai/east-ui-components";
 import { queryWords } from "../../query/model/words.js";
 import { groupCondition } from "../../query/visual/clicks.js";
 import type { PrintState } from "../../query/visual/print.js";
-import { LISTED_ORDERS, answered } from "../../query/visual/visual.test-utils.js";
+import { printStateOf } from "../../query/visual/filters.js";
+import { LISTED_ORDERS, ORDERS_SOURCE, QUARTER_NOW, answered, condition } from "../../query/visual/visual.test-utils.js";
 import { studioMessages } from "../messages-en.js";
-import { GOAL_COLOR, NEG_COLOR, OTHER_COLOR, REFERENCE_COLOR, REFERENCE_WIDTH, chartModel, type ChartModel, type ChartSpec, type ChartView } from "./chart-spec.js";
+import { GOAL_COLOR, NEG_COLOR, OTHER_COLOR, REFERENCE_COLOR, REFERENCE_WIDTH, alongAxis, chartModel, numberAxisField, type ChartModel, type ChartSpec, type ChartView } from "./chart-spec.js";
 
 const v = Studio.visual;
 const words = queryWords(formatters("en-AU"));
@@ -680,5 +683,336 @@ describe("chartModel", () => {
         expect(cutSeries.map((s) => s.key)).toContain("Other");
         // No bogus Other category on the x axis.
         expect(categoriesOf(cutModel!)).toHaveLength(2);
+    });
+});
+
+describe("chartModel — a chart's axes as its author set them (#1960)", () => {
+    /** A time axis's domain and explicit ticks. */
+    function timeAxisOf(spec: ChartSpec) {
+        const axis = axisNode(spec, "axisBottom")!;
+        return {
+            domain: axis.domain.type === "some" && axis.domain.value.type === "time" ? [axis.domain.value.value.min, axis.domain.value.value.max] : undefined,
+            ticks: axis.tickValues.type === "some" && axis.tickValues.value.type === "time" ? [...axis.tickValues.value.value] : undefined,
+        };
+    }
+    const at = (month: number, day = 1) => new Date(Date.UTC(2026, month, day));
+
+    it("set bounds are the domain, its ticks even across it; a column past them is still drawn, for the plot to cut", async () => {
+        const model = await modelOf(v.of("orders", v.column({ x: v.group("region", { sort: "high" }), values: [v.sum("revenue")], axes: { value: { least: 0, greatest: 100 } } })));
+        expect(axisOf(model.spec, "axisLeft")).toEqual({ ticks: [0, 50, 100], domain: [0, 100], titled: false });
+        // South Australia's 170 stands past the greatest: its column is drawn, and the plot's clip cuts it at the edge.
+        expect(seriesOf(layersOf(model.spec)[0]!)[0]![2]).toContainEqual(["SA", 170]);
+        // Ticks set: four even steps.
+        const ticked = await modelOf(v.of("orders", v.column({ x: v.group("region"), values: [v.sum("revenue")], axes: { value: { least: 0, greatest: 200, ticks: 5n } } })));
+        expect(axisOf(ticked.spec, "axisLeft")!.ticks).toEqual([0, 50, 100, 150, 200]);
+    });
+
+    it("draws no rule for a goal past a bound, and the goal no longer widens the axis", async () => {
+        const past = await modelOf(v.of("orders", v.column({ x: v.group("region"), values: [v.sum("revenue", { goal: 160 })], axes: { value: { greatest: 100 } } })));
+        expect(ruleNode(past.spec)).toBeUndefined();
+        expect(axisOf(past.spec, "axisLeft")!.domain).toEqual([0, 100]);
+        const inside = await modelOf(v.of("orders", v.column({ x: v.group("region"), values: [v.sum("revenue", { goal: 60 })], axes: { value: { greatest: 100 } } })));
+        expect(ruleNode(inside.spec)?.at).toBe("60.0");
+    });
+
+    it("draws a lone bar chart's axis, not its ends' numbers, once anything of its axis is set", async () => {
+        const model = await modelOf(v.of("orders", v.bar({ x: v.group("region", { sort: "high" }), values: [v.sum("revenue")], axes: { value: { greatest: 100 } } })));
+        expect(childrenOf(model.spec).map(child => child.type)).toEqual(["gridColumns", "series", "axisBottom", "axisLeft"]);
+        expect(axisOf(model.spec, "axisBottom")).toEqual({ ticks: [0, 50, 100], domain: [0, 100], titled: false });
+        const omitted = await modelOf(v.of("orders", v.bar({ x: v.group("region"), values: [v.sum("revenue")], axes: { value: { zero: "omit" } } })));
+        expect(childrenOf(omitted.spec).some(child => child.type === "text")).toBe(false);
+    });
+
+    it("gives a combo's right axis the left's scale where it is shared, over both sides' values, in the right side's format", async () => {
+        const combo = (right: "shared" | undefined) => v.of("orders", v.combo({
+            x: v.group("region"), columns: [v.left(v.sum("units"))], lines: [v.right(v.sum("revenue"))], ...(right === undefined ? {} : { axes: { right } }),
+        }));
+        const own = await modelOf(combo(undefined));
+        expect(axisOf(own.spec, "axisLeft")!.ticks).not.toEqual(axisOf(own.spec, "axisRight")!.ticks);
+        const shared = await modelOf(combo("shared"));
+        const left = axisOf(shared.spec, "axisLeft")!;
+        expect(axisOf(shared.spec, "axisRight")).toEqual(left);
+        // The left's ticks hold the revenue on the right: 170 at most.
+        expect(left.domain![1]).toBeGreaterThanOrEqual(170);
+        // The right axis prints its own side's numbers: the revenue's currency.
+        expect(axisNode(shared.spec, "axisRight")!.tickFormat).toEqual(some(variant("currency", { code: "AUD", compact: false })));
+    });
+
+    it("sets a scatter's x and y each as its author set them", async () => {
+        const model = await modelOf(v.of("orders", v.scatter({
+            point: "customer", x: v.sum("units"), y: v.sum("revenue"), axes: { x: { least: 0, greatest: 10, ticks: 6n }, y: { zero: "include" } },
+        })));
+        expect(axisOf(model.spec, "axisBottom")).toEqual({ ticks: [0, 2, 4, 6, 8, 10], domain: [0, 10], titled: false });
+        // Revenue of 50 to 130 would read over its own extent; zero included, from it.
+        expect(axisOf(model.spec, "axisLeft")).toEqual({ ticks: [0, 100, 200], domain: [0, 200], titled: false });
+    });
+
+    it("runs a time axis over the span its author set, labelled across the whole of it in whole buckets; with nothing set it is the data's, the renderer's ticks", async () => {
+        const plain = await modelOf(v.of("orders", v.line({ x: v.group("ordered_at", { bucket: "month" }), values: [v.sum("revenue")] })));
+        expect(timeAxisOf(plain.spec)).toEqual({ domain: [at(6), at(8)], ticks: undefined });
+        const spanned = await modelOf(v.of("orders", v.line({
+            x: v.group("ordered_at", { bucket: "month" }), values: [v.sum("revenue")], axes: { x: { start: at(7), end: at(11, 31) } },
+        })));
+        // July stands before the span, its point cut by the plot; the span's months are its ticks, from its start.
+        expect(timeAxisOf(spanned.spec)).toEqual({ domain: [at(7), at(11, 31)], ticks: [at(7), at(8), at(9), at(10), at(11)] });
+        // One end alone: the other is the data's.
+        const ended = await modelOf(v.of("orders", v.area({ x: v.group("ordered_at", { bucket: "month" }), values: [v.sum("revenue")], axes: { x: { end: at(11, 31) } } })));
+        expect(timeAxisOf(ended.spec)).toEqual({ domain: [at(6), at(11, 31)], ticks: [at(6), at(7), at(8), at(9), at(10), at(11)] });
+        // Columns stand in bands: they keep the span, unread.
+        const columns = await modelOf(v.of("orders", v.column({ x: v.group("ordered_at", { bucket: "month" }), values: [v.sum("revenue")], axes: { x: { end: at(11, 31) } } })));
+        expect(frameOf(columns.spec).xScale.type).toBe("band");
+    });
+
+    it("labels a span wider than the data before its first point and after its last, from the span's start, a steady whole number of buckets apart", async () => {
+        const byDay = (axes?: { x: { start: Date; end: Date } }) => v.of("orders", v.line({
+            x: v.group("ordered_at", { bucket: "day" }), values: [v.sum("revenue")], ...(axes === undefined ? {} : { axes }),
+        }));
+        const plain = await modelOf(byDay());
+        const points = layersOf(plain.spec)[0]!.data[0]!.points.map((p) => (p.x.type === "time" ? p.x.value.getTime() : Number.NaN));
+        // June to October, 153 days: past the 120 buckets an axis is given to thin, every second day.
+        const spanned = await modelOf(byDay({ x: { start: at(5, 1), end: at(9, 31) } }));
+        const ticks = timeAxisOf(spanned.spec).ticks!.map((tick) => tick.getTime());
+        expect(ticks[0]).toBe(at(5, 1).getTime());
+        expect(ticks[0]!).toBeLessThan(Math.min(...points));
+        expect(ticks[ticks.length - 1]!).toBeGreaterThan(Math.max(...points));
+        expect(ticks[ticks.length - 1]!).toBeLessThanOrEqual(at(9, 31).getTime());
+        const steps = new Set(ticks.slice(1).map((tick, k) => tick - ticks[k]!));
+        expect([...steps]).toEqual([2 * 86_400_000]);
+        // The chart with no span keeps the renderer's ticks.
+        expect(timeAxisOf(plain.spec).ticks).toBeUndefined();
+    });
+
+    it("says what each axis draws — where an Axes section's Set starts a part — and draws an axis set at what it draws as it drew it", async () => {
+        const line = (axes?: Parameters<typeof v.line>[0]["axes"]) => v.of("orders", v.line({
+            x: v.group("ordered_at", { bucket: "month" }), values: [v.sum("revenue")], ...(axes === undefined ? {} : { axes }),
+        }));
+        const plain = await modelOf(line());
+        expect(plain.axes).toEqual({ value: { least: 0, greatest: 200, ticks: 3 }, span: { start: at(6), end: at(8) } });
+        const scatter = await modelOf(v.of("orders", v.scatter({ point: "customer", x: v.sum("units"), y: v.sum("revenue") })));
+        expect(scatter.axes).toEqual({ x: { least: 0, greatest: 9, ticks: 4 }, y: { least: 50, greatest: 150, ticks: 3 } });
+        const pie = await modelOf(v.of("orders", v.pie({ slice: v.group("region"), value: v.sum("revenue") })));
+        expect(pie.axes).toEqual({});
+        // Each part set where it is drawn: the chart as it was.
+        const sameSpec = equalFor(Chart.Spec.Types.Spec);
+        const parts: Parameters<typeof v.line>[0]["axes"][] = [
+            { value: { least: 0 } }, { value: { greatest: 200 } }, { value: { ticks: 3n } }, { x: { start: at(6) } }, { x: { end: at(8) } },
+        ];
+        for (const [k, axes] of parts.entries()) expect(sameSpec((await modelOf(line(axes))).spec, plain.spec), `part ${k}`).toBe(true);
+    });
+
+    it("bounds a stack of shares' axis as its author set it; with nothing set, 0, 50% and 100%", async () => {
+        const area = (axes?: { value: { greatest: number; ticks: bigint } }) =>
+            v.of("orders", v.area({ x: v.group("region"), values: [v.sum("revenue"), v.sum("units")], stack: "percent", ...(axes === undefined ? {} : { axes }) }));
+        expect(axisOf((await modelOf(area())).spec, "axisLeft")).toEqual({ ticks: [0, 0.5, 1], domain: [0, 1], titled: false });
+        expect(axisOf((await modelOf(area({ value: { greatest: 0.5, ticks: 6n } }))).spec, "axisLeft"))
+            .toEqual({ ticks: [0, 0.1, 0.2, 0.3, 0.4, 0.5], domain: [0, 0.5], titled: false });
+    });
+
+    it("draws a column whose zero is `include` exactly as one left `auto`: a column starts at zero either way", async () => {
+        const auto = await modelOf(v.of("orders", v.column({ x: v.group("region"), values: [v.sum("revenue")] })));
+        const include = await modelOf(v.of("orders", v.column({ x: v.group("region"), values: [v.sum("revenue")], axes: { value: { zero: "include" } } })));
+        expect(equalFor(Chart.Spec.Types.Spec)(include.spec, auto.spec)).toBe(true);
+    });
+
+    it("runs a line over a number on a number axis, each point at its number, edge to edge over its values, its ticks whole numbers along an Integer", async () => {
+        // Orders of 1, 2, 3 and 5 units: none of 4, which a number axis leaves its room.
+        const model = await modelOf(v.of("orders", v.line({ x: v.group("units"), values: [v.sum("revenue")] })));
+        expect(frameOf(model.spec).xScale.type).toBe("linear");
+        expect(layersOf(model.spec)[0]!.data[0]!.points.map(p => [p.x.type, p.x.value, p.value])).toEqual([["number", 1, 70], ["number", 2, 70], ["number", 3, 100], ["number", 5, 30]]);
+        // Its ends are its values' own; its ticks say the 4 no order has.
+        expect(axisOf(model.spec, "axisBottom")).toEqual({ ticks: [1, 2, 3, 4, 5], domain: [1, 5], titled: false });
+        // Units declare no format: the tile's short numbers print them.
+        expect(axisNode(model.spec, "axisBottom")!.tickFormat).toEqual(none);
+        // The value axis is as any line's.
+        expect(axisOf(model.spec, "axisLeft")).toEqual({ ticks: [0, 50, 100], domain: [0, 100], titled: false });
+        // An area runs over it the same way.
+        const area = await modelOf(v.of("orders", v.area({ x: v.group("units"), values: [v.sum("revenue")] })));
+        expect([frameOf(area.spec).xScale.type, axisOf(area.spec, "axisBottom")!.domain]).toEqual(["linear", [1, 5]]);
+    });
+
+    it("runs a number axis over a Float as over an Integer, its ticks in the format its field declares; ordered another way, its x keeps a slot a group in that order (#1925)", async () => {
+        // Revenue of 20, 30, 50, 70 and 100 dollars an order.
+        const model = await modelOf(v.of("orders", v.line({ x: v.group("revenue", { sort: "natural" }), values: [v.sum("units")] })));
+        expect(frameOf(model.spec).xScale.type).toBe("linear");
+        expect(layersOf(model.spec)[0]!.data[0]!.points.map(p => [p.x.value, p.value])).toEqual([[20, 1], [30, 5], [50, 1], [70, 2], [100, 3]]);
+        expect(axisOf(model.spec, "axisBottom")).toEqual({ ticks: [20, 30, 40, 50, 60, 70, 80, 90, 100], domain: [20, 100], titled: false });
+        expect(axisNode(model.spec, "axisBottom")!.tickFormat).toEqual(some(variant("currency", { code: "AUD", compact: false })));
+        // Ordered by its label or by its units, each revenue stands in its own slot, in that order: a line through them
+        // runs in it. Units of 1 at 20, 5 at 30, 1 at 50, 2 at 70 and 3 at 100; the tie of 20 and 50 in their keys' order.
+        // A to Z is by the label each slot prints, so 100 comes first.
+        const bottomCategories = (ordered: ChartModel) => {
+            const d = axisNode(ordered.spec, "axisBottom")?.domain;
+            return d?.type === "some" && d.value.type === "category" ? d.value.value : undefined;
+        };
+        const orders: [sort: "label" | "high" | "low", labels: string[], values: number[]][] = [
+            ["label", ["100.0", "20.0", "30.0", "50.0", "70.0"], [3, 1, 5, 1, 2]],
+            ["high", ["30.0", "100.0", "70.0", "20.0", "50.0"], [5, 3, 2, 1, 1]],
+            ["low", ["20.0", "50.0", "70.0", "100.0", "30.0"], [1, 1, 2, 3, 5]],
+        ];
+        for (const [sort, labels, values] of orders) {
+            const ordered = await modelOf(v.of("orders", v.line({ x: v.group("revenue", { sort }), values: [v.sum("units")] })));
+            expect(frameOf(ordered.spec).xScale.type, sort).toBe("band");
+            const points = layersOf(ordered.spec)[0]!.data[0]!.points;
+            expect(points.map(p => (p.x.type === "category" ? p.x.value : undefined)), sort).toEqual(labels);
+            expect(points.map(p => p.value), sort).toEqual(values);
+            expect(bottomCategories(ordered), sort).toEqual(labels);
+        }
+    });
+
+    it("sets a number axis as a measure axis is set: its ends, its zero and its ticks — an end set holds, and zero is held only where it is `include`", async () => {
+        const line = (number?: NonNullable<Parameters<typeof v.line>[0]["axes"]>["number"]) => v.of("orders", v.line({
+            x: v.group("units"), values: [v.sum("revenue")], ...(number === undefined ? {} : { axes: { number } }),
+        }));
+        const bottom = async (number?: Parameters<typeof line>[0]) => axisOf((await modelOf(line(number))).spec, "axisBottom");
+        expect(await bottom({ least: 0, greatest: 6, ticks: 4n })).toEqual({ ticks: [0, 2, 4, 6], domain: [0, 6], titled: false });
+        // One end set: the other is the values' own.
+        expect(await bottom({ greatest: 8 })).toEqual({ ticks: [1, 2, 3, 4, 5, 6, 7, 8], domain: [1, 8], titled: false });
+        // Fewer ticks: a wider step, still whole numbers.
+        expect(await bottom({ ticks: 3n })).toEqual({ ticks: [2, 4], domain: [1, 5], titled: false });
+        // Zero: held where included; left `auto` or omitted, the axis is over its values.
+        expect(await bottom({ zero: "include" })).toEqual({ ticks: [0, 1, 2, 3, 4, 5], domain: [0, 5], titled: false });
+        expect(await bottom({ zero: "omit" })).toEqual(await bottom());
+        expect(await bottom({ zero: "auto" })).toEqual(await bottom());
+        // An end set short of the values leaves their points drawn, for the plot to cut.
+        const cut = await modelOf(line({ greatest: 3 }));
+        expect(axisOf(cut.spec, "axisBottom")!.domain).toEqual([1, 3]);
+        expect(layersOf(cut.spec)[0]!.data[0]!.points.map(p => p.x.value)).toEqual([1, 2, 3, 5]);
+    });
+
+    it("says what a number axis draws, and draws one set at what it draws as it drew it", async () => {
+        const line = (axes?: Parameters<typeof v.line>[0]["axes"]) => v.of("orders", v.line({ x: v.group("units"), values: [v.sum("revenue")], ...(axes === undefined ? {} : { axes }) }));
+        const plain = await modelOf(line());
+        expect(plain.axes).toEqual({ value: { least: 0, greatest: 100, ticks: 3 }, span: undefined, x: { least: 1, greatest: 5, ticks: 5 } });
+        const sameSpec = equalFor(Chart.Spec.Types.Spec);
+        const parts: Parameters<typeof v.line>[0]["axes"][] = [{ number: { least: 1 } }, { number: { greatest: 5 } }, { number: { ticks: 5n } }];
+        for (const [k, axes] of parts.entries()) expect(sameSpec((await modelOf(line(axes))).spec, plain.spec), `part ${k}`).toBe(true);
+        // A time axis's span set on it is kept, unread; and a line over dates keeps its number axis, unread.
+        expect(sameSpec((await modelOf(line({ x: { start: new Date(Date.UTC(2026, 6, 1)) } }))).spec, plain.spec)).toBe(true);
+        const dated = (axes?: Parameters<typeof v.line>[0]["axes"]) => v.of("orders", v.line({
+            x: v.group("ordered_at", { bucket: "month" }), values: [v.sum("revenue")], ...(axes === undefined ? {} : { axes }),
+        }));
+        expect(sameSpec((await modelOf(dated({ number: { least: 0, greatest: 9 } }))).spec, (await modelOf(dated())).spec)).toBe(true);
+        expect((await modelOf(dated())).axes.x).toBeUndefined();
+    });
+
+    it("keeps a column's and a bar's numbers in bands, in the number's order: a bar needs its slot", async () => {
+        const column = await modelOf(v.of("orders", v.column({ x: v.group("units"), values: [v.sum("revenue")], axes: { number: { least: 0, greatest: 9 } } })));
+        expect(frameOf(column.spec).xScale.type).toBe("band");
+        expect(seriesOf(layersOf(column.spec)[0]!)).toEqual([["Revenue", "series.1", [["1", 70], ["2", 70], ["3", 100], ["5", 30]]]]);
+        expect(column.axes.x).toBeUndefined();
+        const bar = await modelOf(v.of("orders", v.bar({ x: v.group("units"), values: [v.sum("revenue"), v.count()] })));
+        expect([frameOf(bar.spec).xScale.type, frameOf(bar.spec).yScale.type]).toEqual(["linear", "band"]);
+        expect(bar.axes.x).toBeUndefined();
+    });
+
+    it("runs a combo over a number on a number axis only when it has no column series", async () => {
+        const x = v.group("units");
+        const noColumns = await modelOf(v.of("orders", v.combo({
+            x,
+            series: [v.series(v.min("revenue"), { mark: "band", high: v.max("revenue") }), v.series(v.sum("revenue"), { mark: "line_points" }), v.series(v.count(), { mark: "points", right: true })],
+            axes: { number: { least: 0, greatest: 6, ticks: 4n } },
+        })));
+        expect(frameOf(noColumns.spec).xScale.type).toBe("linear");
+        expect(axisOf(noColumns.spec, "axisBottom")).toEqual({ ticks: [0, 2, 4, 6], domain: [0, 6], titled: false });
+        expect(noColumns.axes.x).toEqual({ least: 0, greatest: 6, ticks: 4 });
+        expect(layersOf(noColumns.spec)[0]!.data[0]!.points.map(p => [p.x.type, p.x.value, p.value])).toEqual([["number", 1, 70], ["number", 2, 70], ["number", 3, 100], ["number", 5, 30]]);
+        expect(bandsOf(noColumns.spec)[0]!.data[0]!.points.map(p => [p.x.value, p.low, p.high])).toEqual([[1, 20, 50], [2, 70, 70], [3, 100, 100], [5, 30, 30]]);
+        const withColumn = await modelOf(v.of("orders", v.combo({
+            x, series: [v.series(v.sum("revenue"), { mark: "column" }), v.series(v.count(), { mark: "line", right: true })], axes: { number: { least: 0, greatest: 6 } },
+        })));
+        expect(frameOf(withColumn.spec).xScale.type).toBe("band");
+        expect(withColumn.axes.x).toBeUndefined();
+    });
+
+    it("keeps bands where a number axis has no place for a group: Other, a value that is missing, one number alone with no end set", async () => {
+        // Past its first two, the rest are Other, which is no number.
+        const folded = await modelOf(v.of("orders", v.line({ x: v.group("units", { top: 2n }), values: [v.sum("revenue")] })));
+        expect(frameOf(folded.spec).xScale.type).toBe("band");
+        // One order has no margin.
+        const missing = await modelOf(v.of("orders", v.line({ x: v.group("margin"), values: [v.sum("revenue")] })));
+        expect(frameOf(missing.spec).xScale.type).toBe("band");
+        // New South Wales's one order: one number alone stands in its band — until its author sets an end.
+        const nsw = printStateOf([{ source: "orders", where: condition(`.region == "NSW"`), from: none }], "orders", ORDERS_SOURCE, QUARTER_NOW);
+        const one = (axes?: Parameters<typeof v.line>[0]["axes"]) => modelOf(v.of("orders", v.line({ x: v.group("units"), values: [v.sum("revenue")], ...(axes === undefined ? {} : { axes }) })), nsw);
+        expect(frameOf((await one()).spec).xScale.type).toBe("band");
+        const pinned = await one({ number: { least: 0 } });
+        expect([frameOf(pinned.spec).xScale.type, axisOf(pinned.spec, "axisBottom")]).toEqual(["linear", { ticks: [0, 1], domain: [0, 1], titled: false }]);
+    });
+
+    it("steps a number axis of shares by whole percents, every group a number", async () => {
+        // The four orders whose margin is known: 10%, 20%, 30% and 40%.
+        const known = printStateOf([{ source: "orders", where: condition(`.region != "NSW" and .ordered_at >= "2026-07-01"`), from: none }], "orders", ORDERS_SOURCE, QUARTER_NOW);
+        const model = await modelOf(v.of("orders", v.line({ x: v.group("margin"), values: [v.sum("revenue")] })), known);
+        expect(frameOf(model.spec).xScale.type).toBe("linear");
+        // Five percent apart: on its own step a seven-tick axis of 0.1 to 0.4 would be the same, and a finer one never half a percent.
+        expect(axisOf(model.spec, "axisBottom")).toEqual({ ticks: [0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4], domain: [0.1, 0.4], titled: false });
+        expect(axisNode(model.spec, "axisBottom")!.tickFormat).toEqual(some(variant("percent", null)));
+        // Asked for ten between 10% and 12%, it draws three: 10%, 11% and 12%, never 10.2%.
+        const narrow = printStateOf([{ source: "orders", where: condition(`.region == "SA"`), from: none }], "orders", ORDERS_SOURCE, QUARTER_NOW);
+        const pinned = await modelOf(v.of("orders", v.line({ x: v.group("margin"), values: [v.sum("revenue")], axes: { number: { least: 0.1, greatest: 0.12, ticks: 10n } } })), narrow);
+        expect(axisOf(pinned.spec, "axisBottom")).toEqual({ ticks: [0.1, 0.11, 0.12], domain: [0.1, 0.12], titled: false });
+    });
+
+    it("says a mark on a number axis stands for its number's group", async () => {
+        const model = await modelOf(v.of("orders", v.line({ x: v.group("units"), values: [v.sum("revenue")] })));
+        const said = (groups: ReturnType<ChartModel["clicked"]>) => groups?.map((clicked) => printJq(groupCondition(clicked.group, clicked.key, clicked.type)!).text);
+        const third = layersOf(model.spec)[0]!.data[0]!.points[2]!;
+        expect(said(model.clicked({ series: "Revenue", x: third.x, other: false }))).toEqual([".units == 3"]);
+    });
+
+    it("takes a number field as a number axis's unless it is bucketed, ordered another way than by its values, holds IDs, or is no number", () => {
+        const listed = (id: string, kind: "number" | "text" | "date") => ({ ...LISTED_ORDERS, fields: [...LISTED_ORDERS.fields, { id, label: id, kind: variant(kind, null), format: none }] });
+        expect(numberAxisField(v.group("units"), LISTED_ORDERS)).toBe(true);
+        expect(numberAxisField(v.group("revenue"), LISTED_ORDERS)).toBe(true);
+        expect(numberAxisField(v.group("region"), LISTED_ORDERS)).toBe(false);
+        expect(numberAxisField(v.group("ordered_at", { bucket: "month" }), LISTED_ORDERS)).toBe(false);
+        // Ordered another way than by its values, its groups stand a slot each in that order (#1925).
+        for (const sort of ["label", "high", "low"] as const) expect(numberAxisField(v.group("units", { sort }), LISTED_ORDERS), sort).toBe(false);
+        expect(numberAxisField(v.group("units", { sort: "natural" }), LISTED_ORDERS)).toBe(true);
+        // A field that holds IDs is a name, never an amount.
+        expect(numberAxisField(v.group("order_id"), listed("order_id", "number"))).toBe(false);
+        expect(numberAxisField(v.group("id"), listed("id", "number"))).toBe(false);
+        expect(numberAxisField(v.group("line_order"), listed("line_order", "number"))).toBe(false);
+        expect(numberAxisField(v.group("orders_held"), listed("orders_held", "number"))).toBe(true);
+        // A field the source does not list, or no source at all.
+        expect(numberAxisField(v.group("weight"), LISTED_ORDERS)).toBe(false);
+        expect(numberAxisField(v.group("units"), undefined)).toBe(false);
+    });
+
+    it("says the axis each chart's x can stand on, which is the scale its frame draws: a time axis, a number axis, or bands", async () => {
+        const byMonth = v.group("ordered_at", { bucket: "month" });
+        const lines = [v.series(v.sum("revenue"), { mark: "line" }), v.series(v.count(), { mark: "points", right: true })];
+        const columns = [v.series(v.sum("revenue"), { mark: "column" }), v.series(v.count(), { mark: "line", right: true })];
+        const charts: [string, ReturnType<typeof v.column>, "time" | "number" | "band"][] = [
+            ["a line over months", v.line({ x: byMonth, values: [v.sum("revenue")] }), "time"],
+            ["an area over months", v.area({ x: byMonth, values: [v.sum("revenue")] }), "time"],
+            ["a combo of lines over months", v.combo({ x: byMonth, series: lines }), "time"],
+            ["a line over units", v.line({ x: v.group("units"), values: [v.sum("revenue")] }), "number"],
+            ["an area over units", v.area({ x: v.group("units"), values: [v.sum("revenue")] }), "number"],
+            ["a combo of lines over units", v.combo({ x: v.group("units"), series: lines }), "number"],
+            // Names, and a quarter, which no date pattern says.
+            ["a line over regions", v.line({ x: v.group("region"), values: [v.sum("revenue")] }), "band"],
+            ["a line over quarters", v.line({ x: v.group("ordered_at", { bucket: "quarter" }), values: [v.sum("revenue")] }), "band"],
+            // A number its author orders another way than by its values: a slot a group, in that order (#1925).
+            ["a line over units, highest first", v.line({ x: v.group("units", { sort: "high" }), values: [v.sum("revenue")] }), "band"],
+            ["a combo of lines over units, A to Z", v.combo({ x: v.group("units", { sort: "label" }), series: lines }), "band"],
+            // A column needs its slot, whatever it stands over.
+            ["columns over months", v.column({ x: byMonth, values: [v.sum("revenue")] }), "band"],
+            ["columns over units", v.column({ x: v.group("units"), values: [v.sum("revenue")] }), "band"],
+            ["a combo with a column over months", v.combo({ x: byMonth, series: columns }), "band"],
+            ["a combo with a column over units", v.combo({ x: v.group("units"), series: columns }), "band"],
+        ];
+        const scale = { time: "time", number: "linear", band: "band" } as const;
+        for (const [name, view, along] of charts) {
+            if (view.type !== "chart") throw new Error("not a chart");
+            expect(alongAxis(view.value, LISTED_ORDERS), name).toBe(along);
+            expect(frameOf((await modelOf(v.of("orders", view))).spec).xScale.type, name).toBe(scale[along]);
+        }
+        // A bar chart's categories run down it; a scatter and a pie have no such x.
+        const others = [v.bar({ x: v.group("units"), values: [v.sum("revenue")] }), v.scatter({ point: "customer", x: v.sum("units"), y: v.sum("revenue") }), v.pie({ slice: v.group("region"), value: v.sum("revenue") })];
+        expect(others.map((view) => (view.type === "chart" ? alongAxis(view.value, LISTED_ORDERS) : ""))).toEqual(["band", "band", "band"]);
+        // With no source listed, a number's field is not known to be one.
+        const units = v.line({ x: v.group("units"), values: [v.sum("revenue")] });
+        expect(units.type === "chart" ? alongAxis(units.value, undefined) : "").toBe("band");
     });
 });

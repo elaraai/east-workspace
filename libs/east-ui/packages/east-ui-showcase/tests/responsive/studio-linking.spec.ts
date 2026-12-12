@@ -24,13 +24,15 @@
  *  - K3 a click on the leader links: the mode is left, the canvas's selection
  *    is still the follower, its tile's eyebrow says whom it follows, and the
  *    leader's how many follow it.
- *  - K4 the Configure tab's Follows block then shows the leader, the match —
- *    two boxes sharing the row, 32px, an equals sign between — what it shows
- *    with nothing selected, and Stop following, all inside the tab's width;
- *    Stop following takes the link off, tile and block alike.
- *  - K5 a leader's frame's Add a linked visual places a new chart in a row of
- *    its own after the leader's row, at the row's start, selected, its
- *    eyebrow saying it follows; one Undo takes it back.
+ *  - K4 the Configure tab's Follows block, in its Clicks and links section
+ *    (#1961), then shows the leader, the match — two boxes sharing the row,
+ *    32px, an equals sign between — what it shows with nothing selected, and
+ *    Stop following, all inside the tab's width; Stop following takes the
+ *    link off, tile and block alike.
+ *  - K5 a leader's frame's Add a linked visual places a new chart below its
+ *    leader (LNK-8) — under it, at its left and as wide, every other tile
+ *    where it was (#1962) — selected, its eyebrow saying it follows; one Undo
+ *    takes it back.
  *
  * Every measurement is taken from the laid-out page.
  *
@@ -153,7 +155,8 @@ test.describe("Linking two visuals on the Studio's canvas (#1673)", () => {
         if (await expand.count() > 0) await expand.click();
         const tab = entry.locator("[data-studio-configure]");
         await expect(tab.locator("[data-configure=fields] [data-field-row]").first()).toBeVisible({ timeout: 20_000 });
-        const section = tab.locator("[data-configure-section=follows]");
+        // The Clicks and links section (#1961): what a click does, then whom it follows.
+        const section = tab.locator("[data-configure-section=clicks]");
         await section.scrollIntoViewIfNeeded();
         await settled(page);
         const read = await section.evaluate((el) => {
@@ -186,32 +189,35 @@ test.describe("Linking two visuals on the Studio's canvas (#1673)", () => {
         expect(await section.locator("[data-configure-follows]").textContent()).toBe("Nothing");
         expect(await section.locator("[data-configure-match]").count()).toBe(0);
     });
-    test("K5: Add a linked visual places a new chart in a row of its own after its leader's, selected and following; one Undo takes it back", async ({ page }) => {
+    test("K5: Add a linked visual places a new chart below its leader, selected and following; one Undo takes it back", async ({ page }) => {
         const entry = await openBuilder(page);
-        /** The canvas's rows: each its tiles' keys, in order. */
-        const rows = () => entry.locator("[data-snap-grid-rows] [data-snap-grid-row]").evaluateAll((els) => els.map((row) => [...row.querySelectorAll(":scope > [data-snap-grid-tile]")].map((tile) => tile.getAttribute("data-snap-grid-tile"))));
-        const before = await rows();
-        const at = before.findIndex((row) => row.includes(LEADER));
+        /** The canvas's tiles' keys, in order. */
+        const keys = () => entry.locator("[data-snap-grid-rows] [data-snap-grid-tile]").evaluateAll((els) => els.map((tile) => tile.getAttribute("data-snap-grid-tile")));
+        const before = await keys();
         await selectTile(entry, LEADER);
         await entry.locator(`[data-snap-grid-tile="${LEADER}"]`).getByRole("button", { name: "Add a linked visual" }).click();
-        await expect.poll(async () => (await rows()).length).toBe(before.length + 1);
+        await expect.poll(async () => (await keys()).length).toBe(before.length + 1);
         await settled(page);
-        const after = await rows();
-        // A row of its own, right after the leader's row; every other row as it was.
-        expect(after[at + 1]).toHaveLength(1);
-        expect([...after.slice(0, at + 1), ...after.slice(at + 2)]).toEqual(before);
-        const added = entry.locator(`[data-snap-grid-tile="${after[at + 1]![0]}"]`);
+        const after = await keys();
+        // One tile more; every other tile as it was.
+        const key = after.find((k) => !before.includes(k))!;
+        expect(after.filter((k) => k !== key)).toEqual(before);
+        const added = entry.locator(`[data-snap-grid-tile="${key}"]`);
         await expect(added).toHaveAttribute("data-selected", "");
         await expect(added.locator("[data-studio-visual-follow]")).toHaveText("follows Regions");
-        // Its tile stands at its row's start, a whole number of pixels tall and wide.
-        const box = await added.evaluate((el) => {
-            const tile = el.getBoundingClientRect();
-            return { left: tile.left - el.parentElement!.getBoundingClientRect().left, height: tile.height, width: tile.width };
-        });
-        expect([box.left, Number.isInteger(box.height), Number.isInteger(box.width), box.width > 0]).toEqual([0, true, true, true]);
+        // Its tile stands below its leader, at its left and as wide, a whole number of pixels tall and wide.
+        const box = await entry.evaluate((root, k) => {
+            const tile = root.querySelector(`[data-snap-grid-tile="${k}"]`)!.getBoundingClientRect();
+            const leader = root.querySelector('[data-snap-grid-tile="s-top"]')!.getBoundingClientRect();
+            return {
+                below: tile.top >= leader.bottom - 0.5, left: Math.abs(tile.left - leader.left) <= 0.5, wide: Math.abs(tile.width - leader.width) <= 0.5,
+                whole: Number.isInteger(tile.height) && Number.isInteger(tile.width) && tile.width > 0,
+            };
+        }, key);
+        expect(box).toEqual({ below: true, left: true, wide: true, whole: true });
 
         // One gesture of the page's session: its history's Undo takes it back.
         await entry.getByRole("button", { name: "Undo" }).click();
-        await expect.poll(rows).toEqual(before);
+        await expect.poll(keys).toEqual(before);
     });
 });

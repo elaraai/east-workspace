@@ -30,6 +30,7 @@
 import { expect, type Locator, type Page } from "playwright/test";
 import { test } from "./kept-page";
 import { settled } from "./settle";
+import { DESKTOP_PAGE, pageWidth } from "./studio-visuals-page";
 
 /** The showcase's page of the plant floor's lines. */
 const HASH = "e3/studio/studio/studioDeck";
@@ -46,6 +47,11 @@ async function openDeck(page: Page, mode: "light" | "dark" = "light"): Promise<L
     await page.waitForSelector("header", { timeout: 20_000 });
     const entry = page.locator("[data-index]", { has: page.locator(`a[href="#${HASH}"]`) });
     await entry.scrollIntoViewIfNeeded();
+    // The page at the width a desktop's specs read a Studio page at, the lines' two thirds of it as wide as they read
+    // its tile of 8 of the 12 columns (#1962).
+    const grid = entry.locator("[data-snap-grid]").first();
+    await expect(grid).toBeVisible({ timeout: 20_000 });
+    await pageWidth(page, grid, DESKTOP_PAGE);
     const tile = entry.locator('[data-studio-visual-tile][data-studio-placement="d-lines"]');
     await expect.poll(() => tile.locator("[data-studio-deck-card]").count(), { timeout: 60_000 }).toBe(6);
     await settled(page);

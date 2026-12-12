@@ -67,6 +67,11 @@ export const studioKindOfView = example({
             split: none,
             stack: variant("none", null),
             legend: variant("auto", null),
+            axes: {
+                value: { least: none, greatest: none, zero: variant("auto", null), ticks: none },
+                x: { start: none, end: none },
+                number: { least: none, greatest: none, zero: variant("auto", null), ticks: none },
+            },
         })), StudioViewType);
         return kindOfView(view);
     }),
@@ -100,6 +105,11 @@ export const studioSwitchedView = example({
             split: some("channel"),
             stack: variant("stacked", null),
             legend: variant("auto", null),
+            axes: {
+                value: { least: none, greatest: none, zero: variant("auto", null), ticks: none },
+                x: { start: none, end: none },
+                number: { least: none, greatest: none, zero: variant("auto", null), ticks: none },
+            },
         })), StudioViewType);
         const line = $.const(variant("line", null), StudioKindType);
         return switchedView(column, line, []);
@@ -111,12 +121,59 @@ export const studioSwitchedView = example({
         split: some("channel"),
         stack: variant("stacked", null),
         legend: variant("auto", null),
+        axes: {
+            value: { least: none, greatest: none, zero: variant("auto", null), ticks: none },
+            x: { start: none, end: none },
+            number: { least: none, greatest: none, zero: variant("auto", null), ticks: none },
+        },
+    })),
+});
+
+export const studioSwitchedAxes = example({
+    keywords: ["Studio", "Configure", "switchedView", "switch kind", "carry over", "axes", "axis", "least", "greatest", "ticks", "span", "line", "combo", "left axis"],
+    description: "A change of kind carries the axes (#1960): a line whose value axis runs from 0 to 60 in 4 ticks over March becomes a combo whose left axis keeps the setting, its span the line's, and its right axis its own with nothing set",
+    fn: East.function([], StudioViewType, ($) => {
+        const line = $.const(variant("chart", variant("line", {
+            x: { field: "logged_at", bucket: some(variant("day", null)), sort: variant("natural", null), top: none },
+            values: [{ measure: variant("mean", "response_min"), label: none, period: variant("current", null), goal: none, better: variant("lower", null), format: none }],
+            split: none,
+            stack: variant("none", null),
+            legend: variant("auto", null),
+            axes: {
+                value: { least: some(0.0), greatest: some(60.0), zero: variant("auto", null), ticks: some(4n) },
+                x: { start: some(new Date("2026-03-01T00:00:00Z")), end: some(new Date("2026-03-31T00:00:00Z")) },
+                number: { least: none, greatest: none, zero: variant("auto", null), ticks: none },
+            },
+        })), StudioViewType);
+        const combo = $.const(variant("combo", null), StudioKindType);
+        return switchedView(line, combo, []);
+    }),
+    inputs: [],
+    returns: variant("chart", variant("combo", {
+        x: { field: "logged_at", bucket: some(variant("day", null)), sort: variant("natural", null), top: none },
+        series: [{
+            value: { measure: variant("mean", "response_min"), label: none, period: variant("current", null), goal: none, better: variant("lower", null), format: none },
+            high: none,
+            mark: variant("column", null),
+            right: false,
+            style: { color: none, opacity: none, width: none, dash: none, curve: none, size: none, fill: none },
+            legend: true,
+            split: none,
+        }],
+        stack: variant("none", null),
+        legend: variant("auto", null),
+        axes: {
+            left: { least: some(0.0), greatest: some(60.0), zero: variant("auto", null), ticks: some(4n) },
+            right: variant("own", { least: none, greatest: none, zero: variant("auto", null), ticks: none }),
+            x: { start: some(new Date("2026-03-01T00:00:00Z")), end: some(new Date("2026-03-31T00:00:00Z")) },
+            number: { least: none, greatest: none, zero: variant("auto", null), ticks: none },
+        },
     })),
 });
 
 export const studioMostUsedSource = example({
     keywords: ["Studio", "Configure", "mostUsedSource", "source", "palette", "drop", "most used", "BLD-2"],
-    description: "The source a dropped visual reads: the one the page's visuals read most — here the assets, which two of three read",
+    description: "The source a dropped visual reads: the one the page's visuals read most — here the assets, which two of the three KPIs in a row read; the row, a group, holds no visual and counts for none",
     fn: East.function([], OptionType(StringType), ($) => {
         const sources = $.const([
             {
@@ -133,17 +190,19 @@ export const studioMostUsedSource = example({
         const count = $.const({
             measure: variant("count", null), label: none, period: variant("current", null), goal: none, better: variant("higher", null), format: none,
         }, Studio.Types.Value);
+        // A row of three KPIs: the row is no placement a visual reads, and counts for no source.
         const cells = $.const([
+            { key: "r1", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
             {
-                key: "c-assets", row: "r1", through: none, span: 3n, height: none, align: variant("top", null), title: none,
+                key: "c-assets", parent: some("r1"), width: variant("share", 25.0), height: variant("share", 100.0), title: none,
                 content: variant("visual", { source: "assets", where: none, view: variant("kpi", { value: count, compare: none, trend: none }), click: variant("filter", null), follow: none }),
             },
             {
-                key: "c-orders", row: "r1", through: none, span: 3n, height: none, align: variant("top", null), title: none,
+                key: "c-orders", parent: some("r1"), width: variant("share", 25.0), height: variant("share", 100.0), title: none,
                 content: variant("visual", { source: "orders", where: none, view: variant("kpi", { value: count, compare: none, trend: none }), click: variant("filter", null), follow: none }),
             },
             {
-                key: "c-assets-2", row: "r1", through: none, span: 3n, height: none, align: variant("top", null), title: none,
+                key: "c-assets-2", parent: some("r1"), width: variant("share", 25.0), height: variant("share", 100.0), title: none,
                 content: variant("visual", { source: "assets", where: none, view: variant("kpi", { value: count, compare: none, trend: none }), click: variant("filter", null), follow: none }),
             },
         ], ArrayType(StudioCellType));

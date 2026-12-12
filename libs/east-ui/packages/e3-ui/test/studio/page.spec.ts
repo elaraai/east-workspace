@@ -36,7 +36,7 @@ const PAGES = Studio.value([
         draft: {
             title: "Overview",
             cells: [
-                { key: "c-note", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "note") },
+                { key: "c-note", parent: none, width: variant("share", 50.0), height: variant("content", null), title: none, content: variant("component", "note") },
             ],
             filters: [],
         },
@@ -45,7 +45,7 @@ const PAGES = Studio.value([
             page: {
                 title: "Overview",
                 cells: [
-                    { key: "c-note", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "note") },
+                    { key: "c-note", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "note") },
                 ],
                 filters: [],
             },

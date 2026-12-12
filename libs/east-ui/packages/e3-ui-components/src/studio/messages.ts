@@ -38,6 +38,8 @@ export interface StudioMessages {
     statusLive: () => string;
     /** Published, its draft changed since. */
     statusLiveEdited: () => string;
+    /** View's status while the draft has changed since the page was published (#1958): what View shows is the version last published. */
+    statusPublishedEdited: () => string;
     /** A template is open. */
     statusTemplate: () => string;
     /** The publish popover's head, before the page's title, and the commit word for a template. */
@@ -68,8 +70,6 @@ export interface StudioMessages {
     collections: () => string;
     /** The inspector's pane — its tab and its rail's name. */
     inspector: () => string;
-    /** The inspector's rail badge — the selected placement's span, `8/12`. */
-    spanBadge: (p: { span: string }) => string;
     /** A placement whose component the surface does not list — its heading. */
     noComponent: (p: { key: string }) => string;
     /** Under it. */
@@ -258,6 +258,8 @@ export interface StudioMessages {
     rightAxis: (p: { name: string }) => string;
     /** A combo's split series, as the legend names one value of it — `Units · predicted` (#1873). */
     seriesSplitName: (p: { name: string; value: string }) => string;
+    /** A legend row whose series drew no point, on hover — `No values`. */
+    chartNoValues: () => string;
     /** What a scatter's axes are, over its plot — `x units · y revenue per unit, AUD/unit`; each name mid-sentence, a unit where its value has one. */
     scatterCaption: (p: { x: string; xUnit?: string | undefined; y: string; yUnit?: string | undefined }) => string;
     /** Under a pie's legend, what its values are — `AUD · share of 3.84M`; with no unit, `share of 1,284`. */
@@ -456,17 +458,11 @@ export interface StudioMessages {
     seriesSplitBy: () => string;
     /** The unsplit choice in Split by. */
     seriesSplitNone: () => string;
-    /** A split series' per-value style picker label. */
-    seriesSplitValueStyle: () => string;
-    /** Its picker's words while no value is chosen. */
-    seriesSplitPickValue: () => string;
-    /** Its picker's search placeholder. */
+    /** A split series' picker of its values past the six unstyled rows it lists (#1961): its words, and its search. */
     seriesSplitFindValue: () => string;
-    /** Its picker's section of already-styled values. */
-    seriesSplitStyled: () => string;
-    /** Its picker's section of values from the field's cases or summary. */
+    /** That picker's section of the values from the field's cases or summary. */
     seriesSplitValues: () => string;
-    /** Under the picker while no values are known yet. */
+    /** Under Split by while no values are known yet. */
     seriesSplitNoValues: () => string;
     /** A series pill's right-axis note — `right`. */
     pillRightAxis: () => string;
@@ -476,6 +472,8 @@ export interface StudioMessages {
     pillSplitBy: (p: { field: string }) => string;
     /** A band pill's missing High note — `needs high`. */
     pillNeedsHigh: () => string;
+    /** A series pill's note where it, or some of its split values, drew nothing — `no values for predicted`. */
+    pillNoValues: (p: { values: readonly string[] }) => string;
     /** A value pill's goal, after its name — `goal 450k`. */
     pillGoal: (p: { goal: string }) => string;
     /** A value pill's period other than the page's, after its name — `year ago`. */
@@ -563,6 +561,10 @@ export interface StudioMessages {
     viewOrEdit: () => string;
     /** The switch's View: the page as its readers see it. */
     viewPage: () => string;
+    /** The switch's View while the draft has changed since the page was published (#1958): the version last published. */
+    viewPublished: () => string;
+    /** Its tooltip: what it shows, and when the draft's changes show there. */
+    viewPublishedHint: () => string;
     /** The switch's Edit — the page in the builder — a card's Edit, and the action of the card of a page never published. */
     editPage: () => string;
     /** Edit's name while changes wait unsaved — `Edit, 3 unsaved changes`; `count` is formatted. */
@@ -615,6 +617,8 @@ export interface StudioMessages {
     selectedVisual: () => string;
     /** Its eyebrow while a text block is selected. */
     selectedText: () => string;
+    /** Its eyebrow while a group is selected (#1962). */
+    selectedGroup: () => string;
     /** The eyebrow over a visual's view. */
     view: () => string;
     /** The Data block's eyebrow. */
@@ -629,40 +633,50 @@ export interface StudioMessages {
     noDescription: () => string;
     /** The Layout block's eyebrow. */
     layout: () => string;
-    /** The span stepper's label. */
-    columnSpan: () => string;
-    /** The span as the stepper shows it — `8 / 12`. */
-    spanOf: (p: { span: string }) => string;
-    /** The stepper's minus button. */
-    decreaseSpan: () => string;
-    /** The stepper's plus button. */
-    increaseSpan: () => string;
-    /** The row field's label. */
-    row: () => string;
-    /** The row-reach stepper's label (#1868). */
-    reachRows: () => string;
-    /** How many rows a placement reaches, as the stepper shows it — `1 row`, `3 rows`. */
-    reachOf: (p: { n: number; rows: string }) => string;
-    /** The row-reach stepper's minus button. */
-    decreaseRows: () => string;
-    /** The row-reach stepper's plus button. */
-    increaseRows: () => string;
-    /** Under the row-reach stepper while a placement spans rows — `Fills rows 1–2; height and align apply under 960 px`. */
-    reachHint: (p: { first: string; last: string }) => string;
-    /** The height field's label. */
+    /** The Within row's label: the groups a placement sits in, outermost first (#1962). */
+    within: () => string;
+    /** The Within row of a placement that sits on the page itself, in no group. */
+    withinPage: () => string;
+    /** The width's label. */
+    width: () => string;
+    /** The height's label. */
     height: () => string;
-    /** A height that is its content's own. */
-    auto: () => string;
-    /** A height in px — `240 px`. */
+    /** A size that is a share of its group's room. */
+    sizeShare: () => string;
+    /** A size fixed in px. */
+    sizeFixed: () => string;
+    /** A size that is its content's own. */
+    sizeContent: () => string;
+    /** A size that is the room left. */
+    sizeFill: () => string;
+    /** A share, as its amount field shows it — `33%`. */
+    percent: (p: { percent: string }) => string;
+    /** A size in px — `320 px`. */
     px: (p: { px: string }) => string;
-    /** The alignment's label. */
-    align: () => string;
-    /** At the row's top. */
-    alignTop: () => string;
-    /** Centred in the row. */
-    alignCenter: () => string;
-    /** As tall as the row. */
-    alignStretch: () => string;
+    /** A phone's size stepper's minus button. */
+    decreaseSize: (p: { axis: "width" | "height" }) => string;
+    /** A phone's size stepper's plus button. */
+    increaseSize: (p: { axis: "width" | "height" }) => string;
+    /** Under a fixed width: a screen too narrow takes it down. */
+    fixedWidthNote: () => string;
+    /** Under a fixed height: a screen too short takes it down. */
+    fixedHeightNote: () => string;
+    /** The Arrangement row's label: the way a group lays out its placements. */
+    arrangement: () => string;
+    /** A group laying out its placements side by side. */
+    across: () => string;
+    /** A group laying out its placements one under another. */
+    down: () => string;
+    /** The button that makes a group's shares equal. */
+    equalShares: () => string;
+    /** Under the Arrangement row while a tile is selected: why its controls are disabled. */
+    arrangementGroupOnly: () => string;
+    /** A group laying out across, as its tile on the canvas names it. */
+    groupRow: () => string;
+    /** A group laying out down, as its tile on the canvas names it. */
+    groupColumn: () => string;
+    /** A group's tile's meta on the canvas — how many placements it lays out, and which way: `3 across`. */
+    groupMeta: (p: { n: number; count: string; across: boolean }) => string;
     /** The inspector's footer. */
     published: () => string;
     /** The inspector with nothing selected — its heading. */
@@ -762,7 +776,7 @@ export interface StudioMessages {
     /** How many changes while nothing changed — `No changes since v4`. */
     noChangesSince: (p: { version: string }) => string;
     /** A change's verb, before the placement's name — `Added`, `Resized` — or the page's starting filters' — `Changed`. */
-    changeVerb: (p: { change: "filters" | "added" | "removed" | "moved" | "resized" | "height" | "reached" | "aligned" | "retitled" | "configured" }) => string;
+    changeVerb: (p: { change: "filters" | "added" | "removed" | "moved" | "resized" | "retitled" | "configured" }) => string;
     /** The publish popover's Apply. */
     saveAsDraft: () => string;
     /** The publish popover's commit button — `Publish v4`; for a template, `Publish`. */
@@ -775,12 +789,6 @@ export interface StudioMessages {
     phoneOnPage: () => string;
     /** A phone's inspector's one tab. */
     phoneDetails: () => string;
-    /** The strip's Inspector meta — `row 2`. */
-    phoneRowMeta: (p: { row: string }) => string;
-    /** The inspector's meta line — `row 2 · columns 1–8`. */
-    phoneWhere: (p: { row: string; first: string; last: string }) => string;
-    /** The inspector's Row readout — `2 of 3`. */
-    phoneRowOf: (p: { row: string; rows: string }) => string;
     /** The inspector's Move. */
     phoneMove: () => string;
     /** Nothing selected on a phone: first. */
@@ -872,6 +880,84 @@ export interface StudioMessages {
     statusesNeedField: () => string;
     /** Under the statuses: what the order is, and what a value with no colour draws. */
     statusesHint: () => string;
+    /** What a folded heading holds set, after its label while it is closed — `· value, x` (#1960, #1961). */
+    foldSaid: (p: { words: readonly string[] }) => string;
+    /** A pill's settings, opened in place under it (#1961) — their group's name, `Revenue settings`. */
+    pillSettings: (p: { name: string }) => string;
+    /** A combo series' folding heading over its value's period, goal, better, format and label (#1961). */
+    seriesGoalFormat: () => string;
+    /** A colour a style sets, as its closed heading says it — `series 3`. */
+    styleSwatch: (p: { index: number }) => string;
+    /** A dash a style sets, as its closed heading says it — `dashed`. */
+    styleDash: (p: { dash: "solid" | "dashed" | "dotted" }) => string;
+    /** A curve a style sets, as its closed heading says it — `step before`. */
+    styleCurve: (p: { curve: "smooth" | "straight" | "step_before" | "step_after" }) => string;
+    /** An opacity a style sets, as its closed heading says it — `opacity 0.75`; `value` is formatted. */
+    styleOpacity: (p: { value: string }) => string;
+    /** A point size a style sets — `size 6`; `value` is formatted. */
+    styleSize: (p: { value: string }) => string;
+    /** A fill a style sets — `fill 0.3`; `value` is formatted. */
+    styleFill: (p: { value: string }) => string;
+    /** A value's own format, as its closed heading says it — `money`. */
+    pillFormat: (p: { format: "number" | "percent" | "currency" }) => string;
+    /** A value's own label, as its closed heading says it — `label Units`. */
+    pillLabel: (p: { label: string }) => string;
+    /** The Configure tab's section of a kind's options (#1961). */
+    display: () => string;
+    /** The Configure tab's section of what a click does and what the visual follows (#1961). */
+    clicksAndLinks: () => string;
+    /** What a click does, as the closed section says it where it is not the kind's own — `opens Region detail`. */
+    clickSaid: (p: { click: "select" | "filter" | "open" | "none"; page: string }) => string;
+    /** An option set to a choice, as the closed Display section says it — `legend hidden`; both mid-sentence. */
+    optionSaid: (p: { option: string; choice: string }) => string;
+    /** A yes or no option turned off, or an optional one cleared, as the closed Display section says it — `no total row`. */
+    optionOff: (p: { option: string }) => string;
+    /** How many alerts a visual has, as its closed section says it — `2 alerts`; `count` is formatted. */
+    alertsSaid: (p: { n: number; count: string }) => string;
+    /** A chart's Axes section's heading (#1960). */
+    axes: () => string;
+    /** An axis's group head in it — `Value axis`, `Right axis`. */
+    axisName: (p: { axis: "value" | "x" | "left" | "right" | "y" }) => string;
+    /** An axis as the closed heading names what is set, mid-sentence — `value`, `x`. */
+    axisWord: (p: { axis: "value" | "x" | "left" | "right" | "y" }) => string;
+    /** A measure axis's least value. */
+    axisLeast: () => string;
+    /** Its greatest value. */
+    axisGreatest: () => string;
+    /** Under each: what an empty one does. */
+    axisFits: () => string;
+    /** Whether it starts at zero. */
+    axisZero: () => string;
+    /** A choice of it, as its segment says it. */
+    axisZeroName: (p: { zero: "auto" | "include" | "omit" }) => string;
+    /**
+     * Under it: what Auto does — on a measure axis or a scatter's x, columns and areas from zero and lines near it; on a
+     * number x axis (`number`: a line's, an area's or a combo's x that groups by a number), from its least value.
+     */
+    axisZeroHelp: (p: { number: boolean }) => string;
+    /** How many ticks it draws. */
+    axisTicks: () => string;
+    /**
+     * Under it: how many it draws unless set — 3 on a measure axis, 4 on a scatter's x, and on a number x axis (a line's,
+     * an area's or a combo's x that groups by a number) at most as many as fit on a clean step.
+     */
+    axisTicksHelp: (p: { axis: "measure" | "scatter" | "number" }) => string;
+    /** A combo's right axis's scale: its own, or its left axis's. */
+    axisScale: () => string;
+    /** A scale, as its segment says it. */
+    axisScaleName: (p: { shared: boolean }) => string;
+    /** A time axis's start. */
+    axisStart: () => string;
+    /** Under it: what an empty one does. */
+    axisStartHelp: () => string;
+    /** A time axis's end. */
+    axisEnd: () => string;
+    /** Under it: what an empty one does. */
+    axisEndHelp: () => string;
+    /** A least not under its greatest, refused. */
+    axisBoundsRefused: () => string;
+    /** A start not before its end, refused. */
+    axisSpanRefused: () => string;
 }
 
 const StudioMessagesContext = createContext<StudioMessages>(studioMessages);
@@ -909,7 +995,7 @@ export interface StudioMessagesProviderProps {
  * ```tsx
  * const GERMAN: Partial<StudioMessages> = {
  *     nothingSelected: () => "Nichts ausgewählt",
- *     columnSpan: () => "Spaltenbreite",
+ *     width: () => "Breite",
  * };
  *
  * <I18nProvider locale="de-DE">

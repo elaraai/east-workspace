@@ -22,6 +22,7 @@ import {
     SetType,
     StringType,
     StructType,
+    none,
     some,
 } from "@elaraai/east";
 import { StudioComponentType, readNames } from "./component.js";
@@ -79,7 +80,8 @@ export const canvasTiles = East.function(
  * canvasTiles}), `none` for one the surface does not list; a visual's — in a
  * tile frame, named by its view and its source ("Column chart · Orders"),
  * with its view's icon and its source's name as its meta line; a text
- * block's, bare, named "Text".
+ * block's, bare, named "Text"; `none` for a group, which is no tile (#1962) —
+ * the canvas reads a page's placements (`placements`) for its tiles.
  *
  * @remarks
  * `tiles` is each listed component's tile, by key; `sources` each listed
@@ -97,6 +99,7 @@ export const contentTile = East.function(
             meta: sourceName(visual.source, sources),
         }), OptionType(CanvasTileType)),
         text: (_$2) => East.value(some({ frame: false, name: "Text", icon: "align-left", meta: "" }), OptionType(CanvasTileType)),
+        group: (_$2) => East.value(none, OptionType(CanvasTileType)),
     }),
 );
 
@@ -113,9 +116,9 @@ export const componentFrames = East.function(
 /**
  * Whether a placement is drawn in a tile frame, by what it holds: a listed
  * component as it chose ({@link componentFrames}), and one the surface does
- * not list in one, as its placeholder is; a visual in one; a text block bare.
- * What a page reads to draw its placements, with no tile's name or meta line
- * made for it.
+ * not list in one, as its placeholder is; a visual in one; a text block bare;
+ * a group, which draws nothing of its own (#1962), bare. What a page reads to
+ * draw its placements, with no tile's name or meta line made for it.
  *
  * @remarks
  * `frames` is each listed component's frame, by key.
@@ -130,6 +133,7 @@ export const contentFramed = East.function(
         }),
         visual: (_$2) => true,
         text: (_$2) => false,
+        group: (_$2) => false,
     }),
 );
 

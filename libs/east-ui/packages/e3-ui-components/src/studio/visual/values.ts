@@ -10,8 +10,11 @@
  * from its measure and its fields' labels — and the format its numbers take,
  * its own or else its field's; a change against a compare, coloured by which way is better
  * (KPI-2); how a value stands to its goal; a number where room is short and
- * the unit said beside it; and a KPI's whole model, read from its answers,
- * its words made.
+ * the unit said beside it; a KPI's whole model, read from its answers,
+ * its words made; and the least size a placement's tile is laid out at
+ * (#1962) — a component's by whether it is sized by its content or given a
+ * height, and given a height, 160 px tall unless its component declares a
+ * least height of its own.
  *
  * It imports neither React nor the renderers.
  *
@@ -19,9 +22,9 @@
  */
 
 import { none, printJq, some, variant, type EastType, type ValueTypeOf, type option } from "@elaraai/east";
-import type { StudioSourceType, StudioVisualType } from "@elaraai/e3-ui/internal";
+import type { StudioCellType, StudioComponentType, StudioContentType, StudioSourceType, StudioVisualType } from "@elaraai/e3-ui/internal";
 import { tickFormatOf, type Formatters, type TickFormatOpt, type ValueFormat } from "@elaraai/east-ui-components";
-import { pagePlace, type PagePlace } from "@elaraai/east-ui-components/internal";
+import { SNAP_GRID_CELL, pagePlace, type PagePlace } from "@elaraai/east-ui-components/internal";
 import { human, plural, type QueryWords } from "../../query/model/words.js";
 import { valueText } from "../../query/results-table.js";
 import { readLiteral } from "../../query/steps/jq.js";
@@ -41,14 +44,111 @@ export type Visual = ValueTypeOf<typeof StudioVisualType>;
 
 /**
  * Whether a visual draws a vertically scrollable collection (a table — records,
- * summary or pivot — a list, or a deck): bounded when its placement height is
- * `Auto` and allowed to shrink to the smallest Layout height preset (`160 px`).
+ * summary or pivot — a list, or a deck): bounded when its placement's height is
+ * its content's, and scrolled inside a tile down to its least height
+ * ({@link leastSize}).
  *
  * @param visual - The visual
  * @returns `true` when the visual scrolls its items inside its tile
  */
 export function isScrollableVisual(visual: Visual): boolean {
     return visual.view.type === "table" || visual.view.type === "list" || visual.view.type === "deck";
+}
+
+/** What a placement holds, decoded. */
+type Content = ValueTypeOf<typeof StudioContentType>;
+
+/** A placement's height, decoded: a share, px, its content's, or a fill. */
+type Height = ValueTypeOf<typeof StudioCellType>["height"];
+
+/**
+ * The least sizes of what a placement holds, in px, each a whole number of
+ * grid cells (#1962). A component of the solution's own has two: `component`,
+ * sized by its content, which sets its height; and `panel`, given a height —
+ * px, a share or a fill — which may hold a chart, a table or a list, so its
+ * least height is the largest of the visuals', 160 px unless its component
+ * declares one ({@link leastSize}).
+ */
+const LEAST: Readonly<Record<VisualView["type"] | "text" | "component" | "panel", { readonly w: bigint; readonly h: bigint }>> = {
+    kpi: { w: 140n, h: 100n },
+    chart: { w: 200n, h: 140n },
+    table: { w: 240n, h: 160n },
+    list: { w: 160n, h: 160n },
+    deck: { w: 160n, h: 160n },
+    text: { w: 160n, h: 60n },
+    component: { w: 160n, h: 60n },
+    panel: { w: 160n, h: 160n },
+};
+
+/** A grid cell, in px: what a component's declared least height is rounded up to a whole number of. */
+const CELL = BigInt(SNAP_GRID_CELL);
+
+/** A listed component, decoded. */
+type Component = ValueTypeOf<typeof StudioComponentType>;
+
+/**
+ * Each listed component's declared least height, in px, by its key: what
+ * {@link leastSize} lays a placement of it given a height out at. A component
+ * that declares none is not in it; of two listed components that share a key,
+ * the first one's is kept, as its name is (e3-ui's `componentNames`), even
+ * where the first declares none.
+ *
+ * @param components - The components the surface lists, in its order
+ * @returns Each one's declared least height, in px, by its key
+ */
+export function componentLeastHeights(components: readonly Component[]): ReadonlyMap<string, bigint> {
+    const seen = new Set<string>();
+    const heights = new Map<string, bigint>();
+    for (const component of components) {
+        if (seen.has(component.key)) continue;
+        seen.add(component.key);
+        if (component.minHeight.type === "some") heights.set(component.key, component.minHeight.value);
+    }
+    return heights;
+}
+
+/**
+ * A declared least height as a tile is laid out at it: rounded up to a whole
+ * grid cell, and never under one.
+ *
+ * @param px - The declared least height, in px
+ * @returns It in whole cells, in px
+ */
+function wholeCells(px: bigint): bigint {
+    const cells = (px + CELL - 1n) / CELL;
+    return cells < 1n ? CELL : cells * CELL;
+}
+
+/**
+ * The least width and height a placement's tile is laid out at (#1962): the
+ * smallest at which every part of it holds — a KPI 140 × 100 px, a chart
+ * 200 × 140, a table 240 × 160, a list or a deck 160 × 160, a text block
+ * 160 × 60. What a component of the solution's own holds no table knows:
+ * sized by its content it is 160 × 60, its content setting its height; given
+ * a height — px, a share or a fill — it is 160 px wide and 160 px tall unless
+ * its component declares a least height of its own (`minHeight`), rounded up
+ * to a whole grid cell and never under one. 160 px is the largest of the
+ * visuals' least heights, since it may hold any of them; a page fitted to a
+ * short screen (L7) takes it no lower. The one table of them: the canvas, the
+ * page, a library card's wireframe and the phone's preview read it, each with
+ * the same declared heights.
+ *
+ * @param content - What the placement holds
+ * @param height - The placement's height: what a component's least height turns on
+ * @param declared - Each listed component's declared least height, in px, by its key ({@link componentLeastHeights}); a component not in it, or none given, is 160 px tall
+ * @returns Its least width and height, in px; `undefined` for a group, whose least size is its placements'
+ */
+export function leastSize(content: Content, height: Height, declared?: ReadonlyMap<string, bigint>): { readonly w: bigint; readonly h: bigint } | undefined {
+    switch (content.type) {
+        case "visual": return LEAST[content.value.view.type];
+        case "text": return LEAST.text;
+        case "component": {
+            if (height.type === "content") return LEAST.component;
+            const own = declared?.get(content.value);
+            return own === undefined ? LEAST.panel : { w: LEAST.panel.w, h: wholeCells(own) };
+        }
+        case "group": return undefined;
+    }
 }
 
 /** What a visual draws. */

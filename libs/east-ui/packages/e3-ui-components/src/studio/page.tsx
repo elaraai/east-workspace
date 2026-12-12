@@ -15,7 +15,10 @@
  * placement renders its function, re-run when what it read changes; a
  * frameless component (`frame: "none"`) is bare; a placement whose component
  * the surface does not list is a placeholder naming its key, and one whose
- * key two listed components share is an error naming it. A text block is its
+ * key two listed components share is an error naming it. A group (#1962) lays
+ * out the placements in it, across or down, and draws nothing of its own;
+ * each tile is laid out no smaller than what it holds needs
+ * (`leastSize`). A text block is its
  * heading over its paragraphs, bare. A visual is a tile that asks its
  * programs on e3 and draws its state (#1670); one whose source the surface
  * does not list says so. A reader of the page starts with its starting
@@ -29,7 +32,7 @@
 
 import { memo, useCallback, useMemo } from "react";
 import { Box, useSlotRecipe } from "@chakra-ui/react";
-import { equivalentFor, type ValueTypeOf } from "@elaraai/east";
+import { equivalentFor, none, some, type ValueTypeOf } from "@elaraai/east";
 import {
     StudioCellType, StudioComponentType, StudioContentType, StudioKeyType, StudioPageComponent, StudioSourceType, type StudioPagesType,
 } from "@elaraai/e3-ui/internal";
@@ -59,6 +62,7 @@ import { studioEast } from "./studio-east.js";
 import { StudioText } from "./text.js";
 import { StudioVisualTile } from "./visual-tile.js";
 import { TileMessage } from "./visual/states.js";
+import { componentLeastHeights, leastSize } from "./visual/values.js";
 
 /** The renderer's payload, decoded. */
 type StudioPageValue = ValueTypeOf<typeof StudioPageComponent.schema>;
@@ -120,7 +124,7 @@ export function useListedByKey(components: readonly Component[]): ReadonlyMap<st
 
 /** Props of {@link StudioPlacement}. */
 export interface StudioPlacementProps {
-    /** What it holds: a component's key, a visual or a text block. */
+    /** What it holds: a component's key, a visual or a text block — a group's holds nothing of its own to draw. */
     content: Content;
     /** The listed components, by key ({@link useListedByKey}). */
     listed: ReadonlyMap<string, readonly Component[]>;
@@ -144,13 +148,14 @@ export interface StudioPlacementProps {
  * it, an error naming the key when two listed components share it; a text
  * block's heading and paragraphs; a visual's tile, which asks its programs
  * under the {@link VisualAnswersProvider} around it, or that the surface lists
- * no source of its key.
+ * no source of its key. A group draws nothing: its placements are drawn in it.
  *
  * @param props - What it holds, the listed components and the listed sources' names
- * @returns The content
+ * @returns The content; `null` for a group
  */
 export function StudioPlacement({ content, listed: byKey, sources, storageKey, title, onEdit, placement, pick }: StudioPlacementProps) {
     const m = useStudioMessages();
+    if (content.type === "group") return null;
     if (content.type === "text") return <StudioText text={content.value} />;
     if (content.type === "visual") {
         const visual = content.value;
@@ -201,18 +206,14 @@ export interface StudioLayoutProps {
         readonly handle: AlertsHandle;
         readonly check?: { readonly pages: ValueTypeOf<typeof StudioPagesType>; readonly project: string } | undefined;
     } | undefined;
-    /**
-     * Whether the last row grows to fill leftover vertical room in its frame
-     * when the page is shorter than the frame. Defaults to `true`.
-     */
-    fillLastRow?: boolean | undefined;
 }
 
 /**
  * A layout's placements on the snap grid, each what it holds — a frameless
  * component and a text block bare; a visual, and a placement the surface
- * cannot draw, in a tile. Under a narrow container the tiles stack in row
- * order. Its visuals are narrowed by the reader's filters of its page — the
+ * cannot draw, in a tile — laid out as its groups nest, across and down, each
+ * tile no smaller than its least size. Under a narrow container the tiles
+ * stack in reading order. Its visuals are narrowed by the reader's filters of its page — the
  * page's starting filters until the reader changes them — whose rail stands
  * over the grid, the two one box in whatever its host holds it in; and their
  * clicks run: they select, filter and open, as each visual says.
@@ -220,7 +221,7 @@ export interface StudioLayoutProps {
  * @param props - The placements, the listed components, the listed sources, the page, who is told a click opens another, and what a page's reader starts with
  * @returns The grid
  */
-export function StudioLayout({ cells, components, sources, page, storageKey, onOpen, startsWith, alerts, fillLastRow = true }: StudioLayoutProps) {
+export function StudioLayout({ cells, components, sources, page, storageKey, onOpen, startsWith, alerts }: StudioLayoutProps) {
     const east = studioEast();
     const filterStyles = useSlotRecipe({ key: "studioFilters" })();
     const listed = useListedByKey(components);
@@ -228,20 +229,29 @@ export function StudioLayout({ cells, components, sources, page, storageKey, onO
     // Whether a placement is framed is read by what it holds alone (e3-ui's East): a page makes no tile — no name, no
     // meta line of what a component reads — to draw its placements.
     const frames = useMemo(() => east.componentFrames([...components]), [east, components]);
-    const tiles = useMemo(() => cells.map((cell): SnapGridLayoutCell & { cell: Cell } => ({
-        key: cell.key,
-        row: cell.row,
-        through: cell.through,
-        span: cell.span,
-        height: cell.height,
-        align: cell.align,
-        // A placement whose component the surface does not list is its placeholder, in a tile.
-        frame: east.contentFramed(cell.content, frames),
-        cell,
-    })), [east, cells, frames]);
+    // Each listed component's declared least height: what a placement of it given a height is laid out no lower than.
+    const heights = useMemo(() => componentLeastHeights(components), [components]);
+    const tiles = useMemo(() => cells.map((cell): SnapGridLayoutCell & { cell: Cell } => {
+        const least = leastSize(cell.content, cell.height, heights);
+        return {
+            key: cell.key,
+            parent: cell.parent,
+            width: cell.width,
+            height: cell.height,
+            // A group lays out its placements, the way its content says.
+            direction: cell.content.type === "group" ? some(cell.content.value) : none,
+            minWidth: least === undefined ? none : some(least.w),
+            minHeight: least === undefined ? none : some(least.h),
+            // A placement whose component the surface does not list is its placeholder, in a tile.
+            frame: east.contentFramed(cell.content, frames),
+            cell,
+        };
+    }), [east, cells, frames, heights]);
+    // The placements that are not groups: what a click, a follow and an alert walk.
+    const placed = useMemo(() => east.placements([...cells]), [east, cells]);
     // The reader's filters of the page — its starting filters until the reader changes them — over the sources its
     // visuals read: a row over the grid.
-    const read = useMemo(() => sourcesRead(cells), [cells]);
+    const read = useMemo(() => sourcesRead(placed), [placed]);
     const starting = useMemo(() => startsWith?.(page) ?? NO_FILTERS, [startsWith, page]);
     const filters = usePageFiltersOf(page, starting);
     const filterItems = useStudioFilterItems(filters, sources, read);
@@ -251,14 +261,13 @@ export function StudioLayout({ cells, components, sources, page, storageKey, onO
                 {/* The project's alerts, checked from the page as its tiles' programs are asked (#1674): it draws nothing. */}
                 {alerts?.check !== undefined && <StudioAlertChecks handle={alerts.handle} pages={alerts.check.pages} project={alerts.check.project} sources={sources} />}
                 <PageFiltersProvider value={filters}>
-                    <PageClicksProvider page={page} cells={cells} live onOpen={onOpen} startsWith={startsWith}>
+                    <PageClicksProvider page={page} cells={placed} live onOpen={onOpen} startsWith={startsWith}>
                         {/* One box, the rail over the grid: no gap of its host's layout comes between them. */}
                         <Box css={filterStyles.page} data-studio-layout="">
                             {alerts !== undefined && <AlertOpenedBanner page={page} />}
                             {filterItems.length > 0 && <Box css={filterStyles.row} data-studio-filters=""><Toolbar items={filterItems} /></Box>}
                             <SnapGridTiles
                                 cells={tiles}
-                                fillLastRow={fillLastRow}
                                 content={(tile) => (
                                     <StudioPlacement content={tile.cell.content} listed={listed} sources={names} storageKey={`${storageKey}.${tile.key}`}
                                         title={tile.cell.title.type === "some" ? tile.cell.title.value : undefined} placement={tile.key} />

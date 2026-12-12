@@ -228,13 +228,14 @@ test.describe("a converted icon takes the room its glyph took (#1263)", () => {
             ["collections/library", { add: { icons: "[data-library-footer-add] svg" } }],
             ["e3/decision/queue", { caret: { icons: "[data-collapsible] > span > svg" } }],
             ["e3/query/query", { slotCaret: { icons: "button[aria-haspopup='listbox'] > span[aria-hidden] > svg" } }],
-            ["layout/snap-grid", { endZone: { icons: "[data-snap-grid-end] svg" } }],
+            // The end zone's caret is an empty page's alone (L11), which no example of `layout/snap-grid` holds:
+            // `snap-grid-geometry.spec.ts` empties the builder's page and measures it there.
         ];
         for (const [file, sites] of pages) {
             await openFile(page, file);
             const icons = await measure(page, file, sites);
             expect(new Set(icons.map((i) => i.site)), `the places drawn on ${file}`).toEqual(new Set(Object.keys(sites)));
-            // An icon its example hides — an end zone's words at rest, a collapsed pane's slots — has no box: its width is still its own.
+            // An icon its example hides — a collapsed pane's slots — has no box: its width is still its own.
             expect(icons.filter((i) => !(i.fa === "auto" && near(i.w, i.own))), `an icon on ${file} in Font Awesome's fixed cell`).toEqual([]);
         }
     });
@@ -502,29 +503,6 @@ test.describe("a Chakra part's icon is Font Awesome's, in the box Chakra's own t
             const steppers = await partIcons(page, row, "[data-slot='editorStepper'] [data-part$='-trigger']");
             expect(steppers.map((s) => s.icon)).toEqual(["chevron-up", "chevron-down"]);
             expect(unlike(steppers, /^chevron-(up|down)$/, [19, 13], [9, 9]), "a stepper not 9px in its 19 × 13 trigger").toEqual([]);
-        });
-
-        test(`Studio's height select: its chevron and the picked item's check 16px square (${theme})`, async ({ page }) => {
-            test.setTimeout(120_000);
-            const row = await openExample(page, "e3/studio/studio/studioBuilder", theme);
-            const builder = page.locator(row).locator("[data-studio-builder]").first();
-            await expect(builder.locator("[data-snap-grid-tile]").first()).toBeVisible({ timeout: 30_000 });
-            // The mock's width: the inspector shows its layout's fields beside the canvas.
-            await builder.evaluate((root) => { (root as HTMLElement).style.width = "1440px"; });
-            await settled(page);
-            await builder.locator("[data-snap-grid-tile]").first().click();
-            await settled(page);
-            // The inspector opens on what the tile holds (#1672): its height is on its Layout tab.
-            await builder.getByRole("tab", { name: "Layout" }).click();
-            const height = page.locator(row).locator("[data-inspector-height]").first();
-            await expect(height).toBeVisible();
-            await settled(page);
-            expect(unlike(await partIcons(page, row, "[data-studio-inspector] [data-scope='select'][data-part='indicator']"), "chevron-down", [16, 16], [16, 16]), "the height's chevron not 16px square").toEqual([]);
-            await height.click();
-            await page.locator(openList("select")).waitFor();
-            await settled(page);
-            const checks = shown(await partIcons(page, openList("select"), "[data-part='item-indicator']"));
-            expect([checks.length, unlike(checks, "check", [16, 16], [16, 16])], "the picked height's check not 16px square").toEqual([1, []]);
         });
 
         test(`the query builder's note close is a 14px xmark in its 24px button (${theme})`, async ({ page }) => {

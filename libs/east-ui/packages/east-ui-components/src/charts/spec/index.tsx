@@ -89,7 +89,7 @@ function renderNode(node: Spec, k: string | number, clipId?: string): ReactNode 
     }, null);
 }
 
-/** What a frame is drawn with, beside its node: a brush, the host's click, its numbers and what it marks. */
+/** What a frame is drawn with, beside its node: a brush, the host's click, its numbers, what it marks and what a row with no points says. */
 interface FrameOptions {
     brush?: boolean | undefined;
     onBrushEnd?: BrushEnd | undefined;
@@ -97,10 +97,11 @@ interface FrameOptions {
     onMark?: ChartMarkHandler | undefined;
     numberText?: ChartNumberText | undefined;
     marked?: ChartMarkedTest | undefined;
+    noValues?: string | undefined;
 }
 
 /** The `frame`: derive scales from descendant data, then render children. */
-function Frame({ node, brush, onBrushEnd, brushKey, onMark, numberText, marked }: { node: Spec } & FrameOptions): ReactNode {
+function Frame({ node, brush, onBrushEnd, brushKey, onMark, numberText, marked, noValues }: { node: Spec } & FrameOptions): ReactNode {
     const system = useChakraContext();
     // Chrome resolved through Chakra's own token resolver (`"colors.fg.muted"` →
     // its CSS var), so the chart re-themes off the design tokens.
@@ -132,7 +133,7 @@ function Frame({ node, brush, onBrushEnd, brushKey, onMark, numberText, marked }
         // The theme's face for a family, as Box, Text and Heading take it (#315).
         fontFor: (tag: string) => themeFontFamily(system, tag),
     }), [system]);
-    return <Plot node={node} style={style} brush={brush} onBrushEnd={onBrushEnd} brushKey={brushKey} onMark={onMark} numberText={numberText} marked={marked} />;
+    return <Plot node={node} style={style} brush={brush} onBrushEnd={onBrushEnd} brushKey={brushKey} onMark={onMark} numberText={numberText} marked={marked} noValues={noValues} />;
 }
 
 /**
@@ -140,9 +141,10 @@ function Frame({ node, brush, onBrushEnd, brushKey, onMark, numberText, marked }
  * layers) from descendant data, lays out the children, and — when the frame
  * carries a `tooltip` / `legend` — adds the hover crosshair + tooltip and the
  * colour-matched legend. While its host marks any of its marks, the rest that
- * stand for groups are drawn in the muted mark, and their legend rows off.
+ * stand for groups are drawn in the muted mark, and their legend rows off. Given
+ * what a row with no points says, such a row says it and takes no click (#1959).
  */
-function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, marked }: { node: Spec; style: ChartStyle } & FrameOptions): ReactNode {
+function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, marked, noValues }: { node: Spec; style: ChartStyle } & FrameOptions): ReactNode {
     const { tooltipData, tooltipLeft, tooltipTop, showTooltip, hideTooltip } = useTooltip<TooltipDatum>();
     // The tooltip's date and values, in the app's locale (#850).
     const words = useFormatters();
@@ -371,21 +373,26 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
             const legendSpec = getSomeorUndefined(f.legend);
             const legendOn = legendSpec !== undefined;
             const legendBelow = legendSpec !== undefined && getSomeorUndefined(legendSpec.position)?.type === "bottom";
-            const legendRaw: Array<{ key: string; color: string }> = [];
+            const legendRaw: Array<{ key: string; color: string; empty: boolean }> = [];
             if (legendOn) for (const c of f.children) collectLegend(c, legendRaw);
-            const legend: Array<{ key: string; color: string }> = [];
+            const legend: Array<{ key: string; color: string; empty: boolean }> = [];
             {
-                const seen = new Set<string>();
+                const seen = new Map<string, number>();
                 for (const e of legendRaw) {
                     const id = JSON.stringify([e.key, style.color(e.color)]);
-                    if (!seen.has(id)) { seen.add(id); legend.push(e); }
+                    const at = seen.get(id);
+                    if (at === undefined) { seen.set(id, legend.length); legend.push({ ...e }); }
+                    // A merged row has no points only when none of its series has any (#1959).
+                    else if (!e.empty) legend[at] = { ...legend[at]!, empty: false };
                 }
             }
             const showLegend = legendOn && legend.length > 0;
-            // What the host marks, over the marks a click reaches: each series' point and each legend row (#1673).
+            // A row whose series has no points, where the host says what such a row says: drawn as having none, no click (#1959).
+            const noPoints = (e: { empty: boolean }) => noValues !== undefined && e.empty;
+            // What the host marks, over the marks a click reaches: each series' point and each legend row with points (#1673).
             const marking = chartMarking(marked, [
                 ...layers.flatMap((layer) => layer.data.flatMap((s) => s.points.map((p): ChartMark => ({ series: s.key, x: p.x, other: false })))),
-                ...(showLegend ? legend.map((e): ChartMark => ({ series: e.key, x: undefined, other: false })) : []),
+                ...(showLegend ? legend.filter((e) => !noPoints(e)).map((e): ChartMark => ({ series: e.key, x: undefined, other: false })) : []),
             ]);
             const legendH = showLegend ? LEGEND_HEIGHT : 0;
             const legendAbove = legendBelow ? 0 : legendH;
@@ -577,13 +584,16 @@ function Plot({ node, style, brush, onBrushEnd, brushKey, onMark, numberText, ma
                     <Box css={legendStyles.root} data-chart-legend="" {...(legendBelow ? { "data-below": "" } : {})}>
                         {legendFit.shown.map((i) => {
                             const e = legend[i]!;
+                            // A row with no points says so, its swatch the muted mark and its words the recipe's; it takes no click (#1959).
+                            const empty = noPoints(e);
                             // A row off while the host marks another: its swatch the muted mark, its words the recipe's (#1673).
-                            const state = marking?.({ series: e.key, x: undefined, other: false });
+                            const state = empty ? undefined : marking?.({ series: e.key, x: undefined, other: false });
                             return (
                                 // A legend row a click reaches tells the host its series (CHT-8).
-                                <Box key={i} css={legendStyles.entry} data-chart-legend-entry={e.key} {...markAttributes(state)}
-                                    {...(onMark !== undefined ? { as: "button" as const, type: "button" as const, onClick: () => onMark({ series: e.key, x: undefined, other: false }) } : {})}>
-                                    <Box as="span" css={legendStyles.swatch} background={state === "dimmed" ? style.muted : style.color(e.color)} />
+                                <Box key={i} css={legendStyles.entry} data-chart-legend-entry={e.key}
+                                    {...(empty ? { "data-no-values": "", title: noValues } : markAttributes(state))}
+                                    {...(onMark !== undefined && !empty ? { as: "button" as const, type: "button" as const, onClick: () => onMark({ series: e.key, x: undefined, other: false }) } : {})}>
+                                    <Box as="span" css={legendStyles.swatch} background={empty || state === "dimmed" ? style.muted : style.color(e.color)} />
                                     <Box as="span" css={legendStyles.label} title={legendFit.squeezed ? e.key : undefined}>{e.key}</Box>
                                 </Box>
                             );
@@ -733,6 +743,8 @@ export interface EastVisxChartProps {
      * before.
      */
     marked?: ChartMarkedTest;
+    /** What a legend row whose series has no points says on hover. Given, such a row is drawn as having none and takes no click. */
+    noValues?: string | undefined;
 }
 
 const chartEqual = equivalentFor(T.Spec);
@@ -751,7 +763,7 @@ function brushableKind(kind: string | undefined): kind is "datetime" | "integer"
  * `brush` affordance listed) the drag-to-range brush wired to `setRange`.
  * Chrome only: the layers' data was fed explicitly upstream.
  */
-function SliceChromeFrame({ node, chrome, onMark, numberText, marked }: { node: Spec; chrome: ValueTypeOf<typeof SliceChromeType> } & Pick<FrameOptions, "onMark" | "numberText" | "marked">): ReactNode {
+function SliceChromeFrame({ node, chrome, onMark, numberText, marked, noValues }: { node: Spec; chrome: ValueTypeOf<typeof SliceChromeType> } & Pick<FrameOptions, "onMark" | "numberText" | "marked" | "noValues">): ReactNode {
     const { slice } = chrome;
     useSliceReactivity(slice.key);
     const frameStyles = useSlotRecipe({ key: "sliceFrame" })();
@@ -802,6 +814,7 @@ function SliceChromeFrame({ node, chrome, onMark, numberText, marked }: { node: 
                     onMark={onMark}
                     numberText={numberText}
                     marked={marked}
+                    noValues={noValues}
                 />
                 {legendEnabled && breakdownActive && <EastChakraSliceLegend value={{ slice } as never} />}
             </Box>
@@ -810,7 +823,7 @@ function SliceChromeFrame({ node, chrome, onMark, numberText, marked }: { node: 
 }
 
 /** Renders an East `ChartSpec` (visx-primitive tree). The root is a `frame`. */
-export const EastVisxChart = memo(function EastVisxChart({ value, brush, onBrushEnd, brushKey, onMark, numberText, marked }: EastVisxChartProps) {
+export const EastVisxChart = memo(function EastVisxChart({ value, brush, onBrushEnd, brushKey, onMark, numberText, marked, noValues }: EastVisxChartProps) {
     // Hold the last committed visualization across a pure paged-dataset revision move
     // when the incoming spec is empty only because the new revision's read is in flight.
     // Once the revision settles (including with genuinely 0 rows), on dataset delete,
@@ -827,7 +840,7 @@ export const EastVisxChart = memo(function EastVisxChart({ value, brush, onBrush
         }
     }, [revisionPending, incomingHasData, value]);
     const chrome = displayValue.type === "frame" ? getSomeorUndefined(displayValue.value.slice) : undefined;
-    if (chrome !== undefined) return <SliceChromeFrame node={displayValue} chrome={chrome} onMark={onMark} numberText={numberText} marked={marked} />;
-    return <Frame node={displayValue} brush={brush} onBrushEnd={onBrushEnd} brushKey={brushKey} onMark={onMark} numberText={numberText} marked={marked} />;
+    if (chrome !== undefined) return <SliceChromeFrame node={displayValue} chrome={chrome} onMark={onMark} numberText={numberText} marked={marked} noValues={noValues} />;
+    return <Frame node={displayValue} brush={brush} onBrushEnd={onBrushEnd} brushKey={brushKey} onMark={onMark} numberText={numberText} marked={marked} noValues={noValues} />;
 }, (a, b) => chartEqual(a.value, b.value) && a.brush === b.brush && a.onBrushEnd === b.onBrushEnd && a.brushKey === b.brushKey && a.onMark === b.onMark
-    && a.numberText === b.numberText && a.marked === b.marked);
+    && a.numberText === b.numberText && a.marked === b.marked && a.noValues === b.noValues);

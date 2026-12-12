@@ -11,11 +11,16 @@
  *   draws it — in a `BuilderFrame` whose toolbar leads with Back to library.
  *   For an author it holds the page's status, View · Edit — Edit counting the
  *   builder's unsaved changes while they wait — and More, the page's actions.
- *   For a reader, Back to library alone. It says so where the record holds no
- *   such page, where the page is not published, and where it could not be
- *   read, with Retry.
+ *   While the saved draft has changed since the page was published, the
+ *   status reads `Published · draft has changes` and the switch `Published ·
+ *   Edit`, Published's tooltip saying it is the version last published
+ *   (#1958). For a reader, Back to library alone. It says so where the record
+ *   holds no such page, where the page is not published, and where it could
+ *   not be read, with Retry.
  * - **Edit** ({@link StudioEditFrame}): the builder over the page
  *   (`StudioBuilderView`), its lead the View's, its More the page's actions.
+ *   Its status is the builder's own (`Live · edited`); its switch reads
+ *   `Published · Edit`, with the same tooltip, while View's does (#1958).
  *
  * Neither reads the pages record whole (#1892). The page is one entry read by
  * key through the library's `rows` source (`entries.ts`), and so is what the
@@ -221,8 +226,10 @@ export function StudioPageFrame({ part, page, parts, alerts, author, onBack, onO
     // The toolbar: Back to library; for an author, the page's status, View · Edit and More.
     const sourceNames = useMemo(() => east.sourceNames(sources), [east, sources]);
     const componentNames = useMemo(() => east.componentNames(components), [east, components]);
-    const standing = useMemo(() => (entry === undefined || author === undefined ? undefined : pageStanding(entry, east, sourceNames, componentNames, m)),
+    const standing = useMemo(() => (entry === undefined || author === undefined ? undefined : pageStanding(entry, east, sourceNames, componentNames, m, "view")),
         [entry, author, east, sourceNames, componentNames, m]);
+    // Published and edited since: View draws the version last published, and its word says so (#1958).
+    const published = standing?.edited === true;
     const words = useFormatters();
     const unsaved = useUnsavedChanges(useKeptHistory<SnapGridEntryRef>(builderHistoryKey(author?.editKey ?? storageKey, page)));
     const row = useMemo((): PageRow | undefined => (entry === undefined ? undefined : { key: page, entry }), [page, entry]);
@@ -233,14 +240,15 @@ export function StudioPageFrame({ part, page, parts, alerts, author, onBack, onO
         ...backToLibraryItems(m.backToLibrary(), onBack, author !== undefined),
         standing !== undefined && pageStatusItem(standing, RANK_STATUS),
         onSwitch !== undefined && viewEditItem({
-            label: m.viewOrEdit(), view: m.viewPage(), edit: m.editPage(), active: "view", onPick: onSwitch, rank: RANK_VIEW_EDIT,
+            label: m.viewOrEdit(), view: published ? m.viewPublished() : m.viewPage(), edit: m.editPage(), active: "view", onPick: onSwitch, rank: RANK_VIEW_EDIT,
+            ...(published ? { viewHint: m.viewPublishedHint() } : {}),
             ...(unsaved > 0 ? { unsaved: { count: words.number(unsaved), name: m.editUnsaved({ n: unsaved, count: words.number(unsaved) }) } } : {}),
         }),
         row !== undefined && author !== undefined && {
             key: "page-more", side: "end" as const, held: moreHeld,
             forms: [<PageMore row={row} author={author} alerts={alerts} onHeld={setMoreHeld} />],
         },
-    ], [m, onBack, author, standing, onSwitch, unsaved, words, row, alerts, moreHeld]);
+    ], [m, onBack, author, standing, onSwitch, published, unsaved, words, row, alerts, moreHeld]);
 
     const unread = unreadPage(read, entry, page, m);
     const frameKey = `${storageKey}.frame`;
@@ -344,14 +352,19 @@ function EditFrameBuilder({ part, page, parts, alerts, author, onBack, onOpen, e
     });
     const words = useFormatters();
     const template = entry.kind.type === "template";
+    // Published and edited since, as View says it: View · Edit's View reads Published here too (#1958).
+    const sourceNames = useMemo(() => east.sourceNames(parts.sources), [east, parts.sources]);
+    const componentNames = useMemo(() => east.componentNames(parts.components), [east, parts.components]);
+    const published = useMemo(() => pageStanding(entry, east, sourceNames, componentNames, m).edited, [entry, east, sourceNames, componentNames, m]);
     const inPlace = useMemo((): StudioBuilderInPlace => ({
         back: backToLibraryItems(m.backToLibrary(), onBack, true),
         viewEdit: template ? undefined : (unsaved) => viewEditItem({
-            label: m.viewOrEdit(), view: m.viewPage(), edit: m.editPage(), active: "edit", onPick: onSwitch, rank: RANK_VIEW_EDIT,
+            label: m.viewOrEdit(), view: published ? m.viewPublished() : m.viewPage(), edit: m.editPage(), active: "edit", onPick: onSwitch, rank: RANK_VIEW_EDIT,
+            ...(published ? { viewHint: m.viewPublishedHint() } : {}),
             ...(unsaved > 0 ? { unsaved: { count: words.number(unsaved), name: m.editUnsaved({ n: unsaved, count: words.number(unsaved) }) } } : {}),
         }),
         actions,
-    }), [m, onBack, template, onSwitch, words, actions]);
+    }), [m, onBack, template, onSwitch, published, words, actions]);
     const value = useMemo((): StudioBuilderParts => ({
         components: parts.components, sources: parts.sources, project: page.project, id: parts.id,
         alerts: alerts === undefined ? none : some(alerts),

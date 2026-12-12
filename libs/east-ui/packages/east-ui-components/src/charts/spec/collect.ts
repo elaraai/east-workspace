@@ -67,15 +67,15 @@ export function collectXKeys(node: Spec, out: string[]): void {
     }, undefined);
 }
 
-/** Gather `{ key, colour }` legend entries from coloured series + bands. A
- *  series or band layer whose per-layer `legend` flag is explicitly `false`
- *  contributes no entry. */
-export function collectLegend(node: Spec, out: Array<{ key: string; color: string }>): void {
+/** Gather `{ key, colour, empty }` legend entries from coloured series + bands,
+ *  `empty` where the series has no points (#1959). A series or band layer whose
+ *  per-layer `legend` flag is explicitly `false` contributes no entry. */
+export function collectLegend(node: Spec, out: Array<{ key: string; color: string; empty: boolean }>): void {
     match(node, {
         frame: f => { for (const c of f.children) collectLegend(c, out); },
         group: g => { for (const c of g.children) collectLegend(c, out); },
-        series: s => { if (getSomeorUndefined(s.legend) === false) return; for (const ser of s.data) if (ser.key) out.push({ key: ser.key, color: ser.color }); },
-        bandArea: b => { if (getSomeorUndefined(b.legend) === false) return; for (const ser of b.data) if (ser.key) out.push({ key: ser.key, color: ser.color }); },
+        series: s => { if (getSomeorUndefined(s.legend) === false) return; for (const ser of s.data) if (ser.key) out.push({ key: ser.key, color: ser.color, empty: ser.points.length === 0 }); },
+        bandArea: b => { if (getSomeorUndefined(b.legend) === false) return; for (const ser of b.data) if (ser.key) out.push({ key: ser.key, color: ser.color, empty: ser.points.length === 0 }); },
     }, undefined);
 }
 

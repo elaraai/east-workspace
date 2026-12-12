@@ -232,36 +232,44 @@ export const libraryGalleryPages = example({
     description: "A gallery of pages — each card's media the page's wireframe at its start, its status a dot or an open ring, an action in its foot, a dashed card to add one, and a toolbar holding the search and the grid · list switch",
     fn: East.function([], UIComponentType, (_$) => (
         <Reactive>{$ => {
-            const Placement = StructType({ id: StringType, row: StringType, span: IntegerType, height: OptionType(IntegerType) });
+            // `direction` is `some` for a group; each placement's sizes are shares of the room its group gives it.
+            const Placement = StructType({
+                id: StringType, parent: OptionType(StringType), width: SnapGrid.Types.Size, height: SnapGrid.Types.Size,
+                direction: OptionType(SnapGrid.Types.Direction),
+            });
             const pages = $.const([
                 {
                     key: "overview", title: "Overview", live: true,
                     cells: [
-                        { id: "revenue", row: "kpis", span: 3n, height: some(12n) },
-                        { id: "orders", row: "kpis", span: 3n, height: some(12n) },
-                        { id: "avg-ticket", row: "kpis", span: 3n, height: some(12n) },
-                        { id: "fill-rate", row: "kpis", span: 3n, height: some(12n) },
-                        { id: "revenue-trend", row: "charts", span: 8n, height: some(56n) },
-                        { id: "breakdown", row: "charts", span: 4n, height: some(56n) },
-                        { id: "accounts", row: "accounts", span: 12n, height: some(18n) },
+                        { id: "kpis", parent: none, width: variant("share", 100.0), height: variant("share", 16.0), direction: some(variant("across", null)) },
+                        { id: "revenue", parent: some("kpis"), width: variant("share", 25.0), height: variant("share", 100.0), direction: none },
+                        { id: "orders", parent: some("kpis"), width: variant("share", 25.0), height: variant("share", 100.0), direction: none },
+                        { id: "avg-ticket", parent: some("kpis"), width: variant("share", 25.0), height: variant("share", 100.0), direction: none },
+                        { id: "fill-rate", parent: some("kpis"), width: variant("share", 25.0), height: variant("share", 100.0), direction: none },
+                        { id: "charts", parent: none, width: variant("share", 100.0), height: variant("share", 56.0), direction: some(variant("across", null)) },
+                        { id: "revenue-trend", parent: some("charts"), width: variant("share", 66.67), height: variant("share", 100.0), direction: none },
+                        { id: "breakdown", parent: some("charts"), width: variant("share", 33.33), height: variant("share", 100.0), direction: none },
+                        { id: "accounts", parent: none, width: variant("share", 100.0), height: variant("share", 28.0), direction: none },
                     ],
                 },
                 {
                     key: "account-detail", title: "Account detail", live: false,
                     cells: [
-                        { id: "header", row: "header", span: 12n, height: some(10n) },
-                        { id: "owner", row: "facts", span: 4n, height: some(14n) },
-                        { id: "revenue", row: "facts", span: 4n, height: some(14n) },
-                        { id: "status", row: "facts", span: 4n, height: some(14n) },
-                        { id: "orders", row: "orders", span: 12n, height: some(60n) },
+                        { id: "header", parent: none, width: variant("share", 100.0), height: variant("share", 12.0), direction: none },
+                        { id: "facts", parent: none, width: variant("share", 100.0), height: variant("share", 18.0), direction: some(variant("across", null)) },
+                        { id: "owner", parent: some("facts"), width: variant("share", 33.33), height: variant("share", 100.0), direction: none },
+                        { id: "revenue", parent: some("facts"), width: variant("share", 33.33), height: variant("share", 100.0), direction: none },
+                        { id: "status", parent: some("facts"), width: variant("share", 33.34), height: variant("share", 100.0), direction: none },
+                        { id: "orders", parent: none, width: variant("share", 100.0), height: variant("share", 70.0), direction: none },
                     ],
                 },
                 {
                     key: "regional-rollup", title: "Regional rollup", live: true,
                     cells: [
-                        { id: "trend", row: "trend", span: 12n, height: some(72n) },
-                        { id: "north", row: "regions", span: 6n, height: some(18n) },
-                        { id: "south", row: "regions", span: 6n, height: some(18n) },
+                        { id: "trend", parent: none, width: variant("share", 100.0), height: variant("share", 80.0), direction: none },
+                        { id: "regions", parent: none, width: variant("share", 100.0), height: variant("share", 20.0), direction: some(variant("across", null)) },
+                        { id: "north", parent: some("regions"), width: variant("share", 50.0), height: variant("share", 100.0), direction: none },
+                        { id: "south", parent: some("regions"), width: variant("share", 50.0), height: variant("share", 100.0), direction: none },
                     ],
                 },
             ], ArrayType(StructType({ key: StringType, title: StringType, live: BooleanType, cells: ArrayType(Placement) })));
@@ -277,14 +285,18 @@ export const libraryGalleryPages = example({
                         item={p => ({
                             key: p.key,
                             label: p.title,
-                            sublabel: East.str`${p.cells.size()} components`,
+                            // What a page holds: its placements that are not groups.
+                            sublabel: East.str`${p.cells.filter((_$2, c) => c.direction.hasTag("none")).size()} components`,
                             status: p.live.ifElse(
                                 () => some(Library.status("Live", "success")),
                                 () => some(Library.status("Draft", "neutral", true)),
                             ),
                             media: (
                                 <SnapGrid data={p.cells} variant="wireframe"
-                                    cell={c => SnapGrid.cell({ key: c.id, row: c.row, span: c.span, height: c.height, content: <Text>{c.id}</Text> })} />
+                                    cell={c => c.direction.match({
+                                        some: (_$2, direction) => SnapGrid.group({ key: c.id, parent: c.parent, direction, width: c.width, height: c.height }),
+                                        none: () => SnapGrid.cell({ key: c.id, parent: c.parent, width: c.width, height: c.height, content: <Text>{c.id}</Text> }),
+                                    })} />
                             ),
                             action: "Open in builder →",
                             draggable: false,
@@ -317,24 +329,29 @@ export const libraryGalleryHosted = example({
     description: "A gallery with no toolbar of its own — its host's Grid · List control lays it out from State",
     fn: East.function([], UIComponentType, (_$) => (
         <Reactive>{$ => {
-            const Placement = StructType({ id: StringType, row: StringType, span: IntegerType, height: OptionType(IntegerType) });
+            // `direction` is `some` for a group; each placement's sizes are shares of the room its group gives it.
+            const Placement = StructType({
+                id: StringType, parent: OptionType(StringType), width: SnapGrid.Types.Size, height: SnapGrid.Types.Size,
+                direction: OptionType(SnapGrid.Types.Direction),
+            });
             const templates = $.const([
-                { key: "blank", title: "Blank grid", summary: "12-col · empty", cells: [] },
+                { key: "blank", title: "Blank grid", summary: "Empty page", cells: [] },
                 {
                     key: "summary", title: "Summary", summary: "KPI rail ×4 · Revenue trend",
                     cells: [
-                        { id: "k1", row: "kpis", span: 3n, height: some(10n) },
-                        { id: "k2", row: "kpis", span: 3n, height: some(10n) },
-                        { id: "k3", row: "kpis", span: 3n, height: some(10n) },
-                        { id: "k4", row: "kpis", span: 3n, height: some(10n) },
-                        { id: "trend", row: "chart", span: 12n, height: some(30n) },
+                        { id: "kpis", parent: none, width: variant("share", 100.0), height: variant("share", 25.0), direction: some(variant("across", null)) },
+                        { id: "k1", parent: some("kpis"), width: variant("share", 25.0), height: variant("share", 100.0), direction: none },
+                        { id: "k2", parent: some("kpis"), width: variant("share", 25.0), height: variant("share", 100.0), direction: none },
+                        { id: "k3", parent: some("kpis"), width: variant("share", 25.0), height: variant("share", 100.0), direction: none },
+                        { id: "k4", parent: some("kpis"), width: variant("share", 25.0), height: variant("share", 100.0), direction: none },
+                        { id: "trend", parent: none, width: variant("share", 100.0), height: variant("share", 75.0), direction: none },
                     ],
                 },
                 {
                     key: "brief", title: "Report brief", summary: "Heading · Note · Table",
                     cells: [
-                        { id: "heading", row: "head", span: 12n, height: some(8n) },
-                        { id: "table", row: "body", span: 12n, height: some(34n) },
+                        { id: "heading", parent: none, width: variant("share", 100.0), height: variant("share", 15.0), direction: none },
+                        { id: "table", parent: none, width: variant("share", 100.0), height: variant("share", 85.0), direction: none },
                     ],
                 },
             ], ArrayType(StructType({ key: StringType, title: StringType, summary: StringType, cells: ArrayType(Placement) })));
@@ -359,7 +376,10 @@ export const libraryGalleryHosted = example({
                             sublabel: t.summary,
                             media: (
                                 <SnapGrid data={t.cells} variant="wireframe"
-                                    cell={c => SnapGrid.cell({ key: c.id, row: c.row, span: c.span, height: c.height, content: <Text>{c.id}</Text> })} />
+                                    cell={c => c.direction.match({
+                                        some: (_$2, direction) => SnapGrid.group({ key: c.id, parent: c.parent, direction, width: c.width, height: c.height }),
+                                        none: () => SnapGrid.cell({ key: c.id, parent: c.parent, width: c.width, height: c.height, content: <Text>{c.id}</Text> }),
+                                    })} />
                             ),
                             draggable: false,
                         })}

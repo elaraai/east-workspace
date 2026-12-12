@@ -20,8 +20,11 @@
  *   its words and a chevron.
  * - **seg** — a segment group filling its row: 32px of icons, or 24px of mono
  *   10.5 / 600 capitals; the chosen segment on `--brand-tint` in `--brand-dd`.
- *   A group whose names do not fit its row — a pane narrowed by its scroll bar
- *   — stacks them, one 28px row each, so no name is ever cut.
+ *   A group whose widest name does not fit an equal segment — a pane narrowed
+ *   by its scroll bar, a pill's settings — gives each segment the width its
+ *   own name needs, the room left shared (`data-own`); one whose names do not
+ *   fit its row even so stacks them, one 28px row each, so no name is ever
+ *   cut.
  * - **pill** — what a well holds: 32px, its field's kind, its name, its
  *   aggregate on `--paper-3` and its remove; when the pill carries a note
  *   (`right · split by Type`, `goal 450k`, `top 2 + Other`), it opens to
@@ -30,10 +33,23 @@
  *   the chip ever overflows the pane; a field its source lacks dashed in
  *   `--neg`. An empty place is the dashed **wellSlot**, which a field dragged
  *   over it tints.
- * - **menu** — a pill's menu: a head, 32px items with their icons, a rule and
- *   its form.
- * - the source's fields, last: a search box and 32px rows — a grip, the kind,
- *   the name, the unit and a check once a well holds it.
+ * - **pillItem** — a pill's place in its well: its row, then, while it is
+ *   open, its settings under it (**pillArea**, #1961) — no edge of their own,
+ *   a 2px start rule in `--rule` tying them to their pill, whose edge turns
+ *   the brand's — in the pane, never over it; 6px after the rule and nothing
+ *   at their end, their forms and headings' bodies no inset of their own, so
+ *   a group of names has the most of the pane's width: a date's Period, which
+ *   stood in one row in a popover, stands in one row here, each name as wide
+ *   as it needs.
+ * - **menu** — what a pill's settings hold: a head, 32px items with their
+ *   icons, a rule and its form.
+ * - **fold** — a heading that folds in place (#1960, #1961): every section
+ *   under the wells, a series' Style and Goal and format, and a split value's
+ *   row; closed, it says what is set under it. A section's body stands where
+ *   its fields stood before it folded, so no control is narrower for it.
+ * - the source's fields, last: under a heading naming the source and how many
+ *   fields it has, a search box and 32px rows — a grip, the kind, the name,
+ *   the unit and a check once a well holds it.
  * - a visual's **alerts** (#1674), where the builder was given their record:
  *   the popover list's rows in a box of the tab's own, New alert under them;
  *   one edited, its fields 12px apart over a foot of its actions — its Now's
@@ -127,15 +143,16 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
         "root", "selection", "eyebrow", "lbl", "name", "meta",
         "data", "reads", "read", "noReads",
         "config", "configHead", "lockNote", "description",
-        "layout", "field", "fieldLabel", "rowField", "heightField",
+        "layout", "field", "fieldLabel", "heightField",
         "footer", "empty", "emptyTitle", "emptyHint",
         "part", "form", "fld", "fldLabel", "fldHint",
         "box", "boxIcon", "boxName", "boxCaret", "match", "matchEquals", "stop",
         "seg", "segItem",
         "wells", "well", "wellSlots", "wellSlot", "wellHelp", "wellError",
-        "pill", "pillKind", "pillOpen", "pillHead", "pillFoot", "pillName", "pillNote", "pillAgg", "pillAggText", "pillRemove",
+        "pillItem", "pillArea", "pill", "pillKind", "pillOpen", "pillHead", "pillFoot", "pillName", "pillNote", "pillAgg", "pillAggText", "pillRemove",
         "menu", "menuHead", "menuItem", "menuItemIcon", "menuRule", "menuForm", "swatches", "swatch", "swatchDot",
-        "fields", "fieldsHead", "count", "fieldSearch", "fieldSearchIcon", "fieldSearchInput", "fieldRows", "fieldRow", "fieldGrip", "fieldKind", "fieldName",
+        "fold", "foldMark", "foldLabel", "foldSaid",
+        "fields", "fieldSearch", "fieldSearchIcon", "fieldSearchInput", "fieldRows", "fieldRow", "fieldGrip", "fieldKind", "fieldName",
         "fieldUnit", "fieldCheck", "fieldNone",
         "alerts", "alertEditor", "alertFoot", "alertFootStart", "alertFootActions",
         "statuses", "status", "statusHead", "statusControls",
@@ -151,8 +168,9 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
         /* The selected placement: its name and its component's key. */
         selection: { ...SECTION, gap: "{spacing.1}" },
         eyebrow: { textStyle: "caption.eyebrow" },
-        /* The tab's small label: the head's, a well's, a menu's and the fields' — a group of fields' 6px further under what is over it. */
-        lbl: { ...LBL, "&[data-fields-group]": { paddingTop: "6px" } },
+        /* The tab's small label: the head's, a well's, a menu's and the fields' — a group of fields' 6px further under what is over it;
+           an axis's group's (#1960) 6px over its first field, as a well's label stands over its pills. */
+        lbl: { ...LBL, "&[data-fields-group]": { paddingTop: "6px" }, "[data-configure-axis] > &": { marginBottom: "6px" } },
         /* The placement's name: DM Sans 16 / 600 on a 21px line. */
         name: { fontFamily: "heading", fontSize: "{fontSizes.title.sm}", fontWeight: "{fontWeights.semibold}", lineHeight: "21px", color: "fg", overflowWrap: "anywhere" },
         /* What it is — `chart · column · orders` — mono 10.5 on a 13px line. */
@@ -206,8 +224,8 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             gap: "{spacing.3}",
         },
         fieldLabel: { textStyle: "body.sm", color: "fg" },
-        rowField: { flex: "none", width: "72px" },
-        heightField: { flex: "none", width: "96px" },
+        /* The width's and the height's amount fields (#1962): as wide as the strip over them, as every control of the pane is. */
+        heightField: { flex: "none", width: "100%" },
         footer: {
             textStyle: "mono.xs",
             marginTop: "auto",
@@ -237,10 +255,18 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
         },
         emptyTitle: { textStyle: "caption.eyebrow" },
         emptyHint: { textStyle: "body.sm", maxWidth: "220px", color: "fg.muted", textWrap: "pretty" },
-        /* The Configure tab's sections (#1672): fields 12px apart, ruled off from the next section. */
-        part: { ...SECTION, gap: "{spacing.3}", ...FORM },
-        /* A form among a section's fields: a kind's options. */
-        form: { display: "flex", flexDirection: "column", minWidth: 0 },
+        /* The Configure tab's sections (#1672): fields 12px apart, ruled off from the next section. A section's folding
+           heading's body (#1961) holds them as the section did: 12px apart, at its full width. */
+        part: {
+            ...SECTION, gap: "{spacing.3}", ...FORM,
+            "& > [data-fold] > [data-fold-body]": { gap: "{spacing.3}", paddingInline: "0", paddingBottom: "0" },
+        },
+        /* A form among a section's fields: a kind's options. In an axis's group (#1960), a field of the tab's own standing
+           over the group's form — a combo's right axis's Scale — is 12px over it, as the form's own fields are apart. */
+        form: {
+            display: "flex", flexDirection: "column", minWidth: 0,
+            "&[data-configure-axis] > [data-configure] + [data-field-form]": { marginTop: "{spacing.3}" },
+        },
         /* A field: its label 6px over its control, its hint under it; tinted while changed. */
         fld: { display: "flex", flexDirection: "column", gap: "6px", minWidth: 0, ...CHANGED },
         fldLabel: FIELD_LABEL,
@@ -296,6 +322,8 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             "&[data-size=sm]": { height: "{spacing.6}" },
             /* Inside a pill — a combo's value's side — it is as wide as its words. */
             "&[data-fit]": { width: "auto", flex: "none", gridAutoColumns: "auto" },
+            /* Its widest name wider than an equal segment: each segment as wide as its own name needs, the room left shared. */
+            "&[data-own]": { gridAutoColumns: "auto" },
             /* Its names wider than its row: one row a segment. */
             "&[data-stack]": { display: "flex", flexDirection: "column", height: "auto" },
         },
@@ -380,6 +408,23 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
         wellHelp: { ...SAID, color: "fg.subtle" },
         /* A pill whose field the source does not have: what it says replaces the well's help. */
         wellError: { ...SAID, color: "fg.danger" },
+        /* A pill's place in its well (#1961): its row, then its settings while they are open. */
+        pillItem: { display: "flex", flexDirection: "column", gap: "{spacing.1}", minWidth: 0 },
+        /* A pill's settings, open under it in the pane (#1961): no edge of their own, a 2px start rule tying them to their
+           pill, 6px after it and nothing at their end — a pill's width less 8, the most a group of names can have there, so
+           a date's Period stands in one row, its segments each as wide as its name; what a value's or a group's menu holds
+           stands at the area's own edge. */
+        pillArea: {
+            display: "flex",
+            flexDirection: "column",
+            minWidth: 0,
+            paddingInlineStart: "6px",
+            borderInlineStartWidth: "2px",
+            borderInlineStartStyle: "solid",
+            borderInlineStartColor: "border.subtle",
+            ...FORM,
+            "& > [data-pill-menu]": { padding: "0" },
+        },
         /* One pill: 32px, its kind, its name and what it is set to, and its remove. */
         pill: {
             display: "flex",
@@ -403,6 +448,8 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
                 minHeight: "{spacing.8}",
                 padding: "0",
             },
+            /* Its settings open under it (#1961): its edge the brand's. */
+            "&[data-open]": { borderColor: "brand.solid" },
             /* A field its source does not have: dashed in the danger's edge, its name in the danger's ink. */
             "&[data-missing]": { borderStyle: "dashed", borderColor: "status.neg" },
             /* A field dragged over it, which a drop would put in its place. */
@@ -546,7 +593,27 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
         },
         menuItemIcon: { ...icon("11px"), width: "14px", color: "fg.subtle", '[aria-checked="true"] > &': { color: "brand.fg" } },
         menuRule: { height: "1px", marginBlock: "{spacing.1}", background: "border.subtle" },
-        menuForm: { display: "flex", flexDirection: "column", gap: "10px", padding: "6px {spacing.2} {spacing.2}", minWidth: 0 },
+        /* A menu's form, and a folding heading's body: inset 8 — but in a pill's settings (#1961), which stand in the pane at its
+           own width, none inline. */
+        menuForm: { display: "flex", flexDirection: "column", gap: "10px", padding: "6px {spacing.2} {spacing.2}", minWidth: 0, "[data-pill-area] &": { paddingInline: "0" } },
+        /* A heading that folds in place (#1960, #1961): a chevron, its label and, closed, what it holds set — one 32px row, its
+           words from its start: what is set stands beside the label, never centred in the room after it. */
+        fold: {
+            display: "flex",
+            alignItems: "center",
+            gap: "{spacing.2}",
+            width: "100%",
+            minHeight: "{spacing.8}",
+            paddingInline: "{spacing.2}",
+            borderRadius: "{radii.sm}",
+            textAlign: "start",
+            _hover: { background: "bg.canvas" },
+            _focusVisible: { outline: "none", boxShadow: "focus" },
+        },
+        foldMark: { ...icon("10px"), color: "fg.subtle", transform: "rotate(-90deg)", "[aria-expanded=true] > &": { transform: "rotate(0deg)" } },
+        /* A heading's label is the tab's small label; a split value's row's, a field's (#1961). */
+        foldLabel: { ...LBL, "[data-fold=row] &": { ...FIELD_LABEL } },
+        foldSaid: { flex: 1, minWidth: 0, fontFamily: "mono", fontSize: "{fontSizes.label.sm}", color: "fg.subtle" },
         /* A series' colour swatches (#1873): Auto / As the series + the five series tokens. */
         swatches: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: "{spacing.1}" },
         swatch: {
@@ -586,13 +653,10 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             '&[data-token="series.5"]': { background: "series.5" },
             '&[data-token="custom"]': { background: "fg.muted" },
         },
-        /* The source's fields, last: a section 8px apart, with no rule under it. */
-        fields: { ...SECTION, gap: "{spacing.2}", borderBottomWidth: "0" },
-        fieldsHead: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "{spacing.3}", minHeight: "{spacing.4}" },
-        /* How many: a 16px chip on `--paper-3`, mono 9.5 / 500. */
-        count: {
-            flex: "none", display: "inline-block", minWidth: "{spacing.4}", ...oneLineBox(16, 0), paddingInline: "{spacing.1}", borderRadius: "{radii.sm}",
-            background: "bg.subtle", color: "fg.muted", fontFamily: "mono", fontSize: "{fontSizes.label.xs}", fontWeight: "{fontWeights.medium}", textAlign: "center",
+        /* The source's fields, last: a section 8px apart, with no rule under it — its folding heading's body (#1961) too. */
+        fields: {
+            ...SECTION, gap: "{spacing.2}", borderBottomWidth: "0",
+            "& > [data-fold] > [data-fold-body]": { gap: "{spacing.2}", paddingInline: "0", paddingBottom: "0" },
         },
         /* The fields' search: a 32px box, a magnifier and what is typed. */
         fieldSearch: {

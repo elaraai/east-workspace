@@ -140,7 +140,7 @@ describe("a deck's tile (#1879)", () => {
 /** The deck placed and saved, its statuses as given. */
 function deckCell(statuses: NonNullable<Parameters<typeof v.deck>[0]["statuses"]>): ValueTypeOf<typeof StudioCellType> {
     const content = v.of("lines", v.deck({ item: v.group("line"), values: [], status: "state", statuses }));
-    return { key: "c1", row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content };
+    return { key: "c1", parent: none, width: variant("share", 50.0), height: variant("content", null), title: none, content };
 }
 
 /** The Configure tab over a deck, on e3 under the page's answers, and the requests it makes. */
@@ -148,7 +148,7 @@ async function configure(placed: ValueTypeOf<typeof StudioCellType>) {
     const east = studioEast();
     const requests: Request[] = [];
     const selection = east.inspectorSelection([], east.sourceNames([LINES]), [placed], some("c1"));
-    const value = { selection, sources: [LINES], editors: [...studioEditors], onRequest: (request: Request) => { requests.push(request); return null; } };
+    const value = { selection, sources: [LINES], editors: [...studioEditors], onRequest: (request: Request) => { requests.push(request); return null; }, onSelect: () => null };
     const { container } = await onE3(
         <VisualAnswersProvider sources={[LINES]}>
             <StudioConfigure value={value} saved={placed.content} pages={[]} placements={[{ cell: placed, name: "Lines" }]} dnd={{ wells: "test.wells", fields: "test.fields" }} />

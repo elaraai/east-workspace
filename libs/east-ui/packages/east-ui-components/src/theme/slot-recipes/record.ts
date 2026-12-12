@@ -405,9 +405,13 @@ export const recordSlotRecipe = defineSlotRecipe({
         /* A group's label (east-workspace#1915): its words whole in a part of their own (its one child), which the renderer
            measures — centred over the part of its group in view and clear of the held columns (`--record-group-shift`,
            the renderer's geometry, from its segment's middle to that part's), and not drawn (`data-dropped`) where that part,
-           less the group's inset at each end, is narrower than the words. Never cut: no ellipsis on any frame. */
+           less the group's inset at each end, is narrower than the words. Its box is that part less the inset at each end
+           (`--record-group-part`, the renderer's width of the part; unset, its whole segment's): never wider, never
+           elsewhere, so its hover, its title and its press stay over its own group's columns in view. Never cut: no
+           ellipsis on any frame. */
         groupLabel: {
-            position: "relative", textAlign: "center", fontFamily: "mono", fontSize: "label.xs", fontWeight: 600, letterSpacing: "label", textTransform: "uppercase",
+            position: "relative", alignSelf: "center", width: `calc(var(--record-group-part, 100% + ${GROUP_INSET} * 2) - ${GROUP_INSET} * 2)`,
+            textAlign: "center", fontFamily: "mono", fontSize: "label.xs", fontWeight: 600, letterSpacing: "label", textTransform: "uppercase",
             lineHeight: "18px", color: "fg.subtle", whiteSpace: "nowrap", transform: "translateX(var(--record-group-shift, 0px))",
             "& > span": { display: "inline-block" },
             "&[data-dropped]": { visibility: "hidden" },
@@ -415,7 +419,7 @@ export const recordSlotRecipe = defineSlotRecipe({
                past the pinned column (`--record-pin`, the renderer's geometry) and the group's own inset, never wider than
                that part (`--record-group-shown`, the width of the group's columns in view) less the inset at each end. */
             "[data-phone] &": {
-                alignSelf: "center", maxWidth: `min(100%, calc(var(--record-group-shown, 100% + ${GROUP_INSET} * 2) - ${GROUP_INSET} * 2))`,
+                alignSelf: "center", width: "auto", maxWidth: `min(100%, calc(var(--record-group-shown, 100% + ${GROUP_INSET} * 2) - ${GROUP_INSET} * 2))`,
                 overflow: "hidden", transform: "none",
                 position: "sticky", left: `calc(var(--record-pin, 0px) + ${GROUP_INSET})`, right: GROUP_INSET,
             },

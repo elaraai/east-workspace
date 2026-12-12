@@ -4,42 +4,53 @@
  */
 
 /**
- * The Studio's pages record through a deploy (#1669, #1759, #1894) — run with
- * `E3_UI_INTEGRATION=1`, as the specs here that run on a stock runner are.
+ * The Studio's pages record through a deploy (#1669, #1759, #1894, #1960, #1962) —
+ * run with `E3_UI_INTEGRATION=1`, as the specs here that run on a stock runner
+ * are.
  *
  * A workspace's pages were stored with a placement holding a component's key,
  * then with a placement holding content — a component, a visual or a text
  * block — then with each entry holding what it is, its project, its title
- * and its tags as fields of its own. A release whose entries say whether they
- * are published carries each with the pages record's rows steps,
- * `Studio.migrations.cellContent`, `Studio.migrations.entryFields` then
- * `Studio.migrations.entryPublished`, which a deploy runs on a runner:
+ * and its tags as fields of its own, then with each saying whether it is
+ * published, then with its charts storing their axes. A release whose pages
+ * are laid out in rows and columns that nest carries each with the pages
+ * record's rows steps, `Studio.migrations.cellContent`,
+ * `Studio.migrations.entryFields`, `Studio.migrations.entryPublished`,
+ * `Studio.migrations.chartAxes` then `Studio.migrations.entryLayout`, which a
+ * deploy runs on a runner; `chartAxes` gives every chart its axes with nothing
+ * set, and leaves a record whose placements hold no chart as it was;
+ * `entryLayout` lays each layout's rows of 12 columns out as groups — a row of
+ * two placements or more an `across` group in the page's `down` group, a
+ * placement alone on its line in the page's group itself, a page of one line
+ * in none:
  *
- * - **M1**: from the first form, the deploy plans the three steps and applies
+ * - **M1**: from the first form, the deploy plans the five steps and applies
  *   each in a commit of its own; every placement's key is `component(key)`
  *   after them, in a page's draft, its live version and a template, each
- *   layout with no starting filters (#1673); each entry holds its fields — a
- *   page its draft and its live version, a template its layout as its draft;
- *   and each says whether it is published.
+ *   layout with no starting filters (#1673) and laid out in groups (#1962);
+ *   each entry holds its fields — a page its draft and its live version, a
+ *   template its layout as its draft; and each says whether it is published.
  * - **M2**: the record at the new type, without its steps, is refused, and the
  *   workspace keeps what it held.
  * - **M3**: from the second form — a workspace the first step was deployed to
- *   — the deploy plans the last two steps alone, and builds the indexes the
+ *   — the deploy plans the last four steps alone, and builds the indexes the
  *   release declares over the carried entries, the readers' among them.
  * - **M4**: from the second form in a record that never listed a step — one
  *   first declared once a placement held content, as the Studio's examples
- *   declared theirs — the release lists the last two steps alone, which the
+ *   declared theirs — the release lists the last four steps alone, which the
  *   deploy plans and applies.
- * - **M5**: that record under a release that lists the three steps is
+ * - **M5**: that record under a release that lists the five steps is
  *   refused: it has applied none, so the deploy would start at the first,
  *   which takes a form the record never held; the workspace keeps what it
  *   held.
  * - **M6**: from the third form — a workspace the first two steps were
- *   deployed to — the deploy plans the last step alone: a page with a
+ *   deployed to — the deploy plans the last three steps alone: a page with a
  *   published version is published, a page with none and a template are not.
  * - **M7**: from the third form in a record that listed the second step alone
  *   — as the Studio's examples declared theirs — the release lists the last
- *   two, and the deploy plans the last alone.
+ *   four, and the deploy plans the last three alone.
+ * - **M8**: from the fourth form — a workspace whose record listed the second
+ *   and third steps — the deploy plans the last two steps alone.
  *
  * What a later release that changes an entry's form owes — a step of its own —
  * is refused where the record is declared, with no deploy, as a record that
@@ -58,7 +69,7 @@ import {
     type EastType, type ValueTypeOf,
 } from '@elaraai/east';
 import { Studio } from '@elaraai/e3-ui';
-import { StudioEntryV2Type } from '@elaraai/e3-ui/internal';
+import { StudioEntryV2Type, StudioEntryV3Type } from '@elaraai/e3-ui/internal';
 import { assertRefused, assertRefusedWithoutStep, recordDeploy } from './testing/record-deploy.js';
 
 const enabled = process.env['E3_UI_INTEGRATION'] === '1';
@@ -66,6 +77,7 @@ const enabled = process.env['E3_UI_INTEGRATION'] === '1';
 type Key = ValueTypeOf<typeof Studio.Types.Key>;
 type Pages = ValueTypeOf<typeof Studio.Types.Pages>;
 type EntryV2 = ValueTypeOf<typeof StudioEntryV2Type>;
+type EntryV3 = ValueTypeOf<typeof StudioEntryV3Type>;
 
 function secondInput(fn: Expr<EastType>): EastType {
     const type = Expr.type(fn);
@@ -79,10 +91,13 @@ const EntryBefore = secondInput(Studio.migrations.cellContent);
 const EntryContent = secondInput(Studio.migrations.entryFields);
 /** One entry as it was stored once it held its fields, before it said whether it is published: the type the third step takes. */
 const EntryFields = secondInput(Studio.migrations.entryPublished);
+/** One entry as it was stored once it said whether it is published, before its charts stored their axes: the type the fourth step takes. */
+const EntryPublished = secondInput(Studio.migrations.chartAxes);
 /** The pages record's type under each. */
 const PagesBefore = DictType(Studio.Types.Key, EntryBefore);
 const PagesContent = DictType(Studio.Types.Key, EntryContent);
 const PagesFields = DictType(Studio.Types.Key, EntryFields);
+const PagesPublished = DictType(Studio.Types.Key, EntryPublished);
 
 const keys = compareFor(Studio.Types.Key);
 const samePages = equalFor(Studio.Types.Pages);
@@ -157,18 +172,71 @@ const SEED_FIELDS = new SortedMap<Key, EntryV2>([
     }],
 ], keys);
 
+/** A layout once a placement could reach down through a later row: each placement reaching none. */
+const reachingNone = (page: EntryV2['draft']): EntryV3['draft'] => ({ ...page, cells: page.cells.map((cell) => ({ ...cell, through: none })) });
+
+/**
+ * The same record once an entry said whether it is published: each placement reaching through no later row, the
+ * Overview, with a live version, published; the Detail and the template not.
+ */
+const SEED_PUBLISHED = new SortedMap<Key, EntryV3>([...SEED_FIELDS].map(([key, entry]): [Key, EntryV3] => [key, {
+    ...entry,
+    draft: reachingNone(entry.draft),
+    live: entry.live.type === 'some' ? some({ version: entry.live.value.version, page: reachingNone(entry.live.value.page) }) : none,
+    published: entry.live.type === 'some',
+}]), keys);
+
+/** A size `entry_layout` writes: a share of the room its group gives a placement, a px size, or its content's own. */
+const share = (p: number) => variant('share', p);
+const fixed = (px: bigint) => variant('fixed', px);
+const content = variant('content', null);
+type Size = ReturnType<typeof share> | ReturnType<typeof fixed> | typeof content;
+
+/** A placement as `entry_layout` leaves it: in a group, or on the page where `parent` is null; its title as it was. */
+const laid = (key: string, parent: string | null, width: Size, height: Size, title: string | null, component: string) =>
+    ({ key, parent: parent === null ? none : some(parent), width, height, title: title === null ? none : some(title), content: variant('component', component) });
+/** A group as `entry_layout` makes it. */
+const group = (key: string, parent: string | null, direction: 'across' | 'down', height: Size) =>
+    ({ key, parent: parent === null ? none : some(parent), width: share(100), height, title: none, content: variant('group', variant(direction, null)) });
+
+/**
+ * The layouts `entry_layout` lays out from {@link HELD}: the Overview's second row, of two placements stretched to 240 px,
+ * an `across` group in the page's `down` group, each 240 px high; its live version and the template two lines of one
+ * placement each, in the page's group; the Detail one line, in no group.
+ */
+const LAID = {
+    overview: [
+        group('page', null, 'down', share(100)),
+        laid('c-kpi', 'page', share(100), content, null, 'kpi_rail'),
+        group('row-r2', 'page', 'across', content),
+        laid('c-trend', 'row-r2', share(800 / 12), fixed(240n), 'Revenue', 'revenue_trend'),
+        laid('c-bars', 'row-r2', share(400 / 12), fixed(240n), null, 'breakdown_bars'),
+    ],
+    live: [
+        group('page', null, 'down', share(100)),
+        laid('c-kpi', 'page', share(100), content, null, 'kpi_rail'),
+        laid('c-trend', 'page', share(100), content, null, 'revenue_trend'),
+    ],
+    detail: [laid('d-kpi', null, share(100), content, null, 'kpi_rail')],
+    starter: [
+        group('page', null, 'down', share(100)),
+        laid('t-kpi', 'page', share(100), content, null, 'kpi_rail'),
+        laid('t-trend', 'page', share(100), content, 'Trend', 'revenue_trend'),
+    ],
+};
+
 /**
  * The same record, carried: each entry what it was, under its key's project and its layout's title, with no tags — the
- * Overview published, the Detail and the template not.
+ * Overview published, the Detail and the template not — its layouts laid out in groups.
  */
 const CARRIED: Pages = Studio.value([
     {
         key: OVERVIEW,
-        draft: { title: 'Overview', cells: cellsAfter(HELD.overview), filters: [] },
-        live: { version: 3n, page: { title: 'Overview', cells: cellsAfter(HELD.live), filters: [] } },
+        draft: { title: 'Overview', cells: LAID.overview, filters: [] },
+        live: { version: 3n, page: { title: 'Overview', cells: LAID.live, filters: [] } },
     },
-    { key: DETAIL, draft: { title: 'Detail', cells: cellsAfter(HELD.detail), filters: [] } },
-    { key: STARTER, template: { title: 'Starter', cells: cellsAfter(HELD.starter), filters: [] } },
+    { key: DETAIL, draft: { title: 'Detail', cells: LAID.detail, filters: [] } },
+    { key: STARTER, template: { title: 'Starter', cells: LAID.starter, filters: [] } },
 ]);
 
 /** The release a workspace was first on: its pages stored with a component's key in each placement. */
@@ -207,9 +275,9 @@ const before3EntryStep = () => e3.package('studio', '1.8.0', e3.record('pages', 
     migrations: (migration) => [migration.rows('entry_fields', Studio.migrations.entryFields)],
 }));
 
-/** The release whose entries say whether they are published, for a record that never listed the first step: the last two. */
-const withEntrySteps = (version: string) => e3.package('studio', version, e3.record('pages', Studio.Types.Pages, {
-    initial: Studio.value([]),
+/** The release after that: its entries say whether they are published, for a record that listed the second step alone. */
+const before4 = () => e3.package('studio', '1.9.0', e3.record('pages', PagesPublished, {
+    initial: SEED_PUBLISHED as ValueTypeOf<typeof PagesPublished>,
     mutations: (mutation) => ({ patch: mutation.patch() }),
     migrations: (migration) => [
         migration.rows('entry_fields', Studio.migrations.entryFields),
@@ -217,7 +285,19 @@ const withEntrySteps = (version: string) => e3.package('studio', version, e3.rec
     ],
 }));
 
-/** The release whose entries say whether they are published, with the three steps and the indexes a page lists the entries by. */
+/** The release whose pages are laid out in groups, for a record that never listed the first step: the last four. */
+const withEntrySteps = (version: string) => e3.package('studio', version, e3.record('pages', Studio.Types.Pages, {
+    initial: Studio.value([]),
+    mutations: (mutation) => ({ patch: mutation.patch() }),
+    migrations: (migration) => [
+        migration.rows('entry_fields', Studio.migrations.entryFields),
+        migration.rows('entry_published', Studio.migrations.entryPublished),
+        migration.rows('chart_axes', Studio.migrations.chartAxes),
+        migration.rows('entry_layout', Studio.migrations.entryLayout),
+    ],
+}));
+
+/** The release whose pages are laid out in groups, with the five steps and the indexes a page lists the entries by. */
 const withSteps = (version: string) => e3.package('studio', version, e3.record('pages', Studio.Types.Pages, {
     initial: Studio.value([]),
     mutations: (mutation) => ({ patch: mutation.patch() }),
@@ -232,6 +312,8 @@ const withSteps = (version: string) => e3.package('studio', version, e3.record('
         migration.rows('cell_content', Studio.migrations.cellContent),
         migration.rows('entry_fields', Studio.migrations.entryFields),
         migration.rows('entry_published', Studio.migrations.entryPublished),
+        migration.rows('chart_axes', Studio.migrations.chartAxes),
+        migration.rows('entry_layout', Studio.migrations.entryLayout),
     ],
 }));
 
@@ -245,15 +327,15 @@ describe('the Studio\'s pages record through a deploy, from the form whose place
     // A repository a test, its workspace on the release a workspace was first on.
     const suite = recordDeploy('studio-migration', before1);
 
-    it('M1: a deploy carries the pages a workspace held — the three steps, a commit each, every placement its component\'s content, every entry its fields and whether it is published', async () => {
+    it('M1: a deploy carries the pages a workspace held — the five steps, a commit each, every placement its component\'s content, every entry its fields and whether it is published, every layout in groups', async () => {
         const plans = await suite.deploy(withSteps('2.0.0'));
-        assert.deepEqual(plans, [{ record: 'records/pages', action: variant('migrate', { steps: ['cell_content', 'entry_fields', 'entry_published'] }) }]);
+        assert.deepEqual(plans, [{ record: 'records/pages', action: variant('migrate', { steps: ['cell_content', 'entry_fields', 'entry_published', 'chart_axes', 'entry_layout'] }) }]);
         // Each step in a commit of its own, in order, then the indexes the release declares, built in one of theirs.
-        assert.deepEqual((await suite.history('pages')).slice(0, 4),
-            ['$reindex', '$migrate:entry_published', '$migrate:entry_fields', '$migrate:cell_content']);
+        assert.deepEqual((await suite.history('pages')).slice(0, 6),
+            ['$reindex', '$migrate:entry_layout', '$migrate:chart_axes', '$migrate:entry_published', '$migrate:entry_fields', '$migrate:cell_content']);
 
         const carried = await readPages(suite);
-        assert.ok(samePages(carried, CARRIED), 'every placement holds its component as content, and every entry what it is, its project, its title and no tags: a page its draft and its live version, the template its layout as its draft — the page with a live version published, the others not');
+        assert.ok(samePages(carried, CARRIED), 'every placement holds its component as content, and every entry what it is, its project, its title and no tags: a page its draft and its live version, the template its layout as its draft — the page with a live version published, the others not — each layout in groups');
 
         // The steps are applied once: the next deploy of the release keeps the record.
         assert.deepEqual((await suite.deploy(withSteps('2.0.2'))).map((plan) => plan.action.type), ['keep']);
@@ -269,11 +351,11 @@ describe('the Studio\'s pages record through a deploy, from the form whose place
     // A repository a test, its workspace on the release the first step was deployed with.
     const suite = recordDeploy('studio-migration-content', before2);
 
-    it('M3: a deploy plans the last two steps alone — the first is the workspace\'s already — carries each entry to its fields and whether it is published, and builds the indexes over them', async () => {
+    it('M3: a deploy plans the last four steps alone — the first is the workspace\'s already — carries each entry to its fields and whether it is published, and builds the indexes over them', async () => {
         const plans = await suite.deploy(withSteps('2.0.0'));
-        assert.deepEqual(plans, [{ record: 'records/pages', action: variant('migrate', { steps: ['entry_fields', 'entry_published'] }) }]);
-        assert.deepEqual((await suite.history('pages')).slice(0, 3), ['$reindex', '$migrate:entry_published', '$migrate:entry_fields']);
-        assert.ok(samePages(await readPages(suite), CARRIED), 'each entry holds what it is, its project, its title, no tags and whether it is published, its layouts as they were');
+        assert.deepEqual(plans, [{ record: 'records/pages', action: variant('migrate', { steps: ['entry_fields', 'entry_published', 'chart_axes', 'entry_layout'] }) }]);
+        assert.deepEqual((await suite.history('pages')).slice(0, 5), ['$reindex', '$migrate:entry_layout', '$migrate:chart_axes', '$migrate:entry_published', '$migrate:entry_fields']);
+        assert.ok(samePages(await readPages(suite), CARRIED), 'each entry holds what it is, its project, its title, no tags and whether it is published, its layouts in groups');
 
         // The indexes, each led by what an entry is, are built over the carried entries: each by its name, whether an
         // entry may stand under several of its keys, and whether the record holds it built.
@@ -292,17 +374,17 @@ describe('the Studio\'s pages record through a deploy, from a record that never 
     // A repository a test, its workspace on a release that declared the record once a placement held content, with no step.
     const suite = recordDeploy('studio-migration-unlisted', before2Unlisted);
 
-    it('M4: the release lists the last two steps alone — the record has applied none, and the first is not its own — and the deploy carries each entry to its fields and whether it is published', async () => {
+    it('M4: the release lists the last four steps alone — the record has applied none, and the first is not its own — and the deploy carries each entry to its fields and whether it is published', async () => {
         const plans = await suite.deploy(withEntrySteps('2.0.0'));
-        assert.deepEqual(plans, [{ record: 'records/pages', action: variant('migrate', { steps: ['entry_fields', 'entry_published'] }) }]);
-        assert.deepEqual((await suite.history('pages')).slice(0, 2), ['$migrate:entry_published', '$migrate:entry_fields']);
-        assert.ok(samePages(await readPages(suite), CARRIED), 'each entry holds what it is, its project, its title, no tags and whether it is published, its layouts as they were');
+        assert.deepEqual(plans, [{ record: 'records/pages', action: variant('migrate', { steps: ['entry_fields', 'entry_published', 'chart_axes', 'entry_layout'] }) }]);
+        assert.deepEqual((await suite.history('pages')).slice(0, 4), ['$migrate:entry_layout', '$migrate:chart_axes', '$migrate:entry_published', '$migrate:entry_fields']);
+        assert.ok(samePages(await readPages(suite), CARRIED), 'each entry holds what it is, its project, its title, no tags and whether it is published, its layouts in groups');
 
         // The steps are applied once: the next deploy of the release keeps the record.
         assert.deepEqual((await suite.deploy(withEntrySteps('2.0.2'))).map((plan) => plan.action.type), ['keep']);
     });
 
-    it('M5: a release that lists the three steps is refused — the deploy would start at the first, which takes the form from before a placement held content — and the workspace keeps what it held', async () => {
+    it('M5: a release that lists the five steps is refused — the deploy would start at the first, which takes the form from before a placement held content — and the workspace keeps what it held', async () => {
         await assertRefused(suite, withSteps('2.0.0'), 'pages', (message) => {
             assert.match(message, /its next migration, 'cell_content', takes it as /);
         });
@@ -313,15 +395,15 @@ describe('the Studio\'s pages record through a deploy, from the form whose entri
     // A repository a test, its workspace on the release the first two steps were deployed with.
     const suite = recordDeploy('studio-migration-fields', before3);
 
-    it('M6: a deploy plans the last step alone — the first two are the workspace\'s already — and each entry says whether it is published: the page with a live version is, the page with none and the template are not', async () => {
+    it('M6: a deploy plans the last three steps alone — the first two are the workspace\'s already — and each entry says whether it is published: the page with a live version is, the page with none and the template are not', async () => {
         const plans = await suite.deploy(withSteps('2.0.0'));
-        assert.deepEqual(plans, [{ record: 'records/pages', action: variant('migrate', { steps: ['entry_published'] }) }]);
-        assert.deepEqual((await suite.history('pages')).slice(0, 2), ['$reindex', '$migrate:entry_published']);
+        assert.deepEqual(plans, [{ record: 'records/pages', action: variant('migrate', { steps: ['entry_published', 'chart_axes', 'entry_layout'] }) }]);
+        assert.deepEqual((await suite.history('pages')).slice(0, 4), ['$reindex', '$migrate:entry_layout', '$migrate:chart_axes', '$migrate:entry_published']);
         const carried = await readPages(suite);
-        assert.ok(samePages(carried, CARRIED), 'each entry as it was, saying whether it is published');
+        assert.ok(samePages(carried, CARRIED), 'each entry as it was, saying whether it is published, its layouts in groups');
         assert.deepEqual([OVERVIEW, DETAIL, STARTER].map((key) => carried.get(key)?.published), [true, false, false]);
 
-        // The step is applied once: the next deploy of the release keeps the record.
+        // The steps are applied once: the next deploy of the release keeps the record.
         assert.deepEqual((await suite.deploy(withSteps('2.0.2'))).map((plan) => plan.action.type), ['keep']);
     });
 });
@@ -330,10 +412,25 @@ describe('the Studio\'s pages record through a deploy, from a record that listed
     // A repository a test, its workspace on a release that declared the record once a placement held content, the second step its one step.
     const suite = recordDeploy('studio-migration-entry-step', before3EntryStep);
 
-    it('M7: the release lists the last step after the one the record listed, and the deploy plans the last alone', async () => {
+    it('M7: the release lists the last three steps after the one the record listed, and the deploy plans the last three alone', async () => {
         const plans = await suite.deploy(withEntrySteps('2.0.0'));
-        assert.deepEqual(plans, [{ record: 'records/pages', action: variant('migrate', { steps: ['entry_published'] }) }]);
-        assert.deepEqual((await suite.history('pages')).slice(0, 1), ['$migrate:entry_published']);
-        assert.ok(samePages(await readPages(suite), CARRIED), 'each entry as it was, saying whether it is published');
+        assert.deepEqual(plans, [{ record: 'records/pages', action: variant('migrate', { steps: ['entry_published', 'chart_axes', 'entry_layout'] }) }]);
+        assert.deepEqual((await suite.history('pages')).slice(0, 3), ['$migrate:entry_layout', '$migrate:chart_axes', '$migrate:entry_published']);
+        assert.ok(samePages(await readPages(suite), CARRIED), 'each entry as it was, saying whether it is published, its layouts in groups');
+    });
+});
+
+describe('the Studio\'s pages record through a deploy, from the form whose entries say whether they are published (E3_UI_INTEGRATION=1)', { skip: !enabled }, () => {
+    // A repository a test, its workspace on a release whose record listed the second and third steps.
+    const suite = recordDeploy('studio-migration-published', before4);
+
+    it('M8: the release lists the last two steps after the two the record listed, and the deploy plans them alone, each layout laid out in groups', async () => {
+        const plans = await suite.deploy(withEntrySteps('2.0.0'));
+        assert.deepEqual(plans, [{ record: 'records/pages', action: variant('migrate', { steps: ['chart_axes', 'entry_layout'] }) }]);
+        assert.deepEqual((await suite.history('pages')).slice(0, 2), ['$migrate:entry_layout', '$migrate:chart_axes']);
+        assert.ok(samePages(await readPages(suite), CARRIED), 'each entry as it was — its placements hold no chart, so no axes to give — its layouts in groups');
+
+        // The steps are applied once: the next deploy of the release keeps the record.
+        assert.deepEqual((await suite.deploy(withEntrySteps('2.0.2'))).map((plan) => plan.action.type), ['keep']);
     });
 });

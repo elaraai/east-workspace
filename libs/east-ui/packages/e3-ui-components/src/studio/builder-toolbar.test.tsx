@@ -13,7 +13,7 @@ import { describe, test, expect, beforeEach, afterEach, beforeAll, afterAll, vi 
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Record } from "@elaraai/e3-ui/internal";
 import { act, settle } from "../e3-web-mount.test-utils.js";
-import { before, mountBuilder, openPage, readRecord, commits, toolbarItems } from "./builder.test-utils.js";
+import { before, mountBuilder, openPage, readRecord, commits, toolbarItems, FULL, share } from "./builder.test-utils.js";
 
 describe("<Studio.Builder> — the toolbar on a row short of room (#1229)", () => {
     // jsdom lays nothing out: a toolbar row's box is `row.px`, an item's width is
@@ -186,7 +186,7 @@ describe("<Studio.Builder> — the toolbar on a row short of room (#1229)", () =
         expect(await commits()).toEqual(["patch", ...before]);
         const template = (await readRecord()).get({ project: "ops", page: "Overview template" })!;
         if (template.kind.type !== "template") throw new Error("expected a template");
-        expect(template.draft.cells.map((c) => [c.key, c.span])).toEqual([["c-kpi", 12n], ["c-trend", 8n]]);
+        expect(template.draft.cells.map((c) => [c.key, c.width])).toEqual([["c-kpi", FULL], ["c-trend", share(66.67)]]);
         await waitFor(() => expect(document.activeElement).toBe(chipOf(container)));
     });
 

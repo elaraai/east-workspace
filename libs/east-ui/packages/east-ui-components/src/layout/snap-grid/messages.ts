@@ -28,17 +28,18 @@ import { formatters } from "../../format/index.js";
  * The SnapGrid's message table.
  *
  * @remarks
- * `span`, `row` and `n` arrive already formatted for the locale; `label` is a
- * tile's name, as its author wrote it.
+ * Numbers and sizes arrive already formatted for the locale — a size in the
+ * canvas's own words, `33%`, `320 px`, `content` or `fill` ({@link SnapGridMessages.sizeShare}
+ * and its kin); `label` is a tile's or a group's name, as its author wrote it.
  */
 export interface SnapGridMessages extends EditingMessages {
     /** The canvas's accessible name. */
     canvasLabel: () => string;
-    /** The end zone at rest. */
+    /** The end zone at rest, over an empty page's room — what to do there (L11). */
     endZoneRest: () => string;
-    /** The end zone while a tile or a card that can land is dragged — words only: the canvas draws Font Awesome's caret beside them (#1263). */
+    /** The end zone while a card that can land is dragged — words only: the canvas draws Font Awesome's caret beside them (#1263). */
     endZoneDragging: () => string;
-    /** The end zone while a drop there would make a new row — words only, the caret beside them. */
+    /** The end zone while a drop there would land the page's first tile — words only, the caret beside them. */
     endZoneTarget: () => string;
     /** The selected tile's remove button. */
     remove: () => string;
@@ -46,48 +47,48 @@ export interface SnapGridMessages extends EditingMessages {
     duplicate: () => string;
     /** The selected tile's edit button, where a host edits what it shows (#1672). */
     edit: () => string;
-    /** The selected tile's badge: its name, and its span of the grid's columns — `Revenue by month · 8/12` (#1672, BLD-3); both numbers are formatted. */
-    tileBadge: (p: { label: string; span: string; of: string }) => string;
+    /** The selected tile's or group's badge: its name, its width and its height — `Revenue by month · 66% × 320 px` (#1672, BLD-3, #1962). */
+    tileBadge: (p: { label: string; width: string; height: string }) => string;
+    /** A share's size — `33%`; `p` is the percent, formatted. */
+    sizeShare: (p: { p: string }) => string;
+    /** A fixed size — `320 px`; `px` is formatted. */
+    sizeFixed: (p: { px: string }) => string;
+    /** A size that is its content's. */
+    sizeContent: () => string;
+    /** A size that is the room left. */
+    sizeFill: () => string;
+    /** A fixed width that gave way to a screen too narrow — `320 px (300 now)`; `size` is the fixed size's words, `now` the px it is laid out at, formatted. */
+    sizeSqueezed: (p: { size: string; now: string }) => string;
     /** A tile duplicated. */
     announceDuplicated: (p: { label: string }) => string;
     /** A tile a host asked to be added (#1673). */
     announceAdded: (p: { label: string }) => string;
-    /** The right-edge handle. */
+    /** The right-edge handle: the width. */
     spanHandle: () => string;
-    /** The bottom-edge handle. */
+    /** The bottom-edge handle: the height. */
     heightHandle: () => string;
     /** The bottom-right corner, which drags both. */
     bothHandle: () => string;
-    /** The bottom-edge handle where the canvas edits a tile's reach (#1868): its height, or past its row the rows below. */
-    reachHandle: () => string;
-    /** A tile's accessible name — `Revenue trend, span 8, row 2`. */
-    tileName: (p: { label: string; span: string; row: string }) => string;
-    /** A tile's accessible name while it reaches down the grid (#1868) — `Open tickets, span 3, rows 1 to 3`; `last` is its last row's number. */
-    tileNameReach: (p: { label: string; span: string; row: string; last: string }) => string;
-    /** A tile's reach changed from the keyboard (#1868) — `Open tickets, 3 rows`; `rows` is `n` formatted. */
-    announceRows: (p: { label: string; n: number; rows: string }) => string;
-    /** Where a drag rests beside a tile — `beside Revenue trend, row 2`. */
-    besideTile: (p: { label: string; row: string }) => string;
-    /** Where a drag rests under a tile, stacking beside adjacent visuals (#1868) — `under Combo chart, row 2`. */
-    underTile: (p: { label: string; row: string }) => string;
-    /** Where a drag rests at a row's end — `at the end of row 2`. */
-    rowEnd: (p: { row: string }) => string;
-    /** Where a drag rests between rows — `a new row 3`. */
-    newRow: (p: { row: string }) => string;
+    /** A tile's accessible name — `Revenue trend, 66% wide, 320 px high`. */
+    tileName: (p: { label: string; width: string; height: string }) => string;
+    /** Where a drag rests beside a tile or a group (L11) — `left of Revenue trend`, `below Revenue trend`. */
+    besideTile: (p: { side: "left" | "right" | "above" | "below"; label: string }) => string;
+    /** Where a drag rests at the page's edge (L11) — `at the page's left`, `at the page's foot`. */
+    pageEdge: (p: { side: "left" | "right" | "above" | "below" }) => string;
     /** A tile selected. */
     announceSelected: (p: { label: string }) => string;
-    /** A tile's span changed from the keyboard. */
-    announceSpan: (p: { label: string; span: string }) => string;
+    /** A tile's size changed from the keyboard — `Revenue trend, 66% wide, 320 px high`. */
+    announceSize: (p: { label: string; width: string; height: string }) => string;
     /** A tile removed. */
     announceRemoved: (p: { label: string }) => string;
     /** The selection cleared. */
     announceCleared: () => string;
-    /** The toolbar's grid chip — `12 col · snap on`. */
+    /** The toolbar's grid chip — `20 px grid · snap on`. */
     gridChip: () => string;
     /** When the source last confirmed a Save — `Saved · 14:32`; `time` is formatted for the locale. */
     saved: (p: { time: string }) => string;
-    /** The design width readout — `1440 px`; `px` is formatted for the locale. */
-    widthReadout: (p: { px: string }) => string;
+    /** The design width readout — `1440 px`, then ` · one column` where the page is one column, or ` · fixed widths squeezed` where a fixed width gave way (L7, L8); `px` is formatted for the locale. */
+    widthReadout: (p: { px: string; column?: boolean | undefined; squeezed?: boolean | undefined }) => string;
     /** The zoom control's accessible name. */
     zoomLabel: () => string;
     /** The zoom-out button. */
@@ -104,36 +105,36 @@ export interface SnapGridMessages extends EditingMessages {
     noSelectionHint: () => string;
     /** An Apply a screen asked for that cannot run here, when nothing else says why (#998). */
     applyRefused: () => string;
-    /** A phone's row eyebrow — `Row 2`. */
-    phoneRow: (p: { row: string }) => string;
-    /** After it, while the row is short — `4 columns free`. */
+    /** A phone's eyebrow over the tiles of a group — its name. */
+    phoneRow: (p: { label: string }) => string;
+    /** After it, while the group's shares leave room — `20% free`; `count` is `n` formatted. */
     phoneFree: (p: { n: number; count: string }) => string;
-    /** A tile's span as a phone's caption and stepper read it — `8 / 12`. */
-    phoneSpan: (p: { span: string }) => string;
+    /** A tile's sizes as a phone's caption reads them — `66% × 320 px`. */
+    phoneSpan: (p: { width: string; height: string }) => string;
     /** A tile's caption while a conflict waits. */
     phoneConflict: () => string;
     /** The page's last control, and a card's way in. */
     phoneAdd: () => string;
-    /** The tile bar's eyebrow — `Row 2 · Orders by week`. */
-    phoneBarHead: (p: { row: string; label: string }) => string;
+    /** The tile bar's eyebrow — `Charts · Orders by week`, its group's name first when it sits in one. */
+    phoneBarHead: (p: { group?: string | undefined; label: string }) => string;
     /** Closing the tile bar. */
     phoneBarClose: () => string;
     /** The tile bar's Move. */
     phoneMove: () => string;
     /** The tile bar's Remove. */
     phoneRemove: () => string;
-    /** The span stepper's name. */
+    /** The width stepper's name. */
     phoneSpanLabel: () => string;
-    /** The stepper's minus. */
+    /** The stepper's minus: a share 5 less, a fixed width a cell less. */
     phoneNarrower: () => string;
     /** The stepper's plus. */
     phoneWider: () => string;
-    /** What a span comes to — `Columns 1–4 of 12 · 4 free in row 2`, `Columns 1–8 of 12 · row 2 is full`. */
-    phoneColumns: (p: { first: string; last: string; free: number; freeCount: string; row: string }) => string;
-    /** A slot making a new row. */
+    /** What the tile's sizes come to — `66% wide · 320 px high`. */
+    phoneColumns: (p: { width: string; height: string }) => string;
+    /** The slot of a page of no tiles. */
     phoneNewRow: () => string;
-    /** A slot in a row — `Into row 2`, `Into row 2 · narrows to 3`. */
-    phoneInto: (p: { row: string; narrows?: string | undefined }) => string;
+    /** A slot beside a tile, in its group — `Below Revenue trend`, `Right of Revenue trend`. */
+    phoneInto: (p: { side: "left" | "right" | "above" | "below"; label: string }) => string;
     /** The place bar's head while moving. */
     phoneMoving: (p: { label: string }) => string;
     /** The place bar's head while adding. */
@@ -144,8 +145,8 @@ export interface SnapGridMessages extends EditingMessages {
     phoneMoveLine: () => string;
     /** What the place bar says while adding. */
     phoneAddLine: () => string;
-    /** The place bar's count — `7 slots · span 4 of 12 · a new row always fits`. */
-    phoneSlots: (p: { n: number; count: string; span: string }) => string;
+    /** The place bar's count — `7 slots`. */
+    phoneSlots: (p: { n: number; count: string }) => string;
     /** A page of no tiles — its heading; `page` its name, when it has one. */
     phoneEmpty: (p: { page?: string | undefined }) => string;
     /** Under it: what to do first. */
@@ -158,14 +159,12 @@ export interface SnapGridMessages extends EditingMessages {
     phoneIssues: () => string;
     /** It with nothing to choose. */
     phoneIssuesNone: () => string;
-    /** A conflict's eyebrow — `Conflict · Row 2`. */
-    phoneIssueHead: (p: { row: string }) => string;
+    /** A conflict's eyebrow — `Conflict · Revenue trend`. */
+    phoneIssueHead: (p: { label: string }) => string;
     /** My side. */
     phoneMine: () => string;
     /** Theirs. */
     phoneTheirs: () => string;
-    /** Where a span of mine stands — `columns 1–4`. */
-    phoneIssueColumns: (p: { first: string; last: string }) => string;
     /** Takes theirs. */
     phoneKeepTheirs: () => string;
     /** Keeps mine. */
@@ -175,36 +174,37 @@ export interface SnapGridMessages extends EditingMessages {
 /** The SnapGrid's English messages — the default table. */
 export const snapGridMessages: SnapGridMessages = {
     ...editingMessages,
-    // A tile's span, as a builder's side panel names it; its other fields read as they are named.
-    conflictField: ({ field }) => (field === "span" ? "Column span" : editingMessages.conflictField({ field })),
+    // A node's group and sizes, as a builder's side panel names them; its other fields read as they are named.
+    conflictField: ({ field }) => (field === "width" ? "Width" : field === "height" ? "Height" : field === "parent" ? "Group"
+        : editingMessages.conflictField({ field })),
     canvasLabel: () => "Page layout",
-    endZoneRest: () => "Drag from the library · new 12-col row",
-    endZoneDragging: () => "Drop between rows, beside a tile, or here",
-    endZoneTarget: () => "Drop component here · snaps to a new 12-col row",
+    endZoneRest: () => "Drag from the library",
+    endZoneDragging: () => "Drop here",
+    endZoneTarget: () => "Drop component here",
     remove: () => "Remove from page",
     duplicate: () => "Duplicate",
     edit: () => "Edit",
-    tileBadge: ({ label, span, of }) => `${label} · ${span}/${of}`,
+    tileBadge: ({ label, width, height }) => `${label} · ${width} × ${height}`,
+    sizeShare: ({ p }) => `${p}%`,
+    sizeFixed: ({ px }) => `${px} px`,
+    sizeContent: () => "content",
+    sizeFill: () => "fill",
+    sizeSqueezed: ({ size, now }) => `${size} (${now} now)`,
     announceDuplicated: ({ label }) => `Duplicated ${label}`,
     announceAdded: ({ label }) => `Added ${label}`,
-    spanHandle: () => "Drag to change span",
+    spanHandle: () => "Drag to change width",
     heightHandle: () => "Drag to change height",
-    bothHandle: () => "Drag to change span and height",
-    reachHandle: () => "Drag to change height, or past the row to reach the rows below",
-    tileName: ({ label, span, row }) => `${label}, span ${span}, row ${row}`,
-    tileNameReach: ({ label, span, row, last }) => `${label}, span ${span}, rows ${row} to ${last}`,
-    announceRows: ({ label, n, rows }) => `${label}, ${rows} ${n === 1 ? "row" : "rows"}`,
-    besideTile: ({ label, row }) => `beside ${label}, row ${row}`,
-    underTile: ({ label, row }) => `under ${label}, row ${row}`,
-    rowEnd: ({ row }) => `at the end of row ${row}`,
-    newRow: ({ row }) => `a new row ${row}`,
+    bothHandle: () => "Drag to change width and height",
+    tileName: ({ label, width, height }) => `${label}, ${width} wide, ${height} high`,
+    besideTile: ({ side, label }) => `${side === "left" ? "left of" : side === "right" ? "right of" : side} ${label}`,
+    pageEdge: ({ side }) => `at the page's ${side === "above" ? "top" : side === "below" ? "foot" : side}`,
     announceSelected: ({ label }) => `Selected ${label}`,
-    announceSpan: ({ label, span }) => `${label}, span ${span}`,
+    announceSize: ({ label, width, height }) => `${label}, ${width} wide, ${height} high`,
     announceRemoved: ({ label }) => `Removed ${label}`,
     announceCleared: () => "Selection cleared",
-    gridChip: () => "12 col · snap on",
+    gridChip: () => "20 px grid · snap on",
     saved: ({ time }) => `Saved · ${time}`,
-    widthReadout: ({ px }) => `${px} px`,
+    widthReadout: ({ px, column, squeezed }) => `${px} px${column === true ? " · one column" : squeezed === true ? " · fixed widths squeezed" : ""}`,
     zoomLabel: () => "Zoom",
     zoomOut: () => "Zoom out",
     zoomIn: () => "Zoom in",
@@ -213,37 +213,36 @@ export const snapGridMessages: SnapGridMessages = {
     noSelection: () => "No selection",
     noSelectionHint: () => "Click a component on the grid to arrange it",
     applyRefused: () => "The drafts could not be saved",
-    phoneRow: ({ row }) => `Row ${row}`,
-    phoneFree: ({ n, count }) => `${count} ${n === 1 ? "column" : "columns"} free`,
-    phoneSpan: ({ span }) => `${span} / 12`,
+    phoneRow: ({ label }) => label,
+    phoneFree: ({ count }) => `${count}% free`,
+    phoneSpan: ({ width, height }) => `${width} × ${height}`,
     phoneConflict: () => "Conflict",
     phoneAdd: () => "Add a component",
-    phoneBarHead: ({ row, label }) => `Row ${row} · ${label}`,
+    phoneBarHead: ({ group, label }) => (group === undefined ? label : `${group} · ${label}`),
     phoneBarClose: () => "Clear the selection",
     phoneMove: () => "Move",
     phoneRemove: () => "Remove",
-    phoneSpanLabel: () => "Column span",
-    phoneNarrower: () => "Decrease span",
-    phoneWider: () => "Increase span",
-    phoneColumns: ({ first, last, free, freeCount, row }) => `Columns ${first}–${last} of 12 · ${free <= 0 ? `row ${row} is full` : `${freeCount} free in row ${row}`}`,
+    phoneSpanLabel: () => "Width",
+    phoneNarrower: () => "Narrower",
+    phoneWider: () => "Wider",
+    phoneColumns: ({ width, height }) => `${width} wide · ${height} high`,
     phoneNewRow: () => "New row",
-    phoneInto: ({ row, narrows }) => (narrows === undefined ? `Into row ${row}` : `Into row ${row} · narrows to ${narrows}`),
+    phoneInto: ({ side, label }) => `${side === "left" ? "Left of" : side === "right" ? "Right of" : side === "above" ? "Above" : "Below"} ${label}`,
     phoneMoving: ({ label }) => `Moving · ${label}`,
     phoneAdding: ({ label }) => `Adding · ${label}`,
     phoneCancel: () => "Cancel",
     phoneMoveLine: () => "Tap a dashed slot to move it there. Nothing moves until you do.",
     phoneAddLine: () => "Tap a dashed slot to add it there. Nothing is added until you do.",
-    phoneSlots: ({ n, count, span }) => `${count} ${n === 1 ? "slot" : "slots"} · span ${span} of 12 · a new row always fits`,
+    phoneSlots: ({ n, count }) => `${count} ${n === 1 ? "slot" : "slots"}`,
     phoneEmpty: ({ page }) => (page === undefined ? "No components" : `No components on ${page}`),
     phoneEmptyFirst: () => "Tap Add a component and pick one.",
     phoneEmptyThen: () => "Tap a dashed slot to place it.",
     phoneSaved: ({ n, count }) => `Saved ${count} ${n === 1 ? "change" : "changes"}`,
     phoneIssues: () => "Issues",
     phoneIssuesNone: () => "No issues. Your changes can be saved.",
-    phoneIssueHead: ({ row }) => `Conflict · Row ${row}`,
+    phoneIssueHead: ({ label }) => `Conflict · ${label}`,
     phoneMine: () => "Mine",
     phoneTheirs: () => "Theirs",
-    phoneIssueColumns: ({ first, last }) => `columns ${first}–${last}`,
     phoneKeepTheirs: () => "Keep theirs",
     phoneKeepMine: () => "Keep mine",
 };
@@ -283,7 +282,7 @@ export interface SnapGridMessagesProviderProps {
  * ```tsx
  * const GERMAN: Partial<SnapGridMessages> = {
  *     remove: () => "Von der Seite entfernen",
- *     endZoneRest: () => "Aus der Bibliothek ziehen · neue 12-Spalten-Zeile",
+ *     endZoneRest: () => "Aus der Bibliothek ziehen",
  * };
  *
  * <I18nProvider locale="de-DE">

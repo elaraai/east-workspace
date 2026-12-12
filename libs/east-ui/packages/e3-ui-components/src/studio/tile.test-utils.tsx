@@ -62,7 +62,7 @@ export function filterPage(...conditions: string[]) {
 
 /** A placement holding content. */
 export function cell(key: string, content: ValueTypeOf<typeof StudioCellType>["content"]): ValueTypeOf<typeof StudioCellType> {
-    return { key, row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content };
+    return { key, parent: none, width: variant("share", 50.0), height: variant("content", null), title: none, content };
 }
 
 /**

@@ -107,6 +107,7 @@ import { layoutOf } from "./page-entry.js";
 import { StudioEditFrame, StudioPageFrame, type StudioFrameAuthor } from "./page-frame.js";
 import { pageStanding, type PageStanding } from "./page-status.js";
 import { studioEast } from "./studio-east.js";
+import { componentLeastHeights, leastSize } from "./visual/values.js";
 
 /** The renderer's payload, decoded. */
 type StudioLibraryValue = ValueTypeOf<typeof StudioLibraryComponent.schema>;
@@ -200,14 +201,33 @@ function pageRow(entry: RecordSliceEntry): PageRow | undefined {
 /** A placement holds no content in a wireframe: its frame alone. */
 const noContent = () => null;
 
-/** A layout's wireframe — a card's media: the snap grid, a frame a placement, at a twelfth of the page's scale. */
-const LayoutWireframe = memo(function LayoutWireframe({ cells }: { cells: readonly Cell[] }) {
-    const tiles = useMemo(() => cells.map((cell): SnapGridLayoutCell => ({
-        key: cell.key, row: cell.row, through: cell.through, span: cell.span,
-        height: some(cell.height.type === "some" ? cell.height.value / 12n : 12n),
-        align: cell.align, frame: true,
-    })), [cells]);
-    return <SnapGridTiles wireframe cells={tiles} content={noContent} />;
+/** A wireframe's heights: a twelfth of the page's. */
+const WIREFRAME_SCALE = 1 / 12;
+
+/** Props of {@link LayoutWireframe}. */
+interface LayoutWireframeProps {
+    /** The layout's placements, in order. */
+    readonly cells: readonly Cell[];
+    /** Each listed component's declared least height, in px, by its key ({@link componentLeastHeights}). */
+    readonly heights: ReadonlyMap<string, bigint>;
+}
+
+/**
+ * A layout's wireframe — a card's media: the snap grid, a frame a placement, its groups nesting them across and down
+ * (#1962), each tile at least its least size — a component's its own where it declares one, as the page draws it —
+ * its heights at a twelfth of the page's.
+ */
+const LayoutWireframe = memo(function LayoutWireframe({ cells, heights }: LayoutWireframeProps) {
+    const tiles = useMemo(() => cells.map((cell): SnapGridLayoutCell => {
+        const least = leastSize(cell.content, cell.height, heights);
+        return {
+            key: cell.key, parent: cell.parent, width: cell.width, height: cell.height,
+            direction: cell.content.type === "group" ? some(cell.content.value) : none,
+            minWidth: least === undefined ? none : some(least.w), minHeight: least === undefined ? none : some(least.h),
+            frame: true,
+        };
+    }), [cells, heights]);
+    return <SnapGridTiles wireframe scale={WIREFRAME_SCALE} cells={tiles} content={noContent} />;
 });
 
 /**
@@ -224,7 +244,7 @@ const LayoutWireframe = memo(function LayoutWireframe({ cells }: { cells: readon
  * @returns The card
  */
 function entryItem(row: PageRow, view: View, open: boolean, summary: string, m: StudioMessages, words: Formatters): LibraryItemValue {
-    const n = row.entry.draft.cells.length;
+    const n = studioEast().placements(row.entry.draft.cells).length;
     return libraryCard({
         key: printKey(row.key), label: row.entry.title,
         sublabel: some(textEqual(summary, "") ? m.blankSummary() : summary),
@@ -241,6 +261,8 @@ type Primary = "open" | "edit" | "start";
 interface CardFace {
     /** The layout it draws: a published page's live version — what Open shows — else its draft; a template's own. */
     readonly cells: Cell[];
+    /** How many components the layout places: its placements that are not groups. */
+    readonly placed: number;
     /** What the layout places, in words. */
     readonly summary: string;
     /** Where its page stands, for an author; `undefined` for a reader, and on a template's. */
@@ -262,7 +284,7 @@ interface CardFace {
  * @returns The card
  */
 function placeItem(row: PageRow, face: CardFace, action: string, m: StudioMessages, words: Formatters): LibraryItemValue {
-    const n = face.cells.length;
+    const n = face.placed;
     const standing = face.standing;
     return {
         ...libraryCard({
@@ -353,6 +375,8 @@ function useEntryGallery({ view, open, components, place, onPress }: GalleryOpti
     const sources = place?.sources;
     const author = place?.author;
     const inPlace = place !== undefined;
+    // Each listed component's declared least height: what a card's wireframe lays a placement of it out at, as the page does.
+    const heights = useMemo(() => componentLeastHeights(components), [components]);
     const faceOf = useMemo(() => {
         const east = studioEast();
         const sourceNames = sources === undefined ? undefined : east.sourceNames(sources);
@@ -368,6 +392,7 @@ function useEntryGallery({ view, open, components, place, onPress }: GalleryOpti
             const cells = (inPlace ? layoutOf(entry, "live") : undefined)?.cells ?? entry.draft.cells;
             const face: CardFace = {
                 cells,
+                placed: east.placements(cells).length,
                 summary: east.layoutSummary(components, cells),
                 standing: author === undefined || sourceNames === undefined || template ? undefined : pageStanding(entry, east, sourceNames, componentNames, m),
                 // A page never published has nothing to read: an author's press is Edit.
@@ -382,7 +407,7 @@ function useEntryGallery({ view, open, components, place, onPress }: GalleryOpti
         item: (row) => (inPlace
             ? placeItem(row, faceOf(row), actionOf(faceOf(row).primary), m, words)
             : entryItem(row, view, view === "pages" && open.type === "some" && keyEqual(open.value, row.key), faceOf(row).summary, m, words)),
-        media: (row) => <LayoutWireframe cells={faceOf(row).cells} />,
+        media: (row) => <LayoutWireframe cells={faceOf(row).cells} heights={heights} />,
         // In place a card is a group of buttons: its press its primary's, named for its card; an author's Edit and More after it.
         ...(inPlace ? {
             extras: (row): LibraryCardExtras => {
@@ -392,7 +417,7 @@ function useEntryGallery({ view, open, components, place, onPress }: GalleryOpti
             },
         } : {}),
         onOpen: (_key, row) => onPress(row),
-    }), [view, open, faceOf, actionOf, inPlace, author, onPress, m, words]);
+    }), [view, open, faceOf, actionOf, inPlace, author, onPress, heights, m, words]);
 }
 
 /** Props of {@link NewPage}. */

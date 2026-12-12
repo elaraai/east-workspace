@@ -22,9 +22,11 @@
  *  - O5 in the builder a chart's Legend is an option under its Stack, the same
  *    24px segments, no name cut: Hidden takes the legend off the tile, and a
  *    pie offers its values, its names or none.
- *  - O6 a value's menu holds its Format after which way is better: four 24px
- *    segments side by side, no name cut, a help line under them; a currency's
- *    code in a 32px box in a block under them; the menu no wider for it, and
+ *  - O6 a value's settings, open under its pill in the pane (#1961), hold its
+ *    Format after which way is better: four segments in one 24px row, no name
+ *    cut — each as wide as its own name, as four equal ones need 285px and the
+ *    pane leaves the settings 279 — a help line under them; a currency's code
+ *    in a 32px box in a block under them; the settings no wider for it, and
  *    the tile printing as the format says.
  *
  * Every measurement is taken from the laid-out page.
@@ -37,6 +39,7 @@ import { expect, type Locator, type Page } from "playwright/test";
 import { test } from "./kept-page";
 import { settled } from "./settle";
 import { openConfigure } from "./studio-configure-page";
+import { DESKTOP_PAGE, pageWidth } from "./studio-visuals-page";
 
 /** The showcase's page of chart options. */
 const PAGE = "e3/studio/studio/studioChartOptions";
@@ -57,6 +60,9 @@ async function openOptions(page: Page): Promise<Locator> {
     await entry.scrollIntoViewIfNeeded();
     const grid = entry.locator("[data-snap-grid]").first();
     await expect(grid).toBeVisible({ timeout: 20_000 });
+    // The page at the width a desktop's specs read a Studio page at, a third of it as wide as they read a tile of 4 of the
+    // 12 columns (#1962).
+    await pageWidth(page, grid, DESKTOP_PAGE);
     await expect.poll(() => grid.evaluate((root) => root.querySelectorAll("[data-chart-pie], [data-studio-summary], [data-studio-chart] svg.visx-svg, [data-studio-chart] svg").length), { timeout: 60_000 }).toBeGreaterThanOrEqual(4);
     await expect(grid.locator('[data-snap-grid-cell="c-formats"] tbody tr').first()).toBeVisible({ timeout: 30_000 });
     await settled(page);
@@ -87,18 +93,19 @@ function readPie(grid: Locator, key: string) {
     }, key);
 }
 
-/** A group of segments, read: its box, each segment's height and words — the chosen one starred — and whether any name is cut. */
+/** A group of segments, read: its box, each segment's height and words — the chosen one starred — and whether any segment or name is cut. */
 function readStrip(root: Locator, name: string) {
     return root.evaluate((el, strip) => {
         const group = el.querySelector(`[data-seg-strip="${strip}"]`);
         if (group === null) return null;
         const box = group.getBoundingClientRect();
         const segments = [...group.querySelectorAll("button")];
+        const names = [...group.querySelectorAll("[data-seg-name]")];
         return {
             w: box.width, h: box.height,
             heights: segments.map((segment) => segment.getBoundingClientRect().height),
             words: segments.map((segment) => `${segment.textContent}${segment.getAttribute("aria-pressed") === "true" ? "*" : ""}`),
-            cut: segments.some((segment) => segment.scrollWidth > segment.clientWidth),
+            cut: [...segments, ...names].some((part) => part.scrollWidth > part.clientWidth),
         };
     }, name);
 }
@@ -193,20 +200,24 @@ test.describe("The options a Studio chart and a value take (#1672)", () => {
         await expect(tile.locator("path[data-chart-slice]")).toHaveCount(3);
     });
 
-    test("O6: a value's menu holds its Format after which way is better — four 24px segments side by side, no name cut, its help under them; a currency's code a 32px box in a block under them; the tile prints as it says", async ({ page }) => {
+    test("O6: a value's settings hold its Format after which way is better — four segments in one row, each as wide as its name, no name cut, its help under them; a currency's code a 32px box in a block under them; the tile prints as it says", async ({ page }) => {
         await page.setViewportSize({ width: 1440, height: 1100 });
         const { tile, tab } = await openConfigure(page);
         await tab.locator("[data-seg-strip=kinds]").getByRole("button", { name: "Pie" }).click();
         await expect(tile.locator("[data-chart-pie-note]")).toHaveText("USD · share of 1.28M");
         await tab.locator("[data-well=value] [data-pill-open]").click();
-        const menu = page.locator("[data-pill-menu=value]");
+        // Under the pill, in the pane: no popover.
+        const menu = tab.locator("[data-well=value] [data-pill-area=value] [data-pill-menu=value]");
         await expect(menu).toBeVisible();
         await settled(page);
-        // Its width, to the pixel: the popover's opening leaves a hair of scale.
         const width = Math.round((await menu.boundingBox())!.width);
         expect(await menu.locator("[data-field]").evaluateAll((fields) => fields.map((field) => field.getAttribute("data-field")))).toEqual(["period", "goal", "better", "format", "label"]);
         const better = (await readStrip(menu, "better"))!;
+        // Four equal segments need 285px (four of its widest, Percent, 70 each, three rules and its edge); the pane leaves the
+        // settings 279: one 24px row, each segment as wide as its own name, none cut.
         expect(await readStrip(menu, "format")).toEqual({ w: better.w, h: 24, heights: [22, 22, 22, 22], words: ["Auto*", "Number", "Percent", "Money"], cut: false });
+        await expect(menu.locator("[data-seg-strip=format]")).toHaveAttribute("data-own", "");
+        await expect(menu.locator("[data-seg-strip=format]")).not.toHaveAttribute("data-stack", "");
         await expect(menu.locator("[data-field=format]")).toContainText("Auto shows it as its field's format says.");
 
         // A plain number: no currency to name under the legend.

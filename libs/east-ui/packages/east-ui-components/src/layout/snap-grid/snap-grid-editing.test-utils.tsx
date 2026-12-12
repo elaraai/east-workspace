@@ -4,7 +4,7 @@
  */
 
 /**
- * The SnapGrid's editing canvas under test (#990) — ONE page of tiles, built by
+ * The SnapGrid's editing canvas under test (#990, #1962) — ONE page of tiles and groups, built by
  * the east-ui factory and COMPILED over a `State.bind` source the test holds,
  * written through the inline `onUpdate` adapter: the host renders again with
  * its latest value, as a `Reactive` would ({@link EditingSnapGrid.confirm}).
@@ -47,30 +47,46 @@ import type { SnapGridJoined } from "./use-snap-grid-editing.js";
 
 // ── The page's data ─────────────────────────────────────────────────────────
 
-/** A tile of the page — where it sits, its name, how far a height drag shrinks it, and where it sits in a taller row. */
+/** A node of the page — a tile, or a group where `dir` is set: the group it sits in, its sizes, how far a height drag shrinks it, and its name. */
 export const Tile = StructType({
     id: StringType,
-    row: StringType,
-    span: IntegerType,
-    height: OptionType(IntegerType),
+    parent: OptionType(StringType),
+    width: SnapGrid.Types.Size,
+    height: SnapGrid.Types.Size,
     minHeight: OptionType(IntegerType),
     name: StringType,
-    align: SnapGrid.Types.Align,
+    dir: OptionType(SnapGrid.Types.Direction),
 });
-/** One tile, decoded. */
+/** One node, decoded. */
 export type TileValue = ValueTypeOf<typeof Tile>;
 /** The page's source. */
 export const Tiles = ArrayType(Tile);
 
-/** The page: the KPI rail, the trend beside the breakdown, and the board. */
+/** A share of its room. */
+export const shareOf = (p: number): TileValue["width"] => variant("share", p);
+/** A fixed size, in px. */
+export const fixedOf = (px: number): TileValue["width"] => variant("fixed", BigInt(px));
+/** A tile, at the page's root unless it names its group. */
+export function tileOf(id: string, name: string, width: TileValue["width"], height: TileValue["height"], parent?: string, minHeight?: number): TileValue {
+    return { id, parent: parent === undefined ? none : some(parent), width, height, minHeight: minHeight === undefined ? none : some(BigInt(minHeight)), name, dir: none };
+}
+
+/**
+ * The page: the KPI rail; the charts row — the trend, 60%, beside the breakdown, 40%; and the board. Laid out at the
+ * fixture's 1020px — a page 1000 wide, every box with its gap — the rail's box is 0,0 1000 × 120, the trend's 0,120
+ * 600 × 220, the breakdown's 600,120 400 × 220, the board's 0,340 1000 × 180.
+ */
 export const SEED: readonly TileValue[] = [
-    { id: "kpi", row: "kpis", span: 12n, height: none, minHeight: none, name: "KPI rail", align: variant("top", null) },
-    { id: "trend", row: "charts", span: 8n, height: none, minHeight: some(120n), name: "Revenue trend", align: variant("top", null) },
-    { id: "region", row: "charts", span: 4n, height: none, minHeight: none, name: "Breakdown bars", align: variant("top", null) },
-    { id: "board", row: "board", span: 12n, height: none, minHeight: none, name: "Assignment board", align: variant("top", null) },
+    tileOf("kpi", "KPI rail", shareOf(100), fixedOf(100)),
+    { id: "charts", parent: none, width: shareOf(100), height: fixedOf(200), minHeight: none, name: "Charts", dir: some(variant("across", null)) },
+    tileOf("trend", "Revenue trend", shareOf(60), shareOf(100), "charts", 120),
+    tileOf("region", "Breakdown bars", shareOf(40), shareOf(100), "charts"),
+    tileOf("board", "Assignment board", shareOf(100), fixedOf(160)),
 ];
-/** The page's rows as drawn, each by its tiles' keys: the rail; the trend beside the breakdown; the board. */
-export const SEED_ROWS = [["kpi"], ["trend", "region"], ["board"]];
+/** The page's tiles in reading order. */
+export const SEED_TILES = ["kpi", "trend", "region", "board"];
+/** The page's nodes as the source holds them, each `id@parent`. */
+export const SEED_TREE = ["kpi@", "charts@", "trend@charts", "region@charts", "board@"];
 
 /** The library its cards come from. */
 export const PALETTE = "palette";
@@ -97,11 +113,12 @@ const NO_BLOCKED = East.function([DragEventType], BooleanType, ($, event) => {
     return allowed;
 });
 
-/** The author's check: a tile is at least 3 columns wide. */
+/** The author's check: a tile's share of its row is 37% at least. */
 const READY = East.function([Tile], Editing.Types.Readiness, ($, tile) => {
     const result = $.let(variant("ready", null), Editing.Types.Readiness);
-    $.if(tile.span.less(3n), ($2) => {
-        $2.assign(result, variant("invalid", [{ field: "span", message: "A tile spans 3 columns at least" }]));
+    const narrow = $.let(tile.width.match({ share: (_$2, p) => p.less(37.0), fixed: () => false, content: () => false, fill: () => false }));
+    $.if(narrow, ($2) => {
+        $2.assign(result, variant("invalid", [{ field: "width", message: "A tile is 37% wide at least" }]));
     });
     return result;
 });
@@ -116,8 +133,12 @@ export interface CanvasOptions {
     veto?: boolean;
     /** The author's readiness check ({@link READY}). */
     ready?: boolean;
-    /** Whether a dropped card makes a tile — `edit.create` (default `true`). */
+    /** Whether a dropped card makes a tile — `edit.create`, its height 120px (default `true`). */
     creates?: boolean;
+    /** Whether the canvas makes and turns groups — `edit.group`, a row across named `Row`, a column down `Column` (default `true`). */
+    groups?: boolean;
+    /** The design width (default `1020px`; `1440px` with `chrome`). */
+    width?: string;
     /**
      * The builder's frame (#995), default `false`: the view bound at
      * {@link VIEW_KEY}, a 1440px design width with Desktop, Tablet and Mobile, the
@@ -125,8 +146,6 @@ export interface CanvasOptions {
      * panes ("Palette" and "Inspector"), and each tile's icon and meta.
      */
     chrome?: boolean;
-    /** Whether an align request writes the tile's `align` — `edit.align` (default `false`, #996). */
-    aligns?: boolean;
     /** Whether the author hears the rows the canvas draws — `editing.onDrafted`, kept at {@link DRAFTED_KEY} (default `false`, #996). */
     drafted?: boolean;
     /** Whether a screen asks the canvas for an Apply — the bound `apply`, at {@link APPLY_KEY} (default `false`, #998). */
@@ -141,7 +160,7 @@ export interface CanvasOptions {
     tileActions?: ((key: string) => readonly SnapGridTileAction[]) | undefined;
 }
 
-type Hosted = "joined" | "head" | "banners" | "tileActions";
+type Hosted = "joined" | "head" | "banners" | "tileActions" | "width";
 type Resolved = Required<Omit<CanvasOptions, Hosted>> & Pick<CanvasOptions, Hosted>;
 
 /** The canvas's program — the factory's, compiled. */
@@ -155,19 +174,22 @@ function compileCanvas(o: Resolved): () => ValueTypeOf<typeof UIComponentType> {
         const heard = $.const(East.function([Tiles], NullType, ($2, rows) => { $2(drafted.write(some(rows))); }));
         const applying = $.const(State.bind([SnapGrid.Types.ApplyState], APPLY_KEY, East.value(variant("idle", null), SnapGrid.Types.ApplyState)));
         return SnapGrid.Root(tiles, {
-            cell: (t) => SnapGrid.cell({
-                key: t.id, row: t.row, span: t.span, height: t.height, minHeight: t.minHeight, label: some(t.name), align: t.align,
-                ...(o.chrome ? { icon: some("gauge-high"), meta: some(East.str`${t.id} · sales_daily`) } : {}),
-                content: Text.Root(t.name),
+            cell: (t) => t.dir.match({
+                some: (_$2, direction) => SnapGrid.group({ key: t.id, parent: t.parent, direction, width: t.width, height: t.height, label: some(t.name) }),
+                none: () => SnapGrid.cell({
+                    key: t.id, parent: t.parent, width: t.width, height: t.height, minHeight: t.minHeight, label: some(t.name),
+                    ...(o.chrome ? { icon: some("gauge-high"), meta: some(East.str`${t.id} · sales_daily`) } : {}),
+                    content: Text.Root(t.name),
+                }),
             }),
             guides: true,
             id: SURFACE,
             sources: [PALETTE],
+            width: o.width ?? (o.chrome ? "1440px" : "1020px"),
             ...(o.bound ? { ui } : {}),
             ...(o.applies ? { apply: applying } : {}),
             ...(o.chrome ? {
                 view,
-                width: "1440px",
                 widths: [
                     { label: "Desktop", icon: "desktop", width: "1440px" },
                     { label: "Tablet", icon: "tablet-screen-button", width: "1024px" },
@@ -178,10 +200,16 @@ function compileCanvas(o: Resolved): () => ValueTypeOf<typeof UIComponentType> {
             } : {}),
             ...(o.veto ? { canDrop: NO_BLOCKED } : {}),
             edit: {
-                key: "id", row: "row", span: "span", height: "height",
-                ...(o.aligns ? { align: "align" as const } : {}),
+                key: "id", parent: "parent", width: "width", height: "height",
                 ...(o.creates ? {
-                    create: (_$, card, at) => ({ id: at.key, row: at.row, span: 6n, height: none, minHeight: none, name: card.key, align: variant("top", null) }),
+                    create: (_$, card, at) => ({ id: at.key, parent: at.parent, width: at.width, height: variant("fixed", 120n), minHeight: none, name: card.key, dir: none }),
+                } : {}),
+                ...(o.groups ? {
+                    group: ($2, at) => {
+                        const name = $2.let(at.direction.hasTag("across").ifElse(() => "Row", () => "Column"));
+                        const dir = $2.let(some(at.direction), OptionType(SnapGrid.Types.Direction));
+                        return { id: at.key, parent: at.parent, width: at.width, height: at.height, minHeight: none, name, dir };
+                    },
                 } : {}),
             },
             editing: { onUpdate: tiles.write, ...(o.ready ? { ready: READY } : {}), ...(o.drafted ? { onDrafted: heard } : {}) },
@@ -297,7 +325,7 @@ export async function settle(): Promise<void> {
  */
 export async function mountSnapGrid(options: CanvasOptions = {}): Promise<EditingSnapGrid> {
     const o: Resolved = {
-        seed: SEED, bound: true, veto: false, ready: false, creates: true, chrome: false, aligns: false, drafted: false, applies: false, ...options,
+        seed: SEED, bound: true, veto: false, ready: false, creates: true, groups: true, chrome: false, drafted: false, applies: false, ...options,
     };
     const probe: Probe = { patches: [], applies: [], drafts: [] };
     const program = compileCanvas(o);
@@ -320,8 +348,9 @@ export async function mountSnapGrid(options: CanvasOptions = {}): Promise<Editin
     const utils = render(<>{tree(view())}</>);
     const rerenderLatest = () => act(() => { utils.rerender(<>{tree(view())}</>); });
     const baseline = getStore().getKeyVersion(TILES_KEY);
+    const first = o.seed.find((t) => t.dir.type === "none");
     await waitFor(() => {
-        if (utils.container.querySelector(`[data-snap-grid-tile="${o.seed[0]!.id}"]`) === null) throw new Error("the tiles have not drawn yet");
+        if (first !== undefined && utils.container.querySelector(`[data-snap-grid-tile="${first.id}"]`) === null) throw new Error("the tiles have not drawn yet");
     });
     await settle();
     return {
@@ -416,26 +445,38 @@ export function canvasTestSetup(): void {
 export const origins = (canvas: EditingSnapGrid): string[] => canvas.patches.map((p) => p.origin.type);
 /** Each gesture's label, in order. */
 export const labels = (canvas: EditingSnapGrid): string[] => canvas.patches.map((p) => p.label);
-/** The tiles' order and rows, as the source holds them. */
-export const storedRows = (canvas: EditingSnapGrid): string[] => canvas.stored().map((t) => `${t.id}@${t.row}`);
+/** The page's nodes in the source's order, each `id@parent` — the parent empty at the page's root. */
+export const storedTree = (canvas: EditingSnapGrid): string[] =>
+    canvas.stored().map((t) => `${t.id}@${t.parent.type === "some" ? t.parent.value : ""}`);
+
+/** A node as the source holds it. */
+export const storedNode = (canvas: EditingSnapGrid, id: string): TileValue => {
+    const found = canvas.stored().find((t) => t.id === id);
+    if (found === undefined) throw new Error(`the source holds no ${id}`);
+    return found;
+};
 
 /** A tile's placement box. */
 export const tileEl = (c: HTMLElement, key: string): HTMLElement =>
     c.querySelector<HTMLElement>(`[data-snap-grid-tile="${key}"]`)!;
 
-/** The rows as drawn: each row's tiles, by key, in their order. */
-export const rowsDrawn = (c: HTMLElement): string[][] =>
-    [...c.querySelectorAll<HTMLElement>("[data-snap-grid-row]")].map((row) =>
-        [...row.querySelectorAll<HTMLElement>("[data-snap-grid-tile]")].map((t) => t.getAttribute("data-snap-grid-tile")!));
+/** A group's box on the canvas. */
+export const groupEl = (c: HTMLElement, key: string): HTMLElement | undefined =>
+    [...c.querySelectorAll<HTMLElement>("[data-snap-grid-group]")].find((el) => el.getAttribute("data-snap-grid-group") === key);
 
-/** A tile's span as drawn. */
-export const spanOf = (c: HTMLElement, key: string): number =>
-    Number(tileEl(c, key).style.getPropertyValue("--snap-grid-span"));
+/** The page's box: the one cell a drag rests on. */
+export const pageEl = (c: HTMLElement): HTMLElement => c.querySelector<HTMLElement>("[data-snap-grid-rows]")!;
 
-/** A tile's height as drawn — `null` its content's own. */
-export function heightOf(c: HTMLElement, key: string): number | null {
-    const frame = tileEl(c, key).firstElementChild as HTMLElement;
-    return frame.style.height === "" ? null : Number.parseFloat(frame.style.height);
+/** The tiles as drawn, in reading order. */
+export const tilesDrawn = (c: HTMLElement): string[] =>
+    [...c.querySelectorAll<HTMLElement>("[data-snap-grid-tile]")].map((t) => t.getAttribute("data-snap-grid-tile")!);
+
+/** A node's box as drawn, in the page's own px: its place and its size, the gap included. */
+export function boxOf(c: HTMLElement, key: string): { x: number; y: number; w: number; h: number } {
+    const el = c.querySelector<HTMLElement>(`[data-snap-grid-tile="${key}"]`) ?? groupEl(c, key);
+    if (el === undefined) throw new Error(`no box drawn for ${key}`);
+    const px = (name: string) => Number.parseFloat(el.style.getPropertyValue(name));
+    return { x: px("--snap-grid-x"), y: px("--snap-grid-y"), w: px("--snap-grid-w"), h: px("--snap-grid-h") };
 }
 
 /** The selected tile's key, as the canvas draws it. */
@@ -460,12 +501,14 @@ export function marks(c: HTMLElement): Record<string, string> {
     return out;
 }
 
-/** The end zone under the rows — the gap a drop makes a new last row in. */
+/** The end zone over an empty page's room — a drop on it is the page's first tile; a page that holds a tile draws none (L11). */
 export const endZone = (c: HTMLElement): HTMLElement => c.querySelector<HTMLElement>("[data-snap-grid-end]")!;
 
-/** The gap above row `index` — `0` above the first. */
-export const gapEl = (c: HTMLElement, index: number): HTMLElement =>
-    c.querySelector<HTMLElement>(`[data-snap-grid-gap="${index}"]:not([data-snap-grid-end])`)!;
+/**
+ * Where a drag rests to land at the page's foot (L11): 10 px over the bottom edge of the {@link SEED}'s page, 1000 ×
+ * 520, inside the band along its edge — the drop a page that holds a tile takes there, as an empty page's end zone does.
+ */
+export const PAGE_FOOT = { x: 500, y: 510 };
 
 /** What the canvas's live region last said. */
 export const announced = (c: HTMLElement): string =>
@@ -501,17 +544,18 @@ export async function history(canvas: RenderResult, name: string): Promise<void>
 }
 
 /**
- * Drag a handle of the selected tile by `dy` down (and `dx` across) and let go.
+ * Drag a handle of the selected tile — or group — by `dy` down (and `dx` across) and let go.
  * The handle is the canvas's own pointer handling: its moves and its release
  * reach the handle, which holds the pointer.
  *
  * @param c - The container
- * @param key - The selected tile
+ * @param key - The selected tile or group
  * @param handle - `span`, `height` or `both`
  * @param to - Where the pointer lets go, in client px, from where it took the handle at (0, 0)
  */
 export async function dragHandle(c: HTMLElement, key: string, handle: "span" | "height" | "both", to: { x?: number; y?: number }): Promise<void> {
-    const el = tileEl(c, key).querySelector<HTMLElement>(`[data-handle="${handle}"]`)!;
+    const node = c.querySelector<HTMLElement>(`[data-snap-grid-tile="${key}"]`) ?? groupEl(c, key)!;
+    const el = node.querySelector<HTMLElement>(`[data-handle="${handle}"]`)!;
     await act(async () => {
         fireEvent.pointerDown(el, { button: 0, clientX: 0, clientY: 0, pointerId: 1 });
         fireEvent.pointerMove(el, { clientX: to.x ?? 0, clientY: to.y ?? 0, pointerId: 1 });
@@ -546,26 +590,4 @@ export async function hold(source: HTMLElement, over: HTMLElement, at: { x: numb
 export async function drop(source: HTMLElement, over: HTMLElement, at?: { x: number; y: number }): Promise<void> {
     const letGo = await hold(source, over, at);
     await letGo();
-}
-
-/**
- * Lay the rows out for the drops and resizes that measure them: each row 1200px
- * wide and 100px tall, one under another 12px apart, and each tile across its
- * row by its span — a column 100px wide, as a 1200px row with no gaps holds.
- *
- * @param c - The container
- */
-export function layRows(c: HTMLElement): Map<Element, { left: number; top: number; width: number; height: number }> {
-    const rects = new Map<Element, { left: number; top: number; width: number; height: number }>();
-    [...c.querySelectorAll<HTMLElement>("[data-snap-grid-row]")].forEach((row, i) => {
-        const top = i * 112;
-        let left = 0;
-        for (const t of row.querySelectorAll<HTMLElement>("[data-snap-grid-tile]")) {
-            const width = Number(t.style.getPropertyValue("--snap-grid-span")) * 100;
-            rects.set(t, { left, top, width, height: 100 });
-            left += width;
-        }
-        rects.set(row, { left: 0, top, width: 1200, height: 100 });
-    });
-    return rects;
 }

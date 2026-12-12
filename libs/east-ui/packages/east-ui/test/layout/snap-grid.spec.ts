@@ -5,23 +5,27 @@
 
 import assert from "node:assert/strict";
 import {
-    ArrayType, BooleanType, DictType, East, FunctionType, IntegerType, NullType, OptionType, StringType, StructType, isTypeEqual, none, some, variant,
+    ArrayType, BooleanType, DictType, East, FloatType, FunctionType, IntegerType, NullType, OptionType, StringType, StructType, VariantType,
+    isTypeEqual, none, some, variant,
     type ExprType,
 } from "@elaraai/east";
 import { describeEast, Assert, TestImpl } from "@elaraai/east-node-std";
 import { Editing, EditingSaveTypeFor, EditingToDraftResultTypeFor, SnapGrid, Paged, Text, UIComponentType } from "@elaraai/east-ui/internal";
 import * as ex from "./snap-grid.examples.js";
 
-const Tile = StructType({ id: StringType, row: StringType, span: IntegerType, height: OptionType(IntegerType) });
-/** A page's rows as an editing canvas takes them — an Array, each with its identity. */
-const Row = StructType({ id: StringType, row: StringType, span: IntegerType, height: OptionType(IntegerType), name: StringType });
+const Tile = StructType({ id: StringType, width: SnapGrid.Types.Size, height: SnapGrid.Types.Size });
+/** A page's rows as an editing canvas takes them — an Array, each with its identity, the group it sits in and its sizes. */
+const Row = StructType({
+    id: StringType, parent: OptionType(StringType), width: SnapGrid.Types.Size, height: SnapGrid.Types.Size,
+    direction: OptionType(SnapGrid.Types.Direction), name: StringType,
+});
 const Rows = ArrayType(Row);
 const Handle = StructType({ read: FunctionType([], Rows), write: FunctionType([Rows], NullType) });
 
 // A paged source of tiles, built by hand to the row-source contract — paged
 // data is bound (`Data.bindPaged`), so no package produces one.
 const Tiles = ArrayType(Tile);
-const TILES = [{ id: "a", row: "top", span: 12n, height: none }];
+const TILES = [{ id: "a", width: variant("share", 100.0), height: variant("content", null) }];
 const TILES_PAGE = East.function([IntegerType, IntegerType], OptionType(Tiles), ($, offset, limit) => {
     const all = $.const(TILES, Tiles);
     const n = $.let(all.size());
@@ -40,7 +44,7 @@ describeEast("SnapGrid", (test) => {
         snapGridPage: ex.snapGridPage,
         snapGridWireframe: ex.snapGridWireframe,
         snapGridEditor: ex.snapGridEditor,
-        snapGridReach: ex.snapGridReach,
+        snapGridNested: ex.snapGridNested,
     });
 
     test("the arm is SnapGrid.Types.Root, its cells spelled with the recursion node", _ => {
@@ -48,26 +52,44 @@ describeEast("SnapGrid", (test) => {
         assert.ok(isTypeEqual(arm, SnapGrid.Types.Root), "the inline SnapGrid arm and SnapGrid.Types.Root are one East type");
     });
 
+    test("a size is a share, fixed px, its content's or a fill; a group runs across or down; a size's kind has no amount", _ => {
+        assert.ok(isTypeEqual(SnapGrid.Types.Size, VariantType({ share: FloatType, fixed: IntegerType, content: NullType, fill: NullType })));
+        assert.ok(isTypeEqual(SnapGrid.Types.Direction, VariantType({ across: NullType, down: NullType })));
+        assert.ok(isTypeEqual(SnapGrid.Types.SizeKind, VariantType({ share: NullType, fixed: NullType, content: NullType, fill: NullType })));
+    });
+
+    test("a tile and a group take a fill — the room left — as a width or a height", $ => {
+        const tile = $.let(SnapGrid.cell({ key: "table", width: variant("fill", null), height: variant("fill", null), content: Text.Root("Table") }));
+        $(Assert.equal(tile.width, variant("fill", null)));
+        $(Assert.equal(tile.height, variant("fill", null)));
+        const column = $.let(SnapGrid.group({ key: "detail", direction: "down", width: variant("fill", null) }));
+        $(Assert.equal(column.width, variant("fill", null)));
+        $(Assert.equal(column.height, variant("share", 100.0)));
+    });
+
     test("maps every row to its cell, in the order data holds them, with the defaults filled in", $ => {
         const tiles = $.const([
-            { id: "a", row: "top", span: 8n, height: some(280n) },
-            { id: "b", row: "top", span: 4n, height: none },
+            { id: "a", width: variant("fixed", 320n), height: variant("share", 40.0) },
+            { id: "b", width: variant("share", 100.0), height: variant("content", null) },
         ], ArrayType(Tile));
         const grid = $.let(SnapGrid.Root(tiles, {
-            cell: t => SnapGrid.cell({ key: t.id, row: t.row, span: t.span, height: t.height, content: Text.Root(t.id) }),
+            cell: t => SnapGrid.cell({ key: t.id, width: t.width, height: t.height, content: Text.Root(t.id) }),
             width: "1440px",
         }));
         const value = $.let(grid.unwrap().unwrap("SnapGrid"));
         $(Assert.equal(value.cells.size(), 2n));
         $(Assert.equal(value.cells.get(0n).key, "a"));
-        $(Assert.equal(value.cells.get(0n).span, 8n));
-        $(Assert.equal(value.cells.get(0n).height, some(280n)));
-        $(Assert.equal(value.cells.get(1n).height, none));
-        // align defaults to top, a cell is framed unless it says otherwise, and
-        // it is named by its key and stops at its content's height.
-        $(Assert.equal(value.cells.get(1n).align.getTag(), "top"));
+        $(Assert.equal(value.cells.get(0n).width, variant("fixed", 320n)));
+        $(Assert.equal(value.cells.get(0n).height, variant("share", 40.0)));
+        $(Assert.equal(value.cells.get(1n).height, variant("content", null)));
+        // A tile sits on the page itself unless it names a group, is no group, holds its content, is framed unless it
+        // says otherwise, is named by its key, and is least a grid cell either way.
+        $(Assert.equal(value.cells.get(1n).parent, none));
+        $(Assert.equal(value.cells.get(1n).direction, none));
+        $(Assert.equal(value.cells.get(1n).content.hasTag("some"), true));
         $(Assert.equal(value.cells.get(1n).frame, true));
         $(Assert.equal(value.cells.get(1n).label, none));
+        $(Assert.equal(value.cells.get(1n).minWidth, none));
         $(Assert.equal(value.cells.get(1n).minHeight, none));
         $(Assert.equal(value.cells.get(1n).icon, none));
         $(Assert.equal(value.cells.get(1n).meta, none));
@@ -89,28 +111,76 @@ describeEast("SnapGrid", (test) => {
         $(Assert.equal(value.surface, none));
     });
 
-    test("a Dict's rows come in key order, and align, frame and the variant are taken as given", $ => {
+    test("SnapGrid.cell takes the group a tile sits in and its least sizes, and fills an omitted size with a full share", $ => {
+        const tile = $.let(SnapGrid.cell({ key: "list", parent: some("desk"), minWidth: some(160n), minHeight: some(120n), content: Text.Root("List") }));
+        $(Assert.equal(tile.parent, some("desk")));
+        $(Assert.equal(tile.width, variant("share", 100.0)));
+        $(Assert.equal(tile.height, variant("share", 100.0)));
+        $(Assert.equal(tile.minWidth, some(160n)));
+        $(Assert.equal(tile.minHeight, some(120n)));
+    });
+
+    test("SnapGrid.group builds a group's cell: its direction, no content and no frame, an omitted size a full share", $ => {
+        const row = $.let(SnapGrid.group({ key: "kpis", direction: "across", height: variant("content", null), label: some("KPIs") }));
+        $(Assert.equal(row.key, "kpis"));
+        $(Assert.equal(row.parent, none));
+        $(Assert.equal(row.direction, some(variant("across", null))));
+        $(Assert.equal(row.width, variant("share", 100.0)));
+        $(Assert.equal(row.height, variant("content", null)));
+        $(Assert.equal(row.content.hasTag("none"), true));
+        $(Assert.equal(row.frame, false));
+        $(Assert.equal(row.label, some("KPIs")));
+        $(Assert.equal(row.minWidth, none));
+        $(Assert.equal(row.minHeight, none));
+        $(Assert.equal(row.icon, none));
+        $(Assert.equal(row.meta, none));
+        // The direction as a variant, and the group a group sits in.
+        const column = $.let(SnapGrid.group({ key: "detail", parent: some("desk"), direction: variant("down", null), width: variant("share", 75.0) }));
+        $(Assert.equal(column.direction, some(variant("down", null))));
+        $(Assert.equal(column.parent, some("desk")));
+        $(Assert.equal(column.width, variant("share", 75.0)));
+    });
+
+    test("a mapper makes a group or a tile of each row, the children naming their group", $ => {
+        const rows = $.const([
+            { id: "desk", parent: none, width: variant("share", 100.0), height: variant("share", 100.0), direction: some(variant("across", null)), name: "Desk" },
+            { id: "list", parent: some("desk"), width: variant("fixed", 320n), height: variant("share", 100.0), direction: none, name: "List" },
+            { id: "table", parent: some("desk"), width: variant("share", 100.0), height: variant("share", 100.0), direction: none, name: "Table" },
+        ], Rows);
+        const grid = $.let(SnapGrid.Root(rows, {
+            cell: r => r.direction.match({
+                some: (_$2, direction) => SnapGrid.group({ key: r.id, parent: r.parent, direction, width: r.width, height: r.height }),
+                none: () => SnapGrid.cell({ key: r.id, parent: r.parent, width: r.width, height: r.height, content: Text.Root(r.name) }),
+            }),
+        }));
+        const cells = $.let(grid.unwrap().unwrap("SnapGrid").cells);
+        $(Assert.equal(cells.map((_$2, c) => c.key), ["desk", "list", "table"]));
+        $(Assert.equal(cells.map((_$2, c) => c.parent), [none, some("desk"), some("desk")]));
+        $(Assert.equal(cells.map((_$2, c) => c.content.hasTag("some")), [false, true, true]));
+        $(Assert.equal(cells.get(1n).width, variant("fixed", 320n)));
+    });
+
+    test("a Dict's rows come in key order, and frame and the variant are taken as given", $ => {
         const tiles = $.const(new Map([
-            ["b", { id: "b", row: "top", span: 6n, height: none }],
-            ["a", { id: "a", row: "top", span: 6n, height: none }],
+            ["b", { id: "b", width: variant("share", 50.0), height: variant("content", null) }],
+            ["a", { id: "a", width: variant("share", 50.0), height: variant("content", null) }],
         ]), DictType(StringType, Tile));
         const grid = $.let(SnapGrid.Root(tiles, {
-            cell: t => SnapGrid.cell({ key: t.id, row: t.row, span: t.span, align: "stretch", frame: false, content: Text.Root(t.id) }),
+            cell: t => SnapGrid.cell({ key: t.id, width: t.width, frame: false, content: Text.Root(t.id) }),
             variant: "wireframe",
         }));
         const value = $.let(grid.unwrap().unwrap("SnapGrid"));
         $(Assert.equal(value.cells.map((_$, c) => c.key), ["a", "b"]));
-        $(Assert.equal(value.cells.get(0n).align.getTag(), "stretch"));
         $(Assert.equal(value.cells.get(0n).frame, false));
         $(Assert.equal(value.variant.unwrap("some").getTag(), "wireframe"));
     });
 
     test("reads a bound handle's rows where it renders", $ => {
         const handle = $.const({
-            read: East.function([], ArrayType(Tile), (_$) => [{ id: "a", row: "top", span: 12n, height: none }]),
+            read: East.function([], ArrayType(Tile), (_$) => [{ id: "a", width: variant("share", 100.0), height: variant("content", null) }]),
         }, StructType({ read: FunctionType([], ArrayType(Tile)) }));
         const grid = $.let(SnapGrid.Root(handle, {
-            cell: t => SnapGrid.cell({ key: t.id, row: t.row, span: t.span, content: Text.Root(t.id) }),
+            cell: t => SnapGrid.cell({ key: t.id, content: Text.Root(t.id) }),
         }));
         $(Assert.equal(grid.unwrap().unwrap("SnapGrid").cells.size(), 1n));
     });
@@ -119,62 +189,66 @@ describeEast("SnapGrid", (test) => {
         assert.throws(() => East.function([], UIComponentType, $ => {
             const source = $.const(TILES_SOURCE, Paged.Types.Source(Tiles));
             return SnapGrid.Root(source as never, {
-                cell: (t: ExprType<typeof Tile>) => SnapGrid.cell({ key: t.id, row: t.row, span: t.span, content: Text.Root(t.id) }),
+                cell: (t: ExprType<typeof Tile>) => SnapGrid.cell({ key: t.id, content: Text.Root(t.id) }),
             } as never);
         }), /SnapGrid: a page's tiles are held whole/);
     });
 
     test("an editing canvas hands the session its rows' identity field, the fields a gesture writes and its whole rows as the base", $ => {
         const rows = $.const([
-            { id: "a", row: "top", span: 6n, height: none, name: "A" },
-            { id: "b", row: "top", span: 6n, height: some(120n), name: "B" },
+            { id: "a", parent: none, width: variant("share", 50.0), height: variant("content", null), direction: none, name: "A" },
+            { id: "b", parent: none, width: variant("share", 50.0), height: variant("fixed", 120n), direction: none, name: "B" },
         ], Rows);
         const handle = $.const({
             read: East.function([], Rows, (_$) => rows),
             write: East.function([Rows], NullType, (_$) => null),
         }, Handle);
         const grid = $.let(SnapGrid.Root(handle, {
-            cell: r => SnapGrid.cell({ key: r.id, row: r.row, span: r.span, height: r.height, label: some(r.name), content: Text.Root(r.name) }),
-            edit: { key: "id", row: "row", span: "span", height: "height" },
+            cell: r => SnapGrid.cell({ key: r.id, parent: r.parent, width: r.width, height: r.height, label: some(r.name), content: Text.Root(r.name) }),
+            edit: { key: "id", parent: "parent", width: "width", height: "height" },
             editing: { onUpdate: handle.write },
             sources: ["palette"], guides: true, zoom: 0.5,
         }));
         const value = $.let(grid.unwrap().unwrap("SnapGrid"));
         const editing = $.let(value.editing.unwrap("some"));
         $(Assert.equal(editing.idField, some("id")));
-        $(Assert.equal(editing.fields.key, "id"));
-        $(Assert.equal(editing.fields.row, "row"));
-        $(Assert.equal(editing.fields.span, "span"));
-        $(Assert.equal(editing.fields.height, some("height")));
-        // No align request is taken, and no one hears the drawn rows.
-        $(Assert.equal(editing.fields.align, none));
+        $(Assert.equal(editing.fields, { key: "id", parent: "parent", width: "width", height: "height" }));
+        // No one hears the drawn rows.
         $(Assert.equal(editing.onDrafted.hasTag("none"), true));
         $(Assert.equal(editing.keyType.hasTag("none"), true));
         $(Assert.equal(editing.snapshot.unwrap("some").decodeBeast(Rows, "v2"), rows));
-        // The inline adapter applies each batch; no card is taken without `create`.
+        // The inline adapter applies each batch; no card is taken without `create`, and nothing nests without `group`.
         $(Assert.equal(editing.onApply.hasTag("some"), true));
         $(Assert.equal(editing.create.hasTag("none"), true));
+        $(Assert.equal(editing.group.hasTag("none"), true));
         $(Assert.equal(value.guides, true));
         $(Assert.equal(value.zoom, some(0.5)));
         $(Assert.equal(value.sources, ["palette"]));
     });
 
-    test("an editing canvas draws a drafted collection's cells, builds a dropped card's row and reads a row back by its identity", $ => {
+    test("an editing canvas draws a drafted collection's cells, builds a dropped card's row and a group's, and reads a row back by its identity", $ => {
         const rows = $.const([
-            { id: "a", row: "top", span: 6n, height: none, name: "A" },
-            { id: "b", row: "top", span: 6n, height: some(120n), name: "B" },
+            { id: "a", parent: none, width: variant("share", 50.0), height: variant("content", null), direction: none, name: "A" },
+            { id: "b", parent: none, width: variant("share", 50.0), height: variant("fixed", 120n), direction: none, name: "B" },
         ], Rows);
         const handle = $.const({
             read: East.function([], Rows, (_$) => rows),
             write: East.function([Rows], NullType, (_$) => null),
         }, Handle);
         const grid = $.let(SnapGrid.Root(handle, {
-            cell: r => SnapGrid.cell({ key: r.id, row: r.row, span: r.span, height: r.height, label: some(r.name), content: Text.Root(r.name) }),
+            cell: r => SnapGrid.cell({ key: r.id, parent: r.parent, width: r.width, height: r.height, label: some(r.name), content: Text.Root(r.name) }),
             edit: {
-                key: "id", row: "row", span: "span", height: "height",
+                key: "id", parent: "parent", width: "width", height: "height",
+                // A card at the drop's sizes, but a list beside the page 320 px wide.
                 create: ($2, card, at) => {
                     const name = $2.let(card.key.upperCase());
-                    return { id: at.key, row: at.row, span: 4n, height: none, name };
+                    const width = $2.let(at.width, SnapGrid.Types.Size);
+                    $2.if(at.edge, ($3) => { $3.assign(width, variant("fixed", 320n)); });
+                    return { id: at.key, parent: at.parent, width, height: at.height, direction: none, name };
+                },
+                group: ($2, at) => {
+                    const direction = $2.let(some(at.direction), OptionType(SnapGrid.Types.Direction));
+                    return { id: at.key, parent: at.parent, width: at.width, height: at.height, direction, name: "Group" };
                 },
             },
             editing: { onUpdate: handle.write },
@@ -182,24 +256,40 @@ describeEast("SnapGrid", (test) => {
         const editing = $.let(grid.unwrap().unwrap("SnapGrid").editing.unwrap("some"));
         // The cells of a drafted collection, in its order — what the canvas draws a draft as.
         const drafted = $.const([
-            { id: "b", row: "top", span: 6n, height: some(120n), name: "B" },
-            { id: "a", row: "row-2", span: 12n, height: none, name: "A" },
+            { id: "b", parent: none, width: variant("share", 50.0), height: variant("fixed", 120n), direction: none, name: "B" },
+            { id: "a", parent: some("row-1"), width: variant("share", 50.0), height: variant("content", null), direction: none, name: "A" },
         ], Rows);
         const cells = $.let(editing.derive(East.Blob.encodeBeast(drafted, "v2")));
         $(Assert.equal(cells.map((_$2, c) => c.key), ["b", "a"]));
-        $(Assert.equal(cells.get(1n).row, "row-2"));
+        $(Assert.equal(cells.get(1n).parent, some("row-1")));
         $(Assert.equal(cells.get(0n).label, some("B")));
-        // A dropped card's row, at the fresh key and the row it lands in.
+        // A dropped card's row, at the fresh key, the group it lands in and the drop's sizes.
         const create = $.let(editing.create.unwrap("some"));
-        const made = $.let(create({ library: "palette", key: "trend" }, { key: "trend-1", row: "row-3" }));
-        $(Assert.equal(made.decodeBeast(Row, "v2"), { id: "trend-1", row: "row-3", span: 4n, height: none, name: "TREND" }));
+        const among = $.let(create({ library: "palette", key: "trend" }, {
+            key: "trend-1", parent: some("row-1"), direction: variant("across", null), edge: false,
+            width: variant("share", 25.0), height: variant("share", 100.0),
+        }));
+        $(Assert.equal(among.decodeBeast(Row, "v2"), {
+            id: "trend-1", parent: some("row-1"), width: variant("share", 25.0), height: variant("share", 100.0), direction: none, name: "TREND",
+        }));
+        const beside = $.let(create({ library: "palette", key: "list" }, {
+            key: "list-1", parent: some("page-1"), direction: variant("across", null), edge: true,
+            width: variant("share", 25.0), height: variant("share", 100.0),
+        }));
+        $(Assert.equal(beside.decodeBeast(Row, "v2").width, variant("fixed", 320n)));
+        // A group's row, where it sits and how it is sized.
+        const group = $.let(editing.group.unwrap("some"));
+        const made = $.let(group({ key: "row-2", parent: none, direction: variant("down", null), width: variant("share", 100.0), height: variant("content", null) }));
+        $(Assert.equal(made.decodeBeast(Row, "v2"), {
+            id: "row-2", parent: none, width: variant("share", 100.0), height: variant("content", null), direction: some(variant("down", null)), name: "Group",
+        }));
         // A row read back by its identity; an unknown one reads nothing.
         $(Assert.equal(editing.readEntry("b", 0n).unwrap("some").decodeBeast(Row, "v2").name, "B"));
         $(Assert.equal(editing.readEntry("z", 0n).hasTag("none"), true));
     });
 
     test("an editing canvas handed a Save that carries its draft form commits through its apply, and hands its tiles to nothing as a draft (#1620)", $ => {
-        const rows = $.const([{ id: "a", row: "top", span: 12n, height: none, name: "A" }], Rows);
+        const rows = $.const([{ id: "a", parent: none, width: variant("share", 100.0), height: variant("content", null), direction: none, name: "A" }], Rows);
         const Batch = Editing.Types.ChangeSet(Row);
         // A source's Save with its draft form, as e3-ui's Record.onApply answers a record's: a copy, bound in a block.
         const save = $.const({
@@ -207,8 +297,8 @@ describeEast("SnapGrid", (test) => {
             toDraft: East.function([Batch], EditingToDraftResultTypeFor(StringType), (_$2, batch) => variant("draft", batch.label)),
         }, EditingSaveTypeFor(Batch, StringType));
         const grid = $.let(SnapGrid.Root(rows, {
-            cell: r => SnapGrid.cell({ key: r.id, row: r.row, span: r.span, content: Text.Root(r.name) }),
-            edit: { key: "id", row: "row", span: "span" },
+            cell: r => SnapGrid.cell({ key: r.id, width: r.width, height: r.height, content: Text.Root(r.name) }),
+            edit: { key: "id", parent: "parent", width: "width", height: "height" },
             editing: { onApply: save },
         }));
         const editing = $.let(grid.unwrap().unwrap("SnapGrid").editing.unwrap("some"));
@@ -218,12 +308,44 @@ describeEast("SnapGrid", (test) => {
         $(Assert.equal(editing.snapshot.unwrap("some").decodeBeast(Rows, "v2"), rows));
     });
 
-    test("SnapGrid.uiState seeds a bound selection, and carries a change asked of the editing canvas (#996)", $ => {
+    test("SnapGrid.uiState seeds a bound selection, and carries a size asked of the editing canvas (#996, #1962)", $ => {
         $(Assert.equal(SnapGrid.uiState(), { selected: none, request: none }));
         $(Assert.equal(SnapGrid.uiState({ selected: "a" }), { selected: some("a"), request: none }));
         $(Assert.equal(
-            SnapGrid.uiState({ selected: "a", request: { key: "a", change: variant("span", 8n) } }),
-            { selected: some("a"), request: some({ key: "a", change: variant("span", 8n) }) },
+            SnapGrid.uiState({ selected: "a", request: { key: "a", change: variant("width", variant("fixed", 320n)) } }),
+            { selected: some("a"), request: some({ key: "a", change: variant("width", variant("fixed", 320n)) }) },
+        ));
+        $(Assert.equal(
+            SnapGrid.uiState({ request: { key: "a", change: variant("height", variant("share", 40.0)) } }).request.unwrap("some").change,
+            variant("height", variant("share", 40.0)),
+        ));
+    });
+
+    test("SnapGrid.uiState carries a size's kind changed, a group turned and a group's shares made equal (#1962)", $ => {
+        $(Assert.equal(
+            SnapGrid.uiState({ request: { key: "a", change: variant("widthAs", variant("share", null)) } }).request.unwrap("some").change,
+            variant("widthAs", variant("share", null)),
+        ));
+        $(Assert.equal(
+            SnapGrid.uiState({ request: { key: "a", change: variant("heightAs", variant("content", null)) } }).request.unwrap("some").change,
+            variant("heightAs", variant("content", null)),
+        ));
+        // A fill, the room left, is a kind as the others are, and a size a pane asks for.
+        $(Assert.equal(
+            SnapGrid.uiState({ request: { key: "a", change: variant("widthAs", variant("fill", null)) } }).request.unwrap("some").change,
+            variant("widthAs", variant("fill", null)),
+        ));
+        $(Assert.equal(
+            SnapGrid.uiState({ request: { key: "a", change: variant("height", variant("fill", null)) } }).request.unwrap("some").change,
+            variant("height", variant("fill", null)),
+        ));
+        $(Assert.equal(
+            SnapGrid.uiState({ request: { key: "row", change: variant("direction", variant("down", null)) } }).request.unwrap("some").change,
+            variant("direction", variant("down", null)),
+        ));
+        $(Assert.equal(
+            SnapGrid.uiState({ request: { key: "row", change: variant("equal", null) } }).request.unwrap("some"),
+            { key: "row", change: variant("equal", null) },
         ));
     });
 
@@ -239,42 +361,39 @@ describeEast("SnapGrid", (test) => {
         ));
     });
 
-    test("SnapGrid.uiState carries a row to add after a tile — the entry a host built, at the rows' type (#1673)", $ => {
-        const built = $.const({ id: "linked", row: "", span: 6n, height: none, name: "Linked chart" }, Row);
+    test("SnapGrid.uiState carries an entry to add below a tile — the entry a host built, at the rows' type (#1673)", $ => {
+        const built = $.const({ id: "linked", parent: none, width: variant("share", 100.0), height: variant("content", null), direction: none, name: "Linked chart" }, Row);
         const bytes = $.let(East.Blob.encodeBeast(built, "v2"));
         const asked = $.let(SnapGrid.uiState({ selected: "a", request: { key: "a", change: variant("add", bytes) } }));
         $(Assert.equal(asked.request.unwrap("some").key, "a"));
-        // The canvas reads the entry back at its rows' type: its key and its row are then the canvas's to set.
+        // The canvas reads the entry back at its rows' type: its key and its group are then the canvas's to set.
         $(Assert.equal(asked.request.unwrap("some").change.unwrap("add").decodeBeast(Row, "v2"), built));
     });
 
-    test("an editing canvas takes the field an align request writes, and hears the rows it draws through onDrafted (#996)", $ => {
-        const Aligned = StructType({ id: StringType, row: StringType, span: IntegerType, align: SnapGrid.Types.Align, name: StringType });
+    test("an editing canvas hears the rows it draws through onDrafted (#996)", $ => {
         const rows = $.const([
-            { id: "a", row: "top", span: 6n, align: variant("top", null), name: "A" },
-            { id: "b", row: "top", span: 6n, align: variant("stretch", null), name: "B" },
-        ], ArrayType(Aligned));
+            { id: "a", parent: none, width: variant("share", 50.0), height: variant("content", null), direction: none, name: "A" },
+            { id: "b", parent: none, width: variant("share", 50.0), height: variant("share", 100.0), direction: none, name: "B" },
+        ], Rows);
         const handle = $.const({
-            read: East.function([], ArrayType(Aligned), (_$) => rows),
-            write: East.function([ArrayType(Aligned)], NullType, (_$) => null),
-        }, StructType({ read: FunctionType([], ArrayType(Aligned)), write: FunctionType([ArrayType(Aligned)], NullType) }));
+            read: East.function([], Rows, (_$) => rows),
+            write: East.function([Rows], NullType, (_$) => null),
+        }, Handle);
         // The author hears the rows whole and in the canvas's order.
-        const heard = $.const(East.function([ArrayType(Aligned)], NullType, ($2, drawn) => {
+        const heard = $.const(East.function([Rows], NullType, ($2, drawn) => {
             $2(Assert.equal(drawn.map((_$3, r) => r.id), ["b", "a"]));
-            $2(Assert.equal(drawn.get(1n).align.getTag(), "center"));
+            $2(Assert.equal(drawn.get(1n).width, variant("fixed", 320n)));
         }));
         const grid = $.let(SnapGrid.Root(handle, {
-            cell: r => SnapGrid.cell({ key: r.id, row: r.row, span: r.span, align: r.align, content: Text.Root(r.name) }),
-            edit: { key: "id", row: "row", span: "span", align: "align" },
+            cell: r => SnapGrid.cell({ key: r.id, parent: r.parent, width: r.width, height: r.height, content: Text.Root(r.name) }),
+            edit: { key: "id", parent: "parent", width: "width", height: "height" },
             editing: { onUpdate: handle.write, onDrafted: heard },
         }));
         const editing = $.let(grid.unwrap().unwrap("SnapGrid").editing.unwrap("some"));
-        $(Assert.equal(editing.fields.align, some("align")));
-        $(Assert.equal(editing.fields.height, none));
         const drawn = $.const([
-            { id: "b", row: "top", span: 6n, align: variant("stretch", null), name: "B" },
-            { id: "a", row: "row-2", span: 12n, align: variant("center", null), name: "A" },
-        ], ArrayType(Aligned));
+            { id: "b", parent: none, width: variant("share", 50.0), height: variant("share", 100.0), direction: none, name: "B" },
+            { id: "a", parent: none, width: variant("fixed", 320n), height: variant("content", null), direction: none, name: "A" },
+        ], Rows);
         $(editing.onDrafted.unwrap("some")(East.Blob.encodeBeast(drawn, "v2")));
     });
 
@@ -284,7 +403,7 @@ describeEast("SnapGrid", (test) => {
     });
 
     test("the editing canvas's chrome (#995): the design widths, the bound view, the host's toolbar items and panes, the surface, and each cell's icon and meta", $ => {
-        const rows = $.const([{ id: "a", row: "top", span: 12n, height: none, name: "A" }], Rows);
+        const rows = $.const([{ id: "a", parent: none, width: variant("share", 100.0), height: variant("content", null), direction: none, name: "A" }], Rows);
         const handle = $.const({
             read: East.function([], Rows, (_$) => rows),
             write: East.function([Rows], NullType, (_$) => null),
@@ -300,10 +419,10 @@ describeEast("SnapGrid", (test) => {
         }));
         const grid = $.let(SnapGrid.Root(handle, {
             cell: r => SnapGrid.cell({
-                key: r.id, row: r.row, span: r.span, label: some(r.name),
+                key: r.id, parent: r.parent, width: r.width, height: r.height, label: some(r.name),
                 icon: some("chart-area"), meta: some(East.str`${r.id} · sales_daily`), content: Text.Root(r.name),
             }),
-            edit: { key: "id", row: "row", span: "span" },
+            edit: { key: "id", parent: "parent", width: "width", height: "height" },
             editing: { onUpdate: handle.write },
             view,
             widths: [{ label: "Desktop", icon: "desktop", width: "1440px" }, { label: "Tablet", width: "1024px" }],
@@ -327,7 +446,7 @@ describeEast("SnapGrid", (test) => {
     });
 
     test("an editing canvas takes a bound Apply request, which a screen asks it for through (#998)", $ => {
-        const rows = $.const([{ id: "a", row: "top", span: 12n, height: none, name: "A" }], Rows);
+        const rows = $.const([{ id: "a", parent: none, width: variant("share", 100.0), height: variant("content", null), direction: none, name: "A" }], Rows);
         const handle = $.const({
             read: East.function([], Rows, (_$) => rows),
             write: East.function([Rows], NullType, (_$) => null),
@@ -342,8 +461,8 @@ describeEast("SnapGrid", (test) => {
             has: FunctionType([], BooleanType),
         }));
         const grid = $.let(SnapGrid.Root(handle, {
-            cell: r => SnapGrid.cell({ key: r.id, row: r.row, span: r.span, content: Text.Root(r.name) }),
-            edit: { key: "id", row: "row", span: "span" },
+            cell: r => SnapGrid.cell({ key: r.id, width: r.width, height: r.height, content: Text.Root(r.name) }),
+            edit: { key: "id", parent: "parent", width: "width", height: "height" },
             editing: { onUpdate: handle.write },
             apply,
         }));
@@ -352,15 +471,15 @@ describeEast("SnapGrid", (test) => {
 
     test("refuses the editing canvas's chrome on a page — it dresses the editing canvas", _ => {
         assert.throws(() => East.function([], UIComponentType, $ => {
-            const tiles = $.const([{ id: "a", row: "top", span: 12n, height: none }], ArrayType(Tile));
+            const tiles = $.const(TILES, ArrayType(Tile));
             return SnapGrid.Root(tiles, {
-                cell: t => SnapGrid.cell({ key: t.id, row: t.row, span: t.span, content: Text.Root(t.id) }),
+                cell: t => SnapGrid.cell({ key: t.id, content: Text.Root(t.id) }),
                 widths: [{ label: "Desktop", width: "1440px" }],
                 panes: { start: Text.Root("Palette") },
             });
         }), /SnapGrid: `widths`, `panes` dress the editing canvas/);
         assert.throws(() => East.function([], UIComponentType, $ => {
-            const tiles = $.const([{ id: "a", row: "top", span: 12n, height: none }], ArrayType(Tile));
+            const tiles = $.const(TILES, ArrayType(Tile));
             const apply = $.const({
                 read: East.function([], SnapGrid.Types.ApplyState, (_$) => variant("idle", null)),
                 write: East.function([SnapGrid.Types.ApplyState], NullType, (_$) => null),
@@ -371,113 +490,72 @@ describeEast("SnapGrid", (test) => {
                 has: FunctionType([], BooleanType),
             }));
             return SnapGrid.Root(tiles, {
-                cell: t => SnapGrid.cell({ key: t.id, row: t.row, span: t.span, content: Text.Root(t.id) }),
+                cell: t => SnapGrid.cell({ key: t.id, content: Text.Root(t.id) }),
                 apply,
             });
         }), /SnapGrid: `apply` dress the editing canvas/);
     });
 
     test("refuses an editing declaration it cannot honour — a Dict, a field at another type, one half without the other, onUpdate without a handle", _ => {
+        const EDIT = { key: "id", parent: "parent", width: "width", height: "height" } as const;
         assert.throws(() => East.function([], UIComponentType, $ => {
             const rows = $.const(new Map(), DictType(StringType, Row));
             const write = $.const(East.function([DictType(StringType, Row)], NullType, (_$) => null));
             return SnapGrid.Root(rows, {
-                cell: (r: ExprType<typeof Row>) => SnapGrid.cell({ key: r.id, row: r.row, span: r.span, content: Text.Root(r.name) }),
-                edit: { key: "id", row: "row", span: "span" }, editing: { onApply: write },
+                cell: (r: ExprType<typeof Row>) => SnapGrid.cell({ key: r.id, content: Text.Root(r.name) }),
+                edit: EDIT, editing: { onApply: write },
             } as never);
         }), /editing places tiles by the order of `data`, so it takes an Array of rows/);
         assert.throws(() => East.function([], UIComponentType, $ => {
             const handle = $.const({ read: East.function([], Rows, (_$) => []), write: East.function([Rows], NullType, (_$) => null) }, Handle);
             return SnapGrid.Root(handle, {
-                cell: r => SnapGrid.cell({ key: r.id, row: r.row, span: r.span, content: Text.Root(r.name) }),
-                edit: { key: "span", row: "row", span: "span" } as never, editing: { onUpdate: handle.write },
+                cell: r => SnapGrid.cell({ key: r.id, content: Text.Root(r.name) }),
+                edit: { ...EDIT, key: "width" } as never, editing: { onUpdate: handle.write },
             });
-        }), /edit\.key names "span", which must be a String field of the rows/);
+        }), /edit\.key names "width", which must be a String field of the rows/);
         assert.throws(() => East.function([], UIComponentType, $ => {
             const handle = $.const({ read: East.function([], Rows, (_$) => []), write: East.function([Rows], NullType, (_$) => null) }, Handle);
             return SnapGrid.Root(handle, {
-                cell: r => SnapGrid.cell({ key: r.id, row: r.row, span: r.span, content: Text.Root(r.name) }),
-                edit: { key: "id", row: "row", span: "span", align: "name" } as never, editing: { onUpdate: handle.write },
+                cell: r => SnapGrid.cell({ key: r.id, content: Text.Root(r.name) }),
+                edit: { ...EDIT, parent: "name" } as never, editing: { onUpdate: handle.write },
             });
-        }), /edit\.align names "name", which must be a SnapGrid\.Types\.Align field of the rows/);
+        }), /edit\.parent names "name", which must be an Option<String> field of the rows/);
+        assert.throws(() => East.function([], UIComponentType, $ => {
+            const handle = $.const({ read: East.function([], Rows, (_$) => []), write: East.function([Rows], NullType, (_$) => null) }, Handle);
+            return SnapGrid.Root(handle, {
+                cell: r => SnapGrid.cell({ key: r.id, content: Text.Root(r.name) }),
+                edit: { ...EDIT, width: "direction" } as never, editing: { onUpdate: handle.write },
+            });
+        }), /edit\.width names "direction", which must be a SnapGrid\.Types\.Size field of the rows/);
+        assert.throws(() => East.function([], UIComponentType, $ => {
+            const handle = $.const({ read: East.function([], Rows, (_$) => []), write: East.function([Rows], NullType, (_$) => null) }, Handle);
+            return SnapGrid.Root(handle, {
+                cell: r => SnapGrid.cell({ key: r.id, content: Text.Root(r.name) }),
+                edit: { ...EDIT, height: "parent" } as never, editing: { onUpdate: handle.write },
+            });
+        }), /edit\.height names "parent", which must be a SnapGrid\.Types\.Size field of the rows/);
         assert.throws(() => East.function([], UIComponentType, $ => {
             const handle = $.const({ read: East.function([], Rows, (_$) => []), write: East.function([Rows], NullType, (_$) => null) }, Handle);
             const one = $.const(East.function([Row], NullType, (_$) => null));
             return SnapGrid.Root(handle, {
-                cell: r => SnapGrid.cell({ key: r.id, row: r.row, span: r.span, content: Text.Root(r.name) }),
-                edit: { key: "id", row: "row", span: "span" }, editing: { onUpdate: handle.write, onDrafted: one },
+                cell: r => SnapGrid.cell({ key: r.id, content: Text.Root(r.name) }),
+                edit: EDIT, editing: { onUpdate: handle.write, onDrafted: one },
             });
         }), /editing\.onDrafted must be an East function over the whole Array<R> the canvas draws, returning Null/);
         assert.throws(() => East.function([], UIComponentType, $ => {
             const handle = $.const({ read: East.function([], Rows, (_$) => []), write: East.function([Rows], NullType, (_$) => null) }, Handle);
             return SnapGrid.Root(handle, {
-                cell: r => SnapGrid.cell({ key: r.id, row: r.row, span: r.span, content: Text.Root(r.name) }),
-                edit: { key: "id", row: "row", span: "span" },
+                cell: r => SnapGrid.cell({ key: r.id, content: Text.Root(r.name) }),
+                edit: EDIT,
             });
         }), /give both, or neither/);
         assert.throws(() => East.function([], UIComponentType, $ => {
             const rows = $.const([], Rows);
             const write = $.const(East.function([Rows], NullType, (_$) => null));
             return SnapGrid.Root(rows, {
-                cell: r => SnapGrid.cell({ key: r.id, row: r.row, span: r.span, content: Text.Root(r.name) }),
-                edit: { key: "id", row: "row", span: "span" }, editing: { onUpdate: write },
+                cell: r => SnapGrid.cell({ key: r.id, content: Text.Root(r.name) }),
+                edit: EDIT, editing: { onUpdate: write },
             });
         }), /editing\.onUpdate requires data=\{liveHandle\}/);
-    });
-
-    test("a cell reaches no row unless it says so, and one that names the last row it reaches carries it (#1868)", $ => {
-        const Reaching = StructType({ id: StringType, row: StringType, through: OptionType(StringType), span: IntegerType });
-        const tiles = $.const([
-            { id: "tickets", row: "detail", through: some("trend"), span: 3n },
-            { id: "messages", row: "detail", through: none, span: 9n },
-            { id: "response", row: "trend", through: none, span: 9n },
-        ], ArrayType(Reaching));
-        const reaching = $.let(SnapGrid.Root(tiles, {
-            cell: t => SnapGrid.cell({ key: t.id, row: t.row, through: t.through, span: t.span, content: Text.Root(t.id) }),
-        }));
-        $(Assert.equal(reaching.unwrap().unwrap("SnapGrid").cells.map((_$2, c) => c.through), [some("trend"), none, none]));
-        // Left out, a cell keeps to its own row.
-        const plain = $.let(SnapGrid.Root(tiles, {
-            cell: t => SnapGrid.cell({ key: t.id, row: t.row, span: t.span, content: Text.Root(t.id) }),
-        }));
-        $(Assert.equal(plain.unwrap().unwrap("SnapGrid").cells.map((_$2, c) => c.through), [none, none, none]));
-    });
-
-    test("an editing canvas takes the field a tile's reach is held in, and none when edit names none (#1868)", $ => {
-        const Reaching = StructType({ id: StringType, row: StringType, through: OptionType(StringType), span: IntegerType, name: StringType });
-        const rows = $.const([{ id: "a", row: "top", through: none, span: 12n, name: "A" }], ArrayType(Reaching));
-        const handle = $.const({
-            read: East.function([], ArrayType(Reaching), (_$) => rows),
-            write: East.function([ArrayType(Reaching)], NullType, (_$) => null),
-        }, StructType({ read: FunctionType([], ArrayType(Reaching)), write: FunctionType([ArrayType(Reaching)], NullType) }));
-        const reaching = $.let(SnapGrid.Root(handle, {
-            cell: r => SnapGrid.cell({ key: r.id, row: r.row, through: r.through, span: r.span, content: Text.Root(r.name) }),
-            edit: { key: "id", row: "row", span: "span", through: "through" },
-            editing: { onUpdate: handle.write },
-        }));
-        $(Assert.equal(reaching.unwrap().unwrap("SnapGrid").editing.unwrap("some").fields.through, some("through")));
-        const fixed = $.let(SnapGrid.Root(handle, {
-            cell: r => SnapGrid.cell({ key: r.id, row: r.row, span: r.span, content: Text.Root(r.name) }),
-            edit: { key: "id", row: "row", span: "span" },
-            editing: { onUpdate: handle.write },
-        }));
-        $(Assert.equal(fixed.unwrap().unwrap("SnapGrid").editing.unwrap("some").fields.through, none));
-    });
-
-    test("SnapGrid.uiState carries how many rows a tile reaches, counting its own (#1868)", $ => {
-        $(Assert.equal(
-            SnapGrid.uiState({ selected: "a", request: { key: "a", change: variant("rows", 3n) } }),
-            { selected: some("a"), request: some({ key: "a", change: variant("rows", 3n) }) },
-        ));
-    });
-
-    test("refuses edit.through naming a field that is no Option<String> of the rows (#1868)", _ => {
-        assert.throws(() => East.function([], UIComponentType, $ => {
-            const handle = $.const({ read: East.function([], Rows, (_$) => []), write: East.function([Rows], NullType, (_$) => null) }, Handle);
-            return SnapGrid.Root(handle, {
-                cell: r => SnapGrid.cell({ key: r.id, row: r.row, span: r.span, content: Text.Root(r.name) }),
-                edit: { key: "id", row: "row", span: "span", through: "height" } as never, editing: { onUpdate: handle.write },
-            });
-        }), /edit\.through names "height", which must be an Option<String> field of the rows/);
     });
 }, { platformFns: TestImpl });

@@ -25,7 +25,7 @@ import {
     some,
 } from "@elaraai/east";
 import { StudioComponentType, readNames } from "./component.js";
-import { StudioCellType, StudioPagesType, pageStatus } from "./pages.js";
+import { StudioCellType, StudioPagesType, pageStatus, placements } from "./pages.js";
 
 // ============================================================================
 // The builder's keys
@@ -92,28 +92,28 @@ export const PalettePageType = StructType({
  * ({@link readNames}), joined with ` · `; the component the selected placement places is placed, and its
  * line counts the page's placements of it instead. A key two components
  * share keeps the first one's card. A placement that holds a visual or a
- * text block places no component, and counts for none.
+ * text block places no component, and counts for none; nor does a group,
+ * which is no placement the palette reads (#1962, `placements`).
  */
 export const paletteCards = East.function(
     [ArrayType(StudioComponentType), ArrayType(StudioCellType), OptionType(StringType)],
     DictType(StringType, PaletteCardType),
     ($, listed, cells, selectedCell) => {
-        const placements = $.let(new Map(), DictType(StringType, IntegerType));
-        $.for(cells, ($2, cell) => {
+        const tiles = $.let(placements(cells));
+        const counts = $.let(new Map(), DictType(StringType, IntegerType));
+        $.for(tiles, ($2, cell) => {
             $2.match(cell.content, {
                 component: ($3, key) => {
-                    $3(placements.insertOrUpdate(key, 1n, (_$4, count) => count.add(1n)));
+                    $3(counts.insertOrUpdate(key, 1n, (_$4, count) => count.add(1n)));
                 },
             });
         });
         // The component the selected placement places, when it places one.
         const selected = $.let(selectedCell.match({
-            some: (_$2, cellKey) => cells.firstMap((_$3, cell) => cell.key.equal(cellKey).ifElse(
+            some: (_$2, cellKey) => tiles.firstMap((_$3, cell) => cell.key.equal(cellKey).ifElse(
                 () => cell.content.match({
                     component: (_$4, key) => East.value(some(key), OptionType(StringType)),
-                    visual: (_$4) => East.value(none, OptionType(StringType)),
-                    text: (_$4) => East.value(none, OptionType(StringType)),
-                }),
+                }, (_$4) => East.value(none, OptionType(StringType))),
                 () => East.value(none, OptionType(StringType)),
             )),
             none: (_$2) => East.value(none, OptionType(StringType)),
@@ -122,7 +122,7 @@ export const paletteCards = East.function(
         $.for(listed, ($2, component) => {
             const reads = $2.let(readNames(component.reads));
             const placed = $2.let(East.equal(selected, some(component.key)));
-            const count = $2.let(placements.tryGet(component.key).match({
+            const count = $2.let(counts.tryGet(component.key).match({
                 some: (_$3, n) => n,
                 none: (_$3) => East.value(0n),
             }));

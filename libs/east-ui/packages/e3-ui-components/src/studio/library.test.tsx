@@ -67,7 +67,7 @@ const ENTRIES: Parameters<typeof Studio.value>[0] = [
         draft: {
             title: "Detail",
             cells: [
-                { key: "c-trend", row: "r1", span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+                { key: "c-trend", width: variant("share", 66.67), height: variant("content", null), title: none, content: variant("component", "revenue_trend") },
             ],
             filters: [],
         },
@@ -78,9 +78,11 @@ const ENTRIES: Parameters<typeof Studio.value>[0] = [
         draft: {
             title: "Overview",
             cells: [
-                { key: "c-kpi-1", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-                { key: "c-kpi-2", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-                { key: "c-trend", row: "r2", span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+                ...Studio.across([
+                    { key: "c-kpi-1", width: variant("share", 50.0), height: variant("share", 100.0), title: none, content: variant("component", "kpi_rail") },
+                    { key: "c-kpi-2", width: variant("share", 50.0), height: variant("share", 100.0), title: none, content: variant("component", "kpi_rail") },
+                ], { height: variant("content", null) }),
+                { key: "c-trend", width: variant("share", 66.67), height: variant("content", null), title: none, content: variant("component", "revenue_trend") },
             ],
             filters: [],
         },
@@ -89,9 +91,11 @@ const ENTRIES: Parameters<typeof Studio.value>[0] = [
             page: {
                 title: "Overview",
                 cells: [
-                    { key: "c-kpi-1", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-                    { key: "c-kpi-2", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-                    { key: "c-trend", row: "r2", span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+                    ...Studio.across([
+                        { key: "c-kpi-1", width: variant("share", 50.0), height: variant("share", 100.0), title: none, content: variant("component", "kpi_rail") },
+                        { key: "c-kpi-2", width: variant("share", 50.0), height: variant("share", 100.0), title: none, content: variant("component", "kpi_rail") },
+                    ], { height: variant("content", null) }),
+                    { key: "c-trend", width: variant("share", 66.67), height: variant("content", null), title: none, content: variant("component", "revenue_trend") },
                 ],
                 filters: [],
             },
@@ -108,9 +112,11 @@ const ENTRIES: Parameters<typeof Studio.value>[0] = [
         template: {
             title: "Summary",
             cells: [
-                { key: "c-kpi-1", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-                { key: "c-kpi-2", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-                { key: "c-trend", row: "r2", span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+                ...Studio.across([
+                    { key: "c-kpi-1", width: variant("share", 50.0), height: variant("share", 100.0), title: none, content: variant("component", "kpi_rail") },
+                    { key: "c-kpi-2", width: variant("share", 50.0), height: variant("share", 100.0), title: none, content: variant("component", "kpi_rail") },
+                ], { height: variant("content", null) }),
+                { key: "c-trend", width: variant("share", 66.67), height: variant("content", null), title: none, content: variant("component", "revenue_trend") },
             ],
             filters: [],
         },
@@ -327,10 +333,13 @@ describe("<Studio.Library> — its cards (#1762)", () => {
             .toEqual(["KPI rail ×2 · Revenue trend", "ops · 3 components", "Open in builder →"]);
         expect(tagsShownOn(overview)).toEqual(["operations", "weekly"]);
         expect(overview.querySelectorAll("[data-library-media] [data-snap-grid-variant=wireframe] [data-snap-grid-cell]")).toHaveLength(3);
+        // The wireframe draws the layout's tree: the two KPI rails side by side in their row.
+        expect([...overview.querySelectorAll('[data-library-media] [data-snap-grid-group="across-c-kpi-1"][data-direction="across"] [data-snap-grid-cell]')]
+            .map((tile) => tile.getAttribute("data-snap-grid-cell"))).toEqual(["c-kpi-1", "c-kpi-2"]);
         const detail = cardOf(container, "Detail");
         expect([partOf(detail, "sublabel"), partOf(detail, "byline"), tagsShownOn(detail)]).toEqual(["Revenue trend", "ops · 1 component", []]);
         // A layout that places nothing says so; a page of another project names it.
-        expect([partOf(cardOf(container, "Weekly"), "sublabel"), partOf(cardOf(container, "Home"), "byline")]).toEqual(["12-col · empty", "retail · 0 components"]);
+        expect([partOf(cardOf(container, "Weekly"), "sublabel"), partOf(cardOf(container, "Home"), "byline")]).toEqual(["Empty page", "retail · 0 components"]);
     });
 
     test("under Templates, a template a card — its wireframe, its title, what it places — with Start a page; the rail is the templates'", async () => {
@@ -412,7 +421,7 @@ describe("<Studio.Library> — a new page (#1762 L10, L12)", () => {
         await create("Board");
         await closed();
         const page = (await readRecord()).get({ project: "ops", page: "Board" })!;
-        expect([page.kind.type, page.draft.cells.map((c) => c.key), page.live.type]).toEqual(["page", ["c-kpi-1", "c-kpi-2", "c-trend"], "none"]);
+        expect([page.kind.type, page.draft.cells.map((c) => c.key), page.live.type]).toEqual(["page", ["across-c-kpi-1", "c-kpi-1", "c-kpi-2", "c-trend"], "none"]);
         expect(hostPage()).toEqual({ project: "ops", page: "Board" });
     });
 

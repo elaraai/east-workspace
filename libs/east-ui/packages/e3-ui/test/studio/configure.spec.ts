@@ -9,7 +9,7 @@
  * well holds, every option a switch or a case of several; a well read and
  * written through its declaration for every kind; the pill a placed field
  * makes (MOD-6); the measures a field's value may take (EDT-4); what a change
- * of kind carries (EDT-8); the source a dropped visual reads (BLD-2); and what
+ * of kind carries (EDT-8), the axes among it (#1960); the source a dropped visual reads (BLD-2); and what
  * an edit changed from what is saved (EDT-10).
  */
 
@@ -36,6 +36,8 @@ type View = ValueTypeOf<typeof StudioViewType>;
 type Field = ValueTypeOf<typeof StudioFieldType>;
 
 const month = v.group("ordered_at", { bucket: "month" });
+const MARCH_1 = new Date("2026-03-01T00:00:00Z");
+const MARCH_31 = new Date("2026-03-31T00:00:00Z");
 const region = v.group("region");
 const revenue = v.sum("revenue");
 const units = v.sum("units");
@@ -296,7 +298,7 @@ describe("What an edit changed from what is saved (#1672, EDT-10)", () => {
     });
 
     test("what a view held saved of each field its kind has now: a field of the same name at the same type, and none of any other", () => {
-        assert.deepEqual(Object.keys(savedKindFields(FULL.bar, FULL.column)), ["x", "values", "split", "stack", "legend"]);
+        assert.deepEqual(Object.keys(savedKindFields(FULL.bar, FULL.column)), ["x", "values", "split", "stack", "legend", "axes"]);
         assert.ok(viewEqual(withKindField(FULL.column, "values", savedKindFields(FULL.bar, FULL.column)["values"]), v.column({
             x: month, values: [revenue, units], split: "region", stack: "stacked",
         })));
@@ -326,7 +328,7 @@ function sourceOf(key: string): ValueTypeOf<typeof StudioSourceType> {
 }
 /** A placement holding content. */
 function cellOf(key: string, content: ValueTypeOf<typeof StudioCellType>["content"]): ValueTypeOf<typeof StudioCellType> {
-    return { key, row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content };
+    return { key, parent: none, width: variant("share", 50.0), height: variant("content", null), title: none, content };
 }
 
 /** The values the East rules are checked against, made before the East blocks that read them. */
@@ -367,6 +369,23 @@ const EXPECTED = {
     assetsTwice: [cellOf("c1", v.of("assets", FULL.kpi)), cellOf("c2", v.of("orders", FULL.bar)), cellOf("c3", v.of("assets", FULL.pie)), cellOf("c4", v.text("Note"))],
     tie: [cellOf("c1", v.of("assets", FULL.kpi)), cellOf("c2", v.of("orders", FULL.bar))],
     componentOnly: [cellOf("c1", v.component("rail"))],
+    // The axes a change of kind carries (#1960): the value axis, a combo's left and a scatter's y to one another, the span between
+    // a series chart and a combo; a combo's right axis and a scatter's x start with nothing set.
+    axesLine: v.line({ x: month, values: [revenue], axes: { value: { least: 0, greatest: 60, ticks: 4n }, x: { start: MARCH_1, end: MARCH_31 } } }),
+    axesLineAsCombo: v.combo({
+        x: month, series: [v.series(revenue, { mark: "column" })], axes: { left: { least: 0, greatest: 60, ticks: 4n }, x: { start: MARCH_1, end: MARCH_31 } },
+    }),
+    axesLineAsColumn: v.column({ x: month, values: [revenue], axes: { value: { least: 0, greatest: 60, ticks: 4n }, x: { start: MARCH_1, end: MARCH_31 } } }),
+    axesCombo: v.combo({ x: month, series: [v.series(revenue)], axes: { left: { zero: "omit" }, right: "shared", x: { end: MARCH_31 } } }),
+    axesComboAsScatter: v.scatter({ point: "ordered_at", x: revenue, y: v.count(), axes: { y: { zero: "omit" } } }),
+    axesScatter: v.scatter({ point: "region", x: revenue, y: units, axes: { x: { least: 1 }, y: { greatest: 90 } } }),
+    axesScatterAsColumn: v.column({ x: region, values: [revenue, units], axes: { value: { greatest: 90 } } }),
+    // A number x axis (#1960) carried between a series chart and a combo; a scatter's x is a value's measure axis, so none is
+    // carried into one, and a chart of series made from a scatter has nothing set.
+    numberLine: v.line({ x: v.group("hour"), values: [revenue], axes: { number: { least: 0, greatest: 8, ticks: 5n } } }),
+    numberLineAsCombo: v.combo({ x: v.group("hour"), series: [v.series(revenue, { mark: "column" })], axes: { number: { least: 0, greatest: 8, ticks: 5n } } }),
+    numberLineAsScatter: v.scatter({ point: "hour", x: revenue, y: v.count() }),
+    numberScatterAsLine: v.line({ x: v.group("hour"), values: [revenue, v.count()] }),
 };
 
 describeEast("The Configure tab's rules (#1672)", (test) => {
@@ -377,6 +396,7 @@ describeEast("The Configure tab's rules (#1672)", (test) => {
         studioKindOfView: ex.studioKindOfView,
         studioEmptyView: ex.studioEmptyView,
         studioSwitchedView: ex.studioSwitchedView,
+        studioSwitchedAxes: ex.studioSwitchedAxes,
         studioMostUsedSource: ex.studioMostUsedSource,
     });
 
@@ -437,6 +457,21 @@ describeEast("The Configure tab's rules (#1672)", (test) => {
         $(Assert.equal(switchedView(EXPECTED.hiddenColumn, variant("pie", null), FIELDS), EXPECTED.hiddenPie));
         $(Assert.equal(switchedView(EXPECTED.hiddenPie, variant("combo", null), FIELDS), EXPECTED.hiddenCombo));
         $(Assert.equal(switchedView(EXPECTED.namesPie, variant("bar", null), FIELDS), EXPECTED.pieAsBar));
+    });
+
+    test("a change of kind carries the axes: the value axis, a combo's left and a scatter's y to one another, the span between a series chart and a combo; a combo's right and a scatter's x start with nothing set (#1960)", $ => {
+        $(Assert.equal(switchedView(EXPECTED.axesLine, variant("combo", null), FIELDS), EXPECTED.axesLineAsCombo));
+        $(Assert.equal(switchedView(EXPECTED.axesLine, variant("column", null), FIELDS), EXPECTED.axesLineAsColumn));
+        $(Assert.equal(switchedView(EXPECTED.axesLineAsCombo, variant("line", null), FIELDS), EXPECTED.axesLine));
+        $(Assert.equal(switchedView(EXPECTED.axesCombo, variant("scatter", null), FIELDS), EXPECTED.axesComboAsScatter));
+        $(Assert.equal(switchedView(EXPECTED.axesScatter, variant("column", null), FIELDS), EXPECTED.axesScatterAsColumn));
+    });
+
+    test("a change of kind carries a number x axis between a chart of series and a combo, and back; a scatter takes none, and a line made from one has nothing set (#1960)", $ => {
+        $(Assert.equal(switchedView(EXPECTED.numberLine, variant("combo", null), FIELDS), EXPECTED.numberLineAsCombo));
+        $(Assert.equal(switchedView(EXPECTED.numberLineAsCombo, variant("line", null), FIELDS), EXPECTED.numberLine));
+        $(Assert.equal(switchedView(EXPECTED.numberLine, variant("scatter", null), FIELDS), EXPECTED.numberLineAsScatter));
+        $(Assert.equal(switchedView(EXPECTED.numberLineAsScatter, variant("line", null), FIELDS), EXPECTED.numberScatterAsLine));
     });
 
     test("a summary's groups become a pivot's rows and columns, its first value the pivot's value — and back", $ => {

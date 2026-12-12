@@ -10,10 +10,9 @@
  *     and the page's name scrolling with it, padded 16 16 8;
  *   - pageHead (#1673): what the host draws over the grid, under the page's
  *     head, padded as the rows are;
- *   - row, rowHead (ST9): the rows 16 apart, each under its eyebrow, its tiles
- *     12 apart;
- *   - caption, meter (ST10): 24 over a tile's frame: its name, twelve cells 4 × 8
- *     2 apart, and `N / 12`;
+ *   - row, rowHead (ST9): the tiles 12 apart in reading order, a group's under
+ *     its name;
+ *   - caption (ST10): 24 over a tile's frame: its name and its sizes;
  *   - tile (ST11, ST12): the real component in its frame, taking no touch of its
  *     own, so a tap selects and a drag scrolls; selected, a 2 px `--brand-d`
  *     edge; in conflict, dashed `--warn` (ST37);
@@ -44,7 +43,7 @@ const CONTROL = {
 
 export const snapGridPhoneSlotRecipe = defineSlotRecipe({
     className: "elara-snap-grid-phone",
-    slots: ["root", "scroll", "head", "eyebrow", "title", "pageHead", "rows", "row", "rowHead", "tiles", "tileBlock", "caption", "captionName", "captionSpan", "captionConflict", "conflictDot", "meter", "cell", "tile", "frame",
+    slots: ["root", "scroll", "head", "eyebrow", "title", "pageHead", "rows", "row", "rowHead", "tiles", "tileBlock", "caption", "captionName", "captionSpan", "captionConflict", "conflictDot", "tile", "frame",
         "add", "empty", "emptyGlyph", "emptyTitle", "emptyList",
         "bar", "barHead", "barTitle", "barClose", "barMove", "barControls", "stepper", "stepperButton", "stepperValue", "barRemove", "barLine",
         "outline", "outlineRow", "outlineName", "outlineIcon", "slot",
@@ -73,11 +72,6 @@ export const snapGridPhoneSlotRecipe = defineSlotRecipe({
         captionSpan: { flex: "none", fontFamily: "mono", fontSize: "label.md", fontWeight: "500", color: "fg.subtle", whiteSpace: "nowrap" },
         captionConflict: { ...EYEBROW, flex: "none", display: "inline-flex", alignItems: "center", gap: "8px", color: "fg.warning" },
         conflictDot: { width: "8px", height: "8px", borderRadius: "full", background: "status.warn" },
-        meter: { flex: "none", display: "inline-flex", gap: "2px" },
-        cell: {
-            width: "4px", height: "8px", background: "border.subtle",
-            "&[data-on]": { background: "fg.subtle", "[data-tile-selected] &": { background: "brand.solid" }, "[data-outline-moving] &": { background: "brand.solid" } },
-        },
         /* A tile: its frame first, as the desktop's is; a tap on it is its own. */
         tile: {
             position: "relative", cursor: "pointer", outline: "none",

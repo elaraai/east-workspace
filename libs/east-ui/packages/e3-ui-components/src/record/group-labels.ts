@@ -7,7 +7,9 @@
  * Where a column group's label stands over the Record's grid
  * (east-workspace#1915, B1-6): centred over the part of its group in view and
  * clear of the columns the grid holds at its ends, and not drawn where that
- * part is narrower than its words — never cut. The rule is pure
+ * part is narrower than its words — never cut. Its box is that part, less the
+ * group's inset at each end: never wider, so its hover, its title and its
+ * press reach no column of its neighbours'. The rule is pure
  * ({@link groupLabelPlace}, {@link clearView}); the hook
  * ({@link useGroupLabels}) measures the labels as the page lays them out and
  * places them again as the grid scrolls sideways, as its frame's width moves
@@ -31,6 +33,12 @@ export interface GroupLabelPlace {
     dropped: boolean;
     /** From its segment's middle to the middle of the part in view, px: what centres it over that part. `0` while it is not drawn. */
     shift: number;
+    /**
+     * The width of the part of its segment in view and clear of the held columns, px, a whole number: its box is that
+     * part less the group's inset at each end. `undefined` where that part is its whole segment, where it is not drawn,
+     * and where it was never measured: its box is its segment's.
+     */
+    part: number | undefined;
 }
 
 /** Half a pixel: what a measured width may be off by on a fractional device pixel ratio. */
@@ -38,21 +46,22 @@ const SLACK = 0.5;
 
 /**
  * Where a group's label stands (B1-6): over the part of its segment that is in view and clear of the held columns, at
- * that part's middle — and not drawn where the part, less the group's inset at each end, is narrower than the label's
- * words. A label never measured — a page that lays nothing out — is drawn where it is.
+ * that part's middle, as wide as that part — and not drawn where the part, less the group's inset at each end, is
+ * narrower than the label's words. A label never measured — a page that lays nothing out — is drawn where it is.
  *
  * @param segment - The label's segment of the group row, in the frame's view
  * @param words - The width of the label's words, px
  * @param clear - The part of the view a label may stand in; `undefined` for a segment that stands whole in view — one held with its columns
  * @param inset - The group's inset at each end, px
- * @returns Whether it is drawn, and how far from its segment's middle
+ * @returns Whether it is drawn, how far from its segment's middle, and how wide the part it stands over
  */
 export function groupLabelPlace(segment: ViewSpan, words: number, clear: ViewSpan | undefined, inset: number): GroupLabelPlace {
-    if (words <= 0) return { dropped: false, shift: 0 };
+    if (words <= 0) return { dropped: false, shift: 0, part: undefined };
     const from = clear === undefined ? segment.from : Math.max(segment.from, clear.from);
     const to = clear === undefined ? segment.to : Math.min(segment.to, clear.to);
-    if (words > to - from - inset * 2 + SLACK) return { dropped: true, shift: 0 };
-    return { dropped: false, shift: Math.round((from + to) / 2 - (segment.from + segment.to) / 2) };
+    if (words > to - from - inset * 2 + SLACK) return { dropped: true, shift: 0, part: undefined };
+    const whole = from === segment.from && to === segment.to;
+    return { dropped: false, shift: Math.round((from + to) / 2 - (segment.from + segment.to) / 2), part: whole ? undefined : Math.floor(to - from) };
 }
 
 /**
@@ -74,7 +83,8 @@ export function clearView(layout: SheetHostLayout, width: number): ViewSpan {
  * Places each label of the group row (B1-6): before the page paints, and again as the grid scrolls sideways, as its
  * frame's width moves and as a label's words change width — a font landing, a fold's chevron. It writes each label's
  * `data-dropped` and, off a phone's frame — where the page itself holds a label over its columns in view — its
- * `--record-group-shift`, the recipe's geometry; every label is read before any is written, one layout a pass. A
+ * `--record-group-shift` and `--record-group-part`, the recipe's geometry: where it stands, and how wide the part of its
+ * group it stands over; every label is read before any is written, one layout a pass. A
  * label's words are its one child, and its segment its parent.
  *
  * @param row - The group row's element
@@ -107,6 +117,8 @@ export function useGroupLabels(row: RefObject<HTMLElement | null>, frame: HTMLEl
                 label.toggleAttribute("data-dropped", at.dropped);
                 if (layout.phone || at.shift === 0) label.style.removeProperty("--record-group-shift");
                 else label.style.setProperty("--record-group-shift", `${at.shift}px`);
+                if (layout.phone || at.part === undefined) label.style.removeProperty("--record-group-part");
+                else label.style.setProperty("--record-group-part", `${at.part}px`);
             });
         };
         let pending = 0;

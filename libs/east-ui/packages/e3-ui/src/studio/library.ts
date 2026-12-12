@@ -65,7 +65,7 @@ import { libraryRows, librarySlice, sliceSourceScopes } from "../utils/record-so
 import { StudioAlertsHandleType, alertsPayload, type StudioAlertsHandle } from "./alerts.js";
 import { StudioComponentType, componentNames } from "./component.js";
 import { viewWords } from "./content.js";
-import { StudioCellType, StudioEntryType, StudioKeyType, StudioPagesWriteType, type StudioPagesHandle } from "./pages.js";
+import { StudioCellType, StudioEntryType, StudioKeyType, StudioPagesWriteType, placements, type StudioPagesHandle } from "./pages.js";
 import { StudioSourceType, studioSources, type StudioSourceDeclaration } from "./source.js";
 
 // ============================================================================
@@ -153,7 +153,8 @@ const PlacedType = StructType({ words: StringType, count: IntegerType });
  * Placements are counted by what they are — a component by its key, a visual
  * by its view, a text block — never by the words they are shown in: two
  * components of one name are two entries, and a component named "Text" is
- * none of the text blocks.
+ * none of the text blocks. A group places nothing, and is not counted
+ * (#1962, `placements`).
  */
 export const layoutSummary = East.function(
     [ArrayType(StudioComponentType), ArrayType(StudioCellType)],
@@ -162,12 +163,14 @@ export const layoutSummary = East.function(
         const listed = $.let(componentNames(components));
         const order = $.let([], ArrayType(StringType));
         const placed = $.let(new Map(), DictType(StringType, PlacedType));
-        $.for(cells, ($2, cell) => {
-            // What it is, told from every other kind of content by its prefix; and the words it is shown in.
+        $.for(placements(cells), ($2, cell) => {
+            // What it is, told from every other kind of content by its prefix; and the words it is shown in. A group is
+            // none of a page's placements, which hold no group.
             const identity = $2.let(cell.content.match({
                 component: (_$3, key) => East.str`component:${key}`,
                 visual: (_$3, visual) => East.str`visual:${viewWords(visual.view)}`,
                 text: (_$3) => East.value("text"),
+                group: (_$3) => East.value("group"),
             }));
             const words = $2.let(cell.content.match({
                 component: (_$3, key) => listed.tryGet(key).match({
@@ -176,6 +179,7 @@ export const layoutSummary = East.function(
                 }),
                 visual: (_$3, visual) => viewWords(visual.view),
                 text: (_$3) => East.value("Text"),
+                group: (_$3) => East.value("Group"),
             }));
             $2.if(placed.has(identity).not(), ($3) => {
                 $3(order.pushLast(identity));

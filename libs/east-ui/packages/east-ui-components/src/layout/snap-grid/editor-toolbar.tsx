@@ -89,6 +89,10 @@ export interface CanvasToolbarOptions {
     readonly widthPx: number | undefined;
     /** The zoom. */
     readonly zoom: number;
+    /** Whether the page is laid out as one column (L8): the readout says so. */
+    readonly column: boolean;
+    /** Whether a fixed width gave way to the room (L7): the readout says so. */
+    readonly squeezed: boolean;
     /** When the source last confirmed an Apply. */
     readonly savedAt: Date | undefined;
     /** The history item. */
@@ -106,7 +110,7 @@ export interface CanvasToolbarOptions {
  * @returns The items
  */
 export function useCanvasToolbar(o: CanvasToolbarOptions): ToolbarItems {
-    const { value, storageKey, words, styles, phone, view, setView, width, widthPx, zoom, savedAt, history, toolbar, toolbarItems } = o;
+    const { value, storageKey, words, styles, phone, view, setView, width, widthPx, zoom, column, squeezed, savedAt, history, toolbar, toolbarItems } = o;
     const m = words.m;
     // The toolbar's zoom and design widths are the shared stepper and seg strip.
     const stepperRecipe = useSlotRecipe({ key: "stepper" });
@@ -203,8 +207,8 @@ export function useCanvasToolbar(o: CanvasToolbarOptions): ToolbarItems {
             forms: [<Box as="span" css={styles.saved} data-snap-grid-saved="">{m.saved({ time: words.time(savedAt) })}</Box>, null],
         },
         widthPx !== undefined && {
-            key: "readout", side: "end", rank: RANK_READOUT, version: widthPx,
-            forms: [<Box as="span" css={styles.readout} data-snap-grid-readout="">{m.widthReadout({ px: words.bare(widthPx) })}</Box>, null],
+            key: "readout", side: "end", rank: RANK_READOUT, version: `${widthPx}${column ? ":column" : squeezed ? ":squeezed" : ""}`,
+            forms: [<Box as="span" css={styles.readout} data-snap-grid-readout="">{m.widthReadout({ px: words.bare(widthPx), column, squeezed })}</Box>, null],
         },
         { key: "zoom", side: "end", forms: [zoomControl, viewChip], rank: RANK_VIEW, bundle: VIEW_BUNDLE, version: zoom },
         { key: "rule", side: "end", forms: [<Box as="span" css={styles.divider} aria-hidden />] },

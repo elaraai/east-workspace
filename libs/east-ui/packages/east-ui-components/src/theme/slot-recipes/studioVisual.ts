@@ -52,11 +52,10 @@ const KPI_AT_20 = "@container (max-width: 143.98px)";
 const KPI_AT_16 = "@container (max-width: 110.98px)";
 
 /**
- * Default inner height bound for auto-height scrollable visuals (decks, tables,
- * lists) when their placement has no explicit height: `400px` minus the `2px`
- * top/bottom border of the framed snap-grid cell (`[data-frame]`), so the
- * outer tile lands on an exact `400 px` matching the `400 px` Layout preset
- * (`10 × HEIGHT_STEP`) with no 2 px step when toggling `Auto` ↔ `400 px`.
+ * The inner height bound of a scrollable visual (a deck, a table, a list) whose
+ * tile is as tall as its content (`data-auto-height`): `400px` less the `2px`
+ * top and bottom border of the framed snap-grid cell (`[data-frame]`), so the
+ * framed tile lands on an exact `400 px`.
  */
 const AUTO_SCROLL_HEIGHT = "calc(400px - 2px)";
 
@@ -79,62 +78,24 @@ export const studioVisualSlotRecipe = defineSlotRecipe({
     ],
     base: {
         /* A visual's tile: its eyebrow strip over its body, filling the frame, edge to edge.
-           An auto-height scrollable visual (deck, table, list) drawing data caps itself at `AUTO_SCROLL_HEIGHT`
-           so long collections scroll inside the tile instead of expanding to full content height;
-           when `align="stretch"` on a multi-column row or filling last row, it acts as a bounded least-height
-           flex item so it stretches to match a taller sibling or leftover frame height without leaving dead space
-           (note: standard CSS cannot simultaneously clamp intrinsic content below 400 px and stretch past it, so
-           non-last stacked phone tiles and dropped-reach cells use `maxHeight` so short tiles stay snug). */
+           A scrollable visual (deck, table, list) drawing data whose tile is as tall as its content (`data-auto-height`,
+           every tile of a page in one column but a fixed height's) caps itself at `AUTO_SCROLL_HEIGHT`, so a long
+           collection scrolls inside its tile instead of growing to its whole content; a tile given a share or a fixed
+           height fills it (#1962). */
         tile: {
             display: "flex", flexDirection: "column", minWidth: "0", minHeight: "0", height: "100%",
             [SCROLL_BODY]: {
-                /* Page (Studio.Page / Preview) — top & center stay snug up to 400 px and scroll past it. */
-                "[data-snap-grid-cell][data-auto-height]:not([data-snap-grid-reach]):not([data-align='stretch']) > &": {
+                /* Page (Studio.Page / Preview), at every width and in one column (`data-stacked`). */
+                "[data-snap-grid-cell][data-auto-height] > &": {
                     maxHeight: AUTO_SCROLL_HEIGHT,
                 },
-                /* Page — stretch caps standalone rows at 400 px while stretching to taller siblings / fillLastRow. */
-                "[data-snap-grid-cell][data-auto-height]:not([data-snap-grid-reach])[data-align='stretch'] > &": {
-                    flex: "1 1 0", minHeight: AUTO_SCROLL_HEIGHT,
-                },
-                /* Page under 480 px (single-column phone stack) — non-last stretched tiles have no sibling or fillLastRow,
-                   so cap with `maxHeight` so short tiles stay snug while long ones still scroll. */
-                "[data-snap-grid-row]:not([data-snap-grid-last]) > [data-snap-grid-cell][data-auto-height][data-align='stretch'] > &": {
-                    "@container (max-width: 479.98px)": { flex: "1 1 auto", minHeight: "0", maxHeight: AUTO_SCROLL_HEIGHT },
-                },
-                "[data-snap-grid-row][data-snap-grid-last] > [data-snap-grid-cell][data-auto-height][data-align='stretch']:not(:last-of-type) > &": {
-                    "@container (max-width: 479.98px)": { flex: "1 1 auto", minHeight: "0", maxHeight: AUTO_SCROLL_HEIGHT },
-                },
-                "[data-snap-grid-run]:not([data-snap-grid-last]) > [data-snap-grid-cell][data-auto-height][data-align='stretch'] > &": {
-                    "@container (max-width: 479.98px)": { flex: "1 1 auto", minHeight: "0", maxHeight: AUTO_SCROLL_HEIGHT },
-                },
-                "[data-snap-grid-run] > [data-snap-grid-cell][data-auto-height][data-align='stretch']:not(:last-of-type) > &": {
-                    "@container (max-width: 479.98px)": { flex: "1 1 auto", minHeight: "0", maxHeight: AUTO_SCROLL_HEIGHT },
-                },
-                /* Page under 960 px — reaching cells drop their row span and flow normally; cap with `maxHeight` so
-                   short reaching lists (e.g. Support desk tickets) stay snug while long ones scroll. */
-                "[data-snap-grid-cell][data-auto-height][data-snap-grid-reach] > &": {
-                    "@container (max-width: 959.98px)": { maxHeight: AUTO_SCROLL_HEIGHT },
-                },
-                /* Desktop / Tablet builder canvas (SnapGridTileBox). */
-                "[data-snap-grid-canvas] [data-snap-grid-tile]:not([data-align='stretch']) > [data-auto-height] > &": {
+                /* Desktop / Tablet builder canvas (SnapGridTileBox), and its one column. */
+                "[data-snap-grid-canvas] [data-snap-grid-tile] > [data-auto-height] > &": {
                     maxHeight: AUTO_SCROLL_HEIGHT,
                 },
-                "[data-snap-grid-canvas]:not([data-stacked]) [data-snap-grid-tile][data-align='stretch'] > [data-auto-height] > &": {
-                    flex: "1 1 0", minHeight: AUTO_SCROLL_HEIGHT,
-                },
-                "[data-snap-grid-canvas][data-stacked] [data-snap-grid-tile][data-align='stretch'] > [data-auto-height] > &": {
-                    maxHeight: AUTO_SCROLL_HEIGHT,
-                },
-                "[data-snap-grid-canvas][data-stacked] [data-snap-grid-last] > [data-snap-grid-tile][data-align='stretch']:last-of-type > [data-auto-height] > &": {
-                    flex: "1 1 0", minHeight: AUTO_SCROLL_HEIGHT, maxHeight: "none",
-                },
-                /* Phone builder canvas (SnapGridPhoneCanvas): non-last tiles stay snug up to 400 px; the last stretched
-                   tile keeps flex fill when the page is shorter than the phone viewport. */
+                /* Phone builder canvas (SnapGridPhoneCanvas). */
                 "[data-snap-grid-tile] > [data-snap-grid-phone-frame][data-auto-height] > &": {
                     maxHeight: AUTO_SCROLL_HEIGHT,
-                },
-                "[data-snap-grid-last] > [data-snap-grid-tile][data-align='stretch'] > [data-snap-grid-phone-frame][data-auto-height] > &": {
-                    flex: "1 1 0", minHeight: AUTO_SCROLL_HEIGHT, maxHeight: "none",
                 },
             },
         },

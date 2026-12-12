@@ -70,9 +70,12 @@ export type StudioFrameLiteral = "card" | "none";
  * @property name - Its name, in the palette and the inspector
  * @property category - The palette group it sits in
  * @property icon - A Font Awesome solid icon name
- * @property span - The span a new placement takes, in columns of 12
+ * @property span - The span a new placement took, in columns of 12 — declared still, and read by nothing since a page lays out in rows and columns that nest (#1962)
  * @property description - What it shows — the inspector's "fixed by developer" block
  * @property frame - Drawn in a tile frame, or bare
+ * @property minHeight - The least height, in px, a placement of it given a height — px, a share or a fill — is laid
+ *   out at, rounded up to a whole grid cell and never under one; `none`, 160 px, since it may hold a chart, a table or
+ *   a list. A placement sized by its content is as tall as its content sets it, whatever this says
  * @property tags - Its tags, which the palette's Filter menu offers
  * @property collections - Its collections, which the palette's Filter menu offers
  * @property deprecated - Hidden from the palette; placements keep rendering
@@ -87,6 +90,7 @@ export const StudioComponentType = StructType({
     span: IntegerType,
     description: OptionType(StringType),
     frame: StudioFrameType,
+    minHeight: OptionType(IntegerType),
     tags: ArrayType(StringType),
     collections: ArrayType(StringType),
     deprecated: BooleanType,
@@ -156,9 +160,12 @@ export const componentNames = East.function(
  * @property name - Its name, in the palette and the inspector
  * @property category - The palette group it sits in
  * @property icon - A Font Awesome solid icon name
- * @property span - The span a new placement takes; `12n` when omitted
+ * @property span - The span a new placement took; `12n` when omitted — read by nothing since a page lays out in rows and columns that nest (#1962)
  * @property description - What it shows — the inspector's "fixed by developer" block
  * @property frame - `"card"` (the default) or `"none"`, which renders bare
+ * @property minHeight - The least height, in px, a placement of it given a height is laid out at, rounded up to a
+ *   whole grid cell of 20 px and never under one; 160 px when omitted — a page fitted to a short screen takes the
+ *   placement no lower. A placement sized by its content is unchanged by it
  * @property tags - Its tags, which the palette's Filter menu offers
  * @property collections - Its collections, which the palette's Filter menu offers
  * @property deprecated - Hidden from the palette; placements keep rendering
@@ -170,12 +177,18 @@ export interface StudioComponentMeta {
     category: string;
     /** A Font Awesome solid icon name. */
     icon: string;
-    /** The span a new placement takes, in columns of 12; `12n` when omitted. */
+    /** The span a new placement took, in columns of 12; `12n` when omitted — read by nothing since a page lays out in rows and columns that nest (#1962). */
     span?: bigint;
     /** What it shows — the inspector's "fixed by developer" block. */
     description?: string;
     /** `"card"` (the default) or `"none"`, which renders bare, on the canvas and published. */
     frame?: StudioFrameLiteral;
+    /**
+     * The least height, in px, a placement of it given a height — px, a share or a fill — is laid out at, rounded up
+     * to a whole grid cell of 20 px and never under one; 160 px when omitted. A placement sized by its content is
+     * unchanged by it.
+     */
+    minHeight?: bigint;
     /** Its tags, which the palette's Filter menu offers. */
     tags?: string[];
     /** Its collections, which the palette's Filter menu offers. */
@@ -241,6 +254,7 @@ function createComponent(
         span: meta.span ?? 12n,
         description: meta.description === undefined ? none : some(meta.description),
         frame: variant(meta.frame ?? "card", null),
+        minHeight: meta.minHeight === undefined ? none : some(meta.minHeight),
         tags: meta.tags ?? [],
         collections: meta.collections ?? [],
         deprecated: meta.deprecated ?? false,

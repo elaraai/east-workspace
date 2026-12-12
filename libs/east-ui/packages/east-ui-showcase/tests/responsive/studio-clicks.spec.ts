@@ -47,6 +47,7 @@
 import { expect, type Locator, type Page } from "playwright/test";
 import { test } from "./kept-page";
 import { settled } from "./settle";
+import { DESKTOP_PAGE, pageWidth } from "./studio-visuals-page";
 
 /** The showcase's Customers page, whose clicks select, filter and open. */
 const HASH = "e3/studio/studio/studioClicks";
@@ -58,6 +59,11 @@ async function openClicks(page: Page): Promise<Locator> {
     await page.waitForSelector("header", { timeout: 20_000 });
     const entry = page.locator("[data-index]", { has: page.locator(`a[href="#${HASH}"]`) });
     await entry.scrollIntoViewIfNeeded();
+    // The page at the width a desktop's specs read a Studio page at, a third of it as wide as they read a tile of 4 of the
+    // 12 columns (#1962).
+    const grid = entry.locator("[data-snap-grid]").first();
+    await expect(grid).toBeVisible({ timeout: 20_000 });
+    await pageWidth(page, grid, DESKTOP_PAGE);
     await expect(entry.locator('[data-studio-placement="k-customers"] [data-studio-list-row]').first()).toBeVisible({ timeout: 60_000 });
     await expect.poll(() => entry.locator("[data-studio-chart]").count(), { timeout: 60_000 }).toBe(3);
     await settled(page);

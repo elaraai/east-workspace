@@ -4,14 +4,12 @@
  */
 
 /**
- * A tile on the SnapGrid's editing canvas (#990): the placement's content in
- * its frame, a drag chip of the shared drag layer, and — selected — its resize
- * handles, its name and span over its top edge, and its bar at the other end:
- * the host's Edit (#1672), the host's own actions (#1673), Duplicate and
- * Remove. The canvas (`./editor.tsx`) lays the tiles out in their rows and
- * takes what each asks for. A tile of a run — the rows a reach joins (#1868) —
- * stands at the place the layout gives it, and one that reaches is as tall as
- * the lines it reaches down, its own height given way.
+ * A tile on the SnapGrid's editing canvas (#990, #1962): the placement's
+ * content in its frame, a drag chip of the shared drag layer, and — selected —
+ * its three resize handles, its name and sizes over its top edge, and its bar
+ * at the other end: the host's Edit (#1672), the host's own actions (#1673),
+ * Duplicate and Remove. The canvas (`./editor.tsx`) places each tile at its
+ * box and takes what each asks for.
  *
  * @packageDocumentation
  */
@@ -27,35 +25,15 @@ import type { IconDefinition } from "@fortawesome/fontawesome-svg-core";
 import { faClone, faPen, faTrashCan } from "@fortawesome/free-solid-svg-icons";
 import { EastChakraComponent } from "../../component";
 import { useDragEventChip } from "../../dnd/drag-layer";
-import type { SnapGridDraftMark } from "./use-snap-grid-editing.js";
+import type { SnapGridDraftMark, SnapGridNode } from "./use-snap-grid-editing.js";
 import type { SnapGridWords } from "./messages.js";
 import { ALWAYS_STACKED, useTileGrows } from "./tile-grows.js";
-import { SNAP_GRID_COLUMNS, type SnapGridPlace, type SnapGridTile } from "./model.js";
 import type { SnapGridEditorCell } from "./index.js";
-import { AUTO_HEIGHT, LEAST_HEIGHT, frameHeight } from "./natural.js";
+import { AUTO_HEIGHT } from "./natural.js";
 import { InsertLine, type SnapGridStyles } from "./editor-cells.js";
-import { runMarks, runPlace } from "./run.js";
 
-/** Which edge a resize handle drags. */
+/** Which edge a resize handle drags: the width handle (`span`), the height handle, or the corner, both. */
 export type ResizeKind = "span" | "height" | "both";
-
-/** A resize while the pointer holds its handle — what the tile draws until it lets go. */
-export interface ResizePreview {
-    /** The tile's key. */
-    key: string;
-    /** The row it sits in. */
-    row: string;
-    /** The span it would take. */
-    span?: number | undefined;
-    /** The height it would take — `null` its content's own. */
-    height?: number | null | undefined;
-    /** Another tile's bottom edge it snapped to, in px from the row's top. */
-    guide?: number | undefined;
-    /** The key of the last row it would reach down the grid, `null` its own row alone; `undefined` leaves its reach as it is (#1868). */
-    through?: string | null | undefined;
-    /** The row whose `guide` is drawn, when another than its own: the row a reach rests on, the guide at its bottom (#1868). */
-    guideRow?: string | undefined;
-}
 
 /**
  * What a host does to the selected tile, on its frame beside Edit, Duplicate
@@ -78,16 +56,18 @@ export interface SnapGridTileAction {
 }
 
 interface TileProps {
-    tile: SnapGridTile;
+    node: SnapGridNode;
     cell: SnapGridEditorCell;
     surface: string;
-    /** Its first column — the drag grammar's `from.slot`. */
-    start: number;
-    /** Its row's number, from 1. */
-    rowNumber: number;
     styles: SnapGridStyles;
     words: SnapGridWords;
     storageKey: string;
+    /** Its box: its place and its size; `undefined` in one column. */
+    style: CSSProperties | undefined;
+    /** Its accessible name: its name and its sizes. */
+    name: string;
+    /** Its badge, while selected: its name and its sizes. */
+    badge: string;
     selected: boolean;
     /** The canvas's one tab stop. */
     tabStop: boolean;
@@ -96,15 +76,16 @@ interface TileProps {
     conflict: boolean;
     /** It moves: the session takes a gesture. */
     movable: boolean;
-    /** Its height is edited. */
-    heights: boolean;
-    /** Laid out as a phone shows the page: the full width, its height given way to what it holds, and no handles. */
+    /** Laid out as one column (L8): the full width, a fixed height given way to what it holds, and no handles. */
     stacked: boolean;
-    preview: ResizePreview | undefined;
+    /** Its fixed height, in px, when it has one: in one column it is kept, and gives way to what overflows it. */
+    fixedHeight: number | undefined;
+    /** Its height is its content's — or, in one column, not fixed: marked {@link AUTO_HEIGHT}. */
+    auto: boolean;
     onSelect: (key: string) => void;
     onResizeStart: (e: ReactPointerEvent, key: string, kind: ResizeKind) => void;
     onRemove: (key: string) => void;
-    /** Copies it after itself (#1672). */
+    /** Copies it to its right (#1672). */
     onDuplicate: (key: string) => void;
     /** The host's edit of what it shows (#1672); `undefined` draws no Edit. */
     onEdit: ((key: string) => void) | undefined;
@@ -113,51 +94,36 @@ interface TileProps {
     register: (key: string, el: HTMLElement | null) => void;
     /** Draws the tile's content, when the host does — else its East content. */
     renderContent: ((cell: SnapGridEditorCell) => ReactNode) | undefined;
-    /** Where it stands in a run (#1868); `undefined` in a row of its own. */
-    place?: SnapGridPlace | undefined;
-    /** The number of the last row it reaches, from 1, when it reaches past its own (#1868). */
-    lastRow?: number | undefined;
-    /** Whether its bottom edge's drag reaches the rows below — the canvas edits a tile's reach (#1868). */
-    reaching?: boolean | undefined;
 }
 
 /** A tile on the canvas — see the module docs. */
 export const SnapGridTileBox = memo(function SnapGridTileBox(p: TileProps) {
-    const { tile, cell, styles, words, register } = p;
+    const { node, cell, styles, words, register } = p;
     const m = words.m;
-    const key = tile.key;
-    const from = useMemo(() => ({ surface: p.surface, row: tile.row, slot: String(p.start), event: key }), [p.surface, tile.row, p.start, key]);
-    const ghost = useMemo(() => <Box css={styles.ghost}>{tile.label}</Box>, [styles.ghost, tile.label]);
-    const drag = useDragEventChip(from, ghost, !p.movable, tile.label);
+    const key = node.key;
+    // A move's origin names the node itself, as a drop names the node it lands beside.
+    const from = useMemo(() => ({ surface: p.surface, row: key, slot: "", event: key }), [p.surface, key]);
+    const ghost = useMemo(() => <Box css={styles.ghost}>{node.label}</Box>, [styles.ghost, node.label]);
+    const drag = useDragEventChip(from, ghost, !p.movable, node.label);
     const dragRef = drag?.ref;
     const ref = useCallback((el: HTMLElement | null) => {
         dragRef?.(el);
         register(key, el);
     }, [dragRef, register, key]);
-    const span = p.preview?.span ?? tile.span;
-    const height = p.preview !== undefined && p.preview.height !== undefined ? p.preview.height : tile.height;
-    const place = p.place;
-    const style = { "--snap-grid-span": String(span), ...(place === undefined ? {} : runPlace(place)) } as CSSProperties;
-    // Stacked, as a phone shows the page, its height gives way to what it holds, as the page's own tile does there.
-    const grows = useTileGrows<HTMLDivElement>(p.stacked ? height ?? undefined : undefined, ALWAYS_STACKED);
-    // A stretched tile is as tall as its row: its height is the least it takes. One that reaches is as tall as its lines.
-    const effective = place?.reaches === true ? undefined : p.stacked ? grows.height : height;
-    const held = frameHeight(effective, cell.align.type === "stretch");
+    // One column, as a phone shows the page, its fixed height gives way to what it holds, as the page's own tile does there.
+    const grows = useTileGrows<HTMLDivElement>(p.stacked ? p.fixedHeight : undefined, ALWAYS_STACKED);
+    const own = p.stacked ? grows.height : undefined;
     const { onResizeStart, onRemove, onDuplicate, onEdit, onSelect } = p;
     return (
         <Box
             {...drag}
             ref={ref}
-            css={place === undefined ? styles.tile : [styles.tile, styles.runTile]}
-            style={style}
+            css={styles.tile}
+            style={p.style}
             role={drag?.role ?? "button"}
             tabIndex={p.tabStop ? 0 : -1}
-            aria-label={p.lastRow === undefined
-                ? m.tileName({ label: tile.label, span: words.number(span), row: words.number(p.rowNumber) })
-                : m.tileNameReach({ label: tile.label, span: words.number(span), row: words.number(p.rowNumber), last: words.number(p.lastRow) })}
-            {...(place === undefined ? {} : { ...runMarks(place), "data-snap-grid-tile-row": tile.row })}
+            aria-label={p.name}
             data-snap-grid-tile={key}
-            data-align={cell.align.type}
             data-selected={p.selected ? "" : undefined}
             data-pending={p.mark === "pending" ? "" : undefined}
             data-conflict={p.conflict ? "" : undefined}
@@ -166,35 +132,30 @@ export const SnapGridTileBox = memo(function SnapGridTileBox(p: TileProps) {
             data-draggable={drag !== undefined ? "" : undefined}
             onClick={(e: ReactMouseEvent) => { e.stopPropagation(); onSelect(key); }}
         >
-            <Box ref={grows.ref} css={styles.frame} style={held.style} data-frame={cell.frame ? "" : undefined}
-                {...(effective == null && place?.reaches !== true ? { [AUTO_HEIGHT]: "" } : {})}
-                {...(held.least ? { [LEAST_HEIGHT]: "" } : {})}>
+            <Box ref={grows.ref} css={styles.frame} style={own === undefined ? undefined : { height: `${own}px` }} data-frame={cell.frame ? "" : undefined}
+                {...(p.auto ? { [AUTO_HEIGHT]: "" } : {})}>
                 {p.renderContent !== undefined ? p.renderContent(cell)
-                    : cell.content !== undefined ? <EastChakraComponent value={cell.content} storageKey={`${p.storageKey}.${cell.key}`} />
+                    : cell.content !== undefined && cell.content.type === "some" ? <EastChakraComponent value={cell.content.value} storageKey={`${p.storageKey}.${cell.key}`} />
                         : null}
             </Box>
             {p.selected && (
                 <>
-                    {/* Its handles: stacked, as a phone shows the page, its span and height are the wider layout's, and it has none. */}
+                    {/* Its three handles: in one column, as a phone shows the page, its sizes are the wider layout's, and it has none. */}
                     {!p.stacked && (
                         <>
                             <Box as="span" css={styles.handle} data-handle="top-left" aria-hidden />
                             <Box as="span" css={styles.handle} data-handle="top-right" aria-hidden />
                             <Box as="span" css={styles.handle} data-handle="bottom-left" aria-hidden />
-                            {(p.heights || p.reaching === true) && (
-                                <Box as="span" css={styles.handle} data-handle="both" title={m.bothHandle()} aria-hidden
-                                    onPointerDown={(e: ReactPointerEvent) => onResizeStart(e, key, "both")} />
-                            )}
+                            <Box as="span" css={styles.handle} data-handle="both" title={m.bothHandle()} aria-hidden
+                                onPointerDown={(e: ReactPointerEvent) => onResizeStart(e, key, "both")} />
                             <Box as="span" css={styles.handle} data-handle="span" title={m.spanHandle()} aria-hidden
                                 onPointerDown={(e: ReactPointerEvent) => onResizeStart(e, key, "span")} />
-                            {(p.heights || p.reaching === true) && (
-                                <Box as="span" css={styles.handle} data-handle="height" title={p.reaching === true ? m.reachHandle() : m.heightHandle()} aria-hidden
-                                    onPointerDown={(e: ReactPointerEvent) => onResizeStart(e, key, "height")} />
-                            )}
+                            <Box as="span" css={styles.handle} data-handle="height" title={m.heightHandle()} aria-hidden
+                                onPointerDown={(e: ReactPointerEvent) => onResizeStart(e, key, "height")} />
                         </>
                     )}
-                    {/* Its name and span over its top edge, and its toolbar at the other end (#1672, BLD-3); the tile's own name says both. */}
-                    <Box as="span" css={styles.tileBadge} aria-hidden data-snap-grid-badge="">{m.tileBadge({ label: tile.label, span: words.number(span), of: words.number(SNAP_GRID_COLUMNS) })}</Box>
+                    {/* Its name and sizes over its top edge, and its toolbar at the other end (#1672, BLD-3); the tile's own name says both. */}
+                    <Box as="span" css={styles.tileBadge} aria-hidden data-snap-grid-badge="">{p.badge}</Box>
                     <Box css={styles.tileBar} data-snap-grid-tile-bar=""
                         onPointerDown={(e: ReactPointerEvent) => e.stopPropagation()}
                         onKeyDown={(e: ReactKeyboardEvent) => e.stopPropagation()}>
@@ -227,8 +188,8 @@ export const SnapGridTileBox = memo(function SnapGridTileBox(p: TileProps) {
                     </Box>
                 </>
             )}
-            <InsertLine css={place === undefined ? styles.insertBefore : [styles.insertBefore, styles.runInsertBefore]} styles={styles} attr="insert" />
-            <InsertLine css={place === undefined ? styles.insertAfter : [styles.insertAfter, styles.runInsertAfter]} styles={styles} attr="insert" />
+            <InsertLine css={styles.insertBefore} styles={styles} attr="insert" />
+            <InsertLine css={styles.insertAfter} styles={styles} attr="insert" />
         </Box>
     );
 });
