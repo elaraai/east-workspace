@@ -17,7 +17,9 @@
  *
  * Edits return a new tree and leave the one given untouched; {@link tidy}
  * alone works in place. {@link sizeBy} and {@link sizeAs} return the very tree
- * given when they change nothing, so the canvas writes nothing.
+ * given when they change nothing, so the canvas writes nothing. An edit writes
+ * the nodes it sizes and no other: on a page whose heights gave way to its
+ * room, every height it leaves is as it was written.
  *
  * Plain values: the renderer reads East values once, at its boundary
  * (`index.tsx`, `use-snap-grid-editing.ts`).
@@ -182,6 +184,12 @@ export interface PageLayout {
     leastWidth: number;
     /** Every node's least box, by key, in px (L6); empty in one column. */
     least: Map<string, LayoutExtent>;
+    /**
+     * Lays another tree out as this one was: in its room, on its grid, with
+     * what its tiles' content measured. What an edit asks, to know how a height
+     * it writes is drawn ({@link sizeBy}).
+     */
+    again: (tree: LayoutNode) => PageLayout;
 }
 
 /**
@@ -612,14 +620,15 @@ function shrunk(root: LayoutNode, most: number, measure: (tree: LayoutNode) => M
  * @param opts - The grid and the width under which the page is one column; {@link LAYOUT_DEFAULTS} for what is not given
  * @param tileContent - The px a tile's content takes on each axis, as a box, as measured ({@link TileContent})
  * @returns Every node's box by key, whether the page is one column (no boxes then), whether a fixed width gave way,
- *   the tree as laid out where fixed heights gave way, the page's width and height, its area, its least width and
- *   every node's least box
+ *   the tree as laid out where fixed heights gave way, the page's width and height, its area, its least width,
+ *   every node's least box, and what lays another tree out the same way
  */
 export function layoutPage(root: LayoutNode, room: LayoutRoom, opts?: Partial<LayoutOptions>, tileContent?: TileContent): PageLayout {
     const o = optionsOf(opts);
     const area = pageArea(room, o);
     const leastWidth = least(root, "w", leasts(root, null, o, new Map()), null, o);
-    if (room.w < o.narrow || leastWidth > area.w) return { root, column: true, squeezed: false, boxes: new Map(), area, leastWidth, least: new Map() };
+    const again = (tree: LayoutNode): PageLayout => layoutPage(tree, room, opts, tileContent);
+    if (room.w < o.narrow || leastWidth > area.w) return { root, column: true, squeezed: false, boxes: new Map(), area, leastWidth, least: new Map(), again };
     const measure = (tree: LayoutNode): Measured => {
         const fit = o.measured || contents(tree, tileContent, o);
         const MIN = new Map<string, LayoutExtent>(), m = leasts(tree, fit, o, MIN);
@@ -637,7 +646,7 @@ export function layoutPage(root: LayoutNode, room: LayoutRoom, opts?: Partial<La
     pin(laid, 0, 0, at.w, at.h, at.MIN, at.fit, o, boxes);
     return {
         root, column: false, squeezed: wantWidth(laid, at.MIN, at.fit, o) > area.w + 0.5, ...(laid === root ? {} : { fitted: laid }),
-        boxes, area, width: at.w, height: at.h, leastWidth, least: at.MIN,
+        boxes, area, width: at.w, height: at.h, leastWidth, least: at.MIN, again,
     };
 }
 
@@ -817,12 +826,109 @@ export function removeTile(tree: LayoutNode | null, key: string): LayoutNode | n
 // ---------- sizing (L15 to L17) ----------
 
 /**
- * The tree a handle and a change of kind start from: a page whose fixed heights
- * gave way to fit its room (L7) is sized as it is drawn, so a handle moves what
- * is seen by what it is moved, a change of kind moves nothing, and the heights
- * drawn are what is kept. An amount typed ({@link sizeTo}) is the node's alone.
+ * The tree a handle and a change of kind are worked out on: a page whose fixed
+ * heights gave way to fit its room (L7) is sized as it is drawn, so a handle
+ * moves what is seen by what it is moved and a change of kind moves nothing.
+ * What is written is another matter ({@link ownHeights}): the heights the edit
+ * leaves alone are the page's own. An amount typed ({@link sizeTo}) is the
+ * node's alone.
  */
 const drawnOf = (tree: LayoutNode, axis: LayoutAxis, layout: PageLayout): LayoutNode => (axis === "h" && layout.fitted !== undefined ? layout.fitted : tree);
+
+/** Whether a page is laid out no taller than its room: one that fits it, its heights given way or not. */
+const fitsRoom = (layout: PageLayout): boolean => !layout.column && layout.height !== undefined && layout.height <= layout.area.h + 0.5;
+
+/** A node's visible height in a layout, in px; `-1` where the page is taller than its room, or holds no such node. */
+function highIn(laid: PageLayout, key: string, o: LayoutOptions): number {
+    const box = laid.boxes.get(key);
+    return box === undefined || !fitsRoom(laid) ? -1 : box.h - gapPx(o);
+}
+
+/** A node's visible height, in px, with `px` written for it, as the page's room draws it ({@link highIn}). Writes it. */
+function drawnAt(root: LayoutNode, node: LayoutNode, px: number, layout: PageLayout, o: LayoutOptions): number {
+    node.h = fixed(px);
+    return highIn(layout.again(root), node.key, o);
+}
+
+/**
+ * Writes a node's height in px as the least that draws it `want` px high in
+ * the page's room: the page's other heights in px give way to it (L7), so the
+ * px written are `want` or more. Where no px draws it that high — the others
+ * are at their least — the least that draws it as high as it can be.
+ */
+function heightFor(root: LayoutNode, node: LayoutNode, want: number, layout: PageLayout, o: LayoutOptions): void {
+    const reach = drawnAt(root, node, FIXED_MOST, layout, o);
+    if (reach < 0) { node.h = fixed(want); return; }
+    const goal = Math.min(want, reach);
+    let low = Math.max(1, Math.round(goal / o.cell)), top = Math.floor(FIXED_MOST / o.cell);
+    while (low < top) {
+        const mid = Math.floor((low + top) / 2);
+        if (drawnAt(root, node, mid * o.cell, layout, o) >= goal) top = mid; else low = mid + 1;
+    }
+    node.h = fixed(low * o.cell);
+}
+
+/**
+ * Writes a node's height in px as the most, from `want` to `top`, that the
+ * page's room draws no taller than `want`.
+ *
+ * @returns Whether the room then draws it `want` high
+ */
+function heightUnder(root: LayoutNode, node: LayoutNode, want: number, top: number, layout: PageLayout, o: LayoutOptions): boolean {
+    let low = Math.round(want / o.cell), high = Math.max(low, Math.round(top / o.cell));
+    while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        if (drawnAt(root, node, mid * o.cell, layout, o) <= want) low = mid; else high = mid - 1;
+    }
+    return drawnAt(root, node, low * o.cell, layout, o) === want;
+}
+
+/**
+ * The heights an edit of a page that fits its room writes (L7). The edit is
+ * worked out on the page as drawn ({@link drawnOf}), and changes `next` in
+ * place: every height in px it left as it was drawn is the page's own again —
+ * an edit writes the nodes it sizes and no other, so a page sized in a short
+ * room is as it was written in a taller one — and each height it set is
+ * written so the node is drawn that tall here. A page whose heights gave way
+ * is seen at a scale, and sized at it: the px written are the most that are
+ * drawn so, up to what the node's own height was to the height drawn, of the
+ * new one — so the page keeps the heights that fill a taller room, in the
+ * proportions the edit shows. Where none are drawn so — the node is to stand
+ * taller than its part of the room — the least px that are ({@link heightFor}).
+ *
+ * @param tree - The page as written
+ * @param from - The tree the edit was worked out on
+ * @param next - What the edit made of `from`
+ * @param layout - What {@link layoutPage} returned for `tree`
+ * @param o - The grid
+ * @returns `next`
+ */
+function ownHeights(tree: LayoutNode, from: LayoutNode, next: LayoutNode, layout: PageLayout, o: LayoutOptions): LayoutNode {
+    const set: { node: LayoutNode; want: number; part: number }[] = [];
+    walk(next, (node) => {
+        if (node.h.kind !== "fixed") return;
+        const want = fixedPx(node.h, o), was = find(from, node.key)?.node.h, own = find(tree, node.key)?.node.h;
+        const drawn = was?.kind === "fixed" ? fixedPx(was, o) : undefined, written = own?.kind === "fixed" ? fixedPx(own, o) : undefined;
+        if (drawn === want && written !== undefined) { node.h = fixed(written); return; }
+        set.push({ node, want, part: drawn !== undefined && written !== undefined ? written / drawn : 1 });
+    });
+    if (!set.length) return next;
+    /** The height at the page's scale: what the node's own was to the height drawn, of the new one. */
+    const scaled = (s: { want: number; part: number }): number => Math.min(FIXED_MOST, Math.max(s.want, near(s.want * s.part, o)));
+    const only = set.length === 1 ? set[0] : undefined;
+    if (only !== undefined) {
+        if (heightUnder(next, only.node, only.want, scaled(only), layout, o)) return next;
+    } else {
+        // A line moved between two: both at the page's scale, or both the px themselves.
+        const exact = (): boolean => { const laid = layout.again(next); return set.every((s) => highIn(laid, s.node.key, o) === s.want); };
+        for (const s of set) s.node.h = fixed(scaled(s));
+        if (exact()) return next;
+        for (const s of set) s.node.h = fixed(s.want);
+        if (exact()) return next;
+    }
+    for (const s of set) heightFor(next, s.node, s.want, layout, o);
+    return next;
+}
 
 /** The children's boxes along their group and the room no child takes. */
 interface Snapshot {
@@ -847,22 +953,51 @@ function sharesFromPx(ctx: Snapshot, px: readonly number[]): void {
     if (room > 0) ctx.p.children.forEach((c, i) => { if (c[k].kind === "share") c[k] = share(Math.max(px[i]!, 1) / room * 100); });
 }
 
-/**
- * The px a node's box can grow by down the page before a page that fits its
- * room outgrows it: across its group, up to the group's height; along it, the
- * room no child takes and what the shares and the fills beside it hold over
- * their least sizes; and then what its group can grow by in turn. The page's
- * own node grows to the foot of the page's area. A page already taller than
- * its room is one read down, which scrolls (L7): it grows as it is asked to.
- */
-function spare(f: LayoutFound, root: LayoutNode, layout: PageLayout): number {
-    const boxes = layout.boxes, own = boxOf(boxes, f.node.key).h;
-    if (!f.parent) return own > layout.area.h + 0.5 ? Infinity : layout.area.h - own;
-    const p = f.parent, outer = spare(find(root, p.key)!, root, layout);
-    if (p.dir === "across") return Math.max(0, boxOf(boxes, p.key).h - own) + outer;
-    let room = boxOf(boxes, p.key).h;
-    for (const c of p.children) room -= c === f.node || !flexes(c.h) ? boxOf(boxes, c.key).h : leastOf(layout.least, c.key).h;
-    return Math.max(0, room) + outer;
+/** What a handle's move makes of the tree it is worked out on, and the node it sizes; `null` where it changes nothing. */
+function moved(from: LayoutNode, key: string, k: LayoutAxis, delta: number, layout: PageLayout, o: LayoutOptions): { tree: LayoutNode | null; sized: string } | null {
+    const root = clone(from), MIN = layout.least, boxes = layout.boxes;
+    let f = find(root, key);
+    if (!f) return null;
+    if (delta > 0) while (f.parent && KEY[f.parent.dir] !== k && isFull(f.node[k])) f = find(root, f.parent.key)!;
+    const along = f.parent !== null && KEY[f.parent.dir] === k, sized = f.node.key;
+    const ctx = along ? snapshot(f.parent!, boxes) : null;
+    let d = delta;
+    if (ctx && f.index < ctx.p.children.length - 1) {
+        const p = ctx.p, i = f.index, a = p.children[i]!, b = p.children[i + 1]!, px = ctx.px;
+        d = Math.max(-Math.max(0, px[i]! - leastOf(MIN, a.key)[k]), Math.min(Math.max(0, px[i + 1]! - leastOf(MIN, b.key)[k]), d));
+        if (d === 0) return null;
+        const next = px.slice(); next[i] = px[i]! + d; next[i + 1] = px[i + 1]! - d;
+        const sole = fills(p).length === 1;
+        for (const j of [i, i + 1]) {
+            const c = p.children[j]!;
+            if (c[k].kind === "fill") { if (!sole) c[k] = share(); }
+            else if (c[k].kind !== "share") c[k] = fixedFrom(next[j]!, o);
+        }
+        sharesFromPx(ctx, next);
+        return { tree: tidy(root), sized };
+    }
+    const N = f.node, lo = leastOf(MIN, N.key)[k], tallest = FIXED_MOST + gapPx(o);
+    if (ctx) {
+        const px = ctx.px, i = f.index;
+        // The last of a column of heights in px and by content alone grows past the room they leave: a page that fits its
+        // room then gives it the room its other heights in px hold (`ownHeights`), and one read down is as tall as it.
+        const open = k === "h" && !ctx.p.children.some((c) => flexes(c[k]));
+        d = Math.max(Math.min(0, lo - px[i]!), Math.min(open ? Math.max(0, tallest - px[i]!) : ctx.blank, d));
+        if (d === 0) return null;
+        const next = px.slice(); next[i] = px[i]! + d;
+        for (const c of ctx.p.children) if (c[k].kind === "fill") c[k] = share();
+        if (N[k].kind !== "share") N[k] = fixedFrom(next[i]!, o);
+        sharesFromPx({ p: ctx.p, k, px: ctx.px, blank: Math.max(0, ctx.blank - d) }, next);
+        return { tree: tidy(root), sized };
+    }
+    const cur = boxOf(boxes, N.key)[k], room = f.parent ? boxOf(boxes, f.parent.key)[k] : layout.area[k];
+    // A height in px may stand taller than its row: how tall, on a page that fits its room, is the room's to say (`ownHeights`).
+    const most = k === "h" && !flexes(N[k]) ? Math.max(cur, tallest) : room;
+    const size = Math.max(Math.min(lo, cur), Math.min(most, cur + d));
+    if (size === cur) return null;
+    if (flexes(N[k])) N[k] = share(size >= room - 0.5 ? 100 : size / room * 100);
+    else N[k] = fixedFrom(size, o);
+    return { tree: tidy(root), sized };
 }
 
 /**
@@ -875,17 +1010,28 @@ function spare(f: LayoutFound, root: LayoutNode, layout: PageLayout): number {
  * empty room or its group's room across — but a height in px holds whatever
  * its row's (L7), so a fixed or a content height across its group grows past
  * that room, its group as tall as it, the shares and the fills beside that
- * group giving the room down to their least sizes. No move makes a page that
- * fits its room outgrow it: the handle stops where the page would start to
- * scroll. A page already taller than its room is one read down, and a height
- * in px of it grows to {@link FIXED_MOST}. A drag
- * changes an amount, never a kind: a fixed size takes the new
- * px, a content size becomes fixed, and the group's shares are written again
- * from the px they then measure. A fill holds no amount: its group's only
- * fill stays one beside a line that moves, taking what the move leaves, and
- * any other fill a move resizes becomes the share it then measures — as
- * every fill of a group does when its last node is made smaller, so the room
- * it gives up stays empty.
+ * group giving the room down to their least sizes; and the last of a column
+ * whose heights are all in px or by content grows past the room they leave,
+ * the column as tall as they make it.
+ *
+ * No move makes a page that fits its room outgrow it. A height in px grown
+ * past the room the page has left takes it from the page's other heights in
+ * px, which give way to it as they do to a short room (L7), and stops where
+ * they are at their least: where the page would start to scroll. On a page
+ * whose heights gave way the handle moves the node as it is drawn, and the
+ * node's height is written so it is drawn where the handle is, at the scale
+ * the page is drawn at: more px than it is drawn at, as the page's other
+ * heights are, so the page fills a taller room in the proportions seen. Every
+ * height the move leaves is as it was written. A page already taller than its
+ * room is one read down, and a height in px of it grows to {@link FIXED_MOST}.
+ *
+ * A drag changes an amount, never a kind: a fixed size takes the new px, a
+ * content size becomes fixed, and the group's shares are written again from
+ * the px they then measure. A fill holds no amount: its group's only fill
+ * stays one beside a line that moves, taking what the move leaves, and any
+ * other fill a move resizes becomes the share it then measures — as every
+ * fill of a group does when its last node is made smaller, so the room it
+ * gives up stays empty.
  *
  * @param tree - The page
  * @param key - The node whose handle moves
@@ -898,51 +1044,21 @@ function spare(f: LayoutFound, root: LayoutNode, layout: PageLayout): number {
 export function sizeBy(
     tree: LayoutNode, key: string, axis: LayoutAxis, delta: number, layout: PageLayout, opts?: Partial<LayoutOptions>,
 ): LayoutNode | null {
-    const o = optionsOf(opts), root = clone(drawnOf(tree, axis, layout)), k = axis, MIN = layout.least, boxes = layout.boxes;
-    let f = find(root, key);
-    if (!f) return tree;
-    if (delta > 0) while (f.parent && KEY[f.parent.dir] !== k && isFull(f.node[k])) f = find(root, f.parent.key)!;
-    const along = f.parent !== null && KEY[f.parent.dir] === k;
-    const ctx = along ? snapshot(f.parent!, boxes) : null;
-    let d = delta;
-    if (ctx && f.index < ctx.p.children.length - 1) {
-        const p = ctx.p, i = f.index, a = p.children[i]!, b = p.children[i + 1]!, px = ctx.px;
-        d = Math.max(-Math.max(0, px[i]! - leastOf(MIN, a.key)[k]), Math.min(Math.max(0, px[i + 1]! - leastOf(MIN, b.key)[k]), d));
-        if (d === 0) return tree;
-        const next = px.slice(); next[i] = px[i]! + d; next[i + 1] = px[i + 1]! - d;
-        const sole = fills(p).length === 1;
-        for (const j of [i, i + 1]) {
-            const c = p.children[j]!;
-            if (c[k].kind === "fill") { if (!sole) c[k] = share(); }
-            else if (c[k].kind !== "share") c[k] = fixedFrom(next[j]!, o);
-        }
-        sharesFromPx(ctx, next);
-        return tidy(root);
-    }
-    const N = f.node, lo = leastOf(MIN, N.key)[k];
-    if (ctx) {
-        const px = ctx.px, i = f.index;
-        d = Math.max(Math.min(0, lo - px[i]!), Math.min(ctx.blank, d));
-        if (d === 0) return tree;
-        const next = px.slice(); next[i] = px[i]! + d;
-        for (const c of ctx.p.children) if (c[k].kind === "fill") c[k] = share();
-        if (N[k].kind !== "share") N[k] = fixedFrom(next[i]!, o);
-        sharesFromPx({ p: ctx.p, k, px: ctx.px, blank: ctx.blank - d }, next);
-        return tidy(root);
-    }
-    const cur = boxOf(boxes, N.key)[k], room = f.parent ? boxOf(boxes, f.parent.key)[k] : layout.area[k];
-    // A height in px may stand taller than its row, but never so tall that a page that fits its room outgrows it.
-    const most = k === "h" && !flexes(N[k]) ? Math.min(cur + spare(f, root, layout), Math.max(cur, FIXED_MOST + gapPx(o))) : room;
-    const size = Math.max(Math.min(lo, cur), Math.min(most, cur + d));
-    if (size === cur) return tree;
-    if (flexes(N[k])) N[k] = share(size >= room - 0.5 ? 100 : size / room * 100);
-    else N[k] = fixedFrom(size, o);
-    return tidy(root);
+    const o = optionsOf(opts), from = drawnOf(tree, axis, layout);
+    const made = moved(from, key, axis, delta, layout, o);
+    if (!made) return tree;
+    if (axis !== "h" || made.tree === null || !fitsRoom(layout)) return made.tree;
+    const next = ownHeights(tree, from, made.tree, layout, o);
+    // The node as tall as it was: the room lets the move change nothing.
+    const was = layout.boxes.get(made.sized), now = layout.again(next).boxes.get(made.sized);
+    return was !== undefined && now !== undefined && was.h === now.h ? tree : next;
 }
 
 /**
  * Changes a size's kind and keeps what it measures (L16): to fixed, the px it
- * measures; to a share, the share it measures; to content, its content's. To
+ * measures — on a page whose heights gave way to its room, the px that draw it
+ * so there (L7), every other height as it was written; to a share, the share
+ * it measures; to content, its content's. To
  * a fill it takes the room left: along its group the empty room, across it
  * the whole of it — and a node is no bigger than the group it sits across, so
  * that group becomes a fill on that axis too, and the group that one sits
@@ -960,24 +1076,26 @@ export function sizeBy(
 export function sizeAs(
     tree: LayoutNode, key: string, axis: LayoutAxis, kind: LayoutSizeKind, layout: PageLayout, opts?: Partial<LayoutOptions>,
 ): LayoutNode | null {
-    const o = optionsOf(opts), root = clone(drawnOf(tree, axis, layout)), f = find(root, key), k = axis, boxes = layout.boxes;
+    const o = optionsOf(opts), from = drawnOf(tree, axis, layout), root = clone(from), f = find(root, key), k = axis, boxes = layout.boxes;
     if (!f) return tree;
     const N = f.node;
     if (N[k].kind === kind) return tree;
+    // On a page that fits its room, the heights the change leaves are as they were written (`ownHeights`).
+    const kept = (next: LayoutNode | null): LayoutNode | null => (next !== null && k === "h" && fitsRoom(layout) ? ownHeights(tree, from, next, layout, o) : next);
     const along = f.parent !== null && KEY[f.parent.dir] === k, now = boxOf(boxes, N.key)[k], room = f.parent ? boxOf(boxes, f.parent.key)[k] : layout.area[k];
     if (kind === "fill") {
         let at: LayoutFound = f;
         N[k] = fill();
         while (at.parent && KEY[at.parent.dir] !== k) { at.parent[k] = fill(); at = find(root, at.parent.key)!; }
         if (at.parent) { const held = snapshot(at.parent, boxes); sharesFromPx(held, held.px); }
-        return tidy(root);
+        return kept(tidy(root));
     }
     const ctx = along ? snapshot(f.parent!, boxes) : null;
     if (kind === "fixed") N[k] = fixedFrom(now, o);
     else if (kind === "content") N[k] = content();
     else N[k] = share(along || room <= 0 ? 100 : Math.min(100, Math.max(SHARE_LEAST, now / room * 100)));
     if (ctx) sharesFromPx(ctx, ctx.px);
-    return tidy(root);
+    return kept(tidy(root));
 }
 
 /**

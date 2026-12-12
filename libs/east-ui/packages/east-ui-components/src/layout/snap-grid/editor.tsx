@@ -616,9 +616,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         const measuredAt = (): PageLayout | undefined => {
             if (now === null) return undefined;
             if (laid !== null && !laid.column) return laid;
-            // A room the page is not drawn in: where its heights gave way to that room, the heights written are kept.
-            const wide = { ...layoutPage(now, DESKTOP_ROOM, LAYOUT_DEFAULTS, (k, axis) => room.content.get(k + axis)) };
-            delete wide.fitted;
+            const wide = layoutPage(now, DESKTOP_ROOM, LAYOUT_DEFAULTS, (k, axis) => room.content.get(k + axis));
             return wide.column ? undefined : wide;
         };
         // A size set (L17): of its own kind, its amount; of another, that kind at the amount given (L16). A content

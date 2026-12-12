@@ -5,7 +5,8 @@
  * The SnapGrid's layout model (#1962): Reference 1's worked numbers, a group
  * sized by its content, a size that fills the room left, where a drop lands,
  * the reader's rule for a flat list, and a seeded property test that every edit leaves a tidy tree laid out with
- * no overlap, every edge on a grid line and nothing under its least size.
+ * no overlap, every edge on a grid line and nothing under its least size, and that no handle makes a page that fits
+ * its room outgrow it.
  */
 
 import { expect, test } from "vitest";
@@ -396,22 +397,41 @@ test("fit 3: a page whose least heights are taller than its room keeps every hei
     const laid = layoutPage(six, SHORT);
     expect([laid.fitted, laid.height]).toEqual([undefined, 1560]);
     expect(heights(laid, ["a", "f"])).toEqual([260, 260]);
+    // Read down, its last chart's handle makes it taller and the page with it: no room's foot stops it (L15).
+    const longer = sizeBy(six, "f", "h", 100, laid)!;
+    expect(["a", "f"].map((key) => at(longer, key).h)).toEqual([fixed(240), fixed(340)]);
+    expect(layoutPage(longer, SHORT).height).toBe(1660);
     // No height given: the page is as tall as its heights make it.
     const three = group("page", "down", [chart("a", fixed(300)), chart("b", fixed(300)), chart("c", fixed(300))]);
     const flowing = layoutPage(three, { w: 1040, h: 0 });
     expect([flowing.fitted, flowing.height]).toEqual([undefined, 960]);
 });
 
-test("fit 4: a handle and a change of kind on a page whose heights gave way start from the heights drawn, which are what is kept; an amount typed is its tile's alone (L15, L16, L17)", () => {
+test("fit 4: on a page whose heights gave way a handle moves its node as it is drawn and writes that node alone, every height it leaves as written; so a change of kind, and an amount typed (L15, L16, L17)", () => {
+    // Three charts 300 px high in 600: each drawn 180 px high, a box of 200.
     const three = group("page", "down", [chart("a", fixed(300)), chart("b", fixed(300)), chart("c", fixed(300))]);
     const laid = layoutPage(three, SHORT);
-    // The line under the first moved 20 px down: the first 200 px, the second 160, the third the 180 it is drawn at.
+    expect(heights(laid, ["a", "b", "c"])).toEqual([200, 200, 200]);
+    // The line under the first moved 20 px down: the first is drawn 20 px taller and the second 20 px shorter, each written
+    // as what its 300 px was to the 180 drawn, of its new height: 333 and 267, to a cell. The third keeps its 300 px.
     const moved = sizeBy(three, "a", "h", 20, laid)!;
-    expect(["a", "b", "c"].map((key) => at(moved, key).h)).toEqual([fixed(200), fixed(160), fixed(180)]);
+    expect(["a", "b", "c"].map((key) => at(moved, key).h)).toEqual([fixed(340), fixed(260), fixed(300)]);
     const after = layoutPage(moved, SHORT);
-    expect([after.fitted, after.height]).toEqual([undefined, 600]);
-    // A move that changes nothing gives the very tree, its heights as written.
-    expect(sizeBy(three, "c", "h", 40, laid)).toBe(three);
+    expect([after.height, heights(after, ["a", "b", "c"])]).toEqual([600, [220, 180, 200]]);
+    // The last one's handle moved 40 px down, past the room's foot: it is drawn 40 px taller, the two over it giving way
+    // to it by 20 px each. 380 px is the least that draws it 220 high here; the two keep their 300 px.
+    const grown = sizeBy(three, "c", "h", 40, laid)!;
+    expect(["a", "b", "c"].map((key) => at(grown, key).h)).toEqual([fixed(300), fixed(300), fixed(380)]);
+    expect(heights(layoutPage(grown, SHORT), ["a", "b", "c"])).toEqual([180, 180, 240]);
+    // In a room that holds them the page is as it was written: 300, 300 and 380.
+    const roomy = layoutPage(grown, { w: 1040, h: 1100 });
+    expect([roomy.fitted, heights(roomy, ["a", "b", "c"])]).toEqual([undefined, [320, 320, 400]]);
+    // It stops where the others are at their least, 140 px, the page still as tall as its room; moved on, the very tree.
+    const most = sizeBy(three, "c", "h", 2000, laid)!;
+    const mostLaid = layoutPage(most, SHORT);
+    expect(["a", "b"].map((key) => at(most, key).h)).toEqual([fixed(300), fixed(300)]);
+    expect([mostLaid.height, heights(mostLaid, ["a", "b", "c"])]).toEqual([600, [160, 160, 280]]);
+    expect(sizeBy(most, "c", "h", 20, mostLaid)).toBe(most);
     // A width changed leaves the heights as written.
     const row = group("page", "down", [group("top", "across", [chart("a", fixed(400), share(50)), chart("b", fixed(400), share(50))], share(), content()), chart("c", fixed(400))]);
     const rowLaid = layoutPage(row, SHORT);
@@ -423,9 +443,59 @@ test("fit 4: a handle and a change of kind on a page whose heights gave way star
     const typedLaid = layoutPage(typed, SHORT);
     expect(typedLaid.height).toBe(600);
     expect(heights(typedLaid, ["a", "b", "c"])).toEqual([160, 220, 220]);
-    // A height made a share: the others are the heights drawn.
+    // A height made a share takes the room the heights in px leave it — here none, so its least; they keep their 300 px.
     const shared = sizeAs(three, "a", "h", "share", laid)!;
-    expect(["b", "c"].map((key) => at(shared, key).h)).toEqual([fixed(180), fixed(180)]);
+    expect(["a", "b", "c"].map((key) => at(shared, key).h)).toEqual([share(100), fixed(300), fixed(300)]);
+    expect(heights(layoutPage(shared, SHORT), ["a", "b", "c"])).toEqual([160, 220, 220]);
+    // Made a fill and then fixed again, it is the px it is drawn at, and they keep theirs still.
+    const filled = sizeAs(three, "a", "h", "fill", laid)!;
+    const again = sizeAs(filled, "a", "h", "fixed", layoutPage(filled, SHORT))!;
+    expect(["a", "b", "c"].map((key) => at(again, key).h)).toEqual([fixed(140), fixed(300), fixed(300)]);
+});
+
+test("fit 5: a tile sized on a page that fits a short room is the size it was given in a taller one, and no other tile's height is written (L7, L15)", () => {
+    // Fit 1's page: a rail 220 high, a row of two charts 240 px high and a chart 200 px high, in 600: drawn 180, 180 and 160.
+    const page = group("page", "down", [
+        tile("rail", share(), content(), KPI),
+        group("row", "across", [chart("orders", fixed(240), share(66.67)), chart("bars", fixed(240), share(33.33))], share(), content()),
+        chart("trend", fixed(200)),
+    ]);
+    const rail = measured({ railh: 220 });
+    const laid = layoutPage(page, SHORT, undefined, rail);
+    const written = (tree: LayoutNode | null): LayoutSize[] => ["orders", "bars", "trend"].map((key) => at(tree, key).h);
+    // A chart's handle moved 20 px up: it is drawn 160 high beside its neighbour's 180. The page is seen at a scale — its
+    // 240 px drawn 180 — and the chart is written at it: 180 px, the most the room draws 160 high. The two the move leaves
+    // keep their 240 and 200 px.
+    const shorter = sizeBy(page, "orders", "h", -20, laid)!;
+    expect(written(shorter)).toEqual([fixed(180), fixed(240), fixed(200)]);
+    expect(heights(layoutPage(shorter, SHORT, undefined, rail), ["orders", "bars", "row", "trend"])).toEqual([180, 200, 200, 180]);
+    // A room 300 px taller holds the page as written: the chart 180, its neighbour 240, the last 200.
+    const tall = layoutPage(shorter, { w: 1040, h: 920 }, undefined, rail);
+    expect([tall.fitted, heights(tall, ["orders", "bars", "trend"])]).toEqual([undefined, [200, 260, 220]]);
+    // Three charts 300 px high, each drawn 180: the last made 20 px shorter is written 260 px — 160 at the page's scale,
+    // 267, to a cell — not the 160 it is drawn at. In a room of 880 the page is still the taller, and ends at the room's
+    // foot; written 160 px it would end 60 px short of it.
+    const three = group("page", "down", [chart("a", fixed(300)), chart("b", fixed(300)), chart("c", fixed(300))]);
+    const less = sizeBy(three, "c", "h", -20, layoutPage(three, SHORT))!;
+    expect(["a", "b", "c"].map((key) => at(less, key).h)).toEqual([fixed(300), fixed(300), fixed(260)]);
+    expect(heights(layoutPage(less, SHORT), ["a", "b", "c"])).toEqual([220, 200, 180]);
+    const foot = (layout: PageLayout): number => layout.boxes.get("c")!.y + layout.boxes.get("c")!.h;
+    const roomier = layoutPage(less, { w: 1040, h: 900 });
+    expect([roomier.area.h, foot(roomier), heights(roomier, ["a", "b", "c"])]).toEqual([880, 880, [300, 300, 280]]);
+    expect(foot(layoutPage(sizeTo(three, "c", "h", 160)!, { w: 1040, h: 900 }))).toBe(820);
+    // The last chart's handle moved 20 px down, at the room's foot: it is drawn 180 high and the row over it 160.
+    const taller = sizeBy(page, "trend", "h", 20, laid)!;
+    expect(written(taller)).toEqual([fixed(240), fixed(240), fixed(260)]);
+    expect(heights(layoutPage(taller, SHORT, undefined, rail), ["row", "trend"])).toEqual([180, 200]);
+    // 40 px down: 200 high, the row at its charts' least, 140. Further is the same page.
+    const tallest = sizeBy(page, "trend", "h", 40, laid)!;
+    expect(written(tallest)).toEqual([fixed(240), fixed(240), fixed(320)]);
+    expect(heights(layoutPage(tallest, SHORT, undefined, rail), ["row", "trend"])).toEqual([160, 220]);
+    expect(written(sizeBy(page, "trend", "h", 400, laid)!)).toEqual(written(tallest));
+    // A chart made a share of its row's height is as tall as the row: nothing moves, and no height in px is written.
+    const shared = sizeAs(page, "orders", "h", "share", laid)!;
+    expect(written(shared)).toEqual([share(100), fixed(240), fixed(200)]);
+    expect(heights(layoutPage(shared, SHORT, undefined, rail), ["orders", "bars", "trend"])).toEqual([200, 200, 180]);
 });
 
 test("fill 5: a card dropped in a group whose shares leave room empty fills that room; among fills it is one more fill (L13)", () => {
@@ -819,6 +889,7 @@ test("every edit leaves a tidy tree, laid out with no overlap, every edge on a g
             const kind = pick(kinds);
             const target = pick(tiles), axis = pick(["w", "h"] as const);
             let after: LayoutNode | null = tree;
+            let handle: LayoutAxis | undefined;
             if (kind === "drop" || kind === "edge") {
                 const fresh = tile(`t${n++}`, share(), share(), pick(LEASTS));
                 after = placeTile(tree, fresh, { target: kind === "edge" ? "" : target.key, side: pick(SIDES), edge: kind === "edge" }, undefined, studio, newKey);
@@ -839,6 +910,7 @@ test("every edit leaves a tidy tree, laid out with no overlap, every edge on a g
                 const key = kind === "line" && lined.length ? pick(lined).key : found.node.key;
                 const k = kind === "line" && lined.length ? along(find(tree, key)!.parent!.dir) : axis;
                 after = sizeBy(tree, key, k, int(-10, 10) * 20, layout);
+                handle = k;
             }
             expect(after, `page ${page} edit ${e} ${kind}`).not.toBeNull();
             tree = after!;
@@ -847,6 +919,10 @@ test("every edit leaves a tidy tree, laid out with no overlap, every edge on a g
             const laidOut = layoutPage(tree, room, undefined, tileContent);
             if (!laidOut.column) laid++;
             expect(broken(tree, laidOut, room, tileContent), `page ${page} edit ${e} ${kind}`).toBeUndefined();
+            // No handle moved up or down makes a page that fits its room outgrow it (L15).
+            if (handle === "h" && !layout.column && !laidOut.column && layout.height! <= layout.area.h) {
+                expect(laidOut.height!, `page ${page} edit ${e} ${kind} outgrew its room`).toBeLessThanOrEqual(laidOut.area.h);
+            }
         }
     }
     expect(edits).toBe(800);
