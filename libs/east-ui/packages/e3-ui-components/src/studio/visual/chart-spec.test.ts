@@ -830,14 +830,32 @@ describe("chartModel — a chart's axes as its author set them (#1960)", () => {
         expect([frameOf(area.spec).xScale.type, axisOf(area.spec, "axisBottom")!.domain]).toEqual(["linear", [1, 5]]);
     });
 
-    it("runs a number axis over a Float as over an Integer, its ticks in the format its field declares, its points in the number's order whatever the sort", async () => {
+    it("runs a number axis over a Float as over an Integer, its ticks in the format its field declares; ordered another way, its x keeps a slot a group in that order (#1925)", async () => {
         // Revenue of 20, 30, 50, 70 and 100 dollars an order.
-        for (const sort of ["natural", "label", "high", "low"] as const) {
-            const model = await modelOf(v.of("orders", v.line({ x: v.group("revenue", { sort }), values: [v.sum("units")] })));
-            expect(frameOf(model.spec).xScale.type, sort).toBe("linear");
-            expect(layersOf(model.spec)[0]!.data[0]!.points.map(p => [p.x.value, p.value]), sort).toEqual([[20, 1], [30, 5], [50, 1], [70, 2], [100, 3]]);
-            expect(axisOf(model.spec, "axisBottom"), sort).toEqual({ ticks: [20, 30, 40, 50, 60, 70, 80, 90, 100], domain: [20, 100], titled: false });
-            expect(axisNode(model.spec, "axisBottom")!.tickFormat, sort).toEqual(some(variant("currency", { code: "AUD", compact: false })));
+        const model = await modelOf(v.of("orders", v.line({ x: v.group("revenue", { sort: "natural" }), values: [v.sum("units")] })));
+        expect(frameOf(model.spec).xScale.type).toBe("linear");
+        expect(layersOf(model.spec)[0]!.data[0]!.points.map(p => [p.x.value, p.value])).toEqual([[20, 1], [30, 5], [50, 1], [70, 2], [100, 3]]);
+        expect(axisOf(model.spec, "axisBottom")).toEqual({ ticks: [20, 30, 40, 50, 60, 70, 80, 90, 100], domain: [20, 100], titled: false });
+        expect(axisNode(model.spec, "axisBottom")!.tickFormat).toEqual(some(variant("currency", { code: "AUD", compact: false })));
+        // Ordered by its label or by its units, each revenue stands in its own slot, in that order: a line through them
+        // runs in it. Units of 1 at 20, 5 at 30, 1 at 50, 2 at 70 and 3 at 100; the tie of 20 and 50 in their keys' order.
+        // A to Z is by the label each slot prints, so 100 comes first.
+        const bottomCategories = (ordered: ChartModel) => {
+            const d = axisNode(ordered.spec, "axisBottom")?.domain;
+            return d?.type === "some" && d.value.type === "category" ? d.value.value : undefined;
+        };
+        const orders: [sort: "label" | "high" | "low", labels: string[], values: number[]][] = [
+            ["label", ["100.0", "20.0", "30.0", "50.0", "70.0"], [3, 1, 5, 1, 2]],
+            ["high", ["30.0", "100.0", "70.0", "20.0", "50.0"], [5, 3, 2, 1, 1]],
+            ["low", ["20.0", "50.0", "70.0", "100.0", "30.0"], [1, 1, 2, 3, 5]],
+        ];
+        for (const [sort, labels, values] of orders) {
+            const ordered = await modelOf(v.of("orders", v.line({ x: v.group("revenue", { sort }), values: [v.sum("units")] })));
+            expect(frameOf(ordered.spec).xScale.type, sort).toBe("band");
+            const points = layersOf(ordered.spec)[0]!.data[0]!.points;
+            expect(points.map(p => (p.x.type === "category" ? p.x.value : undefined)), sort).toEqual(labels);
+            expect(points.map(p => p.value), sort).toEqual(values);
+            expect(bottomCategories(ordered), sort).toEqual(labels);
         }
     });
 
@@ -942,12 +960,15 @@ describe("chartModel — a chart's axes as its author set them (#1960)", () => {
         expect(said(model.clicked({ series: "Revenue", x: third.x, other: false }))).toEqual([".units == 3"]);
     });
 
-    it("takes a number field as a number axis's unless it is bucketed, holds IDs, or is no number", () => {
+    it("takes a number field as a number axis's unless it is bucketed, ordered another way than by its values, holds IDs, or is no number", () => {
         const listed = (id: string, kind: "number" | "text" | "date") => ({ ...LISTED_ORDERS, fields: [...LISTED_ORDERS.fields, { id, label: id, kind: variant(kind, null), format: none }] });
         expect(numberAxisField(v.group("units"), LISTED_ORDERS)).toBe(true);
         expect(numberAxisField(v.group("revenue"), LISTED_ORDERS)).toBe(true);
         expect(numberAxisField(v.group("region"), LISTED_ORDERS)).toBe(false);
         expect(numberAxisField(v.group("ordered_at", { bucket: "month" }), LISTED_ORDERS)).toBe(false);
+        // Ordered another way than by its values, its groups stand a slot each in that order (#1925).
+        for (const sort of ["label", "high", "low"] as const) expect(numberAxisField(v.group("units", { sort }), LISTED_ORDERS), sort).toBe(false);
+        expect(numberAxisField(v.group("units", { sort: "natural" }), LISTED_ORDERS)).toBe(true);
         // A field that holds IDs is a name, never an amount.
         expect(numberAxisField(v.group("order_id"), listed("order_id", "number"))).toBe(false);
         expect(numberAxisField(v.group("id"), listed("id", "number"))).toBe(false);
@@ -972,6 +993,9 @@ describe("chartModel — a chart's axes as its author set them (#1960)", () => {
             // Names, and a quarter, which no date pattern says.
             ["a line over regions", v.line({ x: v.group("region"), values: [v.sum("revenue")] }), "band"],
             ["a line over quarters", v.line({ x: v.group("ordered_at", { bucket: "quarter" }), values: [v.sum("revenue")] }), "band"],
+            // A number its author orders another way than by its values: a slot a group, in that order (#1925).
+            ["a line over units, highest first", v.line({ x: v.group("units", { sort: "high" }), values: [v.sum("revenue")] }), "band"],
+            ["a combo of lines over units, A to Z", v.combo({ x: v.group("units", { sort: "label" }), series: lines }), "band"],
             // A column needs its slot, whatever it stands over.
             ["columns over months", v.column({ x: byMonth, values: [v.sum("revenue")] }), "band"],
             ["columns over units", v.column({ x: v.group("units"), values: [v.sum("revenue")] }), "band"],

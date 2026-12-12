@@ -315,7 +315,10 @@ interface NumberAxis {
 
 /**
  * Whether a chart's x groups by a number its axis can scale (#1960): a number
- * field in no bucket that holds no IDs, which are names and never amounts.
+ * field in no bucket that holds no IDs, which are names and never amounts,
+ * its groups in their values' own order — an x its author orders another way,
+ * by label or by a series' value (#1925), asks for a slot a group in that
+ * order, which no number axis draws.
  * A line, an area and a combo with no column series draw such an x on a
  * number axis, and their Axes section sets it as a measure axis is set.
  *
@@ -324,7 +327,7 @@ interface NumberAxis {
  * @returns Whether its x is a number along a number axis
  */
 export function numberAxisField(x: VisualGroup, source: VisualSource | undefined): boolean {
-    if (x.bucket.type === "some" || isIdName(x.field)) return false;
+    if (x.bucket.type === "some" || x.sort.type !== "natural" || isIdName(x.field)) return false;
     return source?.fields.find(field => stringEqual(field.id, x.field))?.kind.type === "number";
 }
 
@@ -346,9 +349,10 @@ export type AlongAxis = "time" | "number" | "band";
  * The axis a chart's x can stand on (#1960), which its Axes section sets it
  * as: a time axis where a line, an area or a combo with no column series
  * groups by a date's bucket — any but a quarter; a number axis where one
- * groups by a number ({@link numberAxisField}); and bands for every other — a
- * column or a bar chart, a combo with a column series, an x of names — which
- * have nothing to set.
+ * groups by a number in its values' order ({@link numberAxisField}); and
+ * bands for every other — a column or a bar chart, a combo with a column
+ * series, an x of names, a number ordered another way — which have nothing
+ * to set.
  *
  * @param chart - The chart
  * @param source - The source its fields are of; `undefined` for a source the surface does not list
@@ -357,7 +361,8 @@ export type AlongAxis = "time" | "number" | "band";
  * @remarks
  * What it draws keeps to bands where its groups have no place on such an
  * axis: one that is Other or holds no date or number, or one alone with no
- * end set.
+ * end set. A time axis stands whatever its x's order, which it draws in
+ * time's.
  */
 export function alongAxis(chart: ChartView, source: VisualSource | undefined): AlongAxis {
     const of = (x: VisualGroup): AlongAxis => (
@@ -368,6 +373,19 @@ export function alongAxis(chart: ChartView, source: VisualSource | undefined): A
         case "combo": return chart.value.series.some(series => series.mark.type === "column") ? "band" : of(chart.value.x);
         case "column": case "bar": case "scatter": case "pie": return "band";
     }
+}
+
+/**
+ * What a chart gives of its number x axis (#1960).
+ *
+ * @property set - The axis as its author set it
+ * @property draws - Whether a series draws a point at a group's key (#1925): the axis runs over the numbers that are drawn at
+ */
+interface NumberAxisOf {
+    /** The axis as its author set it. */
+    readonly set: AxisSetting;
+    /** Whether a series draws a point at a group's key (#1925): the axis runs over the numbers that are drawn at. */
+    readonly draws: (key: unknown) => boolean;
 }
 
 /** A group's key as a number along a number axis: an Integer's or a Float's, through its option; `undefined` for none, and for a key of any other type. */
@@ -445,11 +463,11 @@ function datePattern(unit: Exclude<BucketUnit, "quarter">, span: BucketSpan): st
  * @param timed - Whether the chart's marks run edge to edge over dates or numbers: a line's and an area's
  * @param made - The source, the words and the Studio's words
  * @param set - The time axis's span its author set (#1960); neither end unless given
- * @param scale - The number axis as its author set it (#1960); `undefined` for a chart whose marks stand in bands
+ * @param scale - The number axis as its author set it, and the groups a series draws at (#1960); `undefined` for a chart whose marks stand in bands
  * @returns Each group's place, the time axis when the chart has one, and the number axis when it has one
  */
 function placesOf(
-    groups: readonly ReadGroup[], read: ReadGroups, x: VisualGroup, folded: number, timed: boolean, made: Made, set: SpanSet = {}, scale?: AxisSetting,
+    groups: readonly ReadGroup[], read: ReadGroups, x: VisualGroup, folded: number, timed: boolean, made: Made, set: SpanSet = {}, scale?: NumberAxisOf,
 ): { readonly place: (group: ReadGroup) => Place; readonly time: TimeAxis | undefined; readonly number: NumberAxis | undefined } {
     const unit = x.bucket.type === "some" ? x.bucket.value.type : undefined;
     const keyed = groups.filter(group => group.keys[0] !== undefined);
@@ -479,14 +497,16 @@ function placesOf(
             number: undefined,
         };
     }
-    // A number axis holds numbers alone (#1960): every group a number of a field that holds no IDs, more than one of them —
-    // one alone stands in its band, as one date does — unless its author set an end of it.
+    // A number axis holds numbers alone (#1960): every group a number of a field that holds no IDs, in its values' own
+    // order. It runs over the numbers a series draws at — a group none draws is no end of it, as it is no band's (#1925) —
+    // more than one of them: one alone stands in its band, as one date does, unless its author set an end of it.
     const keyType = read.keyTypes[0];
     if (timed && scale !== undefined && keyType !== undefined && numberAxisField(x, made.source) && keyed.length === groups.length) {
         const at = (group: ReadGroup) => keyNumber(group.keys[0], keyType);
-        const numbers = keyed.flatMap((group) => { const n = at(group); return n === undefined ? [] : [n]; });
-        const ends = boundsOf(scale);
-        if (numbers.length === keyed.length && firstKeyCount(keyed, keyType) > (ends.least !== undefined || ends.greatest !== undefined ? 0 : 1)) {
+        const held = keyed.filter(group => scale.draws(group.keys[0]));
+        const numbers = held.flatMap((group) => { const n = at(group); return n === undefined ? [] : [n]; });
+        const ends = boundsOf(scale.set);
+        if (keyed.every(group => at(group) !== undefined) && firstKeyCount(held, keyType) > (ends.least !== undefined || ends.greatest !== undefined ? 0 : 1)) {
             const declared = made.source.fields.find(field => stringEqual(field.id, x.field))?.format ?? none;
             const format = declared.type === "some" ? declared.value : undefined;
             return {
@@ -496,8 +516,8 @@ function placesOf(
                     // Over its values' own ends, from zero only where its author says always; its ticks whole numbers along
                     // an Integer, and whole units of its format — a share's whole percents — along a Float.
                     ticks: spanTicks(
-                        Math.min(...numbers), Math.max(...numbers), scale.zero.type === "include" ? "always" : "never",
-                        scale.ticks.type === "some" ? Number(scale.ticks.value) : undefined, baseType(keyType).type === "Integer" ? 1 : unitOf(format), ends,
+                        Math.min(...numbers), Math.max(...numbers), scale.set.zero.type === "include" ? "always" : "never",
+                        scale.set.ticks.type === "some" ? Number(scale.set.ticks.value) : undefined, baseType(keyType).type === "Integer" ? 1 : unitOf(format), ends,
                     ),
                     format,
                 },
@@ -727,12 +747,13 @@ function seriesChart(kind: "column" | "bar" | "line" | "area", chart: SeriesChar
     // Only include keys where at least one drawn value exists so all-`none` rows
     // never steal `x.top` slots or inflate `Other N`.
     const drawsGroup = (group: ReadGroup) => values.some((_v, i) => valueAt(group, i) !== undefined);
-    const rawKeys = keyType === undefined
-        ? []
-        : [...new SortedSet<unknown>(
+    const drawnKeys = keyType === undefined
+        ? undefined
+        : new SortedSet<unknown>(
             read.groups.flatMap((group) => (group.keys[0] === undefined || !drawsGroup(group) ? [] : [group.keys[0]])),
             compareFor(keyType),
-        )];
+        );
+    const rawKeys = drawnKeys === undefined ? [] : [...drawnKeys];
     const rankValues = keyType === undefined
         ? undefined
         : rankValuesOf(read, 0, chart.split.type !== "none", keyType);
@@ -769,13 +790,18 @@ function seriesChart(kind: "column" | "bar" | "line" | "area", chart: SeriesChar
     const mark = kind === "column" || kind === "bar" ? "bar" : kind;
     const stack = kind === "line" || chart.stack.type === "none" ? undefined : chart.stack.type;
     // A line or an area over dates runs edge to edge on a time axis, over the span its author set — and over a number
-    // on a number axis, as its author set it (#1960); columns and bars stand in bands.
+    // on a number axis, as its author set it, across the numbers a value is drawn at (#1960); columns and bars stand in
+    // bands.
     const timed = kind === "line" || kind === "area";
-    const { place, time, number } = placesOf(rawGroups, folded, chart.x, hidden, timed, made, timed ? spanOf(chart.axes.x) : {}, timed ? chart.axes.number : undefined);
+    const { place, time, number } = placesOf(
+        rawGroups, folded, chart.x, hidden, timed, made, timed ? spanOf(chart.axes.x) : {},
+        timed ? { set: chart.axes.number, draws: key => drawnKeys?.has(key) ?? false } : undefined,
+    );
 
     // On a category (band) axis, fix both the band domain and every series'
     // point order to `chart.x.sort` (Other always last); a time axis and a
-    // number axis sort by their keys so lines/areas never zig-zag backward.
+    // number axis — which stands only under the values' own order — sort by
+    // their keys so lines/areas never zig-zag backward.
     const band = time === undefined && number === undefined && keyType !== undefined
         ? buildBandOrder(uniqueCategoryGroups([rawGroups], keyType), orderedKeys, keptKeySet, keyType, chart.x, place)
         : undefined;
@@ -1161,7 +1187,8 @@ function buildBandOrder(
  * per drawn series in series order.
  *
  * Uses a time axis when no series is a column and x is a date bucket, and a
- * number axis when none is and x is a number (#1960). On a
+ * number axis when none is and x is a number in its values' own order
+ * (#1960), across the numbers a series draws at. On a
  * category (band) axis, the axis domain and every series' points follow
  * `chart.x.sort` after joining every read: `natural` in East's order for the
  * key type; `label` A to Z by displayed axis label; `high` / `low` by the
@@ -1247,11 +1274,13 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
     const hasColumns = chart.series.some((series) => series.mark.type === "column");
     const uniqueGroups = uniqueCategoryGroups(allGroups, keyType);
     const { place, time, number } = placesOf(
-        uniqueGroups, primaryCat.read, chart.x, foldedCount, !hasColumns, made, hasColumns ? {} : spanOf(chart.axes.x), hasColumns ? undefined : chart.axes.number,
+        uniqueGroups, primaryCat.read, chart.x, foldedCount, !hasColumns, made, hasColumns ? {} : spanOf(chart.axes.x),
+        hasColumns ? undefined : { set: chart.axes.number, draws: key => drawableKeySet?.has(key) ?? false },
     );
 
     // On a category (band) axis, fix both the band domain and each series' point
-    // order to `chart.x.sort` (Other always last); a time axis and a number axis are unaffected.
+    // order to `chart.x.sort` (Other always last); a time axis is unaffected, and a number axis stands only under the
+    // values' own order.
     const band = time === undefined && number === undefined && keyType !== undefined
         ? buildBandOrder(uniqueGroups, orderedKeys, keptKeySet, keyType, chart.x, place)
         : undefined;

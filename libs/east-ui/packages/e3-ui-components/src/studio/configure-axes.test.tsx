@@ -14,7 +14,8 @@
  * draws; where the tile has no answer, where it starts today. A line's, an
  * area's and a combo's x over a number is set as a measure axis is, and
  * written to the chart's number axis; over dates, as a time axis's span; and
- * standing in bands — over names, or beside a combo's columns — it has no
+ * standing in bands — over names, a number ordered another way than by its
+ * values, or beside a combo's columns — it has no
  * group, there being nothing of it to set. A combo's right axis's scale is
  * tinted while it is not the saved chart's.
  */
@@ -192,6 +193,8 @@ describe("A chart's Axes section (#1960)", () => {
         expect((await parts(v.of("orders", v.area({ x: v.group("ordered_at", { bucket: "quarter" }), values: [v.count()] })))).groups).toEqual(["value"]);
         // A combo with a column series stands in bands over a number too.
         expect((await parts(v.of("orders", v.combo({ x: byRevenue, series: [v.series(v.count(), { mark: "column" }), v.series(v.sum("revenue"), { mark: "line" })] })))).groups).toEqual(["left", "right"]);
+        // A number ordered another way than by its values stands a slot a group: nothing of its x to set (#1925).
+        expect((await parts(v.of("orders", v.line({ x: v.group("revenue", { sort: "high" }), values: [v.count()] })))).groups).toEqual(["value"]);
         // A value axis's help is as it was.
         const { container } = mount(v.of("orders", v.line({ x: byRevenue, values: [v.count()] })));
         await act(async () => { fireEvent.click(heading(container)); });

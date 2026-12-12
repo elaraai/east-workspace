@@ -2024,8 +2024,12 @@ Each wire changed under this rule, with the kind it is.
   and its templates its axes with nothing set: each measure axis fitting its
   values, `zero` `auto` and no `ticks`, a combo's right axis `own` with
   nothing set, a time axis's span neither end, and a chart of series' and a
-  combo's `number` with nothing set as a measure axis is, so each draws as it
-  did. A
+  combo's `number` with nothing set as a measure axis is, so each axis that
+  was drawn draws as it did. What a chart draws along a number is the
+  renderers' own, and no part of the step: from this release a line, an area
+  and a combo with no column series draw an x that groups by an Integer or a
+  Float field in its values' own order on a number axis, where each drew a
+  label a group. A
   pie, every other view and everything else are carried as they were. The
   step takes an entry as `StudioEntryV3Type` and leaves it as
   `StudioEntryV4Type`, which is `Studio.Types.Entry`; the step and

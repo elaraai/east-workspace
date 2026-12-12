@@ -233,15 +233,17 @@ export type StudioAxisZeroType = typeof StudioAxisZeroType;
  *
  * @remarks
  * Along x — as a chart's `number`, the x axis of a line, an area or a combo
- * with no column series whose x groups by an Integer or a Float field — it
- * reads as a number scale: `least` and `greatest` are the axis's two ends,
- * each the values' own least or greatest where `none`, so a line runs edge to
- * edge; `zero` `include` runs the axis from zero, and `auto` and `omit` leave
- * it over its values; `ticks` is the most ticks it draws, each on a clean
- * step — a whole number for an Integer field — and `none` draws as many as
- * fit, 10 at most. A field that holds IDs (`id`, a name ending `_id`, or
- * `order`), a column or bar chart, and a combo with a column series keep
- * labels, in the number's order.
+ * with no column series whose x groups by an Integer or a Float field in its
+ * values' own order (`sort` `natural`) — it reads as a number scale: `least`
+ * and `greatest` are the axis's two ends, each the least or greatest number
+ * a point is drawn at where `none`, so a line runs edge to edge; `zero`
+ * `include` runs the axis from zero, and `auto` and `omit` leave it over its
+ * values; `ticks` is the most ticks it draws, each on a clean step — a whole
+ * number for an Integer field — and `none` draws as many as fit, 10 at most.
+ * A field that holds IDs (`id`, a name ending `_id`, or `order`), a column
+ * or bar chart, and a combo with a column series keep labels, in the
+ * number's order; an x ordered another way (`sort` `label`, `high` or
+ * `low`) keeps them in that order.
  *
  * @property least - Its least value; `none` fits the values
  * @property greatest - Its greatest value; `none` fits the values — a pair whose least is not under its greatest is drawn as though neither were set
@@ -464,8 +466,9 @@ export const StudioSeriesType: StudioSeriesType = StudioSeriesTypeImpl;
  *
  * @remarks
  * A date-bucketed x axis with no column series renders as a continuous time
- * axis. Otherwise the x axis is categorical and ordered by `x.sort` after all
- * series reads are joined:
+ * axis, and an Integer or a Float x in its values' own order (`natural`)
+ * with no column series as a number axis (#1960). Otherwise the x axis is
+ * categorical and ordered by `x.sort` after all series reads are joined:
  * - `natural` — keys in East's order for the key type;
  * - `label` — displayed axis labels A to Z (ties broken in East's key order);
  * - `high` / `low` — by the first drawable series' value descending / ascending
