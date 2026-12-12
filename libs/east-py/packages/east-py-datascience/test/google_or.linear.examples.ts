@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, BooleanType, some, none, example } from "@elaraai/east";
+import { East, ArrayType, BooleanType, some, none, example } from "@elaraai/east";
 import { GoogleOr } from "@elaraai/east-py-datascience";
 
 export const linearSolveResourceAllocation = example({
@@ -324,6 +324,178 @@ export const linearSolveColumnsWithDuals = example({
                 .and(() => result.row_duals.get(1n).abs().less(1e-6)),
             none: ($) => false,
         });
+    }),
+    inputs: [],
+    returns: true,
+});
+
+export const linearSolveColumnsLexicographicExample = example({
+    keywords: [
+        "google or", "linear", "linearSolveColumnsLexicographic", "lexicographic",
+        "multi-objective", "warm start", "lazy cuts", "IncrementalSolver", "MathOpt", "columnar",
+    ],
+    description: "Solve a 2-pass lexicographic columnar LP with a lazy capacity cut and basis warm-start across passes",
+    fn: East.function([], BooleanType, ($) => {
+        // Variables: x0, x1 in [0, 10]
+        // Static: x0 + x1 <= 10
+        // Lazy:   x0 <= 6  (separated on Pass 1 after x0 = 10 violates it)
+        // Pass 1 (maximize x0 + x1, lock): optimum = 10 on face x0 + x1 = 10, x0 <= 6
+        // Pass 2 (minimize x1, inside Pass 1's locked face): optimum x0 = 6, x1 = 4 (min x1 = 4)
+        const model = $.const({
+            var_lower: new Float64Array([0.0, 0.0]),
+            var_upper: new Float64Array([10.0, 10.0]),
+            var_integer: new Uint8ClampedArray([0, 0]),
+            row_lower: new Float64Array([-Infinity]),
+            row_upper: new Float64Array([10.0]),
+            row_ptr: new BigInt64Array([0n, 2n]),
+            col_ix: new BigInt64Array([0n, 1n]),
+            coeff: new Float64Array([1.0, 1.0]),
+            lazy_row_lower: new Float64Array([-Infinity]),
+            lazy_row_upper: new Float64Array([6.0]),
+            lazy_row_ptr: new BigInt64Array([0n, 1n]),
+            lazy_col_ix: new BigInt64Array([0n]),
+            lazy_coeff: new Float64Array([1.0]),
+            lazy_groups: [{ start: 0n, end: 1n, island_midpoint: false }],
+            lazy_tolerance: 1e-6,
+        }, GoogleOr.Types.LinearLexColumnsModelType);
+
+        const passes = $.const([
+            {
+                name: "throughput",
+                obj_col_ix: new BigInt64Array([0n, 1n]),
+                obj_coeff: new Float64Array([1.0, 1.0]),
+                maximize: true,
+                lock: true,
+                lock_groups: none,
+                rel_tolerance: 1e-7,
+                abs_tolerance: 1e-7,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+            {
+                name: "secondary_cost",
+                obj_col_ix: new BigInt64Array([1n]),
+                obj_coeff: new Float64Array([1.0]),
+                maximize: false,
+                lock: false,
+                lock_groups: none,
+                rel_tolerance: 1e-7,
+                abs_tolerance: 1e-7,
+                max_time_seconds: none,
+                halt_on_failure: true,
+            },
+        ], ArrayType(GoogleOr.Types.LinearLexColumnsPassType));
+
+        const config = $.const({
+            solver: none,
+            fallback_solver: none,
+            max_time_seconds: none,
+            relative_gap_limit: none,
+            lp_algorithm: none,
+            presolve_first_pass: some(true),
+            threads: none,
+            log_passes: some(false),
+        }, GoogleOr.Types.LinearLexConfigType);
+
+        const res = $.const(GoogleOr.linearSolveColumnsLexicographic(model, passes, config));
+        const p1 = $.const(res.pass_results.get(0n));
+        const p2 = $.const(res.pass_results.get(1n));
+        return p1.objective_value.match({
+            some: ($, z1) => p2.objective_value.match({
+                some: ($, z2) => z1.subtract(10.0).abs().less(1e-5)
+                    .and(() => z2.subtract(4.0).abs().less(1e-5))
+                    .and(() => p2.warm_started)
+                    .and(() => res.values.get(0n).subtract(6.0).abs().less(1e-5))
+                    .and(() => res.values.get(1n).subtract(4.0).abs().less(1e-5)),
+                none: ($) => false,
+            }),
+            none: ($) => false,
+        });
+    }),
+    inputs: [],
+    returns: true,
+});
+
+export const linearSolveLexicographicExample = example({
+    keywords: [
+        "google or", "linear", "linearSolveLexicographic", "lexicographic",
+        "multi-objective", "warm start", "lazy cuts", "IncrementalSolver", "MathOpt",
+    ],
+    description: "Solve a named-variable 2-pass lexicographic LP with a lazy cut inside a persistent MathOpt session",
+    fn: East.function([], BooleanType, ($) => {
+        const model = $.const({
+            variables: [
+                { name: "x", lower_bound: 0.0, upper_bound: 10.0, is_integer: false },
+                { name: "y", lower_bound: 0.0, upper_bound: 10.0, is_integer: false },
+            ],
+            constraints: [
+                {
+                    terms: [{ var: "x", coeff: 1.0 }, { var: "y", coeff: 1.0 }],
+                    lower_bound: -Infinity,
+                    upper_bound: 10.0,
+                },
+            ],
+            lazy_groups: [
+                {
+                    constraints: [
+                        {
+                            terms: [{ var: "x", coeff: 1.0 }],
+                            lower_bound: -Infinity,
+                            upper_bound: 6.0,
+                        },
+                    ],
+                    island_midpoint: false,
+                },
+            ],
+            lazy_tolerance: 1e-6,
+        }, GoogleOr.Types.LinearLexModelType);
+
+        const passes = $.const([
+            {
+                name: "throughput",
+                objective: {
+                    terms: [{ var: "x", coeff: 1.0 }, { var: "y", coeff: 1.0 }],
+                    maximize: true,
+                },
+                lock: true,
+                lock_groups: none,
+                rel_tolerance: 1e-7,
+                abs_tolerance: 1e-7,
+                max_time_seconds: none,
+                halt_on_failure: false,
+            },
+            {
+                name: "secondary_cost",
+                objective: {
+                    terms: [{ var: "y", coeff: 1.0 }],
+                    maximize: false,
+                },
+                lock: false,
+                lock_groups: none,
+                rel_tolerance: 1e-7,
+                abs_tolerance: 1e-7,
+                max_time_seconds: none,
+                halt_on_failure: true,
+            },
+        ], ArrayType(GoogleOr.Types.LinearLexPassType));
+
+        const config = $.const({
+            solver: none,
+            fallback_solver: none,
+            max_time_seconds: none,
+            relative_gap_limit: none,
+            lp_algorithm: none,
+            presolve_first_pass: some(true),
+            threads: none,
+            log_passes: some(false),
+        }, GoogleOr.Types.LinearLexConfigType);
+
+        const res = $.const(GoogleOr.linearSolveLexicographic(model, passes, config));
+        const xVal = $.const(res.assignments.get("x"));
+        const yVal = $.const(res.assignments.get("y"));
+        return xVal.subtract(6.0).abs().less(1e-5)
+            .and(() => yVal.subtract(4.0).abs().less(1e-5))
+            .and(() => res.pass_results.get(1n).warm_started);
     }),
     inputs: [],
     returns: true,

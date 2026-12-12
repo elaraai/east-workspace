@@ -360,7 +360,7 @@ jobs:
         with:
           enable-cache: false
 
-      - name: Cross-runner blob interchange (east-c -> east-py)
+      - name: Cross-runner interchange and parity (east-c <-> east-py)
         working-directory: libs/east-py
         env:
           UV_PYTHON: "3.12"
@@ -374,7 +374,11 @@ jobs:
           uv sync --all-extras --all-packages --no-build-isolation \
             --reinstall-package elaraai-east-py --refresh-package elaraai-east-py
           cd packages/east-py-datascience
-          uv run --package elaraai-east-py-datascience pytest tests/test_cross_runner_interchange.py -v --no-cov
+          uv run --package elaraai-east-py-datascience pytest \
+            tests/test_cross_runner_interchange.py \
+            tests/test_nn_builder.py \
+            tests/test_google_or_lex.py \
+            -v --no-cov
 
   # The published shape: the libraries built on the runner's glibc floor — an
   # AlmaLinux 9 container (glibc 2.34, GCC 11's libstdc++), as release.yml's

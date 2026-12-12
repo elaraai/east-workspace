@@ -24,6 +24,7 @@
 namespace east_ds
 {
 void register_google_or_linear(PlatformRegistry *reg);
+void register_google_or_linear_lex(PlatformRegistry *reg);
 void register_google_or_cpsat(PlatformRegistry *reg);
 void register_google_or_routing(PlatformRegistry *reg);
 void register_google_or_graph(PlatformRegistry *reg);
@@ -42,6 +43,7 @@ const std::string &nn_state();
 extern "C" void east_datascience_register_google_or(PlatformRegistry *reg)
 {
     east_ds::register_google_or_linear(reg);
+    east_ds::register_google_or_linear_lex(reg);
     east_ds::register_google_or_cpsat(reg);
     east_ds::register_google_or_routing(reg);
     east_ds::register_google_or_graph(reg);

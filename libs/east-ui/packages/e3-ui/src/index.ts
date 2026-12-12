@@ -205,6 +205,7 @@ export {
     type PlanLibraryTab, type PlanLibraryTabConfig, type PlanTabCreateConfig, type PlanNestedItemsOf,
     type PlanLinkEnd, type PlanLinkQuantity, type PlanLinks, type PlanLinksConfig, type PlanLinksProp, type PlanLinksRecord,
     type PlanBandPairInput, type PlanTreeSeriesConfig, type PlanTreeHierarchyLevelConfig, type PlanTreeFacetConfig, type PlanTreeLandingChildConfig,
+    type PlanTreeParentField, type PlanTreeIdType,
 } from './plan/index.js';
 
 // The Sheet (#1179, #1216): the planning spreadsheet a solution mounts,

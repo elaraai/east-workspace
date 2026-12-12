@@ -158,14 +158,16 @@ describe('export_ links East.importFunction references (#628)', () => {
     const fitLgb = East.platform('lightgbm_train_regressor', [StringType], NullType);
     const fitMads = East.platform('mads_optimize', [StringType], NullType);
     const scoreXgb = East.platform('xgboost_predict', [StringType], NullType);
+    const lexLp = East.platform('google_or_linear_solve_columns_lexicographic', [StringType], NullType);
     const runCausal = East.function([StringType], NullType, ($, s) => { $(causalExp(s)); });
-    const runNative = East.function([StringType], NullType, ($, s) => { $(fitLgb(s)); $(fitMads(s)); $(scoreXgb(s)); });
+    const runNative = East.function([StringType], NullType, ($, s) => { $(fitLgb(s)); $(fitMads(s)); $(scoreXgb(s)); $(lexLp(s)); });
     const models = East.exportFunctions('models', '1.0.0', { runCausal, runNative }, {
       providers: {
         causal_experiment: 'east-py-datascience',
         lightgbm_train_regressor: 'east-py-datascience',
         mads_optimize: 'east-py-datascience',
         xgboost_predict: 'east-py-datascience',
+        google_or_linear_solve_columns_lexicographic: 'east-py-datascience',
       },
     });
     const causalImport = East.importFunction('models', 'runCausal', FunctionType([StringType], NullType));

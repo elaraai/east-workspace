@@ -198,6 +198,91 @@ describe("a series that names one case of a variant field of its rows", () => {
     });
 });
 
+// ── Rows that hold more than one variant field ───────────────────────────────
+
+const State = VariantType({ idle: NullType, running: StructType({ since: DateTimeType }) });
+const Fitting = StructType({
+    name: StringType,
+    kind: Kind,
+    state: State,
+    readings: DictType(DateTimeType, FloatType),
+    jobs: DictType(StringType, Job),
+    units: DictType(StringType, Unit),
+});
+const Fittings = DictType(StringType, Fitting);
+type FittingValue = ValueTypeOf<typeof Fitting>;
+const fitting = (name: string, kind: FittingValue["kind"], state: FittingValue["state"]): FittingValue =>
+    ({ name, kind, state, readings: readings([W27, 10]), jobs: new Map(), units: new Map([["u1", { name: `${name} feeder` }]]) });
+const FITTINGS: ValueTypeOf<typeof Fittings> = new Map([
+    ["B1", fitting("Bay 1", variant("bay", null), variant("idle", null))],
+    ["C1", fitting("Day crew", variant("crew", { size: 4n }), variant("running", { since: W27 }))],
+    ["P03", fitting("Heidelberg 3", variant("press", { hall: "North", sheets: 8000n }), variant("running", { since: W27 }))],
+    ["P04", fitting("Heidelberg 4", variant("press", { hall: "South", sheets: 6000n }), variant("idle", null))],
+]);
+
+/** The fittings drawn by some series. */
+const drawFittings = (series: () => TimeSeries): Root => East.function([], Plan.Types.Root, ($) => {
+    const data = $.const(FITTINGS, Fittings);
+    return Plan.Root({ axis, data, series: series() });
+}).toIR().compile([])();
+
+describe("over rows that hold more than one variant field", () => {
+    test("a case written in place names its field and its tag: the entries holding it, each accessor handed its value", () => {
+        const root = drawFittings(() => [
+            Plan.series.table(Fitting, {
+                key: "presses", title: "Presses", case: ["kind", "press"],
+                label: (row, _key, press) => East.str`${row.name} · ${press.hall}`,
+                cells: Plan.tableCells(Plan.values("readings", (v) => ({ value: some(v) }))),
+            }),
+            // The other variant field of the same rows, named the same way.
+            Plan.series.table(Fitting, {
+                key: "running", title: "Running", case: ["state", "running"],
+                label: (row, _key, running) => East.str`${row.name} since ${East.print(running.since.getDayOfMonth())}`,
+                cells: Plan.tableCells(Plan.values("readings", (v) => ({ value: some(v) }))),
+            }),
+        ]);
+        assert.ok(sameLabels(labels(root), [
+            "Heidelberg 3 · North", "Heidelberg 4 · South",
+            "Day crew since 29", "Heidelberg 3 since 29",
+        ]), printLabels(labels(root)));
+    });
+
+    test("every kind of series takes one, written in place", () => {
+        const root = drawFittings(() => [
+            Plan.series.span(Fitting, { key: "span", title: "Span", case: ["kind", "crew"], label: (row, _key, crew) => East.str`span ${row.name} of ${East.print(crew.size)}`, runs: () => [] }),
+            Plan.series.heat(Fitting, {
+                key: "heat", title: "Heat", case: ["state", "idle"], match: (_row, _key, _idle) => true, label: (row) => East.str`heat ${row.name}`,
+                cells: Plan.heatCells(Plan.values("readings", (v) => ({ value: some(v) }))),
+            }),
+            Plan.series.table(Fitting, {
+                key: "table", title: "Table", case: ["kind", "bay"], label: (row) => East.str`table ${row.name}`,
+                cells: Plan.tableCells(Plan.values("readings", (v) => ({ value: some(v) }))),
+            }),
+            Plan.series.buckets(Fitting, { key: "buckets", title: "Buckets", case: ["kind", "crew"], label: (row) => East.str`buckets ${row.name}`, events: (_row, _key, _crew) => [] }),
+            Plan.series.cards(Fitting, { key: "cards", title: "Cards", case: ["kind", "crew"], label: (row) => East.str`cards ${row.name}`, chips: (_row, _key, _crew) => [] }),
+            Plan.series.events(Fitting, { key: "events", title: "Events", case: ["kind", "crew"], label: (row) => East.str`events ${row.name}`, marks: (_row, _key, _crew) => [] }),
+            Plan.series.chart(Fitting, { key: "chart", title: "Chart", case: ["kind", "crew"], label: (row) => East.str`chart ${row.name}`, layers: [Plan.line(Plan.values("readings", (v) => ({ y: v })))] }),
+            Plan.series.group(Fitting, {
+                key: "group", title: "Group", case: ["kind", "crew"], label: (row, _key, crew) => East.str`group ${row.name} of ${East.print(crew.size)}`,
+                children: Plan.children("units", [Plan.series.span(Unit, { key: "group-units", title: "Units", label: (unit) => unit.name, runs: () => [] })]),
+            }),
+            Plan.series.views(Fitting, { key: "views", title: "Views", case: ["kind", "crew"], match: (_row, _key, crew) => crew.size.greater(3n) }, [
+                Plan.series.span(Fitting, { key: "view", title: "View", label: (row) => East.str`views ${row.name}`, runs: () => [] }),
+            ]),
+            Plan.series.resources(Fitting, { key: "resources", title: "Resources", case: ["state", "running"], match: (_row, _key, running) => running.since.equal(W27), label: (row) => East.str`resources ${row.name}` }),
+        ]);
+        assert.ok(sameLabels(labels(root), [
+            "span Day crew of 4",
+            "heat Bay 1", "heat Heidelberg 4",
+            "table Bay 1",
+            "buckets Day crew", "cards Day crew", "events Day crew", "chart Day crew",
+            "group Day crew of 4", "Day crew feeder",
+            "views Day crew",
+            "resources Day crew", "resources Heidelberg 3",
+        ]), printLabels(labels(root)));
+    });
+});
+
 // ── Rows that nest more of themselves ────────────────────────────────────────
 
 const What = VariantType({ press: StructType({ sheets: IntegerType }), crew: NullType });
@@ -260,5 +345,11 @@ export function planCaseTypeChecks(): void {
     // A series that names no case hands its accessors the row, its key and the path above the entry (#1831).
     // @ts-expect-error — no case is named, so the third argument is the path, an Array of String with no `hall`
     Plan.series.table(Machine, { key: "e", title: "E", label: (_row, _key, press) => press.hall, cells: Plan.tableCells(Plan.values("readings", (v) => ({ value: some(v) }))) });
+    // Over rows holding several variant fields the case is typed by the field it names, and a tag is one of that field's.
+    Plan.series.table(Fitting, { key: "f", title: "F", case: ["state", "running"], label: (_row, _key, running) => East.print(running.since), cells: Plan.tableCells(Plan.values("readings", (v) => ({ value: some(v) }))) });
+    // @ts-expect-error — a press has no `since`: the case is `kind`'s, not `state`'s
+    Plan.series.table(Fitting, { key: "g", title: "G", case: ["kind", "press"], label: (_row, _key, press) => East.print(press.since), cells: Plan.tableCells(Plan.values("readings", (v) => ({ value: some(v) }))) });
+    // @ts-expect-error — "running" is a case of "state", and no case of "kind"
+    Plan.series.table(Fitting, { key: "h", title: "H", case: ["kind", "running"], label: (row) => row.name, cells: Plan.tableCells(Plan.values("readings", (v) => ({ value: some(v) }))) });
     void none;
 }

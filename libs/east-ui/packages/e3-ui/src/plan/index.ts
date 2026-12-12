@@ -463,6 +463,8 @@ export {
     type PlanViewsSeriesConfig,
     type PlanResourcesSeriesConfig,
     type PlanTreeSeriesConfig,
+    type PlanTreeParentField,
+    type PlanTreeIdType,
     type PlanLanding,
     type PlanKindsCase,
     type PlanKindsCaseOptions,

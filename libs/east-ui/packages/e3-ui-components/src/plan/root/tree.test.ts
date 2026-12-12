@@ -13,12 +13,12 @@ import {
     SortedMap,
     StringType,
     StructType,
+    VariantType,
     compareFor,
     none,
     printFor,
     some,
     variant,
-    type EastType,
     type ValueTypeOf,
 } from "@elaraai/east";
 import type { RecordSliceChoiceType } from "@elaraai/east-ui/internal";
@@ -29,7 +29,10 @@ import {
     matchesExtraWhere,
     normalizeDisjointRuns,
     planTreeLaneQuery,
+    treeIdLiterals,
+    treeIdQuery,
     type PlanTreeSeamValue,
+    type TreeIndexFields,
 } from "./tree.js";
 
 type Choice = ValueTypeOf<typeof RecordSliceChoiceType>;
@@ -51,16 +54,17 @@ const NODE_TYPE = StructType({
     worktypes: SetType(StringType),
 });
 
-const INDEX_KEYS: Readonly<Record<string, EastType>> = {
-    by_parent: StructType({ parent: OptionType(StringType), order: StringType }),
-    by_id: StringType,
-    by_root: StructType({ root: StringType, parent: OptionType(StringType), order: StringType }),
-    by_parent_branch: StructType({ parent: OptionType(StringType), branches: StringType, order: StringType }),
-    by_parent_worktype: StructType({ parent: OptionType(StringType), worktypes: StringType, order: StringType }),
-    by_group_level: StructType({ group: OptionType(StringType), level: IntegerType, order: StringType }),
-    by_set_level: StructType({ set: OptionType(StringType), level: IntegerType, order: StringType }),
-    by_resource_level: StructType({ resource: OptionType(StringType), level: IntegerType, order: StringType }),
-    by_label: StringType,
+/** The row fields each index is declared on (`index.on([…])`), as the rows binding lists them. */
+const INDEX_FIELDS: TreeIndexFields = {
+    by_parent: ["parent", "order"],
+    by_id: ["id"],
+    by_root: ["root", "parent", "order"],
+    by_parent_branch: ["parent", "branches", "order"],
+    by_parent_worktype: ["parent", "worktypes", "order"],
+    by_group_level: ["group", "level", "order"],
+    by_set_level: ["set", "level", "order"],
+    by_resource_level: ["resource", "level", "order"],
+    by_label: ["label"],
 };
 
 const SEAM: PlanTreeSeamValue = {
@@ -88,37 +92,155 @@ const SEAM: PlanTreeSeamValue = {
 
 const mkWhere = (entries: [string, Choice][]): ReadonlyMap<string, Choice> => new SortedMap(entries, compareString);
 
+/** How a seek names the String ids of `NODE_TYPE`'s tree. */
+const IDS = treeIdLiterals(NODE_TYPE, SEAM.parentField);
+
+/** A node named by a struct: its parent an Option of one. */
+const ASSET_ID = StructType({ site: StringType, unit: IntegerType });
+const ASSET_NODE = StructType({ id: ASSET_ID, parent: OptionType(ASSET_ID), order: IntegerType, level: IntegerType, label: StringType });
+const ASSET_INDEX_FIELDS: TreeIndexFields = { by_parent: ["parent", "order"], by_id: ["id"] };
+const ASSET_SEAM: PlanTreeSeamValue = { ...SEAM, hierarchy: [], facets: [] };
+const printAsset = printFor(ASSET_ID);
+const printOptAsset = printFor(OptionType(ASSET_ID));
+
+/** A node named by a variant. */
+const NODE_KEY = VariantType({ structure: StringType, telemetry: StringType });
+const KEYED_NODE = StructType({ parent: OptionType(NODE_KEY), order: StringType, level: IntegerType });
+const printNodeKey = printFor(NODE_KEY);
+const printOptNodeKey = printFor(OptionType(NODE_KEY));
+
+describe("treeIdLiterals (node ids of any type a Dict is keyed by)", () => {
+    test("a String id's text is the id: a seek names it quoted, and its children's parent as an Option of it", () => {
+        expect(IDS.root).toBe(printOptString(none));
+        expect(IDS.id("g00")).toBe(printString("g00"));
+        expect(IDS.parent("g00")).toBe(printOptString(some("g00")));
+        // Any text is a String id's: one that reads like another type's is still itself.
+        expect(IDS.id("(site=\"north\", unit=7)")).toBe(printString("(site=\"north\", unit=7)"));
+    });
+
+    test("a struct id's text is East's print of it, read back at the ids' type", () => {
+        const ids = treeIdLiterals(ASSET_NODE, "parent");
+        const pump = { site: "north", unit: 7n };
+        const text = printAsset(pump);
+        expect(ids.root).toBe(printOptAsset(none));
+        expect(ids.id(text)).toBe(text);
+        expect(ids.parent(text)).toBe(printOptAsset(some(pump)));
+    });
+
+    test("a variant id's text is East's print of it, read back at the ids' type", () => {
+        const ids = treeIdLiterals(KEYED_NODE, "parent");
+        const line = variant("structure", "line-1");
+        const text = printNodeKey(line);
+        expect(ids.id(text)).toBe(text);
+        expect(ids.parent(text)).toBe(printOptNodeKey(some(line)));
+    });
+
+    test("a text no id of the type prints as is no node's: it has no literal", () => {
+        const ids = treeIdLiterals(ASSET_NODE, "parent");
+        expect(ids.id("north-7")).toBeUndefined();
+        expect(ids.parent("north-7")).toBeUndefined();
+    });
+
+    test("a row holding no Option under the field is no row of a tree: refused, naming the field", () => {
+        expect(() => treeIdLiterals(NODE_TYPE, "label")).toThrow(/its rows hold no Option under "label", the field a node's parent's id is read from/);
+        expect(() => treeIdLiterals(NODE_TYPE, "missing")).toThrow(/its rows hold no Option under "missing"/);
+    });
+});
+
+describe("planTreeLaneQuery over struct ids", () => {
+    const ids = treeIdLiterals(ASSET_NODE, "parent");
+    const plant = { site: "north", unit: 0n };
+
+    test("the root lane seeks parent == none, and a child lane its parent's id at the ids' type", () => {
+        const rootQ = planTreeLaneQuery(ASSET_SEAM, ASSET_INDEX_FIELDS, mkWhere([]), undefined, ids);
+        expect(rootQ.indexName).toBe("by_parent");
+        expect(rootQ.queries).toEqual([variant("fields", { values: [printOptAsset(none)], prefix: none })]);
+
+        const childQ = planTreeLaneQuery(ASSET_SEAM, ASSET_INDEX_FIELDS, mkWhere([]), printAsset(plant), ids);
+        expect(childQ.indexName).toBe("by_parent");
+        expect(childQ.queries).toEqual([variant("fields", { values: [printOptAsset(some(plant))], prefix: none })]);
+    });
+
+    test("a parent whose text is no id of the tree's is refused, naming the field its ids are read from", () => {
+        expect(() => planTreeLaneQuery(ASSET_SEAM, ASSET_INDEX_FIELDS, mkWhere([]), "north-0", ids))
+            .toThrow(/"north-0" is no id of its nodes — a node's id is of the type its `parent` field holds an Option of/);
+    });
+
+    test("an index declared on one field is sought by that field's value whole, whatever its type — a struct's too", () => {
+        // A node's `site` field holds its root's id, a struct: `index.on(["site"])` files each node under the struct itself.
+        const seam: PlanTreeSeamValue = { ...ASSET_SEAM, hierarchy: [{ field: "site", level: 0n, index: some("by_site") }] };
+        const one = { ...ASSET_INDEX_FIELDS, by_site: ["site"] };
+        const rootQ = planTreeLaneQuery(seam, one, mkWhere([["site", variant("values", [printAsset(plant)])]]), undefined, ids);
+        expect(rootQ.indexName).toBe("by_site");
+        expect(rootQ.queries).toEqual([variant("key", printAsset(plant))]);
+        // Declared on the ancestor's id and then the parent, `index.on(["site", "parent", "order"])`: sought by those two fields.
+        const several = { ...ASSET_INDEX_FIELDS, by_site: ["site", "parent", "order"] };
+        const ledQ = planTreeLaneQuery(seam, several, mkWhere([["site", variant("values", [printAsset(plant)])]]), undefined, ids);
+        expect(ledQ.queries).toEqual([variant("fields", { values: [printAsset(plant), printOptAsset(none)], prefix: none })]);
+    });
+
+    test("a filter over a field is read through whichever index is declared led by it, whatever the index is called", () => {
+        // No name is read: `assets_named` is declared on `label`, and a filter over `label` is sought through it.
+        const named = { ...ASSET_INDEX_FIELDS, assets_named: ["label"] };
+        const rootQ = planTreeLaneQuery(ASSET_SEAM, named, mkWhere([["label", variant("values", [printString("Pump 7")])]]), undefined, ids);
+        expect(rootQ.indexName).toBe("assets_named");
+        expect(rootQ.queries).toEqual([variant("key", printString("Pump 7"))]);
+    });
+
+    test("a tree whose parent index the binding lists over no fields of the rows is refused, naming the index", () => {
+        expect(() => planTreeLaneQuery(ASSET_SEAM, { by_id: ["id"] }, mkWhere([]), undefined, ids))
+            .toThrow(/its parent index "by_parent" is no index the rows binding lists over the rows' own fields/);
+    });
+});
+
+describe("treeIdQuery (a node sought by its id through the tree's id index)", () => {
+    const pump = printAsset({ site: "north", unit: 7n });
+
+    test("an index filing each node under its id is sought by the id whole: declared on the id's field, or its key computed", () => {
+        // `index.on(["id"])`: declared on the one field holding a node's id — a struct's, sought as the one value it is.
+        expect(treeIdQuery({ by_id: ["id"] }, "by_id")(pump)).toEqual(variant("key", pump));
+        // `index.key(…)` giving a node's id, as a record keyed by its nodes' ids declares: listed over no fields of the rows.
+        expect(treeIdQuery({}, "by_id")(pump)).toEqual(variant("key", pump));
+        // A String id likewise: quoted, whole.
+        expect(treeIdQuery(INDEX_FIELDS, "by_id")(printString("g00"))).toEqual(variant("key", printString("g00")));
+    });
+
+    test("an index declared on several fields, led by the field holding the id, is sought by that leading field", () => {
+        expect(treeIdQuery({ by_id: ["id", "order"] }, "by_id")(pump)).toEqual(variant("fields", { values: [pump], prefix: none }));
+    });
+});
+
 describe("planTreeLaneQuery (Slice hierarchy & facet narrowing)", () => {
     test("unfiltered root queries by_parent with parent == none; child queries parent == some(id)", () => {
-        const rootQ = planTreeLaneQuery(SEAM, INDEX_KEYS, mkWhere([]), undefined);
+        const rootQ = planTreeLaneQuery(SEAM, INDEX_FIELDS, mkWhere([]), undefined, IDS);
         expect(rootQ.indexName).toBe("by_parent");
         expect(rootQ.queries).toEqual([variant("fields", { values: [printOptString(none)], prefix: none })]);
         expect(rootQ.extraWhere.size).toBe(0);
 
-        const childQ = planTreeLaneQuery(SEAM, INDEX_KEYS, mkWhere([]), "g00");
+        const childQ = planTreeLaneQuery(SEAM, INDEX_FIELDS, mkWhere([]), "g00", IDS);
         expect(childQ.indexName).toBe("by_parent");
         expect(childQ.queries).toEqual([variant("fields", { values: [printOptString(some("g00"))], prefix: none })]);
     });
 
     test("deepest selected hierarchy field picks its direct level index without mixing descendants", () => {
-        const rootOnly = planTreeLaneQuery(SEAM, INDEX_KEYS, mkWhere([
+        const rootOnly = planTreeLaneQuery(SEAM, INDEX_FIELDS, mkWhere([
             ["root", variant("values", [printString("assets")])],
-        ]), undefined);
+        ]), undefined, IDS);
         expect(rootOnly.indexName).toBe("by_root");
         expect(rootOnly.queries).toEqual([variant("fields", { values: [printString("assets"), printOptString(none)], prefix: none })]);
 
-        const groupLevel = planTreeLaneQuery(SEAM, INDEX_KEYS, mkWhere([
+        const groupLevel = planTreeLaneQuery(SEAM, INDEX_FIELDS, mkWhere([
             ["root", variant("values", [printString("assets")])],
             ["group", variant("values", [printOptString(some("g01"))])],
-        ]), undefined);
+        ]), undefined, IDS);
         expect(groupLevel.indexName).toBe("by_group_level");
         expect(groupLevel.queries).toEqual([variant("fields", { values: [printOptString(some("g01")), "1"], prefix: none })]);
         expect(groupLevel.extraWhere.has("root")).toBe(true);
 
-        const resLevel = planTreeLaneQuery(SEAM, INDEX_KEYS, mkWhere([
+        const resLevel = planTreeLaneQuery(SEAM, INDEX_FIELDS, mkWhere([
             ["group", variant("values", [printOptString(some("g01"))])],
             ["resource", variant("values", [printOptString(some("r0005"))])],
-        ]), undefined);
+        ]), undefined, IDS);
         expect(resLevel.indexName).toBe("by_resource_level");
         expect(resLevel.queries).toEqual([variant("fields", { values: [printOptString(some("r0005")), "3"], prefix: none })]);
     });
@@ -129,12 +251,12 @@ describe("planTreeLaneQuery (Slice hierarchy & facet narrowing)", () => {
             ["branches", variant("values", [printString("telemetry")])],
         ]);
         // Root lane starts directly at Group 00 via by_group_level, keeping `branches` in extraWhere.
-        const rootQ = planTreeLaneQuery(SEAM, INDEX_KEYS, where, undefined);
+        const rootQ = planTreeLaneQuery(SEAM, INDEX_FIELDS, where, undefined, IDS);
         expect(rootQ.indexName).toBe("by_group_level");
         expect(rootQ.extraWhere.has("branches")).toBe(true);
 
         // Every open child lane beneath Group 00 uses by_parent_branch with `(some(parent), "telemetry")`.
-        const childQ = planTreeLaneQuery(SEAM, INDEX_KEYS, where, "r0001");
+        const childQ = planTreeLaneQuery(SEAM, INDEX_FIELDS, where, "r0001", IDS);
         expect(childQ.indexName).toBe("by_parent_branch");
         expect(childQ.queries).toEqual([
             variant("fields", { values: [printOptString(some("r0001")), printString("telemetry")], prefix: none }),
@@ -146,7 +268,7 @@ describe("planTreeLaneQuery (Slice hierarchy & facet narrowing)", () => {
             ["branches", variant("values", [printString("work")])],
             ["worktypes", variant("values", [printString("inspect")])],
         ]);
-        const rootQ = planTreeLaneQuery(SEAM, INDEX_KEYS, where, undefined);
+        const rootQ = planTreeLaneQuery(SEAM, INDEX_FIELDS, where, undefined, IDS);
         expect(rootQ.indexName).toBe("by_parent_worktype");
         expect(rootQ.queries).toEqual([
             variant("fields", { values: [printOptString(none), printString("inspect")], prefix: none }),
@@ -156,7 +278,7 @@ describe("planTreeLaneQuery (Slice hierarchy & facet narrowing)", () => {
 
     test("scalar non-hierarchy filter (label prefix) routes to by_label", () => {
         const where = mkWhere([["label", variant("prefix", "Temp")]]);
-        const rootQ = planTreeLaneQuery(SEAM, INDEX_KEYS, where, undefined);
+        const rootQ = planTreeLaneQuery(SEAM, INDEX_FIELDS, where, undefined, IDS);
         expect(rootQ.indexName).toBe("by_label");
         expect(rootQ.queries).toEqual([variant("prefix", "Temp")]);
     });

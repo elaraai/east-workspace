@@ -349,7 +349,7 @@ def collect_bodies(ctx: Context) -> None:
         nest(body)
     top = [b for b in roots if not any(b is not o and _inside(b.node, o.node) for o in roots)]
     for body in top:
-        _fill_names(body)
+        _fill_names(body, ctx)
     ctx.bodies = top
 
 
@@ -367,29 +367,95 @@ def _nested_kind(node: ast.AST, parent: Body) -> str:
     return "callback"
 
 
-def _fill_names(body: Body) -> None:
+def _is_builder_callback(body: Body, ctx: Context) -> bool:
+    """Whether ``body`` is a callback handed to a block-bound IR builder handle
+    (e.g. ``g.module("blk", fn)``, ``g.loop(fn, ...)``, ``build_net(b, fn)``)
+    whose extra parameters are builder handles rather than East expressions."""
+    parent = body.parent
+    if parent is None or body.kind != "callback":
+        return False
+    fn_name = body.node.name if isinstance(body.node, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
+    for n in ast.walk(parent.node):
+        if not isinstance(n, ast.Call):
+            continue
+        args = [*n.args, *(k.value for k in n.keywords)]
+        passes_body = any(
+            a is body.node or (fn_name is not None and isinstance(a, ast.Name) and a.id == fn_name)
+            for a in args
+        )
+        if not passes_body:
+            continue
+        if _is_east_ctor_call(n, ctx) or rooted_at_east(n, ctx):
+            continue
+        if isinstance(n.func, ast.Attribute):
+            root = _chain_root(n.func.value)
+            if isinstance(root, ast.Name) and parent.is_builder(root.id):
+                return True
+        elif parent.block is not None and any(
+            isinstance(a, ast.Name) and a.id == parent.block for a in n.args
+        ) and not parent.is_expression(n.func):
+            return True
+    return False
+
+
+def _is_builder_init(value: ast.AST, body: Body, ctx: Context) -> bool:
+    """Whether ``value`` constructs or derives a block-bound IR builder handle
+    (``NetBuilder(b)``, ``g.at(lb)``, ``g.module(...)``, etc.)."""
+    if _is_block_binding(value, body.block) or _is_east_ctor_call(value, ctx) or rooted_at_east(value, ctx):
+        return False
+    if body.is_expression(value):
+        return False
+    root = _chain_root(value)
+    if isinstance(root, ast.Name) and body.is_builder(root.id):
+        return True
+    if isinstance(value, ast.Call) and body.block is not None:
+        return any(isinstance(a, ast.Name) and a.id == body.block for a in value.args) and not any(
+            body.is_expression(a) for a in value.args
+        )
+    return False
+
+
+def _fill_names(body: Body, ctx: Context) -> None:
     node = body.node
     args = node.args
     names = [a.arg for a in [*args.posonlyargs, *args.args]]
     body.block = names[0] if names else None
     body.params = names[1:]
-    body.expr_names = set(body.params)
+    if _is_builder_callback(body, ctx):
+        body.builder_names = set(body.params)
+        body.expr_names = set()
+    else:
+        body.expr_names = set(body.params)
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        # x = b.let(...) / b.const(...) and names assigned from expressions, to a fixpoint
+        # x = b.let(...) / b.const(...) and names assigned from expressions or builders, to a fixpoint
         changed = True
         while changed:
             changed = False
             for stmt in ast.walk(node):
                 if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
                     target = stmt.targets[0].id
-                    if target in body.expr_names:
-                        continue
                     value = stmt.value
-                    if _is_block_binding(value, body.block) or body.is_expression(value):
+                    if target not in body.expr_names and (
+                        _is_block_binding(value, body.block) or body.is_expression(value)
+                    ):
                         body.expr_names.add(target)
                         changed = True
+                    elif target not in body.builder_names and target not in body.expr_names and _is_builder_init(
+                        value, body, ctx
+                    ):
+                        body.builder_names.add(target)
+                        changed = True
+                elif isinstance(stmt, ast.With):
+                    for item in stmt.items:
+                        if isinstance(item.optional_vars, ast.Name):
+                            target = item.optional_vars.id
+                            if target not in body.builder_names and target not in body.expr_names and _is_builder_init(
+                                item.context_expr, body, ctx
+                            ):
+                                body.builder_names.add(target)
+                                changed = True
     for child in body.children:
-        _fill_names(child)
+        _fill_names(child, ctx)
 
 
 def _is_block_binding(value: ast.AST, block: str | None) -> bool:

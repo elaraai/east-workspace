@@ -323,6 +323,100 @@ const smallRecs = makeRecords("tree_small", 4, 2);
 const scale1xRecs = makeRecords("tree_1x", 40, 1);
 const scale4xRecs = makeRecords("tree_4x", 160, 1);
 
+// ============================================================================
+// A tree whose node ids are a struct: its parent an Option of one, its record keyed by a String of its own
+// ============================================================================
+
+const AssetIdType = StructType({ site: StringType, unit: IntegerType });
+
+const AssetNodeType = StructType({
+    id: AssetIdType,
+    parent: OptionType(AssetIdType),
+    order: IntegerType,
+    level: IntegerType,
+    path: ArrayType(AssetIdType),
+    label: StringType,
+    hasChildren: BooleanType,
+    childCount: OptionType(IntegerType),
+});
+
+type AssetIdVal = ValueTypeOf<typeof AssetIdType>;
+type AssetNodeVal = ValueTypeOf<typeof AssetNodeType>;
+
+/**
+ * Two plants, each with three lines, each line with two pumps: a plant `{ site, unit: 0 }`, a line `{ site, unit: 10 |
+ * 20 | 30 }`, a pump `{ site, unit: line + 1 | line + 2 }` — each node filed under a record key that says nothing of
+ * its id (`n`, `n-10`, `n-11`).
+ */
+function buildAssetFixture(): Map<string, AssetNodeVal> {
+    const nodes = new SortedMap<string, AssetNodeVal>([], compareString);
+    for (const [s, site] of (["north", "south"] as const).entries()) {
+        const plant: AssetIdVal = { site, unit: 0n };
+        const letter = site.charAt(0);
+        nodes.set(letter, {
+            id: plant, parent: none, order: BigInt(s), level: 0n, path: [plant],
+            label: site === "north" ? "North plant" : "South plant", hasChildren: true, childCount: some(3n),
+        });
+        for (let l = 1; l <= 3; l++) {
+            const line: AssetIdVal = { site, unit: BigInt(l * 10) };
+            nodes.set(`${letter}-${l * 10}`, {
+                id: line, parent: some(plant), order: BigInt(l), level: 1n, path: [plant, line],
+                label: `${site === "north" ? "North" : "South"} line ${l * 10}`, hasChildren: true, childCount: some(2n),
+            });
+            for (let p = 1; p <= 2; p++) {
+                const pump: AssetIdVal = { site, unit: BigInt(l * 10 + p) };
+                nodes.set(`${letter}-${l * 10 + p}`, {
+                    id: pump, parent: some(line), order: BigInt(p), level: 2n, path: [plant, line, pump],
+                    label: `${site === "north" ? "North" : "South"} pump ${l * 10 + p}`, hasChildren: false, childCount: some(0n),
+                });
+            }
+        }
+    }
+    return nodes;
+}
+
+const assetsRecord = e3.record("tree_assets_nodes", DictType(StringType, AssetNodeType), {
+    initial: buildAssetFixture(),
+    indexes: (index) => ({
+        by_parent: index.on(["parent", "order"]),
+        by_id: index.on(["id"]),
+        by_label: index.on(["label"]),
+    }),
+    mutations: (mutation) => ({ patch: mutation.patch() }),
+});
+
+/**
+ * The same assets in a record keyed by their ids: its rows hold no id of their own, so its id index files each node
+ * under its key, by a function of it.
+ */
+const KeyedAssetNodeType = StructType({
+    parent: OptionType(AssetIdType),
+    order: IntegerType,
+    level: IntegerType,
+    path: ArrayType(AssetIdType),
+    label: StringType,
+    hasChildren: BooleanType,
+    childCount: OptionType(IntegerType),
+});
+
+type KeyedAssetNodeVal = ValueTypeOf<typeof KeyedAssetNodeType>;
+
+function buildKeyedAssetFixture(): Map<AssetIdVal, KeyedAssetNodeVal> {
+    const nodes = new SortedMap<AssetIdVal, KeyedAssetNodeVal>([], compareFor(AssetIdType));
+    for (const { id, ...node } of buildAssetFixture().values()) nodes.set(id, node);
+    return nodes;
+}
+
+const keyedAssetsRecord = e3.record("tree_assets_keyed", DictType(AssetIdType, KeyedAssetNodeType), {
+    initial: buildKeyedAssetFixture(),
+    indexes: (index) => ({
+        by_parent: index.on(["parent", "order"]),
+        by_id: index.key(East.function([AssetIdType, KeyedAssetNodeType], AssetIdType, (_$, key) => key)),
+        by_label: index.on(["label"]),
+    }),
+    mutations: (mutation) => ({ patch: mutation.patch() }),
+});
+
 const h = planHarness({
     "plan/tree": {
         smallNodes: smallRecs.nodesRecord,
@@ -331,8 +425,91 @@ const h = planHarness({
         events1x: scale1xRecs.eventsRecord,
         nodes4x: scale4xRecs.nodesRecord,
         events4x: scale4xRecs.eventsRecord,
+        assetNodes: assetsRecord,
+        keyedAssetNodes: keyedAssetsRecord,
     },
 });
+
+/** A Plan over the assets keyed by their ids: one tree, each node named by its record's key. */
+function buildKeyedAssetPlan(sliceKey: string, planId: string) {
+    return {
+        fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+            const slice = $.let(Slice.bindRecords(sliceKey, {
+                rows: {
+                    source: Data.bindPaged(keyedAssetsRecord, { indexes: ["by_parent", "by_id", "by_label"] }),
+                    label: "Assets",
+                    fields: { label: { label: "Name" } },
+                    search: ["label"],
+                },
+            }));
+            const axis = $.const(Plan.axis({ window: { min: WIN_START, max: WIN_END }, resolution: "day" }));
+            return Plan({
+                id: planId,
+                axis,
+                slice: { slice },
+                series: [
+                    Plan.series.tree(KeyedAssetNodeType, {
+                        key: "assets",
+                        title: "Assets",
+                        keyType: AssetIdType,
+                        // The record is keyed by its nodes' ids: a node is named by its key.
+                        id: (_n, key) => key,
+                        parent: "parent",
+                        order: "order",
+                        level: "level",
+                        path: (n) => n.path,
+                        hasChildren: (n) => n.hasChildren,
+                        childCount: (n) => n.childCount,
+                    }, [
+                        Plan.series.group(KeyedAssetNodeType, {
+                            key: "asset", title: "Assets", keyType: AssetIdType, label: (n) => n.label, children: Plan.children.tree(), collapsed: true,
+                        }),
+                    ]),
+                ],
+            });
+        }))),
+    };
+}
+
+/** A Plan over the struct-id assets: one tree, each node a group over the nodes its id is the parent of. */
+function buildAssetPlan(sliceKey: string, planId: string) {
+    return {
+        fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+            const slice = $.let(Slice.bindRecords(sliceKey, {
+                rows: {
+                    source: Data.bindPaged(assetsRecord, { indexes: ["by_parent", "by_id", "by_label"] }),
+                    label: "Assets",
+                    fields: { label: { label: "Name" } },
+                    search: ["label"],
+                },
+            }));
+            const axis = $.const(Plan.axis({ window: { min: WIN_START, max: WIN_END }, resolution: "day" }));
+            return Plan({
+                id: planId,
+                axis,
+                slice: { slice },
+                series: [
+                    Plan.series.tree(AssetNodeType, {
+                        key: "assets",
+                        title: "Assets",
+                        // A node's id is the struct its `parent` field holds an Option of.
+                        id: (n) => n.id,
+                        parent: "parent",
+                        order: "order",
+                        level: "level",
+                        path: (n) => n.path,
+                        hasChildren: (n) => n.hasChildren,
+                        childCount: (n) => n.childCount,
+                    }, [
+                        Plan.series.group(AssetNodeType, {
+                            key: "asset", title: "Assets", label: (n) => n.label, children: Plan.children.tree(), collapsed: true,
+                        }),
+                    ]),
+                ],
+            });
+        }))),
+    };
+}
 
 function buildTreePlan(
     sliceKey: string,
@@ -719,5 +896,129 @@ describe("Plan.series.tree + Plan.band({ lo, hi }) end-to-end on real e3-web", (
         // Opening `Assets` with `lanePageSize = 10` renders only viewport + overscan windows on BOTH 1x and 4x!
         expect(m4.openRendered / Math.max(1, m1.openRendered)).toBeLessThanOrEqual(1.15);
         expect(m4.openRpcs / Math.max(1, m1.openRpcs)).toBeLessThanOrEqual(1.15);
+    });
+});
+
+describe("Plan.series.tree over node ids of another type than String, end-to-end on real e3-web", () => {
+    test("a tree named by structs opens each lane by its parent's id, sought through the parent index at the ids' type", async () => {
+        const events: PlanTreeProbeEvent[] = [];
+        setPlanTreeProbe((ev) => events.push(ev));
+        const plan = buildAssetPlan("spec.tree.assets.lanes", "tree-assets-lanes");
+        const { container: c, unmount } = await h.mount(plan, { storageKey: "tree-assets-lanes" });
+        try {
+            await settle();
+            // Cold and folded: the roots alone, the nodes whose parent is none.
+            await waitFor(() => expect(hasRow(c, "North plant")).toBe(true), { timeout: 10_000 });
+            expect(hasRow(c, "South plant")).toBe(true);
+            expect(hasRow(c, "North line 10")).toBe(false);
+
+            // A plant's lane: the nodes whose parent is the plant's id, a struct.
+            await toggleRow(c, "North plant");
+            await waitFor(() => expect(hasRow(c, "North line 10")).toBe(true), { timeout: 10_000 });
+            expect(hasRow(c, "North line 20")).toBe(true);
+            expect(hasRow(c, "North line 30")).toBe(true);
+            // Another plant's lines are another id's children: none of them is read under this one.
+            expect(hasRow(c, "South line 10")).toBe(false);
+            expect(hasRow(c, "North pump 11")).toBe(false);
+
+            // A line's lane, a level down.
+            await toggleRow(c, "North line 10");
+            await waitFor(() => expect(hasRow(c, "North pump 11")).toBe(true), { timeout: 10_000 });
+            expect(hasRow(c, "North pump 12")).toBe(true);
+            expect(hasRow(c, "North pump 21")).toBe(false);
+
+            // Every lane was sought through the parent index, and nothing through the id index.
+            const sought = events.filter((e) => e.kind === "seek").map((e) => e.indexName);
+            expect(sought.length).toBeGreaterThanOrEqual(3);
+            expect(new Set(sought)).toEqual(new Set(["by_parent"]));
+        } finally {
+            unmount();
+        }
+    });
+
+    test("Search Records goes to a deep node of a cold folded tree named by structs, its ancestors looked up through the id index", async () => {
+        const events: PlanTreeProbeEvent[] = [];
+        setPlanTreeProbe((ev) => events.push(ev));
+        const plan = buildAssetPlan("spec.tree.assets.jump", "tree-assets-jump");
+        const { container: c, unmount } = await h.mount(plan, { storageKey: "tree-assets-jump" });
+        try {
+            await settle();
+            await waitFor(() => expect(hasRow(c, "South plant")).toBe(true), { timeout: 10_000 });
+            expect(hasRow(c, "South pump 32")).toBe(false);
+
+            // Find the pump by its name, two levels beneath a plant no lane of which is open.
+            const inp = searchInput(c);
+            await act(async () => {
+                inp.focus();
+                fireEvent.input(inp, { target: { value: "South pump 32" } });
+            });
+            await settle();
+            await waitFor(() => expect(searchOptions(c).some((l) => l.includes("South pump 32"))).toBe(true), { timeout: 10_000 });
+            await act(async () => {
+                fireEvent.keyDown(inp, { key: "Enter" });
+            });
+            await settle();
+
+            // Its path's ids — its plant's, its line's, its own — are looked up by id, each a struct, and their lanes opened.
+            await waitFor(() => expect(hasRow(c, "South line 30")).toBe(true), { timeout: 10_000 });
+            await waitFor(() => expect(hasRow(c, "South pump 32")).toBe(true), { timeout: 10_000 });
+            // Only the path to it is opened: the other plant stays folded.
+            expect(hasRow(c, "North line 10")).toBe(false);
+
+            const jumpEv = events.find((e) => e.kind === "jump");
+            expect(jumpEv, "expected PlanTreeEngine.jumpToPath to execute").toBeDefined();
+            expect(jumpEv!.count).toBeGreaterThanOrEqual(1);
+            expect(jumpEv!.count).toBeLessThanOrEqual(3);
+            // The id index was searched, and its entries read: e3 took each id as the index files it — the struct, whole.
+            const byId = h.readKinds("records.tree_assets_nodes", "by_id");
+            expect(byId).toContain("find");
+            expect(byId).toContain("runs");
+        } finally {
+            unmount();
+        }
+    });
+
+    test("a record keyed by its nodes' ids pages its tree: each node named by its key, and looked up through an id index computed from it", async () => {
+        const events: PlanTreeProbeEvent[] = [];
+        setPlanTreeProbe((ev) => events.push(ev));
+        const plan = buildKeyedAssetPlan("spec.tree.assets.keyed", "tree-assets-keyed");
+        const { container: c, unmount } = await h.mount(plan, { storageKey: "tree-assets-keyed" });
+        try {
+            await settle();
+            await waitFor(() => expect(hasRow(c, "North plant")).toBe(true), { timeout: 10_000 });
+            expect(hasRow(c, "South plant")).toBe(true);
+
+            // A lane: the nodes whose parent is the plant's id, which is the plant's key in the record.
+            await toggleRow(c, "North plant");
+            await waitFor(() => expect(hasRow(c, "North line 10")).toBe(true), { timeout: 10_000 });
+            expect(hasRow(c, "North line 30")).toBe(true);
+            expect(hasRow(c, "South line 10")).toBe(false);
+
+            // A jump to a deep node of the other plant: its ancestors are looked up by id, each a struct no field of the
+            // rows holds — the id index's key is the record's.
+            const inp = searchInput(c);
+            await act(async () => {
+                inp.focus();
+                fireEvent.input(inp, { target: { value: "South pump 32" } });
+            });
+            await settle();
+            await waitFor(() => expect(searchOptions(c).some((l) => l.includes("South pump 32"))).toBe(true), { timeout: 10_000 });
+            await act(async () => {
+                fireEvent.keyDown(inp, { key: "Enter" });
+            });
+            await settle();
+            await waitFor(() => expect(hasRow(c, "South line 30")).toBe(true), { timeout: 10_000 });
+            await waitFor(() => expect(hasRow(c, "South pump 32")).toBe(true), { timeout: 10_000 });
+
+            const jumpEv = events.find((e) => e.kind === "jump");
+            expect(jumpEv, "expected PlanTreeEngine.jumpToPath to execute").toBeDefined();
+            expect(jumpEv!.count).toBeGreaterThanOrEqual(1);
+            expect(jumpEv!.count).toBeLessThanOrEqual(3);
+            const byId = h.readKinds("records.tree_assets_keyed", "by_id");
+            expect(byId).toContain("find");
+            expect(byId).toContain("runs");
+        } finally {
+            unmount();
+        }
     });
 });

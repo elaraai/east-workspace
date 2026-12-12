@@ -176,7 +176,12 @@ export type RecordSliceSummaryType = typeof RecordSliceSummaryType;
  * @property fields - The row fields the index is led by, in order (#1432): a plain index's fields, a generated
  *   index's `on` — never e3's own parts, which its kind names (`interval`, `area`, `series`, `summary`).
  * @property sets - Fields that fan out; all must be fixed to one exact value.
- * @property structured - Index key is a Struct, including a single computed field.
+ * @property structured - Whether the index's key is a struct of its parts, each read by its name, and not its one
+ *   field's value itself: an index declared on several fields, one whose key a function computes to a struct — of a
+ *   single field too — and every generated index, whose key nests its fields under `on`. An index declared on one
+ *   field, or computed to one value, files each row under that value itself, whatever its type — a struct's too — and
+ *   is not. It is read off the index's declaration, as its binding carries it — the fields it is declared on, its kind,
+ *   and for a computed key what the binding states (`key`) — never off the shape of the key's type.
  * @property interval - An interval index: its key `{ on, node, at }`, the overlap of the row field `from` with an
  *   interval read by distinct start and carry-in queries; `from` follows the leading fields as a range the rail reads.
  * @property area - An area index (#1385): its key `{ on, area }`; the row fields its box is read from (`x`, `y`,

@@ -8,8 +8,12 @@
  * `@elaraai/e3-ui`'s build and `@elaraai/e3-ui-components`'s `PlanTreeDriver`.
  *
  * Each node in the tree is stored as a top-level entry of a paged record (or
- * composite record with a `Variant` primary key), linked by a `parent: Option<String>`
- * field and ordered among siblings by an `order` field. The renderer never scans
+ * composite record with a `Variant` primary key), linked by a `parent` field
+ * holding an Option of its parent's id and ordered among siblings by an `order`
+ * field. A node's id is of any type a Dict is keyed by — a String, an Integer,
+ * a variant, a struct — the type its `parent` field holds an Option of, and it
+ * travels to the renderer as text: a String id as it is, any other as East
+ * prints it ({@link keyText}). The renderer never scans
  * or inflates folded subtrees: it reads only the visible root page and the open
  * parent lanes in viewport + overscan, and calls {@link PlanTreeSeamType}'s
  * `render` to turn each fetched batch of `(recordKey, bytes)` entries into
@@ -41,6 +45,7 @@ import {
     type ExprType,
 } from "@elaraai/east";
 import { CarriedEntryType } from "@elaraai/east-ui/internal";
+import { keyText, optionOf } from "../schedule/window.js";
 import { PlanNestedShadingType, type planNestedShaded } from "./nested-read.js";
 import { PlanBlockType, PlanBlocksType, PlanRowIdType, PlanRowsCollectionType } from "./types.js";
 
@@ -87,9 +92,10 @@ export type PlanTreeFacetType = typeof PlanTreeFacetType;
  * and nested-series shading applied).
  *
  * @property recordKey - Exact record primary key text (for `nestedSeries` `lit.row` lookups and editing drafts)
- * @property nodeId - Logical `String` tree node id (decoupled from composite `Variant` keys; parent lanes key on this)
- * @property parentId - Logical parent node id (`none` for top-level roots)
- * @property path - Logical ancestor `nodeId` chain from root down to this node (inclusive), for `jumpToPath` & pinned ancestors
+ * @property nodeId - Logical tree node id, as text — a String id as it is, any other as East prints it (decoupled from
+ *   the record's key; parent lanes key on this)
+ * @property parentId - Logical parent node id, as text likewise (`none` for top-level roots)
+ * @property path - Logical ancestor `nodeId` chain from root down to this node (inclusive), each id as text, for `jumpToPath` & pinned ancestors
  * @property level - Integer depth level (`0` for roots, `1` for direct children, …)
  * @property hasChildren - Whether this node can expand to open a child `TreeLane`
  * @property childCount - Optional unfiltered single-source child count hint (`none` when cross-source or unknown)
@@ -115,16 +121,19 @@ export type PlanTreeNodeOutputType = typeof PlanTreeNodeOutputType;
  *
  * @property key - Key of the `Plan.series.tree` series
  * @property source - Binding id of the paged rows record (for `indexedBindingOf`, `recordSlicePage`, `recordSliceRows`, `recordSlicePosition`)
- * @property parentField - Field on the node row holding `Option<String>` parent node id
+ * @property parentField - Field on the node row holding the parent's node id: an Option of the ids' type, which the
+ *   renderer reads off the row's type to name an id in a seek of `parentIndex` and `idIndex`
  * @property orderField - Field on the node row ordering siblings within each parent lane
  * @property levelField - Field on the node row holding integer depth level
- * @property parentIndex - Name of the `(parent, order)` index on the rows record
- * @property idIndex - Name of the `(id)` point-lookup index on the rows record
+ * @property parentIndex - Name of the `(parent, order)` index on the rows record, declared on those fields
+ * @property idIndex - Name of the index of the rows record a node is looked up by its id through: one keyed by the ids
+ *   themselves, sought by an id whole, or one declared on several fields of the rows, led by the field holding it
  * @property lanePageSize - Window size (entries) per open parent lane
  * @property hierarchy - Hierarchy ancestor fields and direct level indexes
  * @property facets - Top-down facet filter indexes
  * @property render - `(entries, cells, drafted, shading) → Array<PlanTreeNodeOutput>` turning fetched `(recordKey, bytes)` entries into tree nodes and rendered rows
- * @property eventAncestors - Per event slot `(eventBytes) → Array<String>` resolving an event's beast2 bytes to its logical ancestor `nodeId` chain for 1-RTT `jumpToPath`
+ * @property eventAncestors - Per event slot `(eventBytes) → Array<String>` resolving an event's beast2 bytes to its
+ *   logical ancestor `nodeId` chain, each id as text, for 1-RTT `jumpToPath`
  */
 export const PlanTreeSeamType = StructType({
     key: StringType,
@@ -160,7 +169,7 @@ export type PlanTreeSeamType = typeof PlanTreeSeamType;
  * @property index - Optional record index name for direct narrowing (`index.on([field, levelField, orderField])`)
  */
 export interface PlanTreeHierarchyLevelConfig {
-    /** Node field holding this ancestor's logical key (e.g. `"root"`, `"group"`, `"set"`, `"resource"`). */
+    /** Node field holding this ancestor's logical key (e.g. `"root"`, `"group"`, `"set"`, `"resource"`): a node id, or an Option of one. */
     readonly field: string;
     /** Tree depth of nodes representing this entity (`0` = root, `1` = group, …). */
     readonly level: number;
@@ -225,6 +234,8 @@ export interface PlanTreeSpecMeta {
     readonly key: string;
     readonly rowType: EastType;
     readonly keyType: EastType | undefined;
+    /** The type of the tree's node ids: what its `parent` field holds an Option of — a String, or any type a Dict is keyed by. */
+    readonly idType: EastType;
     readonly parentField: string;
     readonly orderField: string;
     readonly levelField: string;
@@ -235,7 +246,11 @@ export interface PlanTreeSpecMeta {
     readonly facets: readonly PlanTreeFacetConfig[];
     readonly landingChildren: readonly PlanTreeLandingChildConfig[];
     readonly eventAncestors: Readonly<Record<string, ExprType<EastType>>>;
+    /** A node's id as text: a String id as it is, any other as East prints it. */
     readonly idOf: (row: ExprType<EastType>, key: ExprType<EastType>) => ExprType<StringType>;
+    /** A node's parent's id as text, as {@link PlanTreeSpecMeta.idOf} gives an id: none for a root. */
+    readonly parentOf: (row: ExprType<EastType>) => ExprType<OptionType<StringType>>;
+    /** A node's ancestors' ids from its root down to itself, each as text. */
     readonly pathOf: (row: ExprType<EastType>, key: ExprType<EastType>) => ExprType<ArrayType<StringType>>;
     readonly rowPathOf: (row: ExprType<EastType>, key: ExprType<EastType>) => ExprType<ArrayType<StringType>>;
     readonly hasChildrenOf: (row: ExprType<EastType>, key: ExprType<EastType>) => ExprType<BooleanType>;
@@ -243,30 +258,60 @@ export interface PlanTreeSpecMeta {
     readonly memberEmitter: (collection: EastType, at: string) => ExprType<FunctionType<[EastType, ArrayType<StringType>, OptionType<PlanRowIdType>, SetType<StringType>], PlanRowsCollectionType>>;
 }
 
-/** One listed index read from an `IndexedSourceType`'s `indexes` struct. */
+/** One listed index, as an indexed binding's type carries it: its metadata (#1432) and its key's type. */
 interface ListedIndexInfo {
     readonly name: string;
+    /** Its key's parts, in order: the row fields it is declared on, or a computed key's own. */
     readonly fields: readonly string[];
+    /** Whether it is a plain index: one of no other kind (an interval's, an area's, a series', a summary's, an entries'). */
+    readonly plain: boolean;
+    /**
+     * Whether it is a plain index declared on fields of the rows (`index.on([…])`): its metadata marks each part a row's
+     * field. The tree's driver seeks an index's leading fields by them (`IndexedBindingRead.indexFields`), so an index
+     * of another kind, or one whose key a function computes, is sought by none.
+     */
+    readonly declared: boolean;
+    /** Its key's type, off the entries the binding's pages serve; `undefined` where the binding's type names none. */
+    readonly keyType: EastType | undefined;
 }
 
-/** Extracts the listed indexes and their leading field names from an `IndexedSourceType` or Slice `rows` source type. */
+/**
+ * The indexes an indexed binding lists (`Data.bindPaged(record, { indexes })`), read off its East type: each one's
+ * metadata, `{ fields, kind }` (#1432) — a row's field marked Null, a computed key's part with its type — and its
+ * key's type, a case of the `ik` its pages' entries carry.
+ *
+ * @param sourceType - The binding's East type
+ * @returns Its listed indexes, by name; `undefined` for a type that carries no index metadata
+ */
 export function listedIndexesOf(sourceType: EastType | undefined): ReadonlyMap<string, ListedIndexInfo> | undefined {
     if (sourceType?.type !== "Struct") return undefined;
     const fields = sourceType.fields as Readonly<Record<string, EastType>>;
     const rawIndexes = fields["indexes"];
-    if (rawIndexes?.type === "Struct") {
-        const out = new Map<string, ListedIndexInfo>();
-        for (const [name, meta] of Object.entries(rawIndexes.fields as Readonly<Record<string, EastType>>)) {
-            if (meta.type !== "Struct") continue;
-            const metaFields = (meta.fields as Readonly<Record<string, EastType>>)["fields"];
-            const indexFields = metaFields?.type === "Struct"
-                ? Object.keys(metaFields.fields as Readonly<Record<string, EastType>>)
-                : [];
-            out.set(name, { name, fields: indexFields });
-        }
-        return out;
+    if (rawIndexes?.type !== "Struct") return undefined;
+    // Each index's key type: the binding's pages serve `Array<{ ik: Variant<index → its key>, key, value, row }>`.
+    const page = fields["page"];
+    const served = page !== undefined && page.type === "Function" ? optionOf(page.output as EastType) : undefined;
+    const entry = served !== undefined && served.type === "Array" ? served.value as EastType : undefined;
+    const ik = entry !== undefined && entry.type === "Struct" ? (entry.fields as Readonly<Record<string, EastType>>)["ik"] : undefined;
+    const keyTypes = ik !== undefined && ik.type === "Variant" ? ik.cases as Readonly<Record<string, EastType>> : undefined;
+    const out = new Map<string, ListedIndexInfo>();
+    for (const [name, meta] of Object.entries(rawIndexes.fields as Readonly<Record<string, EastType>>)) {
+        if (meta.type !== "Struct") continue;
+        const parts = meta.fields as Readonly<Record<string, EastType>>;
+        const led = parts["fields"];
+        const markers = led !== undefined && led.type === "Struct" ? led.fields as Readonly<Record<string, EastType>> : {};
+        const kind = parts["kind"];
+        const plain = kind !== undefined && kind.type === "Variant" && Object.hasOwn(kind.cases, "plain");
+        const names = Object.keys(markers);
+        out.set(name, {
+            name,
+            fields: names,
+            plain,
+            declared: plain && names.length > 0 && names.every((field) => markers[field]!.type === "Null"),
+            keyType: keyTypes !== undefined && Object.hasOwn(keyTypes, name) ? keyTypes[name] : undefined,
+        });
     }
-    return undefined;
+    return out;
 }
 
 /**
@@ -301,12 +346,15 @@ export function checkPlanTree(
             );
         }
     }
-    // Validate `eventAncestors` functions are `Fn(EventRow) -> Array<String>`.
+    // Validate `eventAncestors` functions are `Fn(EventRow) -> Array<Id>`: an Array of the tree's node ids, a String's or any other's.
+    const ancestors = isTypeEqual(meta.idType, StringType)
+        ? "`Fn(EventRow) -> Array<String>`"
+        : `\`Fn(EventRow) -> Array<Id>\`, \`Id\` the tree's node ids' type ${printType(meta.idType)}, which its \`parent\` field "${meta.parentField}" holds an Option of,`;
     for (const [slot, fn] of Object.entries(meta.eventAncestors)) {
         const t = Expr.type(fn as unknown as Expr) as EastType;
-        if (t.type !== "Function" || t.inputs.length !== 1 || !isTypeEqual(t.output as EastType, ArrayType(StringType))) {
+        if (t.type !== "Function" || t.inputs.length !== 1 || !isTypeEqual(t.output as EastType, ArrayType(meta.idType))) {
             throw new Error(
-                `${where}: \`eventAncestors.${slot}\` must be an East function \`Fn(EventRow) -> Array<String>\` returning the logical ancestor nodeId chain, got ${printType(t)}`,
+                `${where}: \`eventAncestors.${slot}\` must be an East function ${ancestors} returning the logical ancestor nodeId chain, got ${printType(t)}`,
             );
         }
     }
@@ -319,20 +367,58 @@ export function checkPlanTree(
             `${where}: requires parent index "${meta.parentIndex}" (\`index.on(["${meta.parentField}", "${meta.orderField}"])\`) in \`Data.bindPaged(record, { indexes })\``,
         );
     }
+    // A lane is sought by the row fields its index is declared on, in its key's order: an index of another kind, or one
+    // whose key a function computes, is declared on none, and the tree's driver has no fields to seek it by.
+    const undeclared = (index: ListedIndexInfo): string =>
+        `is ${index.plain ? "keyed by what a function computes" : "no plain index"}, and a lane is sought by the row fields its index is declared on`;
+    if (!parentIdx.declared) {
+        throw new Error(
+            `${where}: parent index "${meta.parentIndex}" ${undeclared(parentIdx)} — declare it \`index.on(["${meta.parentField}", "${meta.orderField}"])\``,
+        );
+    }
     if (parentIdx.fields[0] !== meta.parentField || (parentIdx.fields.length > 1 && parentIdx.fields[1] !== meta.orderField)) {
         throw new Error(
             `${where}: parent index "${meta.parentIndex}" is ordered by [${parentIdx.fields.join(", ")}] — expected leading fields ["${meta.parentField}", "${meta.orderField}"]`,
         );
     }
-    if (!indexes.has(meta.idIndex)) {
+    const idIdx = indexes.get(meta.idIndex);
+    if (idIdx === undefined) {
         throw new Error(
             `${where}: requires id lookup index "${meta.idIndex}" (\`index.on(["id"])\`) in \`Data.bindPaged(record, { indexes })\``,
         );
     }
+    // A node is looked up by its id, sought as a value of the ids' type, so the index is held to that type as it is
+    // declared. Declared on fields of the rows, its leading field holds a node's id: on that one field it files each
+    // node under its id, sought whole; on several, sought by the leading one. Its key computed by a function — as a
+    // record keyed by its nodes' ids declares, whose rows hold no id — the function gives a node's id, sought whole.
+    const rowFields = meta.rowType.type === "Struct" ? meta.rowType.fields as Readonly<Record<string, EastType>> : undefined;
+    const idField = idIdx.declared ? idIdx.fields[0] : undefined;
+    const idFieldType = idField !== undefined && rowFields !== undefined && Object.hasOwn(rowFields, idField) ? rowFields[idField] : undefined;
+    const ledById = idFieldType !== undefined && isTypeEqual(idFieldType, meta.idType);
+    const keyedById = idIdx.plain && !idIdx.declared && idIdx.keyType !== undefined && isTypeEqual(idIdx.keyType, meta.idType);
+    if (!keyedById && !ledById) {
+        const ids = `the tree's node ids are ${printType(meta.idType)}, the type its \`parent\` field "${meta.parentField}" holds an Option of`;
+        throw new Error(idField !== undefined && idFieldType !== undefined
+            ? `${where}: id lookup index "${meta.idIndex}" is led by "${idField}", of type ${printType(idFieldType)}, and ${ids} — index the field holding each node's own id`
+            : `${where}: id lookup index "${meta.idIndex}" is ${idIdx.plain ? `keyed by ${idIdx.keyType === undefined ? "what a function computes" : printType(idIdx.keyType)}` : "no plain index"}, and ${ids} — ` +
+                "file each node under its id: `index.on([field])` over the field holding it, or `index.key(…)` giving it");
+    }
     for (const h of meta.hierarchy) {
-        if (h.index !== undefined && !indexes.has(h.index)) {
+        if (h.index === undefined) continue;
+        const hIdx = indexes.get(h.index);
+        if (hIdx === undefined) {
             throw new Error(
                 `${where}: hierarchy level "${h.field}" names index "${h.index}", which is not listed in \`Data.bindPaged(record, { indexes })\``,
+            );
+        }
+        if (!hIdx.declared) {
+            throw new Error(
+                `${where}: hierarchy index "${h.index}" ${undeclared(hIdx)} — declare it \`index.on(["${h.field}", "${meta.levelField}", "${meta.orderField}"])\``,
+            );
+        }
+        if (hIdx.fields[0] !== h.field) {
+            throw new Error(
+                `${where}: hierarchy index "${h.index}" is ordered by [${hIdx.fields.join(", ")}] — expected it led by "${h.field}", the field its level narrows by`,
             );
         }
     }
@@ -341,6 +427,11 @@ export function checkPlanTree(
         if (fIdx === undefined) {
             throw new Error(
                 `${where}: facet "${f.field}" names index "${f.index}", which is not listed in \`Data.bindPaged(record, { indexes })\``,
+            );
+        }
+        if (!fIdx.declared) {
+            throw new Error(
+                `${where}: facet index "${f.index}" ${undeclared(fIdx)} — declare it \`index.on(["${meta.parentField}", "${f.field}", "${meta.orderField}"])\``,
             );
         }
         if (fIdx.fields[0] !== meta.parentField || fIdx.fields[1] !== f.field) {
@@ -430,7 +521,7 @@ export function buildPlanTreeSeam(args: {
             const fields = node as unknown as Record<string, ExprType<EastType>>;
             return East.value({
                 nodeId: meta.idOf(node, key),
-                parentId: fields[meta.parentField]! as unknown as ExprType<OptionType<StringType>>,
+                parentId: meta.parentOf(node),
                 path: meta.pathOf(node, key),
                 rowPath: meta.rowPathOf(node, key),
                 level: fields[meta.levelField]! as ExprType<IntegerType>,
@@ -533,14 +624,19 @@ export function buildPlanTreeSeam(args: {
         },
     );
 
+    // An event's ancestors are node ids, of the tree's ids' type (`checkPlanTree`): each travels as its text, and a
+    // String id is its own (`keyText`).
+    const textIds = isTypeEqual(meta.idType, StringType);
+    const idText = keyText(meta.idType);
     const eventAncestors = new Map<string, ExprType<FunctionType<[BlobType], ArrayType<StringType>>>>();
     for (const [slot, fn] of Object.entries(meta.eventAncestors)) {
-        const fnType = Expr.type(fn as unknown as Expr) as FunctionType<[EastType], ArrayType<StringType>>;
+        const fnType = Expr.type(fn as unknown as Expr) as FunctionType<[EastType], ArrayType<EastType>>;
         const evType = fnType.inputs[0]!;
-        const typedFn = fn as unknown as ExprType<FunctionType<[EastType], ArrayType<StringType>>>;
+        const typedFn = fn as unknown as ExprType<FunctionType<[EastType], ArrayType<EastType>>>;
         eventAncestors.set(slot, East.function([BlobType], ArrayType(StringType), ($, bytes) => {
             const resolve = $.const(typedFn);
-            return resolve(bytes.decodeBeast(evType, "v2"));
+            if (textIds) return resolve(bytes.decodeBeast(evType, "v2")) as unknown as ExprType<ArrayType<StringType>>;
+            return resolve(bytes.decodeBeast(evType, "v2")).map((_$2, id) => idText(id));
         }));
     }
 
