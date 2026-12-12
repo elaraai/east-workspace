@@ -339,13 +339,93 @@ test("fill 12: no handle makes a page that fits its room outgrow it: a height in
     // A row that is the page's own node, 160 px high: a tile as tall as it takes the row to the room's foot, and no further.
     const lowRow = group("page", "across", [kpi("a", fixed(300)), kpi("b", fill())], share(), fixed(160));
     expect((sizeBy(lowRow, "b", "h", 2000, layoutPage(lowRow, ROOM)) as LayoutGroup).h).toEqual(fixed(1040));
-    // A page already taller than its room — a report, its height typed — is one read down: its handle makes it taller still, and shorter.
-    const report = sizeTo(lone, "a", "h", 2000)!;
+    // A page whose least heights are taller than its room is one read down (L7): its handle makes it taller still, and shorter.
+    const report = tile("a", share(), fixed(2000), { w: 140, h: 1200 });
     const tall = layoutPage(report, ROOM);
-    expect(tall.height).toBe(2020);
+    expect([tall.height, tall.fitted]).toEqual([2020, undefined]);
     expect(sizeBy(report, "a", "h", 100, tall)!.h).toEqual(fixed(2100));
     expect(sizeBy(report, "a", "h", -100, tall)!.h).toEqual(fixed(1900));
     expect(sizeBy(report, "a", "h", 9000, tall)!.h).toEqual(fixed(4000));
+});
+
+// ── A page taller than its room fits it where it can (L7) ───────────────────
+
+/** A room whose area is 1020 by 600. */
+const SHORT = { w: 1040, h: 620 };
+const chart = (key: string, h: LayoutSize, w: LayoutSize = share()): LayoutTile => tile(key, w, h, CHART);
+
+test("fit 1: a page of fixed heights taller than its room is as tall as the room: they give way in proportion, a content height holds, every edge on a grid line (L7)", () => {
+    // A KPI rail whose content's box is 220, a row of two charts 240 px high and a chart 200 px high: 700 in a room of 600.
+    const page = group("page", "down", [
+        tile("rail", share(), content(), KPI),
+        group("row", "across", [chart("orders", fixed(240), share(66.67)), chart("bars", fixed(240), share(33.33))], share(), content()),
+        chart("trend", fixed(200)),
+    ]);
+    const laid = layoutPage(page, SHORT, undefined, measured({ railh: 220 }));
+    expect([laid.area.h, laid.height]).toEqual([600, 600]);
+    expect(heights(laid, ["rail", "row", "orders", "bars", "trend"])).toEqual([220, 200, 200, 200, 180]);
+    // The tree as laid out holds the heights drawn; the page's own is as it was written.
+    expect(["orders", "bars", "trend"].map((key) => at(laid.fitted!, key).h)).toEqual([fixed(180), fixed(180), fixed(160)]);
+    expect(["orders", "bars", "trend"].map((key) => at(laid.root, key).h)).toEqual([fixed(240), fixed(240), fixed(200)]);
+    // In a room that holds it, nothing gives way.
+    const roomy = layoutPage(page, { w: 1040, h: 900 }, undefined, measured({ railh: 220 }));
+    expect([roomy.fitted, roomy.height]).toEqual([undefined, 880]);
+    expect(heights(roomy, ["rail", "row", "trend"])).toEqual([220, 260, 220]);
+});
+
+test("fit 2: heights give way no lower than their tiles' least; equal heights stay within a cell of each other and the page ends at the room's foot (L7)", () => {
+    // Three charts 300 px high in 600: 200, 200, 200.
+    const three = group("page", "down", [chart("a", fixed(300)), chart("b", fixed(300)), chart("c", fixed(300))]);
+    expect(heights(layoutPage(three, SHORT), ["a", "b", "c"])).toEqual([200, 200, 200]);
+    // In 580 the room is 560: one gives a cell more than the others.
+    const tight = layoutPage(three, { w: 1040, h: 580 });
+    expect(tight.height).toBe(560);
+    expect(heights(tight, ["a", "b", "c"]).sort()).toEqual([180, 180, 200]);
+    // A table 400 px high over a chart 200: the chart stops at its least 140, and the table gives the rest.
+    const two = group("page", "down", [tile("table", share(), fixed(600), TABLE), chart("c", fixed(200))]);
+    const laid = layoutPage(two, { w: 1040, h: 520 });
+    expect(heights(laid, ["table", "c"])).toEqual([340, 160]);
+    // A lone tile typed 2000 px high is drawn as tall as its room.
+    const lone = chart("a", fixed(2000));
+    expect([layoutPage(lone, ROOM).height, layoutPage(lone, ROOM).fitted!.h]).toEqual([1060, fixed(1040)]);
+});
+
+test("fit 3: a page whose least heights are taller than its room keeps every height and is read down; so does a page its host gives no height (L7, L9)", () => {
+    // Six charts 240 px high: their least boxes, 160 each, are 960 — taller than 600.
+    const six = group("page", "down", ["a", "b", "c", "d", "e", "f"].map((key) => chart(key, fixed(240))));
+    const laid = layoutPage(six, SHORT);
+    expect([laid.fitted, laid.height]).toEqual([undefined, 1560]);
+    expect(heights(laid, ["a", "f"])).toEqual([260, 260]);
+    // No height given: the page is as tall as its heights make it.
+    const three = group("page", "down", [chart("a", fixed(300)), chart("b", fixed(300)), chart("c", fixed(300))]);
+    const flowing = layoutPage(three, { w: 1040, h: 0 });
+    expect([flowing.fitted, flowing.height]).toEqual([undefined, 960]);
+});
+
+test("fit 4: a handle and a change of kind on a page whose heights gave way start from the heights drawn, which are what is kept; an amount typed is its tile's alone (L15, L16, L17)", () => {
+    const three = group("page", "down", [chart("a", fixed(300)), chart("b", fixed(300)), chart("c", fixed(300))]);
+    const laid = layoutPage(three, SHORT);
+    // The line under the first moved 20 px down: the first 200 px, the second 160, the third the 180 it is drawn at.
+    const moved = sizeBy(three, "a", "h", 20, laid)!;
+    expect(["a", "b", "c"].map((key) => at(moved, key).h)).toEqual([fixed(200), fixed(160), fixed(180)]);
+    const after = layoutPage(moved, SHORT);
+    expect([after.fitted, after.height]).toEqual([undefined, 600]);
+    // A move that changes nothing gives the very tree, its heights as written.
+    expect(sizeBy(three, "c", "h", 40, laid)).toBe(three);
+    // A width changed leaves the heights as written.
+    const row = group("page", "down", [group("top", "across", [chart("a", fixed(400), share(50)), chart("b", fixed(400), share(50))], share(), content()), chart("c", fixed(400))]);
+    const rowLaid = layoutPage(row, SHORT);
+    expect(rowLaid.fitted).toBeDefined();
+    expect(at(sizeBy(row, "a", "w", 100, rowLaid)!, "c").h).toEqual(fixed(400));
+    // A height typed is that tile's alone: the others keep the heights written, and the page fits its room again.
+    const typed = sizeTo(three, "a", "h", 200)!;
+    expect(["a", "b", "c"].map((key) => at(typed, key).h)).toEqual([fixed(200), fixed(300), fixed(300)]);
+    const typedLaid = layoutPage(typed, SHORT);
+    expect(typedLaid.height).toBe(600);
+    expect(heights(typedLaid, ["a", "b", "c"])).toEqual([160, 220, 220]);
+    // A height made a share: the others are the heights drawn.
+    const shared = sizeAs(three, "a", "h", "share", laid)!;
+    expect(["b", "c"].map((key) => at(shared, key).h)).toEqual([fixed(180), fixed(180)]);
 });
 
 test("fill 5: a card dropped in a group whose shares leave room empty fills that room; among fills it is one more fill (L13)", () => {
@@ -652,7 +732,10 @@ function untidy(node: LayoutNode, parent: LayoutGroup | null): string | undefine
     return undefined;
 }
 
-/** The least a box may be on an axis, as the layout holds it: a fixed height holds; a fixed width gives way to its least. */
+/**
+ * The least a box may be on an axis, as the layout holds it: a fixed height holds — the height the page is laid out
+ * with, where its fixed heights gave way to its room; a fixed width gives way to its least.
+ */
 function leastBox(node: LayoutNode, k: LayoutAxis, layout: PageLayout): number {
     const m = layout.least.get(node.key)![k], s = node[k];
     if (s.kind !== "fixed") return m;
@@ -661,9 +744,26 @@ function leastBox(node: LayoutNode, k: LayoutAxis, layout: PageLayout): number {
 }
 
 /** What a laid-out page breaks: two tiles over each other, an edge off the grid, a box under its least, shares past 100. */
-function broken(tree: LayoutNode, layout: PageLayout): string | undefined {
+function broken(tree: LayoutNode, layout: PageLayout, room: { w: number; h: number }, tileContent: (key: string, axis: LayoutAxis) => number): string | undefined {
     const tiles: LayoutTile[] = [], groups: LayoutGroup[] = [], nodes: LayoutNode[] = [];
-    walk(tree, (node) => { nodes.push(node); if (isGroupNode(node)) groups.push(node); else tiles.push(node); });
+    // The tree as laid out: the page's own, or — where its fixed heights gave way to its room — those heights as drawn.
+    walk(layout.fitted ?? tree, (node) => { nodes.push(node); if (isGroupNode(node)) groups.push(node); else tiles.push(node); });
+    if (layout.fitted !== undefined) {
+        // Heights that gave way: the page no taller than its room, and no height above the one written or under its tile's least.
+        if (layout.height! > layout.area.h) return `fitted, and ${layout.height} tall in ${layout.area.h}`;
+        for (const node of nodes) {
+            const was = find(tree, node.key)!.node.h, now = node.h;
+            if (was.kind !== "fixed" || now.kind !== "fixed") { if (was.kind !== now.kind) return `${node.key}'s height changed kind`; continue; }
+            const from = Math.max(20, Math.round(was.px / 20) * 20);
+            if (now.px > from) return `${node.key} grew from ${from} to ${now.px}`;
+            if (!isGroupNode(node) && now.px < Math.min(from, Math.ceil(node.least.h / 20) * 20)) return `${node.key} fitted to ${now.px}, under its least`;
+        }
+    } else if (!layout.column && layout.height! > layout.area.h && layout.area.h > 0) {
+        // Taller than its room and nothing gave way: even at its tiles' least heights the page is taller.
+        const least = structuredClone(tree);
+        walk(least, (node) => { if (node.h.kind === "fixed" && !isGroupNode(node)) node.h = fixed(Math.min(node.h.px, node.least.h)); else if (node.h.kind === "fixed") node.h = fixed(20); });
+        if (layoutPage(least, room, undefined, tileContent).height! <= layout.area.h) return "taller than its room, though its least heights fit";
+    }
     for (const group of groups) {
         const k = along(group.dir), total = group.children.reduce((a, c) => a + shareOf(c[k]), 0);
         if (total > 100 + 1e-6) return `${group.key}'s shares total ${total}`;
@@ -746,7 +846,7 @@ test("every edit leaves a tidy tree, laid out with no overlap, every edge on a g
             expect(untidy(tree, null), `page ${page} edit ${e} ${kind}`).toBeUndefined();
             const laidOut = layoutPage(tree, room, undefined, tileContent);
             if (!laidOut.column) laid++;
-            expect(broken(tree, laidOut), `page ${page} edit ${e} ${kind}`).toBeUndefined();
+            expect(broken(tree, laidOut, room, tileContent), `page ${page} edit ${e} ${kind}`).toBeUndefined();
         }
     }
     expect(edits).toBe(800);

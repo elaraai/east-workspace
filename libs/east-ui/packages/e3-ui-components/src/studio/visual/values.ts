@@ -12,7 +12,8 @@
  * (KPI-2); how a value stands to its goal; a number where room is short and
  * the unit said beside it; a KPI's whole model, read from its answers,
  * its words made; and the least size a placement's tile is laid out at
- * (#1962).
+ * (#1962) — a component's by whether it is sized by its content or given a
+ * height.
  *
  * It imports neither React nor the renderers.
  *
@@ -20,7 +21,7 @@
  */
 
 import { none, printJq, some, variant, type EastType, type ValueTypeOf, type option } from "@elaraai/east";
-import type { StudioContentType, StudioSourceType, StudioVisualType } from "@elaraai/e3-ui/internal";
+import type { StudioCellType, StudioContentType, StudioSourceType, StudioVisualType } from "@elaraai/e3-ui/internal";
 import { tickFormatOf, type Formatters, type TickFormatOpt, type ValueFormat } from "@elaraai/east-ui-components";
 import { pagePlace, type PagePlace } from "@elaraai/east-ui-components/internal";
 import { human, plural, type QueryWords } from "../../query/model/words.js";
@@ -56,8 +57,17 @@ export function isScrollableVisual(visual: Visual): boolean {
 /** What a placement holds, decoded. */
 type Content = ValueTypeOf<typeof StudioContentType>;
 
-/** The least sizes of what a placement holds, in px, each a whole number of grid cells (#1962). */
-const LEAST: Readonly<Record<VisualView["type"] | "text" | "component", { readonly w: bigint; readonly h: bigint }>> = {
+/** A placement's height, decoded: a share, px, its content's, or a fill. */
+type Height = ValueTypeOf<typeof StudioCellType>["height"];
+
+/**
+ * The least sizes of what a placement holds, in px, each a whole number of
+ * grid cells (#1962). A component of the solution's own has two: `component`,
+ * sized by its content, which sets its height; and `panel`, given a height —
+ * px, a share or a fill — which may hold a chart, a table or a list, so its
+ * least height is the largest of the visuals'.
+ */
+const LEAST: Readonly<Record<VisualView["type"] | "text" | "component" | "panel", { readonly w: bigint; readonly h: bigint }>> = {
     kpi: { w: 140n, h: 100n },
     chart: { w: 200n, h: 140n },
     table: { w: 240n, h: 160n },
@@ -65,23 +75,29 @@ const LEAST: Readonly<Record<VisualView["type"] | "text" | "component", { readon
     deck: { w: 160n, h: 160n },
     text: { w: 160n, h: 60n },
     component: { w: 160n, h: 60n },
+    panel: { w: 160n, h: 160n },
 };
 
 /**
  * The least width and height a placement's tile is laid out at (#1962): the
  * smallest at which every part of it holds — a KPI 140 × 100 px, a chart
- * 200 × 140, a table 240 × 160, a list or a deck 160 × 160, a text block or a
- * component of the solution's own 160 × 60. The one table of them: the canvas,
+ * 200 × 140, a table 240 × 160, a list or a deck 160 × 160, a text block
+ * 160 × 60. What a component of the solution's own holds no table knows:
+ * sized by its content it is 160 × 60, its content setting its height; given
+ * a height — px, a share or a fill — it is 160 × 160, the largest of the
+ * visuals' least heights, since it may hold any of them, so a page fitted to
+ * a short screen (L7) takes it no lower. The one table of them: the canvas,
  * the page, a library card's wireframe and the phone's preview read it.
  *
  * @param content - What the placement holds
+ * @param height - The placement's height: what a component's least height turns on
  * @returns Its least width and height, in px; `undefined` for a group, whose least size is its placements'
  */
-export function leastSize(content: Content): { readonly w: bigint; readonly h: bigint } | undefined {
+export function leastSize(content: Content, height: Height): { readonly w: bigint; readonly h: bigint } | undefined {
     switch (content.type) {
         case "visual": return LEAST[content.value.view.type];
         case "text": return LEAST.text;
-        case "component": return LEAST.component;
+        case "component": return height.type === "content" ? LEAST.component : LEAST.panel;
         case "group": return undefined;
     }
 }

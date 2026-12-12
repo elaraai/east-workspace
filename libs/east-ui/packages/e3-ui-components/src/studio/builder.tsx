@@ -559,8 +559,8 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
                 };
             }
             const tile = tileOf(cell.content);
-            // No smaller than every part of what it holds needs.
-            const least = leastSize(cell.content);
+            // No smaller than every part of what it holds needs: a component's by whether it is given a height.
+            const least = leastSize(cell.content, cell.height);
             return {
                 ...sizes,
                 direction: none,
@@ -1004,7 +1004,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
                                 tiles: cells.map((cell) => ({
                                     key: cell.key, parent: cell.parent, width: cell.width, height: cell.height,
                                     direction: cell.content.type === "group" ? some(cell.content.value) : none,
-                                    least: leastSize(cell.content),
+                                    least: leastSize(cell.content, cell.height),
                                     name: cell.title.type === "some" ? cell.title.value : tileOf(cell.content)?.name ?? east.contentWords(cell.content, sourceNames, componentNames),
                                 })),
                             }} />

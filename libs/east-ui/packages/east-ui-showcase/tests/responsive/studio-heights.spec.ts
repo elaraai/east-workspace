@@ -7,8 +7,9 @@
  * A tile's height on the snap grid, measured in a real browser over the
  * Studio's builder and its page of visuals:
  *
- *  - H1 a tile's height handle makes it taller, and its row with it — a
- *    height in px holds whatever its row's (L7, L15): 240 dragged down 120
+ *  - H1 a tile's height handle makes it taller, and its row with it — in a
+ *    room that holds the page, a height in px holds whatever its row's (L7,
+ *    L15): 240 dragged down 120
  *    stands at 360. Typed 480 in the Layout inspector it stands at 480 (L17),
  *    and its handle makes it shorter again: dragged up 160 it stands at 320,
  *    up 80 more at 240, its plot taking each height. The Layout tab's amount, under a Fixed or a Share
@@ -169,11 +170,17 @@ test.describe("A tile's height on the snap grid", () => {
     test.skip(({ viewport }) => (viewport?.width ?? 0) < 1000, "read once, at the desktop width");
 
     test("H1, H2: a tile's height handle makes it taller and its row with it, a height typed taller still and the handle shorter again, its plot following — and the tile a share of 100 high beside it stands as tall as the row throughout (L2, L7, L15, L16, L17)", async ({ page }) => {
-        await page.setViewportSize({ width: 1440, height: 1100 });
+        await page.setViewportSize({ width: 1440, height: 1700 });
         const entry = await openBuilder(page);
-        // Give the builder the full desktop width so the inspector pane stays pinned open beside the canvas.
-        await entry.locator("[data-studio-builder]").first().evaluate((root) => { (root as HTMLElement).style.width = "1440px"; });
+        // Give the builder the full desktop width so the inspector pane stays pinned open beside the canvas, and a frame
+        // tall enough for the page at its tallest: in a shorter one its heights in px give way together (L7), which
+        // `studio-fill.spec.ts` reads (F7).
+        await entry.locator("[data-studio-builder]").first().evaluate((root) => {
+            (root as HTMLElement).style.width = "1440px";
+            Object.assign(root.parentElement!.style, { height: "1500px", minHeight: "0" });
+        });
         await settled(page);
+        expect(await entry.locator("[data-snap-grid-canvas]").first().evaluate((el) => el.parentElement!.scrollHeight - el.parentElement!.clientHeight), "the canvas's room holds the page").toBe(0);
         // The list made a share of 100 high: the share it measures of its row (L16).
         await entry.locator('[data-snap-grid-tile="s-top"]').click({ position: { x: 30, y: 60 } });
         await settled(page);

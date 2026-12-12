@@ -443,7 +443,7 @@ export const studioMessages: StudioMessages = {
     decreaseSize: ({ axis }) => (axis === "width" ? "Decrease width" : "Decrease height"),
     increaseSize: ({ axis }) => (axis === "width" ? "Increase width" : "Increase height"),
     fixedWidthNote: () => "A screen too narrow for it takes it down",
-    fixedHeightNote: () => "A shorter screen scrolls",
+    fixedHeightNote: () => "A screen too short for it takes it down",
     arrangement: () => "Arrangement",
     across: () => "Across",
     down: () => "Down",

@@ -11,7 +11,8 @@
  * fields' formats, a change coloured by which way is better (KPI-2), a goal's
  * standing, a number in short with its unit beside it, a date bucket's label
  * along an axis, and a KPI's model read from its answers, its words made
- * (KPI-1, KPI-3).
+ * (KPI-1, KPI-3); and the least size a placement's tile is laid out at
+ * (#1962), a component's by whether it is given a height.
  */
 
 import { describe, expect, it } from "vitest";
@@ -21,7 +22,7 @@ import { LISTED_ORDERS, answered } from "../../query/visual/visual.test-utils.js
 import { studioMessages } from "../messages-en.js";
 import { IntegerType, some, variant } from "@elaraai/east";
 import { queryWords } from "../../query/model/words.js";
-import { CHANGE_FORMAT, axisLabel, bucketSpan, changeOf, columnHead, fieldLabel, goalOf, kpiModel, shortNumber, shortValue, unitLabel, valueFieldFormat, valueFormat, valueHead, valueName, valueUnit, visualMeta, visualName, type KpiView } from "./values.js";
+import { CHANGE_FORMAT, axisLabel, bucketSpan, changeOf, columnHead, fieldLabel, goalOf, kpiModel, leastSize, shortNumber, shortValue, unitLabel, valueFieldFormat, valueFormat, valueHead, valueName, valueUnit, visualMeta, visualName, type KpiView } from "./values.js";
 
 const v = Studio.visual;
 const m = studioMessages;
@@ -235,6 +236,39 @@ describe("kpiModel", () => {
         const { asks, answers } = await answered(content);
         const model = kpiModel(kpiOf(content), asks, answers, LISTED_ORDERS, m, words);
         expect([model.value, model.change, model.trend, model.goal, model.annotation]).toEqual([5, undefined, [], undefined, undefined]);
+    });
+});
+
+describe("leastSize (#1962)", () => {
+    /** A placement's height, as a placement holds it. */
+    type Height = Parameters<typeof leastSize>[1];
+    const byContent: Height = variant("content", null);
+    /** A height given: px, a share and a fill. */
+    const given: readonly Height[] = [variant("fixed", 240n), variant("share", 100), variant("fill", null)];
+
+    it("holds a component of the solution's own sized by its content to 160 × 60: its content sets its height", () => {
+        expect(leastSize(v.component("kpi_rail"), byContent)).toEqual({ w: 160n, h: 60n });
+    });
+
+    it("holds a component given a height — px, a share or a fill — to 160 × 160, the largest of the visuals' least heights, so a page fitted to a short screen takes it no lower", () => {
+        const panel = { w: 160n, h: 160n };
+        expect(given.map((height) => leastSize(v.component("orders_by_week"), height))).toEqual([panel, panel, panel]);
+        // No visual's least height is over it: a component may hold any of them.
+        const visuals = [
+            v.of("orders", v.kpi({ value: v.sum("revenue") })),
+            v.of("orders", v.column({ x: v.group("region"), values: [v.sum("revenue")] })),
+            v.of("orders", v.records({ columns: ["region"] })),
+            v.of("orders", v.list({ item: v.group("customer"), values: [v.sum("revenue")] })),
+        ];
+        expect(visuals.map((visual) => leastSize(visual, byContent)?.h)).toEqual([100n, 140n, 160n, 160n]);
+    });
+
+    it("leaves a visual and a text block as they were, whatever their height: a chart 200 × 140, a text block 160 × 60 — and a group has none of its own", () => {
+        const chart = v.of("orders", v.column({ x: v.group("region"), values: [v.sum("revenue")] }));
+        const heights = [byContent, ...given];
+        expect(heights.map((height) => leastSize(chart, height))).toEqual(heights.map(() => ({ w: 200n, h: 140n })));
+        expect(heights.map((height) => leastSize(v.text("Notes"), height))).toEqual(heights.map(() => ({ w: 160n, h: 60n })));
+        expect(leastSize(variant("group", variant("across", null)), given[0]!)).toBeUndefined();
     });
 });
 

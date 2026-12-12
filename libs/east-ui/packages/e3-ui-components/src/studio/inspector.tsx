@@ -26,7 +26,7 @@
  *   Content or of Fill — the room left in its row or its column — holds no
  *   amount, so it has no field. A share steps by 5 and a fixed size
  *   by a grid cell (↑ / ↓). Under a fixed width, that a screen too narrow
- *   takes it down; under a fixed height, that a shorter screen scrolls.
+ *   takes it down; under a fixed height, that a screen too short does.
  * - **Arrangement** — Across or Down (`direction`) and Make shares equal
  *   (`equal`): a group's own, disabled for a tile, which says why.
  *

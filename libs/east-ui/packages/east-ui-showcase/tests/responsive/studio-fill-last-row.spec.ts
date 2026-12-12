@@ -15,13 +15,17 @@
  *  - F1 Short page in View: a row a share of 100 high fills the room left;
  *    a tile a share of 100 high in it is as tall as the row, while a tile of a
  *    fixed height keeps it (L2, L4, L5).
- *  - F2 Long page in View: when fixed heights are taller than the room, each
- *    holds its height and the frame scrolls (L7).
+ *  - F2 Long page in View: fixed heights taller than the room give way
+ *    together, none under its tile's least height — 160 px for a component
+ *    given a height — and the page ends at the frame's foot with nothing to
+ *    scroll; where even the tiles' least heights are taller than the room — a
+ *    report — each holds its height and the frame scrolls (L7).
  *  - F3 Builder canvas and Preview (Desktop at its panel's width and Tablet at
  *    its 1024 px, both unscaled): the same page fills the canvas's room
  *    without scrolling — a page that holds a tile draws no end zone
  *    (`[data-snap-grid-end]`), and its room is the page's, to the canvas's foot
- *    (L11); a long page scrolls and keeps its fixed heights.
+ *    (L11); a long page's fixed heights give way to the canvas's room, and a
+ *    report scrolls and keeps them (L7).
  *  - F4 A tile beside a column (L1), the place of a row-spanning cell before
  *    #1962: the column's first tile keeps its fixed height, its last takes the
  *    room left, and the tile beside the column is as tall as the column, top
@@ -87,13 +91,21 @@ function group(key: string, direction: "across" | "down", width: Size, height: S
     return { key, parent: parent === undefined ? none : some(parent), width, height, title: none, content: variant("group", variant(direction, null)) };
 }
 
-/** Four 240 px tiles down the page, taller than the 760 px frame. */
+/** The px each of the long page's tiles is written at. */
+const LONG_PX = 300;
+/** The least height of a component given a height, in px: the height no fit takes it under. */
+const PANEL_LEAST = 160;
+/** Three 300 px tiles down the page, taller than the 760 px frame — which holds their least heights, a component's 160 px each. */
 const LONG_CELLS: readonly Cell[] = [
-    tile("l-1", "revenue_trend", FULL, fixed(240n)),
-    tile("l-2", "orders_by_week", FULL, fixed(240n)),
-    tile("l-3", "breakdown_bars", FULL, fixed(240n)),
-    tile("l-4", "visits_sparkline", FULL, fixed(240n)),
+    tile("l-1", "revenue_trend", FULL, fixed(BigInt(LONG_PX))),
+    tile("l-2", "orders_by_week", FULL, fixed(BigInt(LONG_PX))),
+    tile("l-3", "breakdown_bars", FULL, fixed(BigInt(LONG_PX))),
 ];
+const LONG_KEYS = LONG_CELLS.map((cell) => cell.key);
+
+/** A report: twelve 240 px tiles down the page, whose least heights — twelve boxes of 180 px — are taller than the frame. */
+const REPORT_CELLS: readonly Cell[] = Array.from({ length: 12 }, (_, i) =>
+    tile(`r-${i + 1}`, ["revenue_trend", "orders_by_week", "breakdown_bars", "visits_sparkline"][i % 4]!, FULL, fixed(240n)));
 
 /** Opens `studioLibraryInPlace` with the e3 mutation hook installed. */
 async function openLibrary(page: Page, width?: number): Promise<{ frame: Locator; writeCells: (cells: readonly Cell[]) => Promise<void> }> {
@@ -104,7 +116,7 @@ async function openLibrary(page: Page, width?: number): Promise<{ frame: Locator
 
 test.describe("Studio last-row vertical fill", () => {
     test.describe("at the desktop width", { tag: "@desktop" }, () => {
-        test("F1, F2: in View a row a share of 100 high takes the room left on a short page (a share-high tile fills it, a fixed one keeps its height) and fixed heights hold on a long page, which scrolls (L4, L5, L7)", async ({ page }) => {
+        test("F1, F2: in View a row a share of 100 high takes the room left on a short page (a share-high tile fills it, a fixed one keeps its height), a long page's fixed heights give way together to its room, and a report's hold, the frame scrolling (L4, L5, L7)", async ({ page }) => {
             const { frame, writeCells } = await openLibrary(page, 1240);
             // One row, the page: a share of 100 high, so it is the room's height (L5).
             await writeCells([
@@ -143,22 +155,42 @@ test.describe("Studio last-row vertical fill", () => {
                 topHeight: 200,
             });
 
-            // Long page: frame scrolls, each fixed height holds (L7).
+            // Long page: its fixed heights give way together, and the page ends at the frame's foot (L7).
             await writeCells(LONG_CELLS);
             await settled(page);
-            const readLong = () => frame.evaluate((root) => {
+            const readLong = () => frame.evaluate((root, { keys, written, least }) => {
                 const scroller = root.querySelector<HTMLElement>("[data-studio-page-frame]");
-                const cell = root.querySelector<HTMLElement>('[data-library-shown] [data-snap-grid-cell="l-4"]');
+                const cells = keys.map((key) => root.querySelector<HTMLElement>(`[data-library-shown] [data-snap-grid-cell="${key}"]`));
+                if (!scroller || cells.some((cell) => cell === null)) return null;
+                const innerBottom = scroller.getBoundingClientRect().bottom - Number.parseFloat(getComputedStyle(scroller).paddingBottom);
+                const heights = cells.map((cell) => Math.round(cell!.getBoundingClientRect().height));
+                // The last tile's visible foot is half a gap inside its box, which ends within a cell of the room's (L3).
+                const left = innerBottom - cells[cells.length - 1]!.getBoundingClientRect().bottom;
+                return {
+                    scrolls: scroller.scrollHeight > scroller.clientHeight + 1,
+                    gaveWay: heights.every((h) => h < written && h >= least && h % 20 === 0),
+                    together: Math.max(...heights) - Math.min(...heights) <= 20,
+                    lastEndsWithinACell: left >= -0.5 && left <= 30.5,
+                };
+            }, { keys: LONG_KEYS, written: LONG_PX, least: PANEL_LEAST });
+            await expect.poll(readLong).toEqual({ scrolls: false, gaveWay: true, together: true, lastEndsWithinACell: true });
+
+            // A report: its tiles' least heights are taller than the frame, so each fixed height holds and the frame scrolls (L7).
+            await writeCells(REPORT_CELLS);
+            await settled(page);
+            const readReport = () => frame.evaluate((root) => {
+                const scroller = root.querySelector<HTMLElement>("[data-studio-page-frame]");
+                const cell = root.querySelector<HTMLElement>('[data-library-shown] [data-snap-grid-cell="r-12"]');
                 if (!scroller || !cell) return null;
                 return {
                     scrolls: scroller.scrollHeight > scroller.clientHeight + 100,
                     cellHeight: Math.round(cell.getBoundingClientRect().height),
                 };
             });
-            await expect.poll(readLong).toEqual({ scrolls: true, cellHeight: 240 });
+            await expect.poll(readReport).toEqual({ scrolls: true, cellHeight: 240 });
         });
 
-        test("F3: Builder Editor Canvas fills the last row to the canvas's foot without scrolling — no end zone on a page that holds a tile (L11) — and Preview fills at Desktop's panel width and at Tablet's 1024 px, both unscaled", async ({ page }) => {
+        test("F3: Builder Editor Canvas fills the last row to the canvas's foot without scrolling — no end zone on a page that holds a tile (L11) — Preview fills at Desktop's panel width and at Tablet's 1024 px, both unscaled, a long page's fixed heights give way to the canvas's room, and a report's hold (L7)", async ({ page }) => {
             const { frame, writeCells } = await openLibrary(page, 1240);
             // A KPI rail 100 high over a row that takes the room left (L4).
             await writeCells([
@@ -249,20 +281,40 @@ test.describe("Studio last-row vertical fill", () => {
                 topLogicalHeight: 160,
             });
 
-            // Exit Preview and switch to a long page: canvas scrolls and each fixed height holds (L7).
+            // Exit Preview and switch to a long page: its fixed heights give way together to the canvas's room, which does not scroll (L7).
             await frame.locator("[data-studio-publish] [data-publish-exit]").click();
             await writeCells(LONG_CELLS);
             await settled(page);
-            const readLongCanvas = () => frame.evaluate((root) => {
+            const readLongCanvas = () => frame.evaluate((root, { keys, written, least }) => {
+                const canvas = root.querySelector<HTMLElement>("[data-library-shown] [data-snap-grid-canvas]");
+                const viewport = canvas?.parentElement ?? null;
+                const frames = keys.map((key) => root.querySelector<HTMLElement>(`[data-library-shown] [data-snap-grid-tile="${key}"] > [data-frame]`));
+                if (!canvas || !viewport || frames.some((el) => el === null)) return null;
+                const heights = frames.map((el) => Math.round(el!.getBoundingClientRect().height));
+                const inner = canvas.getBoundingClientRect().bottom - Number.parseFloat(getComputedStyle(canvas).borderBottomWidth);
+                const left = inner - frames[frames.length - 1]!.getBoundingClientRect().bottom;
+                return {
+                    scrolls: viewport.scrollHeight > viewport.clientHeight + 1,
+                    gaveWay: heights.every((h) => h < written && h >= least && h % 20 === 0),
+                    together: Math.max(...heights) - Math.min(...heights) <= 20,
+                    endsWithinACell: left >= 0 && left <= 40,
+                };
+            }, { keys: LONG_KEYS, written: LONG_PX, least: PANEL_LEAST });
+            await expect.poll(readLongCanvas).toEqual({ scrolls: false, gaveWay: true, together: true, endsWithinACell: true });
+
+            // A report: its tiles' least heights are taller than the canvas's room, so the canvas scrolls and each fixed height holds (L7).
+            await writeCells(REPORT_CELLS);
+            await settled(page);
+            const readReportCanvas = () => frame.evaluate((root) => {
                 const viewport = root.querySelector<HTMLElement>("[data-library-shown] [data-snap-grid-canvas]")?.parentElement ?? null;
-                const tileFrame = root.querySelector<HTMLElement>('[data-library-shown] [data-snap-grid-tile="l-4"] > [data-frame]');
+                const tileFrame = root.querySelector<HTMLElement>('[data-library-shown] [data-snap-grid-tile="r-12"] > [data-frame]');
                 if (!viewport || !tileFrame) return null;
                 return {
                     scrolls: viewport.scrollHeight > viewport.clientHeight + 100,
                     tileHeight: Math.round(tileFrame.getBoundingClientRect().height),
                 };
             });
-            await expect.poll(readLongCanvas).toEqual({ scrolls: true, tileHeight: 240 });
+            await expect.poll(readReportCanvas).toEqual({ scrolls: true, tileHeight: 240 });
         });
 
         test("F4: a tile beside a column is as tall as the column, whose first tile keeps its fixed height and whose last takes the room left (L1, L4) (View and Editor Canvas)", async ({ page }) => {
@@ -401,21 +453,21 @@ test.describe("Studio last-row vertical fill", () => {
             });
             await expect.poll(readMobilePreview).toEqual({ scrolls: false, height: 260 });
 
-            // Long page in mobile View: scrolls and keeps the last tile at 240 px.
+            // Long page in mobile View: scrolls and keeps the last tile at the 300 px written.
             await frame.locator("[data-publish-phone] [data-publish-exit]").click();
             await frame.locator("[data-library-shown]").getByRole("radio", { name: /^View\b/ }).click();
             await writeCells(LONG_CELLS);
             await settled(page);
             const readMobileLong = () => frame.evaluate((root) => {
                 const scroller = root.querySelector<HTMLElement>("[data-studio-page-frame]");
-                const cell = root.querySelector<HTMLElement>('[data-library-shown] [data-snap-grid-cell="l-4"]');
+                const cell = root.querySelector<HTMLElement>('[data-library-shown] [data-snap-grid-cell="l-3"]');
                 if (!scroller || !cell) return null;
                 return {
                     scrolls: scroller.scrollHeight > scroller.clientHeight + 100,
                     lastHeight: Math.round(cell.getBoundingClientRect().height),
                 };
             });
-            await expect.poll(readMobileLong).toEqual({ scrolls: true, lastHeight: 240 });
+            await expect.poll(readMobileLong).toEqual({ scrolls: true, lastHeight: LONG_PX });
         });
     });
 });

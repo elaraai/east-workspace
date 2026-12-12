@@ -25,6 +25,14 @@
  *  - F6 no handle makes a page that fits its room outgrow it (L15): the
  *    page's only tile, 320 px high, its height handle dragged well past the
  *    room's foot, stops at that foot, and the canvas has nothing to scroll.
+ *  - F7 a page whose px heights are taller than its room fits it (L7): two
+ *    charts 600 px high stand shorter, within a cell of each other, the last
+ *    ending at the room's foot, and the canvas has nothing to scroll; a
+ *    tile's badge says the height written and the height drawn; and a handle
+ *    moves what is drawn by what it is moved, the heights drawn the ones kept.
+ *  - F8 a page whose tiles' least heights are taller than its room keeps
+ *    every px height and scrolls (L7). Its margins beside a scrollbar that
+ *    takes width are `snap-grid-scrollbar.spec.ts`'s.
  *
  * Every measurement is taken from the laid-out page.
  *
@@ -348,5 +356,59 @@ test.describe("A size that fills the room left, and a page that takes a drop any
         await settled(page);
         expect(await stands(), "dragged again from the foot, nothing changes").toEqual(foot);
         expect(await scrolls(), "nor does the canvas scroll").toBe(0);
+    });
+
+    /** What the canvas can scroll down by, in px, and the height of the box that scrolls it. */
+    const scroller = (builder: Locator) => builder.evaluate((root) => {
+        const el = root.querySelector<HTMLElement>("[data-snap-grid-canvas]")!.parentElement!;
+        return { by: el.scrollHeight - el.clientHeight, high: el.clientHeight };
+    });
+    /** Each tile's height, in the order given. */
+    const heightsOf = (at: Laid, keys: readonly string[]) => keys.map((key) => at.tiles[key]!.bottom - at.tiles[key]!.top);
+    /** The selected tile's badge: its name and its sizes. */
+    const badge = (builder: Locator) => builder.locator("[data-snap-grid-tile][data-selected] [data-snap-grid-badge]").textContent();
+
+    test("F7: a page whose px heights are taller than its room fits it — the heights give way together, the last tile ends at the room's foot, nothing scrolls; the badge says the height drawn, and a handle moves what is drawn", async ({ page }) => {
+        const builder = await openBuilder(page, [chart("a", undefined, FULL, fixed(600n)), chart("b", undefined, FULL, fixed(600n))]);
+        const rest = await laid(builder);
+        const room = await scroller(builder);
+        expect(2 * (600 + GAP), "as written the two are taller than the room").toBeGreaterThan(room.high);
+        expect(room.by, "the canvas has nothing to scroll").toBe(0);
+        const [a, b] = heightsOf(rest, ["a", "b"]) as [number, number];
+        expect(a + b + 2 * GAP, "the two fill the page's box, which is its room").toBe(rest.page.h);
+        expect(Math.abs(a - b), "within a cell of each other").toBeLessThanOrEqual(GAP);
+        expect(Math.min(a, b), "neither under a chart's least height").toBeGreaterThanOrEqual(140);
+        expect([a % GAP, b % GAP], "each a whole number of cells").toEqual([0, 0]);
+        expect(rest.tiles["b"]!.bottom, "the last ends at the room's foot, half a gap inside the page's box").toBe(rest.page.h - GAP / 2);
+
+        await select(page, builder, "a");
+        expect(await badge(builder), "the badge says the height written, and the height drawn").toBe(`a · 100% × 600 px (${a} now)`);
+
+        // The line under the first, moved two cells down: the first two cells taller, the second two shorter.
+        const handle = builder.locator("[data-snap-grid-tile][data-selected] [data-handle=height]");
+        const box = (await handle.boundingBox())!;
+        const x = box.x + box.width / 2;
+        const y = box.y + box.height / 2;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        for (let step = 1; step <= 8; step++) await page.mouse.move(x, y + (2 * GAP * step) / 8);
+        await expect.poll(async () => heightsOf(await laid(builder), ["a", "b"]), { message: "held two cells down" }).toEqual([a + 2 * GAP, b - 2 * GAP]);
+        await page.mouse.up();
+        await settled(page);
+        const moved = await laid(builder);
+        expect([heightsOf(moved, ["a", "b"]), moved.page], "let go: the two as drawn, the page's box as it was").toEqual([[a + 2 * GAP, b - 2 * GAP], rest.page]);
+        expect(await badge(builder), "the height drawn is the height kept").toBe(`a · 100% × ${a + 2 * GAP} px`);
+        expect((await scroller(builder)).by, "and the canvas still has nothing to scroll").toBe(0);
+    });
+
+    test("F8: a page whose tiles' least heights are taller than its room keeps every px height, and the canvas scrolls down", async ({ page }) => {
+        const keys = ["a", "b", "c", "d", "e", "f"];
+        const builder = await openBuilder(page, keys.map((key) => chart(key, undefined, FULL, fixed(240n))));
+        const room = await scroller(builder);
+        expect(keys.length * (140 + GAP), "even at a chart's least height the six are taller than the room").toBeGreaterThan(room.high);
+        const at = await laid(builder);
+        expect(heightsOf(at, keys), "every height holds").toEqual(keys.map(() => 240));
+        expect(at.page.h, "the page's box is as tall as they make it").toBe(keys.length * (240 + GAP));
+        expect(room.by, "and the canvas scrolls down").toBeGreaterThan(0);
     });
 });

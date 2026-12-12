@@ -210,7 +210,7 @@ const WIREFRAME_SCALE = 1 / 12;
  */
 const LayoutWireframe = memo(function LayoutWireframe({ cells }: { cells: readonly Cell[] }) {
     const tiles = useMemo(() => cells.map((cell): SnapGridLayoutCell => {
-        const least = leastSize(cell.content);
+        const least = leastSize(cell.content, cell.height);
         return {
             key: cell.key, parent: cell.parent, width: cell.width, height: cell.height,
             direction: cell.content.type === "group" ? some(cell.content.value) : none,

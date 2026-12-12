@@ -44,7 +44,10 @@ import { EditingReadinessType, EditingSessionFields } from "../../contracts/edit
  * shares totalling over 100 are scaled to 100. Across a group a share is that
  * percent of the group's room, and a fill all of it. Nothing is laid out under
  * its least size. On a screen too narrow a fixed width gives way, never under
- * its tile's least width; a fixed height holds and the page scrolls down.
+ * its tile's least width. On a screen too short the page's fixed heights give
+ * way together, in proportion, none under its tile's least height, so the page
+ * is as tall as its room; where even those least heights are taller than the
+ * room — a page read down — every fixed height holds and the page scrolls down.
  *
  * @property share - That percent of the room, 5 to 100
  * @property fixed - The visible tile's size in px: a whole number of grid cells, one cell at least, 4000 px at most

@@ -659,7 +659,7 @@ export interface StudioMessages {
     increaseSize: (p: { axis: "width" | "height" }) => string;
     /** Under a fixed width: a screen too narrow takes it down. */
     fixedWidthNote: () => string;
-    /** Under a fixed height: a shorter screen scrolls. */
+    /** Under a fixed height: a screen too short takes it down. */
     fixedHeightNote: () => string;
     /** The Arrangement row's label: the way a group lays out its placements. */
     arrangement: () => string;

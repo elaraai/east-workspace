@@ -499,7 +499,7 @@ describe("<Studio.Builder> — the inspector (#996)", () => {
         expect(kindOn(container, "height")).toBe("Fixed");
         expect(amount()!.value).toMatch(/^\d+ px$/);
         expect(sizeOf(container, "c-trend")!.height).toMatch(/^\d+ px$/);
-        expect(inspector(container).querySelector("[data-inspector-note=height]")!.textContent).toBe("A shorter screen scrolls");
+        expect(inspector(container).querySelector("[data-inspector-note=height]")!.textContent).toBe("A screen too short for it takes it down");
         await pickKind(container, "height", "Content");
         expect([kindOn(container, "height"), sizeOf(container, "c-trend")!.height, inspector(container).querySelector("[data-inspector-note=height]"), amount()])
             .toEqual(["Content", "content", null, null]);

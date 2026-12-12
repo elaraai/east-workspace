@@ -164,6 +164,12 @@ export interface PageLayout {
     column: boolean;
     /** Whether a fixed width gave way to fit the room (L7). */
     squeezed: boolean;
+    /**
+     * The tree as it is laid out where fixed heights gave way to fit the room
+     * (L7): `root`, each of those heights the px it is drawn at. Absent where
+     * none gave way.
+     */
+    fitted?: LayoutNode;
     /** Every node's box, tile and group, by key, in the page's own px; empty in one column. */
     boxes: Map<string, LayoutBox>;
     /** The page's area in its room. */
@@ -390,7 +396,7 @@ const fixedOf = (node: LayoutNode, k: LayoutAxis, m: LayoutExtent, o: LayoutOpti
     return isGroup(node) ? Math.max(v, m[k]) : v;
 };
 
-/** The least a node can be on an axis. A fixed height holds; a fixed width gives way, down to its least width. */
+/** The least a node can be on an axis. A fixed width gives way, down to its least width; a fixed height holds here, and a page taller than its room is fitted to it whole ({@link shrunk}). */
 function least(node: LayoutNode, k: LayoutAxis, m: LayoutExtent, fit: ReadonlyMap<string, number> | null, o: LayoutOptions): number {
     const s = node[k];
     if (s.kind === "fixed") return k === "h" ? fixedOf(node, k, m, o) : Math.min(fixedOf(node, k, m, o), m[k]);
@@ -457,7 +463,8 @@ function pin(
         L -= z[i]!;
     });
     // L7: the room cannot hold the fixed sizes and the least sizes beside them: the fixed ones give way,
-    // whichever has most to spare first, a cell at a time. A fixed height has nothing to spare.
+    // whichever has most to spare first, a cell at a time. A fixed height has nothing to spare here: the page's are
+    // scaled together before it is laid out (`shrunk`).
     let short = floor - L;
     while (short > 0.5) {
         let giver = -1, spare = 0.5;
@@ -534,31 +541,104 @@ function contents(root: LayoutNode, tileContent: TileContent | undefined, o: Lay
     return fit;
 }
 
+/** A tree measured for its room: what its contents ask for, every node's least box, and the page's width and height. */
+interface Measured {
+    fit: ReadonlyMap<string, number>;
+    MIN: Map<string, LayoutExtent>;
+    w: number;
+    h: number;
+}
+
+/**
+ * L7: a page taller than its room made to fit it. Every fixed height is scaled
+ * by one part, to whole cells, a tile's no lower than its least height; then
+ * each takes back a cell the rounding left, the ones cut most first, while the
+ * page still fits. A content height holds.
+ *
+ * @param root - The page's node
+ * @param most - The room's height, in px: the page's area's
+ * @param measure - Measures a tree for the room
+ * @param o - The grid
+ * @returns The tree with those heights, and its measures; `null` where even its least heights are taller than the room
+ */
+function shrunk(root: LayoutNode, most: number, measure: (tree: LayoutNode) => Measured, o: LayoutOptions): { tree: LayoutNode; measured: Measured } | null {
+    if (most <= 0) return null;
+    const tree = clone(root);
+    const held: { node: LayoutNode; from: number; floor: number }[] = [];
+    walk(tree, (node) => {
+        if (node.h.kind !== "fixed") return;
+        const from = fixedPx(node.h, o);
+        // A group's fixed height is no lower than its children's least (`fixedOf`).
+        held.push({ node, from, floor: isGroup(node) ? o.cell : Math.min(from, up(node.least.h, o)) });
+    });
+    if (!held.length) return null;
+    const pxOf = (node: LayoutNode): number => (node.h as { px: number }).px;
+    const fits = (): Measured | null => { const at = measure(tree); return at.h > most + 0.5 ? null : at; };
+    const scale = (part: number): void => { for (const g of held) g.node.h = fixed(Math.max(g.floor, near(g.from * part, o))); };
+    scale(0);
+    let measured = fits();
+    if (!measured) return null;
+    let low = 0, high = 1;
+    for (let i = 0; i < 12; i++) {
+        const part = (low + high) / 2;
+        scale(part);
+        if (fits()) low = part; else high = part;
+    }
+    scale(low);
+    measured = fits()!;
+    for (const g of [...held].sort((a, b) => (b.from - pxOf(b.node)) / b.from - (a.from - pxOf(a.node)) / a.from)) {
+        const was = pxOf(g.node);
+        if (was + o.cell > g.from) continue;
+        g.node.h = fixed(was + o.cell);
+        const at = fits();
+        if (at) measured = at; else g.node.h = fixed(was);
+    }
+    return { tree, measured };
+}
+
 /**
  * Lays a page out in a room (L2 to L9): every node's box, each edge on a grid
  * line; or, under {@link LayoutOptions.narrow} wide or narrower than the
  * page's least width, one column (L8).
+ *
+ * A page taller than its room fits it where it can (L7): its fixed heights
+ * give way, in proportion, each tile's no lower than its least height, and
+ * the page is as tall as the room. Where even those least heights are taller
+ * than the room — a page read down, and a page in a host that gives it no
+ * height — every fixed height holds, and the page is as tall as they make it.
  *
  * @param root - The page's node
  * @param room - The px the page is given
  * @param opts - The grid and the width under which the page is one column; {@link LAYOUT_DEFAULTS} for what is not given
  * @param tileContent - The px a tile's content takes on each axis, as a box, as measured ({@link TileContent})
  * @returns Every node's box by key, whether the page is one column (no boxes then), whether a fixed width gave way,
- *   the page's width and height, its area, its least width and every node's least box
+ *   the tree as laid out where fixed heights gave way, the page's width and height, its area, its least width and
+ *   every node's least box
  */
 export function layoutPage(root: LayoutNode, room: LayoutRoom, opts?: Partial<LayoutOptions>, tileContent?: TileContent): PageLayout {
     const o = optionsOf(opts);
     const area = pageArea(room, o);
     const leastWidth = least(root, "w", leasts(root, null, o, new Map()), null, o);
     if (room.w < o.narrow || leastWidth > area.w) return { root, column: true, squeezed: false, boxes: new Map(), area, leastWidth, least: new Map() };
-    const fit = o.measured || contents(root, tileContent, o);
-    const MIN = new Map<string, LayoutExtent>(), m = leasts(root, fit, o, MIN);
-    let w = ownSize(root, "w", area.w, MIN, fit, o), h = ownSize(root, "h", area.h, MIN, fit, o);
-    if (root.w.kind !== "fixed") w = Math.max(m.w, w);
-    if (root.h.kind !== "fixed") h = Math.max(m.h, h);
+    const measure = (tree: LayoutNode): Measured => {
+        const fit = o.measured || contents(tree, tileContent, o);
+        const MIN = new Map<string, LayoutExtent>(), m = leasts(tree, fit, o, MIN);
+        let w = ownSize(tree, "w", area.w, MIN, fit, o), h = ownSize(tree, "h", area.h, MIN, fit, o);
+        if (tree.w.kind !== "fixed") w = Math.max(m.w, w);
+        if (tree.h.kind !== "fixed") h = Math.max(m.h, h);
+        return { fit, MIN, w, h };
+    };
+    let laid = root, at = measure(root);
+    if (at.h > area.h + 0.5) {
+        const given = shrunk(root, area.h, measure, o);
+        if (given) { laid = given.tree; at = given.measured; }
+    }
     const boxes = new Map<string, LayoutBox>();
-    pin(root, 0, 0, w, h, MIN, fit, o, boxes);
-    return { root, column: false, squeezed: wantWidth(root, MIN, fit, o) > area.w + 0.5, boxes, area, width: w, height: h, leastWidth, least: MIN };
+    pin(laid, 0, 0, at.w, at.h, at.MIN, at.fit, o, boxes);
+    return {
+        root, column: false, squeezed: wantWidth(laid, at.MIN, at.fit, o) > area.w + 0.5, ...(laid === root ? {} : { fitted: laid }),
+        boxes, area, width: at.w, height: at.h, leastWidth, least: at.MIN,
+    };
 }
 
 // ---------- the flat list a page is stored as (L10's reader rule) ----------
@@ -736,6 +816,14 @@ export function removeTile(tree: LayoutNode | null, key: string): LayoutNode | n
 
 // ---------- sizing (L15 to L17) ----------
 
+/**
+ * The tree a handle and a change of kind start from: a page whose fixed heights
+ * gave way to fit its room (L7) is sized as it is drawn, so a handle moves what
+ * is seen by what it is moved, a change of kind moves nothing, and the heights
+ * drawn are what is kept. An amount typed ({@link sizeTo}) is the node's alone.
+ */
+const drawnOf = (tree: LayoutNode, axis: LayoutAxis, layout: PageLayout): LayoutNode => (axis === "h" && layout.fitted !== undefined ? layout.fitted : tree);
+
 /** The children's boxes along their group and the room no child takes. */
 interface Snapshot {
     p: LayoutGroup;
@@ -810,7 +898,7 @@ function spare(f: LayoutFound, root: LayoutNode, layout: PageLayout): number {
 export function sizeBy(
     tree: LayoutNode, key: string, axis: LayoutAxis, delta: number, layout: PageLayout, opts?: Partial<LayoutOptions>,
 ): LayoutNode | null {
-    const o = optionsOf(opts), root = clone(tree), k = axis, MIN = layout.least, boxes = layout.boxes;
+    const o = optionsOf(opts), root = clone(drawnOf(tree, axis, layout)), k = axis, MIN = layout.least, boxes = layout.boxes;
     let f = find(root, key);
     if (!f) return tree;
     if (delta > 0) while (f.parent && KEY[f.parent.dir] !== k && isFull(f.node[k])) f = find(root, f.parent.key)!;
@@ -872,7 +960,7 @@ export function sizeBy(
 export function sizeAs(
     tree: LayoutNode, key: string, axis: LayoutAxis, kind: LayoutSizeKind, layout: PageLayout, opts?: Partial<LayoutOptions>,
 ): LayoutNode | null {
-    const o = optionsOf(opts), root = clone(tree), f = find(root, key), k = axis, boxes = layout.boxes;
+    const o = optionsOf(opts), root = clone(drawnOf(tree, axis, layout)), f = find(root, key), k = axis, boxes = layout.boxes;
     if (!f) return tree;
     const N = f.node;
     if (N[k].kind === kind) return tree;

@@ -230,7 +230,7 @@ export function StudioLayout({ cells, components, sources, page, storageKey, onO
     // meta line of what a component reads — to draw its placements.
     const frames = useMemo(() => east.componentFrames([...components]), [east, components]);
     const tiles = useMemo(() => cells.map((cell): SnapGridLayoutCell & { cell: Cell } => {
-        const least = leastSize(cell.content);
+        const least = leastSize(cell.content, cell.height);
         return {
             key: cell.key,
             parent: cell.parent,

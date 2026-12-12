@@ -282,7 +282,7 @@ export interface SnapGridCellFields {
     height?: SubtypeExprOrValue<SnapGridSizeType>;
     /** The visible tile's least width in px — a table's columns, say: nothing lays it out narrower; omitted or `none`, one grid cell. */
     minWidth?: SubtypeExprOrValue<OptionType<IntegerType>>;
-    /** The visible tile's least height in px — a chart's plot, say: nothing lays it out shorter; omitted or `none`, one grid cell. */
+    /** The visible tile's least height in px — a chart's plot, say: nothing lays it out shorter, and a fixed height gives way to a short screen no lower; omitted or `none`, one grid cell. */
     minHeight?: SubtypeExprOrValue<OptionType<IntegerType>>;
     /** Drawn in a tile frame (the default), or bare. */
     frame?: SubtypeExprOrValue<BooleanType>;
@@ -723,9 +723,12 @@ function createViewState(state?: {
  * Across it each child takes its own share, px or content from the group's
  * start, and a fill all of it. Nothing is laid out under its
  * least size (`minWidth`, `minHeight`). On a screen too narrow a fixed width
- * gives way and a fixed height holds, the page scrolling down, never
- * sideways; under a narrow container, or one narrower than the page's least
- * width, every tile takes the full width, one column in reading order.
+ * gives way; on one too short the page's fixed heights give way together, in
+ * proportion, so the page is as tall as its room. Where even its tiles' least
+ * heights are taller than the room every fixed height holds and the page
+ * scrolls down, never sideways; under a narrow container, or one narrower
+ * than the page's least width, every tile takes the full width, one column in
+ * reading order.
  *
  * A framed tile has no header strip: the SnapGrid draws no chrome of its own and
  * no outer border — the host draws the panel around it.

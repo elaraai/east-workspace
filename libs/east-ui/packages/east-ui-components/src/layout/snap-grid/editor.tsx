@@ -131,7 +131,7 @@ import {
     pageArea, sizeAs, sizeBy, sizeTo, walk,
     type LayoutAxis, type LayoutDrop, type LayoutNode, type LayoutSize, type LayoutSizeKind, type PageLayout,
 } from "./layout.js";
-import { SNAP_GRID_GAP_PX, layoutSize, sizeText, usePageLayout, type PageMeasure, type SnapGridSizeValue } from "./page-layout.js";
+import { SNAP_GRID_GAP_PX, layoutSize, sizeText, usePageLayout, type PageRead, type SnapGridSizeValue } from "./page-layout.js";
 import type { SnapGridEditorCell, SnapGridEditorValue } from "./index.js";
 import { contentHeight, contentWidth } from "./natural.js";
 import { SnapGridGapCell, SnapGridGroupBox, SnapGridRowCell, dropOfCoord, type Hover, type SnapGridStyles } from "./editor-cells.js";
@@ -365,17 +365,20 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
     const endEl = useRef<HTMLDivElement | null>(null);
     const pageRef = useCallback((el: HTMLDivElement | null) => { rowsEl.current = el; }, []);
     const endRef = useCallback((el: HTMLDivElement | null) => { endEl.current = el; }, []);
-    const measure = useCallback((laid: PageLayout | null): PageMeasure | undefined => {
+    const measure = useCallback((laid: PageLayout | null): PageRead | undefined => {
         const canvas = canvasEl.current;
         const rows = rowsEl.current;
         if (phone || canvas === null || rows === null) return undefined;
-        // The room: the canvas's width, and the height its frame gives it — less an empty page's end zone — read with
-        // the page let go; in a frame that takes its content's height, none (L9). A page that holds a tile has no end zone.
+        // The room: the height the canvas's frame gives it — less an empty page's end zone — read with the page let go;
+        // in a frame that takes its content's height, none (L9). A page that holds a tile has no end zone. And the
+        // canvas's width, read so and with the page drawn: a page taller than its room scrolls down, and is laid out
+        // in the width its scrollbar leaves (`usePageLayout`), its margin the same on both sides.
         const display = rows.style.display;
         rows.style.display = "none";
-        const w = canvas.clientWidth > 0 ? canvas.clientWidth : widthPx ?? 0;
         const h = Math.max(0, canvas.clientHeight - (endEl.current?.offsetHeight ?? 0));
+        const whole = canvas.clientWidth;
         rows.style.display = display;
+        const room = whole > 0 ? { room: { w: whole, h }, drawn: canvas.clientWidth } : { room: { w: widthPx ?? 0, h } };
         const measured = new Map<string, number>();
         if (laid !== null && !laid.column) {
             walk(laid.root, (node) => {
@@ -389,7 +392,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                 }
             });
         }
-        return { room: { w, h }, content: measured };
+        return { ...room, content: measured };
     }, [phone, widthPx]);
     const observe = useCallback(() => {
         const els: Element[] = canvasEl.current === null ? [] : [canvasEl.current];
@@ -613,7 +616,9 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         const measuredAt = (): PageLayout | undefined => {
             if (now === null) return undefined;
             if (laid !== null && !laid.column) return laid;
-            const wide = layoutPage(now, DESKTOP_ROOM, LAYOUT_DEFAULTS, (k, axis) => room.content.get(k + axis));
+            // A room the page is not drawn in: where its heights gave way to that room, the heights written are kept.
+            const wide = { ...layoutPage(now, DESKTOP_ROOM, LAYOUT_DEFAULTS, (k, axis) => room.content.get(k + axis)) };
+            delete wide.fitted;
             return wide.column ? undefined : wide;
         };
         // A size set (L17): of its own kind, its amount; of another, that kind at the amount given (L16). A content
@@ -735,12 +740,13 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         select(copy);
     }, [duplicate, announce, m, select, labelOf]);
 
-    // A node's sizes in words, as the page lays it out: a fixed width that gave way says so.
-    const sizesOf = (node: LayoutNode) => {
-        const box = layout?.boxes.get(node.key);
+    // A node's sizes in words, as the page lays it out: a fixed width, or a fixed height, that gave way to the room
+    // says so (L7) — `240 px (200 now)`. A node just sized, which the page drawn does not hold yet, is its sizes alone.
+    const sizesOf = (node: LayoutNode, laid: PageLayout | null = layout) => {
+        const box = laid?.boxes.get(node.key);
         return {
             width: sizeText(node.w, words, box === undefined ? undefined : box.w - SNAP_GRID_GAP_PX),
-            height: sizeText(node.h, words),
+            height: sizeText(node.h, words, box === undefined ? undefined : box.h - SNAP_GRID_GAP_PX),
         };
     };
 
@@ -798,7 +804,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                 const next = sizeBy(tree, node.key, axis, e.key === "]" || e.key === "}" ? SNAP_GRID_CELL : -SNAP_GRID_CELL, layout);
                 if (next === tree || !size(node.key, next)) return;
                 const sized = next === null ? undefined : find(next, node.key)?.node;
-                if (sized !== undefined) announce(m.announceSize({ label: labelOf(node.key), ...sizesOf(sized) }));
+                if (sized !== undefined) announce(m.announceSize({ label: labelOf(node.key), ...sizesOf(sized, null) }));
                 return;
             }
             case "Delete": case "Backspace":
