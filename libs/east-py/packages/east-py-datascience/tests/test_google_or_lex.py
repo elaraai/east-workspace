@@ -318,21 +318,24 @@ def test_scale_warm_start_and_cross_runner_parity(tmp_path: Path) -> None:
     for p_idx in range(1, 6):
         assert py_res["pass_results"][p_idx]["warm_started"] is True
     assert sum(int(pr["cuts_added"]) for pr in py_res["pass_results"]) > 0
+    # Warm basis reuse: pass 4 is near-optimal at the warm basis and passes 1-2 need far fewer pivots than pass 0
+    assert int(py_res["pass_results"][4]["iterations"]) <= 20
+    assert int(py_res["pass_results"][1]["iterations"]) < int(py_res["pass_results"][0]["iterations"])
+    assert int(py_res["pass_results"][2]["iterations"]) < int(py_res["pass_results"][0]["iterations"])
 
     py_x = py_res["values"].to_numpy(dtype=np.float64)
     assert len(py_x) == 20000
     assert float(np.max(A_static.dot(py_x) - s_ub)) <= 1e-5
     assert float(np.max(A_lazy.dot(py_x) - l_ub)) <= 1e-6
 
-    # Compare against stateless cold linear_solve_columns baseline
-    cold_wall = _run_stateless_cold_loop(model, passes, A_lazy, l_ub, 1e-6)
-
     found = _find_east_c()
     if found is None:
         if os.environ.get("EAST_C_INTERCHANGE_REQUIRED") == "1":
             pytest.fail("EAST_C_INTERCHANGE_REQUIRED=1 but east-c + east-c-datascience was not found")
-        assert float(py_res["wall_time"]) < cold_wall
         return
+
+    # Compare warm east-c against stateless cold linear_solve_columns baseline
+    cold_wall = _run_stateless_cold_loop(model, passes, A_lazy, l_ub, 1e-6)
 
     cli, ds_dir = found
 
@@ -364,6 +367,9 @@ def test_scale_warm_start_and_cross_runner_parity(tmp_path: Path) -> None:
 
     assert c_res["status"].type == "optimal"
     assert len(c_res["pass_results"]) == 6
+    for p_idx in range(1, 6):
+        assert c_res["pass_results"][p_idx]["warm_started"] is True
+    assert sum(int(pr["cuts_added"]) for pr in c_res["pass_results"]) > 0
     c_x = c_res["values"].to_numpy(dtype=np.float64)
     assert len(c_x) == 20000
     assert float(np.max(A_static.dot(c_x) - s_ub)) <= 1e-5

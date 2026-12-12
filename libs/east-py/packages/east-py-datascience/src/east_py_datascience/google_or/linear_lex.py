@@ -481,11 +481,25 @@ def _run_mathopt_lexicographic(
     threads = config["threads"].unwrap_or(None)
     log_passes = bool(config["log_passes"].unwrap_or(False))
 
+    # Lexicographic passes never consume duals or reduced costs; filtering them out
+    # avoids constructing large per-round Python/protobuf dicts in MathOpt.
+    no_duals = mathopt.LinearConstraintFilter(filtered_items=())
+    no_rc = mathopt.VariableFilter(filtered_items=())
+    mp_slim = mathopt.ModelSolveParameters(
+        dual_values_filter=no_duals,
+        reduced_costs_filter=no_rc,
+    )
+
     solver = mathopt.IncrementalSolver(model, primary_solver)
     build_time = time.perf_counter() - t_all
     solve_time = 0.0
 
     basis: Any = None
+    # True whenever `solver` does not yet hold the latest unpresolved full-model basis
+    # (after a presolved solve or recreating `solver`). Once an unpresolved incremental
+    # solve succeeds, C++ retains the basis in-place so subsequent rounds skip
+    # re-serializing `initial_basis` through Python/protobuf.
+    solver_needs_basis = True
     last_x: np.ndarray | None = None
     pass_results: list[EastStruct] = []
     overall_status = "optimal"
@@ -551,16 +565,25 @@ def _run_mathopt_lexicographic(
                 )
                 s_t0 = time.perf_counter()
                 try:
-                    res = solver.solve(
-                        params=sp,
-                        model_params=mathopt.ModelSolveParameters(initial_basis=basis),
+                    mp_warm = (
+                        mathopt.ModelSolveParameters(
+                            dual_values_filter=no_duals,
+                            reduced_costs_filter=no_rc,
+                            initial_basis=basis,
+                        )
+                        if solver_needs_basis
+                        else mp_slim
                     )
+                    res = solver.solve(params=sp, model_params=mp_warm)
                     solve_time += time.perf_counter() - s_t0
                     p_iters += int(res.solve_stats.simplex_iterations)
                     p_status, p_detail = _map_termination(res.termination.reason, mathopt)
+                    if p_status in ("optimal", "feasible"):
+                        solver_needs_basis = False
                 except Exception:
                     solve_time += time.perf_counter() - s_t0
                     basis = None
+                    solver_needs_basis = True
                     p_status, p_detail = "not_solved", "basis_error"
                     solver = mathopt.IncrementalSolver(model, primary_solver)
             else:
@@ -570,12 +593,14 @@ def _run_mathopt_lexicographic(
                 )
                 s_t0 = time.perf_counter()
                 try:
-                    res = solver.solve(params=sp)
+                    res = solver.solve(params=sp, model_params=mp_slim)
                     solve_time += time.perf_counter() - s_t0
                     p_iters += int(res.solve_stats.simplex_iterations)
                     p_status, p_detail = _map_termination(res.termination.reason, mathopt)
+                    solver_needs_basis = pre_mode != mathopt.Emphasis.OFF
                 except Exception:
                     solve_time += time.perf_counter() - s_t0
+                    solver_needs_basis = True
                     p_status, p_detail = "not_solved", "solver_error"
                     solver = mathopt.IncrementalSolver(model, primary_solver)
 
@@ -613,7 +638,11 @@ def _run_mathopt_lexicographic(
                     try:
                         res_imp = mathopt.solve(
                             model, primary_solver, params=sp_imp,
-                            model_params=mathopt.ModelSolveParameters(initial_basis=basis),
+                            model_params=mathopt.ModelSolveParameters(
+                                dual_values_filter=no_duals,
+                                reduced_costs_filter=no_rc,
+                                initial_basis=basis,
+                            ),
                         )
                         solve_time += time.perf_counter() - s_t0
                         p_iters += int(res_imp.solve_stats.simplex_iterations)
@@ -622,6 +651,7 @@ def _run_mathopt_lexicographic(
                             res = res_imp
                             p_status, p_detail = imp_st, f"{r_lbl}:{imp_det}"
                             solver = mathopt.IncrementalSolver(model, primary_solver)
+                            solver_needs_basis = True
                             break
                     except Exception:
                         solve_time += time.perf_counter() - s_t0
@@ -643,7 +673,11 @@ def _run_mathopt_lexicographic(
                 try:
                     res_pr = mathopt.solve(
                         model, primary_solver, params=sp_primal,
-                        model_params=mathopt.ModelSolveParameters(initial_basis=basis),
+                        model_params=mathopt.ModelSolveParameters(
+                            dual_values_filter=no_duals,
+                            reduced_costs_filter=no_rc,
+                            initial_basis=basis,
+                        ),
                     )
                     solve_time += time.perf_counter() - s_t0
                     p_iters += int(res_pr.solve_stats.simplex_iterations)
@@ -652,9 +686,11 @@ def _run_mathopt_lexicographic(
                         res = res_pr
                         p_status, p_detail = pr_st, f"warm_primal:{pr_det}"
                         solver = mathopt.IncrementalSolver(model, primary_solver)
+                        solver_needs_basis = True
                 except Exception:
                     solve_time += time.perf_counter() - s_t0
                     basis = None
+                    solver_needs_basis = True
 
             # Stage 2: direction-aware warm HiGHS simplex using portable MathOpt basis
             round_fb = False
@@ -686,7 +722,11 @@ def _run_mathopt_lexicographic(
                     try:
                         res_hw = mathopt.solve(
                             model, fallback_solver, params=sp_hw,
-                            model_params=mathopt.ModelSolveParameters(initial_basis=basis),
+                            model_params=mathopt.ModelSolveParameters(
+                                dual_values_filter=no_duals,
+                                reduced_costs_filter=no_rc,
+                                initial_basis=basis,
+                            ),
                         )
                         solve_time += time.perf_counter() - s_t0
                     except Exception:
@@ -698,6 +738,7 @@ def _run_mathopt_lexicographic(
                         res = res_hw
                         p_status, p_detail = hw_st, f"{fb_lbl}:{hw_det}"
                         solver = mathopt.IncrementalSolver(model, primary_solver)
+                        solver_needs_basis = True
                         break
 
             # Stage 3: cold presolved primary solve (plus unscaled retry if GLOP hits `imprecise`)
@@ -728,7 +769,9 @@ def _run_mathopt_lexicographic(
                 for c_lbl, sp_cold in cold_attempts:
                     s_t0 = time.perf_counter()
                     try:
-                        res_cold = mathopt.solve(model, primary_solver, params=sp_cold)
+                        res_cold = mathopt.solve(
+                            model, primary_solver, params=sp_cold, model_params=mp_slim,
+                        )
                         solve_time += time.perf_counter() - s_t0
                     except Exception:
                         solve_time += time.perf_counter() - s_t0
@@ -740,6 +783,7 @@ def _run_mathopt_lexicographic(
                         round_fb = False
                         p_status, p_detail = c_st, f"{c_lbl}:{c_det}"
                         solver = mathopt.IncrementalSolver(model, primary_solver)
+                        solver_needs_basis = True
                         break
                     if c_det != "imprecise":
                         break
@@ -780,7 +824,9 @@ def _run_mathopt_lexicographic(
                 for fb_lbl, sp_fb in fb_attempts:
                     s_t0 = time.perf_counter()
                     try:
-                        res_fb = mathopt.solve(model, fallback_solver, params=sp_fb)
+                        res_fb = mathopt.solve(
+                            model, fallback_solver, params=sp_fb, model_params=mp_slim,
+                        )
                         solve_time += time.perf_counter() - s_t0
                     except Exception:
                         solve_time += time.perf_counter() - s_t0
@@ -792,6 +838,7 @@ def _run_mathopt_lexicographic(
                         res = res_fb
                         p_status, p_detail = f_st, f"{fb_lbl}:{f_det}"
                         solver = mathopt.IncrementalSolver(model, primary_solver)
+                        solver_needs_basis = True
                         break
                     fb_dets.append(f"{fb_lbl}:{f_det}")
                 else:
