@@ -1312,6 +1312,24 @@ export interface PlanNestedFailure {
 }
 
 /**
+ * The last lead as a read leaves it (#1438): in flight, or failed or landing the same as the last — what was read
+ * standing either way, the lead saying whether a read is in flight. Where the lead says so already it is the last
+ * itself; else the same lead saying so, beside the same read, which is kept as the last from then on. So the reader,
+ * recomputed while nothing moves — a page evaluated again, a poll heard, a window landing — hands the canvas the very
+ * lead it holds: a new one each time draws the canvas again for nothing, and where that draw recomputes the reader,
+ * again without end (React's update-depth limit, minified error 185).
+ *
+ * @typeParam R - What the lead was made from
+ * @param last - The last lead the reader handed on, and what it was made from
+ * @param reading - Whether a read is in flight
+ * @returns `last` itself where its lead says `reading` already; else its lead saying it, beside the same read
+ * @internal
+ */
+export function nestedLeadReading<R>(last: { readonly read: R; readonly lead: PlanNestedLead }, reading: boolean): { readonly read: R; readonly lead: PlanNestedLead } {
+    return last.lead.reading === reading ? last : { read: last.read, lead: { ...last.lead, reading } };
+}
+
+/**
  * The rows' collections, read a cell at a time (see the module docs), in a
  * tracked evaluation: a search that lands reads again. A read in flight
  * leaves the last standing, and says which rows wait on it; one that throws
@@ -1356,21 +1374,21 @@ export function usePlanNestedCells(args: PlanNestedArgs): PlanNestedCells {
                 : { reason, retry: () => { indexedBindingOf(source)?.askAgain(); } };
             failed.current = { failure, source };
             if (was === undefined) return { lead: undefined, waiting, failure };
-            if (!was.lead.reading) return { lead: was.lead, waiting, failure };
-            const lead = { ...was.lead, reading: false };
-            last.current = { read: was.read, lead };
-            return { lead, waiting, failure };
+            last.current = nestedLeadReading(was, false);
+            return { lead: last.current.lead, waiting, failure };
         }
         failed.current = undefined;
+        // A read in flight after one has landed: the lead that landed, saying so — kept as the last, so every recompute
+        // while it is in flight hands on the same object.
         if (isWaiting(result.value)) {
-            return { lead: was === undefined ? undefined : was.lead.reading ? was.lead : { ...was.lead, reading: true }, waiting, failure: undefined };
+            if (was === undefined) return { lead: undefined, waiting, failure: undefined };
+            last.current = nestedLeadReading(was, true);
+            return { lead: last.current.lead, waiting, failure: undefined };
         }
         const next = result.value;
         if (was !== undefined && sameRead(was.read, next)) {
-            if (!was.lead.reading) return { lead: was.lead, waiting, failure: undefined };
-            const lead = { ...was.lead, reading: false };
-            last.current = { read: was.read, lead };
-            return { lead, waiting, failure: undefined };
+            last.current = nestedLeadReading(was, false);
+            return { lead: last.current.lead, waiting, failure: undefined };
         }
         // What moved since the read the last lead was made from (#1438): every read that bumps the version is compared with
         // the one before it and the step kept here, so a window made at any earlier lead misses none — though the canvas
@@ -1390,6 +1408,17 @@ export function usePlanNestedCells(args: PlanNestedArgs): PlanNestedCells {
 
 /** The stamps given to leads so far, by every reader: each lead's is one more. */
 let nestedStamps = 0;
+
+/**
+ * Test-only probe of each lead the nested series' reader hands the canvas (#1438) — lets "a read in flight after one has
+ * landed hands the canvas one lead, however often the page is evaluated again meanwhile" be asserted. `undefined`
+ * outside tests.
+ */
+let leadProbe: ((lead: PlanNestedLead | undefined) => void) | undefined;
+/** Install (or clear) the test probe of the leads the nested series' reader hands on. Test use only. */
+export function setNestedLeadProbe(fn: ((lead: PlanNestedLead | undefined) => void) | undefined): void {
+    leadProbe = fn;
+}
 
 /** Props of {@link PlanNestedReader}. */
 export interface PlanNestedReaderProps {
@@ -1443,7 +1472,10 @@ export function PlanNestedReader({ seam, visible, index, scale, views, session, 
         const was = reported.current;
         if (was.lead === lead && was.waiting === waiting && was.failure === failure) return;
         reported.current = { lead, waiting, failure };
-        if (was.lead !== lead) onLead(lead);
+        if (was.lead !== lead) {
+            leadProbe?.(lead);
+            onLead(lead);
+        }
         if (was.waiting !== waiting) onWaiting(waiting);
         if (was.failure !== failure) onFailure(failure);
     });

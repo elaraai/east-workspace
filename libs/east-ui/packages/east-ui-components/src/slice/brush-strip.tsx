@@ -238,7 +238,11 @@ export function BrushStrip({ buckets, window: win, nowFrac, height, barHeight, o
     // pointerup can never wedge the strip in a phantom drag. Geometry
     // decisions stay in `brush-math`; the in-flight state threads through
     // the gesture's `memo` (no stale-closure reads) with the `drag` state
-    // mirroring it for the draft rendering.
+    // mirroring it for the draft rendering. Not captured, it hears a drag's
+    // moves and release on the window, through listeners `@use-gesture` adds
+    // passive unless told otherwise, where the `preventDefault` it calls at
+    // each move is refused and the browser says so at every move: they are
+    // added active.
     const bind = useDrag(({ xy: [clientX], first, last, canceled, memo }) => {
         const el = trackRef.current;
         if (el === null) return memo as DragState | undefined;
@@ -300,7 +304,7 @@ export function BrushStrip({ buckets, window: win, nowFrac, height, barHeight, o
         }
         setDrag(next);
         return next;
-    }, { preventDefault: true, pointer: { capture: false } });
+    }, { preventDefault: true, pointer: { capture: false }, eventOptions: { passive: false } });
 
     const draft = drag !== null ? brushDragWindow(drag) : undefined;
     // The window being DISPLAYED: the in-flight draft while dragging (snapped
