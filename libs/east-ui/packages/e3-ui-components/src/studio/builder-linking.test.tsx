@@ -177,4 +177,26 @@ describe("<Studio.Builder> — linking on the canvas (#1673)", () => {
         await act(async () => { fireEvent.click(document.querySelector("[data-studio-link-cancel]")!); });
         expect(canvas(container).hasAttribute("data-linking")).toBe(false);
     });
+
+    test("D-14: one Undo reverses both the follower link / added visual and the leader's switched click (#1963)", async () => {
+        const { container } = await mountLinks();
+        await waitFor(() => expect(tile(container, "l-count")).not.toBeNull());
+        // LNK-7: link l-count to l-channels (whose click filters), switching l-channels to select.
+        await frameAction(container, "l-count", "Link on the canvas");
+        await clickTile(container, "l-channels");
+        await act(async () => { fireEvent.click(document.querySelector<HTMLElement>("[data-studio-link-confirm]")!); });
+        await settle();
+        await waitFor(() => expect(follows(container, "l-count")).toBe("follows Revenue by channel"));
+        // One Undo reverses both the follow and l-channels' click back to filter.
+        await press("Undo");
+        await waitFor(() => expect(follows(container, "l-count")).toBeUndefined());
+        expect((document.querySelector('button[aria-label="Undo"]') as HTMLButtonElement).disabled).toBe(true);
+        // LNK-8: Add a linked visual on l-channels (still filter) switches it to select and adds linked-1.
+        await frameAction(container, "l-channels", "Add a linked visual");
+        await waitFor(() => expect(tilesDrawn(container)).toEqual(["l-regions", "l-channels", "linked-1", "l-count", "l-note"]));
+        // One Undo removes linked-1 AND restores l-channels' click back to filter.
+        await press("Undo");
+        await waitFor(() => expect(tilesDrawn(container)).toEqual(["l-regions", "l-channels", "l-count", "l-note"]));
+        expect((document.querySelector('button[aria-label="Undo"]') as HTMLButtonElement).disabled).toBe(true);
+    });
 });

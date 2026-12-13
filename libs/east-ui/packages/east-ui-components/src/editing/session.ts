@@ -1695,9 +1695,22 @@ export class EditSession<W> {
         this.moving = { base: this.cloneBase(base), read: new Map() };
         if (base.type === "snapshot") {
             this.merge(base, (id) => this.inSnapshot(base.value, id));
+            this.dropNoopRestored(base.value);
             return;
         }
         this.changed();
+    }
+
+    /** Drops restored drafts that produce the exact snapshot already held by the source (#1963). */
+    private dropNoopRestored(collection: unknown): void {
+        if (this.pending === 0 || this.unsettled > 0 || this.transform === undefined) return;
+        const applied = this.applied();
+        if (applied !== undefined && blobEqual(this.encodeCollection(applied), this.encodeCollection(collection))) {
+            this.baseline.clear();
+            this.current.clear();
+            this.draftsChanged();
+            this.changed();
+        }
     }
 
     /**
@@ -1780,7 +1793,7 @@ export class EditSession<W> {
             // still, and the next Save's.
             this.unconfirmed = { payload: request.payload, after, targets };
             this.moving = { base: this.cloneBase(observed), read: new Map() };
-            if (observed.type === "snapshot") { this.merge(observed, (id) => this.inSnapshot(observed.value, id)); return; }
+            if (observed.type === "snapshot") { this.merge(observed, (id) => this.inSnapshot(observed.value, id)); this.dropNoopRestored(observed.value); return; }
             this.changed();
             return;
         }

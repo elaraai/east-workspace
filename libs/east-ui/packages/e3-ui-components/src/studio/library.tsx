@@ -91,6 +91,7 @@ import {
 } from "@elaraai/east-ui-components";
 import { keptRead, useSlotStyles, type PagedLibraryGallery } from "@elaraai/east-ui-components/internal";
 import { useEquivalent } from "../shared/equivalent.js";
+import { useE3ConfigOptional } from "../platform/e3-config.js";
 import { CardIconButton, LibraryNoticeBand, LibraryStage, type LibraryNotice, type ViewOrEdit } from "../shared/library-frame.js";
 import { NamePopover } from "../shared/name-popover.js";
 import { openCodec, tellHost, useOpen } from "../shared/open.js";
@@ -538,9 +539,13 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
     const edit = place?.edit === true;
     const alerts = place === undefined ? undefined : getSomeorUndefined(place.alerts);
     const editKey = `${storageKey}.${libraryKey}.edit`;
+    // Scope persisted library state (open page, Pages/Templates tab) by workspace so different workspaces stay isolated (#1963).
+    const e3 = useE3ConfigOptional();
+    const workspaceScope = e3 === null ? "" : `${e3.apiUrl}|${e3.repo ?? ""}|${e3.workspace ?? ""}`;
+    const scopedKey = (key: string) => (workspaceScope === "" ? key : `${key}@${encodeURIComponent(workspaceScope)}`);
 
     // The view shown: the pages, or — where an author's slice has them — the templates; the viewer's, kept.
-    const { state: kept, setState: setKept } = usePersistedState<{ view: View }>(`${storageKey}.${libraryKey}.view`, { view: "pages" }, readView);
+    const { state: kept, setState: setKept } = usePersistedState<{ view: View }>(scopedKey(`${storageKey}.${libraryKey}.view`), { view: "pages" }, readView);
     const view: View = parts.templates === undefined || write === undefined ? "pages" : kept.view;
     const pickView = useCallback((next: View) => setKept({ view: next }), [setKept]);
     const shown = parts[view];
@@ -548,11 +553,15 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
     // What the frame shows (east-workspace#1893): its host's when given, else its own, kept for a reload. A library that
     // shows nothing in place shows its cards alone, and a readers' never the builder.
     const [asked, show] = useOpen({
-        codec: SHOWS, storageKey: `${storageKey}.${libraryKey}.shows`, given: value.shows, first: LIBRARY,
+        codec: SHOWS, storageKey: scopedKey(`${storageKey}.${libraryKey}.shows`), given: value.shows, first: LIBRARY,
         stands: place === undefined ? nothingStands : whateverStands, onOpen: onShow,
     });
     const shows = useMemo((): Shows => (place === undefined ? LIBRARY
         : asked.type === "edit" && (write === undefined || !edit) ? variant("page", asked.value) : asked), [place, asked, write, edit]);
+    // Trail of pages opened via "Open a page" clicks so readers can return via in-app Back or browser Back (#1963).
+    const [trail, setTrail] = useState<readonly Key[]>([]);
+    const trailRef = useRef(trail);
+    trailRef.current = trail;
     // The card that opened what shows, which takes the focus as the library shows again; and what was done to a page from
     // its More, said under the toolbar until it is closed or something is opened.
     const [opened, setOpened] = useState<string | undefined>(undefined);
@@ -560,12 +569,29 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
     useEffect(() => {
         if (shows.type !== "library") setNotice(undefined);
     }, [shows.type]);
-    const go = useCallback((next: Shows) => {
+    const go = useCallback((next: Shows, keepTrail = false) => {
         if (next.type !== "library") setNotice(undefined);
+        if (!keepTrail) setTrail([]);
         show(next);
     }, [show]);
     const back = useCallback(() => go(LIBRARY), [go]);
+    const backToPrevious = useCallback(() => {
+        const current = trailRef.current;
+        if (current.length === 0) return;
+        const prev = current[current.length - 1]!;
+        setTrail(current.slice(0, -1));
+        go(variant("page", prev), true);
+    }, [go]);
+    useEffect(() => {
+        if (typeof window === "undefined") return;
+        const onPopState = () => {
+            if (trailRef.current.length > 0) backToPrevious();
+        };
+        window.addEventListener("popstate", onPopState);
+        return () => window.removeEventListener("popstate", onPopState);
+    }, [backToPrevious]);
     const onDeleted = useCallback((said: LibraryNotice) => {
+        setTrail([]);
         show(LIBRARY);
         setNotice(said);
     }, [show]);
@@ -671,13 +697,26 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
             onSwitch: (next: ViewOrEdit) => go(variant(next === "view" ? "page" : "edit", key)),
         };
     }, [write, edit, shows, editKey, onDuplicated, onDeleted, go]);
-    // A page a visual's click opens shows in the frame, to read; one asked for in the builder's preview, in the builder.
+    // A page a visual's click opens shows in the frame, to read; push the source page onto the back trail & browser history (#1963).
     const openPage = useCallback((key: Key) => {
-        go(variant("page", key));
+        if (shows.type === "page" && !keyEqual(shows.value, key)) {
+            setTrail((prev) => [...prev, shows.value]);
+            if (typeof window !== "undefined") {
+                try { window.history.pushState({ studioTrail: true }, ""); } catch { /* ignore history errors in sandboxed frames */ }
+            }
+            go(variant("page", key), true);
+        } else {
+            go(variant("page", key));
+        }
         tellHost(onOpen, key);
-    }, [go, onOpen]);
+    }, [shows, go, onOpen]);
     const openInBuilder = useCallback((key: Key) => go(variant("edit", key)), [go]);
     const pagesPart = parts.pages;
+    const previousPage = trail.length > 0 ? trail[trail.length - 1] : undefined;
+    const previous = useMemo(() => (previousPage === undefined ? undefined : {
+        label: m.backToPage({ page: previousPage.page }),
+        onBack: backToPrevious,
+    }), [previousPage, m, backToPrevious]);
     const framed = useMemo((): ReactNode | undefined => {
         if (place === undefined || pagesPart === undefined || shows.type === "library") return undefined;
         const key = shows.value;
@@ -686,8 +725,8 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
                 parts={{ components, sources: place.sources, project: value.project, id: value.id }} />;
         }
         return <StudioPageFrame key={`page:${printKey(key)}`} part={pagesPart} page={key} parts={{ components, sources: place.sources }} alerts={alerts} author={frameAuthor}
-            onBack={back} onOpen={openPage} storageKey={`${storageKey}.${libraryKey}.shown`} />;
-    }, [place, pagesPart, shows, frameAuthor, edit, alerts, back, openInBuilder, openPage, components, value.project, value.id, storageKey, libraryKey]);
+            onBack={back} previous={previous} onOpen={openPage} storageKey={`${storageKey}.${libraryKey}.shown`} />;
+    }, [place, pagesPart, shows, frameAuthor, edit, alerts, back, previous, openInBuilder, openPage, components, value.project, value.id, storageKey, libraryKey]);
 
     if (misscoped !== undefined) {
         const templates = misscoped === "templates";

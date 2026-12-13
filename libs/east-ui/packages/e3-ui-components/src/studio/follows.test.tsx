@@ -146,4 +146,13 @@ describe("the Follows block (#1673)", () => {
         await press(screen.getByRole("option", { name: "Nothing" }));
         expect(edits.map((visual) => visual.follow)).toEqual([none]);
     });
+
+    test("removed leader does not leak its internal tile id in the Match hint (#1963)", () => {
+        const follower = cell("c-sent", v.of("dispatch", v.column({ x: v.group("sent_at", { bucket: "month" }), values: [v.count()] }), {
+            follow: { leader: "x-removed", from: "ticket", to: "customer_id", empty: variant("all", null) },
+        }));
+        const { container } = mount(follower, [follower]);
+        expect(hints(container)).toContain("Removed visual's ticket against Dispatch's Customer id.");
+        expect(container.textContent).not.toContain("x-removed");
+    });
 });

@@ -49,6 +49,7 @@ describe("<Studio.Builder> — Save as template (#997)", () => {
         // The design system's edit popover, hanging from the button: its head names the page it saves.
         expect(screen.getByRole("button", { name: "Save as template" }).closest("[data-part=trigger]")!.getAttribute("data-state")).toBe("open");
         expect(popover.getByText("Save as template ·").textContent).toBe("Save as template · Overview");
+        expect(popover.getByText("Saves the page as last saved — unsaved edits on screen are not included.")).toBeTruthy();
         expect((popover.getByRole("textbox", { name: "Template name" }) as HTMLInputElement).value).toBe("Overview template");
         await act(async () => { fireEvent.click(popover.getByRole("button", { name: "Save template" })); });
         await settle();

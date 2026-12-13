@@ -95,11 +95,11 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Box, Button as ChakraButton, Menu as ChakraMenu } from "@chakra-ui/react";
 import { faDiagramNext, faEllipsis, faLink } from "@fortawesome/free-solid-svg-icons";
 import {
-    ArrayType, StringType, decodeBeast2For, encodeBeast2For, equalFor, none, printFor, some, toEastTypeValue, variant, type ValueTypeOf,
+    ArrayType, StringType, decodeBeast2For, encodeBeast2For, equalFor, isValueOf, none, printFor, some, toEastTypeValue, variant, type PatchPath, type ValueTypeOf,
 } from "@elaraai/east";
 import { Editing, EditingDraftFieldType, SnapGrid } from "@elaraai/east-ui/internal";
 import {
-    PalettePageType, Studio, StudioBuilderComponent, StudioCellType, StudioContentType, StudioEntryType, StudioKeyType, builderKeys, studioEditors,
+    PalettePageType, Studio, StudioBuilderComponent, StudioCellType, StudioContentType, StudioEntryType, StudioKeyType, builderKeys, studioEditors, studioFiltersKey, studioSelectionsKey,
 } from "@elaraai/e3-ui/internal";
 import {
     BannerView,
@@ -108,6 +108,7 @@ import {
     NARROW_FRAME,
     SNAP_GRID_HOST_RANK,
     SnapGridEditor,
+    StateRuntime,
     Toolbar,
     implementUIComponent,
     useContainerWidth,
@@ -116,6 +117,7 @@ import {
     usePersistedState,
     useTrackedEvaluation,
     type BuilderFrameDock,
+    type EditIssue,
     type SnapGridEditorCell,
     type SnapGridEditorEditing,
     type SnapGridEditorHandle,
@@ -268,6 +270,11 @@ export interface StudioBuilderInPlace {
     readonly viewEdit: ((unsaved: number) => ToolbarItem) | undefined;
     /** The page's actions: the toolbar's More then always stands at the row's end. */
     readonly actions: StudioPageActions;
+    /** Present when the open page was deleted in another tab while this tab still holds unsaved edits (#1963). */
+    readonly deleted?: {
+        readonly onRecreate: (draft: { readonly title: string; readonly cells: readonly Cell[]; readonly filters: readonly StartingFilter[] }) => Promise<string | undefined>;
+        readonly onDiscard: () => void;
+    } | undefined;
 }
 
 /** What a builder is given beside the page it is over: its payload's parts, but the record. */
@@ -488,11 +495,33 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
             <Box css={filterStyles.bar}><Toolbar items={startingItems} /></Box>
         </Box>
     );
-    // Open the in-place preview: the page as this browser's reader of it sees it.
+    // Open the in-place preview: snapshot the page's reader filters/selections so anything changed in Preview is restored on exit (#1963).
+    const previewSnapshot = useRef<{ readonly key: StudioKey; readonly filters: Uint8Array | undefined; readonly selections: Uint8Array | undefined } | undefined>(undefined);
+    const restorePreview = useCallback(() => {
+        const snap = previewSnapshot.current;
+        if (snap === undefined) return;
+        previewSnapshot.current = undefined;
+        const store = StateRuntime.getStore();
+        store.write(studioFiltersKey(snap.key), snap.filters);
+        store.write(studioSelectionsKey(snap.key), snap.selections);
+    }, []);
+    useEffect(() => restorePreview, [restorePreview]);
     const showPreview = useCallback(() => {
+        if (previewSnapshot.current === undefined) {
+            const store = StateRuntime.getStore();
+            previewSnapshot.current = {
+                key: open,
+                filters: store.read(studioFiltersKey(open)),
+                selections: store.read(studioSelectionsKey(open)),
+            };
+        }
         setPublishing(false);
         setPreviewing(true);
-    }, []);
+    }, [open]);
+    const exitPreview = useCallback(() => {
+        restorePreview();
+        setPreviewing(false);
+    }, [restorePreview]);
     // What a reader of a page starts with in the preview: the open page's starting filters as drafted, another's as saved.
     const entryAt = source.entryOf;
     const previewStartsWith = useCallback((page: StudioKey): readonly PageFilter[] => {
@@ -527,14 +556,17 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
             name: cell.title.type === "some" ? cell.title.value : made ?? tileOf(cell.content)?.name ?? east.contentWords(cell.content, sourceNames, componentNames),
         };
     }), [cells, sources, tileOf, east, sourceNames, componentNames, m]);
-    // Linking on the canvas (LNK-6, LNK-7): a link's edits are requests on its placements, one gesture each — the
-    // leader's first, where linking switched its click, then the follower's, which stays selected.
+    // Linking on the canvas (LNK-6, LNK-7): a link's edits are requests on its placements — multi-request links share a
+    // single join key so one Undo reverses both the leader click switch and the follower link/visual (#1963).
     const asked = useRef<Request[]>([]);
+    const linkSeq = useRef(0);
+    const [requestJoin, setRequestJoin] = useState<string | undefined>(undefined);
     /** Asks the canvas for changes, a gesture each, in order: the first now, each next as the one before is taken. */
     const ask = useCallback((requests: readonly Request[]) => {
         const [first, ...rest] = requests;
         if (first === undefined) return;
         asked.current = rest;
+        setRequestJoin(rest.length > 0 ? `link-${++linkSeq.current}` : undefined);
         setUi({ selected: some(first.key), request: some(first) });
     }, []);
     const onLinked = useCallback((edits: readonly { readonly key: string; readonly visual: Visual }[]) => {
@@ -664,6 +696,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
             }
             // A gesture taken: the next a link asked for, if one waits.
             const waiting = next.request.type === "none" ? asked.current.shift() : undefined;
+            if (waiting === undefined && next.request.type === "none" && asked.current.length === 0) setRequestJoin(undefined);
             setUi(waiting === undefined ? next : { selected: some(waiting.key), request: some(waiting) });
             return null;
         },
@@ -746,12 +779,33 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
     }, [listedByKey, sourceNames, storageKey, pickMissingField, linking]);
 
     // ── The publish summary & payload (shared by Publish… popover and Preview) ──
-    const summary = useMemo(() => (entry === undefined ? undefined
+    const summary = useMemo(() => {
+        if (entry === undefined) return undefined;
         // A template is not published: it is given no published version, whatever its entry holds.
-        : east.publishSummary(components, sourceNames, entry.kind.type === "template" ? none : entry.live,
+        const raw = east.publishSummary(components, sourceNames, entry.kind.type === "template" ? none : entry.live,
             { title, cells: [...cells], filters: [...starting.drafted] }, { title, cells: [...saved], filters: [...savedFilters] },
-            entry.kind.type === "template")),
-    [east, components, sourceNames, entry, title, cells, saved, starting.drafted, savedFilters]);
+            entry.kind.type === "template");
+        // Prefer each visual's displayed auto-title (e.g. "Revenue by month") over generic "Column chart · Orders" (#1963).
+        const liveCells = entry.kind.type === "page" && entry.live.type === "some" ? entry.live.value.page.cells : [];
+        const displayNames = new Map<string, string>();
+        for (const cell of [...liveCells, ...cells]) {
+            if (cell.title.type === "some") {
+                displayNames.set(cell.key, cell.title.value);
+            } else if (cell.content.type === "visual") {
+                const src = sources.find((listed) => stringEqual(listed.key, cell.content.type === "visual" ? cell.content.value.source : ""));
+                const made = src === undefined ? undefined : visualName(cell.content.value.view, src, m);
+                if (made !== undefined) displayNames.set(cell.key, made);
+            }
+        }
+        return {
+            ...raw,
+            changes: raw.changes.map((row) => {
+                if (row.change.type === "filters") return row;
+                const display = displayNames.get(row.change.value.cell);
+                return display === undefined ? row : { ...row, name: display };
+            }),
+        };
+    }, [east, components, sourceNames, sources, m, entry, title, cells, saved, starting.drafted, savedFilters]);
     const publish = source.publish;
     const preview = useMemo(() => (summary === undefined ? undefined : {
         project: open.project,
@@ -764,8 +818,8 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         // entry, its draft the placements and the starting filters the canvas draws.
         onPublish: () => (entry === undefined ? Promise.resolve(east.publishRefusal(variant("invalid", { message: m.noPageOpen() })))
             : publish({ ...entry, draft: { title, cells: [...cells], filters: [...starting.drafted] } })),
-        onExit: some(() => { setPreviewing(false); return null; }),
-    }), [summary, open, title, applying, publish, entry, cells, starting.drafted, east, m]);
+        onExit: some(() => { exitPreview(); return null; }),
+    }), [summary, open, title, applying, publish, entry, cells, starting.drafted, east, m, exitPreview]);
 
     // ── The toolbar: the page's status, Save as template, Preview and Publish… ──
     const status = useMemo(() => (entry === undefined ? undefined : pageStanding(entry, east, sourceNames, componentNames, m)),
@@ -808,7 +862,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         );
         const hung = actions === undefined ? chip : actions.hang(chip);
         if (!folded) return hung;
-        const withTemplate = <StudioSaveTemplate value={saveTemplate} open={naming} onOpenChange={setNaming} anchor={hung} />;
+        const withTemplate = <StudioSaveTemplate value={saveTemplate} unsaved={unsaved > 0} open={naming} onOpenChange={setNaming} anchor={hung} />;
         return preview === undefined ? withTemplate : <StudioPublishPopover value={preview} open={canvasPublishing} onOpenChange={setPublishing} anchor={withTemplate} />;
     };
     // No filter rail in the toolbar: a reader's filters are the Preview's, over the page, and the page's starting filters
@@ -825,7 +879,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         end: [{
             key: "studio.phone", forms: [null], phone: {
                 grow: true,
-                form: <StudioPhoneBar status={status} saveTemplate={saveTemplate} project={open.project}
+                form: <StudioPhoneBar status={status} saveTemplate={saveTemplate} unsaved={unsaved > 0} project={open.project}
                     onPreview={showPreview} publish={preview} publishing={canvasPublishing} onPublishingChange={setPublishing} />,
             },
         } satisfies ToolbarItem],
@@ -834,7 +888,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         end: [
             {
                 key: "save-template", side: "end", rank: RANK_MORE, bundle: MORE_BUNDLE,
-                forms: [<StudioSaveTemplate value={saveTemplate} />, null],
+                forms: [<StudioSaveTemplate value={saveTemplate} unsaved={unsaved > 0} />, null],
             } satisfies ToolbarItem,
             // As tall as every control in the row (`sm`, 28px, ruled 23 Oct 2026).
             {
@@ -978,6 +1032,87 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         if (!next && phone) setPlacing(undefined);
     };
 
+    // Human-readable conflict values for Studio tiles so conflict cards never dump raw AST structs (#1963).
+    const conflictValue = useCallback((_issue: EditIssue, _at: PatchPath, held: unknown): string | undefined => {
+        if (isValueOf(held, StudioContentType)) {
+            const content = held as Content;
+            if (content.type === "visual") {
+                const visual = content.value;
+                const src = sources.find((listed) => stringEqual(listed.key, visual.source));
+                const label = (src === undefined ? undefined : visualName(visual.view, src, m)) ?? east.contentWords(content, sourceNames, componentNames);
+                const extras: string[] = [];
+                if (visual.where.type === "some") extras.push("filtered");
+                if (visual.follow.type === "some") extras.push("following");
+                return extras.length === 0 ? label : `${label} (${extras.join(", ")})`;
+            }
+            if (content.type === "text") {
+                const head = content.value.heading.type === "some" ? content.value.heading.value.trim() : "";
+                return head === "" ? m.textCard() : `${m.textCard()}: ${head}`;
+            }
+            if (content.type === "component") return componentNames.get(content.value) ?? content.value;
+            if (content.type === "group") return content.value.type === "across" ? m.groupRow() : m.groupColumn();
+        }
+        if (isValueOf(held, SnapGrid.Types.Size)) {
+            const sz = held as ValueTypeOf<typeof SnapGrid.Types.Size>;
+            switch (sz.type) {
+                case "share": return m.percent({ percent: words.number(Math.round(sz.value)) });
+                case "fixed": return m.px({ px: words.number(sz.value) });
+                case "content": return m.sizeContent();
+                case "fill": return m.sizeFill();
+            }
+        }
+        return undefined;
+    }, [sources, m, east, sourceNames, componentNames, words]);
+
+    // Recovery banner when the page was deleted in another tab while unsaved edits exist here (#1963).
+    const deleted = inPlace?.deleted;
+    const [recreating, setRecreating] = useState(false);
+    const [deletedError, setDeletedError] = useState<string | undefined>(undefined);
+    const deletedBanner = deleted === undefined ? null : (
+        <BannerView
+            status="error"
+            title={m.pageDeletedElsewhere({ title })}
+            description={deletedError ?? m.pageDeletedElsewhereHint()}
+            actions={(
+                <>
+                    <ChakraButton
+                        type="button"
+                        variant="solid"
+                        size="xs"
+                        loading={recreating}
+                        data-studio-deleted-save=""
+                        onClick={async () => {
+                            setRecreating(true);
+                            setDeletedError(undefined);
+                            try {
+                                const refused = await deleted.onRecreate({ title, cells: [...cells], filters: [...starting.drafted] });
+                                if (refused === undefined) history.discard();
+                                else setDeletedError(refused);
+                            } finally {
+                                setRecreating(false);
+                            }
+                        }}
+                    >
+                        {m.saveAsNewPage()}
+                    </ChakraButton>
+                    <ChakraButton
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={recreating}
+                        data-studio-deleted-discard=""
+                        onClick={() => {
+                            history.discard();
+                            deleted.onDiscard();
+                        }}
+                    >
+                        {m.discardEdits()}
+                    </ChakraButton>
+                </>
+            )}
+        />
+    );
+
     if (source.error !== undefined) return <BannerView status="error" title={source.error} />;
     if (entry === undefined) {
         return (
@@ -1006,8 +1141,10 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
                         toolbar={toolbar}
                         joined={joined}
                         head={startingRail}
-                        banners={linking.surface}
+                        banners={deletedBanner !== null || linking.surface !== null ? <>{deletedBanner}{linking.surface}</> : undefined}
                         tileActions={tileActions}
+                        requestJoin={requestJoin}
+                        conflictValue={conflictValue}
                         renderContent={renderContent}
                         onEdit={editPlacement}
                         panes={{

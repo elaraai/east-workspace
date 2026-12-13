@@ -169,7 +169,7 @@ export function StudioFollows({ placement, visual, placements, sources, field, o
             {leaderBox}
             {field({
                 label: m.match(), part: "follow",
-                hint: m.matchHint({ leaderSource: leaderSource?.name ?? leader?.source ?? follow.leader, from: fromLabel, source: own?.name ?? visual.source, to: said(own, follow.to) }),
+                hint: m.matchHint({ leaderSource: leaderSource?.name ?? leader?.source ?? m.removedVisual(), from: fromLabel, source: own?.name ?? visual.source, to: said(own, follow.to) }),
                 children: (
                     <Box css={styles.match} data-configure-match="">
                         <PickBox label={m.matchFrom({ leader: nameOf(follow.leader) ?? m.followRemoved() })} said={fromLabel} sections={fromSections}

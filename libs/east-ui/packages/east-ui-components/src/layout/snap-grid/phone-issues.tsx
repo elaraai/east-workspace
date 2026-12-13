@@ -20,6 +20,7 @@ import { useSlotStyles } from "../../theme/slot-styles.js";
 import { conflictCards } from "../../editing/conflicts.js";
 import type { EditHistory } from "../../editing/history.js";
 import type { EditIssue, EditSession } from "../../editing/session.js";
+import type { HistoryBarProps } from "../../editing/HistoryBar.js";
 import type { SnapGridWords } from "./messages.js";
 import type { SnapGridEntryRef, SnapGridNode } from "./use-snap-grid-editing.js";
 
@@ -32,6 +33,8 @@ export interface SnapGridPhoneIssuesProps {
     readonly words: SnapGridWords;
     /** A tile's name, for an issue. */
     readonly where: (issue: EditIssue) => string;
+    /** Optional formatter for conflict values in the host's own words (#1963). */
+    readonly conflictValue?: HistoryBarProps<SnapGridEntryRef>["conflictValue"] | undefined;
 }
 
 /**
@@ -40,11 +43,11 @@ export interface SnapGridPhoneIssuesProps {
  * @param props - The session, the nodes, the words, and how an issue is named
  * @returns The cards
  */
-export function SnapGridPhoneIssues({ session, nodes, words, where }: SnapGridPhoneIssuesProps) {
+export function SnapGridPhoneIssues({ session, nodes, words, where, conflictValue }: SnapGridPhoneIssuesProps) {
     useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
     const styles = useSlotStyles("snapGridPhone");
     const m = words.m;
-    const cards = conflictCards(session, words, where, undefined, undefined).filter((card) => card.choice === undefined);
+    const cards = conflictCards(session, words, where, undefined, conflictValue).filter((card) => card.choice === undefined);
     const readiness = session.readiness;
     const others = readiness.type === "ready" ? session.issues : readiness.value;
     if (cards.length === 0 && others.length === 0) {

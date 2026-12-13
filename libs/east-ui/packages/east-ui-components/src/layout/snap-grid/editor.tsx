@@ -121,7 +121,7 @@ import { SnapGridPhoneCanvas, type SnapGridPhoneOptions, type SnapGridPlacing } 
 import { SnapGridPhoneIssues } from "./phone-issues.js";
 import { historyToolbarItem } from "../../editing/history-item.js";
 import { SessionBanners } from "../../editing/banners.js";
-import type { HistoryAction } from "../../editing/HistoryBar.js";
+import type { HistoryAction, HistoryBarProps } from "../../editing/HistoryBar.js";
 import type { EditHistory } from "../../editing/history.js";
 import { historyShortcut } from "../../editing/shortcuts.js";
 import type { EditIssue, EditSession } from "../../editing/session.js";
@@ -129,7 +129,7 @@ import { sessionErrorText } from "../../editing/messages.js";
 import { useDragLayerOptional, useDragTarget, type DragEventValue, type DragMeta, type DragPayload, type DropVeto } from "../../dnd/drag-layer";
 import { useIRCanDrop, type CanDropFn } from "../../dnd/ir-can-drop";
 import { followPointer } from "../../pointer/follow-pointer.js";
-import { useSnapGridEditing, type SnapGridJoined } from "./use-snap-grid-editing.js";
+import { useSnapGridEditing, type SnapGridEntryRef, type SnapGridJoined } from "./use-snap-grid-editing.js";
 import { useSnapGridWords, type SnapGridWords } from "./messages.js";
 import {
     LAYOUT_DEFAULTS, SNAP_GRID_CELL, SNAP_GRID_STACKED_BELOW, dropAt as dropAtLayout, find, landingOf, layoutPage, neighbourOf,
@@ -247,6 +247,17 @@ export interface SnapGridEditorProps {
      * menu of what the tile shows (#1673). Omitted, the tile draws its own.
      */
     tileActions?: ((key: string) => readonly SnapGridTileAction[]) | undefined;
+    /**
+     * Run key shared across consecutive host requests so multi-tile edits (such
+     * as linking a visual and switching its leader's click) compose into a
+     * single Undo step (#1963).
+     */
+    requestJoin?: string | undefined;
+    /**
+     * Formats a conflict card's value in the host's own words so nested tile
+     * payloads read cleanly instead of raw AST structs (#1963).
+     */
+    conflictValue?: HistoryBarProps<SnapGridEntryRef>["conflictValue"] | undefined;
 }
 
 /** Kept design width and zoom when the host binds no view state (#1963). */
@@ -267,7 +278,7 @@ const readKeptView: KeptReader<KeptView> = keptRead.record<KeptView>({
  * @param props - The value, its storage key and any host toolbar items
  * @returns The canvas
  */
-export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, toolbarItems, toolbar, panes, renderContent, phone: phoneOptions, onEdit, head, joined, banners: hostBanners, tileActions, editorRef }: SnapGridEditorProps) {
+export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, toolbarItems, toolbar, panes, renderContent, phone: phoneOptions, onEdit, head, joined, banners: hostBanners, tileActions, editorRef, requestJoin, conflictValue }: SnapGridEditorProps) {
     const words = useSnapGridWords();
     const m = words.m;
     const recipe = useSlotRecipe({ key: "snapGrid" });
@@ -703,7 +714,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                 case "heightAs": setKind("h", change.value.type); break;
                 case "direction": turn(node.key, change.value.type); break;
                 case "equal": equal(node.key); break;
-                case "field": field(node.key, change.value.name, change.value.value); break;
+                case "field": field(node.key, change.value.name, change.value.value, requestJoin); break;
                 case "duplicate": {
                     const copy = duplicate(node.key);
                     if (copy !== undefined) {
@@ -713,7 +724,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                     break;
                 }
                 case "add": {
-                    const added = insert(node.key, change.value);
+                    const added = insert(node.key, change.value, requestJoin);
                     if (added !== undefined) {
                         selecting = some(added.key);
                         announce(m.announceAdded({ label: added.label }));
@@ -727,7 +738,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         } catch (err) {
             console.error("[SnapGrid] ui state write failed:", err);
         }
-    }, [request, bound, size, turn, equal, field, duplicate, insert, announce, m, labelOf]);
+    }, [request, bound, size, turn, equal, field, duplicate, insert, announce, m, labelOf, requestJoin]);
 
     // ── An Apply a screen asks for (#998) — the drafts applied, then answered ─
     const applyBind = value.apply.type === "some" ? value.apply.value : undefined;
@@ -902,6 +913,15 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         if (selected !== null) select(null);
     };
 
+    // Remember each tile's human-readable label across removals so conflicts on a removed tile name the tile, not its internal id (#1963).
+    const rememberedLabels = useRef(new Map<string, string>());
+    for (const cell of value.cells) {
+        if (cell.label.type === "some") rememberedLabels.current.set(cell.key, cell.label.value);
+    }
+    for (const node of nodes.values()) {
+        rememberedLabels.current.set(node.id, node.label);
+        rememberedLabels.current.set(node.key, node.label);
+    }
     const keyOfId = useCallback((id: string) => [...nodes.values()].find((n) => n.id === id)?.key, [nodes]);
     const onIssue = useCallback((issue: EditIssue) => {
         const key = keyOfId(issue.entry);
@@ -912,7 +932,8 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
     // A tile as the page shows it, in the frame's banners and its conflicts' cards: its label — `Breakdown bars` — else its id.
     const tileWhere = useCallback((issue: EditIssue) => {
         const key = keyOfId(issue.entry);
-        return key === undefined ? issue.entry : labelOf(key);
+        if (key !== undefined) return labelOf(key);
+        return rememberedLabels.current.get(issue.entry) ?? issue.entry;
     }, [keyOfId, labelOf]);
     // An issue of the host's own session in the host's words (#1673); one of the canvas's by its tile.
     const where = useCallback((issue: EditIssue) => {
@@ -925,7 +946,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
     const hostEnd = panes?.end;
     const issuesDock = phone && hostEnd !== undefined && !("element" in hostEnd) ? hostEnd : undefined;
     const openIssues = () => { setPhoneTab("issues"); issuesDock?.onCollapsedChange?.(false); };
-    const history = historyToolbarItem({ session: subject, words, editing: false, onAction: action, onIssue, where, onOpenIssues: issuesDock === undefined ? undefined : openIssues });
+    const history = historyToolbarItem({ session: subject, words, editing: false, onAction: action, onIssue, where, conflictValue, onOpenIssues: issuesDock === undefined ? undefined : openIssues });
 
     // ── The toolbar: the host's start items, the canvas's own, the history item, the host's end items ──
     const items = useCanvasToolbar({
@@ -949,7 +970,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         onTabChange: setPhoneTab,
         tabs: [...(issuesDock.tabs ?? []), {
             key: "issues", label: m.phoneIssues(), count: words.number(issuesCount),
-            body: <SnapGridPhoneIssues session={subject} nodes={nodes} words={words} where={where} />,
+            body: <SnapGridPhoneIssues session={subject} nodes={nodes} words={words} where={where} conflictValue={conflictValue} />,
         }],
     } : panes?.end ?? (eastPaneEnd !== undefined
         ? { element: <EastChakraComponent value={eastPaneEnd} storageKey={`${storageKey}.pane.end`} /> } : undefined);

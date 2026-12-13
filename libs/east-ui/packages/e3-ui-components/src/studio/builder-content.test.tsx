@@ -171,7 +171,8 @@ describe("<Studio.Builder> — what a placement holds (#1669)", () => {
         const dialog = screen.getByRole("dialog");
         expect([...dialog.querySelectorAll("[data-publish-change]")].map((row) => [row.getAttribute("data-publish-change"), row.textContent])).toEqual([
             ["configured", "Configured Texttext edited"],
-            ["configured", "Configured Bar chart · Salesview Column chart → Bar chart · values 1 → 2"],
+            // Named by its displayed visual title (TIL-1 / #1963), matching the tile above.
+            ["configured", "Configured Revenue by regionview Column chart → Bar chart · values 1 → 2"],
             ["added", "Added KPI · stockrow 1 · 33% × 100%"],
             ["added", "Added KPI railpage · 100% × content"],
         ]);

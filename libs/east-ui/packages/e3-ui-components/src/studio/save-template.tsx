@@ -40,6 +40,8 @@ type StudioSaveTemplateValue = ValueTypeOf<typeof StudioSaveTemplatePayloadType>
 export type StudioSaveTemplateProps = {
     /** The open page's title, whether it can be saved, the names taken, and the save. */
     value: StudioSaveTemplateValue;
+    /** Whether the open page has unsaved edits on screen that won't be included in the template (#1963). */
+    unsaved?: boolean | undefined;
 } & (
     | {
         anchor?: undefined;
@@ -101,6 +103,10 @@ export const StudioSaveTemplate = memo(function StudioSaveTemplate(props: Studio
                 const refused = await onSave(name);
                 return refused.type === "some" ? refused.value : undefined;
             }}
-        />
+        >
+            {props.unsaved === true && (
+                <Box as="span" css={edit.hint} data-studio-save-template-unsaved="">{m.saveTemplateUnsaved()}</Box>
+            )}
+        </NamePopover>
     );
 });

@@ -150,6 +150,8 @@ export interface StudioMessages {
     followNothing: () => string;
     /** A follower's tag when its leader is no longer on the page (LNK-5). */
     followRemoved: () => string;
+    /** Plain label for a removed leader inside the Match hint when the leader is gone (`Removed visual`). */
+    removedVisual: () => string;
     /** What a follower's tag names for assistive technology: the visual it follows, and what is selected. */
     followsName: (p: { leader: string; selected: string }) => string;
     /** A follower that asks for a pick, with nothing selected: its title, naming the leader's field and the leader (LNK-5). */
@@ -563,6 +565,16 @@ export interface StudioMessages {
     moreFor: (p: { title: string }) => string;
     /** Back to library: the first of the toolbar where the page library shows a page, or the builder, in its own frame. */
     backToLibrary: () => string;
+    /** Back to the source page that opened this page on click (`Back to Every visual`). */
+    backToPage: (p: { page: string }) => string;
+    /** Banner title when the open page with unsaved edits was deleted in another tab (`{title} was deleted`). */
+    pageDeletedElsewhere: (p: { title: string }) => string;
+    /** Banner description explaining unsaved edits are preserved and can be saved as a new page or discarded. */
+    pageDeletedElsewhereHint: () => string;
+    /** Action to recreate a page that was deleted elsewhere with the tab's unsaved edits (`Save as new page`). */
+    saveAsNewPage: () => string;
+    /** Action to discard unsaved edits after a page was deleted elsewhere (`Discard`). */
+    discardEdits: () => string;
     /** View · Edit — the switch's name, for the keyboard. */
     viewOrEdit: () => string;
     /** The switch's View: the page as its readers see it. */
@@ -751,6 +763,8 @@ export interface StudioMessages {
     templateNameFor: (p: { page: string }) => string;
     /** Why it is disabled while a template is open. */
     templateOpen: () => string;
+    /** Hint shown in Save as template popover when unsaved edits exist on screen. */
+    saveTemplateUnsaved: () => string;
     /** The publish preview's bar — `● Preview`. */
     preview: () => string;
     /** The device strip's accessible name. */

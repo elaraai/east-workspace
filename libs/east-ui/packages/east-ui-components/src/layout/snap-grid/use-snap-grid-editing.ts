@@ -166,7 +166,7 @@ export interface SnapGridEditing {
      * @returns Whether it was drafted: not for a field the entry lacks, one of
      *   those, bytes of a value of another type, or the value it holds
      */
-    field(key: string, name: string, bytes: Uint8Array): boolean;
+    field(key: string, name: string, bytes: Uint8Array, joins?: string): boolean;
     /** Copy a tile's entry under a fresh key, to its right (#1672). Stable. @returns The copy's key, when it was drafted */
     duplicate(key: string): string | undefined;
     /**
@@ -175,7 +175,7 @@ export interface SnapGridEditing {
      * and its group the canvas's — never the host's. Stable.
      * @returns The new tile's key and its name, when it was drafted: not for bytes that are no entry, or below a tile the canvas does not hold
      */
-    insert(after: string, bytes: Uint8Array): { readonly key: string; readonly label: string } | undefined;
+    insert(after: string, bytes: Uint8Array, joins?: string): { readonly key: string; readonly label: string } | undefined;
     /** A history item action. Stable. */
     action(action: HistoryAction): void;
 }
@@ -446,7 +446,10 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
             if (entry === undefined) continue;
             // A placed row stands after the row before it in the order the edit leaves.
             const at = order.indexOf(id);
-            const place: Placement = !placed.has(id) ? was.place
+            const alreadyStart = at === 0 && order.length > 1
+                && was.place.type === "some" && was.place.value.type === "ordered"
+                && was.place.value.value.type === "before" && was.place.value.value.value === order[1];
+            const place: Placement = !placed.has(id) || alreadyStart ? was.place
                 : at <= 0 ? some(variant("ordered", variant("start", null)))
                     : some(variant("ordered", variant("after", order[at - 1]!)));
             updates.push({ id, before: was, after: { draft: variant("value", entry), wire: { id }, place } });
@@ -576,7 +579,7 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
             const fresh = groupKeys();
             return commit(normalize(removeTile(tree, nodeKey), fresh), "remove", `Remove ${labelOf(nodeKey)}`);
         },
-        field(nodeKey: string, name: string, bytes: Uint8Array): boolean {
+        field(nodeKey: string, name: string, bytes: Uint8Array, joins?: string): boolean {
             const node = nodes.get(nodeKey);
             const held = fieldCodecs.get(name);
             if (node === undefined || held === undefined) return false;
@@ -589,7 +592,7 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
                 return false;
             }
             if (held.equal(row[name], read)) return false;
-            return commit(tree, "typed", `Edit ${node.label}`, new Map([[nodeKey, { ...row, [name]: read }]]));
+            return commit(tree, "typed", `Edit ${node.label}`, new Map([[nodeKey, { ...row, [name]: read }]]), joins);
         },
         duplicate(nodeKey: string): string | undefined {
             const found = find(tree, nodeKey);
@@ -605,7 +608,7 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
             if (next === undefined) return undefined;
             return commit(next, "insert", `Duplicate ${node.label}`, new Map([[copy.node.key, entry]])) ? copy.node.key : undefined;
         },
-        insert(after: string, bytes: Uint8Array): { readonly key: string; readonly label: string } | undefined {
+        insert(after: string, bytes: Uint8Array, joins?: string): { readonly key: string; readonly label: string } | undefined {
             const found = find(tree, after);
             if (found === null || isGroup(found.node)) return undefined;
             let given: Entry;
@@ -624,7 +627,7 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
             // Below it; where that would make a group the canvas cannot make, to its right.
             const next = placeNew(tile.node, after, ["below", "right"], keeping(w, h));
             if (next === undefined) return undefined;
-            return commit(next, "insert", `Add ${tile.label}`, new Map([[tile.node.key, entry]])) ? { key: tile.node.key, label: tile.label } : undefined;
+            return commit(next, "insert", `Add ${tile.label}`, new Map([[tile.node.key, entry]]), joins) ? { key: tile.node.key, label: tile.label } : undefined;
         },
         action(act: HistoryAction): void {
             if (history !== undefined) history.act(act);
@@ -643,9 +646,9 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
     const turnGesture = useCallback((nodeKey: string, direction: LayoutDirection) => current.current.turn(nodeKey, direction), []);
     const equal = useCallback((nodeKey: string) => current.current.equal(nodeKey), []);
     const remove = useCallback((nodeKey: string) => current.current.remove(nodeKey), []);
-    const field = useCallback((nodeKey: string, name: string, bytes: Uint8Array) => current.current.field(nodeKey, name, bytes), []);
+    const field = useCallback((nodeKey: string, name: string, bytes: Uint8Array, joins?: string) => current.current.field(nodeKey, name, bytes, joins), []);
     const duplicate = useCallback((nodeKey: string) => current.current.duplicate(nodeKey), []);
-    const insert = useCallback((after: string, bytes: Uint8Array) => current.current.insert(after, bytes), []);
+    const insert = useCallback((after: string, bytes: Uint8Array, joins?: string) => current.current.insert(after, bytes, joins), []);
     const action = useCallback((a: HistoryAction) => current.current.action(a), []);
 
     // ── The rows the canvas draws, heard by the author (#996) ──────────
