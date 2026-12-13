@@ -127,6 +127,45 @@ A workspace keeps what is saved, published, copied and deleted in it. Deploy
 the package to another name (`make studio WS=studio-2`), or remove the
 workspace (`e3 workspace remove`), to start again from the package's own.
 
+## The studio-full lab
+
+The whole Studio, for trying every feature, setting and layout of it by hand
+(east-workspace#1963). [`studio-full/TEST_SCRIPT.md`](studio-full/TEST_SCRIPT.md)
+is the procedure: some four hundred numbered cases, each with what to do and
+what must be seen, and the lab's own numbers to check a visual against.
+
+```bash
+make studio-full WS=studio-full-run1           # deploy and run; "studio-full" unless WS is given
+make page
+make serve-api                                 # leave running
+make serve-page                                # leave running, in another terminal
+```
+
+Then open `http://<host>:4300/?task=studio_full_library#studio-full-run1` for
+an author, and `?task=studio_full_readers#studio-full-run1` for a reader.
+
+Its data is a trail-gear supplier's, generated in the package and the same in
+every deployment:
+
+- **Six sources**, between them every kind of field and every way a source is
+  bound: 3,000 orders read a window at a time (`Data.bindPaged`), 180 days of
+  a forecast read whole, 240 readings held in a Dict, 60 tickets in a record
+  (`Record.bind`), 48 shipments with a field of every East type beside its
+  optional twin, and a source with no rows.
+- **Five components**: two framed, one bare, one withdrawn, one listed twice
+  on purpose.
+- **Seven pages, a template and another project's page**: one of every visual
+  with a starting filter, a page a bar's click opens, a published page whose
+  draft has moved on, a list that leads a KPI and a table, a page over every
+  field type, a page of tiles that cannot draw (each for its own reason), and
+  a draft of every way a placement is sized.
+- **Two alerts** on one visual, one watching and one paused.
+
+The deploy starts two runners, `east-node` (the records' indexes) and
+`east-c` (the `ui()` tasks): both must be on `PATH`. A run of the script
+changes the workspace, so each run starts on a workspace of its own
+(`WS=studio-full-run2`).
+
 ## The sheet-records lab
 
 The two indexed Sheet examples at scale (east-workspace#1946), both editable with action columns:
