@@ -1599,4 +1599,67 @@ describeEast("NeuralNet platform functions", test => {
         const dynOut = $.const(NeuralNet.run(dynNet, dynW, $.const(new Map([["x", NeuralNet.packFloat(East.Matrix.fromArray([[1.0, 2.0]]))]]), NnBatchType), ["y"], rCfg));
         $(Assert.equal(NeuralNet.unwrapFloatMatrix(dynOut.get("y")).cols(), 2n));
     });
+
+    test("dropout(0.0) returns exact input under training=true, and boundary p / zero-row draws succeed (#1972)", $ => {
+        const net0 = $.const(NeuralNet.build($, (_$, g) => {
+            const x = g.input("x", 2n);
+            return { y: x.dropout(0.0) };
+        }));
+        const xData = $.const(East.Matrix.fromArray([[0.125, -3.5, 1.25], [2.75, 0.0, -0.5]]));
+        const b0 = $.const(new Map([["x", NeuralNet.packFloat(xData)]]), NnBatchType);
+        const cfg = $.const(NeuralNet.runConfig({ device: "cpu", seed: 7n, training: true }));
+        const out0 = $.const(NeuralNet.run(net0, $.const(new Map(), NnWeightsType), b0, ["y"], cfg));
+        const y0 = $.const(NeuralNet.unwrapFloatMatrix(out0.get("y")));
+        $(Assert.equal(y0.rows(), 2n));
+        $(Assert.equal(y0.cols(), 3n));
+        $(Assert.equal(y0.get(0n, 0n), 0.125));
+        $(Assert.equal(y0.get(0n, 1n), -3.5));
+        $(Assert.equal(y0.get(1n, 2n), -0.5));
+
+        // Zero-row dropout, random_uniform, and random_normal preserve empty shapes
+        const emptyNet = $.const(NeuralNet.build($, (_$, g) => {
+            const x = g.input("x", 2n);
+            const keys = g.input("keys", 1n, "integer");
+            return {
+                d: x.dropout(0.15),
+                u: g.randomUniform(x),
+                uk: g.randomUniform(x, { keys }),
+                n: g.randomNormal(x),
+                nk: g.randomNormal(x, { keys }),
+            };
+        }));
+        const bEmpty = $.const(new Map([
+            ["x", NeuralNet.packFloat(East.Vector.zeros(0n), [0n, 4n])],
+            ["keys", NeuralNet.packInt(East.Vector.fill(0n, 0n))],
+        ]), NnBatchType);
+        const outEmpty = $.const(NeuralNet.run(emptyNet, $.const(new Map(), NnWeightsType), bEmpty, ["d", "u", "uk", "n", "nk"], cfg));
+        for (const name of ["d", "u", "uk", "n", "nk"]) {
+            const m = $.const(NeuralNet.unwrapFloatMatrix(outEmpty.get(name)));
+            $(Assert.equal(m.rows(), 0n));
+            $(Assert.equal(m.cols(), 4n));
+        }
+
+        // Boundary probabilities (1e-16, 2^-53, 0.15, 0.999999) execute cleanly under int64 threshold
+        const pNet = $.const(NeuralNet.build($, (_$, g) => {
+            const x = g.input("x", 2n);
+            return {
+                tiny: x.dropout(1e-16),
+                ulp: x.dropout(Math.pow(2, -53)),
+                mid: x.dropout(0.15),
+                high: x.dropout(0.999999),
+            };
+        }));
+        const ones = $.const(East.Matrix.fromArray([[1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0]]));
+        const outP = $.const(NeuralNet.run(pNet, $.const(new Map(), NnWeightsType), $.const(new Map([["x", NeuralNet.packFloat(ones)]]), NnBatchType), ["tiny", "ulp", "mid", "high"], cfg));
+        const tinyData = $.const(outP.get("tiny").unwrap("float").data);
+        const ulpData = $.const(outP.get("ulp").unwrap("float").data);
+        const midData = $.const(outP.get("mid").unwrap("float").data);
+        const highData = $.const(outP.get("high").unwrap("float").data);
+        // Tiny/ULP dropout probabilities keep all 8 entries (scaled by ~1.0); high=0.999999 drops all 8; mid keeps 0.0 or 1/0.85
+        $(Assert.equal(tinyData.length(), 8n));
+        $(Assert.equal(tinyData.map(($, v) => v.subtract(1.0).abs()).max().less(1e-6), true));
+        $(Assert.equal(ulpData.map(($, v) => v.subtract(1.0).abs()).max().less(1e-6), true));
+        $(Assert.equal(highData.map(($, v) => v.abs()).max(), 0.0));
+        $(Assert.equal(midData.map(($, v) => v.multiply(v.subtract(1.0 / 0.85)).abs()).max().less(1e-5), true));
+    });
 }, { exportOnly: true });

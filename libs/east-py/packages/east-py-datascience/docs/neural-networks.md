@@ -366,8 +366,8 @@ sort along `axis` (ascending when `descending: false`, descending when `true`).
   **Every draw is a function of the seed, the node, the row's key and the
   element's position in its row**, on every runner and device, whatever the
   batching: a row keyed `k` draws the same values in a batch of one or of a
-  thousand. The draws are computed on the CPU in 64-bit integer arithmetic
-  and moved to the device. With `mix(z)` SplitMix64's finaliser
+  thousand. The draws are computed directly on the tensor's device in 64-bit
+  integer arithmetic (avoiding CPU round-trips on CUDA). With `mix(z)` SplitMix64's finaliser
   (`z ⊕= z ≫ 30; z ×= 0xBF58476D1CE4E5B9; z ⊕= z ≫ 27; z ×= 0x94D049BB133111EB;
   z ⊕= z ≫ 31`, unsigned 64-bit, logical shifts) and `γ = 0x9E3779B97F4A7C15`:
   - the call's stream is `s = mix(mix(seed ⊕ 0x6A09E667F3BCC909) + (step + 1)·γ)`,

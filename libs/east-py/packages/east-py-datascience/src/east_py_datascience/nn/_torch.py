@@ -63,27 +63,41 @@ def _signed(u: int) -> int:
 
 def _lsr(z: Any, k: int) -> Any:
     """A logical right shift of an int64 tensor."""
-    return (z >> k) & ((1 << (64 - k)) - 1)
+    return (z >> k).bitwise_and_((1 << (64 - k)) - 1)
 
 
 def mix64_tensor(z: Any) -> Any:
     """SplitMix64's finaliser over an int64 tensor (wrapping arithmetic)."""
-    z = (z ^ _lsr(z, 30)) * _signed(_MIX1)
-    z = (z ^ _lsr(z, 27)) * _signed(_MIX2)
-    return z ^ _lsr(z, 31)
+    out = (z ^ _lsr(z, 30)).mul_(_signed(_MIX1))
+    out.bitwise_xor_(_lsr(out, 27)).mul_(_signed(_MIX2))
+    return out.bitwise_xor_(_lsr(out, 31))
 
 
-def draw(stream: int, keys: Any, row_elements: int, normal: bool) -> Any:
-    """The draws of a node whose stream is `stream` (spec §4): one row per key,
-    `row_elements` each, uniform on [0, 1) or standard normal, as f64 on the
-    CPU (the caller casts and moves them)."""
+def _dropout_threshold(p: float) -> int:
+    """Exact int64 threshold ``t`` so ``(top >= t) == ((top * 2^-53) >= p)`` for all 53-bit ``top``."""
+    return int(math.ceil(math.ldexp(p, 53)))
+
+
+def _draw_z(stream: int, keys: Any, row_elements: int, device: Any) -> Any:
+    """SplitMix64 int64 hashes on ``device``, shaped ``(keys.shape[0], row_elements)``."""
     import torch
 
+    p = torch.arange(1, row_elements + 1, dtype=torch.int64, device=device).unsqueeze(0)
+    k = keys.to(dtype=torch.int64, device=device).unsqueeze(1)
+    return mix64_tensor(k * _signed(_MIX1) + (p * _signed(_MIX2) + _signed(stream)))
+
+
+def draw(stream: int, keys: Any, row_elements: int, normal: bool, device: Any = None) -> Any:
+    """The draws of a node whose stream is ``stream`` (spec §4): one row per key,
+    ``row_elements`` each, uniform on [0, 1) or standard normal, as f64 on
+    ``device`` (defaulting to ``keys.device``)."""
+    import torch
+
+    dev = keys.device if device is None else torch.device(device)
     n = keys.shape[0]
     if n == 0 or row_elements == 0:
-        return torch.zeros((n, row_elements), dtype=torch.float64)
-    p = torch.arange(1, row_elements + 1, dtype=torch.int64).unsqueeze(0)
-    z = mix64_tensor(keys.to(torch.int64).cpu().unsqueeze(1) * _signed(_MIX1) + p * _signed(_MIX2) + _signed(stream))
+        return torch.zeros((n, row_elements), dtype=torch.float64, device=dev)
+    z = _draw_z(stream, keys, row_elements, dev)
     top = _lsr(z, 11)
     if not normal:
         return top.to(torch.float64) * 2.0**-53
@@ -149,19 +163,37 @@ class Interpreter:
         self, plan: Plan, node: Node, like: Any, keys: Any, normal: bool, bad: Callable[[str], NnError],
         dtype: str = "float",
     ) -> Any:
-        """A tensor shaped like `like` of the node's draws (spec §4, Training and noise)."""
+        """A tensor shaped like ``like`` of the node's draws (spec §4, Training and noise)."""
         import torch
 
+        dev = like.device
         rows = like.shape[0] if like.dim() >= 1 else 1
         row_elements = int(math.prod(like.shape[1:])) if like.dim() >= 1 else 1
         if keys is None:
-            keys = torch.arange(rows, dtype=torch.int64)
+            keys = torch.arange(rows, dtype=torch.int64, device=dev)
         elif keys.dim() != 1 or keys.shape[0] != rows:
             raise bad(f"keys must be an integer vector of {rows} entries, one per row of like")
         stream = mix64(self.path + (plan.index[node.name] + 1) * _GAMMA)
-        values = draw(stream, keys, row_elements, normal)
         target_dtype = torch.float64 if dtype == "float64" else torch.float32
-        return values.reshape(like.shape).to(dtype=target_dtype, device=like.device)
+        if rows == 0 or row_elements == 0:
+            return torch.zeros(like.shape, dtype=target_dtype, device=dev)
+        values = draw(stream, keys, row_elements, normal, device=dev)
+        return values.reshape(like.shape).to(dtype=target_dtype)
+
+    def _dropout_keep(self, plan: Plan, node: Node, like: Any, p: float) -> Any:
+        """Boolean keep mask for dropout, computed directly on ``like.device`` in int64
+        (bit-identical to ``(top.to(float64) * 2^-53) >= p`` without float64 allocation)."""
+        import torch
+
+        dev = like.device
+        rows = like.shape[0] if like.dim() >= 1 else 1
+        row_elements = int(math.prod(like.shape[1:])) if like.dim() >= 1 else 1
+        if rows == 0 or row_elements == 0:
+            return torch.empty(like.shape, dtype=torch.bool, device=dev)
+        keys = torch.arange(rows, dtype=torch.int64, device=dev)
+        stream = mix64(self.path + (plan.index[node.name] + 1) * _GAMMA)
+        top = _lsr(_draw_z(stream, keys, row_elements, dev), 11)
+        return (top >= _dropout_threshold(p)).reshape(like.shape)
 
     # ------------------------------------------------------------------ entry
 
@@ -717,11 +749,11 @@ class Interpreter:
         # ---- training and noise
         if op == "dropout":
             x = g("x")
-            if not self.training:
-                return x
             p = float(a["p"])
-            keep = self._draw(plan, node, x, None, False, bad) >= p
-            return x * keep.to(x.dtype) / (1.0 - p)
+            if not self.training or p == 0.0:
+                return x
+            keep = self._dropout_keep(plan, node, x, p)
+            return x * keep.to(x.dtype) * (1.0 / (1.0 - p))
         if op == "stop_gradient":
             return g("x").detach()
         if op in ("random_normal", "random_uniform"):
@@ -858,8 +890,8 @@ class Interpreter:
         if drop_mode == "fused":
             probs = F.dropout(probs, p=drop_p, training=True)
         elif drop_mode == "deterministic":
-            keep = self._draw(plan, node, probs, None, False, bad) >= drop_p
-            probs = probs * keep.to(probs.dtype) / (1.0 - drop_p)
+            keep = self._dropout_keep(plan, node, probs, drop_p)
+            probs = probs * keep.to(probs.dtype) * (1.0 / (1.0 - drop_p))
         out = torch.matmul(probs, vh)
         if allowed is not None:
             out = out * any_allowed.unsqueeze(-2).unsqueeze(-1).to(out.dtype)
@@ -1061,8 +1093,8 @@ class Interpreter:
         if drop_mode == "fused":
             probs = F.dropout(probs, p=drop_p, training=True)
         elif drop_mode == "deterministic":
-            keep = self._draw(plan, node, probs, None, False, bad) >= drop_p
-            probs = probs * keep.to(probs.dtype) / (1.0 - drop_p)
+            keep = self._dropout_keep(plan, node, probs, drop_p)
+            probs = probs * keep.to(probs.dtype) * (1.0 / (1.0 - drop_p))
         for c in chunks:
             v_chunk = vh[keys[c:c + KEY_SET_CHUNK]]
             if rep != 1:

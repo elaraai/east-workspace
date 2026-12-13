@@ -315,7 +315,10 @@ export const builderFooterLineSlotRecipe = defineSlotRecipe({
             ...LINE_FORM,
             ...FOOTER_VOICE,
             position: "relative",
-            flex: "0 1 auto",
+            // Fit chooses the line's form (`full`, `short`, `dot`), so the rail's shrinkable items (a message or
+            // folded status echo, which ellipsize) yield before the line ever shrinks below its chosen form; `maxWidth`
+            // still caps it.
+            flex: "none",
             minWidth: "0",
             maxWidth: "64%",
             marginInlineStart: "auto",

@@ -546,7 +546,8 @@ def nn_train(
             raise NnError(f"{fn}: reduce_on_plateau min_lr and threshold must not be negative")
 
     specs = collect_weights(plan, fn)
-    params = prepare_weights(plan, _decode_weights(weights), device, fn, trainable=True)
+    decoded_initial = _decode_weights(weights)
+    params = prepare_weights(plan, decoded_initial, device, fn, trainable=True)
     trainable = [params[n] for n in sorted(specs) if specs[n].trainable]
     if not trainable:
         raise NnError(f"{fn}: the network has no trainable parameters")
@@ -571,7 +572,11 @@ def nn_train(
     )
     clip = cfg["clip_norm"]
     ema_cfg = cfg["ema"]
-    ema = {n: p.detach().clone() for n, p in params.items()} if ema_cfg is not None else None
+    ema = (
+        {n: (p.detach().clone() if specs[n].trainable else p.detach()) for n, p in params.items()}
+        if ema_cfg is not None
+        else None
+    )
     host = torch.device("cpu")
     train_batches = [_batch_tensors(b, host, fn) for b in batches]
     val_batches = [_batch_tensors(b, host, fn) for b in validation_batches]
@@ -633,7 +638,8 @@ def nn_train(
             d = _ema_decay(ema_cfg, step)
             with torch.no_grad():
                 for n, p in params.items():
-                    ema[n].mul_(d).add_(p.detach(), alpha=1.0 - d)
+                    if specs[n].trainable:
+                        ema[n].mul_(d).add_(p.detach(), alpha=1.0 - d)
         step += 1
         if progress is not None and step % int(progress) == 0:
             sys.stderr.write(f"{fn}: epoch {epoch_num} step {step}/{total_steps} loss {last_loss_value!r}\n")
@@ -704,10 +710,18 @@ def nn_train(
             stale += 1
         if select_last:
             best_epoch = epoch
-            last_weights = {n: t.detach().cpu().double().reshape(-1).numpy() for n, t in evaluated.items()}
+            last_weights = {
+                n: t.detach().cpu().double().reshape(-1).numpy()
+                for n, t in evaluated.items()
+                if specs[n].trainable
+            }
         elif improved or best_weights is None:
             best_epoch = epoch
-            best_weights = {n: t.detach().cpu().double().reshape(-1).numpy() for n, t in evaluated.items()}
+            best_weights = {
+                n: t.detach().cpu().double().reshape(-1).numpy()
+                for n, t in evaluated.items()
+                if specs[n].trainable
+            }
         if is_plateau:
             p_cfg = schedule[1]
             if monitored < plateau_best - float(p_cfg["threshold"]):
@@ -723,7 +737,13 @@ def nn_train(
 
     chosen_weights = last_weights if select_last else best_weights
     assert chosen_weights is not None
-    result_weights = {n: _tensor_struct(list(specs[n].shape), chosen_weights[n]) for n in sorted(specs)}
+    result_weights = {
+        n: _tensor_struct(
+            list(specs[n].shape),
+            chosen_weights[n] if specs[n].trainable else decoded_initial[n][1],
+        )
+        for n in sorted(specs)
+    }
     entries: list[EastStruct] = [
         EastStruct(
             {

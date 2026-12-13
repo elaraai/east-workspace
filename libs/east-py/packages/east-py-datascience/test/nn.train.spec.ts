@@ -715,4 +715,35 @@ describeEast("NeuralNet training", test => {
         $(Assert.less(res.history.get(39n).loss, res.history.get(0n).loss));
         $(Assert.less(res.weights.get("encoder.0.weight").data.get(0n).subtract(3.0).abs(), 0.5));
     });
+
+    test("frozen trainable=false parameters are bit-identical after nn_train with EMA warmup (#1972)", $ => {
+        const net = $.const(NeuralNet.build($, (_$, g) => {
+            const ids = g.input("ids", 1n, "integer");
+            const target = g.input("target", 2n);
+            const h = g.embedding(ids, 8n, 4n, { name: "frozen", trainable: false, init: { normal: 0.7 } });
+            const pred = h.linear(4n, 2n, { name: "head", bias: true });
+            const err = pred.sub(target);
+            return { loss: err.mul(err).reshape([-1n]).mean(0n), pred };
+        }));
+        const w0 = $.const(NeuralNet.init(net, 1972n));
+        const b = $.const(new Map([
+            ["ids", NeuralNet.packInt(East.Vector.fromArray([0n, 3n, 5n, 7n]))],
+            ["target", NeuralNet.packFloat(East.Matrix.fromArray([[1.0, -0.5], [0.25, 0.75], [-1.0, 0.5], [0.5, -0.25]]))],
+        ]), NnBatchType);
+        const cfg = $.const(NeuralNet.trainConfig({
+            loss: "loss",
+            lr: 0.05,
+            epochs: 20n,
+            device: "cpu",
+            ema: { decay: 0.99, warmup: true },
+        }));
+        const res = $.const(NeuralNet.train(net, w0, [b], [], cfg));
+        const initFrozen = $.const(w0.get("frozen.weight").data);
+        const trainedFrozen = $.const(res.weights.get("frozen.weight").data);
+        $(Assert.equal(trainedFrozen, initFrozen));
+        // Trainable linear layer actually moved
+        const initHead = $.const(w0.get("head.weight").data);
+        const trainedHead = $.const(res.weights.get("head.weight").data);
+        $(Assert.greater(trainedHead.map(($, v, i) => v.subtract(initHead.get(i)).abs()).max(), 1e-3));
+    });
 }, { exportOnly: true });

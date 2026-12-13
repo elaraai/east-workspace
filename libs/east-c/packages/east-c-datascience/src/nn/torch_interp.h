@@ -93,10 +93,14 @@ class Interpreter
                                      double drop_p);
     /* The node's draws shaped like `like` (§4, Training and noise): one row per
      * key (`keys` an integer [rows], or undefined for the row positions),
-     * uniform on [0, 1) or standard normal, computed on the CPU and moved to
-     * `like`'s device as f32 (or f64 when dtype == DType::Float64). */
+     * uniform on [0, 1) or standard normal, computed directly on `like`'s device
+     * as f32 (or f64 when dtype == DType::Float64). */
     torch::Tensor draw(const Plan &plan, const Node &node, const torch::Tensor &like,
                        const torch::Tensor &keys, bool normal, DType dtype = DType::Float);
+    /* Boolean keep mask for dropout, computed directly on `like`'s device in
+     * int64 without allocating a float64 buffer. */
+    torch::Tensor dropout_keep(const Plan &plan, const Node &node, const torch::Tensor &like,
+                               double p);
 
     /* A recomputed call (§5, recompute): the module run again in the backward
      * pass from its inputs and weights, its draws replayed. */

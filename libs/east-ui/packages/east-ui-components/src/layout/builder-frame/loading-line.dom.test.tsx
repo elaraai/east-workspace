@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ChakraProvider } from "@chakra-ui/react";
 import { system } from "../../theme/index.js";
+import { builderFooterLineSlotRecipe } from "../../theme/slot-recipes/builder-footer.js";
 import { useLoadingReveal } from "../../collections/loading/reveal.js";
 import { UnloadedRun } from "../../collections/loading/unloaded-run.js";
 import { FooterMore, LoadingLine, footerCut, useFooterFit, type LoadingLineValue } from "./loading-line.js";
@@ -115,6 +116,11 @@ describe("the loading line", () => {
             .toEqual(["note", "Stopped · nothing changed", "Stopped", null]);
         view.rerender(<ChakraProvider value={system}><LoadingLine value={undefined} shown={false} form="full" /></ChakraProvider>);
         expect(line().hasAttribute("data-idle")).toBe(true);
+    });
+
+    test("the line's slot does not shrink below its fitted form beside a shrinkable message or status echo, while keeping its maxWidth cap", () => {
+        const root = builderFooterLineSlotRecipe.base!.root as Readonly<Record<string, unknown>>;
+        expect([root["flex"], root["minWidth"], root["maxWidth"]]).toEqual(["none", "0", "64%"]);
     });
 });
 

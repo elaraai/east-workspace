@@ -193,15 +193,30 @@ const uint64_t GAMMA = 0x9E3779B97F4A7C15ULL, MIX1 = 0xBF58476D1CE4E5B9ULL,
 /* A logical right shift of an int64 tensor. */
 Tensor lsr(const Tensor &z, int64_t k)
 {
-    return torch::bitwise_right_shift(z, k) & (int64_t)((1ULL << (64 - k)) - 1);
+    return torch::bitwise_right_shift(z, k).bitwise_and_((int64_t)((1ULL << (64 - k)) - 1));
 }
 
 /* SplitMix64's finaliser over an int64 tensor (wrapping arithmetic). */
 Tensor mix64_tensor(const Tensor &z0)
 {
-    Tensor z = (z0 ^ lsr(z0, 30)) * (int64_t)MIX1;
-    z = (z ^ lsr(z, 27)) * (int64_t)MIX2;
-    return z ^ lsr(z, 31);
+    Tensor z = (z0 ^ lsr(z0, 30)).mul_((int64_t)MIX1);
+    z.bitwise_xor_(lsr(z, 27)).mul_((int64_t)MIX2);
+    return z.bitwise_xor_(lsr(z, 31));
+}
+
+/* Exact int64 threshold `t` so `(top >= t) == ((top * 2^-53) >= p)` for all 53-bit `top`. */
+int64_t dropout_threshold(double p)
+{
+    return static_cast<int64_t>(std::ceil(std::ldexp(p, 53)));
+}
+
+/* SplitMix64 int64 hashes on `dev`, shaped `[keys.size(0), row_elements]`. */
+Tensor draw_z(uint64_t stream, const Tensor &keys, int64_t row_elements, torch::Device dev)
+{
+    auto i64_opts = torch::dtype(torch::kInt64).device(dev);
+    Tensor p = torch::arange(1, row_elements + 1, i64_opts).unsqueeze(0);
+    Tensor k = keys.to(dev, torch::kInt64).unsqueeze(1);
+    return mix64_tensor(k * (int64_t)MIX1 + (p * (int64_t)MIX2 + (int64_t)stream));
 }
 } // namespace
 
@@ -229,37 +244,47 @@ void Interpreter::set_step(int64_t step)
 Tensor Interpreter::draw(const Plan &plan, const Node &nd, const Tensor &like, const Tensor &keys0,
                          bool normal, DType dtype)
 {
+    auto dev = like.device();
     int64_t rows = like.dim() >= 1 ? like.size(0) : 1, row_elements = 1;
     for (int64_t k = 1; k < like.dim(); k++)
         row_elements *= like.size(k);
     Tensor keys = keys0;
     if (!keys.defined()) {
-        keys = torch::arange(rows, torch::dtype(torch::kInt64));
+        keys = torch::arange(rows, torch::dtype(torch::kInt64).device(dev));
     } else if (keys.dim() != 1 || keys.size(0) != rows) {
         throw Error(fn_ + ": node '" + nd.name + "': " + nd.op +
                     ": keys must be an integer vector of " + std::to_string(rows) +
                     " entries, one per row of like");
     }
     uint64_t stream = mix64(path_ + ((uint64_t)plan.index.at(nd.name) + 1) * GAMMA);
-    Tensor values;
-    if (rows == 0 || row_elements == 0) {
-        values = torch::zeros({rows, row_elements}, torch::dtype(torch::kFloat64));
-    } else {
-        Tensor p = torch::arange(1, row_elements + 1, torch::dtype(torch::kInt64)).unsqueeze(0);
-        Tensor z =
-            mix64_tensor(keys.to(torch::kInt64).to(torch::kCPU).unsqueeze(1) * (int64_t)MIX1 +
-                         p * (int64_t)MIX2 + (int64_t)stream);
-        Tensor top = lsr(z, 11);
-        if (!normal) {
-            values = top.to(torch::kFloat64) * std::ldexp(1.0, -53);
-        } else {
-            Tensor u1 = (top + 1).to(torch::kFloat64) * std::ldexp(1.0, -53);
-            Tensor u2 = lsr(mix64_tensor(z), 11).to(torch::kFloat64) * std::ldexp(1.0, -53);
-            values = torch::sqrt(-2.0 * torch::log(u1)) * torch::cos(2.0 * M_PI * u2);
-        }
-    }
     auto target_st = dtype == DType::Float64 ? torch::kFloat64 : torch::kFloat32;
-    return values.reshape(like.sizes()).to(like.device(), target_st);
+    if (rows == 0 || row_elements == 0)
+        return torch::zeros(like.sizes(), torch::dtype(target_st).device(dev));
+    Tensor z = draw_z(stream, keys, row_elements, dev);
+    Tensor top = lsr(z, 11);
+    Tensor values;
+    if (!normal) {
+        values = top.to(torch::kFloat64) * std::ldexp(1.0, -53);
+    } else {
+        Tensor u1 = (top + 1).to(torch::kFloat64) * std::ldexp(1.0, -53);
+        Tensor u2 = lsr(mix64_tensor(z), 11).to(torch::kFloat64) * std::ldexp(1.0, -53);
+        values = torch::sqrt(-2.0 * torch::log(u1)) * torch::cos(2.0 * M_PI * u2);
+    }
+    return values.reshape(like.sizes()).to(target_st);
+}
+
+Tensor Interpreter::dropout_keep(const Plan &plan, const Node &nd, const Tensor &like, double p)
+{
+    auto dev = like.device();
+    int64_t rows = like.dim() >= 1 ? like.size(0) : 1, row_elements = 1;
+    for (int64_t k = 1; k < like.dim(); k++)
+        row_elements *= like.size(k);
+    if (rows == 0 || row_elements == 0)
+        return torch::empty(like.sizes(), torch::dtype(torch::kBool).device(dev));
+    Tensor keys = torch::arange(rows, torch::dtype(torch::kInt64).device(dev));
+    uint64_t stream = mix64(path_ + ((uint64_t)plan.index.at(nd.name) + 1) * GAMMA);
+    Tensor top = lsr(draw_z(stream, keys, row_elements, dev), 11);
+    return (top >= dropout_threshold(p)).reshape(like.sizes());
 }
 
 // ============================================================================
@@ -817,10 +842,10 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
         }
         if (op == "logical_not") return one(torch::logical_not(x));
         if (op == "dropout") {
-            if (!training_) return one(x);
             double p = nd.fv("p");
-            Tensor keep = draw(plan, nd, x, Tensor(), false) >= p;
-            return one(x * keep.to(x.scalar_type()) / (1.0 - p));
+            if (!training_ || p == 0.0) return one(x);
+            Tensor keep = dropout_keep(plan, nd, x, p);
+            return one(x * keep.to(x.scalar_type()) * (1.0 / (1.0 - p)));
         }
         if (op == "stop_gradient") return one(x.detach());
     }
@@ -958,8 +983,8 @@ Tensor Interpreter::attention_key_sets(const Plan &plan, const Node &nd, const T
     if (drop_mode == "fused") {
         probs = F::dropout(probs, F::DropoutFuncOptions().p(drop_p).training(true));
     } else if (drop_mode == "deterministic") {
-        Tensor keep = draw(plan, nd, probs, Tensor(), false) >= drop_p;
-        probs = probs * keep.to(probs.scalar_type()) / (1.0 - drop_p);
+        Tensor keep = dropout_keep(plan, nd, probs, drop_p);
+        probs = probs * keep.to(probs.scalar_type()) * (1.0 / (1.0 - drop_p));
     }
     for (int64_t c = 0; c < total; c += KEY_SET_CHUNK) {
         int64_t len = std::min(KEY_SET_CHUNK, total - c);
@@ -1130,8 +1155,8 @@ Tensor Interpreter::attention(const Plan &plan, const Node &nd, Env &env)
     if (drop_mode == "fused") {
         probs = F::dropout(probs, F::DropoutFuncOptions().p(drop_p).training(true));
     } else if (drop_mode == "deterministic") {
-        Tensor keep = draw(plan, nd, probs, Tensor(), false) >= drop_p;
-        probs = probs * keep.to(probs.scalar_type()) / (1.0 - drop_p);
+        Tensor keep = dropout_keep(plan, nd, probs, drop_p);
+        probs = probs * keep.to(probs.scalar_type()) * (1.0 / (1.0 - drop_p));
     }
     Tensor out = torch::matmul(probs, vh);
     if (allowed.defined())
@@ -1711,7 +1736,8 @@ TrainResult train(const Plan &plan, const Tensors &weights, const std::vector<Te
     if (config.ema_decay) {
         ema = Tensors();
         for (const auto &kv : params)
-            (*ema)[kv.first] = kv.second.detach().clone();
+            (*ema)[kv.first] =
+                specs.at(kv.first).trainable ? kv.second.detach().clone() : kv.second.detach();
     }
     int64_t n_batches = (int64_t)batches.size();
     int64_t steps_per_epoch = (n_batches + config.grad_accum_steps - 1) / config.grad_accum_steps;
@@ -1749,8 +1775,10 @@ TrainResult train(const Plan &plan, const Tensors &weights, const std::vector<Te
         if (ema) {
             torch::NoGradGuard no_grad;
             double d = ema_decay(config, step);
-            for (auto &kv : params)
-                (*ema)[kv.first].mul_(d).add_(kv.second.detach(), 1.0 - d);
+            for (auto &kv : params) {
+                if (specs.at(kv.first).trainable)
+                    (*ema)[kv.first].mul_(d).add_(kv.second.detach(), 1.0 - d);
+            }
         }
         step++;
         if (config.progress && step % *config.progress == 0)
@@ -1836,12 +1864,14 @@ TrainResult train(const Plan &plan, const Tensors &weights, const std::vector<Te
             result.best_epoch = epoch;
             last = Tensors();
             for (const auto &kv : evaluated)
-                (*last)[kv.first] = kv.second.detach().to(torch::kCPU, torch::kFloat64);
+                if (specs.at(kv.first).trainable)
+                    (*last)[kv.first] = kv.second.detach().to(torch::kCPU, torch::kFloat64);
         } else if (improved || !best) {
             result.best_epoch = epoch;
             best = Tensors();
             for (const auto &kv : evaluated)
-                (*best)[kv.first] = kv.second.detach().to(torch::kCPU, torch::kFloat64);
+                if (specs.at(kv.first).trainable)
+                    (*best)[kv.first] = kv.second.detach().to(torch::kCPU, torch::kFloat64);
         }
         if (is_plateau) {
             if (monitored < plateau_best - config.plateau_threshold) {
