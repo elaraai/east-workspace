@@ -428,12 +428,12 @@ export function SliceFilterChips<D = never>({ chips, density, foldChips, onRemov
         // is reserved during measuring (worst-case count), so it never collapses one chip too many once it appears.
         const folded = foldedOrder(drawn, rowGroups, shown.length);
         const more = folded.order.length;
-        // When every filter chip is folded (0 visible beside the trigger), name the summary chip "1 filter" / "N filters"
-        // rather than "+1 more" / "+N more" (#1963).
-        const allFolded = !measuring && shown.length === 0;
+        // When the shared toolbar folds every filter chip (0 visible beside the trigger), name the summary chip
+        // "1 filter" / "N filters" rather than "+1 more" / "+N more" (#1963), while keeping the popover head's wording.
+        const allFolded = controlled && !measuring && shown.length === 0;
         const moreCount = measuring ? rowChips.length : overflow;
         const moreChipText = allFolded ? `${moreCount} filter${moreCount === 1 ? "" : "s"}` : `+${moreCount} more`;
-        const moreHeadText = allFolded ? `${more} filter${more === 1 ? "" : "s"}` : `${more} more filter${more === 1 ? "" : "s"}`;
+        const moreHeadText = `${more} more filter${more === 1 ? "" : "s"}`;
         const saving = save !== undefined && open === "save";
         // A folded filter being edited in `+N more`: the popover is that filter's editor, and its actions give the list back.
         const editedAt = typeof moreView === "number" ? moreView : undefined;

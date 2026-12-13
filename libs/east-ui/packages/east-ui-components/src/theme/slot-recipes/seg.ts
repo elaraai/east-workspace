@@ -64,8 +64,6 @@ export const segSlotRecipe = defineSlotRecipe({
             background: "bg.surface",
             flex: "none",
             [IN_TOOLBAR_ROW]: { height: TOOLBAR_CONTROL_HEIGHT },
-            /* In a phone frame's 44px toolbar, keep the bordered strip at comfortable touch size alongside 44px controls (#1963). */
-            "[data-builder-frame][data-phone] > [data-frame-slot=toolbar] &": { alignSelf: "center", height: "38px" },
         },
         item: {
             display: "inline-flex",
@@ -100,7 +98,6 @@ export const segSlotRecipe = defineSlotRecipe({
             [IN_TOOLBAR_ROW]: { paddingBlock: "0", lineHeight: toolbarControlBox().lineHeight, "& svg": { fontSize: centredLine(ROW_LINE, 10) } },
             ...HALO,
             _coarse: { ...HALO._coarse, minWidth: "44px" },
-            "[data-builder-frame][data-phone] > [data-frame-slot=toolbar] &": { minWidth: "40px", lineHeight: "36px" },
             // The strip's 6px corner, less its border, on the end segments.
             "&:first-of-type": {
                 borderLeftWidth: "0",

@@ -549,11 +549,11 @@ describe("a row of chips in groups (#1673)", () => {
         );
         expect(document.querySelector("[data-slice-more]")?.textContent).toBe("1 filter");
         await press(document.querySelector<HTMLElement>("[data-slice-more]")!);
-        expect(popoverNow()!.head).toBe("1 filter");
+        expect(popoverNow()!.head).toBe("1 more filter");
         cleanup();
         render(<DraftRow foldChips={3} done={[]} />);
         expect(document.querySelector("[data-slice-more]")?.textContent).toBe("3 filters");
         await press(document.querySelector<HTMLElement>("[data-slice-more]")!);
-        expect(popoverNow()!.head).toBe("3 filters");
+        expect(popoverNow()!.head).toBe("3 more filters");
     });
 });

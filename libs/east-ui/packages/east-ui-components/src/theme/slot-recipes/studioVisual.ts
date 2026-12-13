@@ -112,7 +112,6 @@ export const studioVisualSlotRecipe = defineSlotRecipe({
             height: "36px", boxSizing: "border-box", paddingInline: "{spacing.5}", paddingTop: "1px", flexShrink: "0", minWidth: "0",
             background: "bg.canvas", borderBottomWidth: "1px", borderBottomStyle: "solid", borderBottomColor: "border.subtle",
             _coarse: { height: "44px" },
-            "[data-builder-frame][data-phone] &": { height: "44px" },
         },
         /* Its name: mono 10 / 600, tracked 0.14em, uppercase, `--ink`, cut with an ellipsis; on a whole, even line; 12 before
            what follows it. */

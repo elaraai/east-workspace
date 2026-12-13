@@ -34,7 +34,7 @@
  * @packageDocumentation
  */
 
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Box, Button as ChakraButton, chakra, useRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { SliceEditPopover, composingKey, type SliceEditPopoverAnchor } from "@elaraai/east-ui-components";
 import { useSlotStyles } from "@elaraai/east-ui-components/internal";
@@ -91,14 +91,6 @@ export function NamePopover(props: NamePopoverProps) {
     const [busy, setBusy] = useState(false);
     const busyRef = useRef(false);
     const genRef = useRef(0);
-    const suppressSubmitRef = useRef(false);
-    const explicitSubmitRef = useRef(false);
-    const clearSuppress = useCallback(() => { suppressSubmitRef.current = false; }, []);
-    const markExplicit = useCallback(() => {
-        suppressSubmitRef.current = false;
-        explicitSubmitRef.current = true;
-    }, []);
-    const clearExplicit = useCallback(() => { explicitSubmitRef.current = false; }, []);
     // Each time it opens, it starts from the name it offers.
     const [wasOpen, setWasOpen] = useState(open);
     if (open !== wasOpen) {
@@ -163,43 +155,27 @@ export function NamePopover(props: NamePopoverProps) {
                     <ChakraButton type="button" variant="outline" size="xs" disabled={busy} onClick={() => onOpenChange(false)}>
                         {cancel}
                     </ChakraButton>
-                    <ChakraButton type="submit" form={`${id}-form`} variant={primary ? "solid" : "outline"} size="xs" loading={busy}
+                    {/* Use type="button" rather than type="submit" so pressing Enter inside multi-input children such as TagsInput
+                        never triggers browser implicit form submission; Name/Description Enter still submits via form.requestSubmit() (#1963). */}
+                    <ChakraButton type="button" variant={primary ? "solid" : "outline"} size="xs" loading={busy}
                         disabled={trimmed === "" || isTaken}
-                        onPointerDown={markExplicit}
-                        onPointerCancel={clearExplicit}
-                        onKeyDown={(e: KeyboardEvent<HTMLButtonElement>) => {
-                            if (e.key === "Enter" || e.key === " ") markExplicit();
-                        }}>
+                        onClick={() => { void submit(); }}>
                         {confirm}
                     </ChakraButton>
                 </>
             }
         >
             <chakra.form id={`${id}-form`} css={edit.form} noValidate
-                onKeyDownCapture={(e: KeyboardEvent<HTMLFormElement>) => {
-                    // TagsInput uses Enter to commit tags; suppress any implicit form submit triggered by that Enter (#1963).
-                    if (e.key === "Enter" && e.target instanceof Element && e.target.closest("[data-scope=tags-input]") !== null) {
-                        explicitSubmitRef.current = false;
-                        suppressSubmitRef.current = true;
-                        setTimeout(clearSuppress, 0);
-                    }
-                }}
                 onKeyDown={(e: KeyboardEvent<HTMLFormElement>) => {
                     if (e.key === "Enter" && e.target instanceof Element && e.target.closest("[data-scope=tags-input]") !== null) {
                         e.preventDefault();
                     }
                 }}
-                onSubmit={(e: React.FormEvent) => {
+                onSubmit={(e: React.FormEvent<HTMLFormElement>) => {
                     e.preventDefault();
-                    if (suppressSubmitRef.current) {
-                        suppressSubmitRef.current = false;
-                        return;
-                    }
-                    const active = document.activeElement;
-                    if (active instanceof Element && active.closest("[data-scope=tags-input]") !== null && !explicitSubmitRef.current) {
-                        return;
-                    }
-                    explicitSubmitRef.current = false;
+                    // Never commit the popover if a browser dispatches an implicit submit while focus is inside a TagsInput (#1963).
+                    const active = e.currentTarget.ownerDocument.activeElement;
+                    if (active instanceof Element && active.closest("[data-scope=tags-input]") !== null) return;
                     void submit();
                 }}>
                 <Box css={edit.field}>

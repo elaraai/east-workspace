@@ -54,12 +54,29 @@ const DayRow = StructType({
 
 /**
  * Issue #1925 reproduction rows:
- * - day 1: actual, a = none, b = none
+ * - day 1: actual, a = none, b = some(0) (series 2 draws every day while series 1 skips day 1)
  * - days 2..9: actual, a set (non-monotonic so high/low differ from natural), b set
- * - days 10..14: forecast, a = none, b = none
+ * - days 10..14: forecast, a = none, b = some(0) (series 2 draws every day while series 1 skips days 10..14)
  */
 const A_VALUES: readonly number[] = [40, 10, 70, 20, 80, 30, 60, 50]; // days 2..9
 const ROWS: ValueTypeOf<typeof DayRow>[] = [
+    { day: 1n, kind: "actual", a: none, b: some(0) },
+    ...A_VALUES.map((a, i): ValueTypeOf<typeof DayRow> => ({
+        day: BigInt(i + 2),
+        kind: "actual",
+        a: some(a),
+        b: some(i + 1),
+    })),
+    ...[10n, 11n, 12n, 13n, 14n].map((day): ValueTypeOf<typeof DayRow> => ({
+        day,
+        kind: "forecast",
+        a: none,
+        b: some(0),
+    })),
+];
+
+/** Variant where days 1 and 10..14 hold neither `a` nor `b`, leaving forecast completely undrawn. */
+const EMPTY_END_ROWS: ValueTypeOf<typeof DayRow>[] = [
     { day: 1n, kind: "actual", a: none, b: none },
     ...A_VALUES.map((a, i): ValueTypeOf<typeof DayRow> => ({
         day: BigInt(i + 2),
@@ -82,7 +99,7 @@ const ROWS: ValueTypeOf<typeof DayRow>[] = [
  * by split.
  */
 const CROSS_SPLIT_ROWS: ValueTypeOf<typeof DayRow>[] = [
-    { day: 1n, kind: "actual", a: none, b: none },
+    { day: 1n, kind: "actual", a: none, b: some(0) },
     ...A_VALUES.map((a, i): ValueTypeOf<typeof DayRow> => ({
         day: BigInt(i + 2),
         kind: "actual",
@@ -91,7 +108,7 @@ const CROSS_SPLIT_ROWS: ValueTypeOf<typeof DayRow>[] = [
     })),
     { day: 10n, kind: "forecast", a: some(5), b: some(1) },
     { day: 11n, kind: "forecast", a: some(95), b: some(2) },
-    { day: 12n, kind: "forecast", a: none, b: none },
+    { day: 12n, kind: "forecast", a: none, b: some(0) },
 ];
 
 const PATH: ValueTypeOf<typeof TreePathType> = [variant("field", "inputs"), variant("field", "daily")];
@@ -218,11 +235,11 @@ describe("Studio combo chart category x-axis order (#1925)", () => {
                 v.series(v.max("b"), { mark: "line_points", split: "kind" }),
             ],
         }));
-        const numbers = await renderChart(combo("natural"));
+        const numbers = await renderChart(combo("natural"), EMPTY_END_ROWS);
         expect(numbers.scale).toBe("linear");
         expect(numbers.model.axes.x).toEqual({ least: 2, greatest: 9, ticks: 8 });
         expect(numbers.bottomTicks).toEqual(["2", "3", "4", "5", "6", "7", "8", "9"]);
-        const bands = await renderChart(combo("label"));
+        const bands = await renderChart(combo("label"), EMPTY_END_ROWS);
         expect(bands.scale).toBe("band");
         expect(bands.bottomTicks).toEqual(["2", "3", "4", "5", "6", "7", "8", "9"]);
     });
@@ -283,7 +300,7 @@ async function comboModel(series: ReturnType<typeof v.series>[], rows: ValueType
 
 describe("A Studio combo's series that drew no point (#1959)", () => {
     test("a split value no row holds a value of is its series' undrawn value: forecast, of max(a) and of max(b)", async () => {
-        const model = await comboModel([v.series(v.max("a"), { mark: "line_points", split: "kind" }), v.series(v.max("b"), { mark: "line_points", split: "kind" })]);
+        const model = await comboModel([v.series(v.max("a"), { mark: "line_points", split: "kind" }), v.series(v.max("b"), { mark: "line_points", split: "kind" })], EMPTY_END_ROWS);
         expect([...model.undrawn]).toEqual([[0, ["forecast"]], [1, ["forecast"]]]);
     });
 
@@ -295,7 +312,7 @@ describe("A Studio combo's series that drew no point (#1959)", () => {
     });
 
     test("drawn with what a row with no points says, exactly the legend rows whose series have no points say so", async () => {
-        const model = await comboModel([v.series(v.max("a"), { mark: "line_points", split: "kind" }), v.series(v.max("b"), { mark: "line_points", split: "kind" })]);
+        const model = await comboModel([v.series(v.max("a"), { mark: "line_points", split: "kind" }), v.series(v.max("b"), { mark: "line_points", split: "kind" })], EMPTY_END_ROWS);
         if (model.spec.type !== "frame") throw new Error("not a frame");
         const empty = new Set<string>();
         for (const child of model.spec.value.children) {

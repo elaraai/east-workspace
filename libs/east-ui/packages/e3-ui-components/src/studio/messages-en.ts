@@ -562,7 +562,7 @@ export const studioMessages: StudioMessages = {
     alertNowCount: ({ n, count, total, of }) => `${count} of ${of} ${total === 1 ? "row" : "rows"} ${n === 1 ? "meets" : "meet"} it now`,
     alertNowNone: ({ total, of }) => (total === 0 ? "The visual has no rows now" : total === 1 ? "Its one row does not meet it now" : `None of its ${of} rows meets it now`),
     alertNowWaits: () => "Finish the condition, then Run.",
-    alertPaused: () => "Paused — alert will not run",
+    alertPaused: () => "Paused — not checked",
     alertSave: () => "Save",
     alertDelete: () => "Delete",
     alertDeleteConfirm: ({ name }) => `Delete ${name}?`,

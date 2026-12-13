@@ -155,8 +155,8 @@ test.describe("A Studio page's filter rail (#1673)", () => {
         expect(await railAtRest(rail)).toEqual({ ...AT_REST, chips: 1 });
         // Every reader starts in the latest quarter: a window of days, which its chip says once — the months it holds —
         // and its hover as the two conditions its rows hold.
-        await expect(rail.locator("[data-slice-clause]")).toHaveText("Ordered at: Jul – Sep 2026");
-        await expect(rail.locator("[data-slice-clause]")).toHaveAttribute("title", "ordered at is on or after 2026-07-01 and ordered at is before 2026-10-01");
+        await expect(rail.locator("[data-slice-clause]")).toHaveText("Ordered: Jul – Sep 2026");
+        await expect(rail.locator("[data-slice-clause]")).toHaveAttribute("title", "ordered is on or after 2026-07-01 and ordered is before 2026-10-01");
     });
 
     test("F2, F3, F4: a filter written with the condition rows — a field, a value from the source's own with its count, the chooser whole inside the popover — is added by Add filter alone, a chip in words that narrows every visual of its source; its × puts them back", async ({ page }) => {
@@ -437,7 +437,7 @@ test.describe("A Studio page's filter rail (#1673)", () => {
         await add("region", "SA");
         await add("category", "Tools");
         await add("customer", "Northwind");
-        const WHOLE = ["ordered at is on or after 2026-07-01 and ordered at is before 2026-10-01", "region is SA", "category is Tools", "customer is Northwind"];
+        const WHOLE = ["ordered is on or after 2026-07-01 and ordered is before 2026-10-01", "region is SA", "category is Tools", "customer is Northwind"];
         /** The rail as drawn: its width, its chips, how many `+N more` counts, and whether anything runs past it. */
         const read = () => rail.evaluate((el) => {
             const more = el.querySelector("[data-slice-more]")?.textContent ?? "";
