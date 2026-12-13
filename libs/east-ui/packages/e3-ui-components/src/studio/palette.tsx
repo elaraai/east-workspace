@@ -194,8 +194,13 @@ export function useStudioPalette({
                 dims: new Map(),
             };
         })],
-        // Who configures a card first, as the spec's palette groups them; its category the other way.
-        groupOptions: [{ key: "configured", label: m.configuredBy() }, { key: "category", label: m.category() }],
+        // Who configures a card first, as the spec's palette groups them; category, tags and collections too.
+        groupOptions: [
+            { key: "configured", label: m.configuredBy() },
+            { key: "category", label: m.category() },
+            { key: "tags", label: m.tags() },
+            { key: "collections", label: m.collections() },
+        ],
         groupSummaries: new Map(),
         dimOptions: [],
         defaultDimensions: [],

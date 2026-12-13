@@ -428,6 +428,25 @@ describe("<Studio.Library> — a new page (#1762 L10, L12)", () => {
         expect(hostPage()).toEqual({ project: "ops", page: "Board" });
     });
 
+    test("pressing Enter on multiple tags in New page adds each tag without submitting the form (#1963)", async () => {
+        const { container } = await mount();
+        await press(within(slot(container, "toolbar")).getByRole("button", { name: "New page" }));
+        const user = userEvent.setup();
+        await user.type(popover().getByRole("textbox", { name: "Page name" }), "Notes");
+        await user.click(tagsBox());
+        await user.type(tagsBox(), "one{Enter}");
+        await settle();
+        expect(screen.queryByRole("dialog")).not.toBeNull();
+        await user.type(tagsBox(), "two words{Enter}");
+        await settle();
+        expect(screen.queryByRole("dialog")).not.toBeNull();
+        expect([...fieldOf("Tags").querySelectorAll("[data-scope=tags-input][data-part=item-text]")].map((el) => el.textContent)).toEqual(["one", "two words"]);
+        await press(popover().getByRole("button", { name: "Create page" }));
+        await closed();
+        const created = (await readRecord()).get({ project: "ops", page: "Notes" })!;
+        expect([...created.tags]).toEqual(["one", "two words"]);
+    });
+
     test("a name the project holds — a page's or a template's — is refused by the commit, in the popover, which stays open, as a name taken; a page with no project is refused before it is written", async () => {
         const { container } = await mount();
         await press(within(slot(container, "toolbar")).getByRole("button", { name: "New page" }));

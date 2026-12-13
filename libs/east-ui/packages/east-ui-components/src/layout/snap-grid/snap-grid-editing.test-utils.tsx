@@ -534,7 +534,7 @@ export async function clickTile(c: HTMLElement, key: string): Promise<void> {
 }
 
 /** Press a key on a tile — or, with no tile, on the canvas. */
-export async function key(c: HTMLElement, init: { key: string; ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }, on?: string): Promise<void> {
+export async function key(c: HTMLElement, init: { key: string; altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }, on?: string): Promise<void> {
     const target = on !== undefined ? tileEl(c, on) : c.querySelector<HTMLElement>("[data-snap-grid-canvas]")!;
     await act(async () => { fireEvent.keyDown(target, init); });
     await settle();

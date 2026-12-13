@@ -34,7 +34,7 @@
  * @packageDocumentation
  */
 
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Box, Button as ChakraButton, chakra, useRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { SliceEditPopover, composingKey, type SliceEditPopoverAnchor } from "@elaraai/east-ui-components";
 import { useSlotStyles } from "@elaraai/east-ui-components/internal";
@@ -91,6 +91,14 @@ export function NamePopover(props: NamePopoverProps) {
     const [busy, setBusy] = useState(false);
     const busyRef = useRef(false);
     const genRef = useRef(0);
+    const suppressSubmitRef = useRef(false);
+    const explicitSubmitRef = useRef(false);
+    const clearSuppress = useCallback(() => { suppressSubmitRef.current = false; }, []);
+    const markExplicit = useCallback(() => {
+        suppressSubmitRef.current = false;
+        explicitSubmitRef.current = true;
+    }, []);
+    const clearExplicit = useCallback(() => { explicitSubmitRef.current = false; }, []);
     // Each time it opens, it starts from the name it offers.
     const [wasOpen, setWasOpen] = useState(open);
     if (open !== wasOpen) {
@@ -156,14 +164,44 @@ export function NamePopover(props: NamePopoverProps) {
                         {cancel}
                     </ChakraButton>
                     <ChakraButton type="submit" form={`${id}-form`} variant={primary ? "solid" : "outline"} size="xs" loading={busy}
-                        disabled={trimmed === "" || isTaken}>
+                        disabled={trimmed === "" || isTaken}
+                        onPointerDown={markExplicit}
+                        onPointerCancel={clearExplicit}
+                        onKeyDown={(e: KeyboardEvent<HTMLButtonElement>) => {
+                            if (e.key === "Enter" || e.key === " ") markExplicit();
+                        }}>
                         {confirm}
                     </ChakraButton>
                 </>
             }
         >
             <chakra.form id={`${id}-form`} css={edit.form} noValidate
-                onSubmit={(e: React.FormEvent) => { e.preventDefault(); void submit(); }}>
+                onKeyDownCapture={(e: KeyboardEvent<HTMLFormElement>) => {
+                    // TagsInput uses Enter to commit tags; suppress any implicit form submit triggered by that Enter (#1963).
+                    if (e.key === "Enter" && e.target instanceof Element && e.target.closest("[data-scope=tags-input]") !== null) {
+                        explicitSubmitRef.current = false;
+                        suppressSubmitRef.current = true;
+                        setTimeout(clearSuppress, 0);
+                    }
+                }}
+                onKeyDown={(e: KeyboardEvent<HTMLFormElement>) => {
+                    if (e.key === "Enter" && e.target instanceof Element && e.target.closest("[data-scope=tags-input]") !== null) {
+                        e.preventDefault();
+                    }
+                }}
+                onSubmit={(e: React.FormEvent) => {
+                    e.preventDefault();
+                    if (suppressSubmitRef.current) {
+                        suppressSubmitRef.current = false;
+                        return;
+                    }
+                    const active = document.activeElement;
+                    if (active instanceof Element && active.closest("[data-scope=tags-input]") !== null && !explicitSubmitRef.current) {
+                        return;
+                    }
+                    explicitSubmitRef.current = false;
+                    void submit();
+                }}>
                 <Box css={edit.field}>
                     {nameLabel !== undefined && <chakra.label htmlFor={`${id}-name`} css={edit.viewFieldLabel}>{nameLabel}</chakra.label>}
                     <chakra.input id={`${id}-name`} css={input} value={name} placeholder={placeholder} aria-label={placeholder}
