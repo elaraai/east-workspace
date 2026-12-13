@@ -324,8 +324,13 @@ void Interpreter::set_step(int64_t step)
 bool Interpreter::has_cuda_splitmix(torch::Device dev)
 {
     if (!dev.is_cuda()) return false;
-    if (cuda_splitmix_state_ < 0) cuda_splitmix_state_ = cuda_splitmix_available(dev) ? 1 : 0;
-    return cuda_splitmix_state_ == 1;
+    c10::DeviceIndex idx = dev.index();
+    if (idx >= 0 && cuda_splitmix_ready_dev_ == idx) return true;
+    if (cuda_splitmix_available(dev)) {
+        if (idx >= 0) cuda_splitmix_ready_dev_ = idx;
+        return true;
+    }
+    return false;
 }
 
 Tensor Interpreter::draw(const Plan &plan, const Node &nd, const Tensor &like, const Tensor &keys0,
@@ -2167,23 +2172,27 @@ TrainResult train(const Plan &plan, const Tensors &weights, const std::vector<Te
     auto step_opts = torch::dtype(torch::kFloat32).device(config.device);
     for (const auto &kv : specs) {
         if (!kv.second.trainable) continue;
+        double gwd = config.weight_decay * kv.second.decay;
+        if (!(gwd >= 0.0)) throw Error(fn + ": Invalid weight_decay value: " + python_float(gwd));
+        double glr = config.lr * kv.second.lr_scale;
+        if (!(glr >= 0.0)) throw Error(fn + ": Invalid learning rate: " + python_float(glr));
         const Tensor &p = params.at(kv.first);
         trainable.push_back(p);
         GroupKey gk{kv.second.decay, kv.second.lr_scale};
         auto git = group_index.find(gk);
+        size_t idx = 0;
         if (git == group_index.end()) {
-            size_t idx = param_groups.size();
+            idx = param_groups.size();
             group_index[gk] = idx;
             ParamGroup pg;
-            pg.weight_decay = config.weight_decay * gk.first;
-            if (!(pg.weight_decay >= 0.0))
-                throw Error(fn + ": Invalid weight_decay value: " + python_float(pg.weight_decay));
-            pg.lr_scale = gk.second;
-            pg.lr = config.lr * gk.second;
+            pg.weight_decay = gwd;
+            pg.lr_scale = kv.second.lr_scale;
+            pg.lr = glr;
             param_groups.push_back(std::move(pg));
-            git = group_index.find(gk);
+        } else {
+            idx = git->second;
         }
-        auto &pg = param_groups[git->second];
+        auto &pg = param_groups[idx];
         pg.params.push_back(p);
         pg.exp_avgs.push_back(torch::zeros_like(p, torch::MemoryFormat::Preserve));
         pg.exp_avg_sqs.push_back(torch::zeros_like(p, torch::MemoryFormat::Preserve));

@@ -215,7 +215,7 @@ def _build(data: dict[str, Any], fn: str, parent: Plan | None) -> Plan:
     for name, spec in data["params"].items():
         init_tag, init_arg = spec["init"]
         lr_scale = float(spec["lr_scale"])
-        if lr_scale < 0.0:
+        if not (lr_scale >= 0.0):
             raise NnError(f"{fn}: parameter '{name}': lr_scale must not be negative")
         params[name] = ParamSpec(
             tuple(int(d) for d in spec["shape"]),

@@ -831,7 +831,8 @@ def test_adamw_hyperparam_validation_and_edge_cases(tmp_path: Path) -> None:
             expect_fail=True,
         )
 
-    # 3. Negative per-parameter decay multiplier -> negative group weight_decay must also be refused
+    # 3. Negative / NaN per-parameter decay or lr_scale (including 2-param NaN decay that would
+    # otherwise collide in std::map and Inf * 0.0 -> NaN effective group lr) must be refused on both runners.
     @East.function([], NetType)
     def make_neg_decay_net(b):
         g = NetBuilder(b)
@@ -840,21 +841,64 @@ def test_adamw_hyperparam_validation_and_edge_cases(tmp_path: Path) -> None:
         y = g.linear_op(x, w)
         return g.build({"loss": (y * y).reshape(-1).mean(0)})
 
-    nd_net = make_neg_decay_net()
-    nd_w0 = nn_init(nd_net, 1)
+    @East.function([], NetType)
+    def make_nan_decay_2param_net(b):
+        g = NetBuilder(b)
+        x = g.input("x", 2)
+        w1 = g.param("a_w1", [2, 2], init="xavier_uniform", decay=1.0)
+        w2 = g.param("b_w2", [2, 2], init="xavier_uniform", decay=float("nan"))
+        y = g.linear_op(g.linear_op(x, w1), w2)
+        return g.build({"loss": (y * y).reshape(-1).mean(0)})
+
+    @East.function([], NetType)
+    def make_nan_lr_scale_net(b):
+        g = NetBuilder(b)
+        x = g.input("x", 2)
+        w = g.param("w", [2, 2], init="xavier_uniform", lr_scale=float("nan"))
+        y = g.linear_op(x, w)
+        return g.build({"loss": (y * y).reshape(-1).mean(0)})
+
+    @East.function([], NetType)
+    def make_zero_lr_scale_net(b):
+        g = NetBuilder(b)
+        x = g.input("x", 2)
+        w = g.param("w", [2, 2], init="xavier_uniform", lr_scale=0.0)
+        y = g.linear_op(x, w)
+        return g.build({"loss": (y * y).reshape(-1).mean(0)})
+
     nd_b = coerce_to({"x": _float_val(np.ones((2, 2), dtype=np.float32))}, NnBatchType)
     nd_cfg = _make_train_cfg(loss="loss", lr=0.01, weight_decay=0.1, epochs=1, device="cpu")
-    with pytest.raises((NnError, ValueError, RuntimeError)):
-        nn_train(nd_net, nd_w0, EastArray(NnBatchType, [nd_b]), EastArray(NnBatchType, []), nd_cfg)
-    _run_on_east_c(
-        tmp_path,
-        "adamw_neg_param_decay",
-        run_tr,
-        in_t,
-        EastStruct({"net": nd_net, "w0": nd_w0, "bs": EastArray(NnBatchType, [nd_b]), "cfg": nd_cfg}),
-        NnTrainResultType,
-        expect_fail=True,
-    )
+    inf_lr_cfg = _make_train_cfg(loss="loss", lr=float("inf"), weight_decay=0.0, epochs=1, device="cpu")
+
+    # NaN lr_scale must fail at plan-build time (even in nn_init / nn_train)
+    nan_lrs_net = make_nan_lr_scale_net()
+    with pytest.raises(NnError, match="lr_scale"):
+        nn_init(nan_lrs_net, 1)
+
+    for tag, bad_net, bad_c in [
+        ("neg_param_decay", make_neg_decay_net(), nd_cfg),
+        ("nan_param_decay_2p", make_nan_decay_2param_net(), nd_cfg),
+        ("inf_lr_zero_scale", make_zero_lr_scale_net(), inf_lr_cfg),
+    ]:
+        bad_w0 = nn_init(bad_net, 1)
+        with pytest.raises((NnError, ValueError, RuntimeError)):
+            nn_train(bad_net, bad_w0, EastArray(NnBatchType, [nd_b]), EastArray(NnBatchType, []), bad_c)
+        _run_on_east_c(
+            tmp_path,
+            f"adamw_{tag}",
+            run_tr,
+            in_t,
+            EastStruct({"net": bad_net, "w0": bad_w0, "bs": EastArray(NnBatchType, [nd_b]), "cfg": bad_c}),
+            NnTrainResultType,
+            expect_fail=True,
+        )
+
+    # Also verify east-c refuses NaN lr_scale at plan build
+    @East.function([NetType], NnWeightsType)
+    def run_init_c(_b, m_net):
+        return nn_init(m_net, 1)
+
+    _run_on_east_c(tmp_path, "adamw_nan_lr_scale", run_init_c, NetType, nan_lrs_net, NnWeightsType, expect_fail=True)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU not available")
@@ -865,6 +909,8 @@ def test_cuda_splitmix_ptx_parity_and_perf(tmp_path: Path) -> None:
     ``east-py`` CPU, and checks CUDA step performance."""
     found = _find_east_c()
     if found is None:
+        if os.environ.get("EAST_C_CUDA_REQUIRED") == "1" or os.environ.get("EAST_C_INTERCHANGE_REQUIRED") == "1":
+            pytest.fail("east-c with east-c-datascience is required but was not found")
         pytest.skip("east-c with east-c-datascience is not built in this checkout")
     cli, ds_dir = found
     if not _east_c_has_cuda(cli, ds_dir):
@@ -912,6 +958,10 @@ def test_cuda_splitmix_ptx_parity_and_perf(tmp_path: Path) -> None:
     run_outs = ["drop", "u_keyed", "u_pos", "u_f64", "n_keyed", "n_pos"]
     py_run = nn_run(net, w0, batch, EastArray(StringType, run_outs), _make_run_cfg(device="cpu", seed=13, training=True))
     py_tr = nn_train(net, w0, EastArray(NnBatchType, [batch]), EastArray(NnBatchType, []), _make_train_cfg(device="cpu", epochs=3, seed=13))
+    py_tr_bf16 = nn_train(
+        net, w0, EastArray(NnBatchType, [batch]), EastArray(NnBatchType, []),
+        _make_train_cfg(device="cuda", precision="bf16", epochs=3, seed=13),
+    )
 
     in_type = StructType([("net", NetType), ("w0", NnWeightsType), ("b", NnBatchType)])
     out_type = StructType([
@@ -964,9 +1014,9 @@ def test_cuda_splitmix_ptx_parity_and_perf(tmp_path: Path) -> None:
         # bf16 training parity against east-py CUDA bf16
         np.testing.assert_allclose(
             c_cuda["tr_bf16"]["weights"][k]["data"].to_numpy(dtype=np.float64),  # type: ignore[index]
-            py_w,
-            rtol=5e-2,
-            atol=5e-2,
+            py_tr_bf16["weights"][k]["data"].to_numpy(dtype=np.float64),
+            rtol=1e-2,
+            atol=1e-2,
         )
 
     # Quick CUDA wall-clock check: 12x [4800, 256] dropout step overhead in east-c

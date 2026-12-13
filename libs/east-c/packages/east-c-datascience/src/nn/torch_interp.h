@@ -189,7 +189,7 @@ class Interpreter
     const Tensors *weights_ = nullptr;
     const IntMetaMap *batch_int_meta_ = nullptr;
     int cache_depth_ = 0;
-    int cuda_splitmix_state_ = -1; /* -1 unchecked, 0 unavailable, 1 available */
+    c10::DeviceIndex cuda_splitmix_ready_dev_ = -2; /* cached positive device index, -2 unset */
     std::unordered_map<const c10::TensorImpl *, CachedIntMeta> run_int_meta_;
     std::unordered_map<SegCsrKey, CachedSegCsr, SegCsrKeyHash> run_seg_csr_;
     bool has_cuda_splitmix(torch::Device dev);

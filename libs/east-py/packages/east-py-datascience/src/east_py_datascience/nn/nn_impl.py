@@ -723,6 +723,9 @@ def nn_train(
             gwd = weight_decay * specs[n].decay
             if not (gwd >= 0.0):
                 raise NnError(f"{fn}: Invalid weight_decay value: {gwd}")
+            glr = lr * specs[n].lr_scale
+            if not (glr >= 0.0):
+                raise NnError(f"{fn}: Invalid learning rate: {glr}")
             groups.setdefault((specs[n].decay, specs[n].lr_scale), []).append(params[n])
     optimizer = torch.optim.AdamW(
         [

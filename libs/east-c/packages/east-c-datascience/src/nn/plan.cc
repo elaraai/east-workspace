@@ -880,7 +880,7 @@ std::shared_ptr<Plan> build(EastValue *data, const std::string &fn_s, const Plan
         ps.decay = as_float(field(spec, "decay", fn), fn);
         ps.lr_scale = as_float(field(spec, "lr_scale", fn), fn);
         std::string pname = str_of(east_dict_key_at(params, i), fn);
-        if (ps.lr_scale < 0.0)
+        if (!(ps.lr_scale >= 0.0))
             throw err(fn_s, "parameter '" + pname + "': lr_scale must not be negative");
         plan->params[pname] = ps;
     }

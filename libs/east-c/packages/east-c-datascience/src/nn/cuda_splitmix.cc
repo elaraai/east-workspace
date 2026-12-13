@@ -1031,7 +1031,7 @@ uint32_t grid_size(int64_t n)
 
 bool cuda_splitmix_available(torch::Device device)
 {
-    if (!device.is_cuda()) return false;
+    if (!device.is_cuda() || !driver().ready) return false;
     c10::DeviceGuard guard(device);
     return kernels_for_current_context() != nullptr;
 }
