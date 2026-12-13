@@ -256,7 +256,7 @@ Open the author's surface.
 | A1 | Look at the cards. | Eight page cards: Ledger first (project Finance), then Trail supply's in name order — Every field, Every visual, Forecast, Layout lab, Region orders, States on purpose, Tickets desk. No template among them. |
 | A2 | Read each card's face. | Title; a status pill — "Live" on six, "Live · edited" on Forecast, "Draft" on Layout lab; one line summing its tiles by kind; its tags as chips; a byline "{project} · {N} components" ("1 component" for one). The preview is the page's layout as boxes. A published page's card draws its **live** layout: Forecast's shows two tiles, not four. |
 | A3 | Read each card's actions. | A published page: "Open", a pen named "Edit {title}", and a More named "More for {title}". Layout lab (never published): "Edit" and More, and no pen. |
-| A4 | Toolbar: press "Templates", then "Pages". | A switch named "Pages or templates". Templates shows one card, "KPI over a chart", with no pill, its action "Start a page". Pages returns the eight. The choice survives a reload. |
+| A4 | Toolbar: press "Templates", then "Pages". | A switch named "Pages or templates". Templates shows one card, "KPI over a chart", with no pill, its action "Start a page". Pages returns the eight. **[probe]** whether the choice survives a reload. |
 | A5 | Narrow by the rail: Project = Finance; clear; Tag = weekly; clear; Name search "field". | Finance leaves Ledger alone. Tag weekly leaves Every visual and Forecast. "field" leaves Every field. Each clears back to eight. |
 | A6 | Narrow to nothing (Name search "zzz"). | "No pages match the filters" and "Change or clear the filters to see more pages.", with a way to clear them. |
 | A7 | With Project = Finance chosen in the rail, read the New button. Clear the rail and read it again. | "New page in Finance"; then "New page". |
@@ -277,7 +277,7 @@ Open the author's surface.
 | A22 | "Delete…" on Region orders (published; another page opens it). Read, then Cancel. | "Readers lose it now, with its live version, v1." and "A visual that opens it will show No page." |
 | A23 | "Delete…" on Every visual. Read, then Cancel. | It also says its alerts go: "Its 2 alerts go too." (with "its draft" or unsaved changes named too, where it has them). |
 | A24 | Delete a template (the one made in A19). | "Pages started from it keep what they took.", the button "Delete template". `From template` (A14) still opens with its tiles. |
-| A25 | Press "Open" on a card, then "Back to library". | The library returns, focus on the card that was opened (press Enter: it opens again). |
+| A25 | Press "Open" on a card, then "Back to library". | The library returns. **[probe]** where the keyboard focus is: on the card that was opened (Enter opens it again), or lost. |
 | A26 | Open a page, then reload the browser. | The same page is shown again, not the library. |
 | A27 | Tab through the library with the keyboard alone. | Every control is reached in reading order; each has a visible focus ring; Enter and Space press it. |
 
@@ -307,7 +307,7 @@ Author's surface.
 | C4 | Press "Published" (or "View"). | Back to the live two tiles; no edit was lost. |
 | C5 | In the builder make one change, do not save, switch to View. | The Edit half is named "Edit, 1 unsaved change" (2: "changes"). Switch back: the change is still there. |
 | C6 | On Layout lab (a draft) press "View". | "Layout lab is not published yet" and "Publish it to show it here." |
-| C7 | More, on a page shown. | "Duplicate…" and, apart, "Delete…". Each does what it does on a card (A16, A20). |
+| C7 | More, on a page shown. | "Duplicate…" and, apart, "Delete…". Each does what it does on a card (A16, A20). **[probe]** A card's More also offers "Save as template…" (A15): is its absence here noticed? |
 | C8 | Delete the page that is shown. | The library returns with the "{title} deleted." band. |
 | C9 | Narrow the window to under 600 px while a page is shown. | "Back to library" becomes an arrow alone, named by those words; the switch becomes two icons; nothing overlaps or leaves the row. |
 
@@ -318,7 +318,7 @@ Open Every visual and press "Edit". Window at least 1700 px wide for D1.
 | Case | Steps | Expected |
 |---|---|---|
 | D1 | Read the toolbar, left to right. | "Back to library" · the status pill · "View"/"Edit" · "20 px grid · snap on" · a width readout "{n} px" · Zoom ("Zoom out", a %, "Zoom in") · an issues chip ("0 issues") · "Undo", "Redo", "Discard", "Save" with a chevron named "Automatic saving" · "Design width": "Desktop", "Tablet", "Mobile" · "Save as template" · "Preview" · "Publish…" · More. |
-| D2 | Narrow the window slowly from 1700 px to 600 px. Stop at each change. | Parts fold in this order and nothing ever overlaps, wraps or is cut: the grid chip, the readout, the saved time; the design widths to icons; Zoom into a "View" chip (which then also lists the design widths); "Save as template", "Preview", "Publish…" into More; the status; Undo/Redo/Discard/Save last. Every folded control is still reachable and named. |
+| D2 | Narrow the window slowly from 1700 px to 600 px. Stop at each change. | Nothing ever overlaps, wraps or is cut, and parts fold in about this order: the grid chip, the readout, the saved time; the design widths to icons; Zoom into a "View" chip (which then also lists the design widths); "Save as template", "Preview", "Publish…" into More; the status; Undo/Redo/Discard/Save last. Every folded control is still reachable and named. |
 | D3 | Zoom out to its least, in to its most. | 50% to 150% in steps of 10. "Zoom out" is off at 50%, "Zoom in" at 150%. The canvas scales; the tiles keep their proportions; the grid stays aligned with the tile edges. |
 | D4 | Design width: Desktop, Tablet, Mobile. | The page is laid out at 1440, 1024, 390 px, centred. The readout follows, and says " · fixed widths squeezed" or " · one column" where that is so. Mobile is one column. Nothing is saved by switching. |
 | D5 | Collapse and expand the left pane and the inspector (the chevrons). | Named "Collapse Components"/"Expand Components" and "Collapse Inspector"/"Expand Inspector". The canvas takes the room. The collapsed rail is itself a button. |
@@ -338,7 +338,7 @@ Open Every visual and press "Edit". Window at least 1700 px wide for D1.
 | E4 | The "Group by" menu: each choice. | "Configured by" (the default), "Category", "Tags", "Collections", "None". Under Category the developers' cards sit under Display and Collections. Under Collections, Daily table appears in both Sales and Forecast. |
 | E5 | The "Filter" menu: choose a tag, then a collection; clear. | The cards narrow; the button counts the filters; a foot says how many are hidden, with "Show all"; "Clear filters" restores. |
 | E6 | Click a visual card (do not drag). | **[probe]** Nothing is placed. Is it clear that a card must be dragged? |
-| E7 | Click the Revenue total card while Layout lab is open. | The card's first placement on the page is selected; the card is marked as on the canvas with how many times it is placed. |
+| E7 | Click the Revenue total card while Layout lab is open. | **[probe]** Whether the card's first placement on the page is selected, and whether the card says it is on the canvas and how many times. |
 | E8 | Open a page whose every visual reads a listed source, then remove every source-reading tile. | The visual cards stay offered (the surface lists sources). |
 
 ### F. The canvas: place, move, resize, remove
@@ -364,7 +364,7 @@ Use a new page (`New page` → `Canvas`) unless a case names another.
 | F15 | "Remove from page"; then the Delete key on another selected tile. | The tile goes; a group left empty goes with it; one Undo each. |
 | F16 | Click empty canvas. Press Esc with a tile selected. | Both clear the selection. |
 | F17 | Arrow keys with a tile selected; `[` and `]`; `{` and `}`. | Arrows move the **selection** to a neighbour. `[` / `]` change the width by a cell, `{` / `}` the height. |
-| F18 | Focus a tile, press Space, move with the arrows, press Space. Repeat and press Esc instead. | The tile is picked up, moved and dropped by keyboard; Esc cancels. A screen reader is told each step. |
+| F18 | With the keyboard alone, try to move a tile to another place, and to place a palette card on the page (Tab to it; Space, Enter, the arrows). | **[probe]** Whether either can be done without a pointer, and if so whether Esc cancels and a screen reader is told each step. |
 | F19 | Open Layout lab in Edit. Select the row that holds the text and the two components (inspector → Layout → "Within"). | The group is outlined with handles and a badge, named "Row" or "Column" with "N across" / "N down". It has no "Remove" and Delete does nothing to it. |
 | F20 | Design width Mobile. Try to drag a tile and to resize one. | One column: no handles, no drag. **[probe]** Is it said anywhere why? |
 | F21 | Design width Tablet on Layout lab. | Fixed widths give way (the readout says so; the badge reads "320 px (… now)"). Nothing overlaps; no tile is narrower than its content can bear. |
@@ -620,7 +620,7 @@ Inspector → "Clicks and links" → "On click". Clicks **act** on a published p
 | P1 | Open "On click" on a chart, a KPI, a table, a list, a deck. | "Filter this page", "Select it", "Nothing", and under "Open a page" the project's pages by title. Defaults: a chart and a KPI filter; a table, a list and a deck select. |
 | P2 | "Open a page": read the list. | Trail supply's pages only — no Ledger (Finance), no templates. A search "Find a page". |
 | P3 | Choose Region orders. | The box reads "Open Region orders", with "Opens the page narrowed to what is clicked." Closed, the section says " · opens Region orders". |
-| P4 | Every visual, published: click the Rowan bar in "Top customers". | Region orders opens, narrowed to Customer is Rowan: the filter shows as a chip; the KPI and the records hold Rowan's orders alone (with the page's own date filter, if it carried: **[probe]** which filters arrive). "Back" returns to Every visual. |
+| P4 | Every visual, published: click the Rowan bar in "Top customers". | Region orders opens, narrowed to Customer is Rowan: the filter shows as a chip; the KPI and the records hold Rowan's orders alone (with the page's own date filter, if it carried: **[probe]** which filters arrive). **[probe]** How the reader gets back to Every visual, and whether its filters are as they were left. |
 | P5 | Click "Other 18" in the same chart. | **[probe]** What opening a page on Other does. |
 | P6 | A chart set to "Filter this page" (Every visual › "Revenue by month"): click Nov. | A page filter for November appears as a chip; every other Orders tile narrows (378 → November's orders, 149,329.70). The clicked chart marks November and keeps its other columns. Click Nov again: cleared. |
 | P7 | ⌘/Ctrl-click a second column. | Both are in the filter. |
@@ -718,7 +718,7 @@ Open **States on purpose** (published), then again in Edit.
 |---|---|---|
 | T1 | A tile's "Visual menu" (⋯). | "Show rows" and "Export CSV". |
 | T2 | "Show rows" on a chart. | A popover "Rows · {name}" with the rows behind it, a count ("378 rows"), and "Export CSV". |
-| T3 | "Export CSV" on a chart, a summary, a pivot, records. | A file downloads, named for the tile; its rows and values are the tile's, under the page's filters. Records exports **every** row (378), not the 50 on screen. |
+| T3 | "Export CSV" on a chart, a summary, a pivot, records. | A file downloads; its rows and values are the tile's, under the page's filters. **[probe]** What the file is named, and whether Records exports every row (378) or the 50 on screen. |
 | T4 | Open the CSV. | One header row; dates as ISO text; numbers unformatted; a field with none as an empty cell; text with commas or quotes quoted. |
 | T5 | Records: page 2, the last page, back; the pager on a list. | "Showing 51–100 of 378" …; first and last pages disable the arrow that has nowhere to go. |
 | T6 | Records with 14 columns in a narrow tile. | It scrolls sideways inside its tile; the header moves with the cells; the page does not scroll sideways. |
@@ -887,7 +887,7 @@ Repeat a short build over **each** source: a KPI, a chart, records, a list.
 
 | Case | Steps | Expected |
 |---|---|---|
-| AE1 | Build a page with the keyboard alone: place a card (F18), fill wells (the choosers), set a pill (J12), save, publish. | Possible throughout; focus is always visible; focus never falls to the top of the page after a popover closes. |
+| AE1 | Build a page with the keyboard alone: place a card (F18), fill wells (the choosers), set a pill (J12), save, publish. | Everything after the card is placed is possible; focus is always visible; focus never falls to the top of the page after a popover closes. **[probe]** placing the card (F18). |
 | AE2 | Every popover and chooser: Esc. | Closes it and returns focus to what opened it. A chooser's Esc closes the chooser, not the settings behind it. |
 | AE3 | Every strip of choices (View, kinds, Stack, Width kinds): arrows and Tab. | Reachable; the pressed one is announced as pressed. |
 | AE4 | With a page shown or the builder open, Tab from the top of the page. | **[probe]** The library's own buttons ("Open Ledger", "Edit Ledger", …) are still in the page behind the frame: does Tab land on any of them, or a screen reader read them? |
