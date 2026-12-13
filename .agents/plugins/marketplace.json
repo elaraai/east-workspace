@@ -9,7 +9,7 @@
       "source": {
         "source": "npm",
         "package": "@elaraai/east-codex-plugin",
-        "version": "1.0.132"
+        "version": "1.0.133"
       },
       "policy": {
         "installation": "AVAILABLE",
