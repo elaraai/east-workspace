@@ -11,13 +11,18 @@
 
 #include "plan.h"
 
+#include "../value_util.h"
+
 #include <ATen/autocast_mode.h>
 #include <torch/torch.h>
 
+#include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace east_ds::nn
@@ -52,6 +57,28 @@ struct AutocastGuard {
 };
 
 using Tensors = std::map<std::string, torch::Tensor>;
+
+/* Precomputed range & monotonicity metadata for an int64 tensor, so CUDA ops
+ * (gather, embedding_bag, segment_reduce, scatter_*) validate bounds and
+ * choose sorted vs unsorted CSR without per-op GPU->CPU syncs. */
+struct IntMeta {
+    bool empty = true;
+    int64_t min_val = 0;
+    int64_t max_val = 0;
+    bool has_sorted = false;
+    bool non_decreasing = true;
+};
+
+struct IntMetaEntry {
+    int64_t version = 0;
+    IntMeta meta;
+};
+
+using IntMetaMap = std::unordered_map<const c10::TensorImpl *, IntMetaEntry>;
+
+/* Compute min, max and (for 1-D tensors) non-decreasing flag in one pass over
+ * a CPU int64 tensor. */
+IntMeta compute_cpu_int_meta(const torch::Tensor &t);
 
 /* float / integer / boolean of a tensor's scalar type. */
 DType dtype_of_tensor(const torch::Tensor &t);
@@ -101,12 +128,56 @@ class Interpreter
      * int64 without allocating a float64 buffer. */
     torch::Tensor dropout_keep(const Plan &plan, const Node &node, const torch::Tensor &like,
                                double p);
+    /* Apply SplitMix64 dropout to `x`: uses the single-pass fused CUDA PTX
+     * kernel when available on CUDA (f32/f64/bf16/f16), falling back to the
+     * bit-identical ATen `dropout_keep` path otherwise. */
+    torch::Tensor apply_dropout(const Plan &plan, const Node &node, const torch::Tensor &x,
+                                double p);
+    /* Look up or compute range/sortedness metadata for an int64 tensor. */
+    IntMeta get_int_meta(const torch::Tensor &t, bool need_sorted);
+    /* Validate index bounds [0, n) using cached IntMeta; optionally populate
+     * sortedness metadata when `need_sorted` is true. */
+    IntMeta check_index_fast(const torch::Tensor &index, int64_t n,
+                             const std::function<Error(const std::string &)> &bad,
+                             const std::string &what, bool need_sorted = false);
+    /* Cached (perm, offsets) CSR representation for a 1-D `segments` tensor and
+     * bag count `n_seg` (cleared at the end of `run()`). */
+    std::pair<torch::Tensor, torch::Tensor> segment_csr(const torch::Tensor &segments,
+                                                        int64_t n_seg, bool non_decreasing);
 
     /* A recomputed call (§5, recompute): the module run again in the backward
      * pass from its inputs and weights, its draws replayed. */
     Value recomputed_call(const Plan &module, const Node &nd, const Tensors &bound,
                           const std::string &sub_prefix, const std::vector<std::string> &outputs,
                           const std::vector<std::string> &operands);
+
+    struct CachedIntMeta {
+        torch::Tensor ref; /* keeps TensorImpl* alive while cached */
+        int64_t version = 0;
+        IntMeta meta;
+    };
+    struct CachedSegCsr {
+        torch::Tensor seg_ref; /* keeps TensorImpl* alive while cached */
+        int64_t seg_version = 0;
+        torch::Tensor perm;    /* undefined when segments already non-decreasing */
+        torch::Tensor offsets; /* [n_seg] int64 CSR offsets */
+    };
+    struct SegCsrKey {
+        const c10::TensorImpl *impl;
+        int64_t n_seg;
+        bool operator==(const SegCsrKey &o) const
+        {
+            return impl == o.impl && n_seg == o.n_seg;
+        }
+    };
+    struct SegCsrKeyHash {
+        size_t operator()(const SegCsrKey &k) const noexcept
+        {
+            size_t h1 = std::hash<const void *>{}(k.impl);
+            size_t h2 = std::hash<int64_t>{}(k.n_seg);
+            return h1 ^ (h2 + 0x9e3779b97f4a7c15ULL + (h1 << 6) + (h1 >> 2));
+        }
+    };
 
     std::string fn_;
     torch::Device device_;
@@ -116,9 +187,32 @@ class Interpreter
     uint64_t path_ = 0; /* the draws' stream at this point of the evaluation (§4) */
     std::set<std::string> recompute_;
     const Tensors *weights_ = nullptr;
+    const IntMetaMap *batch_int_meta_ = nullptr;
+    int cache_depth_ = 0;
+    int cuda_splitmix_state_ = -1; /* -1 unchecked, 0 unavailable, 1 available */
+    std::unordered_map<const c10::TensorImpl *, CachedIntMeta> run_int_meta_;
+    std::unordered_map<SegCsrKey, CachedSegCsr, SegCsrKeyHash> run_seg_csr_;
+    bool has_cuda_splitmix(torch::Device dev);
     friend struct RecomputeFn;
 
   public:
+    /* Scoped binding of precomputed CPU IntMeta for the current batch's device
+     * inputs (stays valid across forward + recomputed backward). */
+    struct BatchIntMetaGuard {
+        Interpreter &interp;
+        const IntMetaMap *prev;
+        BatchIntMetaGuard(Interpreter &i, const IntMetaMap *m) : interp(i), prev(i.batch_int_meta_)
+        {
+            interp.batch_int_meta_ = m;
+        }
+        ~BatchIntMetaGuard()
+        {
+            interp.batch_int_meta_ = prev;
+        }
+        BatchIntMetaGuard(const BatchIntMetaGuard &) = delete;
+        BatchIntMetaGuard &operator=(const BatchIntMetaGuard &) = delete;
+    };
+
     /* The training step from 1 (0 outside training): what every draw's stream
      * starts from, with the seed. */
     void set_step(int64_t step);

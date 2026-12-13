@@ -1116,4 +1116,24 @@ std::vector<const Node *> needed_nodes(const Plan &plan, const std::vector<std::
     return out;
 }
 
+std::set<std::string> referenced_inputs(const Plan &plan, const std::vector<std::string> &operands)
+{
+    std::set<std::string> refs;
+    auto mark = [&](const std::string &operand) {
+        if (plan.inputs.count(operand)) {
+            refs.insert(operand);
+            return;
+        }
+        auto [head, sub] = split_operand(operand);
+        if (plan.inputs.count(head)) refs.insert(head);
+    };
+    for (const std::string &op : operands)
+        mark(op);
+    for (const Node *node : needed_nodes(plan, operands, nullptr)) {
+        for (const std::string &op : operands_of(*node))
+            mark(op);
+    }
+    return refs;
+}
+
 } // namespace east_ds::nn

@@ -755,6 +755,26 @@ def needed_nodes(plan: Plan, operands: list[str]) -> list[Node]:
     return [node for node in plan.nodes if node.name in needed]
 
 
+def referenced_inputs(plan: Plan, operands: list[str]) -> set[str]:
+    """The subset of ``plan.inputs`` names referenced by ``operands`` and their dependencies."""
+    refs: set[str] = set()
+
+    def mark(operand: str) -> None:
+        if operand in plan.inputs:
+            refs.add(operand)
+            return
+        head = split_operand(operand)[0]
+        if head in plan.inputs:
+            refs.add(head)
+
+    for op in operands:
+        mark(op)
+    for node in needed_nodes(plan, operands):
+        for op in operands_of(node):
+            mark(op)
+    return refs
+
+
 def shape_key(shape: Any) -> tuple[int, ...]:
     """A shape as a tuple of ints, from a list or a numpy array."""
     return tuple(int(d) for d in np.asarray(shape, dtype=np.int64).reshape(-1))

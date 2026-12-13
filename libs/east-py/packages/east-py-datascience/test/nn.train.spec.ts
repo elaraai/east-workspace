@@ -746,4 +746,59 @@ describeEast("NeuralNet training", test => {
         const trainedHead = $.const(res.weights.get("head.weight").data);
         $(Assert.greater(trainedHead.map(($, v, i) => v.subtract(initHead.get(i)).abs()).max(), 1e-3));
     });
+
+    test("multi-tensor AdamW/clip/EMA preserves dead trainable & frozen params and ignores extra batch keys (#1977)", $ => {
+        const net = $.const(NeuralNet.build($, (_$, g) => {
+            const x = g.input("x", 2n);
+            const target = g.input("target", 2n);
+            const valOnly = g.input("val_only", 2n);
+            const dead = g.param("dead", [2n], { init: { constant: 1.75 }, trainable: true, decay: 1.0, lrScale: 1.0 });
+            const frozen = g.param("frozen", [2n], { init: { constant: -0.625 }, trainable: false });
+            const w1 = g.param("w1", [4n, 2n], { init: "xavier_uniform", decay: 0.5, lrScale: 2.0 });
+            const b1 = g.param("b1", [4n], { init: "zeros", decay: 0.0, lrScale: 0.5 });
+            const h = g.linearOp(x, w1, b1).silu().dropout(0.2);
+            const pred = h.linear(4n, 2n, { name: "out" }).add(frozen);
+            const err = pred.sub(target);
+            const loss = err.mul(err).reshape([-1n]).mean(0n);
+            const valLoss = pred.sub(valOnly).mul(pred.sub(valOnly)).reshape([-1n]).mean(0n).add(dead.sum(0n).mul(g.constant(0.0)));
+            return { loss, val_loss: valLoss };
+        }));
+        const w0 = $.const(NeuralNet.init(net, 1977n));
+        const bBase = $.const(new Map([
+            ["x", NeuralNet.packFloat(East.Matrix.fromArray([[1.0, -0.5], [0.25, 0.75], [-0.5, 1.25], [0.5, -1.0]]))],
+            ["target", NeuralNet.packFloat(East.Matrix.fromArray([[0.5, -0.25], [-0.5, 0.75], [1.0, 0.0], [-0.25, 0.5]]))],
+            ["val_only", NeuralNet.packFloat(East.Matrix.fromArray([[0.5, -0.25], [-0.5, 0.75], [1.0, 0.0], [-0.25, 0.5]]))],
+        ]), NnBatchType);
+        const bFat = $.const(new Map([
+            ["x", NeuralNet.packFloat(East.Matrix.fromArray([[1.0, -0.5], [0.25, 0.75], [-0.5, 1.25], [0.5, -1.0]]))],
+            ["target", NeuralNet.packFloat(East.Matrix.fromArray([[0.5, -0.25], [-0.5, 0.75], [1.0, 0.0], [-0.25, 0.5]]))],
+            ["val_only", NeuralNet.packFloat(East.Matrix.fromArray([[0.5, -0.25], [-0.5, 0.75], [1.0, 0.0], [-0.25, 0.5]]))],
+            ["extra_a", NeuralNet.packFloat(East.Vector.fromArray([10.0, 20.0, 30.0, 40.0]))],
+            ["extra_b", NeuralNet.packInt(East.Vector.fromArray([1n, 2n, 3n]))],
+        ]), NnBatchType);
+        const cfg = $.const(NeuralNet.trainConfig({
+            loss: "loss",
+            validation: { value: "val_loss" },
+            lr: 0.05,
+            weightDecay: 0.05,
+            epochs: 4n,
+            gradAccumSteps: 2n,
+            clipNorm: 0.5,
+            ema: { decay: 0.9, warmup: true },
+            select: "last",
+            device: "cpu",
+            seed: 1977n,
+        }));
+        const resBase = $.const(NeuralNet.train(net, w0, [bBase, bBase, bBase], [bBase], cfg));
+        const resFat = $.const(NeuralNet.train(net, w0, [bFat, bFat, bFat], [bFat], cfg));
+        // Dead trainable param (no grad) and frozen param stay bit-identical; extra batch keys produce bit-identical weights
+        $(Assert.equal(resBase.weights.get("dead").data, w0.get("dead").data));
+        $(Assert.equal(resBase.weights.get("frozen").data, w0.get("frozen").data));
+        $(Assert.equal(resFat.weights.get("w1").data, resBase.weights.get("w1").data));
+        $(Assert.equal(resFat.weights.get("out.weight").data, resBase.weights.get("out.weight").data));
+        $(Assert.greater(
+            resBase.weights.get("w1").data.map(($, v, i) => v.subtract(w0.get("w1").data.get(i)).abs()).max(),
+            1e-3,
+        ));
+    });
 }, { exportOnly: true });

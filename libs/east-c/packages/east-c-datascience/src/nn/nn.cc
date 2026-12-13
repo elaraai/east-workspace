@@ -171,12 +171,26 @@ std::string weights_identity(EastValue *dict, const char *fn, std::vector<EastVa
     return key;
 }
 
-Tensors batch_of_dict(EastValue *dict, const char *fn, torch::Device device)
+Tensors batch_of_dict(EastValue *dict, const char *fn, torch::Device device,
+                      const std::map<std::string, nn::InputSpec> *allowed = nullptr,
+                      const std::set<std::string> *to_device_keys = nullptr,
+                      nn::IntMetaMap *int_meta = nullptr)
 {
     Tensors out;
+    bool is_cuda = device.is_cuda();
     for (size_t k = 0, n = east_dict_len(dict); k < n; k++) {
         std::string name(as_string(east_dict_key_at(dict, k), fn));
-        out[name] = tensor_of_value(east_dict_val_at(dict, k), fn, name).to(device);
+        if (allowed && !allowed->count(name)) continue;
+        Tensor cpu_t = tensor_of_value(east_dict_val_at(dict, k), fn, name);
+        bool move = !to_device_keys || to_device_keys->count(name) > 0;
+        if (int_meta && is_cuda && move && cpu_t.scalar_type() == torch::kInt64) {
+            nn::IntMeta meta = nn::compute_cpu_int_meta(cpu_t);
+            Tensor t = cpu_t.to(device);
+            (*int_meta)[t.unsafeGetTensorImpl()] = nn::IntMetaEntry{t._version(), meta};
+            out[name] = std::move(t);
+        } else {
+            out[name] = (move && is_cuda) ? cpu_t.to(device) : std::move(cpu_t);
+        }
     }
     return out;
 }
@@ -367,7 +381,9 @@ EvalResult nn_run(EastValue **args, size_t, EastType **, size_t, EastType *outpu
         operands.push_back(*operand);
     }
     auto prepared = prepared_for(*plan, key, args[1], device, fn);
-    Tensors inputs = batch_of_dict(args[2], fn, device);
+    std::set<std::string> refs = nn::referenced_inputs(*plan, operands);
+    nn::IntMetaMap batch_meta;
+    Tensors inputs = batch_of_dict(args[2], fn, device, &plan->inputs, &refs, &batch_meta);
     double build_time =
         seconds_since(t0); /* the plan, the weights, the batch: to the forward pass */
     Tensors values;
@@ -375,6 +391,7 @@ EvalResult nn_run(EastValue **args, size_t, EastType **, size_t, EastType *outpu
         torch::NoGradGuard no_grad;
         nn::AutocastGuard autocast(device, bf16);
         nn::Interpreter interpreter(fn, device, training, (uint64_t)seed);
+        nn::Interpreter::BatchIntMetaGuard meta_guard(interpreter, &batch_meta);
         values = interpreter.run(*plan, *prepared, inputs, operands);
     }
     Clock::time_point t2 = now();
@@ -462,9 +479,9 @@ EvalResult nn_train(EastValue **args, size_t, EastType **, size_t, EastType *out
     Tensors weights = weights_of_dict(args[1], fn);
     std::vector<Tensors> batches, validation;
     for (size_t k = 0, n = length(args[2], fn); k < n; k++)
-        batches.push_back(batch_of_dict(at(args[2], k), fn, torch::kCPU));
+        batches.push_back(batch_of_dict(at(args[2], k), fn, torch::kCPU, &plan->inputs));
     for (size_t k = 0, n = length(args[3], fn); k < n; k++)
-        validation.push_back(batch_of_dict(at(args[3], k), fn, torch::kCPU));
+        validation.push_back(batch_of_dict(at(args[3], k), fn, torch::kCPU, &plan->inputs));
     double build_time = seconds_since(t0); /* the plan, the weights and the batches, decoded */
     nn::TrainResult result = nn::train(*plan, weights, batches, validation, config, fn);
     Clock::time_point t2 = now();

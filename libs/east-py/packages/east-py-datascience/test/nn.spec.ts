@@ -1662,4 +1662,67 @@ describeEast("NeuralNet platform functions", test => {
         $(Assert.equal(highData.map(($, v) => v.abs()).max(), 0.0));
         $(Assert.equal(midData.map(($, v) => v.multiply(v.subtract(1.0 / 0.85)).abs()).max().less(1e-5), true));
     });
+
+    test("embedding_bag handles unsorted segments, empty bags, 1D/3D tables, shared segments, and extra batch keys (#1977)", $ => {
+        const net = $.const(NeuralNet.build($, (_$, g) => {
+            const idx = g.input("idx", 1n, "integer");
+            const seg = g.input("seg", 1n, "integer");
+            const size = g.input("size", 1n);
+            const wt = g.input("wt", 1n);
+            const t1 = g.param("t1", [4n]);
+            const t2 = g.param("t2", [4n, 2n]);
+            const t3 = g.param("t3", [4n, 2n, 2n]);
+            return {
+                b1: g.embeddingBag(t1, idx, seg, size, wt),
+                b2: g.embeddingBag(t2, idx, seg, size),
+                b2w: g.embeddingBag(t2, idx, seg, size, wt),
+                b3: g.embeddingBag(t3, idx, seg, size, wt),
+            };
+        }));
+        const w = $.const(new Map([
+            ["t1", tensor([4], [1, 2, 3, 4])],
+            ["t2", tensor([4, 2], [1, 10, 2, 20, 3, 30, 4, 40])],
+            ["t3", tensor([4, 2, 2], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])],
+        ]), NnWeightsType);
+        // Unsorted segments [3, 1, 3, 1] with leading empty bag 0, middle empty bag 2, trailing empty bag 4
+        const b = $.const(batch({
+            idx: it([4], [2, 0, 1, 3]),
+            seg: it([4], [3, 1, 3, 1]),
+            size: ft([5], [0, 0, 0, 0, 0]),
+            wt: ft([4], [0.5, 2.0, 1.5, 1.0]),
+            extra_ignored_key: ft([8], [9, 9, 9, 9, 9, 9, 9, 9]),
+        }), NnBatchType);
+        const cfg = $.const(NeuralNet.runConfig({ device: "cpu" }));
+        const out = $.const(NeuralNet.run(net, w, b, ["b1", "b2", "b2w", "b3"], cfg));
+        // Bag 1: row 0 (w=2.0) + row 3 (w=1.0); Bag 3: row 2 (w=0.5) + row 1 (w=1.5); Bags 0, 2, 4: zeros
+        expectFloat($, out, "b1", sh(5), f64(0, 6, 0, 4.5, 0));
+        expectFloat($, out, "b2", sh(5, 2), f64(0, 0, 5, 50, 0, 0, 5, 50, 0, 0));
+        expectFloat($, out, "b2w", sh(5, 2), f64(0, 0, 6, 60, 0, 0, 4.5, 45, 0, 0));
+        expectFloat($, out, "b3", sh(5, 2, 2), f64(
+            0, 0, 0, 0,
+            15, 18, 21, 24,
+            0, 0, 0, 0,
+            12, 14, 16, 18,
+            0, 0, 0, 0,
+        ));
+
+        // Empty index (E = 0) yields all-zero bags
+        const bEmpty = $.const(batch({
+            idx: it([0], []),
+            seg: it([0], []),
+            size: ft([3], [0, 0, 0]),
+            wt: ft([0], []),
+        }), NnBatchType);
+        const outEmpty = $.const(NeuralNet.run(net, w, bEmpty, ["b2"], cfg));
+        expectFloat($, outEmpty, "b2", sh(3, 2), f64(0, 0, 0, 0, 0, 0));
+
+        // Out-of-range segments still refused
+        const bBadSeg = $.const(batch({
+            idx: it([2], [0, 1]),
+            seg: it([2], [0, 5]),
+            size: ft([5], [0, 0, 0, 0, 0]),
+            wt: ft([2], [1, 1]),
+        }), NnBatchType);
+        $(Assert.throws(NeuralNet.run(net, w, bBadSeg, ["b2"], cfg), /segments 5 is outside 0 \.\. 4/));
+    });
 }, { exportOnly: true });
