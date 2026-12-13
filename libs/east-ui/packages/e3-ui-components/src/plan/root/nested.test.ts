@@ -9,12 +9,17 @@
  * booked and folded rows keep their existing semantics. And the rows in view
  * the reader reads around (`nestedViewOf`, `nestedViewShown`, #1438): never
  * more from the first than the view showed, whatever an unfold has laid out
- * since, and a links focus's gathered rows apart from the walk.
+ * since, and a links focus's gathered rows apart from the walk. And the lead
+ * the reader hands on as a read leaves it (`nestedLeadReading`): one object
+ * while a read is in flight, however often the reader is recomputed.
  */
 
 import { describe, expect, test } from "vitest";
-import { none, some, variant } from "@elaraai/east";
-import { createNestedViewStore, nestedShadesOf, nestedViewOf, nestedViewShown, selectPrimaryShadeUse, shadeUsePriority } from "./nested.js";
+import { SortedMap, StringType, compareFor, none, some, variant } from "@elaraai/east";
+import {
+    createNestedViewStore, nestedLeadReading, nestedShadesOf, nestedViewOf, nestedViewShown, selectPrimaryShadeUse, shadeUsePriority,
+    type PlanNestedLead,
+} from "./nested.js";
 
 const day = (text: string) => new Date(`${text}T00:00:00Z`);
 const HOUR = 3_600_000;
@@ -163,5 +168,52 @@ describe("the rows in view the nested series are read around (#1438)", () => {
         expect(told).toBe(2);
         store.set(nestedViewShown(laid("h3"), ["h5", "h2"]));
         expect(told).toBe(3);
+    });
+});
+
+describe("the lead the reader hands on as a read leaves it (#1438)", () => {
+    /** A lead as a read lands it: its cells, at a version and a stamp, read in full. */
+    const landed = (version: number, stamp: number): PlanNestedLead => ({
+        cells: new Uint8Array([1, 2, 3]), shading: new SortedMap([], compareFor(StringType)), parents: new Map(), notices: [],
+        resolution: "week", version, stamp, since: () => undefined, reading: false, covered: new Set(["M-1"]),
+    });
+    /** What the lead was made from: kept beside it, the very object. */
+    const read = { what: "the read the lead was made from" };
+
+    test("a read in flight after one has landed: the lead saying so, beside the same read, and that pair itself at every recompute while it is in flight", () => {
+        const first = { read, lead: landed(3, 41) };
+        // The reader keeps what it hands on as the last, and recomputes from it: a page evaluated again, a poll, a window.
+        let last = nestedLeadReading(first, true);
+        const reading = last;
+        expect(reading).not.toBe(first);
+        expect(reading.read).toBe(read);
+        expect(reading.lead.reading).toBe(true);
+        for (let recompute = 0; recompute < 5; recompute++) {
+            last = nestedLeadReading(last, true);
+            expect(last).toBe(reading);
+            expect(last.lead).toBe(reading.lead);
+        }
+        // Everything else it says is the landed lead's, the very objects: the cells drawn, their version and stamp, what moved since.
+        const kept = (lead: PlanNestedLead) => [
+            lead.cells, lead.shading, lead.parents, lead.notices, lead.resolution, lead.version, lead.stamp, lead.since, lead.covered,
+        ];
+        kept(reading.lead).forEach((part, i) => expect(part).toBe(kept(first.lead)[i]));
+    });
+
+    test("a lead that says what the read says already is handed on as it is: landed, or in flight", () => {
+        const first = { read, lead: landed(3, 41) };
+        expect(nestedLeadReading(first, false)).toBe(first);
+        const reading = nestedLeadReading(first, true);
+        expect(nestedLeadReading(reading, true)).toBe(reading);
+    });
+
+    test("the read in flight fails, or lands the same as the last: a new lead, reading no more, at the same version and stamp, kept from then on", () => {
+        const reading = nestedLeadReading({ read, lead: landed(3, 41) }, true);
+        const after = nestedLeadReading(reading, false);
+        expect(after).not.toBe(reading);
+        expect(after.read).toBe(read);
+        expect(after.lead).not.toBe(reading.lead);
+        expect([after.lead.reading, after.lead.version, after.lead.stamp]).toEqual([false, 3, 41]);
+        expect(nestedLeadReading(after, false)).toBe(after);
     });
 });
