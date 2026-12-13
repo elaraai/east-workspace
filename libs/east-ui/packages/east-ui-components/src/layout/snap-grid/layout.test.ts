@@ -856,7 +856,7 @@ function untidy(node: LayoutNode, parent: LayoutGroup | null): string | undefine
 function leastBox(node: LayoutNode, k: LayoutAxis, layout: PageLayout): number {
     const m = layout.least.get(node.key)![k], s = node[k];
     if (s.kind !== "fixed") return m;
-    const own = Math.max(20, Math.round(s.px / 20) * 20) + 20, fixedBox = isGroupNode(node) ? Math.max(own, m) : own;
+    const own = Math.max(20, Math.round(s.px / 20) * 20) + 20, fixedBox = isGroupNode(node) || k === "h" ? Math.max(own, m) : own;
     return k === "h" ? fixedBox : Math.min(fixedBox, m);
 }
 
@@ -977,4 +977,12 @@ test("every edit leaves a tidy tree, laid out with no overlap, every edge on a g
     expect(edits).toBe(800);
     // Most pages are laid out, not one column: the invariants are not held vacuously.
     expect(laid).toBeGreaterThan(400);
+});
+
+test("a tile given a fixed height below its least height is laid out no shorter than its least height (#1963)", () => {
+    const bare = tile("refunds", share(50), fixed(40), { w: 160, h: 80 });
+    const card = tile("revenue", share(50), fixed(40), { w: 160, h: 160 });
+    const laid = layoutPage(group("page", "across", [bare, card], share(), content()), { w: 1040, h: 900 });
+    expect(laid.boxes.get("refunds")!.h - 20).toBe(80);
+    expect(laid.boxes.get("revenue")!.h - 20).toBe(160);
 });

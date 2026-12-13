@@ -157,7 +157,8 @@ function SnapGridCellBox<C extends SnapGridLayoutCell>({ cell, styles, wireframe
     cell: C; styles: Record<string, SystemStyleObject>; wireframe: boolean; vars: CSSProperties | undefined; stacked: boolean;
     register: (key: string, el: HTMLElement | null) => void; children: ReactNode;
 }) {
-    const fixedHeight = cell.height.type === "fixed" ? Number(cell.height.value) : undefined;
+    const minH = cell.minHeight.type === "some" ? Number(cell.minHeight.value) : 0;
+    const fixedHeight = cell.height.type === "fixed" ? Math.max(Number(cell.height.value), minH) : undefined;
     // One column, a fixed height is kept and gives way to content that overflows it (L8); a share, content or fill height is the content's own.
     const grows = useTileGrows<HTMLDivElement>(stacked && !wireframe ? fixedHeight : undefined, () => true);
     const own = stacked ? (wireframe ? undefined : grows.height) : undefined;
@@ -292,7 +293,7 @@ export function SnapGridTiles<C extends SnapGridLayoutCell>({ cells, content, wi
             if ("children" in node) return;
             const cell = byKey.get(node.key);
             if (cell === undefined) return;
-            const h = node.h.kind === "fixed" ? node.h.px : node.least.h;
+            const h = node.h.kind === "fixed" ? Math.max(node.h.px, node.least.h) : node.least.h;
             out.push(tile(cell, wireframe ? { "--snap-grid-w": "100%", "--snap-grid-h": `${(h + SNAP_GRID_GAP_PX) * scale}px` } as CSSProperties : undefined));
         });
         return out;

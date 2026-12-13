@@ -103,6 +103,8 @@ export interface SnapGridMessages extends EditingMessages {
     noSelection: () => string;
     /** Beside it, what to do. */
     noSelectionHint: () => string;
+    /** Shown in the selection bar while the canvas is laid out as one column (e.g. Mobile design width), explaining why dragging and handles are unavailable. */
+    stackedReadout: (p: { px?: string | undefined }) => string;
     /** An Apply a screen asked for that cannot run here, when nothing else says why (#998). */
     applyRefused: () => string;
     /** A phone's eyebrow over the tiles of a group — its name. */
@@ -212,6 +214,7 @@ export const snapGridMessages: SnapGridMessages = {
     viewLabel: () => "View",
     noSelection: () => "No selection",
     noSelectionHint: () => "Click a component on the grid to arrange it",
+    stackedReadout: ({ px }) => `${px === undefined ? "One column" : `${px} px · one column`} · switch width to drag or resize`,
     applyRefused: () => "The drafts could not be saved",
     phoneRow: ({ label }) => label,
     phoneFree: ({ count }) => `${count}% free`,

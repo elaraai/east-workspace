@@ -151,6 +151,8 @@ export interface StudioConfigureProps {
      * they stay as left across selections; omitted, the tab holds its own.
      */
     folds?: ConfigureFolds | undefined;
+    /** Incremented when the author clicks "Pick another field" on a missing-field tile to open its field chooser (#1963). */
+    pickMissing?: number | undefined;
 }
 
 /**
@@ -159,12 +161,27 @@ export interface StudioConfigureProps {
  * @param props - The selected placement, what it holds saved, the project's pages, the page's placements, its drags' ids, on a phone where it stands, what starts linking, and the sections the author opened or closed
  * @returns The tab's body
  */
-export const StudioConfigure = memo(function StudioConfigure({ value, saved, pages, placements, dnd, phone, onLink, folds }: StudioConfigureProps) {
+export const StudioConfigure = memo(function StudioConfigure({ value, saved, pages, placements, dnd, phone, onLink, folds, pickMissing }: StudioConfigureProps) {
     const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
     const ownFolds = useConfigureFolds();
+    const rootRef = useRef<HTMLDivElement | null>(null);
+    const handledPick = useRef(pickMissing ?? 0);
     const selection = value.selection.type === "some" ? value.selection.value : undefined;
     const onRequest = value.onRequest;
     const key = selection?.key;
+    useEffect(() => {
+        if (pickMissing === undefined || pickMissing <= handledPick.current || key === undefined) return undefined;
+        handledPick.current = pickMissing;
+        const frame = requestAnimationFrame(() => {
+            const pill = rootRef.current?.querySelector<HTMLElement>("[data-well-pill][data-missing]");
+            const trigger = pill?.querySelector<HTMLButtonElement>("[data-pill-field], [data-pill-open]");
+            if (trigger !== null && trigger !== undefined) {
+                trigger.focus({ preventScroll: true });
+                trigger.click();
+            }
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [pickMissing, key]);
     // An edit of what it holds: the content written whole, one gesture of the canvas.
     const edit = useCallback((content: Content) => {
         if (key === undefined) return;
@@ -180,7 +197,7 @@ export const StudioConfigure = memo(function StudioConfigure({ value, saved, pag
     const content = selection.cell.content;
     return (
         <ConfigureFoldsProvider folds={folds ?? ownFolds}>
-            <Box css={styles.root} data-studio-inspector="" data-studio-configure="">
+            <Box ref={rootRef} css={styles.root} data-studio-inspector="" data-studio-configure="">
                 <InspectorHead selection={selection} phone={phone} />
                 {content.type === "component" && <ComponentInfo selection={selection} />}
                 {content.type === "text" && <TextEditor text={content.value} saved={saved?.type === "text" ? saved.value : undefined} onEdit={editText} />}

@@ -20,7 +20,7 @@
  */
 
 import type { ReactNode } from "react";
-import { Box, Skeleton } from "@chakra-ui/react";
+import { Box, chakra, Skeleton } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCircle, faCircleCheck, faCircleExclamation, type IconDefinition, type IconName } from "@fortawesome/free-solid-svg-icons";
 import { useSlotStyles } from "@elaraai/east-ui-components/internal";
@@ -173,7 +173,13 @@ export function FieldMissing({ source, fields, onPick }: FieldMissingProps) {
                         {fields.map((field) => <span key={field}>{" "}<Box as="code" css={styles.code}>{field}</Box></span>)}
                     </span>
                 </Box>
-                {onPick !== undefined && <Box as="button" css={styles.link} onClick={onPick}>{m.pickAnotherField()}</Box>}
+                {onPick !== undefined && (
+                    <chakra.button type="button" css={styles.link}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => { e.stopPropagation(); onPick(); }}>
+                        {m.pickAnotherField()}
+                    </chakra.button>
+                )}
             </Box>
         </Box>
     );

@@ -30,7 +30,7 @@
  * @packageDocumentation
  */
 
-import { memo, useCallback, useMemo } from "react";
+import { memo, useCallback, useMemo, type ReactNode } from "react";
 import { Box, useSlotRecipe } from "@chakra-ui/react";
 import { equivalentFor, none, some, type ValueTypeOf } from "@elaraai/east";
 import {
@@ -46,7 +46,8 @@ import {
     useTrackedEvaluation,
     type SnapGridLayoutCell,
 } from "@elaraai/east-ui-components";
-import { faDatabase } from "@fortawesome/free-solid-svg-icons";
+import { useSlotStyles } from "@elaraai/east-ui-components/internal";
+import { faDatabase, faPuzzlePiece } from "@fortawesome/free-solid-svg-icons";
 
 import { VisualAnswersProvider } from "../query/visual/answers.js";
 import { startingOf, type PageFilter } from "../query/visual/filters.js";
@@ -153,6 +154,20 @@ export interface StudioPlacementProps {
  * @param props - What it holds, the listed components and the listed sources' names
  * @returns The content; `null` for a group
  */
+/** Draws a placement's explicit title in the shared tile eyebrow strip when set on a framed component or error tile (#1963). */
+function TitledPlacement({ title, children }: { title: string | undefined; children: ReactNode }) {
+    const styles = useSlotStyles("studioVisual");
+    if (title === undefined || title.trim() === "") return <>{children}</>;
+    return (
+        <Box css={styles.tile} data-studio-titled="">
+            <Box css={styles.head} data-studio-tile-head="">
+                <Box as="span" css={styles.name} title={title} data-studio-tile-name="">{title}</Box>
+            </Box>
+            <Box css={styles.table}>{children}</Box>
+        </Box>
+    );
+}
+
 export function StudioPlacement({ content, listed: byKey, sources, storageKey, title, onEdit, placement, pick }: StudioPlacementProps) {
     const m = useStudioMessages();
     if (content.type === "group") return null;
@@ -160,22 +175,34 @@ export function StudioPlacement({ content, listed: byKey, sources, storageKey, t
     if (content.type === "visual") {
         const visual = content.value;
         // A visual's message, as its tile says every message (`visual/states.tsx`).
-        if (!sources.has(visual.source)) return <TileMessage state="no-source" icon={faDatabase} title={m.noSource({ key: visual.source })} hint={m.noSourceHint()} />;
+        if (!sources.has(visual.source)) {
+            return (
+                <TitledPlacement title={title}>
+                    <TileMessage state="no-source" icon={faDatabase} title={m.noSource({ key: visual.source })} hint={m.noSourceHint()} />
+                </TitledPlacement>
+            );
+        }
         return <StudioVisualTile content={content} names={sources} storageKey={storageKey} title={title} onEdit={onEdit} placement={placement} pick={pick} />;
     }
     const key = content.value;
     const listed = byKey.get(key) ?? [];
     if (listed.length > 1) {
-        return <BannerView status="error" title={m.twoComponents({ key })} description={m.twoComponentsHint()} />;
+        return (
+            <TitledPlacement title={title}>
+                <BannerView status="error" title={m.twoComponents({ key })} description={m.twoComponentsHint()} />
+            </TitledPlacement>
+        );
     }
     const component = listed[0];
     if (component === undefined) {
         return (
-            <EmptyStateView icon={{ prefix: "fas", name: "puzzle-piece" }}
-                title={m.noComponent({ key })} description={m.noComponentHint()} />
+            <TitledPlacement title={title}>
+                <TileMessage state="no-component" icon={faPuzzlePiece} title={m.noComponent({ key })} hint={m.noComponentHint()} />
+            </TitledPlacement>
         );
     }
-    return <StudioComponentView component={component} storageKey={storageKey} />;
+    const view = <StudioComponentView component={component} storageKey={storageKey} />;
+    return component.frame.type === "card" ? <TitledPlacement title={title}>{view}</TitledPlacement> : view;
 }
 
 /** Props of {@link StudioLayout}. */

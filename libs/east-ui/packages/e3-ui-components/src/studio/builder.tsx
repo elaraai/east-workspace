@@ -683,11 +683,17 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
     }), [saved, cellsView, editing, uiBind, applyBind, keys.components, m]);
 
     // A placement opened for editing — the canvas's Edit, a visual's Edit visual: selected, its Configure tab shown (EDT-1).
+    const [pickMissingTick, setPickMissingTick] = useState(0);
     const editPlacement = useCallback((key: string) => {
         setUi({ selected: some(key), request: none });
         setInspectorTab("configure");
         setCollapsed((was) => (was.end ? { ...was, end: false } : was));
     }, []);
+    // "Pick another field" on a missing-field tile: selects the tile, opens Configure, and opens the missing pill's field chooser (#1963).
+    const pickMissingField = useCallback((key: string) => {
+        editPlacement(key);
+        setPickMissingTick((n) => n + 1);
+    }, [editPlacement]);
     // A visual's Link: it is selected, and the canvas picks the visual it should follow (LNK-6).
     const startLinking = linking.start;
     const linkPlacement = useCallback((key: string) => {
@@ -717,9 +723,9 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         return (
             <StudioPlacement content={placed.content} listed={listedByKey} sources={sourceNames} storageKey={`${storageKey}.canvas.${cell.key}`}
                 title={placed.title.type === "some" ? placed.title.value : undefined} placement={cell.key} pick={linking.stateOf(cell.key)}
-                onEdit={() => editPlacement(cell.key)} />
+                onEdit={() => pickMissingField(cell.key)} />
         );
-    }, [listedByKey, sourceNames, storageKey, editPlacement, linking]);
+    }, [listedByKey, sourceNames, storageKey, pickMissingField, linking]);
 
     // ── The publish summary & payload (shared by Publish… popover and Preview) ──
     const summary = useMemo(() => (entry === undefined ? undefined
@@ -923,7 +929,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         {
             key: "configure", label: m.configure(),
             body: <StudioConfigure value={inspector} saved={savedContent} pages={configurePages} placements={configurePlacements} dnd={wellsDnd}
-                phone={inspectorPhone} onLink={linkPlacement} folds={configureFolds} />,
+                phone={inspectorPhone} onLink={linkPlacement} folds={configureFolds} pickMissing={pickMissingTick} />,
         },
         { key: "layout", label: m.layout(), body: <StudioInspector value={inspector} phone={inspectorPhone} /> },
     ];
@@ -944,7 +950,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         tab: inspectorTab,
         onTabChange: onInspectorTab,
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the tabs' bodies are made again with what they read.
-    }), [m, selected, inspector, inspectorPhone, inspectorTab, savedContent, configurePages, wellsDnd, storageKey, onInspectorTab, configureFolds]);
+    }), [m, selected, inspector, inspectorPhone, inspectorTab, savedContent, configurePages, wellsDnd, storageKey, onInspectorTab, configureFolds, pickMissingTick]);
     // The panes' collapse is the builder's, so a card's tap can close its view; every width's goes through here.
     const panePaletteCollapse = (next: boolean) => {
         setCollapsed((was) => (was.start === next ? was : { ...was, start: next }));

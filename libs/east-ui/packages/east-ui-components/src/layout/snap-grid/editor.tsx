@@ -1005,7 +1005,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                     conflict={session.conflicts.has(info.id)}
                     movable={available && !stacked}
                     stacked={stacked}
-                    fixedHeight={node.h.kind === "fixed" ? node.h.px : undefined}
+                    fixedHeight={node.h.kind === "fixed" ? Math.max(node.h.px, node.least.h) : undefined}
                     auto={stacked ? node.h.kind !== "fixed" : node.h.kind === "content"}
                     onSelect={select}
                     onKeySelect={onKeySelect}
@@ -1056,6 +1056,11 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                                 <Box as="span" css={styles.selectionEmpty}>{m.noSelection()}</Box>
                                 <Box as="span" css={styles.selectionHint}>{m.noSelectionHint()}</Box>
                             </>
+                        )}
+                        {stacked && (
+                            <Box as="span" css={styles.selectionStacked} data-snap-grid-stacked-note="">
+                                {m.stackedReadout({ px: widthPx === undefined ? undefined : words.bare(widthPx) })}
+                            </Box>
                         )}
                     </Box>
                     {/* What the host draws over the grid: outside the canvas's zoom, its keys and its clicks (#1673). */}

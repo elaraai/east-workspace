@@ -240,6 +240,7 @@ export const studioVisualSlotRecipe = defineSlotRecipe({
            32 under the eyebrow and over the foot. */
         message: {
             display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", flex: "1", minWidth: "0", minHeight: "0",
+            paddingInline: "{spacing.4}",
             "[data-flush] > &": { padding: "{spacing.5}" },
         },
         /* Wells it needs: the view's icon at 28 in `--rule-strong`, the words, and the checklist — centred, 12 apart, 32 from the

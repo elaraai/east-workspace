@@ -159,6 +159,7 @@ describe("at a phone's design width (#1673)", () => {
         const c = canvas.container;
         expect(canvas.boundView()).toEqual({ width: "390px", zoom: null });
         expect(laidOut(c)).toEqual({ stacked: true, width: "390px" });
+        expect(c.querySelector("[data-snap-grid-stacked-note]")?.textContent).toBe("390 px · one column · switch width to drag or resize");
         expect(c.querySelector("[data-snap-grid-bands]")).toBeNull();
         expect(c.querySelectorAll("[data-snap-grid-group]")).toHaveLength(0);
         expect(draggable(c)).toEqual([]);

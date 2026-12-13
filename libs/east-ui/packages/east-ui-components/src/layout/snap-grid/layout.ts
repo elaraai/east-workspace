@@ -401,7 +401,7 @@ export function tidy(node: LayoutNode): LayoutNode | null {
 // ---------- least sizes (L6, L7) ----------
 const fixedOf = (node: LayoutNode, k: LayoutAxis, m: LayoutExtent, o: LayoutOptions): number => {
     const v = fixedPx(node[k] as { px: number }, o) + gapPx(o);
-    return isGroup(node) ? Math.max(v, m[k]) : v;
+    return isGroup(node) || k === "h" ? Math.max(v, m[k]) : v;
 };
 
 /** The least a node can be on an axis. A fixed width gives way, down to its least width; a fixed height holds here, and a page taller than its room is fitted to it whole ({@link shrunk}). */
@@ -576,8 +576,11 @@ function shrunk(root: LayoutNode, most: number, measure: (tree: LayoutNode) => M
     walk(tree, (node) => {
         if (node.h.kind !== "fixed") return;
         const from = fixedPx(node.h, o);
+        const floor = isGroup(node) ? o.cell : up(node.least.h, o);
+        // A leaf tile already at or below its least height is laid out at its least height by `fixedOf` and cannot shrink further.
+        if (!isGroup(node) && from <= floor) { node.h = fixed(from); return; }
         // A group's fixed height is no lower than its children's least (`fixedOf`).
-        held.push({ node, from, floor: isGroup(node) ? o.cell : Math.min(from, up(node.least.h, o)) });
+        held.push({ node, from, floor });
     });
     if (!held.length) return null;
     const pxOf = (node: LayoutNode): number => (node.h as { px: number }).px;

@@ -24,6 +24,8 @@ export const studioTextSlotRecipe = defineSlotRecipe({
             flexDirection: "column",
             gap: "{spacing.2}",
             minWidth: "0",
+            minHeight: "0",
+            overflowY: "auto",
         },
         heading: { textStyle: "title.card.md", color: "fg", margin: "0", overflowWrap: "anywhere" },
         paragraph: { textStyle: "body.md", color: "fg.muted", margin: "0", whiteSpace: "pre-line", overflowWrap: "anywhere" },

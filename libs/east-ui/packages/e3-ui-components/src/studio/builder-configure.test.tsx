@@ -545,6 +545,10 @@ describe("<Studio.Builder> — the Configure tab (#1672)", () => {
         const state = tile(container, "b-sales").querySelector<HTMLElement>("[data-studio-visual=missing]")!;
         expect([state.textContent, tile(container, "b-sales").querySelector("[data-studio-visual-meta]")?.textContent])
             .toEqual(["Daily revenue has no field regionPick another field", "needs a field"]);
+        // Clicking "Pick another field" opens the missing pill's field chooser popover (#1963).
+        await act(async () => { fireEvent.click(within(state).getByRole("button", { name: "Pick another field" })); });
+        await waitFor(() => expect(screen.getByRole("dialog")).toBeTruthy());
+        expect(screen.getByRole("dialog").textContent).toContain("X axis");
     });
 
     test("the Fields list: its source's fields, what a visual groups by then numbers, each a well holds checked (EDT-3)", async () => {

@@ -96,6 +96,18 @@ const TILE_BODY = {
     "& > *": { flex: "1 1 auto", minHeight: "0" },
 } as const;
 
+/**
+ * Bound scrollable component tiles (tables, decks, virtual lists) whose height
+ * is their content's (`data-auto-height`) at 400 px so large developer
+ * component tables scroll inside their tile instead of stretching the page
+ * unboundedly, matching scrollable Studio visuals (#1963).
+ */
+const AUTO_SCROLL_CAP = {
+    "&[data-auto-height]:has([data-table-scroll], [data-deck-cards], [data-virtual-rows])": {
+        maxHeight: "400px",
+    },
+} as const;
+
 /** A tile's visible size and place in its box (L3): the box less the gap, half the gap each side. */
 const TILE_BOX = {
     flex: "none",
@@ -123,7 +135,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
     slots: [
         "root", "grid", "row", "cell", "blankBand", "blankBody",
         "editor", "column",
-        "selectionBar", "selectionIcon", "selectionName", "selectionMeta", "selectionEmpty", "selectionHint", "pageHead",
+        "selectionBar", "selectionIcon", "selectionName", "selectionMeta", "selectionEmpty", "selectionHint", "selectionStacked", "pageHead",
         "chip", "saved", "readout", "divider",
         "viewport", "canvas", "bands", "rows",
         "tile", "frame", "handle", "tileBadge", "tileBar", "tileAction", "insertBefore", "insertAfter", "rule", "badge", "edgeBefore", "edgeAfter", "stackLine",
@@ -176,6 +188,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             display: "flex",
             flexDirection: "column",
             ...TILE_BODY,
+            ...AUTO_SCROLL_CAP,
         },
 
         // ── The builder's canvas (#990) and its frame (#995) ────────────
@@ -245,6 +258,14 @@ export const snapGridSlotRecipe = defineSlotRecipe({
         },
         selectionHint: {
             fontSize: "12.5px",
+            color: "fg.subtle",
+            whiteSpace: "nowrap",
+        },
+        selectionStacked: {
+            marginInlineStart: "auto",
+            flex: "none",
+            fontFamily: "mono",
+            fontSize: "10.5px",
             color: "fg.subtle",
             whiteSpace: "nowrap",
         },
@@ -381,6 +402,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             flexDirection: "column",
             isolation: "isolate",
             ...TILE_BODY,
+            ...AUTO_SCROLL_CAP,
             borderRadius: "10px",
             transitionProperty: "border-color, box-shadow",
             transitionDuration: "normal",
@@ -413,9 +435,9 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             borderStyle: "solid",
             borderColor: "fg",
             borderRadius: "2px",
-            "&[data-handle='top-left']": { left: "-9px", top: "-9px" },
-            "&[data-handle='top-right']": { right: "-9px", top: "-9px" },
-            "&[data-handle='bottom-left']": { left: "-9px", bottom: "-9px" },
+            "&[data-handle='top-left']": { display: "none", pointerEvents: "none" },
+            "&[data-handle='top-right']": { display: "none", pointerEvents: "none" },
+            "&[data-handle='bottom-left']": { display: "none", pointerEvents: "none" },
             "&[data-handle='both']": { right: "-9px", bottom: "-9px", cursor: "nwse-resize" },
             "&[data-handle='span']": {
                 right: "-9px", top: "50%", transform: "translateY(-50%)", width: "8px", height: "30px", borderRadius: "sm", cursor: "ew-resize",

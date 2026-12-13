@@ -16,7 +16,7 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ChakraProvider } from "@chakra-ui/react";
-import { East, IntegerType, NullType, none, variant, type ValueTypeOf } from "@elaraai/east";
+import { East, IntegerType, NullType, none, some, variant, type ValueTypeOf } from "@elaraai/east";
 import { Button, Reactive, Stack, State, Text, UIComponentType } from "@elaraai/east-ui/internal";
 import {
     EastChakraComponent, StateRuntime, UIStore, getRegisteredPlatformImplementations, system,
@@ -226,5 +226,34 @@ describe("<Studio.Page> (#993)", () => {
         }), getRegisteredPlatformImplementations()) as () => ValueTypeOf<typeof UIComponentType>;
         mount(missing());
         expect(screen.getByText("No page gone")).toBeTruthy();
+    });
+
+    test("titled framed component and error tiles render their placement title in the tile eyebrow, and missing components use the compact TileMessage (#1963)", () => {
+        const titled = Studio.value([{
+            key: { project: "ops", page: "titled" },
+            draft: { title: "Titled", cells: [], filters: [] },
+            live: {
+                version: 1n,
+                page: {
+                    title: "Titled",
+                    cells: [
+                        { key: "t-comp", width: variant("share", 50.0), height: variant("fixed", 180n), title: some("Weekly figures card"), content: variant("component", "note") },
+                        { key: "t-miss", width: variant("share", 50.0), height: variant("fixed", 180n), title: some("A missing widget"), content: variant("component", "retired_widget") },
+                    ],
+                    filters: [],
+                },
+            },
+        }]);
+        const page = East.compile(East.function([], UIComponentType, ($) => {
+            const listed = $.let(components);
+            return Studio.Page({ pages: East.value(titled, StudioPagesType), components: listed, page: { project: "ops", page: "titled" } });
+        }), getRegisteredPlatformImplementations()) as () => ValueTypeOf<typeof UIComponentType>;
+        const { container } = mount(page());
+        expect(tile(container, "t-comp")!.querySelector("[data-studio-tile-name]")?.textContent).toBe("Weekly figures card");
+        expect(tile(container, "t-comp")!.textContent).toContain("Weekly figures");
+        const miss = tile(container, "t-miss")!;
+        expect(miss.querySelector("[data-studio-tile-name]")?.textContent).toBe("A missing widget");
+        expect(miss.querySelector('[data-studio-visual="no-component"]')).not.toBeNull();
+        expect(miss.textContent).toContain('No component "retired_widget"');
     });
 });
