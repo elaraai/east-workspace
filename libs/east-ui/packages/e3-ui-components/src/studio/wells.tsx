@@ -125,31 +125,98 @@ function slotIndex(slot: string): number | undefined {
  * @param props - The view, its kind's editor, its source, what changed, its drags' ids, where an edit goes, and the series that drew nothing
  * @returns The wells
  */
+/** Preserves applicable pill settings when replacing a pill's field in place (#1963). */
+function preserveValue(current: PillValue, placed: PillValue, field: Field, east: ReturnType<typeof studioEast>): PillValue {
+    const offered = east.fieldMeasures(field);
+    const cur = current.measure;
+    const measure = cur.type === "ratio" && field.kind.type === "number" && !stringEqual(cur.value.per, field.id)
+        ? variant("ratio", { of: field.id, per: cur.value.per })
+        : offered.find((m) => stringEqual(m.type, cur.type)) ?? placed.measure;
+    return {
+        ...placed,
+        measure,
+        period: current.period,
+        goal: current.goal,
+        better: current.better,
+        format: current.format,
+        label: current.label,
+    };
+}
+
+/** Preserves applicable pill settings across a field swap via "Change {name}" (#1963). */
+function swappedPill(
+    current: StudioPill | undefined,
+    placed: StudioPill,
+    field: Field,
+    prevField: Field | undefined,
+    east: ReturnType<typeof studioEast>,
+): StudioPill {
+    if (current === undefined || current.type !== placed.type) return placed;
+    switch (placed.type) {
+        case "group": {
+            if (current.type !== "group") return placed;
+            const sameDate = field.kind.type === "date" && prevField?.kind.type === "date";
+            const bucket = sameDate && current.value.bucket.type === "some" ? current.value.bucket : placed.value.bucket;
+            const keepSort = current.value.sort.type !== "natural" || field.kind.type === "date" || field.kind.type === "number";
+            return variant("group", {
+                ...placed.value,
+                bucket,
+                sort: keepSort ? current.value.sort : placed.value.sort,
+                top: current.value.top,
+            });
+        }
+        case "value":
+            return current.type === "value" ? variant("value", preserveValue(current.value, placed.value, field, east)) : placed;
+        case "series":
+            return current.type === "series"
+                ? variant("series", { ...current.value, value: preserveValue(current.value.value, placed.value.value, field, east) })
+                : placed;
+        case "field":
+            return placed;
+    }
+}
+
 export function StudioWells({ view, editor, source, sourceKey, changed, dnd, onView, undrawn }: StudioWellsProps) {
     const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
     const m = useStudioMessages();
     const east = studioEast();
     const fields = source?.fields ?? NO_FIELDS;
+    // Remember a removed date group's bucket so re-adding the same date field restores it (#1963).
+    const removedBuckets = useRef(new Map<string, PillGroup["bucket"]>());
+    const rememberRemoved = useCallback((held: StudioWell, pill: StudioPill) => {
+        if (pill.type === "group" && pill.value.bucket.type === "some") {
+            removedBuckets.current.set(`${held.field}:${pill.value.field}`, pill.value.bucket);
+        }
+    }, []);
     // The pill whose settings are open — one, whatever its well — while the wells are of the kind it was opened in.
     const [opened, setOpened] = useState<OpenPill | undefined>(undefined);
     const open = opened !== undefined && stringEqual(opened.kind, editor.kind.type) ? opened : undefined;
     const openIn = useCallback((well: string, at: number | undefined) => {
         setOpened(at === undefined ? undefined : { kind: editor.kind.type, well, at });
     }, [editor.kind.type]);
-    // A field placed in a well: its pill, made with its defaults (MOD-6), where it lands.
+    // A field placed in a well: its pill, made with its defaults (MOD-6), restoring a remembered date bucket if re-added, where it lands.
     const place = useCallback((held: StudioWell, id: string, at?: number) => {
         const field = fields.find((f) => stringEqual(f.id, id));
         if (field === undefined || !fieldFits(held, field)) return false;
-        const next = placedInWell(view, held, east.placedPill(held, field), at);
+        let pill = east.placedPill(held, field);
+        if (pill.type === "group" && field.kind.type === "date") {
+            const remembered = removedBuckets.current.get(`${held.field}:${field.id}`);
+            if (remembered !== undefined) pill = variant("group", { ...pill.value, bucket: remembered });
+        }
+        const next = placedInWell(view, held, pill, at);
         if (next === undefined) return false;
         onView(next);
         return true;
     }, [fields, view, east, onView]);
-    // A pill's field changed: its pill made again, in its place.
+    // A pill's field changed: swaps the field in place while keeping settings that still apply (#1963).
     const replace = useCallback((held: StudioWell, at: number, id: string) => {
         const field = fields.find((f) => stringEqual(f.id, id));
         if (field === undefined || !fieldFits(held, field)) return;
-        onView(replacedInWell(view, held, at, east.placedPill(held, field)));
+        const current = wellPills(view, held)[at];
+        const prevId = current === undefined ? undefined : pillFields(current)[0];
+        const prevField = prevId === undefined ? undefined : fields.find((f) => stringEqual(f.id, prevId));
+        const nextPill = swappedPill(current, east.placedPill(held, field), field, prevField, east);
+        onView(replacedInWell(view, held, at, nextPill));
     }, [fields, view, east, onView]);
     // What the wells take: a field from the Fields list, and a list well's pill along its own list. A drag in the well
     // a pill's settings are open in closes them.
@@ -179,7 +246,7 @@ export function StudioWells({ view, editor, source, sourceKey, changed, dnd, onV
         <Box css={styles.wells} data-configure="wells" role="group" aria-label={m.wells()}>
             {editor.wells.map((held) => (
                 <Well key={held.field} held={held} editor={editor} view={view} fields={fields} source={source} sourceKey={sourceKey}
-                    changed={changed.has(held.field)} dnd={dnd} onView={onView} place={place} replace={replace}
+                    changed={changed.has(held.field)} dnd={dnd} onView={onView} place={place} replace={replace} onRememberRemoved={rememberRemoved}
                     undrawn={held.holds.type === "series" ? undrawn : undefined}
                     open={open !== undefined && stringEqual(open.well, held.field) ? open.at : undefined} onOpen={openIn} />
             ))}
@@ -200,6 +267,7 @@ interface WellProps {
     onView: (view: View) => void;
     place: (held: StudioWell, id: string, at?: number) => boolean;
     replace: (held: StudioWell, at: number, id: string) => void;
+    onRememberRemoved: (held: StudioWell, pill: StudioPill) => void;
     /** A series well's series that drew nothing, by index; `undefined` for any other well. */
     undrawn: ReadonlyMap<number, readonly string[]> | undefined;
     /** The place of its pill whose settings are open; `undefined` where none of its pills' are. */
@@ -238,7 +306,7 @@ function needsHigh(pill: StudioPill): boolean {
 }
 
 /** One well: its label, its pills and its slot, and what it says under them. */
-function Well({ held, editor, view, fields, source, sourceKey, changed, dnd, onView, place, replace, undrawn, open, onOpen }: WellProps) {
+function Well({ held, editor, view, fields, source, sourceKey, changed, dnd, onView, place, replace, onRememberRemoved, undrawn, open, onOpen }: WellProps) {
     const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
     const m = useStudioMessages();
     const labelId = useId();
@@ -291,11 +359,13 @@ function Well({ held, editor, view, fields, source, sourceKey, changed, dnd, onV
         if (open === from) onOpen(held.field, to);
         else if (open === to) onOpen(held.field, from);
     }, [open, onOpen, held.field]);
-    // A pill removed: its settings close; an open pill after it moves up one.
+    // A pill removed: remember any date bucket before closing its settings; an open pill after it moves up one.
     const removed = useCallback((at: number) => {
+        const pill = pills[at];
+        if (pill !== undefined) onRememberRemoved(held, pill);
         if (open === undefined || open < at) return;
         onOpen(held.field, open === at ? undefined : open - 1);
-    }, [open, onOpen, held.field]);
+    }, [pills, onRememberRemoved, held, open, onOpen]);
     const gripAt = useCallback((at: number, el: HTMLElement | null) => {
         if (el === null) grips.current.delete(at);
         else grips.current.set(at, el);
@@ -490,15 +560,22 @@ function WellPill({ held, pill, at, count, view, fields, source, dnd, onView, re
                         </chakra.button>
                     )} />
                 ) : <Box css={styles.pillOpen} data-pill-face="">{face}</Box>}
-                <Tip tip={m.removeFromWell({ label: name, well: held.label })}>
-                    <chakra.button type="button" css={styles.pillRemove} aria-label={m.removeFromWell({ label: name, well: held.label })} data-pill-remove=""
-                        onClick={() => {
-                            onRemoved(at);
-                            onView(removedFromWell(view, held, at));
-                        }}>
-                        <FontAwesomeIcon icon={faXmark} />
-                    </chakra.button>
-                </Tip>
+                {!(!held.list && !held.optional && held.holds.type === "value" && pill.type === "value" && pill.value.measure.type === "count") && (() => {
+                    const removeLabel = !held.list && !held.optional && held.holds.type === "value"
+                        ? m.resetToCount({ well: held.label })
+                        : m.removeFromWell({ label: name, well: held.label });
+                    return (
+                        <Tip tip={removeLabel}>
+                            <chakra.button type="button" css={styles.pillRemove} aria-label={removeLabel} data-pill-remove=""
+                                onClick={() => {
+                                    onRemoved(at);
+                                    onView(removedFromWell(view, held, at));
+                                }}>
+                                <FontAwesomeIcon icon={faXmark} />
+                            </chakra.button>
+                        </Tip>
+                    );
+                })()}
             </Box>
             {open && settings !== undefined && (
                 <PillArea id={areaId} name={name} type={pill.type} onClose={close}>
@@ -597,7 +674,9 @@ interface FieldChooserProps {
 function FieldChooser({ held, fields, current, label, trigger, onPick }: FieldChooserProps) {
     const m = useStudioMessages();
     const [open, setOpen] = useState(false);
-    const sections = useMemo((): ChooserSection[] => [false, true].map((numbers) => ({
+    // Value and series wells primarily take numeric fields, so show Numbers before Dimensions (#1963).
+    const numbersFirst = held.holds.type === "value" || held.holds.type === "series";
+    const sections = useMemo((): ChooserSection[] => (numbersFirst ? [true, false] : [false, true]).map((numbers) => ({
         label: m.fieldGroup({ numbers }),
         options: fields.filter((f) => (f.kind.type === "number") === numbers).map((f): ChooserOption => {
             const fits = fieldFits(held, f);
@@ -607,7 +686,7 @@ function FieldChooser({ held, fields, current, label, trigger, onPick }: FieldCh
                 ...(fits ? {} : { line: m.dropRefused({ field: f.label, well: held.label }) }),
             };
         }),
-    })).filter((section) => section.options.length > 0), [fields, held, current, m]);
+    })).filter((section) => section.options.length > 0), [fields, held, current, m, numbersFirst]);
     return (
         <SliceEditPopover open={open} onOpenChange={setOpen} label={label} flush trigger={trigger}>
             <Chooser sections={sections} placeholder={m.findField()} onChoose={(id) => {

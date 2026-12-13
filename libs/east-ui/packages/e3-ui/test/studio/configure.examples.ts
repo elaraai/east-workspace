@@ -154,7 +154,7 @@ export const studioSwitchedAxes = example({
         series: [{
             value: { measure: variant("mean", "response_min"), label: none, period: variant("current", null), goal: none, better: variant("lower", null), format: none },
             high: none,
-            mark: variant("column", null),
+            mark: variant("line", null),
             right: false,
             style: { color: none, opacity: none, width: none, dash: none, curve: none, size: none, fill: none },
             legend: true,

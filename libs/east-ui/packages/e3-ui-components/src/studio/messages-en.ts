@@ -129,6 +129,7 @@ export const studioMessages: StudioMessages = {
     matchTo: () => "This visual's field",
     matchHint: ({ leaderSource, from, source, to }) =>
         `${leaderSource}'${leaderSource.endsWith("s") ? "" : "s"} ${from} against ${source}'${source.endsWith("s") ? "" : "s"} ${to}.`,
+    matchIncompatible: ({ from, field }) => `Cannot match ${from} with ${field}`,
     followEmpty: () => "With nothing selected",
     followAll: () => "Show all",
     followAsk: () => "Ask to pick",
@@ -218,6 +219,7 @@ export const studioMessages: StudioMessages = {
     pillTop: ({ top }) => `top ${top} + Other`,
     editPill: ({ label }) => `Edit ${label}`,
     removeFromWell: ({ label, well }) => `Remove ${label} from ${well}`,
+    resetToCount: ({ well }) => `Reset ${well} to Count`,
     movePill: ({ label }) => `Move ${label}`,
     changeField: ({ label }) => `Change ${label}`,
     wellMissing: ({ source, field }) => `${source} has no field ${field}. Pick another or remove it.`,
@@ -240,6 +242,7 @@ export const studioMessages: StudioMessages = {
     aggregates: () => "Aggregate",
     perAnother: () => "Per another field…",
     perField: () => "Per",
+    chooseField: () => "Choose a field…",
     period: () => "Period",
     periodName: ({ period }) => (period === "current" ? "Current" : period === "previous" ? "Prev" : "Yr ago"),
     goal: () => "Goal",
@@ -326,7 +329,7 @@ export const studioMessages: StudioMessages = {
     pillNoValues: ({ values }) => (values.length === 0 ? "no values" : `no values for ${values.join(", ")}`),
     pillGoal: ({ goal }) => `goal ${goal}`,
     pillPeriod: ({ period }) => (period === "previous" ? "previous" : "year ago"),
-    bucket: () => "Period",
+    bucket: () => "Group by",
     bucketName: ({ unit }) => {
         switch (unit) {
             case "auto": return "Auto";

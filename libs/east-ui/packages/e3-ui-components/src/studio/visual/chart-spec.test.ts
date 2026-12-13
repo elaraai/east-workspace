@@ -1044,4 +1044,12 @@ describe("chartModel — a chart's axes as its author set them (#1960)", () => {
         const units = v.line({ x: v.group("units"), values: [v.sum("revenue")] });
         expect(units.type === "chart" ? alongAxis(units.value, undefined) : "").toBe("band");
     });
+
+    it("reports drawn span for a single-bucket time chart so Axes → Set prefills that bucket's date rather than today (#1963)", async () => {
+        const oneMonth = v.of("orders", v.line({
+            x: v.group("ordered_at", { bucket: "month" }), values: [v.sum("revenue")],
+        }), { where: condition(`(.ordered_at | strftime("%Y-%m")) == "2026-07"`) });
+        const model = await modelOf(oneMonth);
+        expect(model.axes.span).toEqual({ start: at(6), end: at(7) });
+    });
 });

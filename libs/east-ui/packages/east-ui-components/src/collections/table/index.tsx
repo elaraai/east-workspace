@@ -2108,7 +2108,9 @@ const TableCore = function TableCore({
                                             {tone !== undefined && <ToneMark tone={tone} css={tableCustomSlots.cellMark} />}
                                             {phone && cellValue.type === "Null"
                                                 ? <Box as="span" css={tableCustomSlots.phoneAbsent}>no data</Box>
-                                                : <Text css={tableCustomSlots.cellText} data-numeric={meta?.numeric ? "" : undefined} data-date={meta?.date ? "" : undefined}
+                                                : <Text css={tableCustomSlots.cellText}
+                                                    data-numeric={meta?.numeric && (cellValue.type === "Integer" || cellValue.type === "Float") ? "" : undefined}
+                                                    data-date={meta?.date && cellValue.type === "DateTime" ? "" : undefined}
                                                     title={phoneCut(cell.column.id) ? text : undefined}>
                                                 {text}
                                             </Text>}
@@ -2243,7 +2245,7 @@ const TableCore = function TableCore({
                                                 {cell?.label !== undefined && <Box as="span" css={tableCustomSlots.totalLabel} data-total-label="">{cell.label}</Box>}
                                                 {cell?.tone !== undefined && <ToneMark tone={cell.tone} css={tableCustomSlots.cellMark} />}
                                                 {cell === undefined ? null : (
-                                                    <Text css={tableCustomSlots.cellText} data-numeric={numeric ? "" : undefined}>
+                                                    <Text css={tableCustomSlots.cellText} data-numeric={numeric && (cell.value.type === "Integer" || cell.value.type === "Float") ? "" : undefined}>
                                                         {printed(cell.value, column.key, getSomeorUndefined(column.format))}
                                                     </Text>
                                                 )}

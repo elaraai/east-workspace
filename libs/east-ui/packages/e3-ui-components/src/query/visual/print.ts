@@ -662,7 +662,7 @@ function pagedAsks(shape: ViewShape, paging: Paging, source: PrintSource, reads:
     const [first, second] = shape.groups;
     if (first === undefined) return asks;
     if (paging.levels === 1 || second === undefined) {
-        const ending = pagedEnding(page, topOf(first), values, paging);
+        const ending = pagedEnding(page, topOf(first), values, paging, source);
         asks.push({ role: "groups", period, values: indexes, program: groupedProgram(rows, source, [first], shape.extras, values, ending, extraPeriod), readsNow: now });
     } else {
         // A pivot folds its rows past their first N into an Other row of cells; a summary's Other head is its heads'.
@@ -670,7 +670,7 @@ function pagedAsks(shape: ViewShape, paging: Paging, source: PrintSource, reads:
         asks.push({ role: "groups", period, values: indexes, program: pairsProgram(rows, source, [first, second], values, page, beside), readsNow: now });
         // A summary's heads: its first group alone, paged as its pairs are (TBL-2).
         if (shape.heads) {
-            const ending = pagedEnding(page, topOf(first), values, { other: paging.other, largest: false });
+            const ending = pagedEnding(page, topOf(first), values, { other: paging.other, largest: false }, source);
             asks.push({ role: "heads", period, values: indexes, program: groupedProgram(rows, source, [first], [], values, ending), readsNow: now });
         }
     }

@@ -42,7 +42,7 @@ import {
 } from "../steps/jq.js";
 import { optionPayload } from "../steps/shape.js";
 import { addFilter, changeFilter, markedBy, ownFilterAt, removeFilter, type PageFilter } from "./filters.js";
-import { fieldNode } from "./print-jq.js";
+import { fieldNode, fieldType, isCaseNames } from "./print-jq.js";
 import type { PrintState } from "./print.js";
 import { bucketStart } from "./read.js";
 
@@ -166,9 +166,32 @@ export function clickedOf(groups: readonly ClickedGroup[]): Clicked | undefined 
  * - Any other bucket — an hour, a day, a week, a quarter: the dates it spans,
  *   `.ordered_at >= "…" and .ordered_at < "…"`.
  */
+/** Whether a plain literal value matches the East type of a target row field, avoiding a runtime jq type_mismatch on mismatched links. */
+function literalFitsField(key: JqNode, row: StructType | undefined, field: string): boolean {
+    if (row === undefined) return true;
+    const raw = fieldType(row, field);
+    if (raw === undefined) return true;
+    const read = readLiteral(key);
+    if (read === undefined || read.value === null) return true;
+    const inner = optionPayload(raw) ?? raw;
+    if (isCaseNames(inner)) return isValueOf(read.value, StringType);
+    switch (inner.type) {
+        case "String": return isValueOf(read.value, StringType);
+        case "Boolean": return isValueOf(read.value, BooleanType);
+        case "Integer": case "Float": return isValueOf(read.value, IntegerType) || isValueOf(read.value, FloatType);
+        case "DateTime": return isValueOf(read.value, StringType) && !Number.isNaN(Date.parse(read.value as string));
+        default: return true;
+    }
+}
+
 export function pickCondition(pick: Pick, field: string = pick.field, row?: StructType): JqNode | undefined {
     const path = fieldNode(row, field);
-    if (pick.bucket.type === "none") return binary(path, "==", pick.key);
+    if (pick.bucket.type === "none") return literalFitsField(pick.key, row, field) ? binary(path, "==", pick.key) : undefined;
+    if (row !== undefined) {
+        const raw = fieldType(row, field);
+        const inner = raw === undefined ? undefined : (optionPayload(raw) ?? raw);
+        if (inner !== undefined && inner.type !== "DateTime") return undefined;
+    }
     const read = readLiteral(pick.key);
     if (read === undefined || !isValueOf(read.value, IntegerType)) return undefined;
     const period = read.value as bigint;

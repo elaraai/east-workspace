@@ -112,9 +112,13 @@ describe("the Follows block (#1673)", () => {
         expect(container.querySelector("[data-configure-follows]")!.textContent).toBe("Top customers");
         expect([container.querySelector("[data-configure-match-from]")!.textContent, container.querySelector("[data-configure-match-to]")!.textContent]).toEqual(["Customer", "Customer id"]);
         expect(hints(container)).toEqual(["Orders' Customer against Dispatch's Customer id."]);
-        // This visual's field: any of its source's.
+        // This visual's field: matching-kind fields enabled; incompatible kinds refused (#1963).
         await press(container.querySelector("[data-configure-match-to]")!);
-        expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Sent", "Customer id", "Depot"]);
+        expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["SentCannot match Customer with Sent", "Customer id", "Depot"]);
+        const sentOption = screen.getByRole("option", { name: /Sent/ });
+        expect(sentOption.getAttribute("aria-disabled")).toBe("true");
+        await press(sentOption);
+        expect(edits).toHaveLength(0);
         await press(screen.getByRole("option", { name: "Depot" }));
         // What it shows with nothing selected.
         await press(screen.getByRole("button", { name: "Ask to pick" }));

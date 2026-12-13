@@ -161,6 +161,11 @@ export interface ValueAsk {
     readonly period?: string | undefined;
 }
 
+/** Whether a sum's field is optional, so a group where every row holds `none` answers `null` rather than `0`. */
+function isOptionalSum(source: PrintSource | undefined, ask: ValueAsk): boolean {
+    return source !== undefined && ask.value.measure.type === "sum" && isOptional(source, ask.value.measure.value);
+}
+
 /**
  * A value's parts over the rows of a group (`.`, an array), as object
  * entries: `v0`, or `v0s`/`v0c`, `v0o`/`v0p`.
@@ -176,7 +181,11 @@ export function valueParts(source: PrintSource, ask: ValueAsk): string[] {
     const measure = ask.value.measure;
     switch (measure.type) {
         case "count": return [`${v}: ${of("length")}`];
-        case "sum": return [`${v}: ${of(`(${valuesOf(source, measure.value)} | add)`)}`];
+        case "sum": {
+            const vals = valuesOf(source, measure.value);
+            const sum = isOptional(source, measure.value) ? `(${vals} | if length == 0 then null else add end)` : `(${vals} | add)`;
+            return [`${v}: ${of(sum)}`];
+        }
         case "mean": return [`${v}s: ${of(`(${valuesOf(source, measure.value)} | add)`)}`, `${v}c: ${of(`(${valuesOf(source, measure.value)} | length)`)}`];
         case "min": return [`${v}: ${of(`(${valuesOf(source, measure.value)} | min)`)}`];
         case "max": return [`${v}: ${of(`(${valuesOf(source, measure.value)} | max)`)}`];
@@ -193,14 +202,16 @@ export function valueParts(source: PrintSource, ask: ValueAsk): string[] {
  * @returns The folded parts, as object entries; `undefined` for a distinct
  *   count, which no fold makes
  */
-function foldedParts(ask: ValueAsk): string[] | undefined {
+function foldedParts(source: PrintSource, ask: ValueAsk): string[] | undefined {
     const v = `v${ask.index}`;
-    // Over several periods a part may be null: the present ones add, and none of them is none.
-    const added = (part: string) => (ask.period === undefined
-        ? `${part}: (map(.${part}) | add)`
-        : `${part}: (map(.${part} | values) | if length == 0 then null else add end)`);
+    // Over several periods (or an optional sum) a part may be null: the present ones add, and none of them is none.
+    const nullable = ask.period !== undefined || isOptionalSum(source, ask);
+    const added = (part: string, mayBeNull = ask.period !== undefined) => (mayBeNull
+        ? `${part}: (map(.${part} | values) | if length == 0 then null else add end)`
+        : `${part}: (map(.${part}) | add)`);
     switch (ask.value.measure.type) {
-        case "count": case "sum": return [added(v)];
+        case "count": return [added(v)];
+        case "sum": return [added(v, nullable)];
         case "mean": return [added(`${v}s`), added(`${v}c`)];
         case "ratio": return [added(`${v}o`), added(`${v}p`)];
         case "min": return [`${v}: (map(.${v} | values) | min)`];
@@ -210,10 +221,10 @@ function foldedParts(ask: ValueAsk): string[] | undefined {
 }
 
 /** Every value's parts folded ({@link foldedParts}); `undefined` when one makes no fold. */
-function everyFolded(values: readonly ValueAsk[]): string[] | undefined {
+function everyFolded(source: PrintSource, values: readonly ValueAsk[]): string[] | undefined {
     const folded: string[] = [];
     for (const ask of values) {
-        const parts = foldedParts(ask);
+        const parts = foldedParts(source, ask);
         if (parts === undefined) return undefined;
         folded.push(...parts);
     }
@@ -223,22 +234,25 @@ function everyFolded(values: readonly ValueAsk[]): string[] | undefined {
 /**
  * A value of a group's parts (`.`, one group), as jq: the number, or — where
  * it has none: a mean or a ratio over nothing, a least or a most of no
- * values, a period with none of its rows — nothing (`empty`), which a list of
- * them leaves out, or `null`, which a row holds as none. A division guards its
- * zero, which East's jq raises on.
+ * values, a sum over an optional field with no values, a period with none of
+ * its rows — nothing (`empty`), which a list of them leaves out, or `null`,
+ * which a row holds as none. A division guards its zero, which East's jq
+ * raises on.
  *
  * @param ask - The value
  * @param none - What it is where it has none: `empty`, or `null`
+ * @param source - The source, when known, so an optional sum's `null` is handled as lacking
  * @returns The jq
  */
-export function valueOf(ask: ValueAsk, none: "empty" | "null"): string {
+export function valueOf(ask: ValueAsk, none: "empty" | "null", source?: PrintSource): string {
     const v = `.v${ask.index}`;
-    // A part that may be null — over several periods, or a least or a most — is read as its value, or none.
+    // A part that may be null — over several periods, an optional sum, or a least or a most — is read as its value, or none.
     const lacking = ask.period !== undefined;
     const part = (name: string) => (lacking ? `(${name} // 0)` : name);
     const held = (name: string) => (none === "empty" ? `(${name} | values)` : name);
     switch (ask.value.measure.type) {
-        case "count": case "sum": case "distinct": return lacking ? held(v) : v;
+        case "count": case "distinct": return lacking ? held(v) : v;
+        case "sum": return lacking || isOptionalSum(source, ask) ? held(v) : v;
         case "min": case "max": return held(v);
         case "mean": return `(if ${part(`${v}c`)} == 0 then ${none} else ${part(`${v}s`)} / ${part(`${v}c`)} end)`;
         case "ratio": return `(if ${part(`${v}p`)} == 0 then ${none} else ${part(`${v}o`)} / ${part(`${v}p`)} end)`;
@@ -250,10 +264,11 @@ export function valueOf(ask: ValueAsk, none: "empty" | "null"): string {
  * what a list's largest and a heat map's top are taken over.
  *
  * @param ask - The value
+ * @param source - The source, when known
  * @returns The jq
  */
-export function valueOfParts(ask: ValueAsk): string {
-    return valueOf(ask, "empty");
+export function valueOfParts(ask: ValueAsk, source?: PrintSource): string {
+    return valueOf(ask, "empty", source);
 }
 
 /**
@@ -320,15 +335,17 @@ export function keyValueOf(source: PrintSource, group: PrintGroup): string {
  * so a group with none comes last either way. A division guards its zero,
  * which East's jq raises on.
  */
-function sortKeyOf(ask: ValueAsk, highFirst: boolean): string {
+function sortKeyOf(source: PrintSource, ask: ValueAsk, highFirst: boolean): string {
     const v = `.v${ask.index}`;
     const signed = (key: string) => (highFirst ? `-(${key})` : `(${key})`);
-    // Over several periods every part may be null.
+    // Over several periods every part may be null; an optional sum may also be null.
     const lacking = ask.period !== undefined;
     const part = (name: string) => (lacking ? `(${name} // 0)` : name);
     switch (ask.value.measure.type) {
-        case "count": case "sum": case "distinct":
+        case "count": case "distinct":
             return lacking ? `{none: (${v} == null), key: ${signed(`${v} // 0`)}}` : signed(v);
+        case "sum":
+            return lacking || isOptionalSum(source, ask) ? `{none: (${v} == null), key: ${signed(`${v} // 0`)}}` : signed(v);
         case "min": case "max":
             return `{none: (${v} == null), key: ${signed(`${v} // 0`)}}`;
         case "mean":
@@ -401,8 +418,8 @@ function sortOf(source: PrintSource, group: PrintGroup, first: ValueAsk | undefi
             const key = labelSortKey(source, group);
             return key === undefined ? undefined : `sort_by(${key})`;
         }
-        case "high": return first === undefined ? undefined : `sort_by(${sortKeyOf(first, true)})`;
-        case "low": return first === undefined ? undefined : `sort_by(${sortKeyOf(first, false)})`;
+        case "high": return first === undefined ? undefined : `sort_by(${sortKeyOf(source, first, true)})`;
+        case "low": return first === undefined ? undefined : `sort_by(${sortKeyOf(source, first, false)})`;
     }
 }
 
@@ -632,12 +649,12 @@ export function topOf(group: PrintGroup): number | undefined {
  * @param beside - Whether it answers Other, and the largest first value
  * @returns The stage
  */
-export function pagedEnding(page: VisualPage, top: number | undefined, values: readonly ValueAsk[], beside: { readonly other: boolean; readonly largest: boolean }): string {
+export function pagedEnding(page: VisualPage, top: number | undefined, values: readonly ValueAsk[], beside: { readonly other: boolean; readonly largest: boolean }, source?: PrintSource): string {
     const fields = [`rows: ${pageCut(page, top)}`, "groups: length", "n: (map(.n) | add)"];
-    const folded = beside.other && top !== undefined ? everyFolded(values) : undefined;
+    const folded = beside.other && top !== undefined && source !== undefined ? everyFolded(source, values) : undefined;
     if (folded !== undefined) fields.push(`other: (.[${top}:] | if length == 0 then [] else [{${[...folded, "n: (map(.n) | add)"].join(", ")}}] end)`);
     const first = values[0];
-    if (beside.largest && first !== undefined) fields.push(`largest: (${top === undefined ? "." : `.[:${top}]`} | map(${valueOfParts(first)}) | max)`);
+    if (beside.largest && first !== undefined) fields.push(`largest: (${top === undefined ? "." : `.[:${top}]`} | map(${valueOfParts(first, source)}) | max)`);
     return `{${fields.join(", ")}}`;
 }
 
@@ -678,13 +695,13 @@ export function pairsProgram(
     if (sort !== undefined) stages.push(sort);
     const top = topOf(first);
     const fields = [`rows: (${pageCut(page, top)} | map(.children[]))`, "groups: length", "n: (map(.n) | add)"];
-    const folded = beside.other && top !== undefined ? everyFolded(values) : undefined;
+    const folded = beside.other && top !== undefined ? everyFolded(source, values) : undefined;
     if (folded !== undefined) {
         const across = `group_by(.g1) | map((.[0] // error("empty")) as $c | {${["g1: ($c | .g1)", ...folded, "n: (map(.n) | add)"].join(", ")}})`;
         fields.push(`other: (.[${top}:] | map(.children[]) | ${across})`);
     }
     if (beside.heat && values[0] !== undefined) {
-        fields.push(`heat: (map(.children[] | ${valueOfParts(values[0])}) | sort | if length == 0 then null else .[((length * ${HEAT_PERCENTILE}) | ceil) - 1] end)`);
+        fields.push(`heat: (map(.children[] | ${valueOfParts(values[0], source)}) | sort | if length == 0 then null else .[((length * ${HEAT_PERCENTILE}) | ceil) - 1] end)`);
     }
     stages.push(`{${fields.join(", ")}}`);
     return stages.join(SEP);

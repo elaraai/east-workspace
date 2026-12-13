@@ -501,7 +501,7 @@ function datePattern(unit: Exclude<BucketUnit, "quarter">, span: BucketSpan): st
  */
 function placesOf(
     groups: readonly ReadGroup[], read: ReadGroups, x: VisualGroup, folded: number, timed: boolean, made: Made, set: SpanSet = {}, scale?: NumberAxisOf,
-): { readonly place: (group: ReadGroup) => Place; readonly time: TimeAxis | undefined; readonly number: NumberAxis | undefined } {
+): { readonly place: (group: ReadGroup) => Place; readonly time: TimeAxis | undefined; readonly number: NumberAxis | undefined; readonly span: DrawnSpan | undefined } {
     const unit = x.bucket.type === "some" ? x.bucket.value.type : undefined;
     const keyed = groups.filter(group => group.keys[0] !== undefined);
     const starts = unit === undefined ? [] : keyed.map(group => bucketStart(group.keys[0] as bigint, unit));
@@ -515,21 +515,28 @@ function placesOf(
         const first = sorted[0]!;
         const last = sorted[sorted.length - 1]!;
         const from = set.start ?? first;
-        const to = set.end ?? last;
+        // When only one bucket is present and Start is set at that bucket with no End, extend End to the next bucket so the scale has width and Set on End succeeds (#1963).
+        const to = set.end ?? (compareDate(from, last) === 0 ? bucketStart(periodOf(last, unit) + 1n, unit) : last);
         // A span its author set past or short of the buckets is labelled across the whole of it (#1960): its whole buckets
         // from its start, which the renderer thins a steady step apart to what its width fits. A span set where the
         // buckets already run is labelled as one set nowhere.
         const moved = compareDate(from, first) !== 0 || compareDate(to, last) !== 0;
+        const time: TimeAxis = {
+            span: [from, to],
+            pattern: datePattern(unit, span),
+            ticks: pinned && moved ? bucketTicks(from, to, unit) : undefined,
+        };
         return {
             place: group => ({ x: variant("time", bucketStart(group.keys[0] as bigint, unit)), other: false }),
-            time: {
-                span: [from, to],
-                pattern: datePattern(unit, span),
-                ticks: pinned && moved ? bucketTicks(from, to, unit) : undefined,
-            },
+            time,
             number: undefined,
+            span: spanDrawn(time),
         };
     }
+    // Even when a single date bucket draws in a band, report its bucket span so Axes → Set prefills the chart's own date rather than today (#1963).
+    const singleSpan: DrawnSpan | undefined = timed && timeUnit(unit) && keyed.length === groups.length && starts.length === 1
+        ? { start: starts[0]!, end: bucketStart(periodOf(starts[0]!, unit) + 1n, unit) }
+        : undefined;
     // A number axis holds numbers alone (#1960): every group a number of a field that holds no IDs, in its values' own
     // order — a group that holds none is left out before it comes here (`numberedRead`). It runs over the numbers a
     // series draws at — a group none draws is no end of it, as it is no band's (#1925) — more than one of them: one
@@ -555,6 +562,7 @@ function placesOf(
                     ),
                     format,
                 },
+                span: undefined,
             };
         }
     }
@@ -567,6 +575,7 @@ function placesOf(
         },
         time: undefined,
         number: undefined,
+        span: singleSpan,
     };
 }
 
@@ -827,7 +836,7 @@ function seriesChart(kind: "column" | "bar" | "line" | "area", chart: SeriesChar
     // on a number axis, as its author set it, across the numbers a value is drawn at (#1960); columns and bars stand in
     // bands.
     const timed = kind === "line" || kind === "area";
-    const { place, time, number } = placesOf(
+    const { place, time, number, span: drawnSpan } = placesOf(
         rawGroups, folded, chart.x, hidden, timed, made, timed ? spanOf(chart.axes.x) : {},
         timed ? { set: chart.axes.number, draws: key => drawnKeys?.has(key) ?? false } : undefined,
     );
@@ -916,7 +925,7 @@ function seriesChart(kind: "column" | "bar" | "line" | "area", chart: SeriesChar
         axisOf("axisLeft", { format, ticks: axis }),
     ];
     return { spec: frameOf(children, { x: scaleOf(time, number), y: "linear" }, legend, false), shown, caption: undefined, numbers: "ticks", clicked, undrawn: NONE_UNDRAWN,
-        axes: { value: drawnOf(axis), span: spanDrawn(time), x: numberDrawn(number) } };
+        axes: { value: drawnOf(axis), span: drawnSpan, x: numberDrawn(number) } };
 }
 
 /**
@@ -1317,7 +1326,7 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
 
     const hasColumns = chart.series.some((series) => series.mark.type === "column");
     const uniqueGroups = uniqueCategoryGroups(allGroups, keyType);
-    const { place, time, number } = placesOf(
+    const { place, time, number, span: drawnSpan } = placesOf(
         uniqueGroups, primaryCat.read, chart.x, foldedCount, !hasColumns, made, hasColumns ? {} : spanOf(chart.axes.x),
         hasColumns ? undefined : { set: chart.axes.number, draws: key => drawableKeySet?.has(key) ?? false },
     );
@@ -1569,7 +1578,7 @@ function comboChart(chart: ComboChart, asks: readonly VisualAsk[], answers: read
         numbers: "ticks",
         clicked,
         undrawn,
-        axes: { left: drawnOf(leftTicks), right: shared ? undefined : drawnOf(rightTicks), span: spanDrawn(time), x: numberDrawn(number) },
+        axes: { left: drawnOf(leftTicks), right: shared ? undefined : drawnOf(rightTicks), span: drawnSpan, x: numberDrawn(number) },
     };
 }
 

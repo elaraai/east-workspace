@@ -117,7 +117,7 @@ export function ValueMenu({ value, source, onChange }: ValueMenuProps) {
         if (prev && !asking) ratioRef.current?.focus({ preventScroll: true });
     }, [asking]);
     const aggregates = <ValueAggregates value={value} source={source} asking={asking} onAsking={setAsking} onChange={onChange} ratioRef={ratioRef} />;
-    if (asking && valueField(value) !== undefined) return aggregates;
+    if (asking) return aggregates;
     return (
         <Box css={styles.menu} data-pill-menu="value">
             {aggregates}
@@ -159,13 +159,28 @@ export function ValueAggregates({ value, source, asking, onAsking, onChange, rat
     const m = useStudioMessages();
     const east = studioEast();
     const of = valueField(value);
-    const field = of === undefined ? undefined : source.fields.find((f) => stringEqual(f.id, of));
+    // Remember the field while settings stay open so choosing Count is reversible without deleting the pill (#1963).
+    const lastField = useRef<string | undefined>(of);
+    if (of !== undefined) lastField.current = of;
+    const effectiveOf = of ?? lastField.current;
+    const field = effectiveOf === undefined ? undefined : source.fields.find((f) => stringEqual(f.id, effectiveOf));
     const measures = useMemo(() => (field === undefined ? [] : east.fieldMeasures(field)), [east, field]);
     const numbers = field !== undefined && field.kind.type === "number";
     const measure = value.measure;
+    const [pickingField, setPickingField] = useState(false);
+    const fieldBtnRef = useRef<HTMLButtonElement | null>(null);
+    const wasPickingField = useRef(false);
+    useEffect(() => {
+        const prev = wasPickingField.current;
+        wasPickingField.current = pickingField;
+        if (prev && !pickingField) fieldBtnRef.current?.focus({ preventScroll: true });
+    }, [pickingField]);
     const choices = [
         ...(measures.length === 0
-            ? [{ id: "count", label: m.aggregate({ measure: "count", per: "" }), active: true }]
+            ? [
+                { id: "count", label: m.aggregate({ measure: "count", per: "" }), active: true },
+                ...(source.fields.some((f) => f.kind.type !== "other") ? [{ id: "field", label: m.chooseField(), active: false }] : []),
+            ]
             : measures.map((offered) => ({ id: offered.type, label: m.aggregate({ measure: offered.type, per: "" }), active: stringEqual(offered.type, measure.type) }))),
         ...(numbers ? [{
             id: "ratio",
@@ -186,13 +201,39 @@ export function ValueAggregates({ value, source, asking, onAsking, onChange, rat
             onAsking(true);
             return;
         }
+        if (stringEqual(id, "field")) {
+            setPickingField(true);
+            return;
+        }
         const chosen = measures.find((offered) => stringEqual(offered.type, id));
         if (chosen !== undefined && !stringEqual(chosen.type, measure.type)) onChange({ ...value, measure: chosen });
     };
-    if (asking && of !== undefined) {
+    if (pickingField) {
+        const sections: ChooserSection[] = ([true, false] as const).map((isNum) => ({
+            label: m.fieldGroup({ numbers: isNum }),
+            options: source.fields.filter((f) => f.kind.type !== "other" && (f.kind.type === "number") === isNum).map((f) => ({
+                key: f.id, label: f.label, state: "enabled" as const,
+            })),
+        })).filter((section) => section.options.length > 0);
+        return (
+            <Box css={styles.menu} data-pill-menu="field">
+                <Box as="span" css={styles.menuHead}>{m.chooseField()}</Box>
+                <Chooser sections={sections} placeholder={m.findField()} surface="inline" autoFocus onClose={() => setPickingField(false)}
+                    onChoose={(id) => {
+                        setPickingField(false);
+                        const chosen = source.fields.find((f) => stringEqual(f.id, id));
+                        if (chosen === undefined) return;
+                        lastField.current = chosen.id;
+                        const nextMeasure = chosen.kind.type === "number" ? variant("sum", chosen.id) : variant("distinct", chosen.id);
+                        onChange({ ...value, measure: nextMeasure });
+                    }} />
+            </Box>
+        );
+    }
+    if (asking && effectiveOf !== undefined) {
         const sections: ChooserSection[] = [{
             label: m.fieldGroup({ numbers: true }),
-            options: source.fields.filter((f) => f.kind.type === "number" && !stringEqual(f.id, of)).map((f) => ({
+            options: source.fields.filter((f) => f.kind.type === "number" && !stringEqual(f.id, effectiveOf)).map((f) => ({
                 key: f.id, label: f.label, state: measure.type === "ratio" && stringEqual(measure.value.per, f.id) ? "current" : "enabled",
             })),
         }];
@@ -202,7 +243,7 @@ export function ValueAggregates({ value, source, asking, onAsking, onChange, rat
                 <Chooser sections={sections} placeholder={m.findField()} surface="inline" autoFocus onClose={() => onAsking(false)}
                     onChoose={(per) => {
                         onAsking(false);
-                        onChange({ ...value, measure: variant("ratio", { of, per }) });
+                        onChange({ ...value, measure: variant("ratio", { of: effectiveOf, per }) });
                     }} />
             </Box>
         );
@@ -212,7 +253,7 @@ export function ValueAggregates({ value, source, asking, onAsking, onChange, rat
             <Box as="span" css={styles.menuHead} aria-hidden>{m.aggregates()}</Box>
             <Box role="radiogroup" aria-label={m.aggregates()} data-pill-aggregates="">
                 {choices.map((choice) => (
-                    <chakra.button key={choice.id} ref={stringEqual(choice.id, "ratio") ? ratioRef : undefined} type="button" css={styles.menuItem} role="radio" aria-checked={choice.active} data-aggregate={choice.id}
+                    <chakra.button key={choice.id} ref={stringEqual(choice.id, "ratio") ? ratioRef : stringEqual(choice.id, "field") ? fieldBtnRef : undefined} type="button" css={styles.menuItem} role="radio" aria-checked={choice.active} data-aggregate={choice.id}
                         onClick={() => pick(choice.id)}>
                         <Box as="span" css={styles.menuItemIcon} aria-hidden><FontAwesomeIcon icon={["fas", AGGREGATE_ICONS[choice.id] ?? "hashtag"]} /></Box>
                         {choice.label}
@@ -313,11 +354,12 @@ export function GroupMenu({ group, field, onChange }: GroupMenuProps) {
         }),
         top: Fields.number({ label: m.keepFirst(), help: m.keepFirstHelp(), min: 1n }),
     }, date ? ["field"] : ["field", "bucket"]), GROUP_ORDER).map((spec) => {
-        // A date's buckets, in the words its chip says them in: an hour's and the automatic one only while it holds them.
+        // A date's buckets, in chronological order (`UNITS`): an hour's and the automatic one only while it holds them (#1963).
         if (!stringEqual(spec.path[0] ?? "", "bucket") || spec.editor.type !== "select") return spec;
-        const offered = spec.editor.value.flatMap((option) => {
-            const unit = UNITS.find((u) => stringEqual(u, option.case));
-            const shown = unit !== undefined && (BUCKETS.some((u) => stringEqual(u, unit)) || (held !== undefined && stringEqual(held, unit)));
+        const byCase = new Map(spec.editor.value.map((option) => [option.case, option]));
+        const offered = UNITS.flatMap((unit) => {
+            const option = byCase.get(unit);
+            const shown = option !== undefined && (BUCKETS.some((u) => stringEqual(u, unit)) || (held !== undefined && stringEqual(held, unit)));
             return shown ? [{ ...option, label: m.bucketName({ unit }) }] : [];
         });
         return { ...spec, editor: variant("select", offered) };
@@ -325,13 +367,16 @@ export function GroupMenu({ group, field, onChange }: GroupMenuProps) {
     const onForm = useCallback((path: readonly string[], next: unknown) => {
         const edited = { ...group, [path[0] ?? ""]: next };
         if (!isValueOf(edited, Studio.Types.Group)) return m.cannotSet({ label: path[0] ?? "" });
+        if (stringEqual(path[0] ?? "", "top") && edited.top.type === "some" && edited.top.value < 1n) {
+            return m.cannotSet({ label: m.keepFirst() });
+        }
         onChange(edited);
         return undefined;
     }, [group, onChange, m]);
     return (
         <Box css={styles.menu} data-pill-menu="group">
             <Box css={styles.menuForm}>
-                <FieldForm specs={specs} value={group} renderControl={segControls(group, SHORT_NAMED)} onChange={onForm} />
+                <FieldForm specs={specs} value={group} renderControl={segControls(group, SHORT_NAMED)} onChange={onForm} refusesBreaches />
             </Box>
         </Box>
     );

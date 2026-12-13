@@ -346,7 +346,7 @@ const EXPECTED = {
     emptyDeck: v.deck({ item: v.group(""), values: [] }),
     columnAsLine: v.line({ x: month, values: [revenue], split: "region", stack: "stacked" }),
     lineAsArea: v.area({ x: month, values: [revenue], stack: "percent" }),
-    areaAsCombo: v.combo({ x: month, series: [v.series(revenue, { mark: "column" }), v.series(units, { mark: "column" })] }),
+    areaAsCombo: v.combo({ x: month, series: [v.series(revenue, { mark: "area" }), v.series(units, { mark: "area" })] }),
     columnAsCombo: v.combo({ x: month, series: [v.series(revenue, { mark: "column", split: "region" })], stack: "stacked" }),
     splitTwiceAsCombo: v.combo({ x: region, series: [v.series(units, { mark: "column", split: "region" })] }),
     splitTwice: v.bar({ x: region, values: [units, revenue], split: "region" }),
@@ -374,7 +374,7 @@ const EXPECTED = {
     // a series chart and a combo; a combo's right axis and a scatter's x start with nothing set.
     axesLine: v.line({ x: month, values: [revenue], axes: { value: { least: 0, greatest: 60, ticks: 4n }, x: { start: MARCH_1, end: MARCH_31 } } }),
     axesLineAsCombo: v.combo({
-        x: month, series: [v.series(revenue, { mark: "column" })], axes: { left: { least: 0, greatest: 60, ticks: 4n }, x: { start: MARCH_1, end: MARCH_31 } },
+        x: month, series: [v.series(revenue, { mark: "line" })], axes: { left: { least: 0, greatest: 60, ticks: 4n }, x: { start: MARCH_1, end: MARCH_31 } },
     }),
     axesLineAsColumn: v.column({ x: month, values: [revenue], axes: { value: { least: 0, greatest: 60, ticks: 4n }, x: { start: MARCH_1, end: MARCH_31 } } }),
     axesCombo: v.combo({ x: month, series: [v.series(revenue)], axes: { left: { zero: "omit" }, right: "shared", x: { end: MARCH_31 } } }),
@@ -384,7 +384,7 @@ const EXPECTED = {
     // A number x axis (#1960) carried between a series chart and a combo; a scatter's x is a value's measure axis, so none is
     // carried into one, and a chart of series made from a scatter has nothing set.
     numberLine: v.line({ x: v.group("hour"), values: [revenue], axes: { number: { least: 0, greatest: 8, ticks: 5n } } }),
-    numberLineAsCombo: v.combo({ x: v.group("hour"), series: [v.series(revenue, { mark: "column" })], axes: { number: { least: 0, greatest: 8, ticks: 5n } } }),
+    numberLineAsCombo: v.combo({ x: v.group("hour"), series: [v.series(revenue, { mark: "line" })], axes: { number: { least: 0, greatest: 8, ticks: 5n } } }),
     numberLineAsScatter: v.scatter({ point: "hour", x: revenue, y: v.count() }),
     numberScatterAsLine: v.line({ x: v.group("hour"), values: [revenue, v.count()] }),
 };

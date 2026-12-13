@@ -88,6 +88,8 @@ export interface SegStripProps {
     onPick: (key: string) => void;
     /** As wide as its names, not its row: a group inside a pill. */
     fit?: boolean | undefined;
+    /** Whether pressing the already-selected segment fires `onPick` so a host can toggle it off. */
+    toggleable?: boolean | undefined;
 }
 
 /**
@@ -102,7 +104,7 @@ export interface SegStripProps {
  * @param props - Its name, its segments, the chosen one, and what a choice does
  * @returns The group
  */
-export function SegStrip({ label, name, options, current, onPick, fit }: SegStripProps) {
+export function SegStrip({ label, name, options, current, onPick, fit, toggleable }: SegStripProps) {
     const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
     const iconic = options.length > 3 && options.every((option) => option.icon !== undefined);
     const root = useRef<HTMLDivElement>(null);
@@ -128,7 +130,7 @@ export function SegStrip({ label, name, options, current, onPick, fit }: SegStri
                 const button = (
                     <chakra.button key={option.key} type="button" css={styles.segItem} data-state={on ? "on" : "off"} aria-pressed={on}
                         aria-label={iconic ? option.label : undefined} disabled={option.disabled === true} data-seg={option.key} data-tone={option.tone}
-                        onClick={() => { if (!on) onPick(option.key); }}>
+                        onClick={() => { if (!on || toggleable === true) onPick(option.key); }}>
                         {option.icon !== undefined && <FontAwesomeIcon icon={["fas", option.icon as IconName]} />}
                         {!iconic && <span data-seg-name="">{option.label}</span>}
                     </chakra.button>

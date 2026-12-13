@@ -543,6 +543,8 @@ describe("the edges", () => {
         expect(en.value(1234.5, EUR, true)).toBe("+€1,234.50");
         const never = tick(() => Format.Number({ signDisplay: "never" }));
         expect(en.value(-5, never, true)).toBe("5");
+        // Negative zero and tiny negatives that round to zero never print "-0" or "-0%" (#1963).
+        expect([en.percent(-0), en.percent(-0.003), en.value(-0, WHOLE_PERCENT), en.value(-0.003, WHOLE_PERCENT), en.number(-0)]).toEqual(["0%", "0%", "0%", "0%", "0"]);
     });
 
     test("an invalid date prints nothing; text that is not the pattern parses to nothing", () => {

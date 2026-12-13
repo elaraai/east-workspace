@@ -178,6 +178,8 @@ export interface StudioMessages {
     matchTo: () => string;
     /** Under the match: the two fields, each with its source — `Assets' Machine against Telemetry's Machine id.` */
     matchHint: (p: { leaderSource: string; from: string; source: string; to: string }) => string;
+    /** A field refused in Match because its kind differs from the leader's field — `Cannot match Ticket with Day`. */
+    matchIncompatible: (p: { from: string; field: string }) => string;
     /** What a follower shows with nothing selected: the field's name, and its two choices (LNK-5). */
     followEmpty: () => string;
     followAll: () => string;
@@ -362,6 +364,8 @@ export interface StudioMessages {
     editPill: (p: { label: string }) => string;
     /** A pill's remove — `Remove Revenue from Values`. */
     removeFromWell: (p: { label: string; well: string }) => string;
+    /** Clearing a required single value well resets it to row count — `Reset Value to Count`. */
+    resetToCount: (p: { well: string }) => string;
     /** A list well's pill's grip — `Move Revenue`; ⌥↑ and ⌥↓ move it too. */
     movePill: (p: { label: string }) => string;
     /** A pill's field, which opens the field chooser to change it — `Change Revenue`. */
@@ -386,6 +390,8 @@ export interface StudioMessages {
     perAnother: () => string;
     /** The ratio's field chooser's head. */
     perField: () => string;
+    /** Offered on a bare Count pill so its operator can switch to a field's measures without deleting it. */
+    chooseField: () => string;
     /** A value's period — the value pill menu's segments. */
     period: () => string;
     /** A period, as its segment says it. */

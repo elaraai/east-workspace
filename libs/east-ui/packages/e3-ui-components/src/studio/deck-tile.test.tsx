@@ -187,9 +187,12 @@ describe("a deck's Statuses, in the Configure tab (#1879)", () => {
         expect(written(requests[0])).toEqual([["running", "success", true], ["fault", "danger", false]]);
         await act(async () => { fireEvent.click(within(rowOf(container, "running")).getByRole("button", { name: "Warning" })); });
         expect(written(requests[1])).toEqual([["running", "warning", true]]);
-        // Standby's pulse, coloured neutral as it is first set.
-        await act(async () => { fireEvent.click(within(rowOf(container, "standby")).getByRole("checkbox")); });
+        // Standby's pulse, coloured neutral as it is first set; every Pulse switch is named "Pulse", not "Statuses" (#1963).
+        await act(async () => { fireEvent.click(within(rowOf(container, "standby")).getByRole("checkbox", { name: "Pulse" })); });
         expect(written(requests[2])).toEqual([["running", "success", true], ["standby", "neutral", true]]);
+        // Clicking the active colour swatch uncolours the status (#1963).
+        await act(async () => { fireEvent.click(within(rowOf(container, "running")).getByRole("button", { name: "Success" })); });
+        expect(written(requests[3])).toEqual([]);
     });
 
     test("⌥↓ and ⌥↑ on a coloured value's row move it down and up the rank, a request each; past either end, nothing", async () => {
