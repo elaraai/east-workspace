@@ -476,10 +476,22 @@ EvalResult nn_train(EastValue **args, size_t, EastType **, size_t, EastType *out
     EastType *metrics_type = field_type(entry_type, "metrics", fn);
     EastType *metric_val_type = unwrap(metrics_type)->data.dict.value;
     StructBuilder r(output_type, fn);
+    EastType *weight_tensor_type = unwrap(weights_type)->data.dict.value;
     EastValue *w = dict(weights_type, fn);
     for (const auto &kv : result.weights)
-        dict_put(w, string(kv.first),
-                 struct_of_tensor(kv.second, unwrap(weights_type)->data.dict.value, fn));
+        dict_put(w, string(kv.first), struct_of_tensor(kv.second, weight_tensor_type, fn));
+    // Frozen (trainable=false) parameters are preserved verbatim from the initial weights dict
+    // without float32 truncation or EMA drift.
+    std::map<std::string, nn::ParamSpec> specs;
+    nn::collect_weights(*plan, fn, "", specs);
+    for (size_t k = 0, n = east_dict_len(args[1]); k < n; k++) {
+        std::string name(as_string(east_dict_key_at(args[1], k), fn));
+        auto it = specs.find(name);
+        if (it != specs.end() && !it->second.trainable) {
+            Tensor orig = tensor_of_struct(east_dict_val_at(args[1], k), DType::Float64, fn, name);
+            dict_put(w, string(name), struct_of_tensor(orig, weight_tensor_type, fn));
+        }
+    }
     r.set("weights", w);
     EastValue *history = array(history_type, fn, result.history.size());
     for (const nn::HistoryEntry &h : result.history) {

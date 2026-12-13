@@ -377,6 +377,7 @@ jobs:
           uv run --package elaraai-east-py-datascience pytest \
             tests/test_cross_runner_interchange.py \
             tests/test_nn_builder.py \
+            tests/test_nn_rng_ema.py \
             tests/test_google_or_lex.py \
             -v --no-cov
 
