@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import contextlib
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from east_py_datascience.nn._plan import (
@@ -125,6 +126,39 @@ def dtype_name(t: Any) -> str:
     return "integer"
 
 
+_MAX_RUN_CACHE_ENTRIES = 64
+
+
+@dataclass
+class IntMeta:
+    """Precomputed range & monotonicity metadata for an int64 tensor."""
+
+    empty: bool = True
+    min_val: int = 0
+    max_val: int = 0
+    has_sorted: bool = False
+    non_decreasing: bool = True
+
+
+def compute_cpu_int_meta(t: Any) -> IntMeta:
+    """Compute min, max and (for 1-D tensors) non-decreasing flag on a CPU int64 tensor."""
+    import numpy as np
+    import torch
+
+    if t.device.type != "cpu" or t.dtype != torch.int64:
+        raise ValueError(f"compute_cpu_int_meta expects a CPU int64 tensor, got {t.device}/{t.dtype}")
+    n = int(t.numel())
+    if n == 0:
+        return IntMeta(empty=True, has_sorted=(t.dim() == 1), non_decreasing=True)
+    arr = t.contiguous().numpy()
+    lo = int(arr.min())
+    hi = int(arr.max())
+    if t.dim() == 1:
+        sorted_ok = True if n <= 1 else bool(np.all(arr[1:] >= arr[:-1]))
+        return IntMeta(empty=False, min_val=lo, max_val=hi, has_sorted=True, non_decreasing=sorted_ok)
+    return IntMeta(empty=False, min_val=lo, max_val=hi, has_sorted=False, non_decreasing=True)
+
+
 class Interpreter:
     """Evaluates plans over torch tensors.
 
@@ -148,6 +182,20 @@ class Interpreter:
         self.demand: dict[int, dict[str, set[str | None]]] = {}
         self.path = 0
         self.step = step
+        self._batch_int_meta: dict[int, tuple[int, IntMeta]] | None = None
+        self._cache_depth = 0
+        self._run_int_meta: dict[int, tuple[Any, int, IntMeta]] = {}
+        self._run_seg_csr: dict[tuple[int, int], tuple[Any, int, Any, Any]] = {}
+
+    @contextlib.contextmanager
+    def batch_int_meta(self, meta: dict[int, tuple[int, IntMeta]] | None) -> Iterator[None]:
+        """Bind precomputed CPU IntMeta for the current batch's device inputs."""
+        prev = self._batch_int_meta
+        self._batch_int_meta = meta
+        try:
+            yield
+        finally:
+            self._batch_int_meta = prev
 
     @property
     def step(self) -> int:
@@ -200,16 +248,23 @@ class Interpreter:
     def run(self, plan: Plan, weights: dict[str, Any], inputs: dict[str, Any], operands: list[str]) -> dict[str, Any]:
         """The tensors the operands name, given the batch's inputs (checked
         against the plan) and the prepared weights."""
-        self.weights = weights
-        for name, spec in plan.inputs.items():
-            if name not in inputs:
-                raise NnError(f"{self.fn}: the batch has no input '{name}'")
-            t = inputs[name]
-            if dtype_name(t) != spec.dtype:
-                raise NnError(f"{self.fn}: input '{name}' is {dtype_name(t)} but the network declares {spec.dtype}")
-            if t.dim() != spec.rank:
-                raise NnError(f"{self.fn}: input '{name}' has rank {t.dim()} but the network declares rank {spec.rank}")
-        return self._eval(plan, inputs, "", operands)
+        self._cache_depth += 1
+        try:
+            self.weights = weights
+            for name, spec in plan.inputs.items():
+                if name not in inputs:
+                    raise NnError(f"{self.fn}: the batch has no input '{name}'")
+                t = inputs[name]
+                if dtype_name(t) != spec.dtype:
+                    raise NnError(f"{self.fn}: input '{name}' is {dtype_name(t)} but the network declares {spec.dtype}")
+                if t.dim() != spec.rank:
+                    raise NnError(f"{self.fn}: input '{name}' has rank {t.dim()} but the network declares rank {spec.rank}")
+            return self._eval(plan, inputs, "", operands)
+        finally:
+            self._cache_depth -= 1
+            if self._cache_depth == 0:
+                self._run_int_meta.clear()
+                self._run_seg_csr.clear()
 
     # ------------------------------------------------------------- evaluation
 
@@ -318,7 +373,8 @@ class Interpreter:
             x, counts = g("x"), g("counts")
             if x.dim() < 1 or counts.dim() != 1 or counts.shape[0] != x.shape[0]:
                 raise bad("counts is an integer vector with one entry per row of x")
-            if counts.numel() > 0 and bool((counts < 0).any()):
+            cm = self._get_int_meta(counts, need_sorted=False)
+            if not cm.empty and cm.min_val < 0:
                 raise bad("counts must not be negative")
             return torch.repeat_interleave(x, counts, dim=0)
         if op == "range":
@@ -342,12 +398,31 @@ class Interpreter:
                 raise bad(f"weights must have {index.shape[0]} entries")
             n_seg = self._segments(size, bad)
             self._check_index(index, table.shape[0], bad, "index")
-            self._check_index(segments, n_seg, bad, "segments")
-            rows = table[index]
+            seg_meta = self._check_index(segments, n_seg, bad, "segments", need_sorted=True)
+            n_rows = int(table.shape[0])
+            trailing = int(table.numel() // n_rows) if n_rows > 0 else 0
+            if index.shape[0] == 0 or n_seg == 0 or n_rows == 0 or trailing == 0:
+                rows = table[index]
+                if weights is not None:
+                    rows = rows * weights.reshape(-1, *([1] * (rows.dim() - 1)))
+                out = torch.zeros((n_seg, *table.shape[1:]), dtype=rows.dtype, device=rows.device)
+                return out.index_add(0, segments, rows)
+            perm, offsets = self._segment_csr(segments, n_seg, seg_meta.non_decreasing)
+            idx_arg = index[perm] if perm is not None else index.contiguous()
+            table2d = table if (table.dim() == 2 and table.is_contiguous()) else table.reshape(n_rows, trailing).contiguous()
+            w_arg = None
             if weights is not None:
-                rows = rows * weights.reshape(-1, *([1] * (rows.dim() - 1)))
-            out = torch.zeros((n_seg, *table.shape[1:]), dtype=table.dtype, device=table.device)
-            return out.index_add(0, segments, rows)
+                out_dtype = torch.result_type(table2d, weights)
+                if table2d.dtype != out_dtype:
+                    table2d = table2d.to(dtype=out_dtype)
+                w_arg = weights[perm] if perm is not None else weights
+                if w_arg.dtype != out_dtype:
+                    w_arg = w_arg.to(dtype=out_dtype)
+                w_arg = w_arg.contiguous()
+            out = F.embedding_bag(idx_arg, table2d, offsets, mode="sum", per_sample_weights=w_arg)
+            if table.dim() != 2:
+                out = out.reshape(n_seg, *table.shape[1:])
+            return out
         if op == "segment_reduce":
             x, segments, size = g("x"), g("segments"), g("size")
             reduce = a["reduce"][0]
@@ -370,9 +445,10 @@ class Interpreter:
                 raise bad("segments is a vector with one id per row of x")
             if x.shape[0] == 0:
                 return x
-            if bool((segments < 0).any()):
+            sm = self._get_int_meta(segments, need_sorted=False)
+            if sm.min_val < 0:
                 raise bad("a segment id is negative")
-            n_seg = int(segments.max().item()) + 1
+            n_seg = sm.max_val + 1
             idx = segments.reshape(-1, *([1] * (x.dim() - 1))).expand_as(x)
             seg_max = torch.zeros((n_seg, *x.shape[1:]), dtype=x.dtype, device=x.device).scatter_reduce(
                 0, idx, x.detach(), reduce="amax", include_self=False
@@ -764,12 +840,86 @@ class Interpreter:
 
     # ---------------------------------------------------------------- helpers
 
-    def _check_index(self, index: Any, n: int, bad: Callable[[str], NnError], what: str) -> None:
-        if index.numel() == 0:
-            return
-        lo, hi = int(index.min().item()), int(index.max().item())
-        if lo < 0 or hi >= n:
-            raise bad(f"{what} {lo if lo < 0 else hi} is outside 0 .. {n - 1}")
+    def _get_int_meta(self, t: Any, need_sorted: bool) -> IntMeta:
+        import numpy as np
+        import torch
+
+        if t.numel() == 0:
+            return IntMeta(empty=True, has_sorted=(t.dim() == 1), non_decreasing=True)
+        tid = id(t)
+        ver = int(t._version)
+        if self._batch_int_meta is not None:
+            bentry = self._batch_int_meta.get(tid)
+            if bentry is not None and bentry[0] == ver:
+                m = bentry[1]
+                if not need_sorted or m.has_sorted:
+                    return m
+        rentry = self._run_int_meta.get(tid)
+        if rentry is not None and rentry[1] == ver:
+            m = rentry[2]
+            if not need_sorted or m.has_sorted:
+                return m
+            if t.dim() == 1:
+                if t.shape[0] <= 1:
+                    m.non_decreasing = True
+                elif t.device.type != "cuda":
+                    arr = t.contiguous().numpy()
+                    m.non_decreasing = bool(np.all(arr[1:] >= arr[:-1]))
+                else:
+                    with torch.no_grad():
+                        m.non_decreasing = not bool((t[1:] < t[:-1]).any().item())
+                m.has_sorted = True
+            return m
+        if t.device.type != "cuda":
+            m = compute_cpu_int_meta(t)
+        elif need_sorted and t.dim() == 1 and t.shape[0] > 1:
+            with torch.no_grad():
+                stats = torch.stack([t.min(), t.max(), (t[1:] < t[:-1]).any().to(torch.int64)]).cpu().tolist()
+            m = IntMeta(
+                empty=False, min_val=int(stats[0]), max_val=int(stats[1]),
+                has_sorted=True, non_decreasing=(stats[2] == 0),
+            )
+        else:
+            with torch.no_grad():
+                stats = torch.stack([t.min(), t.max()]).cpu().tolist()
+            m = IntMeta(
+                empty=False, min_val=int(stats[0]), max_val=int(stats[1]),
+                has_sorted=(t.dim() == 1 and t.shape[0] <= 1), non_decreasing=True,
+            )
+        if len(self._run_int_meta) < _MAX_RUN_CACHE_ENTRIES:
+            self._run_int_meta[tid] = (t, ver, m)
+        return m
+
+    def _check_index(
+        self, index: Any, n: int, bad: Callable[[str], NnError], what: str, need_sorted: bool = False,
+    ) -> IntMeta:
+        m = self._get_int_meta(index, need_sorted)
+        if not m.empty and (m.min_val < 0 or m.max_val >= n):
+            raise bad(f"{what} {m.min_val if m.min_val < 0 else m.max_val} is outside 0 .. {n - 1}")
+        return m
+
+    def _segment_csr(self, segments: Any, n_seg: int, non_decreasing: bool) -> tuple[Any, Any]:
+        import torch
+
+        key = (id(segments), n_seg)
+        ver = int(segments._version)
+        cached = self._run_seg_csr.get(key)
+        if cached is not None and cached[1] == ver:
+            return cached[2], cached[3]
+        with torch.no_grad():
+            if non_decreasing:
+                perm = None
+                offsets = torch.searchsorted(
+                    segments.contiguous(), torch.arange(n_seg, dtype=torch.int64, device=segments.device)
+                )
+            else:
+                sorted_seg, perm = torch.sort(segments, stable=True)
+                offsets = torch.searchsorted(
+                    sorted_seg, torch.arange(n_seg, dtype=torch.int64, device=segments.device)
+                )
+        if len(self._run_seg_csr) < _MAX_RUN_CACHE_ENTRIES:
+            self._run_seg_csr[key] = (segments, ver, perm, offsets)
+        return perm, offsets
 
     @staticmethod
     def _segments(size: Any, bad: Callable[[str], NnError]) -> int:
@@ -1152,10 +1302,15 @@ class Interpreter:
                     saved_training = self.training
                     self.path = inner_path
                     self.training = inner_training
+                    self._cache_depth += 1
                     try:
                         with self._precision_ctx(precision):
                             values = self._eval(module, dict(zip(names, tensors, strict=True)), sub_prefix, operands)
                     finally:
+                        self._cache_depth -= 1
+                        if self._cache_depth == 0:
+                            self._run_int_meta.clear()
+                            self._run_seg_csr.clear()
                         self.path = saved_path
                         self.training = saved_training
                     return tuple(values[o] for o in operands)

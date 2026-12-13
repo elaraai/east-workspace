@@ -880,7 +880,7 @@ std::shared_ptr<Plan> build(EastValue *data, const std::string &fn_s, const Plan
         ps.decay = as_float(field(spec, "decay", fn), fn);
         ps.lr_scale = as_float(field(spec, "lr_scale", fn), fn);
         std::string pname = str_of(east_dict_key_at(params, i), fn);
-        if (ps.lr_scale < 0.0)
+        if (!(ps.lr_scale >= 0.0))
             throw err(fn_s, "parameter '" + pname + "': lr_scale must not be negative");
         plan->params[pname] = ps;
     }
@@ -1114,6 +1114,26 @@ std::vector<const Node *> needed_nodes(const Plan &plan, const std::vector<std::
     for (const Node &node : plan.nodes)
         if (needed.count(node.name)) out.push_back(&node);
     return out;
+}
+
+std::set<std::string> referenced_inputs(const Plan &plan, const std::vector<std::string> &operands)
+{
+    std::set<std::string> refs;
+    auto mark = [&](const std::string &operand) {
+        if (plan.inputs.count(operand)) {
+            refs.insert(operand);
+            return;
+        }
+        auto [head, sub] = split_operand(operand);
+        if (plan.inputs.count(head)) refs.insert(head);
+    };
+    for (const std::string &op : operands)
+        mark(op);
+    for (const Node *node : needed_nodes(plan, operands, nullptr)) {
+        for (const std::string &op : operands_of(*node))
+            mark(op);
+    }
+    return refs;
 }
 
 } // namespace east_ds::nn

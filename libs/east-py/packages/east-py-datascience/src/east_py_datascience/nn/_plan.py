@@ -215,7 +215,7 @@ def _build(data: dict[str, Any], fn: str, parent: Plan | None) -> Plan:
     for name, spec in data["params"].items():
         init_tag, init_arg = spec["init"]
         lr_scale = float(spec["lr_scale"])
-        if lr_scale < 0.0:
+        if not (lr_scale >= 0.0):
             raise NnError(f"{fn}: parameter '{name}': lr_scale must not be negative")
         params[name] = ParamSpec(
             tuple(int(d) for d in spec["shape"]),
@@ -753,6 +753,26 @@ def needed_nodes(plan: Plan, operands: list[str]) -> list[Node]:
         node = plan.nodes[plan.index[head]]
         stack.extend(operands_of(node))
     return [node for node in plan.nodes if node.name in needed]
+
+
+def referenced_inputs(plan: Plan, operands: list[str]) -> set[str]:
+    """The subset of ``plan.inputs`` names referenced by ``operands`` and their dependencies."""
+    refs: set[str] = set()
+
+    def mark(operand: str) -> None:
+        if operand in plan.inputs:
+            refs.add(operand)
+            return
+        head = split_operand(operand)[0]
+        if head in plan.inputs:
+            refs.add(head)
+
+    for op in operands:
+        mark(op)
+    for node in needed_nodes(plan, operands):
+        for op in operands_of(node):
+            mark(op)
+    return refs
 
 
 def shape_key(shape: Any) -> tuple[int, ...]:
