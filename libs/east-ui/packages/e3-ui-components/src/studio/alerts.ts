@@ -30,7 +30,7 @@
  * @packageDocumentation
  */
 
-import { ArrayType, OptionType, StructType, diffFor, encodeBeast2For, equalFor, none, some, variant, type ValueTypeOf } from "@elaraai/east";
+import { ArrayType, DateTimeType, OptionType, StructType, compareFor, diffFor, encodeBeast2For, equalFor, none, some, variant, type ValueTypeOf } from "@elaraai/east";
 import {
     StudioAlertType, StudioKeyType,
     type StudioAlertChangesType, type StudioAlertCheckType, type StudioAlertStepType, type StudioAlertsType, type StudioPagesType,
@@ -59,6 +59,7 @@ type Key = ValueTypeOf<typeof StudioKeyType>;
 type Pages = ValueTypeOf<typeof StudioPagesType>;
 
 const keyEqual = equalFor(StudioKeyType);
+const compareInstant = compareFor(DateTimeType);
 const alertPatch = diffFor(OptionType(StudioAlertType));
 
 /**
@@ -213,9 +214,17 @@ export function firingChanges(name: string, alert: Alert, step: AlertStep, reque
     return alertChanges([{ name, before: alert, after: { ...alert, firing: some(step.value) } }], step.type === "fired" ? "Alert fired" : "Alert cleared", requestId);
 }
 
+/** Status rank for ordering a visual's alerts: firing first, then cleared, watching, paused (#1963). */
+function alertOrderRank(alert: Alert): number {
+    if (isFiring(alert)) return 0;
+    if (alert.paused) return 3;
+    if (alert.firing.type === "some" && alert.firing.value.cleared.type === "some") return 1;
+    return 2;
+}
+
 /**
- * A visual's alerts: those on its placement of its page, in the record's
- * order.
+ * A visual's alerts: those on its placement of its page, ordered with firing
+ * alerts first (newest first), then cleared, watching, and paused (#1963).
  *
  * @param alerts - The alerts record
  * @param page - The page's key
@@ -227,7 +236,14 @@ export function placementAlerts(alerts: Alerts, page: Key, cell: string): { read
     for (const [name, alert] of alerts) {
         if (alert.cell === cell && keyEqual(alert.page, page)) held.push({ name, alert });
     }
-    return held;
+    return held.sort((a, b) => {
+        const diff = alertOrderRank(a.alert) - alertOrderRank(b.alert);
+        if (diff !== 0) return diff;
+        if (isFiring(a.alert) && isFiring(b.alert) && a.alert.firing.type === "some" && b.alert.firing.type === "some") {
+            return compareInstant(b.alert.firing.value.at, a.alert.firing.value.at);
+        }
+        return 0;
+    });
 }
 
 /**

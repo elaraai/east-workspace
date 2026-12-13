@@ -115,6 +115,8 @@ export interface NoRowsProps {
     readonly read: PrintSource;
     /** Its source's name. */
     readonly source: string;
+    /** Optional map from source field id to display label (#1963). */
+    readonly labels?: ReadonlyMap<string, string> | undefined;
 }
 
 /**
@@ -127,12 +129,12 @@ export interface NoRowsProps {
  * @param props - The visual, the page's state, and its source
  * @returns The state
  */
-export function NoRows({ visual, state, read, source }: NoRowsProps) {
+export function NoRows({ visual, state, read, source, labels }: NoRowsProps) {
     const m = useStudioMessages();
     const words = useQueryWords();
     const styles = useSlotStyles("studioVisual");
     const conditions = [...(visual.where.type === "some" ? [visual.where.value] : []), ...state.filters];
-    const causes = [...new Set(conditions.map((condition) => filterWords(condition, read, words)))];
+    const causes = [...new Set(conditions.map((condition) => filterWords(condition, read, words, labels)))];
     const reason = m.noDataReason({ rows: midSentence(source), source, causes });
     return (
         <Box css={styles.state} data-studio-visual="no-rows">

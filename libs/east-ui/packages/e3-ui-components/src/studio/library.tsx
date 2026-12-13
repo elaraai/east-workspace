@@ -683,8 +683,8 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
                 version: view,
             }]),
             ...rail,
-            // A readers' library writes nothing: no New page.
-            ...(write === undefined ? [] : [{ key: "studio-library-new", side: "end" as const, held: starting !== undefined, forms: [newPage(true), newPage(false)], version: fixed }]),
+            // A readers' library writes nothing: no New page. On phone, fold "+ New page" to its compact "+" icon button (#1963).
+            ...(write === undefined ? [] : [{ key: "studio-library-new", side: "end" as const, held: starting !== undefined, forms: [newPage(true), newPage(false)], phone: { form: newPage(false) }, version: fixed }]),
         ];
     }, [parts.templates, write, view, pickView, rail, fixed, starting, value.project, onCreate, m]);
 

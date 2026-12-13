@@ -362,6 +362,14 @@ export interface StudioMessages {
     clickOpens: () => string;
     /** A group pill's first N, after its name — `top 2 + Other`. */
     pillTop: (p: { top: string }) => string;
+    /** A group pill's first N when no Other row is drawn (List, Deck) — `top 10` (#1963). */
+    pillTopOnly: (p: { top: string }) => string;
+    /** A visual tile's header indicator when it has its own filter (`D-40`, #1963). */
+    filteredTag: () => string;
+    /** Tooltip for a visual tile's own filter indicator — `Filtered: status is returned` (#1963). */
+    filteredBy: (p: { filter: string }) => string;
+    /** Annotation under a follower KPI showing `no data` for a selected pick — `No value for T-1001` (#1963). */
+    noValueFor: (p: { pick: string }) => string;
     /** A pill's name and what it is set to, which open its menu — `Edit Revenue`. */
     editPill: (p: { label: string }) => string;
     /** A pill's remove — `Remove Revenue from Values`. */
@@ -839,6 +847,16 @@ export interface StudioMessages {
     alertNameMissing: () => string;
     /** Under it, while another alert holds the name. */
     alertNameTaken: (p: { name: string }) => string;
+    /** Under it, while an alert on another page holds the name — `Another alert on Every visual is named …` (#1963). */
+    alertNameTakenOnPage: (p: { name: string; page: string }) => string;
+    /** Scope hint inside the alert editor when checked without page filters (#1963). */
+    alertScopeAll: () => string;
+    /** Scope hint inside the alert editor when checked with saved filters (#1963). */
+    alertScopeFilters: (p: { filters: string }) => string;
+    /** Scope note in the firing banner when an unfiltered alert fires on a filtered page (#1963). */
+    alertBannerScopeAll: () => string;
+    /** Scope note in the firing banner when an alert's saved filters differ from the page's active filters (#1963). */
+    alertBannerScopeOwn: () => string;
     /** Over the condition rows: what they decide. */
     alertCondition: () => string;
     /** Under the condition while it is unfinished. */

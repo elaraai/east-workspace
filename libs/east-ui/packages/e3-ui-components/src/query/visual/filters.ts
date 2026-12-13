@@ -245,7 +245,7 @@ function windowSide(condition: Condition | undefined): WindowSide | undefined {
  * @returns By a side's place among the conditions: the window's words at the
  *   first of its two sides, and `undefined` at the second, which says nothing more
  */
-function windowsOf(parts: readonly Condition[], shape: Shape, words: QueryWords): ReadonlyMap<number, string | undefined> {
+function windowsOf(parts: readonly Condition[], shape: Shape, words: QueryWords, labels?: ReadonlyMap<string, string>): ReadonlyMap<number, string | undefined> {
     const sides = parts.map(windowSide);
     const found = new Map<number, string | undefined>();
     sides.forEach((side, i) => {
@@ -253,7 +253,7 @@ function windowsOf(parts: readonly Condition[], shape: Shape, words: QueryWords)
         const same = sides.flatMap((held, j) => (held !== undefined && held.field === side.field ? [{ held, j }] : []));
         const other = same.find((one) => one.j !== i);
         if (same.length !== 2 || other === undefined || other.held.side !== "to") return;
-        const said = windowChip(side.field, side.at, other.held.at, shape, words);
+        const said = windowChip(side.field, side.at, other.held.at, shape, words, labels);
         if (said === undefined) return;
         found.set(Math.min(i, other.j), said);
         found.set(Math.max(i, other.j), undefined);
@@ -277,23 +277,24 @@ function windowsOf(parts: readonly Condition[], shape: Shape, words: QueryWords)
  * @param where - The filter's condition over one row
  * @param source - Its source, as the printer reads it
  * @param words - The query builder's words
+ * @param labels - Optional map from field id to display label (e.g. a Studio source's field labels)
  * @returns Its words, short and whole
  */
-export function filterChip(where: JqNode, source: PrintSource, words: QueryWords): FilterChip {
+export function filterChip(where: JqNode, source: PrintSource, words: QueryWords, labels?: ReadonlyMap<string, string>): FilterChip {
     const shape = rowsShape(source);
     const condition = readCondition(where, shape);
     const jq = printJq(where).text;
     if (condition === undefined) return { words: jq, whole: jq };
     const parts = condition.type === "group" ? condition.value.conds : [condition];
-    const windows = condition.type === "group" && condition.value.match.type === "all" ? windowsOf(parts, shape, words) : new Map<number, string | undefined>();
+    const windows = condition.type === "group" && condition.value.match.type === "all" ? windowsOf(parts, shape, words, labels) : new Map<number, string | undefined>();
     // Each condition once, in the order it holds them — brackets are for a group inside one — and a window once, where its first side stands.
     const shorts: string[] = [];
     const wholes: string[] = [];
     parts.forEach((part, i) => {
-        const whole = conditionWords(part, shape, words);
+        const whole = conditionWords(part, shape, words, labels);
         if (whole === "" || wholes.includes(whole)) return;
         wholes.push(whole);
-        const short = windows.has(i) ? windows.get(i) : conditionChip(part, shape, words);
+        const short = windows.has(i) ? windows.get(i) : conditionChip(part, shape, words, labels);
         if (short !== undefined) shorts.push(short);
     });
     const [first] = shorts;
@@ -316,10 +317,11 @@ export function filterChip(where: JqNode, source: PrintSource, words: QueryWords
  * @param where - The filter's condition over one row
  * @param source - Its source, as the printer reads it
  * @param words - The query builder's words
+ * @param labels - Optional map from field id to display label (e.g. a Studio source's field labels)
  * @returns The words
  */
-export function filterWords(where: JqNode, source: PrintSource, words: QueryWords): string {
-    return filterChip(where, source, words).whole;
+export function filterWords(where: JqNode, source: PrintSource, words: QueryWords, labels?: ReadonlyMap<string, string>): string {
+    return filterChip(where, source, words, labels).whole;
 }
 
 /** The stage that reads a keyed source's (Dict / Record) rows as an array, as `print-jq.ts`'s `rowsOf` writes it. */

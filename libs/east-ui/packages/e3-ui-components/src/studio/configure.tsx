@@ -704,7 +704,8 @@ function SourcePicker({ sources, current, onPick }: { sources: readonly Source[]
     const sections = useMemo((): ChooserSection[] => [{
         label: m.sourcesListed(),
         options: sources.map((s) => ({
-            key: s.key, label: s.name, line: s.description.type === "some" ? s.description.value : undefined,
+            key: s.key, label: s.name, icon: ["fas", s.icon as IconName] as const,
+            line: s.description.type === "some" ? s.description.value : undefined,
             state: stringEqual(s.key, current) ? "current" : "enabled",
         })),
     }], [sources, current, m]);

@@ -22,9 +22,9 @@ import { memo, useMemo, useState } from "react";
 import { Box, Button as ChakraButton } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faBell } from "@fortawesome/free-solid-svg-icons";
-import { StringType, compareFor, DateTimeType, decodeBeast2, equivalentFor, fromEastTypeValue, type ValueTypeOf } from "@elaraai/east";
+import { StringType, compareFor, DateTimeType, decodeBeast2, equalFor, equivalentFor, fromEastTypeValue, type ValueTypeOf } from "@elaraai/east";
 import {
-    StudioAlertBellComponent, StudioFiltersType, studioAlertOpenedKey, studioFiltersKey, type StudioKeyType,
+    StudioAlertBellComponent, StudioFiltersType, StudioKeyType, studioAlertOpenedKey, studioFiltersKey,
 } from "@elaraai/e3-ui/internal";
 import { BannerView, EastChakraTable, SliceEditPopover, implementUIComponent, useFormatters } from "@elaraai/east-ui-components";
 import { useSlotStyles } from "@elaraai/east-ui-components/internal";
@@ -39,6 +39,7 @@ import { alertRowsTable } from "./alert-rows.js";
 import { isFiring, type Alert } from "./alerts.js";
 import { useStudioMessages } from "./messages.js";
 import { usePageClicks } from "./page-clicks.js";
+import { usePageFilters } from "./page-filters.js";
 
 /** The renderer's payload, decoded. */
 type StudioAlertBellValue = ValueTypeOf<typeof StudioAlertBellComponent.schema>;
@@ -46,6 +47,8 @@ type StudioAlertBellValue = ValueTypeOf<typeof StudioAlertBellComponent.schema>;
 type Key = ValueTypeOf<typeof StudioKeyType>;
 
 const bellEqual = equivalentFor(StudioAlertBellComponent.schema);
+const keyEqual = equalFor(StudioKeyType);
+const filtersEqual = equalFor(StudioFiltersType);
 const compareInstant = compareFor(DateTimeType);
 /** A page's filters, as the UI store holds them. */
 const FILTERS = storedCodec(StudioFiltersType);
@@ -151,7 +154,27 @@ export function AlertOpenedBanner({ page }: AlertOpenedBannerProps) {
     const key = studioAlertOpenedKey(page);
     const [opened] = useStoredValue(OPENED, key);
     const [showing, setShowing] = useState(false);
-    const alert = opened === undefined ? undefined : alerts?.get(opened);
+    const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
+    const pageFilters = usePageFilters()?.filters;
+    // Prefer the alert the page was explicitly opened for (via the bar bell); otherwise surface the newest firing alert
+    // on this page that has not been dismissed for its current firing instant (#1963).
+    const active = useMemo((): readonly [string, Alert] | undefined => {
+        if (alerts === undefined) return undefined;
+        if (opened !== undefined) {
+            const held = alerts.get(opened);
+            if (held !== undefined && isFiring(held) && held.firing.type === "some") {
+                const token = `${opened}@${held.firing.value.at.getTime()}`;
+                return dismissed.has(token) ? undefined : [opened, held];
+            }
+            return undefined;
+        }
+        const firingOnPage = [...alerts]
+            .filter(([name, held]) => keyEqual(held.page, page) && isFiring(held) && held.firing.type === "some" && !dismissed.has(`${name}@${held.firing.value.at.getTime()}`))
+            .sort(([, a], [, b]) => compareInstant(firedAt(b)!, firedAt(a)!));
+        return firingOnPage[0];
+    }, [alerts, opened, page, dismissed]);
+    const activeName = active?.[0];
+    const alert = active?.[1];
     const firing = alert?.firing.type === "some" ? alert.firing.value : undefined;
     // The alert's visual, as the page holds it, and its source: whose formats its rows' numbers print in.
     const placed = usePageClicks()?.cells.find((cell) => cell.key === alert?.cell)?.content;
@@ -165,10 +188,20 @@ export function AlertOpenedBanner({ page }: AlertOpenedBannerProps) {
         const fields = stage === undefined || "kind" in stage ? [] : stage.fields;
         return alertRowsTable({ type: fromEastTypeValue(decoded.type), value: decoded.value }, visual, source, fields, words, m);
     }, [firing, visual, source, words, m]);
-    if (opened === undefined || firing === undefined || table === undefined) return null;
+    if (activeName === undefined || alert === undefined || firing === undefined || table === undefined) return null;
     const count = Number(firing.count);
+    const sameFilters = pageFilters === undefined || filtersEqual([...alert.filters], [...pageFilters]);
+    const rowsText = m.alertBannerRows({ n: count, count: f.number(count) });
+    const description = sameFilters
+        ? rowsText
+        : `${rowsText} · ${alert.filters.length === 0 ? m.alertBannerScopeAll() : m.alertBannerScopeOwn()}`;
+    const dismiss = () => {
+        if (opened !== undefined) forgetStoredValue(key);
+        const token = `${activeName}@${firing.at.getTime()}`;
+        setDismissed((prev) => new Set(prev).add(token));
+    };
     const rows = (
-        <SliceEditPopover open={showing} onOpenChange={setShowing} label={m.rowsOf({ name: opened })} size="lg" flush
+        <SliceEditPopover open={showing} onOpenChange={setShowing} label={m.rowsOf({ name: activeName })} size="lg" flush
             trigger={<ChakraButton type="button" size="xs" variant="outline" data-studio-alert-show-rows="">{m.showRows()}</ChakraButton>}>
             <Box css={styles.alertTable} data-studio-alert-fired-rows="">
                 <EastChakraTable value={table} storageKey="studio.alert.fired" tile />
@@ -176,7 +209,7 @@ export function AlertOpenedBanner({ page }: AlertOpenedBannerProps) {
         </SliceEditPopover>
     );
     return (
-        <BannerView status="warning" title={m.alertBanner({ name: opened, at: f.localDateTime(firing.at) })} description={m.alertBannerRows({ n: count, count: f.number(count) })}
-            actions={<>{rows}<ChakraButton type="button" size="xs" variant="outline" onClick={() => forgetStoredValue(key)}>{m.dismiss()}</ChakraButton></>} />
+        <BannerView status="warning" title={m.alertBanner({ name: activeName, at: f.localDateTime(firing.at) })} description={description}
+            actions={<>{rows}<ChakraButton type="button" size="xs" variant="outline" onClick={dismiss}>{m.dismiss()}</ChakraButton></>} />
     );
 }

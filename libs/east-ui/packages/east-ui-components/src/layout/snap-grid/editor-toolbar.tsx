@@ -44,17 +44,18 @@ const ZOOM_MAX = 1.5;
 const ZOOM_STEP = 0.1;
 
 /**
- * The fold order of the canvas's own toolbar items (#995, #1229), lowest
- * first: the grid chip, then the width readout, then the saved time, then the
- * widths to their icons; then the zoom into the View chip with the widths
- * hidden into its menu, one bundle; then the value's start items. A host's own
- * items fold after them, from {@link SNAP_GRID_HOST_RANK}, and the history
- * item after all, at its own rank.
+ * The fold order of the canvas's own toolbar items (#995, #1229, #1963), lowest
+ * first: the grid chip, then the width readout, then the widths to their icons,
+ * then the saved time (so `"Saved · HH:MM"` stays visible after Save while widths
+ * fold to icons); then the zoom into the View chip with the widths hidden into
+ * its menu, one bundle; then the value's start items. A host's own items fold
+ * after them, from {@link SNAP_GRID_HOST_RANK}, and the history item after all,
+ * at its own rank.
  */
 const RANK_GRID = 10;
 const RANK_READOUT = 20;
-const RANK_SAVED = 30;
-const RANK_WIDTHS = 40;
+const RANK_WIDTHS = 30;
+const RANK_SAVED = 40;
 const RANK_VIEW = 50;
 const RANK_START = 60;
 

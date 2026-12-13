@@ -539,4 +539,21 @@ describe("a row of chips in groups (#1673)", () => {
         const held = [...document.querySelectorAll("[data-slice-more-words]")].map((el) => el.textContent);
         expect([document.querySelectorAll("[data-slice-chip-group], [data-slice-more-group]").length, held]).toEqual([0, ["Units: more than 1"]]);
     });
+
+    test("when every chip folds (0 visible beside it), the trigger reads 'N filters' / '1 filter' instead of '+N more' (#1963)", async () => {
+        render(
+            <ChakraProvider value={system}>
+                <SliceFilterChips density="compact" foldChips={1} onRemove={() => undefined} onClear={() => undefined} add={() => null}
+                    chips={[{ label: "Region: SA", editLabel: "Filter", editor: () => null }]} />
+            </ChakraProvider>,
+        );
+        expect(document.querySelector("[data-slice-more]")?.textContent).toBe("1 filter");
+        await press(document.querySelector<HTMLElement>("[data-slice-more]")!);
+        expect(popoverNow()!.head).toBe("1 filter");
+        cleanup();
+        render(<DraftRow foldChips={3} done={[]} />);
+        expect(document.querySelector("[data-slice-more]")?.textContent).toBe("3 filters");
+        await press(document.querySelector<HTMLElement>("[data-slice-more]")!);
+        expect(popoverNow()!.head).toBe("3 filters");
+    });
 });

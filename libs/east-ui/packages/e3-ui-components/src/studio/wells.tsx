@@ -489,7 +489,7 @@ function WellPill({ held, pill, at, count, view, fields, source, dnd, onView, re
             : pill.type === "group" ? <GroupMenu group={pill.value} field={listed} onChange={(group: PillGroup) => edit(variant("group", group))} /> : undefined;
     // Its kind's mark: the danger's for a field its source lacks or a band missing High; a list well's pill moves by it.
     const mark = <FontAwesomeIcon icon={missing || incomplete || listed === undefined ? faCircleExclamation : ["fas", kindIcon(listed) as IconName]} />;
-    const note = pillNote(pill, source, words, m, noValues);
+    const note = pillNote(pill, source, words, m, noValues, view.type !== "list" && view.type !== "deck");
     const chip = pillChip(pill, listed, source, m);
     const stacked = note !== undefined;
     const chipEl = chip !== undefined && (
@@ -625,7 +625,7 @@ function pillName(pill: StudioPill, source: VisualSource | undefined, m: StudioM
  * goal and period other than the page's — `goal 450k · year ago`; a group's
  * first N — `top 2 + Other`.
  */
-function pillNote(pill: StudioPill, source: VisualSource | undefined, words: ReturnType<typeof useFormatters>, m: StudioMessages, noValues?: readonly string[]): string | undefined {
+function pillNote(pill: StudioPill, source: VisualSource | undefined, words: ReturnType<typeof useFormatters>, m: StudioMessages, noValues?: readonly string[], hasOther = true): string | undefined {
     const value = pill.type === "value" ? pill.value : pill.type === "series" ? pill.value.value : undefined;
     const seriesNotes = pill.type === "series" ? [
         ...(pill.value.right ? [m.pillRightAxis()] : []),
@@ -640,7 +640,11 @@ function pillNote(pill: StudioPill, source: VisualSource | undefined, words: Ret
         ...(value.goal.type === "some" ? [m.pillGoal({ goal: words.compact(value.goal.value) })] : []),
         ...(value.period.type === "current" ? [] : [m.pillPeriod({ period: value.period.type })]),
     ] : pill.type === "group" ? [
-        ...(pill.value.top.type === "some" ? [m.pillTop({ top: words.number(Number(pill.value.top.value)) })] : []),
+        ...(pill.value.top.type === "some" ? [
+            hasOther
+                ? m.pillTop({ top: words.number(Number(pill.value.top.value)) })
+                : m.pillTopOnly({ top: words.number(Number(pill.value.top.value)) }),
+        ] : []),
     ] : [];
     return said.length === 0 ? undefined : said.join(" · ");
 }
