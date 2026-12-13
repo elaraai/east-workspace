@@ -28,7 +28,7 @@
 
 import { describe, test, expect, vi } from "vitest";
 import { fireEvent, screen, within } from "@testing-library/react";
-import { East, SortedMap, StringType, compareFor, type ValueTypeOf } from "@elaraai/east";
+import { East, SortedMap, StringType, compareFor, none, variant, type ValueTypeOf } from "@elaraai/east";
 import { Reactive, Slice, UIComponentType } from "@elaraai/east-ui/internal";
 import { Data, Record, Studio, StudioKeyType } from "@elaraai/e3-ui/internal";
 import * as alertsExamples from "@elaraai/e3-ui/examples/studio/alerts";
@@ -325,6 +325,48 @@ describe("<Studio.Library> in place — by key (#1892)", () => {
         await vi.waitFor(async () => expect((await readRecord()).get(DETAIL)!.published).toBe(true));
         const entry = (await readRecord()).get(DETAIL)!;
         expect([entry.live.type === "some" && entry.live.value.version, entry.live.type === "some" && tileKeys(entry.live.value.page.cells).length]).toEqual([1n, 4]);
+        expect(wholeReads()).toEqual([]);
+    });
+
+    test("On click in the in-place builder lists the project's pages under Open a page through the scoped index, leaving out templates and other projects' pages", async () => {
+        // Put a visual tile on Regional rollup so Configure shows On click.
+        const sales = Studio.visual.of("sales", Studio.visual.column({ x: Studio.visual.group("region"), values: [Studio.visual.sum("revenue")] }));
+        const now = await readRecord();
+        const regional = now.get(REGIONAL)!;
+        const withVisual = {
+            ...regional,
+            draft: {
+                ...regional.draft,
+                cells: [
+                    { key: "r-vis", parent: none, width: variant("share", 100), height: variant("fixed", 240n), title: none, content: sales },
+                    ...regional.draft.cells,
+                ],
+            },
+        };
+        await h.patch(ex.studioPlacePages, new SortedMap([...now].filter(([key]) => keys(key, REGIONAL) !== 0).concat([[REGIONAL, withVisual]]), keys));
+
+        const { container } = await mountAuthors();
+        await press(within(cardOf(container, "Regional rollup")).getByRole("button", { name: "Edit Regional rollup" }));
+        await vi.waitFor(() => expect(tiles(container)).toContain("r-vis"));
+        const tile = shown(container)!.querySelector<HTMLElement>('[data-snap-grid-tile="r-vis"]')!;
+        await act(async () => { fireEvent.click(tile); });
+        await settle();
+
+        // Open the On click chooser: Open a page must list the project's pages alone.
+        const inspector = slotIn(shown(container)!, "end");
+        const clickTrigger = inspector.querySelector<HTMLElement>("[data-configure-click]")!;
+        await press(clickTrigger);
+        await vi.waitFor(() => {
+            const dlg = screen.getByRole("dialog");
+            expect(within(dlg).queryByText("Open a page")).not.toBeNull();
+            expect(within(dlg).queryByRole("option", { name: /Overview/ })).not.toBeNull();
+        });
+        const dlg = screen.getByRole("dialog");
+        expect(within(dlg).queryByRole("option", { name: /Account detail/ })).not.toBeNull();
+        expect(within(dlg).queryByRole("option", { name: /Summary/ })).toBeNull();
+        expect(within(dlg).queryByRole("option", { name: /Rota/ })).toBeNull();
+        await press(within(dlg).getByRole("option", { name: /Overview/ }));
+        await vi.waitFor(() => expect(clickTrigger.getAttribute("data-configure-page")).toBe("Overview"));
         expect(wholeReads()).toEqual([]);
     });
 });
