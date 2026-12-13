@@ -117,6 +117,7 @@ import {
     type BuilderFrameDock,
     type SnapGridEditorCell,
     type SnapGridEditorEditing,
+    type SnapGridEditorHandle,
     type SnapGridEditorValue,
     type SnapGridEntryRef,
     type SnapGridJoined,
@@ -860,9 +861,13 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         },
     }), [phone, onPage, keys.components]);
     const paletteIds = useMemo(() => ({ components: keys.components, pages: keys.pages }), [keys.components, keys.pages]);
+    const editorRef = useRef<SnapGridEditorHandle>(null);
+    const placeCard = useCallback((card: PlacedCard) => {
+        editorRef.current?.place({ library: keys.components, key: card.key, label: card.label });
+    }, [keys.components]);
     const palette = useStudioPalette({
         visuals, components: listed, cards, pages: projectPages, pagesTab: source.pagesTab, open: stringEqual(open.project, project) ? open.page : "", ids: paletteIds,
-        onSelect: selectFirst, onOpen: openPage, storageKey, phone: palettePhone,
+        onSelect: selectFirst, onOpen: openPage, onPlace: placeCard, storageKey, phone: palettePhone,
     });
 
     // ── The inspector, after it ──────────────────────────────────────────
@@ -972,6 +977,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
                 <PageClicksProvider page={open} cells={placed} live={false}>
                 <Box css={styles.canvas} hidden={previewing} data-studio-canvas="" data-linking={linking.active ? "" : undefined}>
                     <SnapGridEditor
+                        editorRef={editorRef}
                         value={canvas}
                         storageKey={`${storageKey}.canvas`}
                         toolbar={toolbar}

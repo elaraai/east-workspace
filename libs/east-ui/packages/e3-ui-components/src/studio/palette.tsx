@@ -129,6 +129,8 @@ export interface StudioPaletteProps {
     onSelect: (component: string) => void;
     /** Opens a page of the project. */
     onOpen: (page: string) => void;
+    /** Places a palette card onto the canvas when activated via keyboard Enter (#1187). */
+    onPlace?: ((card: PlacedCard) => void) | undefined;
     /** Where the palette's libraries keep their state. */
     storageKey: string;
     /** In a phone's frame: what a card's tap starts, and the components on the page. */
@@ -143,7 +145,7 @@ export interface StudioPaletteProps {
  * @returns The palette's pane: the Components and Pages tabs, 264px wide
  */
 export function useStudioPalette({
-    visuals, components, cards, pages, pagesTab = true, open, ids, onSelect, onOpen, storageKey, phone,
+    visuals, components, cards, pages, pagesTab = true, open, ids, onSelect, onOpen, onPlace, storageKey, phone,
 }: StudioPaletteProps): BuilderFrameDock {
     const m = useStudioMessages();
     const styles = useSlotStyles("studioPhone");
@@ -266,6 +268,14 @@ export function useStudioPalette({
         toolbar: true,
     }), [ids.pages, pages, open, m, onOpen]);
 
+    // Keyboard Enter on a draggable palette card places it directly onto the canvas (Space still starts keyboard drag).
+    const onCardEnter = useMemo(() => (phone !== undefined || onPlace === undefined ? undefined : (key: string) => {
+        const component = components.find((c) => c.key === key);
+        if (component !== undefined) { onPlace({ key: component.key, label: component.name }); return; }
+        const visual = visuals.find((card) => card.key === key);
+        if (visual !== undefined) onPlace({ key: visual.key, label: visual.label });
+    }), [phone, onPlace, components, visuals]);
+
     // Every card the Components tab offers: the visuals' and the components'.
     const offered = visuals.length + components.length;
     return useMemo((): BuilderFrameDock => ({
@@ -276,7 +286,7 @@ export function useStudioPalette({
         tabs: [
             {
                 key: "components", label: m.components(), count: phone === undefined ? undefined : words.number(offered),
-                body: phone === undefined ? <EastChakraLibrary value={componentsLibrary} storageKey={`${storageKey}.palette.components`} />
+                body: phone === undefined ? <EastChakraLibrary value={componentsLibrary} storageKey={`${storageKey}.palette.components`} onCardEnter={onCardEnter} />
                     : <Box css={styles.paneBody} data-library-phone="studio"><Box css={styles.intro} data-studio-intro="">{m.phoneComponentsIntro()}</Box><EastChakraLibrary value={componentsLibrary} storageKey={`${storageKey}.palette.components`} /></Box>,
             },
             ...(pagesTab ? [{
@@ -285,5 +295,5 @@ export function useStudioPalette({
                     : <Box css={styles.paneBody} data-library-phone="studio"><Box css={styles.intro} data-studio-intro="">{m.phonePagesIntro()}</Box><EastChakraLibrary value={pagesLibrary} storageKey={`${storageKey}.palette.pages`} /></Box>,
             }] : []),
         ],
-    }), [m, words, offered, pages.length, pagesTab, componentsLibrary, pagesLibrary, storageKey, phone, styles]);
+    }), [m, words, offered, pages.length, pagesTab, componentsLibrary, pagesLibrary, storageKey, phone, styles, onCardEnter]);
 }

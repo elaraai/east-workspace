@@ -25,7 +25,7 @@
  * file of the canvas's tests calls {@link canvasTestSetup} once, at its top.
  */
 
-import type { ReactNode } from "react";
+import { createRef, type ReactNode } from "react";
 import { afterEach, beforeEach, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor, type RenderResult } from "@testing-library/react";
 import { ChakraProvider } from "@chakra-ui/react";
@@ -40,7 +40,7 @@ import { UIStore } from "../../platform/state-store.js";
 import { getRegisteredPlatformImplementations } from "../../platform/registry.js";
 import { DragLayerProvider, useDragSourceItem } from "../../dnd/drag-layer";
 import { pointAt } from "../../testing/drag-layer.js";
-import { SnapGridEditor } from "./editor.js";
+import { SnapGridEditor, type SnapGridEditorHandle } from "./editor.js";
 import type { SnapGridTileAction } from "./editor-tile.js";
 import { EastChakraSnapGrid, type SnapGridValue } from "./index.js";
 import type { SnapGridJoined } from "./use-snap-grid-editing.js";
@@ -158,6 +158,8 @@ export interface CanvasOptions {
     banners?: ReactNode | undefined;
     /** What the host does to the selected tile on its frame (#1673); nothing by default. */
     tileActions?: ((key: string) => readonly SnapGridTileAction[]) | undefined;
+    /** Whether to mount {@link SnapGridEditor} directly with an imperative handle (`place`). */
+    imperative?: boolean;
 }
 
 type Hosted = "joined" | "head" | "banners" | "tileActions" | "width";
@@ -308,6 +310,8 @@ export interface EditingSnapGrid extends RenderResult {
     hostAsksApply: (id: string) => Promise<void>;
     /** What the bound `apply` holds — the ask, or the canvas's answer (#998). */
     boundApply: () => SnapGridApply;
+    /** Place a palette card on the canvas via the imperative handle (requires `imperative: true`). */
+    placeCard: (card: { library: string; key: string; label: string }) => Promise<string | undefined>;
 }
 
 /** Let everything in flight land — microtasks, and timers queued behind them. */
@@ -325,8 +329,9 @@ export async function settle(): Promise<void> {
  */
 export async function mountSnapGrid(options: CanvasOptions = {}): Promise<EditingSnapGrid> {
     const o: Resolved = {
-        seed: SEED, bound: true, veto: false, ready: false, creates: true, groups: true, chrome: false, drafted: false, applies: false, ...options,
+        seed: SEED, bound: true, veto: false, ready: false, creates: true, groups: true, chrome: false, drafted: false, applies: false, imperative: false, ...options,
     };
+    const editorRef = createRef<SnapGridEditorHandle>();
     const probe: Probe = { patches: [], applies: [], drafts: [] };
     const program = compileCanvas(o);
     const view = (): SnapGridValue => {
@@ -339,9 +344,9 @@ export async function mountSnapGrid(options: CanvasOptions = {}): Promise<Editin
             <DragLayerProvider>
                 <Card card="orders" />
                 <Card card={BLOCKED} />
-                {o.joined === undefined && o.head === undefined && o.banners === undefined && o.tileActions === undefined
+                {!o.imperative && o.joined === undefined && o.head === undefined && o.banners === undefined && o.tileActions === undefined
                     ? <EastChakraSnapGrid value={value} storageKey="snap-grid-990" />
-                    : <SnapGridEditor value={value} storageKey="snap-grid-990" joined={o.joined} head={o.head} banners={o.banners} tileActions={o.tileActions} />}
+                    : <SnapGridEditor value={value} storageKey="snap-grid-990" joined={o.joined} head={o.head} banners={o.banners} tileActions={o.tileActions} editorRef={editorRef} />}
             </DragLayerProvider>
         </ChakraProvider>
     );
@@ -410,6 +415,12 @@ export async function mountSnapGrid(options: CanvasOptions = {}): Promise<Editin
         boundApply: () => {
             const bytes = getStore().read(APPLY_KEY);
             return bytes === undefined ? variant("idle", null) : decodeApply(bytes);
+        },
+        placeCard: async (card) => {
+            let placed: string | undefined;
+            act(() => { placed = editorRef.current?.place(card); });
+            await settle();
+            return placed;
         },
     };
 }

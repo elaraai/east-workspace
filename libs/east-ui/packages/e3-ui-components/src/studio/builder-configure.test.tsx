@@ -613,4 +613,37 @@ describe("<Studio.Builder> — the Configure tab (#1672)", () => {
         await select(container, "b-sales");
         expect(sections().map(([name, open]) => [name, open])).toEqual(left);
     });
+
+    test("keyboard placement from the palette selects the new tile, picking a single well focuses its pill, and Esc on Per returns focus to Per another field (#1963)", async () => {
+        const { container } = await mountBoard();
+        const columnCard = cardOf(container, "Column");
+        await act(async () => {
+            columnCard.focus();
+            fireEvent.keyDown(columnCard, { key: "Enter" });
+        });
+        await settle();
+        const drawn = tilesDrawn(container);
+        expect(drawn).toHaveLength(4);
+        const added = drawn[3]!;
+        expect(tile(container, added).hasAttribute("data-selected")).toBe(true);
+        // Picking a field for the empty single well (X axis) moves focus onto the newly placed pill.
+        const xAdd = within(well(container, "x")).getByRole("button", { name: /Add a field/ });
+        await pressOn(xAdd);
+        await pressOn(screen.getByRole("option", { name: /Region/ }));
+        await act(async () => { await new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()); }); });
+        expect(well(container, "x").contains(document.activeElement)).toBe(true);
+        // Opening "Per another field…" on a numeric value pill and pressing Esc restores focus to "Per another field…".
+        await select(container, "b-sales");
+        const revPill = within(well(container, "values")).getByRole("button", { name: "Edit Revenue" });
+        await pressOn(revPill);
+        const perBtn = screen.getByRole("radio", { name: "Per another field…" });
+        await pressOn(perBtn);
+        expect(screen.getByRole("searchbox", { name: "Find a field" })).toBeTruthy();
+        await act(async () => {
+            fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+            await new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()); });
+        });
+        await settle();
+        expect(document.activeElement).toBe(screen.getByRole("radio", { name: "Per another field…" }));
+    });
 });

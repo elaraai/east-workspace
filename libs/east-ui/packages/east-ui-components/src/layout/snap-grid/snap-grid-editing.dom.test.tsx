@@ -375,6 +375,44 @@ describe("the keyboard", () => {
         expect(labels(canvas)).toEqual(["Remove Breakdown bars", "Remove Revenue trend", "Remove Assignment board"]);
         expect(origins(canvas)).toEqual(["remove", "remove", "remove"]);
     }, 30_000);
+
+    test("Enter on a tile selects and announces it, Alt+Arrows move it, active handles expose role=separator and labels, and placing selects and announces (#1963)", async () => {
+        const canvas = await mountSnapGrid({ imperative: true });
+        const c = canvas.container;
+        // Enter on a focused tile selects it and announces selection (does not enter drag mode).
+        await key(c, { key: "Enter" }, "trend");
+        expect(selectedTile(c)).toBe("trend");
+        expect(announced(c)).toBe("Selected Revenue trend");
+        // Active resize handles expose role=separator, orientation and accessible labels; corner guides stay aria-hidden.
+        const trend = tileEl(c, "trend");
+        expect(trend.querySelector('[data-handle="span"]')?.getAttribute("role")).toBe("separator");
+        expect(trend.querySelector('[data-handle="span"]')?.getAttribute("aria-orientation")).toBe("vertical");
+        expect(trend.querySelector('[data-handle="span"]')?.getAttribute("aria-label")).toBe("Drag to change width");
+        expect(trend.querySelector('[data-handle="span"]')?.getAttribute("aria-hidden")).toBeNull();
+        expect(trend.querySelector('[data-handle="height"]')?.getAttribute("role")).toBe("separator");
+        expect(trend.querySelector('[data-handle="height"]')?.getAttribute("aria-orientation")).toBe("horizontal");
+        expect(trend.querySelector('[data-handle="height"]')?.getAttribute("aria-label")).toBe("Drag to change height");
+        expect(trend.querySelector('[data-handle="both"]')?.getAttribute("role")).toBe("separator");
+        expect(trend.querySelector('[data-handle="both"]')?.getAttribute("aria-label")).toBe("Drag to change width and height");
+        expect(trend.querySelector('[data-handle="top-left"]')?.getAttribute("aria-hidden")).toBe("true");
+        // Alt+Arrow moves the selected tile in the layout and announces the move.
+        await key(c, { key: "ArrowRight", altKey: true }, "trend");
+        expect(tilesDrawn(c)).toEqual(["kpi", "region", "trend", "board"]);
+        expect(origins(canvas)).toEqual(["move"]);
+        expect(announced(c)).toContain("Revenue trend");
+        // Escape from inside the tile bar clears selection and announces it.
+        const removeBtn = tileEl(c, "trend").querySelector<HTMLElement>("[data-snap-grid-remove]")!;
+        removeBtn.focus();
+        await act(async () => { fireEvent.keyDown(removeBtn, { key: "Escape" }); });
+        expect(selectedTile(c)).toBeNull();
+        expect(announced(c)).toBe("Selection cleared");
+        // Keyboard/imperative placement adds the card, selects the new tile, and announces it.
+        const placed = await canvas.placeCard({ library: "palette", key: "orders", label: "Orders" });
+        expect(placed).toBe("orders-1");
+        expect(selectedTile(c)).toBe("orders-1");
+        expect(announced(c)).toBe("Added Orders");
+        expect(tilesDrawn(c)).toContain("orders-1");
+    }, 30_000);
 });
 
 describe("every gesture is one transaction", () => {

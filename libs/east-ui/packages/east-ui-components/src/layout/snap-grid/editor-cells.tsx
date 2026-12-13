@@ -156,11 +156,11 @@ export const SnapGridGroupBox = memo(function SnapGridGroupBox(p: GroupProps) {
                             <Box as="span" css={styles.handle} data-handle="top-left" aria-hidden />
                             <Box as="span" css={styles.handle} data-handle="top-right" aria-hidden />
                             <Box as="span" css={styles.handle} data-handle="bottom-left" aria-hidden />
-                            <Box as="span" css={styles.handle} data-handle="both" title={m.bothHandle()} aria-hidden
+                            <Box as="span" css={styles.handle} data-handle="both" role="separator" aria-label={m.bothHandle()} title={m.bothHandle()}
                                 onPointerDown={(e: ReactPointerEvent) => onResizeStart(e, nodeKey, "both")} />
-                            <Box as="span" css={styles.handle} data-handle="span" title={m.spanHandle()} aria-hidden
+                            <Box as="span" css={styles.handle} data-handle="span" role="separator" aria-orientation="vertical" aria-label={m.spanHandle()} title={m.spanHandle()}
                                 onPointerDown={(e: ReactPointerEvent) => onResizeStart(e, nodeKey, "span")} />
-                            <Box as="span" css={styles.handle} data-handle="height" title={m.heightHandle()} aria-hidden
+                            <Box as="span" css={styles.handle} data-handle="height" role="separator" aria-orientation="horizontal" aria-label={m.heightHandle()} title={m.heightHandle()}
                                 onPointerDown={(e: ReactPointerEvent) => onResizeStart(e, nodeKey, "height")} />
                         </>
                     )}

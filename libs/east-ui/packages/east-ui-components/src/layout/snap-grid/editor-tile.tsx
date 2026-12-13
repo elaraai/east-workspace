@@ -83,6 +83,8 @@ interface TileProps {
     /** Its height is its content's — or, in one column, not fixed: marked {@link AUTO_HEIGHT}. */
     auto: boolean;
     onSelect: (key: string) => void;
+    /** Keyboard Enter on the tile itself selects it and announces the selection. */
+    onKeySelect: (key: string) => void;
     onResizeStart: (e: ReactPointerEvent, key: string, kind: ResizeKind) => void;
     onRemove: (key: string) => void;
     /** Copies it to its right (#1672). */
@@ -113,7 +115,18 @@ export const SnapGridTileBox = memo(function SnapGridTileBox(p: TileProps) {
     // One column, as a phone shows the page, its fixed height gives way to what it holds, as the page's own tile does there.
     const grows = useTileGrows<HTMLDivElement>(p.stacked ? p.fixedHeight : undefined, ALWAYS_STACKED);
     const own = p.stacked ? grows.height : undefined;
-    const { onResizeStart, onRemove, onDuplicate, onEdit, onSelect } = p;
+    const { onResizeStart, onRemove, onDuplicate, onEdit, onSelect, onKeySelect } = p;
+    const dragKeyDown = drag?.onKeyDown;
+    const onTileKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+        const plainEnter = event.key === "Enter" && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+        if (plainEnter && event.target === event.currentTarget && !event.currentTarget.hasAttribute("data-dragging")) {
+            event.preventDefault();
+            event.stopPropagation();
+            onKeySelect(key);
+            return;
+        }
+        dragKeyDown?.(event);
+    }, [dragKeyDown, onKeySelect, key]);
     return (
         <Box
             {...drag}
@@ -130,7 +143,13 @@ export const SnapGridTileBox = memo(function SnapGridTileBox(p: TileProps) {
             data-incomplete={p.mark === "incomplete" ? "" : undefined}
             data-invalid={p.mark === "invalid" ? "" : undefined}
             data-draggable={drag !== undefined ? "" : undefined}
-            onClick={(e: ReactMouseEvent) => { e.stopPropagation(); onSelect(key); }}
+            onKeyDown={onTileKeyDown}
+            onClick={(e: ReactMouseEvent<HTMLDivElement>) => {
+                e.stopPropagation();
+                onSelect(key);
+                const interactive = (e.target as HTMLElement | null)?.closest('button, a, input, select, textarea, [tabindex]:not([tabindex="-1"])');
+                if (interactive === null || interactive === e.currentTarget) e.currentTarget.focus({ preventScroll: true });
+            }}
         >
             <Box ref={grows.ref} css={styles.frame} style={own === undefined ? undefined : { height: `${own}px` }} data-frame={cell.frame ? "" : undefined}
                 {...(p.auto ? { [AUTO_HEIGHT]: "" } : {})}>
@@ -146,11 +165,11 @@ export const SnapGridTileBox = memo(function SnapGridTileBox(p: TileProps) {
                             <Box as="span" css={styles.handle} data-handle="top-left" aria-hidden />
                             <Box as="span" css={styles.handle} data-handle="top-right" aria-hidden />
                             <Box as="span" css={styles.handle} data-handle="bottom-left" aria-hidden />
-                            <Box as="span" css={styles.handle} data-handle="both" title={m.bothHandle()} aria-hidden
+                            <Box as="span" css={styles.handle} data-handle="both" role="separator" aria-label={m.bothHandle()} title={m.bothHandle()}
                                 onPointerDown={(e: ReactPointerEvent) => onResizeStart(e, key, "both")} />
-                            <Box as="span" css={styles.handle} data-handle="span" title={m.spanHandle()} aria-hidden
+                            <Box as="span" css={styles.handle} data-handle="span" role="separator" aria-orientation="vertical" aria-label={m.spanHandle()} title={m.spanHandle()}
                                 onPointerDown={(e: ReactPointerEvent) => onResizeStart(e, key, "span")} />
-                            <Box as="span" css={styles.handle} data-handle="height" title={m.heightHandle()} aria-hidden
+                            <Box as="span" css={styles.handle} data-handle="height" role="separator" aria-orientation="horizontal" aria-label={m.heightHandle()} title={m.heightHandle()}
                                 onPointerDown={(e: ReactPointerEvent) => onResizeStart(e, key, "height")} />
                         </>
                     )}
@@ -158,7 +177,7 @@ export const SnapGridTileBox = memo(function SnapGridTileBox(p: TileProps) {
                     <Box as="span" css={styles.tileBadge} aria-hidden data-snap-grid-badge="">{p.badge}</Box>
                     <Box css={styles.tileBar} data-snap-grid-tile-bar=""
                         onPointerDown={(e: ReactPointerEvent) => e.stopPropagation()}
-                        onKeyDown={(e: ReactKeyboardEvent) => e.stopPropagation()}>
+                        onKeyDown={(e: ReactKeyboardEvent) => { if (e.key !== "Escape") e.stopPropagation(); }}>
                         {onEdit !== undefined && (
                             <chakra.button type="button" css={styles.tileAction} aria-label={m.edit()} title={m.edit()} data-snap-grid-edit=""
                                 onClick={(e: ReactMouseEvent) => { e.stopPropagation(); onEdit(key); }}>

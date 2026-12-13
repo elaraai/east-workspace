@@ -27,7 +27,7 @@
  * @packageDocumentation
  */
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Box, chakra, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import type { IconName } from "@fortawesome/fontawesome-svg-core";
@@ -109,7 +109,14 @@ export function ValueMenu({ value, source, onChange }: ValueMenuProps) {
     const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
     // Asking for the field a ratio is per.
     const [asking, setAsking] = useState(false);
-    const aggregates = <ValueAggregates value={value} source={source} asking={asking} onAsking={setAsking} onChange={onChange} />;
+    const ratioRef = useRef<HTMLButtonElement | null>(null);
+    const wasAsking = useRef(false);
+    useEffect(() => {
+        const prev = wasAsking.current;
+        wasAsking.current = asking;
+        if (prev && !asking) ratioRef.current?.focus({ preventScroll: true });
+    }, [asking]);
+    const aggregates = <ValueAggregates value={value} source={source} asking={asking} onAsking={setAsking} onChange={onChange} ratioRef={ratioRef} />;
     if (asking && valueField(value) !== undefined) return aggregates;
     return (
         <Box css={styles.menu} data-pill-menu="value">
@@ -134,6 +141,8 @@ export interface ValueAggregatesProps {
     onAsking: (asking: boolean) => void;
     /** Told the value as an edit leaves it. */
     onChange: (value: PillValue) => void;
+    /** Host ref for the ratio radio button when the host remounts this component across asking toggles. */
+    ratioRef?: RefObject<HTMLButtonElement | null> | undefined;
 }
 
 /**
@@ -145,7 +154,7 @@ export interface ValueAggregatesProps {
  * @param props - The value, its source, whether it asks, what asking does, and where an edit goes
  * @returns The head and its items, or the chooser
  */
-export function ValueAggregates({ value, source, asking, onAsking, onChange }: ValueAggregatesProps) {
+export function ValueAggregates({ value, source, asking, onAsking, onChange, ratioRef: hostRatioRef }: ValueAggregatesProps) {
     const styles = useSlotRecipe({ key: "studioInspector" })() as Styles;
     const m = useStudioMessages();
     const east = studioEast();
@@ -164,6 +173,14 @@ export function ValueAggregates({ value, source, asking, onAsking, onChange }: V
             active: measure.type === "ratio",
         }] : []),
     ];
+    const ownRatioRef = useRef<HTMLButtonElement | null>(null);
+    const ratioRef = hostRatioRef ?? ownRatioRef;
+    const wasAsking = useRef(asking);
+    useEffect(() => {
+        const prev = wasAsking.current;
+        wasAsking.current = asking;
+        if (hostRatioRef === undefined && prev && !asking) ownRatioRef.current?.focus({ preventScroll: true });
+    }, [asking, hostRatioRef]);
     const pick = (id: string) => {
         if (stringEqual(id, "ratio")) {
             onAsking(true);
@@ -195,7 +212,7 @@ export function ValueAggregates({ value, source, asking, onAsking, onChange }: V
             <Box as="span" css={styles.menuHead} aria-hidden>{m.aggregates()}</Box>
             <Box role="radiogroup" aria-label={m.aggregates()} data-pill-aggregates="">
                 {choices.map((choice) => (
-                    <chakra.button key={choice.id} type="button" css={styles.menuItem} role="radio" aria-checked={choice.active} data-aggregate={choice.id}
+                    <chakra.button key={choice.id} ref={stringEqual(choice.id, "ratio") ? ratioRef : undefined} type="button" css={styles.menuItem} role="radio" aria-checked={choice.active} data-aggregate={choice.id}
                         onClick={() => pick(choice.id)}>
                         <Box as="span" css={styles.menuItemIcon} aria-hidden><FontAwesomeIcon icon={["fas", AGGREGATE_ICONS[choice.id] ?? "hashtag"]} /></Box>
                         {choice.label}

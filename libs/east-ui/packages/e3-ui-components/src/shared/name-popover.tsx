@@ -86,6 +86,7 @@ export function NamePopover(props: NamePopoverProps) {
     const input = useRecipe({ key: "input" })({}) as SystemStyleObject;
     const id = useId();
     const [name, setName] = useState(initial);
+    const [touched, setTouched] = useState(false);
     const [refused, setRefused] = useState<string | undefined>(undefined);
     const [busy, setBusy] = useState(false);
     const busyRef = useRef(false);
@@ -96,6 +97,7 @@ export function NamePopover(props: NamePopoverProps) {
         setWasOpen(open);
         if (open) {
             setName(initial);
+            setTouched(false);
             setRefused(undefined);
             setBusy(false);
         }
@@ -119,7 +121,8 @@ export function NamePopover(props: NamePopoverProps) {
         e.currentTarget.form?.requestSubmit();
     };
     const submit = async () => {
-        if (trimmed === "" || isTaken || busyRef.current) return;
+        if (trimmed === "") { setTouched(true); return; }
+        if (isTaken || busyRef.current) return;
         busyRef.current = true;
         const gen = genRef.current;
         setBusy(true);
@@ -165,11 +168,13 @@ export function NamePopover(props: NamePopoverProps) {
                     {nameLabel !== undefined && <chakra.label htmlFor={`${id}-name`} css={edit.viewFieldLabel}>{nameLabel}</chakra.label>}
                     <chakra.input id={`${id}-name`} css={input} value={name} placeholder={placeholder} aria-label={placeholder}
                         autoComplete="off" autoFocus aria-invalid={isTaken ? true : undefined}
-                        aria-describedby={trimmed === "" || isTaken ? `${id}-hint` : undefined}
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setName(e.target.value)} onKeyDown={onNameKey} />
-                    {trimmed === "" && <Box as="span" id={`${id}-hint`} css={edit.hint}>{missing}</Box>}
+                        aria-describedby={(touched && trimmed === "") || isTaken ? `${id}-hint` : undefined}
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => { setTouched(true); setName(e.target.value); }}
+                        onBlur={() => setTouched(true)}
+                        onKeyDown={onNameKey} />
+                    {touched && trimmed === "" && <Box as="span" id={`${id}-hint`} css={edit.hint}>{missing}</Box>}
                     {isTaken && <Box as="span" id={`${id}-hint`} css={edit.hintError}>{nameTaken(trimmed)}</Box>}
-                    {nameHelp !== undefined && trimmed !== "" && !isTaken && <Box as="span" css={edit.hint}>{nameHelp}</Box>}
+                    {nameHelp !== undefined && !(touched && trimmed === "") && !isTaken && <Box as="span" css={edit.hint}>{nameHelp}</Box>}
                 </Box>
                 {children}
                 {refused !== undefined && <Box as="span" role="alert" css={edit.hintError} data-refused="">{refused}</Box>}

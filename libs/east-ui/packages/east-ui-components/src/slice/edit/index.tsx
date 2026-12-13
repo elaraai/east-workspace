@@ -275,9 +275,9 @@ export function SliceEditPopover({
         sideRef.current = sideToHold(held, ownHeight(content), roomAround(origin, POPOVER_GUTTER));
         return sideRef.current !== held;
     }, [anchored]);
-    // Where the focus goes as it opens: its host's choice; else, with no × in its head, its editor's own first control.
+    // Where the focus goes as it opens: its host's choice; else its body's first control or foot's first action (falling back to Close if none).
     const ownFocus = useCallback(() => editorFocus(contentRef.current), []);
-    const firstFocus = initialFocusEl ?? (headClose ? undefined : ownFocus);
+    const firstFocus = initialFocusEl ?? ownFocus;
     // The box its bounds read, and its host's ref given it too.
     const setContent = useCallback((el: HTMLDivElement | null) => {
         contentRef.current = el;
@@ -300,18 +300,21 @@ export function SliceEditPopover({
         getAnchorRect: () => hangRef.current?.() ?? null,
     }), [anchored, placement, offsetMain, offsetCross]);
     const regionId = useId();
-    // An anchored popover has no trigger for Zag to give the focus back to: as
-    // it closes, the focus goes back to its anchor's first control — unless it
-    // went to a control of its own choosing (a click on another).
+    // As a popover closes, return focus to its trigger (or its anchor's first control)
+    // when focus stayed inside the popover or dropped to the document body — never
+    // stealing focus when the user clicked another focusable control outside.
     const wasOpen = useRef(open);
     useEffect(() => {
         const opened = wasOpen.current;
         wasOpen.current = open;
-        if (!anchored || open || !opened) return undefined;
+        if (open || !opened) return undefined;
         const frame = requestAnimationFrame(() => {
             const active = document.activeElement;
             if (active !== null && active !== document.body && contentRef.current?.contains(active) !== true) return;
-            anchorRef.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus({ preventScroll: true });
+            const target = anchored
+                ? anchorRef.current?.querySelector<HTMLElement>(FOCUSABLE)
+                : triggerRef.current;
+            if (target?.isConnected === true) target.focus({ preventScroll: true });
         });
         return () => cancelAnimationFrame(frame);
     }, [open, anchored]);

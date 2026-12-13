@@ -95,9 +95,9 @@
 
 
 import {
-    memo, useCallback, useEffect, useId, useMemo, useRef, useState,
+    memo, useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState,
     type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent,
-    type PointerEvent as ReactPointerEvent, type ReactNode,
+    type PointerEvent as ReactPointerEvent, type ReactNode, type Ref,
 } from "react";
 import { Box, useSlotRecipe, VisuallyHidden } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
@@ -113,6 +113,7 @@ import { useTrackedEvaluation } from "../../reactive/index.js";
 import type { ToolbarItem } from "../../toolbar/index.js";
 import { BuilderFrame, type BuilderFramePane } from "../builder-frame/index.js";
 import { NARROW_FRAME } from "../builder-frame/place.js";
+import { escapeTakenWithin, layerOpen } from "../builder-frame/view-escape.js";
 import { useContainerWidth } from "../../contracts/adaptive.js";
 import { SnapGridPhoneCanvas, type SnapGridPhoneOptions, type SnapGridPlacing } from "./phone.js";
 import { SnapGridPhoneIssues } from "./phone-issues.js";
@@ -123,7 +124,7 @@ import type { EditHistory } from "../../editing/history.js";
 import { historyShortcut } from "../../editing/shortcuts.js";
 import type { EditIssue, EditSession } from "../../editing/session.js";
 import { sessionErrorText } from "../../editing/messages.js";
-import { useDragLayerOptional, useDragTarget, type DragEventValue, type DragPayload, type DropVeto } from "../../dnd/drag-layer";
+import { useDragLayerOptional, useDragTarget, type DragEventValue, type DragMeta, type DragPayload, type DropVeto } from "../../dnd/drag-layer";
 import { useIRCanDrop, type CanDropFn } from "../../dnd/ir-can-drop";
 import { followPointer } from "../../pointer/follow-pointer.js";
 import { useSnapGridEditing, type SnapGridJoined } from "./use-snap-grid-editing.js";
@@ -182,8 +183,16 @@ const boxStyle = (box: { x: number; y: number; w: number; h: number }): CSSPrope
 // The canvas
 // ============================================================================
 
+/** Imperative canvas handle for host keyboard shortcuts (e.g. placing a palette card on Enter). */
+export interface SnapGridEditorHandle {
+    /** Places a palette card below the selected tile (or at the page's foot), selects it, and moves focus to it. */
+    place(card: { readonly library: string; readonly key: string; readonly label?: string }): string | undefined;
+}
+
 /** Props of {@link SnapGridEditor}. */
 export interface SnapGridEditorProps {
+    /** Imperative handle for placing cards from a host palette. */
+    editorRef?: Ref<SnapGridEditorHandle> | undefined;
     /** The canvas's value, its `editing` declared — a SnapGrid's, or one a host renderer builds. */
     value: SnapGridEditorValue;
     /** Storage key prefix for the session and the cells' content state. */
@@ -245,7 +254,7 @@ export interface SnapGridEditorProps {
  * @param props - The value, its storage key and any host toolbar items
  * @returns The canvas
  */
-export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, toolbarItems, toolbar, panes, renderContent, phone: phoneOptions, onEdit, head, joined, banners: hostBanners, tileActions }: SnapGridEditorProps) {
+export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, toolbarItems, toolbar, panes, renderContent, phone: phoneOptions, onEdit, head, joined, banners: hostBanners, tileActions, editorRef }: SnapGridEditorProps) {
     const words = useSnapGridWords();
     const m = words.m;
     const recipe = useSlotRecipe({ key: "snapGrid" });
@@ -428,19 +437,47 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         }
         return irVeto?.(event) ?? true;
     }, [irVeto, lands]);
-    const onDrag = useCallback((event: DragEventValue): boolean => {
+    const nameOf = useCallback((drop: LayoutDrop | undefined): string => {
+        if (drop === undefined) return "";
+        return drop.edge ? m.pageEdge({ side: drop.side }) : m.besideTile({ side: drop.side, label: labelOf(drop.target) });
+    }, [m, labelOf]);
+    const onDrag = useCallback((event: DragEventValue, meta?: DragMeta): boolean => {
         if (event.type === "add") {
             const drop = dropOfCoord(event.value.into);
             // The page as it is laid out: where a card lands in a column that is full, its height is the room's to say (L13).
-            return drop !== undefined && add({ library: event.value.from.library, key: event.value.from.key }, drop, live.current.layout ?? undefined) !== undefined;
+            const added = drop === undefined ? undefined : add({ library: event.value.from.library, key: event.value.from.key }, drop, live.current.layout ?? undefined);
+            if (added === undefined) return false;
+            announce(m.announceAdded({ label: meta?.label ?? event.value.from.key }));
+            select(added);
+            requestAnimationFrame(() => focusTile(added));
+            return true;
         }
         if (event.type === "move") {
             const key = event.value.from.event.type === "some" ? event.value.from.event.value : undefined;
             const drop = dropOfCoord(event.value.to);
-            return key !== undefined && drop !== undefined && move(key, drop);
+            if (key === undefined || drop === undefined || !move(key, drop)) return false;
+            announce(`${labelOf(key)}, ${nameOf(drop)}`);
+            requestAnimationFrame(() => focusTile(key));
+            return true;
         }
         return false;
-    }, [add, move]);
+    }, [add, move, announce, m, select, focusTile, labelOf, nameOf]);
+    useImperativeHandle(editorRef, () => ({
+        place(card) {
+            if (!available) return undefined;
+            const { tree: now, layout: laid } = live.current;
+            const belowSelected: LayoutDrop | undefined = selected !== null ? { target: selected, side: "below", edge: false } : undefined;
+            const drop: LayoutDrop = now === null ? { target: "", side: "below", edge: true }
+                : belowSelected !== undefined && lands(belowSelected) ? belowSelected
+                    : { target: "", side: "below", edge: true };
+            const added = add({ library: card.library, key: card.key }, drop, laid ?? undefined);
+            if (added === undefined) return undefined;
+            announce(m.announceAdded({ label: card.label ?? card.key }));
+            select(added);
+            requestAnimationFrame(() => focusTile(added));
+            return added;
+        },
+    }), [available, selected, lands, add, announce, m, select, focusTile]);
     const target = useMemo(() => (available ? {
         id: surface,
         sources: [...value.sources],
@@ -472,13 +509,10 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         const scale = rows.offsetWidth > 0 && rect.width > 0 ? rect.width / rows.offsetWidth : 1;
         const xs = new Set<number>();
         for (const [key, box] of laid.boxes) if (key !== laid.root.key) xs.add(Math.round(rect.left + (box.x + SNAP_GRID_GAP_PX) * scale));
+        if (xs.size === 0) xs.add(Math.round(rect.left + 1));
         xs.add(Math.round(rect.right - 1));
         return [...xs].sort((a, b) => a - b);
     }, []);
-    const nameOf = useCallback((drop: LayoutDrop | undefined): string => {
-        if (drop === undefined) return "";
-        return drop.edge ? m.pageEdge({ side: drop.side }) : m.besideTile({ side: drop.side, label: labelOf(drop.target) });
-    }, [m, labelOf]);
 
     /** The element a node is drawn as: a tile, or a group's box. */
     const nodeEl = (key: string): HTMLElement | undefined => {
@@ -739,7 +773,12 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         if (copy === undefined) return;
         announce(m.announceDuplicated({ label }));
         select(copy);
-    }, [duplicate, announce, m, select, labelOf]);
+        requestAnimationFrame(() => focusTile(copy));
+    }, [duplicate, announce, m, select, labelOf, focusTile]);
+    const onKeySelect = useCallback((key: string) => {
+        select(key);
+        announce(m.announceSelected({ label: labelOf(key) }));
+    }, [select, announce, m, labelOf]);
 
     // A node's sizes in words, as the page lays it out: a fixed width, or a fixed height, that gave way to the room
     // says so (L7) — `240 px (200 now)`. A node just sized, which the page drawn does not hold yet, is its sizes alone.
@@ -768,26 +807,41 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         if (e.defaultPrevented || dragging) return;
         const t = e.target as HTMLElement;
         if (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable) return;
+        if (e.key === "Escape") {
+            if (layerOpen() || escapeTakenWithin(e.nativeEvent, e.currentTarget)) return;
+            // A resize in flight is let go of first, landing nothing: the selection stands.
+            if (dropResize.current !== undefined) {
+                e.preventDefault();
+                dropResize.current();
+                return;
+            }
+            if (selected === null) return;
+            e.preventDefault();
+            select(null);
+            announce(m.announceCleared());
+            return;
+        }
         const tileEl = t.closest<HTMLElement>("[data-snap-grid-tile]");
         // A key pressed in a tile's content is the content's.
         if (tileEl !== null && tileEl !== t) return;
         const current = selected ?? tileEl?.getAttribute("data-snap-grid-tile") ?? undefined;
         const node = current !== undefined && tree !== null ? find(tree, current)?.node : undefined;
         switch (e.key) {
-            case "Escape":
-                // A resize in flight is let go of first, landing nothing: the selection stands.
-                if (dropResize.current !== undefined) {
-                    e.preventDefault();
-                    dropResize.current();
-                    return;
-                }
-                if (selected === null) return;
-                e.preventDefault();
-                select(null);
-                announce(m.announceCleared());
-                return;
             case "ArrowLeft": case "ArrowRight": case "ArrowUp": case "ArrowDown": {
                 const arrow = e.key === "ArrowLeft" ? "left" : e.key === "ArrowRight" ? "right" : e.key === "ArrowUp" ? "up" : "down";
+                if (e.altKey) {
+                    if (node === undefined || "children" in node || layout === null || layout.column || !available) return;
+                    const neighbour = neighbourOf(layout, node.key, arrow);
+                    const side = arrow === "up" ? "above" : arrow === "down" ? "below" : arrow;
+                    const drop: LayoutDrop = neighbour !== undefined
+                        ? { target: neighbour, side, edge: false }
+                        : { target: "", side, edge: true };
+                    if (!lands(drop, node.key) || !move(node.key, drop)) return;
+                    e.preventDefault();
+                    announce(`${labelOf(node.key)}, ${nameOf(drop)}`);
+                    requestAnimationFrame(() => focusTile(node.key));
+                    return;
+                }
                 const next = node === undefined || layout === null ? tileKeys[0] : neighbourOf(layout, node.key, arrow);
                 if (next === undefined) return;
                 e.preventDefault();
@@ -954,6 +1008,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                     fixedHeight={node.h.kind === "fixed" ? node.h.px : undefined}
                     auto={stacked ? node.h.kind !== "fixed" : node.h.kind === "content"}
                     onSelect={select}
+                    onKeySelect={onKeySelect}
                     onResizeStart={onResizeStart}
                     onRemove={onRemove}
                     onDuplicate={onDuplicate}

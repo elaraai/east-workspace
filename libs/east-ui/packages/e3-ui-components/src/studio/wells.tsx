@@ -256,14 +256,36 @@ function Well({ held, editor, view, fields, source, sourceKey, changed, dnd, onV
     });
     // Each pill is drawn in its place, so an edit in its settings keeps them open; a pill moved by the keyboard takes the
     // focus with it — its grip, in the place it moved to, has it once the well draws again — and its settings, open, too.
+    // When picking a field fills the last slot (e.g. a single well), focus lands on the newly placed pill so it never drops to document.
+    const wellSlotsEl = useRef<HTMLDivElement | null>(null);
     const grips = useRef(new Map<number, HTMLElement>());
     const focusAt = useRef<number | undefined>(undefined);
+    const focusPlaced = useRef<number | undefined>(undefined);
     useEffect(() => {
         const at = focusAt.current;
-        if (at === undefined) return;
-        focusAt.current = undefined;
-        grips.current.get(at)?.focus();
+        if (at !== undefined) {
+            focusAt.current = undefined;
+            grips.current.get(at)?.focus();
+            return;
+        }
+        const placed = focusPlaced.current;
+        if (placed === undefined) return;
+        const pillEl = wellSlotsEl.current?.querySelector<HTMLElement>(`[data-well-pill="${placed}"]`);
+        if (pillEl === null || pillEl === undefined) return;
+        focusPlaced.current = undefined;
+        const target = pillEl.querySelector<HTMLElement>("[data-pill-open], [data-pill-field], button");
+        if (target === null) return;
+        target.focus({ preventScroll: true });
+        requestAnimationFrame(() => {
+            if (target.isConnected && (document.activeElement === null || document.activeElement === document.body)) {
+                target.focus({ preventScroll: true });
+            }
+        });
     });
+    const setSlotsRef = useCallback((el: HTMLDivElement | null) => {
+        wellSlotsEl.current = el;
+        cell(el);
+    }, [cell]);
     const moved = useCallback((from: number, to: number) => {
         focusAt.current = to;
         if (open === from) onOpen(held.field, to);
@@ -287,7 +309,7 @@ function Well({ held, editor, view, fields, source, sourceKey, changed, dnd, onV
     return (
         <Box css={styles.well} data-well={held.field} data-changed={changed ? held.field : undefined}>
             <Box as="span" css={styles.lbl} id={labelId}>{held.label}</Box>
-            <Box ref={cell} css={styles.wellSlots} role="list" aria-labelledby={labelId}>
+            <Box ref={setSlotsRef} css={styles.wellSlots} role="list" aria-labelledby={labelId}>
                 {pills.map((pill, at) => (
                     <WellPill key={at} held={held} pill={pill} at={at} count={pills.length} view={view} fields={fields} source={source}
                         dnd={dnd} onView={onView} replace={replace} onMoved={moved} onRemoved={removed} gripAt={gripAt} noValues={undrawn?.get(at)}
@@ -295,7 +317,11 @@ function Well({ held, editor, view, fields, source, sourceKey, changed, dnd, onV
                 ))}
                 {room && (
                     <Box role="listitem">
-                        <FieldChooser held={held} fields={fields} label={held.label} onPick={(id) => place(held, id)} trigger={(
+                        <FieldChooser held={held} fields={fields} label={held.label} onPick={(id) => {
+                            const nextCount = pills.length + 1;
+                            const fillsLast = !held.list || (most !== undefined && nextCount >= most);
+                            if (place(held, id) && fillsLast) focusPlaced.current = held.list ? pills.length : 0;
+                        }} trigger={(
                             <chakra.button type="button" css={styles.wellSlot} data-well-add={held.field} data-drop={over === undefined ? undefined : ""}>
                                 <FontAwesomeIcon icon={over === undefined ? faPlus : faArrowDown} />
                                 {over === undefined ? m.addToWell({ value: held.holds.type === "value" || held.holds.type === "series" }) : m.dropOn({ field: over, well: held.label })}

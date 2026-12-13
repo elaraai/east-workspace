@@ -78,7 +78,7 @@ export {
     type PaneWeight,
     type PaneWidths,
 } from "./builder-frame/index.js";
-export { SnapGridEditor, type SnapGridEditorProps } from "./snap-grid/editor.js";
+export { SnapGridEditor, type SnapGridEditorHandle, type SnapGridEditorProps } from "./snap-grid/editor.js";
 export {
     SnapGridMessagesProvider,
     snapGridMessages,

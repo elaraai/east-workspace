@@ -392,6 +392,9 @@ describe("<Studio.Library> — a new page (#1762 L10, L12)", () => {
         const { container } = await mount();
         await press(within(slot(container, "toolbar")).getByRole("button", { name: "New page" }));
         expect(screen.getByRole("button", { name: "New page" }).closest("[data-part=trigger]")!.getAttribute("data-state")).toBe("open");
+        // Opening with an empty name does not show the missing-name prompt before interaction, and focuses the name input (#1963).
+        expect(popover().queryByText("Give the page a name to create it.")).toBeNull();
+        expect(document.activeElement).toBe(popover().getByRole("textbox", { name: "Page name" }));
         expect(popover().getByText("Starts as a blank grid.")).toBeTruthy();
         expect(projectBox()!.value).toBe("ops");
         await act(async () => { fireEvent.change(projectBox()!, { target: { value: "retail" } }); });
