@@ -320,6 +320,7 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             borderRadius: "{radii.md}",
             background: "bg.surface",
             "&[data-size=sm]": { height: "{spacing.6}" },
+            "[data-frame-drawer] &": { minHeight: "40px", height: "auto" },
             /* Inside a pill — a combo's value's side — it is as wide as its words. */
             "&[data-fit]": { width: "auto", flex: "none", gridAutoColumns: "auto" },
             /* Its widest name wider than an equal segment: each segment as wide as its own name needs, the room left shared. */
@@ -404,6 +405,7 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             _hover: { color: "fg" },
             _focusVisible: { outline: "none", boxShadow: "focus" },
             "&[data-drop]": { background: "brandTint", borderColor: "brand.solid", color: "brand.fg" },
+            "[data-frame-drawer] &": { height: "auto", minHeight: "44px" },
         },
         wellHelp: { ...SAID, color: "fg.subtle" },
         /* A pill whose field the source does not have: what it says replaces the well's help. */
@@ -454,6 +456,7 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             "&[data-missing]": { borderStyle: "dashed", borderColor: "status.neg" },
             /* A field dragged over it, which a drop would put in its place. */
             "&[data-drop-active]": { borderStyle: "dashed", borderColor: "brand.solid", background: "brandTint" },
+            "[data-frame-drawer] &": { height: "auto", minHeight: "44px" },
         },
         /* Its field's kind, 11px in a 14px box; a list well's pill moves by it. */
         pillKind: {
@@ -569,6 +572,7 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             "[data-pill-stacked] &": { position: "absolute", insetInlineEnd: "{spacing.1}", top: "3px", zIndex: 1 },
             _hover: { background: "bg.subtle", color: "fg" },
             _focusVisible: { outline: "none", boxShadow: "focus" },
+            "[data-frame-drawer] &": { width: "36px", height: "36px" },
         },
         /* A pill's menu: a head, its items, a rule and its form. */
         menu: { display: "flex", flexDirection: "column", minWidth: 0, padding: "{spacing.1}", ...FORM },
@@ -590,6 +594,7 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             _hover: { background: "bg.canvas" },
             _focusVisible: { outline: "none", boxShadow: "focus" },
             '&[aria-checked="true"]': { background: "brandTint", color: "brand.fg" },
+            "[data-frame-drawer] &": { height: "auto", minHeight: "44px" },
         },
         menuItemIcon: { ...icon("11px"), width: "14px", color: "fg.subtle", '[aria-checked="true"] > &': { color: "brand.fg" } },
         menuRule: { height: "1px", marginBlock: "{spacing.1}", background: "border.subtle" },
@@ -609,6 +614,7 @@ export const studioInspectorSlotRecipe = defineSlotRecipe({
             textAlign: "start",
             _hover: { background: "bg.canvas" },
             _focusVisible: { outline: "none", boxShadow: "focus" },
+            "[data-frame-drawer] &": { minHeight: "44px" },
         },
         foldMark: { ...icon("10px"), color: "fg.subtle", transform: "rotate(-90deg)", "[aria-expanded=true] > &": { transform: "rotate(0deg)" } },
         /* A heading's label is the tab's small label; a split value's row's, a field's (#1961). */

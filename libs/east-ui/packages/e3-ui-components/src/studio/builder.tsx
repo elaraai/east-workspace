@@ -113,6 +113,7 @@ import {
     useContainerWidth,
     useFormatters,
     useKeptHistory,
+    usePersistedState,
     useTrackedEvaluation,
     type BuilderFrameDock,
     type SnapGridEditorCell,
@@ -124,7 +125,7 @@ import {
     type SnapGridPlacing,
     type ToolbarItem,
 } from "@elaraai/east-ui-components";
-import { useSlotStyles } from "@elaraai/east-ui-components/internal";
+import { keptRead, useSlotStyles, type KeptReader } from "@elaraai/east-ui-components/internal";
 
 import { VisualAnswersProvider } from "../query/visual/answers.js";
 import { startingOf, type PageFilter, type StartingFilter } from "../query/visual/filters.js";
@@ -374,6 +375,17 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
     return <StudioBuilderView value={value} source={source} storageKey={storageKey} />;
 });
 
+/** Persisted desktop pane collapsed state across reloads (#1963). */
+interface KeptPanes {
+    readonly start: boolean;
+    readonly end: boolean;
+}
+const DEFAULT_PANES: KeptPanes = { start: false, end: false };
+const readKeptPanes: KeptReader<KeptPanes> = keptRead.record<KeptPanes>({
+    start: keptRead.boolean,
+    end: keptRead.boolean,
+});
+
 /**
  * Renders the builder over one entry of the pages record — see the module
  * docs.
@@ -411,7 +423,13 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
     const width = useContainerWidth(widthRef);
     const phone = width > 0 && width <= NARROW_FRAME;
     const [placing, setPlacing] = useState<SnapGridPlacing | undefined>(undefined);
-    const [collapsed, setCollapsed] = useState({ start: false, end: false });
+    const { state: keptPanes, setState: setKeptPanes } = usePersistedState<KeptPanes>(`${storageKey}.panes`, DEFAULT_PANES, readKeptPanes);
+    const [phoneCollapsed, setPhoneCollapsed] = useState<KeptPanes>({ start: true, end: true });
+    const collapsed = phone ? phoneCollapsed : keptPanes;
+    const setCollapsed = useCallback((update: (was: KeptPanes) => KeptPanes) => {
+        if (phone) setPhoneCollapsed(update);
+        else setKeptPanes(update);
+    }, [phone, setKeptPanes]);
     // The inspector's open tab: Configure, what the placement holds, or Layout (#1672).
     const [inspectorTab, setInspectorTab] = useState<"configure" | "layout">("configure");
     // Save as template's popover, opened from the ⋯ chip's menu (#1229).
@@ -427,7 +445,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         setPlacing(undefined);
         setPublishing(false);
         if (phone) setCollapsed((was) => (was.start ? was : { ...was, start: true }));
-    }, [openName, phone]);
+    }, [openName, phone, setCollapsed]);
 
     // The open page's placements as saved, and as the canvas draws them (its
     // drafts in place).
@@ -688,7 +706,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         setUi({ selected: some(key), request: none });
         setInspectorTab("configure");
         setCollapsed((was) => (was.end ? { ...was, end: false } : was));
-    }, []);
+    }, [setCollapsed]);
     // "Pick another field" on a missing-field tile: selects the tile, opens Configure, and opens the missing pill's field chooser (#1963).
     const pickMissingField = useCallback((key: string) => {
         editPlacement(key);
@@ -855,7 +873,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
             return;
         }
         openAnother({ project, page });
-    }, [openAnother, open, project, phone]);
+    }, [openAnother, open, project, phone, setCollapsed]);
     // A card's tap on a phone: the view closes and placing starts (ST22).
     const onPage = useMemo(() => new Set(cells.flatMap((c) => (c.content.type === "component" ? [c.content.value] : []))), [cells]);
     const palettePhone = useMemo(() => (!phone ? undefined : {
@@ -865,7 +883,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
             setPlacing({ kind: "add", card: { library: keys.components, key: card.key }, label: card.label });
             setCollapsed((was) => ({ ...was, start: true }));
         },
-    }), [phone, onPage, keys.components]);
+    }), [phone, onPage, keys.components, setCollapsed]);
     const paletteIds = useMemo(() => ({ components: keys.components, pages: keys.pages }), [keys.components, keys.pages]);
     const editorRef = useRef<SnapGridEditorHandle>(null);
     const placeCard = useCallback((card: PlacedCard) => {
@@ -919,10 +937,9 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
                 setCollapsed((c) => ({ ...c, end: true }));
             },
         };
-    }, [phone, cells, saved, selected?.key]);
-    // The Configure tab's sections the author opened or closed (#1961): the builder's for its life, so they stay as left
-    // across selections, and as the tab is drawn again — a phone's drawer closed and opened.
-    const configureFolds = useConfigureFolds();
+    }, [phone, cells, saved, selected?.key, setCollapsed]);
+    // The Configure tab's sections the author opened or closed (#1961, #1963): persisted across reloads and kept across selections.
+    const configureFolds = useConfigureFolds(`${storageKey}.folds`);
     // Two tabs, 320px wide as the spec's builder draws it — Configure and Layout (#1672); its rail names the selected placement, in the brand
     // while there is one.
     const inspectorTabs = [

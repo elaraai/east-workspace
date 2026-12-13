@@ -143,10 +143,13 @@ export const snapGridSlotRecipe = defineSlotRecipe({
     ],
     base: {
         // The frame takes the room its host gives it, which the page is laid out to (L9).
+        // A responsive page lays out inside its room without spawning a horizontal scrollbar;
+        // a page pinned to an explicit design width (`data-fixed-width`) scrolls within it.
         root: {
             maxWidth: "100%",
             minWidth: 0,
-            overflowX: "auto",
+            overflowX: "hidden",
+            "&[data-fixed-width]": { overflowX: "auto" },
             flex: "1 0 auto",
             display: "flex",
             flexDirection: "column",

@@ -235,4 +235,35 @@ describe("Chart renderer — a pie as its mock draws it (#1671, CHT-7)", () => {
         const values = ui(<EastVisxChart value={pieOf({ note: "AUD · share of 100", width: 240 }) as never} />).container.querySelector("[data-chart-pie] svg") as SVGElement;
         expect(values.style.width).toBe("122px");
     });
+
+    test("a quarter-width short donut keeps a compact side layout with its centre total instead of collapsing above its legend (#1963)", () => {
+        const quarter = (w: number) => variant("frame", {
+            height: 142, width: some(w), margin: none,
+            xScale: variant("band", null), yScale: variant("linear", null), yScale2: none,
+            tooltip: none, legend: none, slice: none,
+            children: [variant("pie", {
+                data: [["Tents", 177], ["Boots", 121], ["Packs", 101], ["Repairs", 38]].map(([key, value]) => ({ key, value, color: none })),
+                top: none, total: none, other: none, donut: true, format: none,
+                caption: none, note: some("USD · share of 437k"), legend: none,
+            })],
+        });
+        // Desktop quarter-width tile (278 × 142): compact side layout keeps values, shares, note, and a 112px donut with its centre total.
+        const desktop = ui(<EastVisxChart value={quarter(278) as never} />).container;
+        const desktopPlot = desktop.querySelector("[data-chart-pie] svg") as SVGElement;
+        expect([
+            desktop.querySelector("[data-chart-pie]")!.getAttribute("data-layout"),
+            desktop.querySelector("[data-chart-pie]")!.getAttribute("data-legend"),
+            desktopPlot.style.width,
+            desktop.querySelector("[data-chart-pie-total]")!.textContent,
+        ]).toEqual(["side", "values", "112px", "437"]);
+        // Narrow edit/tablet quarter-width tile (158 × 142): compact side layout keeps slice names and an 82px donut with its centre total.
+        const narrow = ui(<EastVisxChart value={quarter(158) as never} />).container;
+        const narrowPlot = narrow.querySelector("[data-chart-pie] svg") as SVGElement;
+        expect([
+            narrow.querySelector("[data-chart-pie]")!.getAttribute("data-layout"),
+            narrow.querySelector("[data-chart-pie]")!.getAttribute("data-legend"),
+            narrowPlot.style.width,
+            narrow.querySelector("[data-chart-pie-total]")!.textContent,
+        ]).toEqual(["side", "names", "82px", "437"]);
+    });
 });

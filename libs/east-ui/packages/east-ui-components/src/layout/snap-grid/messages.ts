@@ -131,6 +131,12 @@ export interface SnapGridMessages extends EditingMessages {
     phoneNarrower: () => string;
     /** The stepper's plus. */
     phoneWider: () => string;
+    /** The height stepper's name. */
+    phoneHeightLabel: () => string;
+    /** The height stepper's minus: a share 5 less, a fixed height a cell less. */
+    phoneShorter: () => string;
+    /** The height stepper's plus. */
+    phoneTaller: () => string;
     /** What the tile's sizes come to — `66% wide · 320 px high`. */
     phoneColumns: (p: { width: string; height: string }) => string;
     /** The slot of a page of no tiles. */
@@ -228,6 +234,9 @@ export const snapGridMessages: SnapGridMessages = {
     phoneSpanLabel: () => "Width",
     phoneNarrower: () => "Narrower",
     phoneWider: () => "Wider",
+    phoneHeightLabel: () => "Height",
+    phoneShorter: () => "Shorter",
+    phoneTaller: () => "Taller",
     phoneColumns: ({ width, height }) => `${width} wide · ${height} high`,
     phoneNewRow: () => "New row",
     phoneInto: ({ side, label }) => `${side === "left" ? "Left of" : side === "right" ? "Right of" : side === "above" ? "Above" : "Below"} ${label}`,

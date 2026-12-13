@@ -1152,8 +1152,8 @@ export function BuilderFrame(props: BuilderFrameProps) {
             <Box key={side} ref={slotRefs[side]} css={styles.drawer} id={`${storageKey}.${side}.drawer`} data-frame-slot={side} data-frame-drawer=""
                 data-open={open ? "" : undefined} data-aside={open && dragging ? "" : undefined} role="region" aria-label={dock.label}
                 inert={!open} aria-hidden={open ? undefined : true}>
-                {/* A tray whose collapse points down, toward the strip; it is drawn collapsed only while the drawer is closed.
-                    What it holds is told it is in a phone's drawer: a pane's phone form (SH12). */}
+                {/* A tray whose collapse points down, toward the strip; kept expanded while mounted so closing the
+                    drawer never flashes a collapsed vertical rail over main as it dismisses (#1963). */}
                 <FrameDrawer.Provider value={true}>
                 <FrameOverlaySlot.Provider value={phoneViews === true && !covered ? overlaySlot : null}>
                 <FrameBottomPanel.Provider value={panelOf(side === "start" ? startPanel : endPanel)}>
@@ -1171,7 +1171,7 @@ export function BuilderFrame(props: BuilderFrameProps) {
                     body={dock.body}
                     tab={dock.tab}
                     onTabChange={dock.onTabChange}
-                    collapsed={!open}
+                    collapsed={false}
                     onCollapsedChange={(next) => { if (next) { railFocus.current = side; toggled(side, true); } }}
                 />
                 </FramePane.Provider>

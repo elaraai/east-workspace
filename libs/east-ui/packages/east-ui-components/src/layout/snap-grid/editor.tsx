@@ -108,6 +108,8 @@ import type { SnapGrid } from "@elaraai/east-ui/internal";
 import { EastChakraComponent } from "../../component";
 import { getSomeorUndefined } from "../../utils";
 import { parseCssSize } from "../../style/parse-size.js";
+import { usePersistedState } from "../../hooks/usePersistedState.js";
+import { keptRead, type KeptReader } from "../../platform/kept.js";
 import { useSlotStyles } from "../../theme/slot-styles.js";
 import { useTrackedEvaluation } from "../../reactive/index.js";
 import type { ToolbarItem } from "../../toolbar/index.js";
@@ -247,6 +249,17 @@ export interface SnapGridEditorProps {
     tileActions?: ((key: string) => readonly SnapGridTileAction[]) | undefined;
 }
 
+/** Kept design width and zoom when the host binds no view state (#1963). */
+interface KeptView {
+    readonly width?: string | undefined;
+    readonly zoom?: number | undefined;
+}
+const NO_KEPT_VIEW: KeptView = {};
+const readKeptView: KeptReader<KeptView> = keptRead.record<KeptView>({
+    width: keptRead.optional(keptRead.string),
+    zoom: keptRead.optional(keptRead.number),
+});
+
 /**
  * The SnapGrid's editing canvas — rendered for a SnapGrid whose `editing` is
  * declared (see the module docs).
@@ -343,16 +356,23 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
     }, []);
     const focusTile = useCallback((key: string) => tileEls.current.get(key)?.focus(), []);
 
-    // ── The design width and the zoom — the host's bound view, or the canvas's own ──
+    // ── The design width and the zoom — the host's bound view, or the canvas's own (persisted across reloads) ──
     const viewBind = value.view.type === "some" ? value.view.value : undefined;
     const readView = useCallback(() => (viewBind === undefined ? undefined : viewBind.read()), [viewBind]);
     const { result: viewRead } = useTrackedEvaluation(readView);
-    const [ownView, setOwnView] = useState<ViewState>({ width: none, zoom: none });
+    const { state: keptView, setState: setKeptView } = usePersistedState<KeptView>(`${storageKey}.view`, NO_KEPT_VIEW, readKeptView);
+    const ownView = useMemo<ViewState>(() => ({
+        width: keptView.width === undefined ? none : some(keptView.width),
+        zoom: keptView.zoom === undefined ? none : some(keptView.zoom),
+    }), [keptView]);
     const view: ViewState = viewBind === undefined ? ownView
         : viewRead.ok && viewRead.value !== undefined ? viewRead.value : { width: none, zoom: none };
     const setView = useCallback((next: ViewState) => {
         if (viewBind === undefined) {
-            setOwnView(next);
+            setKeptView({
+                ...(next.width.type === "some" ? { width: next.width.value } : {}),
+                ...(next.zoom.type === "some" ? { zoom: next.zoom.value } : {}),
+            });
             return;
         }
         try {
@@ -360,7 +380,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         } catch (err) {
             console.error("[SnapGrid] view state write failed:", err);
         }
-    }, [viewBind]);
+    }, [viewBind, setKeptView]);
     const width = parseCssSize(getSomeorUndefined(view.width) ?? getSomeorUndefined(value.width));
     const zoom = getSomeorUndefined(view.zoom) ?? getSomeorUndefined(value.zoom) ?? 1;
     // The design width is the most the page lays out at: a narrower column
@@ -936,6 +956,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
 
     // What the source holds of each tile's width: a width drafted away from it is a dirty value on a phone (ST16).
     const savedWidths = useMemo(() => new Map(value.cells.map((cell) => [cell.key, cell.width] as const)), [value.cells]);
+    const savedHeights = useMemo(() => new Map(value.cells.map((cell) => [cell.key, cell.height] as const)), [value.cells]);
     const conflicted = useCallback((id: string) => session.conflicts.has(id), [session.conflicts]);
     const choose = issuesDock === undefined ? undefined : openIssues;
     // Each session's banners act on it alone (`EditHistory.actOn`), the host's named.
@@ -1037,7 +1058,7 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
                     <Box css={phoneStyles.saved} role="status" data-snap-grid-saved-band=""><Box as="span" css={phoneStyles.savedCheck} aria-hidden><FontAwesomeIcon icon={faCheck} /></Box>{m.phoneSaved({ n: carried.current, count: words.number(carried.current) })}</Box>
                 )}</> : undefined}>
                 {phone ? (
-                    <SnapGridPhoneCanvas tree={tree} nodes={nodes} cellOf={cellOf} savedWidths={savedWidths} selected={selected} select={select} available={available} conflicted={conflicted}
+                    <SnapGridPhoneCanvas tree={tree} nodes={nodes} cellOf={cellOf} savedWidths={savedWidths} savedHeights={savedHeights} selected={selected} select={select} available={available} conflicted={conflicted}
                         words={words} storageKey={storageKey} renderContent={renderContent} register={register} options={phoneOptions} placing={placing} onPlacing={onPlacing}
                         lands={lands} move={move} add={add} size={size} remove={onRemove} head={head} />
                 ) : (

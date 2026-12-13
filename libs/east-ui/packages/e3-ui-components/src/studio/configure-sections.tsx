@@ -21,9 +21,14 @@
 
 import { createContext, createElement, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import { Box } from "@chakra-ui/react";
-import { useSlotStyles } from "@elaraai/east-ui-components/internal";
+import { usePersistedState } from "@elaraai/east-ui-components";
+import { keptRead, useSlotStyles, type KeptReader } from "@elaraai/east-ui-components/internal";
 
 import { Fold } from "./seg.js";
+
+/** Kept folded section pairs (`[section, open]`), persisted across reloads when keyed (#1963). */
+const NO_KEPT_FOLDS: readonly (readonly [string, boolean])[] = [];
+const readKeptFolds: KeptReader<readonly (readonly [string, boolean])[]> = keptRead.array(keptRead.pair(keptRead.string, keptRead.boolean));
 
 /** The sections the author opened or closed, by name, and how one is opened or closed. */
 export interface ConfigureFolds {
@@ -35,15 +40,30 @@ export interface ConfigureFolds {
 
 /**
  * The sections the author opens and closes, held where it is called: a
- * builder holds them for its life, so they stay as left across selections.
+ * builder holds them for its life (and persists them when given a storage key),
+ * so they stay as left across selections and reloads.
  *
+ * @param storageKey - Optional persistence key; omitted keeps state in memory alone
  * @returns The sections opened or closed, and how one is
  */
-export function useConfigureFolds(): ConfigureFolds {
-    const [open, setOpen] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+export function useConfigureFolds(storageKey?: string): ConfigureFolds {
+    const [own, setOwn] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+    const { state: keptEntries, setState: setKeptEntries } = usePersistedState<readonly (readonly [string, boolean])[]>(
+        storageKey ?? "studio.configure.folds.ephemeral",
+        NO_KEPT_FOLDS,
+        readKeptFolds,
+    );
+    const open = useMemo(
+        () => (storageKey === undefined ? own : new Map(keptEntries)),
+        [storageKey, own, keptEntries],
+    );
     const set = useCallback((section: string, next: boolean) => {
-        setOpen((was) => new Map([...was, [section, next]]));
-    }, []);
+        if (storageKey === undefined) {
+            setOwn((was) => new Map([...was, [section, next]]));
+            return;
+        }
+        setKeptEntries((was) => [...new Map([...was, [section, next]])]);
+    }, [storageKey, setKeptEntries]);
     return useMemo(() => ({ open, set }), [open, set]);
 }
 

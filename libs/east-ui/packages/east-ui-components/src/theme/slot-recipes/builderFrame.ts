@@ -388,14 +388,21 @@ export const builderFrameSlotRecipe = defineSlotRecipe({
             background: "bg.surface",
             overflow: "hidden",
             /* Closed, off the frame's right edge, which clips it — inert, never `visibility: hidden`: WebKit leaves the
-             * text of a clipped span unpainted once a `visibility` it inherits comes back (the tabs' labels, on a phone). */
+             * text of a clipped span unpainted once a `visibility` it inherits comes back (the tabs' labels, on a phone).
+             * Slide in on open as overlay views do; dismiss immediately on close so choosing a component never leaves a
+             * closing sheet covering the phone canvas or Cancel button (#1963). */
             transform: "translateX(100%)",
-            transitionProperty: "transform",
-            transitionDuration: "{durations.normal}",
-            transitionTimingFunction: "{easings.out}",
-            _motionReduce: { transition: "none" },
-            "&[data-open]": { transform: "none" },
-            "&[data-open][data-aside]": { transform: "translateX(100%)" },
+            pointerEvents: "none",
+            transition: "none",
+            "&[data-open]": {
+                transform: "none",
+                pointerEvents: "auto",
+                transitionProperty: "transform",
+                transitionDuration: "{durations.normal}",
+                transitionTimingFunction: "{easings.out}",
+                _motionReduce: { transition: "none" },
+            },
+            "&[data-open][data-aside]": { transform: "translateX(100%)", pointerEvents: "none" },
             /* The tray's own rules are the view's: none on its own edges. */
             "& > :not([data-frame-slot=bottomPanel])": { flex: "1", minHeight: "0", borderWidth: "0" },
         },

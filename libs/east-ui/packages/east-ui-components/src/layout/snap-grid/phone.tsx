@@ -86,6 +86,8 @@ export interface SnapGridPhoneCanvasProps {
     readonly cellOf: ReadonlyMap<string, SnapGridEditorCell>;
     /** Each tile's width as the source holds it, by its key: a width drafted away from it is a dirty value (ST16). */
     readonly savedWidths: ReadonlyMap<string, SnapGridSizeValue>;
+    /** Each tile's height as the source holds it, by its key: a height drafted away from it is a dirty value (#1963). */
+    readonly savedHeights: ReadonlyMap<string, SnapGridSizeValue>;
     readonly selected: string | null;
     readonly select: (key: string | null) => void;
     readonly available: boolean;
@@ -151,7 +153,7 @@ function freeOf(group: LayoutGroup): number {
  * @returns The page, and its bar in the frame's bottom panel
  */
 export const SnapGridPhoneCanvas = memo(function SnapGridPhoneCanvas(props: SnapGridPhoneCanvasProps) {
-    const { tree, nodes, cellOf, savedWidths, selected, select, available, conflicted, words, storageKey, renderContent, register, options, placing, onPlacing, lands, move, add, size, remove, head } = props;
+    const { tree, nodes, cellOf, savedWidths, savedHeights, selected, select, available, conflicted, words, storageKey, renderContent, register, options, placing, onPlacing, lands, move, add, size, remove, head } = props;
     const styles = useSlotStyles("snapGridPhone");
     const m = words.m;
     const panel = useContext(FrameBottomPanel);
@@ -299,15 +301,25 @@ export const SnapGridPhoneCanvas = memo(function SnapGridPhoneCanvas(props: Snap
         const tile = barAt.tile;
         const label = labelOf(tile.key);
         const w = tile.w;
-        const joins = `width:${tile.key}`;
-        // A share steps by 5, a fixed width by a grid cell; a content width and a fill have no step.
-        const step = (dir: 1 | -1) => {
-            if (w.kind === "share") size(tile.key, sizeTo(tree, tile.key, "w", w.p + dir * SHARE_STEP), joins);
-            else if (w.kind === "fixed") size(tile.key, sizeTo(tree, tile.key, "w", w.px + dir * SNAP_GRID_CELL), joins);
+        const h = tile.h;
+        const joinsW = `width:${tile.key}`;
+        const joinsH = `height:${tile.key}`;
+        // A share steps by 5, a fixed size by a grid cell; a content size and a fill have no step.
+        const stepWidth = (dir: 1 | -1) => {
+            if (w.kind === "share") size(tile.key, sizeTo(tree, tile.key, "w", w.p + dir * SHARE_STEP), joinsW);
+            else if (w.kind === "fixed") size(tile.key, sizeTo(tree, tile.key, "w", w.px + dir * SNAP_GRID_CELL), joinsW);
+        };
+        const minHeightPx = Math.max(SNAP_GRID_CELL, tile.least.h);
+        const stepHeight = (dir: 1 | -1) => {
+            if (h.kind === "share") size(tile.key, sizeTo(tree, tile.key, "h", h.p + dir * SHARE_STEP), joinsH);
+            else if (h.kind === "fixed") size(tile.key, sizeTo(tree, tile.key, "h", Math.max(minHeightPx, h.px + dir * SNAP_GRID_CELL)), joinsH);
         };
         const canNarrower = w.kind === "share" ? w.p > SHARE_LEAST + 1e-6 : w.kind === "fixed" ? w.px > SNAP_GRID_CELL : false;
         const canWider = w.kind === "share" ? w.p < 100 - 1e-6 : w.kind === "fixed" ? w.px < FIXED_MOST : false;
-        const saved = savedWidths.get(tile.key);
+        const canShorter = h.kind === "share" ? h.p > SHARE_LEAST + 1e-6 : h.kind === "fixed" ? h.px > minHeightPx : false;
+        const canTaller = h.kind === "share" ? h.p < 100 - 1e-6 : h.kind === "fixed" ? h.px < FIXED_MOST : false;
+        const savedW = savedWidths.get(tile.key);
+        const savedH = savedHeights.get(tile.key);
         const sizes = sizesOf(tile);
         bar = (
             <Box css={styles.bar} data-snap-grid-tile-bar="">
@@ -315,20 +327,29 @@ export const SnapGridPhoneCanvas = memo(function SnapGridPhoneCanvas(props: Snap
                     <Box as="span" css={styles.barTitle}>{m.phoneBarHead({ group: barAt.group === undefined ? undefined : labelOf(barAt.group.key), label })}</Box>
                     <chakra.button type="button" css={styles.barClose} aria-label={m.phoneBarClose()} onClick={() => select(null)}><FontAwesomeIcon icon={faChevronDown} /></chakra.button>
                 </Box>
-                <chakra.button type="button" css={styles.barMove} disabled={!available} data-tile-move="" onClick={() => onPlacing({ kind: "move", key: tile.key })}>
-                    <FontAwesomeIcon icon={faUpDownLeftRight} aria-hidden />{m.phoneMove()}
-                </chakra.button>
-                <Box css={styles.barControls}>
-                    <Box css={styles.stepper} role="group" aria-label={m.phoneSpanLabel()}>
-                        <chakra.button type="button" css={styles.stepperButton} aria-label={m.phoneNarrower()} disabled={!available || !canNarrower} data-span-minus=""
-                            onClick={() => step(-1)}><FontAwesomeIcon icon={faMinus} /></chakra.button>
-                        <Box as="output" css={styles.stepperValue} data-dirty={saved !== undefined && !sizeEqual(saved, sizeValue(w)) ? "" : undefined} data-span-value="">{sizes.width}</Box>
-                        <chakra.button type="button" css={styles.stepperButton} aria-label={m.phoneWider()} disabled={!available || !canWider} data-span-plus=""
-                            onClick={() => step(1)}><FontAwesomeIcon icon={faPlus} /></chakra.button>
-                    </Box>
+                <Box css={styles.barActions}>
+                    <chakra.button type="button" css={styles.barMove} disabled={!available} data-tile-move="" onClick={() => onPlacing({ kind: "move", key: tile.key })}>
+                        <FontAwesomeIcon icon={faUpDownLeftRight} aria-hidden />{m.phoneMove()}
+                    </chakra.button>
                     <chakra.button type="button" css={styles.barRemove} disabled={!available} data-tile-remove="" onClick={() => remove(tile.key)}>
                         <FontAwesomeIcon icon={faTrashCan} aria-hidden />{m.phoneRemove()}
                     </chakra.button>
+                </Box>
+                <Box css={styles.barControls}>
+                    <Box css={styles.stepper} role="group" aria-label={m.phoneSpanLabel()}>
+                        <chakra.button type="button" css={styles.stepperButton} aria-label={m.phoneNarrower()} disabled={!available || !canNarrower} data-span-minus=""
+                            onClick={() => stepWidth(-1)}><FontAwesomeIcon icon={faMinus} /></chakra.button>
+                        <Box as="output" css={styles.stepperValue} data-dirty={savedW !== undefined && !sizeEqual(savedW, sizeValue(w)) ? "" : undefined} data-span-value="">{sizes.width}</Box>
+                        <chakra.button type="button" css={styles.stepperButton} aria-label={m.phoneWider()} disabled={!available || !canWider} data-span-plus=""
+                            onClick={() => stepWidth(1)}><FontAwesomeIcon icon={faPlus} /></chakra.button>
+                    </Box>
+                    <Box css={styles.stepper} role="group" aria-label={m.phoneHeightLabel()}>
+                        <chakra.button type="button" css={styles.stepperButton} aria-label={m.phoneShorter()} disabled={!available || !canShorter} data-height-minus=""
+                            onClick={() => stepHeight(-1)}><FontAwesomeIcon icon={faMinus} /></chakra.button>
+                        <Box as="output" css={styles.stepperValue} data-dirty={savedH !== undefined && !sizeEqual(savedH, sizeValue(h)) ? "" : undefined} data-height-value="">{sizes.height}</Box>
+                        <chakra.button type="button" css={styles.stepperButton} aria-label={m.phoneTaller()} disabled={!available || !canTaller} data-height-plus=""
+                            onClick={() => stepHeight(1)}><FontAwesomeIcon icon={faPlus} /></chakra.button>
+                    </Box>
                 </Box>
                 <Box css={styles.barLine} data-tile-consequence="">{m.phoneColumns(sizes)}</Box>
             </Box>

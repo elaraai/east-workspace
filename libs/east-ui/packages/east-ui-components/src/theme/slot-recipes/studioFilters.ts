@@ -38,6 +38,7 @@ export const studioFiltersSlotRecipe = defineSlotRecipe({
             alignItems: "center",
             minWidth: "0",
             marginBottom: "{spacing.3}",
+            "[data-builder-frame][data-phone] &": { "& button": { minHeight: "40px" } },
         },
         /* A filter's condition rows in its popover's body: their own height; while the picker is open under them, as tall
            as the body leaves them, the picker taking the rest. */
@@ -68,6 +69,7 @@ export const studioFiltersSlotRecipe = defineSlotRecipe({
             alignItems: "center",
             flex: "1",
             minWidth: "0",
+            "[data-builder-frame][data-phone] &": { "& button": { minHeight: "40px" } },
         },
     },
 });

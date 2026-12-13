@@ -305,6 +305,7 @@ export function SnapGridTiles<C extends SnapGridLayoutCell>({ cells, content, wi
             css={styles.root}
             data-snap-grid=""
             data-snap-grid-variant={wireframe ? "wireframe" : "tiles"}
+            data-fixed-width={width !== undefined ? "" : undefined}
             height={height}
             maxHeight={maxHeight}
             overflowY={bounded ? "auto" : undefined}

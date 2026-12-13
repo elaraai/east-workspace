@@ -264,6 +264,8 @@ export function usePageLayout(
             passes.current = 0;
             return;
         }
+        // A genuine container resize resets the scrollbar-oscillation pass budget so switching devices or resizing the window never stalls.
+        if (widthAt.current !== undefined && widthAt.current.whole !== read.room.w) passes.current = 0;
         // The width its own scrollbar leaves it, where one stands in the room.
         const at = roomWidth(widthAt.current, read.room.w, read.drawn ?? read.room.w, read.room.h, tree);
         const next: PageMeasure = { room: { w: at.w, h: read.room.h }, content: read.content };
@@ -273,7 +275,11 @@ export function usePageLayout(
             return;
         }
         if (passes.current >= MOST_PASSES) {
-            setTimeout(() => { passes.current = 0; }, 0);
+            const resized = Math.abs(next.room.w - measured.room.w) > 20;
+            setTimeout(() => {
+                passes.current = 0;
+                if (resized) setTick((t) => t + 1);
+            }, 0);
             return;
         }
         widthAt.current = at;

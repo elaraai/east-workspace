@@ -40,6 +40,8 @@ export const chartPieSlotRecipe = defineSlotRecipe({
             width: "100%",
             height: "100%",
             minWidth: "0",
+            "&[data-compact]": { gap: "{spacing.3}" },
+            "&[data-compact][data-legend='names']": { gap: "10px" },
         },
         /* At the frame's start on both axes: the frame's own margins place it, in whole pixels. */
         plot: {
@@ -69,6 +71,9 @@ export const chartPieSlotRecipe = defineSlotRecipe({
             display: "flex",
             flexDirection: "column",
             minWidth: "0",
+            minHeight: "0",
+            maxHeight: "100%",
+            overflowY: "auto",
             flex: "1",
         },
         entry: {
@@ -92,6 +97,8 @@ export const chartPieSlotRecipe = defineSlotRecipe({
             },
             // A legend of names alone: the swatch and the label.
             "&[data-names]": { gridTemplateColumns: "10px minmax(0, 1fr)" },
+            // In a compact side layout of names alone, slightly tighter rows so four slices sit comfortably beside the ring.
+            "[data-compact][data-legend='names'] &": { height: "22px", lineHeight: centredLine(22, 16) },
         },
         swatch: {
             width: "10px",
