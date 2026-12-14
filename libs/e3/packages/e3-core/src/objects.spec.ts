@@ -5,7 +5,7 @@
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { computeHash, isObjectHash } from './objects.js';
 import { computeHash as nodeComputeHash } from './objects-node.js';
@@ -288,6 +288,89 @@ describe('objects', () => {
       await assert.rejects(() => store.writeStream(testRepo, failing()), /source failed/);
       const staging = readdirSync(join(testRepo, 'objects')).filter((f) => f.endsWith('.partial'));
       assert.deepStrictEqual(staging, [], 'the failed write must not leave a staging file');
+    });
+  });
+
+  describe('writeOrdered', () => {
+    const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
+    /** The staging files left anywhere under the repository's objects. */
+    const stagingFiles = (): string[] =>
+      (readdirSync(join(testRepo, 'objects'), { recursive: true }) as string[]).filter((f) => f.endsWith('.partial'));
+
+    it('stores a batch in the order given and leaves no staging file', async () => {
+      const store = new LocalObjectStore();
+      const batch = Array.from({ length: 40 }, (_, i) => bytes(`object ${i}`));
+      const hashes = await store.writeOrdered(testRepo, batch);
+
+      assert.deepStrictEqual(hashes, batch.map((data) => computeHash(data)));
+      for (const [i, hash] of hashes.entries()) {
+        assert.deepStrictEqual(new Uint8Array(readFileSync(objectPath(testRepo, hash))), batch[i]);
+      }
+      assert.deepStrictEqual(stagingFiles(), [], 'no staging files remain');
+    });
+
+    it('names no object given after one that cannot be staged, stores those given before it, and leaves no staging file', async () => {
+      // An object is given its name only once the object given before it has
+      // one. An object that cannot be staged — a file has taken its
+      // directory's name — therefore keeps the one given after it out of the
+      // store, which a batch that promises no order would store; the one
+      // given before it names nothing of either, and is stored.
+      const store = new LocalObjectStore();
+      const [first, blocked, last] = [bytes('given first'), bytes('cannot be staged'), bytes('given last')];
+      const directories = [first, blocked, last].map((data) => computeHash(data!).slice(0, 2));
+      assert.strictEqual(new Set(directories).size, 3, 'each object goes in a directory of its own');
+      mkdirSync(join(testRepo, 'objects'), { recursive: true });
+      writeFileSync(join(testRepo, 'objects', directories[1]!), 'a file where a directory goes');
+
+      await assert.rejects(store.writeOrdered(testRepo, [first!, blocked!, last!]));
+      assert.deepStrictEqual(await store.list(testRepo), [computeHash(first!)], 'the object given before it is stored, and none after it');
+      assert.deepStrictEqual(stagingFiles(), [], 'no staging files remain');
+
+      // With its directory free the same batch is stored whole.
+      rmSync(join(testRepo, 'objects', directories[1]!));
+      const hashes = await store.writeOrdered(testRepo, [first!, blocked!, last!]);
+      assert.deepStrictEqual((await store.list(testRepo)).sort(), [...hashes].sort());
+    });
+
+    it('gives a long batch its names in the order given, however long each object takes to stage', async () => {
+      // Objects of very different sizes, the largest first: the small ones
+      // are staged long before it is, and still named after it. Each object
+      // holds the hashes of those before it, as a manifest names its segments,
+      // and a reader that finds one must find every one it names.
+      const store = new LocalObjectStore();
+      const batch: Uint8Array[] = [new Uint8Array(8 * 1024 * 1024).fill(7)];
+      for (let i = 1; i < 48; i++) batch.push(bytes(`names ${computeHash(batch[i - 1]!)}`));
+      const hashes = batch.map((data) => computeHash(data));
+
+      const writing = store.writeOrdered(testRepo, batch);
+      let looks = 0;
+      let done = false;
+      void writing.finally(() => { done = true; }).catch(() => { /* raised below */ });
+      while (!done) {
+        // Looked for from the last to the first: an object found is held from
+        // then on, so every object given before it is found after it
+        let found: number | undefined;
+        for (let i = hashes.length - 1; i >= 0; i--) {
+          const held = await store.exists(testRepo, hashes[i]!);
+          if (found !== undefined) assert.ok(held, `object ${i} is held once object ${found}, given after it, is`);
+          else if (held) found = i;
+        }
+        looks++;
+      }
+      assert.deepStrictEqual(await writing, hashes);
+      assert.ok(looks > 0);
+      assert.deepStrictEqual((await store.list(testRepo)).sort(), [...hashes].sort());
+      assert.deepStrictEqual(stagingFiles(), [], 'no staging files remain');
+    });
+
+    it('re-references an object it holds and stores the rest, each once', async () => {
+      const store = new LocalObjectStore();
+      const held = await store.write(testRepo, bytes('held'));
+      const hashes = await store.writeOrdered(testRepo, [bytes('new'), bytes('held'), bytes('new')]);
+
+      assert.deepStrictEqual(hashes, [computeHash(bytes('new')), held, computeHash(bytes('new'))]);
+      assert.strictEqual(await store.count(testRepo), 2);
+      assert.deepStrictEqual(stagingFiles(), [], 'no staging files remain');
     });
   });
 

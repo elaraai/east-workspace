@@ -518,6 +518,25 @@ inline — the HTTP response carries only the outcome + commit hash).
 > `timeoutMs` aborts its unit, and a stale write is a conflict whether the
 > program finds it or the apply does.
 
+> **Amended (2026-12-14).** A mutation waits on the store once for what it
+> makes (#1981). The task object its program runs as and the arguments are
+> stored before the unit runs, which reads them. Everything an attempt makes
+> after that — a patch's own delta, the new state's segments and each target's
+> manifest, the state object, the arguments' tuple, the commit — is held as it
+> is made (`withPendingObjects`, `pending-objects.ts`), a read of one of them
+> answered from what is held, and stored in one ordered batch
+> (`ObjectStore.writeOrdered`), each object after those it names, before the
+> ref's conditional write. So the store never holds an object that names one it
+> lacks, and a store whose writes are requests is waited on once where each
+> wave of objects waited on it in turn. An attempt that ends before its commit
+> is made — a failed or timed-out program, a delta that disagrees with the
+> state — stores nothing of what it held; one that loses the conditional write
+> has stored its objects, orphans for gc as in the algorithm above, and its
+> retry holds a batch of its own. An attempt that makes more than 64 MiB
+> (`PENDING_BYTES`) stores what it holds, in order, as it goes. Only a
+> mutation's attempt writes so: an index build, a system commit, a compaction
+> and a load store as they did.
+
 **Reactive integration: none needed.** A committed mutation changes a root
 ref; `e3 start` / `e3 watch` / an in-flight dataflow run picks it up through
 the existing `detectInputChanges` fixpoint loop. A per-record debounce

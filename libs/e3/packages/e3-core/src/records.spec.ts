@@ -14,7 +14,7 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import { statSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert';
 import { join, dirname } from 'node:path';
-import { DateTimeType, East, EastTypeValueType, IntegerType, NullType, PatchType, SortedMap, StringType, compareFor, encodeBeast2For, decodeBeast2For, isTypeValueEqual, printFor, readBeast2Type, sha256Hex, toEastTypeValue, ArrayType, BlobType, DictType, StructType, none, variant, type EastTypeValue, type PatchTypeOf, type ValueTypeOf } from '@elaraai/east';
+import { DateTimeType, East, IntegerType, NullType, PatchType, SortedMap, StringType, compareFor, encodeBeast2For, decodeBeast2For, isTypeValueEqual, printFor, readBeast2Type, sha256Hex, toEastTypeValue, ArrayType, BlobType, DictType, StructType, none, variant, type EastTypeValue, type PatchTypeOf, type ValueTypeOf } from '@elaraai/east';
 import e3, { type MutationBuilder } from '@elaraai/e3';
 import {
   RecordCommitType, RecordIndexObjectType, RecordStateType, TaskObjectType, decodeCollectionManifest, decodePackageObject, isCollectionManifestType,
@@ -80,8 +80,12 @@ interface StoreEvent {
   /** Whether a unit's run asked it: a run reads what it is handed. */
   unit: boolean;
   /** The call that wrote the object: a `write` of it alone, or a `writeMany`
-   *  of every object of its batch. */
+   *  or a `writeOrdered` of every object of its batch. */
   batch?: number;
+  /** Where the object was given in a `writeOrdered` batch, from 0: the store
+   *  holds it only once it holds every object given before it. A `write` and
+   *  a `writeMany` promise no such order, and give none. */
+  place?: number;
   /** The object writes in flight when a ref was written. */
   inFlight?: number;
 }
@@ -92,6 +96,8 @@ interface WriteSpan {
   kind: string;
   unit: boolean;
   batch: number;
+  /** Its place in an ordered batch, when it was written in one. */
+  place?: number;
   start: number;
   end: number;
 }
@@ -114,27 +120,13 @@ function objectKind(bytes: Uint8Array): string {
   return kinds.find(([, of]) => isTypeValueEqual(type, of))?.[0] ?? 'object';
 }
 
-/** The type an object's bytes hold, printed, or `raw` for bytes that hold
- *  none. */
-function typeOfObject(bytes: Uint8Array): string {
-  try {
-    return printFor(EastTypeValueType)(readBeast2Type(bytes));
-  } catch {
-    return 'raw';
-  }
-}
-
 /**
  * A store that logs what it is asked, and wraps a runner so that what a
  * unit's run asks is marked the unit's.
  *
  * @param inner - The store asked
- * @param options - `holdFirst`: the first call to write objects waits, until
- *   a write of an object of another type begins, for 10 s — what shows two
- *   stores overlap whatever the timing; a batch is of the type of its first
- *   object
  */
-function watchedStore(inner: StorageBackend, options: { holdFirst?: boolean } = {}): {
+function watchedStore(inner: StorageBackend): {
   storage: StorageBackend;
   log: StoreEvent[];
   watch: (runner: TaskRunner) => TaskRunner;
@@ -143,19 +135,6 @@ function watchedStore(inner: StorageBackend, options: { holdFirst?: boolean } = 
   let units = 0;
   let inFlight = 0;
   let batches = 0;
-  let held: { type: string; release: () => void } | null | undefined = options.holdFirst === true ? undefined : null;
-  /** Releases the held write once a write of another type begins. */
-  const begun = async (type: string): Promise<void> => {
-    if (held === undefined) {
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('no write of another object began while the first was in flight')), 10_000);
-        held = { type, release: () => { clearTimeout(timer); resolve(); } };
-      });
-    } else if (held !== null && held.type !== type) {
-      held.release();
-      held = null;
-    }
-  };
   const objects = new Proxy(inner.objects, {
     get(target, property, receiver) {
       if (property === 'write') {
@@ -164,7 +143,6 @@ function watchedStore(inner: StorageBackend, options: { holdFirst?: boolean } = 
           log.push({ event: 'start', ...write });
           inFlight++;
           try {
-            await begun(typeOfObject(bytes));
             return await target.write(repo, bytes);
           } finally {
             inFlight--;
@@ -172,15 +150,17 @@ function watchedStore(inner: StorageBackend, options: { holdFirst?: boolean } = 
           }
         };
       }
-      if (property === 'writeMany') {
+      if (property === 'writeMany' || property === 'writeOrdered') {
         return async (repo: string, objects: readonly Uint8Array[]): Promise<string[]> => {
           const batch = ++batches;
-          const writes = objects.map((bytes) => ({ hash: sha256Hex(bytes), kind: objectKind(bytes), unit: units > 0, batch }));
+          // An ordered batch's objects are logged with their places in it
+          const writes = objects.map((bytes, place) => ({
+            hash: sha256Hex(bytes), kind: objectKind(bytes), unit: units > 0, batch, ...(property === 'writeOrdered' && { place }),
+          }));
           for (const write of writes) log.push({ event: 'start', ...write });
           inFlight += writes.length;
           try {
-            if (objects.length > 0) await begun(typeOfObject(objects[0]!));
-            return await target.writeMany(repo, objects);
+            return await target[property](repo, objects);
           } finally {
             inFlight -= writes.length;
             for (const write of writes) log.push({ event: 'end', ...write });
@@ -245,7 +225,9 @@ function writesOf(log: readonly StoreEvent[]): WriteSpan[] {
   const open: WriteSpan[] = [];
   for (const [at, event] of log.entries()) {
     if (event.event === 'start') {
-      const write = { hash: event.hash, kind: event.kind, unit: event.unit, batch: event.batch!, start: at, end: -1 };
+      const write = {
+        hash: event.hash, kind: event.kind, unit: event.unit, batch: event.batch!, ...(event.place !== undefined && { place: event.place }), start: at, end: -1,
+      };
       writes.push(write);
       open.push(write);
     } else if (event.event === 'end') {
@@ -262,10 +244,30 @@ function oneBatch(...writes: readonly WriteSpan[]): boolean {
   return writes.every((write) => write.batch === writes[0]!.batch);
 }
 
+/** Whether objects were written in one ordered batch (`writeOrdered`), each
+ *  given after the one before it here: the store holds none of them without
+ *  those before it. */
+function oneOrderedBatch(...writes: readonly WriteSpan[]): boolean {
+  return oneBatch(...writes)
+    && writes.every((write, i) => write.place !== undefined && (i === 0 || writes[i - 1]!.place! < write.place));
+}
+
+/** The calls that wrote objects other than a unit's own: how often the
+ *  operation itself waited on the store to write. */
+function ownBatches(writes: readonly WriteSpan[]): number {
+  return new Set(writes.filter((write) => !write.unit).map((write) => write.batch)).size;
+}
+
+/** The objects of an ordered batch, in the order given. */
+function orderedBatchOf(writes: readonly WriteSpan[], batch: number): WriteSpan[] {
+  return writes.filter((write) => write.batch === batch && write.place !== undefined).sort((a, b) => a.place! - b.place!);
+}
+
 /**
  * Asserts a record operation stored every object before its ref named any, a
- * manifest after the segments it names, and read back nothing it wrote — its
- * unit's run aside, which reads what it is handed.
+ * manifest after the segments it names — its write begun once theirs had
+ * ended, or given after them in one ordered batch — and read back nothing it
+ * wrote, its unit's run aside, which reads what it is handed.
  *
  * @returns The writes, for a test's own assertions
  */
@@ -281,7 +283,8 @@ async function assertSafelyStored(storage: StorageBackend, repo: string, log: re
     for (const entry of decodeCollectionManifest(await storage.objects.read(repo, manifest.hash)).entries) {
       const segment = writes.find((write) => write.hash === entry.hash);
       if (segment !== undefined) {
-        assert.ok(segment.end < manifest.start, `segment ${entry.hash.slice(0, 8)} was stored before the manifest naming it`);
+        assert.ok(segment.end < manifest.start || oneOrderedBatch(segment, manifest),
+          `segment ${entry.hash.slice(0, 8)} was stored before the manifest naming it`);
       }
     }
   }
@@ -390,7 +393,7 @@ describe('records', () => {
     assert.strictEqual((await storage.objects.list(repo)).length, objectsBefore + 2, 'only the run\'s task object and its argument');
   });
 
-  it('a whole-state write stores its run\'s task object and argument in one batch, then its tuple and commit in one batch (#1088, #1573)', async () => {
+  it('a whole-state write stores its run\'s task object and argument in one batch, then its tuple and commit in one ordered batch, and waits on the store for nothing else (#1088, #1573, #1981)', async () => {
     const watched = watchedStore(storage);
     const by = encodeInt(5n);
     const outcome = await recordMutate(watched.storage, watched.watch(successRunner(encodeInt(5n))), repo, ws, 'counter', 'increment', [by],
@@ -398,19 +401,27 @@ describe('records', () => {
     assert.strictEqual(outcome.kind, 'committed');
 
     const writes = await assertSafelyStored(storage, repo, watched.log);
+    const task = writeOf(writes, 'task');
     const argument = writes.find((write) => write.hash === sha256Hex(by) && !write.unit);
-    assert.ok(argument !== undefined && oneBatch(writeOf(writes, 'task'), argument), 'the run\'s task object and its argument are stored in one batch');
-    assert.ok(oneBatch(writeOf(writes, 'args'), writeOf(writes, 'commit')), 'the arguments\' tuple and the commit are stored in one batch');
+    assert.ok(argument !== undefined && oneBatch(task, argument), 'the run\'s task object and its argument are stored in one batch');
+    // The program's run reads them from the store, so they are stored as they
+    // are made; what the write makes after it is held, and stored in order.
+    assert.strictEqual(task.place, undefined, 'which is stored at once, and promises no order');
+    const commit = writeOf(writes, 'commit');
+    assert.ok(oneOrderedBatch(writeOf(writes, 'args'), commit), 'the arguments\' tuple, then the commit that names it, are stored in one ordered batch');
+    assert.strictEqual(orderedBatchOf(writes, commit.batch).length, 2, 'of those two alone: its state is the run\'s own output');
+    assert.strictEqual(ownBatches(writes), 2, 'and the write stores nothing else');
   });
 
   it('refuses a store that names an object otherwise than by its content\'s hash, and writes no ref naming it (#1088)', async () => {
     // A commit is encoded from the hashes of the objects it names before they
     // are stored, so a store naming them otherwise would leave it naming
-    // nothing.
+    // nothing. What a write makes is stored in one ordered batch, which is
+    // where the store names the arguments' tuple.
     const objects = storage.objects;
-    const writeMany = objects.writeMany.bind(objects);
-    objects.writeMany = async (r: string, batch: readonly Uint8Array[]) => {
-      const hashes = await writeMany(r, batch);
+    const writeOrdered = objects.writeOrdered.bind(objects);
+    objects.writeOrdered = async (r: string, batch: readonly Uint8Array[]) => {
+      const hashes = await writeOrdered(r, batch);
       return hashes.map((hash, i) => (objectKind(batch[i]!) === 'args' ? 'f'.repeat(64) : hash));
     };
     try {
@@ -418,7 +429,7 @@ describe('records', () => {
         recordMutate(storage, successRunner(encodeInt(5n)), repo, ws, 'counter', 'increment', [encodeInt(5n)], { actor: 'cli:test' }),
         { message: `the store named an object ${'f'.repeat(64)}, whose content's hash is ${sha256Hex(encodeBeast2For(ArrayType(BlobType))([encodeInt(5n)]))}` });
     } finally {
-      objects.writeMany = writeMany;
+      objects.writeOrdered = writeOrdered;
     }
     assert.strictEqual(await workspaceGetDataset(storage, repo, ws, counterPath), 0n, 'the record holds what it held');
     assert.strictEqual((await recordHistory(storage, repo, ws, 'counter')).length, 1, 'and no commit');
@@ -477,10 +488,26 @@ describe('records', () => {
       return succeeded(encodeInt(7n));
     });
 
-    const outcome = await recordMutate(storage, runner, repo, ws, 'counter', 'increment', [encodeInt(7n)], { actor: 'cli:test' });
+    const watched = watchedStore(storage);
+    const outcome = await recordMutate(watched.storage, runner, repo, ws, 'counter', 'increment', [encodeInt(7n)], { actor: 'cli:test' });
     assert.strictEqual(outcome.kind, 'committed');
     assert.strictEqual(calls, 2, 'reducer re-ran against fresher state after the conflict');
     assert.strictEqual(await workspaceGetDataset(storage, repo, ws, counterPath), 7n);
+
+    // Each attempt stored what it made in one ordered batch before it wrote
+    // the ref — the attempt that lost the swing too, whose objects nothing
+    // names — and the run's task object and argument, the same for both, were
+    // stored once (#1981).
+    const writes = writesOf(watched.log);
+    const refs = watched.log.flatMap((event, at) => (event.event === 'ref' ? [at] : []));
+    assert.strictEqual(refs.length, 2, 'the ref was written twice: a swing lost, then one won');
+    const commits = writes.filter((write) => write.kind === 'commit');
+    assert.strictEqual(commits.length, 2, 'a commit an attempt');
+    for (const [i, commit] of commits.entries()) {
+      assert.ok(commit.place !== undefined && commit.end < refs[i]! && (i === 0 || commit.start > refs[i - 1]!),
+        `attempt ${i + 1} stored its commit in an ordered batch of its own before it wrote the ref`);
+    }
+    assert.strictEqual(ownBatches(writes), 3, 'the program once, then one ordered batch an attempt');
   });
 
   it('change detection is commit-granular: an identical-state mutation still changes the version', async () => {
@@ -2012,15 +2039,22 @@ describe('the mutation delta', () => {
   it('a stale patch is a conflict naming the key, and writes nothing', async () => {
     await recordMutate(storage, realRunner, repo, plain, 'plans', 'seed', [], { actor: 'cli:test' });
     const before = await storage.datasets.read(repo, plain, 'records/plans');
+    const objectsBefore = (await storage.objects.list(repo)).sort();
 
     const ops = new SortedMap<string, PlanOp>([
       ['p-7', variant('delete', { status: 'ok', due: 7n, title: 'SOMETHING ELSE' })],
     ], planKeys);
-    const outcome = await recordMutate(storage, noRunner, repo, plain, 'plans', 'patch',
+    const watched = watchedStore(storage);
+    const outcome = await recordMutate(watched.storage, noRunner, repo, plain, 'plans', 'patch',
       [encodePlansPatch(variant('patch', ops))], { actor: 'cli:test' });
     assert.strictEqual(outcome.kind, 'conflict', JSON.stringify(outcome));
     assert.match((outcome as { detail?: string }).detail ?? '', /p-7/);
     assert.deepStrictEqual(await storage.datasets.read(repo, plain, 'records/plans'), before);
+    // The patch is its own delta, which is made while it is applied: neither
+    // it nor anything the apply made before it met the row that disagrees is
+    // stored by an attempt that ends in a conflict (#1981).
+    assert.deepStrictEqual(writesOf(watched.log), [], 'the store was asked to write no object');
+    assert.deepStrictEqual((await storage.objects.list(repo)).sort(), objectsBefore, 'and holds what it held');
   });
 
   it('a stale update on an indexed record is a conflict naming the key, not a failed program', async () => {
@@ -2038,11 +2072,18 @@ describe('the mutation delta', () => {
         title: variant('replace', { before: 'SOMETHING ELSE', after: 'PATCHED' }),
       }))],
     ], planKeys);
-    const outcome = await recordMutate(storage, realRunner, repo, ws, 'plans', 'patch',
+    const watched = watchedStore(storage);
+    const outcome = await recordMutate(watched.storage, watched.watch(realRunner), repo, ws, 'plans', 'patch',
       [encodePlansPatch(variant('patch', ops))], { actor: 'cli:test' });
     assert.strictEqual(outcome.kind, 'conflict', JSON.stringify(outcome));
     assert.strictEqual((outcome as { detail?: string }).detail, 'update of "p-7", whose row no longer matches the patch');
     assert.deepStrictEqual(await storage.datasets.read(repo, ws, 'records/plans'), before, 'nothing was written');
+    // What the attempt itself stored is what its program's run reads, the
+    // task object and the argument, in their one batch: nothing after it.
+    const own = writesOf(watched.log).filter((write) => !write.unit);
+    assert.deepStrictEqual(own.map((write) => write.kind).sort(), ['object', 'task'], 'the run\'s task object and its argument');
+    assert.ok(oneBatch(...own), 'in one batch');
+    assert.strictEqual(watched.log.some((event) => event.event === 'ref'), false, 'and no ref was written');
   });
 
   it('an edit that writes back what the record holds moves nothing', async () => {
@@ -2158,15 +2199,16 @@ describe('the mutation delta', () => {
     for (const segment of delta.manifest!.entries) await storage.objects.read(repo, segment.hash);
   });
 
-  // A store whose writes are round trips is waited on once per wave of an
-  // edit, each wave one batch (#1573), and an edit is stored crash-safely:
-  // every object before the ref names it, and a manifest after the segments
-  // it names (#1088).
+  // A store whose writes are round trips is waited on once for everything a
+  // mutation makes after its program has run: one ordered batch, each object
+  // after those it names, before the ref names its commit (#1981), where each
+  // wave of them was a batch of its own (#1573). And every record write is
+  // stored crash-safely: every object before the ref names it, and a manifest
+  // after the segments it names (#1088).
 
-  it('a patch stores its delta while it applies it from the entries in hand, then its tuple and commit in one batch, and reads back nothing it wrote', async () => {
+  it('a patch stores everything it makes in one ordered batch — its delta, the new state, its tuple, and the commit last — and reads back nothing it wrote', async () => {
     assert.strictEqual((await recordMutate(storage, realRunner, repo, plain, 'plans', 'seed', [], { actor: 'cli:test' })).kind, 'committed');
-    // The delta's first batch is held until the new state's first is begun.
-    const watched = watchedStore(storage, { holdFirst: true });
+    const watched = watchedStore(storage);
     const outcome = await recordMutate(watched.storage, noRunner, repo, plain, 'plans', 'patch',
       [encodePlansPatch(variant('patch', new SortedMap<string, PlanOp>([
         ['p-7', variant('update', variant('patch', {
@@ -2178,11 +2220,27 @@ describe('the mutation delta', () => {
       { actor: 'cli:test' });
     assert.strictEqual(outcome.kind, 'committed', JSON.stringify(outcome));
 
+    // The patch runs no program, so the one batch is its only write: the
+    // delta is made while it is applied from the entries in hand, and neither
+    // waits on the store.
     const writes = await assertSafelyStored(storage, repo, watched.log);
-    assert.ok(oneBatch(writeOf(writes, 'args'), writeOf(writes, 'commit')), 'the arguments\' tuple and the commit are stored in one batch');
+    assert.strictEqual(ownBatches(writes), 1, 'the store is asked to write once');
+    const commit = writeOf(writes, 'commit');
+    const batch = orderedBatchOf(writes, commit.batch);
+    assert.strictEqual(batch.length, writes.length, 'an ordered batch of every object the patch made');
+    assert.strictEqual(batch.at(-1), commit, 'the commit, which names the rest, is given last');
+    assert.ok(oneOrderedBatch(writeOf(writes, 'args'), commit), 'after the arguments\' tuple');
+    const [head] = await recordHistory(storage, repo, plain, 'plans', { limit: 1 });
+    assert.strictEqual(head!.hash, commit.hash);
+    const delta = head!.commit.delta;
+    assert.ok(delta.type === 'some', 'the commit names the delta');
+    for (const named of [head!.commit.state, delta.value]) {
+      const manifest = batch.find((write) => write.hash === named);
+      assert.ok(manifest?.kind === 'manifest', `the manifest ${named.slice(0, 8)} the commit names is of the batch`);
+    }
   });
 
-  it('an edit stores its run\'s task object and argument in one batch, then its state, tuple and commit in one batch', async () => {
+  it('an edit stores its run\'s task object and argument in one batch, then everything it makes of the run\'s delta in one ordered batch: the manifests, then the state, its tuple and the commit', async () => {
     assert.strictEqual((await recordMutate(storage, realRunner, repo, ws, 'plans', 'seed', [], { actor: 'cli:test' })).kind, 'committed');
     const watched = watchedStore(storage);
     const key = encodeBeast2For(StringType)('p-7');
@@ -2190,10 +2248,21 @@ describe('the mutation delta', () => {
     assert.strictEqual(outcome.kind, 'committed', JSON.stringify(outcome));
 
     const writes = await assertSafelyStored(storage, repo, watched.log);
+    const task = writeOf(writes, 'task');
     const argument = writes.find((write) => write.hash === sha256Hex(key) && !write.unit);
-    assert.ok(argument !== undefined && oneBatch(writeOf(writes, 'task'), argument), 'the run\'s task object and its argument are stored in one batch');
+    assert.ok(argument !== undefined && oneBatch(task, argument), 'the run\'s task object and its argument are stored in one batch');
     const [state, tuple, commit] = ['state', 'args', 'commit'].map((kind) => writeOf(writes, kind));
-    assert.ok(oneBatch(state!, tuple!, commit!), 'the state, the arguments\' tuple and the commit are stored in one batch');
+    assert.ok(oneOrderedBatch(state!, tuple!, commit!), 'the state, the arguments\' tuple and the commit are stored in one ordered batch, the commit after what it names');
+    // The state names the primary and the index, whose manifests the apply
+    // made: they are of the same batch, before the state.
+    const held = await readRecordState(storage, repo, state!.hash);
+    if (held.kind === 'composite') throw new Error('expected plain record state');
+    for (const named of [held.primary, held.indexes.get('by_status')!.manifest]) {
+      const manifest = writes.find((write) => write.hash === named && !write.unit);
+      assert.ok(manifest !== undefined && oneOrderedBatch(manifest, state!), `the manifest ${named.slice(0, 8)} is given before the state that names it`);
+    }
+    assert.strictEqual(ownBatches(writes), 2, 'and the edit itself stores nothing else: the program\'s batch, then the one ordered batch');
+    assert.ok(task.end < writes.find((write) => write.batch === commit!.batch)!.start, 'the ordered batch is begun once the program\'s is stored');
   });
 
   it('a reindex stores its state and commit in one batch', async () => {
@@ -2234,6 +2303,40 @@ describe('the mutation delta', () => {
 
     const writes = await assertSafelyStored(storage, repo, watched.log);
     assert.ok(oneBatch(writeOf(writes, 'state'), writeOf(writes, 'commit')), 'the state and the commit are stored in one batch');
+  });
+
+  it('a deploy\'s index commit refuses a store that names an object of its batch otherwise than by its content\'s hash, and writes no ref naming it (#1088)', async () => {
+    // A commit that stores its own batch, where a mutation's is stored with
+    // everything the mutation made: the same refusal, of the batch it stores.
+    assert.strictEqual((await recordMutate(storage, realRunner, repo, ws, 'plans', 'seed', [], { actor: 'cli:test' })).kind, 'committed');
+    const ref = await storage.datasets.read(repo, ws, 'records/plans');
+    assert.ok(ref && ref.type === 'value');
+    const held = await readRecordState(storage, repo, ref.value.hash);
+    if (held.kind === 'composite') throw new Error('expected plain record state');
+
+    const objects = storage.objects;
+    const writeMany = objects.writeMany.bind(objects);
+    let state = '';
+    objects.writeMany = async (r: string, batch: readonly Uint8Array[]) => {
+      const hashes = await writeMany(r, batch);
+      return hashes.map((hash, i) => {
+        if (objectKind(batch[i]!) !== 'state') return hash;
+        state = hash;
+        return 'f'.repeat(64);
+      });
+    };
+    try {
+      await assert.rejects(
+        commitDeployIndexes(storage, repo, ws, [{ path: 'records/plans', state: ref.value.hash, primary: held.primary, indexes: held.indexes }]),
+        (err: unknown) => {
+          assert.ok(err instanceof Error);
+          assert.strictEqual(err.message, `the store named an object ${'f'.repeat(64)}, whose content's hash is ${state}`);
+          return true;
+        });
+    } finally {
+      objects.writeMany = writeMany;
+    }
+    assert.deepStrictEqual(await storage.datasets.read(repo, ws, 'records/plans'), ref, 'the record\'s ref is as it was');
   });
 });
 

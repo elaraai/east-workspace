@@ -14,6 +14,12 @@
  * one after another, each waiting on the last, which the wrapper counts by
  * delaying every call. Before #1573 this write made 94 calls in 56 rounds.
  *
+ * What the write makes once its program has run — the delta's rows applied to
+ * the primary and to the index, the manifests, the state, the arguments'
+ * tuple and the commit — is held and stored in one ordered batch before the
+ * ref names the commit (east-workspace#1981), where it was six calls, three
+ * of them rounds of their own.
+ *
  * `E3_MEASURE=1` prints the calls the write made, by store and method, and by
  * round.
  */
@@ -55,11 +61,20 @@ const HOUR = 3_600_000;
  *  varied with how fast the machine ran. */
 const ROUND_TRIP_MS = 100;
 
-/** The most calls the write may make: 94 before #1573, 61 since, +1 for post-commit durable wake. */
-const CALL_BUDGET = 64;
+/** The most calls the write may make: 94 before #1573, 61 since, +1 for post-commit durable wake; 57 since #1981,
+ *  whose one ordered batch stands for six calls to write objects. */
+const CALL_BUDGET = 59;
 
-/** The most rounds the write may take: 56 before #1573, 23 since, +1 for post-commit durable wake, +1 for strict L1->L2 lock acquisition order. */
-const ROUND_BUDGET = 28;
+/** The most rounds the write may take: 56 before #1573, 23 since, +1 for post-commit durable wake, +1 for strict
+ *  L1->L2 lock acquisition order; 26 as measured before #1981, and 25 since. The writes it made as it went ran
+ *  beside the apply's reads, in the reads' rounds, and three more were rounds of their own, where the ordered batch
+ *  is one: so the rounds count the apply's reads one after another now, which the writes beside them had joined. */
+const ROUND_BUDGET = 27;
+
+/** The calls that ask the store to write objects. */
+const OBJECT_WRITES: ReadonlySet<string> = new Set([
+  'objects.write', 'objects.writeMany', 'objects.writeOrdered', 'objects.writeStream', 'objects.adoptFile',
+]);
 
 /** An entry, its key's `i`th in its group: eight hours long, an hour after the one before. */
 function entry(i: number, group: string): [string, EntryRow] {
@@ -192,5 +207,20 @@ describe('the storage calls a record write makes', () => {
     }
     assert.ok(calls.length <= CALL_BUDGET, `the write made ${calls.length} calls, over its budget of ${CALL_BUDGET}`);
     assert.ok(rounds(calls) <= ROUND_BUDGET, `the write took ${rounds(calls)} rounds, over its budget of ${ROUND_BUDGET}`);
+
+    // Once its program's run has ended, the write asks the store to write
+    // objects once: everything it makes, in one ordered batch, which is stored
+    // before the ref names its commit (#1981). Whatever was written before
+    // that — the run's task object and argument, the run's own output — had
+    // been stored before the run ended.
+    const ran = calls.filter((call) => call.name === 'refs.executionWrite').map((call) => call.settled);
+    assert.ok(ran.length > 0, 'the program ran as an execution');
+    const written = calls.filter((call) => OBJECT_WRITES.has(call.name) && call.at >= Math.max(...ran)).map((call) => call.name);
+    assert.deepStrictEqual(written, ['objects.writeOrdered'], 'the write stores what it makes in one ordered batch');
+    const batches = calls.filter((call) => call.name === 'objects.writeOrdered');
+    assert.strictEqual(batches.length, 1, 'and asks for no other');
+    const swings = calls.filter((call) => call.name.startsWith('datasets.write'));
+    assert.deepStrictEqual(swings.map((call) => call.name), ['datasets.writeIf'], 'the ref is written once');
+    assert.ok(batches[0]!.settled <= swings[0]!.at, 'once the batch is stored');
   });
 });

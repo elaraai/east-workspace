@@ -387,6 +387,12 @@ function createPortableScratchStorage(repo: string): StorageBackend {
     writeMany(_r: string, list: readonly Uint8Array[]): Promise<string[]> {
       return Promise.all(list.map((d) => objectStore.write(_r, d)));
     },
+    async writeOrdered(_r: string, list: readonly Uint8Array[]): Promise<string[]> {
+      // One at a time, in the order given: an object is held only once those before it are
+      const hashes: string[] = [];
+      for (const d of list) hashes.push(await objectStore.write(_r, d));
+      return hashes;
+    },
     async writeStream(_r: string, stream: AsyncIterable<Uint8Array>): Promise<string> {
       const chunks: Uint8Array[] = [];
       let total = 0;

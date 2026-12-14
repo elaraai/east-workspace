@@ -73,6 +73,54 @@ export function objectStoreTests(setup: BackendSetup): void {
       assert.deepEqual(await storage.repos.gcNoteUnreachable(repo, [held], start + 1), [start + 1], 'the write cleared the note');
     });
 
+    it('writes an ordered batch, each object given after those it names, as it writes each, and answers their hashes in the order given', async (t) => {
+      const { storage, repo } = await setup(t);
+      const held = await storage.objects.write(repo, bytes('held already'));
+      const before = await storage.objects.count(repo);
+
+      // Each names what is given before it, as a manifest names its segments
+      // and a commit its state: a leaf, an object the store holds, a branch
+      // naming the leaf, the leaf again, and a root naming the branch and the
+      // held object.
+      const leaf = bytes('a leaf');
+      const branch = bytes(`a branch naming ${computeHash(leaf)}`);
+      const root = bytes(`a root naming ${computeHash(branch)} and ${held}`);
+      const batch = [leaf, bytes('held already'), branch, leaf, root];
+      const hashes = await storage.objects.writeOrdered(repo, batch);
+      assert.deepEqual(hashes, batch.map((data) => computeHash(data)));
+      assert.equal(hashes[1], held);
+      assert.deepEqual(await Promise.all(hashes.map(async (hash) => text(await storage.objects.read(repo, hash)))), batch.map(text));
+      assert.equal(await storage.objects.count(repo), before + 3, 'an object given twice, or held, is stored once');
+      assert.deepEqual(await storage.objects.writeOrdered(repo, []), []);
+      assert.equal(await storage.objects.count(repo), before + 3, 'an empty batch stores nothing');
+    });
+
+    it('stores an ordered batch of more objects than it writes at once, every one of them', async (t) => {
+      const { storage, repo } = await setup(t);
+      const before = await storage.objects.count(repo);
+
+      // A chain: each object names the one before it, so the order given is
+      // the only order that stores none before what it names.
+      const batch: Uint8Array[] = [];
+      for (let i = 0; i < 100; i++) {
+        batch.push(bytes(i === 0 ? 'the first of a chain' : `link ${i}, naming ${computeHash(batch[i - 1]!)}`));
+      }
+      const hashes = await storage.objects.writeOrdered(repo, batch);
+      assert.deepEqual(hashes, batch.map((data) => computeHash(data)));
+      assert.equal(await storage.objects.count(repo), before + 100);
+      assert.deepEqual(await storage.objects.touch(repo, hashes), hashes.map(() => true));
+      assert.equal(text(await storage.objects.read(repo, hashes[99]!)), text(batch[99]!));
+    });
+
+    it('re-references the objects of an ordered batch it holds, as a write of each does', async (t) => {
+      const { storage, repo } = await setup(t);
+      const start = Date.now();
+      const held = await storage.objects.write(repo, bytes('held'));
+      assert.deepEqual(await storage.repos.gcNoteUnreachable(repo, [held], start), [start]);
+      await storage.objects.writeOrdered(repo, [bytes('new'), bytes('held')]);
+      assert.deepEqual(await storage.repos.gcNoteUnreachable(repo, [held], start + 1), [start + 1], 'the write cleared the note');
+    });
+
     it('writes a stream of chunks as the object of their bytes', async (t) => {
       const { storage, repo } = await setup(t);
       async function* chunks(): AsyncIterable<Uint8Array> {

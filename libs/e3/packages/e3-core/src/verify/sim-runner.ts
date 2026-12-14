@@ -201,7 +201,7 @@ export class AmbiguousWriteError extends Error {
   }
 }
 
-/** Error thrown for an injected transient backend failure (write did not land, or only partially landed for `writeMany`). */
+/** Error thrown for an injected transient backend failure (write did not land, or only partially landed for `writeMany` and `writeOrdered`). */
 export class SimulatedTransientError extends Error {
   /** Store operation that failed transiently. */
   readonly operation: string;
@@ -288,7 +288,11 @@ export interface FaultPolicy {
   readonly seed?: number;
   /** Probability [0, 1] of throwing {@link SimulatedTransientError} BEFORE an object read/write/touch/stat. */
   readonly transientObjectErrorRate?: number;
-  /** Probability [0, 1] of partial `objects.writeMany` (writes first half, then throws transient error). */
+  /**
+   * Probability [0, 1] of partial `objects.writeMany` or `objects.writeOrdered` (writes first half, then throws
+   * transient error). Of an ordered batch the half that lands is the leading one: what a store that failed there
+   * would hold, since it holds an object only once it holds every object given before it.
+   */
   readonly partialWriteManyRate?: number;
   /** Probability [0, 1] of throwing {@link SimulatedTransientError} BEFORE a dataset/ref/state read or write. */
   readonly transientRefErrorRate?: number;
@@ -318,7 +322,7 @@ export interface FaultPolicy {
   readonly beforeDatasetWriteIf?: (repo: string, ws: string, path: string, expectedRevision: string | null) => Promise<void> | void;
   /** Optional deterministic interleaving hook called after `datasets.writeIf` commits. */
   readonly afterDatasetWriteIf?: (repo: string, ws: string, path: string) => Promise<void> | void;
-  /** Optional deterministic interleaving hook called before `objects.write` / `writeMany`. */
+  /** Optional deterministic interleaving hook called before `objects.write` / `writeMany` / `writeOrdered` / `writeStream`. */
   readonly beforeObjectWrite?: (repo: string, count: number) => Promise<void> | void;
   /** Optional deterministic interleaving hook called before `objects.touch`. */
   readonly beforeObjectTouch?: (repo: string, hashes: readonly string[]) => Promise<void> | void;
@@ -667,20 +671,21 @@ export class FaultInjectingStorage implements StorageBackend {
             return target.writeStream(repo, stream);
           };
         }
-        if (prop === 'writeMany') {
+        if (prop === 'writeMany' || prop === 'writeOrdered') {
           return async (repo: string, objects: readonly Uint8Array[]) => {
             this.metrics.objectWrites += objects.length;
-            maybeTransientObject(`objects.writeMany(${objects.length})`);
+            maybeTransientObject(`objects.${prop}(${objects.length})`);
             if (this.policy.beforeObjectWrite !== undefined) await this.policy.beforeObjectWrite(repo, objects.length);
             const partialRate = this.policy.partialWriteManyRate ?? 0;
             if (objects.length >= 2 && partialRate > 0 && drawRand() < partialRate) {
+              // The leading half lands: of an ordered batch, what a store that failed there would hold
               const split = Math.max(1, Math.floor(objects.length / 2));
-              await target.writeMany(repo, objects.slice(0, split));
+              await target[prop](repo, objects.slice(0, split));
               this.metrics.injectedPartialBatches++;
               this.metrics.injectedTransientErrors++;
-              throw new SimulatedTransientError(`objects.writeMany(partial ${split}/${objects.length})`);
+              throw new SimulatedTransientError(`objects.${prop}(partial ${split}/${objects.length})`);
             }
-            return target.writeMany(repo, objects);
+            return target[prop](repo, objects);
           };
         }
         if (prop === 'touch') {

@@ -75,6 +75,7 @@ import { refPathToKeypath } from './dataset-refs.js';
 import { DatasetRefConflictError, RecordHistoryDepthError, WorkspaceLockError, checkName, lockStateToHolderInfo } from './errors.js';
 import { touchReachable } from './gc-graph.js';
 import { acquireRunningWork, wakeWorkspace } from './running-work.js';
+import { withPendingObjects } from './pending-objects.js';
 import type { StorageBackend, LockHandle } from './storage/interfaces.js';
 import type { TaskResult, TaskRunner } from './execution/interfaces.js';
 
@@ -892,6 +893,11 @@ async function storeNamed(storage: StorageBackend, repo: string, objects: readon
  * leaves only objects nothing names, which gc reclaims. A record with no index
  * writes no state object: its ref names its primary manifest.
  *
+ * Through a backend that holds its objects (`withPendingObjects`), as a
+ * mutation's attempt writes, the three are held after the manifests the state
+ * names, the state and the tuple before the commit that names them, and are
+ * stored with them when the caller flushes it, before it writes the ref.
+ *
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param state - The primary and the indexes the state names
@@ -1149,14 +1155,39 @@ async function runUnit(
  * and the loop retries against fresher state. Two mutations on the same record
  * serialize; mutations on different records never contend.
  *
- * A write's objects go to the store in waves, the objects of each in one
- * batch: the run's task object and its arguments, the same for every attempt,
+ * The run's task object and its arguments, the same for every attempt, are
  * stored once beside the state's first read, once the record's ref shows the
- * call runs; the new state's segments, then each target's manifest; and the
- * state object, the arguments' tuple and the commit. A wave is stored before
- * the next names it, and every one before the ref does. Nothing written is
- * read back: a patch's delta is applied from the entries in hand while it is
- * stored.
+ * call runs: the program's run reads them, in a process of its own, so they
+ * are never held. Everything an attempt makes after its program has run — the
+ * new state's segments, each target's manifest, a patch's own delta, the state
+ * object, the arguments' tuple and the commit, and what a rebase onto a newer
+ * head makes — is held as it is made (`withPendingObjects`) and stored in one
+ * ordered batch (`ObjectStore.writeOrdered`), each object after those it
+ * names, before the ref names the commit: a store whose writes are requests is
+ * waited on once for all of them, where each wave of them waited on it in
+ * turn.
+ *
+ * An attempt that ends before its commit is made — its program failed, ran out
+ * of time or was aborted, or its delta disagreed with the state it landed on,
+ * a `conflict` with a `detail` — stores none of them, save what an attempt
+ * that makes more than `PENDING_BYTES` stored as it went. An attempt that
+ * loses the ref's swing to another writer has stored them, as it must before
+ * the ref could name them: nothing names them, and gc collects them. Nothing
+ * written is read back from the store: a patch's delta is applied from the
+ * entries in hand, and a read of an object held is answered from what is held.
+ *
+ * @remarks
+ * Only a mutation's attempt holds its objects so, and that is by choice. A
+ * reindex, a deploy's index commit and a system commit (a rollback, a restore,
+ * a record's first state) build indexes in units of the runner, which read the
+ * store: what such a commit splits or splices is stored before the unit that
+ * reads it starts, the units store what they build, and what is left to the
+ * commit is one batch already — the state, the arguments' tuple and the commit
+ * ({@link storeCommit}). A compaction and a deploy's genesis store one commit
+ * each. A draft ({@link recordLayDraft}) is stored as it is laid: the program
+ * of the draft laid over it reads it from the store, and the caller names it
+ * later. A load (`record-load.ts`) stores in bulk, at its source's pace, not a
+ * person's.
  *
  * @throws {InvalidNameError} When `ws` is no workspace's name, before a lock
  *   is taken
@@ -1255,9 +1286,11 @@ export async function recordMutate(
           ...(opts.signal !== undefined && { signal: opts.signal }),
           ...(opts.verbose !== undefined && { verbose: opts.verbose }),
         };
+        // What the attempt makes is held until its commit is ready to be named
+        const held = withPendingObjects(storage);
         const write = mutObj.programIr === ''
           ? await writeWholeState(storage, runner, repo, mutObj, state, args, run, program)
-          : await writeDelta(storage, runner, repo, mutObj, state, args, run, program, ownDelta, solutionSources, resolved.type);
+          : await writeDelta(storage, runner, repo, mutObj, state, args, run, program, ownDelta, solutionSources, resolved.type, held.storage);
         if ('failure' in write) return write.failure;
         if ('conflictDetail' in write) return { kind: 'conflict', attempts: attempt, detail: write.conflictDetail };
 
@@ -1271,7 +1304,7 @@ export async function recordMutate(
         let sparsePatchChecked: boolean | undefined;
         for (;;) {
           const prevCommit = commitRefValue.versions.get(resolved.selfKeypath);
-          const { stateHash: newStateHash, commitHash } = await storeCommit(storage, repo,
+          const { stateHash: newStateHash, commitHash } = await storeCommit(held.storage, repo,
             commitState,
             {
               parent: prevCommit !== undefined ? some(prevCommit) : none,
@@ -1281,6 +1314,9 @@ export async function recordMutate(
               delta: write.delta !== undefined ? some(write.delta) : none,
             },
             argsTuple);
+          // Every object the attempt made is stored, each after those it
+          // names, before the ref names the commit
+          await held.pending.flush();
 
           // Self-vector carries the head commit; the idempotency slots (when keyed)
           // let the next retry short-circuit. Every mutation rewrites them — one
@@ -1329,6 +1365,7 @@ export async function recordMutate(
                   const rebased = latestState.kind === 'composite'
                     ? await tryRebaseCompositePatch(
                       storage, runner, repo, resolved, write.baseState, write.state, write.delta, write.deltaResult, latestState, run, hardDeadline,
+                      held.storage,
                     )
                     : null;
                   if (rebased !== null) {
@@ -1456,6 +1493,15 @@ function isSparsePatchArg(recordType: EastTypeValue, arg: Uint8Array | undefined
  *
  * Returns `null` when any touched solution source or index declaration moved
  * (requiring a normal CAS retry).
+ *
+ * @remarks
+ * What the rebase itself makes — the primary spliced again, a summary's merged
+ * manifest with the patch's net delta applied — is written through `into`, as
+ * the attempt's own objects are ({@link writeDelta}): the same backend, or one
+ * that holds its objects until the caller stores them with the rebased commit.
+ * A summary merged again whole runs as a unit, which reads and writes
+ * `storage`: every manifest it is handed was stored before the swing the
+ * attempt lost.
  */
 async function tryRebaseCompositePatch(
   storage: StorageBackend,
@@ -1469,6 +1515,7 @@ async function tryRebaseCompositePatch(
   latestState: CompositeRecordStateRefs,
   run: RunContext,
   hardDeadline?: number,
+  into: StorageBackend = storage,
 ): Promise<{ readonly state: CompositeRecordStateRefs } | UnitFailure | null> {
   // Index schemas must still match declared package.
   if (latestState.indexes.size !== resolved.indexes.size) return null;
@@ -1493,7 +1540,7 @@ async function tryRebaseCompositePatch(
   for (const [src, hash] of deltaResult.sources) rebasedSources.set(src, hash);
   const rebasedPrimary = deltaResult.sources.size === 0
     ? latestState.primary
-    : await splicePrimaryManifest(storage, repo, rebasedSources, resolved.type);
+    : await splicePrimaryManifest(into, repo, rebasedSources, resolved.type);
 
   // Overlay per-source index manifests; for summary indexes whose `merged` moved
   // concurrently (e.g. external load landed), apply our small net summary delta
@@ -1519,7 +1566,7 @@ async function tryRebaseCompositePatch(
   if (movedSummaries.size > 0) {
     let rebasedMerged: Map<string, string> | null = null;
     try {
-      rebasedMerged = await applyCompositeSummaryMergedDelta(storage, repo, movedSummaries, deltaHash);
+      rebasedMerged = await applyCompositeSummaryMergedDelta(into, repo, movedSummaries, deltaHash);
     } catch (err) {
       if (!(err instanceof SummaryIntegrityError)) throw err;
     }
@@ -1682,6 +1729,13 @@ export function assertRecordIndexesMatch(
 
 /**
  * The delta protocol: run the mutation's program, apply what it emits.
+ *
+ * @remarks
+ * The program's run reads and writes `storage`, as its runner does. What the
+ * apply makes of its delta — the segments, the manifests, a patch's own delta —
+ * is written through `into`: the same backend, or one that holds its objects
+ * until the caller stores them (`withPendingObjects`), which reads back what
+ * it holds.
  */
 async function writeDelta(
   storage: StorageBackend,
@@ -1695,6 +1749,7 @@ async function writeDelta(
   ownDelta: boolean,
   solutionSources?: ReadonlySet<string>,
   declaredType?: EastTypeValue,
+  into: StorageBackend = storage,
 ): Promise<MutationWrite> {
   if (state.kind === 'composite') {
     const allowed = solutionSources ?? new Set(state.sources.keys());
@@ -1709,15 +1764,15 @@ async function writeDelta(
     try {
       if (patch !== null) {
         [deltaResult, deltaHash] = await bothSettled(
-          applyCompositeDeltaEntries(storage, repo, state, heldEntries(patch), allowed),
-          storeDelta(storage, repo, patch),
+          applyCompositeDeltaEntries(into, repo, state, heldEntries(patch), allowed),
+          storeDelta(into, repo, patch),
         );
       } else {
         const [taskHash, ...argHashes] = await (program ?? storeProgram(storage, repo, mutObj, args));
         const ran = await runUnit(storage, runner, repo, taskHash!, [state.primary, ...argHashes], run);
         if ('failure' in ran) return ran;
         deltaHash = ran.output;
-        deltaResult = await applyCompositeDelta(storage, repo, state, deltaHash, allowed);
+        deltaResult = await applyCompositeDelta(into, repo, state, deltaHash, allowed);
       }
     } catch (err) {
       if (err instanceof ExternalSourceWriteError) return { failure: { kind: 'invalid', message: err.message } };
@@ -1730,7 +1785,7 @@ async function writeDelta(
     for (const [src, hash] of deltaResult.sources) nextSources.set(src, hash);
     const nextPrimary = deltaResult.sources.size === 0
       ? state.primary
-      : await splicePrimaryManifest(storage, repo, nextSources, declaredType);
+      : await splicePrimaryManifest(into, repo, nextSources, declaredType);
     const nextIndexes = new Map<string, CompositeRecordIndexState>(
       [...state.indexes].map(([name, entry]) => [name, { ...entry, sources: new Map(entry.sources) }]),
     );
@@ -1774,15 +1829,15 @@ async function writeDelta(
       // The client's patch is the delta, held here: it is applied from the
       // entries in hand while it is stored, and never read back
       [written, deltaHash] = await bothSettled(
-        applyDeltaEntries(storage, repo, targets, heldEntries(patch)),
-        storeDelta(storage, repo, patch),
+        applyDeltaEntries(into, repo, targets, heldEntries(patch)),
+        storeDelta(into, repo, patch),
       );
     } else {
       const [taskHash, ...argHashes] = await (program ?? storeProgram(storage, repo, mutObj, args));
       const ran = await runUnit(storage, runner, repo, taskHash!, [state.primary, ...argHashes], run);
       if ('failure' in ran) return ran;
       deltaHash = ran.output;
-      written = await applyDelta(storage, repo, targets, deltaHash);
+      written = await applyDelta(into, repo, targets, deltaHash);
     }
   } catch (err) {
     if (err instanceof ExternalSourceWriteError) return { failure: { kind: 'invalid', message: err.message } };

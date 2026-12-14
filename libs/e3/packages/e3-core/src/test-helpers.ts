@@ -239,8 +239,8 @@ export function withLogStore(storage: StorageBackend, logs: LogStore): StorageBa
  *
  * @remarks
  * A test of what a path reads counts by it: an object read once, or never
- * asked for. A method that takes no single hash (`writeMany`, `touch`) is not
- * told.
+ * asked for. A method that takes no single hash (`writeMany`, `writeOrdered`,
+ * `touch`) is not told.
  *
  * @param storage - The backend
  * @param asked - Told the object store's method and the object's hash, before

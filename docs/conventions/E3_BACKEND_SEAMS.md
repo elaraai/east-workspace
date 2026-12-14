@@ -74,6 +74,23 @@ since a sweep noted it unreachable, which every write and `ObjectStore.touch`
 deletes by: on a store that keeps versions, the version the note stood over
 and any older, never one a write stored after the delete.
 
+**Objects that name one another are stored in the order given.** A record's
+mutation holds what it makes once its program has run — the new segments, the
+manifests that name them, the state, the commit (`withPendingObjects`) — and
+stores it in one call before the ref names its commit:
+`ObjectStore.writeOrdered`, each object given after those it names. It stores
+and re-references each as `write` does, and promises what `writeMany` does
+not: the store never comes to hold an object of the batch without those given
+before it, so a failure leaves a leading part of the batch, never an object
+naming one the store lacks. How is the backend's. The local store stages the
+objects' bytes sixteen at a time and renames each into place once the one given
+before it has its name; the in-memory one writes each in turn; e3-web writes
+the blobs at once and names them in its one catalogue transaction, none after
+one that failed. A store whose writes are requests sends the bytes at once and
+registers them in the order given, a few requests whatever the batch's length,
+so its caller waits on it once. The object store's suite pins it
+(`objectStoreTests`).
+
 **gc beside running work holds nothing.** A backend whose runs last days
 cannot hold a repository still for its gc, so gc given a retention window
 (`repoGc`'s `retention`, `repoGcStep`) takes no lock. An object goes only once

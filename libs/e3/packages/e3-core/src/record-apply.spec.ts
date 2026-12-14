@@ -97,9 +97,9 @@ function countingStore(inner: StorageBackend): StorageBackend & { cost: { reads:
           return hash;
         };
       }
-      if (property === 'writeMany') {
+      if (property === 'writeMany' || property === 'writeOrdered') {
         return async (repo: string, batch: readonly Uint8Array[]) => {
-          const hashes = await target.writeMany(repo, batch);
+          const hashes = await target[property](repo, batch);
           cost.writes += batch.length;
           for (const bytes of batch) cost.bytes += bytes.byteLength;
           return hashes;

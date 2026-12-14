@@ -79,6 +79,14 @@ class InMemoryObjectStore implements ObjectStore {
     return Promise.all(objects.map((data) => this.write(repo, data)));
   }
 
+  /** Writes each object as {@link write} does, one after another in the
+   *  order given: the store holds none of them before those given before it. */
+  async writeOrdered(repo: string, objects: readonly Uint8Array[]): Promise<string[]> {
+    const hashes: string[] = [];
+    for (const data of objects) hashes.push(await this.write(repo, data));
+    return hashes;
+  }
+
   async touch(repo: string, hashes: readonly string[]): Promise<boolean[]> {
     for (const hash of hashes) checkHash('object hash', hash);
     const repoObjects = this.getRepoObjects(repo);

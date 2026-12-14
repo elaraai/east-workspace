@@ -193,6 +193,39 @@ export interface ObjectStore {
   writeMany(repo: string, objects: readonly Uint8Array[]): Promise<string[]>;
 
   /**
+   * Write objects that may name one another, each given after those it names,
+   * as one batch: everything a write makes before a ref names it — a
+   * collection's segments, then its manifest, then the object that names the
+   * manifest.
+   *
+   * @remarks
+   * Each object is stored, or re-referenced when the store holds it, as
+   * {@link write} stores it, and an object given twice is stored once. The
+   * store never comes to hold one of the objects without those given before
+   * it, as writes of each in turn leave it: no reader, and no other writer
+   * that finds an object held and takes what it names for held too, meets an
+   * object whose parts are still on their way. An object the store holds
+   * already is re-referenced at some point of the call, before or after the
+   * objects given before it are stored.
+   *
+   * A store whose writes are requests still sends the batch as a few, whatever
+   * its length: one look-up of the objects it holds, the bytes of the rest at
+   * once, and their registrations in the order given. So a caller with several
+   * waves of objects in hand waits on the store once for all of them, where
+   * {@link writeMany}, which promises no order within a batch, has it wait
+   * once for each wave.
+   *
+   * A failure may leave a leading part of the objects it had to store stored,
+   * and never one of them without those given before it: a caller that writes
+   * the batch again stores the rest.
+   *
+   * @param repo - Repository identifier
+   * @param objects - The objects' bytes, each after those it names
+   * @returns Each object's SHA256 hash, in the order given
+   */
+  writeOrdered(repo: string, objects: readonly Uint8Array[]): Promise<string[]>;
+
+  /**
    * Write data from a stream to the object store.
    * @param repo - Repository identifier
    * @param stream - Async iterable of chunks

@@ -391,6 +391,78 @@ export class LocalObjectStore implements ObjectStore {
     return hashes;
   }
 
+  /**
+   * Stores the objects the repository lacks in the order given: the bytes of
+   * each are staged beside where the object goes, {@link OBJECT_CONCURRENCY}
+   * files at a time, and a staged file is renamed into place once the object
+   * given before it has its name.
+   *
+   * @remarks
+   * An object is in the store once its file has its name, so the renames are
+   * what keep the order: each waits for the rename of the object given before
+   * it, and so for every one before that. The bytes, which are what take the
+   * time, are written as {@link writeMany} writes them, and the renames, each
+   * one call that moves no bytes, go on beside the staging of the objects
+   * given after them. So a batch takes about what a batch that promises no
+   * order takes, and no longer than the same objects written wave by wave.
+   *
+   * An object held already is re-referenced as it is looked for. A failure
+   * leaves the objects given before the one that failed stored, names none
+   * given after it, and removes the staging file of each object it did not
+   * name.
+   *
+   * @param repo - Path to the e3 repository
+   * @param objects - The objects' bytes, each after those it names
+   * @returns Each object's SHA256 hash, in the order given
+   */
+  async writeOrdered(repo: string, objects: readonly Uint8Array[]): Promise<string[]> {
+    const hashes = objects.map((data) => computeHash(data));
+    // An object given twice is staged once, at the first place it is given
+    const first = new Map<string, number>();
+    for (const [i, hash] of hashes.entries()) {
+      if (!first.has(hash)) first.set(hash, i);
+    }
+    // Settles once the object last started, and so every object given before
+    // it, has its name. The calls start in the order given, each taking the
+    // promise of the one before it and leaving its own, before it first waits.
+    let named: Promise<void> = Promise.resolve();
+    await eachAtMost([...first.values()], OBJECT_CONCURRENCY, async (i) => {
+      const before = named;
+      let settle!: { resolve: () => void; reject: (reason: unknown) => void };
+      named = new Promise<void>((resolve, reject) => {
+        settle = { resolve, reject };
+      });
+      // Raised by this call; the object given after it, if it was started,
+      // fails as this one did
+      named.catch(() => { /* raised below */ });
+      let stagingPath: string | undefined;
+      try {
+        const hash = hashes[i]!;
+        // Held already: the write re-references it
+        if (!(await objectTouch(repo, hash))) {
+          const filePath = objectPath(repo, hash);
+          const dirPath = path.dirname(filePath);
+          await fs.mkdir(dirPath, { recursive: true });
+          stagingPath = path.join(dirPath, stagingName(path.basename(filePath)));
+          await fs.writeFile(stagingPath, objects[i]!);
+          await before;
+          await commitStaged(stagingPath, filePath);
+          stagingPath = undefined;
+        } else {
+          await before;
+        }
+        settle.resolve();
+      } catch (err) {
+        if (stagingPath !== undefined) {
+          await fs.unlink(stagingPath).catch(() => { /* never written, or removed as its rename failed */ });
+        }
+        settle.reject(err);
+        throw err;
+      }
+    });
+    return hashes;
+  }
+
   async writeStream(repo: string, stream: AsyncIterable<Uint8Array>): Promise<string> {
     return objectWriteStreamIterable(repo, stream);
   }

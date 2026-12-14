@@ -800,6 +800,7 @@ export async function packageZipOpenFrom(
       objects: {
         write: refuse('write an object'),
         writeMany: refuse('write objects'),
+        writeOrdered: refuse('write objects'),
         writeStream: refuse('write an object'),
         touch: refuse('re-reference an object'),
         adoptFile: refuse('adopt a file'),

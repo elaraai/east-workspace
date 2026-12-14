@@ -350,9 +350,10 @@ const PLACE_CHUNK = 1024 * 1024;
  * A write of bytes the store does not hold records its write in flight, writes
  * a new blob, and then names it in the catalogue, in two transactions around
  * the blob's write; one of bytes it holds re-references them instead. A batch
- * ({@link writeMany}) takes the two transactions for every object in it, its
- * blobs written at once between them. Every write and {@link touch} clears the
- * object's unreachable note in the transaction that finds it.
+ * ({@link writeMany}, {@link writeOrdered}) takes the two transactions for
+ * every object in it, its blobs written at once between them. Every write and
+ * {@link touch} clears the object's unreachable note in the transaction that
+ * finds it.
  *
  * East's SHA-256 names bytes whole, so a streamed write, and a file adopted,
  * are held whole to be named.
@@ -378,6 +379,30 @@ export class WebObjectStore implements ObjectStore {
   async writeMany(repo: string, objects: readonly Uint8Array[]): Promise<string[]> {
     const hashes = objects.map((data) => computeHash(data));
     await this.store(repo, objects.map((data, i) => ({ hash: hashes[i]!, data })));
+    return hashes;
+  }
+
+  /**
+   * Stores the objects as {@link writeMany} does, in the same two
+   * transactions, but for what a failure leaves: the one transaction that
+   * names the batch's new objects in the catalogue names none given after one
+   * it does not name ({@link store}).
+   *
+   * @remarks
+   * The catalogue is what holds an object, and a transaction's writes land
+   * together or not at all, so the store never holds one of the objects
+   * without those given before it, and the blobs are still written at once.
+   *
+   * @param repo - Repository identifier
+   * @param objects - The objects' bytes, each after those it names
+   * @returns Each object's SHA256 hash, in the order given
+   * @throws {Error} When a blob's write fails, or a sweep took a write in
+   *   flight for abandoned: the objects given before it are stored, and none
+   *   after it
+   */
+  async writeOrdered(repo: string, objects: readonly Uint8Array[]): Promise<string[]> {
+    const hashes = objects.map((data) => computeHash(data));
+    await this.store(repo, objects.map((data, i) => ({ hash: hashes[i]!, data })), true);
     return hashes;
   }
 
@@ -416,11 +441,21 @@ export class WebObjectStore implements ObjectStore {
    * stored, and the rest are. Nothing is left of one that is not — its record
    * in flight goes in the naming transaction, and its blob after it.
    *
+   * Given `ordered`, the objects are each given after those they name, and
+   * the naming transaction names none given after one it does not name: the
+   * new objects named are those given before the first that failed, so none is
+   * in the catalogue without those before it.
+   *
+   * @param repo - Repository identifier
+   * @param objects - The objects' bytes, each under its hash
+   * @param ordered - Whether an object that is not stored keeps those given
+   *   after it from being stored
    * @throws {Error} When a blob's write fails, or a sweep took a write in
    *   flight for abandoned, as one with no age gate beside running work may:
-   *   the first such failure, once every other object is stored
+   *   the first such failure, once every other object is stored, or, given
+   *   `ordered`, every object given before it
    */
-  private async store(repo: string, objects: ReadonlyArray<{ readonly hash: string; readonly data: Uint8Array }>): Promise<void> {
+  private async store(repo: string, objects: ReadonlyArray<{ readonly hash: string; readonly data: Uint8Array }>, ordered = false): Promise<void> {
     // One write of each object: a transaction names its record once
     const distinct = new Map<string, Uint8Array>();
     for (const { hash, data } of objects) if (!distinct.has(hash)) distinct.set(hash, data);
@@ -449,14 +484,19 @@ export class WebObjectStore implements ObjectStore {
       const now = Date.now();
       const unnamed: string[] = [];
       const taken: string[] = [];
+      // Whether an object before this one, in the order given, is not named:
+      // of an ordered batch, none after it is
+      let stopped = false;
       for (const [i, { hash, blob, data }] of fresh.entries()) {
         if (written[i]!.status === 'rejected') {
           tx.delete(recordKeys.pending(repo, blob));
+          stopped = ordered;
           continue;
         }
         if ((await tx.get(recordKeys.pending(repo, blob))) === null) {
           unnamed.push(blob);
           taken.push(hash);
+          stopped = ordered;
           continue;
         }
         tx.delete(recordKeys.pending(repo, blob));
@@ -467,14 +507,20 @@ export class WebObjectStore implements ObjectStore {
           unnamed.push(blob);
           continue;
         }
+        if (stopped) {
+          // Its blob was written, and names nothing: what it names may not be stored
+          unnamed.push(blob);
+          continue;
+        }
         tx.put(recordKeys.object(repo, hash), encodeObject({
           blob, size: BigInt(data.length), writtenAt: BigInt(now), unreachableSince: none,
         }));
       }
       return { unnamed, taken };
     });
-    // The blobs nothing names: bytes another write stored first, and those of
-    // a write the sweep took, which may have landed after its sweep deleted it.
+    // The blobs nothing names: bytes another write stored first, those of a
+    // write the sweep took, which may have landed after its sweep deleted it,
+    // and those of an ordered batch's objects given after one not stored.
     await Promise.all(unnamed.map((blob) => this.blobs.delete(blobKey(repo, blob))));
     const failed = written.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
     if (failed !== undefined) throw failed.reason;

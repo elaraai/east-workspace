@@ -286,6 +286,40 @@ describe('what WebStorage keeps beside its objects and records', () => {
     assert.deepEqual(await sweep(storage, 0, false), { deletedPartials: 0, skippedYoung: 0 }, 'nothing is left to take');
   });
 
+  it('stores of an ordered batch the objects given before the one whose write in flight the sweep took, and none given after it', async (t) => {
+    const blobs = new GatedBlobs();
+    const storage = await origin(t, blobs)();
+    await storage.repos.create(REPO);
+    const [before, taken, after] = [
+      encoder.encode('an ordered batch\'s first object'),
+      encoder.encode('an ordered batch\'s taken object'),
+      encoder.encode('an ordered batch\'s last object, which names the others'),
+    ] as const;
+    const writing = storage.objects.writeOrdered(REPO, [before, taken, after]);
+    // Its blobs are written at once, as a batch's are
+    await blobs.reached(3);
+    // The sweep takes the second object's write in flight, and no other's
+    const blob = blobs.gated.find(({ data }) => Object.is(data, taken))!.key;
+    await storage.adapters.records.transact((tx) => {
+      tx.delete(recordKeys.pending(REPO, blob[blob.length - 1]!));
+      return Promise.resolve();
+    });
+
+    blobs.open();
+    await assert.rejects(writing, /taken for abandoned by gc's sweep/);
+    assert.equal(decoder.decode(await storage.objects.read(REPO, computeHash(before))), 'an ordered batch\'s first object', 'the object given before it is stored');
+    assert.equal(await storage.objects.exists(REPO, computeHash(taken)), false, 'the one it took is not');
+    assert.equal(await storage.objects.exists(REPO, computeHash(after)), false, 'nor the one given after it, though its blob was written: it may name the one that is not stored');
+    assert.deepEqual(await storage.adapters.records.keys(recordKeys.kind(REPO, 'pending')), [], 'no write is left in flight');
+    assert.equal((await blobs.list([REPO])).length, 1, 'and no blob that names nothing');
+    assert.deepEqual(await sweep(storage, 0, false), { deletedPartials: 0, skippedYoung: 0 }, 'nothing is left to take');
+
+    // Written again, the batch stores the rest
+    assert.deepEqual(await storage.objects.writeOrdered(REPO, [before, taken, after]), [before, taken, after].map((data) => computeHash(data)));
+    assert.equal(decoder.decode(await storage.objects.read(REPO, computeHash(after))), 'an ordered batch\'s last object, which names the others');
+    assert.equal((await blobs.list([REPO])).length, 3);
+  });
+
   it('takes a blob nothing names, as a delete cut short between an entry and its blob leaves one, whatever its age', async (t) => {
     const blobs = new MemoryBlobs();
     const storage = await origin(t, blobs)();

@@ -333,3 +333,21 @@ requests; this file is the record of behaviour. Changes land under
   at export, naming the package and the function, where it passed and failed
   at run time. `runnerProvides` takes the function's name; without one it
   answers as before.
+- **A record's mutation waits on the store once for what it makes** (#1981).
+  What an attempt makes once its program has run (a patch's own delta, the new
+  state's segments and manifests, the state, the arguments' tuple, the commit)
+  is held as it is made and stored in one ordered batch before the ref's
+  conditional write, each object after those it names, where each wave of
+  objects waited on the store in turn; an attempt that ends before its commit
+  (a failed or timed-out program, a delta that disagrees with the state)
+  stores none of it. The outcomes, the commit and every stored form are as
+  they were.
+  *Breaking for a storage backend:* `ObjectStore` gains a required
+  `writeOrdered(repo, objects)`, which stores objects that name one another in
+  the order given, so the store never holds one of them without those given
+  before it; e3-core's local and in-memory stores and e3-web's implement it,
+  and the object store's contract suite (`objectStoreTests`) holds a backend
+  to it. *Migration:* a backend outside this repository implements the
+  method; writing each object in turn with `write` is a correct one, and a
+  store whose writes are requests sends the bytes at once and registers them
+  in the order given.
