@@ -19,9 +19,13 @@
  *   template, Preview and Publish… into one ⋯ chip, whose menu holds the three
  *   — Save as template… and Publish… opening their popovers from the chip — then the status.
  * - **The palette** ({@link useStudioPalette}) is the pane before it: a
- *   visual dropped from it is placed at its kind's span, empty, over the
- *   source the page's visuals read most (#1672, BLD-2); a text block at the
- *   full width. **The inspector** is the pane after it, two tabs: Configure
+ *   visual dropped from it is placed empty, over the source the page's visuals
+ *   read most (#1672, BLD-2), at the sizes the drop gives it — but a KPI or a
+ *   text block dropped into a column takes its content's height, and a list or
+ *   a deck dropped at the page's side is 320 px wide (#1962, L13). A page's
+ *   rows and columns are groups among its placements, which the canvas makes
+ *   as a drop asks; a group is selected from the inspector's Within row, never
+ *   by a click on the canvas. **The inspector** is the pane after it, two tabs: Configure
  *   ({@link StudioConfigure}), what the selected placement holds, edited — the
  *   tab a visual or a text block opens on as it is selected, and the one the
  *   canvas's Edit and a visual's Edit visual open (EDT-1) — and Layout
@@ -91,11 +95,11 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Box, Button as ChakraButton, Menu as ChakraMenu } from "@chakra-ui/react";
 import { faDiagramNext, faEllipsis, faLink } from "@fortawesome/free-solid-svg-icons";
 import {
-    ArrayType, IntegerType, OptionType, StringType, decodeBeast2For, encodeBeast2For, equalFor, none, printFor, some, toEastTypeValue, variant, type ValueTypeOf,
+    ArrayType, StringType, decodeBeast2For, encodeBeast2For, equalFor, isValueOf, none, printFor, some, toEastTypeValue, variant, type PatchPath, type ValueTypeOf,
 } from "@elaraai/east";
 import { Editing, EditingDraftFieldType, SnapGrid } from "@elaraai/east-ui/internal";
 import {
-    PalettePageType, Studio, StudioBuilderComponent, StudioCellType, StudioContentType, StudioEntryType, StudioKeyType, builderKeys, studioEditors,
+    PalettePageType, Studio, StudioBuilderComponent, StudioCellType, StudioContentType, StudioEntryType, StudioKeyType, builderKeys, studioEditors, studioFiltersKey, studioSelectionsKey,
 } from "@elaraai/e3-ui/internal";
 import {
     BannerView,
@@ -104,28 +108,33 @@ import {
     NARROW_FRAME,
     SNAP_GRID_HOST_RANK,
     SnapGridEditor,
+    StateRuntime,
     Toolbar,
     implementUIComponent,
     useContainerWidth,
     useFormatters,
     useKeptHistory,
+    usePersistedState,
     useTrackedEvaluation,
     type BuilderFrameDock,
+    type EditIssue,
     type SnapGridEditorCell,
     type SnapGridEditorEditing,
+    type SnapGridEditorHandle,
     type SnapGridEditorValue,
     type SnapGridEntryRef,
     type SnapGridJoined,
     type SnapGridPlacing,
     type ToolbarItem,
 } from "@elaraai/east-ui-components";
-import { layoutRows, useSlotStyles } from "@elaraai/east-ui-components/internal";
+import { keptRead, useSlotStyles, type KeptReader } from "@elaraai/east-ui-components/internal";
 
 import { VisualAnswersProvider } from "../query/visual/answers.js";
 import { startingOf, type PageFilter, type StartingFilter } from "../query/visual/filters.js";
 import { useUnsavedChanges, type LibraryActions } from "../shared/library-frame.js";
 import { openCodec, useOpen } from "../shared/open.js";
 import { StudioConfigure } from "./configure.js";
+import { useConfigureFolds } from "./configure-sections.js";
 import { sourcesRead, useStudioFilterItems } from "./filter-rail.js";
 import { StudioInspector } from "./inspector.js";
 import { useStudioMessages } from "./messages.js";
@@ -138,7 +147,7 @@ import { PageClicksProvider } from "./page-clicks.js";
 import { PageFiltersProvider, forgetPageFilters } from "./page-filters.js";
 import { pageStanding, pageStatusItem } from "./page-status.js";
 import { useStartingFilters, type StartingFilterLabels, type StartingFiltersBatch } from "./starting-filters.js";
-import { isScrollableVisual, visualName } from "./visual/values.js";
+import { componentLeastHeights, leastSize, visualName } from "./visual/values.js";
 import { useStudioPalette, visualCards, type PlacedCard } from "./palette.js";
 import { StudioPhoneBar } from "./phone.js";
 import { StudioPreview, StudioPublishPopover } from "./publish.js";
@@ -163,6 +172,10 @@ type UiState = ValueTypeOf<typeof SnapGrid.Types.UiState>;
 type ApplyState = ValueTypeOf<typeof SnapGrid.Types.ApplyState>;
 /** A change the inspector asks of the canvas. */
 type Request = ValueTypeOf<typeof SnapGrid.Types.Request>;
+/** Where a dropped card lands: its key, its group, that group's direction, whether at the page's side, and the drop's sizes. */
+type Place = ValueTypeOf<typeof SnapGrid.Types.Place>;
+/** Where a group the canvas makes stands: its key, its group, its direction and its sizes. */
+type GroupPlace = ValueTypeOf<typeof SnapGrid.Types.GroupPlace>;
 
 const CellsType = ArrayType(StudioCellType);
 const encodeCells = encodeBeast2For(CellsType);
@@ -180,8 +193,7 @@ const CELL_TYPE = toEastTypeValue(StudioCellType);
 const CELL_DRAFT_TYPE = toEastTypeValue(EditingDraftFieldType(StudioCellType));
 const keyEqual = equalFor(StudioKeyType);
 const stringEqual = equalFor(StringType);
-const intEqual = equalFor(IntegerType);
-const throughEqual = equalFor(OptionType(StringType));
+const sizeEqual = equalFor(SnapGrid.Types.Size);
 const printKey = printFor(StudioKeyType);
 /** How the builder's own open page is kept, and one page told from another. */
 const OPEN_PAGE = openCodec(StudioKeyType);
@@ -197,6 +209,8 @@ const RANK_MORE = SNAP_GRID_HOST_RANK;
 const RANK_STATUS = SNAP_GRID_HOST_RANK + 10;
 /** The fold of Save as template, Preview and Publish into the ⋯ chip: one bundle, applied together. */
 const MORE_BUNDLE = "studio.more";
+/** A list's or a deck's width, dropped at the page's side (#1962, L13): px. */
+const SIDE_WIDTH = 320n;
 
 /** A project's page, as the palette lists it — e3-ui's `palettePages`. */
 type PalettePage = ValueTypeOf<typeof PalettePageType>;
@@ -256,6 +270,11 @@ export interface StudioBuilderInPlace {
     readonly viewEdit: ((unsaved: number) => ToolbarItem) | undefined;
     /** The page's actions: the toolbar's More then always stands at the row's end. */
     readonly actions: StudioPageActions;
+    /** Present when the open page was deleted in another tab while this tab still holds unsaved edits (#1963). */
+    readonly deleted?: {
+        readonly onRecreate: (draft: { readonly title: string; readonly cells: readonly Cell[]; readonly filters: readonly StartingFilter[] }) => Promise<string | undefined>;
+        readonly onDiscard: () => void;
+    } | undefined;
 }
 
 /** What a builder is given beside the page it is over: its payload's parts, but the record. */
@@ -363,6 +382,17 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
     return <StudioBuilderView value={value} source={source} storageKey={storageKey} />;
 });
 
+/** Persisted desktop pane collapsed state across reloads (#1963). */
+interface KeptPanes {
+    readonly start: boolean;
+    readonly end: boolean;
+}
+const DEFAULT_PANES: KeptPanes = { start: false, end: false };
+const readKeptPanes: KeptReader<KeptPanes> = keptRead.record<KeptPanes>({
+    start: keptRead.boolean,
+    end: keptRead.boolean,
+});
+
 /**
  * Renders the builder over one entry of the pages record — see the module
  * docs.
@@ -383,6 +413,8 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
     const sourceNames = useMemo(() => east.sourceNames(sources), [east, sources]);
     // Each listed component's name, by its key: what a placement of it is called in words.
     const componentNames = useMemo(() => east.componentNames(components), [east, components]);
+    // Each listed component's declared least height: what the canvas and the phone's preview lay a placement of it out at.
+    const leastHeights = useMemo(() => componentLeastHeights(components), [components]);
     const keys = useMemo(() => builderKeys(id), [id]);
     const openName = printKey(open);
 
@@ -398,7 +430,13 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
     const width = useContainerWidth(widthRef);
     const phone = width > 0 && width <= NARROW_FRAME;
     const [placing, setPlacing] = useState<SnapGridPlacing | undefined>(undefined);
-    const [collapsed, setCollapsed] = useState({ start: false, end: false });
+    const { state: keptPanes, setState: setKeptPanes } = usePersistedState<KeptPanes>(`${storageKey}.panes`, DEFAULT_PANES, readKeptPanes);
+    const [phoneCollapsed, setPhoneCollapsed] = useState<KeptPanes>({ start: true, end: true });
+    const collapsed = phone ? phoneCollapsed : keptPanes;
+    const setCollapsed = useCallback((update: (was: KeptPanes) => KeptPanes) => {
+        if (phone) setPhoneCollapsed(update);
+        else setKeptPanes(update);
+    }, [phone, setKeptPanes]);
     // The inspector's open tab: Configure, what the placement holds, or Layout (#1672).
     const [inspectorTab, setInspectorTab] = useState<"configure" | "layout">("configure");
     // Save as template's popover, opened from the ⋯ chip's menu (#1229).
@@ -414,7 +452,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         setPlacing(undefined);
         setPublishing(false);
         if (phone) setCollapsed((was) => (was.start ? was : { ...was, start: true }));
-    }, [openName, phone]);
+    }, [openName, phone, setCollapsed]);
 
     // The open page's placements as saved, and as the canvas draws them (its
     // drafts in place).
@@ -448,7 +486,8 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
     const unsaved = useUnsavedChanges(history);
     // Their rail over the canvas's grid, captioned, over the sources the page's visuals read; none for a page whose visuals
     // read no source the surface can filter.
-    const readSources = useMemo(() => sourcesRead(cells), [cells]);
+    const placed = useMemo(() => east.placements([...cells]), [east, cells]);
+    const readSources = useMemo(() => sourcesRead(placed), [placed]);
     const startingItems = useStudioFilterItems(starting.filters, sources, readSources, m.startingFilters());
     const startingRail = startingItems.length === 0 ? undefined : (
         <Box css={filterStyles.starting} data-studio-starting-filters="">
@@ -456,11 +495,33 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
             <Box css={filterStyles.bar}><Toolbar items={startingItems} /></Box>
         </Box>
     );
-    // Open the in-place preview: the page as this browser's reader of it sees it.
+    // Open the in-place preview: snapshot the page's reader filters/selections so anything changed in Preview is restored on exit (#1963).
+    const previewSnapshot = useRef<{ readonly key: StudioKey; readonly filters: Uint8Array | undefined; readonly selections: Uint8Array | undefined } | undefined>(undefined);
+    const restorePreview = useCallback(() => {
+        const snap = previewSnapshot.current;
+        if (snap === undefined) return;
+        previewSnapshot.current = undefined;
+        const store = StateRuntime.getStore();
+        store.write(studioFiltersKey(snap.key), snap.filters);
+        store.write(studioSelectionsKey(snap.key), snap.selections);
+    }, []);
+    useEffect(() => restorePreview, [restorePreview]);
     const showPreview = useCallback(() => {
+        if (previewSnapshot.current === undefined) {
+            const store = StateRuntime.getStore();
+            previewSnapshot.current = {
+                key: open,
+                filters: store.read(studioFiltersKey(open)),
+                selections: store.read(studioSelectionsKey(open)),
+            };
+        }
         setPublishing(false);
         setPreviewing(true);
-    }, []);
+    }, [open]);
+    const exitPreview = useCallback(() => {
+        restorePreview();
+        setPreviewing(false);
+    }, [restorePreview]);
     // What a reader of a page starts with in the preview: the open page's starting filters as drafted, another's as saved.
     const entryAt = source.entryOf;
     const previewStartsWith = useCallback((page: StudioKey): readonly PageFilter[] => {
@@ -485,7 +546,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         return tile.type === "some" ? tile.value : undefined;
     }, [east, tiles, sourceNames]);
     // The open page's placements, each named as its tile is: what the Configure tab's Follows block picks a leader from (#1673).
-    const configurePlacements = useMemo(() => cells.map((cell) => {
+    const configurePlacements = useMemo(() => east.placements([...cells]).map((cell) => {
         // A visual's name is its tile's eyebrow's: its own title, else one made from its wells (TIL-1).
         const visual = cell.content.type === "visual" ? cell.content.value : undefined;
         const source = visual === undefined ? undefined : sources.find((listed) => stringEqual(listed.key, visual.source));
@@ -495,21 +556,24 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
             name: cell.title.type === "some" ? cell.title.value : made ?? tileOf(cell.content)?.name ?? east.contentWords(cell.content, sourceNames, componentNames),
         };
     }), [cells, sources, tileOf, east, sourceNames, componentNames, m]);
-    // Linking on the canvas (LNK-6, LNK-7): a link's edits are requests on its placements, one gesture each — the
-    // leader's first, where linking switched its click, then the follower's, which stays selected.
+    // Linking on the canvas (LNK-6, LNK-7): a link's edits are requests on its placements — multi-request links share a
+    // single join key so one Undo reverses both the leader click switch and the follower link/visual (#1963).
     const asked = useRef<Request[]>([]);
+    const linkSeq = useRef(0);
+    const [requestJoin, setRequestJoin] = useState<string | undefined>(undefined);
     /** Asks the canvas for changes, a gesture each, in order: the first now, each next as the one before is taken. */
     const ask = useCallback((requests: readonly Request[]) => {
         const [first, ...rest] = requests;
         if (first === undefined) return;
         asked.current = rest;
+        setRequestJoin(rest.length > 0 ? `link-${++linkSeq.current}` : undefined);
         setUi({ selected: some(first.key), request: some(first) });
     }, []);
     const onLinked = useCallback((edits: readonly { readonly key: string; readonly visual: Visual }[]) => {
         ask(edits.map(({ key, visual }) => visualRequest(key, visual)));
     }, [ask]);
     const linking = useLinking({ placements: configurePlacements, sources, onLinked });
-    // Add a linked visual (LNK-8): a new column chart in a new row after its leader's, on the leader's source, already
+    // Add a linked visual (LNK-8): a new column chart below its leader, on the leader's source, already
     // following it on the first field its clicks tell — the leader's click switched to select first, where it was not.
     const addLinked = useCallback((leaderKey: string) => {
         const cell = cells.find((held) => held.key === leaderKey);
@@ -518,8 +582,8 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         const chart = visuals.find((card) => card.kind !== undefined && stringEqual(card.kind.type, "column"));
         if (leader === undefined || from === undefined || chart === undefined || chart.kind === undefined) return;
         const content = Studio.visual.of(leader.source, east.emptyView(chart.kind), { follow: { leader: leaderKey, from, to: from, empty: variant("all", null) } });
-        // Its key and its row are the canvas's to set: a fresh key from this one, in the new row.
-        const entry = encodeCell({ key: "linked", row: "", through: none, span: chart.span, height: none, align: variant("top", null), title: none, content });
+        // Its key and its group are the canvas's to set: a fresh key from this one, below its leader.
+        const entry = encodeCell({ key: "linked", parent: none, width: variant("share", 100), height: variant("share", 100), title: none, content });
         ask([
             ...(leader.click.type === "select" ? [] : [visualRequest(leaderKey, { ...leader, click: variant("select", null) })]),
             { key: leaderKey, change: variant("add", entry) },
@@ -528,29 +592,43 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
     // Each tile's placement — kept as the canvas's cells are drawn, so a
     // dropped card's tile finds what it holds, and its title, at once.
     const placedOf = useRef(new Map<string, Cell>());
-    const cellView = useCallback((cell: Cell): SnapGridEditorCell => {
-        placedOf.current.set(cell.key, cell);
-        const tile = tileOf(cell.content);
-        const scrollable = cell.content.type === "visual" && isScrollableVisual(cell.content.value);
-        return {
-            key: cell.key,
-            row: cell.row,
-            through: cell.through,
-            span: cell.span,
-            height: cell.height,
-            // Scrollable visuals (decks, tables, lists) can always shrink below their full content height down to the
-            // smallest Layout height preset (160 px) so the user can drag or pick a shorter scrollable frame.
-            minHeight: scrollable ? some(160n) : none,
-            align: cell.align,
-            // A frameless component and a text block render bare; a component
-            // the surface does not list is its placeholder, in a tile.
-            frame: tile === undefined ? true : tile.frame,
-            label: cell.title.type === "some" ? cell.title : tile === undefined ? none : some(tile.name),
-            icon: tile === undefined ? none : some(tile.icon),
-            // What its code reads, never its key; a component the surface does not list is known by its key alone.
-            meta: tile !== undefined ? (tile.meta.length === 0 ? none : some(tile.meta)) : cell.content.type === "component" ? some(cell.content.value) : none,
-        };
-    }, [tileOf]);
+    const cellsView = useCallback((drawn: readonly Cell[]): SnapGridEditorCell[] => {
+        // How many placements sit directly in each group: what a group's tile says of it.
+        const inGroup = new Map<string, number>();
+        for (const cell of drawn) {
+            if (cell.parent.type === "some") inGroup.set(cell.parent.value, (inGroup.get(cell.parent.value) ?? 0) + 1);
+        }
+        return drawn.map((cell): SnapGridEditorCell => {
+            placedOf.current.set(cell.key, cell);
+            const sizes = { key: cell.key, parent: cell.parent, width: cell.width, height: cell.height };
+            // A group (#1962): its tile frameless, named Row or Column — or its title — and how many it lays out, which way.
+            if (cell.content.type === "group") {
+                const across = cell.content.value.type === "across";
+                const n = inGroup.get(cell.key) ?? 0;
+                return {
+                    ...sizes, direction: some(cell.content.value), minWidth: none, minHeight: none, frame: false,
+                    label: cell.title.type === "some" ? cell.title : some(across ? m.groupRow() : m.groupColumn()),
+                    icon: none, meta: some(m.groupMeta({ n, count: words.number(n), across })),
+                };
+            }
+            const tile = tileOf(cell.content);
+            // No smaller than every part of what it holds needs: a component's by whether it is given a height, and what it declares.
+            const least = leastSize(cell.content, cell.height, leastHeights);
+            return {
+                ...sizes,
+                direction: none,
+                minWidth: least === undefined ? none : some(least.w),
+                minHeight: least === undefined ? none : some(least.h),
+                // A frameless component and a text block render bare; a component
+                // the surface does not list is its placeholder, in a tile.
+                frame: tile === undefined ? true : tile.frame,
+                label: cell.title.type === "some" ? cell.title : tile === undefined ? none : some(tile.name),
+                icon: tile === undefined ? none : some(tile.icon),
+                // What its code reads, never its key; a component the surface does not list is known by its key alone.
+                meta: tile !== undefined ? (tile.meta.length === 0 ? none : some(tile.meta)) : cell.content.type === "component" ? some(cell.content.value) : none,
+            };
+        });
+    }, [tileOf, m, words, leastHeights]);
     const snapshot = useMemo(() => encodeCells([...saved]), [saved]);
     const saveCells = source.saveCells;
     const editing = useMemo((): SnapGridEditorEditing => ({
@@ -570,30 +648,43 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         onApply: some(variant("async", (bytes: Uint8Array) => saveCells(decodeBatch(bytes)))),
         // A page's Save is the builder's own, over one entry of the pages record: it has no draft form.
         toDraft: none,
-        fields: { key: "key", row: "row", through: some("through"), span: "span", height: some("height"), align: some("align") },
-        derive: (bytes: Uint8Array) => decodeCells(bytes).map(cellView),
-        // A card dropped from the palette: a component's placement at its span; a visual's at its kind's, empty, over the
-        // source the page's visuals read most (BLD-2); a text block's at the full width. The canvas fits the span to the row.
-        create: some((card: { library: string; key: string }, at: { key: string; row: string }) => {
-            const placement = (span: bigint, content: Content) => encodeCell({
-                key: at.key, row: at.row, through: none, span, height: none, align: variant("top", null), title: none, content,
-            });
+        fields: { key: "key", parent: "parent", width: "width", height: "height" },
+        derive: (bytes: Uint8Array) => cellsView(decodeCells(bytes)),
+        // A card dropped from the palette: a component's placement; a visual's, empty, over the source the page's visuals
+        // read most (BLD-2); a text block. Each at the sizes the drop gives it (L13) — but a KPI or a text block dropped into
+        // a column takes its content's height, and a list or a deck dropped at the page's side is 320 px wide.
+        create: some((card: { library: string; key: string }, at: Place) => {
+            const placement = (content: Content) => {
+                const kind = content.type === "visual" ? content.value.view.type : content.type;
+                const column = at.direction.type === "down";
+                const side = at.edge && at.direction.type === "across";
+                return encodeCell({
+                    key: at.key, parent: at.parent,
+                    width: side && (kind === "list" || kind === "deck") ? variant("fixed", SIDE_WIDTH) : at.width,
+                    height: column && (kind === "kpi" || kind === "text") ? variant("content", null) : at.height,
+                    title: none, content,
+                });
+            };
             const component = components.find((c) => c.key === card.key);
-            if (component !== undefined) return placement(component.span, variant("component", component.key));
+            if (component !== undefined) return placement(variant("component", component.key));
             const visual = visuals.find((v) => v.key === card.key);
             if (visual === undefined) throw new Error(`No component "${card.key}" is listed`);
-            if (visual.kind === undefined) return placement(visual.span, Studio.visual.text(m.newText()));
+            if (visual.kind === undefined) return placement(Studio.visual.text(m.newText()));
             const source = east.mostUsedSource([...cellsRef.current], sources);
             if (source.type === "none") throw new Error("No source is listed for a visual to read");
-            return placement(visual.span, Studio.visual.of(source.value, east.emptyView(visual.kind)));
+            return placement(Studio.visual.of(source.value, east.emptyView(visual.kind)));
         }),
+        // A row or a column a drop makes (#1962): a group among the page's placements, laying out the way the drop asks.
+        group: some((at: GroupPlace) => encodeCell({
+            key: at.key, parent: at.parent, width: at.width, height: at.height, title: none, content: variant("group", at.direction),
+        })),
         ready: none,
         // The rows the canvas draws, for the palette's counts, the inspector and the preview.
         onDrafted: some((bytes: Uint8Array) => {
             setDrafted({ page: openName, cells: decodeCells(bytes) });
             return null;
         }),
-    }), [openName, snapshot, saved, east, saveCells, cellView, components, visuals, sources, m]);
+    }), [openName, snapshot, saved, east, saveCells, cellsView, components, visuals, sources, m]);
     const uiBind = useMemo(() => ({
         read: () => ui,
         write: (next: UiState) => {
@@ -605,6 +696,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
             }
             // A gesture taken: the next a link asked for, if one waits.
             const waiting = next.request.type === "none" ? asked.current.shift() : undefined;
+            if (waiting === undefined && next.request.type === "none" && asked.current.length === 0) setRequestJoin(undefined);
             setUi(waiting === undefined ? next : { selected: some(waiting.key), request: some(waiting) });
             return null;
         },
@@ -616,7 +708,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         has: () => true,
     }), [applying]);
     const canvas = useMemo((): SnapGridEditorValue => ({
-        cells: saved.map(cellView),
+        cells: cellsView(saved),
         variant: none,
         width: some("1440px"),
         height: some("fill"),
@@ -639,14 +731,20 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         toolbar: { start: [], end: [] },
         panes: { start: none, end: none },
         surface: some(variant("shell", null)),
-    }), [saved, cellView, editing, uiBind, applyBind, keys.components, m]);
+    }), [saved, cellsView, editing, uiBind, applyBind, keys.components, m]);
 
     // A placement opened for editing — the canvas's Edit, a visual's Edit visual: selected, its Configure tab shown (EDT-1).
+    const [pickMissingTick, setPickMissingTick] = useState(0);
     const editPlacement = useCallback((key: string) => {
         setUi({ selected: some(key), request: none });
         setInspectorTab("configure");
         setCollapsed((was) => (was.end ? { ...was, end: false } : was));
-    }, []);
+    }, [setCollapsed]);
+    // "Pick another field" on a missing-field tile: selects the tile, opens Configure, and opens the missing pill's field chooser (#1963).
+    const pickMissingField = useCallback((key: string) => {
+        editPlacement(key);
+        setPickMissingTick((n) => n + 1);
+    }, [editPlacement]);
     // A visual's Link: it is selected, and the canvas picks the visual it should follow (LNK-6).
     const startLinking = linking.start;
     const linkPlacement = useCallback((key: string) => {
@@ -676,17 +774,38 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         return (
             <StudioPlacement content={placed.content} listed={listedByKey} sources={sourceNames} storageKey={`${storageKey}.canvas.${cell.key}`}
                 title={placed.title.type === "some" ? placed.title.value : undefined} placement={cell.key} pick={linking.stateOf(cell.key)}
-                onEdit={() => editPlacement(cell.key)} />
+                onEdit={() => pickMissingField(cell.key)} />
         );
-    }, [listedByKey, sourceNames, storageKey, editPlacement, linking]);
+    }, [listedByKey, sourceNames, storageKey, pickMissingField, linking]);
 
     // ── The publish summary & payload (shared by Publish… popover and Preview) ──
-    const summary = useMemo(() => (entry === undefined ? undefined
+    const summary = useMemo(() => {
+        if (entry === undefined) return undefined;
         // A template is not published: it is given no published version, whatever its entry holds.
-        : east.publishSummary(components, sourceNames, entry.kind.type === "template" ? none : entry.live,
+        const raw = east.publishSummary(components, sourceNames, entry.kind.type === "template" ? none : entry.live,
             { title, cells: [...cells], filters: [...starting.drafted] }, { title, cells: [...saved], filters: [...savedFilters] },
-            entry.kind.type === "template")),
-    [east, components, sourceNames, entry, title, cells, saved, starting.drafted, savedFilters]);
+            entry.kind.type === "template");
+        // Prefer each visual's displayed auto-title (e.g. "Revenue by month") over generic "Column chart · Orders" (#1963).
+        const liveCells = entry.kind.type === "page" && entry.live.type === "some" ? entry.live.value.page.cells : [];
+        const displayNames = new Map<string, string>();
+        for (const cell of [...liveCells, ...cells]) {
+            if (cell.title.type === "some") {
+                displayNames.set(cell.key, cell.title.value);
+            } else if (cell.content.type === "visual") {
+                const src = sources.find((listed) => stringEqual(listed.key, cell.content.type === "visual" ? cell.content.value.source : ""));
+                const made = src === undefined ? undefined : visualName(cell.content.value.view, src, m);
+                if (made !== undefined) displayNames.set(cell.key, made);
+            }
+        }
+        return {
+            ...raw,
+            changes: raw.changes.map((row) => {
+                if (row.change.type === "filters") return row;
+                const display = displayNames.get(row.change.value.cell);
+                return display === undefined ? row : { ...row, name: display };
+            }),
+        };
+    }, [east, components, sourceNames, sources, m, entry, title, cells, saved, starting.drafted, savedFilters]);
     const publish = source.publish;
     const preview = useMemo(() => (summary === undefined ? undefined : {
         project: open.project,
@@ -699,8 +818,8 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         // entry, its draft the placements and the starting filters the canvas draws.
         onPublish: () => (entry === undefined ? Promise.resolve(east.publishRefusal(variant("invalid", { message: m.noPageOpen() })))
             : publish({ ...entry, draft: { title, cells: [...cells], filters: [...starting.drafted] } })),
-        onExit: some(() => { setPreviewing(false); return null; }),
-    }), [summary, open, title, applying, publish, entry, cells, starting.drafted, east, m]);
+        onExit: some(() => { exitPreview(); return null; }),
+    }), [summary, open, title, applying, publish, entry, cells, starting.drafted, east, m, exitPreview]);
 
     // ── The toolbar: the page's status, Save as template, Preview and Publish… ──
     const status = useMemo(() => (entry === undefined ? undefined : pageStanding(entry, east, sourceNames, componentNames, m)),
@@ -743,7 +862,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         );
         const hung = actions === undefined ? chip : actions.hang(chip);
         if (!folded) return hung;
-        const withTemplate = <StudioSaveTemplate value={saveTemplate} open={naming} onOpenChange={setNaming} anchor={hung} />;
+        const withTemplate = <StudioSaveTemplate value={saveTemplate} unsaved={unsaved > 0} open={naming} onOpenChange={setNaming} anchor={hung} />;
         return preview === undefined ? withTemplate : <StudioPublishPopover value={preview} open={canvasPublishing} onOpenChange={setPublishing} anchor={withTemplate} />;
     };
     // No filter rail in the toolbar: a reader's filters are the Preview's, over the page, and the page's starting filters
@@ -760,7 +879,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         end: [{
             key: "studio.phone", forms: [null], phone: {
                 grow: true,
-                form: <StudioPhoneBar status={status} saveTemplate={saveTemplate} project={open.project}
+                form: <StudioPhoneBar status={status} saveTemplate={saveTemplate} unsaved={unsaved > 0} project={open.project}
                     onPreview={showPreview} publish={preview} publishing={canvasPublishing} onPublishingChange={setPublishing} />,
             },
         } satisfies ToolbarItem],
@@ -769,7 +888,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         end: [
             {
                 key: "save-template", side: "end", rank: RANK_MORE, bundle: MORE_BUNDLE,
-                forms: [<StudioSaveTemplate value={saveTemplate} />, null],
+                forms: [<StudioSaveTemplate value={saveTemplate} unsaved={unsaved > 0} />, null],
             } satisfies ToolbarItem,
             // As tall as every control in the row (`sm`, 28px, ruled 23 Oct 2026).
             {
@@ -808,21 +927,25 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
             return;
         }
         openAnother({ project, page });
-    }, [openAnother, open, project, phone]);
+    }, [openAnother, open, project, phone, setCollapsed]);
     // A card's tap on a phone: the view closes and placing starts (ST22).
     const onPage = useMemo(() => new Set(cells.flatMap((c) => (c.content.type === "component" ? [c.content.value] : []))), [cells]);
     const palettePhone = useMemo(() => (!phone ? undefined : {
         onPage,
         onPlace: (card: PlacedCard) => {
             setUi(NOTHING_SELECTED);
-            setPlacing({ kind: "add", card: { library: keys.components, key: card.key }, label: card.label, span: card.span });
+            setPlacing({ kind: "add", card: { library: keys.components, key: card.key }, label: card.label });
             setCollapsed((was) => ({ ...was, start: true }));
         },
-    }), [phone, onPage, keys.components]);
+    }), [phone, onPage, keys.components, setCollapsed]);
     const paletteIds = useMemo(() => ({ components: keys.components, pages: keys.pages }), [keys.components, keys.pages]);
+    const editorRef = useRef<SnapGridEditorHandle>(null);
+    const placeCard = useCallback((card: PlacedCard) => {
+        editorRef.current?.place({ library: keys.components, key: card.key, label: card.label });
+    }, [keys.components]);
     const palette = useStudioPalette({
         visuals, components: listed, cards, pages: projectPages, pagesTab: source.pagesTab, open: stringEqual(open.project, project) ? open.page : "", ids: paletteIds,
-        onSelect: selectFirst, onOpen: openPage, storageKey, phone: palettePhone,
+        onSelect: selectFirst, onOpen: openPage, onPlace: placeCard, storageKey, phone: palettePhone,
     });
 
     // ── The inspector, after it ──────────────────────────────────────────
@@ -833,15 +956,20 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         setUi({ selected: some(request.key), request: some(request) });
         return null;
     }, []);
-    const inspector = useMemo(() => ({ selection, sources, editors: [...studioEditors], onRequest }), [selection, sources, onRequest]);
+    // A group the Layout tab's Within row names is selected from there (#1962): the canvas selects it, nothing asked of it.
+    const onSelect = useCallback((key: string) => {
+        setUi({ selected: some(key), request: none });
+        return null;
+    }, []);
+    const inspector = useMemo(() => ({ selection, sources, editors: [...studioEditors], onRequest, onSelect }), [selection, sources, onRequest, onSelect]);
     const selected = selection.type === "some" ? selection.value : undefined;
-    // A visual or a text block selected anew opens the Configure tab (EDT-1); a component leaves the tab as it was.
+    // A visual or a text block selected anew opens the Configure tab (EDT-1); a component, or a group, leaves the tab as it was.
     const shownSelection = useRef<string | undefined>(undefined);
     useEffect(() => {
         const key = selected?.key;
         if (key === shownSelection.current) return;
         shownSelection.current = key;
-        if (selected !== undefined && selected.cell.content.type !== "component") setInspectorTab("configure");
+        if (selected !== undefined && selected.cell.content.type !== "component" && selected.cell.content.type !== "group") setInspectorTab("configure");
     }, [selected]);
     // What the selected placement holds as the page is saved — what the Configure tab tints its changes against — and the
     // project's pages, which a click may open.
@@ -849,48 +977,30 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
     const configurePages = useMemo(() => projectPages.map((page) => ({ key: { project, page: page.page }, title: page.title })), [projectPages, project]);
     // A visual's wells, and the Fields list they take fields from: their own drags, apart from the canvas's.
     const wellsDnd = useMemo(() => ({ wells: `${keys.components}.wells`, fields: `${keys.components}.fields` }), [keys.components]);
-    // Where the selected placement stands, for a phone's inspector (ST24).
+    // For a phone's inspector (ST24): whether the selected placement's width or height is drafted, and what Move does.
     const inspectorPhone = useMemo(() => {
         if (!phone) return undefined;
-        const rowKeys = [...new Set(cells.map((c) => c.row))];
         const key = selected?.key;
         const cell = key === undefined ? undefined : cells.find((c) => stringEqual(c.key, key));
-        let first = 1;
-        if (cell !== undefined) {
-            const layout = layoutRows(cells.map((c) => ({
-                key: c.key, row: c.row, span: Number(c.span), through: c.through.type === "some" ? c.through.value : undefined,
-            })));
-            const rowIndex = rowKeys.indexOf(cell.row);
-            const runIndex = rowIndex >= 0 ? layout.runOf[rowIndex] : undefined;
-            const place = runIndex === undefined ? undefined : layout.runs[runIndex]?.places.get(cell.key);
-            if (place !== undefined) {
-                first = place.column;
-            } else {
-                for (const c of cells) {
-                    if (stringEqual(c.key, cell.key)) break;
-                    if (stringEqual(c.row, cell.row)) first += Number(c.span);
-                }
-            }
-        }
         const was = key === undefined ? undefined : saved.find((c) => stringEqual(c.key, key));
         return {
-            rows: rowKeys.length,
-            first,
-            dirty: was !== undefined && cell !== undefined && !intEqual(was.span, cell.span),
-            dirtyReach: was !== undefined && cell !== undefined && !throughEqual(was.through, cell.through),
+            dirtyWidth: was !== undefined && cell !== undefined && !sizeEqual(was.width, cell.width),
+            dirtyHeight: was !== undefined && cell !== undefined && !sizeEqual(was.height, cell.height),
             onMove: (moved: string) => {
                 setPlacing({ kind: "move", key: moved });
                 setCollapsed((c) => ({ ...c, end: true }));
             },
         };
-    }, [phone, cells, saved, selected?.key]);
+    }, [phone, cells, saved, selected?.key, setCollapsed]);
+    // The Configure tab's sections the author opened or closed (#1961, #1963): persisted across reloads and kept across selections.
+    const configureFolds = useConfigureFolds(`${storageKey}.folds`);
     // Two tabs, 320px wide as the spec's builder draws it — Configure and Layout (#1672); its rail names the selected placement, in the brand
     // while there is one.
     const inspectorTabs = [
         {
             key: "configure", label: m.configure(),
             body: <StudioConfigure value={inspector} saved={savedContent} pages={configurePages} placements={configurePlacements} dnd={wellsDnd}
-                phone={inspectorPhone} onLink={linkPlacement} />,
+                phone={inspectorPhone} onLink={linkPlacement} folds={configureFolds} pickMissing={pickMissingTick} />,
         },
         { key: "layout", label: m.layout(), body: <StudioInspector value={inspector} phone={inspectorPhone} /> },
     ];
@@ -898,15 +1008,12 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
     const inspectorPane = useMemo((): BuilderFrameDock => (inspectorPhone !== undefined ? {
         label: m.inspector(),
         icon: "sliders",
-        // The strip's meta: its row, while something is selected (ST21).
-        ...(selected === undefined ? {} : { detail: m.phoneRowMeta({ row: words.number(Number(selected.layout.row)) }) }),
         tabs: inspectorTabs,
         tab: inspectorTab,
         onTabChange: onInspectorTab,
     } : {
         label: m.inspector(),
         icon: "sliders",
-        badge: selected === undefined ? "" : m.spanBadge({ span: words.number(Number(selected.layout.span)) }),
         active: selected !== undefined,
         detail: selected === undefined ? m.nothingSelected() : selected.name,
         size: "320px",
@@ -914,7 +1021,7 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         tab: inspectorTab,
         onTabChange: onInspectorTab,
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the tabs' bodies are made again with what they read.
-    }), [m, words, selected, inspector, inspectorPhone, inspectorTab, savedContent, configurePages, wellsDnd, storageKey, onInspectorTab]);
+    }), [m, selected, inspector, inspectorPhone, inspectorTab, savedContent, configurePages, wellsDnd, storageKey, onInspectorTab, configureFolds, pickMissingTick]);
     // The panes' collapse is the builder's, so a card's tap can close its view; every width's goes through here.
     const panePaletteCollapse = (next: boolean) => {
         setCollapsed((was) => (was.start === next ? was : { ...was, start: next }));
@@ -924,6 +1031,87 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
         setCollapsed((was) => (was.end === next ? was : { ...was, end: next }));
         if (!next && phone) setPlacing(undefined);
     };
+
+    // Human-readable conflict values for Studio tiles so conflict cards never dump raw AST structs (#1963).
+    const conflictValue = useCallback((_issue: EditIssue, _at: PatchPath, held: unknown): string | undefined => {
+        if (isValueOf(held, StudioContentType)) {
+            const content = held as Content;
+            if (content.type === "visual") {
+                const visual = content.value;
+                const src = sources.find((listed) => stringEqual(listed.key, visual.source));
+                const label = (src === undefined ? undefined : visualName(visual.view, src, m)) ?? east.contentWords(content, sourceNames, componentNames);
+                const extras: string[] = [];
+                if (visual.where.type === "some") extras.push("filtered");
+                if (visual.follow.type === "some") extras.push("following");
+                return extras.length === 0 ? label : `${label} (${extras.join(", ")})`;
+            }
+            if (content.type === "text") {
+                const head = content.value.heading.type === "some" ? content.value.heading.value.trim() : "";
+                return head === "" ? m.textCard() : `${m.textCard()}: ${head}`;
+            }
+            if (content.type === "component") return componentNames.get(content.value) ?? content.value;
+            if (content.type === "group") return content.value.type === "across" ? m.groupRow() : m.groupColumn();
+        }
+        if (isValueOf(held, SnapGrid.Types.Size)) {
+            const sz = held as ValueTypeOf<typeof SnapGrid.Types.Size>;
+            switch (sz.type) {
+                case "share": return m.percent({ percent: words.number(Math.round(sz.value)) });
+                case "fixed": return m.px({ px: words.number(sz.value) });
+                case "content": return m.sizeContent();
+                case "fill": return m.sizeFill();
+            }
+        }
+        return undefined;
+    }, [sources, m, east, sourceNames, componentNames, words]);
+
+    // Recovery banner when the page was deleted in another tab while unsaved edits exist here (#1963).
+    const deleted = inPlace?.deleted;
+    const [recreating, setRecreating] = useState(false);
+    const [deletedError, setDeletedError] = useState<string | undefined>(undefined);
+    const deletedBanner = deleted === undefined ? null : (
+        <BannerView
+            status="error"
+            title={m.pageDeletedElsewhere({ title })}
+            description={deletedError ?? m.pageDeletedElsewhereHint()}
+            actions={(
+                <>
+                    <ChakraButton
+                        type="button"
+                        variant="solid"
+                        size="xs"
+                        loading={recreating}
+                        data-studio-deleted-save=""
+                        onClick={async () => {
+                            setRecreating(true);
+                            setDeletedError(undefined);
+                            try {
+                                const refused = await deleted.onRecreate({ title, cells: [...cells], filters: [...starting.drafted] });
+                                if (refused === undefined) history.discard();
+                                else setDeletedError(refused);
+                            } finally {
+                                setRecreating(false);
+                            }
+                        }}
+                    >
+                        {m.saveAsNewPage()}
+                    </ChakraButton>
+                    <ChakraButton
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={recreating}
+                        data-studio-deleted-discard=""
+                        onClick={() => {
+                            history.discard();
+                            deleted.onDiscard();
+                        }}
+                    >
+                        {m.discardEdits()}
+                    </ChakraButton>
+                </>
+            )}
+        />
+    );
 
     if (source.error !== undefined) return <BannerView status="error" title={source.error} />;
     if (entry === undefined) {
@@ -944,17 +1132,19 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
                     filter does (ruled 19 November 2026) — and a click edits: a visual's own click does not run, and one that
                     follows another reads what the preview's reader selected (#1673). */}
                 <PageFiltersProvider value={starting.filters}>
-                <PageClicksProvider page={open} cells={cells} live={false}>
+                <PageClicksProvider page={open} cells={placed} live={false}>
                 <Box css={styles.canvas} hidden={previewing} data-studio-canvas="" data-linking={linking.active ? "" : undefined}>
                     <SnapGridEditor
+                        editorRef={editorRef}
                         value={canvas}
                         storageKey={`${storageKey}.canvas`}
-                        fillLastRow
                         toolbar={toolbar}
                         joined={joined}
                         head={startingRail}
-                        banners={linking.surface}
+                        banners={deletedBanner !== null || linking.surface !== null ? <>{deletedBanner}{linking.surface}</> : undefined}
                         tileActions={tileActions}
+                        requestJoin={requestJoin}
+                        conflictValue={conflictValue}
                         renderContent={renderContent}
                         onEdit={editPlacement}
                         panes={{
@@ -980,7 +1170,9 @@ export function StudioBuilderView({ value, source, inPlace, storageKey }: Studio
                             phone={!phone ? undefined : {
                                 width,
                                 tiles: cells.map((cell) => ({
-                                    key: cell.key, row: cell.row, through: cell.through.type === "some" ? cell.through.value : undefined, span: Number(cell.span),
+                                    key: cell.key, parent: cell.parent, width: cell.width, height: cell.height,
+                                    direction: cell.content.type === "group" ? some(cell.content.value) : none,
+                                    least: leastSize(cell.content, cell.height, leastHeights),
                                     name: cell.title.type === "some" ? cell.title.value : tileOf(cell.content)?.name ?? east.contentWords(cell.content, sourceNames, componentNames),
                                 })),
                             }} />

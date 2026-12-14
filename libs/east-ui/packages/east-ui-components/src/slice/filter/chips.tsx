@@ -428,6 +428,12 @@ export function SliceFilterChips<D = never>({ chips, density, foldChips, onRemov
         // is reserved during measuring (worst-case count), so it never collapses one chip too many once it appears.
         const folded = foldedOrder(drawn, rowGroups, shown.length);
         const more = folded.order.length;
+        // When the shared toolbar folds every filter chip (0 visible beside the trigger), name the summary chip
+        // "1 filter" / "N filters" rather than "+1 more" / "+N more" (#1963), while keeping the popover head's wording.
+        const allFolded = controlled && !measuring && shown.length === 0;
+        const moreCount = measuring ? rowChips.length : overflow;
+        const moreChipText = allFolded ? `${moreCount} filter${moreCount === 1 ? "" : "s"}` : `+${moreCount} more`;
+        const moreHeadText = `${more} more filter${more === 1 ? "" : "s"}`;
         const saving = save !== undefined && open === "save";
         // A folded filter being edited in `+N more`: the popover is that filter's editor, and its actions give the list back.
         const editedAt = typeof moreView === "number" ? moreView : undefined;
@@ -447,7 +453,7 @@ export function SliceFilterChips<D = never>({ chips, density, foldChips, onRemov
                         <SliceEditPopover
                             open={open === "more" || open === "save" || edited !== undefined}
                             onOpenChange={o => setOpen(o ? "more" : null)}
-                            label={edited !== undefined ? edited.editLabel : saving ? "Save as cohort" : `${more} more filter${more === 1 ? "" : "s"}`}
+                            label={edited !== undefined ? edited.editLabel : saving ? "Save as cohort" : moreHeadText}
                             size={wide}
                             view={edited !== undefined ? "editor" : saving ? "save" : "list"}
                             headClose={edited === undefined && !saving}
@@ -471,7 +477,7 @@ export function SliceFilterChips<D = never>({ chips, density, foldChips, onRemov
                                 // A 44px touch target on a coarse pointer, by its halo (#1231).
                                 <chakra.button type="button" css={[chip({ tone: "more" }), coarseHitArea({ position: true })]} cursor="pointer"
                                     data-slice-more="">
-                                    <Box as="span">{`+${measuring ? rowChips.length : overflow} more`}</Box>
+                                    <Box as="span">{moreChipText}</Box>
                                     <FontAwesomeIcon icon={faChevronDown} style={{ fontSize: "8px" }} />
                                 </chakra.button>
                             }

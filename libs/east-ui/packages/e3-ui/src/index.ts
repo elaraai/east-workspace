@@ -141,6 +141,7 @@ export {
     type StudioPageInput,
     type StudioTemplateInput,
     type StudioCellInput,
+    type StudioGroupSize,
     type StudioLayoutInput,
     type StudioLiveInput,
     type StudioSourceDeclaration,

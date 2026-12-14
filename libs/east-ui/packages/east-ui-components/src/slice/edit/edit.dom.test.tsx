@@ -130,6 +130,31 @@ describe("the edit popover's close ×", () => {
         // No control in its body: Cancel, the first of its actions the focus can go to — not Remove filter, before it.
         expect((await opened(<Editor headClose={false} fields={[]} />)).focus).toBe("Cancel");
     });
+
+    test("with a close × too, opening focuses the body's first control rather than the Close button (#1963)", async () => {
+        render(<Editor fields={["Field", "Comparison"]} />);
+        const trigger = screen.getByRole("button", { name: "Choose" });
+        await act(async () => { fireEvent.click(trigger); await Promise.resolve(); });
+        expect(document.activeElement?.textContent).toBe("Field");
+    });
+
+    test("closing with Esc returns focus to the trigger and recipes disable exit animations to avoid Presence deadlocks (#1963)", async () => {
+        const sliceRecipe = system.getSlotRecipe("sliceEdit") as { base: { content: { _closed?: { animation?: string } } } };
+        const popoverRecipe = system.getSlotRecipe("popover") as { base: { content: { _closed?: { animation?: string } } } };
+        expect(sliceRecipe.base.content._closed?.animation).toBe("none");
+        expect(popoverRecipe.base.content._closed?.animation).toBe("none");
+
+        render(<Editor fields={["Field"]} />);
+        const trigger = screen.getByRole("button", { name: "Choose" });
+        trigger.focus();
+        await act(async () => { fireEvent.click(trigger); await Promise.resolve(); });
+        expect(document.activeElement?.textContent).toBe("Field");
+        await act(async () => {
+            fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+            await new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()); });
+        });
+        expect(document.activeElement).toBe(trigger);
+    });
 });
 
 describe("Esc from the moment the edit popover opens", () => {

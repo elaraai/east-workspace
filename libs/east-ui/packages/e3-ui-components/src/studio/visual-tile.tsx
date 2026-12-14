@@ -36,7 +36,7 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Box, Button, Menu as ChakraMenu } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faCalendar, faDatabase, faEllipsis, faHandPointer, faLink, faLinkSlash } from "@fortawesome/free-solid-svg-icons";
+import { faCalendar, faDatabase, faEllipsis, faFilter, faHandPointer, faLink, faLinkSlash } from "@fortawesome/free-solid-svg-icons";
 import type { ValueTypeOf } from "@elaraai/east";
 import { kindEditor, type StudioCellType, type StudioContentType } from "@elaraai/e3-ui/internal";
 import { BannerView, ChipMenu, SliceEditPopover, downloadFile, useFormatters } from "@elaraai/east-ui-components";
@@ -45,6 +45,7 @@ import { resultFileName } from "../query/results.js";
 import { useVisualAnswers, useVisualAsk, useVisualSource } from "../query/visual/answers.js";
 import { visualReadRows } from "../query/visual/ask.js";
 import { followersOf, type Following } from "../query/visual/clicks.js";
+import { filterWords } from "../query/visual/filters.js";
 import { printVisual, type PrintSource, type VisualAsk } from "../query/visual/print.js";
 import { printSourceOf } from "../query/visual/source.js";
 import { useQueryWords } from "../query/words.js";
@@ -194,6 +195,13 @@ export function StudioVisualTile({ content, names, storageKey, title, onEdit, pl
     const live = page?.live;
     const led = page === undefined || page.live || placement === undefined ? 0 : followersOf(page.cells, placement).length;
     const f = useFormatters();
+    const words = useQueryWords();
+    const fieldLabels = useMemo(() => (source === undefined ? undefined : new Map(source.fields.map((field) => [field.id, midSentence(field.label)]))), [source]);
+    const ownFilter = useMemo(() => (visual.where.type === "some" && read !== undefined ? filterWords(visual.where.value, read, words, fieldLabels) : undefined),
+        [visual.where, read, words, fieldLabels]);
+    const absentNote = useMemo(() => (following?.kind === "selected"
+        ? m.noValueFor({ pick: following.picks.map((pick) => pickLabel(pick, words, m)).join(", ") })
+        : undefined), [following, words, m]);
     const leader = following === undefined || following.kind === "removed" ? undefined : leaderVisual(following.leader);
     // A follower's eyebrow says what it follows, and nothing more: its tag stands in place of its meta (LNK-4).
     const tag = following === undefined ? undefined : following.kind === "removed" ? "removed" : leader === undefined ? undefined : "following";
@@ -223,6 +231,13 @@ export function StudioVisualTile({ content, names, storageKey, title, onEdit, pl
                             <span>{m.followRemoved()}</span>
                         </Box>
                     )}
+                    {/* Visual's own filter indicator: quiet tag with full filter condition on hover (D-40, #1963). */}
+                    {ownFilter !== undefined && (
+                        <Box as="span" css={styles.follow} data-studio-visual-filtered="" title={m.filteredBy({ filter: ownFilter })} aria-label={m.filteredBy({ filter: ownFilter })}>
+                            <FontAwesomeIcon icon={faFilter} aria-hidden />
+                            <span>{m.filteredTag()}</span>
+                        </Box>
+                    )}
                     {/* Its alerts (#1674): a bell beside its menu, where the page was given an alerts record. */}
                     {read !== undefined && <VisualAlerts visual={visual} name={name} read={read} placement={placement} />}
                     {source !== undefined && read !== undefined && (
@@ -243,7 +258,7 @@ export function StudioVisualTile({ content, names, storageKey, title, onEdit, pl
                             ? (following.kind === "removed" || leader === undefined
                                 ? <TileMessage state="leader-removed" icon={faLinkSlash} title={m.followGone()} hint={m.followGoneHint()} />
                                 : <FollowPrompt following={following} leader={leader} visual={visual} />)
-                            : <VisualBody visual={visual} source={source} read={read} sourceName={sourceName} storageKey={storageKey} onPick={onEdit} placement={placement} />}
+                            : <VisualBody visual={visual} source={source} read={read} sourceName={sourceName} storageKey={storageKey} onPick={onEdit} placement={placement} absentNote={absentNote} fieldLabels={fieldLabels} />}
                     </VisualClicksProvider>
                 </TileMetaSlot>
             </Box>
@@ -350,10 +365,14 @@ interface VisualBodyProps {
     onPick: (() => void) | undefined;
     /** Its placement's key: the filter its own click made is no narrowing of it; `undefined` outside a layout. */
     placement: string | undefined;
+    /** Optional annotation when a KPI draws `no data` for a selected follower pick (#1963). */
+    absentNote?: string | undefined;
+    /** Optional map from source field id to display label (#1963). */
+    fieldLabels?: ReadonlyMap<string, string> | undefined;
 }
 
 /** A visual's body: its state, as its programs print and answer. */
-function VisualBody({ visual, source, read, sourceName, storageKey, onPick, placement }: VisualBodyProps) {
+function VisualBody({ visual, source, read, sourceName, storageKey, onPick, placement, absentNote, fieldLabels }: VisualBodyProps) {
     const m = useStudioMessages();
     const east = studioEast();
     const state = useTileState(visual, read, placement);
@@ -381,7 +400,7 @@ function VisualBody({ visual, source, read, sourceName, storageKey, onPick, plac
         case "window":
             return <>{named}<TileMessage state="no-window" icon={faCalendar} title={m.needsWindow({ source: sourceName })} hint={m.needsWindowHint()} /></>;
         case "asks":
-            return <AskedVisual asks={printed.asks} visual={visual} listed={source} read={read} sourceName={sourceName} icon={icon} storageKey={storageKey} placement={placement} />;
+            return <AskedVisual asks={printed.asks} visual={visual} listed={source} read={read} sourceName={sourceName} icon={icon} storageKey={storageKey} placement={placement} absentNote={absentNote} fieldLabels={fieldLabels} />;
     }
 }
 
@@ -395,10 +414,12 @@ interface AskedVisualProps {
     icon: string;
     storageKey: string;
     placement: string | undefined;
+    absentNote?: string | undefined;
+    fieldLabels?: ReadonlyMap<string, string> | undefined;
 }
 
 /** A visual whose programs are asked: waiting, failed, no rows, or its answer drawn. */
-function AskedVisual({ asks, visual, listed, read, sourceName, icon, storageKey, placement }: AskedVisualProps) {
+function AskedVisual({ asks, visual, listed, read, sourceName, icon, storageKey, placement, absentNote, fieldLabels }: AskedVisualProps) {
     const m = useStudioMessages();
     const words = useFormatters();
     const asked = useVisualAnswers(asks, visual.source);
@@ -416,11 +437,11 @@ function AskedVisual({ asks, visual, listed, read, sourceName, icon, storageKey,
             // No data when no program read a row — every period's, not the first's alone.
             const read_ = asked.answers.find((answer) => answer.kind === "answered" && answer.n > 0);
             if (!visualReadRows(asked.answers) || read_ === undefined || read_.kind !== "answered") {
-                return <NoRows visual={visual} state={state} read={read} source={sourceName} />;
+                return <NoRows visual={visual} state={state} read={read} source={sourceName} labels={fieldLabels} />;
             }
             const view = visual.view;
             switch (view.type) {
-                case "kpi": return <KpiVisual kpi={view.value} asks={asks} answers={asked.answers} source={listed} />;
+                case "kpi": return <KpiVisual kpi={view.value} asks={asks} answers={asked.answers} source={listed} absentNote={absentNote} />;
                 case "chart": return <ChartVisual chart={view.value} asks={asks} answers={asked.answers} source={listed} />;
                 case "table":
                     switch (view.value.type) {

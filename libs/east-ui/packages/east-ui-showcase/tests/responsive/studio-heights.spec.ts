@@ -7,31 +7,33 @@
  * A tile's height on the snap grid, measured in a real browser over the
  * Studio's builder and its page of visuals:
  *
- *  - H1 a tile made taller by its height handle is made shorter by it again:
- *    240 dragged down to 480 and back up 160 stands at 320, its plot taking
- *    each height — never thrown back to its content's own height, which is
- *    only where a drag below it ends.
- *  - H2 a tile that stretches is as tall as its row, whatever height it has
- *    of its own: beside the tile dragged to 480, the stretched list's frame
- *    and its rows stand at the row's 480 while the handle is held and once it
- *    is let go, and at its own 240 again once the row is.
- *  - H3 the page draws the same: beside a taller tile of its row, a stretched
- *    tile with a height of its own stands as tall as the row, its plot with
- *    it.
- *  - H4 an auto-height deck, table (records, summary, pivot) or list with many
- *    items on a page stays bounded at 400 px and scrolls inside its tile, short
- *    collections and empty/unconfigured states stay snug, and a stretched one
- *    beside a taller sibling stretches to match its row.
- *  - H5 in the builder, an auto-height deck, table or list with many items
+ *  - H1 a tile's height handle makes it taller, and its row with it — in a
+ *    room that holds the page, a height in px holds whatever its row's (L7,
+ *    L15): 240 dragged down 120
+ *    stands at 360. Typed 480 in the Layout inspector it stands at 480 (L17),
+ *    and its handle makes it shorter again: dragged up 160 it stands at 320,
+ *    up 80 more at 240, its plot taking each height. The Layout tab's amount, under a Fixed or a Share
+ *    size, is a field 32 px tall and as wide as the strip of kinds over it;
+ *    under Content (H5) there is none.
+ *  - H2 a tile a share of 100 high is as tall as its row (L2): beside that
+ *    tile, the list — made a share of 100 high, from the 240 it measures
+ *    (L16) — stands at the row's 480, 320 and 240 with it.
+ *  - H3 the page draws the same: beside a taller tile of its row, a tile a
+ *    share of 100 high stands as tall as the row, its plot with it (L2).
+ *  - H4 a content-height deck, table (records, summary, pivot) or list with
+ *    many items on a page stays bounded at 400 px and scrolls inside its tile,
+ *    short collections and empty/unconfigured states stay snug, and one a
+ *    share of 100 high beside a taller sibling is as tall as its row.
+ *  - H5 in the builder, a content-height deck, table or list with many items
  *    stays bounded at 400 px and scrolls inside its tile, can be dragged
- *    shorter and taller via its height handle (including from a pinned height
- *    across 400 px without snap-jumping), honours shorter heights picked from
- *    the Layout inspector (with zero jump between Auto and 400 px), and picks
- *    up the 160 px floor dynamically when a chart is switched to a deck.
- *  - H6 on a phone (390 px), tall auto-height and 160 px scrollable visuals
- *    stay bounded and scroll (even if `useTileGrows` releases a short fixed
- *    height), short stretched non-last tiles and dropped-reach lists (Support
- *    desk) stay snug, and `SnapGridPhoneCanvas` bounds auto-height tiles too.
+ *    shorter via its height handle and taller past its row's room across
+ *    (L7, L15), honours fixed heights typed in the Layout inspector (with
+ *    zero jump between Content and 400 px), and picks up the
+ *    160 px least height when a chart is switched to a deck.
+ *  - H6 on a phone (390 px), the page one column (L8), tall content-height and
+ *    160 px scrollable visuals stay bounded and scroll (even if `useTileGrows`
+ *    releases a short fixed height), short tiles and the Support desk's list
+ *    stay snug, and `SnapGridPhoneCanvas` bounds content-height tiles too.
  *
  * Every measurement is taken from the laid-out page.
  *
@@ -48,14 +50,24 @@ import { test } from "./kept-page";
 import { settled } from "./settle";
 import { HASH as VISUALS_HASH, openVisuals, writeVisuals, type Cells } from "./studio-visuals-page";
 
-/** The showcase's builder over a page whose second row is a chart, 240 tall at its row's top, beside a list, 240 tall and stretched. */
+/** The showcase's builder over a page whose second row is a chart, 240 tall, beside a list, 240 tall (#1962). */
 const HASH = "e3/studio/studio/studioContent";
 /** The showcase's deck builder over the plant floor's readings. */
 const DECK_BUILDER_HASH = "e3/studio/studio/studioDeckBuilder";
 
 const vis = Studio.visual;
-const top = variant("top", null);
-const stretch = variant("stretch", null);
+/** A size of a placement. */
+type Size = Cells[number]["width"];
+/** The whole of a group's room. */
+const FULL: Size = variant("share", 100.0);
+/** A placement's content's own height. */
+const CONTENT: Size = variant("content", null);
+/** A share of a group's room, in percent. */
+const share = (p: number): Size => variant("share", p);
+/** A size in px. */
+const fixed = (px: bigint): Size => variant("fixed", px);
+/** A row: a group laying its placements out across, on the page, as tall as its tallest (L2). */
+const row = (key: string): Cells[number] => ({ key, parent: none, width: FULL, height: CONTENT, title: none, content: variant("group", variant("across", null)) });
 
 /** What is read of the builder's second row: its height, the chart's frame and plot, and the list's frame and rows. */
 interface RowRead {
@@ -87,13 +99,49 @@ function readRow(entry: Locator): Promise<RowRead> {
         const height = (el: Element | null): number => (el === null ? -1 : Math.round(el.getBoundingClientRect().height));
         const chart = root.querySelector('[data-snap-grid-tile="s-revenue"]')!;
         const list = root.querySelector('[data-snap-grid-tile="s-top"]')!;
+        // On the canvas a group's box stands at its tiles' visible extent.
         return {
-            row: height(chart.parentElement),
+            row: height(root.querySelector('[data-snap-grid-rows] [data-snap-grid-group="r2"]')),
             chart: { frame: height(chart.firstElementChild), plot: height(chart.querySelector("[data-studio-chart] svg")) },
             list: { frame: height(list.firstElementChild), rows: height(list.querySelector("[data-studio-list]")) },
         };
     });
 }
+
+/** The Layout tab's amount field for a size, against the strip of its kinds over it. */
+interface AmountRead {
+    /** Whether it starts where the strip does and is as wide. */
+    readonly spans: boolean;
+    /** Its height, in px. */
+    readonly height: number;
+    /** Where its words start. */
+    readonly align: string;
+}
+
+/**
+ * Reads the Layout tab's amount field for a size: `null` where it draws none.
+ *
+ * @param scope - The builder, or the entry holding it
+ * @param axis - The size
+ * @returns The field, against its strip
+ */
+function readAmount(scope: Locator, axis: "width" | "height"): Promise<AmountRead | null> {
+    return scope.evaluate((root, axis): AmountRead | null => {
+        const layout = root.querySelector("[data-inspector='layout']")!;
+        const field = layout.querySelector(`input[data-inspector-amount="${axis}"]`);
+        if (field === null) return null;
+        const strip = layout.querySelector(`[data-seg-strip="${axis}-kind"]`)!.getBoundingClientRect();
+        const b = field.getBoundingClientRect();
+        return {
+            spans: Math.abs(b.left - strip.left) <= 0.5 && Math.abs(b.width - strip.width) <= 0.5,
+            height: Math.round(b.height),
+            align: getComputedStyle(field).textAlign,
+        };
+    }, axis);
+}
+
+/** A Share's or a Fixed size's amount field: as wide as its strip, the input's own 32 px, its words from its start. */
+const SPANS_STRIP: AmountRead = { spans: true, height: 32, align: "start" };
 
 /**
  * Presses the selected tile's height handle and drags it — scrolled to first,
@@ -121,25 +169,57 @@ async function holdHeight(page: Page, entry: Locator, by: number): Promise<void>
 test.describe("A tile's height on the snap grid", () => {
     test.skip(({ viewport }) => (viewport?.width ?? 0) < 1000, "read once, at the desktop width");
 
-    test("H1, H2: a tile dragged taller is dragged shorter again, its plot following — and the stretched tile beside it stands as tall as the row throughout", async ({ page }) => {
-        await page.setViewportSize({ width: 1440, height: 1100 });
+    test("H1, H2: a tile's height handle makes it taller and its row with it, a height typed taller still and the handle shorter again, its plot following — and the tile a share of 100 high beside it stands as tall as the row throughout (L2, L7, L15, L16, L17)", async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 1700 });
         const entry = await openBuilder(page);
+        // Give the builder the full desktop width so the inspector pane stays pinned open beside the canvas, and a frame
+        // tall enough for the page at its tallest: in a shorter one its heights in px give way together (L7), which
+        // `studio-fill.spec.ts` reads (F7).
+        await entry.locator("[data-studio-builder]").first().evaluate((root) => {
+            (root as HTMLElement).style.width = "1440px";
+            Object.assign(root.parentElement!.style, { height: "1500px", minHeight: "0" });
+        });
+        await settled(page);
+        expect(await entry.locator("[data-snap-grid-canvas]").first().evaluate((el) => el.parentElement!.scrollHeight - el.parentElement!.clientHeight), "the canvas's room holds the page").toBe(0);
+        // The list made a share of 100 high: the share it measures of its row (L16).
+        await entry.locator('[data-snap-grid-tile="s-top"]').click({ position: { x: 30, y: 60 } });
+        await settled(page);
+        await entry.getByRole("tab", { name: "Layout" }).click();
+        await settled(page);
+        // Its Fixed 240's amount, then its Share's: each field as wide as the strip over it.
+        await expect.poll(() => readAmount(entry, "height"), { message: "a Fixed size's amount spans its strip" }).toEqual(SPANS_STRIP);
+        await entry.locator('[data-seg-strip="height-kind"] [data-seg="share"]').click();
+        await settled(page);
+        await expect(entry.locator('input[data-inspector-amount="height"]')).toHaveValue("100%");
+        await expect.poll(() => readAmount(entry, "height"), { message: "a Share's amount spans its strip" }).toEqual(SPANS_STRIP);
         const rest = await readRow(entry);
         expect([rest.row, rest.chart.frame, rest.list.frame], "at rest the row and its two tiles are 240").toEqual([240, 240, 240]);
 
         await entry.locator('[data-snap-grid-tile="s-revenue"]').click({ position: { x: 30, y: 60 } });
         await settled(page);
 
-        // Down 240: the chart is 480 while the handle is held, and the stretched list with it.
-        await holdHeight(page, entry, 240);
-        await expect.poll(() => readRow(entry), { message: "held 240 down" }).toEqual({
-            row: 480,
-            chart: { frame: 480, plot: rest.chart.plot + 240 },
-            list: { frame: 480, rows: rest.list.rows + 240 },
-        });
+        // Down 120: the chart is 360, held and let go — a height in px holds, and its row is as tall as it (L7, L15).
+        const taller: RowRead = {
+            row: 360,
+            chart: { frame: 360, plot: rest.chart.plot + 120 },
+            list: { frame: 360, rows: rest.list.rows + 120 },
+        };
+        await holdHeight(page, entry, 120);
+        await expect.poll(() => readRow(entry), { message: "held 120 down" }).toEqual(taller);
         await page.mouse.up();
         await settled(page);
-        await expect.poll(() => readRow(entry), { message: "let go at 480" }).toEqual({
+        await expect.poll(() => readRow(entry), { message: "let go, 360" }).toEqual(taller);
+
+        // 480 typed in the Layout inspector (L17): the chart is 480, and the stretched list with it (L2).
+        const amount = entry.locator('input[data-inspector-amount="height"]');
+        await entry.getByRole("tab", { name: "Layout" }).click();
+        await settled(page);
+        await amount.click();
+        await amount.fill("480");
+        await amount.press("Enter");
+        await settled(page);
+        await expect(amount).toHaveValue("480 px");
+        await expect.poll(() => readRow(entry), { message: "typed 480" }).toEqual({
             row: 480,
             chart: { frame: 480, plot: rest.chart.plot + 240 },
             list: { frame: 480, rows: rest.list.rows + 240 },
@@ -162,20 +242,29 @@ test.describe("A tile's height on the snap grid", () => {
         await expect.poll(() => readRow(entry), { message: "dragged back up to 240" }).toEqual(rest);
     });
 
-    test("H3: on the page a stretched tile with a height of its own stands as tall as a taller tile of its row, its plot with it", async ({ page }) => {
+    test("H3: on the page a tile a share of 100 high stands as tall as a taller tile of its row, its plot with it (L2)", async ({ page }) => {
+        // The page is written through e3 in the page, whose hook goes in before it loads.
+        await installE3Faults(page);
         const grid = await openVisuals(page, "light");
-        // Wide enough for the row's two tiles to stand side by side, at their declared spans.
-        await grid.evaluate((root) => { root.querySelector<HTMLElement>("[data-snap-grid-body]")!.style.width = "1200px"; });
+        // The page given 1200px, wide enough for the row's two tiles to stand side by side: it lays itself out to its own box's width (#1962).
+        await grid.evaluate((root) => { const el = root as HTMLElement; el.style.width = "1200px"; el.style.maxWidth = "1200px"; });
         const read = () => grid.evaluate((root) => {
             const height = (el: Element | null): number => (el === null ? -1 : Math.round(el.getBoundingClientRect().height));
             const beside = root.querySelector('[data-snap-grid-cell="v-customers"]')!;
-            return { row: height(beside.parentElement), cell: height(beside), plot: height(beside.querySelector("[data-studio-chart] svg")) };
+            const row = root.querySelector<HTMLElement>('[data-snap-grid-group="r2"]')!;
+            // A group's box is its tiles' visible extent and the gap, half of it each side (L3).
+            const gap = Number.parseFloat(getComputedStyle(row).getPropertyValue("--snap-grid-gap"));
+            return { row: height(row) - gap, cell: height(beside), plot: height(beside.querySelector("[data-studio-chart] svg")) };
         });
+        // As seeded, the second row's two tiles are each 240 high.
         await expect.poll(async () => { const at = await read(); return [at.row, at.cell]; }, { message: "side by side, the row and the tile are 240" }).toEqual([240, 240]);
         await settled(page);
         const rest = await read();
-        // The tile beside it, taller: the row is, and the stretched tile with it.
-        await grid.evaluate((root) => { root.querySelector<HTMLElement>('[data-snap-grid-cell="v-months"]')!.style.minHeight = "400px"; });
+        // The months 400 high beside the customers made a share of 100 high: the row is 400, and the customers with it.
+        await writeVisuals(page, (seeded) => ({
+            ...seeded,
+            cells: seeded.cells.map((cell) => (cell.key === "v-months" ? { ...cell, height: fixed(400n) } : cell.key === "v-customers" ? { ...cell, height: FULL } : cell)),
+        }));
         await expect.poll(read).toEqual({ row: 400, cell: 400, plot: rest.plot + 160 });
     });
 
@@ -192,37 +281,42 @@ test.describe("A tile's height on the snap grid", () => {
         const day = vis.group("ordered_at", { bucket: "day" });
         const week = vis.group("ordered_at", { bucket: "week" });
         const cells: Cells = [
-            // Tall auto-height scrollable visuals (top-aligned, as newly created placements are).
-            { key: "auto-deck", row: "r1", through: none, span: 6n, height: none, align: top, title: some("Weekly deck"),
+            // Tall content-height scrollable visuals, in rows as tall as their tallest (L2).
+            row("r1"),
+            { key: "auto-deck", parent: some("r1"), width: share(50), height: CONTENT, title: some("Weekly deck"),
                 content: vis.of("orders", vis.deck({ item: week, caption: "region", values: [vis.sum("revenue"), vis.count()] })) },
-            { key: "auto-records", row: "r1", through: none, span: 6n, height: none, align: top, title: some("All records"),
+            { key: "auto-records", parent: some("r1"), width: share(50), height: CONTENT, title: some("All records"),
                 content: vis.of("orders", vis.records({ columns: ["ordered_at", "customer", "region", "revenue", "units"], sort: "ordered_at", descending: true })) },
-            { key: "auto-summary", row: "r2", through: none, span: 4n, height: none, align: top, title: some("Daily summary"),
+            row("r2"),
+            { key: "auto-summary", parent: some("r2"), width: share(33.33), height: CONTENT, title: some("Daily summary"),
                 content: vis.of("orders", vis.summary({ rows: [day], values: [vis.sum("revenue"), vis.count()], total: true })) },
-            { key: "auto-pivot", row: "r2", through: none, span: 4n, height: none, align: top, title: some("Daily pivot"),
+            { key: "auto-pivot", parent: some("r2"), width: share(33.33), height: CONTENT, title: some("Daily pivot"),
                 content: vis.of("orders", vis.pivot({ rows: day, columns: vis.group("category"), value: vis.sum("revenue"), heat: true })) },
-            { key: "auto-list", row: "r2", through: none, span: 4n, height: none, align: top, title: some("Daily list"),
+            { key: "auto-list", parent: some("r2"), width: share(33.34), height: CONTENT, title: some("Daily list"),
                 content: vis.of("orders", vis.list({ item: vis.group("ordered_at", { bucket: "day", sort: "high" }), values: [vis.sum("revenue")], bar: true })) },
-            // Short auto-height scrollable visuals: stay snug to their 3 categories with no scrollbar.
-            { key: "short-list", row: "r3", through: none, span: 3n, height: none, align: top, title: some("Categories"),
+            // Short content-height scrollable visuals: stay snug to their 3 categories with no scrollbar.
+            row("r3"),
+            { key: "short-list", parent: some("r3"), width: share(25), height: CONTENT, title: some("Categories"),
                 content: vis.of("orders", vis.list({ item: vis.group("category", { sort: "high" }), values: [vis.sum("revenue")] })) },
-            { key: "short-deck", row: "r3", through: none, span: 3n, height: none, align: top, title: some("Category cards"),
+            { key: "short-deck", parent: some("r3"), width: share(25), height: CONTENT, title: some("Category cards"),
                 content: vis.of("orders", vis.deck({ item: vis.group("category"), values: [vis.sum("revenue")] })) },
-            { key: "short-summary", row: "r3", through: none, span: 3n, height: none, align: top, title: some("Category summary"),
+            { key: "short-summary", parent: some("r3"), width: share(25), height: CONTENT, title: some("Category summary"),
                 content: vis.of("orders", vis.summary({ rows: [vis.group("category", { sort: "high" })], values: [vis.sum("revenue"), vis.count()] })) },
-            { key: "short-pivot", row: "r3", through: none, span: 3n, height: none, align: top, title: some("Category pivot"),
+            { key: "short-pivot", parent: some("r3"), width: share(25), height: CONTENT, title: some("Category pivot"),
                 content: vis.of("orders", vis.pivot({ rows: vis.group("category"), columns: vis.group("region"), value: vis.sum("revenue"), heat: true })) },
-            // Non-data state (unconfigured Deck) with align="stretch" and height="none": stays snug, never stretched to 400px.
-            { key: "empty-stretch", row: "r4", through: none, span: 6n, height: none, align: stretch, title: some("Unconfigured deck"),
+            // Non-data state (unconfigured Deck) at its content's height: stays snug, never stretched to 400px.
+            { key: "empty-stretch", parent: none, width: share(50), height: CONTENT, title: some("Unconfigured deck"),
                 content: vis.of("orders", vis.deck({ item: vis.group(""), values: [] })) },
-            // Stretched auto-height scrollable visual beside a taller 520px sibling: stretches to match 520px and still scrolls.
-            { key: "tall-sibling", row: "r5", through: none, span: 6n, height: some(520n), align: top, title: some("Tall chart"),
+            // A deck a share of 100 high beside a taller 520px sibling: as tall as its row, 520px, and still scrolls (L2).
+            row("r5"),
+            { key: "tall-sibling", parent: some("r5"), width: share(50), height: fixed(520n), title: some("Tall chart"),
                 content: vis.of("orders", vis.column({ x: vis.group("region"), values: [vis.sum("revenue")] })) },
-            { key: "stretch-deck", row: "r5", through: none, span: 6n, height: none, align: stretch, title: some("Stretched deck"),
+            { key: "stretch-deck", parent: some("r5"), width: share(50), height: FULL, title: some("Stretched deck"),
                 content: vis.of("orders", vis.deck({ item: week, caption: "region", values: [vis.sum("revenue")] })) },
         ];
         await writeVisuals(page, (seeded) => ({ ...seeded, cells, filters: [] }));
-        await grid.evaluate((root) => { root.querySelector<HTMLElement>("[data-snap-grid-body]")!.style.width = "1280px"; });
+        // The page given 1280px: it lays itself out to its own box's width (#1962).
+        await grid.evaluate((root) => { const el = root as HTMLElement; el.style.width = "1280px"; el.style.maxWidth = "1280px"; });
 
         // Wait for every visual to finish rendering its rows / cards / plot / empty state.
         await expect.poll(() => grid.evaluate((root) => ({
@@ -304,7 +398,7 @@ test.describe("A tile's height on the snap grid", () => {
         // Give the builder the full desktop width so the inspector pane stays pinned open beside the canvas.
         await builder.evaluate((root) => { (root as HTMLElement).style.width = "1440px"; });
 
-        // Replace the builder's Lines page with auto-height, top-aligned Deck, Records, Summary, Pivot, List and Chart tiles.
+        // Replace the builder's Lines page with content-height Deck, Records, Summary, Pivot, List and Chart tiles.
         const { type, name, default: seeded } = studio.studioDeckBuilderPages;
         if (seeded === undefined) throw new Error("studioDeckBuilderPages must be seeded");
         type Key = ValueTypeOf<typeof Studio.Types.Key>;
@@ -312,22 +406,24 @@ test.describe("A tile's height on the snap grid", () => {
         const keyOrder = compareFor(Studio.Types.Key);
         const before = new SortedMap<Key, Entry>(seeded, keyOrder);
         const builderCells: Cells = [
-            { key: "b-deck", row: "r1", through: none, span: 6n, height: none, align: top, title: some("Lines deck"),
+            row("r1"),
+            { key: "b-deck", parent: some("r1"), width: share(50), height: CONTENT, title: some("Lines deck"),
                 content: vis.of("lines", vis.deck({
                     item: vis.group("line"), caption: "team",
                     values: [vis.mean("temperature", { label: "Temp" }), vis.mean("rate", { label: "Rate" })],
                     fill: vis.mean("load", { label: "Load", goal: 1, format: "percent" }),
                     group: "team", layout: "list",
                 })) },
-            { key: "b-records", row: "r1", through: none, span: 6n, height: none, align: top, title: some("All readings"),
+            { key: "b-records", parent: some("r1"), width: share(50), height: CONTENT, title: some("All readings"),
                 content: vis.of("lines", vis.records({ columns: ["read_at", "line", "team", "state", "temperature", "rate"], sort: "read_at" })) },
-            { key: "b-summary", row: "r2", through: none, span: 4n, height: none, align: top, title: some("Readings summary"),
+            row("r2"),
+            { key: "b-summary", parent: some("r2"), width: share(33.33), height: CONTENT, title: some("Readings summary"),
                 content: vis.of("lines", vis.summary({ rows: [vis.group("line"), vis.group("read_at", { bucket: "hour" })], values: [vis.mean("temperature"), vis.mean("rate")], total: true })) },
-            { key: "b-pivot", row: "r2", through: none, span: 4n, height: none, align: top, title: some("Readings pivot"),
+            { key: "b-pivot", parent: some("r2"), width: share(33.33), height: CONTENT, title: some("Readings pivot"),
                 content: vis.of("lines", vis.pivot({ rows: vis.group("line"), columns: vis.group("read_at", { bucket: "hour" }), value: vis.mean("temperature"), heat: true })) },
-            { key: "b-list", row: "r2", through: none, span: 4n, height: none, align: top, title: some("Lines list"),
+            { key: "b-list", parent: some("r2"), width: share(33.34), height: CONTENT, title: some("Lines list"),
                 content: vis.of("lines", vis.list({ item: vis.group("line", { sort: "high" }), caption: "team", values: [vis.mean("temperature"), vis.mean("rate")], bar: true })) },
-            { key: "b-chart", row: "r3", through: none, span: 6n, height: none, align: top, title: some("Temperature by line"),
+            { key: "b-chart", parent: none, width: share(50), height: CONTENT, title: some("Temperature by line"),
                 content: vis.of("lines", vis.column({ x: vis.group("line"), values: [vis.mean("temperature")] })) },
         ];
         const after = new SortedMap<Key, Entry>([...before].map(([key, item]): [Key, Entry] => {
@@ -387,16 +483,23 @@ test.describe("A tile's height on the snap grid", () => {
             await settled(page);
         };
 
-        // Helper to pick a height from the Layout inspector dropdown.
-        const pickInspectorHeight = async (label: string) => {
+        // Helper to set a height in the Layout inspector: Fixed and its px typed, or Content.
+        const amount = builder.locator('input[data-inspector-amount="height"]');
+        const setInspectorHeight = async (height: number | "content") => {
             await builder.getByRole("tab", { name: "Layout" }).click();
             await settled(page);
-            await builder.locator("[data-inspector-height]").click();
-            await page.getByRole("option", { name: label, exact: true }).click();
+            const kind = builder.locator(`[data-seg-strip="height-kind"] [data-seg="${height === "content" ? "content" : "fixed"}"]`);
+            if (await kind.getAttribute("aria-pressed") !== "true") await kind.click();
+            if (height !== "content") {
+                await amount.click();
+                await amount.fill(String(height));
+                await amount.press("Enter");
+            }
             await settled(page);
         };
 
-        // 2. Deck: drag UP to 240px, drag DOWN past 400px to 520px (no snap-jump), pick 400px (matches Auto with zero 2px step), 160px, then Auto.
+        // 2. Deck: drag UP to 240px, drag DOWN 280px to 520px, past its row's 400px (L7, L15), Fixed 520px typed, Fixed 400px
+        // (matches Content with zero 2px step), 160px, then Content.
         await selectTile("b-deck");
         await holdHeight(page, entry, -160);
         await expect.poll(() => readTile("b-deck"), { message: "deck shrinks while dragging up" }).toMatchObject({ frame: 240, scrolls: true, moved: true });
@@ -407,17 +510,23 @@ test.describe("A tile's height on the snap grid", () => {
         await holdHeight(page, entry, 280);
         await page.mouse.up();
         await settled(page);
-        await expect.poll(() => readTile("b-deck"), { message: "deck expands from pinned 240 past 400 cap to 520 without snap-jump" }).toMatchObject({ frame: 520 });
+        await expect.poll(() => readTile("b-deck"), { message: "deck grows from pinned 240 to 520, past its row's 400 (L7, L15)" }).toMatchObject({ frame: 520 });
 
-        await pickInspectorHeight("400 px");
-        await expect.poll(() => readTile("b-deck"), { message: "400 px preset matches Auto height to the pixel" }).toMatchObject({ frame: 400, scrolls: true, moved: true });
+        await setInspectorHeight(520);
+        await expect.poll(() => readTile("b-deck"), { message: "deck holds a typed 520 px" }).toMatchObject({ frame: 520 });
 
-        await pickInspectorHeight("160 px");
+        await setInspectorHeight(400);
+        await expect.poll(() => readTile("b-deck"), { message: "fixed 400 px matches the content height to the pixel" }).toMatchObject({ frame: 400, scrolls: true, moved: true });
+
+        await setInspectorHeight(160);
         await expect.poll(() => readTile("b-deck"), { message: "deck honours 160 px from Layout inspector" }).toMatchObject({ frame: 160, scrolls: true, moved: true });
-        await expect(builder.locator("[data-inspector-height]")).toContainText("160 px");
+        await expect(amount).toHaveValue("160 px");
 
-        await pickInspectorHeight("Auto");
-        await expect.poll(() => readTile("b-deck"), { message: "deck returns to exact 400px bounded auto height" }).toMatchObject({ frame: 400, scrolls: true, moved: true });
+        await setInspectorHeight("content");
+        await expect.poll(() => readTile("b-deck"), { message: "deck returns to exact 400px bounded content height" }).toMatchObject({ frame: 400, scrolls: true, moved: true });
+        // A size of Content holds no amount: no field under its strip.
+        await expect(amount).toHaveCount(0);
+        expect(await readAmount(builder, "height"), "Content draws no amount field").toBeNull();
 
         // 3. Records, Summary, Pivot, and List: each can be dragged shorter to 240px and scrolled inside it, and honours 160 px in Inspector.
         for (const key of ["b-records", "b-summary", "b-pivot", "b-list"] as const) {
@@ -428,20 +537,20 @@ test.describe("A tile's height on the snap grid", () => {
             await settled(page);
             await expect.poll(() => readTile(key), { message: `${key} shrinks to 240 via handle drag` }).toMatchObject({ frame: 240, scrolls: true, moved: true });
 
-            await pickInspectorHeight("160 px");
+            await setInspectorHeight(160);
             await expect.poll(() => readTile(key), { message: `${key} honours 160 px from Layout inspector` }).toMatchObject({ frame: 160, scrolls: true, moved: true });
-            await expect(builder.locator("[data-inspector-height]")).toContainText("160 px");
+            await expect(amount).toHaveValue("160 px");
         }
 
-        // 4. Switching a Chart visual to a Deck in Configure dynamically enables the 160px minHeight floor.
+        // 4. Switching a Chart visual to a Deck in Configure takes a deck's least height, 160px (L6).
         await selectTile("b-chart");
         await builder.getByRole("tab", { name: "Configure" }).click();
         await settled(page);
         await builder.locator('[data-configure="view"]').getByRole("button", { name: "Deck" }).click();
         await settled(page);
-        await pickInspectorHeight("160 px");
+        await setInspectorHeight(160);
         await expect.poll(() => readTile("b-chart"), { message: "switched chart->deck accepts 160 px in Layout inspector" }).toMatchObject({ frame: 160 });
-        await expect(builder.locator("[data-inspector-height]")).toContainText("160 px");
+        await expect(amount).toHaveValue("160 px");
     });
 });
 
@@ -461,13 +570,13 @@ test.describe("Scrollable tile heights on mobile", { tag: "@mobile" }, () => {
 
         const week = vis.group("ordered_at", { bucket: "week" });
         const mobileCells: Cells = [
-            { key: "m-deck", row: "r1", through: none, span: 6n, height: none, align: top, title: some("Weekly deck"),
+            { key: "m-deck", parent: none, width: share(50), height: CONTENT, title: some("Weekly deck"),
                 content: vis.of("orders", vis.deck({ item: week, caption: "region", values: [vis.sum("revenue")] })) },
-            { key: "m-short-stretch", row: "r2", through: none, span: 6n, height: none, align: stretch, title: some("Short stretched"),
+            { key: "m-short-stretch", parent: none, width: share(50), height: CONTENT, title: some("Short stretched"),
                 content: vis.of("orders", vis.list({ item: vis.group("category", { sort: "high" }), values: [vis.sum("revenue")] })) },
-            { key: "m-pinned-160", row: "r3", through: none, span: 12n, height: some(160n), align: top, title: some("Compact records"),
+            { key: "m-pinned-160", parent: none, width: FULL, height: fixed(160n), title: some("Compact records"),
                 content: vis.of("orders", vis.records({ columns: ["ordered_at", "customer", "revenue"], sort: "ordered_at", descending: true })) },
-            { key: "m-tail-list", row: "r4", through: none, span: 12n, height: none, align: top, title: some("Daily list"),
+            { key: "m-tail-list", parent: none, width: FULL, height: CONTENT, title: some("Daily list"),
                 content: vis.of("orders", vis.list({ item: vis.group("ordered_at", { bucket: "day", sort: "high" }), values: [vis.sum("revenue")], bar: true })) },
         ];
         await writeVisuals(page, (seeded) => ({ ...seeded, cells: mobileCells, filters: [] }));
@@ -508,7 +617,7 @@ test.describe("Scrollable tile heights on mobile", { tag: "@mobile" }, () => {
         expect(mobileRead.pinned.height, "160px pinned records never unbounds past 400px even if useTileGrows triggers").toBeLessThanOrEqual(400);
         expect([mobileRead.pinned.overflows, mobileRead.pinned.moved], "160px records scrolls on phone").toEqual([true, true]);
 
-        // 2. studioSupportDesk on phone: d-tickets (5 tickets, through, height: none, align: stretch) stays snug (< 340px).
+        // 2. studioSupportDesk on phone, one column (L8): d-tickets (5 tickets, a share of 100 high, so its content's height) stays snug (< 340px).
         await page.goto("/?theme=light#e3/studio/studio/studioSupportDesk");
         await page.waitForSelector("header", { timeout: 20_000 });
         const desk = page.locator("[data-index]", { has: page.locator('a[href="#e3/studio/studio/studioSupportDesk"]') });
@@ -516,7 +625,7 @@ test.describe("Scrollable tile heights on mobile", { tag: "@mobile" }, () => {
         await expect(desk.locator('[data-snap-grid-cell="d-tickets"] [data-studio-list-row]').first()).toBeVisible({ timeout: 30_000 });
         await settled(page);
         const ticketsHeight = await desk.evaluate((root) => Math.round(root.querySelector<HTMLElement>('[data-snap-grid-cell="d-tickets"]')!.getBoundingClientRect().height));
-        expect(ticketsHeight, "Support desk dropped-reach short list stays snug on phone").toBeLessThan(340);
+        expect(ticketsHeight, "Support desk's short list stays snug on phone").toBeLessThan(340);
 
         // 3. SnapGridPhoneCanvas (studioDeckBuilder at 390px): auto-height Deck & Records stay bounded at 400px.
         await page.goto(`/?theme=light#${DECK_BUILDER_HASH}`);
@@ -533,13 +642,13 @@ test.describe("Scrollable tile heights on mobile", { tag: "@mobile" }, () => {
         const keyOrder = compareFor(Studio.Types.Key);
         const before = new SortedMap<Key, Entry>(seeded, keyOrder);
         const phoneCells: Cells = [
-            { key: "p-deck", row: "r1", through: none, span: 6n, height: none, align: top, title: some("Lines deck"),
+            { key: "p-deck", parent: none, width: share(50), height: CONTENT, title: some("Lines deck"),
                 content: vis.of("lines", vis.deck({
                     item: vis.group("line"), caption: "team",
                     values: [vis.mean("temperature", { label: "Temp" }), vis.mean("rate", { label: "Rate" })],
                     group: "team", layout: "list",
                 })) },
-            { key: "p-records", row: "r2", through: none, span: 12n, height: none, align: stretch, title: some("All readings"),
+            { key: "p-records", parent: none, width: FULL, height: CONTENT, title: some("All readings"),
                 content: vis.of("lines", vis.records({ columns: ["read_at", "line", "team", "state", "temperature"], sort: "read_at" })) },
         ];
         const after = new SortedMap<Key, Entry>([...before].map(([key, item]): [Key, Entry] => {

@@ -742,3 +742,51 @@ describe("Library — a drag picked up and put down (#1594)", () => {
     test("a compact card's face draws nothing as a drag starts or ends", () => holdsFaces(none, "data-library-item"));
     test("a gallery card's face draws nothing as a drag starts or ends", () => holdsFaces(some(variant("gallery", null)), "data-library-card"));
 });
+
+describe("Library — duplicate keys and multi-valued facet grouping (#1963)", () => {
+    const makeItem = (key: string, label: string, collections: string[]): LibraryItemValue => ({
+        key, label, sublabel: none, icon: none, status: none, trailing: none, draggable: false, filtered: false, placed: false,
+        media: none, avatar: none, byline: none, action: none, search: some(label),
+        groups: new Map([["configured", "Built by developers"]]),
+        facets: new Map([["collections", collections]]),
+        dims: new Map(),
+    });
+
+    test("duplicate keys do not leak into search results or shift order after clearing", async () => {
+        const value: LibraryValue = {
+            id: "dup-lib", hint: none,
+            items: [
+                makeItem("rev", "Revenue total", ["Sales"]),
+                makeItem("daily", "Daily table", ["Sales", "Forecast"]),
+                makeItem("twin", "Twin note", []),
+                makeItem("twin", "Twin note", []),
+            ],
+            groupOptions: [{ key: "configured", label: "Configured by" }, { key: "collections", label: "Collections" }],
+            groupSummaries: new Map(), dimOptions: [], defaultDimensions: [],
+            filterOptions: [{ key: "collections", label: "Collections" }],
+            searchable: true, noun: none, addLabel: none, onAdd: none, onCardClick: none,
+            slice: none, style: none, variant: none, layout: none, toolbar: true,
+        };
+        const { container } = render(
+            <ChakraProvider value={system}>
+                <EastChakraLibrary value={value} storageKey="dup-lib-test" />
+            </ChakraProvider>,
+        );
+        const labelsOf = () => [...container.querySelectorAll("[data-library-item]")].map((el) => el.textContent);
+        expect(labelsOf()).toEqual(["Revenue total", "Daily table", "Twin note", "Twin note"]);
+
+        const search = screen.getByRole("textbox", { name: "Search library" });
+        await act(async () => { fireEvent.change(search, { target: { value: "tab" } }); });
+        expect(labelsOf()).toEqual(["Daily table"]);
+
+        await act(async () => { fireEvent.change(search, { target: { value: "" } }); });
+        expect(labelsOf()).toEqual(["Revenue total", "Daily table", "Twin note", "Twin note"]);
+
+        // Grouping by multi-valued facet "Collections" places Daily table in both Sales and Forecast, and untagged items under Other.
+        await open(screen.getByRole("button", { name: "Group by" }));
+        await pick("Collections");
+        const groupHeads = [...container.querySelectorAll("[data-library-head]")].map((el) => el.textContent);
+        expect(groupHeads).toEqual(["Sales2", "Forecast1", "Other2"]);
+        expect(labelsOf()).toEqual(["Revenue total", "Daily table", "Daily table", "Twin note", "Twin note"]);
+    });
+});

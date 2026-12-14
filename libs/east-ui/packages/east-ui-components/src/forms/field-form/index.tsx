@@ -47,8 +47,11 @@
  * editor's precision.
  * An edit the host refuses — `onChange` returning why — leaves the field
  * showing what it holds, its control drawn afresh, and its words under the
- * field until its next edit or a new value from the host, as a reference's
- * choice its field can't hold does: the keyboard stays where the edit left it,
+ * field until its next edit, a new value from the host, or an edit of another
+ * field the host takes — what it was refused for may have been that field's
+ * value, a least over its greatest — as a reference's choice its field can't
+ * hold does; an edit refused leaves every other field's words where they are.
+ * The keyboard stays where the edit left it,
  * back on the field's control after Enter or a choice. Typed into a `live`
  * form, the words come at once, and the box shows what the field holds once
  * the keyboard leaves it, never under the keys typing into it.
@@ -182,7 +185,8 @@ export interface FieldFormProps {
     options?: Readonly<Record<string, readonly FieldOption[]>> | undefined;
     /**
      * Told each edit: the field's path, and its new value, typed as the field — an Option's `some` or `none`. Returns why
-     * the host refuses it, where it does: the field shows what it holds again, and says so under it.
+     * the host refuses it, where it does: the field shows what it holds again, and says so under it until its next edit,
+     * a new value from the host, or an edit of another field the host takes.
      */
     onChange: (path: readonly string[], value: unknown) => string | void;
     /**
@@ -692,6 +696,9 @@ export const FieldForm = memo(function FieldForm({
         taking.current = takeWhenShown(rootRef.current, focus);
     }, [focus]);
     useEffect(() => () => taking.current?.(), []);
+    // What drops each field's refusal, while it says one: an edit of another field the host takes may be what it was
+    // refused for. One set for the form's life, so each field's memo holds; only a field saying a refusal is drawn again.
+    const [refusals] = useState(() => new Set<() => void>());
     // A field, and the specs under it where it is a variant's choice — never drawn on one line.
     const row = (spec: FieldSpecValue, under: readonly FieldSpecValue[] | undefined) => {
         const key = spec.path.join(".");
@@ -699,7 +706,7 @@ export const FieldForm = memo(function FieldForm({
             <FieldRow key={spec.path.join("\u001f")} spec={spec} under={under} current={valueAt(value, spec.path, optionalVariants)}
                 base={baseline === undefined ? undefined : valueAt(baseline, spec.path, optionalVariants)} hasBaseline={baseline !== undefined}
                 options={options} onChange={onChange} takesUnset={takesUnset} refusesBreaches={refusesBreaches} readOnly={readOnly} words={said} styles={styles}
-                renderControl={renderControl} live={live}
+                renderControl={renderControl} live={live} refusals={refusals}
                 choices={under === undefined ? lines?.get(key) : undefined} issue={issues?.has(key) === true} reason={reasonOf(issues, key)} breaches={breaches} />
         );
     };
@@ -780,6 +787,8 @@ interface FieldRowProps {
     styles: Styles;
     renderControl: FieldFormProps["renderControl"];
     live: boolean;
+    /** What drops each field's refusal, while it says one: the form's, called as an edit of any of its fields is taken. */
+    refusals: Set<() => void>;
     /** Its choices, where it is drawn on one line. */
     choices: readonly FieldLineChoice[] | undefined;
     /** An issue names it. */
@@ -795,8 +804,8 @@ interface FieldRowProps {
  * checklist's items; or, drawn on one line, its label and its choices.
  */
 const FieldRow = memo(function FieldRow({
-    spec, under, current, base, hasBaseline, options, onChange, takesUnset, refusesBreaches, readOnly, words, styles, renderControl, live, choices, issue,
-    reason, breaches,
+    spec, under, current, base, hasBaseline, options, onChange, takesUnset, refusesBreaches, readOnly, words, styles, renderControl, live, refusals,
+    choices, issue, reason, breaches,
 }: FieldRowProps) {
     const { m } = words;
     const button = useRecipe({ key: "button" });
@@ -839,9 +848,15 @@ const FieldRow = memo(function FieldRow({
             .map(({ choice }) => choice);
     }, [listed, keyText]);
     // Why the field shows what it holds, not the edit last made — a reference's choice whose key reads as none of the
-    // field's values, or an edit the host refused, in its words — said under it until its next edit, or a new value
-    // from the host.
+    // field's values, or an edit the host refused, in its words — said under it until its next edit, a new value from
+    // the host, or an edit of another field the host takes (`refusals`).
     const [refusal, setRefusal] = useState<string | undefined>(undefined);
+    useEffect(() => {
+        if (refusal === undefined) return undefined;
+        const drop = () => setRefusal(undefined);
+        refusals.add(drop);
+        return () => { refusals.delete(drop); };
+    }, [refusal, refusals]);
     // Read-only, a value is printed; tags and a checklist keep their shape.
     const printed = editor.type === "readonly" || (readOnly && editor.type !== "tags" && editor.type !== "checklist");
 
@@ -881,16 +896,18 @@ const FieldRow = memo(function FieldRow({
     // One edit of the field: its value, `undefined` being an Option's none — a choice's at once, a typed one's as it is
     // committed, or in a `live` form as it is typed. One the host refuses is put back: a choice's and a committed one's at
     // once, the keyboard kept where the edit left it in the field; one typed into a live form's box once the keyboard
-    // leaves it, its words at once.
+    // leaves it, its words at once. One the host takes drops every field's refusal, the box being typed in left as it is.
     const emit = useCallback((next: unknown, how: "choice" | "typed" | "typing" = "choice") => {
         const out = spec.optional ? (next === undefined ? none : some(next)) : next;
         // A number typed past its bounds, where what the form edits can't stand outside them: refused, in their words.
         const breach = refusesBreaches && how !== "choice" && editor.type === "number" && next !== undefined
             ? breachOf(editor.value, next as bigint | number, isTypeEqual(inner, IntegerType)) : undefined;
-        const refused = same(out, current) ? undefined : breach !== undefined ? fieldBreachText(breach, words) : onChange(spec.path, out);
+        const unchanged = same(out, current);
+        const refused = unchanged ? undefined : breach !== undefined ? fieldBreachText(breach, words) : onChange(spec.path, out);
         if (refused === undefined) {
             stale.current = false;
             setRefusal(undefined);
+            if (!unchanged) for (const drop of [...refusals]) drop();
         } else if (how === "typing") {
             stale.current = true;
             setRefusal(refused);
@@ -898,7 +915,7 @@ const FieldRow = memo(function FieldRow({
             const row = rowRef.current;
             refuse(refused, how === "choice" || (row !== null && row.contains(row.ownerDocument.activeElement)));
         }
-    }, [spec.optional, spec.path, same, current, onChange, refuse, refusesBreaches, editor, inner, words]);
+    }, [spec.optional, spec.path, same, current, onChange, refuse, refusesBreaches, editor, inner, words, refusals]);
     // Live, each typed edit is told at once (`FieldFormProps.live`).
     const hold = useCallback((next: unknown) => { if (live) emit(next, "typing"); else pending.current = { value: next }; }, [live, emit]);
     const commit = useCallback(() => {

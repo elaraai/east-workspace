@@ -170,9 +170,19 @@ export function useLinking({ placements, sources, onLinked }: LinkingOptions): L
         const own = sourceOf(following?.source);
         const leader = picked === undefined ? undefined : visualOf(picked.leader);
         const leaderSource = sourceOf(leader?.source);
+        const fromField = picked === undefined ? undefined : leaderSource?.fields.find((listed) => listed.id === picked.match.from);
+        const fromLabel = picked === undefined ? "" : leaderSource === undefined ? picked.match.from : fieldLabel(leaderSource, picked.match.from);
         const fields: ChooserSection[] = picked === undefined ? [] : [{
             label: own?.name ?? following?.source ?? "",
-            options: (own?.fields ?? []).map((listed) => ({ key: listed.id, label: listed.label, state: listed.id === picked.match.to ? "current" as const : "enabled" as const })),
+            options: (own?.fields ?? []).map((listed) => {
+                const compatible = fromField === undefined || listed.kind.type === fromField.kind.type;
+                return {
+                    key: listed.id,
+                    label: listed.label,
+                    state: listed.id === picked.match.to ? "current" as const : compatible ? "enabled" as const : "refused" as const,
+                    ...(compatible || listed.id === picked.match.to ? {} : { line: m.matchIncompatible({ from: fromLabel, field: listed.label }) }),
+                };
+            }),
         }];
         surface = (
             <Box data-studio-linking="">

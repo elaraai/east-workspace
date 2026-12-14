@@ -27,8 +27,8 @@
  *
  * A pane's body (`DockPane`'s, `data-dock-body`) that holds either keeps what comes into view clear of it — its scroll
  * padding the bar's cover, which a band's own controls are spared while it is pinned, so a Tab onto one scrolls nothing —
- * and draws what it holds in a stacking context of its own, so the bar stands over the form and under nothing outside
- * the body. A bar pins within the box that holds it, so that box spans what scrolls: an inspector's root grows with what
+ * and draws what it holds in a stacking context of its own, so the bar stands over the form — on the theme's `sticky`
+ * layer, whatever layers a part of the form has of its own — and under nothing outside the body. A bar pins within the box that holds it, so that box spans what scrolls: an inspector's root grows with what
  * it holds where it holds one.
  *
  * Whether it is pinned is read where the band's place ends, or the head's — a mark of no height after it — against the

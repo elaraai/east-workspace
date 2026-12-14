@@ -2108,7 +2108,10 @@ const TableCore = function TableCore({
                                             {tone !== undefined && <ToneMark tone={tone} css={tableCustomSlots.cellMark} />}
                                             {phone && cellValue.type === "Null"
                                                 ? <Box as="span" css={tableCustomSlots.phoneAbsent}>no data</Box>
-                                                : <Text css={tableCustomSlots.cellText} data-numeric={meta?.numeric ? "" : undefined} data-date={meta?.date ? "" : undefined}
+                                                : <Text css={tableCustomSlots.cellText}
+                                                    data-numeric={meta?.numeric ? "" : undefined}
+                                                    data-date={meta?.date ? "" : undefined}
+                                                    data-absent={cellValue.type === "Null" || (cellValue.type === "String" && cellValue.value === "no data") ? "" : undefined}
                                                     title={phoneCut(cell.column.id) ? text : undefined}>
                                                 {text}
                                             </Text>}
@@ -2243,7 +2246,9 @@ const TableCore = function TableCore({
                                                 {cell?.label !== undefined && <Box as="span" css={tableCustomSlots.totalLabel} data-total-label="">{cell.label}</Box>}
                                                 {cell?.tone !== undefined && <ToneMark tone={cell.tone} css={tableCustomSlots.cellMark} />}
                                                 {cell === undefined ? null : (
-                                                    <Text css={tableCustomSlots.cellText} data-numeric={numeric ? "" : undefined}>
+                                                    <Text css={tableCustomSlots.cellText}
+                                                        data-numeric={numeric ? "" : undefined}
+                                                        data-absent={cell.value.type === "Null" || (cell.value.type === "String" && cell.value.value === "no data") ? "" : undefined}>
                                                         {printed(cell.value, column.key, getSomeorUndefined(column.format))}
                                                     </Text>
                                                 )}

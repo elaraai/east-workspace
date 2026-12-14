@@ -30,7 +30,7 @@
  *  - F5 the builder's toolbar holds no filter rail — its canvas is the page as
  *    designed — and its Preview is the page as a reader sees it: the rail
  *    over its grid, measured as F1 measures a page's (ruled 19 November 2026),
- *    in the page's own pixels, the Preview scaling the page to its panel.
+ *    in the page's own pixels.
  *  - F6 as the page narrows the rail folds its chips one at a time into
  *    `+N more` — every filter a chip or counted, the row 28px and never wider
  *    than its page — and `+N more` opens one popover that holds the filters it
@@ -122,9 +122,9 @@ async function writeStartingFilter(page: Page, where: string): Promise<void> {
  * A rail at rest, over the grid it narrows: its height, how far above the grid
  * it stands and whether it starts where the grid does, its borders, its chips,
  * and its `+ FILTER` chip's height and whether it stands after the rail's icon.
- * Its lengths are the page's own, to a tenth of a pixel: the Preview lays a page
- * out at its device's width and scales it down to a narrower panel (F5), and
- * the rail's rule is the page's.
+ * Its lengths are the page's own, to a tenth of a pixel: the Preview lays a
+ * Tablet's or a Mobile's page out at the device's width and scales it down to a
+ * narrower panel, and the rail's rule is the page's.
  *
  * @param rail - The rail's row
  * @returns What it measures
@@ -155,8 +155,8 @@ test.describe("A Studio page's filter rail (#1673)", () => {
         expect(await railAtRest(rail)).toEqual({ ...AT_REST, chips: 1 });
         // Every reader starts in the latest quarter: a window of days, which its chip says once — the months it holds —
         // and its hover as the two conditions its rows hold.
-        await expect(rail.locator("[data-slice-clause]")).toHaveText("Ordered at: Jul – Sep 2026");
-        await expect(rail.locator("[data-slice-clause]")).toHaveAttribute("title", "ordered at is on or after 2026-07-01 and ordered at is before 2026-10-01");
+        await expect(rail.locator("[data-slice-clause]")).toHaveText("Ordered: Jul – Sep 2026");
+        await expect(rail.locator("[data-slice-clause]")).toHaveAttribute("title", "ordered is on or after 2026-07-01 and ordered is before 2026-10-01");
     });
 
     test("F2, F3, F4: a filter written with the condition rows — a field, a value from the source's own with its count, the chooser whole inside the popover — is added by Add filter alone, a chip in words that narrows every visual of its source; its × puts them back", async ({ page }) => {
@@ -437,7 +437,7 @@ test.describe("A Studio page's filter rail (#1673)", () => {
         await add("region", "SA");
         await add("category", "Tools");
         await add("customer", "Northwind");
-        const WHOLE = ["ordered at is on or after 2026-07-01 and ordered at is before 2026-10-01", "region is SA", "category is Tools", "customer is Northwind"];
+        const WHOLE = ["ordered is on or after 2026-07-01 and ordered is before 2026-10-01", "region is SA", "category is Tools", "customer is Northwind"];
         /** The rail as drawn: its width, its chips, how many `+N more` counts, and whether anything runs past it. */
         const read = () => rail.evaluate((el) => {
             const more = el.querySelector("[data-slice-more]")?.textContent ?? "";

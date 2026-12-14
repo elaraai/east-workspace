@@ -19,7 +19,7 @@
  * keyboard; and (#1549) a variant whose cases hold data edited as a block
  * under its choice, and a reference to a key of any type; and (#1561) a line's
  * help under it; and (#1585) an edit the host refuses, the field showing what
- * it holds and saying why. Every value handed back is asserted with East's
+ * it holds and saying why until an edit of it or another field is taken. Every value handed back is asserted with East's
  * `equalFor`.
  */
 
@@ -1261,6 +1261,62 @@ describe("FieldForm — an edit the host refuses: the field shows what it holds 
         await settle();
         expectEdit(edits, "bench", benchEqual, none);
         expect(refusalOf(bench())).toBeUndefined();
+    });
+
+    test("a refusal for another field's value goes as the host takes an edit of that field; one it refuses leaves the words in place", async () => {
+        // An axis's range: the host refuses a greatest under the least, or a least over the greatest.
+        const PAIR = "Least must be under Greatest";
+        const Range = StructType({ least: OptionType(FloatType), greatest: OptionType(FloatType) });
+        type RangeValue = ValueTypeOf<typeof Range>;
+        const compareBounds = compareFor(OptionType(FloatType));
+        const rangeEqual = equalFor(OptionType(FloatType));
+        const edits: Edit[] = [];
+        function Host() {
+            const [value, setValue] = useState<RangeValue>({ least: some(5), greatest: some(10) });
+            return (
+                <FieldForm specs={Fields.specs(Range)} value={value}
+                    onChange={(path, next) => {
+                        edits.push({ path: path.join("."), value: next });
+                        const drafted = setAt(value, path, next);
+                        const both = !rangeEqual(drafted.least, none) && !rangeEqual(drafted.greatest, none);
+                        if (both && compareBounds(drafted.greatest, drafted.least) < 0) return PAIR;
+                        setValue(drafted);
+                        return undefined;
+                    }} />
+            );
+        }
+        const { container } = render(<ChakraProvider value={system}><I18nProvider locale={LOCALE}><Host /></I18nProvider></ChakraProvider>);
+        const user = userEvent.setup();
+        const field = (key: string) => container.querySelector<HTMLElement>(`[data-field="${key}"]`)!;
+        const invalid = (key: string) => field(key).querySelector("[data-scope=field][data-part=root]")!.hasAttribute("data-invalid");
+        /** Types a number into a field's box, and Enters it. */
+        const enter = async (key: string, text: string) => {
+            const box = within(field(key)).getByRole("spinbutton");
+            await user.clear(box);
+            await typeKeys(user, box, text);
+            await user.keyboard("{Enter}");
+            await settle();
+        };
+        // A greatest under the least: refused, the greatest saying why.
+        await enter("greatest", "2");
+        expectEdit(edits, "greatest", rangeEqual, some(2));
+        expect(refusalOf(field("greatest"))).toBe(PAIR);
+        expect(invalid("greatest")).toBe(true);
+        // A least over the greatest: refused too, and the greatest's words stand.
+        edits.length = 0;
+        await enter("least", "20");
+        expectEdit(edits, "least", rangeEqual, some(20));
+        expect(refusalOf(field("least"))).toBe(PAIR);
+        expect(refusalOf(field("greatest"))).toBe(PAIR);
+        expect(invalid("greatest")).toBe(true);
+        // The least cleared: taken, and neither field says it any more.
+        edits.length = 0;
+        await act(async () => { fireEvent.click(within(field("least")).getByRole("button", { name: "Clear Least" })); });
+        await settle();
+        expectEdit(edits, "least", rangeEqual, none);
+        expect(refusalOf(field("greatest"))).toBeUndefined();
+        expect(invalid("greatest")).toBe(false);
+        expect(refusalOf(field("least"))).toBeUndefined();
     });
 
     test("a number's help line agrees in number with its bound: at least 1 pallet, at most 1 person, at least 2 pallets, symbols unchanged (#1815)", () => {

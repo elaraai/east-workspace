@@ -43,11 +43,11 @@ const PAGES: Pages = Studio.value([
         draft: {
             title: "Overview", filters: [],
             cells: [
-                { key: "c-regions", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: REGIONS },
-                { key: "c-new", row: "r2", span: 12n, height: none, align: variant("top", null), title: none, content: REGIONS },
+                { key: "c-regions", width: variant("share", 100.0), height: variant("content", null), title: none, content: REGIONS },
+                { key: "c-new", width: variant("share", 100.0), height: variant("content", null), title: none, content: REGIONS },
             ],
         },
-        live: { version: 1n, page: { title: "Overview", filters: [], cells: [{ key: "c-regions", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: REGIONS }] } },
+        live: { version: 1n, page: { title: "Overview", filters: [], cells: [{ key: "c-regions", width: variant("share", 100.0), height: variant("content", null), title: none, content: REGIONS }] } },
     },
 ]);
 

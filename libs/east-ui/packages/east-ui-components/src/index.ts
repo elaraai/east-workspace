@@ -114,6 +114,7 @@ export {
     type PaneWidths,
     // The SnapGrid's editing canvas and its words (#990)
     SnapGridEditor,
+    type SnapGridEditorHandle,
     type SnapGridEditorProps,
     SnapGridMessagesProvider,
     snapGridMessages,

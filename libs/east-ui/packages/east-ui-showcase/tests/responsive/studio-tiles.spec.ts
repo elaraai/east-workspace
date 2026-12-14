@@ -49,7 +49,9 @@
  *    and its row names mono 11 / 400, 20 from the tile's edge; its legend is
  *    padded 12 20 16 on no fill, a count's steps whole and its top closed.
  *  - T6 a tile that cannot draw says why, as its mock does (TIL-1, TIL-3):
- *    wells it needs — the view's icon at 28 in `--rule-strong`, "Add fields
+ *    wells it needs — centred in its body, 32 from its top and foot where its
+ *    tile is its own height and the grid's rounding of its row's height to
+ *    whole cells split between the two (#1962 L2, L3) — the view's icon at 28 in `--rule-strong`, "Add fields
  *    to draw it" in the heading face at 15 / 700, and a checklist of 16px
  *    lines 6 apart, what is chosen in `--ink` after a 14px `--pos` check and
  *    what is missing in `--ink-3` after a 10px `--ink-5` dot, under its
@@ -67,13 +69,13 @@
 import { expect } from "playwright/test";
 import { boxWords } from "./box-words";
 import { test } from "./kept-page";
-import { openVisuals } from "./studio-visuals-page";
+import { DESKTOP_PAGE, THIRDS_PAGE, openVisuals } from "./studio-visuals-page";
 
 test.describe("Studio tiles, as designed (#1671)", () => {
     test.skip(({ viewport }) => (viewport?.width ?? 0) < 1000, "read once, at the desktop width");
 
     test("T1: a tile's menu is a bare 24 × 24 icon button — no border, no fill, a 14px ellipsis in the muted ink", async ({ page }) => {
-        const grid = await openVisuals(page, "light", { cannotDraw: true });
+        const grid = await openVisuals(page, "light", { cannotDraw: true, width: DESKTOP_PAGE });
         const menus = await grid.evaluate((root) => {
             const probe = document.createElement("span");
             probe.style.color = "var(--chakra-colors-fg-muted)";
@@ -111,7 +113,7 @@ test.describe("Studio tiles, as designed (#1671)", () => {
     });
 
     test("T2: a list row with the ranking bar is 63px — lines of 16 and 15, padded 10 — over a square 4px bar", async ({ page }) => {
-        const grid = await openVisuals(page, "light");
+        const grid = await openVisuals(page, "light", { width: DESKTOP_PAGE });
         const rows = await grid.evaluate((root) => [...root.querySelectorAll("[data-studio-list-row][data-bar]")].slice(0, 2).map((row) => {
             const bar = row.querySelector("[data-studio-list-bar]")!;
             const fill = bar.firstElementChild!;
@@ -137,7 +139,8 @@ test.describe("Studio tiles, as designed (#1671)", () => {
     });
 
     test("T3: a KPI is its number and unit, its change a pill at the row's end, its goal bar, its trend and its annotation, 8 apart — the annotation whole, on a second line where one cannot hold it", async ({ page }) => {
-        const grid = await openVisuals(page, "light");
+        // The page's KPIs a third of it each, at the width they were read at: the revenue's annotation too long for one line.
+        const grid = await openVisuals(page, "light", { width: THIRDS_PAGE });
         // The KPI that draws every part: a goal, a change and a trend.
         const kpi = grid.locator("[data-studio-kpi]", { has: page.locator("[data-studio-kpi-goal]") }).filter({ has: page.locator("[data-studio-kpi-change]") }).first();
         await expect(kpi.locator("[data-studio-kpi-trend] svg path").first()).toBeVisible();
@@ -194,7 +197,7 @@ test.describe("Studio tiles, as designed (#1671)", () => {
     });
 
     test("T4: a chart is its mock — three short ticks with a gridline each and no titles, lines edge to edge with no markers, values at bar ends, a pie's rows over its note", async ({ page }) => {
-        const grid = await openVisuals(page, "light");
+        const grid = await openVisuals(page, "light", { width: DESKTOP_PAGE });
         const read = await grid.evaluate((root) => {
             const chart = (kind: string) => root.querySelector(`[data-studio-chart="${kind}"]`);
             const texts = (el: Element | null, selector: string) => (el === null ? [] : [...el.querySelectorAll(selector)].map((t) => (t.textContent ?? "").trim()));
@@ -267,7 +270,7 @@ test.describe("Studio tiles, as designed (#1671)", () => {
     });
 
     test("T5: a table is its mock — a plain header over a rule, columns that fill the tile, cells padded 12 and 20, rows 36, a summary's indent, total row and goal label, a 37 footer, a whole heat legend", async ({ page }) => {
-        const grid = await openVisuals(page, "light");
+        const grid = await openVisuals(page, "light", { width: DESKTOP_PAGE });
         const read = await grid.evaluate((root) => {
             const themed = (property: "color" | "backgroundColor" | "fontFamily", token: string) => {
                 const probe = document.createElement("span");
@@ -378,7 +381,7 @@ test.describe("Studio tiles, as designed (#1671)", () => {
     });
 
     test("T6: a tile that cannot draw says why as its mock does — the checklist of the wells it needs, a field its source lacks — and a drawn tile's meta says what it groups by", async ({ page }) => {
-        const grid = await openVisuals(page, "light", { cannotDraw: true });
+        const grid = await openVisuals(page, "light", { cannotDraw: true, width: DESKTOP_PAGE });
         const read = await grid.evaluate((root) => {
             const themed = (property: "color" | "backgroundColor" | "fontFamily", token: string) => {
                 const probe = document.createElement("span");
@@ -404,10 +407,13 @@ test.describe("Studio tiles, as designed (#1671)", () => {
                 const title = empty.querySelector("h4")!;
                 const items = [...empty.querySelectorAll("li")];
                 const titleLook = getComputedStyle(title);
+                const body = tileOf(empty).querySelector("[data-studio-visual-body]")!;
                 out.empty = {
                     meta: metaOf(empty),
-                    // 32 under the eyebrow strip; its parts 12 apart, centred.
-                    iconTop: Math.round(box(icon).top - box(head).bottom),
+                    // Under the eyebrow strip and over the body's foot: 32 each in a tile its own height; in its row, as
+                    // tall as the taller of the two and its content's height rounded up to whole cells (#1962 L2, L3),
+                    // the room past it split between the two.
+                    around: [Math.round(box(icon).top - box(head).bottom), Math.round(box(body).bottom - box(items[items.length - 1]!).bottom)],
                     icon: [box(icon).width, box(icon).height, tone(getComputedStyle(icon.parentElement!).color)],
                     gaps: [Math.round(box(title).top - box(icon).bottom), Math.round(box(items[0]!).top - box(title).bottom)],
                     centred: Math.abs((box(icon).left + box(icon).right) / 2 - (box(empty).left + box(empty).right) / 2) <= 0.5,
@@ -440,9 +446,12 @@ test.describe("Studio tiles, as designed (#1671)", () => {
             out.metas = [...root.querySelectorAll("[data-studio-visual-tile]")].map((tile) => tile.querySelector("[data-studio-visual-meta]")?.textContent);
             return out;
         });
-        expect(read).toEqual({
+        // Centred in the body, 32 from its top and foot at the least, and less than a cell more: the grid's rounding, split.
+        const { around: [over, under], ...empty } = read.empty as { around: [number, number] };
+        expect([over >= 32, Math.abs(over - under) <= 1, over + under - 64 < 20], `${over} over, ${under} under`).toEqual([true, true, true]);
+        expect({ ...read, empty }).toEqual({
             empty: {
-                meta: "Orders", iconTop: 32, icon: [28, 28, "rule-strong"], gaps: [12, 12], centred: true, title: [true, "15px", "700", 20],
+                meta: "Orders", icon: [28, 28, "rule-strong"], gaps: [12, 12], centred: true, title: [true, "15px", "700", 20],
                 lines: [16, 16], pitch: [6],
                 marks: [[true, "circle-check", 14, "pos", "ink", "13px"], [false, "circle", 10, "ink-5", "ink-3", "13px"]],
             },

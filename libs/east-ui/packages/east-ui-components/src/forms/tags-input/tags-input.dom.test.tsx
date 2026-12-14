@@ -432,4 +432,15 @@ describe("what is typed in a TagsInput's box and not Entered (#1758)", () => {
         await settle();
         expect([told, box(container).value]).toEqual([[], "week"]);
     });
+
+    test("pressing Enter on consecutive tags clears the box synchronously without merging them (#1963)", async () => {
+        const told: string[][] = [];
+        const { container } = ui(toldValue("add", undefined, [], told));
+        const user = userEvent.setup();
+        const input = box(container);
+        await user.click(input);
+        await user.type(input, "one{Enter}two words{Enter}");
+        await settle();
+        expect([told.at(-1), tagsOf(container), input.value]).toEqual([["one", "two words"], ["one", "two words"], ""]);
+    });
 });

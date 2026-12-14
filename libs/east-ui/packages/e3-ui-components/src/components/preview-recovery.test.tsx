@@ -172,4 +172,24 @@ describe("a UITaskPreview recovers by itself", () => {
         await advance(60_000);
         expect(readsOf("task")).toBe(1);
     });
+
+    test("keeps the mounted view alive when a background poll fails after initial load, and recovers once the server answers again", async () => {
+        // First read of every stage succeeds; the second status poll fails (simulating a transient server outage), third succeeds.
+        serve((stage, n) => stage === "status" && n === 2);
+        renderPreview();
+        await shows("the view");
+        expect(readsOf("status")).toBe(1);
+
+        // Trigger the 30 s output status poll while the server is failing.
+        await advance(30_000);
+        expect(readsOf("status")).toBe(2);
+        // The rendered UI stays mounted instead of being replaced by a bare "Error" screen.
+        expect(screen.getByText("the view")).toBeTruthy();
+        expect(screen.queryByText("Error")).toBe(null);
+
+        // Background recovery retries after 500 ms and succeeds without unmounting the view.
+        await readAfter("status", 500);
+        expect(screen.getByText("the view")).toBeTruthy();
+        expect(screen.queryByText("Error")).toBe(null);
+    });
 });

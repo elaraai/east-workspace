@@ -37,6 +37,7 @@ import {
     paletteCards,
     palettePages,
     placedPill,
+    placements,
     publishEntry,
     publishRefusal,
     publishSummary,
@@ -95,6 +96,8 @@ export interface StudioEast {
     publishRefusal: Compiled<typeof publishRefusal>;
     /** What a layout places, as a page library's card says it — "KPI rail ×2 · Revenue trend". */
     layoutSummary: Compiled<typeof layoutSummary>;
+    /** A layout's placements that are not groups (#1962): what every walk of a page's placements walks. */
+    placements: Compiled<typeof placements>;
     /** What refused a write under a new name. */
     nameWriteRefusal: Compiled<typeof nameWriteRefusal>;
     /** The changes from one layout of a page to another. */
@@ -180,6 +183,8 @@ function compileStudio(): StudioEast {
         publishRefusal: East.compile(publishRefusal, []),
         /** What a layout places, as a page library's card says it — "KPI rail ×2 · Revenue trend". */
         layoutSummary: East.compile(layoutSummary, []),
+        /** A layout's placements that are not groups (#1962). */
+        placements: East.compile(placements, []),
         /** What refused a write under a new name. */
         nameWriteRefusal: East.compile(nameWriteRefusal, []),
         /** The changes from one layout of a page to another. */

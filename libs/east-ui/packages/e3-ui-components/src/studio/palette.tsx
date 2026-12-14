@@ -70,21 +70,19 @@ const VISUAL_CARD = "visual:";
  * @property key - Its card's key — `visual:column`, `visual:text`
  * @property label - Its name — "Column", "Text"
  * @property icon - A Font Awesome solid icon name
- * @property span - The span it is placed at (BLD-2)
  * @property kind - The kind it places; `undefined` for the text block
  */
 export interface VisualCard {
     readonly key: string;
     readonly label: string;
     readonly icon: string;
-    readonly span: bigint;
     readonly kind: StudioKind | undefined;
 }
 
 /**
  * The palette's visual cards (BLD-1): each kind of each view's editors, in
  * order, while the surface lists a source for them to read, then the text
- * block at the full width — less any whose key a listed component holds,
+ * block — less any whose key a listed component holds,
  * which keeps its own card.
  *
  * @param editors - Each view's editors
@@ -95,9 +93,9 @@ export interface VisualCard {
  */
 export function visualCards(editors: readonly StudioViewEditor[], sources: number, components: readonly Component[], text: string): VisualCard[] {
     const kinds = sources === 0 ? [] : editors.flatMap((view) => view.kinds.map((editor): VisualCard => ({
-        key: `${VISUAL_CARD}${editor.kind.type}`, label: editor.label, icon: editor.icon, span: editor.span, kind: editor.kind,
+        key: `${VISUAL_CARD}${editor.kind.type}`, label: editor.label, icon: editor.icon, kind: editor.kind,
     })));
-    const cards = [...kinds, { key: `${VISUAL_CARD}text`, label: text, icon: "heading", span: 12n, kind: undefined }];
+    const cards = [...kinds, { key: `${VISUAL_CARD}text`, label: text, icon: "heading", kind: undefined }];
     const held = new Set(components.map((component) => component.key));
     for (const card of cards) {
         if (held.has(card.key)) console.warn(`[Studio.Builder] a listed component holds the key "${card.key}": its card stands for it, not the visual's`);
@@ -105,11 +103,10 @@ export function visualCards(editors: readonly StudioViewEditor[], sources: numbe
     return cards.filter((card) => !held.has(card.key));
 }
 
-/** A card a phone's tap starts placing: its key, its name and its span. */
+/** A card a phone's tap starts placing: its key and its name. */
 export interface PlacedCard {
     readonly key: string;
     readonly label: string;
-    readonly span: number;
 }
 
 /** What {@link useStudioPalette} lists, and what its clicks do. */
@@ -132,6 +129,8 @@ export interface StudioPaletteProps {
     onSelect: (component: string) => void;
     /** Opens a page of the project. */
     onOpen: (page: string) => void;
+    /** Places a palette card onto the canvas when activated via keyboard Enter (#1187). */
+    onPlace?: ((card: PlacedCard) => void) | undefined;
     /** Where the palette's libraries keep their state. */
     storageKey: string;
     /** In a phone's frame: what a card's tap starts, and the components on the page. */
@@ -146,7 +145,7 @@ export interface StudioPaletteProps {
  * @returns The palette's pane: the Components and Pages tabs, 264px wide
  */
 export function useStudioPalette({
-    visuals, components, cards, pages, pagesTab = true, open, ids, onSelect, onOpen, storageKey, phone,
+    visuals, components, cards, pages, pagesTab = true, open, ids, onSelect, onOpen, onPlace, storageKey, phone,
 }: StudioPaletteProps): BuilderFrameDock {
     const m = useStudioMessages();
     const styles = useSlotStyles("studioPhone");
@@ -195,8 +194,13 @@ export function useStudioPalette({
                 dims: new Map(),
             };
         })],
-        // Who configures a card first, as the spec's palette groups them; its category the other way.
-        groupOptions: [{ key: "configured", label: m.configuredBy() }, { key: "category", label: m.category() }],
+        // Who configures a card first, as the spec's palette groups them; category, tags and collections too.
+        groupOptions: [
+            { key: "configured", label: m.configuredBy() },
+            { key: "category", label: m.category() },
+            { key: "tags", label: m.tags() },
+            { key: "collections", label: m.collections() },
+        ],
         groupSummaries: new Map(),
         dimOptions: [],
         defaultDimensions: [],
@@ -214,8 +218,8 @@ export function useStudioPalette({
         onCardClick: some((key: string) => {
             const component = components.find((c) => c.key === key);
             const visual = component === undefined ? visuals.find((card) => card.key === key) : undefined;
-            if (phone !== undefined && component !== undefined) phone.onPlace({ key: component.key, label: component.name, span: Number(component.span) });
-            else if (phone !== undefined && visual !== undefined) phone.onPlace({ key: visual.key, label: visual.label, span: Number(visual.span) });
+            if (phone !== undefined && component !== undefined) phone.onPlace({ key: component.key, label: component.name });
+            else if (phone !== undefined && visual !== undefined) phone.onPlace({ key: visual.key, label: visual.label });
             else if (component !== undefined) onSelect(key);
             return null;
         }),
@@ -269,6 +273,14 @@ export function useStudioPalette({
         toolbar: true,
     }), [ids.pages, pages, open, m, onOpen]);
 
+    // Keyboard Enter on a draggable palette card places it directly onto the canvas (Space still starts keyboard drag).
+    const onCardEnter = useMemo(() => (phone !== undefined || onPlace === undefined ? undefined : (key: string) => {
+        const component = components.find((c) => c.key === key);
+        if (component !== undefined) { onPlace({ key: component.key, label: component.name }); return; }
+        const visual = visuals.find((card) => card.key === key);
+        if (visual !== undefined) onPlace({ key: visual.key, label: visual.label });
+    }), [phone, onPlace, components, visuals]);
+
     // Every card the Components tab offers: the visuals' and the components'.
     const offered = visuals.length + components.length;
     return useMemo((): BuilderFrameDock => ({
@@ -279,7 +291,7 @@ export function useStudioPalette({
         tabs: [
             {
                 key: "components", label: m.components(), count: phone === undefined ? undefined : words.number(offered),
-                body: phone === undefined ? <EastChakraLibrary value={componentsLibrary} storageKey={`${storageKey}.palette.components`} />
+                body: phone === undefined ? <EastChakraLibrary value={componentsLibrary} storageKey={`${storageKey}.palette.components`} onCardEnter={onCardEnter} />
                     : <Box css={styles.paneBody} data-library-phone="studio"><Box css={styles.intro} data-studio-intro="">{m.phoneComponentsIntro()}</Box><EastChakraLibrary value={componentsLibrary} storageKey={`${storageKey}.palette.components`} /></Box>,
             },
             ...(pagesTab ? [{
@@ -288,5 +300,5 @@ export function useStudioPalette({
                     : <Box css={styles.paneBody} data-library-phone="studio"><Box css={styles.intro} data-studio-intro="">{m.phonePagesIntro()}</Box><EastChakraLibrary value={pagesLibrary} storageKey={`${storageKey}.palette.pages`} /></Box>,
             }] : []),
         ],
-    }), [m, words, offered, pages.length, pagesTab, componentsLibrary, pagesLibrary, storageKey, phone, styles]);
+    }), [m, words, offered, pages.length, pagesTab, componentsLibrary, pagesLibrary, storageKey, phone, styles, onCardEnter]);
 }

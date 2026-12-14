@@ -128,9 +128,10 @@ Task → What do you need?
     │
     ├─ Offer components for operators to arrange on pages (Studio)
     │   ├─ Declare one — self-contained, like a ui() body   → Studio.component(key, meta, fn)
-    │   ├─ Store the pages operators build                  → e3.record("pages", Studio.Types.Pages, { initial: Studio.value([{ key: { project, page }, draft: { title, cells, filters }, live?, tags? }, { key, template: { title, cells, filters } }]), mutations: (mutation) => ({ patch: mutation.patch() }), indexes: (index) => ({ pages_by_kind: index.on(["kind"]), pages_by_kind_project: index.on(["kind", "project"]), pages_by_kind_tag: index.on(["kind", "tags"]), pages_by_kind_title: index.on(["kind", "title"]) }), migrations: (migration) => [migration.rows("entry_fields", Studio.migrations.entryFields), migration.rows("entry_published", Studio.migrations.entryPublished)] }) — an entry is a struct (`kind`: page or template, `project`, `title`, `tags`, `draft`, `live`, `published`), its project its key's, its title its layout's and `published` whether it has a live version, as `Studio.value` and every write build it; each index is led by `kind`, so the pages and the templates list apart; the steps carry a record an earlier release wrote, each listed only by a record that has not applied it, in order: `cell_content`, `entry_fields`, `entry_published` (`e3-ui:studio.examples.tsx:studioBuilder`)
+    │   ├─ Store the pages operators build                  → e3.record("pages", Studio.Types.Pages, { initial: Studio.value([{ key: { project, page }, draft: { title, cells, filters }, live?, tags? }, { key, template: { title, cells, filters } }]), mutations: (mutation) => ({ patch: mutation.patch() }), indexes: (index) => ({ pages_by_kind: index.on(["kind"]), pages_by_kind_project: index.on(["kind", "project"]), pages_by_kind_tag: index.on(["kind", "tags"]), pages_by_kind_title: index.on(["kind", "title"]) }), migrations: (migration) => [migration.rows("entry_fields", Studio.migrations.entryFields), migration.rows("entry_published", Studio.migrations.entryPublished), migration.rows("chart_axes", Studio.migrations.chartAxes), migration.rows("entry_layout", Studio.migrations.entryLayout)] }) — an entry is a struct (`kind`: page or template, `project`, `title`, `tags`, `draft`, `live`, `published`), its project its key's, its title its layout's and `published` whether it has a live version, as `Studio.value` and every write build it; each index is led by `kind`, so the pages and the templates list apart; the steps carry a record an earlier release wrote, each listed only by a record that has not applied it, in order: `cell_content`, `entry_fields`, `entry_published`, `chart_axes`, `entry_layout` (`e3-ui:studio.examples.tsx:studioBuilder`)
     │   ├─ List the data a page's visuals may read          → sources={{ orders: Studio.source(handle, { name, icon, description?, fields?, range?, search?, split? }) }} on the builder and the page (range: a date field every row has, never an optional one)
-    │   ├─ Seed a page: a component, a visual, a text block → a placement's content: Studio.visual.component(key) · Studio.visual.of("orders", Studio.visual.column({ x: Studio.visual.group("ordered_at", { bucket: "month" }), values: [Studio.visual.sum("revenue")] })) · Studio.visual.combo({ x, series: [Studio.visual.series(value, { mark?, right?, high?, color?, dash?, width?, curve?, opacity?, size?, fill?, legend?, split? })] }) (`e3-ui:studio.examples.tsx:studioComboSeries`) · Studio.visual.text(body, heading?) · optional `through: some(rowKey)` reaches down through a later row (`e3-ui:studio.examples.tsx:studioSupportDesk`)
+    │   ├─ Seed a page: a component, a visual, a text block → a placement's content: Studio.visual.component(key) · Studio.visual.of("orders", Studio.visual.column({ x: Studio.visual.group("ordered_at", { bucket: "month" }), values: [Studio.visual.sum("revenue")] })) · Studio.visual.combo({ x, series: [Studio.visual.series(value, { mark?, right?, high?, color?, dash?, width?, curve?, opacity?, size?, fill?, legend?, split? })] }) (`e3-ui:studio.examples.tsx:studioComboSeries`) · Studio.visual.text(body, heading?) · a placement is `{ key, parent?, width, height, title, content }`, each size `variant("share", 40.0)`, `variant("fixed", 320n)`, `variant("content", null)` or `variant("fill", null)`, the room left; `Studio.across([...], { width?, height? }?)` and `Studio.down([...])` nest placements in rows and columns, a flat list a column (`e3-ui:studio.examples.tsx:studioSupportDesk`)
+    │   ├─ Axis bounds, zero, ticks, a time span, a number x axis → axes: { value | left | right | x | y | number } (`e3-ui:studio.examples.tsx:studioChartAxes`, `e3-ui:studio.examples.tsx:studioNumberAxis`)
     │   ├─ A source's items as cards, each status coloured  → Studio.visual.deck({ item: Studio.visual.group("line"), caption?, values (four at most), status?: a text field, read?: "latest" | "ranked", statuses?: [{ value, color: "success" | "warning" | "danger" | "info" | "neutral", pulse? }], fill?: a value, against its goal, group?, layout?: "grid" | "list" }) — east-ui's Deck look; its click selects its item, as a list's row (`e3-ui:studio.examples.tsx:studioDeck`)
     │   ├─ What a click on a visual does, and who follows it → Studio.visual.of(source, view, { click?: variant("select" | "filter" | "none", null) or variant("open", pageKey), follow?: { leader, from, to, empty: variant("all" | "prompt", null) } })
     │   ├─ Narrow one visual alone, or where readers start  → Studio.visual.of(source, view, { where: jq }) · a layout's filters: [{ key, source, where }], its starting filters
@@ -521,7 +522,7 @@ end are `Option<DateTime>` when it can wait in the backlog. A
   queue (`modify`, `evidence`, `facets`, `groups`, an author-bound `slice` from
   `Slice.bind(key, handle.queue(), {…})`); `<DecisionJournal handle />` is the
   resolved read-back.
-- **The Studio.** `Studio.component(key, { name, category, icon, span?, … },
+- **The Studio.** `Studio.component(key, { name, category, icon, span?, minHeight?, … },
   fn)` declares a self-contained component written like a `ui()` body; the
   pages live in one `Studio.Types.Pages` record with a patch mutation.
   `<Studio.Builder>` takes `Record.bind(pages)` and reads it whole;
@@ -538,11 +539,16 @@ end are `Option<DateTime>` when it can wait in the backlog. A
   its own; `page` without `onOpen` is refused when the surface is built.
   A placement holds `content` (`Studio.Types.Content`): a component's key, a
   visual — a KPI, a chart, a table, a list, a deck or a slicer over a source —
-  or a text block; optional `through: Option<String>` names the last row it
-  reaches down through on wide layouts (from 960 px up, edited via the canvas
-  bottom handle, `{`/`}`, or the inspector's Rows stepper; `Studio.value`
-  defaults it to `none`, and `Studio.migrations.entryPublished` writes `none`
-  into existing cells; `e3-ui:studio.examples.tsx:studioSupportDesk`).
+  or a text block. It sits in the group its `parent` names (`none`, the
+  page), sized by `width` and `height` (`SnapGrid.Types.Size`: a `share` of
+  its group's room, `fixed` px on the 20 px grid, its `content`'s, or a
+  `fill`, the room left); a group
+  is a placement holding `variant("group", variant("across" | "down", null))`,
+  which lays out the placements naming it in the page's order. `Studio.across`
+  and `Studio.down` build a group over its children, and a flat list of
+  placements is a column (`Studio.value` writes `none` for a parent left out);
+  `Studio.migrations.entryLayout` lays out a page stored in rows
+  (`e3-ui:studio.examples.tsx:studioSupportDesk`).
   `Studio.visual` builds each with its defaults, for a record's seeds. A
   surface lists the sources its visuals may read as
   `sources={{ orders: Studio.source(handle, meta) }}`: the key is the name a
@@ -561,7 +567,10 @@ end are `Option<DateTime>` when it can wait in the backlog. A
   value with its change, trend and goal; a chart (a pie is `Chart.Pie`; a
   combo mixes lines, line+points, points, areas, columns and shaded bands on
   one x axis, each series with its own axis, look, legend visibility and
-  optional per-value split styling: `e3-ui:studio.examples.tsx:studioComboSeries`); the
+  optional per-value split styling: `e3-ui:studio.examples.tsx:studioComboSeries`;
+  each measure axis takes a least, a greatest, whether it starts at zero and
+  its ticks; a combo's right axis may share the left's scale; a time axis a
+  start and an end); the
   records; a summary's heads over its groups, with the query's own totals; a
   pivot on the heat ramp; a list with its ranking bar; a deck as east-ui's
   Deck draws its cards (#1879) — a card an item, its caption, its metrics, its

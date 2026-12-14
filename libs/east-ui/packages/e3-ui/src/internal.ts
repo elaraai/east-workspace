@@ -155,6 +155,11 @@ export {
     // An entry built, and the pages record's value a solution ships (#1759).
     studioEntry,
     studioPagesValue,
+    // A page's rows and columns that nest (#1962): a seed's groups, and a page's placements that are not groups.
+    studioAcross,
+    studioDown,
+    placements,
+    type StudioGroupSize,
     type StudioPageInput,
     type StudioTemplateInput,
     type StudioCellInput,
@@ -300,7 +305,19 @@ export {
     StudioEntryV1Type,
     StudioEntryV2Type,
     StudioEntryV3Type,
+    // The charts' axes (#1960): what an author sets of each, and the step that gives a stored chart its axes.
+    StudioEntryV4Type,
+    StudioAxisSpanType,
+    StudioAxisType,
+    StudioAxisZeroType,
+    StudioRightAxisType,
+    type StudioAxis,
+    type StudioAxisOptions,
+    type StudioAxisSpan,
+    type StudioAxisSpanOptions,
+    type StudioRightAxis,
     cellContent,
+    chartAxes,
     entryFields,
     entryPublished,
     PublishChangeType,
@@ -349,6 +366,9 @@ export {
     type StudioViewEditor,
     type StudioWell,
 } from './studio/index.js';
+// A page's rows laid out as rows and columns that nest (#1962): the conversion, the step that carries an entry to it and
+// the entry it leaves.
+export { StudioEntryV5Type, entryLayout, layoutCells } from './studio/migrations.js';
 
 // The query builder and the query library (#875): their factories and
 // carriers, the payloads the renderers take, the East they call, and the types

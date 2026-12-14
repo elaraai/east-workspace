@@ -22,10 +22,12 @@
  *   bottom publish rail). Its toolbar carries the frame's lead (`Back to
  *   library`, status, `View · Edit` when in place), `Desktop · Tablet · Mobile`
  *   using the shared `seg` recipe (folding to icons), `Exit preview`, `Publish…`
- *   (opening {@link StudioPublishPopover}), and `More`. Where the frame is
- *   narrower than the chosen device width (1440 / 1024 / 390 px), the page is
- *   laid out at the device's width and scaled down to fit. On a phone it renders
- *   the interactive page on Mobile and named tile wireframes on Tablet / Desktop.
+ *   (opening {@link StudioPublishPopover}), and `More`. Desktop lays the page
+ *   out at the panel's own width, unscaled, as the published page and the
+ *   editor's canvas do. Tablet and Mobile lay it out at the device's width
+ *   (1024 / 390 px), centred, and scale it down to fit a narrower frame. On a
+ *   phone it renders the interactive page on Mobile and named tile wireframes
+ *   on Tablet / Desktop.
  *
  * Every word is the Studio's message table's; numbers print in the locale.
  * Every mark is Font Awesome's (#1263). All styling comes from the shared
@@ -41,13 +43,16 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
     faArrowLeft, faDesktop, faEllipsis, faMinus, faMobileScreen, faPlus, faPlusMinus, faTabletScreenButton,
 } from "@fortawesome/free-solid-svg-icons";
-import { StringType, equalFor, type ValueTypeOf } from "@elaraai/east";
+import { StringType, equalFor, none, some, type ValueTypeOf, type option } from "@elaraai/east";
 import { StudioPublishPayloadType } from "@elaraai/e3-ui/internal";
 import {
     BuilderFrame, ChipMenu, SliceEditPopover, useContainerWidth, useFormatters,
-    type SliceEditPopoverAnchor, type ToolbarItem,
+    type Formatters, type SliceEditPopoverAnchor, type ToolbarItem,
 } from "@elaraai/east-ui-components";
-import { layoutRows, useSlotStyles } from "@elaraai/east-ui-components/internal";
+import {
+    LAYOUT_DEFAULTS, layoutPage, pageTree, useSlotStyles,
+    type LayoutNode, type PageLayout, type SnapGridDirectionValue, type SnapGridSizeValue,
+} from "@elaraai/east-ui-components/internal";
 
 import type { LibraryActions } from "../shared/library-frame.js";
 import { useStudioMessages, type StudioMessages } from "./messages.js";
@@ -69,7 +74,10 @@ function changeName(row: ChangeRow, m: StudioMessages): string {
     return row.change.type === "filters" ? m.startingFilters() : row.name;
 }
 
-/** The devices Preview offers, and the width each lays the page out at, in px. */
+/**
+ * The devices Preview offers, each with its width in px: the width Tablet and Mobile lay the page out at, and the
+ * width a phone's wireframe draws Desktop at — in a wide frame Desktop is the panel's own width.
+ */
 const DEVICES = [
     { device: "desktop", icon: faDesktop, width: 1440 },
     { device: "tablet", icon: faTabletScreenButton, width: 1024 },
@@ -93,84 +101,116 @@ type Phase =
     | { kind: "publishing" }
     | { kind: "refused"; reason: string };
 
+/**
+ * One tile or group of the page, as a phone's preview draws its wireframe (#1962).
+ *
+ * @property key - Its key
+ * @property parent - The key of the group it sits in; `none`, the page
+ * @property width - Its width
+ * @property height - Its height
+ * @property direction - The way it lays out its placements, a group; `none`, a tile
+ * @property least - A tile's least width and height, in px; `undefined` for a group
+ * @property name - What it is called
+ */
+export interface StudioPublishTile {
+    readonly key: string;
+    readonly parent: option<string>;
+    readonly width: SnapGridSizeValue;
+    readonly height: SnapGridSizeValue;
+    readonly direction: option<SnapGridDirectionValue>;
+    readonly least: { readonly w: bigint; readonly h: bigint } | undefined;
+    readonly name: string;
+}
+
 /** What a phone's preview needs beyond the wide one's. */
 export interface StudioPublishPhone {
-    /** The page's tiles in order, each by name. */
-    readonly tiles: readonly { readonly key: string; readonly row: string; readonly through?: string | undefined; readonly name: string; readonly span: number }[];
+    /** The page's tiles and groups in order, each by name. */
+    readonly tiles: readonly StudioPublishTile[];
     /** The builder's width, px. */
     readonly width: number;
 }
 
-/** The layout at a device's proportions, each tile by name (ST31): a name that would not fit whole is left out, its span kept. */
-function PhoneWire({ tiles, width }: { tiles: StudioPublishPhone["tiles"]; width: number }) {
+/** A wireframe's room: as high as 0.625 of its width, as the snap grid's wireframe lays a page out. */
+const WIRE_ROOM_HIGH = 0.625;
+
+/**
+ * A size as a wireframe's tile says it: `33%`, `320 px`, content or fill.
+ *
+ * @param size - The size
+ * @param m - The words
+ * @param words - The locale's formatters
+ * @returns The words
+ */
+function sizeWords(size: SnapGridSizeValue, m: StudioMessages, words: Formatters): string {
+    switch (size.type) {
+        case "share": return m.percent({ percent: words.number(Math.round(size.value)) });
+        case "fixed": return m.px({ px: words.number(size.value) });
+        case "content": return m.sizeContent();
+        case "fill": return m.sizeFill();
+    }
+}
+
+/**
+ * The layout at a device's proportions, each tile by name (ST31), as the snap grid lays it out at the device's width
+ * with no content measured (#1962): a group laying out down stacks its placements, one laying out across sets them side
+ * by side, each as wide as its share of its group's box; a tile is as tall as its name and its width say. Under 480 px,
+ * or narrower than the page's least width, the tiles in reading order, the full width. A name that would not fit whole
+ * is left out, its width kept.
+ */
+function PhoneWire({ tiles, width, device }: { tiles: StudioPublishPhone["tiles"]; width: number; device: number }) {
     const styles = useSlotStyles("studioPhone");
+    const m = useStudioMessages();
     const words = useFormatters();
     const ref = useRef<HTMLDivElement | null>(null);
-    const rows = useMemo(() => {
-        const byRow = new Map<string, { key: string; tiles: StudioPublishPhone["tiles"][number][] }>();
-        for (const tile of tiles) {
-            let group = byRow.get(tile.row);
-            if (group === undefined) {
-                group = { key: tile.row, tiles: [] };
-                byRow.set(tile.row, group);
-            }
-            group.tiles.push(tile);
-        }
-        return [...byRow.values()];
-    }, [tiles]);
-    const layout = useMemo(() => layoutRows(tiles.map((tile) => ({
-        key: tile.key, row: tile.row, span: tile.span, through: tile.through,
-    }))), [tiles]);
+    const byKey = useMemo(() => new Map(tiles.map((tile) => [tile.key, tile] as const)), [tiles]);
+    const laid = useMemo((): PageLayout | undefined => {
+        const tree = pageTree(tiles.map((tile) => ({
+            key: tile.key, parent: tile.parent, width: tile.width, height: tile.height, direction: tile.direction,
+            minWidth: tile.least === undefined ? none : some(tile.least.w), minHeight: tile.least === undefined ? none : some(tile.least.h),
+        })));
+        return tree === null ? undefined : layoutPage(tree, { w: device, h: Math.round(device * WIRE_ROOM_HIGH) }, LAYOUT_DEFAULTS);
+    }, [tiles, device]);
     useLayoutEffect(() => {
         for (const name of ref.current?.querySelectorAll<HTMLElement>("[data-wire-name]") ?? []) {
             name.removeAttribute("data-unfit");
             if (name.scrollWidth > name.clientWidth) name.setAttribute("data-unfit", "");
         }
-    }, [rows, width]);
-    const blocks: ReactNode[] = [];
-    for (let r = 0; r < rows.length;) {
-        const runIndex = layout.runOf[r];
-        if (runIndex === undefined) {
-            const row = rows[r]!;
-            const free = 12 - row.tiles.reduce((sum, t) => sum + t.span, 0);
-            blocks.push(
-                <Box key={row.key} css={styles.wireRow}>
-                    {row.tiles.map((tile) => (
-                        <Box key={tile.key} css={styles.wireTile} style={{ gridColumn: `span ${tile.span}` }}>
-                            <Box as="span" css={styles.wireName} data-wire-name="">{tile.name}</Box>
-                            <Box as="span" css={styles.wireSpan}>{words.number(tile.span)}</Box>
-                        </Box>
-                    ))}
-                    {free > 0 && <Box css={styles.wireFree} style={{ gridColumn: `span ${free}` }} data-wire-free="" />}
-                </Box>,
-            );
-            r += 1;
-            continue;
-        }
-        const run = layout.runs[runIndex]!;
-        const end = r + run.rows.length;
-        const runTiles = rows.slice(r, end).flatMap((row) => row.tiles);
-        blocks.push(
-            <Box key={rows[r]!.key} css={styles.wireRow} data-wire-run="">
-                {runTiles.map((tile) => {
-                    const place = run.places.get(tile.key);
-                    const style = place === undefined
-                        ? { gridColumn: `span ${tile.span}` }
-                        : { gridColumn: `${place.column} / span ${place.columns}`, gridRow: `${place.line} / span ${place.lines}` };
-                    return (
-                        <Box key={tile.key} css={styles.wireTile} style={style}>
-                            <Box as="span" css={styles.wireName} data-wire-name="">{tile.name}</Box>
-                            <Box as="span" css={styles.wireSpan}>{words.number(tile.span)}</Box>
-                        </Box>
-                    );
-                })}
-            </Box>,
+    }, [laid, width]);
+    const tileOf = (key: string, percent: number | undefined) => {
+        const tile = byKey.get(key);
+        if (tile === undefined) return null;
+        return (
+            <Box key={key} css={styles.wireTile} style={percent === undefined ? undefined : { width: `${percent}%` }} data-wire-tile={key}>
+                <Box as="span" css={styles.wireName} data-wire-name="">{tile.name}</Box>
+                <Box as="span" css={styles.wireSpan}>{sizeWords(tile.width, m, words)}</Box>
+            </Box>
         );
-        r = end;
-    }
+    };
+    const nodeOf = (node: LayoutNode, percent: number | undefined, boxes: PageLayout["boxes"]): ReactNode => {
+        if (!("children" in node)) return tileOf(node.key, percent);
+        const box = boxes.get(node.key);
+        return (
+            <Box key={node.key} css={styles.wireRow} style={percent === undefined ? undefined : { width: `${percent}%` }} data-direction={node.dir} data-wire-group={node.key}>
+                {node.children.map((child) => {
+                    const at = boxes.get(child.key);
+                    return nodeOf(child, box === undefined || at === undefined || box.w <= 0 ? undefined : (at.w / box.w) * 100, boxes);
+                })}
+            </Box>
+        );
+    };
+    // One column: every tile in reading order, the full width.
+    const column = (root: LayoutNode): ReactNode[] => {
+        const out: ReactNode[] = [];
+        const walk = (node: LayoutNode) => {
+            if ("children" in node) node.children.forEach(walk);
+            else out.push(tileOf(node.key, undefined));
+        };
+        walk(root);
+        return out;
+    };
     return (
-        <Box ref={ref} css={styles.wire} data-publish-wire="">
-            {blocks}
+        <Box ref={ref} css={styles.wire} data-publish-wire="" data-wire-column={laid?.column === true ? "" : undefined}>
+            {laid === undefined ? null : laid.column ? column(laid.root) : nodeOf(laid.root, undefined, laid.boxes)}
         </Box>
     );
 }
@@ -407,11 +447,11 @@ export const StudioPreview = memo(function StudioPreview({ value, page, storageK
     const width = DEVICES.find((d) => d.device === device)!.width;
     const roomRef = useRef<HTMLDivElement | null>(null);
     const room = useContainerWidth(roomRef);
-    // Desktop fills a panel wider than 1440 px (matching published View), while
-    // laying out at 1440 px and scaling down in a narrower panel; Tablet and
-    // Mobile always preview at their fixed widths (1024 / 390 px), centred.
-    const full = device === "desktop" && room >= width;
-    const scale = room > 0 && room < width ? room / width : 1;
+    // Desktop is the panel's own width, unscaled, as the published View and the
+    // editor's canvas lay the page out; Tablet and Mobile lay it out at their
+    // fixed widths (1024 / 390 px), centred, scaled down in a narrower panel.
+    const full = device === "desktop";
+    const scale = !full && room > 0 && room < width ? room / width : 1;
 
     const onExit = useCallback(() => {
         if (exit !== undefined) queueMicrotask(() => exit());
@@ -460,7 +500,7 @@ export const StudioPreview = memo(function StudioPreview({ value, page, storageK
                         <Box css={ps.pageBody} data-publish-frame={phoneDevice}>
                             {phoneDevice === "mobile" ? page : <>
                                 <Box css={ps.wireCaption}>{m.phoneWireCaption({ device: m.device({ device: phoneDevice }), px: words.number(pixels) })}</Box>
-                                <PhoneWire tiles={phone.tiles} width={phone.width} />
+                                <PhoneWire tiles={phone.tiles} width={phone.width} device={pixels} />
                             </>}
                         </Box>
                     </Box>

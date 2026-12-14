@@ -69,8 +69,8 @@ export const studioPublishSlotRecipe = defineSlotRecipe({
             lineHeight: "1.1",
             color: "fg",
         },
-        /* The page's head and the page, together the device's width, centred in a wider panel. */
-        frame: { flex: "1 0 auto", display: "flex", flexDirection: "column", gap: "{spacing.4}", marginInline: "auto" },
+        /* The page's head and the page: together the panel's width on Desktop, else the device's, centred in a wider panel. */
+        frame: { flex: "1 0 auto", display: "flex", flexDirection: "column", gap: "{spacing.4}", minWidth: "0", marginInline: "auto" },
 
         /* --- Publish popover body (inside SliceEditPopover) --- */
         popover: {

@@ -124,7 +124,7 @@ export type StudioKindOptionType = typeof StudioKindOptionType;
  * @property kind - The kind
  * @property label - Its name in the kind's segments — "Column"
  * @property icon - A Font Awesome solid icon name — its palette card's
- * @property span - The span a visual of it is placed at (BLD-2)
+ * @property span - The span a visual of it was placed at (BLD-2) — declared still, and read by nothing since a page lays out in rows and columns that nest (#1962)
  * @property wells - Its wells, in order
  * @property options - Its options, three at most
  */
@@ -261,8 +261,8 @@ const DECK_READ: StudioKindEditor["options"][number] = {
 
 /**
  * Each view's editors, in the Configure tab's order: the KPI, the seven
- * charts, the three tables, the list and the deck (EDT-2, BLD-1). A KPI is
- * placed at span 3, the rest at 6 (BLD-2). A line takes no stack, and keeps
+ * charts, the three tables, the list and the deck (EDT-2, BLD-1). A KPI's
+ * span is 3, the rest 6 (BLD-2), which nothing reads (#1962). A line takes no stack, and keeps
  * the one it has for when it switches back (CHT-1). Every chart says whether
  * it draws its legend, and a pie what its legend shows. A deck's status well
  * takes a text field, and its options set its layout, which of an item's

@@ -27,8 +27,17 @@ import { measuredFrame } from "./measured.js";
 import { DONUT_TOTAL_Y, donutCaptionY, donutCentre, donutRing, pieSlicesOf, type PieSlice, type PieValue } from "./pie.js";
 import { tickFormatter } from "./tick-format.js";
 
-/** The narrowest a pie sits beside its legend; narrower, the legend goes under it. */
+/** The narrowest a pie sits beside its legend; narrower, the legend goes under it unless that would crush the pie. */
 const PIE_SIDE_MIN = 320;
+
+/** The smallest pie diameter allowed above its legend before switching to a compact side layout (#1963). */
+const PIE_BELOW_MIN = 80;
+
+/** The narrowest compact side layout that keeps full legend values and shares beside the pie. */
+const PIE_COMPACT_SIDE_MIN = 240;
+
+/** The narrowest compact side layout that keeps slice names beside the pie. */
+const PIE_NAMES_SIDE_MIN = 140;
 
 /** A legend row's height, as the recipe sets an entry. */
 const PIE_LEGEND_ROW = 26;
@@ -90,28 +99,39 @@ export function PieFrame({ pie, height, width, style, onMark, numberText, marked
     const note = legend === "values" ? getSomeorUndefined(pie.note) : undefined;
     const total = said(shown.total, shown.total);
     const draw = (w: number, h: number) => {
-        // With no legend the pie has the frame to itself; else beside its legend where there is room, over it where not.
-        const layout = legend !== "hidden" && w >= PIE_SIDE_MIN ? "side" : "below";
-        const styles = recipe({ layout });
         const rows = legend === "hidden" ? 0 : shown.slices.length;
+        // With no legend the pie has the frame to itself; else beside its legend where there is room, over it where not.
+        // In a wide-but-short narrow tile where a stacked legend would crush the pie below PIE_BELOW_MIN, keep the legend
+        // beside the pie in a compact side layout so a donut stays legible with its centre total (#1963).
+        const belowLegendH = rows * PIE_LEGEND_ROW + (note !== undefined ? PIE_NOTE_LINE : 0);
+        const belowRoom = 2 * Math.floor(Math.max(0, Math.min(w, h - belowLegendH)) / 2);
+        const compactSide = legend !== "hidden" && w < PIE_SIDE_MIN && belowRoom < PIE_BELOW_MIN && w >= PIE_NAMES_SIDE_MIN;
+        const compactNames = compactSide && legend === "values" && w < PIE_COMPACT_SIDE_MIN;
+        const drawnLegend = compactNames ? "names" : legend;
+        const drawnNote = drawnLegend === "values" ? note : undefined;
+        const layout = legend !== "hidden" && (w >= PIE_SIDE_MIN || compactSide) ? "side" : "below";
+        const sideShare = compactNames ? 0.52 : compactSide ? 0.42 : 0.45;
+        const styles = recipe({ layout });
         // The pie at its size, its note under its legend or not: its width, its hole, and as much of a donut's centre as the hole holds (#1692).
         const placed = (noted: boolean) => {
             const legendH = layout === "below" ? rows * PIE_LEGEND_ROW + (noted ? PIE_NOTE_LINE : 0) : 0;
             // An even number of pixels across, a whole number from its frame's edges: its centre stands on a whole pixel.
-            const across = 2 * Math.floor(Math.max(0, Math.min(layout === "side" ? Math.min(w * 0.45, h * PIE_SIDE_SHARE) : w, h - legendH)) / 2);
+            const rawBelow = h - legendH;
+            const belowCap = layout === "below" && drawnLegend !== "hidden" && rawBelow < PIE_BELOW_MIN ? Math.max(rawBelow, Math.floor(h * 0.55)) : rawBelow;
+            const across = 2 * Math.floor(Math.max(0, Math.min(layout === "side" ? Math.min(w * sideShare, h * PIE_SIDE_SHARE) : w, belowCap)) / 2);
             const hole = pie.donut ? Math.max(0, across / 2 - donutRing(across)) : 0;
             return { across, hole, centre: pie.donut ? donutCentre(hole, total, caption) : undefined };
         };
         // A pie draws its note; a donut says in its centre what its note would, and draws the note only where its hole cannot hold the caption.
-        const bare = placed(note !== undefined && !pie.donut);
-        const noted = note !== undefined && (!pie.donut || bare.centre?.caption !== true);
+        const bare = placed(drawnNote !== undefined && !pie.donut);
+        const noted = drawnNote !== undefined && (!pie.donut || bare.centre?.caption !== true);
         const { across: diameter, hole: inner, centre } = noted && pie.donut ? placed(true) : bare;
         // Beside its legend, in the middle of its frame's height; over one, of its width; alone, of both.
-        const fromTop = layout === "side" || legend === "hidden" ? Math.max(0, Math.floor((h - diameter) / 2)) : 0;
+        const fromTop = layout === "side" || drawnLegend === "hidden" ? Math.max(0, Math.floor((h - diameter) / 2)) : 0;
         const fromStart = layout === "below" ? Math.max(0, Math.floor((w - diameter) / 2)) : 0;
         const outer = diameter / 2;
         return (
-            <Box css={styles.root} data-chart-pie="" data-layout={layout} data-legend={legend} style={{ height: `${h}px` }}>
+            <Box css={styles.root} data-chart-pie="" data-layout={layout} data-legend={drawnLegend} data-compact={compactSide ? "" : undefined} style={{ height: `${h}px` }}>
                 <Box as="svg" css={styles.plot} data-chart-pie-hole={pie.donut ? inner : undefined}
                     style={{ width: `${diameter}px`, height: `${diameter}px`, marginTop: `${fromTop}px`, marginInlineStart: `${fromStart}px` }}>
                     <Group top={outer} left={outer}>
@@ -123,7 +143,7 @@ export function PieFrame({ pie, height, width, style, onMark, numberText, marked
                                     <path key={arc.data.key} d={p.path(arc) ?? ""} fill={state === "dimmed" ? style.muted : style.color(arc.data.color)} stroke={style.pointFill} strokeWidth={1.5}
                                         data-chart-slice={arc.data.key} {...(arc.data.other ? { "data-other": "" } : {})} {...markAttributes(state)}
                                         {...(onMark !== undefined ? { cursor: "pointer", onClick: () => onMark(sliceMark(arc.data)) } : {})}>
-                                        {legend !== "values" && <title>{`${arc.data.key} · ${said(arc.data.value, largest)} · ${words.percent(arc.data.share)}`}</title>}
+                                        {drawnLegend !== "values" && <title>{`${arc.data.key} · ${said(arc.data.value, largest)} · ${words.percent(arc.data.share)}`}</title>}
                                     </path>
                                 );
                             })}
@@ -140,24 +160,25 @@ export function PieFrame({ pie, height, width, style, onMark, numberText, marked
                         )}
                     </Group>
                 </Box>
-                {legend !== "hidden" && (
-                    <Box css={styles.legend} data-chart-pie-legend={legend}>
+                {drawnLegend !== "hidden" && (
+                    <Box css={styles.legend} data-chart-pie-legend={drawnLegend}>
                         {shown.slices.map(s => {
                             const state = marking?.(sliceMark(s));
+                            const entryTip = drawnLegend === "values" ? s.key : `${s.key} · ${said(s.value, largest)} · ${words.percent(s.share)}`;
                             return (
                                 <Box key={s.key} css={styles.entry} data-chart-slice-entry={s.key} {...(s.other ? { "data-other": "" } : {})} {...markAttributes(state)}
-                                    {...(legend === "names" ? { "data-names": "" } : {})}
+                                    {...(drawnLegend === "names" ? { "data-names": "" } : {})}
                                     {...(onMark !== undefined ? { as: "button" as const, type: "button" as const, "data-clickable": "", onClick: () => onMark(sliceMark(s)) } : {})}>
                                     <Box as="span" css={styles.swatch} background={state === "dimmed" ? style.muted : style.color(s.color)} />
                                     {/* Cut with an ellipsis where its row is short of room: whole on hover. */}
-                                    <Box as="span" css={styles.label} title={s.key}>{s.key}</Box>
-                                    {legend === "values" && <Box as="span" css={styles.value}>{said(s.value, largest)}</Box>}
-                                    {legend === "values" && <Box as="span" css={styles.share}>{words.percent(s.share)}</Box>}
+                                    <Box as="span" css={styles.label} title={entryTip}>{s.key}</Box>
+                                    {drawnLegend === "values" && <Box as="span" css={styles.value}>{said(s.value, largest)}</Box>}
+                                    {drawnLegend === "values" && <Box as="span" css={styles.share}>{words.percent(s.share)}</Box>}
                                 </Box>
                             );
                         })}
                         {/* On its one line, cut where it runs past: whole on hover. */}
-                        {noted && <Box css={styles.note} data-chart-pie-note="" title={note}>{note}</Box>}
+                        {noted && <Box css={styles.note} data-chart-pie-note="" title={drawnNote}>{drawnNote}</Box>}
                     </Box>
                 )}
             </Box>

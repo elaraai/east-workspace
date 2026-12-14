@@ -140,7 +140,7 @@ describe("a deck's tile (#1879)", () => {
 /** The deck placed and saved, its statuses as given. */
 function deckCell(statuses: NonNullable<Parameters<typeof v.deck>[0]["statuses"]>): ValueTypeOf<typeof StudioCellType> {
     const content = v.of("lines", v.deck({ item: v.group("line"), values: [], status: "state", statuses }));
-    return { key: "c1", row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content };
+    return { key: "c1", parent: none, width: variant("share", 50.0), height: variant("content", null), title: none, content };
 }
 
 /** The Configure tab over a deck, on e3 under the page's answers, and the requests it makes. */
@@ -148,7 +148,7 @@ async function configure(placed: ValueTypeOf<typeof StudioCellType>) {
     const east = studioEast();
     const requests: Request[] = [];
     const selection = east.inspectorSelection([], east.sourceNames([LINES]), [placed], some("c1"));
-    const value = { selection, sources: [LINES], editors: [...studioEditors], onRequest: (request: Request) => { requests.push(request); return null; } };
+    const value = { selection, sources: [LINES], editors: [...studioEditors], onRequest: (request: Request) => { requests.push(request); return null; }, onSelect: () => null };
     const { container } = await onE3(
         <VisualAnswersProvider sources={[LINES]}>
             <StudioConfigure value={value} saved={placed.content} pages={[]} placements={[{ cell: placed, name: "Lines" }]} dnd={{ wells: "test.wells", fields: "test.fields" }} />
@@ -187,9 +187,12 @@ describe("a deck's Statuses, in the Configure tab (#1879)", () => {
         expect(written(requests[0])).toEqual([["running", "success", true], ["fault", "danger", false]]);
         await act(async () => { fireEvent.click(within(rowOf(container, "running")).getByRole("button", { name: "Warning" })); });
         expect(written(requests[1])).toEqual([["running", "warning", true]]);
-        // Standby's pulse, coloured neutral as it is first set.
-        await act(async () => { fireEvent.click(within(rowOf(container, "standby")).getByRole("checkbox")); });
+        // Standby's pulse, coloured neutral as it is first set; every Pulse switch is named "Pulse", not "Statuses" (#1963).
+        await act(async () => { fireEvent.click(within(rowOf(container, "standby")).getByRole("checkbox", { name: "Pulse" })); });
         expect(written(requests[2])).toEqual([["running", "success", true], ["standby", "neutral", true]]);
+        // Clicking the active colour swatch uncolours the status (#1963).
+        await act(async () => { fireEvent.click(within(rowOf(container, "running")).getByRole("button", { name: "Success" })); });
+        expect(written(requests[3])).toEqual([]);
     });
 
     test("⌥↓ and ⌥↑ on a coloured value's row move it down and up the rank, a request each; past either end, nothing", async () => {

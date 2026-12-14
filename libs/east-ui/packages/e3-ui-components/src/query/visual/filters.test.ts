@@ -17,7 +17,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
-    ArrayType, BooleanType, DateTimeType, FloatType, StringType, StructType, checkJq, evaluateJq, isValueOf, none, printJq, some,
+    ArrayType, BooleanType, DateTimeType, DictType, FloatType, NullType, StringType, StructType, VariantType, checkJq, evaluateJq, isValueOf, none, printJq, some,
     toEastTypeValue, variant, type JqNode, type ValueTypeOf,
 } from "@elaraai/east";
 import { Studio } from "@elaraai/e3-ui";
@@ -30,6 +30,9 @@ import {
     readerFilters, rowsKept, startingOf, whereOf,
     type PageFilter,
 } from "./filters.js";
+import { summaryAt } from "../model/summaries.js";
+import { checkSteps } from "../steps/check.js";
+import { fieldsOf } from "../steps/fields.js";
 import type { StepQuery } from "../steps/values.js";
 import { printVisual } from "./print.js";
 import { printSourceOf } from "./source.js";
@@ -387,5 +390,41 @@ describe("a filter as the query its condition rows edit", () => {
         expect(whereOf({ ...one, steps: [...one.steps, ...one.steps] }, root)).toBeUndefined();
         // A line of jq that keeps no rows by a condition.
         expect(whereOf({ source: "orders", steps: [variant("jq", { id: "s", text: "sort_by(.revenue)" })] }, root)).toBeUndefined();
+    });
+
+    it("unwraps a keyed (Dict / Record) source with [.[]] so condition rows see its fields, fetch summaries, and read conditions back", () => {
+        const TicketState = VariantType({ open: NullType, waiting: NullType, solved: NullType });
+        const Ticket = StructType({ ticket_id: StringType, state: TicketState, opened_at: DateTimeType, age: FloatType });
+        const ticketsSource = { key: "tickets", keyed: true, row: Ticket, range: "opened_at" } as const;
+        const keyedRoot = StructType({ tickets: DictType(StringType, Ticket), now: DateTimeType });
+
+        // Empty filter: leading [.[]] jq step followed by an empty filter step whose `before` shape lists every row field.
+        const fresh = filterQuery(undefined, ticketsSource, keyedRoot);
+        expect([fresh.source, fresh.steps.map((step) => step.type), whereOf(fresh, keyedRoot)]).toEqual(["tickets", ["jq", "filter"], undefined]);
+        const checked = checkSteps(fresh, keyedRoot);
+        expect(checked.errors).toBe(0);
+        expect(fieldsOf(checked.stages[1]!.before).map((f) => f.ref)).toEqual(["ticket_id", "state", "opened_at", "age"]);
+        // Summary for the filter step runs over `.tickets | [.[]]` so live value counts load.
+        const summary = summaryAt(fresh, 1, keyedRoot);
+        expect(summary?.prefix).toBe(".tickets\n| [.[]]");
+        expect(summary?.shape.kind).toBe("rows");
+
+        // Existing visual conditions (including closed-set Variant case and `$now`) round-trip as editable filter steps.
+        const throughKeyed = (where: string) => {
+            const query = filterQuery(condition(where), ticketsSource, keyedRoot);
+            const back = whereOf(query, keyedRoot);
+            return [query.source, query.steps.map((step) => step.type), back === undefined ? undefined : printJq(back).text];
+        };
+        expect(throughKeyed(`.state.type == "open"`)).toEqual(["tickets", ["jq", "filter"], `.state.type == "open"`]);
+        expect(throughKeyed(`.opened_at >= ($now | datetime_add(-7; "day"))`)).toEqual(["tickets", ["jq", "filter"], `.opened_at >= ($now | datetime_add(-7; "day"))`]);
+        expect(throughKeyed(`.ticket_id | IN("T-1", "T-2")`)).toEqual(["tickets", ["jq", "jq"], `.ticket_id | IN("T-1", "T-2")`]);
+
+        // Removing the last condition keeps the leading [.[]] step intact and leaves one empty row.
+        const edited = filterQuery(condition(`.state.type == "open"`), ticketsSource, keyedRoot);
+        const filterStep = edited.steps[1]!;
+        if (filterStep.type !== "filter") throw new Error("expected a filter step");
+        const emptied: StepQuery = { ...edited, steps: [edited.steps[0]!, variant("filter", { ...filterStep.value, conds: [] })] };
+        const kept = rowsKept(emptied);
+        expect([kept.steps.map((step) => step.type), whereOf(kept, keyedRoot)]).toEqual([["jq", "filter"], undefined]);
     });
 });

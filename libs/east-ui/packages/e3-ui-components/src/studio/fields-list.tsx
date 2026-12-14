@@ -5,12 +5,14 @@
 
 /**
  * `StudioFieldsList` — a visual's source's fields, last in its Configure tab
- * (#1672, EDT-1, EDT-3), as the spec's editor draws them: under the source's
- * name and how many it has, a search box, then what a visual groups by and its
- * numbers, each field a 32px row — its grip, its kind's icon, its label, a
- * currency's code, and a check once a well holds it. A row drags onto a well:
- * it is an item of the list's library, which the wells take fields from, and
- * the keyboard picks it up as it does a Library's card.
+ * (#1672, EDT-1, EDT-3), as the spec's editor draws them: a search box, then
+ * what a visual groups by and its numbers, each field a 32px row — its grip,
+ * its kind's icon, its label, a currency's code, and a check once a well holds
+ * it. A row drags onto a well: it is an item of the list's library, which the
+ * wells take fields from, and the keyboard picks it up as it does a Library's
+ * card. The list is the tab's last section, a heading that folds in place
+ * ({@link Fold}, #1961): the source's name and `fields`, and how many it has
+ * after it, open or closed — `Orders fields · 7`.
  *
  * @packageDocumentation
  */
@@ -22,7 +24,9 @@ import type { IconName } from "@fortawesome/fontawesome-svg-core";
 import { faCheck, faGripVertical, faMagnifyingGlass } from "@fortawesome/free-solid-svg-icons";
 import { Pill, useDragSourceItem, useFormatters } from "@elaraai/east-ui-components";
 
+import { useSectionFold } from "./configure-sections.js";
 import { useStudioMessages } from "./messages.js";
+import { Fold } from "./seg.js";
 import type { VisualSource } from "./visual/values.js";
 
 type Styles = Record<string, SystemStyleObject>;
@@ -73,6 +77,7 @@ export function StudioFieldsList({ source, placed, library }: StudioFieldsListPr
     const m = useStudioMessages();
     const words = useFormatters();
     const [query, setQuery] = useState("");
+    const [open, setOpen] = useSectionFold("fields", true);
     // What the search leaves, by a field's label or its id.
     const shown = useMemo(() => {
         const asked = query.trim().toLowerCase();
@@ -83,23 +88,21 @@ export function StudioFieldsList({ source, placed, library }: StudioFieldsListPr
         .filter((group) => group.fields.length > 0);
     const label = m.fieldsOf({ source: source.name });
     return (
-        <Box css={styles.fields} data-configure="fields" role="group" aria-label={label}>
-            <Box css={styles.fieldsHead}>
-                <Box as="span" css={styles.lbl}>{label}</Box>
-                <Box as="span" css={styles.count} data-fields-count="">{words.number(source.fields.length)}</Box>
-            </Box>
-            <Box css={styles.fieldSearch}>
-                <Box as="span" css={styles.fieldSearchIcon} aria-hidden><FontAwesomeIcon icon={faMagnifyingGlass} /></Box>
-                <chakra.input css={styles.fieldSearchInput} type="search" value={query} placeholder={m.findField()} aria-label={m.findField()}
-                    autoComplete="off" data-fields-search="" onChange={(event) => setQuery(event.target.value)} />
-            </Box>
-            {groups.map((group) => (
-                <FieldGroup key={String(group.numbers)} label={m.fieldGroup({ numbers: group.numbers })}>
-                    {group.fields.map((field) => <FieldRow key={field.id} field={field} library={library} placed={placed.includes(field.id)} />)}
-                </FieldGroup>
-            ))}
-            {groups.length === 0 && <Box as="span" css={styles.fieldNone}>{m.noFieldFound()}</Box>}
-            <Box as="span" css={styles.fldHint}>{m.dragFields()}</Box>
+        <Box css={styles.fields} data-configure="fields" data-configure-section="fields" role="group" aria-label={label}>
+            <Fold label={label} said={[words.number(source.fields.length)]} open={open} onOpen={setOpen}>
+                <Box css={styles.fieldSearch}>
+                    <Box as="span" css={styles.fieldSearchIcon} aria-hidden><FontAwesomeIcon icon={faMagnifyingGlass} /></Box>
+                    <chakra.input css={styles.fieldSearchInput} type="search" value={query} placeholder={m.findField()} aria-label={m.findField()}
+                        autoComplete="off" data-fields-search="" onChange={(event) => setQuery(event.target.value)} />
+                </Box>
+                {groups.map((group) => (
+                    <FieldGroup key={String(group.numbers)} label={m.fieldGroup({ numbers: group.numbers })}>
+                        {group.fields.map((field) => <FieldRow key={field.id} field={field} library={library} placed={placed.includes(field.id)} />)}
+                    </FieldGroup>
+                ))}
+                {groups.length === 0 && <Box as="span" css={styles.fieldNone}>{m.noFieldFound()}</Box>}
+                <Box as="span" css={styles.fldHint}>{m.dragFields()}</Box>
+            </Fold>
         </Box>
     );
 }

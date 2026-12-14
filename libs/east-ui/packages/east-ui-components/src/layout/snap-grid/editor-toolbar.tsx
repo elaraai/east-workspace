@@ -44,17 +44,18 @@ const ZOOM_MAX = 1.5;
 const ZOOM_STEP = 0.1;
 
 /**
- * The fold order of the canvas's own toolbar items (#995, #1229), lowest
- * first: the grid chip, then the width readout, then the saved time, then the
- * widths to their icons; then the zoom into the View chip with the widths
- * hidden into its menu, one bundle; then the value's start items. A host's own
- * items fold after them, from {@link SNAP_GRID_HOST_RANK}, and the history
- * item after all, at its own rank.
+ * The fold order of the canvas's own toolbar items (#995, #1229, #1963), lowest
+ * first: the grid chip, then the width readout, then the widths to their icons,
+ * then the saved time (so `"Saved · HH:MM"` stays visible after Save while widths
+ * fold to icons); then the zoom into the View chip with the widths hidden into
+ * its menu, one bundle; then the value's start items. A host's own items fold
+ * after them, from {@link SNAP_GRID_HOST_RANK}, and the history item after all,
+ * at its own rank.
  */
 const RANK_GRID = 10;
 const RANK_READOUT = 20;
-const RANK_SAVED = 30;
-const RANK_WIDTHS = 40;
+const RANK_WIDTHS = 30;
+const RANK_SAVED = 40;
 const RANK_VIEW = 50;
 const RANK_START = 60;
 
@@ -89,6 +90,10 @@ export interface CanvasToolbarOptions {
     readonly widthPx: number | undefined;
     /** The zoom. */
     readonly zoom: number;
+    /** Whether the page is laid out as one column (L8): the readout says so. */
+    readonly column: boolean;
+    /** Whether a fixed width gave way to the room (L7): the readout says so. */
+    readonly squeezed: boolean;
     /** When the source last confirmed an Apply. */
     readonly savedAt: Date | undefined;
     /** The history item. */
@@ -106,7 +111,7 @@ export interface CanvasToolbarOptions {
  * @returns The items
  */
 export function useCanvasToolbar(o: CanvasToolbarOptions): ToolbarItems {
-    const { value, storageKey, words, styles, phone, view, setView, width, widthPx, zoom, savedAt, history, toolbar, toolbarItems } = o;
+    const { value, storageKey, words, styles, phone, view, setView, width, widthPx, zoom, column, squeezed, savedAt, history, toolbar, toolbarItems } = o;
     const m = words.m;
     // The toolbar's zoom and design widths are the shared stepper and seg strip.
     const stepperRecipe = useSlotRecipe({ key: "stepper" });
@@ -203,8 +208,8 @@ export function useCanvasToolbar(o: CanvasToolbarOptions): ToolbarItems {
             forms: [<Box as="span" css={styles.saved} data-snap-grid-saved="">{m.saved({ time: words.time(savedAt) })}</Box>, null],
         },
         widthPx !== undefined && {
-            key: "readout", side: "end", rank: RANK_READOUT, version: widthPx,
-            forms: [<Box as="span" css={styles.readout} data-snap-grid-readout="">{m.widthReadout({ px: words.bare(widthPx) })}</Box>, null],
+            key: "readout", side: "end", rank: RANK_READOUT, version: `${widthPx}${column ? ":column" : squeezed ? ":squeezed" : ""}`,
+            forms: [<Box as="span" css={styles.readout} data-snap-grid-readout="">{m.widthReadout({ px: words.bare(widthPx), column, squeezed })}</Box>, null],
         },
         { key: "zoom", side: "end", forms: [zoomControl, viewChip], rank: RANK_VIEW, bundle: VIEW_BUNDLE, version: zoom },
         { key: "rule", side: "end", forms: [<Box as="span" css={styles.divider} aria-hidden />] },

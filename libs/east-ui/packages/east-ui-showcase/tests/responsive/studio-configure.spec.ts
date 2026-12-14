@@ -27,16 +27,17 @@
  *    around a 14px mark; a value's menu a head, 32px items with 11px icons —
  *    the chosen one tinted — a 1px rule and its form, a choice of three a
  *    24px segment group.
- *  - C5 the source's fields (EDT-3): under their label and a 16px count, a
- *    32px search box — focused, the box wears the one focus ring and what is
- *    typed in it none of its own — then 32px rows: a 7px grip, the kind's
- *    11px mark in a 14px box, the name in Inter 13, and a 12px check in
- *    `--pos` once a well holds the field.
+ *  - C5 the source's fields (EDT-3): under a 32px heading naming the source
+ *    and how many fields it has (#1961), a 32px search box — focused, the box
+ *    wears the one focus ring and what is typed in it none of its own — then
+ *    32px rows: a 7px grip, the kind's 11px mark in a 14px box, the name in
+ *    Inter 13, and a 12px check in `--pos` once a well holds the field.
  *  - C6 every part stands a whole number of pixels under the tab's top
  *    (#1638), so no line of its words is painted between two rows.
  *  - C7 a group of names never cuts one: a table's three kinds stand side by
- *    side while they fit, and in a pane a scroll bar narrows they stack, a
- *    28px row each.
+ *    side in equal segments while they fit; in a pane a classic scroll bar
+ *    narrows to 303px, still in one row, each segment as wide as its own name
+ *    (#1961); narrower still, at 280px, they stack, a 28px row each.
  *  - C8 a visual's own filter (ruled 19 November 2026): its label over the
  *    condition rows in place, every part inside the tab and nothing scrolling
  *    sideways — with its field's list open under the rows, and once a
@@ -46,8 +47,11 @@
  *    `top 2 + Other`): stacks onto multiple rows inside its box — full name on
  *    row 1 clear of both kind and `×`, chip and wrapping mono note below — so
  *    nothing overflows the pill or overlaps `×` in light or dark mode, at both
- *    normal and narrowed classic-scrollbar widths, and on phone viewports
- *    where triggers are wrapped in a `display: contents` span.
+ *    normal and narrowed classic-scrollbar widths, and on phone viewports,
+ *    where a single well's field trigger is wrapped in a `display: contents`
+ *    span. Its settings open in place under it (#1961) — on a phone in the
+ *    drawer, nothing in the overlay — and Esc closes them, the pill's button
+ *    keeping the keyboard.
  *
  * Every measurement is taken from the laid-out page, at rest.
  *
@@ -207,13 +211,15 @@ test.describe("The Studio's Configure tab, as designed (#1672)", () => {
         await page.keyboard.press("Escape");
     });
 
-    test("C5: the source's fields — a label and a 16px count, a 32px search box, then 32px rows: a 7px grip, an 11px kind mark, Inter 13 and a 12px check for a placed field", async ({ page }) => {
+    test("C5: the source's fields — a 32px heading naming the source and its count, a 32px search box, then 32px rows: a 7px grip, an 11px kind mark, Inter 13 and a 12px check for a placed field", async ({ page }) => {
         const { tab } = await openConfigure(page);
-        const [count] = await read(tab, "[data-fields-count]");
-        expect([count!.w, count!.h, count!.size, count!.line, count!.radius]).toEqual([16, 16, "9.5px", "16px", "4px"]);
-        const [search] = await read(tab, "[data-configure=fields] > div:nth-of-type(2)");
+        const [heading] = await read(tab, "[data-configure=fields] > [data-fold] > button");
+        const [search] = await read(tab, "[data-configure=fields] [data-fold-body] > div:nth-of-type(1)");
         expect([search!.h, search!.radius, search!.edge]).toEqual([32, "6px", "1px"]);
         const rows = await read(tab, "[data-field-row]");
+        // Its heading says the source's name and how many fields it has, on one 32px line, open as closed.
+        expect(heading!.h).toBe(32);
+        expect(await tab.locator("[data-configure=fields] > [data-fold] > button").textContent()).toMatch(new RegExp(`^\\S.* fields · ${rows.length}$`));
         expect(rows.map((row) => row.h)).toEqual(rows.map(() => 32));
         const [grip, kind, name] = await read(tab, "[data-field-row] > span");
         const [, mark] = await read(tab, "[data-field-row] > span > svg");
@@ -234,28 +240,36 @@ test.describe("The Studio's Configure tab, as designed (#1672)", () => {
         expect(rings).toEqual({ input: ["none", "none"], box: true });
     });
 
-    test("C7: a group of names never cuts one — a table's kinds side by side while they fit, a 28px row each in a pane a scroll bar narrows", async ({ page }) => {
+    test("C7: a group of names never cuts one — a table's kinds equal while they fit, each as wide as its name in a pane a scroll bar narrows, a 28px row each narrower still", async ({ page }) => {
         const { tab } = await openConfigure(page);
         await tab.locator("[data-seg-strip=views]").getByRole("button", { name: "Table" }).click();
         const kinds = tab.locator("[data-seg-strip=kinds]");
         await expect(kinds.locator("button")).toHaveCount(3);
         await settled(page);
-        /** How many of its names are cut, whether it is stacked, and its rows. */
+        /** How many of its names are cut, whether each segment is as wide as its own name, whether it is stacked, and its rows. */
         const state = () => kinds.evaluate((group) => ({
             cut: [...group.querySelectorAll("[data-seg-name]")].filter((said) => said.scrollWidth > said.clientWidth).length,
-            stacked: group.hasAttribute("data-stack"),
+            own: group.hasAttribute("data-own"), stacked: group.hasAttribute("data-stack"),
             rows: [...group.querySelectorAll("button")].map((button) => Math.round(button.getBoundingClientRect().height)),
             height: group.getBoundingClientRect().height,
         }));
-        expect(await state()).toEqual({ cut: 0, stacked: false, rows: [22, 22, 22], height: 24 });
-        // A classic scroll bar takes 16px of the pane.
-        await tab.evaluate((el) => { (el as HTMLElement).style.width = "303px"; });
-        await expect(kinds).toHaveAttribute("data-stack", "");
-        await settled(page);
-        // Three 28px rows ruled apart, inside the group's edge.
-        expect(await state()).toEqual({ cut: 0, stacked: true, rows: [28, 29, 29], height: 88 });
-        await tab.evaluate((el) => { (el as HTMLElement).style.width = ""; });
+        expect(await state()).toEqual({ cut: 0, own: false, stacked: false, rows: [22, 22, 22], height: 24 });
+        try {
+            // A classic scroll bar takes 16px of the pane: three equal segments need 270 of its 267, each its own name 257.
+            await tab.evaluate((el) => { (el as HTMLElement).style.width = "303px"; });
+            await expect(kinds).toHaveAttribute("data-own", "");
+            await settled(page);
+            expect(await state()).toEqual({ cut: 0, own: true, stacked: false, rows: [22, 22, 22], height: 24 });
+            // Narrower than their own names: three 28px rows ruled apart, inside the group's edge.
+            await tab.evaluate((el) => { (el as HTMLElement).style.width = "280px"; });
+            await expect(kinds).toHaveAttribute("data-stack", "");
+            await settled(page);
+            expect(await state()).toEqual({ cut: 0, own: false, stacked: true, rows: [28, 29, 29], height: 88 });
+        } finally {
+            await tab.evaluate((el) => { (el as HTMLElement).style.width = ""; });
+        }
         await expect(kinds).not.toHaveAttribute("data-stack", "");
+        await expect(kinds).not.toHaveAttribute("data-own", "");
     });
 
     test("C8: a visual's own filter — its label over the condition rows in place, inside the tab; its field's list opens under the rows, inside it; written, Remove filter under them — nothing scrolling sideways (ruled 19 November 2026)", async ({ page }) => {
@@ -304,17 +318,21 @@ test.describe("The Studio's Configure tab, as designed (#1672)", () => {
             await expect(pill).toBeVisible();
             await settled(page);
 
-            // Configure the widest realistic series pill: Line + points, Right axis, Dashed, Split by Channel.
+            // Configure the widest realistic series pill: Line + points, Right axis, Dashed (under its Style heading), Split by Channel —
+            // in its settings, open under it in the tab (#1961).
             await pill.locator("[data-pill-open]").click();
-            const menu = page.locator("[data-pill-menu=value]");
+            const menu = tab.locator("[data-well=series] [data-series-area]");
             await expect(menu).toBeVisible();
             await menu.locator('[data-seg-strip="mark"]').getByRole("button", { name: "Line + points" }).click();
             await menu.locator('[data-seg-strip="axis"]').getByRole("button", { name: "Right" }).click();
+            await menu.locator('[data-series-section="style"] > button').click();
             await menu.locator('[data-seg-strip="dash"]').getByRole("button", { name: "Dashed" }).click();
             await menu.locator("[data-series-split]").click();
             await page.getByRole("option", { name: "Channel" }).click();
+            await menu.locator('[data-seg-strip="axis"]').getByRole("button", { name: "Right" }).focus();
             await page.keyboard.press("Escape");
-            await expect(menu).toBeHidden();
+            await expect(page.locator("[data-pill-area]")).toHaveCount(0);
+            await expect(pill.locator("[data-pill-open]")).toBeFocused();
             await expect(pill).toHaveAttribute("data-pill-stacked", "");
             await settled(page);
 
@@ -387,10 +405,10 @@ test.describe("The Studio's Configure tab, as designed (#1672)", () => {
             // Single well (`X AXIS`) carrying a note (`top 2 + Other`) with no chip also stacks cleanly.
             const xPill = tab.locator("[data-well=x] [data-well-pill]").first();
             await xPill.locator("[data-pill-open]").click();
-            const groupMenu = page.locator("[data-pill-menu=group]");
+            const groupMenu = tab.locator("[data-well=x] [data-pill-area=group] [data-pill-menu=group]");
             await expect(groupMenu).toBeVisible();
             await groupMenu.getByRole("button", { name: "Set" }).click();
-            await page.keyboard.press("Escape");
+            await xPill.locator("[data-pill-open]").click();
             await expect(groupMenu).toBeHidden();
             await expect(xPill).toHaveAttribute("data-pill-stacked", "");
             await settled(page);
@@ -422,14 +440,16 @@ test.describe("The Studio's Configure tab, as designed (#1672)", () => {
             const valPill = tab.locator("[data-well=values] [data-well-pill]").last();
             await expect(valPill).toBeVisible();
             await valPill.locator("[data-pill-open]").click();
-            const valMenu = page.locator("[data-pill-menu=value]");
+            const valArea = tab.locator("[data-well=values] [data-pill-area=value]");
+            const valMenu = valArea.locator("[data-pill-menu=value]");
             await expect(valMenu).toBeVisible();
             await valMenu.locator("[data-aggregate=ratio]").click();
-            const perMenu = page.locator("[data-pill-menu=per]");
+            // Per another field swaps the aggregates for its chooser, in place.
+            const perMenu = valArea.locator("[data-pill-menu=per]");
             await expect(perMenu).toBeVisible();
             await perMenu.getByRole("option", { name: "Items" }).click();
-            await page.keyboard.press("Escape");
-            await expect(valMenu).toBeHidden();
+            await valPill.locator("[data-pill-open]").click();
+            await expect(valArea).toHaveCount(0);
             await expect(valPill).not.toHaveAttribute("data-pill-stacked", "");
             await settled(page);
             try {
@@ -486,21 +506,24 @@ test.describe("Studio inspector stacked pills on phone viewports", () => {
         await expect(pill).toBeVisible();
         await settled(page);
 
-        // Confirm phone viewports wrap the pill trigger in a `display: contents` hold span rather than as a direct child of the pill.
-        expect(await pill.evaluate((p) => {
-            const open = p.querySelector<HTMLElement>("[data-pill-open]")!;
-            return open.parentElement !== p && getComputedStyle(open.parentElement!).display === "contents";
-        })).toBe(true);
+        // The pill's button opens its settings in place (#1961): no popover's trigger, so it is a child of its row.
+        expect(await pill.evaluate((p) => p.querySelector<HTMLElement>("[data-pill-open]")!.parentElement === p)).toBe(true);
 
         await pill.locator("[data-pill-open]").click();
-        const menu = frame.locator('[data-frame-slot="overlay"] [data-pill-menu=value]');
+        // In the drawer, under the pill; nothing in the overlay.
+        const menu = tab.locator("[data-well=series] [data-series-area]");
         await expect(menu).toBeVisible();
+        await expect(frame.locator('[data-frame-slot="overlay"] [data-pill-menu], [data-frame-slot="overlay"] [data-pill-area]')).toHaveCount(0);
         await menu.locator('[data-seg-strip="mark"]').getByRole("button", { name: "Line + points" }).click();
         await menu.locator('[data-seg-strip="axis"]').getByRole("button", { name: "Right" }).click();
         await menu.locator("[data-series-split]").click();
         await frame.getByRole("option", { name: "Channel" }).click();
+        await menu.locator('[data-seg-strip="axis"]').getByRole("button", { name: "Right" }).focus();
         await page.keyboard.press("Escape");
         await expect(menu).toHaveCount(0);
+        // Esc took the settings, not the drawer.
+        await expect(frame.locator("[data-frame-drawer][data-open]")).toHaveCount(1);
+        await expect(pill.locator("[data-pill-open]")).toBeFocused();
         await expect(pill).toHaveAttribute("data-pill-stacked", "");
         await settled(page);
 
@@ -528,10 +551,10 @@ test.describe("Studio inspector stacked pills on phone viewports", () => {
         // Also check single-well stacked pill (`X AXIS`, whose `pillKind` button is also wrapped in `display: contents` by FieldChooser).
         const xPill = tab.locator("[data-well=x] [data-well-pill]").first();
         await xPill.locator("[data-pill-open]").click();
-        const groupMenu = frame.locator('[data-frame-slot="overlay"] [data-pill-menu=group]');
+        const groupMenu = tab.locator("[data-well=x] [data-pill-area=group] [data-pill-menu=group]");
         await expect(groupMenu).toBeVisible();
         await groupMenu.getByRole("button", { name: "Set" }).click();
-        await page.keyboard.press("Escape");
+        await xPill.locator("[data-pill-open]").click();
         await expect(groupMenu).toHaveCount(0);
         await expect(xPill).toHaveAttribute("data-pill-stacked", "");
         await settled(page);

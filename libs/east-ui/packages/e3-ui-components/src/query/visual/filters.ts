@@ -37,7 +37,7 @@
  * @packageDocumentation
  */
 
-import { ArrayType, DateTimeType, JqType, compareFor, equalFor, none, parseJq, printJq, variant, type EastType, type JqNode, type ValueTypeOf } from "@elaraai/east";
+import { ArrayType, DateTimeType, JqType, StructType, compareFor, equalFor, none, parseJq, printJq, variant, type EastType, type JqNode, type ValueTypeOf } from "@elaraai/east";
 import { isoDateTime } from "@elaraai/east/internal";
 import type { StudioFilterType, StudioPageFilterType } from "@elaraai/e3-ui/internal";
 import { conditionChip, conditionWords, windowChip } from "../model/step-words.js";
@@ -46,7 +46,7 @@ import { emptyCondition, newStep } from "../steps/edit.js";
 import { chain, pathNode, readCall, readChain, readPipe } from "../steps/jq.js";
 import { parseSteps, readCondition } from "../steps/parse.js";
 import { SEP, printSteps } from "../steps/print.js";
-import { shapeOf, singular, type Shape } from "../steps/shape.js";
+import { shapeOf, singular, unwrapRecursive, type Shape } from "../steps/shape.js";
 import { freshId, isComplete, lastUnit, type Condition, type LastUnit, type Step, type StepQuery } from "../steps/values.js";
 import type { PrintRange, PrintSource, PrintState } from "./print.js";
 
@@ -245,7 +245,7 @@ function windowSide(condition: Condition | undefined): WindowSide | undefined {
  * @returns By a side's place among the conditions: the window's words at the
  *   first of its two sides, and `undefined` at the second, which says nothing more
  */
-function windowsOf(parts: readonly Condition[], shape: Shape, words: QueryWords): ReadonlyMap<number, string | undefined> {
+function windowsOf(parts: readonly Condition[], shape: Shape, words: QueryWords, labels?: ReadonlyMap<string, string>): ReadonlyMap<number, string | undefined> {
     const sides = parts.map(windowSide);
     const found = new Map<number, string | undefined>();
     sides.forEach((side, i) => {
@@ -253,7 +253,7 @@ function windowsOf(parts: readonly Condition[], shape: Shape, words: QueryWords)
         const same = sides.flatMap((held, j) => (held !== undefined && held.field === side.field ? [{ held, j }] : []));
         const other = same.find((one) => one.j !== i);
         if (same.length !== 2 || other === undefined || other.held.side !== "to") return;
-        const said = windowChip(side.field, side.at, other.held.at, shape, words);
+        const said = windowChip(side.field, side.at, other.held.at, shape, words, labels);
         if (said === undefined) return;
         found.set(Math.min(i, other.j), said);
         found.set(Math.max(i, other.j), undefined);
@@ -277,23 +277,24 @@ function windowsOf(parts: readonly Condition[], shape: Shape, words: QueryWords)
  * @param where - The filter's condition over one row
  * @param source - Its source, as the printer reads it
  * @param words - The query builder's words
+ * @param labels - Optional map from field id to display label (e.g. a Studio source's field labels)
  * @returns Its words, short and whole
  */
-export function filterChip(where: JqNode, source: PrintSource, words: QueryWords): FilterChip {
+export function filterChip(where: JqNode, source: PrintSource, words: QueryWords, labels?: ReadonlyMap<string, string>): FilterChip {
     const shape = rowsShape(source);
     const condition = readCondition(where, shape);
     const jq = printJq(where).text;
     if (condition === undefined) return { words: jq, whole: jq };
     const parts = condition.type === "group" ? condition.value.conds : [condition];
-    const windows = condition.type === "group" && condition.value.match.type === "all" ? windowsOf(parts, shape, words) : new Map<number, string | undefined>();
+    const windows = condition.type === "group" && condition.value.match.type === "all" ? windowsOf(parts, shape, words, labels) : new Map<number, string | undefined>();
     // Each condition once, in the order it holds them — brackets are for a group inside one — and a window once, where its first side stands.
     const shorts: string[] = [];
     const wholes: string[] = [];
     parts.forEach((part, i) => {
-        const whole = conditionWords(part, shape, words);
+        const whole = conditionWords(part, shape, words, labels);
         if (whole === "" || wholes.includes(whole)) return;
         wholes.push(whole);
-        const short = windows.has(i) ? windows.get(i) : conditionChip(part, shape, words);
+        const short = windows.has(i) ? windows.get(i) : conditionChip(part, shape, words, labels);
         if (short !== undefined) shorts.push(short);
     });
     const [first] = shorts;
@@ -316,32 +317,53 @@ export function filterChip(where: JqNode, source: PrintSource, words: QueryWords
  * @param where - The filter's condition over one row
  * @param source - Its source, as the printer reads it
  * @param words - The query builder's words
+ * @param labels - Optional map from field id to display label (e.g. a Studio source's field labels)
  * @returns The words
  */
-export function filterWords(where: JqNode, source: PrintSource, words: QueryWords): string {
-    return filterChip(where, source, words).whole;
+export function filterWords(where: JqNode, source: PrintSource, words: QueryWords, labels?: ReadonlyMap<string, string>): string {
+    return filterChip(where, source, words, labels).whole;
+}
+
+/** The stage that reads a keyed source's (Dict / Record) rows as an array, as `print-jq.ts`'s `rowsOf` writes it. */
+const KEYED_ROWS = "[.[]]";
+
+/**
+ * The root with a keyed source's Dict replaced by an array of its row struct,
+ * so `newStep` and `parseSteps` build visual condition rows over its fields
+ * before the leading `[.[]]` stage is prepended.
+ */
+function keyedArrayRoot(source: PrintSource, root: EastType): EastType {
+    const unwrapped = unwrapRecursive(root);
+    if (unwrapped.type !== "Struct") return root;
+    const fields = Object.entries(unwrapped.fields as Record<string, EastType>);
+    if (!fields.some(([name]) => name === source.key)) return root;
+    return StructType(fields.map(([name, type]): readonly [string, EastType] => [name, name === source.key ? ArrayType(source.row) : type]));
 }
 
 /**
- * The query a filter's condition rows edit: its source's rows, then one Keep
- * rows where step.
+ * The query a filter's condition rows edit: its source's rows — unwrapped with
+ * `[.[]]` first for a keyed (Dict / Record) source — then one Keep rows where
+ * step.
  *
  * @param where - The filter's condition over one row; `undefined` for a filter still to be written
  * @param source - Its source, as the printer reads it
  * @param root - The root the page's programs read: a struct of its sources
- * @returns The query: its one step the condition as the builder's rows read it — a jq step where no row form says it — or an empty step
+ * @returns The query: its last step the condition as the builder's rows read it — a jq step where no row form says it — or an empty step
  */
 export function filterQuery(where: JqNode | undefined, source: PrintSource, root: EastType): StepQuery {
-    if (where === undefined) return { source: source.key, steps: [newStep("filter", rowsShape(source), root)] };
+    const unwrap: readonly Step[] = source.keyed ? [variant("jq", { id: freshId("step"), text: KEYED_ROWS })] : [];
+    const parseRoot = source.keyed ? keyedArrayRoot(source, root) : root;
+    if (where === undefined) return { source: source.key, steps: [...unwrap, newStep("filter", rowsShape(source), parseRoot)] };
     const narrowing = `map(select(${printJq(where).text}))`;
-    const parsed = parseSteps(`${printJq(pathNode([source.key])).text}${SEP}${narrowing}`, root);
+    const parsed = parseSteps(`${printJq(pathNode([source.key])).text}${SEP}${narrowing}`, parseRoot);
     // A root the source is not of reads no steps: the condition is kept as jq, as written.
-    return "query" in parsed ? parsed.query : { source: source.key, steps: [variant("jq", { id: freshId("step"), text: narrowing })] };
+    const steps: readonly Step[] = "query" in parsed ? parsed.query.steps : [variant("jq", { id: freshId("step"), text: narrowing })];
+    return { source: source.key, steps: [...unwrap, ...steps] };
 }
 
 /**
  * The condition an edited query holds, once it is finished: what its one
- * step keeps rows by.
+ * Keep rows where step keeps rows by.
  *
  * @param query - The query, as {@link filterQuery} made it and the condition rows edited it
  * @param root - The root the page's programs read
@@ -351,18 +373,21 @@ export function filterQuery(where: JqNode | undefined, source: PrintSource, root
  * @remarks
  * Read from the program the steps print, so a filter holds what a visual's
  * program will run: a step of several conditions every row must pass is
- * their `and`; one any of which will do, their `or`.
+ * their `and`; one any of which will do, their `or`. A keyed source's query
+ * carries its leading `[.[]]` jq step before the narrowing step.
  */
 export function whereOf(query: StepQuery, root: EastType): JqNode | undefined {
-    const [step] = query.steps;
-    if (query.steps.length !== 1 || step === undefined || !isComplete(step)) return undefined;
+    const keyed = query.steps.length === 2 && query.steps[0]!.type === "jq" && query.steps[0]!.value.text.trim() === KEYED_ROWS;
+    const step = keyed ? query.steps[1] : query.steps.length === 1 ? query.steps[0] : undefined;
+    if (step === undefined || !isComplete(step)) return undefined;
     const parsed = parseJq(printSteps(query, root).text);
     if (parsed.program.type === "none") return undefined;
     // Past `.now as $now`, which a condition that counts back from now binds.
     let program = parsed.program.value;
     while (program.type === "bind") program = program.value.body;
     const segments = readPipe(program);
-    const map = segments.length === 2 ? readCall(segments[1]!, "map", 1) : undefined;
+    if (keyed && (segments.length !== 3 || printJq(segments[1]!).text !== KEYED_ROWS)) return undefined;
+    const map = segments.length === (keyed ? 3 : 2) ? readCall(segments[segments.length - 1]!, "map", 1) : undefined;
     if (map === undefined) return undefined;
     const bodies: JqNode[] = [];
     for (const segment of readPipe(map[0]!)) {

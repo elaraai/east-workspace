@@ -31,12 +31,21 @@
  * document through a reset, so a test that does either loads the page for
  * real at its next visit, and the page goes when the test ends.
  *
+ * So does a page that holds too much. A page keeps some of what each test
+ * drew and read through every reset: the e3 it runs lives as long as the page,
+ * with the areas' workspaces and each test's copy of them (`showcase-e3.ts`).
+ * A page serving all of a long file's tests — the 177 of `box-rows.spec.ts`,
+ * one for each file of examples — would fill its browser's whole heap: each
+ * test slower as it fills, and the browser gone before the last. So the
+ * page's heap is read as each test ends, and one over a gigabyte once it is
+ * collected ({@link HELD_MOST}) goes, the next test's page loaded afresh.
+ *
  * A spec that holds the clock, routes requests, emulates media, listens to the
  * page's events, reaches its context, reloads, or sets options of its own
  * (`test.use`) keeps Playwright's own `test`: a page made for it alone.
  */
 
-import { test as base, type BrowserContext, type Page } from "playwright/test";
+import { test as base, type BrowserContext, type CDPSession, type Page } from "playwright/test";
 
 /** Whether an address is the showcase's own page, its query naming a theme at most: a visit the reset serves. */
 function resettable(url: URL): boolean {
@@ -58,6 +67,31 @@ interface KeptPage {
     readonly page: Page;
     readonly file: string;
     altered: boolean;
+    /** The session the page's heap is read over, once it has been read ({@link holdsTooMuch}). */
+    heap?: CDPSession;
+}
+
+/**
+ * The most a kept page holds from one test to the next, in bytes of its heap in use. A file of examples walked whole
+ * leaves the page up to some 600 MB more than it held, and a browser's heap ends at 4 GB at most: a page under this
+ * as a test starts has room for any test.
+ */
+const HELD_MOST = 1024 * 1024 * 1024;
+
+/**
+ * Whether a page holds more than a kept page may ({@link HELD_MOST}): its heap in use as it stands, and, where that
+ * is over, once more after a collection — what a test just ended left to collect is not what the page keeps.
+ *
+ * @param kept - The page, at rest
+ * @returns Whether its heap, collected, is over the most a kept page holds
+ */
+async function holdsTooMuch(kept: KeptPage): Promise<boolean> {
+    // The heap is read over Chromium's protocol, which every project of the suite runs.
+    if (kept.page.isClosed() || kept.page.context().browser()?.browserType().name() !== "chromium") return false;
+    const session = kept.heap ??= await kept.page.context().newCDPSession(kept.page);
+    if ((await session.send("Runtime.getHeapUsage")).usedSize <= HELD_MOST) return false;
+    await session.send("HeapProfiler.collectGarbage");
+    return (await session.send("Runtime.getHeapUsage")).usedSize > HELD_MOST;
 }
 
 /** A page for the context, its visits to the showcase's own page served by the reset until a script is installed on it or a tag added to its document. */
@@ -143,8 +177,8 @@ export const test = base.extend<object, { kept: Kept }>({
         await rest(page, kept.base);
         await clearStorage(page, kept.base);
         // A test that failed, installed a script before the page loads or added a tag to its document, leaves the next
-        // test a page of its own.
-        if (kept.page.altered || testInfo.status !== testInfo.expectedStatus) {
+        // test a page of its own; so does one that leaves the page holding too much.
+        if (kept.page.altered || testInfo.status !== testInfo.expectedStatus || await holdsTooMuch(kept.page)) {
             await page.close();
             kept.page = undefined;
         }

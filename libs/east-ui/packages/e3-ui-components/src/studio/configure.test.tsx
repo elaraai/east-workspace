@@ -10,7 +10,8 @@
  * test declares the kinds itself — a chart of two kinds, its line first,
  * renamed, its axis relabelled and a stack of its own — and the tab draws its
  * segments, its wells and its options from them, with no code of its own; an
- * option set is the placement's content written whole, one request.
+ * option set is the placement's content written whole, one request. And a
+ * series pill whose series drew nothing says so in its note (#1959).
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -20,10 +21,11 @@ import {
     ArrayType, DateTimeType, FloatType, StringType, StructType, decodeBeast2For, equalFor, none, some, toEastTypeValue, variant, type ValueTypeOf,
 } from "@elaraai/east";
 import { SnapGrid } from "@elaraai/east-ui/internal";
-import { Studio, StudioCellType, StudioContentType, StudioSourceType, studioEditors, type StudioViewEditor } from "@elaraai/e3-ui/internal";
+import { Studio, StudioCellType, StudioContentType, StudioSourceType, kindEditor, studioEditors, type StudioViewEditor } from "@elaraai/e3-ui/internal";
 import { StateRuntime, UIStore, system } from "@elaraai/east-ui-components";
 import { StudioConfigure } from "./configure.js";
 import { studioEast } from "./studio-east.js";
+import { StudioWells } from "./wells.js";
 
 class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= ResizeObserverStub;
@@ -73,14 +75,14 @@ const EDITORS: StudioViewEditor[] = [{
 
 /** A line of the revenue by month, placed and saved. */
 const LINE_VISUAL = v.of("orders", v.line({ x: v.group("ordered_at", { bucket: "month" }), values: [v.sum("revenue")] }));
-const CELL: ValueTypeOf<typeof StudioCellType> = { key: "c1", row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content: LINE_VISUAL };
+const CELL: ValueTypeOf<typeof StudioCellType> = { key: "c1", parent: none, width: variant("share", 50.0), height: variant("content", null), title: none, content: LINE_VISUAL };
 
 /** The tab over the line, the test's declarations its kinds', and the requests it makes. */
 function mount() {
     const east = studioEast();
     const requests: Request[] = [];
     const selection = east.inspectorSelection([], east.sourceNames([SOURCE]), [CELL], some("c1"));
-    const value = { selection, sources: [SOURCE], editors: EDITORS, onRequest: (request: Request) => { requests.push(request); return null; } };
+    const value = { selection, sources: [SOURCE], editors: EDITORS, onRequest: (request: Request) => { requests.push(request); return null; }, onSelect: () => null };
     const { container } = render(
         <ChakraProvider value={system}>
             <StudioConfigure value={value} saved={CELL.content} pages={[]} placements={[{ cell: CELL, name: "The line" }]} dnd={{ wells: "test.wells", fields: "test.fields" }} />
@@ -111,5 +113,36 @@ describe("The Configure tab, drawn from a kind's declaration (#1672, EDT-2)", ()
         expect(decodeContent(change.value.value)).toEqual(v.of("orders", v.line({
             x: v.group("ordered_at", { bucket: "month" }), values: [v.sum("revenue")], stack: "stacked",
         })));
+    });
+});
+
+describe("A series pill whose series drew nothing (#1959)", () => {
+    /** A combo of revenue by month split by region, beside its count. */
+    const COMBO = v.combo({
+        x: v.group("ordered_at", { bucket: "month" }),
+        series: [v.series(v.sum("revenue"), { mark: "line", split: "region" }), v.series(v.count(), { mark: "line" })],
+    });
+
+    /** The series well's pills' notes, the wells drawn with what drew nothing. */
+    function notes(undrawn: ReadonlyMap<number, readonly string[]> | undefined): (string | null)[] {
+        const { container, unmount } = render(
+            <ChakraProvider value={system}>
+                <StudioWells view={COMBO} editor={kindEditor(COMBO)!} source={SOURCE} sourceKey="orders" changed={new Set()}
+                    dnd={{ wells: "test.wells", fields: "test.fields" }} onView={() => undefined} undrawn={undrawn} />
+            </ChakraProvider>,
+        );
+        const said = [...container.querySelectorAll("[data-well=series] [data-well-pill]")].map((pill) => pill.querySelector("[data-pill-meta]")?.textContent ?? null);
+        unmount();
+        return said;
+    }
+
+    test("its note names the split values that drew nothing, after what it is set to; a series none of which drew says no values", () => {
+        expect(notes(new Map([[0, ["West"]]]))).toEqual(["split by Region · no values for West", null]);
+        expect(notes(new Map([[0, []], [1, []]]))).toEqual(["split by Region · no values", "no values"]);
+    });
+
+    test("a series that drew whole, or wells told nothing, say nothing more", () => {
+        expect(notes(new Map())).toEqual(["split by Region", null]);
+        expect(notes(undefined)).toEqual(["split by Region", null]);
     });
 });

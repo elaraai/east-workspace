@@ -151,7 +151,8 @@ export interface StudioBuilderOptions {
  *   components by category, each naming what it reads, dragged onto the grid;
  *   and the project's pages, a click opening one.
  * - **The inspector**, after it, is the selected placement: its component,
- *   what it reads, its description, and its span, row, height and alignment;
+ *   what it reads, its description, its width and height and the groups it
+ *   sits in (#1962);
  *   a visual's source, wells, filter, options and click — and, where `alerts`
  *   is given, its alerts.
  * - **Preview** and **Publish** open the publish preview in the canvas's

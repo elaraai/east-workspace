@@ -23,6 +23,7 @@
 import {
     ArrayType,
     BooleanType,
+    DateTimeType,
     DictType,
     East,
     FloatType,
@@ -41,7 +42,7 @@ import {
     type ValueTypeOf,
 } from "@elaraai/east";
 import { Deck, StatusTokenType, TimeResolutionType, type StatusTokenLiteral, type TimeResolutionLiteral } from "@elaraai/east-ui";
-import { ChartCurveType, ValueFormatType, toValueFormat, type ChartCurveLiteral, type SliceFieldFormat } from "@elaraai/east-ui/internal";
+import { ChartCurveType, SnapGrid, ValueFormatType, toValueFormat, type ChartCurveLiteral, type SliceFieldFormat } from "@elaraai/east-ui/internal";
 import { StudioKeyType } from "./key.js";
 import { sourceName } from "./source.js";
 
@@ -209,6 +210,83 @@ export const StudioPieLegendType = VariantType({ values: NullType, names: NullTy
 export type StudioPieLegendType = typeof StudioPieLegendType;
 
 // ============================================================================
+// Axes (#1960)
+// ============================================================================
+
+/**
+ * Whether a measure axis starts at zero.
+ *
+ * @property auto - As its chart's kind draws it: columns, bars and areas from zero, lines and points where their values lie near it
+ * @property include - Always
+ * @property omit - Never
+ */
+export const StudioAxisZeroType = VariantType({ auto: NullType, include: NullType, omit: NullType });
+
+/** Type representing whether a measure axis starts at zero. */
+export type StudioAxisZeroType = typeof StudioAxisZeroType;
+
+/**
+ * A measure axis as its chart's author set it (#1960): each part it leaves
+ * `none` is worked out from the values drawn, so an axis with nothing set
+ * draws as it always has. A mark past a bound that is set is cut at the
+ * plot's edge.
+ *
+ * @remarks
+ * Along x — as a chart's `number`, the x axis of a line, an area or a combo
+ * with no column series whose x groups by an Integer or a Float field in its
+ * values' own order (`sort` `natural`) — it reads as a number scale: `least`
+ * and `greatest` are the axis's two ends, each the least or greatest number
+ * a point is drawn at where `none`, so a line runs edge to edge; `zero`
+ * `include` runs the axis from zero, and `auto` and `omit` leave it over its
+ * values; `ticks` is the most ticks it draws, each on a clean step — a whole
+ * number for an Integer field — and `none` draws as many as fit, 10 at most.
+ * A field that holds IDs (`id`, a name ending `_id`, or `order`), a column
+ * or bar chart, and a combo with a column series keep labels, in the
+ * number's order; an x ordered another way (`sort` `label`, `high` or
+ * `low`) keeps them in that order.
+ *
+ * @property least - Its least value; `none` fits the values
+ * @property greatest - Its greatest value; `none` fits the values — a pair whose least is not under its greatest is drawn as though neither were set
+ * @property zero - Whether it starts at zero; it never moves a bound that is set
+ * @property ticks - How many ticks it draws, 2–10; `none` draws 3 (4 along a scatter's x)
+ */
+export const StudioAxisType = StructType({
+    least: OptionType(FloatType),
+    greatest: OptionType(FloatType),
+    zero: StudioAxisZeroType,
+    ticks: OptionType(IntegerType),
+});
+
+/** Type representing a measure axis as its chart's author set it. */
+export type StudioAxisType = typeof StudioAxisType;
+
+/**
+ * A combo chart's right axis (#1960).
+ *
+ * @property own - A scale of its own, set as any measure axis
+ * @property shared - The left axis's scale, worked out over both sides' values and drawn in the right side's format
+ */
+export const StudioRightAxisType = VariantType({ own: StudioAxisType, shared: NullType });
+
+/** Type representing a combo chart's right axis. */
+export type StudioRightAxisType = typeof StudioRightAxisType;
+
+/**
+ * A time axis's span (#1960): what a line's, an area's or a column-free
+ * combo's date-bucketed x axis covers. Either end left `none` is the data's
+ * first or last date; with either set the axis is a time axis even over one
+ * bucket. Column and bar charts keep it, unread, so a change of kind carries
+ * it.
+ *
+ * @property start - Where it starts
+ * @property end - Where it ends — a span whose start is not before its end is drawn as though neither were set
+ */
+export const StudioAxisSpanType = StructType({ start: OptionType(DateTimeType), end: OptionType(DateTimeType) });
+
+/** Type representing a time axis's span. */
+export type StudioAxisSpanType = typeof StudioAxisSpanType;
+
+// ============================================================================
 // Views
 // ============================================================================
 
@@ -236,6 +314,7 @@ export type StudioKpiType = typeof StudioKpiType;
  * @property split - A field to split the first value by; `none` draws each value as a series
  * @property stack - How the series stack
  * @property legend - Whether it draws its legend
+ * @property axes - Its axes as its author set them (#1960): `value`, the measure axis; `x`, a time axis's span; and `number`, its x axis where x groups by a number — an Integer or a Float field — each of the last two read by a line and an area alone, and kept, unread, by a column and a bar chart
  */
 export const StudioSeriesChartType = StructType({
     x: StudioGroupType,
@@ -243,6 +322,7 @@ export const StudioSeriesChartType = StructType({
     split: OptionType(StringType),
     stack: StudioStackType,
     legend: StudioLegendType,
+    axes: StructType({ value: StudioAxisType, x: StudioAxisSpanType, number: StudioAxisType }),
 });
 
 /** Type representing a chart of series along one axis. */
@@ -386,8 +466,9 @@ export const StudioSeriesType: StudioSeriesType = StudioSeriesTypeImpl;
  *
  * @remarks
  * A date-bucketed x axis with no column series renders as a continuous time
- * axis. Otherwise the x axis is categorical and ordered by `x.sort` after all
- * series reads are joined:
+ * axis, and an Integer or a Float x in its values' own order (`natural`)
+ * with no column series as a number axis (#1960). Otherwise the x axis is
+ * categorical and ordered by `x.sort` after all series reads are joined:
  * - `natural` — keys in East's order for the key type;
  * - `label` — displayed axis labels A to Z (ties broken in East's key order);
  * - `high` / `low` — by the first drawable series' value descending / ascending
@@ -400,12 +481,14 @@ export const StudioSeriesType: StudioSeriesType = StudioSeriesTypeImpl;
  * @property series - Its series, in the order they are drawn
  * @property stack - How its columns stack
  * @property legend - Whether it draws its legend
+ * @property axes - Its axes as its author set them (#1960): the `left`, the `right` — its own or the left's scale — `x`, a time axis's span, and `number`, its x axis where x groups by a number — an Integer or a Float field — each of the last two read where it has no column series
  */
 export const StudioComboChartType = StructType({
     x: StudioGroupType,
     series: ArrayType(StudioSeriesType),
     stack: StudioStackType,
     legend: StudioLegendType,
+    axes: StructType({ left: StudioAxisType, right: StudioRightAxisType, x: StudioAxisSpanType, number: StudioAxisType }),
 });
 
 /** Type representing a combo chart. */
@@ -419,6 +502,7 @@ export type StudioComboChartType = typeof StudioComboChartType;
  * @property y - Its height
  * @property split - A field to colour the points by; `none` draws them alike
  * @property legend - Whether it draws its legend
+ * @property axes - Its two measure axes as its author set them (#1960)
  */
 export const StudioScatterChartType = StructType({
     point: StringType,
@@ -426,6 +510,7 @@ export const StudioScatterChartType = StructType({
     y: StudioValueType,
     split: OptionType(StringType),
     legend: StudioLegendType,
+    axes: StructType({ x: StudioAxisType, y: StudioAxisType }),
 });
 
 /** Type representing a scatter chart. */
@@ -676,6 +761,7 @@ const StudioContentTypeImpl = VariantType({
     component: StringType,
     visual: StudioVisualType,
     text: StudioTextType,
+    group: SnapGrid.Types.Direction,
 });
 type StudioContentTypeImpl = typeof StudioContentTypeImpl;
 
@@ -697,6 +783,7 @@ export interface StudioContentType extends StudioContentTypeImpl {}
  * @property component - A developer's component, by its key
  * @property visual - A visual an operator builds
  * @property text - A text block
+ * @property group - Nothing drawn: the placement is a group of the page (#1962), laying the placements whose `parent` names it out `across` or `down`
  */
 export const StudioContentType: StudioContentType = StudioContentTypeImpl;
 
@@ -801,7 +888,8 @@ export const visualWords = East.function(
 /**
  * What a placement holds, in words: a component by its name, its key where
  * the surface lists none of that key; a visual by its view and its source
- * ({@link visualWords}); a text block as "Text".
+ * ({@link visualWords}); a text block as "Text"; a group as "Row" where it
+ * lays its placements out across, "Column" where down (#1962).
  *
  * @remarks
  * `sources` is each listed source's name, by its key (`sourceNames`), and
@@ -817,6 +905,10 @@ export const contentWords = East.function(
         }),
         visual: (_$2, visual) => visualWords(visual, sources),
         text: (_$2) => East.value("Text"),
+        group: (_$2, direction) => direction.match({
+            across: (_$3) => East.value("Row"),
+            down: (_$3) => East.value("Column"),
+        }),
     }),
 );
 
@@ -920,6 +1012,68 @@ export type StudioView = ValueTypeOf<StudioViewType>;
 export type StudioVisual = ValueTypeOf<StudioVisualType>;
 /** A placement's content, decoded. */
 export type StudioContent = ValueTypeOf<StudioContentType>;
+/** A measure axis as its author set it, decoded. */
+export type StudioAxis = ValueTypeOf<StudioAxisType>;
+/** A combo chart's right axis, decoded. */
+export type StudioRightAxis = ValueTypeOf<StudioRightAxisType>;
+/** A time axis's span, decoded. */
+export type StudioAxisSpan = ValueTypeOf<StudioAxisSpanType>;
+
+/** A measure axis as its author sets it (#1960): each part fits the values unless given. */
+export interface StudioAxisOptions {
+    /** Its least value; fits the values unless given. */
+    least?: number;
+    /** Its greatest value, over its least; fits the values unless given. */
+    greatest?: number;
+    /** Whether it starts at zero: as its chart's kind draws it (`auto`) unless given, always (`include`) or never (`omit`). */
+    zero?: "auto" | "include" | "omit";
+    /** How many ticks it draws, 2–10; 3 unless given (4 along a scatter's x, and as many as fit, 10 at most, along a number x axis). */
+    ticks?: bigint;
+}
+
+/** A time axis's span as its author sets it (#1960): each end the data's unless given. */
+export interface StudioAxisSpanOptions {
+    /** Where it starts; the data's first date unless given. */
+    start?: Date;
+    /** Where it ends, after its start; the data's last date unless given. */
+    end?: Date;
+}
+
+/**
+ * A measure axis, with its defaults: nothing set unless given.
+ *
+ * @param options - Its least and greatest values, whether it starts at zero and its ticks
+ * @returns The axis
+ * @throws When its least is not under its greatest, or its ticks are not 2–10
+ */
+function axisOf(options: StudioAxisOptions = {}): StudioAxis {
+    const { least, greatest, ticks } = options;
+    if (least !== undefined && greatest !== undefined && !(least < greatest)) {
+        throw new Error(`Studio.visual: an axis's least (${least}) must be under its greatest (${greatest})`);
+    }
+    if (ticks !== undefined && (ticks < 2n || ticks > 10n)) throw new Error(`Studio.visual: an axis draws 2 to 10 ticks, not ${ticks}`);
+    return {
+        least: least === undefined ? none : some(least),
+        greatest: greatest === undefined ? none : some(greatest),
+        zero: variant(options.zero ?? "auto", null),
+        ticks: ticks === undefined ? none : some(ticks),
+    };
+}
+
+/**
+ * A time axis's span, with its defaults: neither end set unless given.
+ *
+ * @param options - Where it starts and where it ends
+ * @returns The span
+ * @throws When its start is not before its end
+ */
+function spanOf(options: StudioAxisSpanOptions = {}): StudioAxisSpan {
+    const { start, end } = options;
+    if (start !== undefined && end !== undefined && !(start.getTime() < end.getTime())) {
+        throw new Error("Studio.visual: a span's start must be before its end");
+    }
+    return { start: start === undefined ? none : some(start), end: end === undefined ? none : some(end) };
+}
 
 /** How a value reads, beside its measure: each has a default. */
 export interface StudioValueOptions {
@@ -1127,6 +1281,12 @@ export type StudioComboOptions = {
     stack?: "none" | "stacked" | "percent";
     /** Whether it draws its legend; where it has more than one series to name unless given. */
     legend?: "auto" | "hidden";
+    /**
+     * Its axes (#1960): the left, the right — its own, or the left's scale (`"shared"`) — a time axis's span, and the
+     * x axis where x groups by a number — an Integer or a Float field — each of the last two read where it has no
+     * column series; nothing set unless given.
+     */
+    axes?: { left?: StudioAxisOptions; right?: StudioAxisOptions | "shared"; x?: StudioAxisSpanOptions; number?: StudioAxisOptions };
 } & (
     | {
         /** Its series, in the order they are drawn, each made with `series`. */
@@ -1147,12 +1307,23 @@ function comboOf(chart: StudioComboOptions): StudioView {
         series: "series" in chart ? [...chart.series] : seriesOfColumnsAndLines(chart.columns, chart.lines),
         stack: variant(chart.stack ?? "none", null),
         legend: variant(chart.legend ?? "auto", null),
+        axes: {
+            left: axisOf(chart.axes?.left),
+            right: chart.axes?.right === "shared" ? variant("shared", null) : variant("own", axisOf(chart.axes?.right)),
+            x: spanOf(chart.axes?.x),
+            number: axisOf(chart.axes?.number),
+        },
     }));
 }
 
-/** A chart of series along one axis, as a view. */
+/**
+ * A chart of series along one axis, as a view: its axis, its values, a field to split them by, its stack, its legend
+ * and its axes (#1960) — the measure axis, a time axis's span, and the x axis where x groups by a number — an Integer
+ * or a Float field — the last two read by a line and an area.
+ */
 function seriesOf(kind: "column" | "bar" | "line" | "area", chart: {
     x: StudioGroup; values: readonly StudioValue[]; split?: string; stack?: "none" | "stacked" | "percent"; legend?: "auto" | "hidden";
+    axes?: { value?: StudioAxisOptions; x?: StudioAxisSpanOptions; number?: StudioAxisOptions };
 }): StudioView {
     return variant("chart", variant(kind, {
         x: chart.x,
@@ -1160,6 +1331,7 @@ function seriesOf(kind: "column" | "bar" | "line" | "area", chart: {
         split: chart.split === undefined ? none : some(chart.split),
         stack: variant(chart.stack ?? "none", null),
         legend: variant(chart.legend ?? "auto", null),
+        axes: { value: axisOf(chart.axes?.value), x: spanOf(chart.axes?.x), number: axisOf(chart.axes?.number) },
     }));
 }
 
@@ -1176,7 +1348,7 @@ function seriesOf(kind: "column" | "bar" | "line" | "area", chart: {
  *     split: "region",
  *     stack: "stacked",
  * }));
- * const cell = { key: "c-revenue", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: revenue };
+ * const cell = { key: "c-revenue", parent: none, width: variant("share", 50.0), height: variant("content", null), title: none, content: revenue };
  *
  * // A combo of daily units as points, split historic | predicted — predicted dashed — the
  * // forecast's median as a dashed line inside its 50% band, and the price on the right axis.
@@ -1242,10 +1414,13 @@ export const StudioVisuals = {
     combo: comboOf,
     /** A combo chart's series of a value: what it draws, its axis, a band's high, its look, its legend and its split ({@link comboSeries}). */
     series: comboSeries,
-    /** A scatter chart: a point for each value of a field, placed by two values. */
-    scatter: (chart: { point: string; x: StudioValue; y: StudioValue; split?: string; legend?: "auto" | "hidden" }): StudioView => variant("chart", variant("scatter", {
+    /** A scatter chart: a point for each value of a field, placed by two values, each axis as its author set it (#1960) — nothing set unless given. */
+    scatter: (chart: {
+        point: string; x: StudioValue; y: StudioValue; split?: string; legend?: "auto" | "hidden"; axes?: { x?: StudioAxisOptions; y?: StudioAxisOptions };
+    }): StudioView => variant("chart", variant("scatter", {
         point: chart.point, x: chart.x, y: chart.y, split: chart.split === undefined ? none : some(chart.split),
         legend: variant(chart.legend ?? "auto", null),
+        axes: { x: axisOf(chart.axes?.x), y: axisOf(chart.axes?.y) },
     })),
     /** A pie chart, or a donut: its legend each slice's value and share unless it shows their names alone, or is hidden. */
     pie: (chart: { slice: StudioGroup; value: StudioValue; donut?: boolean; legend?: "values" | "names" | "hidden" }): StudioView => variant("chart", variant("pie", {

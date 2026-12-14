@@ -30,7 +30,8 @@ import {
     example, none, parseJq, some, variant,
 } from "@elaraai/east";
 import {
-    BarStrip, Box, Button, Chart, Format, Grid, HStack, MetricChip, Reactive, Slice, Table, Sparkline, Stat, State, Text, UIComponentType, VStack,
+    BarStrip, Box, Button, Chart, Format, Grid, HStack, MetricChip, Reactive, Slice, SnapGrid, Table, Sparkline, Stat, State, Text, UIComponentType,
+    VStack,
 } from "@elaraai/east-ui";
 import { Data, Record, Studio } from "@elaraai/e3-ui";
 import e3 from "@elaraai/e3";
@@ -232,10 +233,11 @@ export const studioPages = e3.record("studio_pages", Studio.Types.Pages, {
             draft: {
                 title: "Account detail",
                 cells: [
-                    { key: "a-kpi", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-                    { key: "a-orders", row: "r2", span: 8n, height: some(240n), align: variant("top", null), title: none, content: variant("component", "orders_by_week") },
-                    { key: "a-bars", row: "r2", span: 4n, height: some(240n), align: variant("stretch", null), title: none, content: variant("component", "breakdown_bars") },
-                    { key: "a-trend", row: "r3", span: 12n, height: some(200n), align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+                    { key: "a-kpi", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "kpi_rail") },
+                    { key: "r2", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+                    { key: "a-orders", parent: some("r2"), width: variant("share", 66.67), height: variant("fixed", 240n), title: none, content: variant("component", "orders_by_week") },
+                    { key: "a-bars", parent: some("r2"), width: variant("share", 33.33), height: variant("fixed", 240n), title: none, content: variant("component", "breakdown_bars") },
+                    { key: "a-trend", parent: none, width: variant("share", 100.0), height: variant("fixed", 200n), title: none, content: variant("component", "revenue_trend") },
                 ],
                 filters: [],
             },
@@ -246,10 +248,11 @@ export const studioPages = e3.record("studio_pages", Studio.Types.Pages, {
             draft: {
                 title: "Overview",
                 cells: [
-                    { key: "o-kpi", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-                    { key: "o-trend", row: "r2", span: 8n, height: none, align: variant("stretch", null), title: none, content: variant("component", "revenue_trend") },
-                    { key: "o-bars", row: "r2", span: 4n, height: none, align: variant("stretch", null), title: none, content: variant("component", "breakdown_bars") },
-                    { key: "o-board", row: "r3", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "assignment_board") },
+                    { key: "o-kpi", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "kpi_rail") },
+                    { key: "r2", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+                    { key: "o-trend", parent: some("r2"), width: variant("share", 66.67), height: variant("share", 100.0), title: none, content: variant("component", "revenue_trend") },
+                    { key: "o-bars", parent: some("r2"), width: variant("share", 33.33), height: variant("share", 100.0), title: none, content: variant("component", "breakdown_bars") },
+                    { key: "o-board", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "assignment_board") },
                 ],
                 filters: [],
             },
@@ -258,9 +261,9 @@ export const studioPages = e3.record("studio_pages", Studio.Types.Pages, {
                 page: {
                     title: "Overview",
                     cells: [
-                        { key: "o-kpi", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-                        { key: "o-trend", row: "r2", span: 12n, height: none, align: variant("stretch", null), title: none, content: variant("component", "revenue_trend") },
-                        { key: "o-board", row: "r3", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "assignment_board") },
+                        { key: "o-kpi", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "kpi_rail") },
+                        { key: "o-trend", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "revenue_trend") },
+                        { key: "o-board", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "assignment_board") },
                     ],
                     filters: [],
                 },
@@ -272,9 +275,10 @@ export const studioPages = e3.record("studio_pages", Studio.Types.Pages, {
             draft: {
                 title: "Regional rollup",
                 cells: [
-                    { key: "r-trend", row: "r1", span: 12n, height: some(240n), align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
-                    { key: "r-bars", row: "r2", span: 6n, height: some(200n), align: variant("top", null), title: some("By region"), content: variant("component", "breakdown_bars") },
-                    { key: "r-visits", row: "r2", span: 6n, height: some(200n), align: variant("top", null), title: none, content: variant("component", "visits_sparkline") },
+                    { key: "r-trend", parent: none, width: variant("share", 100.0), height: variant("fixed", 240n), title: none, content: variant("component", "revenue_trend") },
+                    { key: "r2", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+                    { key: "r-bars", parent: some("r2"), width: variant("share", 50.0), height: variant("fixed", 200n), title: some("By region"), content: variant("component", "breakdown_bars") },
+                    { key: "r-visits", parent: some("r2"), width: variant("share", 50.0), height: variant("fixed", 200n), title: none, content: variant("component", "visits_sparkline") },
                 ],
                 filters: [],
             },
@@ -283,9 +287,10 @@ export const studioPages = e3.record("studio_pages", Studio.Types.Pages, {
                 page: {
                     title: "Regional rollup",
                     cells: [
-                        { key: "r-trend", row: "r1", span: 12n, height: some(240n), align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
-                        { key: "r-bars", row: "r2", span: 6n, height: some(200n), align: variant("top", null), title: some("By region"), content: variant("component", "breakdown_bars") },
-                        { key: "r-visits", row: "r2", span: 6n, height: some(200n), align: variant("top", null), title: none, content: variant("component", "visits_sparkline") },
+                        { key: "r-trend", parent: none, width: variant("share", 100.0), height: variant("fixed", 240n), title: none, content: variant("component", "revenue_trend") },
+                        { key: "r2", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+                        { key: "r-bars", parent: some("r2"), width: variant("share", 50.0), height: variant("fixed", 200n), title: some("By region"), content: variant("component", "breakdown_bars") },
+                        { key: "r-visits", parent: some("r2"), width: variant("share", 50.0), height: variant("fixed", 200n), title: none, content: variant("component", "visits_sparkline") },
                     ],
                     filters: [],
                 },
@@ -297,8 +302,8 @@ export const studioPages = e3.record("studio_pages", Studio.Types.Pages, {
             draft: {
                 title: "Weekly export",
                 cells: [
-                    { key: "w-orders", row: "r1", span: 12n, height: some(320n), align: variant("top", null), title: none, content: variant("component", "orders_by_week") },
-                    { key: "w-roster", row: "r2", span: 12n, height: some(240n), align: variant("top", null), title: none, content: variant("component", "shift_roster") },
+                    { key: "w-orders", parent: none, width: variant("share", 100.0), height: variant("fixed", 320n), title: none, content: variant("component", "orders_by_week") },
+                    { key: "w-roster", parent: none, width: variant("share", 100.0), height: variant("fixed", 240n), title: none, content: variant("component", "shift_roster") },
                 ],
                 filters: [],
             },
@@ -309,8 +314,9 @@ export const studioPages = e3.record("studio_pages", Studio.Types.Pages, {
             template: {
                 title: "Ops board",
                 cells: [
-                    { key: "t-orders", row: "r1", span: 8n, height: some(320n), align: variant("top", null), title: none, content: variant("component", "orders_by_week") },
-                    { key: "t-bars", row: "r1", span: 4n, height: some(320n), align: variant("stretch", null), title: none, content: variant("component", "breakdown_bars") },
+                    { key: "r1", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+                    { key: "t-orders", parent: some("r1"), width: variant("share", 66.67), height: variant("fixed", 320n), title: none, content: variant("component", "orders_by_week") },
+                    { key: "t-bars", parent: some("r1"), width: variant("share", 33.33), height: variant("fixed", 320n), title: none, content: variant("component", "breakdown_bars") },
                 ],
                 filters: [],
             },
@@ -320,9 +326,10 @@ export const studioPages = e3.record("studio_pages", Studio.Types.Pages, {
             template: {
                 title: "Report brief",
                 cells: [
-                    { key: "t-trend", row: "r1", span: 12n, height: some(240n), align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
-                    { key: "t-orders", row: "r2", span: 6n, height: some(200n), align: variant("top", null), title: none, content: variant("component", "orders_by_week") },
-                    { key: "t-visits", row: "r2", span: 6n, height: some(200n), align: variant("top", null), title: none, content: variant("component", "visits_sparkline") },
+                    { key: "t-trend", parent: none, width: variant("share", 100.0), height: variant("fixed", 240n), title: none, content: variant("component", "revenue_trend") },
+                    { key: "r2", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+                    { key: "t-orders", parent: some("r2"), width: variant("share", 50.0), height: variant("fixed", 200n), title: none, content: variant("component", "orders_by_week") },
+                    { key: "t-visits", parent: some("r2"), width: variant("share", 50.0), height: variant("fixed", 200n), title: none, content: variant("component", "visits_sparkline") },
                 ],
                 filters: [],
             },
@@ -332,9 +339,10 @@ export const studioPages = e3.record("studio_pages", Studio.Types.Pages, {
             template: {
                 title: "Summary",
                 cells: [
-                    { key: "t-kpi", row: "r1", span: 12n, height: some(96n), align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-                    { key: "t-trend", row: "r2", span: 8n, height: some(240n), align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
-                    { key: "t-bars", row: "r2", span: 4n, height: some(240n), align: variant("stretch", null), title: none, content: variant("component", "breakdown_bars") },
+                    { key: "t-kpi", parent: none, width: variant("share", 100.0), height: variant("fixed", 100n), title: none, content: variant("component", "kpi_rail") },
+                    { key: "r2", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+                    { key: "t-trend", parent: some("r2"), width: variant("share", 66.67), height: variant("fixed", 240n), title: none, content: variant("component", "revenue_trend") },
+                    { key: "t-bars", parent: some("r2"), width: variant("share", 33.33), height: variant("fixed", 240n), title: none, content: variant("component", "breakdown_bars") },
                 ],
                 filters: [],
             },
@@ -344,7 +352,7 @@ export const studioPages = e3.record("studio_pages", Studio.Types.Pages, {
             draft: {
                 title: "Ledger",
                 cells: [
-                    { key: "l-trend", row: "r1", span: 12n, height: some(240n), align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+                    { key: "l-trend", parent: none, width: variant("share", 100.0), height: variant("fixed", 240n), title: none, content: variant("component", "revenue_trend") },
                 ],
                 filters: [],
             },
@@ -354,7 +362,7 @@ export const studioPages = e3.record("studio_pages", Studio.Types.Pages, {
             draft: {
                 title: "Rota",
                 cells: [
-                    { key: "h-roster", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "shift_roster") },
+                    { key: "h-roster", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "shift_roster") },
                 ],
                 filters: [],
             },
@@ -363,7 +371,7 @@ export const studioPages = e3.record("studio_pages", Studio.Types.Pages, {
                 page: {
                     title: "Rota",
                     cells: [
-                        { key: "h-roster", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "shift_roster") },
+                        { key: "h-roster", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "shift_roster") },
                     ],
                     filters: [],
                 },
@@ -388,10 +396,13 @@ export const studioPages = e3.record("studio_pages", Studio.Types.Pages, {
         pages_by_kind_published_title: index.on(["kind", "published", "title"]),
     }),
     // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
-    // each saying whether it is published. The record never listed a step before them.
+    // each saying whether it is published, then each chart holding its axes, then each page laid out in rows and columns
+    // that nest. The record never listed a step before them.
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
+        migration.rows("entry_layout", Studio.migrations.entryLayout),
     ],
 });
 
@@ -443,13 +454,24 @@ export const studioBuilderMobile = example({
     inputs: [],
 });
 
-/** A page's tiles each a column narrower, one three columns wide or less as it was: what someone else's save changes. */
+/**
+ * A page's tiles each narrower, a share of its group's width 5 less — one a quarter wide or less, or fixed or its
+ * content's width, as it was — and its groups as they were: what someone else's save changes (#1962).
+ */
 const tilesNarrower = East.function([Studio.Types.Page], Studio.Types.Page, (_$, page) => ({
     title: page.title,
     cells: page.cells.map((_$2, cell) => ({
-        key: cell.key, row: cell.row, through: cell.through,
-        span: cell.span.greater(3n).ifElse(() => cell.span.subtract(1n), () => cell.span),
-        height: cell.height, align: cell.align, title: cell.title, content: cell.content,
+        key: cell.key, parent: cell.parent,
+        width: cell.content.hasTag("group").ifElse(
+            () => cell.width,
+            () => cell.width.match({
+                share: (_$3, percent) => percent.greater(25.0).ifElse(
+                    () => East.value(variant("share", percent.subtract(5.0)), SnapGrid.Types.Size),
+                    () => cell.width,
+                ),
+            }, (_$3) => cell.width),
+        ),
+        height: cell.height, title: cell.title, content: cell.content,
     })),
     filters: page.filters,
 }));
@@ -460,7 +482,7 @@ export const studioConflictPages = e3.record("studio_conflict_pages", Studio.Typ
     mutations: (mutation) => ({
         // The record's one write.
         patch: mutation.patch(),
-        // Someone else's save: every page's tiles a column narrower in its draft, its templates as they were.
+        // Someone else's save: every page's tiles narrower in its draft, its templates as they were.
         elsewhere: mutation.reduce(East.function([Studio.Types.Pages], Studio.Types.Pages, ($, pages) => {
             const narrower = $.const(tilesNarrower);
             return pages.map((_$2, entry) => entry.kind.match({
@@ -473,23 +495,26 @@ export const studioConflictPages = e3.record("studio_conflict_pages", Studio.Typ
         })),
     }),
     // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
-    // each saying whether it is published. The record never listed a step before them.
+    // each saying whether it is published, then each chart holding its axes, then each page laid out in rows and columns
+    // that nest. The record never listed a step before them.
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
+        migration.rows("entry_layout", Studio.migrations.entryLayout),
     ],
 });
 
 /**
  * Your edits meeting someone else's save, in one window: edit, then press
  * Someone else saves, which saves another person's change to the same pages —
- * every tile a column narrower. A tile you made wider or narrower too is a
- * conflict, waiting for you to choose; a tile you moved, aligned or made
- * taller combines with theirs. Each press saves their change again.
+ * every tile a share 5 narrower. A tile you made wider or narrower too is a
+ * conflict, waiting for you to choose; a tile you moved or made taller
+ * combines with theirs. Each press saves their change again.
  */
 export const studioConflicts = example({
-    keywords: ["Studio", "Studio.Builder", "conflict", "conflicts", "combine", "someone else", "Choose", "tile", "span", "Record.bind", "mutate", "Button", "Save"],
-    description: "Your edits meeting someone else's save, in one window — make a tile wider or narrower, then press Someone else saves, which saves another person's change to the same pages (every tile a column narrower), so yours conflict and wait to be chosen; a tile you move, align or make taller combines with theirs",
+    keywords: ["Studio", "Studio.Builder", "conflict", "conflicts", "combine", "someone else", "Choose", "tile", "width", "share", "Record.bind", "mutate", "Button", "Save"],
+    description: "Your edits meeting someone else's save, in one window — make a tile wider or narrower, then press Someone else saves, which saves another person's change to the same pages (every tile a share 5 narrower), so yours conflict and wait to be chosen; a tile you move or make taller combines with theirs",
     fn: East.function([], UIComponentType, (_$) => (
         <Reactive>{$ => {
             const components = $.let([kpiRail, breakdownBars, revenueTrend, ordersByWeek, visitsSparkline, assignmentBoard, shiftRoster]);
@@ -500,7 +525,7 @@ export const studioConflicts = example({
                 <VStack gap="3" align="stretch">
                     <HStack gap="3">
                         <Button variant="outline" onClick={theirs} loading={others.mutate.pending()}>Someone else saves</Button>
-                        <Text color="fg.muted">Their change: every tile a column narrower</Text>
+                        <Text color="fg.muted">Their change: every tile a share 5 narrower</Text>
                     </HStack>
                     <Box height="760px">
                         <Studio.Builder pages={pages} components={components} project="Ops console" id="conflicts" />
@@ -574,10 +599,13 @@ export const studioPlacePages = e3.record("studio_place_pages", Studio.Types.Pag
         pages_by_kind_published_title: index.on(["kind", "published", "title"]),
     }),
     // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
-    // each saying whether it is published. The record never listed a step before them.
+    // each saying whether it is published, then each chart holding its axes, then each page laid out in rows and columns
+    // that nest. The record never listed a step before them.
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
+        migration.rows("entry_layout", Studio.migrations.entryLayout),
     ],
 });
 
@@ -692,7 +720,10 @@ const itemsReturned = Studio.visual.of("returns", Studio.visual.kpi({
  * component key becomes `component(key)` — then `entry_fields`, for entries
  * stored before one held what it is, its project, its title and its tags, then
  * `entry_published`, for entries stored before one said whether it is
- * published. A workspace deployed fresh counts all three applied.
+ * published, then `chart_axes`, for charts stored before one held its axes,
+ * then `entry_layout`, for pages stored in rows of 12 columns before a page
+ * laid its tiles out in rows and columns that nest. A workspace deployed fresh
+ * counts all five applied.
  */
 export const studioContentPages = e3.record("studio_content_pages", Studio.Types.Pages, {
     initial: Studio.value([
@@ -701,13 +732,15 @@ export const studioContentPages = e3.record("studio_content_pages", Studio.Types
             draft: {
                 title: "This week",
                 cells: [
-                    { key: "s-note", row: "r1", span: 12n, height: none, align: variant("top", null), title: none,
+                    { key: "s-note", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none,
                         content: Studio.visual.text("Figures are to last night's close.\n\nRevenue is in US dollars, before returns.", "About these numbers") },
-                    { key: "s-revenue", row: "r2", span: 8n, height: some(240n), align: variant("top", null), title: some("Revenue by region"), content: revenueByRegion },
-                    { key: "s-top", row: "r2", span: 4n, height: some(240n), align: variant("stretch", null), title: none, content: topRegions },
-                    { key: "s-kpi", row: "r3", span: 12n, height: none, align: variant("top", null), title: none, content: Studio.visual.component("kpi_rail") },
-                    { key: "s-reasons", row: "r4", span: 8n, height: some(220n), align: variant("top", null), title: some("Refunds by reason"), content: refundsByReason },
-                    { key: "s-returned", row: "r4", span: 4n, height: none, align: variant("stretch", null), title: none, content: itemsReturned },
+                    { key: "r2", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+                    { key: "s-revenue", parent: some("r2"), width: variant("share", 66.67), height: variant("fixed", 240n), title: some("Revenue by region"), content: revenueByRegion },
+                    { key: "s-top", parent: some("r2"), width: variant("share", 33.33), height: variant("fixed", 240n), title: none, content: topRegions },
+                    { key: "s-kpi", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: Studio.visual.component("kpi_rail") },
+                    { key: "r4", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+                    { key: "s-reasons", parent: some("r4"), width: variant("share", 66.67), height: variant("fixed", 220n), title: some("Refunds by reason"), content: refundsByReason },
+                    { key: "s-returned", parent: some("r4"), width: variant("share", 33.33), height: variant("share", 100.0), title: none, content: itemsReturned },
                 ],
                 filters: [],
             },
@@ -722,6 +755,8 @@ export const studioContentPages = e3.record("studio_content_pages", Studio.Types
         migration.rows("cell_content", Studio.migrations.cellContent),
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
+        migration.rows("entry_layout", Studio.migrations.entryLayout),
     ],
 });
 
@@ -864,30 +899,35 @@ export const orderFields = {
  * pivot; and the records.
  */
 const visualCells = [
-    { key: "v-revenue", row: "r1", span: 4n, height: none, align: variant("stretch", null), title: none, content: vis.of("orders", vis.kpi({
+    { key: "r1", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+    { key: "v-revenue", parent: some("r1"), width: variant("share", 33.33), height: variant("share", 100.0), title: none, content: vis.of("orders", vis.kpi({
         value: vis.sum("revenue", { goal: 400000 }), compare: vis.sum("revenue", { period: "year_ago" }), trend: "ordered_at",
     })) },
-    { key: "v-orders", row: "r1", span: 4n, height: none, align: variant("stretch", null), title: none, content: vis.of("orders", vis.kpi({
+    { key: "v-orders", parent: some("r1"), width: variant("share", 33.33), height: variant("share", 100.0), title: none, content: vis.of("orders", vis.kpi({
         value: vis.count(), compare: vis.count({ period: "previous" }), trend: "ordered_at",
     })) },
-    { key: "v-share", row: "r1", span: 4n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.pie({ slice: vis.group("category"), value: vis.sum("revenue"), donut: true })) },
-    { key: "v-months", row: "r2", span: 6n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.column({ x: vis.group("ordered_at", { bucket: "month" }), values: [vis.sum("revenue")], split: "region", stack: "stacked" })) },
-    { key: "v-customers", row: "r2", span: 6n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.bar({ x: vis.group("customer", { sort: "high", top: 4n }), values: [vis.sum("revenue")] })) },
-    { key: "v-units", row: "r3", span: 4n, height: some(220n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.line({ x: vis.group("ordered_at", { bucket: "week" }), values: [vis.sum("units")] })) },
-    { key: "v-trend", row: "r3", span: 4n, height: some(220n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.area({ x: vis.group("ordered_at", { bucket: "month" }), values: [vis.sum("revenue", { goal: 130000 })] })) },
-    { key: "v-scatter", row: "r3", span: 4n, height: some(220n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.scatter({ point: "customer", x: vis.sum("units"), y: vis.sum("revenue"), split: "region" })) },
-    { key: "v-combo", row: "r4", span: 6n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.combo({
+    { key: "v-share", parent: some("r1"), width: variant("share", 33.33), height: variant("fixed", 240n), title: none, content: vis.of("orders", vis.pie({ slice: vis.group("category"), value: vis.sum("revenue"), donut: true })) },
+    { key: "r2", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+    { key: "v-months", parent: some("r2"), width: variant("share", 50.0), height: variant("fixed", 240n), title: none, content: vis.of("orders", vis.column({ x: vis.group("ordered_at", { bucket: "month" }), values: [vis.sum("revenue")], split: "region", stack: "stacked" })) },
+    { key: "v-customers", parent: some("r2"), width: variant("share", 50.0), height: variant("fixed", 240n), title: none, content: vis.of("orders", vis.bar({ x: vis.group("customer", { sort: "high", top: 4n }), values: [vis.sum("revenue")] })) },
+    { key: "r3", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+    { key: "v-units", parent: some("r3"), width: variant("share", 33.33), height: variant("fixed", 220n), title: none, content: vis.of("orders", vis.line({ x: vis.group("ordered_at", { bucket: "week" }), values: [vis.sum("units")] })) },
+    { key: "v-trend", parent: some("r3"), width: variant("share", 33.33), height: variant("fixed", 220n), title: none, content: vis.of("orders", vis.area({ x: vis.group("ordered_at", { bucket: "month" }), values: [vis.sum("revenue", { goal: 130000 })] })) },
+    { key: "v-scatter", parent: some("r3"), width: variant("share", 33.33), height: variant("fixed", 220n), title: none, content: vis.of("orders", vis.scatter({ point: "customer", x: vis.sum("units"), y: vis.sum("revenue"), split: "region" })) },
+    { key: "r4", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+    { key: "v-combo", parent: some("r4"), width: variant("share", 50.0), height: variant("fixed", 240n), title: none, content: vis.of("orders", vis.combo({
         x: vis.group("region"), columns: [vis.left(vis.sum("revenue"))], lines: [vis.right(vis.mean("margin"))],
     })) },
-    { key: "v-list", row: "r4", span: 6n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.list({ item: vis.group("customer", { sort: "high" }), caption: "region", values: [vis.sum("revenue"), vis.count()], bar: true })) },
-    { key: "v-summary", row: "r5", span: 6n, height: some(300n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.summary({
+    { key: "v-list", parent: some("r4"), width: variant("share", 50.0), height: variant("fixed", 240n), title: none, content: vis.of("orders", vis.list({ item: vis.group("customer", { sort: "high" }), caption: "region", values: [vis.sum("revenue"), vis.count()], bar: true })) },
+    { key: "r5", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+    { key: "v-summary", parent: some("r5"), width: variant("share", 50.0), height: variant("fixed", 300n), title: none, content: vis.of("orders", vis.summary({
         rows: [vis.group("region", { sort: "high" }), vis.group("category")],
         values: [vis.sum("revenue"), vis.ratio("revenue", "units", { goal: 13.5 })], total: true,
     })) },
-    { key: "v-pivot", row: "r5", span: 6n, height: some(300n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.pivot({
+    { key: "v-pivot", parent: some("r5"), width: variant("share", 50.0), height: variant("fixed", 300n), title: none, content: vis.of("orders", vis.pivot({
         rows: vis.group("region"), columns: vis.group("ordered_at", { bucket: "month" }), value: vis.count(), heat: true,
     })) },
-    { key: "v-records", row: "r6", span: 12n, height: some(320n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.records({ columns: ["ordered_at", "customer", "region", "revenue", "units", "margin"], sort: "ordered_at", descending: true })) },
+    { key: "v-records", parent: none, width: variant("share", 100.0), height: variant("fixed", 320n), title: none, content: vis.of("orders", vis.records({ columns: ["ordered_at", "customer", "region", "revenue", "units", "margin"], sort: "ordered_at", descending: true })) },
 ];
 
 /**
@@ -913,10 +953,13 @@ export const studioVisualPages = e3.record("studio_visual_pages", Studio.Types.P
         patch: mutation.patch(),
     }),
     // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
-    // each saying whether it is published. The record never listed a step before them.
+    // each saying whether it is published, then each chart holding its axes, then each page laid out in rows and columns
+    // that nest. The record never listed a step before them.
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
+        migration.rows("entry_layout", Studio.migrations.entryLayout),
     ],
 });
 
@@ -947,10 +990,11 @@ export const studioVisuals = example({
 
 /** The Chart options page's placements: a pie whose legend names its slices alone, a donut with no legend, stacked columns with their legend hidden, and a summary whose average order and margin are each printed as its field's format says and in a format of its own. */
 const chartOptionCells = [
-    { key: "c-names", row: "r1", span: 4n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.pie({ slice: vis.group("category"), value: vis.sum("revenue"), legend: "names" })) },
-    { key: "c-alone", row: "r1", span: 4n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.pie({ slice: vis.group("region"), value: vis.sum("revenue"), donut: true, legend: "hidden" })) },
-    { key: "c-columns", row: "r1", span: 4n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.column({ x: vis.group("ordered_at", { bucket: "month" }), values: [vis.sum("revenue")], split: "region", stack: "stacked", legend: "hidden" })) },
-    { key: "c-formats", row: "r2", span: 12n, height: some(260n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.summary({
+    { key: "r1", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+    { key: "c-names", parent: some("r1"), width: variant("share", 33.33), height: variant("fixed", 240n), title: none, content: vis.of("orders", vis.pie({ slice: vis.group("category"), value: vis.sum("revenue"), legend: "names" })) },
+    { key: "c-alone", parent: some("r1"), width: variant("share", 33.33), height: variant("fixed", 240n), title: none, content: vis.of("orders", vis.pie({ slice: vis.group("region"), value: vis.sum("revenue"), donut: true, legend: "hidden" })) },
+    { key: "c-columns", parent: some("r1"), width: variant("share", 33.33), height: variant("fixed", 240n), title: none, content: vis.of("orders", vis.column({ x: vis.group("ordered_at", { bucket: "month" }), values: [vis.sum("revenue")], split: "region", stack: "stacked", legend: "hidden" })) },
+    { key: "c-formats", parent: none, width: variant("share", 100.0), height: variant("fixed", 260n), title: none, content: vis.of("orders", vis.summary({
         rows: [vis.group("region", { sort: "high" })],
         values: [
             vis.mean("revenue", { label: "Average order" }), vis.mean("revenue", { label: "Average order, as a number", format: "number" }),
@@ -973,10 +1017,13 @@ export const studioChartOptionPages = e3.record("studio_chart_option_pages", Stu
         patch: mutation.patch(),
     }),
     // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
-    // each saying whether it is published. The record never listed a step before them.
+    // each saying whether it is published, then each chart holding its axes, then each page laid out in rows and columns
+    // that nest. The record never listed a step before them.
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
+        migration.rows("entry_layout", Studio.migrations.entryLayout),
     ],
 });
 
@@ -1019,26 +1066,29 @@ const followCustomers = { leader: "k-customers", from: "customer", to: "customer
  * whose click opens the Region orders page.
  */
 const customerCells = [
-    { key: "k-customers", row: "r1", span: 4n, height: some(300n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.list({ item: vis.group("customer", { sort: "high" }), values: [vis.sum("revenue"), vis.count()], bar: true })) },
-    { key: "k-months", row: "r1", span: 8n, height: some(300n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.column({ x: vis.group("ordered_at", { bucket: "month" }), values: [vis.sum("revenue")] }), {
+    { key: "r1", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+    { key: "k-customers", parent: some("r1"), width: variant("share", 33.33), height: variant("fixed", 300n), title: none, content: vis.of("orders", vis.list({ item: vis.group("customer", { sort: "high" }), values: [vis.sum("revenue"), vis.count()], bar: true })) },
+    { key: "k-months", parent: some("r1"), width: variant("share", 66.67), height: variant("fixed", 300n), title: none, content: vis.of("orders", vis.column({ x: vis.group("ordered_at", { bucket: "month" }), values: [vis.sum("revenue")] }), {
         follow: { ...followCustomers, empty: variant("all", null) },
     }) },
-    { key: "k-margin", row: "r2", span: 4n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.kpi({ value: vis.mean("margin") }), {
+    { key: "r2", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+    { key: "k-margin", parent: some("r2"), width: variant("share", 33.33), height: variant("fixed", 240n), title: none, content: vis.of("orders", vis.kpi({ value: vis.mean("margin") }), {
         follow: { ...followCustomers, empty: variant("prompt", null) },
     }) },
-    { key: "k-category", row: "r2", span: 4n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.pie({ slice: vis.group("category"), value: vis.sum("revenue"), donut: true }), {
+    { key: "k-category", parent: some("r2"), width: variant("share", 33.33), height: variant("fixed", 240n), title: none, content: vis.of("orders", vis.pie({ slice: vis.group("category"), value: vis.sum("revenue"), donut: true }), {
         click: variant("filter", null),
     }) },
-    { key: "k-regions", row: "r2", span: 4n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.bar({ x: vis.group("region", { sort: "high" }), values: [vis.sum("revenue")] }), {
+    { key: "k-regions", parent: some("r2"), width: variant("share", 33.33), height: variant("fixed", 240n), title: none, content: vis.of("orders", vis.bar({ x: vis.group("region", { sort: "high" }), values: [vis.sum("revenue")] }), {
         click: variant("open", { project: "Sales desk", page: "Region orders" }),
     }) },
 ];
 
 /** The Region orders page's placements: the orders' revenue and count, and the orders themselves — narrowed to the region whose bar opened it. */
 const regionCells = [
-    { key: "g-revenue", row: "r1", span: 6n, height: none, align: variant("stretch", null), title: none, content: vis.of("orders", vis.kpi({ value: vis.sum("revenue") })) },
-    { key: "g-orders", row: "r1", span: 6n, height: none, align: variant("stretch", null), title: none, content: vis.of("orders", vis.kpi({ value: vis.count() })) },
-    { key: "g-records", row: "r2", span: 12n, height: some(320n), align: variant("stretch", null), title: none, content: vis.of("orders", vis.records({ columns: ["ordered_at", "customer", "region", "category", "revenue"], sort: "ordered_at", descending: true })) },
+    { key: "r1", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+    { key: "g-revenue", parent: some("r1"), width: variant("share", 50.0), height: variant("share", 100.0), title: none, content: vis.of("orders", vis.kpi({ value: vis.sum("revenue") })) },
+    { key: "g-orders", parent: some("r1"), width: variant("share", 50.0), height: variant("share", 100.0), title: none, content: vis.of("orders", vis.kpi({ value: vis.count() })) },
+    { key: "g-records", parent: none, width: variant("share", 100.0), height: variant("fixed", 320n), title: none, content: vis.of("orders", vis.records({ columns: ["ordered_at", "customer", "region", "category", "revenue"], sort: "ordered_at", descending: true })) },
 ];
 
 /** The pages of the clicks' project: Customers, and Region orders, each live as it was drafted. */
@@ -1060,10 +1110,13 @@ export const studioClickPages = e3.record("studio_click_pages", Studio.Types.Pag
         patch: mutation.patch(),
     }),
     // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
-    // each saying whether it is published. The record never listed a step before them.
+    // each saying whether it is published, then each chart holding its axes, then each page laid out in rows and columns
+    // that nest. The record never listed a step before them.
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
+        migration.rows("entry_layout", Studio.migrations.entryLayout),
     ],
 });
 
@@ -1125,10 +1178,12 @@ export const studioOrderStatus = e3.input("studio_order_status", ArrayType(Struc
  * themselves.
  */
 const statusCells = [
-    { key: "t-status", row: "r1", span: 4n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("status_orders", vis.list({ item: vis.group("status"), values: [vis.count()] })) },
-    { key: "t-regions", row: "r1", span: 8n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("status_orders", vis.column({ x: vis.group("region"), values: [vis.sum("revenue")], split: "status", stack: "stacked" })) },
-    { key: "t-carrier", row: "r2", span: 4n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("status_orders", vis.pie({ slice: vis.group("carrier"), value: vis.count(), donut: true })) },
-    { key: "t-records", row: "r2", span: 8n, height: some(240n), align: variant("stretch", null), title: none, content: vis.of("status_orders", vis.records({ columns: ["ordered_at", "region", "status", "carrier", "revenue"], sort: "status" })) },
+    { key: "r1", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+    { key: "t-status", parent: some("r1"), width: variant("share", 33.33), height: variant("fixed", 240n), title: none, content: vis.of("status_orders", vis.list({ item: vis.group("status"), values: [vis.count()] })) },
+    { key: "t-regions", parent: some("r1"), width: variant("share", 66.67), height: variant("fixed", 240n), title: none, content: vis.of("status_orders", vis.column({ x: vis.group("region"), values: [vis.sum("revenue")], split: "status", stack: "stacked" })) },
+    { key: "r2", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+    { key: "t-carrier", parent: some("r2"), width: variant("share", 33.33), height: variant("fixed", 240n), title: none, content: vis.of("status_orders", vis.pie({ slice: vis.group("carrier"), value: vis.count(), donut: true })) },
+    { key: "t-records", parent: some("r2"), width: variant("share", 66.67), height: variant("fixed", 240n), title: none, content: vis.of("status_orders", vis.records({ columns: ["ordered_at", "region", "status", "carrier", "revenue"], sort: "status" })) },
 ];
 
 /** The pages of the order status' project: one page, Order status, live as it was drafted. */
@@ -1145,10 +1200,13 @@ export const studioStatusPages = e3.record("studio_status_pages", Studio.Types.P
         patch: mutation.patch(),
     }),
     // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
-    // each saying whether it is published. The record never listed a step before them.
+    // each saying whether it is published, then each chart holding its axes, then each page laid out in rows and columns
+    // that nest. The record never listed a step before them.
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
+        migration.rows("entry_layout", Studio.migrations.entryLayout),
     ],
 });
 
@@ -1239,7 +1297,8 @@ export const studioLineReadings = e3.input("studio_line_readings", ArrayType(Str
  * pick until one is made.
  */
 const lineCells = [
-    { key: "d-lines", row: "r1", span: 7n, height: some(360n), align: variant("stretch", null), title: none, content: vis.of("lines", vis.deck({
+    { key: "r1", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+    { key: "d-lines", parent: some("r1"), width: variant("share", 58.33), height: variant("fixed", 360n), title: none, content: vis.of("lines", vis.deck({
         item: vis.group("line"),
         caption: "team",
         values: [vis.mean("temperature", { label: "Temp" }), vis.mean("rate", { label: "Rate" })],
@@ -1252,7 +1311,7 @@ const lineCells = [
         fill: vis.mean("load", { label: "Load", goal: 1, format: "percent" }),
         group: "team",
     })) },
-    { key: "d-temperature", row: "r1", span: 5n, height: some(360n), align: variant("stretch", null), title: none, content: vis.of("lines", vis.line({
+    { key: "d-temperature", parent: some("r1"), width: variant("share", 41.67), height: variant("fixed", 360n), title: none, content: vis.of("lines", vis.line({
         x: vis.group("read_at", { bucket: "hour" }), values: [vis.mean("temperature", { label: "Temperature" })],
     }), {
         follow: { leader: "d-lines", from: "line", to: "line", empty: variant("prompt", null) },
@@ -1273,10 +1332,13 @@ export const studioDeckPages = e3.record("studio_deck_pages", Studio.Types.Pages
         patch: mutation.patch(),
     }),
     // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
-    // each saying whether it is published. The record never listed a step before them.
+    // each saying whether it is published, then each chart holding its axes, then each page laid out in rows and columns
+    // that nest. The record never listed a step before them.
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
+        migration.rows("entry_layout", Studio.migrations.entryLayout),
     ],
 });
 
@@ -1321,10 +1383,13 @@ export const studioDeckBuilderPages = e3.record("studio_deck_builder_pages", Stu
         patch: mutation.patch(),
     }),
     // A record an earlier release wrote is carried by these steps, in order: its entries given fields of their own, then
-    // each saying whether it is published. The record never listed a step before them.
+    // each saying whether it is published, then each chart holding its axes, then each page laid out in rows and columns
+    // that nest. The record never listed a step before them.
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
+        migration.rows("entry_layout", Studio.migrations.entryLayout),
     ],
 });
 
@@ -1400,7 +1465,7 @@ export const studioDailyForecast = e3.input("studio_daily_forecast", ArrayType(S
 
 const comboSeriesCells = [
     {
-        key: "cs-forecast", row: "r1", span: 12n, height: some(340n), align: variant("stretch", null), title: some("Daily units forecast and unit price"),
+        key: "cs-forecast", parent: none, width: variant("share", 100.0), height: variant("fixed", 340n), title: some("Daily units forecast and unit price"),
         content: vis.of("daily_sales", vis.combo({
             x: vis.group("day", { bucket: "day" }),
             series: [
@@ -1438,6 +1503,8 @@ export const studioComboSeriesPages = e3.record("studio_combo_series_pages", Stu
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
+        migration.rows("entry_layout", Studio.migrations.entryLayout),
     ],
 });
 
@@ -1477,7 +1544,91 @@ export const studioComboSeries = example({
 });
 
 // ============================================================================
-// Row-spanning placement — a support desk page with a tall list beside stacked detail (#1868)
+// A series with no values — its legend row and its pill say so (#1959)
+// ============================================================================
+
+/** Daily units: measured on the historic days, none on the predicted ones, beside the forecast median every day. */
+export const studioDailyUnits = e3.input("studio_daily_units", ArrayType(StructType({
+    day: DateTimeType,
+    kind: ForecastKind,
+    units: OptionType(IntegerType),
+    median: FloatType,
+})), variant("value", [
+    { day: new Date("2026-08-01T00:00:00Z"), kind: variant("historic", null), units: some(118n), median: 120.0 },
+    { day: new Date("2026-08-02T00:00:00Z"), kind: variant("historic", null), units: some(126n), median: 123.0 },
+    { day: new Date("2026-08-03T00:00:00Z"), kind: variant("historic", null), units: some(122n), median: 126.0 },
+    { day: new Date("2026-08-04T00:00:00Z"), kind: variant("historic", null), units: some(134n), median: 130.0 },
+    { day: new Date("2026-08-05T00:00:00Z"), kind: variant("historic", null), units: some(129n), median: 133.0 },
+    { day: new Date("2026-08-06T00:00:00Z"), kind: variant("predicted", null), units: none, median: 137.0 },
+    { day: new Date("2026-08-07T00:00:00Z"), kind: variant("predicted", null), units: none, median: 140.0 },
+    { day: new Date("2026-08-08T00:00:00Z"), kind: variant("predicted", null), units: none, median: 144.0 },
+]));
+
+const comboNoValuesCells = [
+    {
+        key: "nv-units", parent: none, width: variant("share", 100.0), height: variant("fixed", 320n), title: some("Units sold and forecast"),
+        content: vis.of("daily_units", vis.combo({
+            x: vis.group("day", { bucket: "day" }),
+            series: [
+                vis.series(vis.max("units", { label: "Units sold" }), { mark: "line_points", split: "kind" }),
+                vis.series(vis.mean("median", { label: "Forecast median" }), { mark: "line", dash: "dashed" }),
+            ],
+        })),
+    },
+];
+
+/** The pages of the no-values example: one page, Units, drafted. */
+export const studioComboNoValuesPages = e3.record("studio_combo_no_values_pages", Studio.Types.Pages, {
+    initial: Studio.value([
+        {
+            key: { project: "Sales desk", page: "Units" },
+            draft: { title: "Units", cells: comboNoValuesCells, filters: [] },
+        },
+    ]),
+    mutations: (mutation) => ({
+        patch: mutation.patch(),
+    }),
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
+        migration.rows("entry_layout", Studio.migrations.entryLayout),
+    ],
+});
+
+export const studioComboNoValues = example({
+    keywords: [
+        "Studio", "Studio.Builder", "combo", "series", "split", "no values", "empty series", "none", "Option", "legend", "pill", "Configure",
+        "max", "forecast", "measured",
+    ],
+    description: "A combo series with no values, in the builder: units sold (`max(\"units\")`, an `Option` none on the predicted days) split by `kind` beside a dashed forecast median line — the predicted split draws no point, so its legend row says No values on hover, is drawn as having none and takes no click, and the series pill in the Configure tab's Series well says `split by Kind · no values for predicted`",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const pages = $.let(Record.bind(studioComboNoValuesPages));
+            const daily = $.let(Data.bind(studioDailyUnits));
+            return (
+                <Box height="760px">
+                    <Studio.Builder pages={pages} components={[]} project="Sales desk" id="studioComboNoValues"
+                        sources={{
+                            daily_units: Studio.source(daily, {
+                                name: "Daily units", icon: "chart-line", description: "One row per day: units measured on the historic days, and the forecast median",
+                                fields: {
+                                    day: { label: "Day" },
+                                    kind: { label: "Kind" },
+                                    units: { label: "Units" },
+                                    median: { label: "Forecast median" },
+                                },
+                            }),
+                        }} />
+                </Box>
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+// ============================================================================
+// Rows and columns that nest — a support desk page with a list beside a table over a chart (#1868, #1962)
 // ============================================================================
 
 /** One support ticket message, with its day, ticket id, subject, priority and response time in minutes. */
@@ -1494,16 +1645,22 @@ export const studioSupportTickets = e3.input("studio_support_tickets", ArrayType
     { logged_at: new Date("2026-03-20T14:40:00Z"), ticket: "T-1051", subject: "Invoice shows wrong total", priority: "Normal", sender: "Customer", response_min: 35.0 },
 ]));
 
-/** The Support desk page's placements: open tickets down columns 1–3 through row `trend`, beside messages and response times stacked in columns 4–12. */
+/**
+ * The Support desk page's placements (#1962): a row of open tickets, a list 320 px wide down the page's side, beside a
+ * column of the ticket's messages over its response times, 40 and 60 of the column's height — written with
+ * `Studio.across` and `Studio.down`, which make each group and write each placement's `parent`.
+ */
 const followTicket = { leader: "d-tickets", from: "ticket", to: "ticket", empty: variant("all", null) } as const;
-const supportDeskCells = [
-    { key: "d-tickets", row: "detail", through: some("trend"), span: 3n, height: none, align: variant("stretch", null), title: some("Open tickets"),
+const supportDeskCells = Studio.across([
+    { key: "d-tickets", width: variant("fixed", 320n), height: variant("share", 100.0), title: some("Open tickets"),
         content: vis.of("tickets", vis.list({ item: vis.group("ticket", { sort: "high" }), values: [vis.count()] })) },
-    { key: "d-messages", row: "detail", through: none, span: 9n, height: some(220n), align: variant("stretch", null), title: some("Messages"),
-        content: vis.of("tickets", vis.records({ columns: ["logged_at", "ticket", "subject", "priority", "sender"], sort: "logged_at", descending: true }), { follow: followTicket }) },
-    { key: "d-response", row: "trend", through: none, span: 9n, height: some(220n), align: variant("stretch", null), title: some("Response times"),
-        content: vis.of("tickets", vis.line({ x: vis.group("logged_at", { bucket: "day" }), values: [vis.mean("response_min", { label: "Response min" })] }), { follow: followTicket }) },
-];
+    Studio.down([
+        { key: "d-messages", width: variant("share", 100.0), height: variant("share", 40.0), title: some("Messages"),
+            content: vis.of("tickets", vis.records({ columns: ["logged_at", "ticket", "subject", "priority", "sender"], sort: "logged_at", descending: true }), { follow: followTicket }) },
+        { key: "d-response", width: variant("share", 100.0), height: variant("share", 60.0), title: some("Response times"),
+            content: vis.of("tickets", vis.line({ x: vis.group("logged_at", { bucket: "day" }), values: [vis.mean("response_min", { label: "Response min" })] }), { follow: followTicket }) },
+    ]),
+]);
 
 /** The pages of the support desk project: one page, Support desk, live as it was drafted. */
 export const studioSupportPages = e3.record("studio_support_pages", Studio.Types.Pages, {
@@ -1520,15 +1677,18 @@ export const studioSupportPages = e3.record("studio_support_pages", Studio.Types
     migrations: (migration) => [
         migration.rows("entry_fields", Studio.migrations.entryFields),
         migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
+        migration.rows("entry_layout", Studio.migrations.entryLayout),
     ],
 });
 
 export const studioSupportDesk = example({
     keywords: [
-        "Studio", "Studio.Page", "through", "row span", "span rows", "reach", "SnapGrid", "master-detail", "follow",
-        "support desk", "tickets", "messages", "response times", "list", "records", "line", "Data.bind",
+        "Studio", "Studio.Page", "Studio.across", "Studio.down", "rows and columns", "nested", "group", "parent", "fixed", "share",
+        "320 px", "40 60", "SnapGrid", "master-detail", "follow", "support desk", "tickets", "messages", "response times", "list",
+        "records", "line", "Data.bind",
     ],
-    description: "A support desk page with a row-spanning placement (#1868): open tickets as a 3-column list reaching from row `detail` through row `trend` (`through: some(\"trend\")`), beside the ticket messages table and response times line chart stacked in columns 4 to 12, both following the picked ticket; below 960 px the list drops its row span and stacks in reading order",
+    description: "A support desk page laid out in rows and columns that nest (#1962): a list 320 px wide — the open tickets — beside a table over a chart, the ticket's messages 40 and its response times 60 of the column's height, both following the picked ticket. The page is written with `Studio.across` and `Studio.down`, which make the row and the column as placements of the page and write each placement's `parent`; a list's width is fixed in px, and the table and the chart share their column's height",
     fn: East.function([], UIComponentType, (_$) => (
         <Reactive>{$ => {
             const pages = $.let(Data.bind(studioSupportPages));
@@ -1548,6 +1708,286 @@ export const studioSupportDesk = example({
                             },
                         }),
                     }} />
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+// ============================================================================
+// Axes — a chart's bounds, its zero, its ticks and a time axis's span (#1960)
+// ============================================================================
+
+/**
+ * The Response axes page's placements: response times by day on a fixed scale over the whole of March, the mean and the
+ * longest response by priority on one scale, each ticket's total response capped below its largest, and each ticket's
+ * messages against its mean response on a fixed range both ways.
+ */
+const axesCells = [
+    { key: "x-response", parent: none, width: variant("share", 100.0), height: variant("fixed", 240n), title: some("Response times, March"),
+        content: vis.of("tickets", vis.line({
+            x: vis.group("logged_at", { bucket: "day" }), values: [vis.mean("response_min", { label: "Response min", better: "lower" })],
+            axes: {
+                value: { least: 0, greatest: 60, ticks: 4n },
+                x: { start: new Date("2026-03-01T00:00:00Z"), end: new Date("2026-03-31T00:00:00Z") },
+            },
+        })) },
+    { key: "r2", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+    { key: "x-priority", parent: some("r2"), width: variant("share", 33.33), height: variant("fixed", 240n), title: some("Mean and longest by priority"),
+        content: vis.of("tickets", vis.combo({
+            x: vis.group("priority"),
+            series: [
+                vis.series(vis.mean("response_min", { label: "Mean min" }), { mark: "column" }),
+                vis.series(vis.max("response_min", { label: "Longest min" }), { mark: "line_points", right: true }),
+            ],
+            axes: { right: "shared" },
+        })) },
+    { key: "x-tickets", parent: some("r2"), width: variant("share", 33.33), height: variant("fixed", 240n), title: some("Response by ticket, capped at 60"),
+        content: vis.of("tickets", vis.bar({
+            x: vis.group("ticket", { sort: "high" }), values: [vis.sum("response_min", { label: "Response min" })],
+            axes: { value: { greatest: 60 } },
+        })) },
+    { key: "x-scatter", parent: some("r2"), width: variant("share", 33.33), height: variant("fixed", 240n), title: some("Messages and mean response by ticket"),
+        content: vis.of("tickets", vis.scatter({
+            point: "ticket", x: vis.count({ label: "Messages" }), y: vis.mean("response_min", { label: "Mean response min" }),
+            axes: { x: { least: 0, greatest: 3 }, y: { least: 0, greatest: 60, ticks: 4n } },
+        })) },
+];
+
+/** The pages of the response axes' project: one page, Response axes, live as it was drafted. */
+export const studioAxesPages = e3.record("studio_axes_pages", Studio.Types.Pages, {
+    initial: Studio.value([
+        {
+            key: { project: "Support desk", page: "Response axes" },
+            draft: { title: "Response axes", cells: axesCells, filters: [] },
+            live: { version: 1n, page: { title: "Response axes", cells: axesCells, filters: [] } },
+        },
+    ]),
+    mutations: (mutation) => ({
+        patch: mutation.patch(),
+    }),
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
+        migration.rows("entry_layout", Studio.migrations.entryLayout),
+    ],
+});
+
+export const studioChartAxes = example({
+    keywords: [
+        "Studio", "Studio.Page", "Studio.visual", "axes", "axis", "least", "greatest", "bounds", "domain", "scale", "fixed scale", "zero",
+        "starts at zero", "ticks", "span", "start", "end", "time axis", "right axis", "shared", "combo", "line", "bar", "scatter", "range", "cut", "clip",
+        "Studio.Types.Axis", "Studio.migrations.chartAxes", "chart_axes",
+    ],
+    description: "A chart's axes as its author sets them (`axes`, #1960), on a published page over a support desk's tickets: response times by day as a line whose value axis runs from 0 to 60 minutes in 4 ticks (`axes: { value: { least: 0, greatest: 60, ticks: 4n } }`) over the whole of March (`x: { start, end }`), so the line stops where the data does with the rest of the month empty, its dates labelled across the whole month from its first day — a set span is labelled in whole buckets from its start, as many as its width fits; the mean response as columns and the longest as a line on the right axis, which shares the left's scale (`axes: { right: \"shared\" }`), its ticks at the left's heights; and each ticket's total response as bars capped at 60 (`axes: { value: { greatest: 60 } }`), the bars past it cut at the plot's edge and the axis drawn; and each ticket's messages against its mean response as a scatter on a fixed range both ways — x from 0 to 3 messages, y from 0 to 60 minutes in 4 ticks (`axes: { x: { least: 0, greatest: 3 }, y: { least: 0, greatest: 60, ticks: 4n } }`). Each measure axis takes a least, a greatest, whether it starts at zero (`zero: \"auto\" | \"include\" | \"omit\"`) and its ticks (2–10); a part left out fits the values, so a chart with nothing set draws as it always has; a stored chart is given its axes, nothing set, by `Studio.migrations.chartAxes`",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const pages = $.let(Data.bind(studioAxesPages));
+            const tickets = $.let(Data.bind(studioSupportTickets));
+            return (
+                <Studio.Page pages={pages.read()} components={[]} page={{ project: "Support desk", page: "Response axes" }}
+                    sources={{
+                        tickets: Studio.source(tickets, {
+                            name: "Tickets", icon: "ticket", description: "Support ticket messages and response times",
+                            fields: {
+                                logged_at: { label: "Logged" },
+                                ticket: { label: "Ticket" },
+                                subject: { label: "Subject" },
+                                priority: { label: "Priority" },
+                                sender: { label: "From" },
+                                response_min: { label: "Response min" },
+                            },
+                        }),
+                    }} />
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+// ============================================================================
+// A number axis — a line's and a combo's x axis over an Integer or a Float field (#1960)
+// ============================================================================
+
+/**
+ * A call desk's day, a row an hour of each desk's: the calls it took, its load — calls an agent — and its mean wait in
+ * minutes. Hours 3, 4 and 5 hold no row, for either desk: the desks are closed.
+ */
+export const studioQueueHours = e3.input("studio_queue_hours", ArrayType(StructType({
+    desk: StringType, hour: IntegerType, calls: IntegerType, load: FloatType, wait_min: FloatType,
+})), variant("value", [
+    { desk: "Sales", hour: 0n, calls: 4n, load: 0.64, wait_min: 0.79 },
+    { desk: "Sales", hour: 1n, calls: 4n, load: 0.67, wait_min: 1.02 },
+    { desk: "Sales", hour: 2n, calls: 4n, load: 0.69, wait_min: 0.96 },
+    { desk: "Sales", hour: 6n, calls: 6n, load: 1.01, wait_min: 1.19 },
+    { desk: "Sales", hour: 7n, calls: 10n, load: 1.63, wait_min: 1.61 },
+    { desk: "Sales", hour: 8n, calls: 16n, load: 2.69, wait_min: 2.53 },
+    { desk: "Sales", hour: 9n, calls: 25n, load: 4.23, wait_min: 4.55 },
+    { desk: "Sales", hour: 10n, calls: 34n, load: 5.61, wait_min: 6.46 },
+    { desk: "Sales", hour: 11n, calls: 38n, load: 6.31, wait_min: 7.52 },
+    { desk: "Sales", hour: 12n, calls: 36n, load: 6.03, wait_min: 6.99 },
+    { desk: "Sales", hour: 13n, calls: 32n, load: 5.31, wait_min: 6.07 },
+    { desk: "Sales", hour: 14n, calls: 30n, load: 4.93, wait_min: 5.44 },
+    { desk: "Sales", hour: 15n, calls: 28n, load: 4.71, wait_min: 5.06 },
+    { desk: "Sales", hour: 16n, calls: 25n, load: 4.14, wait_min: 4.22 },
+    { desk: "Sales", hour: 17n, calls: 18n, load: 3.01, wait_min: 3.08 },
+    { desk: "Sales", hour: 18n, calls: 11n, load: 1.78, wait_min: 1.8 },
+    { desk: "Sales", hour: 19n, calls: 6n, load: 1.07, wait_min: 1.16 },
+    { desk: "Sales", hour: 20n, calls: 4n, load: 0.74, wait_min: 0.86 },
+    { desk: "Sales", hour: 21n, calls: 4n, load: 0.68, wait_min: 1.03 },
+    { desk: "Sales", hour: 22n, calls: 4n, load: 0.71, wait_min: 0.98 },
+    { desk: "Sales", hour: 23n, calls: 4n, load: 0.65, wait_min: 0.87 },
+    { desk: "Support", hour: 0n, calls: 5n, load: 0.66, wait_min: 0.8 },
+    { desk: "Support", hour: 1n, calls: 5n, load: 0.72, wait_min: 1.05 },
+    { desk: "Support", hour: 2n, calls: 5n, load: 0.73, wait_min: 0.99 },
+    { desk: "Support", hour: 6n, calls: 7n, load: 1.02, wait_min: 1.19 },
+    { desk: "Support", hour: 7n, calls: 11n, load: 1.59, wait_min: 1.57 },
+    { desk: "Support", hour: 8n, calls: 18n, load: 2.59, wait_min: 2.43 },
+    { desk: "Support", hour: 9n, calls: 28n, load: 4.04, wait_min: 4.3 },
+    { desk: "Support", hour: 10n, calls: 37n, load: 5.33, wait_min: 6.03 },
+    { desk: "Support", hour: 11n, calls: 42n, load: 5.98, wait_min: 6.98 },
+    { desk: "Support", hour: 12n, calls: 40n, load: 5.73, wait_min: 6.51 },
+    { desk: "Support", hour: 13n, calls: 35n, load: 5.05, wait_min: 5.68 },
+    { desk: "Support", hour: 14n, calls: 33n, load: 4.69, wait_min: 5.1 },
+    { desk: "Support", hour: 15n, calls: 31n, load: 4.49, wait_min: 4.75 },
+    { desk: "Support", hour: 16n, calls: 28n, load: 3.96, wait_min: 3.99 },
+    { desk: "Support", hour: 17n, calls: 20n, load: 2.89, wait_min: 2.95 },
+    { desk: "Support", hour: 18n, calls: 12n, load: 1.74, wait_min: 1.77 },
+    { desk: "Support", hour: 19n, calls: 8n, load: 1.08, wait_min: 1.17 },
+    { desk: "Support", hour: 20n, calls: 5n, load: 0.75, wait_min: 0.86 },
+    { desk: "Support", hour: 21n, calls: 5n, load: 0.76, wait_min: 1.08 },
+    { desk: "Support", hour: 22n, calls: 5n, load: 0.77, wait_min: 1.02 },
+    { desk: "Support", hour: 23n, calls: 5n, load: 0.78, wait_min: 0.95 },
+]));
+
+/**
+ * The Queue by hour page's placements: the mean wait by hour of day, a line over its hours with nothing set; under it,
+ * beside one another, the mean wait by load as a combo's line from 0 to 8 calls an agent in 5 ticks at most, and the
+ * calls by hour as columns.
+ */
+const numberAxisCells = [
+    { key: "n-wait", parent: none, width: variant("share", 100.0), height: variant("fixed", 240n), title: some("Wait by hour of day"),
+        content: vis.of("queue", vis.line({ x: vis.group("hour"), values: [vis.mean("wait_min", { label: "Wait min", better: "lower" })] })) },
+    { key: "r2", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+    { key: "n-load", parent: some("r2"), width: variant("share", 50.0), height: variant("fixed", 240n), title: some("Wait by load, 0 to 8 calls an agent"),
+        content: vis.of("queue", vis.combo({
+            x: vis.group("load"),
+            series: [vis.series(vis.mean("wait_min", { label: "Wait min" }), { mark: "line_points" })],
+            axes: { number: { least: 0, greatest: 8, ticks: 5n } },
+        })) },
+    { key: "n-calls", parent: some("r2"), width: variant("share", 50.0), height: variant("fixed", 240n), title: some("Calls by hour"),
+        content: vis.of("queue", vis.column({ x: vis.group("hour"), values: [vis.sum("calls", { label: "Calls" })] })) },
+];
+
+/** The pages of the call desk's project: one page, Queue by hour, live as it was drafted. */
+export const studioNumberAxisPages = e3.record("studio_number_axis_pages", Studio.Types.Pages, {
+    initial: Studio.value([
+        {
+            key: { project: "Call desk", page: "Queue by hour" },
+            draft: { title: "Queue by hour", cells: numberAxisCells, filters: [] },
+            live: { version: 1n, page: { title: "Queue by hour", cells: numberAxisCells, filters: [] } },
+        },
+    ]),
+    mutations: (mutation) => ({
+        patch: mutation.patch(),
+    }),
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
+        migration.rows("entry_layout", Studio.migrations.entryLayout),
+    ],
+});
+
+export const studioNumberAxis = example({
+    keywords: [
+        "Studio", "Studio.visual", "Studio.Builder", "number axis", "numeric x axis", "x axis", "Integer", "Float", "linear", "axes", "number",
+        "least", "greatest", "ticks", "zero", "line", "combo", "column", "hour", "gap", "Record.bind",
+    ],
+    description: "A chart's number x axis (`axes.number`, #1960), in the builder over a call desk's day, a row an hour of each desk's: a line, an area, or a combo with no column series, whose x groups by an Integer or a Float field that holds no IDs (not `id`, a name ending `_id`, or `order`), is drawn on a number scale, each point standing at its value — so the mean wait by hour of day leaves its gap at hours 3 to 5, which hold no row, rather than closing it up — the axis running edge to edge over its values with its ticks on a clean step, whole numbers for an Integer field, as many as fit, 10 at most, where nothing is set. Its x axis takes a measure axis's settings (`Studio.Types.Axis`), read along x: `least` and `greatest` are its two ends, each the values' own where left out; `zero: \"include\"` runs it from zero, and `\"auto\"` and `\"omit\"` leave it over its values; `ticks` is the most ticks it draws, 2–10 — here the mean wait by load as a combo's line from 0 to 8 calls an agent in 5 ticks at most (`axes: { number: { least: 0, greatest: 8, ticks: 5n } }`). A column chart keeps a label an hour, in the number's order, as do a bar chart and a combo with a column series, and an x ordered another way than by its values (`sort`) keeps a label a group in that order; a stored chart is given its number x axis, nothing set, by `Studio.migrations.chartAxes`",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const pages = $.let(Record.bind(studioNumberAxisPages));
+            const queue = $.let(Data.bind(studioQueueHours));
+            return (
+                <Box height="760px">
+                    <Studio.Builder pages={pages} components={[]} project="Call desk" id="studioNumberAxis"
+                        sources={{
+                            queue: Studio.source(queue, {
+                                name: "Queue", icon: "headset", description: "One row per hour of each desk's day: its calls, its load and its mean wait",
+                                fields: {
+                                    desk: { label: "Desk" },
+                                    hour: { label: "Hour" },
+                                    calls: { label: "Calls" },
+                                    load: { label: "Load" },
+                                    wait_min: { label: "Wait min" },
+                                },
+                            }),
+                        }} />
+                </Box>
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+// ============================================================================
+// A component's least height — what a page fitted to a short screen takes its placement no lower than
+// ============================================================================
+
+/** The visits sparkline as a strip: it reads at 100 px, so a placement of it given a height may go that low. */
+const visitsStrip = Studio.component("visits_strip", {
+    name: "Visits strip", category: "Charts", icon: "chart-line", minHeight: 100n,
+    description: "Visits by day, the last two weeks, as a strip that reads at 100 px.",
+}, visitsSparklineUi);
+
+/** Orders by week, declaring no least height: a placement of it given a height goes no lower than 160 px. */
+const weeklyOrders = Studio.component("weekly_orders", {
+    name: "Weekly orders", category: "Charts", icon: "chart-column",
+    description: "Orders placed each week.",
+}, ordersByWeekUi);
+
+/** The Visits page's placements, down the page, each a height in px: the visits strip 240 px, over the weekly orders 320 px. */
+const componentHeightCells = [
+    { key: "h-visits", parent: none, width: variant("share", 100.0), height: variant("fixed", 240n), title: none, content: variant("component", "visits_strip") },
+    { key: "h-orders", parent: none, width: variant("share", 100.0), height: variant("fixed", 320n), title: none, content: variant("component", "weekly_orders") },
+];
+
+/** The pages of the traffic desk's project: one page, Visits, live as it was drafted. */
+export const studioComponentHeightPages = e3.record("studio_component_height_pages", Studio.Types.Pages, {
+    initial: Studio.value([
+        {
+            key: { project: "Traffic desk", page: "Visits" },
+            draft: { title: "Visits", cells: componentHeightCells, filters: [] },
+            live: { version: 1n, page: { title: "Visits", cells: componentHeightCells, filters: [] } },
+        },
+    ]),
+    mutations: (mutation) => ({
+        patch: mutation.patch(),
+    }),
+    migrations: (migration) => [
+        migration.rows("entry_fields", Studio.migrations.entryFields),
+        migration.rows("entry_published", Studio.migrations.entryPublished),
+        migration.rows("chart_axes", Studio.migrations.chartAxes),
+        migration.rows("entry_layout", Studio.migrations.entryLayout),
+    ],
+});
+
+export const studioComponentHeights = example({
+    keywords: [
+        "Studio", "Studio.component", "minHeight", "least height", "min height", "component", "height", "fixed", "px", "fit",
+        "short screen", "give way", "160 px", "grid cell", "Studio.Builder", "Record.bind",
+    ],
+    description: "A component's least height, declared in `Studio.component`'s meta (`minHeight: 100n`, px): a page fitted to a screen too short for its heights (L7) gives its fixed heights way together, a placement of a component given a height — px, a share or a fill — going no lower than its component's least height, rounded up to a whole grid cell of 20 px and never under one; a component that declares none goes no lower than 160 px, since it may hold a chart, a table or a list. Here the builder's Visits page places a visits strip that declares 100 px over weekly orders that declare none, each a height in px; the canvas, the Preview, the published page and a library card's wireframe all lay them out so. A placement sized by its content is as tall as its content, whatever its component declares",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const components = $.let([visitsStrip, weeklyOrders]);
+            const pages = $.let(Record.bind(studioComponentHeightPages));
+            return (
+                <Box height="760px">
+                    <Studio.Builder pages={pages} components={components} project="Traffic desk" id="studioComponentHeights" />
+                </Box>
             );
         }}</Reactive>
     )),

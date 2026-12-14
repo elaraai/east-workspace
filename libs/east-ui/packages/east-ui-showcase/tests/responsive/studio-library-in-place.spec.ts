@@ -20,13 +20,42 @@
  * `pnpm exec playwright test studio-library-in-place --project desktop`.
  */
 
-import { expect } from "playwright/test";
+import { expect, type Locator } from "playwright/test";
 import { test } from "./kept-page";
 import { card, cardButtons, openInPlace, shownOf } from "./library-in-place";
 import { settled } from "./settle";
 
 const HASH = "e3/studio/studio/studioLibraryInPlace";
 const READERS = "e3/studio/studio/studioLibraryReaders";
+/** Published's tooltip, while the page's draft has changed since it was published (#1958). */
+const PUBLISHED_HINT = "Shows the version last published. The draft's changes show once it is published.";
+
+/**
+ * The row of the page the frame shows, as it is laid out: its height, whether its last button is inside it and
+ * whether it or the document scrolls sideways; the status's words, and whether they are whole and no taller than a
+ * control (`null` where the row lets the status go); View · Edit's form, and each segment's words, name and title.
+ */
+function pageRow(frame: Locator) {
+    return frame.evaluate((root) => {
+        const toolbar = root.querySelector<HTMLElement>('[data-library-shown] [data-frame-slot="toolbar"]')!;
+        const row = toolbar.getBoundingClientRect();
+        const last = [...toolbar.querySelectorAll("button")].at(-1)!.getBoundingClientRect();
+        const status = toolbar.querySelector<HTMLElement>('[data-toolbar-item="status"] [data-studio-status]');
+        const words = status?.lastElementChild as HTMLElement | null | undefined;
+        const switchItem = toolbar.querySelector('[data-toolbar-item="library-view-edit"]');
+        return {
+            height: Math.round(row.height),
+            inside: last.right <= row.right + 0.5,
+            sideways: document.documentElement.scrollWidth > document.documentElement.clientWidth || toolbar.scrollWidth > toolbar.clientWidth,
+            status: status === null || words === null || words === undefined ? null : {
+                text: status.textContent, whole: words.scrollWidth <= words.clientWidth, low: status.getBoundingClientRect().height <= 28,
+            },
+            form: switchItem?.getAttribute("data-toolbar-form") ?? null,
+            segments: [...toolbar.querySelectorAll('[data-library-seg="view-edit"] [role="radio"]')]
+                .map((radio) => [radio.textContent, radio.getAttribute("aria-label"), radio.getAttribute("title")]),
+        };
+    });
+}
 
 test.describe("Studio page library in place (#1890)", () => {
     test.describe("at the desktop width", { tag: "@desktop" }, () => {
@@ -90,6 +119,31 @@ test.describe("Studio page library in place (#1890)", () => {
             await expect.poll(async () => { const l = await lead(); return [l.back, l.height, l.inside, l.lead[0]]; }).toEqual(["Back to library", 44, true, "library-back"]);
         });
 
+        test("a page published and edited since reads Published · Edit in View, and its status Published · draft has changes, Published's tooltip its title; narrower, the row still fits and the status is whole or gone before the switch folds (#1958)", async ({ page }) => {
+            const frame = await openInPlace(page, HASH, 1240);
+            await card(frame, "Overview").locator("[data-library-primary]").click();
+            await settled(page);
+            await expect.poll(() => pageRow(frame)).toEqual({
+                height: 44, inside: true, sideways: false,
+                status: { text: "Published · draft has changes", whole: true, low: true },
+                form: "0",
+                segments: [["Published", null, PUBLISHED_HINT], ["Edit", null, null]],
+            });
+            for (const width of [760, 600]) {
+                await frame.evaluate((root, px) => { (root as HTMLElement).style.width = `${px}px`; }, width);
+                await settled(page);
+                await expect.poll(async () => {
+                    const row = await pageRow(frame);
+                    return {
+                        inside: row.inside, sideways: row.sideways,
+                        // Whole, no taller than a control, or not drawn; and gone once the switch is at its icons.
+                        status: row.status === null || (row.status.whole && row.status.low),
+                        foldsFirst: row.form !== "1" || row.status === null,
+                    };
+                }, { message: `at ${width}px` }).toEqual({ inside: true, sideways: false, status: true, foldsFirst: true });
+            }
+        });
+
         test("Delete asks in a popover anchored to More — no dialog and no backdrop — its focus on Cancel; Cancel deletes nothing", async ({ page }) => {
             const frame = await openInPlace(page, HASH, 1240);
             const one = card(frame, "Weekly export");
@@ -148,6 +202,19 @@ test.describe("Studio page library in place (#1890)", () => {
                     sideways: document.documentElement.scrollWidth > document.documentElement.clientWidth,
                 };
             })).toEqual({ phone: true, back: ["", "Back to library", 44, true], sideways: false });
+        });
+
+        test("a page published and edited since: the eye is named Published, its title Published's tooltip; the status is whole or gone, and nothing scrolls sideways (#1958)", async ({ page }) => {
+            const frame = await openInPlace(page, HASH);
+            await card(frame, "Overview").locator("[data-library-primary]").click();
+            await settled(page);
+            await expect.poll(async () => {
+                const row = await pageRow(frame);
+                return {
+                    view: row.segments[0], sideways: row.sideways,
+                    status: row.status === null || (row.status.whole && row.status.low),
+                };
+            }).toEqual({ view: ["", "Published", PUBLISHED_HINT], sideways: false, status: true });
         });
     });
 });

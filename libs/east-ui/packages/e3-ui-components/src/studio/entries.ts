@@ -21,7 +21,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { SortedMap, StringType, compareFor, equalFor, isValueOf, none, printFor, variant, type ValueTypeOf } from "@elaraai/east";
-import type { RecordSliceBindType, RecordSliceEntry, RecordSliceWhereType } from "@elaraai/east-ui/internal";
+import { recordSliceBase, recordSliceScopedWhere, type RecordSliceBindType, type RecordSliceEntry, type RecordSliceWhereType } from "@elaraai/east-ui/internal";
 import { StudioEntryType, StudioKeyType, type StudioPagesType } from "@elaraai/e3-ui/internal";
 import { useTrackedEvaluation } from "@elaraai/east-ui-components";
 import { recordSlicePage } from "@elaraai/east-ui-components/internal";
@@ -99,10 +99,17 @@ function isSliceEntry(value: unknown): value is RecordSliceEntry {
 }
 
 export function useProjectPages(part: Part | undefined, project: string): Pages {
-    const narrows = useMemo(() => part?.config.fields.some((field) => textEqual(field.fieldId, PROJECT_FIELD)) === true, [part]);
+    const narrows = useMemo(
+        () => part !== undefined && (part.config.fields.some((field) => textEqual(field.fieldId, PROJECT_FIELD)) || recordSliceBase(part).has(PROJECT_FIELD)),
+        [part],
+    );
     const read = useCallback((): Pages | undefined => {
         if (part === undefined || !narrows) return new SortedMap<Key, Entry>([], keyOrder);
-        const where: ValueTypeOf<RecordSliceWhereType> = new Map([[PROJECT_FIELD, variant("values", [printText(project)])]]);
+        // Carry the source's scope (e.g. `kind: ["page"]`) alongside the project so the planner matches its scoped index.
+        const where: ValueTypeOf<RecordSliceWhereType> = recordSliceScopedWhere(
+            part,
+            new Map([[PROJECT_FIELD, variant("values", [printText(project)])]]),
+        );
         const entries = recordSlicePage(part, { where, area: none }, 0n, PROJECT_PAGES);
         if (entries.type === "none") return undefined;
         const held: [Key, Entry][] = [];

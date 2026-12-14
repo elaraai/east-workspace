@@ -11,7 +11,8 @@
  * the plot (`data-below`) the 12px is above it. An entry a click reaches is a
  * button. An entry off while the chart's host marks another (`data-dimmed`,
  * #1673) is the design system's off row: its name `--ink-4` at 500, its
- * swatch the muted mark, which the renderer draws. Its one line holds the
+ * swatch the muted mark, which the renderer draws; so is an entry whose series
+ * has no points, where its host names them (`data-no-values`, #1959). Its one line holds the
  * entries that fit whole (#1692), then `+N more` in the off row's voice,
  * which names the rest on hover; a first entry too wide for the line ends its
  * name in an ellipsis.
@@ -46,7 +47,7 @@ export const chartLegendSlotRecipe = defineSlotRecipe({
             color: "fg",
             whiteSpace: "nowrap",
             "&:is(button)": { cursor: "pointer" },
-            "&[data-dimmed]": { color: "fg.subtle", fontWeight: "500" },
+            "&[data-dimmed], &[data-no-values]": { color: "fg.subtle", fontWeight: "500" },
         },
         swatch: { width: "14px", height: "3px", flexShrink: "0" },
         label: { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis" },

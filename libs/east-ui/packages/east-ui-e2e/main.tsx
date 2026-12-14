@@ -20,7 +20,7 @@ import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Box, ChakraProvider, HStack, Link, Text } from "@chakra-ui/react";
 import "@elaraai/east-ui-components/fonts";
-import { DragLayerProvider, OverlayManagerProvider, system, UIStore, UIStoreProvider } from "@elaraai/east-ui-components";
+import { DragLayerProvider, OverlayManagerProvider, setKeptScope, system, UIStore, UIStoreProvider } from "@elaraai/east-ui-components";
 // Side-effect import as well: it registers the bindings' platform impls and the builders' renderers the task draws with.
 import { E3Provider, ReactiveDatasetProvider, UITaskPreview } from "@elaraai/e3-ui-components";
 import { workspaceList } from "@elaraai/e3-api-client";
@@ -39,6 +39,24 @@ const sameName = equalFor(StringType);
 /** The workspace the address's hash names, or none. */
 const hashed = (): string | undefined => (location.hash.length > 1 ? decodeURIComponent(location.hash.slice(1)) : undefined);
 
+/** One workspace's isolated store and E3 surface so filters, selections and kept state never leak across workspaces (#1963). */
+function WorkspaceSurface({ workspace }: { workspace: string }) {
+    const [store] = useState(() => new UIStore());
+    return (
+        <UIStoreProvider store={store}>
+            <OverlayManagerProvider>
+                <DragLayerProvider>
+                    <E3Provider config={{ apiUrl: API, repo: REPO, workspace }}>
+                        <ReactiveDatasetProvider>
+                            <UITaskPreview task={TASK} bare />
+                        </ReactiveDatasetProvider>
+                    </E3Provider>
+                </DragLayerProvider>
+            </OverlayManagerProvider>
+        </UIStoreProvider>
+    );
+}
+
 function Harness() {
     const [workspaces, setWorkspaces] = useState<readonly string[] | undefined>(undefined);
     const [error, setError] = useState<string | undefined>(undefined);
@@ -55,6 +73,8 @@ function Harness() {
         );
     }, []);
     const workspace = chosen ?? workspaces?.[0];
+    // Scope all kept browser/tab storage per workspace before rendering the workspace's tree (#1963).
+    if (workspace !== undefined) setKeptScope(`${API}|${REPO}|${workspace}`);
     return (
         <Box height="100dvh" display="flex" flexDirection="column" bg="bg.surface">
             <HStack height="48px" flex="none" paddingInline="4" gap="5" borderBottomWidth="1px" borderColor="border.subtle">
@@ -68,14 +88,7 @@ function Harness() {
                 {error !== undefined && <Text color="fg.error">{error}</Text>}
             </HStack>
             <Box flex="1" minHeight="0">
-                {workspace !== undefined && (
-                    // A provider a workspace, so a choice starts its reads afresh.
-                    <E3Provider key={workspace} config={{ apiUrl: API, repo: REPO, workspace }}>
-                        <ReactiveDatasetProvider>
-                            <UITaskPreview task={TASK} bare />
-                        </ReactiveDatasetProvider>
-                    </E3Provider>
-                )}
+                {workspace !== undefined && <WorkspaceSurface key={workspace} workspace={workspace} />}
             </Box>
         </Box>
     );
@@ -84,13 +97,7 @@ function Harness() {
 createRoot(document.getElementById("root")!).render(
     <StrictMode>
         <ChakraProvider value={system}>
-            <UIStoreProvider store={new UIStore()}>
-                <OverlayManagerProvider>
-                    <DragLayerProvider>
-                        <Harness />
-                    </DragLayerProvider>
-                </OverlayManagerProvider>
-            </UIStoreProvider>
+            <Harness />
         </ChakraProvider>
     </StrictMode>,
 );

@@ -91,6 +91,7 @@ import {
 } from "@elaraai/east-ui-components";
 import { keptRead, useSlotStyles, type PagedLibraryGallery } from "@elaraai/east-ui-components/internal";
 import { useEquivalent } from "../shared/equivalent.js";
+import { useE3ConfigOptional } from "../platform/e3-config.js";
 import { CardIconButton, LibraryNoticeBand, LibraryStage, type LibraryNotice, type ViewOrEdit } from "../shared/library-frame.js";
 import { NamePopover } from "../shared/name-popover.js";
 import { openCodec, tellHost, useOpen } from "../shared/open.js";
@@ -107,6 +108,7 @@ import { layoutOf } from "./page-entry.js";
 import { StudioEditFrame, StudioPageFrame, type StudioFrameAuthor } from "./page-frame.js";
 import { pageStanding, type PageStanding } from "./page-status.js";
 import { studioEast } from "./studio-east.js";
+import { componentLeastHeights, leastSize } from "./visual/values.js";
 
 /** The renderer's payload, decoded. */
 type StudioLibraryValue = ValueTypeOf<typeof StudioLibraryComponent.schema>;
@@ -200,14 +202,33 @@ function pageRow(entry: RecordSliceEntry): PageRow | undefined {
 /** A placement holds no content in a wireframe: its frame alone. */
 const noContent = () => null;
 
-/** A layout's wireframe — a card's media: the snap grid, a frame a placement, at a twelfth of the page's scale. */
-const LayoutWireframe = memo(function LayoutWireframe({ cells }: { cells: readonly Cell[] }) {
-    const tiles = useMemo(() => cells.map((cell): SnapGridLayoutCell => ({
-        key: cell.key, row: cell.row, through: cell.through, span: cell.span,
-        height: some(cell.height.type === "some" ? cell.height.value / 12n : 12n),
-        align: cell.align, frame: true,
-    })), [cells]);
-    return <SnapGridTiles wireframe cells={tiles} content={noContent} />;
+/** A wireframe's heights: a twelfth of the page's. */
+const WIREFRAME_SCALE = 1 / 12;
+
+/** Props of {@link LayoutWireframe}. */
+interface LayoutWireframeProps {
+    /** The layout's placements, in order. */
+    readonly cells: readonly Cell[];
+    /** Each listed component's declared least height, in px, by its key ({@link componentLeastHeights}). */
+    readonly heights: ReadonlyMap<string, bigint>;
+}
+
+/**
+ * A layout's wireframe — a card's media: the snap grid, a frame a placement, its groups nesting them across and down
+ * (#1962), each tile at least its least size — a component's its own where it declares one, as the page draws it —
+ * its heights at a twelfth of the page's.
+ */
+const LayoutWireframe = memo(function LayoutWireframe({ cells, heights }: LayoutWireframeProps) {
+    const tiles = useMemo(() => cells.map((cell): SnapGridLayoutCell => {
+        const least = leastSize(cell.content, cell.height, heights);
+        return {
+            key: cell.key, parent: cell.parent, width: cell.width, height: cell.height,
+            direction: cell.content.type === "group" ? some(cell.content.value) : none,
+            minWidth: least === undefined ? none : some(least.w), minHeight: least === undefined ? none : some(least.h),
+            frame: true,
+        };
+    }), [cells, heights]);
+    return <SnapGridTiles wireframe scale={WIREFRAME_SCALE} cells={tiles} content={noContent} />;
 });
 
 /**
@@ -224,7 +245,7 @@ const LayoutWireframe = memo(function LayoutWireframe({ cells }: { cells: readon
  * @returns The card
  */
 function entryItem(row: PageRow, view: View, open: boolean, summary: string, m: StudioMessages, words: Formatters): LibraryItemValue {
-    const n = row.entry.draft.cells.length;
+    const n = studioEast().placements(row.entry.draft.cells).length;
     return libraryCard({
         key: printKey(row.key), label: row.entry.title,
         sublabel: some(textEqual(summary, "") ? m.blankSummary() : summary),
@@ -241,6 +262,8 @@ type Primary = "open" | "edit" | "start";
 interface CardFace {
     /** The layout it draws: a published page's live version — what Open shows — else its draft; a template's own. */
     readonly cells: Cell[];
+    /** How many components the layout places: its placements that are not groups. */
+    readonly placed: number;
     /** What the layout places, in words. */
     readonly summary: string;
     /** Where its page stands, for an author; `undefined` for a reader, and on a template's. */
@@ -262,7 +285,7 @@ interface CardFace {
  * @returns The card
  */
 function placeItem(row: PageRow, face: CardFace, action: string, m: StudioMessages, words: Formatters): LibraryItemValue {
-    const n = face.cells.length;
+    const n = face.placed;
     const standing = face.standing;
     return {
         ...libraryCard({
@@ -353,6 +376,8 @@ function useEntryGallery({ view, open, components, place, onPress }: GalleryOpti
     const sources = place?.sources;
     const author = place?.author;
     const inPlace = place !== undefined;
+    // Each listed component's declared least height: what a card's wireframe lays a placement of it out at, as the page does.
+    const heights = useMemo(() => componentLeastHeights(components), [components]);
     const faceOf = useMemo(() => {
         const east = studioEast();
         const sourceNames = sources === undefined ? undefined : east.sourceNames(sources);
@@ -368,6 +393,7 @@ function useEntryGallery({ view, open, components, place, onPress }: GalleryOpti
             const cells = (inPlace ? layoutOf(entry, "live") : undefined)?.cells ?? entry.draft.cells;
             const face: CardFace = {
                 cells,
+                placed: east.placements(cells).length,
                 summary: east.layoutSummary(components, cells),
                 standing: author === undefined || sourceNames === undefined || template ? undefined : pageStanding(entry, east, sourceNames, componentNames, m),
                 // A page never published has nothing to read: an author's press is Edit.
@@ -382,7 +408,7 @@ function useEntryGallery({ view, open, components, place, onPress }: GalleryOpti
         item: (row) => (inPlace
             ? placeItem(row, faceOf(row), actionOf(faceOf(row).primary), m, words)
             : entryItem(row, view, view === "pages" && open.type === "some" && keyEqual(open.value, row.key), faceOf(row).summary, m, words)),
-        media: (row) => <LayoutWireframe cells={faceOf(row).cells} />,
+        media: (row) => <LayoutWireframe cells={faceOf(row).cells} heights={heights} />,
         // In place a card is a group of buttons: its press its primary's, named for its card; an author's Edit and More after it.
         ...(inPlace ? {
             extras: (row): LibraryCardExtras => {
@@ -392,7 +418,7 @@ function useEntryGallery({ view, open, components, place, onPress }: GalleryOpti
             },
         } : {}),
         onOpen: (_key, row) => onPress(row),
-    }), [view, open, faceOf, actionOf, inPlace, author, onPress, m, words]);
+    }), [view, open, faceOf, actionOf, inPlace, author, onPress, heights, m, words]);
 }
 
 /** Props of {@link NewPage}. */
@@ -513,9 +539,13 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
     const edit = place?.edit === true;
     const alerts = place === undefined ? undefined : getSomeorUndefined(place.alerts);
     const editKey = `${storageKey}.${libraryKey}.edit`;
+    // Scope persisted library state (open page, Pages/Templates tab) by workspace so different workspaces stay isolated (#1963).
+    const e3 = useE3ConfigOptional();
+    const workspaceScope = e3 === null ? "" : `${e3.apiUrl}|${e3.repo ?? ""}|${e3.workspace ?? ""}`;
+    const scopedKey = (key: string) => (workspaceScope === "" ? key : `${key}@${encodeURIComponent(workspaceScope)}`);
 
     // The view shown: the pages, or — where an author's slice has them — the templates; the viewer's, kept.
-    const { state: kept, setState: setKept } = usePersistedState<{ view: View }>(`${storageKey}.${libraryKey}.view`, { view: "pages" }, readView);
+    const { state: kept, setState: setKept } = usePersistedState<{ view: View }>(scopedKey(`${storageKey}.${libraryKey}.view`), { view: "pages" }, readView);
     const view: View = parts.templates === undefined || write === undefined ? "pages" : kept.view;
     const pickView = useCallback((next: View) => setKept({ view: next }), [setKept]);
     const shown = parts[view];
@@ -523,11 +553,15 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
     // What the frame shows (east-workspace#1893): its host's when given, else its own, kept for a reload. A library that
     // shows nothing in place shows its cards alone, and a readers' never the builder.
     const [asked, show] = useOpen({
-        codec: SHOWS, storageKey: `${storageKey}.${libraryKey}.shows`, given: value.shows, first: LIBRARY,
+        codec: SHOWS, storageKey: scopedKey(`${storageKey}.${libraryKey}.shows`), given: value.shows, first: LIBRARY,
         stands: place === undefined ? nothingStands : whateverStands, onOpen: onShow,
     });
     const shows = useMemo((): Shows => (place === undefined ? LIBRARY
         : asked.type === "edit" && (write === undefined || !edit) ? variant("page", asked.value) : asked), [place, asked, write, edit]);
+    // Trail of pages opened via "Open a page" clicks so readers can return via in-app Back or browser Back (#1963).
+    const [trail, setTrail] = useState<readonly Key[]>([]);
+    const trailRef = useRef(trail);
+    trailRef.current = trail;
     // The card that opened what shows, which takes the focus as the library shows again; and what was done to a page from
     // its More, said under the toolbar until it is closed or something is opened.
     const [opened, setOpened] = useState<string | undefined>(undefined);
@@ -535,12 +569,29 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
     useEffect(() => {
         if (shows.type !== "library") setNotice(undefined);
     }, [shows.type]);
-    const go = useCallback((next: Shows) => {
+    const go = useCallback((next: Shows, keepTrail = false) => {
         if (next.type !== "library") setNotice(undefined);
+        if (!keepTrail) setTrail([]);
         show(next);
     }, [show]);
     const back = useCallback(() => go(LIBRARY), [go]);
+    const backToPrevious = useCallback(() => {
+        const current = trailRef.current;
+        if (current.length === 0) return;
+        const prev = current[current.length - 1]!;
+        setTrail(current.slice(0, -1));
+        go(variant("page", prev), true);
+    }, [go]);
+    useEffect(() => {
+        if (typeof window === "undefined") return;
+        const onPopState = () => {
+            if (trailRef.current.length > 0) backToPrevious();
+        };
+        window.addEventListener("popstate", onPopState);
+        return () => window.removeEventListener("popstate", onPopState);
+    }, [backToPrevious]);
     const onDeleted = useCallback((said: LibraryNotice) => {
+        setTrail([]);
         show(LIBRARY);
         setNotice(said);
     }, [show]);
@@ -632,8 +683,8 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
                 version: view,
             }]),
             ...rail,
-            // A readers' library writes nothing: no New page.
-            ...(write === undefined ? [] : [{ key: "studio-library-new", side: "end" as const, held: starting !== undefined, forms: [newPage(true), newPage(false)], version: fixed }]),
+            // A readers' library writes nothing: no New page. On phone, fold "+ New page" to its compact "+" icon button (#1963).
+            ...(write === undefined ? [] : [{ key: "studio-library-new", side: "end" as const, held: starting !== undefined, forms: [newPage(true), newPage(false)], phone: { form: newPage(false) }, version: fixed }]),
         ];
     }, [parts.templates, write, view, pickView, rail, fixed, starting, value.project, onCreate, m]);
 
@@ -646,13 +697,26 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
             onSwitch: (next: ViewOrEdit) => go(variant(next === "view" ? "page" : "edit", key)),
         };
     }, [write, edit, shows, editKey, onDuplicated, onDeleted, go]);
-    // A page a visual's click opens shows in the frame, to read; one asked for in the builder's preview, in the builder.
+    // A page a visual's click opens shows in the frame, to read; push the source page onto the back trail & browser history (#1963).
     const openPage = useCallback((key: Key) => {
-        go(variant("page", key));
+        if (shows.type === "page" && !keyEqual(shows.value, key)) {
+            setTrail((prev) => [...prev, shows.value]);
+            if (typeof window !== "undefined") {
+                try { window.history.pushState({ studioTrail: true }, ""); } catch { /* ignore history errors in sandboxed frames */ }
+            }
+            go(variant("page", key), true);
+        } else {
+            go(variant("page", key));
+        }
         tellHost(onOpen, key);
-    }, [go, onOpen]);
+    }, [shows, go, onOpen]);
     const openInBuilder = useCallback((key: Key) => go(variant("edit", key)), [go]);
     const pagesPart = parts.pages;
+    const previousPage = trail.length > 0 ? trail[trail.length - 1] : undefined;
+    const previous = useMemo(() => (previousPage === undefined ? undefined : {
+        label: m.backToPage({ page: previousPage.page }),
+        onBack: backToPrevious,
+    }), [previousPage, m, backToPrevious]);
     const framed = useMemo((): ReactNode | undefined => {
         if (place === undefined || pagesPart === undefined || shows.type === "library") return undefined;
         const key = shows.value;
@@ -661,8 +725,8 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
                 parts={{ components, sources: place.sources, project: value.project, id: value.id }} />;
         }
         return <StudioPageFrame key={`page:${printKey(key)}`} part={pagesPart} page={key} parts={{ components, sources: place.sources }} alerts={alerts} author={frameAuthor}
-            onBack={back} onOpen={openPage} storageKey={`${storageKey}.${libraryKey}.shown`} />;
-    }, [place, pagesPart, shows, frameAuthor, edit, alerts, back, openInBuilder, openPage, components, value.project, value.id, storageKey, libraryKey]);
+            onBack={back} previous={previous} onOpen={openPage} storageKey={`${storageKey}.${libraryKey}.shown`} />;
+    }, [place, pagesPart, shows, frameAuthor, edit, alerts, back, previous, openInBuilder, openPage, components, value.project, value.id, storageKey, libraryKey]);
 
     if (misscoped !== undefined) {
         const templates = misscoped === "templates";
