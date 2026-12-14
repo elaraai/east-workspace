@@ -41,6 +41,7 @@ import {
     type EastType,
     type ExpandOnce,
     type ExprType,
+    type ImmutableType,
     type RecursiveExpr,
     type RecursiveType,
     type SubtypeExprOrValue,
@@ -795,7 +796,7 @@ type AnyEdit = true | {
 export interface PlanSeriesRowConfig<
     R extends EastType, KT extends EastType = StringType,
     CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF, KT> = never,
 > extends PlanSeriesIdentity {
     /**
      * The East type of the entries' keys, as the accessors receive them —
@@ -805,31 +806,31 @@ export interface PlanSeriesRowConfig<
      */
     keyType?: KT;
     /** Membership — omitted ⇒ every entry belongs. Applies at every level the series walks. */
-    match?: PlanAccessor<R, BooleanType, KT, PlanCaseValue<R, VF, VT>>;
+    match?: PlanAccessor<R, BooleanType, KT, PlanCaseValue<R, VF, VT, KT>>;
     /**
-     * One case of a variant field of the rows (#1541, U2): `[field, tag]`. The series takes the entries whose `field`
-     * holds the case `tag` — of them, those its `match` takes — and each of its functions of the row is handed the case's
-     * value after the row and its key: `label: (row, key, value) => value.name`. `Plan.series.kinds` maps every case of a
-     * field at once, each to a resources series.
+     * One case of a variant field of the rows (`[field, tag]`, #1541 U2), or — when `keyType` is a variant — one case of
+     * the entries' key (`tag`). The series takes the entries holding `tag` — of them, those its `match` takes — and each
+     * of its functions of the row is handed the case's value after the row and its key: `label: (row, key, value) => …`.
+     * `Plan.series.kinds` maps every case of a row's variant field at once, each to a resources series.
      */
-    case?: readonly [field: VF, tag: VT];
+    case?: readonly [field: VF, tag: VT] | ([PlanKeyCaseTag<KT>] extends [never] ? never : VT);
     /**
      * Gutter label accessor. Left out only beneath a resource — in a resources series' or a kinds case's `series`
      * (#1541) — whose own row names it, each row then named by the series' title; anywhere else it is refused.
      */
-    label?: PlanAccessor<R, StringType, KT, PlanCaseValue<R, VF, VT>>;
+    label?: PlanAccessor<R, StringType, KT, PlanCaseValue<R, VF, VT, KT>>;
     /** Render labels as mono row ids. */
     id?: boolean;
     /** Two-line gutter layout (label over sub). */
     stacked?: boolean;
     /** Gutter sub-line accessor — returns the field's `Option`. */
-    sub?: PlanAccessor<R, OptionType<StringType>, KT, PlanCaseValue<R, VF, VT>>;
+    sub?: PlanAccessor<R, OptionType<StringType>, KT, PlanCaseValue<R, VF, VT, KT>>;
     /** Gutter value-slot accessor — returns the field's `Option`. */
-    value?: PlanAccessor<R, OptionType<StringType>, KT, PlanCaseValue<R, VF, VT>>;
+    value?: PlanAccessor<R, OptionType<StringType>, KT, PlanCaseValue<R, VF, VT, KT>>;
     /** Per-row status-dot accessor — returns the field's `Option`. */
-    status?: PlanAccessor<R, OptionType<StatusValueType>, KT, PlanCaseValue<R, VF, VT>>;
+    status?: PlanAccessor<R, OptionType<StatusValueType>, KT, PlanCaseValue<R, VF, VT, KT>>;
     /** Per-row expand-in-place accessor — returns the field's `Option`. */
-    expand?: PlanAccessor<R, OptionType<PlanExpandType>, KT, PlanCaseValue<R, VF, VT>>;
+    expand?: PlanAccessor<R, OptionType<PlanExpandType>, KT, PlanCaseValue<R, VF, VT, KT>>;
     /**
      * The entry's children (#1436) — `field`, a `Dict` field holding more of
      * this series' own entries (a tree, to any depth), or
@@ -838,7 +839,7 @@ export interface PlanSeriesRowConfig<
      */
     children?: PlanChildrenOf<R, CT, CU, CF, CS>;
     /** Initial collapse of a row that has children — a constant, or per entry. */
-    collapsed?: boolean | PlanAccessor<R, BooleanType, KT, PlanCaseValue<R, VF, VT>>;
+    collapsed?: boolean | PlanAccessor<R, BooleanType, KT, PlanCaseValue<R, VF, VT, KT>>;
 }
 
 /**
@@ -865,20 +866,20 @@ export interface PlanSpanSeriesConfig<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     FR extends string = string, UR = unknown, UD = unknown, UP = unknown,
     CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never, RL extends PlanRollupLiteral = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF, KT> = never,
 > extends PlanSeriesRowConfig<R, KT, CT, CU, CF, CS, VF, VT> {
     /** The row's runs — `Plan.items(field, { from, to }, draw)` over the things people drag, or a function of the row; the runs' axis kind brands the series. */
-    runs: PlanElementsAccessor<R, PlanRunType, K, KT, PlanCaseValue<R, VF, VT>> | PlanItemsInput<R, FR, PlanSpanTimes, PlanRunLook, K, UR>;
+    runs: PlanElementsAccessor<R, PlanRunType, K, KT, PlanCaseValue<R, VF, VT, KT>> | PlanItemsInput<R, FR, PlanSpanTimes, PlanRunLook, K, UR>;
     /** The row's decision diamonds — `Plan.items(field, { at }, draw)`, or a function of the row. */
-    decisions?: PlanElementsAccessor<R, PlanDecisionMarkType, K, KT, PlanCaseValue<R, VF, VT>> | PlanItemsInput<R, string, PlanPointTimes, PlanDecisionLook, K, UD>;
+    decisions?: PlanElementsAccessor<R, PlanDecisionMarkType, K, KT, PlanCaseValue<R, VF, VT, KT>> | PlanItemsInput<R, string, PlanPointTimes, PlanDecisionLook, K, UD>;
     /** The row's ports — `Plan.values(field, draw)`, each at its key, or a function of the row. */
-    ports?: PlanElementsAccessor<R, typeof PlanPortType, K, KT, PlanCaseValue<R, VF, VT>> | PlanValuesInput<R, PlanPortLook, K, UP>;
+    ports?: PlanElementsAccessor<R, typeof PlanPortType, K, KT, PlanCaseValue<R, VF, VT, KT>> | PlanValuesInput<R, PlanPortLook, K, UP>;
     /** How a row with children rolls its subtree's runs into its bands (default `"union"`). A `views` member, which
      *  declares no `children`, declares it to roll up the children the views nest under its row (#1219). */
     rollup?: SubtypeExprOrValue<PlanRollupType> | RL;
     /** What a gesture on a row writes (#1436): `true` — runs moved and resized, by the collection and times its
      *  `runs` read names; `{ create }` — and a dropped card's item too. */
-    edit?: PlanEditOf<R, KT, NoInfer<FR>, PlanCaseValue<R, VF, VT>>;
+    edit?: PlanEditOf<R, KT, NoInfer<FR>, PlanCaseValue<R, VF, VT, KT>>;
 }
 
 /**
@@ -902,11 +903,11 @@ export interface PlanHeatSeriesConfig<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     UC = unknown, FO extends PlanFoldLiteral | undefined = undefined, A extends PlanAggregateLiteral = "mean",
     CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF, KT> = never,
 > extends PlanSeriesRowConfig<R, KT, CT, CU, CF, CS, VF, VT> {
     /** The row's cells — `Plan.heatCells` / `weightCells` / `segmentCells` over `Plan.values(field, draw)`, or a function of
      *  the row; its kind brands the series. A parent may hold no cells, and then shows its children's aggregate on `scale`. */
-    cells: PlanKindedAccessor<R, PlanHeatCellsInput<K>, KT, PlanCaseValue<R, VF, VT>> | PlanValuesUse<"heat", R, K, UC, FO>;
+    cells: PlanKindedAccessor<R, PlanHeatCellsInput<K>, KT, PlanCaseValue<R, VF, VT, KT>> | PlanValuesUse<"heat", R, K, UC, FO>;
     /** How a parent with no cells of its own derives them from its children (default `"mean"`). */
     aggregate?: SubtypeExprOrValue<PlanAggregateType> | A;
     /** The scale a parent's derived cells paint on (min / max / warn threshold, #824); omit ⇒ the extent
@@ -936,17 +937,17 @@ export interface PlanTableSeriesOfConfig<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     UC = unknown, S extends readonly unknown[] = never, FO extends PlanFoldLiteral = "sum", A extends TableAggregateLiteral = "sum",
     CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF, KT> = never,
 > extends PlanSeriesRowConfig<R, KT, CT, CU, CF, CS, VF, VT> {
     /** The row's cells — `Plan.tableCells(Plan.values(field, draw))`, or a function of the row: sugar for one unstyled value
      *  series; its kind brands the series. A parent may hold none, and then shows its children's subtotal. */
-    cells?: PlanKindedAccessor<R, PlanTableCellsInput<K>, KT, PlanCaseValue<R, VF, VT>> | PlanValuesUse<"tableCells", R, K, UC>;
+    cells?: PlanKindedAccessor<R, PlanTableCellsInput<K>, KT, PlanCaseValue<R, VF, VT, KT>> | PlanValuesUse<"tableCells", R, K, UC>;
     /** How a bucket folds the `cells` at a coarser resolution than theirs (default `"sum"`, #824) — a
      *  `series` position declares its own (`Plan.tableSeries({ fold })`). */
     fold?: FO | SubtypeExprOrValue<PlanFoldType>;
     /** The row's positions — `Plan.tableSeries({ cells: Plan.tableCells(Plan.values(…)) })` each, or a function of the
      *  row returning `Plan.tableSeries` results; exclusive with `cells`. */
-    series?: PlanElementsAccessor<R, PlanTableSeriesType, K, KT, PlanCaseValue<R, VF, VT>> | (S & readonly PlanValuesUse<"tableSeries", R, K, unknown, PlanFoldLiteral | undefined, boolean>[]);
+    series?: PlanElementsAccessor<R, PlanTableSeriesType, K, KT, PlanCaseValue<R, VF, VT, KT>> | (S & readonly PlanValuesUse<"tableSeries", R, K, unknown, PlanFoldLiteral | undefined, boolean>[]);
     /** Part layout when several value series render — `"horizontal"` (default) / `"vertical"`. */
     split?: SubtypeExprOrValue<PlanTableSplitType> | PlanTableSplitLiteral;
     /** Row emphasis — `"body"` (default) / `"header"` / `"footer"`. */
@@ -981,17 +982,17 @@ export interface PlanBucketsSeriesConfig<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     FE extends string = string, UE = unknown, UM = unknown,
     CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF, KT> = never,
 > extends PlanSeriesRowConfig<R, KT, CT, CU, CF, CS, VF, VT> {
     /** Per-row sub-slot lanes accessor; omitted ⇒ unbucketed rows. */
-    lanes?: PlanAccessor<R, ArrayType<PlanLaneType>, KT, PlanCaseValue<R, VF, VT>>;
+    lanes?: PlanAccessor<R, ArrayType<PlanLaneType>, KT, PlanCaseValue<R, VF, VT, KT>>;
     /** The row's tiles — `Plan.items(field, { at }, draw)`, or a function of the row; the tiles' axis kind brands the series. */
-    events: PlanElementsAccessor<R, PlanBucketEventType, K, KT, PlanCaseValue<R, VF, VT>> | PlanItemsInput<R, FE, PlanPointTimes, PlanBucketEventLook, K, UE>;
+    events: PlanElementsAccessor<R, PlanBucketEventType, K, KT, PlanCaseValue<R, VF, VT, KT>> | PlanItemsInput<R, FE, PlanPointTimes, PlanBucketEventLook, K, UE>;
     /** The row's cell markers — `Plan.values(field, draw)`, each at its key, or a function of the row. */
-    markers?: PlanElementsAccessor<R, PlanCellMarkerType, K, KT, PlanCaseValue<R, VF, VT>> | PlanValuesInput<R, PlanCellMarkerLook, K, UM>;
+    markers?: PlanElementsAccessor<R, PlanCellMarkerType, K, KT, PlanCaseValue<R, VF, VT, KT>> | PlanValuesInput<R, PlanCellMarkerLook, K, UM>;
     /** What a gesture on a row writes (#1436): `true` — tiles moved, by the collection and the instant its `events` read
      *  names; `{ create }` — and a dropped card's item too. */
-    edit?: PlanEditOf<R, KT, NoInfer<FE>, PlanCaseValue<R, VF, VT>>;
+    edit?: PlanEditOf<R, KT, NoInfer<FE>, PlanCaseValue<R, VF, VT, KT>>;
 }
 
 /**
@@ -1013,13 +1014,13 @@ export interface PlanCardsSeriesConfig<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     FC extends string = string, UC = unknown,
     CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF, KT> = never,
 > extends PlanSeriesRowConfig<R, KT, CT, CU, CF, CS, VF, VT> {
     /** The row's chips — `Plan.items(field, { from, to }, draw)`, or a function of the row; the chips' axis kind brands the series. */
-    chips: PlanElementsAccessor<R, PlanChipType, K, KT, PlanCaseValue<R, VF, VT>> | PlanItemsInput<R, FC, PlanSpanTimes, PlanChipLook, K, UC>;
+    chips: PlanElementsAccessor<R, PlanChipType, K, KT, PlanCaseValue<R, VF, VT, KT>> | PlanItemsInput<R, FC, PlanSpanTimes, PlanChipLook, K, UC>;
     /** What a gesture on a row writes (#1436): `true` — chips moved and resized, by the collection and times its `chips`
      *  read names; `{ create }` — and a dropped card's item too. */
-    edit?: PlanEditOf<R, KT, NoInfer<FC>, PlanCaseValue<R, VF, VT>>;
+    edit?: PlanEditOf<R, KT, NoInfer<FC>, PlanCaseValue<R, VF, VT, KT>>;
 }
 
 /**
@@ -1041,13 +1042,13 @@ export interface PlanEventsSeriesConfig<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     FM extends string = string, UM = unknown,
     CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF, KT> = never,
 > extends PlanSeriesRowConfig<R, KT, CT, CU, CF, CS, VF, VT> {
     /** The row's marks — `Plan.items(field, { at }, draw)`, or a function of the row; the marks' axis kind brands the series. */
-    marks: PlanElementsAccessor<R, PlanEventMarkType, K, KT, PlanCaseValue<R, VF, VT>> | PlanItemsInput<R, FM, PlanPointTimes, PlanEventMarkLook, K, UM>;
+    marks: PlanElementsAccessor<R, PlanEventMarkType, K, KT, PlanCaseValue<R, VF, VT, KT>> | PlanItemsInput<R, FM, PlanPointTimes, PlanEventMarkLook, K, UM>;
     /** What a gesture on a row writes (#1436): `true` — marks moved, by the collection and the instant its `marks` read
      *  names; `{ create }` — and a dropped card's item too. */
-    edit?: PlanEditOf<R, KT, NoInfer<FM>, PlanCaseValue<R, VF, VT>>;
+    edit?: PlanEditOf<R, KT, NoInfer<FM>, PlanCaseValue<R, VF, VT, KT>>;
 }
 
 /**
@@ -1069,14 +1070,14 @@ export interface PlanChartSeriesConfig<
     R extends EastType, KT extends EastType = StringType, K extends PlanAxisKindLiteral = never,
     L extends readonly unknown[] = never,
     CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF, KT> = never,
 > extends PlanSeriesRowConfig<R, KT, CT, CU, CF, CS, VF, VT> {
     /** Per-row pinned accessor (`true` ⇒ above the virtualised body; `false` when omitted). */
-    pinned?: PlanAccessor<R, BooleanType, KT, PlanCaseValue<R, VF, VT>>;
+    pinned?: PlanAccessor<R, BooleanType, KT, PlanCaseValue<R, VF, VT, KT>>;
     /** The row's layers — `Plan.line` / `area` / `column` / `scatter` / `band` over `Plan.values(field, draw)` and
      *  `Chart.ref*` annotations, or a function of the row returning Chart layers (bare or `Plan.layer`-wrapped). */
     layers:
-        | PlanKindedAccessor<R, PlanChartLayerInput | PlanChartLayerInput[], KT, PlanCaseValue<R, VF, VT>>
+        | PlanKindedAccessor<R, PlanChartLayerInput | PlanChartLayerInput[], KT, PlanCaseValue<R, VF, VT, KT>>
         | (L & readonly (PlanChartLayerInput | PlanValuesUse<"layer", R, K, unknown, PlanFoldLiteral | undefined>)[]);
     /** The left y-axis declaration (shared by this series' rows). */
     left?: PlanChartAxisInput;
@@ -1119,13 +1120,13 @@ export interface PlanGroupSeriesConfig<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     US = unknown, FO extends PlanFoldLiteral | undefined = undefined, A extends PlanAggregateLiteral = never,
     CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF, KT> = never,
 > extends PlanSeriesRowConfig<R, KT, CT, CU, CF, CS, VF, VT> {
     /** The strip's members — the entry's children (required: a group without members is a plain band). */
     children: PlanChildrenOf<R, CT, CU, CF, CS>;
     /** Explicit collapsed-strip cells per entry — `Plan.heatCells(Plan.values(field, draw))`, or a function of the row;
      *  exclusive with `summaryAggregate`. */
-    summary?: PlanKindedAccessor<R, PlanHeatCellsInput<K>, KT, PlanCaseValue<R, VF, VT>> | PlanValuesUse<"heat", R, K, US, FO>;
+    summary?: PlanKindedAccessor<R, PlanHeatCellsInput<K>, KT, PlanCaseValue<R, VF, VT, KT>> | PlanValuesUse<"heat", R, K, US, FO>;
     /** DECLARED strip aggregation over the members' heat cells — `"mean"` / `"max"` / `"sum"`; exclusive with `summary`. */
     summaryAggregate?: SubtypeExprOrValue<PlanAggregateType> | A;
 }
@@ -1173,22 +1174,23 @@ export interface PlanSectionSeriesConfig<K extends PlanAxisKindLiteral = never> 
 export interface PlanViewsSeriesConfig<
     R extends EastType, KT extends EastType = StringType,
     CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF, KT> = never,
 > extends PlanSeriesIdentity {
     /** The East type of the entries' keys, as the accessors receive them (default `StringType`). */
     keyType?: KT;
     /** Membership — omitted ⇒ every entry. A member series' own `match` then decides whether its row shows. */
-    match?: PlanAccessor<R, BooleanType, KT, PlanCaseValue<R, VF, VT>>;
+    match?: PlanAccessor<R, BooleanType, KT, PlanCaseValue<R, VF, VT, KT>>;
     /**
-     * One case of a variant field of the rows (#1541, U2): `[field, tag]`. The views take the entries whose `field` holds
-     * the case `tag`, and their own `match` and `collapsed` are handed the case's value after the row and its key. A
-     * member is built before the views are: one whose accessors read the case's value names the `case` itself.
+     * One case of a variant field of the rows (`[field, tag]`, #1541 U2), or — when `keyType` is a variant — one case of
+     * the entries' key (`tag`). The views take the entries holding `tag`, and their own `match` and `collapsed` are handed
+     * the case's value after the row and its key. A member is built before the views are: one whose accessors read the
+     * case's value names the `case` itself.
      */
-    case?: readonly [field: VF, tag: VT];
+    case?: readonly [field: VF, tag: VT] | ([PlanKeyCaseTag<KT>] extends [never] ? never : VT);
     /** The entry's children — under its first view row: a tree's field, or step-downs ({@link PlanChildrenInput}). */
     children?: PlanChildrenOf<R, CT, CU, CF, CS>;
     /** Initial collapse of the first view row, when the entry has children. */
-    collapsed?: boolean | PlanAccessor<R, BooleanType, KT, PlanCaseValue<R, VF, VT>>;
+    collapsed?: boolean | PlanAccessor<R, BooleanType, KT, PlanCaseValue<R, VF, VT, KT>>;
 }
 
 /**
@@ -1211,36 +1213,36 @@ export interface PlanViewsSeriesConfig<
  */
 export interface PlanResourcesSeriesConfig<
     R extends EastType, KT extends EastType = StringType, CT extends PlanTreeField<R> = never,
-    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF> = never,
+    VF extends PlanVariantField<R> = never, VT extends PlanCaseTag<R, VF, KT> = never,
     CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
     KS extends PlanAxisKindLiteral = never, US = unknown, FO extends PlanFoldLiteral | undefined = undefined, A extends PlanAggregateLiteral = never,
 > extends PlanSeriesIdentity {
     /** The East type of the entries' keys, as the accessors receive them (default `StringType`): what an event's `resource` field holds. */
     keyType?: KT;
     /** Membership — omitted ⇒ every entry. */
-    match?: PlanAccessor<R, BooleanType, KT, PlanCaseValue<R, VF, VT>>;
+    match?: PlanAccessor<R, BooleanType, KT, PlanCaseValue<R, VF, VT, KT>>;
     /**
-     * One case of a variant field of the rows (#1541, U2): `[field, tag]`. The series takes the entries whose `field`
-     * holds the case `tag`, and each of its accessors is handed the case's value after the row and its key —
-     * one case of a `Plan.series.kinds` block, written alone.
+     * One case of a variant field of the rows (`[field, tag]`, #1541 U2), or — when `keyType` is a variant — one case of
+     * the entries' key (`tag`). The series takes the entries holding `tag`, and each of its accessors is handed the case's
+     * value after the row and its key.
      */
-    case?: readonly [field: VF, tag: VT];
+    case?: readonly [field: VF, tag: VT] | ([PlanKeyCaseTag<KT>] extends [never] ? never : VT);
     /** The resource's name, in the gutter. */
-    label: PlanAccessor<R, StringType, KT, PlanCaseValue<R, VF, VT>>;
+    label: PlanAccessor<R, StringType, KT, PlanCaseValue<R, VF, VT, KT>>;
     /** Render labels as mono row ids. */
     id?: boolean;
     /** Two-line gutter layout (label over sub). */
     stacked?: boolean;
     /** The gutter's sub line — the field's `Option`. */
-    sub?: PlanAccessor<R, OptionType<StringType>, KT, PlanCaseValue<R, VF, VT>>;
+    sub?: PlanAccessor<R, OptionType<StringType>, KT, PlanCaseValue<R, VF, VT, KT>>;
     /** The gutter's value slot — the field's `Option`. */
-    value?: PlanAccessor<R, OptionType<StringType>, KT, PlanCaseValue<R, VF, VT>>;
+    value?: PlanAccessor<R, OptionType<StringType>, KT, PlanCaseValue<R, VF, VT, KT>>;
     /** The gutter's status dot — the field's `Option`. */
-    status?: PlanAccessor<R, OptionType<StatusValueType>, KT, PlanCaseValue<R, VF, VT>>;
+    status?: PlanAccessor<R, OptionType<StatusValueType>, KT, PlanCaseValue<R, VF, VT, KT>>;
     /** Expand in place — the field's `Option`. */
-    expand?: PlanAccessor<R, OptionType<PlanExpandType>, KT, PlanCaseValue<R, VF, VT>>;
+    expand?: PlanAccessor<R, OptionType<PlanExpandType>, KT, PlanCaseValue<R, VF, VT, KT>>;
     /** The lanes a resource's tiles sit in, in order (AM, PM): every one drawn, empty or not, then any other its events name. */
-    lanes?: PlanAccessor<R, ArrayType<PlanLaneType>, KT, PlanCaseValue<R, VF, VT>>;
+    lanes?: PlanAccessor<R, ArrayType<PlanLaneType>, KT, PlanCaseValue<R, VF, VT, KT>>;
     /** The rows beneath each resource, over its own row: `Plan.series.heat`, `table`, `chart`, `span`, `buckets`, `cards` or `events`. */
     series?: readonly PlanSeriesValue<PlanAxisKindLiteral>[];
     /**
@@ -1252,7 +1254,7 @@ export interface PlanResourcesSeriesConfig<
     /** How a resource with resources under it rolls their events into its bands (`"union"`, the default). */
     rollup?: SubtypeExprOrValue<PlanRollupType> | PlanRollupLiteral;
     /** Whether a resource with rows beneath it starts folded — a constant, or per entry. */
-    collapsed?: boolean | PlanAccessor<R, BooleanType, KT, PlanCaseValue<R, VF, VT>>;
+    collapsed?: boolean | PlanAccessor<R, BooleanType, KT, PlanCaseValue<R, VF, VT, KT>>;
     /**
      * The resource's own row's strip (#1827), as a group's `summary` is: its cells — `Plan.heatCells(Plan.values(field,
      * draw))`, or a function of the row — drawn on its row while it is folded; exclusive with `summaryAggregate`. Its row
@@ -1272,7 +1274,7 @@ export interface PlanResourcesSeriesConfig<
      * A heat row in `series` is not this: it is a row of its own beneath the resource's, which folds away with the rows
      * beneath it.
      */
-    summary?: PlanKindedAccessor<R, PlanHeatCellsInput<KS>, KT, PlanCaseValue<R, VF, VT>> | PlanValuesUse<"heat", R, KS, US, FO>;
+    summary?: PlanKindedAccessor<R, PlanHeatCellsInput<KS>, KT, PlanCaseValue<R, VF, VT, KT>> | PlanValuesUse<"heat", R, KS, US, FO>;
     /**
      * The strip of the resource's own row worked out from the heat cells of the rows beneath it (#1827), as a group's
      * `summaryAggregate` is — `"mean"` / `"max"` / `"sum"`; exclusive with `summary`, and taken where `summary` is.
@@ -1301,8 +1303,10 @@ export type PlanSummaryRow =
         readonly children?: object;
     };
 
-/** Whether a variant's cases are an Option's. */
-type PlanIsOption<C> = "none" extends keyof C ? ("some" extends keyof C ? true : false) : false;
+/** Whether a variant's cases are exactly an Option's (`none: NullType` and `some`). */
+type PlanIsOption<C> = keyof C extends "none" | "some"
+    ? ("none" extends keyof C ? ("some" extends keyof C ? (C["none" & keyof C] extends NullType ? true : false) : false) : false)
+    : false;
 
 /**
  * A variant field of the entry, not an Option: what `Plan.series.kinds` and a
@@ -1324,26 +1328,52 @@ export type PlanVariantCases<R extends EastType, F extends string> =
     F extends keyof PlanEntryFields<R> ? (PlanEntryFields<R>[F] extends VariantType<infer C> ? C : never) : never;
 
 /**
- * The names of a variant field's cases: what the second place of a series'
- * `case: [field, tag]` takes (#1541, U2).
+ * The cases of a variant key type, by name, each its value's type; `never` for
+ * a key type that is no variant, an Option, or an uninferred `EastType`
+ * (when `keyType` was omitted).
  *
- * @typeParam R - The entry type
- * @typeParam F - The variant field
+ * @typeParam KT - The entries' key type
  */
-export type PlanCaseTag<R extends EastType, F extends string> = keyof PlanVariantCases<R, F> & string;
+export type PlanKeyVariantCases<KT extends EastType> =
+    [NoInfer<KT>] extends [VariantType<infer C>] ? (PlanIsOption<C> extends true ? never : C) : never;
 
 /**
- * The value of the case a series' `case: [field, tag]` names — what each of
- * its functions of the row is handed after the row and its key (#1541, U2),
- * before the path above the entry (#1831). `never` for a series that names no
- * case, whose functions take the row, its key and the path.
+ * The names of a variant key type's cases: what a series' `case: tag` takes
+ * when `keyType` is a variant.
+ *
+ * @typeParam KT - The entries' key type
+ */
+export type PlanKeyCaseTag<KT extends EastType> =
+    [PlanKeyVariantCases<KT>] extends [never] ? never : keyof PlanKeyVariantCases<KT> & string;
+
+/**
+ * The names of a variant's cases: of a variant field `F` of the entry
+ * (`case: [field, tag]`, #1541 U2), or — when `F` is omitted — of a variant
+ * `keyType` (`case: tag`).
  *
  * @typeParam R - The entry type
- * @typeParam F - The variant field
- * @typeParam T - The case
+ * @typeParam F - The variant field (`never` for a variant key case)
+ * @typeParam KT - The entries' key type
  */
-export type PlanCaseValue<R extends EastType, F extends string, T extends string> =
-    [F] extends [never] ? never : T extends keyof PlanVariantCases<R, F> ? PlanVariantCases<R, F>[T] & EastType : never;
+export type PlanCaseTag<R extends EastType, F extends string, KT extends EastType = never> =
+    [F] extends [never] ? PlanKeyCaseTag<KT> : [PlanVariantCases<R, F>] extends [never] ? never : keyof PlanVariantCases<R, F> & string;
+
+/**
+ * The value of the case a series' `case` names — `[field, tag]` on a variant
+ * field of the rows (#1541, U2) or `tag` on a variant `keyType` — what each of
+ * its functions of the row is handed after the row and its key, before the path
+ * above the entry (#1831). `never` for a series that names no case, whose
+ * functions take the row, its key and the path.
+ *
+ * @typeParam R - The entry type
+ * @typeParam F - The variant field (`never` for a variant key case)
+ * @typeParam T - The case
+ * @typeParam KT - The entries' key type
+ */
+export type PlanCaseValue<R extends EastType, F extends string, T extends string, KT extends EastType = never> =
+    [F] extends [never]
+        ? ([T] extends [never] ? never : T extends keyof PlanKeyVariantCases<KT> ? PlanKeyVariantCases<KT>[T] & EastType : never)
+        : T extends keyof PlanVariantCases<R, F> ? PlanVariantCases<R, F>[T] & EastType : never;
 
 /** An accessor over an entry of a case: its row, its key, the case's value (#1541, U2), and the path above the entry (#1831, {@link PlanAccessor}). */
 export type PlanCaseAccessor<R extends EastType, T extends EastType, KT extends EastType, V extends EastType> =
@@ -1538,6 +1568,21 @@ interface EntryParts {
     row: EntryRowFn;
 }
 
+/** Where a series' `case` draws from, recorded by `casedConfig` and `Plan.series.kinds`. */
+interface PlanCaseSource {
+    readonly kind: "key" | "field";
+    readonly tag: string;
+    readonly type: EastType;
+}
+
+/** Private carrier of {@link PlanCaseSource} from `casedConfig` / `createSeriesKinds` onto `PlanSeriesSpec`. */
+const CASE_SOURCE = Symbol("PlanCaseSource");
+
+/** Reads {@link PlanCaseSource} attached to a normalized series config, if any. */
+function caseSourceOf(cfg: unknown): PlanCaseSource | undefined {
+    return typeof cfg === "object" && cfg !== null ? (cfg as { readonly [CASE_SOURCE]?: PlanCaseSource })[CASE_SOURCE] : undefined;
+}
+
 /**
  * How a series is BUILT — recorded by its builder beside the East value, so a
  * parent can build it for its own collection type and the root can walk the
@@ -1560,6 +1605,8 @@ interface PlanSeriesSpec {
      * keyed by, so each of them is handed the key its accessors read.
      */
     readonly keyType: EastType | undefined;
+    /** Which variant case (`case: tag` on a variant key, `case: [field, tag]`, or a `Plan.series.kinds` case) this series draws, if any. */
+    readonly caseSource?: PlanCaseSource;
     /** The series nested inside this one — section / views members and step-down series — for the key walk. */
     readonly nested: readonly PlanSeriesSpec[];
     /** Whether the series declares `children`. */
@@ -3825,6 +3872,7 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
             }) as unknown as WalkFn;
     });
 
+    const dataCase = caseSourceOf(cfg);
     const spec: PlanSeriesSpec = {
         key: cfg.key,
         title: cfg.title,
@@ -3832,6 +3880,7 @@ function dataSpec(rowType: EastType, cfg: AnyRowConfig, recipe: KindRecipe): Pla
         icon: cfg.icon,
         arm: recipe.arm,
         keyType: cfg.keyType,
+        ...(dataCase !== undefined ? { caseSource: dataCase } : {}),
         nested,
         nests: children !== undefined && !treeChildren,
         ...(treeChildren ? { treeChildren: true } : {}),
@@ -4155,6 +4204,7 @@ function viewsSpec(rowType: EastType, cfg: PlanViewsSeriesConfig<EastType, EastT
             }
             return East.value(some(count), OptionType(IntegerType));
         });
+    const viewsCase = caseSourceOf(cfg);
     const spec: PlanSeriesSpec = {
         key: cfg.key,
         title: cfg.title,
@@ -4162,6 +4212,7 @@ function viewsSpec(rowType: EastType, cfg: PlanViewsSeriesConfig<EastType, EastT
         icon: cfg.icon,
         arm: "views",
         keyType: cfg.keyType,
+        ...(viewsCase !== undefined ? { caseSource: viewsCase } : {}),
         nested: [...memberSpecs, ...host.nested],
         nests: cfg.children !== undefined,
         charts,
@@ -4642,6 +4693,7 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
             }) as unknown as WalkFn;
     });
 
+    const landingCase = caseSourceOf(cfg);
     const spec: PlanSeriesSpec = {
         key: cfg.key,
         title: cfg.title,
@@ -4649,6 +4701,7 @@ function landingSpec(rowType: EastType, cfg: AnyLandingConfig, members: readonly
         icon: cfg.icon,
         arm: "resources",
         keyType: cfg.keyType,
+        ...(landingCase !== undefined ? { caseSource: landingCase } : {}),
         nested: allNested,
         nests: cfg.children !== undefined && host?.treeChildren !== true,
         ...(host?.treeChildren === true ? { treeChildren: true } : {}),
@@ -5494,6 +5547,51 @@ export function planSeriesKeys(series: unknown): readonly string[] | undefined {
 }
 
 /**
+ * Resolves the landing key East type for a landing series inside `Plan.series.tree`.
+ *
+ * - Without `step`, every `rowPath` step has `meta.rowStepType` (`idType` by default, or `rowPath`'s element type).
+ * - With `step` on a variant `idType`:
+ *   - If the landing series selects a case of `idType` (`case: tag` on a `keyType` matching `idType`,
+ *     `case: [field, tag]` on a field matching `idType`, or `Plan.series.kinds` on that field), uses that case's step
+ *     type (refusing a case skipped by `false`).
+ *   - Otherwise, uses the single step type when every non-skipped case projects to the same type, or refuses naming the
+ *     series and instructing to select its case via `case`.
+ *
+ * @param meta - The enclosing tree's metadata
+ * @param cur - The landing member spec
+ * @returns The East type of the landing's `rowPath` step
+ * @throws {Error} When a landing series draws a skipped `step` case, or omits `case` under heterogeneous `step` types
+ */
+function resolveTreeLandingKeyType(meta: PlanTreeSpecMeta, cur: PlanSeriesSpec): EastType {
+    const stepTypes = meta.stepTypes;
+    if (stepTypes === undefined) return meta.rowStepType;
+    const idCase = cur.caseSource !== undefined && isTypeEqual(cur.caseSource.type, meta.idType)
+        ? cur.caseSource.tag
+        : undefined;
+    if (idCase !== undefined) {
+        const resolved = stepTypes.get(idCase);
+        if (resolved === false) {
+            throw new Error(
+                `Plan.series.tree "${meta.key}": landing series "${cur.key}" draws node id case "${idCase}", ` +
+                `which \`step.${idCase}: false\` skips from rowPath — a landing series cannot draw a skipped step`,
+            );
+        }
+        if (resolved !== undefined) return resolved;
+    }
+    const distinct: EastType[] = [];
+    for (const t of stepTypes.values()) {
+        if (t === false) continue;
+        if (!distinct.some((seen) => isTypeEqual(seen, t))) distinct.push(t);
+    }
+    if (distinct.length === 1) return distinct[0]!;
+    throw new Error(
+        `Plan.series.tree "${meta.key}": landing series "${cur.key}" does not name which case of the node id variant it draws, ` +
+        `and \`step\` projects cases to different types (${distinct.map((t) => printTypeSummary(t)).join(", ")}) — ` +
+        "select its case with `case: \"<tag>\"` (when keyed by node id) or `case: [field, \"<tag>\"]`",
+    );
+}
+
+/**
  * The series a list's event kinds may land on (#1541, U1): every `resources`
  * series and `kinds` case in its tree, in the tree's order — a kinds block's
  * cases in its variant's, whose entries the canvas draws in their source's
@@ -5513,25 +5611,25 @@ export function planLandings(series: unknown): readonly PlanTreeLanding[] | unde
             const meta = spec.treeMeta;
             const childLinks = meta.landingChildren;
             const defaultDepth = meta.hierarchy.length > 0 ? meta.hierarchy.length : 1;
+            const linkDepth = (link: PlanTreeLandingChildConfig): number =>
+                link.resourceDepth ?? (link.within !== undefined ? link.within.length + 1 : defaultDepth);
             const collectTreeLandings = (cur: PlanSeriesSpec): void => {
                 if (cur.landing !== undefined) {
                     const asChild = childLinks.find((link) => link.child === cur.key);
                     const asResource = childLinks.find((link) => link.resource === cur.key);
                     const effectiveDepth = asChild !== undefined
-                        ? asChild.resourceDepth + 1
+                        ? linkDepth(asChild) + 1
                         : asResource !== undefined
-                            ? asResource.resourceDepth
+                            ? linkDepth(asResource)
                             : defaultDepth;
                     const effectiveWithin = asChild !== undefined
                         ? [...(asChild.within ?? []), asChild.resource]
                         : asResource !== undefined
                             ? [...(asResource.within ?? [])]
                             : [];
-                    // A tree's rows take their events by their row path's steps, which are text (`rowPath`) whatever type the
-                    // tree's node ids and the record's key are: an event's resource field holds a String.
                     out.push({
                         ...cur.landing,
-                        keyType: StringType,
+                        keyType: resolveTreeLandingKeyType(meta, cur),
                         within: effectiveWithin,
                         top: false,
                         depth: effectiveDepth,
@@ -5894,6 +5992,13 @@ function variantCasesOf(rowType: EastType, field: string): Record<string, EastTy
     return variantCasesIn(entryFieldsOf(rowType), field);
 }
 
+/** How a `case` reads whether an entry holds its tag and unwraps that tag's payload. */
+interface CaseRead {
+    readonly holds: (node: ExprType<EastType>, key: ExprType<EastType>) => ExprType<BooleanType>;
+    readonly valueOf: (node: ExprType<EastType>, key: ExprType<EastType>) => ExprType<EastType>;
+    readonly source: PlanCaseSource;
+}
+
 /** A function of the row as a series that names a case is given it: the row, its key, the case's value, and the path above
  *  the entry where it takes it (#1831). */
 type CaseFn = (node: ExprType<EastType>, key: ExprType<EastType>, value: ExprType<EastType>, above?: ExprType<ArrayType<StringType>>) => unknown;
@@ -5903,6 +6008,19 @@ type CaseFn = (node: ExprType<EastType>, key: ExprType<EastType>, value: ExprTyp
  * #1831): over the row and its key, the case's value handed after them — and
  * the path above the entry after that, its own third parameter, where it
  * takes it, so the build hands it on as it does any accessor's.
+ *
+ * @param fn - The function, as given
+ * @param read - How to unwrap the case's value from `(row, key)`
+ * @returns `(row, key)`, or `(row, key, above)` where `fn` takes the path
+ */
+function overCaseRead(fn: CaseFn, read: CaseRead): (node: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => unknown {
+    return takesPath(fn, 3)
+        ? (node, key, above) => fn(node, key, read.valueOf(node, key), above)
+        : (node, key) => fn(node, key, read.valueOf(node, key));
+}
+
+/**
+ * A function of the row that names a variant field case, as the build calls it (#1541 U2, #1831).
  *
  * @param fn - The function, as given
  * @param field - The variant field
@@ -5916,8 +6034,23 @@ function overCase(fn: CaseFn, field: string, tag: string): (node: ExprType<EastT
 }
 
 /**
- * The membership of a case's entries: those whose variant field holds the
- * case, and of them those the series' own `match` takes, by the case's value.
+ * The membership of a case's entries: those holding the case, and of them
+ * those the series' own `match` takes, by the case's value.
+ *
+ * @param read - How to test and unwrap the case from `(row, key)`
+ * @param own - The series' own `match`, handed the case's value, where it gives one
+ * @returns The membership, over the row and its key — and the path above the entry, where `own` takes it (#1831)
+ */
+function caseReadMatch(read: CaseRead, own: CaseFn | undefined): (node: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>) => ExprType<BooleanType> {
+    if (own === undefined) return (node, key) => read.holds(node, key);
+    const of = overCaseRead(own, read);
+    const holds = (node: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>> | undefined) =>
+        read.holds(node, key).and(() => East.value(callOfRow(of, [node, key], above) as SubtypeExprOrValue<BooleanType>, BooleanType));
+    return takesPath(own, 3) ? (node, key, above) => holds(node, key, above) : (node, key) => holds(node, key, undefined);
+}
+
+/**
+ * The membership of a variant field case's entries (#1541, U2).
  *
  * @param field - The variant field
  * @param tag - The case
@@ -5937,36 +6070,72 @@ const CASE_FUNCTIONS: readonly string[] = [...ROW_FUNCTIONS, "collapsed"];
 
 /**
  * A series config that names one case of a variant field of its rows
- * (`case: [field, tag]`, #1541 U2), as the build reads it: its entries those
- * holding the case — of them, those its own `match` takes — and each of its
- * functions of the row handed the case's value after the row and its key. A
- * config that names no case is returned as it is.
+ * (`case: [field, tag]`, #1541 U2) or one case of its variant `keyType`
+ * (`case: tag`), as the build reads it: its entries those holding the case —
+ * of them, those its own `match` takes — and each of its functions of the row
+ * handed the case's value after the row and its key. A config that names no
+ * case is returned as it is.
  *
  * @typeParam C - The config
  * @param rowType - The entry type
  * @param config - The config, as given
  * @param where - The series, for the messages
- * @returns The config the build reads
- * @throws {Error} Naming the field and its cases: a `case` that is no `[field, tag]`, a field that is no variant field of
- *   the rows, or a tag that is no case of it
+ * @returns The config the build reads, carrying {@link CASE_SOURCE}
+ * @throws {Error} Naming the field or key and its cases: a `case` that is neither `[field, tag]` nor a variant key `tag`,
+ *   a field that is no variant field of the rows, a `keyType` that is no variant, or a tag that is no case of it
  */
 function casedConfig<C extends object>(rowType: EastType, config: C, where: string): C {
     const named = (config as { readonly case?: unknown }).case;
     if (named === undefined) return config;
-    if (!Array.isArray(named) || named.length !== 2 || typeof named[0] !== "string" || typeof named[1] !== "string") {
-        throw new Error(`${where}: case is [field, tag] — a variant field of its rows, and the case of it the series draws`);
+    let read: CaseRead;
+    if (typeof named === "string") {
+        const kt = (config as { readonly keyType?: EastType }).keyType;
+        if (kt === undefined) {
+            throw new Error(
+                `${where}: case "${named}" matches a variant key — pass \`keyType\` with the record's variant key type, ` +
+                "or use `case: [field, tag]` for a variant field of its rows",
+            );
+        }
+        if (kt.type !== "Variant" || optionOf(kt) !== undefined) {
+            throw new Error(
+                `${where}: case "${named}" matches a variant key, and \`keyType\` is ${printTypeSummary(kt)} — ` +
+                "pass a non-Option VariantType `keyType`, or use `case: [field, tag]` for a variant field of its rows",
+            );
+        }
+        const cases = kt.cases as Record<string, EastType>;
+        if (!(named in cases)) {
+            throw new Error(`${where}: "${named}" is no case of \`keyType\` (${Object.keys(cases).join(", ")})`);
+        }
+        read = {
+            holds: (_node, key) => (key as unknown as { hasTag: (t: string) => ExprType<BooleanType> }).hasTag(named),
+            valueOf: (_node, key) => (key as unknown as { unwrap: (t: string) => ExprType<EastType> }).unwrap(named),
+            source: { kind: "key", tag: named, type: kt },
+        };
+    } else if (Array.isArray(named) && named.length === 2 && typeof named[0] === "string" && typeof named[1] === "string") {
+        const [field, tag] = named as [string, string];
+        const cases = variantCasesOf(rowType, field);
+        if (cases === undefined) {
+            throw new Error(`${where}: case names "${field}", which is no variant field of its rows — name the variant field, and the case of it the series draws`);
+        }
+        if (!(tag in cases)) throw new Error(`${where}: "${tag}" is no case of "${field}" (${Object.keys(cases).join(", ")})`);
+        const fieldType = entryFieldsOf(rowType)![field]!;
+        read = {
+            holds: (node) => holdsCase(node, field, tag),
+            valueOf: (node) => caseValueOf(node, field, tag),
+            source: { kind: "field", tag, type: fieldType },
+        };
+    } else {
+        throw new Error(`${where}: case is [field, tag] — a variant field of its rows, and the case of it the series draws — or a case tag when \`keyType\` is a variant`);
     }
-    const [field, tag] = named as [string, string];
-    const cases = variantCasesOf(rowType, field);
-    if (cases === undefined) {
-        throw new Error(`${where}: case names "${field}", which is no variant field of its rows — name the variant field, and the case of it the series draws`);
-    }
-    if (!(tag in cases)) throw new Error(`${where}: "${tag}" is no case of "${field}" (${Object.keys(cases).join(", ")})`);
     const { case: _case, match, edit, ...rest } = config as Record<string, unknown>;
-    const out: Record<string, unknown> = { ...rest, match: caseMatch(field, tag, match as CaseFn | undefined) };
+    const out: Record<string | symbol, unknown> = {
+        ...rest,
+        match: caseReadMatch(read, match as CaseFn | undefined),
+        [CASE_SOURCE]: read.source,
+    };
     for (const name of CASE_FUNCTIONS) {
         const fn = rest[name];
-        if (typeof fn === "function") out[name] = overCase(fn as CaseFn, field, tag);
+        if (typeof fn === "function") out[name] = overCaseRead(fn as CaseFn, read);
     }
     if (edit !== undefined) {
         const create = typeof edit === "object" && edit !== null ? (edit as { create?: unknown }).create : undefined;
@@ -5978,9 +6147,9 @@ function casedConfig<C extends object>(rowType: EastType, config: C, where: stri
             ...(edit as object),
             create: takesPath(create, 4)
                 ? (drop: ExprType<PlanDropType>, node: ExprType<EastType>, key: ExprType<EastType>, above: ExprType<ArrayType<StringType>>): unknown =>
-                    made(drop, node, key, caseValueOf(node, field, tag), above)
+                    made(drop, node, key, read.valueOf(node, key), above)
                 : (drop: ExprType<PlanDropType>, node: ExprType<EastType>, key: ExprType<EastType>): unknown =>
-                    made(drop, node, key, caseValueOf(node, field, tag)),
+                    made(drop, node, key, read.valueOf(node, key)),
         };
     }
     return out as C;
@@ -6013,7 +6182,7 @@ export function createSeriesSpan<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     FR extends string = string, UR = unknown, UD = unknown, UP = unknown,
     CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never, RL extends PlanRollupLiteral = never,
-    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF, KT> = never,
 >(rowType: R, config: PlanSpanSeriesConfig<R, K, KT, FR, UR, UD, UP, CT, CU, CF, CS, RL, VF, VT>): PlanSeriesValue<K, PlanSpanReads<UR, UD, UP, CT, CU, CF, CS, RL>> {
     const given = config as unknown as PlanSpanSeriesConfig<EastType, PlanAxisKindLiteral, EastType>;
     const where = `Plan.series.span "${given.key}"`;
@@ -6072,7 +6241,7 @@ export function createSeriesHeat<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     UC = unknown, FO extends PlanFoldLiteral | undefined = undefined, A extends PlanAggregateLiteral = "mean",
     CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF, KT> = never,
 >(rowType: R, config: PlanHeatSeriesConfig<R, K, KT, UC, FO, A, CT, CU, CF, CS, VF, VT>): PlanSeriesValue<K, PlanHeatReads<UC, FO, A, CT, CU, CF, CS>> & PlanFoldsBrand<PlanFoldsOf<UC, FO>> {
     const given = config as unknown as PlanHeatSeriesConfig<EastType, PlanAxisKindLiteral, EastType>;
     const where = `Plan.series.heat "${given.key}"`;
@@ -6120,7 +6289,7 @@ export function createSeriesTable<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     UC = unknown, S extends readonly unknown[] = never, FO extends PlanFoldLiteral = "sum", A extends TableAggregateLiteral = "sum",
     CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF, KT> = never,
 >(
     rowType: R, config: PlanTableSeriesOfConfig<R, K, KT, UC, S, FO, A, CT, CU, CF, CS, VF, VT>,
 ): PlanSeriesValue<K, PlanTableReads<UC, S, FO, A, CT, CU, CF, CS>> & PlanFoldsBrand<PlanReadsNormal<PlanFoldsOf<UC, FO> & PlanPositionsFolds<S>>> {
@@ -6182,7 +6351,7 @@ export function createSeriesTable<
 export function createSeriesBuckets<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     FE extends string = string, UE = unknown, UM = unknown, CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF, KT> = never,
 >(rowType: R, config: PlanBucketsSeriesConfig<R, K, KT, FE, UE, UM, CT, CU, CF, CS, VF, VT>): PlanSeriesValue<K, PlanReadsNormal<UE & UM & PlanChildrenReads<CT, CU, CF, CS>>> {
     const given = config as unknown as PlanBucketsSeriesConfig<EastType, PlanAxisKindLiteral, EastType>;
     const where = `Plan.series.buckets "${given.key}"`;
@@ -6225,7 +6394,7 @@ export function createSeriesBuckets<
 export function createSeriesCards<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     FC extends string = string, UC = unknown, CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF, KT> = never,
 >(rowType: R, config: PlanCardsSeriesConfig<R, K, KT, FC, UC, CT, CU, CF, CS, VF, VT>): PlanSeriesValue<K, PlanReadsNormal<UC & PlanChildrenReads<CT, CU, CF, CS>>> {
     const given = config as unknown as PlanCardsSeriesConfig<EastType, PlanAxisKindLiteral, EastType>;
     const where = `Plan.series.cards "${given.key}"`;
@@ -6263,7 +6432,7 @@ export function createSeriesCards<
 export function createSeriesEvents<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     FM extends string = string, UM = unknown, CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF, KT> = never,
 >(rowType: R, config: PlanEventsSeriesConfig<R, K, KT, FM, UM, CT, CU, CF, CS, VF, VT>): PlanSeriesValue<K, PlanReadsNormal<UM & PlanChildrenReads<CT, CU, CF, CS>>> {
     const given = config as unknown as PlanEventsSeriesConfig<EastType, PlanAxisKindLiteral, EastType>;
     const where = `Plan.series.events "${given.key}"`;
@@ -6305,7 +6474,7 @@ export function createSeriesEvents<
 export function createSeriesChart<
     R extends EastType, KT extends EastType = StringType, K extends PlanAxisKindLiteral = never,
     L extends readonly unknown[] = never, CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF, KT> = never,
 >(rowType: R, config: PlanChartSeriesConfig<R, KT, K, L, CT, CU, CF, CS, VF, VT>): PlanSeriesValue<K, PlanReadsNormal<([L] extends [never] ? unknown : PlanIntersect<PlanUseReads<L[number]>>) & PlanChildrenReads<CT, CU, CF, CS>>> {
     const given = config as unknown as PlanChartSeriesConfig<EastType, EastType>;
     const where = `Plan.series.chart "${given.key}"`;
@@ -6368,7 +6537,7 @@ export function createSeriesGroup<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     US = unknown, FO extends PlanFoldLiteral | undefined = undefined, A extends PlanAggregateLiteral = never,
     CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF, KT> = never,
 >(rowType: R, config: PlanGroupSeriesConfig<R, K, KT, US, FO, A, CT, CU, CF, CS, VF, VT>): PlanSeriesValue<K, PlanReadsNormal<US & PlanChildrenReads<CT, CU, CF, CS, A>>> {
     // The removed forms, named — a plain JS caller would otherwise meet an
     // unhelpful "label is not a function".
@@ -6471,7 +6640,7 @@ export function createSeriesSection<R extends EastType, K extends PlanAxisKindLi
 export function createSeriesViews<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     S extends readonly unknown[] = PlanSeriesValue<K>[], CT extends PlanTreeField<R> = never, CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
-    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF, KT> = never,
 >(
     rowType: R,
     config: PlanViewsSeriesConfig<R, KT, CT, CU, CF, CS, VF, VT>,
@@ -6535,7 +6704,7 @@ const LANDING_LABEL = "`label` is the resource's name in the gutter, a function 
 export function createSeriesResources<
     R extends EastType, K extends PlanAxisKindLiteral = never, KT extends EastType = StringType,
     const S extends readonly unknown[] = never, CT extends PlanTreeField<R> = never,
-    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF> = never,
+    const VF extends PlanVariantField<R> = never, const VT extends PlanCaseTag<R, VF, KT> = never,
     CU = unknown, CF = unknown, CS extends readonly unknown[] = never,
     KS extends PlanAxisKindLiteral = never, US = unknown, FO extends PlanFoldLiteral | undefined = undefined, A extends PlanAggregateLiteral = never,
 >(
@@ -6638,6 +6807,7 @@ export function createSeriesKinds<
             ...(c.summary !== undefined ? { summary: typeof c.summary === "function" ? over(c.summary as never) : c.summary } : {}),
             ...(c.summaryAggregate !== undefined ? { summaryAggregate: c.summaryAggregate } : {}),
             ...(c.collapsed !== undefined ? { collapsed: typeof c.collapsed === "boolean" ? c.collapsed : over(c.collapsed)! } : {}),
+            [CASE_SOURCE]: { kind: "field", tag, type: entryFieldsOf(rowType)![field]! },
         } as AnyLandingConfig;
         return { tag, spec: landingSpec(rowType, cfg, c.series ?? []) };
     });
@@ -6677,7 +6847,9 @@ export function createSeriesRows<R extends EastType, K extends PlanAxisKindLiter
 // ============================================================================
 
 /** What an Option holds; `never` for a type that is no Option. */
-type PlanOptionOf<T> = T extends VariantType<infer C> ? (PlanIsOption<C> extends true ? C["some" & keyof C] & EastType : never) : never;
+type PlanOptionOf<T> = T extends VariantType<infer C>
+    ? (PlanIsOption<C> extends true ? (C["some" & keyof C] extends EastType ? C["some" & keyof C] : never) : never)
+    : never;
 
 /**
  * An Option field of a tree's node row: what {@link Plan.series.tree}'s
@@ -6701,6 +6873,30 @@ export type PlanTreeIdType<R extends EastType, P extends string> =
     P extends keyof PlanEntryFields<R> ? PlanOptionOf<PlanEntryFields<R>[P]> : never;
 
 /**
+ * An expression or literal value of any immutable East type — what a
+ * {@link Plan.series.tree} `step` projection returns for one case of a variant
+ * node id.
+ */
+export type PlanTreeStepReturn = Expr<ImmutableType> | string | bigint | number | boolean | null | Date | Uint8Array;
+
+/**
+ * Per-case step projection for a {@link Plan.series.tree} whose node ids are a
+ * variant (`I`): each case given either projects its payload to the step value
+ * that rows of that case contribute to `rowPath` (any immutable East type —
+ * what an event's `resource` or `child` field holds), or `false` to skip a
+ * synthetic branch node from `rowPath`. Any case omitted steps by the node id
+ * itself (`I`).
+ *
+ * @typeParam I - The tree's node id type (`parent` unwrapped)
+ */
+export type PlanTreeStepConfig<I extends EastType> =
+    I extends VariantType<infer C>
+        ? (PlanIsOption<C> extends true ? never : {
+            readonly [K in keyof C]?: ((value: ExprType<C[K] & EastType>) => PlanTreeStepReturn) | false;
+        })
+        : never;
+
+/**
  * Config for {@link Plan.series.tree} — a parent-keyed flat-node deep tree over
  * a paged record (or composite record), where each node is a top-level entry
  * linked to its parent by a `parent` field holding an Option of the parent's
@@ -6712,6 +6908,12 @@ export type PlanTreeIdType<R extends EastType, P extends string> =
  * gives a node's own, `path` its ancestors', each `hierarchy` field an
  * ancestor's and `eventAncestors` an event's, all of that one type. A record
  * keyed by its nodes' ids names each by its key, `id: (_node, key) => key`.
+ *
+ * By default, each node's `rowPath` holds its `path` steps (so event kinds land
+ * by the node id type `I`). When node ids are a variant, `step` projects each
+ * case's payload to the typed step value its rows land by (or `false` to skip a
+ * synthetic branch node), with omitted cases stepping by `I` itself. Otherwise
+ * `rowPath` may return an array of any immutable step type `RS`.
  *
  * Read a page at a time, the tree reads its nodes through indexes of their
  * record, each listed in `Data.bindPaged(record, { indexes })`. Its
@@ -6725,11 +6927,13 @@ export type PlanTreeIdType<R extends EastType, P extends string> =
  * @typeParam R - The node entry type (a `StructType`)
  * @typeParam KT - The record's primary key type (`StringType` by default; pass a `VariantType` for composite records)
  * @typeParam I - The type of its node ids: what its `parent` field holds an Option of (`StringType` by default)
+ * @typeParam RS - The element type of `rowPath` when supplied (`ImmutableType`, `StringType` by default)
  */
 export interface PlanTreeSeriesConfig<
     R extends EastType,
     KT extends EastType = StringType,
     I extends EastType = StringType,
+    RS extends ImmutableType = StringType,
 > extends PlanSeriesIdentity {
     /** East type of the record's primary keys (`StringType` by default; pass a `VariantType` for composite keys). */
     readonly keyType?: KT;
@@ -6744,12 +6948,19 @@ export interface PlanTreeSeriesConfig<
     /** Logical ancestor `nodeId` chain from root down to this node (inclusive), for `jumpToPath` and pinned ancestors. */
     readonly path: PlanAccessor<R, ArrayType<I>, KT>;
     /**
-     * Optional canvas row `id.path` accessor (defaults to `path`, each id as text — a String id as it is, any other as
-     * East prints it). Supply when an intermediate synthetic branch node sits between a resource and its
-     * `landingChildren` rows so event landing paths stay `[...standingPath, resourceKey, childKey]`, or to give the
-     * steps an event's String `resource` and `child` fields hold where the node ids are of another type.
+     * Optional canvas row `id.path` accessor returning an array of any immutable step type `RS` (defaults to `path` of
+     * `I`, each step printed via `keyText`). Exclusive with `step`. Supply when an intermediate synthetic branch node
+     * sits between a resource and its `landingChildren` rows, or when all landing steps share a single derived type `RS`.
      */
-    readonly rowPath?: PlanAccessor<R, ArrayType<StringType>, KT>;
+    readonly rowPath?: PlanAccessor<R, ArrayType<RS>, KT>;
+    /**
+     * Optional per-case step projection when the tree's node ids `I` are a variant (exclusive with `rowPath`). Each case
+     * either projects its payload to the immutable step value its rows contribute to `rowPath` — which landing event
+     * kinds' `resource` and `child` fields are checked against — or `false` to skip a synthetic branch node. Any omitted
+     * case steps by the node id itself (`I`). Projected steps must remain unique among sibling rows under the same parent
+     * so two cases do not collide in `rowPath`.
+     */
+    readonly step?: PlanTreeStepConfig<I>;
     /** Whether this node can expand to open a child `TreeLane`. */
     readonly hasChildren: PlanAccessor<R, BooleanType, KT>;
     /** Optional unfiltered single-source child count hint (`none` when cross-source or unknown). */
@@ -6783,7 +6994,7 @@ const TREE_ORDER_TYPES = new Set(["String", "Integer", "Float"]);
 /** Build spec of a `Plan.series.tree`. */
 function treeSpec(
     rowType: EastType,
-    cfg: PlanTreeSeriesConfig<EastType, EastType, EastType>,
+    cfg: PlanTreeSeriesConfig<EastType, EastType, EastType, ImmutableType>,
     members: readonly PlanSeriesValue<PlanAxisKindLiteral>[],
 ): PlanSeriesSpec {
     const where = `Plan.series.tree "${cfg.key}"`;
@@ -6838,6 +7049,17 @@ function treeSpec(
             throw new Error(`${where}: facet "${f.field}" must name a non-empty record index`);
         }
     }
+    const landingChildren = cfg.landingChildren ?? [];
+    for (const link of landingChildren) {
+        if (link.resourceDepth !== undefined && (!Number.isInteger(link.resourceDepth) || link.resourceDepth < 1)) {
+            throw new Error(
+                `${where}: landingChildren "${link.resource}" → "${link.child}" \`resourceDepth\` must be a positive integer (got ${link.resourceDepth})`,
+            );
+        }
+    }
+    if (cfg.step !== undefined && cfg.rowPath !== undefined) {
+        throw new Error(`${where}: give \`step\` OR \`rowPath\`, not both — \`step\` projects each case of the node id variant into rowPath`);
+    }
     const lanePageSize = cfg.lanePageSize ?? PLAN_TREE_LANE_PAGE_SIZE;
     if (!Number.isInteger(lanePageSize) || lanePageSize < 1) {
         throw new Error(`${where}: \`lanePageSize\` must be a positive integer (got ${lanePageSize})`);
@@ -6884,10 +7106,138 @@ function treeSpec(
         const ids = idsOf("path", cfg.path(row, key, emptyAbove), ArrayType(idType), "a node's ancestors' ids, from its root down to its own");
         return textIds ? ids as unknown as ExprType<ArrayType<StringType>> : ids.map((_$, id) => idText(id));
     };
-    const rowPathOf = (row: ExprType<EastType>, key: ExprType<EastType>): ExprType<ArrayType<StringType>> =>
-        cfg.rowPath !== undefined
-            ? East.value(cfg.rowPath(row, key, emptyAbove), PathType)
-            : pathOf(row, key);
+
+    // Resolve `step` or typed `rowPath` up front so step types are determined once before building any IR body.
+    let rowStepType: EastType = idType;
+    let stepTypes: Map<string, EastType | false> | undefined;
+    let projectPath: ExprType<FunctionType<[ArrayType<EastType>], ArrayType<StringType>>> | undefined;
+    let rowPathFn: ExprType<FunctionType<[EastType, EastType], ArrayType<StringType>>> | undefined;
+
+    if (cfg.step !== undefined) {
+        const idVariant = idType.type === "Variant" && optionOf(idType) === undefined
+            ? (idType.cases as Readonly<Record<string, EastType>>)
+            : undefined;
+        if (idVariant === undefined) {
+            throw new Error(
+                `${where}: \`step\` projects cases of a variant node id — and this tree's node ids are ${typeText(idType)} ` +
+                `(the type its \`parent\` field "${cfg.parent}" holds an Option of)`,
+            );
+        }
+        const stepGiven = cfg.step as Readonly<Record<string, unknown>>;
+        for (const tag of Object.keys(stepGiven)) {
+            if (stepGiven[tag] === undefined) continue;
+            if (!Object.hasOwn(idVariant, tag)) {
+                throw new Error(`${where}: \`step\` names "${tag}", which is no case of the node id variant (${Object.keys(idVariant).join(", ")})`);
+            }
+            const rule = stepGiven[tag];
+            if (rule !== false && typeof rule !== "function") {
+                throw new Error(`${where}: \`step.${tag}\` must be a projection function \`(value) => expr\` or \`false\` to skip the node from rowPath`);
+            }
+        }
+        const cases = Object.keys(idVariant);
+        const types = new Map<string, EastType | false>();
+        const stepFns = new Map<string, ExprType<FunctionType<[EastType], StringType>>>();
+        let hasSkipped = false;
+        let keptCount = 0;
+        for (const tag of cases) {
+            const rule = stepGiven[tag];
+            if (rule === false) {
+                types.set(tag, false);
+                hasSkipped = true;
+                continue;
+            }
+            keptCount += 1;
+            if (typeof rule === "function") {
+                const payloadType = idVariant[tag]!;
+                let projectedType: EastType | undefined;
+                const fn = East.function([payloadType], StringType, (_$, payload) => {
+                    const expr = East.value((rule as (v: ExprType<EastType>) => unknown)(payload) as never);
+                    const t = Expr.type(expr as unknown as Expr) as EastType;
+                    if (!isImmutableType(t)) {
+                        throw new Error(`${where}: \`step.${tag}\` must return an immutable East type (a String, Integer, variant, struct, …) — got ${typeText(t)}`);
+                    }
+                    projectedType = t;
+                    return keyText(t)(expr as ExprType<EastType>);
+                }) as unknown as ExprType<FunctionType<[EastType], StringType>>;
+                types.set(tag, projectedType!);
+                stepFns.set(tag, fn);
+            } else {
+                types.set(tag, idType);
+            }
+        }
+        if (keptCount === 0) {
+            throw new Error(`${where}: \`step\` skips every case of the node id variant — at least one case must contribute a step`);
+        }
+        stepTypes = types;
+        projectPath = East.function([ArrayType(idType)], PathType, ($, ids) => {
+            if (!hasSkipped) {
+                return ids.map((_$2, id) => {
+                    const handlers: Record<string, ($3: BlockBuilder<EastType>, payload: ExprType<EastType>) => ExprType<StringType>> = {};
+                    for (const tag of cases) {
+                        const fn = stepFns.get(tag);
+                        handlers[tag] = fn !== undefined
+                            ? (_$3, payload) => fn(payload)
+                            : () => idText(id);
+                    }
+                    return (id as unknown as { match: (h: typeof handlers) => ExprType<StringType> }).match(handlers);
+                });
+            }
+            const out = $.let([], PathType);
+            $.for(ids, ($2, id) => {
+                const handlers: Record<string, ($3: BlockBuilder<NullType>, payload: ExprType<EastType>) => void> = {};
+                for (const tag of cases) {
+                    if (types.get(tag) === false) {
+                        handlers[tag] = () => {};
+                    } else {
+                        const fn = stepFns.get(tag);
+                        handlers[tag] = fn !== undefined
+                            ? ($3, payload) => { $3(out.pushLast(fn(payload))); }
+                            : ($3) => { $3(out.pushLast(idText(id))); };
+                    }
+                }
+                $2.match(id as never, handlers as never);
+            });
+            return out;
+        }) as unknown as ExprType<FunctionType<[ArrayType<EastType>], ArrayType<StringType>>>;
+    } else if (cfg.rowPath !== undefined) {
+        const compiled = East.function([rowType, keyType ?? StringType], PathType, (_$, node, key) => {
+            const raw = cfg.rowPath!(node, key, emptyAbove);
+            if (Array.isArray(raw) && raw.length === 0) {
+                rowStepType = StringType;
+                return East.value([], PathType);
+            }
+            const expr = East.value(raw as never);
+            const t = Expr.type(expr as unknown as Expr) as EastType;
+            if (t.type !== "Array" || !isImmutableType(t.value as EastType)) {
+                throw new Error(
+                    `${where}: \`rowPath\` must return an Array of an immutable East type (Array<String>, Array<Integer>, Array<Variant>, …) — got ${typeText(t)}`,
+                );
+            }
+            rowStepType = t.value as EastType;
+            return isTypeEqual(rowStepType, StringType)
+                ? expr as unknown as ExprType<ArrayType<StringType>>
+                : (expr as unknown as ExprType<ArrayType<EastType>>).map((_$2, s) => keyText(rowStepType)(s));
+        }) as unknown as ExprType<FunctionType<[EastType, EastType], ArrayType<StringType>>>;
+        // Reuse the compiled function whenever `keyType` is known; when omitted, `data`'s primary key may differ from String.
+        if (keyType !== undefined) rowPathFn = compiled;
+    }
+
+    const rowPathOf = (row: ExprType<EastType>, key: ExprType<EastType>): ExprType<ArrayType<StringType>> => {
+        if (projectPath !== undefined) {
+            const ids = idsOf("path", cfg.path(row, key, emptyAbove), ArrayType(idType), "a node's ancestors' ids, from its root down to its own");
+            return projectPath(ids);
+        }
+        if (rowPathFn !== undefined) return rowPathFn(row, key);
+        if (cfg.rowPath !== undefined) {
+            const raw = cfg.rowPath(row, key, emptyAbove);
+            if (Array.isArray(raw) && raw.length === 0) return East.value([], PathType);
+            const expr = East.value(raw as never);
+            return isTypeEqual(rowStepType, StringType)
+                ? expr as unknown as ExprType<ArrayType<StringType>>
+                : (expr as unknown as ExprType<ArrayType<EastType>>).map((_$, s) => keyText(rowStepType)(s));
+        }
+        return pathOf(row, key);
+    };
     const hasChildrenOf = (row: ExprType<EastType>, key: ExprType<EastType>): ExprType<BooleanType> =>
         East.value(cfg.hasChildren(row, key, emptyAbove), BooleanType);
     const childCountOf = cfg.childCount === undefined
@@ -6914,6 +7264,8 @@ function treeSpec(
         rowType,
         keyType,
         idType,
+        rowStepType,
+        stepTypes,
         parentField: cfg.parent,
         orderField: cfg.order,
         levelField: cfg.level,
@@ -6922,7 +7274,7 @@ function treeSpec(
         lanePageSize,
         hierarchy,
         facets,
-        landingChildren: cfg.landingChildren ?? [],
+        landingChildren,
         eventAncestors: cfg.eventAncestors ?? {},
         idOf,
         parentOf,
@@ -6932,6 +7284,14 @@ function treeSpec(
         childCountOf,
         memberEmitter,
     };
+
+    if (stepTypes !== undefined) {
+        const checkLandings = (cur: PlanSeriesSpec): void => {
+            if (cur.landing !== undefined) resolveTreeLandingKeyType(treeMeta, cur);
+            for (const nested of cur.nested) checkLandings(nested);
+        };
+        for (const m of memberSpecs) checkLandings(m);
+    }
 
     const spec: PlanSeriesSpec = {
         key: cfg.key,
@@ -7111,13 +7471,16 @@ export function planTreeOf(series: unknown): {
  * @typeParam KT - The record's primary key type (`StringType` by default)
  * @typeParam S - The members, as written
  * @typeParam P - The `parent` field: an Option field of the node row, what it holds the type of the tree's node ids
+ * @typeParam RS - The element type of `rowPath` when supplied (`ImmutableType`, `StringType` by default)
  * @param rowType - The node entry type
  * @param config - Tree structure, indexes, hierarchy/facet metadata, and event ancestor resolvers ({@link PlanTreeSeriesConfig})
  * @param members - Member series rendering each node kind, in order
  * @returns A series value, branded with its members' kinds and what they read
  * @throws {Error} Naming the option: a `parent` that is no Option field of the node row, or an Option of a type no Dict
- *   is keyed by; an `id` or a `path` of another type than `parent` holds; an `order`, a `level`, a `hierarchy` or a
- *   `facets` field of another type than it takes; no member, or a tree among them
+ *   is keyed by; an `id` or a `path` of another type than `parent` holds; both `step` and `rowPath`; a `step` on a
+ *   non-variant node id, naming an unknown case, returning a mutable type, skipping every case, or leaving a landing
+ *   series' step type ambiguous; a `rowPath` not returning an array of an immutable type; an `order`, a `level`, a
+ *   `hierarchy` or a `facets` field of another type than it takes; no member, or a tree among them
  */
 export function createSeriesTree<
     R extends EastType,
@@ -7125,12 +7488,13 @@ export function createSeriesTree<
     KT extends EastType = StringType,
     S extends readonly unknown[] = PlanSeriesValue<K>[],
     P extends PlanTreeParentField<R> = PlanTreeParentField<R>,
+    RS extends ImmutableType = StringType,
 >(
     rowType: R,
-    config: PlanTreeSeriesConfig<R, KT, PlanTreeIdType<R, P>> & { readonly parent: P },
+    config: PlanTreeSeriesConfig<R, KT, PlanTreeIdType<R, P>, RS> & { readonly parent: P },
     members: S & PlanSeriesValue<K>[],
 ): PlanSeriesValue<K, PlanSeriesListReads<S>> {
-    const cfg = config as unknown as PlanTreeSeriesConfig<EastType, EastType, EastType>;
+    const cfg = config as unknown as PlanTreeSeriesConfig<EastType, EastType, EastType, ImmutableType>;
     const spec = treeSpec(rowType, cfg, members);
     return seriesValue(rowType, spec.keyType, spec, cfg) as PlanSeriesValue<K, PlanSeriesListReads<S>>;
 }

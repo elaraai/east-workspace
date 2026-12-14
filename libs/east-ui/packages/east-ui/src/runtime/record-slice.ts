@@ -15,7 +15,7 @@ import {
     recordPlanIndex, recordPrefixesExtended, recordScopeEmpty, recordScopeSampled, recordScopeSearchIndex, recordScopedWhere,
     type RecordSlicePlan,
 } from "../platform/slice/record-plan.js";
-import { recordOnPrinters, recordOnTypeOf, type RecordOnPrinters } from "../platform/slice/record-on.js";
+import { recordOnPrinters, recordOnTypeOf, recordRangeNormalizer, type RecordOnPrinters } from "../platform/slice/record-on.js";
 import {
     RecordSliceChoiceType, RecordSliceConfigType, RecordSliceStateType,
     type RecordSliceAreaType, type RecordSliceWhereType, type RecordSliceCountType, type RecordSliceDomainType,
@@ -114,6 +114,37 @@ export interface RecordSliceBinding extends RecordSliceReader<RecordSliceEntry> 
     refresh(hash: option<string>): null;
 }
 
+/** Wrap a binding so every `range` query flattens Struct-typed key/field literals into `keyLeaves` order (#1979). */
+function withRangeFlattening(
+    source: RecordSliceBinding,
+    normalize: (index: string, query: ValueTypeOf<SeekQueryType>) => ValueTypeOf<SeekQueryType>,
+): RecordSliceBinding {
+    // Compile-time exhaustiveness guard: adding a method to RecordSliceReader / RecordSliceBinding fails here.
+    const all: { [K in keyof Required<RecordSliceBinding>]: RecordSliceBinding[K] | undefined } = {
+        get id() { return source.id; },
+        get recordId() { return source.recordId; },
+        get defaultIndex() { return source.defaultIndex; },
+        page: (index, offset, limit) => source.page(index, offset, limit),
+        seek: (index, query) => source.seek(index, normalize(index, query)),
+        total: (index) => source.total(index),
+        revision: () => source.revision(),
+        entryKeys: (index, key, row) => source.entryKeys(index, key, row),
+        refresh: (hash) => source.refresh(hash),
+        seekAll: source.seekAll === undefined ? undefined : (index, queries) => source.seekAll!(index, queries.map((query) => normalize(index, query))),
+        runsAll: source.runsAll === undefined ? undefined : (index, runs) => source.runsAll!(index, runs),
+        placeAll: source.placeAll === undefined ? undefined : (index, runs) => source.placeAll!(index, runs),
+        withinAll: source.withinAll === undefined ? undefined : (index, runs, entries) => source.withinAll!(index, runs, entries),
+        rowsAll: source.rowsAll === undefined ? undefined : (keys) => source.rowsAll!(keys),
+        joinAll: source.joinAll === undefined ? undefined : (index, runs, dict) => source.joinAll!(index, runs, dict),
+    };
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(all)) {
+        const desc = Object.getOwnPropertyDescriptor(all, key)!;
+        if (desc.get !== undefined || desc.value !== undefined) Object.defineProperty(out, key, desc);
+    }
+    return out as unknown as RecordSliceBinding;
+}
+
 /**
  * Validates all custom-control input and delegates every record query to the
  * indexed binding. It never evaluates a predicate over a record row.
@@ -127,6 +158,8 @@ export interface RecordSliceBinding extends RecordSliceReader<RecordSliceEntry> 
  * choice changes a scoped field, and a scope whose list is empty reads no row.
  */
 export class RecordSliceController {
+    /** Bound indexed reads, with Struct-typed range bounds flattened to `keyLeaves` order. */
+    readonly source: RecordSliceBinding;
     /** Bounded, revision-aware windows shared by counts and data. */
     readonly windows: RecordSliceSource<RecordSliceEntry>;
     private readonly encodeRow: ReturnType<typeof encodeBeast2For>;
@@ -185,9 +218,10 @@ export class RecordSliceController {
      * @throws {Error} When the scope names a field neither the record's rows nor its indexes' keys hold, or holds anything but a list of exact
      *   values, a value its field's type does not read, or other than one value of a field that fans out over a Set
      */
-    constructor(readonly source: RecordSliceBinding, config: Config, row: StructType,
+    constructor(source: RecordSliceBinding, config: Config, row: StructType,
         readState: () => State, private readonly writeState: (state: State) => void, private readonly primaryKey: EastType = StringType, indexes?: StructType,
         private readonly indexKeys: Readonly<Record<string, EastType>> = {}) {
+        this.source = withRangeFlattening(source, recordRangeNormalizer(indexKeys, primaryKey));
         this.printOn = recordOnPrinters(indexKeys);
         this.weighing = recordEntriesFields(config.indexes);
         this.encodeRow = encodeBeast2For(row);
@@ -200,7 +234,7 @@ export class RecordSliceController {
             if (!key.success) throw new Error("Invalid record identity");
             return { text, key: key.value };
         };
-        this.windows = new RecordSliceSource(source);
+        this.windows = new RecordSliceSource(this.source);
         const fieldTypes = recordSliceFieldTypes(row, indexes);
         for (const field of config.fields) {
             const type = fieldTypes[field.fieldId];

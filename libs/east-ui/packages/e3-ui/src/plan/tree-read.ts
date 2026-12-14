@@ -201,18 +201,29 @@ export interface PlanTreeFacetConfig {
  * parent-keyed tree (`Plan.series.tree`) when event kinds land on a child
  * series beneath a resource series (`Schedule.events(..., { child })`).
  *
+ * Each child series binds to the first `landingChildren` link that names it.
+ * When one node id case (such as a `section` case) sits beneath multiple
+ * resource series at different depths, declare one child member series per
+ * resource (e.g. `case: "section"` with a `match` on its resource) and one
+ * `landingChildren` link for each.
+ *
  * @property resource - Key of the resource landing series inside the tree's members (e.g. `"resource"`)
  * @property child - Key of the child landing series inside the tree's members (e.g. `"work_type"`)
- * @property resourceDepth - 1-based path length of a resource row including the resource itself (e.g. `4` for `[root, group, set, resource]`)
- * @property within - Keys of ancestor member series standing above the resource that count its events via `index.totals` (e.g. `["root", "group", "set"]`)
+ * @property resourceDepth - Optional count of `rowPath` steps named by an event's ancestor leading fields plus the resource itself (`within.length + 1` when `within` is given, or `hierarchy.length` at least `1` otherwise); does not have to equal the raw node `path` length when branches differ and no ancestor-led totals are used, but must match the leading `on` fields of time-ordered `flatSeries`/`totals` indexes so folded-row band counts resolve cleanly
+ * @property within - Keys of ancestor member series standing above the resource that aggregate event band counts via `index.totals` and hide this landing when toggled off (e.g. `["root", "group", "set"]`)
  */
 export interface PlanTreeLandingChildConfig {
     /** Key of the resource landing series inside the tree's members (e.g. `"resource"`). */
     readonly resource: string;
     /** Key of the child landing series inside the tree's members (e.g. `"work_type"`). */
     readonly child: string;
-    /** 1-based path length of a resource row including the resource itself (e.g. `4` for `[root, group, set, resource]`). */
-    readonly resourceDepth: number;
+    /**
+     * Optional count of `rowPath` steps up to and including the resource that an event's ancestor-led indexes can name
+     * (the number of leading `on` ancestor steps plus `1` for the resource itself). Omitted, defaults to
+     * `within.length + 1` when `within` is given, or `hierarchy.length` (at least `1`) otherwise. A mismatch with the
+     * leading fields of time-ordered `flatSeries` / `totals` indexes leaves folded-row band counts uncounted.
+     */
+    readonly resourceDepth?: number;
     /** Keys of ancestor member series standing above the resource that aggregate event band counts (e.g. `["root", "group", "set"]`). */
     readonly within?: readonly string[];
 }
@@ -236,6 +247,13 @@ export interface PlanTreeSpecMeta {
     readonly keyType: EastType | undefined;
     /** The type of the tree's node ids: what its `parent` field holds an Option of — a String, or any type a Dict is keyed by. */
     readonly idType: EastType;
+    /** The East type of each `rowPath` step when `step` is not declared (`idType` by default, or `rowPath`'s element type). */
+    readonly rowStepType: EastType;
+    /**
+     * Per-case `rowPath` step types when `step` is declared on a variant `idType`: each case mapped to its projected
+     * step's East type, or `false` when `step` skips that case. `undefined` when `step` is not declared.
+     */
+    readonly stepTypes: ReadonlyMap<string, EastType | false> | undefined;
     readonly parentField: string;
     readonly orderField: string;
     readonly levelField: string;

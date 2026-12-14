@@ -30,10 +30,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-    ArrayType, DateTimeType, decodeBeast2For, encodeBeast2For, equalFor, none, parseFor, printFor, some, variant, type ValueTypeOf,
+    ArrayType, BooleanType, DateTimeType, IntegerType, NullType, OptionType, StringType, StructType, VariantType,
+    decodeBeast2For, encodeBeast2For, equalFor, none, parseFor, printFor, some, variant, type ValueTypeOf,
 } from "@elaraai/east";
 import { randomStream } from "@elaraai/east/internal";
 import { RecordSliceIndexType, RecordSliceWhereType } from "../../src/platform/slice/record-types.js";
+import { recordRangeFlattener, recordRangeNormalizer } from "../../src/platform/slice/record-on.js";
 import { MAX_RECORD_SLICE_RUNS, planRecordSlice, recordChoiceWhere } from "../../src/platform/slice/record-plan.js";
 import {
     RECORD_TILES, SHORTEST_TILE_MS, inTimeCellQueries, isTiledIndex, levelCellQueries, levelRuns, levelsOf, readTileMarker, readTotalsMarker, seriesIndexFor,
@@ -600,4 +602,80 @@ test("weighing entries fields do not break totalsIndexFor, tileIndexFor, or resi
     const weighingSet = new Set(["metrics"]);
     const cell = totalsCellQueries(monthTotalsIdx!, weighingOnly, { from: at("2026-10-01T00:00:00.000"), to: at("2026-11-01T00:00:00.000") }, weighingSet);
     assert.deepEqual(cell.residual, []);
+});
+
+test("recordRangeFlattener and recordRangeNormalizer flatten Struct keys and Struct leading fields to keyLeaves order (#1979)", () => {
+    const AssetId = StructType({ site: StringType, unit: IntegerType });
+    const GroupKey = StructType({ org: StringType, nested: StructType({ team: IntegerType }) });
+    const Level = VariantType({ week: NullType, month: NullType });
+    const ResourceVariant = VariantType({ unit: StringType, section: StructType({ code: StringType }) });
+
+    // Time-ordered flatSeries with empty `on` and Struct `key`:
+    const inTimeIk = StructType({ on: StructType({}), level: Level, tile: DateTimeType, key: AssetId, past: BooleanType });
+    // Key-ordered flatSeries with Struct leading `on` field AND Struct `key`:
+    const byKeyIk = StructType({ on: StructType({ group: GroupKey }), key: AssetId, level: Level, tile: DateTimeType });
+    // Summary with Variant `key` (whose cases include a Struct — Variant is 1 leaf, never flattened):
+    const variantSummaryIk = StructType({ on: StructType({}), key: ResourceVariant, tile: DateTimeType });
+    // Plain 1-field index on Struct + Struct primary key:
+    const plainIk = AssetId;
+    const primaryKey = StructType({ id: StringType, rev: IntegerType });
+
+    const normalize = recordRangeNormalizer(
+        { by_asset_time: inTimeIk, by_group_asset: byKeyIk, by_var: variantSummaryIk, by_asset: plainIk },
+        primaryKey,
+    );
+
+    // Time-ordered flatSeries: key struct flattened in both `from` and `to`, keeping `past` trailing leaf.
+    const inTimeQuery = variant("range", {
+        from: [".week", "2026-07-06T00:00:00.000", '(site="north", unit=11)'],
+        to: [".week", "2026-07-06T00:00:00.000", '(site="north", unit=12)', "true"],
+    });
+    assert.deepEqual(normalize("by_asset_time", inTimeQuery), variant("range", {
+        from: [".week", "2026-07-06T00:00:00.000", '"north"', "11"],
+        to: [".week", "2026-07-06T00:00:00.000", '"north"', "12", "true"],
+    }));
+
+    // Key-ordered flatSeries with nested Struct `on` field and Struct `key`: both flattened recursively.
+    const byKeyQuery = variant("range", {
+        from: ['(org="acme", nested=(team=7))', '(site="south", unit=3)', ".month", "2026-07-01T00:00:00.000"],
+        to: ['(org="acme", nested=(team=7))', '(site="south", unit=3)', ".month", "2026-08-01T00:00:00.000"],
+    });
+    assert.deepEqual(normalize("by_group_asset", byKeyQuery), variant("range", {
+        from: ['"acme"', "7", '"south"', "3", ".month", "2026-07-01T00:00:00.000"],
+        to: ['"acme"', "7", '"south"', "3", ".month", "2026-08-01T00:00:00.000"],
+    }));
+
+    // Already-flattened bounds pass through unchanged (idempotent).
+    const alreadyFlat = variant("range", {
+        from: [".week", "2026-07-06T00:00:00.000", '"north"', "11"],
+        to: [".week", "2026-07-06T00:00:00.000", '"north"', "12", "true"],
+    });
+    assert.deepEqual(normalize("by_asset_time", alreadyFlat), alreadyFlat);
+
+    // Variant key containing a Struct is a single leaf (starts with `.`, never flattened).
+    const varQuery = variant("range", {
+        from: ['.section((code="A"))', "2026-07-01T00:00:00.000"],
+        to: ['.section((code="A"))', "2026-08-01T00:00:00.000"],
+    });
+    assert.equal(normalize("by_var", varQuery), varQuery);
+
+    // Mixed bound: Struct index key followed by already-flattened primary key leaves (scoped keySearch).
+    const mixed = variant("range", {
+        from: ['(site="north", unit=11)', '"job-1"', "2"],
+        to: ['(site="north", unit=11)', '"job-9"'],
+    });
+    assert.deepEqual(normalize("by_asset", mixed), variant("range", {
+        from: ['"north"', "11", '"job-1"', "2"],
+        to: ['"north"', "11", '"job-9"'],
+    }));
+
+    // Non-range queries and String literals starting with `(` inside quotes stay untouched.
+    const nonRange = variant("key", '(site="north", unit=11)');
+    assert.equal(normalize("by_asset", nonRange), nonRange);
+    const quotedParen = recordRangeFlattener(StructType({ label: OptionType(StringType) }));
+    assert.deepEqual(quotedParen(['.some("(not a struct)")']), ['.some("(not a struct)")']);
+
+    // Malformed struct-like literals fall through unchanged so the server still reports `key_parse_error`.
+    const malformed = variant("range", { from: [".week", "2026-07-06T00:00:00.000", "(broken"], to: [] });
+    assert.deepEqual(normalize("by_asset_time", malformed), malformed);
 });
