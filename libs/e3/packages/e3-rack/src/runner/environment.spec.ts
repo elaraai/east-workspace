@@ -457,7 +457,7 @@ it('keeps work whose environment cannot go to a rack on this machine, with its r
       /^e3: the environment was not built for a rack \(environment:build-failed\): environment materialization: .*npm ci.* failed:/);
     assert.equal(await readEnvironmentManifest(f.repo, `${broken}-${E3_RACK_VERSION}-${hostEnvironmentPlatform()!}.json`), null, 'no manifest is kept of it');
 
-    // A rule that asks a GPU of a task that is not east-py's is not a rack's.
+    // A rule that asks a GPU of a task that is neither east-py's nor east-c-datascience's is not a rack's.
     const gpu = await f.open({ policy: setRule(f.policy, 'length', 'rack', { gpu: true }) });
     const { placed } = await f.run(gpu, f.hash, true);
     assert.deepEqual(placed, [{ kind: 'placed', taskName: 'length', role: 'task', where: 'local', reason: 'gpu-not-east-py' }]);

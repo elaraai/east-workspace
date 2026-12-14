@@ -4,7 +4,7 @@
  */
 
 import type { CapacitySnapshot } from '../protocol/control.js';
-import { agentVersionAtLeast, leaseFits, leaseReserve, rackEverHolds, type RackLeaseResources, type RackResources } from '../protocol/index.js';
+import { agentVersionAtLeast, leaseFits, leaseReserve, rackEverHolds, rackGivesGpu, type RackLeaseResources, type RackResources } from '../protocol/index.js';
 import { E3_RACK_VERSION } from '../version.js';
 
 /**
@@ -65,15 +65,19 @@ export function rackFree(rack: SnapshotRack): RackResources | undefined {
 /**
  * How many more leases asking this much a rack holds now: what its free
  * cores, memory (by each lease's reservation) and GPUs each hold, the least
- * of them. A rack that admits by its slots holds its free slots.
+ * of them. A rack that admits by its slots holds its free slots. A rack that
+ * does not give its GPU to the work's tier (`rackGivesGpu`) holds none that
+ * asks for one.
  *
  * @param rack - A rack of the snapshot
  * @param needs - What one lease asks
+ * @param tier - The work's tier
  * @returns The count, zero or more
  * @example
- * const room = compatibleRacks(snapshot, tier).reduce((sum, rack) => sum + rackRoom(rack, needs), 0);
+ * const room = compatibleRacks(snapshot, tier).reduce((sum, rack) => sum + rackRoom(rack, needs, tier), 0);
  */
-export function rackRoom(rack: SnapshotRack, needs: RackLeaseResources): number {
+export function rackRoom(rack: SnapshotRack, needs: RackLeaseResources, tier: string): number {
+  if (needs.gpu && !rackGivesGpu(tier, rack.features)) return 0;
   const free = rackFree(rack);
   if (free === undefined) return Math.max(0, Number(rack.capacity) - Number(rack.busy));
   if (!leaseFits(needs, free)) return 0;
@@ -83,15 +87,17 @@ export function rackRoom(rack: SnapshotRack, needs: RackLeaseResources): number 
 /**
  * Whether a rack could hold a lease's work with nothing else on it, as the
  * hub grants it (`rackEverHolds`): its whole resources hold the work's cores,
- * GPU and cap. A rack that admits by its slots is taken to hold a whole task,
- * and holds no unit of a split task.
+ * GPU and cap, and it gives its GPU to the work's tier when the work asks for
+ * one. A rack that admits by its slots is taken to hold a whole task, and
+ * holds no unit of a split task.
  *
  * @param rack - A rack of the snapshot
  * @param needs - What the lease asks
+ * @param tier - The work's tier
  * @returns Whether it could ever hold it
  */
-export function rackCouldHold(rack: SnapshotRack, needs: RackLeaseResources): boolean {
-  return rackEverHolds(needs, rackResources(rack));
+export function rackCouldHold(rack: SnapshotRack, needs: RackLeaseResources, tier: string): boolean {
+  return rackEverHolds(needs, rackResources(rack), tier, rack.features);
 }
 
 /**

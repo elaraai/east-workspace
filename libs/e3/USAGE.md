@@ -1003,8 +1003,11 @@ a cap half as large again; a whole task that does fails, naming
 A task's first run, which nothing has measured, books each piece at the cap
 of e3's estimate, as a local run reserves it, so it is as wide as a later run,
 and no piece runs first to measure the rest. `--memory-limit` is a ceiling on
-one piece's cap, never a request. `--gpu` asks for a rack's GPU (an `east-py`
-task's).
+one piece's cap, never a request. `--gpu` asks for a rack's GPU: an `east-py`
+task's, on `py-datascience`, or an `east-c` task's whose platforms name
+`east-c-datascience`, on `c-datascience`, which goes only to a rack whose
+report names `c-datascience-gpu` and runs here (`no-rack-holds:gpu`) while
+none that does could hold it.
 A split task's merge and combine units run on the rack with its pieces unless
 its rule says `--merges local`, or the policy's `defaults --merges local` does
 for every rule that names none. Each piece's output comes back here as it
