@@ -152,6 +152,16 @@ describe("Schedule.check — across a builder's slots", () => {
             const byNumber = Schedule.resources(East.value(MACHINES_BY_NUMBER, MachinesByNumber) as never, { name: "People", icon: "user", label: (m: ExprType<typeof MachineType>) => m.name } as never);
             Schedule.check({ people: byNumber }, { shift }, "Calendar.Builder");
         }), /events\.shift's resource field holds String keys of resources\.people, which is keyed by \.Integer — key the resources by String/);
+        // Calendar/Roster/Allocation still refuse non-String resource fields even though Schedule.events accepts any immutable key type (#1979).
+        assert.throws(() => inBlock((shifts) => {
+            const shift = Schedule.events(shifts as never, { name: "Shift", icon: "user-clock", title: "title", start: "start", end: "end", resource: { field: "crew", of: "people" } } as never);
+            Schedule.check({ people: people(East.value(PEOPLE, People) as never) }, { shift }, "Calendar.Builder");
+        }), /events\.shift's resource field "crew" holds \.Integer, and Calendar\.Builder names resources by String keys/);
+        assert.throws(() => East.function([], NullType, ($) => {
+            const bound = $.let(Record.bind(inspectionsRecord, ["patch"]));
+            const insp = Schedule.events(bound as never, { name: "Inspection", icon: "i", title: "title", start: "start", end: "end", resource: { field: "target", of: "sites" } } as never);
+            Schedule.check({ sites: people(East.value(PEOPLE, People) as never) }, { insp }, "Calendar.Builder");
+        }), /events\.insp's resource field "target" holds \.Variant .* and Calendar\.Builder names resources by String keys/);
     });
 });
 
@@ -196,18 +206,22 @@ describe("Schedule.events — what it refuses at build", () => {
     });
 
     test("a resource field that holds no key, an `of` of the wrong form, cases that are not the variant's, and a kind named twice", () => {
-        assert.throws(() => shiftsWith({ resource: { field: "crew", of: "people" } }), /`resource\.field` names a field holding a resource's key — a String, a variant of String cases, or an Option of either — and "crew" holds \.Integer/);
+        assert.throws(() => shiftsWith({ resource: { field: "skills", of: "people" } }), /`resource\.field` names a field holding a resource's key — of a type a Dict may be keyed by, a variant holding one per case, or an Option of either — and "skills" holds/);
+        assert.doesNotThrow(() => shiftsWith({ resource: { field: "crew", of: "people" } }));
         assert.throws(() => shiftsWith({ resource: { field: "person", of: { a: "people" } } }), /`resource\.of` names the resource slot "person" holds keys of/);
-        const inspections = (of: object) => East.function([], NullType, ($) => {
+        const inspections = (of: unknown) => East.function([], NullType, ($) => {
             const bound = $.let(Record.bind(inspectionsRecord, ["patch"]));
             Schedule.events(bound as never, { name: "Inspection", icon: "i", title: "title", start: "start", end: "end", resource: { field: "target", of } } as never);
         });
         assert.throws(() => inspections({ site: "sites" }), /`resource\.of` names a resource slot for each of "target"'s cases \(machine, site\) — and it names site/);
         assert.throws(() => inspections({ site: "places", machine: "places" }), /`resource\.of` names each resource slot once/);
-        assert.throws(() => East.function([], NullType, ($) => {
-            const bound = $.let(Record.bind(inspectionsRecord, ["patch"]));
-            Schedule.events(bound as never, { name: "Inspection", icon: "i", title: "title", start: "start", end: "end", resource: { field: "target", of: "sites" } } as never);
-        }), /"target" is a variant — `resource\.of` names a resource slot per case/);
+        // A variant field with a string `of` holds one slot's variant-typed keys whole; a non-object, non-string `of` is refused.
+        assert.doesNotThrow(() => inspections("sites"));
+        assert.throws(() => inspections(123), /"target" is a variant — `resource\.of` names a resource slot per case/);
+        // A mutable `child.field` (Set/Array) is refused; an immutable one (Integer/Variant) is accepted.
+        assert.throws(() => shiftsWith({ resource: { field: "person", of: "people" }, child: { field: "skills", of: "tasks" } }),
+            /`child\.field` names a field holding a child row's key — of a type a Dict may be keyed by, or an Option of one — and "skills" holds/);
+        assert.doesNotThrow(() => shiftsWith({ resource: { field: "person", of: "people" }, child: { field: "crew", of: "tasks" } }));
     });
 
     test("a status that is not a variant, or is an Option", () => {
@@ -301,8 +315,10 @@ export function scheduleTypeChecks(): void {
     Schedule.events(bound, { name: "Shift", icon: "i", title: "title", start: "title", end: "end" });
     // A `title` naming a field of another type compiles: a title may name a field only a copy of each event holds
     // (#1725), which the row's type cannot say. The build refuses it, naming the field's type.
-    // @ts-expect-error — `resource.field` holds a resource's key, and "crew" holds none
+    // A typed immutable field ("crew": Integer) is accepted by Schedule.events; a mutable field ("skills": Set) is refused.
     Schedule.events(bound, { name: "Shift", icon: "i", title: "title", start: "start", end: "end", resource: { field: "crew", of: "people" } });
+    // @ts-expect-error — `resource.field` holds a Dict-keyable type, and "skills" holds a mutable Set
+    Schedule.events(bound, { name: "Shift", icon: "i", title: "title", start: "start", end: "end", resource: { field: "skills", of: "people" } });
     // @ts-expect-error — `backlog` takes Option times, and a shift's are plain
     Schedule.events(bound, { name: "Shift", icon: "i", title: "title", start: "start", end: "end", backlog: { duration: () => variant("hours", 1) } });
     // A job's Option times take a backlog.

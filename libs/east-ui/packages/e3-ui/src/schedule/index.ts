@@ -118,13 +118,19 @@ export function scheduleCheck(
         }
     }
     for (const [slot, kind] of Object.entries(events)) {
-        for (const taken of kind.takes) {
-            const target = resources[taken];
+        const role = kind.resource;
+        if (role === undefined) continue;
+        for (const s of role.slots) {
+            const target = resources[s.slot];
             if (target === undefined) {
-                throw new Error(`${builder}: events.${slot}'s resource names the slot "${taken}", and \`resources\` has no slot of that name (${Object.keys(resources).join(", ") || "none"})`);
+                throw new Error(`${builder}: events.${slot}'s resource names the slot "${s.slot}", and \`resources\` has no slot of that name (${Object.keys(resources).join(", ") || "none"})`);
+            }
+            if (!isTypeEqual(s.key, StringType)) {
+                const at = s.case === undefined ? `field "${role.field}"` : `field "${role.field}"'s case "${s.case}"`;
+                throw new Error(`${builder}: events.${slot}'s resource ${at} holds ${printType(s.key)}, and ${builder} names resources by String keys — give a String resource field`);
             }
             if (!isTypeEqual(target.keyType, StringType)) {
-                throw new Error(`${builder}: events.${slot}'s resource field holds String keys of resources.${taken}, which is keyed by ${printType(target.keyType)} — key the resources by String`);
+                throw new Error(`${builder}: events.${slot}'s resource field holds String keys of resources.${s.slot}, which is keyed by ${printType(target.keyType)} — key the resources by String`);
             }
         }
     }

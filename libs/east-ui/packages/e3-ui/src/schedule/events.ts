@@ -122,8 +122,8 @@
 
 import {
     ArrayType, BlobType, BooleanType, DateTimeType, DictType, East, Expr, FloatType, IntegerType, OptionType, StringType, StructType,
-    defaultValue, isSubtype, isTypeEqual, isVariant, none, some, toEastTypeValue, variant,
-    type BlockBuilder, type EastType, type ExprType, type FunctionType, type NullType, type SetType, type SubtypeExprOrValue, type VariantType,
+    defaultValue, isImmutableType, isSubtype, isTypeEqual, isVariant, none, some, toEastTypeValue, variant,
+    type BlockBuilder, type EastType, type ExprType, type FunctionType, type ImmutableType, type NullType, type SetType, type SubtypeExprOrValue, type VariantType,
 } from "@elaraai/east";
 import { EventStateType, TimeStepType, type UIComponentType } from "@elaraai/east-ui";
 import { EditingDraftFieldType, EditingReadinessType, Fields, FieldSpecType, TickFormatType, type FieldHints, type RecordSliceConfigType } from "@elaraai/east-ui/internal";
@@ -136,7 +136,7 @@ import { holdsCase } from "../utils/cases.js";
 import { RowInspectorType, rowInspector } from "../utils/row-inspector.js";
 import { scheduleAccessor } from "./accessor.js";
 import { scheduleCellRows } from "./cell-rows.js";
-import { checkKeyField, fieldOf, fieldSetters, keyFieldRef, keyFieldSlots, keyFieldValue, stringCases, type FieldName, type FieldsOf, type KeyField } from "./fields.js";
+import { checkKeyField, fieldOf, fieldSetters, keyFieldRef, keyFieldRole, keyFieldSlots, keyFieldValue, type FieldName, type FieldsOf, type KeyField, type KeyFieldRole } from "./fields.js";
 import { SCHEDULE_TEMPLATES, checkedTemplates, templateValues, widenDuration, type ScheduleTemplates } from "./templates.js";
 import { SCHEDULE_DEF } from "./resources.js";
 import { SCHEDULE_EVENT_CAP, scheduleCopyOf, scheduleRecordCount, scheduleRecordWindow, type ScheduleCopy, type ScheduleKindPart } from "./record-window.js";
@@ -178,17 +178,13 @@ type IsOption<C> = keyof C extends "none" | "some"
     ? ("none" extends keyof C ? ("some" extends keyof C ? (C["none" & keyof C] extends NullType ? true : false) : false) : false)
     : false;
 
-/** Whether every case of a variant holds a String. */
-type StringCases<C> = [C[keyof C]] extends [StringType] ? true : false;
-
 /** A type with its Option taken off, once: a resource field may be an Option of what it holds, never an Option of an Option. */
 type Unwrapped<T> = T extends VariantType<infer C> ? (IsOption<C> extends true ? C["some" & keyof C] : T) : T;
 
-/** What a resource field holds, its Option taken off: a key of one kind (`"key"`), or a case per kind (`"cases"`). */
-type ResourceShapeOf<T> = T extends StringType ? "key" : T extends VariantType<infer C> ? (StringCases<C> extends true ? "cases" : never) : never;
-
-/** What a resource field holds: a key of one kind (`"key"`), or a case per kind (`"cases"`). */
-type ResourceShape<T> = ResourceShapeOf<Unwrapped<T>>;
+/** Whether a type, its Option taken off, may hold a resource's key (any immutable East type, never a nested Option). */
+type ResourceKeyOf<T> = T extends VariantType<infer C>
+    ? (IsOption<C> extends true ? never : (T extends ImmutableType ? T : never))
+    : T extends ImmutableType ? T : never;
 
 /** A String field of the row: an event's title, or the lane its tile sits in. */
 export type ScheduleStringField<R extends StructType> = FieldsOf<R, StringType>;
@@ -229,16 +225,18 @@ export type ScheduleSetStringField<R extends StructType> = FieldsOf<R, SetType<S
 export type ScheduleCaseOf<T> = T extends VariantType<infer C> ? keyof C & string : never;
 
 /**
- * A field of the row that names a resource: a String or an `Option<String>`,
- * holding a key of one resource kind; or a variant of String cases, or an
- * Option of one, holding a key of the kind its case names.
+ * A field of the row that names a resource: a field of any type a Dict may be
+ * keyed by, holding a key of one resource kind; a variant holding one per
+ * case; or an Option of either.
  */
 export type ScheduleResourceField<R extends StructType> = {
-    [F in FieldName<R>]: [ResourceShape<R["fields"][F]>] extends [never] ? never : F
+    [F in FieldName<R>]: [ResourceKeyOf<Unwrapped<R["fields"][F]>>] extends [never] ? never : F
 }[FieldName<R>];
 
-/** What `of` takes for a resource field, its Option taken off. */
-type ResourceOfUnwrapped<T> = T extends StringType ? string : T extends VariantType<infer C> ? { readonly [K in keyof C]: string } : never;
+/** What `of` takes for a resource field, its Option taken off: one slot's name, or for a variant a slot per case. */
+type ResourceOfUnwrapped<T> = T extends VariantType<infer C>
+    ? (IsOption<C> extends true ? never : string | { readonly [K in keyof C]: string })
+    : T extends ImmutableType ? string : never;
 
 /** What `of` takes for a resource field: a resource slot's name, or one per case. */
 export type ScheduleResourceOf<T> = ResourceOfUnwrapped<Unwrapped<T>>;
@@ -640,6 +638,8 @@ export interface ScheduleEventKind<K extends EastType, R extends EastType> {
     readonly axis: "time" | "number";
     /** The field naming its events' resource (#1039); `undefined` for a kind with no `resource`. */
     readonly resourceField: string | undefined;
+    /** The resource role: its field and each slot it holds keys of with that slot's key type (#1979); `undefined` when omitted. */
+    readonly resource: KeyFieldRole | undefined;
     /** The source of a Plan's slice it reads through (#1769): its `source`; `undefined`, the one named after its slot. */
     readonly source: string | undefined;
     /**
@@ -1033,21 +1033,10 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
             : `${where}: \`backlog\` is a kind's rows with no time, and its times are plain DateTime fields — make \`start\` and \`end\` Options for a backlog`);
     }
 
-    // The resource: a key of one kind, or a case per kind (`fields.ts`). An event names its resource by the key's text,
-    // so its field holds a String, or a String per case, whatever the resource kinds are keyed by (#1549).
+    // The resource: a key of one kind, or a case per kind (`fields.ts`), of any type a Dict may be keyed by (#1549, #1979).
     const resource: KeyField | undefined = config.resource === undefined ? undefined : (() => {
         const { field, of } = config.resource!;
         const type = fieldType("resource.field", field);
-        const inner = optionOf(type) ?? type;
-        const cases = stringCases(inner);
-        if (!isTypeEqual(inner, StringType) && cases === undefined) {
-            throw new Error(`${where}: \`resource.field\` names a field holding a resource's key — a String, a variant of String cases, or an Option of either — ` +
-                `and "${field}" holds ${typeText(type)}`);
-        }
-        // String cases name a slot per case: a slot's name would read the variant as one kind's key.
-        if (cases !== undefined && typeof of === "string") {
-            throw new Error(`${where}: "${field}" is a variant — \`resource.of\` names a resource slot per case: { ${cases.map((c) => `${c}: "…"`).join(", ")} }`);
-        }
         // A kind of one case lands on the resources of some of the field's cases alone (#1769): a press's runs, a crew's shifts.
         return checkKeyField(field, type, of, { where, prop: "resource", noun: "resource" }, kindCase !== undefined);
     })();
@@ -1064,7 +1053,11 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
             throw new Error(`${where}: \`child.field\` and \`resource.field\` both name "${given.field}" — the row beneath a resource has a key of its own`);
         }
         const type = fieldType("child.field", given.field);
-        return { field: given.field, of: given.of, type: optionOf(type) ?? type, optional: optionOf(type) !== undefined };
+        const inner = optionOf(type) ?? type;
+        if (!isImmutableType(inner)) {
+            throw new Error(`${where}: \`child.field\` names a field holding a child row's key — of a type a Dict may be keyed by, or an Option of one — and "${given.field}" holds ${typeText(type)}`);
+        }
+        return { field: given.field, of: given.of, type: inner, optional: optionOf(type) !== undefined };
     })();
 
     // The status: a variant, a Status per case.
@@ -2677,6 +2670,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
         times: { start: startField, end: endField },
         axis,
         resourceField: resource?.field,
+        resource: resource === undefined ? undefined : keyFieldRole(resource),
         source: config.source,
         windowed: dayWindow !== undefined,
         templateValues: valuesType,
@@ -2836,7 +2830,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 }
                 checkMadeKeys({ form: "record", keyType, sources }, keyBuilt !== undefined || newKey !== undefined, where, "bins", "the Allocation makes one");
                 if (resource === undefined) throw new Error(`${where}: the Allocation books a bin into a lane, its \`resource\` — give it`);
-                if (resource.shape !== "key" || resource.optional) {
+                if (resource.shape !== "key" || resource.optional || !isTypeEqual(resource.key, StringType)) {
                     throw new Error(`${where}: the Allocation books each bin into one lane — \`resource\` names a String field, a key of the lanes' kind, ` +
                         `and "${resource.field}" holds ${typeText(fields[resource.field]!)}`);
                 }

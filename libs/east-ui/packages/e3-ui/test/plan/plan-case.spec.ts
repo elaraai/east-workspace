@@ -186,7 +186,7 @@ describe("a series that names one case of a variant field of its rows", () => {
 
     test("a case that is no [field, tag], a field that holds no variant and a tag that is no case of it are refused, naming the field and its cases", () => {
         const table = (named: unknown) => () => Plan.series.table(Machine, { key: "t", title: "T", case: named as never, label: (row) => row.name, cells: Plan.tableCells(Plan.values("readings", (v) => ({ value: some(v) }))) });
-        assert.throws(table("press"), /^Error: Plan\.series\.table "t": case is \[field, tag\] — a variant field of its rows, and the case of it the series draws$/);
+        assert.throws(table("press"), /^Error: Plan\.series\.table "t": case "press" matches a variant key — pass `keyType` with the record's variant key type, or use `case: \[field, tag\]` for a variant field of its rows$/);
         assert.throws(table(["kind"]), /^Error: Plan\.series\.table "t": case is \[field, tag\]/);
         assert.throws(table(["name", "press"]),
             /^Error: Plan\.series\.table "t": case names "name", which is no variant field of its rows — name the variant field, and the case of it the series draws$/);

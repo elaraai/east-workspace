@@ -10,7 +10,11 @@
  * name the leading values one by one; a search of the key's own fields names
  * `on` as one literal, which this prints.
  */
-import { parseFor, printFor, type EastType, type StructType } from "@elaraai/east";
+import {
+    StructType, keyLeafAt, keyLeaves, parseFor, printFor, variant,
+    type EastType, type ValueTypeOf,
+} from "@elaraai/east";
+import type { SeekQueryType } from "../../contracts/source.js";
 
 /**
  * A generated index's leading values as one `.east` literal of its `on`: each
@@ -78,5 +82,108 @@ export function recordOnPrinters(indexKeys: Readonly<Record<string, EastType>>):
             made.set(index, printer);
         }
         return printer;
+    };
+}
+
+/** A key type walked when flattening a range query's bounds into {@link keyLeaves} order. */
+type BoundNode =
+    | { readonly struct: false }
+    | {
+        readonly struct: true;
+        readonly parse: ReturnType<typeof parseFor>;
+        readonly leaves: readonly { readonly path: readonly string[]; readonly print: ReturnType<typeof printFor> }[];
+        readonly fields: readonly BoundNode[];
+    };
+
+function boundNode(type: EastType): BoundNode {
+    if (type.type !== "Struct") return { struct: false };
+    const leaves = keyLeaves(type).map((leaf) => ({ path: leaf.path, print: printFor(leaf.type) }));
+    const fields = Object.values(type.fields as Record<string, EastType>).map(boundNode);
+    return { struct: true, parse: parseFor(type), leaves, fields };
+}
+
+function flattenAt(node: BoundNode, bound: readonly string[], pos: number, out: string[]): number {
+    if (pos >= bound.length) return pos;
+    if (!node.struct) {
+        out.push(bound[pos]!);
+        return pos + 1;
+    }
+    // An empty struct (such as a generated index's `on: Struct({})`) has zero leaves and emits no literal in a
+    // planner's prefix; consume only an explicit `()` literal if one was passed.
+    if (node.fields.length === 0) return bound[pos]!.trim() === "()" ? pos + 1 : pos;
+    const literal = bound[pos]!;
+    if (literal.trimStart().startsWith("(")) {
+        const parsed = node.parse(literal);
+        if (parsed.success) {
+            for (const leaf of node.leaves) out.push(leaf.print(keyLeafAt(parsed.value, leaf.path)));
+            return pos + 1;
+        }
+    }
+    let next = pos;
+    for (const field of node.fields) {
+        if (next >= bound.length) break;
+        next = flattenAt(field, bound, next, out);
+    }
+    return next;
+}
+
+/**
+ * Flatten a range bound's `.east` literals into the leaf literals of `keyType`
+ * (`keyLeaves`, #1616, #1979). Planners name each leading field or series key
+ * as a single `.east` literal; when that field is itself a `Struct`, e3's
+ * range search expects its leaves flattened in declaration order. Non-struct
+ * literals and already-flattened bounds pass through unchanged.
+ *
+ * @param keyType - The collection's key type (`{ ik, k }` for a secondary index, or the primary key type)
+ * @returns A flattener for one range bound (`from` or `to`)
+ */
+export function recordRangeFlattener(keyType: EastType): (bound: readonly string[]) => string[] {
+    let node: BoundNode | undefined;
+    return (bound) => {
+        if (bound.length === 0 || !bound.some((literal) => literal.trimStart().startsWith("("))) return [...bound];
+        node ??= boundNode(keyType);
+        const out: string[] = [];
+        let next = flattenAt(node, bound, 0, out);
+        while (next < bound.length) out.push(bound[next++]!);
+        return out;
+    };
+}
+
+/**
+ * Normalize a binding's range queries by flattening any `Struct`-typed field
+ * literal in `from` or `to` into its leaf literals (`keyLeaves`, #1979), so
+ * series, summary, totals, interval, area and plain-index range searches work
+ * identically for struct keys and struct leading fields.
+ *
+ * @param indexKeys - The binding's index key types, by index name (`IndexedSourceType`'s `IK`)
+ * @param primaryKey - The record's primary key type
+ * @returns A normalizer applied before forwarding a query to the binding
+ */
+export function recordRangeNormalizer(
+    indexKeys: Readonly<Record<string, EastType>>,
+    primaryKey: EastType,
+): (index: string, query: ValueTypeOf<SeekQueryType>) => ValueTypeOf<SeekQueryType> {
+    const made = new Map<string, (bound: readonly string[]) => string[]>();
+    const flattenerOf = (index: string): ((bound: readonly string[]) => string[]) | undefined => {
+        const cached = made.get(index);
+        if (cached !== undefined) return cached;
+        const keyType = index === "primary"
+            ? primaryKey
+            : indexKeys[index] === undefined ? undefined : StructType({ ik: indexKeys[index]!, k: primaryKey });
+        if (keyType === undefined) return undefined;
+        const fn = recordRangeFlattener(keyType);
+        made.set(index, fn);
+        return fn;
+    };
+    return (index, query) => {
+        if (query.type !== "range") return query;
+        const { from, to } = query.value;
+        if (!from.some((literal) => literal.trimStart().startsWith("("))
+            && !to.some((literal) => literal.trimStart().startsWith("("))) {
+            return query;
+        }
+        const flatten = flattenerOf(index);
+        if (flatten === undefined) return query;
+        return variant("range", { from: flatten(from), to: flatten(to) });
     };
 }
