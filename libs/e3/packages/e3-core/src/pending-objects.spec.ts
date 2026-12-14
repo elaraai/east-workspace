@@ -44,7 +44,8 @@ function hashesOf(method: string, given: unknown): string[] {
 }
 
 /**
- * A store that records every call it is asked before it answers it.
+ * A store that records every call it is asked before it answers it, but the
+ * naming of bytes by its own hash, which asks it nothing.
  *
  * @param inner - The store asked
  * @param writeOrdered - What answers an ordered batch in the store's place,
@@ -56,7 +57,7 @@ function recorded(inner: ObjectStore, writeOrdered?: ObjectStore['writeOrdered']
   const store = new Proxy(inner, {
     get(target, key) {
       const member: unknown = Reflect.get(target, key, target);
-      if (typeof member !== 'function' || typeof key !== 'string') return member;
+      if (typeof member !== 'function' || typeof key !== 'string' || key === 'hash') return member;
       return (...args: unknown[]): unknown => {
         asked.push({ method: key, repo: args[0] as string, hashes: hashesOf(key, args[1]) });
         if (key === 'writeOrdered' && writeOrdered !== undefined) return writeOrdered(args[0] as string, args[1] as Uint8Array[]);
@@ -179,6 +180,84 @@ describe('pending objects', () => {
       { method: 'touch', repo, hashes: [missing, stored] },
       { method: 'exists', repo: other, hashes: [held] },
     ]);
+  });
+
+  it('answers a touch by what it held as it was asked, whatever is flushed or written while the store answers', async () => {
+    const { storage, repo } = await inMemory();
+    const asked = gated<readonly string[]>();
+    const answer = gated<void>();
+    // A store whose touch answers only once the test has gone on
+    const pending = new PendingObjects(new Proxy(storage.objects, {
+      get(target, key) {
+        if (key !== 'touch') return Reflect.get(target, key, target) as unknown;
+        return async (r: string, hashes: readonly string[]) => {
+          asked.open(hashes);
+          await answer.opened;
+          return target.touch(r, hashes);
+        };
+      },
+    }));
+    const held = await pending.write(repo, bytes('held as the touch is asked'));
+    const stored = await storage.objects.write(repo, bytes('stored already'));
+    const later = bytes('written while the store answers');
+
+    const touching = pending.touch(repo, [held, computeHash(later), stored]);
+    assert.deepEqual(await asked.opened, [computeHash(later), stored], 'the store is asked for what is not held');
+    // While the store answers, what was held is stored, and an object the
+    // store was asked for is written, and held
+    await pending.flush();
+    assert.equal(await storage.objects.exists(repo, held), true);
+    await pending.write(repo, later);
+    answer.open();
+
+    // Each answer is the one for its object: held when asked, then the
+    // store's for each object it was asked for, in the order asked
+    assert.deepEqual(await touching, [true, false, true]);
+  });
+
+  it('names what it holds by its store\'s own hash, asked once an object, and answers that hash as its own', async (t) => {
+    const { storage, repo } = await inMemory();
+
+    // A store that tells each bytes its hash is asked to name, and names them
+    // as `nameBy` does: by the in-memory store's own hash, until the test
+    // gives it another digest
+    const named: string[] = [];
+    let nameBy = (data: Uint8Array): string => storage.objects.hash(data);
+    const pending = new PendingObjects(new Proxy(storage.objects, {
+      get(target, key) {
+        if (key !== 'hash') return Reflect.get(target, key, target) as unknown;
+        return (data: Uint8Array): string => {
+          named.push(text(data));
+          return nameBy(data);
+        };
+      },
+    }));
+    const one = await pending.write(repo, bytes('one'));
+    const [two, three] = await pending.writeMany(repo, [bytes('two'), bytes('three')]);
+    const [four] = await pending.writeOrdered(repo, [bytes('four')]);
+    assert.deepEqual(named, ['one', 'two', 'three', 'four'], 'each object held is named by the store\'s hash, once');
+    assert.deepEqual([one, two, three, four], ['one', 'two', 'three', 'four'].map((value) => computeHash(bytes(value))));
+    assert.equal(pending.hash(bytes('five')), computeHash(bytes('five')), 'its own hash is the store\'s');
+    assert.deepEqual(named.slice(4), ['five'], 'which it asks the store for');
+    await pending.flush();
+    assert.equal(text(await storage.objects.read(repo, one)), 'one', 'and stored under that name');
+
+    // Named by the store's answer, whatever it is: held and read under it,
+    // until a flush finds the store's writes name the bytes otherwise
+    nameBy = (data) => computeHash(bytes(`another digest of ${text(data)}`));
+    const six = await pending.write(repo, bytes('six'));
+    assert.equal(six, nameBy(bytes('six')));
+    assert.equal(pending.hash(bytes('six')), six);
+    assert.equal(text(await pending.read(repo, six)), 'six');
+    await assert.rejects(pending.flush(), { message: `the store named an object ${computeHash(bytes('six'))}, whose content's hash is ${six}` });
+
+    // The local store's own is Node's, whose digest is the portable one's
+    const onDisk = local(t);
+    const onLocal = new PendingObjects(onDisk.storage.objects);
+    assert.equal(onLocal.hash(bytes('one')), one);
+    assert.equal(await onLocal.write(onDisk.repo, bytes('one')), one);
+    await onLocal.flush();
+    assert.equal(text(await onDisk.storage.objects.read(onDisk.repo, one)), 'one');
   });
 
   it('stores what it holds in one ordered batch a repository, in the order written, each object once', async () => {

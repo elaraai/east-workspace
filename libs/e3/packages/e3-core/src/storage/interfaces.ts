@@ -226,6 +226,28 @@ export interface ObjectStore {
   writeOrdered(repo: string, objects: readonly Uint8Array[]): Promise<string[]>;
 
   /**
+   * The SHA-256, in lowercase hex, that the store names bytes by: the same
+   * digest {@link write} answers for them. It is synchronous, and asks the
+   * store for nothing.
+   *
+   * @remarks
+   * What names objects before the store has them asks it, as a record's
+   * mutation names what it holds until it stores it (`withPendingObjects`). A
+   * store on Node computes it with Node's own SHA-256, many times as fast as
+   * the portable `computeHash`, which a store that runs elsewhere computes it
+   * with.
+   *
+   * It answers a string, never a promise, so something that wraps a store
+   * passes it through as it is: a wrapper that made every member of a store
+   * answer a promise would have what is held named by a promise, not a
+   * digest.
+   *
+   * @param data - The bytes
+   * @returns Their SHA256 hash, in lowercase hex
+   */
+  hash(data: Uint8Array): string;
+
+  /**
    * Write data from a stream to the object store.
    * @param repo - Repository identifier
    * @param stream - Async iterable of chunks

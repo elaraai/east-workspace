@@ -121,6 +121,68 @@ export function objectStoreTests(setup: BackendSetup): void {
       assert.deepEqual(await storage.repos.gcNoteUnreachable(repo, [held], start + 1), [start + 1], 'the write cleared the note');
     });
 
+    it('shows no reader beside an ordered batch an object of it without those given before it', async (t) => {
+      const { storage, repo } = await setup(t);
+
+      // A chain of objects of a few KiB, each naming the one before it, so a
+      // store that writes some at once has work in flight to be seen through
+      const chain: Uint8Array[] = [];
+      for (let i = 0; i < 64; i++) {
+        const before = i === 0 ? 'nothing' : computeHash(chain[i - 1]!);
+        chain.push(bytes(`link ${i}, naming ${before} `.padEnd(3 * 1024, '.')));
+      }
+      const hashes = chain.map((data) => computeHash(data));
+
+      // A reader beside the write asks for the objects from the last given to
+      // the first, one after another. Objects only appear while the batch is
+      // written and nothing deletes one, so an object found stays found: when
+      // a later object is found and an earlier one, asked after it, is not,
+      // the earlier one was absent when the later one was found, and the store
+      // held an object of the batch without one given before it.
+      const observe = async (): Promise<string | undefined> => {
+        let found: number | undefined;
+        for (let i = hashes.length - 1; i >= 0; i--) {
+          const present = await storage.objects.exists(repo, hashes[i]!);
+          if (present) found ??= i;
+          else if (found !== undefined) return `object ${found} was held without object ${i}, given before it`;
+        }
+        return undefined;
+      };
+
+      const writing = storage.objects.writeOrdered(repo, chain);
+      let settled = false;
+      const ended = writing.then(() => { settled = true; }, () => { settled = true; });
+      const seen: string[] = [];
+      let observations = 0;
+      while (!settled) {
+        const seenNow = await observe();
+        if (seenNow !== undefined) seen.push(seenNow);
+        observations++;
+        // A macrotask, so a store whose work is I/O makes progress between
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      await ended;
+
+      assert.deepEqual(await writing, hashes);
+      assert.deepEqual(seen, [], `in ${observations} observations beside the write`);
+      assert.equal(await observe(), undefined);
+      assert.deepEqual(await storage.objects.touch(repo, hashes), hashes.map(() => true), 'every object is held once the write has ended');
+    });
+
+    it('names bytes by its own hash, at once, as the portable hash and its writes name them', async (t) => {
+      const { storage, repo } = await setup(t);
+      const objects = storage.objects;
+
+      // Empty, small, and a mebibyte of bytes that differ along it. The hash
+      // answers a string, not a promise, so it is compared as it answers.
+      const large = new Uint8Array(1024 * 1024);
+      for (let i = 0; i < large.length; i++) large[i] = (i * 31 + (i >>> 8)) & 0xff;
+      for (const data of [new Uint8Array(0), bytes('a small object'), large]) {
+        assert.equal(objects.hash(data), computeHash(data), `${data.length} bytes`);
+        assert.equal(await objects.write(repo, data), objects.hash(data));
+      }
+    });
+
     it('writes a stream of chunks as the object of their bytes', async (t) => {
       const { storage, repo } = await setup(t);
       async function* chunks(): AsyncIterable<Uint8Array> {

@@ -804,6 +804,8 @@ export async function packageZipOpenFrom(
         writeStream: refuse('write an object'),
         touch: refuse('re-reference an object'),
         adoptFile: refuse('adopt a file'),
+        // Naming bytes writes nothing: the backend's own hash
+        hash: objects.hash.bind(objects),
         read: async (repo, hash) => (await readObject(hash)) ?? objects.read(repo, hash),
         readRange: async (repo, hash, offset, length) => {
           const data = await readObject(hash);

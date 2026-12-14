@@ -532,8 +532,11 @@ inline — the HTTP response carries only the outcome + commit hash).
 > is made — a failed or timed-out program, a delta that disagrees with the
 > state — stores nothing of what it held; one that loses the conditional write
 > has stored its objects, orphans for gc as in the algorithm above, and its
-> retry holds a batch of its own. An attempt that makes more than 64 MiB
-> (`PENDING_BYTES`) stores what it holds, in order, as it goes. Only a
+> retry, or its patch rebased onto the newer head, stores a batch of its own
+> before its own swing. What is held is named by the store's own hash
+> (`ObjectStore.hash`, which every store gives: Node's, on a local
+> repository). An attempt that makes more than 64 MiB (`PENDING_BYTES`)
+> stores what it holds, in order, as it goes. Only a
 > mutation's attempt writes so: an index build, a system commit, a compaction
 > and a load store as they did.
 

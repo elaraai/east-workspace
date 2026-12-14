@@ -406,6 +406,17 @@ export class WebObjectStore implements ObjectStore {
     return hashes;
   }
 
+  /**
+   * Names bytes as {@link write} names them: by East's SHA-256, the portable
+   * hash, which runs wherever the store does.
+   *
+   * @param data - The bytes
+   * @returns Their SHA256 hash, in lowercase hex
+   */
+  hash(data: Uint8Array): string {
+    return computeHash(data);
+  }
+
   async writeStream(repo: string, stream: AsyncIterable<Uint8Array>): Promise<string> {
     return this.write(repo, await collect(stream));
   }

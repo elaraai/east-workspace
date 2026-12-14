@@ -76,7 +76,7 @@ import {
   splitFlatManifestBySource,
 } from './record-composite.js';
 import { readDatasetWhole, readManifest } from './dataset-open.js';
-import { markReachable } from './gc-graph.js';
+import { gcObjectReaders, markReachable, touchReachable } from './gc-graph.js';
 import { datasetWrite } from './trees.js';
 import { DatasetRefConflictError } from './errors.js';
 import { functionCallResult, functionCallRun, functionCallStart } from './execution/functionCall.js';
@@ -843,5 +843,110 @@ describe('composite records core', () => {
     assert.equal(postResetRef.value.versions.has('$pending'), false, '$reset must clear $pending');
     const postResetSt = await readRecordState(storage, repo, postResetRef.value.hash);
     assert.equal(postResetSt.kind, 'plain', 'reset composite -> plain must hold plain record state');
+  });
+
+  it('stores every object a rebased patch commits before its swing names them, when another writer took the first swing', async () => {
+    const rebaseJobs = e3.recordComposite('rebase_jobs', JobRow, {
+      sources: (source) => ({
+        erp: source.load(StringType, ArrayType(DeliveryRow), () => {}),
+        own: source.mutations(StringType),
+        plan: source.mutations(StringType),
+      }),
+      initial: {
+        own: new Map([['j-1', job('open', 4n, 0)]]),
+        plan: new Map([['p-1', job('open', 2n, 0)]]),
+      },
+      indexes: (index) => ({
+        by_status: index.on(['status']),
+        totals_by_status: index.totals({ on: ['status'], from: 'start', to: 'end', tile: 'day' }),
+      }),
+      mutations: (mutation) => ({ patch: mutation.patch() }),
+    });
+    const zip = join(tempDir, 'composite-rebase.zip');
+    await e3.export(e3.package('composite_rebase', '1.0.0', rebaseJobs), zip);
+    await packageImport(storage, repo, zip);
+    await workspaceCreate(storage, repo, 'ws-rebase');
+    await workspaceDeploy(storage, repo, 'ws-rebase', 'composite_rebase', '1.0.0', { runner });
+
+    const TableType = rebaseJobs.type;
+    const KeyType = rebaseJobs.type.key;
+    const keyCmp = compareFor(KeyType);
+    const insert = (key: ValueTypeOf<typeof KeyType>, row: JobRowVal): Uint8Array =>
+      encodeBeast2For(PatchType(TableType))(variant('patch', new SortedMap([[key, variant('insert', row)]], keyCmp)));
+    // Rows on a day the initial rows are not, so both writes move the summary's
+    // merged manifest, which the rebase then applies its own delta to again
+    const ownRow = job('open', 3n, 1);
+    const planRow = job('open', 5n, 1);
+
+    // The mutation's first swing is lost to another writer's patch of another
+    // part of the record, committed just before it
+    let swings = 0;
+    let units = 0;
+    let unitsAtFirstSwing: number | undefined;
+    const racedDatasets = new Proxy(storage.datasets, {
+      get(target, prop, receiver) {
+        const val = Reflect.get(target, prop, receiver) as unknown;
+        if (prop === 'writeIf' && typeof val === 'function') {
+          return async (...args: unknown[]) => {
+            swings++;
+            if (swings === 1) {
+              unitsAtFirstSwing = units;
+              const other = await recordMutate(storage, runner, repo, 'ws-rebase', 'rebase_jobs', 'patch', [insert(variant('plan', 'p-2'), planRow)], { actor: 'test:other' });
+              assert.equal(other.kind, 'committed', JSON.stringify(other));
+            }
+            return (val as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        }
+        return typeof val === 'function' ? (val as (...a: unknown[]) => unknown).bind(target) : val;
+      },
+    });
+    const racedStorage = new Proxy(storage, {
+      get(target, prop, receiver) {
+        if (prop === 'datasets') return racedDatasets;
+        const val = Reflect.get(target, prop, receiver) as unknown;
+        return typeof val === 'function' ? (val as (...a: unknown[]) => unknown).bind(target) : val;
+      },
+    });
+    // The units the mutation runs, so a rerun of its program shows
+    const countingRunner = new Proxy(runner, {
+      get(target, prop, receiver) {
+        const val = Reflect.get(target, prop, receiver) as unknown;
+        if (typeof val !== 'function') return val;
+        if (prop !== 'execute') return (val as (...a: unknown[]) => unknown).bind(target);
+        return (...args: unknown[]) => {
+          units++;
+          return (val as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    });
+
+    const out = await recordMutate(racedStorage, countingRunner, repo, 'ws-rebase', 'rebase_jobs', 'patch', [insert(variant('own', 'j-2'), ownRow)], { actor: 'test:rebased' });
+    assert.ok(out.kind === 'committed', JSON.stringify(out));
+    assert.equal(swings, 2, 'the first swing is lost and the rebase\'s wins');
+    assert.ok(unitsAtFirstSwing !== undefined && unitsAtFirstSwing > 0, 'the program ran as a unit before the first swing');
+    assert.equal(units, unitsAtFirstSwing, 'the rebase runs no unit: the program is not run again');
+
+    // A fresh handle on the repository sees every object the committed ref
+    // names, and the value both writers made
+    const fresh = new LocalStorage(dirname(repo));
+    const ref = await fresh.datasets.read(repo, 'ws-rebase', 'records/rebase_jobs');
+    assert.ok(ref?.type === 'value');
+    assert.equal(ref.value.hash, out.stateHash);
+    assert.equal(await touchReachable(fresh, repo, [out.commitHash]), true, 'every object the commit reaches is stored');
+    const reachable = [...await markReachable(gcObjectReaders(fresh, repo).readObject, new Set([out.commitHash]))];
+    assert.ok(reachable.includes(out.stateHash));
+    const stored = await fresh.objects.touch(repo, reachable);
+    assert.deepEqual(reachable.filter((_, i) => !stored[i]), [], 'no object the commit reaches is missing');
+
+    const state = await readRecordState(fresh, repo, ref.value.hash);
+    assert.ok(state.kind === 'composite');
+    const value = decodeBeast2For(TableType)(await readDatasetWhole(fresh, repo, state.primary));
+    const expected = new SortedMap([
+      [variant('own', 'j-1'), job('open', 4n, 0)],
+      [variant('own', 'j-2'), ownRow],
+      [variant('plan', 'p-1'), job('open', 2n, 0)],
+      [variant('plan', 'p-2'), planRow],
+    ], keyCmp);
+    assert.ok(equalFor(TableType)(value, expected), 'the record holds both writers\' rows');
   });
 });

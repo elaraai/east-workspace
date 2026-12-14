@@ -14,24 +14,36 @@
  * six targets waits a dozen times or more, one after another, for objects
  * nothing reads until its ref is written.
  *
- * Here the objects are held instead, each named by its content's hash as it is
- * written, and read back from what is held. The write goes on at once, and
- * every object it made is stored in one batch, in the order written, before the
- * ref that names them is: {@link PendingObjects.flush}. An object is written
- * only once those it names are, so the order written puts each after those it
- * names, which is the order {@link ObjectStore.writeOrdered} takes.
+ * Here the objects are held instead, each named as it is written by the
+ * store's own hash ({@link ObjectStore.hash}), the digest the store's writes
+ * name it by, and read back from what is held. The write goes on at once, and
+ * every object it made is stored in one batch, in the order written, before
+ * the ref that names them is: {@link PendingObjects.flush}. An object is
+ * written only once those it names are, so the order written puts each after
+ * those it names, which is the order {@link ObjectStore.writeOrdered} takes.
  *
- * Nothing is stored until the flush, so nothing held is visible to another
- * process: a unit that must read an object — a program's task and its
- * arguments — has it written to the store itself, never here. A write that
- * ends without naming what it made — it lost its place to another, or it
- * failed — flushes nothing and lets its pending objects go: the store never
- * holds them.
+ * What is held is stored by a flush, and before one only where holding it
+ * would not do: a write past the bound on the bytes held
+ * ({@link PendingObjectsOptions.maxBytes}) stores what is held before it
+ * answers, and what is held is stored before a stream or a file is, and before
+ * an object held is placed at a path. Until it is stored, nothing held is
+ * visible to another process, so a unit that must read an object, such as a
+ * program's task and its arguments, has it written to the store itself, never
+ * here.
+ *
+ * A write that fails before it flushes lets what it holds go: the store has
+ * only what was stored before then, past the bound, ahead of a stream or a
+ * file, or before an object held was placed. A flush that fails leaves a
+ * leading part of what it was storing, never an object without those written
+ * before it. A write that flushes has stored all it made before it writes the
+ * ref, as it must for the ref to name any of it, so one that then loses the
+ * ref to another writer leaves its objects in the store, named by nothing: gc
+ * collects them, as it collects what any write that stores as it goes leaves
+ * when it fails.
  *
  * @packageDocumentation
  */
 
-import { computeHash } from './objects.js';
 import type { ObjectStore, StorageBackend } from './storage/interfaces.js';
 
 /**
@@ -76,7 +88,8 @@ export class PendingObjects implements ObjectStore {
   private flushed: Promise<void> = Promise.resolve();
 
   /**
-   * @param store - The store the objects are stored in, once flushed
+   * @param store - The store the objects are stored in, once flushed, whose
+   *   own hash names them
    * @param options - The bound on the bytes held
    */
   constructor(private readonly store: ObjectStore, options: PendingObjectsOptions = {}) {
@@ -85,6 +98,17 @@ export class PendingObjects implements ObjectStore {
 
   get placement(): 'link' | 'download' {
     return this.store.placement;
+  }
+
+  /**
+   * Names bytes as the store does: by its own hash, which names what is held
+   * too.
+   *
+   * @param data - The bytes
+   * @returns Their SHA256 hash, in lowercase hex
+   */
+  hash(data: Uint8Array): string {
+    return this.store.hash(data);
   }
 
   /** The object held under a hash, or `undefined` when none is. */
@@ -101,7 +125,7 @@ export class PendingObjects implements ObjectStore {
     }
     const hashes: string[] = [];
     for (const data of objects) {
-      const hash = computeHash(data);
+      const hash = this.store.hash(data);
       hashes.push(hash);
       if (of.has(hash)) continue;
       // A copy that shares no memory with the caller's: `slice` would answer a
@@ -123,8 +147,8 @@ export class PendingObjects implements ObjectStore {
    * answers once the flushes before it have.
    *
    * @returns Once the store holds every object written before the call
-   * @throws What the store throws, and an `Error` when the store names an
-   *   object otherwise than by its content's hash. Nothing more is stored
+   * @throws What the store throws, and an `Error` when the store's writes
+   *   name an object otherwise than its own hash did. Nothing more is stored
    *   once a flush has failed: every later flush fails as it did.
    */
   flush(): Promise<void> {
@@ -143,8 +167,8 @@ export class PendingObjects implements ObjectStore {
       for (const [repo, objects] of taken) {
         if (objects.size === 0) continue;
         const stored = await this.store.writeOrdered(repo, [...objects.values()]);
-        // Each was named here by its content's hash before it was stored: a
-        // store that names one otherwise holds nothing under the name given
+        // Each was named here by the store's own hash before it was stored: a
+        // store whose writes name one otherwise holds nothing under that name
         for (const [i, hash] of [...objects.keys()].entries()) {
           if (stored[i] !== hash) throw new Error(`the store named an object ${stored[i]}, whose content's hash is ${hash}`);
         }
@@ -183,12 +207,28 @@ export class PendingObjects implements ObjectStore {
     return this.store.adoptFile(repo, file, hash);
   }
 
+  /**
+   * Re-references objects: one held as the touch is asked is answered from
+   * what is held, and the store is asked for the rest, in one call.
+   *
+   * @remarks
+   * Which objects are held is decided once, as the touch is asked, and the
+   * store's answers are matched to the objects it was asked for by that same
+   * decision. A flush that stores what is held, or a write that holds more,
+   * while the store answers changes neither.
+   *
+   * @param repo - Repository identifier
+   * @param hashes - SHA256 hashes of the objects
+   * @returns For each object, in the order given, true when it is held or the
+   *   store holds it, and false when neither does
+   */
   async touch(repo: string, hashes: readonly string[]): Promise<boolean[]> {
     // An object held is written, and so re-referenced, when it is stored
-    const stored = hashes.filter((hash) => this.find(repo, hash) === undefined);
-    const touched = stored.length === 0 ? [] : await this.store.touch(repo, stored);
+    const fromHeld = hashes.map((hash) => this.find(repo, hash) !== undefined);
+    const asked = hashes.filter((_, i) => !fromHeld[i]);
+    const touched = asked.length === 0 ? [] : await this.store.touch(repo, asked);
     let at = 0;
-    return hashes.map((hash) => (this.find(repo, hash) !== undefined ? true : touched[at++]!));
+    return fromHeld.map((isHeld) => isHeld || touched[at++]!);
   }
 
   async read(repo: string, hash: string): Promise<Uint8Array> {

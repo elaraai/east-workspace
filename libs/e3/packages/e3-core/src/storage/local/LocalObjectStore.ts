@@ -377,6 +377,17 @@ export class LocalObjectStore implements ObjectStore {
   /** Objects are files here: placing one is a link, or a kernel copy. */
   readonly placement = 'link';
 
+  /**
+   * Names bytes as this store's writes name them: by Node's own SHA-256
+   * (`objects-node.ts`), the portable hash's digest at many times its speed.
+   *
+   * @param data - The bytes
+   * @returns Their SHA256 hash, in lowercase hex
+   */
+  hash(data: Uint8Array): string {
+    return computeHash(data);
+  }
+
   async write(repo: string, data: Uint8Array): Promise<string> {
     return objectWrite(repo, data);
   }

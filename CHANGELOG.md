@@ -340,14 +340,30 @@ requests; this file is the record of behaviour. Changes land under
   conditional write, each object after those it names, where each wave of
   objects waited on the store in turn; an attempt that ends before its commit
   (a failed or timed-out program, a delta that disagrees with the state)
-  stores none of it. The outcomes, the commit and every stored form are as
-  they were.
-  *Breaking for a storage backend:* `ObjectStore` gains a required
-  `writeOrdered(repo, objects)`, which stores objects that name one another in
-  the order given, so the store never holds one of them without those given
-  before it; e3-core's local and in-memory stores and e3-web's implement it,
-  and the object store's contract suite (`objectStoreTests`) holds a backend
-  to it. *Migration:* a backend outside this repository implements the
-  method; writing each object in turn with `write` is a correct one, and a
-  store whose writes are requests sends the bytes at once and registers them
-  in the order given.
+  stores none of it, save what one that makes more than 64 MiB stored as it
+  went. What it holds is named by the store's own hash, so on a local
+  repository by Node's SHA-256. The outcomes, the commit and every stored form
+  are as they were.
+  *Breaking for a storage backend:* `ObjectStore` gains two required members.
+  `writeOrdered(repo, objects)` stores objects that name one another in the
+  order given, so the store never holds one of them without those given
+  before it. `hash(data)` answers at once, with no request, the SHA-256 in
+  lowercase hex that the store names bytes by, the digest its `write` answers
+  for them; what names objects before the store has them asks it, as the
+  mutation above does. e3-core's local and in-memory stores and e3-web's
+  implement both: the local store's hash is Node's own SHA-256, and the
+  in-memory store's and e3-web's the portable `computeHash`. The object
+  store's contract suite (`objectStoreTests`) holds a backend to
+  `writeOrdered`'s answer, to storing an object given twice once and
+  re-referencing one it holds, and to showing no reader beside the write an
+  object of the batch without those given before it; and holds its `hash` to
+  the portable digest and to what its `write` answers. What a failure part way
+  leaves is each backend's own to test, as e3-core's local store and e3-web's
+  store do.
+  *Migration:* a backend outside this repository implements both. Writing each
+  object in turn with `write` is a correct `writeOrdered`, and a store whose
+  writes are requests sends the bytes at once and registers them in the order
+  given. `hash` is one line, the hash the store's writes already name bytes
+  by: on Node the root entry's `computeHash`, Node's own SHA-256, and
+  elsewhere the portable entry's. Something that wraps a store passes `hash`
+  through as it answers, a string and never a promise.

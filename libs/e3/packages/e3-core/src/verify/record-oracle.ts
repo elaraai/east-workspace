@@ -393,6 +393,9 @@ function createPortableScratchStorage(repo: string): StorageBackend {
       for (const d of list) hashes.push(await objectStore.write(_r, d));
       return hashes;
     },
+    hash(data: Uint8Array): string {
+      return computeHash(data);
+    },
     async writeStream(_r: string, stream: AsyncIterable<Uint8Array>): Promise<string> {
       const chunks: Uint8Array[] = [];
       let total = 0;

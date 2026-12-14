@@ -28,7 +28,12 @@ rest: the logic, the routes and the tests.
   the portable one's digest, for a backend on Node to name its writes by,
   while shared modules keep the portable one. An object a store writes is
   hashed by the store: an import checks each by the name its store's write
-  gives it.
+  gives it. Shared code that names objects before the store has them, as a
+  record's mutation names what it holds (`withPendingObjects`), asks the
+  store's own hash (`ObjectStore.hash`), which every store gives and answers
+  at once: the local store's is Node's, and the in-memory store's and
+  e3-web's the portable one. The object store's suite holds it to the
+  portable digest and to what the store's `write` answers.
 - **A store's tests are a contract suite every backend runs, and a route's
   are e3-api-tests**, which every server runs.
 
@@ -88,8 +93,12 @@ before it has its name; the in-memory one writes each in turn; e3-web writes
 the blobs at once and names them in its one catalogue transaction, none after
 one that failed. A store whose writes are requests sends the bytes at once and
 registers them in the order given, a few requests whatever the batch's length,
-so its caller waits on it once. The object store's suite pins it
-(`objectStoreTests`).
+so its caller waits on it once. The object store's suite (`objectStoreTests`)
+holds every backend to the answer, to an object given twice stored once and
+one it holds re-referenced, and to a reader beside the write never finding an
+object of the batch without those given before it. What a failure part way
+leaves is each backend's own to test: the local store's in e3-core's
+`objects.spec.ts`, e3-web's in its `storage/stores.spec.ts`.
 
 **gc beside running work holds nothing.** A backend whose runs last days
 cannot hold a repository still for its gc, so gc given a retention window

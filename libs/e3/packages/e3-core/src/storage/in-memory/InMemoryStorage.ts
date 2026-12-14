@@ -87,6 +87,11 @@ class InMemoryObjectStore implements ObjectStore {
     return hashes;
   }
 
+  /** Names bytes as {@link write} names them: by the portable hash. */
+  hash(data: Uint8Array): string {
+    return computeHash(data);
+  }
+
   async touch(repo: string, hashes: readonly string[]): Promise<boolean[]> {
     for (const hash of hashes) checkHash('object hash', hash);
     const repoObjects = this.getRepoObjects(repo);

@@ -100,7 +100,10 @@ interface Call { readonly name: string; readonly at: number; settled: number }
  * A backend that is `inner` as a remote store is: each call to its stores held
  * `delayMs` before it is made, as a round trip holds it, and kept in `calls`;
  * and its objects placed by a download, so a runner fetches the segments it
- * reads rather than having every segment linked in.
+ * reads rather than having every segment linked in. Its objects' hash is the
+ * local store's, answered at once, neither held nor kept: naming bytes asks a
+ * store nothing, so it is no round trip on a remote store either, and the
+ * write's objects are named by it as they are written.
  */
 function counted(inner: StorageBackend, calls: Call[], delayMs: () => number, recording: () => boolean): StorageBackend {
   const wrap = <T extends object>(store: T, name: string): T => new Proxy(store, {
@@ -108,6 +111,7 @@ function counted(inner: StorageBackend, calls: Call[], delayMs: () => number, re
       if (name === 'objects' && property === 'placement') return 'download';
       const value = Reflect.get(target, property, receiver) as unknown;
       if (typeof value !== 'function') return value;
+      if (name === 'objects' && property === 'hash') return (value as (...a: unknown[]) => unknown).bind(target);
       return (...args: unknown[]) => {
         if (!recording()) return (value as (...a: unknown[]) => unknown).apply(target, args);
         const call: Call = { name: `${name}.${String(property)}`, at: performance.now(), settled: 0 };
