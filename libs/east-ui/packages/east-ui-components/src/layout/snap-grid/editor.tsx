@@ -136,7 +136,7 @@ import {
     pageArea, sizeAs, sizeBy, sizeTo, walk,
     type LayoutAxis, type LayoutDrop, type LayoutNode, type LayoutSize, type LayoutSizeKind, type PageLayout,
 } from "./layout.js";
-import { SNAP_GRID_GAP_PX, layoutSize, sizeText, usePageLayout, type PageRead, type SnapGridSizeValue } from "./page-layout.js";
+import { SNAP_GRID_GAP_PX, contentMeasured, layoutSize, sizeText, usePageLayout, type PageObserve, type PageRead, type SnapGridSizeValue } from "./page-layout.js";
 import type { SnapGridEditorCell, SnapGridEditorValue } from "./index.js";
 import { contentHeight, contentWidth, pageLetGo } from "./natural.js";
 import { SnapGridGapCell, SnapGridGroupBox, SnapGridRowCell, dropOfCoord, type Hover, type SnapGridStyles } from "./editor-cells.js";
@@ -405,30 +405,42 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
     const canvasEl = useRef<HTMLDivElement | null>(null);
     const rowsEl = useRef<HTMLDivElement | null>(null);
     const endEl = useRef<HTMLDivElement | null>(null);
+    const lastRoom = useRef<{ readonly whole: number; readonly h: number } | undefined>(undefined);
     const pageRef = useCallback((el: HTMLDivElement | null) => { rowsEl.current = el; }, []);
     const endRef = useCallback((el: HTMLDivElement | null) => { endEl.current = el; }, []);
-    const measure = useCallback((laid: PageLayout | null): PageRead | undefined => {
+    const needContent = useMemo(() => contentMeasured(drawn), [drawn]);
+    const measure = useCallback((laid: PageLayout | null, readRoom: boolean): PageRead | undefined => {
         const canvas = canvasEl.current;
         const rows = rowsEl.current;
         if (phone || canvas === null || rows === null) return undefined;
-        // The room: the height the canvas's frame gives it — less an empty page's end zone — read with the page let go;
-        // in a frame that takes its content's height, none (L9). A page that holds a tile has no end zone. And the
-        // canvas's width, read so and with the page drawn: a page taller than its room scrolls down, and is laid out
-        // in the width its scrollbar leaves (`usePageLayout`), its margin the same on both sides. The canvas scrolled
-        // down its page stays where it stood through the read (`pageLetGo`).
-        const { h, whole } = pageLetGo(rows, () => ({
-            h: Math.max(0, canvas.clientHeight - (endEl.current?.offsetHeight ?? 0)),
-            whole: canvas.clientWidth,
-        }));
+        // Read the canvas's room with the page let go only on initial mount, tree/prop changes, or canvas resizes —
+        // never on inner tile mutations, which would tear down scrollable viewports inside tiles (#1986).
+        let whole: number;
+        let h: number;
+        if (readRoom || lastRoom.current === undefined) {
+            const read = pageLetGo(rows, () => ({
+                h: Math.max(0, canvas.clientHeight - (endEl.current?.offsetHeight ?? 0)),
+                whole: canvas.clientWidth,
+            }));
+            whole = read.whole;
+            h = read.h;
+            if (widthPx !== undefined || whole > 0) lastRoom.current = { whole, h };
+        } else {
+            whole = lastRoom.current.whole;
+            h = lastRoom.current.h;
+        }
         const room = whole > 0 ? { room: { w: whole, h }, drawn: canvas.clientWidth } : { room: { w: widthPx ?? 0, h } };
         const measured = new Map<string, number>();
         if (laid !== null && !laid.column) {
+            const need = contentMeasured(laid.root);
             walk(laid.root, (node) => {
                 const frame = tileEls.current.get(node.key)?.firstElementChild;
                 if (!(frame instanceof HTMLElement)) return;
-                const ch = contentHeight(frame);
-                if (ch > 0) measured.set(`${node.key}h`, ch + SNAP_GRID_GAP_PX);
-                if (node.w.kind === "content") {
+                if (need.h.has(node.key)) {
+                    const ch = contentHeight(frame);
+                    if (ch > 0) measured.set(`${node.key}h`, ch + SNAP_GRID_GAP_PX);
+                }
+                if (need.w.has(node.key)) {
                     const cw = contentWidth(frame);
                     if (cw > 0) measured.set(`${node.key}w`, cw + SNAP_GRID_GAP_PX);
                 }
@@ -436,11 +448,15 @@ export const SnapGridEditor = memo(function SnapGridEditor({ value, storageKey, 
         }
         return { ...room, content: measured };
     }, [phone, widthPx]);
-    const observe = useCallback(() => {
-        const els: Element[] = canvasEl.current === null ? [] : [canvasEl.current];
-        for (const tile of tileEls.current.values()) if (tile.firstElementChild !== null) els.push(tile.firstElementChild);
-        return els;
-    }, []);
+    const observe = useCallback((): PageObserve => {
+        const contentEls: Element[] = [];
+        for (const [key, tile] of tileEls.current) {
+            if ((needContent.h.has(key) || needContent.w.has(key)) && tile.firstElementChild !== null) {
+                contentEls.push(tile.firstElementChild);
+            }
+        }
+        return { room: canvasEl.current, content: contentEls };
+    }, [needContent]);
     const { layout, measured } = usePageLayout(phone ? null : drawn, measure, observe, { w: widthPx ?? 0, h: 0 });
     // One column (L8): a design width under a phone's, or a room narrower than the page's least width.
     const stacked = layout !== null ? layout.column : widthPx !== undefined && widthPx < SNAP_GRID_STACKED_BELOW;

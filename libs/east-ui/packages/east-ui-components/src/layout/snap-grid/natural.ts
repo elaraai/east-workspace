@@ -78,7 +78,8 @@ export function contentWidth(frame: HTMLElement): number {
 
 /**
  * Reads a page's room with the page let go: the page out of the layout for the
- * read, and every box that scrolls it left where it stood.
+ * read, and every box that scrolls it — ancestors over the page and scrolled
+ * viewports inside its tiles (#1986) — left where it stood.
  *
  * @typeParam T - What the read returns
  * @param page - The page's box: what is let go for the read
@@ -86,11 +87,9 @@ export function contentWidth(frame: HTMLElement): number {
  * @returns What `read` returned
  *
  * @remarks
- * With the page let go, a box the page alone gives something to scroll — the
- * builder's canvas's, a host's main area, the page's own — has nothing left to
- * scroll, and the browser brings it to its start as the room is read; left
- * there, the page drawn again stands at its top under a reader who had
- * scrolled down it, at every measure. So each box over the page that is
+ * With the page let go (`display: none`), any ancestor scroller whose content
+ * is the page alone snaps to `0`, and any scrolled descendant inside the page
+ * (virtualized tables, decks, lists) loses its scroll offset too. Each box
  * scrolled from its start is put back where it stood once the page is drawn
  * again, before the page paints.
  */
@@ -99,6 +98,13 @@ export function pageLetGo<T>(page: HTMLElement, read: () => T): T {
     const stood: (readonly [HTMLElement, number, number])[] = [];
     for (let el = page.parentElement; el !== null; el = el.parentElement) {
         if (el.scrollTop !== 0 || el.scrollLeft !== 0) stood.push([el, el.scrollTop, el.scrollLeft]);
+    }
+    const descendants = page.getElementsByTagName("*");
+    for (let i = 0; i < descendants.length; i++) {
+        const el = descendants[i];
+        if (el instanceof HTMLElement && (el.scrollTop !== 0 || el.scrollLeft !== 0)) {
+            stood.push([el, el.scrollTop, el.scrollLeft]);
+        }
     }
     const display = page.style.display;
     page.style.display = "none";

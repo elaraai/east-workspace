@@ -144,4 +144,20 @@ describe("a page's room, read with the page let go", () => {
         pageLetGo(page, () => undefined);
         expect([written, host.scrollTop]).toEqual([[], 243]);
     });
+
+    test("a scrolled descendant inside the page (e.g. a virtualized table viewport) is also restored after display: none (#1986)", () => {
+        const { page } = scrolled();
+        const scroller = document.createElement("div");
+        scroller.setAttribute("data-table-scroll", "");
+        page.append(scroller);
+        scroller.scrollTop = 360;
+        scroller.scrollLeft = 48;
+        pageLetGo(page, () => {
+            // Simulate Chromium resetting descendant scroll offsets when an ancestor is hidden via display: none.
+            scroller.scrollTop = 0;
+            scroller.scrollLeft = 0;
+            return { h: 600 };
+        });
+        expect([scroller.scrollTop, scroller.scrollLeft]).toEqual([360, 48]);
+    });
 });

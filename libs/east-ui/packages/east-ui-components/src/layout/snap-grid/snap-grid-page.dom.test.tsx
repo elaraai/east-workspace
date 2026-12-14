@@ -12,7 +12,7 @@
  */
 
 import { afterEach, describe, expect, test } from "vitest";
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { ChakraProvider } from "@chakra-ui/react";
 import { none, some, variant } from "@elaraai/east";
 import { system } from "../../theme/index.js";
@@ -23,6 +23,7 @@ afterEach(cleanup);
 
 const share = (p: number): SnapGridSizeValue => variant("share", p);
 const fixed = (px: number): SnapGridSizeValue => variant("fixed", BigInt(px));
+const contentSize = (): SnapGridSizeValue => variant("content", null);
 
 /** A tile, at the page's root unless it names its group. */
 const tile = (key: string, width: SnapGridSizeValue, height: SnapGridSizeValue, parent?: string): SnapGridLayoutCell => ({
@@ -96,6 +97,82 @@ describe("the page", () => {
         // A share or content height is its content's own; a fixed one is kept.
         expect(cellEl(c, "trend")!.hasAttribute("data-auto-height")).toBe(true);
         expect(cellEl(c, "kpi")!.hasAttribute("data-auto-height")).toBe(false);
+    });
+
+    test("virtual-scroll mutations inside [data-table-scroll] do not trigger display: none (pageLetGo) or reset scrollTop, while content-sized tiles still re-measure (#1986)", async () => {
+        const cells: SnapGridLayoutCell[] = [
+            tile("records", share(100), fixed(320)),
+            tile("autoTable", share(100), contentSize()),
+        ];
+        const { container } = render(
+            <ChakraProvider value={system}>
+                <SnapGridTiles
+                    cells={cells}
+                    width="1020px"
+                    content={(cell) => (
+                        <div>
+                            <div data-testid={`header-${cell.key}`}>Header</div>
+                            <div data-table-scroll="" data-testid={`scroll-${cell.key}`}>
+                                <div data-testid={`rows-${cell.key}`} />
+                            </div>
+                        </div>
+                    )}
+                />
+            </ChakraProvider>,
+        );
+        const body = container.querySelector<HTMLElement>("[data-snap-grid-body]")!;
+        const fixedScroller = container.querySelector<HTMLElement>("[data-testid='scroll-records']")!;
+        const autoScroller = container.querySelector<HTMLElement>("[data-testid='scroll-autoTable']")!;
+        const fixedRows = container.querySelector<HTMLElement>("[data-testid='rows-records']")!;
+        const autoRows = container.querySelector<HTMLElement>("[data-testid='rows-autoTable']")!;
+        const autoHeader = container.querySelector<HTMLElement>("[data-testid='header-autoTable']")!;
+        const autoCell = cellEl(container, "autoTable") as HTMLElement;
+
+        // Track every time body.style.display is set to "none" after initial mount has settled.
+        let hiddenCount = 0;
+        const styleProto = Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, "display");
+        let curDisplay = body.style.display;
+        Object.defineProperty(body.style, "display", {
+            configurable: true,
+            get: () => curDisplay,
+            set: (val: string) => {
+                if (val === "none") hiddenCount += 1;
+                curDisplay = val;
+                styleProto?.set?.call(body.style, val);
+            },
+        });
+
+        // Simulate scrolled viewports inside both the fixed-height tile and the auto-height tile.
+        fixedScroller.scrollTop = 280;
+        autoScroller.scrollTop = 190;
+
+        // Simulate TanStack Virtual recycling rows inside [data-table-scroll] on both tiles.
+        await act(async () => {
+            const r1 = document.createElement("div");
+            r1.textContent = "row-20";
+            fixedRows.append(r1);
+            const r2 = document.createElement("div");
+            r2.textContent = "row-40";
+            autoRows.append(r2);
+            await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        });
+        expect(hiddenCount).toBe(0);
+        expect(fixedScroller.scrollTop).toBe(280);
+        expect(autoScroller.scrollTop).toBe(190);
+
+        // Mutating content OUTSIDE [data-table-scroll] on the content-sized tile DOES re-measure contentHeight
+        // without calling pageLetGo (display: none).
+        Object.defineProperty(autoCell, "offsetHeight", {
+            configurable: true,
+            get: () => (autoCell.style.height === "auto" ? 260 : 120),
+        });
+        await act(async () => {
+            autoHeader.textContent = "Updated header";
+            await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        });
+        expect(hiddenCount).toBe(0);
+        expect(vars(autoCell)[1]).toBe("280px");
+        expect(autoScroller.scrollTop).toBe(190);
     });
 });
 

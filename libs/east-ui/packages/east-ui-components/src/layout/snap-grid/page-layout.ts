@@ -229,28 +229,100 @@ const sameMeasure = (a: PageMeasure, b: PageMeasure): boolean =>
 const MOST_PASSES = 6;
 
 /**
+ * The leaf tile keys whose content height or content width `layoutPage`
+ * actually reads (#1986): tiles sized `content`, plus flex (`share`/`fill`)
+ * tiles standing across a `content`-sized group. Fixed-height tiles and tiles
+ * inside fixed-height groups never read `contentHeight`, so measuring or
+ * mutation-observing them only causes layout thrash.
+ *
+ * @param root - The page's layout tree; `null` for none
+ * @returns Sets of leaf tile keys needing content height (`h`) and content width (`w`)
+ */
+export function contentMeasured(root: LayoutNode | null): { readonly h: ReadonlySet<string>; readonly w: ReadonlySet<string> } {
+    const h = new Set<string>();
+    const w = new Set<string>();
+    if (root === null) return { h, w };
+    const visit = (node: LayoutNode, needH: boolean, needW: boolean) => {
+        const wantH = node.h.kind === "content" || (needH && node.h.kind !== "fixed");
+        const wantW = node.w.kind === "content" || (needW && node.w.kind !== "fixed");
+        if (!("children" in node)) {
+            if (wantH) h.add(node.key);
+            if (wantW) w.add(node.key);
+            return;
+        }
+        for (const ch of node.children) {
+            // Along a group's axis, flex children claim their least size rather than content;
+            // across it, flex children contribute content size when the group itself wants content.
+            const chNeedH = wantH && (ch.h.kind === "content" || (node.dir === "across" && ch.h.kind !== "fixed"));
+            const chNeedW = wantW && (ch.w.kind === "content" || (node.dir === "down" && ch.w.kind !== "fixed"));
+            visit(ch, chNeedH, chNeedW);
+        }
+    };
+    visit(root, false, false);
+    return { h, w };
+}
+
+/**
+ * Bounded scrollable/virtualized viewports inside tiles (#1986): DOM mutations
+ * inside these containers (e.g. TanStack Virtual recycling rows on wheel scroll)
+ * never change the tile's outer height and must not trigger page re-layout.
+ */
+export const BOUNDED_SCROLL_VIEWPORT = "[data-table-scroll], [data-virtual-rows], [data-deck-cards], [data-studio-list]";
+
+/** Whether a DOM mutation occurred inside a bounded scrollable/virtualized viewport (#1986). */
+export function isScrollViewportMutation(record: MutationRecord): boolean {
+    const node = record.target;
+    const el = node instanceof Element ? node : node.parentElement;
+    return el !== null && el.closest(BOUNDED_SCROLL_VIEWPORT) !== null;
+}
+
+/**
+ * What {@link usePageLayout} observes (#1986): the room container (size-observed
+ * only — a host resize re-reads the room with the page let go) and the
+ * content-sized tile elements (size- and mutation-observed without letting the
+ * page go).
+ */
+export interface PageObserve {
+    /** The container whose box gives the page its room; `null` while unmounted. */
+    readonly room: Element | null;
+    /** The tile elements whose content size the layout reads. */
+    readonly content: Iterable<Element>;
+}
+
+/**
  * A page laid out to the room it is given (L2 to L9): measured before paint,
- * and again as the observed elements change size.
+ * and again as the room or its content-sized tiles change.
  *
  * A page that scrolls down in its room is laid out in the width its scrollbar
- * leaves ({@link roomWidth}).
+ * leaves ({@link roomWidth}). Room reads (`readRoom === true`, which let the
+ * page go via `display: none`) run only on initial mount, tree/prop changes,
+ * and host container resizes — never on inner tile mutations or scrolling
+ * inside bounded viewports (#1986).
  *
  * @param tree - The page; `null` for none
- * @param measure - Reads the room, with the page let go and with it drawn, and the tiles' content at the layout drawn now; `undefined` while nothing is drawn
- * @param observe - The elements whose size changes the room or a tile's content
+ * @param measure - Reads the room (letting the page go only when `readRoom` is true) and content-sized tiles; `undefined` while nothing is drawn
+ * @param observe - The room container and content-sized tile elements to observe
  * @param room - The room before anything is measured: a design width given in px, else none
  * @returns The layout, and what it was laid out from
  */
 export function usePageLayout(
     tree: LayoutNode | null,
-    measure: (layout: PageLayout | null) => PageRead | undefined,
-    observe: () => Iterable<Element>,
+    measure: (layout: PageLayout | null, readRoom: boolean) => PageRead | undefined,
+    observe: () => PageObserve,
     room: LayoutRoom,
 ): { layout: PageLayout | null; measured: PageMeasure } {
     const [measured, setMeasured] = useState<PageMeasure>(() => ({ room, content: new Map() }));
     const layout = useMemo(() => (tree === null ? null
         : layoutPage(tree, measured.room, LAYOUT_DEFAULTS, (key, axis) => measured.content.get(key + axis))), [tree, measured]);
     const measureRef = useRef(measure);
+    const prevTree = useRef<LayoutNode | null>(tree);
+    const prevMeasure = useRef(measure);
+    const roomDirty = useRef(true);
+    if (tree !== prevTree.current || measure !== prevMeasure.current) {
+        prevTree.current = tree;
+        prevMeasure.current = measure;
+        roomDirty.current = true;
+    }
     measureRef.current = measure;
     const passes = useRef(0);
     const widthAt = useRef<RoomWidth | undefined>(undefined);
@@ -259,11 +331,13 @@ export function usePageLayout(
     // commit, since what it measures — the room, a tile's content — is no dependency React sees; the passes stop a chain.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- measured after every commit, held to MOST_PASSES
     useLayoutEffect(() => {
-        const read = measureRef.current(layout);
+        const shouldReadRoom = roomDirty.current || widthAt.current === undefined || widthAt.current.whole === 0;
+        const read = measureRef.current(layout, shouldReadRoom);
         if (read === undefined) {
             passes.current = 0;
             return;
         }
+        if (shouldReadRoom && read.room.w > 0) roomDirty.current = false;
         // A genuine container resize resets the scrollbar-oscillation pass budget so switching devices or resizing the window never stalls.
         if (widthAt.current !== undefined && widthAt.current.whole !== read.room.w) passes.current = 0;
         // The width its own scrollbar leaves it, where one stands in the room.
@@ -278,7 +352,10 @@ export function usePageLayout(
             const resized = Math.abs(next.room.w - measured.room.w) > 20;
             setTimeout(() => {
                 passes.current = 0;
-                if (resized) setTick((t) => t + 1);
+                if (resized) {
+                    roomDirty.current = true;
+                    setTick((t) => t + 1);
+                }
             }, 0);
             return;
         }
@@ -286,27 +363,33 @@ export function usePageLayout(
         passes.current += 1;
         setMeasured(next);
     });
-    // The room, and a tile's content, changing size: measured again. A tile's box is the layout's, so content that
-    // arrives or grows inside it — a visual's answer after its loading state — changes no box an observer of sizes
-    // sees: what is drawn in the page changing is measured again too, once a frame at the most (L2).
+    // The room, and content-sized tiles, changing: measured again. Room resizes mark `roomDirty` so the room is
+    // re-measured with the page let go; content-sized tiles observe size and DOM mutations (ignoring bounded
+    // scrollable/virtualized viewports) and re-measure content without toggling `display: none` on the page (#1986).
     const observeRef = useRef(observe);
     observeRef.current = observe;
     const column = layout?.column ?? true;
     useEffect(() => {
         const again = () => setTick((t) => t + 1);
-        const ro = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(again);
+        const onRoomResize = () => { roomDirty.current = true; again(); };
+        const roomRo = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(onRoomResize);
+        const contentRo = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(again);
         let frame: number | undefined;
         const mo = typeof MutationObserver === "undefined" || typeof requestAnimationFrame === "undefined" ? undefined
-            : new MutationObserver(() => {
+            : new MutationObserver((records) => {
+                if (records.every(isScrollViewportMutation)) return;
                 if (frame !== undefined) return;
                 frame = requestAnimationFrame(() => { frame = undefined; again(); });
             });
-        for (const el of observeRef.current()) {
-            ro?.observe(el);
+        const targets = observeRef.current();
+        if (targets.room !== null) roomRo?.observe(targets.room);
+        for (const el of targets.content) {
+            contentRo?.observe(el);
             mo?.observe(el, { childList: true, subtree: true, characterData: true });
         }
         return () => {
-            ro?.disconnect();
+            roomRo?.disconnect();
+            contentRo?.disconnect();
             mo?.disconnect();
             if (frame !== undefined) cancelAnimationFrame(frame);
         };
