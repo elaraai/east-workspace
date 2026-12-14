@@ -249,6 +249,18 @@ export const RACK_SEALED_OBJECTS = 'sealed-objects';
 export const RACK_RUNS = 'rack-runs';
 
 /**
+ * The report's feature by which a rack says it runs `c-datascience` work on
+ * its GPU: a lease of that tier that asks for a GPU boots a guest that gives
+ * the GPU to east-c-datascience's work. A source grants such a lease only to a
+ * rack whose report names it, whatever GPUs any other rack has, and a run
+ * places such work as though no other rack had one: it runs here, by its
+ * reason (`no-rack-holds:gpu`), when no rack that names it could hold it.
+ * Work of `py-datascience` asks no feature: every rack gives its GPU to that
+ * tier. A rack that does not name it is granted every other lease as before.
+ */
+export const RACK_C_DATASCIENCE_GPU = 'c-datascience-gpu';
+
+/**
  * The header of a heartbeat's answer that names the scopes that ended
  * of those the rack was granted a lease of: a JSON array of their ids. Each is
  * named once, to a rack whose report names {@link RACK_SPLIT_SCOPES}; an
@@ -434,7 +446,8 @@ export interface RackReport {
    * leases), {@link RACK_SEALED_OBJECTS} (it keeps what it fetched and wrote
    * between leases only sealed under its repository's key),
    * {@link RACK_DATA_ORIGINS} (it fetches a data URL on any origin its
-   * source's hello lists).
+   * source's hello lists), {@link RACK_RUNS} (it hosts a whole rack run),
+   * {@link RACK_C_DATASCIENCE_GPU} (it runs `c-datascience` work on its GPU).
    */
   readonly features: readonly string[];
   /** The platform environments are installed for, as e3-core names one

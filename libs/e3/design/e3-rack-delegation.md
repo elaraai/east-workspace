@@ -276,9 +276,24 @@ the platform and torch, and an environment built over it leaves them to the
 image, whatever platforms the runner names. Such work takes a GPU only when
 its rule asks for one (its lease's `resources.gpu`). It never falls back to
 `py`, which would send torch with the environment: work no rack of its tier
-takes runs here (`no-rack-for-tier:py-datascience`). Only an `east-py` task
-may ask for a GPU (`gpu-not-east-py` otherwise); with no GPU on any rack the
-task runs locally (`no-rack-holds:gpu`).
+takes runs here (`no-rack-for-tier:py-datascience`). An `east-c` task runs on
+`c-datascience` when its platforms name `east-c-datascience`, and its rule may
+ask for a GPU there too: the lease is of that tier, its `resources.gpu` true.
+Only those two may ask for a GPU (`gpu-not-east-py` otherwise, the name from
+when `east-py` alone could); with no GPU on any rack the task runs locally
+(`no-rack-holds:gpu`).
+
+A rack gives its GPU to a tier's work by a word of its report the tier names
+(`RACK_GPU_FEATURES`, `rackGivesGpu`): `c-datascience` names
+`c-datascience-gpu` (`RACK_C_DATASCIENCE_GPU`), which a rack reports when its
+guest gives the GPU to east-c-datascience's work; `py-datascience` names none,
+as before. It is part of the one rule a source grants by and a run places by
+(`rackEverHolds`): a rack that does not name the word could never hold the
+tier's GPU work, so the hub never grants it such a lease, nor a rack run whose
+tasks ask for one, and holds no line at it for one; the launching machine
+counts no room on it (`rackRoom`), and work no rack that names it could hold
+runs here, `no-rack-holds:gpu`. The lease carries no new field, and a rack's
+report a word more (a JSON list, read by its words), so no wire changes.
 
 ## Environments
 
@@ -394,8 +409,9 @@ slot-based rack's slots). The body leases a unit only to a rack that caps it at
 what its lease asks (`rackCapsUnits`: one that admits by its resources); any
 other unit runs here, under the run's own budget and guard
 (`no-rack-caps-units:<tier>` where the racks of its tier cap none). The hub
-grants by the same rule (`rackEverHolds`, which the body's `rackCouldHold`
-reads too): a rack that reports no resources, or that this hub has not heard
+grants by the same rule (`rackEverHolds`, given the lease's tier and the
+rack's features, which the body's `rackCouldHold` reads too, given the work's
+tier): a rack that reports no resources, or that this hub has not heard
 report, is never granted a unit, whatever its poll offers, so in a fleet of
 both kinds no unit reaches a rack that caps nothing; and a unit's lease must
 name what it asks. So a unit always runs where something stops it when it

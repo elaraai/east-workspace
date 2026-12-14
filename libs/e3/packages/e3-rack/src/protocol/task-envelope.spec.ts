@@ -5,9 +5,10 @@
 
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
-import { RACK_OBJECT_KEY_BYTES, RACK_PHASE_MARKS, RACK_REASON_CODES, describeRackPhases, describeRackReason, leaseFits, leaseFitsRack, leaseReserve, readRackLeaseObjectKey,
-  readRackLeaseResources, readRackLeaseScope, readRackPhases, readRackReason, readRackRetries, writeRackLeaseObjectKey } from './task-envelope.js';
-import { RACK_SCOPES_ENDED_MAX, readRackScopesEnded, readRackWaiting } from './rack-json.js';
+import { RACK_GPU_FEATURES, RACK_OBJECT_KEY_BYTES, RACK_PHASE_MARKS, RACK_REASON_CODES, describeRackPhases, describeRackReason, leaseFits, leaseFitsRack, leaseReserve,
+  rackEverHolds, rackGivesGpu, readRackLeaseObjectKey, readRackLeaseResources, readRackLeaseScope, readRackPhases, readRackReason, readRackRetries,
+  writeRackLeaseObjectKey } from './task-envelope.js';
+import { RACK_C_DATASCIENCE_GPU, RACK_SCOPES_ENDED_MAX, readRackScopesEnded, readRackWaiting } from './rack-json.js';
 
 it('reads a result\'s reason for the fields it knows, keeps a code of a later release, and leaves out what it cannot read, refusing nothing', () => {
   assert.equal(readRackReason(undefined), undefined);
@@ -76,6 +77,26 @@ it('reads what a lease asks of a rack, and whether a rack\'s offer holds it', ()
   assert.deepEqual(readRackWaiting('{"cores":1,"memoryBytes":34359738368,"gpus":0,"ms":12000,"later":1}'), { cores: 1, memoryBytes: 34359738368, gpus: 0, ms: 12000 });
   assert.equal(readRackWaiting(null), undefined);
   assert.equal(readRackWaiting('not json'), undefined);
+});
+
+it('gives GPU work of a tier that names a feature only to a rack that names it, by the one rule a source grants by and a run places by', () => {
+  assert.equal(RACK_C_DATASCIENCE_GPU, 'c-datascience-gpu', 'the word racks name');
+  assert.deepEqual([...RACK_GPU_FEATURES], [['c-datascience', 'c-datascience-gpu']], 'py-datascience names none');
+  assert.equal(rackGivesGpu('c-datascience', []), false);
+  assert.equal(rackGivesGpu('c-datascience', ['resources', RACK_C_DATASCIENCE_GPU]), true);
+  for (const tier of ['py-datascience', 'node', 'c', 'constructor', '__proto__']) assert.equal(rackGivesGpu(tier, []), true, tier);
+  const gpu = { kind: 'task', cores: 2, memoryBytes: 4 * 1024 ** 3, gpu: true } as const;
+  const all = { cores: 8, memoryBytes: 64 * 1024 ** 3, gpus: 1 };
+  // A rack with a GPU that does not name the feature never holds it, by its resources or its slots
+  assert.equal(rackEverHolds(gpu, all, 'c-datascience', ['resources']), false);
+  assert.equal(rackEverHolds(gpu, undefined, 'c-datascience', []), false);
+  assert.equal(rackEverHolds(gpu, all, 'c-datascience', ['resources', RACK_C_DATASCIENCE_GPU]), true);
+  assert.equal(rackEverHolds(gpu, undefined, 'c-datascience', [RACK_C_DATASCIENCE_GPU]), true);
+  // The feature gives no GPU a rack does not have
+  assert.equal(rackEverHolds(gpu, { ...all, gpus: 0 }, 'c-datascience', ['resources', RACK_C_DATASCIENCE_GPU]), false);
+  // Work that asks for none, and py-datascience's GPU work, ask no feature
+  assert.equal(rackEverHolds({ ...gpu, gpu: false }, all, 'c-datascience', ['resources']), true);
+  assert.equal(rackEverHolds(gpu, all, 'py-datascience', ['resources']), true);
 });
 
 it('reads a result\'s phases for the marks and counts it knows, keeps a mark of a later release, and leaves out what it cannot read, refusing nothing (#1723)', () => {

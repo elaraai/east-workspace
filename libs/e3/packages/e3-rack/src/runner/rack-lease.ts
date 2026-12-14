@@ -732,13 +732,15 @@ export class RackFleet {
    * Why no rack could ever hold work asking this much, with nothing else on
    * it, or null when one could: work no rack could hold is not queued, since
    * it would wait for ever, and for want of memory runs locally by that name.
+   * Work that asks for a GPU no rack gives its tier (`rackGivesGpu`) is held
+   * by none, whatever GPUs the racks have.
    * @param needs - What the work asks
    * @returns The reason it runs locally, or null
    */
   unheld(needs: RackLeaseResources): LocalReason | null {
     const racks = this.racks();
     if (racks.length === 0) return { reason: 'fallback:rack-unavailable' };
-    if (racks.some((rack) => rackCouldHold(rack, needs))) return null;
+    if (racks.some((rack) => rackCouldHold(rack, needs, this.verdict.tier))) return null;
     const most = Math.max(...racks.map((rack) => rackResources(rack)?.memoryBytes ?? 0));
     return needs.memoryBytes > most
       ? { reason: 'memory-limit-exceeded', detail: { code: 'memory-limit-exceeded', needsBytes: needs.memoryBytes, limitBytes: most } }
@@ -752,7 +754,7 @@ export class RackFleet {
    * @returns The count, which may be below zero
    */
   room(needs: RackLeaseResources): number {
-    return this.racks().reduce((sum, rack) => sum + rackRoom(rack, needs), 0) - Number(this.session.capacity().queued);
+    return this.racks().reduce((sum, rack) => sum + rackRoom(rack, needs, this.verdict.tier), 0) - Number(this.session.capacity().queued);
   }
 
   /**
@@ -800,7 +802,7 @@ export class RackFleet {
     const never = this.unheld(asked);
     if (never !== null) return { kind: 'local', why: never };
     // Weighed before its layers are built: work that runs here builds none
-    const weighed = options.weigh === undefined ? null : await options.weigh(asked, this.racks().filter((rack) => rackCouldHold(rack, asked)));
+    const weighed = options.weigh === undefined ? null : await options.weigh(asked, this.racks().filter((rack) => rackCouldHold(rack, asked, this.verdict.tier)));
     if (weighed !== null) return { kind: 'local', why: weighed };
     if (options.signal?.aborted) return { kind: 'aborted' };
     const environment = this.verdict.environment;
@@ -810,7 +812,7 @@ export class RackFleet {
       // could never hold the work. The work is then a rack's whose platform
       // they were built for.
       const wanted = new Map<string, { platform: string; image?: RackTierImage }>();
-      for (const rack of this.racks().filter((candidate) => rackCouldHold(candidate, asked)).filter(composes)) {
+      for (const rack of this.racks().filter((candidate) => rackCouldHold(candidate, asked, this.verdict.tier)).filter(composes)) {
         const image = this.image(rack);
         wanted.set(layersFor(rack.target.value, image), { platform: rack.target.value, ...(image !== undefined && { image }) });
       }

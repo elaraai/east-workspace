@@ -16,7 +16,11 @@ export type RackTier = 'node' | 'py' | 'py-datascience' | 'c' | 'c-datascience';
  * (`no-wheel:<package>`, `native-package:<package>`, `pnpm`, `build-failed`).
  * A call that names no function (`no-function-name`) has no rule to select it.
  * A merge unit of a split task whose rule, or the policy's default, keeps its
- * merges here (`merges-local`) runs here, its pieces on a rack.
+ * merges here (`merges-local`) runs here, its pieces on a rack. A task whose
+ * rule asks for a GPU and whose runner's work takes none (`gpu-not-east-py`:
+ * it is neither an `east-py` task nor an `east-c` task whose platforms name
+ * `east-c-datascience`; the name is from when only `east-py` work took one)
+ * runs here.
  */
 export type IneligibleReason = 'no-task-name' | 'no-function-name' | 'not-selected' | 'merges-local' | 'custom-runner' | 'gpu-not-east-py'
   | `environment:${string}` | `non-stock-platform:${string}` | `host-coupled:${string}` | 'unscannable';
@@ -42,6 +46,20 @@ export interface RackTierAsks {
 const DATASCIENCE_IMAGE_DISTRIBUTIONS: readonly string[] = ['elaraai-east-py-datascience', 'torch'];
 
 /**
+ * Whether a runner's work may take a rack's GPU: work that runs on a
+ * datascience tier, whose platform uses one. An `east-py` task always may,
+ * its rule's ask moving it to `py-datascience`; an `east-c` task when its
+ * platforms name `east-c-datascience`, which runs it on `c-datascience`.
+ */
+function takesGpu(runner: RunnerValue): boolean {
+  switch (runner.type) {
+    case 'east_py': return true;
+    case 'east_c': return runner.value.platforms.includes('east-c-datascience');
+    default: return false;
+  }
+}
+
+/**
  * Chooses the runtime image a task's work runs over, refusing a
  * project-specific command, and a platform package a rack has nowhere to
  * find: one named by a task that declares no environment.
@@ -50,9 +68,16 @@ const DATASCIENCE_IMAGE_DISTRIBUTIONS: readonly string[] = ['elaraai-east-py-dat
  * when its platforms name `east-py-datascience`, the environment it declares
  * installs the datascience platform or torch, or its rule asks for a GPU.
  * That image holds the platform and what it installs, torch among it, so an
- * environment built over it leaves them to the image; it is also the tier a
- * rack gives its GPU to, which the work takes only when its rule asks for
- * one. Only an `east-py` task may ask for one.
+ * environment built over it leaves them to the image. An `east-c` task runs
+ * on `c-datascience` when its platforms name `east-c-datascience`.
+ *
+ * The two datascience tiers are those a rack gives its GPU to, which work
+ * takes only when its rule asks for one: an `east-py` task, on
+ * `py-datascience`, and an `east-c` task on `c-datascience`. A rule that asks
+ * a GPU of any other task leaves it here (`gpu-not-east-py`). Which rack's
+ * GPU the work is given is the hub's to say, by the tier: a rack gives its GPU
+ * to `c-datascience` work only when its report names `c-datascience-gpu`
+ * (`RACK_C_DATASCIENCE_GPU`, `rackGivesGpu`).
  *
  * @param runner - The task's wire runner
  * @param asks - Whether the task declares an environment, what that
@@ -63,7 +88,7 @@ const DATASCIENCE_IMAGE_DISTRIBUTIONS: readonly string[] = ['elaraai-east-py-dat
  */
 export function rackTierFor(runner: RunnerValue, asks: RackTierAsks = {}): { tier: RackTier } | { ineligible: IneligibleReason } {
   if (runner.type === 'custom') return { ineligible: 'custom-runner' };
-  if (asks.gpu === true && runner.type !== 'east_py') return { ineligible: 'gpu-not-east-py' };
+  if (asks.gpu === true && !takesGpu(runner)) return { ineligible: 'gpu-not-east-py' };
   if (asks.environment !== true) {
     const stock: readonly string[] = STOCK_PLATFORMS_BY_RUNNER[runner.type];
     const unknown = runner.value.platforms.find((name) => !stock.includes(name));
