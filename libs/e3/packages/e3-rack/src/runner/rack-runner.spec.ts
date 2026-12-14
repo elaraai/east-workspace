@@ -66,7 +66,7 @@ async function fixture(options: RackHubOptions = {}) {
     cleanup.push(() => rack.close());
     return rack;
   };
-  const agent = async (as: Pick<TestRackAgentOptions, 'timings' | 'faults' | 'resources' | 'capacity' | 'peak' | 'tiers'> = {}) => {
+  const agent = async (as: Pick<TestRackAgentOptions, 'timings' | 'faults' | 'resources' | 'capacity' | 'peak' | 'tiers' | 'cDatascienceGpu'> = {}) => {
     const mint = await client.enroll();
     const peer = await TestRackAgent.enroll(mint.apiUrl, mint.enrollmentToken, { certificateSha256: mint.certificateSha256.type === 'some' ? mint.certificateSha256.value : undefined, ...as });
     cleanup.push(() => peer.close()); return peer;
@@ -675,6 +675,39 @@ it('leases a task whose size names more cores than any rack has for the most a r
   await withGpu.complete(grant, { taskName: 'length', status: 'failed', state: 'failed', exitCode: 1, error: 'the task failed', reason: { code: 'task-error' } });
   assert.equal((await running).state, 'failed');
   assert.deepEqual(local(), []);
+});
+
+it('leases an east-c-datascience task whose rule asks for a GPU on c-datascience, and only to a rack that names c-datascience-gpu', async () => {
+  const GiB = 1024 ** 3;
+  // An idle poll answers at once, so a rack that is granted nothing says so
+  const f = await fixture({ leaseWindowMs: 200 });
+  const local = () => f.placements.flatMap((event) => event.kind === 'placed' && event.where === 'local' ? [event] : []);
+  const base = decodeTaskObject(await f.storage.objects.read(f.repo, f.hash));
+  const datascience = await f.storage.objects.write(f.repo, encodeBeast2For(TaskObjectType)({ ...base,
+    runner: variant('east_c', { platforms: ['east-c-std', 'east-c-datascience'], decode: variant('lazy', null) }) }));
+  // A rack of the tier with a GPU, which does not say it runs c-datascience work on it: no rack holds the work, by that
+  // name, and nothing is queued. Whether this machine's east-c then runs it is not this test's.
+  const unnamed = await f.agent({ resources: { cores: 4, memoryBytes: 64 * GiB, gpus: 1 }, tiers: ['c-datascience'] });
+  const gpu = await f.open({ policy: setRule(f.policy, 'length', 'rack', { size: 'small', gpu: true }) });
+  await gpu.runner.execute(f.storage, datascience, f.inputs, { taskName: 'length' }).catch(() => undefined);
+  assert.deepEqual(local().map((event) => [event.reason, event.detail]), [['no-rack-holds:gpu', undefined]]);
+  assert.equal((await f.client.status()).capacity.queued, 0n, 'it is not queued to wait for ever');
+
+  // A rack that names the feature: the lease asks for the GPU on c-datascience, and the rack that does not name it is
+  // never granted it, though it has a GPU free and polls first
+  const named = await f.agent({ resources: { cores: 4, memoryBytes: 64 * GiB, gpus: 1 }, tiers: ['c-datascience'], cDatascienceGpu: true });
+  await gpu.refreshSlots();
+  f.placements.length = 0;
+  const other = [await datasetWrite(f.storage, f.repo, 'a c-datascience GPU task', StringType)];
+  const running = gpu.runner.execute(f.storage, datascience, other, { taskName: 'length' });
+  await until(async () => (await f.client.status()).capacity.queued === 1n);
+  assert.equal(await unnamed.claim(), null, 'a rack that does not name c-datascience-gpu is granted none of it');
+  const grant = await named.claim(); assert(grant);
+  assert.equal(grant.tier, 'c-datascience');
+  assert.deepEqual(named.bookedFor(grant.leaseId), { kind: 'task', cores: 2, memoryBytes: 4 * GiB, gpu: true });
+  await named.complete(grant, { taskName: 'length', status: 'failed', state: 'failed', exitCode: 1, error: 'the task failed', reason: { code: 'task-error' } });
+  assert.equal((await running).state, 'failed');
+  assert.deepEqual(local(), [], 'nothing of it ran here');
 });
 
 // ── Function calls ─────────────────────────────────────────────────────────

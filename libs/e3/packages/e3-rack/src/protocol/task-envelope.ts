@@ -28,7 +28,7 @@
  */
 
 import type { RunnerDetachedEvent, RunnerRun, RunnerTaskEvent, RunnerUnitEvent } from '../runner-event.js';
-import { isRackScopeId, type RackResources } from './rack-json.js';
+import { RACK_C_DATASCIENCE_GPU, isRackScopeId, type RackResources } from './rack-json.js';
 
 /** The version of the lease event this build writes and reads. */
 export const RACK_LEASE_VERSION = 2;
@@ -145,6 +145,36 @@ export function leaseFitsRack(needs: RackLeaseResources, all: RackResources): bo
 }
 
 /**
+ * The feature a rack's report names for its GPU to be given to work of a
+ * tier, by the tier. A tier not named here is given the GPU of every rack
+ * that has one, with no feature named: `py-datascience`'s, as it always was.
+ */
+export const RACK_GPU_FEATURES: ReadonlyMap<string, string> = new Map([['c-datascience', RACK_C_DATASCIENCE_GPU]]);
+
+/**
+ * Whether a rack gives its GPU to work of a tier: on a tier that names a
+ * feature for it ({@link RACK_GPU_FEATURES}), only a rack whose report names
+ * that feature; on any other, every rack. What the rack has is
+ * {@link rackEverHolds}'s to judge.
+ *
+ * @param tier - The work's tier
+ * @param features - What the rack's report names; none of a rack that has
+ *   not reported
+ * @returns Whether the rack gives its GPU to the tier's work
+ *
+ * @example
+ * ```ts
+ * rackGivesGpu('c-datascience', ['resources']); // false
+ * rackGivesGpu('c-datascience', ['resources', RACK_C_DATASCIENCE_GPU]); // true
+ * rackGivesGpu('py-datascience', []); // true
+ * ```
+ */
+export function rackGivesGpu(tier: string, features: readonly string[]): boolean {
+  const feature = RACK_GPU_FEATURES.get(tier);
+  return feature === undefined || features.includes(feature);
+}
+
+/**
  * Whether a rack could ever hold a lease's work: the one rule a source grants
  * by and a run places by.
  *
@@ -153,20 +183,27 @@ export function leaseFitsRack(needs: RackLeaseResources, all: RackResources): bo
  * they hold ({@link leaseFitsRack}). One that says none admits by its slots
  * and caps nothing: it holds a whole task, and never a unit of a split task,
  * which runs only where something stops it when it outgrows its share. Nor
- * does a rack that has not yet said what it is.
+ * does a rack that has not yet said what it is. Work that asks for a GPU is
+ * held only by a rack that gives its GPU to the work's tier
+ * ({@link rackGivesGpu}), whatever GPUs it has.
  *
  * @param needs - What the lease asks
  * @param all - All the rack has, as its report says; undefined of a rack that
  *   reports none, or has not reported
+ * @param tier - The lease's tier
+ * @param features - What the rack's report names; none of a rack that has
+ *   not reported
  * @returns Whether the rack could ever hold it
  *
  * @example
  * ```ts
- * rackEverHolds({ kind: 'unit', cores: 1, memoryBytes: 3 * 1024 ** 3, gpu: false }, undefined); // false
- * rackEverHolds({ kind: 'task', cores: 1, memoryBytes: 3 * 1024 ** 3, gpu: false }, undefined); // true
+ * rackEverHolds({ kind: 'unit', cores: 1, memoryBytes: 3 * 1024 ** 3, gpu: false }, undefined, 'node', []); // false
+ * rackEverHolds({ kind: 'task', cores: 1, memoryBytes: 3 * 1024 ** 3, gpu: false }, undefined, 'node', []); // true
+ * rackEverHolds({ kind: 'task', cores: 1, memoryBytes: 3 * 1024 ** 3, gpu: true }, { cores: 8, memoryBytes: 2 ** 36, gpus: 1 }, 'c-datascience', ['resources']); // false
  * ```
  */
-export function rackEverHolds(needs: RackLeaseResources, all: RackResources | undefined): boolean {
+export function rackEverHolds(needs: RackLeaseResources, all: RackResources | undefined, tier: string, features: readonly string[]): boolean {
+  if (needs.gpu && !rackGivesGpu(tier, features)) return false;
   return all === undefined ? needs.kind !== 'unit' : leaseFitsRack(needs, all);
 }
 

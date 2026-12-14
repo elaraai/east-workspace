@@ -1,6 +1,6 @@
 {
   "name": "@elaraai/e3-rack",
-  "version": "1.0.136",
+  "version": "1.0.137",
   "type": "module",
   "description": "Rack protocol, local hub and task delegation for e3",
   "main": "dist/src/index.js",

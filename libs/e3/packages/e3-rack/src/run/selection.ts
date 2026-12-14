@@ -11,6 +11,7 @@
 
 import { dataflowGetGraph, dataflowPredict, findAffectedTasks, isCollectTask, isLoopTask, isSplitTask, type StorageBackend } from '@elaraai/e3-core';
 import { decodeTaskObject, type TaskObject } from '@elaraai/e3-types';
+import { rackGivesGpu } from '../protocol/task-envelope.js';
 import type { EligibilityEvaluator } from '../routing/eligibility.js';
 import type { RackVerdict } from '../runner/rack-lease.js';
 
@@ -39,6 +40,10 @@ export interface RackRunSelectionOptions {
   /** The tiers the rack that would take the run up boots: a task of another
    *  is not selected. Absent, any tier is */
   readonly tiers?: ReadonlySet<string>;
+  /** What that rack's report names: a task that asks for a GPU the rack does
+   *  not give its tier (`rackGivesGpu`) is not selected. Absent, every task
+   *  that asks for one is */
+  readonly features?: readonly string[];
 }
 
 /** A task's object; `null` when it does not read. */
@@ -116,6 +121,7 @@ export async function rackRunSelection(storage: StorageBackend, repo: string, ws
       const verdict = await options.evaluator.evaluateTask(storage, repo, task.hash, name);
       if (!verdict.eligible || verdict.environment !== null) continue;
       if (options.tiers !== undefined && !options.tiers.has(verdict.tier)) continue;
+      if (verdict.gpu && options.features !== undefined && !rackGivesGpu(verdict.tier, options.features)) continue;
       const object = await readTask(storage, repo, task.hash);
       if (object !== null && (isLoopTask(object) || isCollectTask(object))) continue;
       if (options.evaluator.keepsMergesHere(name) && object !== null && isSplitTask(object)) continue;

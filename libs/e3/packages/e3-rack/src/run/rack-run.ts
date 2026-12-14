@@ -43,6 +43,10 @@ export interface OpenRackRunOptions {
   /** The tiers the rack that would take the run up boots: a task of another
    *  is not granted it. Absent, any tier is */
   readonly tiers?: ReadonlySet<string>;
+  /** What that rack's report names: a task that asks for a GPU the rack does
+   *  not give its tier is not granted it. Absent, every task that asks for
+   *  one is */
+  readonly features?: readonly string[];
   /** Opens the rack's run once there is something to grant it: the
    *  selection, described, and each of its tasks' verdicts. A run that says
    *  where it is placed has its tasks' placements said by it */
@@ -117,6 +121,7 @@ export async function openRackRun(options: OpenRackRunOptions): Promise<RackRunH
         evaluator: new EligibilityEvaluator(policy),
         hostBound: hostBound(settings ?? {}, undefined),
         ...(options.tiers !== undefined && { tiers: options.tiers }),
+        ...(options.features !== undefined && { features: options.features }),
         ...(options.force !== undefined && { force: options.force }),
         ...(options.filter !== undefined && { filter: options.filter }),
       });

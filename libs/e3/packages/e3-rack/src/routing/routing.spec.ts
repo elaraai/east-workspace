@@ -134,7 +134,7 @@ it('maps only each runtime’s own stock platforms to a rack tier', () => {
   assert.deepEqual(rackTierFor(variant('custom', { command: ['mine'] })), { ineligible: 'custom-runner' });
 });
 
-it('takes a platform package a task\'s environment carries, and gives a GPU to an east-py task alone, on the tier a rack gives its GPU to', () => {
+it('takes a platform package a task\'s environment carries, and gives a GPU to an east-py task and an east-c-datascience task alone, on the tier a rack gives its GPU to', () => {
   const decode = variant('lazy', null);
   const mine = variant('east_py', { platforms: ['mine', 'east-py-std'], decode });
   assert.deepEqual(rackTierFor(mine), { ineligible: 'non-stock-platform:mine' }, 'a rack has nowhere to find it');
@@ -150,9 +150,19 @@ it('takes a platform package a task\'s environment carries, and gives a GPU to a
   assert.deepEqual(rackTierFor(variant('custom', { command: ['mine'] }), { environment: true }), { ineligible: 'custom-runner' });
   assert.deepEqual(rackTierFor(mine, { environment: true, gpu: true }), { tier: 'py-datascience' });
   assert.deepEqual(rackTierFor(variant('east_py', { platforms: ['east-py-std'], decode }), { gpu: true }), { tier: 'py-datascience' });
-  for (const runner of [variant('east_node', { platforms: [], decode }), variant('east_c', { platforms: [], decode })]) {
+  // An east-c task whose platforms name east-c-datascience takes one on its own tier, as it runs there without
+  assert.deepEqual(rackTierFor(variant('east_c', { platforms: ['east-c-std', 'east-c-datascience'], decode }), { gpu: true }), { tier: 'c-datascience' });
+  assert.deepEqual(rackTierFor(variant('east_c', { platforms: ['east-c-datascience'], decode }), { gpu: true }), { tier: 'c-datascience' });
+  assert.deepEqual(rackTierFor(variant('east_c', { platforms: ['mine', 'east-c-datascience'], decode }), { environment: true, gpu: true }), { tier: 'c-datascience' });
+  assert.deepEqual(rackTierFor(variant('east_c', { platforms: ['mine', 'east-c-datascience'], decode }), { gpu: true }), { ineligible: 'non-stock-platform:mine' },
+    'its other platform still has nowhere to be found');
+  // Any other runner's task, east-c's without east-c-datascience among them, takes none
+  for (const runner of [variant('east_node', { platforms: [], decode }), variant('east_node', { platforms: ['east-node-std'], decode }),
+    variant('east_c', { platforms: [], decode }), variant('east_c', { platforms: ['east-c-std'], decode })]) {
     assert.deepEqual(rackTierFor(runner, { gpu: true }), { ineligible: 'gpu-not-east-py' });
+    assert.deepEqual(rackTierFor(runner, { environment: true, gpu: true }), { ineligible: 'gpu-not-east-py' });
   }
+  assert.deepEqual(rackTierFor(variant('custom', { command: ['mine'] }), { gpu: true }), { ineligible: 'custom-runner' });
 });
 
 const fetchGet = East.asyncPlatform('fetch_get', [StringType], StringType);

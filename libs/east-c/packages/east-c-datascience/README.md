@@ -25,7 +25,7 @@ The package ships beside the runner, as the runner itself does
 
 - **`@elaraai/east-c-datascience`** — the package a project adds beside
   `@elaraai/east-c-cli`. Its command `east-c-datascience` fetches libtorch
-  (`fetch-libtorch [--variant cpu|cu130] [--force] [--archive <zip>] [--cudnn-archive <whl>]`)
+  (`fetch-libtorch [--variant cpu|cu132] [--force] [--archive <zip>] [--cudnn-archive <whl>]`)
   and prints the libraries' directory (`path`).
 - **`@elaraai/east-c-datascience-linux-x64`** — its optional dependency, gated
   on os/cpu. `lib/` holds `libeast-c-datascience.so` (Google OR-Tools, XGBoost,
@@ -35,7 +35,7 @@ The package ships beside the runner, as the runner itself does
   the first `nn_*` call) and every library they load, built on the runner's
   glibc floor (AlmaLinux 9: glibc 2.34, GCC 11's libstdc++). Its postinstall
   fetches the pinned libtorch into `libtorch/` beside `lib/`, verified by
-  SHA-256 (`EAST_LIBTORCH=skip` leaves it out; `EAST_LIBTORCH_VARIANT=cu130`
+  SHA-256 (`EAST_LIBTORCH=skip` leaves it out; `EAST_LIBTORCH_VARIANT=cu132`
   takes the CUDA build and also fetches and unpacks the pinned cuDNN 9 runtime
   sub-libraries into `libtorch/lib/` so `conv1d`/`conv2d` work on CUDA out of
   the box). The 9 CPU families need none of it, and an `nn_*` call without it
@@ -107,6 +107,29 @@ wherever the runner's glibc floor admits; `scripts/check-glibc-floor.mjs`
 AlmaLinux 9 container (`.github/workflows/release.yml`, `publish-c-datascience`),
 and `test-east-c.yml` installs the packed packages in a clean `node:22-slim`
 and runs the suites through them.
+
+## On a rack's GPU
+
+An e3 task whose runner names `east-c-datascience` is delegated to a rack on
+the `c-datascience` tier (`e3 rack`, the e3-rack package's README). Its rule's
+`--gpu` asks for the rack's GPU there, as an `east-py` task's does on
+`py-datascience`:
+
+```bash
+e3 rack policy . set 'train_*' rack --size large --gpu
+e3 dataflow run . dev --rack
+```
+
+Its lease is of the `c-datascience` tier and asks for a GPU
+(`resources.gpu`). It goes only to a rack whose report names
+`c-datascience-gpu`, the word a rack says when its `c-datascience` guest runs
+the networks on its GPU (libtorch's CUDA build, above, and the GPU passed
+through); the `nn_*` calls then run on CUDA with no change to the task. A rack
+that does not name it is never given such work, whatever GPUs it has: while no
+rack that names it could hold the task, it runs on the launching machine, its
+`[LOCAL]` line saying `no-rack-holds:gpu`. An `east-c` task whose platforms do
+not name `east-c-datascience` runs on `c` and cannot ask for a GPU
+(`gpu-not-east-py`).
 
 ## Tests
 

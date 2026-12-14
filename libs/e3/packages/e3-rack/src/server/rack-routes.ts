@@ -159,13 +159,15 @@ export interface RackRouteOptions {
   canClaim?: (rack: RackRegistration, lease: RackLeaseRecord, offer: RackOffer) => boolean | Promise<boolean>;
   /**
    * Whether a rack could hold a lease's work with nothing else on it: its
-   * whole resources hold the lease's cores, GPU and cap. A rack that never
-   * could is never granted the lease, though its offer holds what the lease
-   * reserves (the work may grow to its cap there), and the lease holds no line
-   * at it; one that has waited {@link RACK_PASS_OVER_MS} holds the line at a
-   * rack that could. By default every rack could.
+   * whole resources hold the lease's cores, GPU and cap, and it gives its GPU
+   * to the lease's tier when the lease asks for one (`rackEverHolds`). A rack
+   * that never could is never granted the lease, though its offer holds what
+   * the lease reserves (the work may grow to its cap there), and the lease
+   * holds no line at it; one that has waited {@link RACK_PASS_OVER_MS} holds
+   * the line at a rack that could. Given the lease too, whose tier it may
+   * judge by. By default every rack could.
    */
-  canEverHold?: (rack: RackRegistration, needs: RackLeaseResources) => boolean;
+  canEverHold?: (rack: RackRegistration, needs: RackLeaseResources, lease: RackLeaseRecord) => boolean;
   /** How many leases of the queue a poll looks through for one its rack's
    *  offer holds (default 10). */
   claimLookahead?: number;
@@ -753,7 +755,7 @@ export function createRackRoutes(
           const needs = leaseNeeds(candidate);
           // A lease whose cap the rack's whole memory never holds is not its:
           // granted by what it reserves, its work could grow past the host.
-          if (needs !== undefined && options?.canEverHold !== undefined && !options.canEverHold(currentRack, needs)) continue;
+          if (needs !== undefined && options?.canEverHold !== undefined && !options.canEverHold(currentRack, needs, candidate)) continue;
           // An unsized non-run lease has an unknown VM footprint and must not
           // pass a lease holding the line; a run lease books no VM of its own.
           if (needs === undefined && lineHeld && !isRunLease(candidate.event)) continue;

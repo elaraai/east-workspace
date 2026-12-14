@@ -333,6 +333,20 @@ requests; this file is the record of behaviour. Changes land under
   at export, naming the package and the function, where it passed and failed
   at run time. `runnerProvides` takes the function's name; without one it
   answers as before.
+- **A rack rule's `--gpu` takes an `east-c` task whose platforms name
+  `east-c-datascience`**, on the `c-datascience` tier (`resources.gpu` true),
+  where it was refused for every runner but `east-py` (`gpu-not-east-py`,
+  which still names every other runner's refusal: east-node, east-c without
+  `east-c-datascience`, custom). Such a lease goes only to a rack whose report
+  names `c-datascience-gpu` (`RACK_C_DATASCIENCE_GPU`), the word a rack says
+  when its guest gives the GPU to east-c-datascience's work: a rack with a GPU
+  that does not name it is never granted one, nor a rack run whose tasks ask
+  for one, and the work runs locally, `no-rack-holds:gpu`, while no rack that
+  names it could hold it. `py-datascience` GPU work asks no word, as before.
+  `rackEverHolds(needs, all, tier, features)` takes the lease's tier and the
+  rack's features (`rackGivesGpu`, `RACK_GPU_FEATURES`), and the routes'
+  `canEverHold` is given the lease. *Wire:* none; the lease carries no new
+  field, and the word is one more in a report's JSON list.
 - **A record's mutation waits on the store once for what it makes** (#1981).
   What an attempt makes once its program has run (a patch's own delta, the new
   state's segments and manifests, the state, the arguments' tuple, the commit)
