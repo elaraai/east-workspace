@@ -119,7 +119,8 @@ function withRangeFlattening(
     source: RecordSliceBinding,
     normalize: (index: string, query: ValueTypeOf<SeekQueryType>) => ValueTypeOf<SeekQueryType>,
 ): RecordSliceBinding {
-    return {
+    // Compile-time exhaustiveness guard: adding a method to RecordSliceReader / RecordSliceBinding fails here.
+    const all: { [K in keyof Required<RecordSliceBinding>]: RecordSliceBinding[K] | undefined } = {
         get id() { return source.id; },
         get recordId() { return source.recordId; },
         get defaultIndex() { return source.defaultIndex; },
@@ -129,15 +130,19 @@ function withRangeFlattening(
         revision: () => source.revision(),
         entryKeys: (index, key, row) => source.entryKeys(index, key, row),
         refresh: (hash) => source.refresh(hash),
-        ...(source.seekAll === undefined ? {} : {
-            seekAll: (index, queries) => source.seekAll!(index, queries.map((query) => normalize(index, query))),
-        }),
-        ...(source.runsAll === undefined ? {} : { runsAll: (index, runs) => source.runsAll!(index, runs) }),
-        ...(source.placeAll === undefined ? {} : { placeAll: (index, runs) => source.placeAll!(index, runs) }),
-        ...(source.withinAll === undefined ? {} : { withinAll: (index, runs, entries) => source.withinAll!(index, runs, entries) }),
-        ...(source.rowsAll === undefined ? {} : { rowsAll: (keys) => source.rowsAll!(keys) }),
-        ...(source.joinAll === undefined ? {} : { joinAll: (index, runs, dict) => source.joinAll!(index, runs, dict) }),
+        seekAll: source.seekAll === undefined ? undefined : (index, queries) => source.seekAll!(index, queries.map((query) => normalize(index, query))),
+        runsAll: source.runsAll === undefined ? undefined : (index, runs) => source.runsAll!(index, runs),
+        placeAll: source.placeAll === undefined ? undefined : (index, runs) => source.placeAll!(index, runs),
+        withinAll: source.withinAll === undefined ? undefined : (index, runs, entries) => source.withinAll!(index, runs, entries),
+        rowsAll: source.rowsAll === undefined ? undefined : (keys) => source.rowsAll!(keys),
+        joinAll: source.joinAll === undefined ? undefined : (index, runs, dict) => source.joinAll!(index, runs, dict),
     };
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(all)) {
+        const desc = Object.getOwnPropertyDescriptor(all, key)!;
+        if (desc.get !== undefined || desc.value !== undefined) Object.defineProperty(out, key, desc);
+    }
+    return out as unknown as RecordSliceBinding;
 }
 
 /**

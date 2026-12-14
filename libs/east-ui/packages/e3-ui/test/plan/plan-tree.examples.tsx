@@ -453,6 +453,7 @@ export const planDeepTree = example({
 /** Typed resource reference carried on events: each case names a resource branch. */
 export const PlanTypedResource = VariantType({
     unit: StringType,
+    machine: StringType,
     item: StringType,
 });
 
@@ -468,6 +469,7 @@ export const PlanTypedNodeId = VariantType({
     group: OptionType(StringType),
     unit: StringType,
     work: StringType,
+    machine: StringType,
     section: StructType({ on: PlanTypedResource, section: PlanTypedSection }),
     item: StringType,
 });
@@ -483,12 +485,13 @@ export const PlanTypedNode = StructType({
     childCount: OptionType(IntegerType),
 });
 
-/** Scheduled event row landing through typed `on` and `section` variants. */
+/** Scheduled event row landing through typed `on`, `section`, and ancestor `topNode` variants. */
 export const PlanTypedEvent = StructType({
     title: StringType,
     start: OptionType(DateTimeType),
     end: OptionType(DateTimeType),
     state: EventStateType,
+    topNode: PlanTypedNodeId,
     on: PlanTypedResource,
     section: OptionType(PlanTypedSection),
 });
@@ -507,18 +510,27 @@ function initialTypedTreeData(): { nodes: Map<TypedNodeIdVal, TypedNodeVal>; eve
     const work1: TypedNodeIdVal = variant("work", "U-1");
     const secPrep: ValueTypeOf<typeof PlanTypedSection> = variant("prep", null);
     const secRun: ValueTypeOf<typeof PlanTypedSection> = variant("run", some("day"));
-    const secPrepId: TypedNodeIdVal = variant("section", { on: variant("unit", "U-1"), section: secPrep });
-    const secRunId: TypedNodeIdVal = variant("section", { on: variant("unit", "U-1"), section: secRun });
+    const unitPrepId: TypedNodeIdVal = variant("section", { on: variant("unit", "U-1"), section: secPrep });
+    const unitRunId: TypedNodeIdVal = variant("section", { on: variant("unit", "U-1"), section: secRun });
+    const topMachines: TypedNodeIdVal = variant("top", "machines");
+    const machine1: TypedNodeIdVal = variant("machine", "M-1");
+    const machPrepId: TypedNodeIdVal = variant("section", { on: variant("machine", "M-1"), section: secPrep });
     const topItems: TypedNodeIdVal = variant("top", "items");
     const item1: TypedNodeIdVal = variant("item", "I-1");
 
+    // Branch 1 (depth 3 resource + skipped synthetic branch): top -> group -> unit -> (work) -> section
     nodes.set(topUnits, { parent: none, order: "0-units", level: 0n, path: [topUnits], label: "Units", hasChildren: true, childCount: some(1n) });
     nodes.set(grpA, { parent: some(topUnits), order: "A", level: 1n, path: [topUnits, grpA], label: "Group A", hasChildren: true, childCount: some(1n) });
     nodes.set(unit1, { parent: some(grpA), order: "U-1", level: 2n, path: [topUnits, grpA, unit1], label: "Unit 1", hasChildren: true, childCount: some(1n) });
     nodes.set(work1, { parent: some(unit1), order: "work", level: 3n, path: [topUnits, grpA, unit1, work1], label: "Work", hasChildren: true, childCount: some(2n) });
-    nodes.set(secPrepId, { parent: some(work1), order: "0-prep", level: 4n, path: [topUnits, grpA, unit1, work1, secPrepId], label: "Prep", hasChildren: false, childCount: some(0n) });
-    nodes.set(secRunId, { parent: some(work1), order: "1-run", level: 4n, path: [topUnits, grpA, unit1, work1, secRunId], label: "Day run", hasChildren: false, childCount: some(0n) });
-    nodes.set(topItems, { parent: none, order: "1-items", level: 0n, path: [topItems], label: "Items", hasChildren: true, childCount: some(1n) });
+    nodes.set(unitPrepId, { parent: some(work1), order: "0-prep", level: 4n, path: [topUnits, grpA, unit1, work1, unitPrepId], label: "Prep", hasChildren: false, childCount: some(0n) });
+    nodes.set(unitRunId, { parent: some(work1), order: "1-run", level: 4n, path: [topUnits, grpA, unit1, work1, unitRunId], label: "Day run", hasChildren: false, childCount: some(0n) });
+    // Branch 2 (depth 2 resource sharing the same `section` id case): top -> machine -> section
+    nodes.set(topMachines, { parent: none, order: "1-machines", level: 0n, path: [topMachines], label: "Machines", hasChildren: true, childCount: some(1n) });
+    nodes.set(machine1, { parent: some(topMachines), order: "M-1", level: 1n, path: [topMachines, machine1], label: "Machine 1", hasChildren: true, childCount: some(1n) });
+    nodes.set(machPrepId, { parent: some(machine1), order: "0-prep", level: 2n, path: [topMachines, machine1, machPrepId], label: "Prep", hasChildren: false, childCount: some(0n) });
+    // Branch 3 (depth 2 resource with direct landing, no child rows): top -> item
+    nodes.set(topItems, { parent: none, order: "2-items", level: 0n, path: [topItems], label: "Items", hasChildren: true, childCount: some(1n) });
     nodes.set(item1, { parent: some(topItems), order: "I-1", level: 1n, path: [topItems, item1], label: "Item 1", hasChildren: false, childCount: some(0n) });
 
     events.set("TE-1", {
@@ -526,14 +538,25 @@ function initialTypedTreeData(): { nodes: Map<TypedNodeIdVal, TypedNodeVal>; eve
         start: some(new Date(TREE_START.getTime() + DAY_MS)),
         end: some(new Date(TREE_START.getTime() + 3 * DAY_MS)),
         state: variant("confirmed", null),
+        topNode: topUnits,
         on: variant("unit", "U-1"),
         section: some(secPrep),
     });
     events.set("TE-2", {
+        title: "Prep M-1",
+        start: some(new Date(TREE_START.getTime() + 2 * DAY_MS)),
+        end: some(new Date(TREE_START.getTime() + 4 * DAY_MS)),
+        state: variant("confirmed", null),
+        topNode: topMachines,
+        on: variant("machine", "M-1"),
+        section: some(secPrep),
+    });
+    events.set("TE-3", {
         title: "Direct I-1",
         start: some(new Date(TREE_START.getTime() + 2 * DAY_MS)),
         end: some(new Date(TREE_START.getTime() + 4 * DAY_MS)),
         state: variant("confirmed", null),
+        topNode: topItems,
         on: variant("item", "I-1"),
         section: none,
     });
@@ -556,8 +579,10 @@ export const planTypedTreeEvents = e3.record("plan_typed_tree_events", DictType(
     initial: () => initialTypedTreeData().events,
     indexes: (index) => ({
         by_time: index.interval({ from: "start", to: "end" }),
+        by_top_on_week: index.flatSeries({ on: ["topNode"], key: "on", from: "start", to: "end", tile: "week", order: "time" }),
         by_on_week: index.flatSeries({ key: "on", from: "start", to: "end", tile: "week", order: "time" }),
         by_on_month: index.summary({ key: "on", from: "start", to: "end", tile: "month" }),
+        totals_by_top_week: index.totals({ on: ["topNode"], from: "start", to: "end", tile: "week" }),
         totals_week: index.totals({ from: "start", to: "end", tile: "week" }),
     }),
     mutations: (mutation) => ({ patch: mutation.patch() }),
@@ -566,15 +591,17 @@ export const planTypedTreeEvents = e3.record("plan_typed_tree_events", DictType(
 /**
  * Typed-key `Plan.series.tree` using `step` projections over a variant `NodeId`,
  * single-tag variant key `case` matching on member series, synthetic branch
- * skipping (`work: false`), optional `resourceDepth`, and `Schedule.events.kinds`
- * landing events by typed `resource` and `child` variants (#1979).
+ * skipping (`work: false`), a shared child id case (`section`) beneath two
+ * resources at different depths (`unit` and `machine`), ancestor-led `within`
+ * totals, and `Schedule.events.kinds` landing events by typed `resource` and
+ * `child` variants (#1979).
  */
 export const planTypedTree = example({
     keywords: [
         "Plan", "Plan.series.tree", "step", "case", "typed keys", "Variant",
-        "Schedule.events.kinds", "landingChildren", "eventAncestors",
+        "Schedule.events.kinds", "landingChildren", "within", "eventAncestors",
     ],
-    description: "A variant-keyed Plan.series.tree using per-case step projections (including synthetic branch skipping), variant key case matching, and Schedule.events.kinds landing events by typed resource and child variants",
+    description: "A variant-keyed Plan.series.tree using per-case step projections (including synthetic branch skipping), variant key case matching across branches at different depths sharing a child id case, and Schedule.events.kinds landing events by typed resource and child variants",
     fn: East.function([], UIComponentType, (_$) => (
         <Reactive>{($) => {
             const evRec = $.let(Record.bind(planTypedTreeEvents));
@@ -588,8 +615,8 @@ export const planTypedTree = example({
                 },
                 events: {
                     source: Data.bindPaged(planTypedTreeEvents, {
-                        indexes: ["by_time", "by_on_week", "by_on_month"],
-                        totals: ["totals_week"],
+                        indexes: ["by_time", "by_top_on_week", "by_on_week", "by_on_month"],
+                        totals: ["totals_by_top_week", "totals_week"],
                     }),
                     label: "Work",
                     range: "start",
@@ -608,6 +635,12 @@ export const planTypedTree = example({
                     title: "title", start: "start", end: "end",
                     resource: { field: "on", of: { unit: "unit" } },
                     child: { field: "section", of: "unit_section" },
+                },
+                machine: {
+                    name: "Machine work", icon: "gear", draw: "span",
+                    title: "title", start: "start", end: "end",
+                    resource: { field: "on", of: { machine: "machine" } },
+                    child: { field: "section", of: "machine_section" },
                 },
                 item: {
                     name: "Item work", icon: "box", draw: "span",
@@ -634,6 +667,7 @@ export const planTypedTree = example({
                                 path: (n) => n.path,
                                 step: {
                                     unit: (code) => code,
+                                    machine: (code) => code,
                                     item: (code) => code,
                                     section: (s) => s.section,
                                     work: false,
@@ -641,7 +675,8 @@ export const planTypedTree = example({
                                 hasChildren: (n) => n.hasChildren,
                                 childCount: (n) => n.childCount,
                                 landingChildren: [
-                                    { resource: "unit", child: "unit_section" },
+                                    { resource: "unit", child: "unit_section", within: ["top", "group"] },
+                                    { resource: "machine", child: "machine_section", within: ["top"] },
                                 ],
                                 eventAncestors: {
                                     unit: East.function([PlanTypedEvent], ArrayType(PlanTypedNodeId), (_$2, ev) => [
@@ -649,6 +684,11 @@ export const planTypedTree = example({
                                         East.value(variant("group", some("A")), PlanTypedNodeId),
                                         East.value(variant("unit", ev.on.unwrap("unit")), PlanTypedNodeId),
                                         East.value(variant("work", ev.on.unwrap("unit")), PlanTypedNodeId),
+                                        East.value(variant("section", { on: ev.on, section: ev.section.unwrap("some") }), PlanTypedNodeId),
+                                    ]),
+                                    machine: East.function([PlanTypedEvent], ArrayType(PlanTypedNodeId), (_$2, ev) => [
+                                        East.value(variant("top", "machines"), PlanTypedNodeId),
+                                        East.value(variant("machine", ev.on.unwrap("machine")), PlanTypedNodeId),
                                         East.value(variant("section", { on: ev.on, section: ev.section.unwrap("some") }), PlanTypedNodeId),
                                     ]),
                                     item: East.function([PlanTypedEvent], ArrayType(PlanTypedNodeId), (_$2, ev) => [
@@ -676,6 +716,15 @@ export const planTypedTree = example({
                                 Plan.series.resources(PlanTypedNode, {
                                     key: "unit_section", title: "Unit sections", keyType: PlanTypedNodeId,
                                     case: "section", match: (_n, _k, s) => s.on.hasTag("unit"),
+                                    label: (n) => n.label,
+                                }),
+                                Plan.series.resources(PlanTypedNode, {
+                                    key: "machine", title: "Machines", keyType: PlanTypedNodeId, case: "machine",
+                                    label: (n) => n.label, children: Plan.children.tree(), collapsed: true,
+                                }),
+                                Plan.series.resources(PlanTypedNode, {
+                                    key: "machine_section", title: "Machine sections", keyType: PlanTypedNodeId,
+                                    case: "section", match: (_n, _k, s) => s.on.hasTag("machine"),
                                     label: (n) => n.label,
                                 }),
                                 Plan.series.resources(PlanTypedNode, {

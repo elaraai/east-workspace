@@ -117,7 +117,9 @@ export type SeekRangeType = typeof SeekRangeType;
  *   field when it is a String).
  * @property fields - Struct keys: `.east` literals of exact leading fields in
  *   declaration order (`values`), optionally continuing into the next String
- *   field (`prefix`).
+ *   field (`prefix`). Each element of `values` corresponds to one declared
+ *   top-level field (unflattened — a struct-typed field is passed as one struct
+ *   literal, unlike `range` which flattens nested structs into their leaves).
  * @property range - A half-open bound on a leading prefix of the key's
  *   FLATTENED field path — `.east` literals, nested structs recursed in
  *   declaration order — so `{ik: {status, due}, k}` bounds on `status`, then

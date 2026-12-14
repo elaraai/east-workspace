@@ -1299,6 +1299,76 @@ describe("Plan.series.tree typed event landing (#1979)", () => {
                 series: [heteroTree], events: { ev },
             });
         }), /Plan: events\.ev's resource field "target" case "node" holds \.Variant .*, the key of a row of "unit" — and those rows are keyed by \.String/);
+
+        // Variant resource field given a single slot name against a String-projected landing gets a per-case hint.
+        assert.throws(() => East.function([], NullType, ($) => {
+            const evRec = $.let(Record.bind(heteroRec));
+            const ev = Schedule.events(evRec, {
+                name: "Work", icon: "wrench", title: "title", start: "start", end: "end",
+                resource: { field: "target", of: "unit" },
+            });
+            Plan.Payload({
+                axis: AXIS, data: East.value(MULTI_NODES, DictType(MultiNodeIdType, MultiNodeType)),
+                series: [heteroTree], events: { ev },
+            });
+        }), /if "target" routes to different series by case, pass a slot per case: of: \{ node: "…", unit: "…" \}/);
+    });
+
+    test("`within` and `hierarchy` under `step` derive per-branch depths when one child id case sits beneath multiple resources", () => {
+        const WithAncNode = StructType({
+            parent: OptionType(MultiNodeIdType),
+            order: StringType,
+            level: IntegerType,
+            path: ArrayType(MultiNodeIdType),
+            topNode: MultiNodeIdType,
+            label: StringType,
+            hasChildren: BooleanType,
+        });
+        const tree = Plan.series.tree(WithAncNode, {
+            key: "multi_within", title: "Multi", keyType: MultiNodeIdType,
+            id: (_n, k) => k, parent: "parent", order: "order", level: "level",
+            path: (n) => n.path,
+            step: {
+                unit: (c) => c,
+                machine: (c) => c,
+                section: (s) => s.section,
+                synthetic: false,
+            },
+            hierarchy: [{ field: "topNode", level: 0, index: "by_top" }],
+            landingChildren: [
+                { resource: "unit", child: "unit_section", within: ["top", "group", "set"] },
+                { resource: "machine", child: "machine_section", within: ["top"] },
+            ],
+            hasChildren: (n) => n.hasChildren,
+        }, [
+            Plan.series.group(WithAncNode, { key: "top", title: "Top", keyType: MultiNodeIdType, case: "top", label: (n) => n.label, children: Plan.children.tree() }),
+            Plan.series.group(WithAncNode, { key: "group", title: "Groups", keyType: MultiNodeIdType, case: "group", label: (n) => n.label, children: Plan.children.tree() }),
+            Plan.series.group(WithAncNode, { key: "set", title: "Sets", keyType: MultiNodeIdType, case: "set", label: (n) => n.label, children: Plan.children.tree() }),
+            Plan.series.resources(WithAncNode, { key: "unit", title: "Units", keyType: MultiNodeIdType, case: "unit", label: (n) => n.label, children: Plan.children.tree() }),
+            Plan.series.resources(WithAncNode, {
+                key: "unit_section", title: "Unit sections", keyType: MultiNodeIdType,
+                case: "section", match: (_n, _k, s) => s.on.hasTag("unit"), label: (n) => n.label,
+            }),
+            Plan.series.resources(WithAncNode, { key: "machine", title: "Machines", keyType: MultiNodeIdType, case: "machine", label: (n) => n.label, children: Plan.children.tree() }),
+            Plan.series.resources(WithAncNode, {
+                key: "machine_section", title: "Machine sections", keyType: MultiNodeIdType,
+                case: "section", match: (_n, _k, s) => s.on.hasTag("machine"), label: (n) => n.label,
+            }),
+        ]);
+        const landings = planLandings([tree])!;
+        const byKey = new Map(landings.map((l) => [l.key, l]));
+        // `unit` is within ["top", "group", "set"] -> resourceDepth 4, child `unit_section` depth 5.
+        assert.deepEqual(byKey.get("unit")!.within, ["top", "group", "set"]);
+        assert.equal(byKey.get("unit")!.depth, 4);
+        assert.deepEqual(byKey.get("unit_section")!.within, ["top", "group", "set", "unit"]);
+        assert.equal(byKey.get("unit_section")!.depth, 5);
+        assert.equal(byKey.get("unit_section")!.keyType.type, "Variant");
+        // `machine` is within ["top"] -> resourceDepth 2, child `machine_section` depth 3 (same `section` id case!).
+        assert.deepEqual(byKey.get("machine")!.within, ["top"]);
+        assert.equal(byKey.get("machine")!.depth, 2);
+        assert.deepEqual(byKey.get("machine_section")!.within, ["top", "machine"]);
+        assert.equal(byKey.get("machine_section")!.depth, 3);
+        assert.equal(byKey.get("machine_section")!.keyType.type, "Variant");
     });
 
     test("`Plan.series.kinds` over a row field holding `idType` resolves its per-case `step` types", () => {

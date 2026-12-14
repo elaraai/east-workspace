@@ -6957,7 +6957,8 @@ export interface PlanTreeSeriesConfig<
      * Optional per-case step projection when the tree's node ids `I` are a variant (exclusive with `rowPath`). Each case
      * either projects its payload to the immutable step value its rows contribute to `rowPath` — which landing event
      * kinds' `resource` and `child` fields are checked against — or `false` to skip a synthetic branch node. Any omitted
-     * case steps by the node id itself (`I`).
+     * case steps by the node id itself (`I`). Projected steps must remain unique among sibling rows under the same parent
+     * so two cases do not collide in `rowPath`.
      */
     readonly step?: PlanTreeStepConfig<I>;
     /** Whether this node can expand to open a child `TreeLane`. */
@@ -7106,10 +7107,11 @@ function treeSpec(
         return textIds ? ids as unknown as ExprType<ArrayType<StringType>> : ids.map((_$, id) => idText(id));
     };
 
-    // Resolve `step` or typed `rowPath` into step type metadata and `rowPathOf`.
+    // Resolve `step` or typed `rowPath` up front so step types are determined once before building any IR body.
     let rowStepType: EastType = idType;
     let stepTypes: Map<string, EastType | false> | undefined;
     let projectPath: ExprType<FunctionType<[ArrayType<EastType>], ArrayType<StringType>>> | undefined;
+    let rowPathFn: ExprType<FunctionType<[EastType, EastType], ArrayType<StringType>>> | undefined;
 
     if (cfg.step !== undefined) {
         const idVariant = idType.type === "Variant" && optionOf(idType) === undefined
@@ -7134,41 +7136,48 @@ function treeSpec(
         }
         const cases = Object.keys(idVariant);
         const types = new Map<string, EastType | false>();
+        const stepFns = new Map<string, ExprType<FunctionType<[EastType], StringType>>>();
         let hasSkipped = false;
         let keptCount = 0;
         for (const tag of cases) {
-            if (stepGiven[tag] === false) {
+            const rule = stepGiven[tag];
+            if (rule === false) {
                 types.set(tag, false);
                 hasSkipped = true;
+                continue;
+            }
+            keptCount += 1;
+            if (typeof rule === "function") {
+                const payloadType = idVariant[tag]!;
+                let projectedType: EastType | undefined;
+                const fn = East.function([payloadType], StringType, (_$, payload) => {
+                    const expr = East.value((rule as (v: ExprType<EastType>) => unknown)(payload) as never);
+                    const t = Expr.type(expr as unknown as Expr) as EastType;
+                    if (!isImmutableType(t)) {
+                        throw new Error(`${where}: \`step.${tag}\` must return an immutable East type (a String, Integer, variant, struct, …) — got ${typeText(t)}`);
+                    }
+                    projectedType = t;
+                    return keyText(t)(expr as ExprType<EastType>);
+                }) as unknown as ExprType<FunctionType<[EastType], StringType>>;
+                types.set(tag, projectedType!);
+                stepFns.set(tag, fn);
             } else {
-                keptCount += 1;
+                types.set(tag, idType);
             }
         }
         if (keptCount === 0) {
             throw new Error(`${where}: \`step\` skips every case of the node id variant — at least one case must contribute a step`);
         }
-        const projectCase = (tag: string, rule: (v: ExprType<EastType>) => unknown, payload: ExprType<EastType>): ExprType<StringType> => {
-            const raw = rule(payload);
-            const expr = East.value(raw as never);
-            const t = Expr.type(expr as unknown as Expr) as EastType;
-            if (!isImmutableType(t)) {
-                throw new Error(`${where}: \`step.${tag}\` must return an immutable East type (a String, Integer, variant, struct, …) — got ${typeText(t)}`);
-            }
-            types.set(tag, t);
-            return keyText(t)(expr as ExprType<EastType>);
-        };
+        stepTypes = types;
         projectPath = East.function([ArrayType(idType)], PathType, ($, ids) => {
             if (!hasSkipped) {
                 return ids.map((_$2, id) => {
                     const handlers: Record<string, ($3: BlockBuilder<EastType>, payload: ExprType<EastType>) => ExprType<StringType>> = {};
                     for (const tag of cases) {
-                        const rule = stepGiven[tag];
-                        if (typeof rule === "function") {
-                            handlers[tag] = (_$3, payload) => projectCase(tag, rule as (v: ExprType<EastType>) => unknown, payload);
-                        } else {
-                            types.set(tag, idType);
-                            handlers[tag] = () => idText(id);
-                        }
+                        const fn = stepFns.get(tag);
+                        handlers[tag] = fn !== undefined
+                            ? (_$3, payload) => fn(payload)
+                            : () => idText(id);
                     }
                     return (id as unknown as { match: (h: typeof handlers) => ExprType<StringType> }).match(handlers);
                 });
@@ -7177,23 +7186,21 @@ function treeSpec(
             $.for(ids, ($2, id) => {
                 const handlers: Record<string, ($3: BlockBuilder<NullType>, payload: ExprType<EastType>) => void> = {};
                 for (const tag of cases) {
-                    const rule = stepGiven[tag];
-                    if (rule === false) {
+                    if (types.get(tag) === false) {
                         handlers[tag] = () => {};
-                    } else if (typeof rule === "function") {
-                        handlers[tag] = ($3, payload) => { $3(out.pushLast(projectCase(tag, rule as (v: ExprType<EastType>) => unknown, payload))); };
                     } else {
-                        types.set(tag, idType);
-                        handlers[tag] = ($3) => { $3(out.pushLast(idText(id))); };
+                        const fn = stepFns.get(tag);
+                        handlers[tag] = fn !== undefined
+                            ? ($3, payload) => { $3(out.pushLast(fn(payload))); }
+                            : ($3) => { $3(out.pushLast(idText(id))); };
                     }
                 }
                 $2.match(id as never, handlers as never);
             });
             return out;
         }) as unknown as ExprType<FunctionType<[ArrayType<EastType>], ArrayType<StringType>>>;
-        stepTypes = types;
     } else if (cfg.rowPath !== undefined) {
-        East.function([rowType, keyType ?? StringType], PathType, (_$, node, key) => {
+        const compiled = East.function([rowType, keyType ?? StringType], PathType, (_$, node, key) => {
             const raw = cfg.rowPath!(node, key, emptyAbove);
             if (Array.isArray(raw) && raw.length === 0) {
                 rowStepType = StringType;
@@ -7210,7 +7217,9 @@ function treeSpec(
             return isTypeEqual(rowStepType, StringType)
                 ? expr as unknown as ExprType<ArrayType<StringType>>
                 : (expr as unknown as ExprType<ArrayType<EastType>>).map((_$2, s) => keyText(rowStepType)(s));
-        });
+        }) as unknown as ExprType<FunctionType<[EastType, EastType], ArrayType<StringType>>>;
+        // Reuse the compiled function whenever `keyType` is known; when omitted, `data`'s primary key may differ from String.
+        if (keyType !== undefined) rowPathFn = compiled;
     }
 
     const rowPathOf = (row: ExprType<EastType>, key: ExprType<EastType>): ExprType<ArrayType<StringType>> => {
@@ -7218,6 +7227,7 @@ function treeSpec(
             const ids = idsOf("path", cfg.path(row, key, emptyAbove), ArrayType(idType), "a node's ancestors' ids, from its root down to its own");
             return projectPath(ids);
         }
+        if (rowPathFn !== undefined) return rowPathFn(row, key);
         if (cfg.rowPath !== undefined) {
             const raw = cfg.rowPath(row, key, emptyAbove);
             if (Array.isArray(raw) && raw.length === 0) return East.value([], PathType);

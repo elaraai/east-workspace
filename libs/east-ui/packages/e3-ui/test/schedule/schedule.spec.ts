@@ -161,7 +161,7 @@ describe("Schedule.check — across a builder's slots", () => {
             const bound = $.let(Record.bind(inspectionsRecord, ["patch"]));
             const insp = Schedule.events(bound as never, { name: "Inspection", icon: "i", title: "title", start: "start", end: "end", resource: { field: "target", of: "sites" } } as never);
             Schedule.check({ sites: people(East.value(PEOPLE, People) as never) }, { insp }, "Calendar.Builder");
-        }), /events\.insp's resource field "target" holds \.Variant .* and Calendar\.Builder names resources by String keys/);
+        }), /events\.insp's resource field "target" holds \.Variant .* and Calendar\.Builder names resources by String keys — "target" is a variant whose cases hold Strings, so name a resource slot per case: of: \{ machine: "…", site: "…" \}/);
     });
 });
 

@@ -1112,8 +1112,12 @@ function eventLandings(series: unknown, events: readonly (readonly [string, Sche
                 const of = s.case === undefined
                     ? `resource field "${resourceRole!.field}"`
                     : `resource field "${resourceRole!.field}" case "${s.case}"`;
+                const perCaseHint = s.case === undefined && s.key.type === "Variant"
+                    && !(Object.keys(s.key.cases).length === 2 && s.key.cases.none?.type === "Null" && s.key.cases.some !== undefined)
+                    ? ` — if "${resourceRole!.field}" routes to different series by case, pass a slot per case: of: { ${Object.keys(s.key.cases).map((c) => `${c}: "…"`).join(", ")} }`
+                    : "";
                 throw new Error(`Plan: events.${slot}'s ${of} holds ${printType(s.key)}, the key of a row of "${taken}" — ` +
-                    `and those rows are keyed by ${printType(landing.keyType)}`);
+                    `and those rows are keyed by ${printType(landing.keyType)}${perCaseHint}`);
             }
             // A series that draws no row of its own takes no event on it (#1541, U2).
             if (!landing.row && kind.child === undefined) {

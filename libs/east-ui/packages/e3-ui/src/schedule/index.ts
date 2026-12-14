@@ -127,7 +127,12 @@ export function scheduleCheck(
             }
             if (!isTypeEqual(s.key, StringType)) {
                 const at = s.case === undefined ? `field "${role.field}"` : `field "${role.field}"'s case "${s.case}"`;
-                throw new Error(`${builder}: events.${slot}'s resource ${at} holds ${printType(s.key)}, and ${builder} names resources by String keys — give a String resource field`);
+                const perCaseHint = s.case === undefined && s.key.type === "Variant"
+                    && !(Object.keys(s.key.cases).length === 2 && s.key.cases.none?.type === "Null" && s.key.cases.some !== undefined)
+                    && Object.values(s.key.cases as Record<string, EastType>).every((c) => isTypeEqual(c, StringType))
+                    ? ` — "${role.field}" is a variant whose cases hold Strings, so name a resource slot per case: of: { ${Object.keys(s.key.cases).map((c) => `${c}: "…"`).join(", ")} }`
+                    : " — give a String resource field";
+                throw new Error(`${builder}: events.${slot}'s resource ${at} holds ${printType(s.key)}, and ${builder} names resources by String keys${perCaseHint}`);
             }
             if (!isTypeEqual(target.keyType, StringType)) {
                 throw new Error(`${builder}: events.${slot}'s resource field holds String keys of resources.${s.slot}, which is keyed by ${printType(target.keyType)} — key the resources by String`);
