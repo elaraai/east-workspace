@@ -24,24 +24,31 @@ import {
     ArrayType,
     Beast2ManifestWriter,
     BooleanType,
+    ConflictError,
     DictType,
     East,
     FETCH_SEGMENTS_ENV,
     InMemoryUnitIO,
     IntegerType,
     NullType,
+    SortedMap,
     StringType,
     UnitOutcomeType,
     UnitResultType,
     UnitType,
+    applyFor,
+    compareFor,
     decodeBeast2,
     decodeBeast2For,
     decodeCollectionManifest,
+    dictPatchOpsType,
+    diffFor,
     encodeBeast2For,
     encodeBeast2SegmentsFor,
     encodeEastIR,
     equalFor,
     executeUnit,
+    none,
     printFor,
     variant,
     type UnitOutcome,
@@ -359,11 +366,13 @@ describe('exec: a unit whose host places segments as they are read', () => {
     /**
      * Executes a unit while this process is its host, placing each segment it
      * asks for from the store — or, given a refusal, answering each ask with
-     * it — within a bounded wait.
+     * it — within a bounded wait. Given segments to place `together`, the host
+     * answers nothing until every one of them is asked for: a runner that asks
+     * for one and waits on it before asking for the next never finishes.
      *
      * @returns the exit status, stderr, and the segments asked for, in order
      */
-    async function execHosted(unitPath: string, refusal?: string): Promise<{ status: number | null; stderr: string; asked: string[] }> {
+    async function execHosted(unitPath: string, refusal?: string, together: readonly string[] = []): Promise<{ status: number | null; stderr: string; asked: string[] }> {
         const child = spawn(process.execPath, [bin, 'exec', unitPath], { stdio: ['ignore', 'ignore', 'pipe'] });
         let stderr = '';
         child.stderr.setEncoding('utf8');
@@ -371,7 +380,9 @@ describe('exec: a unit whose host places segments as they are read', () => {
         const closed = new Promise<number | null>((resolve) => child.on('close', (code) => resolve(code)));
         const asked: string[] = [];
         const host = setInterval(() => {
-            for (const name of readdirSync(segmentDir)) {
+            const names = readdirSync(segmentDir);
+            if (!together.every((segment) => names.includes(`${segment}.want`) || asked.includes(segment))) return;
+            for (const name of names) {
                 if (!name.endsWith('.want')) continue;
                 const segment = name.slice(0, -'.want'.length);
                 if (asked.includes(segment)) continue;
@@ -436,6 +447,127 @@ describe('exec: a unit whose host places segments as they are read', () => {
         const failed = outcome();
         if (failed.type !== 'failed') assert.fail(`the outcome is ${failed.type}`);
         assert.match(failed.value.message, /^ENOENT: no such file or directory, open '.*\.beast2'$/);
+    });
+
+    describe('a patch', () => {
+        // A patch reads only the segments its ops reach, and knows which before
+        // it reads any: it asks its host for all of them together, then reads
+        // each as the host places it.
+        const OpsType = DictType(IntegerType, dictPatchOpsType(StringType));
+        const integerOrder = compareFor(IntegerType);
+        const patchOf = diffFor(StringType);
+        const table = (): SortedMap<bigint, string> =>
+            new SortedMap(Array.from({ length: 20_000 }, (_, i) => [BigInt(i), `row-${i}`] as [bigint, string]), integerOrder);
+        /** The table's manifest entries, and the row each segment starts at. */
+        const layout = (): { hashes: string[]; starts: number[] } => {
+            const entries = decodeCollectionManifest(new Uint8Array(readFileSync(input))).entries;
+            const starts = [0];
+            for (const entry of entries) starts.push(starts[starts.length - 1]! + Number(entry.count));
+            return { hashes: entries.map((entry) => entry.hash), starts };
+        };
+
+        beforeEach(() => {
+            rmSync(join(dir, 'patched.beast2'), { force: true });
+            rmSync(join(dir, 'patched.beast2.segments'), { recursive: true, force: true });
+        });
+
+        /** Writes the ops and a unit that patches the table with them. */
+        function writePatch(ops: SortedMap<bigint, unknown>, fetch: boolean): string {
+            writeFileSync(join(dir, 'ops.beast2'), encodeBeast2For(OpsType)(ops as never));
+            const unitPath = join(dir, 'unit.beast2');
+            writeFileSync(unitPath, encodeBeast2For(UnitType)({
+                work: variant('patch', { jobs: [{ base: 'table.beast2', ops: 'ops.beast2', fold: none, output: 'patched.beast2' }] }),
+                platforms: [],
+                threads: 1n,
+                fetch,
+                result: 'result.beast2',
+            }));
+            return unitPath;
+        }
+
+        /** An update of a row inside each of the segments at `at`, to a value
+         *  of its own length: no key, count or size changes, so every other
+         *  segment is carried unread. */
+        const updates = (at: number[]): SortedMap<bigint, unknown> => {
+            const { starts } = layout();
+            return new SortedMap(at.map((s) => {
+                const i = (starts[s]! + starts[s + 1]!) >> 1;
+                return [BigInt(i), variant('update', patchOf(`row-${i}`, `ROW-${i}`))] as [bigint, unknown];
+            }), integerOrder);
+        };
+
+        it('asks for every segment its ops land in before it reads any, and for no other', async () => {
+            const { hashes } = layout();
+            const at = [1, hashes.length >> 1, hashes.length - 2];
+            const landed = at.map((s) => `${hashes[s]}.beast2`);
+            const ops = updates(at);
+            // The host places nothing until all three are asked for.
+            const run = await execHosted(writePatch(ops, true), undefined, landed);
+            assert.equal(run.status, 0, run.stderr);
+            assert.equal(outcome().type, 'ok');
+            assert.deepEqual([...run.asked].sort(), [...landed].sort(), 'the three segments its ops land in, and no other');
+            assert.deepEqual(readdirSync(segmentDir).filter((name) => !name.endsWith('.want')).sort(), [...landed].sort(), 'only those are placed');
+
+            // The Writer's manifest of the patched value, and of its segments
+            // only the three the patch made.
+            const after = applyFor(DT)(table(), variant('patch', ops as never));
+            const expected: { manifest?: Uint8Array; hashes: string[] } = { hashes: [] };
+            const writer = new Beast2ManifestWriter(DT, {
+                object: (hash) => { expected.hashes.push(hash); },
+                manifest: (bytes) => { expected.manifest = bytes; },
+            });
+            for (const entry of after) writer.add(entry);
+            writer.finish();
+            assert.deepEqual(new Uint8Array(readFileSync(join(dir, 'patched.beast2'))), expected.manifest);
+            const result = decodeCollectionManifest(new Uint8Array(readFileSync(join(dir, 'patched.beast2'))));
+            const made = result.entries.map((entry) => entry.hash).filter((hash) => !hashes.includes(hash));
+            assert.equal(made.length, 3);
+            assert.deepEqual(readdirSync(join(dir, 'patched.beast2.segments')).sort(), made.map((hash) => `${hash}.beast2`).sort(),
+                'the segments it made, and neither a carried one nor the header');
+        });
+
+        it('fails in the host\'s words when the host cannot place a segment, leaving no manifest', async () => {
+            const { hashes } = layout();
+            const refused = await execHosted(writePatch(updates([2, hashes.length - 3]), true), 'the store is throttling');
+            assert.equal(refused.status, 1, refused.stderr);
+            const failed = outcome();
+            if (failed.type !== 'failed') assert.fail(`the outcome is ${failed.type}`);
+            // The first segment in key order, whichever the host answered first.
+            assert.equal(failed.value.message,
+                `patch: job 0: beast2 v5: manifest segment ${input}.segments/${hashes[2]}.beast2 cannot be placed: the store is throttling`);
+            assert.deepEqual([...refused.asked].sort(), [`${hashes[2]}.beast2`, `${hashes[hashes.length - 3]}.beast2`].sort());
+            assert.ok(!existsSync(join(dir, 'patched.beast2')), 'no manifest is written');
+        });
+
+        it('asks for nothing for a unit that does not say fetch, and fails on the absent segment at once', async () => {
+            const unasked = await execHosted(writePatch(updates([2]), false));
+            assert.equal(unasked.status, 1, unasked.stderr);
+            assert.deepEqual(readdirSync(segmentDir), [], 'no segment asked for');
+            const failed = outcome();
+            if (failed.type !== 'failed') assert.fail(`the outcome is ${failed.type}`);
+            assert.match(failed.value.message, /^patch: job 0: ENOENT: no such file or directory, open '.*\.beast2'$/);
+            assert.ok(!existsSync(join(dir, 'patched.beast2')), 'no manifest is written');
+        });
+
+        it('exits 1 on ops its base refuses, with the conflict on stderr and in its result, leaving no manifest', async () => {
+            // An insert of a key the table holds.
+            const ops = new SortedMap<bigint, unknown>([[10_000n, variant('insert', 'held already')]], integerOrder);
+            let conflict: string | undefined;
+            try {
+                applyFor(DT)(table(), variant('patch', ops as never));
+            } catch (err) {
+                if (!(err instanceof ConflictError)) throw err;
+                conflict = err.message;
+            }
+            assert.ok(conflict !== undefined, 'the ops conflict');
+            const run = await execHosted(writePatch(ops, true));
+            assert.equal(run.status, 1, run.stderr);
+            assert.equal(run.asked.length, 1, 'the one segment the op lands in');
+            assert.equal(run.stderr, `Conflict: job 0: ${conflict}\n`);
+            const refused = outcome();
+            assert.ok(equalFor(UnitOutcomeType)(refused, variant('conflict', { job: 0n, message: conflict, locations: [] })), printOutcome(refused));
+            assert.ok(!existsSync(join(dir, 'patched.beast2')), 'no manifest is written');
+        });
     });
 });
 

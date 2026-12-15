@@ -100,6 +100,59 @@ Beast2ElementWriter *b2v5_element_writer_new_segments(EastType *type, int32_t co
                                                       const Beast2SegmentSink *sink,
                                                       EastSourceMap *sm);
 
+/* What a re-cut asks of the writer it writes through (v5/recut.c), beside
+ * east_beast2_element_writer_add_encoded.
+ *
+ * The open segment as the cut rule counts it: its elements and their logical
+ * bytes, which decide whether a segment may start at the next element. */
+size_t b2v5_element_writer_open_count(const Beast2ElementWriter *w);
+size_t b2v5_element_writer_open_bytes(const Beast2ElementWriter *w);
+/* Writes the open segment, where it holds anything, and leaves none open: the
+ * next element opens a segment, as a collection's first does. For a segment
+ * the rule ends where a segment carried whole begins. False with the message
+ * posted. */
+bool b2v5_element_writer_close_segment(Beast2ElementWriter *w);
+/* A place kept in the order of a segment writer's segments for something that
+ * is not one of them: a re-cut hands its sink the segments it carries over
+ * between those the writer cuts, and the sink takes them all in the
+ * collection's order.
+ *
+ * `fn(after, true)` is called, on the writer's thread, once every segment cut
+ * before the place has been handed to the sink — at once, when none is still
+ * framing on the pool — and before any cut after it: the caller keeps the
+ * sink's order without waiting for the pool. `fn(after, false)` is called
+ * instead when a segment before it could not be handed over, or the writer is
+ * freed first: the place is never reached. Either way it is called exactly
+ * once, and the writer does not touch `after` again, so the callback may free
+ * it. */
+typedef struct B2V5After B2V5After;
+struct B2V5After {
+    /* False refuses, with the message posted: the writer then fails. */
+    bool (*fn)(B2V5After *after, bool reached);
+    B2V5After *next; /* the writer's own */
+};
+/* Keeps a place for `after`. False, with the message posted, once a segment
+ * could not be written, or when the callback refuses. */
+bool b2v5_element_writer_after(Beast2ElementWriter *w, B2V5After *after);
+
+/* A staged manifest's segment file, asked of a host that places segments as
+ * they are read (EAST_BEAST2_FETCH_SEGMENTS_ENV; v5/manifest.c). Without the
+ * switch, or with the file there already, neither does anything, and an absent
+ * file is left for its read to fail.
+ *
+ * Makes the file at `path` present: creates `<path>.want` beside where it
+ * would be, and waits for the host to place the file or to write
+ * `<path>.error`, why it cannot — each whole, renamed into place, since this
+ * reads either the moment it is there. False with the message posted when the
+ * host cannot place it, or the ask cannot be made. */
+bool b2v5_fetch_segment(const char *path);
+/* Asks for the file at `path` ahead of its read, and waits for nothing: work
+ * that knows several segments it will read asks for them all, so the host
+ * places them together. The read that follows still goes through
+ * b2v5_fetch_segment, which waits and hears why a segment cannot be placed.
+ * False with the message posted when the ask cannot be made. */
+bool b2v5_want_segment(const char *path);
+
 /* Append one frame carrying `logical` to buf. codec_id degrades to none for
  * tiny or incompressible payloads. */
 void b2v5_write_frame(ByteBuffer *buf, const uint8_t *logical, size_t logical_len,

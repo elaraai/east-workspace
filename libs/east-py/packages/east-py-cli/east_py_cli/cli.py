@@ -143,9 +143,10 @@ def create_parser() -> argparse.ArgumentParser:
     # exec command: the runner protocol
     exec_parser = subparsers.add_parser(
         "exec",
-        help="Execute a unit, the runner protocol: run a program, or merge the parts of an "
-        "output, as the unit file says, write the output by its kind and record the result; "
-        "exit 0 when it is ok and 1 when it failed. A run unit's inputs are read as its "
+        help="Execute a unit, the runner protocol: run a program, merge the parts of an "
+        "output, take a delivery in or patch collections, as the unit file says, write the "
+        "output by its kind and record the result; exit 0 when it is ok and 1 when it failed "
+        "or a patch's ops do not apply to its base. A run unit's inputs are read as its "
         "`decode` says",
     )
     exec_parser.add_argument(
@@ -316,11 +317,12 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_exec(args: argparse.Namespace) -> int:
     """``east-py exec <unit>``: the runner protocol. The unit's work is done,
     its output written and its result recorded where it says; the exit status
-    is 0 for an ok outcome and 1 for a failure, whose message and locations
-    also go to stderr. A unit that cannot be read, or a result that cannot be
-    written, leaves no result: exit 2. The profile (``--profile``,
-    ``EAST_PROFILE``) follows the outcome, and the verbose account of where
-    the time went comes last, in east-c's order."""
+    is 0 for an ok outcome and 1 for a failure or a patch's conflict, whose
+    message and locations also go to stderr, a conflict's naming its job. A
+    unit that cannot be read, or a result that cannot be written, leaves no
+    result: exit 2. The profile (``--profile``, ``EAST_PROFILE``) follows the
+    outcome, and the verbose account of where the time went comes last, in
+    east-c's order."""
     from east.runtime._compiler_eastc import profile_finish
 
     _start_lifeline(args)
@@ -331,7 +333,10 @@ def cmd_exec(args: argparse.Namespace) -> int:
         profile_finish()
         return 2
     if not result["ok"]:
-        lines = [f"Error: {result['message']}"]
+        if result["conflict"] is not None:
+            lines = [f"Conflict: job {result['conflict']}: {result['message']}"]
+        else:
+            lines = [f"Error: {result['message']}"]
         lines.extend(f"  at {filename}:{line}:{column}" for filename, line, column in result["locations"])
         print("\n".join(lines), file=sys.stderr)
     profile_finish()

@@ -284,6 +284,20 @@ export function segmentFile(file: string, fetch: boolean): string {
 }
 
 /**
+ * Asks the unit's host for a staged manifest's segment file ahead of its read,
+ * when it is absent: creates `<file>.want`, and waits for nothing. A unit asks
+ * so for every segment it knows it will read before it reads the first, so its
+ * host places them together; the read that follows goes through
+ * {@link segmentFile}, which waits, and hears why a segment cannot be placed.
+ *
+ * @param file - the segment's file, `<input>.segments/<hash>.beast2`
+ */
+export function wantSegmentFile(file: string): void {
+    if (existsSync(file)) return;
+    closeSync(openSync(`${file}.want`, 'a'));
+}
+
+/**
  * Whether this process's units' hosts place segments as they are read:
  * {@link FETCH_SEGMENTS_ENV} is `1`, which `exec` sets from its unit's
  * `fetch`, and which a host never sets for a runner.
@@ -335,7 +349,8 @@ export function pagedCacheBytes(): number | undefined {
  * lazily opened input holds no descriptor for its life, and a body that
  * iterates every segment of a large manifest runs out of none. A missing file
  * fails as opening it fails, and a directory is no file. A segment asked for
- * is asked of the host through `<file>.want` ({@link segmentFile}).
+ * is asked of the host through `<file>.want` ({@link segmentFile}), and one
+ * asked for ahead of its read likewise, with no wait ({@link wantSegmentFile}).
  */
 export const nodeUnitIO: UnitIO = {
     read: (file) => readFileSync(file),
@@ -367,6 +382,7 @@ export const nodeUnitIO: UnitIO = {
     segment: (file, fetch) => {
         segmentFile(file, fetch);
     },
+    wantSegment: wantSegmentFile,
     list: (dir) => readdirSync(dir),
     makeDirectory: (dir) => {
         mkdirSync(dir, { recursive: true });

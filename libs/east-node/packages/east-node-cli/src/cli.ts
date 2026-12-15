@@ -16,7 +16,7 @@ import { encodeRebuilt, isDirectory, transpile, transpileDir } from './transpile
 import { exportFunctionsFromModule } from './export-functions.js';
 import { serve as serveLsp } from './lsp.js';
 import { checkModule, formatFinding } from './check.js';
-import { East, FunctionExportBatchType, UnitResultType, decodeBeast2For, encodeBeast2For, variant, type FunctionExportBatchEntry, type UnitDecode, type UnitResult } from '@elaraai/east';
+import { East, FunctionExportBatchType, UnitResultType, decodeBeast2For, encodeBeast2For, unitOutcomeReport, variant, type FunctionExportBatchEntry, type UnitDecode, type UnitResult } from '@elaraai/east';
 
 const require = createRequire(import.meta.url);
 const pkg = require('../package.json') as { version: string; name: string };
@@ -196,9 +196,10 @@ async function cmdRun(irFile: string | undefined, options: RunOptions): Promise<
 /**
  * `east-node exec <unit>`: the runner protocol. The unit's work is done, its
  * output written and its result recorded where it says; the exit status is 0
- * for an `ok` outcome and 1 for a failure, whose message and locations also go
- * to stderr. A unit that cannot be read, or a result that cannot be written,
- * leaves no result: exit 2.
+ * for an `ok` outcome and 1 for a failure or a patch's conflict, whose message
+ * and locations also go to stderr — a failure's after `Error: `, a conflict's
+ * after `Conflict: job <n>: `, the job whose ops its base refused. A unit that
+ * cannot be read, or a result that cannot be written, leaves no result: exit 2.
  */
 async function cmdExec(unitPath: string, options: { verbose?: boolean; exitWithParent?: boolean }): Promise<void> {
     startLifeline(options);
@@ -211,10 +212,8 @@ async function cmdExec(unitPath: string, options: { verbose?: boolean; exitWithP
         return fail(`Error: exec ${unitPath}: ${(err as Error).message ?? String(err)}`, 2);
     }
     if (options.verbose) printResult(result);
-    if (result.outcome.type === 'failed') {
-        const { message, locations } = result.outcome.value;
-        return fail(['Error: ' + message, ...locations.map((l) => `  at ${l.filename}:${l.line}:${l.column}`)].join('\n'));
-    }
+    const report = unitOutcomeReport(result.outcome);
+    if (report !== null) return fail(report);
 }
 
 /**
@@ -339,9 +338,10 @@ export function main(): void {
 
     program
         .command('exec')
-        .description('Execute a unit, the runner protocol: run a program, or merge the parts of an output, as the unit file ' +
-            'says, write the output by its kind and record the result; exit 0 when it is ok and 1 when it failed. A run ' +
-            "unit's inputs are read as its `decode` says")
+        .description('Execute a unit, the runner protocol: run a program, merge the parts of an output, take a delivered ' +
+            'collection in, or patch collections, as the unit file says, write the output by its kind and record the result; ' +
+            "exit 0 when it is ok and 1 when it failed or a patch's ops conflict with its base. A run unit's inputs are read " +
+            'as its `decode` says')
         .argument('<unit>', 'The unit file (.beast2); relative paths in it are relative to its directory')
         .option('-v, --verbose', 'Print each input — what it weighs, whether it opened lazily or was decoded whole and what ' +
             'reading it came to — where the time went, and the peak memory')

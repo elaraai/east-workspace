@@ -7,7 +7,7 @@ include ../../paths.mk
 
 .PHONY: build rebuild clean install-cli \
         unit test test-east-c test-east-c-std test-east-c-datascience test-east-c-datascience-profile test-all \
-        leak-check leak-check-std leak-check-all bench-cli \
+        leak-check leak-check-std leak-check-all fuzz bench-cli \
         help lint format ensure-clang-format fetch-ortools fetch-libtorch sync-datascience-deps stage-datascience check-datascience-floor
 
 # east-c-datascience (packages/east-c-datascience: OR-Tools and XGBoost) is
@@ -87,6 +87,7 @@ test-east-c: build
 	@./packages/east-c/scripts/run_compliance.sh $(EAST_TEST_IR_DIR)
 	@./build/packages/east-c/test_platform_check $(EAST_TEST_IR_DIR)/platform_check || [ $$? -eq 77 ]
 	@./build/packages/east-c/test_beast2_corpus $(EAST_TEST_IR_DIR)/beast2_corpus build || [ $$? -eq 77 ]
+	@./build/packages/east-c/test_beast2_recut $(EAST_TEST_IR_DIR)/beast2_corpus || [ $$? -eq 77 ]
 	@./build/packages/east-c/test_loop_projection_corpus $(EAST_TEST_IR_DIR)/loop_projection || [ $$? -eq 77 ]
 	@cd build/packages/east-c-cli && ./test_cli_exec ./east-c $(EAST_TEST_IR_DIR)/runner_corpus || [ $$? -eq 77 ]
 
@@ -184,6 +185,27 @@ leak-check-std:
 
 leak-check-all: leak-check leak-check-std
 
+# ── Fuzzing ─────────────────────────────────────────────────────────
+
+## Fuzz what a patch unit reads — a segment, a patch's operations, a fence and
+## a manifest — with clang's libFuzzer under AddressSanitizer
+## (packages/east-c/fuzz/fuzz_patch.c), for FUZZ_SECONDS. The inputs it finds
+## are kept in FUZZ_CORPUS between runs, which starts from the seeds the
+## harness writes; an input that crashes is left in build-fuzz/ as crash-*,
+## and `build-fuzz/packages/east-c/fuzz_patch_replay <file>` replays one.
+## Needs clang; FUZZ_SANITIZERS adds to the sanitizers (address,undefined).
+FUZZ_SECONDS ?= 60
+FUZZ_CORPUS ?= build-fuzz/corpus
+FUZZ_SANITIZERS ?= address
+fuzz:
+	@mkdir -p build-fuzz $(FUZZ_CORPUS)
+	@cd build-fuzz && CC=clang cmake .. -DCMAKE_BUILD_TYPE=RelWithDebInfo -DEAST_C_FUZZ=ON \
+		-DCMAKE_C_FLAGS="-fsanitize=fuzzer-no-link,$(FUZZ_SANITIZERS) -fno-omit-frame-pointer" \
+		&& cmake --build . -j$$(nproc) --target fuzz_patch fuzz_patch_replay
+	@./build-fuzz/packages/east-c/fuzz_patch_replay --write-seeds $(FUZZ_CORPUS)
+	@cd build-fuzz && ./packages/east-c/fuzz_patch -max_total_time=$(FUZZ_SECONDS) -max_len=262144 \
+		-timeout=30 -rss_limit_mb=4096 -print_final_stats=1 $(abspath $(FUZZ_CORPUS))
+
 # ── Lint / Format (C) ───────────────────────────────────────────────
 #
 # Uses the LLVM clang-format binary, installed via `uv tool install
@@ -237,6 +259,7 @@ help:
 	@echo "  leak-check     - Run memory leak checks (east-c core)"
 	@echo "  leak-check-std - Run std memory leak checks"
 	@echo "  leak-check-all - Run all memory leak checks"
+	@echo "  fuzz           - Fuzz what a patch unit reads with libFuzzer under ASan (needs clang; FUZZ_SECONDS=60)"
 	@echo ""
 	@echo "  lint           - clang-format --dry-run on all .c/.h sources"
 	@echo "  format         - clang-format -i (modifies files in place)"
