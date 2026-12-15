@@ -573,6 +573,19 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
     /** One segment of a composition — `booked 60%`: its fill tag, and its
      *  share (the author's in-bar label, else the share as a percent). */
     segmentPart: (p: { fill: string; share: string }) => string;
+    /** Accessible name of the docked `Plan.barCells` category legend when no `legendTitle` is declared (#1983). */
+    barLegendLabel: () => string;
+    /** One category stage inside a stacked bar cell — `Preventive 40` (#1983). */
+    barPart: (p: { label: string; value: string }) => string;
+    /** A stacked bar cell's breakdown — total, optional capacity & share, per-stage values, and warn/over status (#1983). */
+    barValue: (p: {
+        parts: readonly string[];
+        total: string;
+        capacity: string | undefined;
+        percent: string | undefined;
+        warn: boolean;
+        over: boolean;
+    }) => string;
     /** Parts read out together — a composition's segments, a table cell's
      *  parts: `booked 60%, slack 25%`. */
     list: (p: { parts: readonly string[] }) => string;
@@ -962,6 +975,15 @@ export const planMessages: PlanMessages = {
     noData: () => "no data",
     weightValue: ({ percent, planned }) => `${percent} booked${planned ? ", planned" : ""}`,
     segmentPart: ({ fill, share }) => `${FILL_WORD[fill] ?? fill} ${share}`,
+    barLegendLabel: () => "Category legend",
+    barPart: ({ label, value }) => `${label} ${value}`,
+    barValue: ({ parts, total, capacity, percent, warn, over }) => {
+        const head = capacity !== undefined
+            ? `${total} / ${capacity}${percent !== undefined ? ` (${percent})` : ""}`
+            : total;
+        const suffix = over ? ", exceeds capacity" : warn ? ", at or above the warning threshold" : "";
+        return parts.length > 0 ? `${head} — ${parts.join(", ")}${suffix}` : `${head}${suffix}`;
+    },
     list: ({ parts }) => parts.join(", "),
     noValue: () => "no value",
     valueRange: ({ from, to }) => `${from}–${to}`,

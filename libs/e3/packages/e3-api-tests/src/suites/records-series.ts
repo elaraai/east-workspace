@@ -817,7 +817,7 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
       const expected = new Map<string, unknown>();
       for (const [row, machine] of machines) {
         for (const [month, totals] of tileTotals('month', machine.jobs.values())) {
-          expected.set(where(row, 'jobs', month), variant('totals', { count: totals.count, ms: totals.ms, values: none }));
+          expected.set(where(row, 'jobs', month), variant('totals', { count: totals.count, ms: totals.ms, values: none, byKey: none }));
         }
         const loads = new Map<number, { count: bigint; sum: number; min: number; max: number; last: number }>();
         for (const [at, value] of machine.load) {
@@ -827,7 +827,7 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
             : { count: held.count + 1n, sum: held.sum + value, min: Math.min(held.min, value), max: Math.max(held.max, value), last: value });
         }
         for (const [month, { count, sum, min, max, last }] of loads) {
-          expected.set(where(row, 'load', month), variant('totals', { count, ms: 0n, values: some({ sum, min, max, last }) }));
+          expected.set(where(row, 'load', month), variant('totals', { count, ms: 0n, values: some({ sum, min, max, last }), byKey: none }));
         }
       }
       assert.equal(entries.length, expected.size, 'a total for each month a machine\'s jobs or load touch, and no other');
@@ -922,7 +922,7 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
       assert.equal(totals.length, expected.size, 'a total for each month its jobs touch');
       for (const entry of totals) {
         const want = expected.get(entry.ik.tile.getTime());
-        assert.ok(want !== undefined && machineEntryEqual(entry.value, variant('totals', { count: want.count, ms: want.ms, values: none })),
+        assert.ok(want !== undefined && machineEntryEqual(entry.value, variant('totals', { count: want.count, ms: want.ms, values: none, byKey: none })),
           `${printDateTime(entry.ik.tile)}: ${printFor(NestedEntryType(MachinePlacesType))(entry.value)}`);
       }
     });

@@ -1383,7 +1383,7 @@ export const planVariants = example({
                         ),
                     }}
                     spec={[
-                        Configurator.Spec("Resolution", sel.axis.unwrap("time").resolution.getTag()),
+                        Configurator.Spec("Resolution", sel.axis.unwrap("time").mode.unwrap("resolution").resolution.getTag()),
                         Configurator.Spec("Rows", East.print(ops.read().size())),
                     ]}
                 />

@@ -22,14 +22,14 @@
  */
 
 import {
-    ArrayType, BooleanType, DictType, East, FloatType, NullType, OptionType, SetType, StringType, StructType, VariantType, none, some, variant,
+    ArrayType, BooleanType, DateTimeType, DictType, East, FloatType, NullType, OptionType, SetType, StringType, StructType, VariantType, none, some, variant,
     type BlockBuilder, type EastType, type ExprType, type ValueTypeOf, BlobType, FunctionType, IntegerType,
 } from "@elaraai/east";
 import { RecordRollupType } from "@elaraai/e3-types";
 import { RecordSliceTileType } from "@elaraai/east-ui/internal";
-import { PlanEventShadeType, shadedKind } from "./shade.js";
+import { makeShadedKind } from "./shade.js";
 import type { PlanNestedIndex, PlanNestedRead } from "./nested-checks.js";
-import { PlanBlockType, PlanBlocksType, PlanFoldType, PlanHeatCellsType, PlanRowKindType, PlanRowsCollectionType } from "./types.js";
+import { PlanBarCellType, PlanBlockType, PlanBlocksType, PlanFoldType, PlanHeatCellsType, PlanRowKindType, PlanRowsCollectionType } from "./types.js";
 
 // ============================================================================
 // The seam's types
@@ -42,9 +42,9 @@ import { PlanBlockType, PlanBlocksType, PlanFoldType, PlanHeatCellsType, PlanRow
  * @property place - The collection's place in the index: its field names from the row down (`["jobs"]`, `["members", "load"]`)
  * @property levels - The levels its items are filed at (#1433): every level from the index's tile for items timed
  *   `{ from, to }`; the tile alone for values and items timed `{ at }`, which are instants
- * @property shade - How its rows draw past the cap: `booked`, the share of each bucket its items cover (runs, chips);
- *   `count`, how many touch it (tiles, marks, decisions, a value's element); `fold`, its values folded as the series
- *   folds them (heat, weight, table, chart)
+ * @property shade - How its rows draw past the cap: `bars`, per-key stacked bar totals folded as the series folds them (#1983);
+ *   `booked`, the share of each bucket its items cover (runs, chips); `count`, how many touch it (tiles, marks, decisions,
+ *   a value's element); `fold`, its values folded as the series folds them (heat, weight, table, chart)
  * @property parents - How the series' parent rows read: `subtotals`, by the rollup its fold and aggregate make (a
  *   table's subtotals, a heat parent's aggregate, a group's strip); `bands`, its subtree's items (a span's rollup);
  *   none where its parents derive nothing
@@ -53,7 +53,7 @@ export const PlanNestedUseType = StructType({
     series: StringType,
     place: ArrayType(StringType),
     levels: ArrayType(RecordSliceTileType),
-    shade: VariantType({ booked: NullType, count: NullType, fold: PlanFoldType }),
+    shade: VariantType({ bars: PlanFoldType, booked: NullType, count: NullType, fold: PlanFoldType }),
     parents: OptionType(VariantType({ subtotals: RecordRollupType, bands: NullType })),
 });
 
@@ -61,11 +61,25 @@ export const PlanNestedUseType = StructType({
 export type PlanNestedUseType = typeof PlanNestedUseType;
 
 /**
+ * One bucket of a nested series row's shading past the cap (#1438, #1983):
+ * scalar heat/booked/count shading (`value`), keyed stacked-bar shading
+ * (`bars`), or neither (`value: none, bars: none`) for the no-data hatch.
+ */
+export const PlanNestedShadeType = StructType({
+    at: DateTimeType,
+    value: OptionType(FloatType),
+    bars: OptionType(DictType(StringType, FloatType)),
+});
+
+/** Type representing {@link PlanNestedShadeType}. */
+export type PlanNestedShadeType = typeof PlanNestedShadeType;
+
+/**
  * The rows' shading past the cap (#1438): by the key of the series whose rows
  * it stands in for, then by the row's path — its entry's key and the keys down
  * to its node — as East prints the path, its buckets.
  */
-export const PlanNestedShadingType = DictType(StringType, DictType(StringType, ArrayType(PlanEventShadeType)));
+export const PlanNestedShadingType = DictType(StringType, DictType(StringType, ArrayType(PlanNestedShadeType)));
 
 /** Type representing {@link PlanNestedShadingType}. */
 export type PlanNestedShadingType = typeof PlanNestedShadingType;
@@ -248,7 +262,11 @@ const BOOKED = new Set(["runs", "chips"]);
  */
 function shadeOf(read: PlanNestedRead): ValueTypeOf<PlanNestedUseType>["shade"] {
     const fold = read.read?.fold;
-    if (read.kind === "values" && fold !== undefined) return variant("fold", variant(fold, null));
+    const cell = read.read?.cell;
+    if (read.kind === "values" && fold !== undefined) {
+        if (cell === "bar") return variant("bars", variant(fold, null));
+        if (cell !== "segment") return variant("fold", variant(fold, null));
+    }
     return read.kind === "items" && BOOKED.has(read.read?.via ?? "") ? variant("booked", null) : variant("count", null);
 }
 
@@ -309,68 +327,139 @@ export function planNestedUses(reads: readonly PlanNestedRead[], index: PlanNest
  * other fold folds them as it folds the values. A row of any other series, or
  * one that declares no heat of its own, shades as the shading says.
  */
-export const planNestedShaded = East.function([PlanBlocksType, PlanNestedShadingType, SetType(StringType), SetType(StringType)], PlanBlocksType, ($, blocks, shading, booked, folded) => {
-    const kindOf = $.const(shadedKind);
-    const noShades = $.const([], ArrayType(PlanEventShadeType));
-    const tops = $.let(new Map(), DictType(StringType, FloatType));
-    $.for(shading, ($2, byRow, series) => {
-        const top = $2.let(0, FloatType);
-        $2.for(byRow, ($3, shades) => {
-            $3.for(shades, ($4, shade) => {
-                $4.match(shade.value, { some: ($5, v) => { $5.if(East.greater(v, top), ($6) => { $6.assign(top, v); }); } });
+const shadedNestedKind = makeShadedKind(PlanNestedShadeType);
+
+function makePlanNestedShaded(withBars: boolean) {
+    return East.function([PlanBlocksType, PlanNestedShadingType, SetType(StringType), SetType(StringType)], PlanBlocksType, ($, blocks, shading, booked, folded) => {
+        const kindOf = $.const(shadedNestedKind);
+        const noShades = $.const([], ArrayType(PlanNestedShadeType));
+        const tops = $.let(new Map(), DictType(StringType, FloatType));
+        $.for(shading, ($2, byRow, series) => {
+            const top = $2.let(0, FloatType);
+            $2.for(byRow, ($3, shades) => {
+                $3.for(shades, ($4, shade) => {
+                    $4.match(shade.value, { some: ($5, v) => { $5.if(East.greater(v, top), ($6) => { $6.assign(top, v); }); } });
+                });
             });
+            $2(tops.insert(series, top));
         });
-        $2(tops.insert(series, top));
-    });
-    return blocks.map(($2, b) => East.value({
-        fixed: b.fixed,
-        parent: b.parent,
-        charts: b.charts,
-        rows: b.rows.map(($3, row) => row.id.match({
-            section: (_$4, _at) => row,
-            entry: (_$4, at) => shading.tryGet(at.series).match({
-                none: (_$5) => row,
-                some: ($5, byRow) => {
-                    const heat = $5.let(kindOf(byRow.get(East.print(at.path), () => noShades), tops.get(at.series), booked.has(at.series)));
-                    // The heat the row's own series declares, where it shades its values folded: a group's strip, a heat row's cells.
-                    const declared = $5.let(none, OptionType(PlanHeatCellsType.cases.heat));
-                    $5.if(folded.has(at.series), ($6) => {
-                        $6.match(row.kind, {
-                            group: ($7, group) => {
-                                $7.match(group.summary, { cells: ($8, own) => { $8.match(own, { heat: ($9, arm) => { $9.assign(declared, some(arm)); } }); } });
-                            },
-                            heat: ($7, own) => { $7.match(own.cells, { heat: ($8, arm) => { $8.assign(declared, some(arm)); } }); },
-                        });
-                    });
-                    // The shaded buckets in its own heat: its scale, its ring and its format as it gives them, what it leaves
-                    // out resolved as under the cap. Its buckets are counted already where its fold counts: added up.
-                    const cells = $5.let(heat.unwrap("heat").cells, PlanHeatCellsType);
-                    $5.match(declared, {
-                        some: ($6, arm) => {
-                            $6.match(cells, {
-                                heat: ($7, shaded) => {
-                                    $7.assign(cells, East.value(variant("heat", {
-                                        cells: shaded.cells,
-                                        scale: arm.scale,
-                                        fold: arm.fold.hasTag("count").ifElse(() => shaded.fold, () => arm.fold),
-                                        format: arm.format,
-                                    }), PlanHeatCellsType));
+        return blocks.map(($2, b) => East.value({
+            fixed: b.fixed,
+            parent: b.parent,
+            charts: b.charts,
+            rows: b.rows.map(($3, row) => row.id.match({
+                section: (_$4, _at) => row,
+                entry: (_$4, at) => shading.tryGet(at.series).match({
+                    none: (_$5) => row,
+                    some: ($5, byRow) => {
+                        if (!withBars) {
+                            const heat = $5.let(kindOf(byRow.get(East.print(at.path), () => noShades), tops.get(at.series), booked.has(at.series)));
+                            const declared = $5.let(none, OptionType(PlanHeatCellsType.cases.heat));
+                            $5.if(folded.has(at.series), ($6) => {
+                                $6.match(row.kind, {
+                                    group: ($7, group) => {
+                                        $7.match(group.summary, { cells: ($8, own) => { $8.match(own, { heat: ($9, arm) => { $9.assign(declared, some(arm)); } }); } });
+                                    },
+                                    heat: ($7, own) => { $7.match(own.cells, { heat: ($8, arm) => { $8.assign(declared, some(arm)); } }); },
+                                });
+                            });
+                            const cells = $5.let(heat.unwrap("heat").cells, PlanHeatCellsType);
+                            $5.match(declared, {
+                                some: ($6, arm) => {
+                                    $6.match(cells, {
+                                        heat: ($7, shaded) => {
+                                            $7.assign(cells, East.value(variant("heat", {
+                                                cells: shaded.cells,
+                                                scale: arm.scale,
+                                                fold: arm.fold.hasTag("count").ifElse(() => shaded.fold, () => arm.fold),
+                                                format: arm.format,
+                                            }), PlanHeatCellsType));
+                                        },
+                                    });
                                 },
                             });
-                        },
-                    });
-                    const kind = $5.let(East.value(variant("heat", East.withField(heat.unwrap("heat"), "cells", cells)), PlanRowKindType), PlanRowKindType);
-                    $5.match(row.kind, {
-                        group: ($6, _group) => {
-                            $6.assign(kind, East.value(variant("group", { summary: variant("cells", cells) }), PlanRowKindType));
-                        },
-                    });
-                    return East.withField(row, "kind", kind);
-                },
-            }),
-        })),
-    }, PlanBlockType));
-});
+                            const kind = $5.let(East.value(variant("heat", { cells, aggregate: none, scale: none }), PlanRowKindType), PlanRowKindType);
+                            $5.match(row.kind, {
+                                group: ($6, _group) => {
+                                    $6.assign(kind, East.value(variant("group", { summary: variant("cells", cells) }), PlanRowKindType));
+                                },
+                            });
+                            return East.withField(row, "kind", kind);
+                        }
+                        const rowShades = $5.let(byRow.get(East.print(at.path), () => noShades));
+                        const heat = $5.let(kindOf(rowShades, tops.get(at.series), booked.has(at.series)));
+                        // The heat or stacked bars the row's own series declares, where it shades its values folded (#1828, #1983).
+                        const cells = $5.let(heat.unwrap("heat").cells, PlanHeatCellsType);
+                        const declared = $5.let(none, OptionType(PlanHeatCellsType));
+                        $5.if(folded.has(at.series), ($6) => {
+                            $6.match(row.kind, {
+                                group: ($7, group) => {
+                                    $7.match(group.summary, {
+                                        cells: ($8, own) => { $8.assign(declared, some(own)); },
+                                    });
+                                },
+                                heat: ($7, own) => { $7.assign(declared, some(own.cells)); },
+                            });
+                        });
+                        $5.match(declared, {
+                            some: ($6, own) => {
+                                $6.match(own, {
+                                    heat: ($7, arm) => {
+                                        $7.match(cells, {
+                                            heat: ($8, shaded) => {
+                                                $8.assign(cells, East.value(variant("heat", {
+                                                    cells: shaded.cells,
+                                                    scale: arm.scale,
+                                                    fold: arm.fold.hasTag("count").ifElse(() => shaded.fold, () => arm.fold),
+                                                    format: arm.format,
+                                                }), PlanHeatCellsType));
+                                            },
+                                        });
+                                    },
+                                    bars: ($7, arm) => {
+                                        const barCells = $7.let(rowShades.filterMap((_$8, shade) => shade.bars.match({
+                                            none: () => East.value(none, OptionType(PlanBarCellType)),
+                                            some: (_$9, values) => East.value(some(East.value({ at: variant("time", shade.at), values, label: none }, PlanBarCellType)), OptionType(PlanBarCellType)),
+                                        })));
+                                        $7.if(rowShades.some((_$8, shade) => shade.value.hasTag("some")).not()
+                                            .and(() => East.greater(barCells.size(), 0n).or(() => East.equal(rowShades.size(), 0n))), ($8) => {
+                                            $8.assign(cells, East.value(variant("bars", {
+                                                cells: barCells,
+                                                stages: arm.stages,
+                                                max: arm.max,
+                                                warnAt: arm.warnAt,
+                                                outline: arm.outline,
+                                                fold: arm.fold.hasTag("count").ifElse(() => variant("sum", null), () => arm.fold),
+                                                format: arm.format,
+                                                legend: arm.legend,
+                                                legendTitle: arm.legendTitle,
+                                            }), PlanHeatCellsType));
+                                        });
+                                    },
+                                });
+                            },
+                        });
+                        const kind = $5.let(East.value(variant("heat", { cells, aggregate: none, scale: none }), PlanRowKindType), PlanRowKindType);
+                        $5.match(row.kind, {
+                            group: ($6, _group) => {
+                                $6.assign(kind, East.value(variant("group", { summary: variant("cells", cells) }), PlanRowKindType));
+                            },
+                        });
+                        return East.withField(row, "kind", kind);
+                    },
+                }),
+            })),
+        }, PlanBlockType));
+    });
+}
+
+export const planNestedShaded = makePlanNestedShaded(true);
+
+/**
+ * Scalar-only shading function for Plans without `Plan.barCells` uses — avoids
+ * emitting stacked-bar shading IR into Plans that only shade scalar heat/counts.
+ */
+export const planNestedShadedScalar = makePlanNestedShaded(false);
 
 /**
  * Some rows of a window shaded through a shading function held elsewhere

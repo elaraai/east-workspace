@@ -52,6 +52,7 @@ const nodes = e3.record("deep_nodes", DeepNodes, {
         in_time: index.nestedSeries({
             collections: {
                 occupancy: index.nestedSeries.values(),
+                composition: index.nestedSeries.values(),
                 dailyMin: index.nestedSeries.values(),
                 dailyMean: index.nestedSeries.values(),
                 dailyMax: index.nestedSeries.values(),
@@ -157,6 +158,19 @@ const planDeepTree = ui("plan_deep_tree", [], East.function([], UIComponentType,
             now: DEEP_NOW,
         }));
         const share = { min: 0, max: 100, warnAt: 90, format: Format.Number({ maximumFractionDigits: 0n }) } as const;
+        const workloadStages = [
+            { key: "preventive", label: "Preventive", color: "brand.solid" },
+            { key: "corrective", label: "Corrective", color: "accent.orange" },
+            { key: "inspection", label: "Inspection", color: "accent.blue" },
+            { key: "upgrade", label: "Upgrade", color: "accent.purple" },
+        ] as const;
+        const workloadBarStyle = {
+            stages: workloadStages,
+            outline: true,
+            fold: "mean",
+            format: Format.Number({ maximumFractionDigits: 1n }),
+            legendTitle: "Workload by category",
+        } as const;
 
         return (
             <VStack width="100%" height="calc(100vh - 48px)" align="stretch" gap="0">
@@ -207,20 +221,27 @@ const planDeepTree = ui("plan_deep_tree", [], East.function([], UIComponentType,
                                 Plan.series.group(DeepNode, {
                                     key: "root", title: "Roots", keyType: DeepNodeKey, case: ["kind", "root"],
                                     label: (n) => n.label,
-                                    summary: Plan.heatCells(Plan.values("occupancy", (v) => ({ value: some(v) })), share),
+                                    summary: Plan.barCells(Plan.values("composition", (values) => ({ values })), {
+                                        ...workloadBarStyle, max: (n) => n.capacity, warnAt: (n) => n.capacity.multiply(0.9),
+                                    }),
                                     children: Plan.children.tree(),
                                     collapsed: true,
                                 }),
                                 Plan.series.group(DeepNode, {
                                     key: "group", title: "Groups", keyType: DeepNodeKey, case: ["kind", "group"],
                                     label: (n) => n.label,
-                                    summary: Plan.heatCells(Plan.values("occupancy", (v) => ({ value: some(v) })), share),
+                                    summary: Plan.barCells(Plan.values("composition", (values) => ({ values })), {
+                                        ...workloadBarStyle, max: (n) => n.capacity, warnAt: (n) => n.capacity.multiply(0.9),
+                                    }),
                                     children: Plan.children.tree(),
                                     collapsed: true,
                                 }),
                                 Plan.series.group(DeepNode, {
                                     key: "set", title: "Sets", keyType: DeepNodeKey, case: ["kind", "set"],
                                     label: (n) => n.label,
+                                    summary: Plan.barCells(Plan.values("composition", (values) => ({ values })), {
+                                        ...workloadBarStyle, max: (n) => n.capacity, warnAt: (n) => n.capacity.multiply(0.9),
+                                    }),
                                     children: Plan.children.tree(),
                                     collapsed: true,
                                 }),

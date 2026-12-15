@@ -66,8 +66,11 @@ function planRoot(rows: PlanWireRow[], opts: { source?: unknown; links?: unknown
         windowEntries: BigInt(PLAN_PAGE_SIZE),
         links: opts.links ?? [],
         axis: variant("time", {
-            window: some({ min: W27, max: W39 }), resolution: variant("week", null),
-            resolutions: [], now: none, format: none,
+            mode: variant("resolution", {
+                window: some({ min: W27, max: W39 }), resolution: variant("week", null),
+                resolutions: [],
+            }),
+            now: none, format: none, bounds: none,
         }),
         grain: none, popover: opts.popover !== undefined ? some(opts.popover) : none,
         hover: none, expandRender: none, expandGutter: none, pick: none,

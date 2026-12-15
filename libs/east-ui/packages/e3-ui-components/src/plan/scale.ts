@@ -66,8 +66,8 @@ export type PlanBucket = ScaleBucket<PlanInstantValue>;
  * @property ordinal - The declared values, one bucket each
  */
 export type PlanScaleSpec =
-    | { kind: "time"; window: PlanWindow; resolution: PlanResolution; now?: Date | undefined; format?: string | undefined; words?: PlanWords | undefined }
-    | { kind: "number"; window: { min: number; max: number }; step: number; now?: number | undefined; format?: TickFormat | undefined; words?: PlanWords | undefined }
+    | { kind: "time"; window: PlanWindow; resolution: PlanResolution; now?: Date | undefined; format?: string | undefined; bounds?: { readonly min: number | undefined; readonly max: number | undefined } | undefined; words?: PlanWords | undefined }
+    | { kind: "number"; window: { min: number; max: number }; step: number; now?: number | undefined; format?: TickFormat | undefined; bounds?: { readonly min: number | undefined; readonly max: number | undefined } | undefined; words?: PlanWords | undefined }
     | { kind: "ordinal"; values: readonly string[]; now?: string | undefined; words?: PlanWords | undefined };
 
 /**
@@ -109,6 +109,7 @@ function numberDomain(spec: Extract<PlanScaleSpec, { kind: "number" }>): ScaleDo
         overscan: OVERSCAN_BUCKETS,
         endInclusive: false,
         bounded: false,
+        ...(spec.bounds !== undefined ? { bounds: spec.bounds } : {}),
         resolution: undefined,
         now: spec.now,
     };

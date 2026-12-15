@@ -18,10 +18,11 @@ import { getSomeorUndefined, type EditIssue } from "@elaraai/east-ui-components"
 import { windowedSourceOf } from "@elaraai/east-ui-components/internal";
 import { readKeyedEntry } from "../../shared/schedule/keyed-read.js";
 import type { KindKeys } from "../../shared/schedule/kind-keys.js";
-import { heatValueText, segmentsText, tablePartsText, weightValueText } from "../a11y.js";
+import { barsText, heatValueText, segmentsText, tablePartsText, weightValueText } from "../a11y.js";
 import type { PlanInstantValue } from "../instant.js";
 import { canvasRowsOf, rowKeyOf, type PlanDerived, type PlanRootValue, type PlanRowValue } from "../model.js";
 import type { RowKey } from "../plan-state.js";
+import { resolveBarStages } from "../rows/bar-stages.js";
 import { readoutTable } from "../rows/chart-geometry.js";
 import type { PlanScale } from "../scale.js";
 import type { PlanPagedSourceValue } from "../use-plan-paging.js";
@@ -194,6 +195,18 @@ export function rowValueAt(row: PlanRowValue, derived: PlanDerived, scale: PlanS
                 case "segments": {
                     const cell = arm.value.cells.find((c) => scale.bucketOf(c.at) === bi);
                     return cell === undefined ? undefined : segmentsText(cell.segments, w, getSomeorUndefined(arm.value.format));
+                }
+                case "bars": {
+                    const cell = arm.value.cells.find((c) => scale.bucketOf(c.at) === bi);
+                    if (cell === undefined) return undefined;
+                    return barsText(
+                        cell,
+                        resolveBarStages(arm.value),
+                        getSomeorUndefined(arm.value.max),
+                        getSomeorUndefined(arm.value.warnAt),
+                        w,
+                        getSomeorUndefined(arm.value.format),
+                    );
                 }
             }
             return undefined;

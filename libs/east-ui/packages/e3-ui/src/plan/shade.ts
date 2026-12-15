@@ -11,8 +11,8 @@
  * @packageDocumentation
  */
 
-import { ArrayType, BooleanType, DateTimeType, East, FloatType, OptionType, StructType, none, some, variant } from "@elaraai/east";
-import { PlanHeatCellType, PlanRowKindType, PlanWeightCellType } from "./types.js";
+import { ArrayType, BooleanType, DateTimeType, East, FloatType, OptionType, StructType, none, some, variant, type EastType } from "@elaraai/east";
+import { PlanHeatCellType, PlanHeatCellsType, PlanRowKindType, PlanWeightCellType } from "./types.js";
 
 /**
  * One bucket of a resource's shading (#1039): the bucket's start, and its
@@ -27,6 +27,34 @@ export const PlanEventShadeType = StructType({ at: DateTimeType, value: OptionTy
 export type PlanEventShadeType = typeof PlanEventShadeType;
 
 /**
+ * Builds {@link shadedKind} over any bucket struct carrying `{ at: DateTime, value: Option<Float> }`
+ * so nested shading does not need an intermediate `.map(...)` copy in IR.
+ *
+ * @internal
+ */
+export function makeShadedKind<T extends StructType<{ at: DateTimeType; value: OptionType<FloatType>; [key: string]: EastType }>>(shadeType: T) {
+    return East.function([ArrayType(shadeType), FloatType, BooleanType], PlanRowKindType, ($, shades, top, booked) => {
+        const valued = $.let(shades.every(($2, shade) => shade.value.hasTag("some")));
+        const most = $.let(none, OptionType(FloatType));
+        $.if(East.greater(top, 0), ($2) => { $2.assign(most, some(top)); });
+        const cells = $.let(East.value(variant("heat", {
+            cells: shades.map(($2, shade) => East.value({ at: variant("time", shade.at), value: shade.value, label: none }, PlanHeatCellType)),
+            scale: { min: some(0), max: most, warnAt: none },
+            fold: variant("sum", null),
+            format: some(variant("compact", { display: none })),
+        }), PlanHeatCellsType), PlanHeatCellsType);
+        $.if(booked.and(() => valued), ($2) => {
+            $2.assign(cells, East.value(variant("weight", {
+                cells: shades.map(($3, shade) => East.value({ at: variant("time", shade.at), fraction: shade.value.unwrap("some"), planned: false }, PlanWeightCellType)),
+                fold: variant("mean", null),
+                format: none,
+            }), PlanHeatCellsType));
+        });
+        return East.value(variant("heat", { cells, aggregate: none, scale: none }), PlanRowKindType);
+    });
+}
+
+/**
  * A resource's row of a shaded way of drawing (#1039), `(its buckets, the
  * largest count its kind's shading holds, whether it draws bars or chips)` →
  * its heat: a booked-vs-free bar a bucket for one that draws bars or chips,
@@ -37,30 +65,4 @@ export type PlanEventShadeType = typeof PlanEventShadeType;
  *
  * @internal
  */
-export const shadedKind = East.function([ArrayType(PlanEventShadeType), FloatType, BooleanType], PlanRowKindType, ($, shades, top, booked) => {
-    const valued = $.let(shades.every(($2, shade) => shade.value.hasTag("some")));
-    const most = $.let(none, OptionType(FloatType));
-    $.if(East.greater(top, 0), ($2) => { $2.assign(most, some(top)); });
-    const heat = $.let(East.value(variant("heat", {
-        cells: variant("heat", {
-            cells: shades.map(($2, shade) => East.value({ at: variant("time", shade.at), value: shade.value, label: none }, PlanHeatCellType)),
-            scale: { min: some(0), max: most, warnAt: none },
-            fold: variant("sum", null),
-            format: some(variant("compact", { display: none })),
-        }),
-        aggregate: none,
-        scale: none,
-    }), PlanRowKindType), PlanRowKindType);
-    $.if(booked.and(() => valued), ($2) => {
-        $2.assign(heat, East.value(variant("heat", {
-            cells: variant("weight", {
-                cells: shades.map(($3, shade) => East.value({ at: variant("time", shade.at), fraction: shade.value.unwrap("some"), planned: false }, PlanWeightCellType)),
-                fold: variant("mean", null),
-                format: none,
-            }),
-            aggregate: none,
-            scale: none,
-        }), PlanRowKindType));
-    });
-    return heat;
-});
+export const shadedKind = makeShadedKind(PlanEventShadeType);

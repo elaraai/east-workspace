@@ -97,7 +97,30 @@ export function moveSpan<I, K extends string>(scale: Scale<I, K>, span: Span<I>,
         if (!Number.isFinite(s) || !Number.isFinite(e)) return span;
         units = Math.max(-Math.min(s, e), Math.min(scale.buckets.length - 1 - Math.max(s, e), units));
     }
-    return { start: scale.shift(span.start, units, fine), end: scale.shift(span.end, units, fine) };
+    const nextStart = scale.shift(span.start, units, fine);
+    const nextEnd = scale.shift(span.end, units, fine);
+    if (!scale.bounded && scale.bounds !== undefined) {
+        const ns = scale.toNumber(nextStart);
+        const ne = scale.toNumber(nextEnd);
+        if (Number.isFinite(ns) && Number.isFinite(ne)) {
+            let delta = 0;
+            const lo = Math.min(ns, ne);
+            const hi = Math.max(ns, ne);
+            if (scale.bounds.min !== undefined && lo < scale.bounds.min) {
+                delta = scale.bounds.min - lo;
+            } else if (scale.bounds.max !== undefined && hi > scale.bounds.max) {
+                delta = scale.bounds.max - hi;
+            }
+            if (delta !== 0) {
+                let cs = ns + delta;
+                let ce = ne + delta;
+                if (scale.bounds.min !== undefined) { cs = Math.max(scale.bounds.min, cs); ce = Math.max(scale.bounds.min, ce); }
+                if (scale.bounds.max !== undefined) { cs = Math.min(scale.bounds.max, cs); ce = Math.min(scale.bounds.max, ce); }
+                return { start: scale.fromNumber(cs), end: scale.fromNumber(ce) };
+            }
+        }
+    }
+    return { start: nextStart, end: nextEnd };
 }
 
 /**
@@ -191,6 +214,8 @@ export function stepSpan<I, K extends string>(scale: Scale<I, K>, span: Span<I>,
  */
 export function drawSpan<I, K extends string>(scale: Scale<I, K>, pressFrac: number, frac: number, fine: boolean): Span<I> {
     const unit = scale.fineUnit;
+    let start: I;
+    let end: I;
     if (fine && unit !== undefined) {
         // The units the scale covers: from its window's start to its last
         // bucket's end, both on unit edges (a bucket edge always is one).
@@ -199,11 +224,26 @@ export function drawSpan<I, K extends string>(scale: Scale<I, K>, pressFrac: num
         const unitAt = (f: number) => Math.max(first, Math.min(last, Math.floor(domainAt(scale, f) / unit)));
         const a = unitAt(pressFrac);
         const b = unitAt(frac);
-        return { start: scale.fromNumber(Math.min(a, b) * unit), end: scale.fromNumber((Math.max(a, b) + 1) * unit) };
+        start = scale.fromNumber(Math.min(a, b) * unit);
+        end = scale.fromNumber((Math.max(a, b) + 1) * unit);
+    } else {
+        const a = clampedBucketAt(scale, pressFrac);
+        const b = clampedBucketAt(scale, frac);
+        start = scale.buckets[Math.min(a, b)]!.start;
+        end = scale.buckets[Math.max(a, b)]!.end;
     }
-    const a = clampedBucketAt(scale, pressFrac);
-    const b = clampedBucketAt(scale, frac);
-    return { start: scale.buckets[Math.min(a, b)]!.start, end: scale.buckets[Math.max(a, b)]!.end };
+    if (!scale.bounded && scale.bounds !== undefined) {
+        const rawS = scale.toNumber(start);
+        const rawE = scale.toNumber(end);
+        if (Number.isFinite(rawS) && Number.isFinite(rawE)) {
+            let cs = rawS;
+            let ce = rawE;
+            if (scale.bounds.min !== undefined) { cs = Math.max(scale.bounds.min, cs); ce = Math.max(scale.bounds.min, ce); }
+            if (scale.bounds.max !== undefined) { cs = Math.min(scale.bounds.max, cs); ce = Math.min(scale.bounds.max, ce); }
+            return { start: scale.fromNumber(cs), end: scale.fromNumber(ce) };
+        }
+    }
+    return { start, end };
 }
 
 /**

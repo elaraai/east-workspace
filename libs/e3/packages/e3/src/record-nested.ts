@@ -291,6 +291,8 @@ export interface NestedValues {
   readonly valueType: EastType;
   /** Its values' kind where they are numbers, whose totals and subtotals are kept: `undefined` for any other. */
   readonly numeric: 'Float' | 'Integer' | undefined;
+  /** Its values' inner kind where they are `Dict<String, Float | Integer>`, whose per-key totals are kept (#1983): `undefined` for any other. */
+  readonly keyedNumeric: 'Float' | 'Integer' | undefined;
   /** The rollups every parent's subtotals are kept by, in the order declared. */
   readonly rollups: readonly RecordRollup[];
 }
@@ -535,11 +537,14 @@ export function checkNested(constructor: string, name: string, rowType: EastType
           rollups.push(rollup);
         }
         const numeric = held.type === 'Float' || held.type === 'Integer' ? held.type : undefined;
+        const keyedNumeric = held.type === 'Dict' && held.key.type === 'String' && (held.value.type === 'Float' || held.value.type === 'Integer')
+          ? held.value.type
+          : undefined;
         if (rollups.length > 0 && root) throw new Error(`${prefix} ${at} rolls up, and ${NO_PARENT}`);
         if (rollups.length > 0 && numeric === undefined) {
           throw new Error(`${prefix} ${at} rolls up, and '${field}' holds ${printType(held)} — a rollup folds Float or Integer values`);
         }
-        own.push({ kind: 'values', field, place: [...place, field], group: index, valueType: held, numeric, rollups });
+        own.push({ kind: 'values', field, place: [...place, field], group: index, valueType: held, numeric, keyedNumeric, rollups });
         declaration.set(field, variant('values', { rollups }));
         caseTypes[field] = held;
         continue;

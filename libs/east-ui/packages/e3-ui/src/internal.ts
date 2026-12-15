@@ -482,6 +482,9 @@ export {
     type PlanChipInput,
     type PlanEventMarkInput,
     type PlanSegmentInput,
+    type PlanBarStageInput,
+    type PlanBarBoundInput,
+    type PlanBarCellsOptions,
     type PlanTableSeriesInput,
     type PlanExpandInput,
     type PlanLinkInput,
@@ -567,6 +570,7 @@ export {
     type PlanHeatCellLook,
     type PlanWeightCellLook,
     type PlanSegmentCellLook,
+    type PlanBarCellLook,
     type PlanTableCellLook,
     type PlanChartPointLook,
     type PlanChartBandLook,
@@ -595,7 +599,7 @@ export {
 // are made a level at a time by (#1847), each series beneath the top as the walk
 // makes it, and an entry's rows cut to new folds by the walk's rule.
 export {
-    PlanFoldsType, PlanNestedLevelType, PlanNestedShadingType, PlanNestedType, PlanNestedUseType, PlanRefillType, PlanWalkType, planNestedShaded,
+    PlanFoldsType, PlanNestedLevelType, PlanNestedShadeType, PlanNestedShadingType, PlanNestedType, PlanNestedUseType, PlanRefillType, PlanWalkType, planNestedShaded,
     planNestedShadedRows,
 } from './plan/nested-read.js';
 export { planNestedCut, type PlanCutReason, type PlanCutRow, type PlanNestedCut } from './plan/nested-cut.js';

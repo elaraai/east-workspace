@@ -93,8 +93,11 @@ function planRoot(rows: PlanWireRow[], opts: {
         windowEntries: BigInt(PLAN_PAGE_SIZE),
         links: opts.links ?? [],
         axis: variant("time", {
-            window, resolution: variant(opts.resolution ?? "week", null),
-            resolutions: [], now: some(NOW), format: none,
+            mode: variant("resolution", {
+                window, resolution: variant(opts.resolution ?? "week", null),
+                resolutions: [],
+            }),
+            now: some(NOW), format: none, bounds: none,
         }),
         grain: none, popover: none, hover: none, expandRender: none, expandGutter: none,
         pick: none, slice: none, nested: none, footer: [],

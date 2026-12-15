@@ -15,6 +15,7 @@ import { getStore, initializeStore, trackKey } from "../../platform/state-runtim
 import { UIStore } from "../../platform/state-store.js";
 import { RecordSliceFieldEditor, RecordSliceSummary, useRecordSliceToolbarItems } from "./index.js";
 import { RecordSliceBrush } from "./brush.js";
+import { SliceRangeEditor } from "../range/editor.js";
 
 // Ark's positioner and keyboard list scrolling need browser layout APIs.
 class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
@@ -34,7 +35,9 @@ function fixture(fields: Field[]) {
     initializeStore(new UIStore());
     const config = decodeBeast2For(RecordSliceConfigType)(encodeBeast2For(RecordSliceConfigType)({
         fields, indexes: fields.map(f => ({ name: f.fieldId, fields: [f.fieldId], sets: new Set(f.set ? [f.fieldId] : []), structured: false, interval: none, area: none, series: none, summary: none, entries: false })),
-        range: fields.some(f => f.kind === "datetime") ? some(fields.find(f => f.kind === "datetime")!.fieldId) : none,
+        range: fields.some(f => f.kind === "datetime" || f.kind === "float" || f.kind === "integer")
+            ? some(fields.find(f => f.kind === "datetime" || f.kind === "float" || f.kind === "integer")!.fieldId)
+            : none,
         search: fields.filter(f => f.kind === "string").map(f => f.fieldId), presets: [], scope: new Map(),
     }));
     const key = "record.controls";
@@ -308,4 +311,94 @@ test("a searched field lists its initial values before anything is typed, narrow
     await user.click(screen.getByRole("button", { name: "Hall 23 5" }));
     expect(f.slice.read().where.has("hall")).toBe(false);
     await waitFor(() => expect(screen.getByRole("button", { name: "Hall 01 12" })).toBeTruthy());
+});
+
+test("RecordSliceBrush and numeric RecordSliceFieldEditor clamp track limits and range inputs to hard bounds (#1985)", async () => {
+    const f = fixture([field({ fieldId: "hour", label: "Hour", kind: "float", values: [] })]);
+    // Indexed domain extends beyond [0, 24] (-10..40) and active window is wider (-5..30).
+    f.domain.mockImplementation(() => some({ from: "-10.0", to: "40.0" }));
+    act(() => { f.slice.range("hour", "-5.0", "30.0"); });
+
+    render(<ChakraProvider value={system}>
+        <RecordSliceBrush slice={f.slice} bounds={{ min: 0, max: 24 }} />
+        <RecordSliceFieldEditor slice={f.slice} field={f.slice.config.fields[0]!} bounds={{ min: 0, max: 24 }} />
+    </ChakraProvider>);
+
+    // Brush axis labels stay clamped to 0 and 24 despite the -10..40 domain and -5..30 window.
+    const brush = document.querySelector("[data-record-slice-brush]")!;
+    expect(brush).not.toBeNull();
+    const axisSpans = [...brush.querySelectorAll("[aria-hidden='true'] span")].map(el => el.textContent);
+    expect(axisSpans).toEqual(["0", "24"]);
+
+    // Range editor disables Apply while values lie outside [0, 24] and enables it when in bounds.
+    const fromInput = screen.getByLabelText("Hour from") as HTMLInputElement;
+    const untilInput = screen.getByLabelText("Hour until") as HTMLInputElement;
+    const applyBtn = screen.getByRole("button", { name: "Apply" }) as HTMLButtonElement;
+    expect(applyBtn.disabled).toBe(true);
+    fireEvent.change(fromInput, { target: { value: "2" } });
+    fireEvent.change(untilInput, { target: { value: "18" } });
+    expect(applyBtn.disabled).toBe(false);
+    fireEvent.click(applyBtn);
+    expect(f.slice.range).toHaveBeenLastCalledWith("hour", "2.0", "18.0");
+});
+
+test("RecordSliceBrush and datetime RecordSliceFieldEditor clamp track limits, presets, and range inputs to hard UTC bounds (#1985)", async () => {
+    const JUL1 = Date.UTC(2026, 6, 1);
+    const AUG1 = Date.UTC(2026, 7, 1);
+    const print = printFor(DateTimeType);
+    const f = fixture([field({ fieldId: "at", label: "Date", kind: "datetime", values: [] })]);
+    // Indexed domain extends beyond July 2026 (Jun 1 .. Sep 1) and active window is out of bounds (Jun 25 .. Aug 10).
+    f.domain.mockImplementation(() => some({
+        from: print(new Date("2026-06-01T00:00:00.000Z")),
+        to: print(new Date("2026-09-01T00:00:00.000Z")),
+    }));
+    act(() => { f.slice.range("at", print(new Date("2026-06-25T00:00:00.000Z")), print(new Date("2026-08-10T00:00:00.000Z"))); });
+
+    render(<ChakraProvider value={system}>
+        <RecordSliceBrush slice={f.slice} bounds={{ min: JUL1, max: AUG1 }} />
+        <RecordSliceFieldEditor slice={f.slice} field={f.slice.config.fields[0]!} bounds={{ min: JUL1, max: AUG1 }} />
+    </ChakraProvider>);
+
+    // Brush axis labels stay clamped to Jul 1 .. Jul 31 despite the Jun 1 .. Sep 1 domain.
+    const brush = document.querySelector("[data-record-slice-brush]")!;
+    expect(brush).not.toBeNull();
+    const axisSpans = [...brush.querySelectorAll("[aria-hidden='true'] span")].map(el => el.textContent);
+    expect(axisSpans).toEqual(["Jul 1", "Jul 31"]);
+
+    // Out-of-bounds initial range disables Apply and shows the inclusive date bounds hint.
+    const applyBtn = screen.getByRole("button", { name: "Apply" }) as HTMLButtonElement;
+    expect(applyBtn.disabled).toBe(true);
+    expect(document.body.textContent).toContain("Jul 1, 2026 to Jul 31, 2026");
+
+    // Clicking a date preset ("90d") clamps strictly inside [Jul 1, Aug 1).
+    const last90 = screen.getByRole("button", { name: "90d" });
+    fireEvent.click(last90);
+    expect(f.slice.range).toHaveBeenLastCalledWith("at", print(new Date("2026-07-01T00:00:00.000Z")), print(new Date("2026-08-01T00:00:00.000Z")));
+});
+
+test("SliceRangeEditor day-mode exclusive datetime clamps upper day end to non-midnight bounds.max so Apply stays valid (#1985)", () => {
+    const onApply = vi.fn();
+    const bounds = { min: Date.UTC(2026, 6, 1), max: Date.UTC(2026, 6, 15, 12, 0) };
+    render(<ChakraProvider value={system}>
+        <SliceRangeEditor
+            kind="datetime"
+            exclusive
+            label="Window"
+            from="2026-07-01T00:00:00.000"
+            to="2026-07-15T12:00:00.000"
+            bounds={bounds}
+            onApply={onApply}
+        />
+    </ChakraProvider>);
+
+    // Toggling off "Include time" converts to day mode while clamping Jul 15's exclusive end to 2026-07-15T12:00:00.000.
+    const includeTimeBtn = screen.getByRole("button", { name: "Include time" });
+    expect(includeTimeBtn.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(includeTimeBtn);
+    expect(includeTimeBtn.getAttribute("aria-pressed")).toBe("false");
+
+    const applyBtn = screen.getByRole("button", { name: "Apply" }) as HTMLButtonElement;
+    expect(applyBtn.disabled).toBe(false);
+    fireEvent.click(applyBtn);
+    expect(onApply).toHaveBeenCalledWith("2026-07-01T00:00:00.000", "2026-07-15T12:00:00.000");
 });

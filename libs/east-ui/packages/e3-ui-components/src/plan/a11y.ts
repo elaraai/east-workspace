@@ -36,6 +36,7 @@ import type { PlanWords } from "./words.js";
 import type { TickFormatOpt } from "@elaraai/east-ui-components";
 import { quantityText } from "./quantity.js";
 import { axisFormatter, breached, readoutLayers, type ChartKindValue } from "./rows/chart-geometry.js";
+import { barCellTotal, type BarCellValue, type ResolvedBarStage } from "./rows/bar-stages.js";
 
 type RunValue = ValueTypeOf<typeof Plan.Types.Run>;
 type ChipValue = ValueTypeOf<typeof Plan.Types.Chip>;
@@ -258,6 +259,49 @@ export function segmentsText(segments: readonly SegmentValue[], w: PlanWords, fo
                     : format !== undefined ? w.value(share, format) : w.percent(share),
             });
         }),
+    });
+}
+
+/**
+ * A stacked bar cell's breakdown in words (#1983) — total (with optional
+ * capacity and % share), each positive stage's label and formatted value, and
+ * warn/overflow state.
+ *
+ * @param cell - The bar cell
+ * @param stages - Resolved stages in stack order
+ * @param max - Declared capacity ceiling (if any)
+ * @param warnAt - Declared warning threshold (if any)
+ * @param w - The canvas's words
+ * @param format - Optional value format (`Format.*`)
+ * @returns `82 / 100 (82%) — Preventive 40, Corrective 22, Inspection 12, Upgrade 8` or `no data`
+ */
+export function barsText(
+    cell: BarCellValue,
+    stages: readonly ResolvedBarStage[],
+    max: number | undefined,
+    warnAt: number | undefined,
+    w: PlanWords,
+    format?: TickFormatOpt,
+): string {
+    const total = barCellTotal(cell, stages);
+    if (total <= 0) return w.m.noData();
+    const fmt = (v: number) => (format !== undefined ? w.value(v, format) : w.number(v));
+    const parts: string[] = [];
+    for (const stage of stages) {
+        const v = cell.values.get(stage.key);
+        if (v !== undefined && Number.isFinite(v) && v > 0) {
+            parts.push(w.m.barPart({ label: stage.label, value: fmt(v) }));
+        }
+    }
+    const over = max !== undefined && max > 0 && total > max;
+    const warn = warnAt !== undefined && total >= warnAt;
+    return w.m.barValue({
+        parts,
+        total: fmt(total),
+        capacity: max !== undefined && max > 0 ? fmt(max) : undefined,
+        percent: max !== undefined && max > 0 ? w.percent(total / max) : undefined,
+        warn,
+        over,
     });
 }
 

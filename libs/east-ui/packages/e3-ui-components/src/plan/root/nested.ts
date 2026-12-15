@@ -82,9 +82,9 @@ import {
 } from "@elaraai/east";
 import type { SeekQueryType } from "@elaraai/east-ui";
 import { levelRuns, summaryRun, tileNext, type RecordTile } from "@elaraai/east-ui/internal";
-import { nestedPathCases, nestedPathValue, nestedSpanName } from "@elaraai/e3-types";
+import { nestedPathCases, nestedPathValue, nestedSpanName, type RecordNestedTotals } from "@elaraai/e3-types";
 import {
-    Plan, PlanNestedShadingType, PlanNestedType, SCHEDULE_EVENT_CAP, planNestedCut, type PlanFoldsType, type PlanNestedLevelType,
+    Plan, PlanNestedShadeType, PlanNestedShadingType, PlanNestedType, SCHEDULE_EVENT_CAP, planNestedCut, type PlanFoldsType, type PlanNestedLevelType,
 } from "@elaraai/e3-ui/internal";
 import { useSliceReactivity, useTrackedEvaluation } from "@elaraai/east-ui-components";
 import { getStore, recordSliceBatchesAsked, windowedSourceOf } from "@elaraai/east-ui-components/internal";
@@ -122,7 +122,7 @@ type Range = { readonly found: boolean; readonly row: bigint; readonly count: bi
 /** An entry of the index, as the binding's fill takes it. */
 type Entry = { readonly ik: unknown; readonly value: unknown };
 /** One shade of a row's bucket. */
-type Shade = { readonly at: Date; readonly value: option<number> };
+type Shade = ValueTypeOf<typeof PlanNestedShadeType>;
 
 /** A collection past the cap that no totals shade at this resolution. */
 export interface PlanNestedNotice {
@@ -774,11 +774,23 @@ export interface NestedReadDrawn {
     readonly basis: ReadBasis;
 }
 
-/** A tile's totals, as numbers: how many items touch it, the ms of it they cover, and their values' sum, least, greatest and last. */
+/** One category key's numeric aggregates in a summary tile (#1983). */
+interface KeyTotals {
+    readonly count: number;
+    readonly positive: number;
+    readonly sum: number;
+    readonly min: number;
+    readonly max: number;
+    readonly last: number;
+    readonly atLast: boolean;
+}
+
+/** A tile's totals, as numbers: how many items touch it, the ms of it they cover, and scalar or per-key numeric aggregates. */
 interface Totals {
     readonly count: number;
     readonly ms: number;
     readonly values: { readonly sum: number; readonly min: number; readonly max: number; readonly last: number } | undefined;
+    readonly byKey?: ReadonlyMap<string, KeyTotals> | undefined;
 }
 
 /**
@@ -791,6 +803,7 @@ interface Totals {
  * @returns Higher rank for preferred representative shade uses
  */
 export function shadeUsePriority(shade: Use["shade"]): number {
+    if (shade.type === "bars") return 4;
     if (shade.type === "fold") {
         const fold = shade.value.type;
         if (fold === "mean" || fold === "sum") return 3;
@@ -841,6 +854,58 @@ export function nestedShadesOf(tiles: ReadonlyMap<number, Totals>, buckets: read
         let last: number | undefined;
         let lastAt = -Infinity;
         let valueCount = 0;
+        if (shade.type === "bars") {
+            let anyByKey = false;
+            const byKey = new Map<string, { count: number; positive: number; sum: number; min: number; max: number }>();
+            let lastTileAt = -Infinity;
+            let lastTileKeys: ReadonlyMap<string, KeyTotals> | undefined;
+            for (const [at, t] of tiles) {
+                if (at < start || at >= end) continue;
+                count += t.count;
+                if (t.byKey !== undefined) {
+                    anyByKey = true;
+                    if (t.count > 0 && at > lastTileAt) {
+                        lastTileAt = at;
+                        lastTileKeys = t.byKey;
+                    }
+                    for (const [k, kt] of t.byKey) {
+                        const prev = byKey.get(k);
+                        if (prev === undefined) {
+                            byKey.set(k, { count: kt.count, positive: kt.positive, sum: kt.sum, min: kt.min, max: kt.max });
+                        } else {
+                            prev.count += kt.count;
+                            prev.positive += kt.positive;
+                            prev.sum += kt.sum;
+                            if (kt.min < prev.min) prev.min = kt.min;
+                            if (kt.max > prev.max) prev.max = kt.max;
+                        }
+                    }
+                }
+            }
+            if (count === 0) continue;
+            if (!anyByKey) {
+                // Non-dict values collection (e.g. custom struct mapped in `draw`): fall back to count heat.
+                out.push({ at: new Date(start), value: some(count), bars: none });
+                continue;
+            }
+            const fold = shade.value.type;
+            const folded = new SortedMap<string, number>([], compareString);
+            for (const [k, acc] of byKey) {
+                let v: number;
+                if (fold === "sum") v = acc.sum;
+                else if (fold === "mean") v = acc.sum / count;
+                else if (fold === "count") v = acc.positive;
+                else if (fold === "min") v = acc.count === count ? acc.min : Math.min(0, acc.min);
+                else if (fold === "max") v = acc.count === count ? acc.max : Math.max(0, acc.max);
+                else {
+                    const lastEntry = lastTileKeys?.get(k);
+                    v = lastEntry !== undefined && lastEntry.atLast ? lastEntry.last : 0;
+                }
+                if (Number.isFinite(v)) folded.set(k, v);
+            }
+            out.push({ at: new Date(start), value: none, bars: some(folded) });
+            continue;
+        }
         for (const [at, t] of tiles) {
             if (at < start || at >= end) continue;
             count += t.count;
@@ -854,31 +919,31 @@ export function nestedShadesOf(tiles: ReadonlyMap<number, Totals>, buckets: read
             }
         }
         if (shade.type === "booked") {
-            out.push({ at: new Date(start), value: some(Math.min(1, ms / (end - start))) });
+            out.push({ at: new Date(start), value: some(Math.min(1, ms / (end - start))), bars: none });
             continue;
         }
         if (shade.type === "count") {
-            if (count > 0) out.push({ at: new Date(start), value: some(count) });
+            if (count > 0) out.push({ at: new Date(start), value: some(count), bars: none });
             continue;
         }
         if (count === 0) {
-            out.push({ at: new Date(start), value: none });
+            out.push({ at: new Date(start), value: none, bars: none });
             continue;
         }
         const fold = shade.value.type;
         if (fold !== "count" && valueCount === 0) {
-            out.push({ at: new Date(start), value: none });
+            out.push({ at: new Date(start), value: none, bars: none });
             continue;
         }
         const value = fold === "count" ? count : fold === "sum" ? sum : fold === "mean" ? sum / valueCount : fold === "min" ? min : fold === "max" ? max : last;
-        out.push({ at: new Date(start), value: value === undefined || !Number.isFinite(value) ? none : some(value) });
+        out.push({ at: new Date(start), value: value === undefined || !Number.isFinite(value) ? none : some(value), bars: none });
     }
     return out;
 }
 
 /** The no-data hatch over the buckets: a row past the cap that no totals shade at this resolution. */
 function hatchOf(buckets: readonly ScheduleCellBucket[]): Shade[] {
-    return buckets.map(({ start }) => ({ at: new Date(start), value: none }));
+    return buckets.map(({ start }) => ({ at: new Date(start), value: none, bars: none }));
 }
 
 /** A tile's start out of an entry's key. */
@@ -1236,14 +1301,42 @@ class NestedCellsReader {
             let tiles = rows.get(path);
             if (tiles === undefined) { tiles = new Map(); rows.set(path, tiles); }
             for (const entry of entriesOf(cell)) {
-                const totals = (entry.value as { readonly value: { count: bigint; ms: bigint; values: option<Totals["values"] & object> } }).value;
+                const totals = (entry.value as { readonly value: RecordNestedTotals }).value;
                 const at = tileOf(entry).getTime();
                 const was = tiles.get(at);
+                const curCount = Number(totals.count);
                 const values = totals.values.type === "some" ? totals.values.value : undefined;
+                let byKey: ReadonlyMap<string, KeyTotals> | undefined = was?.byKey;
+                if (totals.byKey.type === "some") {
+                    const merged = new Map<string, KeyTotals>();
+                    if (was?.byKey !== undefined) {
+                        for (const [k, prev] of was.byKey) {
+                            merged.set(k, curCount > 0 ? { ...prev, atLast: false } : prev);
+                        }
+                    }
+                    for (const [k, kt] of totals.byKey.value) {
+                        const prev = merged.get(k);
+                        const cur: KeyTotals = {
+                            count: Number(kt.count), positive: Number(kt.positive),
+                            sum: kt.sum, min: kt.min, max: kt.max, last: kt.last, atLast: kt.atLast,
+                        };
+                        merged.set(k, prev === undefined ? cur : {
+                            count: prev.count + cur.count,
+                            positive: prev.positive + cur.positive,
+                            sum: prev.sum + cur.sum,
+                            min: Math.min(prev.min, cur.min),
+                            max: Math.max(prev.max, cur.max),
+                            last: cur.last,
+                            atLast: cur.atLast,
+                        });
+                    }
+                    byKey = merged;
+                }
                 tiles.set(at, {
-                    count: (was?.count ?? 0) + Number(totals.count), ms: (was?.ms ?? 0) + Number(totals.ms),
+                    count: (was?.count ?? 0) + curCount, ms: (was?.ms ?? 0) + Number(totals.ms),
                     values: values === undefined ? was?.values : was?.values === undefined ? values
                         : { sum: was.values.sum + values.sum, min: Math.min(was.values.min, values.min), max: Math.max(was.values.max, values.max), last: values.last },
+                    byKey,
                 });
             }
         }

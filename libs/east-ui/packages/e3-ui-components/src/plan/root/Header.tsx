@@ -35,6 +35,8 @@ export interface PlanHeaderProps {
      *  source holding the window, the brush spans it and the window shown. */
     span: PlanNestedSpanRead | typeof SPAN_READING | undefined;
     affordances: ReadonlyArray<string>;
+    /** Whether the axis is period-locked (`Plan.axis.period`): suppresses `HorizonBrush`. */
+    periodMode?: boolean | undefined;
     now: PlanInstantValue | undefined;
     /** The range the brush's resize, or a range drawn anew, sets on a time axis (#1740): its ends on the edges of the period it
      *  takes on the canvas's plot, the end the gesture holds in place. */
@@ -58,16 +60,16 @@ export interface PlanHeaderProps {
 
 /** The sticky header band. */
 export function PlanHeader({
-    styles, gridTemplate, headerRef, windowParts, stated, span, affordances, now, brushed, rulerCaption, cursorChipRef,
+    styles, gridTemplate, headerRef, windowParts, stated, span, affordances, periodMode, now, brushed, rulerCaption, cursorChipRef,
     pinned, pinnedId, focus, focusLabel, linkCounts,
 }: PlanHeaderProps) {
     return (
         <Box css={styles.header} ref={headerRef} data-plan-header>
-            {/* The brush mounts where the slice offers it: over the sources'
+            {/* The brush mounts where the slice offers it (never on a period-locked axis): over the sources'
                 range domains, or — none holding the window — the canvas's
                 own (#1344); only on the axis's arm, which the band decides
                 itself (#631). */}
-            {affordances.includes("brush") && (
+            {!periodMode && affordances.includes("brush") && (
                 <HorizonBrush styles={styles} gridTemplate={gridTemplate} parts={windowParts} stated={stated} span={span} now={now} brushed={brushed} />
             )}
             <PlanRuler styles={styles} gridTemplate={gridTemplate} caption={rulerCaption}

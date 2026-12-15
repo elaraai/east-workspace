@@ -98,11 +98,14 @@ describe("eventTargetWindow (#1904)", () => {
     const timeAxis = (min: Date, max: Date, resolution: "day" | "week" | "month" = "day") =>
         resolveScale({
             axis: variant("time", {
-                window: some({ min, max }),
-                resolution: variant(resolution, null),
-                resolutions: [variant("day", null), variant("week", null), variant("month", null)],
+                mode: variant("resolution", {
+                    window: some({ min, max }),
+                    resolution: variant(resolution, null),
+                    resolutions: [variant("day", null), variant("week", null), variant("month", null)],
+                }),
                 now: none,
                 format: none,
+                bounds: none,
             }) as ValueTypeOf<typeof Plan.Types.Axis>,
             sliceWindow: undefined,
             words: PLAN_WORDS,
@@ -115,6 +118,7 @@ describe("eventTargetWindow (#1904)", () => {
                 step,
                 format: none,
                 now: none,
+                bounds: none,
             }) as ValueTypeOf<typeof Plan.Types.Axis>,
             sliceWindow: undefined,
             words: PLAN_WORDS,

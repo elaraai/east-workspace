@@ -35,7 +35,7 @@ describe("nested series shading (#1816)", () => {
             [day("2026-11-02").getTime(), { count: 0, ms: 0, values: undefined }],
         ]);
         expect(nestedShadesOf(tiles, buckets, variant("count", null))).toEqual([
-            { at: day("2026-10-01"), value: some(4) },
+            { at: day("2026-10-01"), value: some(4), bars: none },
         ]);
         expect(nestedShadesOf(new Map(), buckets, variant("count", null))).toEqual([]);
     });
@@ -45,8 +45,8 @@ describe("nested series shading (#1816)", () => {
             [day("2026-10-05").getTime(), { count: 1, ms: 24 * HOUR, values: undefined }],
         ]);
         expect(nestedShadesOf(tiles, buckets, variant("booked", null))).toEqual([
-            { at: day("2026-10-01"), value: some(24 / 744) },
-            { at: day("2026-11-01"), value: some(0) },
+            { at: day("2026-10-01"), value: some(24 / 744), bars: none },
+            { at: day("2026-11-01"), value: some(0), bars: none },
         ]);
     });
 
@@ -55,8 +55,8 @@ describe("nested series shading (#1816)", () => {
             [day("2026-10-05").getTime(), { count: 2, ms: 0, values: { sum: 0, min: 0, max: 0, last: 0 } }],
         ]);
         expect(nestedShadesOf(tiles, buckets, variant("fold", variant("sum", null)))).toEqual([
-            { at: day("2026-10-01"), value: some(0) },
-            { at: day("2026-11-01"), value: none },
+            { at: day("2026-10-01"), value: some(0), bars: none },
+            { at: day("2026-11-01"), value: none, bars: none },
         ]);
     });
 
@@ -66,14 +66,14 @@ describe("nested series shading (#1816)", () => {
         ]);
         for (const fold of ["sum", "mean", "min", "max", "last"] as const) {
             expect(nestedShadesOf(tiles, buckets, variant("fold", variant(fold, null)))).toEqual([
-                { at: day("2026-10-01"), value: none },
-                { at: day("2026-11-01"), value: none },
+                { at: day("2026-10-01"), value: none, bars: none },
+                { at: day("2026-11-01"), value: none, bars: none },
             ]);
         }
         // `count` fold still reports the item count
         expect(nestedShadesOf(tiles, buckets, variant("fold", variant("count", null)))).toEqual([
-            { at: day("2026-10-01"), value: some(5) },
-            { at: day("2026-11-01"), value: none },
+            { at: day("2026-10-01"), value: some(5), bars: none },
+            { at: day("2026-11-01"), value: none, bars: none },
         ]);
     });
 
@@ -83,8 +83,49 @@ describe("nested series shading (#1816)", () => {
             [day("2026-10-12").getTime(), { count: 8, ms: 0, values: undefined }],
         ]);
         expect(nestedShadesOf(tiles, buckets, variant("fold", variant("mean", null)))).toEqual([
-            { at: day("2026-10-01"), value: some(50) },
-            { at: day("2026-11-01"), value: none },
+            { at: day("2026-10-01"), value: some(50), bars: none },
+            { at: day("2026-11-01"), value: none, bars: none },
+        ]);
+    });
+
+    test("bars shade folds per-key summary totals across multi-tile buckets matching foldBarCells semantics (#1983)", () => {
+        // Two week tiles inside October:
+        // Week 1 (2 instants): a = [2, 4], b = [1, 0]
+        // Week 2 (1 instant):  a = [6], c = [3]  (b absent -> implicit 0, atLast false)
+        const tiles = new Map([
+            [day("2026-10-05").getTime(), {
+                count: 2, ms: 0, values: undefined,
+                byKey: new Map([
+                    ["a", { count: 2, positive: 2, sum: 6, min: 2, max: 4, last: 4, atLast: true }],
+                    ["b", { count: 2, positive: 1, sum: 1, min: 0, max: 1, last: 0, atLast: true }],
+                ]),
+            }],
+            [day("2026-10-12").getTime(), {
+                count: 1, ms: 0, values: undefined,
+                byKey: new Map([
+                    ["a", { count: 1, positive: 1, sum: 6, min: 6, max: 6, last: 6, atLast: true }],
+                    ["c", { count: 1, positive: 1, sum: 3, min: 3, max: 3, last: 3, atLast: true }],
+                ]),
+            }],
+        ]);
+        const asObj = (fold: "sum" | "mean" | "min" | "max" | "last" | "count") => {
+            const shades = nestedShadesOf(tiles, buckets, variant("bars", variant(fold, null)));
+            expect(shades).toHaveLength(1);
+            expect(shades[0]!.value).toEqual(none);
+            expect(shades[0]!.bars.type).toBe("some");
+            return Object.fromEntries(shades[0]!.bars.type === "some" ? shades[0]!.bars.value : []);
+        };
+        expect(asObj("sum")).toEqual({ a: 12, b: 1, c: 3 });
+        expect(asObj("mean")).toEqual({ a: 4, b: 1 / 3, c: 1 });
+        expect(asObj("min")).toEqual({ a: 2, b: 0, c: 0 });
+        expect(asObj("max")).toEqual({ a: 6, b: 1, c: 3 });
+        expect(asObj("last")).toEqual({ a: 6, b: 0, c: 3 });
+        expect(asObj("count")).toEqual({ a: 3, b: 1, c: 1 });
+
+        // Non-dict collection (byKey === undefined) falls back to scalar count shade.
+        const nonDict = new Map([[day("2026-10-05").getTime(), { count: 5, ms: 0, values: undefined }]]);
+        expect(nestedShadesOf(nonDict, buckets, variant("bars", variant("mean", null)))).toEqual([
+            { at: day("2026-10-01"), value: some(5), bars: none },
         ]);
     });
 

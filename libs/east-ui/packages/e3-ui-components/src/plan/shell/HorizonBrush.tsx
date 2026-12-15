@@ -64,6 +64,7 @@ import { periodText, resolutionInterval } from "../../shared/time/scale.js";
 import { sourcesTotals, totalsUnits } from "../../shared/time/horizon-totals.js";
 import type { HeldEnd } from "../../shared/time/period.js";
 import { usePlanDispatch, usePlanGeometry, usePlanScale } from "../context.js";
+import { clampNumberWindow, type PlanAxisBounds } from "../axis.js";
 import type { PlanInstantValue } from "../instant.js";
 import type { PlanHorizonUnit } from "../messages.js";
 import { windowPartsDomain, type PlanWindowDomain, type PlanWindowPart } from "../root/window.js";
@@ -118,11 +119,21 @@ export interface HorizonBrushProps {
  * @param shown - The window shown
  * @returns The horizon
  */
-function ownHorizon(kind: RecordSliceRange["kind"], stated: readonly [number, number] | undefined, shown: readonly [number, number]): RecordSliceRange {
+function ownHorizon(
+    kind: RecordSliceRange["kind"],
+    stated: readonly [number, number] | undefined,
+    shown: readonly [number, number],
+    bounds?: PlanAxisBounds,
+): RecordSliceRange {
+    if (bounds !== undefined && bounds.min !== undefined && bounds.max !== undefined) {
+        return { kind, min: bounds.min, max: bounds.max };
+    }
     const margin = shown[1] - shown[0];
     const min = stated === undefined ? shown[0] : Math.min(stated[0], shown[0]);
     const max = stated === undefined ? shown[1] : Math.max(stated[1], shown[1]);
-    return { kind, min: min - margin, max: max + margin };
+    const lo = bounds?.min !== undefined ? Math.max(bounds.min, min - margin) : min - margin;
+    const hi = bounds?.max !== undefined ? Math.min(bounds.max, max + margin) : max + margin;
+    return { kind, min: lo, max: hi };
 }
 
 /** The span of a read in flight, as the span's reader names it. */
@@ -184,11 +195,12 @@ export function HorizonBrush({ styles, gridTemplate, parts, stated, span: dataSp
     // Over the rows' nested series (#1438), the span of what every series reads (#1440), held while it is read.
     const reading = dataSpan === READING;
     const read = dataSpan === READING ? undefined : dataSpan;
+    const bounds = scale.kind === "ordinal" ? undefined : scale.bounds;
     const domain = own
         ? (scale.kind === "ordinal" ? undefined
             : scale.kind === "time" && reading ? undefined
                 : scale.kind === "time" && read !== undefined ? spanHorizon(read.span, [shownFrom, shownTo])
-                    : ownHorizon(scale.kind === "time" ? "datetime" : "float", stated, [shownFrom, shownTo]))
+                    : ownHorizon(scale.kind === "time" ? "datetime" : "float", stated, [shownFrom, shownTo], bounds))
         : recordDomain.ok ? recordDomain.value : undefined;
     // The domain must speak the axis's arm — a datetime field on a time
     // axis, a numeric field on a number axis. An ordinal axis never fits.
@@ -225,12 +237,22 @@ export function HorizonBrush({ styles, gridTemplate, parts, stated, span: dataSp
             };
             ({ min: lo, end: hi } = brushHorizon({ min: lo, end: hi }, windows.map(periodsOf)));
         }
+        // Hard axis bounds (#1985): pin two-sided bounds to the declared domain, or clamp one-sided bounds.
+        if (bounds !== undefined) {
+            if (bounds.min !== undefined && bounds.max !== undefined) {
+                lo = bounds.min;
+                hi = bounds.max;
+            } else {
+                if (bounds.min !== undefined) lo = Math.max(lo, bounds.min);
+                if (bounds.max !== undefined) hi = Math.min(hi, bounds.max);
+            }
+        }
         if (!(hi > lo)) return undefined;
         let periods = 0;
         for (let t = scale.floor(scale.fromNumber(lo)); scale.toNumber(t) < hi && periods <= MAX_PERIODS; t = scale.offset(t, 1)) periods += 1;
         return { lo, hi, periods };
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the domain's bounds are primitives; the object is new per read
-    }, [fits, domain?.min, domain?.max, own, scale, shownFrom, shownTo, statedFrom, statedTo]);
+    }, [fits, domain?.min, domain?.max, own, scale, shownFrom, shownTo, statedFrom, statedTo, bounds?.min, bounds?.max]);
     // The period its bars count by: the finest there are counts at that keeps a bar its least width — over the rows' nested
     // series (#1438), of those its index keeps the record's totals at; over the sources holding the window (#1732), of
     // those every source lists that serve its current narrowing.
@@ -288,10 +310,26 @@ export function HorizonBrush({ styles, gridTemplate, parts, stated, span: dataSp
     const snapPair = (f0: number, f1: number, held?: BrushHeld): readonly [PlanInstantValue, PlanInstantValue] => {
         const range = held === undefined || scale.kind !== "time" ? undefined
             : brushed?.(extent.lo + clamp(f0) * span, extent.lo + clamp(f1) * span, held === "lo" ? "start" : "end");
-        if (range !== undefined) return [scale.fromNumber(range[0]), scale.fromNumber(range[1])];
-        const a = scale.snap(fromFraction(f0));
+        if (range !== undefined) {
+            if (bounds !== undefined) {
+                const minStep = Math.max(1, Math.min(range[1] - range[0], scale.toNumber(scale.offset(scale.fromNumber(range[0]), 1)) - range[0]));
+                const [ca, cb] = clampNumberWindow(range[0], range[1], bounds, minStep);
+                return [scale.fromNumber(ca), scale.fromNumber(cb)];
+            }
+            return [scale.fromNumber(range[0]), scale.fromNumber(range[1])];
+        }
+        let a = scale.snap(fromFraction(f0));
         let b = scale.snap(fromFraction(f1));
         if (scale.toNumber(b) <= scale.toNumber(a)) b = scale.offset(a, 1);
+        if (bounds !== undefined) {
+            const aNum = scale.toNumber(a);
+            const stepWidth = scale.kind === "number"
+                ? scale.toNumber(scale.offset(scale.fromNumber(0), 1))
+                : Math.max(1, scale.toNumber(scale.offset(a, 1)) - aNum);
+            const [ca, cb] = clampNumberWindow(aNum, scale.toNumber(b), bounds, stepWidth);
+            a = scale.fromNumber(ca);
+            b = scale.fromNumber(cb);
+        }
         return [a, b];
     };
     const snapWindow = (f0: number, f1: number, held?: BrushHeld): { from: number; to: number } => {
