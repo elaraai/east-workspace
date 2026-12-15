@@ -77,8 +77,11 @@ function root(rows: PlanWireRow[], opts: Partial<Record<string, unknown>> = {}):
         windowEntries: BigInt(PLAN_PAGE_SIZE),
         links: [],
         axis: variant("time", {
-            window: some({ min: W27, max: W39 }), resolution: variant("week", null),
-            resolutions: [variant("week", null), variant("day", null)], now: none, format: none,
+            mode: variant("resolution", {
+                window: some({ min: W27, max: W39 }), resolution: variant("week", null),
+                resolutions: [variant("week", null), variant("day", null)],
+            }),
+            now: none, format: none, bounds: none,
         }),
         grain: none, popover: none, hover: none, expandRender: none, expandGutter: none, editing: none, pick: none,
         slice: none, nested: none, footer: [], id: none, sources: [], canDrop: none,
@@ -240,8 +243,11 @@ describe("actions run their own effects (#815)", () => {
         const v = root(ROWS, {
             slice: s.chrome,
             axis: variant("time", {
-                window: some({ min: W27, max: W39 }), resolution: variant("week", null),
-                resolutions: [variant("day", null), variant("week", null), variant("month", null)], now: none, format: none,
+                mode: variant("resolution", {
+                    window: some({ min: W27, max: W39 }), resolution: variant("week", null),
+                    resolutions: [variant("day", null), variant("week", null), variant("month", null)],
+                }),
+                now: none, format: none, bounds: none,
             }),
         });
         c.setValue(v, v);
@@ -300,9 +306,11 @@ describe("the window a canvas holds itself (#1344)", () => {
     /** Days, weeks and months, finest first, as a canvas asks its hold for them; and an axis offering them, now in August. */
     const OFFERED: readonly PlanResolution[] = ["day", "week", "month"];
     const MONTHS_OFFERED = variant("time", {
-        window: some({ min: W27, max: W39 }), resolution: variant("week", null),
-        resolutions: [variant("day", null), variant("week", null), variant("month", null)],
-        now: some(new Date("2026-08-12T09:00:00Z")), format: none,
+        mode: variant("resolution", {
+            window: some({ min: W27, max: W39 }), resolution: variant("week", null),
+            resolutions: [variant("day", null), variant("week", null), variant("month", null)],
+        }),
+        now: some(new Date("2026-08-12T09:00:00Z")), format: none, bounds: none,
     });
 
     test("a fallback to a coarser period stands as the window moves along — a pan, a pan of the window's own length, the now rung — and a period pressed tries its own again, also where its preset is the range held (#1799)", async () => {

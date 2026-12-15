@@ -13,7 +13,7 @@ import { recordChoiceNeeds, recordChoiceWhere, recordSliceChosen, type RecordSli
 import { useTrackedEvaluation } from "../../reactive/index.js";
 import { SliceSearchInput } from "../search/input.js";
 import { SliceChoiceGroup, SliceCountSummary, SliceFieldActions, SliceFieldChip, SliceFiltersViewContext } from "../choice.js";
-import { SliceRangeEditor, type SliceRangeKind } from "../range/editor.js";
+import { SliceRangeEditor, type SliceRangeBounds, type SliceRangeKind } from "../range/editor.js";
 import { ResolutionSeg, type ResolutionTag } from "../range/index.js";
 import { useFormatters, type Formatters } from "../../format/index.js";
 import { narrowedCount } from "../../collections/library/count.js";
@@ -338,14 +338,23 @@ function StringSearch({ slice, field, run }: { slice: Bind; field: Field; run: (
 }
 
 /** Boundary seeks anchor presets to this index path, never to loaded rows. */
-function DatePresets({ slice, field, run, domain }: { slice: Bind; field: Field; run: (action: () => unknown) => void; domain: { min: number; max: number } | undefined }) {
+function DatePresets({ slice, field, run, domain, bounds }: {
+    slice: Bind; field: Field; run: (action: () => unknown) => void;
+    domain: { min: number; max: number } | undefined; bounds?: SliceRangeBounds | undefined;
+}) {
     const words = useFormatters();
     const { anchor, clamped } = presetAnchor(domain);
     const current = slice.read().where.get(field.fieldId);
     const choices = PRESETS.map(p => {
         const window = presetWindow(p.tag, anchor, true);
-        const valid = domain !== undefined && Number.isFinite(window.to.getTime());
-        const choice = valid ? variant("range", { from: printRecordChoice(field, window.from), to: printRecordChoice(field, window.to) }) : undefined;
+        let lo = window.from.getTime();
+        let hi = window.to.getTime();
+        if (bounds !== undefined) {
+            if (bounds.min !== undefined) lo = Math.max(bounds.min, lo);
+            if (bounds.max !== undefined) hi = Math.min(bounds.max, hi);
+        }
+        const valid = domain !== undefined && Number.isFinite(lo) && Number.isFinite(hi) && hi > lo;
+        const choice = valid ? variant("range", { from: printRecordChoice(field, new Date(lo)), to: printRecordChoice(field, new Date(hi)) }) : undefined;
         return { id: p.tag, label: p.tag === "today" && clamped ? "Last day" : p.label,
             active: choice !== undefined && current?.type === "range" && current.value.from === choice.value.from && current.value.to === choice.value.to,
             ...(choice === undefined ? { disabled: true } : proposalFor(slice, field, choice, words)), choice };
@@ -356,15 +365,59 @@ function DatePresets({ slice, field, run, domain }: { slice: Bind; field: Field;
     })} />;
 }
 
-function ScalarRange({ slice, field, choice, run }: { slice: Bind; field: Field; choice: Choice | undefined; run: (action: () => unknown) => void }) {
+function clampScalarRange(kind: SliceRangeKind, rawFrom: string, rawTo: string, bounds: SliceRangeBounds): readonly [Date | number | bigint, Date | number | bigint] | undefined {
+    const read = parseFor(scalarTypes[kind]);
+    const a = read(rawFrom);
+    const b = read(rawTo);
+    if (!a.success || !b.success) return undefined;
+    let lo = kind === "datetime" ? (a.value as Date).getTime() : Number(a.value as number | bigint);
+    let hi = kind === "datetime" ? (b.value as Date).getTime() : Number(b.value as number | bigint);
+    if (bounds.min !== undefined) {
+        lo = Math.max(bounds.min, lo);
+        hi = Math.max(bounds.min, hi);
+    }
+    if (bounds.max !== undefined) {
+        lo = Math.min(bounds.max, lo);
+        hi = Math.min(bounds.max, hi);
+    }
+    if (kind === "datetime") {
+        lo = Math.ceil(lo);
+        hi = Math.floor(hi);
+        if (hi <= lo) return undefined;
+        return [new Date(lo), new Date(hi)];
+    }
+    if (kind === "integer") {
+        lo = Math.ceil(lo);
+        hi = Math.floor(hi);
+        if (hi <= lo) return undefined;
+        return [BigInt(lo), BigInt(hi)];
+    }
+    if (!(hi > lo)) return undefined;
+    return [lo, hi];
+}
+
+function ScalarRange({ slice, field, choice, run, bounds }: {
+    slice: Bind; field: Field; choice: Choice | undefined; run: (action: () => unknown) => void; bounds?: SliceRangeBounds | undefined;
+}) {
     const words = useFormatters();
     const kind = field.kind as SliceRangeKind;
-    const bounds = useCallback(() => kind === "datetime" ? slice.domain(field.fieldId) : none, [slice, field.fieldId, kind]);
-    const { result } = useTrackedEvaluation(bounds);
-    const domain = result.ok && result.value.type === "some" ? {
+    const domainRead = useCallback(() => kind === "datetime" ? slice.domain(field.fieldId) : none, [slice, field.fieldId, kind]);
+    const { result } = useTrackedEvaluation(domainRead);
+    const rawDomain = result.ok && result.value.type === "some" ? {
         min: (readRecordChoice(field, result.value.value.from) as Date).getTime(),
         max: (readRecordChoice(field, result.value.value.to) as Date).getTime(),
     } : undefined;
+    const domain = (() => {
+        if (kind !== "datetime" || bounds === undefined) return rawDomain;
+        const maxBound = bounds.max !== undefined ? bounds.max - 1 : undefined;
+        if (rawDomain !== undefined) {
+            const lo = bounds.min !== undefined ? Math.max(rawDomain.min, bounds.min) : rawDomain.min;
+            const hi = maxBound !== undefined ? Math.min(rawDomain.max, maxBound) : rawDomain.max;
+            if (hi >= lo) return { min: lo, max: hi };
+        }
+        if (bounds.min !== undefined && maxBound !== undefined && maxBound >= bounds.min) return { min: bounds.min, max: maxBound };
+        return rawDomain;
+    })();
     const start = presetAnchor(domain).anchor;
     start.setUTCHours(0, 0, 0, 0);
     const type = scalarTypes[kind];
@@ -373,15 +426,25 @@ function ScalarRange({ slice, field, choice, run }: { slice: Bind; field: Field;
     const input = (text: string) => { const value = text === "" ? undefined : readRecordChoice(field, text); return value === undefined ? "" : print(value as ValueTypeOf<typeof type>); };
     const literal = (text: string) => { const parsed = read(text); if (!parsed.success) throw new Error(`Enter a valid ${field.label}`); return printRecordChoice(field, parsed.value); };
     return <SliceRangeEditor kind={kind} label={field.label} from={input(initial.from)} to={input(initial.to)} single={field.set} exclusive
+        bounds={bounds}
         onClear={() => run(() => slice.clear(field.fieldId))} clearDisabled={choice === undefined}
         {...(kind === "datetime" ? { defaultFrom: printFor(DateTimeType)(start) } : {})}
         proposal={(from, to) => {
             if (!read(from).success || (!field.set && !read(to).success)) return undefined;
             return proposalFor(slice, field, field.set ? variant("values", [literal(from)]) : variant("range", { from: literal(from), to: literal(to) }), words);
         }}
-        onApply={(from, to) => run(() => field.set ? slice.choose(field.fieldId, [literal(from)]) : slice.range(field.fieldId, literal(from), literal(to)))}>
+        onApply={(from, to) => run(() => {
+            if (field.set) { slice.choose(field.fieldId, [literal(from)]); return; }
+            if (bounds !== undefined) {
+                const clamped = clampScalarRange(kind, from, to, bounds);
+                if (clamped === undefined) throw new Error(`Enter a valid ${field.label} within the allowed bounds`);
+                slice.range(field.fieldId, printRecordChoice(field, clamped[0]), printRecordChoice(field, clamped[1]));
+                return;
+            }
+            slice.range(field.fieldId, literal(from), literal(to));
+        })}>
         {kind === "datetime" && !result.ok && <RecordSliceFailure slice={slice} message="Could not load date span" />}
-        {kind === "datetime" && !field.set && <DatePresets slice={slice} field={field} run={run} domain={domain} />}
+        {kind === "datetime" && !field.set && <DatePresets slice={slice} field={field} run={run} domain={domain} bounds={bounds} />}
     </SliceRangeEditor>;
 }
 
@@ -390,7 +453,9 @@ function ScalarRange({ slice, field, choice, run }: { slice: Bind; field: Field;
  * but for a search field (ruled 23 Nov 2026): the × in its box clears it, and a value beside the box a second press, so
  * no row stands under the box for its suggestions to open over.
  */
-export function RecordSliceFieldEditor({ slice, field, source }: { slice: Bind; field: Field; source?: string | undefined }) {
+export function RecordSliceFieldEditor({ slice, field, source, bounds }: {
+    slice: Bind; field: Field; source?: string | undefined; bounds?: SliceRangeBounds | undefined;
+}) {
     useSliceReactivity(slice.key);
     const styles = useSlotRecipe({ key: "sliceEdit" })();
     const [error, setError] = useState<string>();
@@ -405,13 +470,15 @@ export function RecordSliceFieldEditor({ slice, field, source }: { slice: Bind; 
             {field.set && <Box css={styles.hint}>Includes one value</Box>}
             {field.values.length > 0 && <KnownValues slice={slice} field={field} run={run} />}
             {search && <StringSearch slice={slice} field={field} run={run} />}
-            {scalar && <ScalarRange slice={slice} field={field} choice={choice} run={run} />}
+            {scalar && <ScalarRange slice={slice} field={field} choice={choice} run={run} bounds={bounds} />}
         {error !== undefined && <Box css={styles.hintError} role="alert">{error}</Box>}
         {!scalar && !search && <SliceFieldActions label={field.label} onClear={() => run(() => slice.clear(field.fieldId))} clearDisabled={choice === undefined} />}
     </Box>;
 }
 
-function FieldChip({ slice, field, source }: { slice: Bind; field: Field; source?: string | undefined }) {
+function FieldChip({ slice, field, source, bounds }: {
+    slice: Bind; field: Field; source?: string | undefined; bounds?: SliceRangeBounds | undefined;
+}) {
     useSliceReactivity(slice.key);
     const [open, setOpen] = useState(false);
     const words = useFormatters();
@@ -455,7 +522,7 @@ function FieldChip({ slice, field, source }: { slice: Bind; field: Field; source
     return <SliceEditPopover open={open} onOpenChange={setOpen} label={field.label} trigger={
         <SliceFieldChip label={shown.label} title={shown.title} aria-label={shown.title} active={shown.active} caret
             data-chip-cut={shown.active ? "" : undefined} data-record-slice-field={field.fieldId} data-record-slice-source={source} />
-    }>{open && <RecordSliceFieldEditor slice={slice} field={field} source={source} />}</SliceEditPopover>;
+    }>{open && <RecordSliceFieldEditor slice={slice} field={field} source={source} bounds={bounds} />}</SliceEditPopover>;
 }
 
 function Presets({ slice }: { slice: Bind }) {
@@ -652,6 +719,7 @@ const NO_EXTRAS: readonly SliceRailExtra[] = [];
 export function useRecordSlicesToolbarItems(slices: Product | undefined, options: {
     persist?: SlicePersistMode; nouns?: Readonly<Record<string, string>>; affordances?: readonly string[]; excludeFields?: readonly string[];
     within?: Readonly<Record<string, string>> | undefined; extras?: readonly SliceRailExtra[] | undefined;
+    rangeBounds?: Readonly<Record<string, SliceRangeBounds>> | undefined;
 } = {}): ToolbarItem[] {
     const version = useSlicesReactivity(slices?.parts.map(part => part.slice.key) ?? []);
     const words = useFormatters();
@@ -664,6 +732,11 @@ export function useRecordSlicesToolbarItems(slices: Product | undefined, options
     const withinAt = nounsKey(options.within);
     const affordancesAt = wordsKey(options.affordances);
     const excludeAt = wordsKey(options.excludeFields);
+    const rangeBounds = options.rangeBounds;
+    const boundsAt = rangeBounds === undefined ? "" : Object.entries(rangeBounds)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([k, b]) => `${k}:${b.min ?? ""}..${b.max ?? ""}`)
+        .join("\u0000");
     const extras = options.extras ?? NO_EXTRAS;
     // What the rail is drawn from, made again as a source's state moves (the version) or the host's options do (#1398,
     // CL9): a host drawn again at each window landing hands its toolbar the same items.
@@ -719,7 +792,7 @@ export function useRecordSlicesToolbarItems(slices: Product | undefined, options
             },
             renderEditor: (kind: string) => {
                 const entry = byKind.get(kind);
-                if (entry !== undefined) return <RecordSliceFieldEditor slice={entry.part.slice} field={entry.field} source={entry.part.source} />;
+                if (entry !== undefined) return <RecordSliceFieldEditor slice={entry.part.slice} field={entry.field} source={entry.part.source} bounds={rangeBounds?.[`${entry.part.source}.${entry.field.fieldId}`]} />;
                 return presets === undefined ? null : <ProductPresets slices={presets} />;
             },
             renderLine: (kind: string, close: () => void) => byExtra.get(kind)?.chip(close),
@@ -727,13 +800,13 @@ export function useRecordSlicesToolbarItems(slices: Product | undefined, options
                 const extra = byExtra.get(kind);
                 if (extra !== undefined) return extra.chip(undefined);
                 const entry = byKind.get(kind);
-                if (entry !== undefined) return <FieldChip slice={entry.part.slice} field={entry.field} source={entry.part.source} />;
+                if (entry !== undefined) return <FieldChip slice={entry.part.slice} field={entry.field} source={entry.part.source} bounds={rangeBounds?.[`${entry.part.source}.${entry.field.fieldId}`]} />;
                 return presets === undefined ? null : <ProductPresets slices={presets} />;
             },
         };
         return { model, clusters: [{ key: "record-slices", kinds }], summary, phoneSummary };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the sources' state is the version; the options are read by what they hold
-    }, [slices, version, words, nounsAt, withinAt, affordancesAt, excludeAt, extras]);
+    }, [slices, version, words, nounsAt, withinAt, affordancesAt, excludeAt, boundsAt, extras]);
     const items = useSliceRailItems(made.model, made.clusters);
     const phoneStyles = useSlotStyles("toolbarPhone");
     const partKeys = slices?.parts.map(part => part.slice.key).join("\u0001") ?? "";

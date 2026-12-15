@@ -2654,3 +2654,25 @@ Each wire changed under this rule, with the kind it is.
   other: packages are re-exported, and the dataflow computes each UI task's
   output again under the new type. A UI task's output is not stored state, so
   no repository upgrade step ships with it.
+- **e3's `RecordNestedTotalsType` gains `byKey` for keyed-dict summary totals (#1983)** —
+  package-borne. `RecordNestedTotalsType` gains `byKey`, an
+  `Option<Dict<String, RecordNestedKeyTotalsType>>` after `values`, holding
+  per-key `{ count, positive, sum, min, max, last, atLast }` aggregates for
+  `index.nestedSeries.values()` collections of `Dict<DateTime, Dict<String, Float | Integer>>`
+  at each declared summary period (`none` for scalar and item collections).
+  Because `RecordNestedTotalsType` is carried inside a nested series index's
+  `NestedEntryType`, each nested series index changes type and is rebuilt on
+  deploy when the package is re-exported; indexes are derived from their
+  records, so no repository upgrade step ships with it.
+- **e3-ui's `<Plan>` gains `Plan.barCells` (with past-cap `bars` shading), `Plan.axis` `bounds`, and `Plan.axis.period` (#1983, #1985)** —
+  package-borne. `PlanHeatCellsType` gains its `bars` arm (sorting first before
+  `heat`, `segments` and `weight`), `PlanNestedUseType.shade` gains its `bars`
+  arm, `PlanNestedShadingType` holds `PlanNestedShadeType` (adding `bars: Option<Dict<String, Float>>`
+  beside `at` and `value`), `PlanTimeAxisType` groups its navigation mode into
+  `mode: PlanTimeModeType` (`resolution | period`) and gains `bounds: Option<PlanTimeBoundsType>`
+  after `format`, and `PlanNumberAxisType` gains `bounds: Option<PlanNumberBoundsType>`
+  after `format`. Each travels in the `Plan` extension's payload, so a UI value
+  encoded under either type does not decode under the other: packages are
+  re-exported, and the dataflow computes each UI task's output again under the
+  new type. A UI task's output is not stored state, so no repository upgrade
+  step ships with it.

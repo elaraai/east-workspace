@@ -417,11 +417,11 @@ describe('index.nestedSeries — a row\'s entries', () => {
       (collection=.step (key="jobs", rest=.end), row="M-7", path=.end, run=.items, level=.week, tile=2026-09-28T00:00:00.000, item=.id .jobs "j-0042"):
         .item .jobs ${job('2026-10-02T06:00:00.000', '2026-10-06T06:00:00.000')},
       (collection=.step (key="jobs", rest=.end), row="M-7", path=.end, run=.totals, level=.month, tile=2026-10-01T00:00:00.000, item=.none):
-        .totals (count=1, ms=345600000, values=.none),
+        .totals (count=1, ms=345600000, values=.none, byKey=.none),
       (collection=.step (key="load", rest=.end), row="M-7", path=.end, run=.items, level=.week, tile=2026-10-05T00:00:00.000, item=.at 2026-10-05T00:00:00.000):
         .item .load 0.82,
       (collection=.step (key="load", rest=.end), row="M-7", path=.end, run=.totals, level=.month, tile=2026-10-01T00:00:00.000, item=.none):
-        .totals (count=1, ms=0, values=.some (sum=0.82, min=0.82, max=0.82, last=0.82))
+        .totals (count=1, ms=0, values=.some (sum=0.82, min=0.82, max=0.82, last=0.82), byKey=.none)
     }`), 'M-7\'s entries');
   });
 
@@ -437,18 +437,18 @@ describe('index.nestedSeries — a row\'s entries', () => {
     assertEast(DictType(def.keyType, def.valueType), entries(def, 'L-1', row), parsed(DictType(def.keyType, def.valueType), `{
       ${JOBS}, run=.items, level=.week, tile=2026-09-28T00:00:00.000, item=.id .jobs "j-1"):
         .item .jobs ${job('2026-09-29T06:00:00.000', '2026-10-06T06:00:00.000')},
-      ${JOBS}, run=.totals, level=.week, tile=2026-09-28T00:00:00.000, item=.none): .totals (count=1, ms=496800000, values=.none),
-      ${JOBS}, run=.totals, level=.week, tile=2026-10-05T00:00:00.000, item=.none): .totals (count=1, ms=108000000, values=.none),
-      ${JOBS}, run=.totals, level=.month, tile=2026-09-01T00:00:00.000, item=.none): .totals (count=1, ms=151200000, values=.none),
-      ${JOBS}, run=.totals, level=.month, tile=2026-10-01T00:00:00.000, item=.none): .totals (count=1, ms=453600000, values=.none),
+      ${JOBS}, run=.totals, level=.week, tile=2026-09-28T00:00:00.000, item=.none): .totals (count=1, ms=496800000, values=.none, byKey=.none),
+      ${JOBS}, run=.totals, level=.week, tile=2026-10-05T00:00:00.000, item=.none): .totals (count=1, ms=108000000, values=.none, byKey=.none),
+      ${JOBS}, run=.totals, level=.month, tile=2026-09-01T00:00:00.000, item=.none): .totals (count=1, ms=151200000, values=.none, byKey=.none),
+      ${JOBS}, run=.totals, level=.month, tile=2026-10-01T00:00:00.000, item=.none): .totals (count=1, ms=453600000, values=.none, byKey=.none),
       ${LOAD}, run=.items, level=.day, tile=2026-10-05T00:00:00.000, item=.at 2026-10-05T00:00:00.000): .item .load 0.5,
       ${LOAD}, run=.items, level=.day, tile=2026-10-12T00:00:00.000, item=.at 2026-10-12T00:00:00.000): .item .load 0.25,
       ${LOAD}, run=.totals, level=.week, tile=2026-10-05T00:00:00.000, item=.none):
-        .totals (count=1, ms=0, values=.some (sum=0.5, min=0.5, max=0.5, last=0.5)),
+        .totals (count=1, ms=0, values=.some (sum=0.5, min=0.5, max=0.5, last=0.5), byKey=.none),
       ${LOAD}, run=.totals, level=.week, tile=2026-10-12T00:00:00.000, item=.none):
-        .totals (count=1, ms=0, values=.some (sum=0.25, min=0.25, max=0.25, last=0.25)),
+        .totals (count=1, ms=0, values=.some (sum=0.25, min=0.25, max=0.25, last=0.25), byKey=.none),
       ${LOAD}, run=.totals, level=.month, tile=2026-10-01T00:00:00.000, item=.none):
-        .totals (count=2, ms=0, values=.some (sum=0.75, min=0.25, max=0.5, last=0.25))
+        .totals (count=2, ms=0, values=.some (sum=0.75, min=0.25, max=0.5, last=0.25), byKey=.none)
     }`), 'L-1\'s entries');
   });
 
@@ -461,8 +461,8 @@ describe('index.nestedSeries — a row\'s entries', () => {
     const where = '(collection=.step (key="parts", rest=.step (key="jobs", rest=.end)), row="A-1"';
     const P1 = '.step (key=.parts "p1", rest=.end)';
     const P12 = '.step (key=.parts "p1", rest=.step (key=.parts "p1.2", rest=.end))';
-    const HALF = '.totals (count=1, ms=43200000, values=.none)';
-    const WHOLE = '.totals (count=1, ms=86400000, values=.none)';
+    const HALF = '.totals (count=1, ms=43200000, values=.none, byKey=.none)';
+    const WHOLE = '.totals (count=1, ms=86400000, values=.none, byKey=.none)';
     assertEntry(def, all, `${where}, path=${P12}, run=.totals, level=.week, tile=2026-09-28T00:00:00.000, item=.none)`, WHOLE);
     assertEntry(def, all, `${where}, path=${P12}, run=.totals, level=.month, tile=2026-09-01T00:00:00.000, item=.none)`, HALF);
     assertEntry(def, all, `${where}, path=${P12}, run=.totals, level=.month, tile=2026-10-01T00:00:00.000, item=.none)`, HALF);
@@ -495,10 +495,10 @@ describe('index.nestedSeries — a row\'s entries', () => {
       '.item .alarms (code="E1", severity="high", at=2026-10-07T09:30:00.000)');
     assertEntry(def, all,
       '(collection=.step (key="alarms", rest=.end), row="M-7", path=.end, run=.totals, level=.month, tile=2026-10-01T00:00:00.000, item=.none)',
-      '.totals (count=1, ms=0, values=.none)');
+      '.totals (count=1, ms=0, values=.none, byKey=.none)');
     assertEntry(def, all,
       '(collection=.step (key="load", rest=.end), row="M-7", path=.end, run=.totals, level=.month, tile=2026-10-01T00:00:00.000, item=.none)',
-      '.totals (count=2, ms=0, values=.some (sum=1.25, min=0.5, max=0.75, last=0.75))');
+      '.totals (count=2, ms=0, values=.some (sum=1.25, min=0.5, max=0.75, last=0.75), byKey=.none)');
   });
 
   it(`refuses an item touching more than 4096 years, naming its row, its collection and its key`, () => {
@@ -1233,14 +1233,14 @@ describe('index.nestedSeries — a write by its patch', () => {
       (collection=.step (key="jobs", rest=.end), row="M-7", path=.end, run=.items, level=.week, tile=2026-09-28T00:00:00.000, item=.id .jobs "j-1"):
         .item .jobs ${job(OCT_2, OCT_2_NIGHT)},
       (collection=.step (key="jobs", rest=.end), row="M-7", path=.end, run=.totals, level=.month, tile=2026-10-01T00:00:00.000, item=.none):
-        .totals (count=2, ms=28800000, values=.none)
+        .totals (count=2, ms=28800000, values=.none, byKey=.none)
     }`, `{
       (collection=.step (key="jobs", rest=.end), row="M-7", path=.end, run=.items, level=.week, tile=2026-11-02T00:00:00.000, item=.id .jobs "j-1"):
         .item .jobs ${job(NOV_3, NOV_3_NIGHT)},
       (collection=.step (key="jobs", rest=.end), row="M-7", path=.end, run=.totals, level=.month, tile=2026-10-01T00:00:00.000, item=.none):
-        .totals (count=1, ms=0, values=.none),
+        .totals (count=1, ms=0, values=.none, byKey=.none),
       (collection=.step (key="jobs", rest=.end), row="M-7", path=.end, run=.totals, level=.month, tile=2026-11-01T00:00:00.000, item=.none):
-        .totals (count=1, ms=28800000, values=.none)
+        .totals (count=1, ms=28800000, values=.none, byKey=.none)
     }`);
   });
 
@@ -1254,9 +1254,9 @@ describe('index.nestedSeries — a write by its patch', () => {
     const entries = (load: number) => `{
       ${member}, run=.items, level=.day, tile=2026-10-05T00:00:00.000, item=.at 2026-10-05T00:00:00.000): .item .members .load ${load},
       ${member}, run=.totals, level=.month, tile=2026-10-01T00:00:00.000, item=.none):
-        .totals (count=1, ms=0, values=.some (sum=${load}, min=${load}, max=${load}, last=${load})),
+        .totals (count=1, ms=0, values=.some (sum=${load}, min=${load}, max=${load}, last=${load}), byKey=.none),
       ${other}, run=.totals, level=.month, tile=2026-10-01T00:00:00.000, item=.none):
-        .totals (count=1, ms=0, values=.some (sum=0.6, min=0.6, max=0.6, last=0.6)),
+        .totals (count=1, ms=0, values=.some (sum=0.6, min=0.6, max=0.6, last=0.6), byKey=.none),
       ${parent}, level=.day, tile=2026-10-05T00:00:00.000, item=.none): .subtotal ${(load + 0.6) / 2},
       ${parent}, level=.week, tile=2026-10-05T00:00:00.000, item=.none): .subtotal ${(load + 0.6) / 2},
       ${parent}, level=.month, tile=2026-10-01T00:00:00.000, item=.none): .subtotal ${(load + 0.6) / 2},
@@ -1279,9 +1279,9 @@ describe('index.nestedSeries — a write by its patch', () => {
     const entries = (load: number) => `{
       ${member}, run=.items, level=.day, tile=${OCT_5}, item=.at ${OCT_5}): .item .members .load ${load},
       ${member}, run=.totals, level=.month, tile=2026-10-01T00:00:00.000, item=.none):
-        .totals (count=1, ms=0, values=.some (sum=${load}, min=${load}, max=${load}, last=${load})),
+        .totals (count=1, ms=0, values=.some (sum=${load}, min=${load}, max=${load}, last=${load}), byKey=.none),
       ${other}, run=.totals, level=.month, tile=2026-10-01T00:00:00.000, item=.none):
-        .totals (count=1, ms=0, values=.some (sum=0.6, min=0.6, max=0.6, last=0.6)),
+        .totals (count=1, ms=0, values=.some (sum=0.6, min=0.6, max=0.6, last=0.6), byKey=.none),
       ${parent}, level=.day, tile=${OCT_5}, item=.none): .subtotal ${(load + 0.6) / 2},
       ${parent}, level=.week, tile=${OCT_5}, item=.none): .subtotal ${(load + 0.6) / 2},
       ${parent}, level=.month, tile=2026-10-01T00:00:00.000, item=.none): .subtotal ${(load + 0.6) / 2},
@@ -1708,5 +1708,122 @@ describe('index.nestedSeries — its programs', () => {
     for (const program of ['entries', 'byPatch', 'span'] as const) {
       assert.equal(copiesIn(ledgersPrograms[program], TILE_FNS.placedSharesOver), 0, `the ledgers' ${program}: values, and no summary, so nothing shared out`);
     }
+  });
+});
+
+describe('index.nestedSeries — keyed dict values summary totals (#1983)', () => {
+  const Breakdown = StructType({
+    name: StringType,
+    mix: DictType(DateTimeType, DictType(StringType, FloatType)),
+    counts: DictType(DateTimeType, DictType(StringType, IntegerType)),
+  });
+  const Breakdowns = DictType(StringType, Breakdown);
+  const breakdowns = () => record('breakdowns', Breakdowns, {
+    initial: new Map(),
+    indexes: (index) => ({
+      in_time: index.nestedSeries({
+        collections: {
+          mix: index.nestedSeries.values(),
+          counts: index.nestedSeries.values(),
+        },
+        tile: 'day',
+        summary: ['week', 'month'],
+      }),
+    }),
+    mutations: (mutation) => ({ patch: mutation.patch() }),
+  });
+
+  it('aggregates Dict<String, Float> and Dict<String, Integer> values per key across summary tiles, tracking count, positive, min, max, last and atLast', () => {
+    const rec = breakdowns();
+    const def = rec.indexes.in_time;
+    const row = parsed(Breakdown, '(name="Zone A", mix={' +
+      '2026-10-05T00:00:00.000:{"a":2.0, "b":1.0}, ' +
+      '2026-10-06T00:00:00.000:{"a":4.0, "b":0.0}, ' +
+      '2026-10-12T00:00:00.000:{"a":6.0, "c":3.0}' +
+      '}, counts={' +
+      '2026-10-05T00:00:00.000:{"x":2, "y":0}, ' +
+      '2026-10-06T00:00:00.000:{"x":5}' +
+      '})');
+    const all = entries(def, 'Z-1', row);
+    const MIX = '(collection=.step (key="mix", rest=.end), row="Z-1", path=.end';
+    const COUNTS = '(collection=.step (key="counts", rest=.end), row="Z-1", path=.end';
+
+    assertEntry(def, all, `${MIX}, run=.totals, level=.week, tile=2026-10-05T00:00:00.000, item=.none)`,
+      '.totals (count=2, ms=0, values=.none, byKey=.some {' +
+      '"a":(count=2, positive=2, sum=6.0, min=2.0, max=4.0, last=4.0, atLast=true), ' +
+      '"b":(count=2, positive=1, sum=1.0, min=0.0, max=1.0, last=0.0, atLast=true)})');
+    assertEntry(def, all, `${MIX}, run=.totals, level=.month, tile=2026-10-01T00:00:00.000, item=.none)`,
+      '.totals (count=3, ms=0, values=.none, byKey=.some {' +
+      '"a":(count=3, positive=3, sum=12.0, min=2.0, max=6.0, last=6.0, atLast=true), ' +
+      '"b":(count=2, positive=1, sum=1.0, min=0.0, max=1.0, last=0.0, atLast=false), ' +
+      '"c":(count=1, positive=1, sum=3.0, min=3.0, max=3.0, last=3.0, atLast=true)})');
+    assertEntry(def, all, `${COUNTS}, run=.totals, level=.month, tile=2026-10-01T00:00:00.000, item=.none)`,
+      '.totals (count=2, ms=0, values=.none, byKey=.some {' +
+      '"x":(count=2, positive=2, sum=7.0, min=2.0, max=5.0, last=5.0, atLast=true), ' +
+      '"y":(count=1, positive=0, sum=0.0, min=0.0, max=0.0, last=0.0, atLast=false)})');
+
+    // Program IR deduplication: keyed totals helper bound once in kit across both collections and periods.
+    for (const [program, fn] of Object.entries(programsOf(def))) {
+      assert.deepEqual(repeated(fn), [], `breakdowns ${program} writes no large function twice`);
+    }
+  });
+
+  it('maintains keyed dict summary totals incrementally through byPatch identical to full rebuild', () => {
+    const rec = breakdowns();
+    const def = rec.indexes.in_time;
+    const before = parsed(Breakdowns, '{"Z-1":(name="Zone A", mix={2026-10-05T00:00:00.000:{"a":2.0, "b":1.0}, 2026-10-12T00:00:00.000:{"a":6.0}}, counts={:})}');
+    const after = parsed(Breakdowns, '{"Z-1":(name="Zone A", mix={2026-10-05T00:00:00.000:{"a":5.0, "c":2.0}, 2026-10-12T00:00:00.000:{"a":6.0}}, counts={2026-10-05T00:00:00.000:{"x":3}})}');
+    maintainedIsRebuilt(rec, def, before, after, 'editing one day\'s dict and inserting counts updates week and month byKey totals');
+
+    // Deleting the latest timestamp in a summary tile recomputes last/atLast and drops emptied week tiles.
+    const dropLatest = parsed(Breakdowns, '{"Z-1":(name="Zone A", mix={2026-10-05T00:00:00.000:{"a":5.0, "c":2.0}}, counts={2026-10-05T00:00:00.000:{"x":3}})}');
+    maintainedIsRebuilt(rec, def, after, dropLatest, 'deleting the last timestamp recomputes last and atLast in month totals');
+
+    // Deleting a whole row's inner values (leaving empty dict) and negative values (`positive` excludes <= 0).
+    const withNegAndEmpty = parsed(Breakdowns, '{"Z-1":(name="Zone A", mix={2026-10-05T00:00:00.000:{:}, 2026-10-06T00:00:00.000:{"a":-3.0, "b":4.0}}, counts={:})}');
+    maintainedIsRebuilt(rec, def, dropLatest, withNegAndEmpty, 'empty inner dict and negative values maintain byKey totals identically to full rebuild');
+    const negEntries = entries(def, 'Z-1', withNegAndEmpty.get('Z-1'));
+    const MIX = '(collection=.step (key="mix", rest=.end), row="Z-1", path=.end';
+    assertEntry(def, negEntries, `${MIX}, run=.totals, level=.week, tile=2026-10-05T00:00:00.000, item=.none)`,
+      '.totals (count=2, ms=0, values=.none, byKey=.some {' +
+      '"a":(count=1, positive=0, sum=-3.0, min=-3.0, max=-3.0, last=-3.0, atLast=true), ' +
+      '"b":(count=1, positive=1, sum=4.0, min=4.0, max=4.0, last=4.0, atLast=true)})');
+
+    // Deleting the entire entry removes all byKey summary tiles cleanly.
+    const emptyRec = parsed(Breakdowns, '{:}');
+    maintainedIsRebuilt(rec, def, withNegAndEmpty, emptyRec, 'deleting row removes all keyed dict summary totals');
+  });
+
+  it('aggregates keyed dict summary totals across quarter and year summary levels', () => {
+    const qy = record('breakdowns_qy', Breakdowns, {
+      initial: new Map(),
+      indexes: (index) => ({
+        in_time: index.nestedSeries({
+          collections: { mix: index.nestedSeries.values() },
+          tile: 'month',
+          summary: ['quarter', 'year'],
+        }),
+      }),
+      mutations: (mutation) => ({ patch: mutation.patch() }),
+    });
+    const def = qy.indexes.in_time;
+    const before = parsed(Breakdowns, '{"Z-1":(name="Zone A", mix={' +
+      '2026-07-01T00:00:00.000:{"a":10.0}, ' +
+      '2026-08-01T00:00:00.000:{"a":20.0, "b":5.0}, ' +
+      '2026-10-01T00:00:00.000:{"a":30.0}}, counts={:})}');
+    const all = entries(def, 'Z-1', before.get('Z-1'));
+    const MIX = '(collection=.step (key="mix", rest=.end), row="Z-1", path=.end';
+    assertEntry(def, all, `${MIX}, run=.totals, level=.quarter, tile=2026-07-01T00:00:00.000, item=.none)`,
+      '.totals (count=2, ms=0, values=.none, byKey=.some {' +
+      '"a":(count=2, positive=2, sum=30.0, min=10.0, max=20.0, last=20.0, atLast=true), ' +
+      '"b":(count=1, positive=1, sum=5.0, min=5.0, max=5.0, last=5.0, atLast=true)})');
+    assertEntry(def, all, `${MIX}, run=.totals, level=.year, tile=2026-01-01T00:00:00.000, item=.none)`,
+      '.totals (count=3, ms=0, values=.none, byKey=.some {' +
+      '"a":(count=3, positive=3, sum=60.0, min=10.0, max=30.0, last=30.0, atLast=true), ' +
+      '"b":(count=1, positive=1, sum=5.0, min=5.0, max=5.0, last=5.0, atLast=false)})');
+    const after = parsed(Breakdowns, '{"Z-1":(name="Zone A", mix={' +
+      '2026-07-01T00:00:00.000:{"a":10.0}, ' +
+      '2026-08-01T00:00:00.000:{"a":20.0, "b":5.0}}, counts={:})}');
+    maintainedIsRebuilt(qy, def, before, after, 'deleting Q4 entry updates quarter and year byKey totals identically to rebuild');
   });
 });

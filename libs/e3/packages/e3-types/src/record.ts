@@ -419,6 +419,30 @@ export function entriesRowsName(index: string): string {
 }
 
 /**
+ * Per-key numeric aggregates of a `Dict<DateTime, Dict<String, Float | Integer>>`
+ * values collection in one summary tile (#1983).
+ *
+ * @property count - How many instants in the tile held this key
+ * @property positive - How many instants in the tile held a strictly positive value (`> 0`) for this key
+ * @property sum - Sum of present values for this key in the tile
+ * @property min - Least present value for this key in the tile
+ * @property max - Greatest present value for this key in the tile
+ * @property last - Value of this key at the latest instant in the tile where it appeared
+ * @property atLast - Whether this key was present at the tile's own latest instant
+ */
+export const RecordNestedKeyTotalsType = StructType({
+  count: IntegerType,
+  positive: IntegerType,
+  sum: FloatType,
+  min: FloatType,
+  max: FloatType,
+  last: FloatType,
+  atLast: BooleanType,
+});
+export type RecordNestedKeyTotalsType = typeof RecordNestedKeyTotalsType;
+export type RecordNestedKeyTotals = ValueTypeOf<typeof RecordNestedKeyTotalsType>;
+
+/**
  * One collection's totals in one tile of a period the index keeps them at
  * (#1434), for one node, or for its descendants' items under `subtreeTotals`.
  *
@@ -427,11 +451,15 @@ export function entriesRowsName(index: string): string {
  * @property values - For a collection of Float or Integer values: their sum,
  *   the least, the greatest, and the value at the latest instant in the tile,
  *   as Floats, taken in key order; `none` for any other collection
+ * @property byKey - For a collection of `Dict<String, Float | Integer>` values:
+ *   each key's aggregates across the tile ({@link RecordNestedKeyTotalsType}),
+ *   taken in key order; `none` for any other collection (#1983)
  */
 export const RecordNestedTotalsType = StructType({
   count: IntegerType,
   ms: IntegerType,
   values: OptionType(StructType({ sum: FloatType, min: FloatType, max: FloatType, last: FloatType })),
+  byKey: OptionType(DictType(StringType, RecordNestedKeyTotalsType)),
 });
 export type RecordNestedTotalsType = typeof RecordNestedTotalsType;
 export type RecordNestedTotals = ValueTypeOf<typeof RecordNestedTotalsType>;

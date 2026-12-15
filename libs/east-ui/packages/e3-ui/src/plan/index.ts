@@ -59,7 +59,11 @@
 import {
     PlanAxisType,
     PlanTimeAxisType,
+    PlanTimeModeType,
+    PlanTimePeriodType,
+    PlanTimeBoundsType,
     PlanNumberAxisType,
+    PlanNumberBoundsType,
     PlanOrdinalAxisType,
     PlanInstantType,
     PlanGrainType,
@@ -83,6 +87,8 @@ import {
     PlanWeightCellType,
     PlanSegmentType,
     PlanSegmentCellType,
+    PlanBarStageType,
+    PlanBarCellType,
     PlanHeatCellsType,
     PlanAggregateType,
     PlanTableToneType,
@@ -151,6 +157,7 @@ import {
     createWeightCells,
     createSegmentCells,
     createSegment,
+    createBarCells,
     createTableCells,
     createTableSeries,
     createLink,
@@ -209,7 +216,12 @@ import { OptimisePeriodType } from "../utils/optimise.js";
 export {
     PlanAxisType,
     PlanTimeAxisType,
+    PlanTimeModeType,
+    PlanTimePeriodType,
+    type PlanTimePeriodLiteral,
+    PlanTimeBoundsType,
     PlanNumberAxisType,
+    PlanNumberBoundsType,
     PlanOrdinalAxisType,
     PlanInstantType,
     type PlanInstantLikeType,
@@ -237,7 +249,10 @@ export {
     type PlanHeatCellsInput,
     type PlanTableCellsInput,
     type PlanAxisInput,
+    type PlanTimeAxisBounds,
     type PlanAxisOptions,
+    type PlanPeriodAxisOptions,
+    type PlanNumberAxisBounds,
     type PlanNumberAxisOptions,
     type PlanOrdinalAxisOptions,
     PlanGrainType,
@@ -272,6 +287,8 @@ export {
     PlanWeightCellType,
     PlanSegmentType,
     PlanSegmentCellType,
+    PlanBarStageType,
+    PlanBarCellType,
     PlanHeatCellsType,
     PlanAggregateType,
     type PlanAggregateLiteral,
@@ -395,6 +412,9 @@ export {
     type PlanEventMarkInput,
     type PlanHeatCellsOptions,
     type PlanSegmentInput,
+    type PlanBarStageInput,
+    type PlanBarBoundInput,
+    type PlanBarCellsOptions,
     type PlanTableSeriesInput,
     type PlanTableSeriesOfValues,
     type PlanLinkInput,
@@ -410,6 +430,7 @@ export {
     type PlanHeatCellLook,
     type PlanWeightCellLook,
     type PlanSegmentCellLook,
+    type PlanBarCellLook,
     type PlanTableCellLook,
     type PlanChartPointLook,
     type PlanChartBandLook,
@@ -669,6 +690,8 @@ export interface PlanNamespace extends PlanTagType {
     segmentCells: typeof createSegmentCells;
     /** Builds one segment of a segment cell. */
     segment: typeof createSegment;
+    /** Wraps stacked vertical bar cells into the `bars` arm (#1983). */
+    barCells: typeof createBarCells;
     /** Builds formatted per-bucket table cells from raw values. */
     tableCells: typeof createTableCells;
     /** Builds one table-row value series (per-position style, raw cells). */
@@ -698,8 +721,16 @@ export interface PlanNamespace extends PlanTagType {
         Axis: typeof PlanAxisType;
         /** The `time` axis arm. */
         TimeAxis: typeof PlanTimeAxisType;
+        /** The `time` axis navigation mode (`resolution` | `period`). */
+        TimeMode: typeof PlanTimeModeType;
+        /** Calendar span unit for `Plan.axis.period`. */
+        TimePeriod: typeof PlanTimePeriodType;
+        /** Hard bounds on a `time` axis (#1985). */
+        TimeBounds: typeof PlanTimeBoundsType;
         /** The `number` axis arm. */
         NumberAxis: typeof PlanNumberAxisType;
+        /** Hard bounds on a `number` axis (#1985). */
+        NumberBounds: typeof PlanNumberBoundsType;
         /** The `ordinal` axis arm. */
         OrdinalAxis: typeof PlanOrdinalAxisType;
         /** One instant on the shared axis — `{ time | number | ordinal }`. */
@@ -759,7 +790,7 @@ export interface PlanNamespace extends PlanTagType {
         AxisSide: typeof PlanAxisSideType;
         /** A breach threshold. */
         Breach: typeof PlanBreachType;
-        /** A heat row's cells (heat / weight / segments). */
+        /** A heat row's cells (heat / weight / segments / bars). */
         HeatCells: typeof PlanHeatCellsType;
         /** One heat cell. */
         HeatCell: typeof PlanHeatCellType;
@@ -769,6 +800,10 @@ export interface PlanNamespace extends PlanTagType {
         SegmentCell: typeof PlanSegmentCellType;
         /** One segment of a segment cell. */
         Segment: typeof PlanSegmentType;
+        /** One stacked bar cell (#1983). */
+        BarCell: typeof PlanBarCellType;
+        /** One declared stage of a stacked bar cell (#1983). */
+        BarStage: typeof PlanBarStageType;
         /** The heat aggregation mode. */
         Aggregate: typeof PlanAggregateType;
         /** One table cell. */
@@ -915,6 +950,7 @@ const PLAN_MEMBERS = {
     weightCells: createWeightCells,
     segmentCells: createSegmentCells,
     segment: createSegment,
+    barCells: createBarCells,
     tableCells: createTableCells,
     tableSeries: createTableSeries,
     layer: createLayer,
@@ -929,7 +965,11 @@ const PLAN_MEMBERS = {
         Root: PlanRootType,
         Axis: PlanAxisType,
         TimeAxis: PlanTimeAxisType,
+        TimeMode: PlanTimeModeType,
+        TimePeriod: PlanTimePeriodType,
+        TimeBounds: PlanTimeBoundsType,
         NumberAxis: PlanNumberAxisType,
+        NumberBounds: PlanNumberBoundsType,
         OrdinalAxis: PlanOrdinalAxisType,
         Instant: PlanInstantType,
         Grain: PlanGrainType,
@@ -964,6 +1004,8 @@ const PLAN_MEMBERS = {
         WeightCell: PlanWeightCellType,
         SegmentCell: PlanSegmentCellType,
         Segment: PlanSegmentType,
+        BarCell: PlanBarCellType,
+        BarStage: PlanBarStageType,
         Aggregate: PlanAggregateType,
         TableCell: PlanTableCellType,
         TableSeries: PlanTableSeriesType,

@@ -183,33 +183,97 @@ type PlanKindOfRaw<T> =
 export type PlanKindOf<T> = PlanAxisKindLiteral extends PlanKindOfRaw<T> ? never : PlanKindOfRaw<T>;
 
 /**
- * The `time` axis — the explicit window, the bucket resolution, the
- * resolution segment options, the observed/plan divider, and the tick format.
+ * Optional hard lower/upper limits on a `time` axis (#1985): clamps the
+ * visible window, horizon brush track, slice range controls, date navigator,
+ * panning, `scroll.toNow`, and drag snaps. Independent `min` and `max` allow
+ * both two-sided (`{ min: start, max: end }`) and one-sided (`{ min: start }`)
+ * constraints.
+ *
+ * @property min - Hard lower bound (inclusive UTC instant); `none` ⇒ unbounded below
+ * @property max - Hard upper bound (exclusive end of the half-open UTC domain); `none` ⇒ unbounded above
+ */
+export const PlanTimeBoundsType = StructType({
+    min: OptionType(DateTimeType),
+    max: OptionType(DateTimeType),
+});
+export type PlanTimeBoundsType = typeof PlanTimeBoundsType;
+
+/**
+ * Calendar span unit for `Plan.axis.period` — locks the visible x-axis range to
+ * one whole calendar period (`day`, `week`, `month`, `quarter`, or `year`), like
+ * Calendar's Timeline view.
+ */
+export const PlanTimePeriodType = VariantType({
+    day:     NullType,
+    week:    NullType,
+    month:   NullType,
+    quarter: NullType,
+    year:    NullType,
+});
+export type PlanTimePeriodType = typeof PlanTimePeriodType;
+
+/** String-literal shorthand for {@link PlanTimePeriodType}. */
+export type PlanTimePeriodLiteral = "day" | "week" | "month" | "quarter" | "year";
+
+/**
+ * How a `time` axis navigates its window:
+ * - `resolution` (`Plan.axis` / `Plan.axis.time`): free-ranging window with
+ *   resolution switching (`DAY | WEEK | MONTH`) and optional `HorizonBrush`.
+ * - `period` (`Plan.axis.period`): period-locked calendar range (1 whole day,
+ *   week, month, quarter, or year) stepped period-by-period, with no brush.
+ */
+export const PlanTimeModeType = VariantType({
+    resolution: StructType({
+        window:      OptionType(StructType({ min: DateTimeType, max: DateTimeType })),
+        resolution:  TimeResolutionType,
+        resolutions: ArrayType(TimeResolutionType),
+    }),
+    period: StructType({
+        period:  PlanTimePeriodType,
+        periods: ArrayType(PlanTimePeriodType),
+        date:    OptionType(DateTimeType),
+    }),
+});
+export type PlanTimeModeType = typeof PlanTimeModeType;
+
+/**
+ * The `time` axis — its navigation mode (`resolution` or `period`), the
+ * observed/plan divider, tick format, and optional hard UTC bounds.
  *
  * @remarks
- * Construct via `Plan.axis({ … })` (or `Plan.axis.time`). The window is a
- * half-open calendar range `[min, max)` interpreted in UTC — a 12-week window
- * at `week` resolution is exactly 12 columns. When a bound slice carries a
- * datetime range / resolution, the slice state supersedes these initial
- * values (the slice is the single source of truth for window + resolution);
- * `axis` seeds the defaults and covers the unbound case. There is no fit to
- * the data (#822): a canvas states its window, or binds a slice whose range
- * supplies it — the same inline and paged.
+ * Construct via `Plan.axis({ … })` / `Plan.axis.time({ … })` (`resolution`
+ * mode) or `Plan.axis.period({ … })` (`period` mode). All timestamps are
+ * interpreted in UTC with half-open `[min, max)` windows. When a bound slice
+ * carries a datetime range, the slice state supersedes the axis's initial
+ * window; there is no fit to the data (#822).
  *
- * @property window - Explicit window `[min, max)`. `none` ⇒ the bound slice's datetime range
- * @property resolution - Initial bucket unit (see {@link TimeResolutionType}); the toolbar segment overrides via slice state
- * @property resolutions - Resolution segment options (e.g. `[week, day]`); `[]` ⇒ no segment shown
+ * @property mode - Navigation mode ({@link PlanTimeModeType}): `resolution` (free window + brush) or `period` (single calendar period, no brush)
  * @property now - The observed/plan split instant. `none` ⇒ no now-line
  * @property format - Tick-label pattern override; `none` ⇒ resolution defaults matching the spec ruler (week ⇒ ISO week `"W27"`, day ⇒ uppercase weekday `"MON"`)
+ * @property bounds - Hard UTC lower/upper limits clamping window, brush, range inputs, date picker, panning, and drag snaps (#1985). `none` ⇒ unbounded
  */
 export const PlanTimeAxisType = StructType({
-    window:      OptionType(StructType({ min: DateTimeType, max: DateTimeType })),
-    resolution:  TimeResolutionType,
-    resolutions: ArrayType(TimeResolutionType),
-    now:         OptionType(DateTimeType),
-    format:      OptionType(StringType),
+    mode:   PlanTimeModeType,
+    now:    OptionType(DateTimeType),
+    format: OptionType(StringType),
+    bounds: OptionType(PlanTimeBoundsType),
 });
 export type PlanTimeAxisType = typeof PlanTimeAxisType;
+
+/**
+ * Optional hard lower/upper limits on a `number` axis (#1985): clamps the
+ * visible window, horizon brush track, slice range controls, panning, and
+ * `scroll.toNow`. Independent `min` and `max` allow both two-sided (`{ min: 0,
+ * max: 24 }`) and one-sided (`{ min: 0 }`) constraints.
+ *
+ * @property min - Hard lower bound (inclusive); `none` ⇒ unbounded below
+ * @property max - Hard upper bound (exclusive end of the half-open domain); `none` ⇒ unbounded above
+ */
+export const PlanNumberBoundsType = StructType({
+    min: OptionType(FloatType),
+    max: OptionType(FloatType),
+});
+export type PlanNumberBoundsType = typeof PlanNumberBoundsType;
 
 /**
  * The `number` axis — a numeric window divided by a `step` (the
@@ -227,12 +291,14 @@ export type PlanTimeAxisType = typeof PlanTimeAxisType;
  * @property step - The bucket width (`> 0`) — `n = window ÷ step`
  * @property now - The observed/plan split position. `none` ⇒ no now-line
  * @property format - Tick-label format (the shared {@link ValueFormatType} — `Chart.format.*`); `none` ⇒ plain numbers
+ * @property bounds - Hard lower/upper limits clamping window, brush, range inputs and panning (#1985). `none` ⇒ unbounded
  */
 export const PlanNumberAxisType = StructType({
     window: OptionType(StructType({ min: FloatType, max: FloatType })),
     step:   FloatType,
     now:    OptionType(FloatType),
     format: OptionType(ValueFormatType),
+    bounds: OptionType(PlanNumberBoundsType),
 });
 export type PlanNumberAxisType = typeof PlanNumberAxisType;
 
@@ -849,25 +915,55 @@ export const PlanSegmentCellType = StructType({
 export type PlanSegmentCellType = typeof PlanSegmentCellType;
 
 /**
- * A heat row's cells — one of the three Matrix-borrowed cell recipes, each
- * declaring how a bucket folds the cells that fall in it and how their values
- * print (#824).
+ * One declared stage (category) of a stacked vertical bar cell (#1983).
+ *
+ * @property key - Category key matching entries in each cell's `values` dict
+ * @property label - Optional display label for tooltips and the docked legend (defaults to `key`)
+ * @property color - Optional theme colour token (e.g. `"brand.solid"`, `"accent.orange"`) or CSS colour; `none` ⇒ design-system accent sequence
+ */
+export const PlanBarStageType = StructType({
+    key:   StringType,
+    label: OptionType(StringType),
+    color: OptionType(StringType),
+});
+export type PlanBarStageType = typeof PlanBarStageType;
+
+/**
+ * One stacked vertical bar cell — a per-bucket category breakdown (#1983).
+ *
+ * @property at - The bucket instant
+ * @property values - Category amounts keyed by stage key (`Dict<String, Float>`)
+ * @property label - Optional printed value text (shown when the column has room)
+ */
+export const PlanBarCellType = StructType({
+    at:     PlanInstantType,
+    values: DictType(StringType, FloatType),
+    label:  OptionType(StringType),
+});
+export type PlanBarCellType = typeof PlanBarCellType;
+
+/**
+ * A heat row's cells — one of the four cell recipes, each declaring how a
+ * bucket folds the cells that fall in it and how their values print (#824, #1983).
  *
  * @remarks
  * `heat` carries the scale its own cells paint on ({@link PlanHeatScaleType}:
  * `min`/`max`, defaulting to the extent shown, and the `warnAt` ring). Group
- * summary strips (§5) are exactly the `heat` arm computed over descendants.
+ * summary strips (§5) are any arm of this variant computed over descendants or
+ * declared on the group.
  *
  * `fold` ({@link PlanFoldType}) is how a coarser resolution than the cells'
- * shows them — one cell per bucket: heat `mean` and weight `mean` by default
- * (a level and a fraction), segments `sum` (each fill's weight adds up, then
- * normalises). `format` prints the arm's values where the canvas prints one:
- * a heat cell without a `label` of its own, a folded or derived heat cell, and
- * the words a reader hears for a weight or a segment share.
+ * shows them — one cell per bucket: heat `mean`, weight `mean`, bars `mean` by
+ * default (levels and capacity fractions), segments `sum` (each fill's weight
+ * adds up, then normalises). `format` prints the arm's values where the canvas
+ * prints one: a heat cell without a `label` of its own, a folded or derived
+ * heat cell, a bar cell's breakdown and total, and the words a reader hears
+ * for a weight or a segment share.
  *
  * @property heat - Colour-depth cells, their scale, fold (`mean`) and format
  * @property weight - Booked-vs-free weight bars, their fold (`mean`) and format
  * @property segments - Weighted segment compositions, their fold (`sum`) and format
+ * @property bars - Stacked vertical bar cells scaled against `max`, their stages, outline, warn threshold, fold (`mean`), format and docked legend options
  */
 export const PlanHeatCellsType = VariantType({
     heat:     StructType({ cells: ArrayType(PlanHeatCellType), scale: PlanHeatScaleType,
@@ -876,6 +972,17 @@ export const PlanHeatCellsType = VariantType({
                            fold: PlanFoldType, format: OptionType(TickFormatType) }),
     segments: StructType({ cells: ArrayType(PlanSegmentCellType),
                            fold: PlanFoldType, format: OptionType(TickFormatType) }),
+    bars:     StructType({
+        cells:       ArrayType(PlanBarCellType),
+        stages:      ArrayType(PlanBarStageType),
+        max:         OptionType(FloatType),
+        warnAt:      OptionType(FloatType),
+        outline:     BooleanType,
+        fold:        PlanFoldType,
+        format:      OptionType(TickFormatType),
+        legend:      BooleanType,
+        legendTitle: OptionType(StringType),
+    }),
 });
 export type PlanHeatCellsType = typeof PlanHeatCellsType;
 
@@ -1940,7 +2047,7 @@ export type PlanCellMarkerExpr<K extends PlanAxisKindLiteral = never> = PlanKind
 export type PlanChipExpr<K extends PlanAxisKindLiteral = never> = PlanKinded<ExprType<PlanChipType>, K>;
 /** A kinded event mark — what `Plan.mark` returns. */
 export type PlanEventMarkExpr<K extends PlanAxisKindLiteral = never> = PlanKinded<ExprType<PlanEventMarkType>, K>;
-/** A kinded heat-cells value — what `Plan.heatCells` / `weightCells` / `segmentCells` return. */
+/** A kinded heat-cells value — what `Plan.heatCells` / `weightCells` / `segmentCells` / `barCells` return. */
 export type PlanHeatCellsExpr<K extends PlanAxisKindLiteral = never> = PlanKinded<ExprType<PlanHeatCellsType>, K>;
 /** A kinded table-cells list — what `Plan.tableCells` returns. */
 export type PlanTableCellsExpr<K extends PlanAxisKindLiteral = never> = PlanKinded<ExprType<ArrayType<PlanTableCellType>>, K>;
@@ -1992,6 +2099,17 @@ export type PlanTableCellsInput<K extends PlanAxisKindLiteral = never> = Subtype
 export type PlanAxisInput<K extends PlanAxisKindLiteral = PlanAxisKindLiteral> = SubtypeExprOrValue<PlanAxisType> | PlanAxisExpr<K>;
 
 /**
+ * Hard lower/upper UTC domain bounds for `Plan.axis` / `Plan.axis.time` (#1985).
+ * At least one of `min` or `max` must be provided.
+ */
+export interface PlanTimeAxisBounds {
+    /** Hard lower bound (inclusive UTC instant) on the time axis. */
+    min?: SubtypeExprOrValue<DateTimeType>;
+    /** Hard upper bound (exclusive end of the half-open UTC domain). */
+    max?: SubtypeExprOrValue<DateTimeType>;
+}
+
+/**
  * Options for `Plan.axis` / `Plan.axis.time` — the `time` axis declaration.
  *
  * @property window - Explicit half-open window `[min, max)` (Dates or expressions); omit ⇒ the bound slice's range (a canvas with neither is refused)
@@ -1999,6 +2117,7 @@ export type PlanAxisInput<K extends PlanAxisKindLiteral = PlanAxisKindLiteral> =
  * @property resolutions - Resolution segment options (e.g. `["week", "day"]`); omit ⇒ no segment
  * @property now - The observed/plan split instant; omit ⇒ no now-line
  * @property format - Tick-label pattern override (Chart date tokens); omit ⇒ resolution defaults
+ * @property bounds - Optional hard lower/upper UTC limits clamping window, brush, range inputs, navigator, panning and dragging (#1985)
  */
 export interface PlanAxisOptions {
     /** Explicit half-open window `[min, max)`; omit ⇒ the bound slice's datetime range. There is no fit to
@@ -2012,6 +2131,46 @@ export interface PlanAxisOptions {
     now?: SubtypeExprOrValue<DateTimeType>;
     /** Tick-label pattern override; omit ⇒ resolution defaults matching the spec ruler. */
     format?: SubtypeExprOrValue<StringType>;
+    /** Optional hard lower/upper UTC limits clamping window, brush, slice range inputs, navigator, panning and dragging (#1985). */
+    bounds?: PlanTimeAxisBounds;
+}
+
+/**
+ * Options for `Plan.axis.period` — a period-locked calendar axis displaying one
+ * whole `day`, `week`, `month`, `quarter`, or `year` at a time (like Calendar's
+ * Timeline view) with no HorizonBrush.
+ *
+ * @property period - Initial displayed calendar span (`"day" | "week" | "month" | "quarter" | "year"`)
+ * @property periods - Period switcher choices shown in the toolbar; omit ⇒ single fixed period
+ * @property date - Initial anchor UTC instant; omit ⇒ falls back to `now`, else the bound slice's range
+ * @property now - The observed/plan split instant; omit ⇒ no now-line
+ * @property format - Tick-label pattern override (Chart date tokens); omit ⇒ resolution defaults
+ * @property bounds - Optional hard lower/upper UTC limits clamping stepping, picker dates, and dragging
+ */
+export interface PlanPeriodAxisOptions {
+    /** Initial displayed calendar span (`"day" | "week" | "month" | "quarter" | "year"`). */
+    period: SubtypeExprOrValue<PlanTimePeriodType> | PlanTimePeriodLiteral;
+    /** Period switcher choices shown in the toolbar; omit ⇒ single fixed period (no switcher). */
+    periods?: (SubtypeExprOrValue<PlanTimePeriodType> | PlanTimePeriodLiteral)[];
+    /** Initial anchor UTC instant; omit ⇒ uses `now`, else the bound slice's range. */
+    date?: SubtypeExprOrValue<DateTimeType>;
+    /** The observed/plan split instant; omit ⇒ no now-line. */
+    now?: SubtypeExprOrValue<DateTimeType>;
+    /** Tick-label pattern override; omit ⇒ resolution defaults matching the spec ruler. */
+    format?: SubtypeExprOrValue<StringType>;
+    /** Optional hard lower/upper UTC limits clamping stepping, picker dates, and dragging (#1985). */
+    bounds?: PlanTimeAxisBounds;
+}
+
+/**
+ * Hard lower/upper domain bounds for `Plan.axis.number` (#1985).
+ * At least one of `min` or `max` must be provided.
+ */
+export interface PlanNumberAxisBounds {
+    /** Hard lower bound (inclusive) on the numeric axis. */
+    min?: SubtypeExprOrValue<FloatType>;
+    /** Hard upper bound (exclusive end of the half-open numeric domain). */
+    max?: SubtypeExprOrValue<FloatType>;
 }
 
 /**
@@ -2021,17 +2180,20 @@ export interface PlanAxisOptions {
  * @property step - The bucket width (`> 0`); bucket edges sit on whole multiples of it
  * @property now - The observed/plan split position; omit ⇒ no now-line
  * @property format - Tick-label format (`Chart.format.*`); omit ⇒ plain numbers
+ * @property bounds - Optional hard lower/upper limits clamping window, brush, range inputs and panning (#1985)
  */
 export interface PlanNumberAxisOptions {
     /** Explicit half-open window `[min, max)`; omit ⇒ the bound slice's numeric range. There is no fit to
      *  the data (#822): a canvas that neither states a window nor binds a slice is refused. */
-    window?: { min: SubtypeExprOrValue<FloatType> | number; max: SubtypeExprOrValue<FloatType> | number };
+    window?: { min: SubtypeExprOrValue<FloatType>; max: SubtypeExprOrValue<FloatType> };
     /** The bucket width (`> 0`) — `n = window ÷ step`, edges on whole multiples of `step`. */
-    step: SubtypeExprOrValue<FloatType> | number;
+    step: SubtypeExprOrValue<FloatType>;
     /** The observed/plan split position; omit ⇒ no now-line. */
-    now?: SubtypeExprOrValue<FloatType> | number;
+    now?: SubtypeExprOrValue<FloatType>;
     /** Tick-label format — the shared `Chart.format.*` vocabulary; omit ⇒ plain numbers. */
     format?: SubtypeExprOrValue<ValueFormatType>;
+    /** Optional hard lower/upper limits clamping window, brush, slice range inputs and panning (#1985). */
+    bounds?: PlanNumberAxisBounds;
 }
 
 /**

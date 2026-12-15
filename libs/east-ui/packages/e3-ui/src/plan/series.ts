@@ -138,6 +138,7 @@ import {
     planUseOf,
     type PlanReadSpec,
     type PlanItemsReadSpec,
+    type PlanCellKind,
     type PlanValuesEdit,
     type PlanValuesReadSpec,
     type PlanValuesUseSpec,
@@ -2553,6 +2554,8 @@ export interface PlanSeriesRead {
     readonly via: string;
     /** The fold its consumer folds a bucket's values by, where a consumer takes the read (#1435): what a parent subtotals them by. */
     readonly fold?: PlanFoldLiteral;
+    /** What kind of cell each value completes to, where a consumer takes the read (#1983). */
+    readonly cell?: PlanCellKind;
     /** Whether a table position is flagged to feed its parent's subtotal (#1435). */
     readonly flagged?: boolean;
 }
@@ -2671,7 +2674,7 @@ function lookTypeOf(kind: PlanLookKind): StructType {
 /** What each element kind is called where a refusal names it. */
 const ELEMENT_NAMES: Record<PlanLookKind, string> = {
     run: "runs", decision: "decisions", port: "ports", event: "events", marker: "markers", chip: "chips", mark: "marks",
-    heat: "heat cells", weight: "weight cells", segment: "segment cells", table: "table cells", point: "points", band: "band points",
+    heat: "heat cells", weight: "weight cells", segment: "segment cells", bar: "bar cells", table: "table cells", point: "points", band: "band points",
 };
 
 /** Each read's builds, by what it completes and the entry type. */
@@ -2856,7 +2859,7 @@ function elementField(rowType: EastType, input: unknown, kind: PlanLookKind, whe
 
 /** What each consumer is, where a refusal names what a field takes. */
 const CONSUMER_HINTS: Record<PlanValuesUseSpec["makes"], string> = {
-    heat: "Plan.heatCells, Plan.weightCells or Plan.segmentCells over Plan.values(field, draw)",
+    heat: "Plan.heatCells, Plan.weightCells, Plan.segmentCells or Plan.barCells over Plan.values(field, draw)",
     tableCells: "Plan.tableCells(Plan.values(field, draw))",
     tableSeries: "Plan.tableSeries({ cells: Plan.tableCells(Plan.values(field, draw)) })",
     layer: "Plan.line, Plan.area, Plan.column, Plan.scatter or Plan.band over Plan.values(field, draw)",
@@ -2877,24 +2880,26 @@ function useField(rowType: EastType, use: PlanValuesUseSpec, makes: PlanValuesUs
     if (use.makes !== makes) throw new Error(`${where}: ${via} takes ${CONSUMER_HINTS[makes]}`);
     const built = buildRead(rowType, use.read, use.cell, where);
     // The consumer's fold and flag beside the read (#1435): what a parent subtotals its values by.
-    const read: PlanSeriesRead = { ...readRecord(rowType, use.read, via, where), ...(use.fold !== undefined ? { fold: use.fold } : {}), flagged: use.rollup };
+    const read: PlanSeriesRead = { ...readRecord(rowType, use.read, via, where), ...(use.fold !== undefined ? { fold: use.fold } : {}), cell: use.cell, flagged: use.rollup };
     if (use.second !== undefined) {
         const secondBuilt = buildRead(rowType, use.second, use.cell, where);
         const secondRead: PlanSeriesRead = {
             ...readRecord(rowType, use.second, via, where),
             ...(use.secondFold !== undefined ? { fold: use.secondFold } : {}),
+            cell: use.cell,
             flagged: use.rollup,
         };
         return {
             at: (node, _key, value) => use.wrap(
                 built(collectionOn(node, use.read.field), value) as ExprType<EastType>,
                 secondBuilt(collectionOn(node, use.second!.field), value) as ExprType<EastType>,
+                node,
             ),
             reads: [read, secondRead],
         };
     }
     return {
-        at: (node, _key, value) => use.wrap(built(collectionOn(node, use.read.field), value) as ExprType<EastType>),
+        at: (node, _key, value) => use.wrap(built(collectionOn(node, use.read.field), value) as ExprType<EastType>, undefined, node),
         reads: [read],
     };
 }
@@ -3086,12 +3091,20 @@ type AnyRowConfig = Omit<PlanSeriesRowConfig<EastType, EastType>, "children"> & 
 function accessorsOf(cfg: object): PlanSeriesNest["accessors"] {
     type Accessor = PlanSeriesNest["accessors"][number]["fn"];
     const out: { via: string; fn: Accessor }[] = [];
+    const addUse = (via: string, candidate: unknown) => {
+        const use = planUseOf(candidate);
+        if (use?.rowAccessors === undefined) return;
+        for (const a of use.rowAccessors) out.push({ via: `${via}.${a.via}`, fn: ((node) => a.fn(node)) as Accessor });
+    };
     for (const [via, value] of Object.entries(cfg)) {
         if (typeof value === "function") out.push({ via, fn: value as Accessor });
         else if (Array.isArray(value)) {
             value.forEach((member: unknown, i) => {
                 if (typeof member === "function") out.push({ via: `${via}[${i}]`, fn: member as Accessor });
+                else addUse(`${via}[${i}]`, member);
             });
+        } else {
+            addUse(via, value);
         }
     }
     return out;

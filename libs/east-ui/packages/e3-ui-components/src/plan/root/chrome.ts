@@ -17,6 +17,7 @@ import type { ValueTypeOf } from "@elaraai/east";
 import type { Plan } from "@elaraai/e3-ui/internal";
 import type { EditIssue, EditSession, HistoryAction, HistoryBarProps, KeySearchSource, LandingAttributes, ToolbarItem } from "@elaraai/east-ui-components";
 import type { LoadingLineValue } from "@elaraai/east-ui-components/internal";
+import type { PlanTimePeriod } from "../axis.js";
 import type { PlanScale } from "../scale.js";
 import type { PlanGrain, RowKey } from "../plan-state.js";
 import type { PlanEventEditing } from "../edit/events.js";
@@ -104,6 +105,12 @@ export interface PlanChrome {
      * sources' domain: run it under a tracked evaluation.
      */
     knownTime: () => readonly [number, number] | undefined;
+    /** Period-locked navigation state when `axis` was built with `Plan.axis.period`; `undefined` in resolution/number/ordinal modes. */
+    periodMode?: {
+        readonly active: PlanTimePeriod;
+        readonly anchor: number;
+        readonly pickDate: (dateMs: number) => void;
+    } | undefined;
     /** The `rows` source's part, when the slice gives the canvas its rows. */
     rowsPart: PlanSourcePart | undefined;
     /** Each event kind narrowed through its source: what its Save notice counts in. */

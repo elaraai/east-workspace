@@ -225,6 +225,8 @@ export {
   NestedSpanKeyType,
   nestedSpanName,
   entriesRowsName,
+  RecordNestedKeyTotalsType,
+  type RecordNestedKeyTotals,
   RecordNestedTotalsType,
   type RecordNestedTotals,
   NestedEntryType,

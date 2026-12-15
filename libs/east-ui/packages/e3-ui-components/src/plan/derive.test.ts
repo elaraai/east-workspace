@@ -17,7 +17,7 @@
  */
 
 import { describe, test, expect } from "vitest";
-import { some, none, variant } from "@elaraai/east";
+import { SortedMap, StringType, compareFor, some, none, variant } from "@elaraai/east";
 import {
     rowHeight, deriveBands, deriveHeatCells, deriveTableCells, derivePlan, indexRows, stableDerived, toCanvasRows, windowRestHeight,
     axisKindMismatches, HEAT_ROW_H, ROW_H, ROW_H_DENSE, GROUP_STRIP_H, GROUP_H, type PlanParentSubtotals, type PlanRowValue,
@@ -839,6 +839,36 @@ describe("Plan derivations fold to the scale's period FIRST (#824)", () => {
             trow("g", undefined, variant("group", { summary: variant("cells", heatArm(weekly([1, 2, 3, 6]))) })),
         ]), undefined, "time", PLAN_WORDS, month).groupStrips.get("g")!;
         expect(declared.value.cells).toEqual([expect.objectContaining({ at: JUL, value: some(3) })]);
+
+        const barsArm = variant("bars", {
+            cells: [
+                { at: t(W28), values: new SortedMap([["a", 10], ["b", 20]], compareFor(StringType)), label: none },
+                { at: t(W29), values: new SortedMap([["a", 30], ["b", 10]], compareFor(StringType)), label: none },
+            ],
+            stages: [{ key: "a", label: some("A"), color: none }, { key: "b", label: some("B"), color: none }],
+            max: some(60),
+            warnAt: none,
+            outline: true,
+            fold: variant("mean", null),
+            format: none,
+            legend: true,
+            legendTitle: none,
+        });
+        const barRows = [
+            trow("gb", undefined, variant("group", { summary: variant("cells", barsArm) })),
+            trow("hb", "gb", variant("heat", { cells: barsArm, aggregate: none, scale: none })),
+        ];
+        const barDerived = derivePlan(indexRows(barRows), undefined, "time", PLAN_WORDS, month);
+        const barStrip = barDerived.groupStrips.get("gb")!;
+        const barHeat = barDerived.heatArms.get("hb")!;
+        expect(barStrip.type).toBe("bars");
+        expect(barHeat.type).toBe("bars");
+        if (barStrip.type === "bars") expect([...barStrip.value.cells[0]!.values.entries()]).toEqual([["a", 20], ["b", 15]]);
+        if (barHeat.type === "bars") expect([...barHeat.value.cells[0]!.values.entries()]).toEqual([["a", 20], ["b", 15]]);
+        // stableDerived keeps exact identity when re-derived over the same bars.
+        const again = stableDerived(barDerived, derivePlan(indexRows(barRows), undefined, "time", PLAN_WORDS, month));
+        expect(again.groupStrips.get("gb")).toBe(barStrip);
+        expect(again.heatArms.get("hb")).toBe(barHeat);
     });
 
     test("chart layers fold — a column by its sum, a line by its mean, a scatter not at all", () => {

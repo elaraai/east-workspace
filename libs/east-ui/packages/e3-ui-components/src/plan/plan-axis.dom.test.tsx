@@ -90,11 +90,14 @@ function planRoot(rows: PlanWireRow[], opts?: { footer?: unknown[]; now?: Date |
         links: opts?.links ?? [],
         // The TIME arm by default (#631); the typed-axis tests pass their own.
         axis: opts?.axis ?? variant("time", {
-            window: some({ min: W27, max: W39 }),
-            resolution: variant("week", null),
-            resolutions: opts?.resolutions ?? [],
+            mode: variant("resolution", {
+                window: some({ min: W27, max: W39 }),
+                resolution: variant("week", null),
+                resolutions: opts?.resolutions ?? [],
+            }),
             now: opts?.now !== undefined ? some(opts.now) : (opts && "now" in opts ? none : some(NOW)),
             format: none,
+            bounds: none,
         }),
         grain: none,
         popover: opts?.popover !== undefined ? some(opts.popover) : none,
@@ -147,7 +150,7 @@ describe("Plan typed axis (#631) — every row kind on every axis kind", () => {
     // [P3, P5] is three columns — the same width as W29..W32 and 3..6.
     const AXES = {
         time: {
-            axis: variant("time", { window: some({ min: W27, max: W39 }), resolution: variant("week", null), resolutions: [], now: none, format: none }),
+            axis: variant("time", { mode: variant("resolution", { window: some({ min: W27, max: W39 }), resolution: variant("week", null), resolutions: [] }), now: none, format: none, bounds: none }),
             at2: t(new Date("2026-07-13Z")), at5: t(new Date("2026-08-03Z")), tick2: "W29",
         },
         number: {

@@ -103,11 +103,14 @@ function planRoot(rows: PlanWireRow[], opts?: { footer?: unknown[]; now?: Date |
         links: opts?.links ?? [],
         // The TIME arm by default (#631); the typed-axis tests pass their own.
         axis: opts?.axis ?? variant("time", {
-            window: some({ min: W27, max: W39 }),
-            resolution: variant("week", null),
-            resolutions: opts?.resolutions ?? [],
+            mode: variant("resolution", {
+                window: some({ min: W27, max: W39 }),
+                resolution: variant("week", null),
+                resolutions: opts?.resolutions ?? [],
+            }),
             now: opts?.now !== undefined ? some(opts.now) : (opts && "now" in opts ? none : some(NOW)),
             format: none,
+            bounds: none,
         }),
         grain: none,
         popover: opts?.popover !== undefined ? some(opts.popover) : none,
@@ -348,7 +351,7 @@ describe("Plan horizon brush — a record's window moves once a gesture (§7, #6
     });
 
     test("nothing holds the window to a period's most: on an axis of days alone an end dragged to the track's end takes the window there, its start held, and a window drawn from the track's start to its end is all of it but a day (#1740)", async () => {
-        const days = variant("time", { window: some({ min: W27, max: W39 }), resolution: variant("day", null), resolutions: [], now: some(NOW), format: none });
+        const days = variant("time", { mode: variant("resolution", { window: some({ min: W27, max: W39 }), resolution: variant("day", null), resolutions: [] }), now: some(NOW), format: none, bounds: none });
         const { container, track, range, writes, ticks } = await brushFixture("plan-1740-any-range", days);
         // The horizon in days: from W27 to the day after W39's row, eighty-five of them on the track.
         expect(screen.getByText("HORIZON · 85 D")).toBeTruthy();
@@ -375,8 +378,11 @@ describe("Plan horizon brush — a record's window moves once a gesture (§7, #6
 
     test("the columns' period follows the range the brush sets: four weeks of days, an end dragged out, are weeks, and dragged back in days again — each range on the edges of the period it takes (#1740)", async () => {
         const offered = variant("time", {
-            window: some({ min: W27, max: W39 }), resolution: variant("week", null),
-            resolutions: [variant("day", null), variant("week", null), variant("month", null)], now: some(NOW), format: none,
+            mode: variant("resolution", {
+                window: some({ min: W27, max: W39 }), resolution: variant("week", null),
+                resolutions: [variant("day", null), variant("week", null), variant("month", null)],
+            }),
+            now: some(NOW), format: none, bounds: none,
         });
         const { container, track, range, writes, ticks } = await brushFixture("plan-1740-period-follows", offered);
         const hiAt = () => parseFloat(container.querySelector<HTMLElement>('[data-brush-zone][data-edge="hi"]')!.style.left) / 100 * 1300;
@@ -408,7 +414,10 @@ describe("Plan horizon brush — a record's window moves once a gesture (§7, #6
 
 describe("the window is stated, or the slice's — never the rows' (#822)", () => {
     const noWindow = variant("time", {
-        window: none, resolution: variant("week", null), resolutions: [], now: some(NOW), format: none,
+        mode: variant("resolution", {
+            window: none, resolution: variant("week", null), resolutions: [],
+        }),
+        now: some(NOW), format: none, bounds: none,
     });
     /** A click on empty track, below the drag threshold — the brush's clear. */
     const clickEmptyTrack = (track: HTMLElement) => {

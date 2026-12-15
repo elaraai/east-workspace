@@ -103,7 +103,9 @@ import { PLAN_COLUMN_WIDTHS, PLAN_GUTTER_VAR, planGeometry, planGeometryStyle, p
 import { brushedRange, type HeldEnd } from "../shared/time/period.js";
 import { PlanRunRow } from "./rows/RunRow.js";
 import { PlanPartBoundary } from "./rows/PartBoundary.js";
-import { axisNow, axisPeriods, axisResolutions, ordinalIndexOf } from "./axis.js";
+import {
+    axisBounds, axisNow, axisPeriods, axisResolutions, clampPeriodAnchor, clampPeriodRange, ordinalIndexOf, periodRangeOf,
+} from "./axis.js";
 import type { PlanResolution } from "./scale.js";
 import type { PlanEvent } from "./plan-state.js";
 import type { PlanPart } from "./messages.js";
@@ -161,6 +163,8 @@ import {
 } from "./root/events.js";
 import { cellKinds, createCellSpanStore, seriesKinds, shownCellSpan } from "./root/cells.js";
 import { PlanBandCountsContext, PlanBandCountsReader, createBandCountsStore, createBandSpanStore, type PlanBandInView } from "./root/band-counts.js";
+import { PlanBarStageContext, collectBarLegend, createBarStageStore } from "./rows/bar-stages.js";
+import { PlanBarLegend } from "./shell/BarLegend.js";
 import { landingTargetOf, readLandingOf, readPathOf, readResourceOf, resourceKeyOf, type PlanLandingValue } from "./root/landings.js";
 import { scheduleCellId, type ScheduleCellSpan } from "../shared/schedule/cells.js";
 import { sessionEntryRefusals } from "../shared/schedule/refusals.js";
@@ -502,9 +506,24 @@ export function usePlanCanvas({
     // with (#1344): the sources holding the window, the `rows` source, and
     // each event kind narrowed through its own. The canvas's rows' source, the
     // `rows` source, never holds the window.
-    const { chrome: slices, windowParts, lead: windowLead, affordances, scale, error: windowError } = usePlanWindow(hostValue, hostData, words, windowHold, PLAN_ROW_SOURCES);
+    const { chrome: slices, windowParts, lead: windowLead, affordances, scale, error: windowError, periodState } = usePlanWindow(hostValue, hostData, words, windowHold, PLAN_ROW_SOURCES);
     // A date the time navigator picks moves the window as the brush and the keys do: the sources', else the canvas's own.
-    const moveWindow = useCallback((min: number, max: number) => writePlanWindow(windowParts, min, max, windowHold), [windowParts, windowHold]);
+    const moveWindow = useCallback((min: number, max: number) => writePlanWindow(windowParts, min, max, windowHold, hostData.axis), [windowParts, windowHold, hostData.axis]);
+    const pickPeriodDate = useCallback((dateMs: number) => {
+        if (periodState === undefined) return;
+        const bounds = axisBounds(hostData.axis);
+        const clampedDate = clampPeriodAnchor(dateMs, bounds);
+        const clamped = clampPeriodRange(periodRangeOf(clampedDate, periodState.active), bounds);
+        if (clamped === undefined) return;
+        const [from, to] = clamped;
+        const nextAnchor = Math.max(from, Math.min(to - 1, clampedDate));
+        windowHold.setPeriod(periodState.active, nextAnchor, from, to);
+        if (windowParts.length > 0) writePlanWindow(windowParts, from, to, windowHold, hostData.axis);
+    }, [periodState, hostData.axis, windowHold, windowParts]);
+    const periodMode = useMemo(
+        () => (periodState === undefined ? undefined : { active: periodState.active, anchor: periodState.anchor, pickDate: pickPeriodDate }),
+        [periodState, pickPeriodDate],
+    );
     const rowsPart = useMemo(() => planPart(slices, ROWS_SOURCE), [slices]);
     const eventParts = useMemo(() => planEventParts(slices, kinds), [slices, kinds]);
     // Each event kind's Save notice counts what leaves its own source's narrowing.
@@ -660,6 +679,8 @@ export function usePlanCanvas({
     // events beneath them reads — and the store each of those rows reads its own counts from.
     const [bandSpans] = useState(createBandSpanStore);
     const [bandCounts] = useState(createBandCountsStore);
+    // Hovered/focused legend stage for `Plan.barCells` (#1983): external store so only mounted bar rows re-render.
+    const [barStage] = useState(createBarStageStore);
     // Each read of the events that lands, with what it was read over (#1771): what the frame's footer counts the window's
     // events from — handed over by the reader, which the canvas renders nothing for.
     const [placings] = useState(createEventPlacings);
@@ -800,6 +821,7 @@ export function usePlanCanvas({
     const rows = drawnRowsOf(all, rowsHidden);
     const index = useMemo(() => indexRows(rows), [rows]);
     indexRef.current = index;
+    const barLegend = useMemo(() => collectBarLegend(index.rows), [index.rows]);
 
     // ── The UI state the body lays out from ───────────────────────────────
     // Reconciled against the rows rendered NOW: a new value's first render
@@ -2746,7 +2768,9 @@ export function usePlanCanvas({
             <PlanEditContext.Provider value={editCtx}>
             <FieldAskProvider value={fieldAsks}>
             <PlanBandCountsContext.Provider value={bandCounts}>
+            <PlanBarStageContext.Provider value={barStage}>
                 {children}
+            </PlanBarStageContext.Provider>
             </PlanBandCountsContext.Provider>
             </FieldAskProvider>
             </PlanEditContext.Provider>
@@ -2823,7 +2847,8 @@ export function usePlanCanvas({
 
     const header = (
         <PlanHeader styles={styles} gridTemplate={gridTemplate} headerRef={headerRef}
-            windowParts={windowParts} stated={stated} span={nestedSeam !== undefined ? nestedSpan : undefined} affordances={affordances} now={now}
+            windowParts={windowParts} stated={stated} span={nestedSeam !== undefined ? nestedSpan : undefined} affordances={affordances}
+            periodMode={periodMode !== undefined} now={now}
             brushed={brushed}
             // The ruler's gutter caption is the active grain's name (the §1 mock).
             rulerCaption={words.m.grainName({ grain })} cursorChipRef={cursorChipRef}
@@ -3192,6 +3217,7 @@ export function usePlanCanvas({
                 <GutterHandle styles={styles} width={gutterW} bounds={gutterRange} label={words.m.gutterHandle()}
                     apply={applyGutter} commit={commitGutter} dragging={dragGutter} />
             </>)}
+            {barLegend !== undefined && <PlanBarLegend legend={barLegend} styles={styles} />}
             <PlanOverlays anchors={anchors} styles={styles} storageKey={storageKey} />
             <PlanAnnouncer />
             {/* The keyboard's move (#825): what a carry does, said as it
@@ -3211,7 +3237,7 @@ export function usePlanCanvas({
         bound,
         main,
         chrome: {
-            words, styles, storageKey, scale, slices, windowParts, lead: windowLead, moveWindow, knownTime, rowsPart, eventParts, nouns, rowsNoun, countsGroups, windowError,
+            words, styles, storageKey, scale, slices, windowParts, lead: windowLead, moveWindow, knownTime, periodMode, rowsPart, eventParts, nouns, rowsNoun, countsGroups, windowError,
             affordances, resolutions,
             // The grain folds the canvas's root groups (#632); below 480px the
             // narrow layout's Groups · Rows tabs own them, so nothing is left

@@ -194,6 +194,7 @@ import {
 } from "./paging.js";
 import { createSeekDriver, firstAtOrAfter, planRowKeys, type PlanSeekSnapshot } from "./seek.js";
 import { STRING_KEYS, type KindKeys } from "../../shared/schedule/kind-keys.js";
+import { axisTimePeriodMode } from "../axis.js";
 import { currentScale, runPlanEffects } from "./effects.js";
 import { planPart, planSlices, planWindowParts, ROWS_SOURCE } from "../root/sources.js";
 import type { PlanWindowHold } from "../root/window.js";
@@ -3076,8 +3077,12 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             batch(() => {
                 const before = store.ui;
                 // The period the columns take follows the range a preset sets: what it was, to say what it became.
+                const periodModeBefore = e.t === "resolution.set" && value !== undefined ? axisTimePeriodMode(value.axis) : undefined;
                 const resolutionBefore = e.t === "resolution.set" && value !== undefined
-                    ? currentScale(value, options.windowHold)?.resolution : undefined;
+                    ? (periodModeBefore !== undefined
+                        ? (options.windowHold?.activePeriod ?? periodModeBefore.period)
+                        : currentScale(value, options.windowHold)?.resolution)
+                    : undefined;
                 // Bound, what the user did is the host's to hold (#824) —
                 // written back by the step, ahead of the callbacks it fires.
                 step(e);
@@ -3094,7 +3099,10 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 // that moves the same state says nothing.
                 say(announcementOf(e, before, store.ui, labelOf, words));
                 if (e.t === "resolution.set" && value !== undefined) {
-                    const after = currentScale(value, options.windowHold)?.resolution;
+                    const periodModeAfter = axisTimePeriodMode(value.axis);
+                    const after = periodModeAfter !== undefined
+                        ? (options.windowHold?.activePeriod ?? periodModeAfter.period)
+                        : currentScale(value, options.windowHold)?.resolution;
                     if (after !== undefined && after !== resolutionBefore) say(words.m.announceResolution({ resolution: after }));
                 }
             });

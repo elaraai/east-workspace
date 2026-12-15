@@ -12,7 +12,9 @@
 
 import { type ValueTypeOf } from "@elaraai/east";
 import { Plan } from "@elaraai/e3-ui/internal";
+import { getSomeorUndefined } from "@elaraai/east-ui-components";
 import { groupStrip } from "../rows/GroupRow.js";
+import { barCellTotal, resolveBarStages } from "../rows/bar-stages.js";
 import type { PlanDerived, PlanRowIndex, PlanRowValue } from "../model.js";
 import { appendAll } from "../reductions.js";
 import type { RowKey } from "../plan-state.js";
@@ -58,6 +60,14 @@ export function peakOf(arm: HeatCellsValue | undefined): number {
         for (const c of arm.value.cells) if (c.value.type === "some" && c.value.value > peak) peak = c.value.value;
     } else if (arm.type === "weight") {
         for (const c of arm.value.cells) if (c.fraction > peak) peak = c.fraction;
+    } else if (arm.type === "bars") {
+        const stages = resolveBarStages(arm.value);
+        const declaredMax = getSomeorUndefined(arm.value.max);
+        for (const c of arm.value.cells) {
+            const total = barCellTotal(c, stages);
+            const score = declaredMax !== undefined && declaredMax > 0 ? total / declaredMax : total;
+            if (score > peak) peak = score;
+        }
     }
     return peak;
 }

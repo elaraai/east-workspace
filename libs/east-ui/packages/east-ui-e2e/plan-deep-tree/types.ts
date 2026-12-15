@@ -9,7 +9,8 @@
  *   `VariantType({ structure, telemetry, own })` primary key (`Assets` /
  *   `Utilities` / `Fleet` -> `Group` -> `Set` -> `Resource` -> `Telemetry` /
  *   `Work` -> `Channel` / `Work type`), with scalar float daily series
- *   (`occupancy`, `dailyMin`, `dailyMean`, `dailyMax`) indexed by
+ *   (`occupancy`, `dailyMin`, `dailyMean`, `dailyMax`) and per-category daily
+ *   workload compositions (`composition`, scaled against `capacity`) indexed by
  *   `index.nestedSeries({ tile: "day", summary: ["week", "month"] })`.
  * - `deep_events`: ~600,000 scheduled work events over 5 years, landing on
  *   `resource` + `work_type`, indexed by `flatSeries`, `summary`, `interval`,
@@ -71,6 +72,8 @@ export const DeepNode = StructType({
     branches: SetType(StringType),
     worktypes: SetType(StringType),
     occupancy: DictType(DateTimeType, FloatType),
+    capacity: FloatType,
+    composition: DictType(DateTimeType, DictType(StringType, FloatType)),
     dailyMin: DictType(DateTimeType, FloatType),
     dailyMean: DictType(DateTimeType, FloatType),
     dailyMax: DictType(DateTimeType, FloatType),

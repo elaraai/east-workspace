@@ -352,7 +352,7 @@ export type PlanValuesReadSpec = Extract<PlanReadSpec, { kind: "values" }>;
 export type PlanItemsReadSpec = Extract<PlanReadSpec, { kind: "items" }>;
 
 /** The cells a values read's draw completes to, by consumer. @internal */
-export type PlanCellKind = "heat" | "weight" | "segment" | "table" | "point" | "band";
+export type PlanCellKind = "heat" | "weight" | "segment" | "bar" | "table" | "point" | "band";
 
 /**
  * A consumer of a values read, as the series build from it (#1436): the cells
@@ -378,7 +378,9 @@ export interface PlanValuesUseSpec {
     readonly fold: PlanFoldLiteral | undefined;
     readonly rollup: boolean;
     readonly edit?: boolean;
-    readonly wrap: (cells: ExprType<EastType>, secondCells?: ExprType<EastType>) => unknown;
+    /** Optional per-row accessors evaluated beside the consumer (e.g. `Plan.barCells`'s per-row `max` / `warnAt`), walked by `checkPlanNested`. */
+    readonly rowAccessors?: readonly { readonly via: string; readonly fn: (row: ExprType<EastType>) => unknown }[];
+    readonly wrap: (cells: ExprType<EastType>, secondCells?: ExprType<EastType>, row?: ExprType<EastType>) => unknown;
 }
 
 /**

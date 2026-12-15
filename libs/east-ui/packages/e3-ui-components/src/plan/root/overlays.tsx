@@ -77,10 +77,10 @@ export const PLAN_ELEMENT_SELECTOR = "[data-run],[data-event],[data-chip],[data-
  *  shows its caption as a tooltip, never a hover card. */
 export const PLAN_LINK_SELECTOR = "[data-link-key]";
 /** The labelled marks a tooltip reads — their `aria-label` is its text: ports,
- *  cell markers, link ribbons (#818), a row's focus controls (#1258) and a
- *  group band's counts (#1716). */
+ *  cell markers, link ribbons (#818), a row's focus controls (#1258), a
+ *  group band's counts (#1716), and stacked bar cells (#1983). */
 export const PLAN_TIP_SELECTOR =
-    "[data-port][aria-label],[data-marker][aria-label],[data-link][aria-label],[data-plan-control][aria-label],[data-plan-band-count][aria-label]";
+    "[data-port][aria-label],[data-marker][aria-label],[data-link][aria-label],[data-plan-control][aria-label],[data-plan-band-count][aria-label],[data-plan-bar-cell][aria-label]";
 /** The elements whose label (`data-plan-label`) a tooltip says while it is
  *  hidden or ellipsized, or whose `data-plan-note` explains why it cannot be
  *  edited (such as a locked event, #1815): a bar, a chip, a tile, a mark, a
@@ -206,6 +206,14 @@ function tipOf(el: Element): { key: string; text: string } | undefined {
         : (el.closest("[data-plan-group]")?.getAttribute("data-plan-group")
             ?? el.closest("[data-plan-sticky]")?.getAttribute("data-plan-sticky"));
     if (count !== null) return band === null || band === undefined ? undefined : { key: `${band}|count|${count}`, text };
+    const barCell = el.getAttribute("data-plan-bar-cell");
+    if (barCell !== null) {
+        const owner = el.closest("[data-plan-group]")?.getAttribute("data-plan-group")
+            ?? el.closest("[data-plan-sticky]")?.getAttribute("data-plan-sticky")
+            ?? el.closest("[data-plan-row]")?.getAttribute("data-plan-row")
+            ?? el.closest("[data-plan-card]")?.getAttribute("data-plan-card");
+        return owner === null || owner === undefined ? undefined : { key: `${owner}|bar|${barCell}`, text };
+    }
     const holder = el.closest("[data-plan-row],[data-plan-card]");
     const row = holder?.getAttribute("data-plan-row") ?? holder?.getAttribute("data-plan-card");
     if (row === null || row === undefined) return undefined;
@@ -405,8 +413,12 @@ export function usePlanOverlayHandlers(
             onPointerOver: (e) => {
                 const body = bodyRef.current;
                 // A labelled mark says its `aria-label`; else a bar, a chip or a
-                // band says a label it draws cut (#1264).
-                const mark = elementIn(body, e.target, PLAN_TIP_SELECTOR);
+                // band says a label it draws cut (#1264). A data-row bar cell with
+                // a custom hover card gives way to that card.
+                const rawMark = elementIn(body, e.target, PLAN_TIP_SELECTOR);
+                const mark = rawMark !== null && hasHover && hoverCapable
+                    && rawMark.hasAttribute("data-cell") && rawMark.hasAttribute("data-plan-bar-cell")
+                    ? null : rawMark;
                 const tip = mark ?? elementIn(body, e.target, PLAN_LABELLED_SELECTOR);
                 if (tip !== null && anchors.tooltip !== tip) {
                     clearTimeout(anchors.tipOpen);

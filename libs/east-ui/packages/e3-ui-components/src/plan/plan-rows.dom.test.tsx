@@ -98,11 +98,14 @@ function planRoot(rows: PlanWireRow[], opts?: { footer?: unknown[]; now?: Date |
         links: opts?.links ?? [],
         // The TIME arm by default (#631); the typed-axis tests pass their own.
         axis: opts?.axis ?? variant("time", {
-            window: some({ min: W27, max: W39 }),
-            resolution: variant("week", null),
-            resolutions: opts?.resolutions ?? [],
+            mode: variant("resolution", {
+                window: some({ min: W27, max: W39 }),
+                resolution: variant("week", null),
+                resolutions: opts?.resolutions ?? [],
+            }),
             now: opts?.now !== undefined ? some(opts.now) : (opts && "now" in opts ? none : some(NOW)),
             format: none,
+            bounds: none,
         }),
         grain: none,
         popover: opts?.popover !== undefined ? some(opts.popover) : none,
@@ -200,8 +203,11 @@ describe("Plan span rows (§4·K1)", () => {
         const day28 = new Date("2026-11-02T00:00:00Z");
         const hr = (d: number, h: number) => new Date(day0.getTime() + (d * 24 + h) * 3_600_000);
         const dayAxis = variant("time", {
-            window: some({ min: day0, max: day28 }),
-            resolution: variant("day", null), resolutions: [], now: none, format: none,
+            mode: variant("resolution", {
+                window: some({ min: day0, max: day28 }),
+                resolution: variant("day", null), resolutions: [],
+            }),
+            now: none, format: none, bounds: none,
         });
         // 28 days across 980px plot → 35px/day: 1h ≈ 1.46px (clamps to 4px), 4h ≈ 5.83px, 15h ≈ 21.88px.
         const savedRect = Element.prototype.getBoundingClientRect;
@@ -747,11 +753,17 @@ describe("a coarser resolution FOLDS — one cell per bucket per row (#824)", ()
     /** Twelve weekly instants from W27 (Jun 29): one in June, four in July, five in August, two in September. */
     const WEEKS = Array.from({ length: 12 }, (_, i) => new Date(Date.UTC(2026, 5, 29 + 7 * i)));
     const monthAxis = variant("time", {
-        window: some({ min: new Date("2026-06-01Z"), max: new Date("2026-10-01Z") }),
-        resolution: variant("month", null), resolutions: [], now: none, format: none,
+        mode: variant("resolution", {
+            window: some({ min: new Date("2026-06-01Z"), max: new Date("2026-10-01Z") }),
+            resolution: variant("month", null), resolutions: [],
+        }),
+        now: none, format: none, bounds: none,
     });
     const weekAxis = variant("time", {
-        window: some({ min: W27, max: W39 }), resolution: variant("week", null), resolutions: [], now: none, format: none,
+        mode: variant("resolution", {
+            window: some({ min: W27, max: W39 }), resolution: variant("week", null), resolutions: [],
+        }),
+        now: none, format: none, bounds: none,
     });
     /** A heat row of weekly cells valued 10, 20, … 120 and labelled so. */
     const weeklyHeat = (key: string, fold?: string) => planRow(key, variant("heat", {

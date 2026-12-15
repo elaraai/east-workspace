@@ -284,10 +284,16 @@ describe("a period a viewer pressed (#1740, ruled 29 Nov 2026)", () => {
 
 describe("the time a canvas knows anything of (#1740, ruled 29 Nov 2026)", () => {
     /** A time axis: its stated window and its now, each where given. */
-    const timeAxis = (window?: readonly [number, number], now?: number): PlanAxisValue => variant("time", {
-        window: window === undefined ? none : some({ min: new Date(window[0]), max: new Date(window[1]) }),
-        resolution: variant("auto", null), resolutions: [],
+    const timeAxis = (window?: readonly [number, number], now?: number, bounds?: readonly [number | undefined, number | undefined]): PlanAxisValue => variant("time", {
+        mode: variant("resolution", {
+            window: window === undefined ? none : some({ min: new Date(window[0]), max: new Date(window[1]) }),
+            resolution: variant("auto", null), resolutions: [],
+        }),
         now: now === undefined ? none : some(new Date(now)), format: none,
+        bounds: bounds === undefined ? none : some({
+            min: bounds[0] === undefined ? none : some(new Date(bounds[0])),
+            max: bounds[1] === undefined ? none : some(new Date(bounds[1])),
+        }),
     }) as PlanAxisValue;
     /** What a canvas's series read, where it holds its own window: five years. */
     const SPAN = [at(2022, 1, 1), at(2027, 1, 1)] as const;

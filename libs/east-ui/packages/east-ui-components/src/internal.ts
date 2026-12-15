@@ -146,6 +146,8 @@ export { toolbarMessages, type ToolbarMessages } from "./toolbar/messages.js";
 export { SliceFilterChips, type SliceFilterChip, type SliceFilterChipsProps } from "./slice/filter/chips.js";
 export { useSliceDensity } from "./slice/density.js";
 export { SliceRangeContent } from "./slice/range/index.js";
+export { type SliceRangeBounds } from "./slice/range/editor.js";
+export { RecordSliceBrush } from "./slice/record/brush.js";
 // The rail's field chip, for a result a host shows as one: a Find fix's, which its × clears (#1342), and the Record's
 // hidden columns, its flag what they hold (east-workspace#1844); and its choice chips and quiet reset, for choices a host
 // offers as the rail does: a Sheet's views, folded with its key search (#1345).
