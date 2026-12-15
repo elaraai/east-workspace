@@ -589,7 +589,9 @@ describe('PR 3.1 e3-core hardening: readHeadType, patchDelta, argPreview, actor 
     const storage = new InMemoryStorage();
     await storage.repos.create(REPO);
     const recType = DictType(StringType, ArrayType(IntegerType));
-    const primaryHash = await storeSegmentsOf(storage, REPO, encodeInSegmentsOf(recType, 10)(new SortedMap([], compareFor(StringType))));
+    // Stored as e3 stores a record's state: a write patches it through the
+    // store's door, which takes only a manifest the Writer cut.
+    const primaryHash = await datasetWrite(storage, REPO, new SortedMap<string, bigint[]>([], compareFor(StringType)), recType);
     const mutHash = await storage.objects.write(REPO, encodeBeast2For(MutationObjectType)({
       bodyIr: '0'.repeat(64),
       programIr: '0'.repeat(64),

@@ -47,6 +47,7 @@
 
 #ifndef _WIN32
 #include <dirent.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -242,6 +243,18 @@ static void hold_case(const char *name, const char *dir, EastValue *expected, in
         snprintf(path, sizeof(path), "%s.stderr.txt", dir);
         size_t len = 0;
         uint8_t *said = read_file(path, &len);
+#ifdef _WIN32
+        /* A runner's stderr is a text stream, which Windows ends each line of
+         * with "\r\n": the gate holds the words, not the platform's line ends. */
+        if (said) {
+            size_t kept = 0;
+            for (size_t i = 0; i < len; i++)
+                if (!(said[i] == '\r' && i + 1 < len && said[i + 1] == '\n'))
+                    said[kept++] = said[i];
+            said[kept] = '\0';
+            len = kept;
+        }
+#endif
         size_t want = report ? strlen(report) : 0;
         CHECK(report && said && len >= want && memcmp(said + len - want, report, want) == 0,
               "%s: its stderr\n%s\ndoes not end with\n%s", name, said ? (const char *)said : "?",
