@@ -2641,3 +2641,16 @@ Each wire changed under this rule, with the kind it is.
   no pages record holds a component, and a UI task's output is not stored
   state: no `Studio.migrations` step and no repository upgrade step ship with
   it.
+- **e3-ui's `SheetColumnKindType` and `SheetVariantSubcellType` gain
+  `calculated`** — package-borne. Both `SheetColumnKindType` and
+  `SheetVariantSubcellType` gain the `calculated` arm carrying
+  `SheetCalculatedKindType` (for `Sheet.column.calculated` and
+  `Record.column.calculated`, standalone or as a `column.variant` case value
+  subcell). Because `calculated` sorts after `boolean` / `button` and before
+  `custom` / `cycle` / `date`, later variant tags in those two closed wire
+  unions shift by one; `SheetCellType` and `SheetVariantValueType` are
+  unchanged (calculated cells store their target output value in its normal
+  cell arm). A UI value encoded under either type does not decode under the
+  other: packages are re-exported, and the dataflow computes each UI task's
+  output again under the new type. A UI task's output is not stored state, so
+  no repository upgrade step ships with it.

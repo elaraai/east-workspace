@@ -18,6 +18,7 @@ import { brotliDecompressSync } from "node:zlib";
 import { describe, expect, test } from "vitest";
 import { FACE_METRICS, capitalsBox, centredCapitals, faceRows, type FaceMetrics, type FaceName } from "./face-capitals.js";
 import { RAIL_ODD_MARK, builderFooterSlotRecipe } from "./slot-recipes/builder-footer.js";
+import { BANNER_ROOM, bannerSlotRecipe } from "./slot-recipes/banner.js";
 import { calendarSlotRecipe } from "./slot-recipes/calendar.js";
 import { recordSlotRecipe } from "./slot-recipes/record.js";
 import { sheetSlotRecipe } from "./slot-recipes/sheet.js";
@@ -227,5 +228,18 @@ describe("the bars' words", () => {
         }
         expect(slot(record, "legendChip")).toMatchObject(RAIL_ODD_MARK);
         expect(slot(calendarSlotRecipe.base, "eventIcon", "[data-calendar-footer] &")).toEqual(RAIL_ODD_MARK);
+    });
+
+    test("the Banner's word and title share the horizontal centreline of its one-line room", () => {
+        const banner = bannerSlotRecipe.base;
+        expect(words(slot(banner, "word"))).toEqual(centredCapitals("mono", "label.sm", BANNER_ROOM));
+        const title = words(slot(banner, "title"));
+        const rows = faceRows("body", "body");
+        const [line, top, bottom] = [title.lineHeight, title.paddingTop, title.paddingBottom].map(px) as [number, number, number];
+        const halfLeading = (line - (rows.ascent + rows.descent)) / 2;
+        const aboveCaps = top + halfLeading + (rows.ascent - rows.capitals);
+        const belowCaps = bottom + halfLeading + rows.descent;
+        expect(line + top + bottom).toBe(BANNER_ROOM);
+        expect(aboveCaps).toBe(belowCaps);
     });
 });

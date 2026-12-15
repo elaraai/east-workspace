@@ -115,6 +115,7 @@ import { cellIsBlank, cellWritable, driverKeyOf, markOf, resolveMember, unitOf, 
 import { conflictedAt, conflictsAmongAt } from "../sheet/places.js";
 import { SheetCellContent } from "../sheet/cells/Cell.js";
 import { VariantCell } from "../sheet/cells/VariantCell.js";
+import { calculatedKindOf, isCalculatedNumeric } from "../sheet/calculated.js";
 import { variantInvalidText, variantKindOf, variantSubcellIsBlank } from "../sheet/variant.js";
 import { cellDetail } from "../sheet/detail.js";
 import { namesMember } from "../sheet/Rows.js";
@@ -196,7 +197,8 @@ function iconOnly(meta: SheetColumnMeta): boolean {
  */
 function alignOf(meta: SheetColumnMeta): "center" | "end" | undefined {
     return meta.kind === "cycle" || meta.kind === "toggle" || meta.kind === "boolean" || iconOnly(meta) ? "center"
-        : meta.kind === "age" || meta.kind === "quantity" || meta.kind === "integer" ? "end" : undefined;
+        : meta.kind === "age" || meta.kind === "quantity" || meta.kind === "integer"
+            || (meta.kind === "calculated" && isCalculatedNumeric(calculatedKindOf(meta))) ? "end" : undefined;
 }
 
 /**
@@ -495,7 +497,7 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
                     >
                         {inRange && selC !== c && <Box as="span" css={styles.rangeWash} data-slot="rangeWash" aria-hidden="true" />}
                         {issue !== undefined && <Box as="span" css={sheetStyles.cellIssue} id={issueId}>{issue}</Box>}
-                        {alone ? null : (required && meta.kind !== "variant") ? null : action !== undefined && props.actions !== undefined ? (
+                        {alone ? null : (required && meta.kind !== "variant" && meta.kind !== "calculated") ? null : action !== undefined && props.actions !== undefined ? (
                             <ActionCellSlot host={props.actions} r={r} columnKey={meta.key} column={action} row={row} cell={cell}
                                 summary={summary?.type === "String" ? summary.value : ""} selected={selC === c} />
                         ) : meta.kind === "variant" ? (
@@ -526,6 +528,7 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
                                 ghost={undefined}
                                 link={meta.kind === "link" ? props.linkCtx(row, meta) : undefined}
                                 when={when}
+                                editable={editable && !owned}
                             />
                         )}
                         {marked}

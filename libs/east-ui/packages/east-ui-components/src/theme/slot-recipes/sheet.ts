@@ -308,6 +308,34 @@ export const VARIANT_CELL_SLOTS = {
     },
 } as const;
 
+export const CALCULATED_CELL_SLOTS = {
+    calculatedCell: {
+        display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", minWidth: "0", gap: "{spacing.2}",
+        position: "relative", zIndex: "1",
+        "&[data-editable]": { cursor: "pointer" },
+    },
+    calculatedValue: {
+        flex: "1 1 auto", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+        fontFamily: "body", fontSize: "body", color: "fg",
+        "&[data-mono]": { fontFamily: "mono", fontSize: "12px", fontFeatureSettings: '"tnum" 1', color: "fg" },
+        "&[data-numeric]": { fontFamily: "mono", fontSize: "12px", fontFeatureSettings: '"tnum" 1', color: "fg", textAlign: "right" },
+        "[data-sheet-card][data-phone] &[data-numeric]": { fontSize: "body", fontWeight: "500" },
+        "&[data-empty]": { fontFamily: "body", fontSize: "body.sm", color: "fg.subtle" },
+        "&[data-invalid]": { color: "fg.danger" },
+    },
+    calculatedUnit: {
+        fontFamily: "mono", fontSize: "9.5px", color: "fg.subtle", marginInlineStart: "4px",
+    },
+    calculatedEditIcon: {
+        display: "inline-flex", alignItems: "center", justifyContent: "center", flex: "none",
+        fontSize: "label.sm", color: "fg.subtle",
+        transitionDuration: "{durations.fast}", transitionTimingFunction: "{easings.out}", transitionProperty: "color",
+        "[data-slot=calculatedCell][data-editable]:hover &, [data-slot=cell]:hover [data-slot=calculatedCell][data-editable] &, [data-slot=calculatedCell][data-open] &": {
+            color: "brand.solid",
+        },
+    },
+} as const;
+
 export const sheetSlotRecipe = defineSlotRecipe({
     className: "elara-sheet",
     slots: [
@@ -326,6 +354,9 @@ export const sheetSlotRecipe = defineSlotRecipe({
         "editorTime",
         "linkGrid", "half", "halfLabel", "chip", "chipDashed", "chipPicked", "chipMeta", "chipLine", "chipMore", "chipText", "chipRemove", "lockTag", "lockWarn", "arrow",
         "variantCell", "variantTrigger", "variantTriggerLabel", "variantDot", "variantCaret", "variantSep", "variantValue", "variantEditIcon", "variantMenu", "variantOption", "variantPopover", "variantPopoverActions", "variantEditor", "variantEditorSub",
+        "calculatedCell", "calculatedValue", "calculatedUnit", "calculatedEditIcon",
+        "calculatedForm", "calculatedHeadMeta", "calculatedItems", "calculatedActions",
+        "calculatedInline", "calculatedInlineBar", "calculatedInlineValue",
         "retry", "rowError",
         "run", "runRow", "runGutter", "runCell", "runActionCell", "runBand",
         "gutterAction", "groupSummary",
@@ -2258,6 +2289,40 @@ export const sheetSlotRecipe = defineSlotRecipe({
         },
         variantEditorSub: {
             flex: "1 1 auto", minWidth: "0", height: "100%", display: "flex", alignItems: "center", position: "relative",
+        },
+        // ── Calculated cell & inline form wrappers (desktop popover reuses SliceEditPopover, inputs reuse FieldForm, notices/output reuse BannerView) ──
+        ...CALCULATED_CELL_SLOTS,
+        calculatedForm: {
+            display: "flex", flexDirection: "column", minWidth: "0", gap: "{spacing.3}",
+            "&[data-place=inline]": {
+                padding: "{spacing.3}",
+                background: "bg.canvas", borderWidth: "1px", borderStyle: "solid", borderColor: "border.subtle", borderRadius: "{radii.md}",
+            },
+        },
+        calculatedHeadMeta: {
+            fontWeight: "400", color: "fg.muted", marginInlineStart: "{spacing.2}", fontFeatureSettings: '"tnum" 1',
+        },
+        calculatedItems: {
+            display: "flex", flexDirection: "column", gap: "{spacing.3}", minWidth: "0",
+            "[data-place=sheet] &": { maxHeight: "42vh", overflowY: "auto", overscrollBehavior: "contain" },
+        },
+        calculatedActions: {
+            display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "{spacing.2}",
+            "[data-place=sheet] &": { "& > button": { minHeight: "44px", flex: "1 1 0%" } },
+        },
+        calculatedInline: {
+            display: "flex", flexDirection: "column", gap: "{spacing.2}", width: "100%", minWidth: "0",
+        },
+        calculatedInlineBar: {
+            display: "flex", alignItems: "center", justifyContent: "space-between", gap: "{spacing.2}", width: "100%", minWidth: "0",
+            minHeight: "32px", paddingInline: "{spacing.3}", paddingBlock: "{spacing.1}", boxSizing: "border-box",
+            borderWidth: "1px", borderStyle: "solid", borderColor: "border.subtle", borderRadius: "{radii.sm}", background: "bg.canvas",
+            "&[data-touch]": { minHeight: "44px" },
+        },
+        calculatedInlineValue: {
+            flex: "1 1 auto", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+            fontFamily: "mono", fontSize: "body", fontWeight: "500", fontFeatureSettings: '"tnum" 1', color: "fg",
+            "&[data-empty]": { fontFamily: "body", fontWeight: "400", color: "fg.subtle" },
         },
     },
     variants: {

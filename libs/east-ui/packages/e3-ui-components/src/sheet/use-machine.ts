@@ -124,11 +124,16 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
         keyAt: hostGrid === undefined ? undefined : (r, c, key) => keyedCell(metaAt(r, c), key, registers),
         // A cell that composes itself (east-workspace#1955) — a variant's: edited in the grid, or in a phone's drawer.
         composesAt: (r, c) => (composesItself(metaAt(r, c)) ? (phoneFrame ? "elsewhere" : "here") : undefined),
-        // Its value part edited in a form of its own opens at once on a press.
+        // Its value part edited in a form or calculator of its own opens at once on a press.
         partOpensAt: (r, c) => {
-            const kind = variantKindOf(metaAt(r, c));
+            const meta = metaAt(r, c);
+            if (meta?.kind === "calculated") return true;
+            const kind = variantKindOf(meta);
             const cell = cellAt(r, c);
-            return kind !== undefined && cell?.type === "Variant" && variantCaseOf(kind, cell.value.tag)?.subcell.type === "form";
+            const subType = kind !== undefined && cell?.type === "Variant"
+                ? variantCaseOf(kind, cell.value.tag)?.subcell.type
+                : undefined;
+            return subType === "form" || subType === "calculated";
         },
         stepPartAt: (r, c, dir) => stepVariantPart(metaAt(r, c), cellAt(r, c), registers, dir),
         stepCaseAt: (r, c, dir) => stepVariantCase(metaAt(r, c), cellAt(r, c), dir, wireContextFor(r)),

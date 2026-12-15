@@ -127,7 +127,7 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
         canEdit, changesOf, childField, conflictPlaceOf, day, dispatchStore, draftOf, draftType, draftVersion, editingState, layerRef, mintAmong,
         mintLineId, readiness, recordGesture, rows, session, setLayer, sourceRows, store, storedBreaches, takenKeys, ui,
     } = sheetSession;
-    const { allowedFor, body, idAt, levelAt, linkCellCtx, linkCtxFor, parseCtxFor, rowAt, rowSpace } = sheetBody;
+    const { allowedFor, body, idAt, levelAt, linkCellCtx, linkCtxFor, parseCtxFor, rowAt, rowSpace, wireContextFor } = sheetBody;
     const { dispatch, expectedNarrowing, keyIsText, uiRef } = sheetMachine;
     const { emitEdit, failed, gestureEvents, writeCells } = sheetWrites;
     const { requestRun } = sheetCopilot;
@@ -763,9 +763,9 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
         issues: issueList,
         kindOf,
         write: inspectWrite, editInSheet, remove: removeRows, duplicate, addLine, removeGroup, goToIssue, hiddenNote, askHidden, placeOf: placeOfIssue, step, stepsTo,
-        columnAt, cellAt: inspectCellAt, writableAt: inspectWritableAt, changesAt, unitAt, levelAt: inspectLevelAt, allowedAt, linkAt, drawCell, drawAction,
+        columnAt, cellAt: inspectCellAt, writableAt: inspectWritableAt, changesAt, unitAt, levelAt: inspectLevelAt, allowedAt, linkAt, drawCell, drawAction, wireContextAt: wireContextFor,
     // eslint-disable-next-line react-hooks/exhaustive-deps -- draftVersion tracks the session's pending count.
-    }), [selected, targetAt, canEdit, editingState.available, canInsertRows, canInsertGroups, capabilities, wholeCount, session, issueList, kindOf, inspectWrite, editInSheet, removeRows, duplicate, addLine, removeGroup, goToIssue, hiddenNote, askHidden, placeOfIssue, columnAt, inspectCellAt, inspectWritableAt, changesAt, unitAt, inspectLevelAt, allowedAt, linkAt, drawCell, drawAction, step, stepsTo, draftVersion]);
+    }), [selected, targetAt, canEdit, editingState.available, canInsertRows, canInsertGroups, capabilities, wholeCount, session, issueList, kindOf, inspectWrite, editInSheet, removeRows, duplicate, addLine, removeGroup, goToIssue, hiddenNote, askHidden, placeOfIssue, columnAt, inspectCellAt, inspectWritableAt, changesAt, unitAt, inspectLevelAt, allowedAt, linkAt, drawCell, drawAction, wireContextFor, step, stepsTo, draftVersion]);
     return { addRow, conflictPlace, conflictValue, goToIssue, holdRow, inspect, removeRowsById, ringRow, rowName, rowWhere, versionOf };
 }
 

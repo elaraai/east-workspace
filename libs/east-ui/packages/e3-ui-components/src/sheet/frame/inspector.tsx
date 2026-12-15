@@ -94,8 +94,10 @@ import { issueText, type SheetWords } from "../words.js";
 import { actionColumnOf } from "../actions/model.js";
 import { setAt } from "../actions/form-check.js";
 import {
-    eastValueToVariantCell, memberVariantSpecs, variantCellToEastValue, variantKindOf, variantSubcellIsBlank, variantSubcellIsInvalid,
+    cellToVariantValue, eastValueToVariantCell, memberVariantSpecs, variantCaseOf, variantCellToEastValue, variantKindOf, variantSubcellIsBlank, variantSubcellIsInvalid, variantValueToCell,
 } from "../variant.js";
+import { calculatedKindOf } from "../calculated.js";
+import { CalculatedForm, CalculatedInspectorField } from "../cells/CalculatedForm.js";
 import { namesMember } from "../Rows.js";
 import { SetTagsEditor } from "./set-tags.js";
 import { setCellOf, setMembers, setSuggestions, setTags } from "../link/tags.js";
@@ -440,6 +442,9 @@ function encodeVariantInspectorCells(
 export function useTargetForm({ value, words, hidden, styles, inspect, target, form, joins }: Pick<TargetProps, "value" | "words" | "hidden" | "styles" | "inspect" | "target" | "form"> & { joins?: string | undefined }): TargetForm {
     const { m } = words;
     const button = useRecipe({ key: "button" });
+    const sheetRecipe = useSlotRecipe({ key: "sheet" });
+    const sheetStyles = useMemo(() => sheetRecipe({}) as unknown as Record<string, Record<string, unknown>>, [sheetRecipe]);
+    const phone = useContext(FrameDrawer);
     const r = target.r;
     // Taken to the frame's whole body, the pane lies over the grid: Edit in sheet steps it back first (a hand test, 8 Dec 2026).
     const whole = useContext(DockWhole);
@@ -575,7 +580,7 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
                 if (current[name] === undefined || variantSubcellIsInvalid(cell) || variantSubcellIsBlank(variantKindOf(meta), cell)) {
                     current[name] = variantCellToEastValue(meta, cell, f.spec.optional);
                 }
-            } else if (f.spec.editor.type === "readonly" && f.spec.path.length === 1) {
+            } else if (f.spec.editor.type === "readonly" && f.spec.path.length === 1 && meta.kind !== "calculated") {
                 // What the grid shows, never tinted.
                 current[name] = cellValue(inspect.cellAt(r, meta.key), f.spec.optional);
                 began[name] = current[name];
@@ -661,6 +666,64 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
         const meta = key === undefined ? undefined : inspect.columnAt(r, key);
         // An action field: its state, the cases its row is offered, and a choice's or a form's inline (#1478).
         if (key !== undefined && meta?.kind === "action") return inspect.drawAction(r, key);
+        // A standalone calculated column (or member): current value + expandable inline calculator form.
+        if (key !== undefined && meta?.kind === "calculated") {
+            const calcKind = calculatedKindOf(meta);
+            if (calcKind !== undefined) {
+                const canWrite = inspect.writable && inspect.writableAt(r, key) && target.locked === undefined;
+                return (
+                    <CalculatedInspectorField
+                        styles={sheetStyles}
+                        kind={calcKind}
+                        title={meta.header}
+                        currentCell={inspect.cellAt(r, key)}
+                        unit={inspect.unitAt(r, key)}
+                        registers={registers}
+                        wireCtx={inspect.wireContextAt(r)}
+                        writable={canWrite}
+                        touch={phone}
+                        onApply={(nextCell) => { write([{ r, cells: new Map([[key, nextCell]]) }]); }}
+                    />
+                );
+            }
+        }
+        // A variant case whose value subcell is calculated: inline expandable calculator writing the case payload.
+        if (spec.path.length === 2) {
+            const parentF = byPath.get(pathKey([spec.path[0]!]));
+            const parentKey = parentF !== undefined ? getSomeorUndefined(parentF.column) : memberOf.has(spec.path[0]!) ? spec.path[0] : undefined;
+            const parentMeta = parentKey === undefined ? undefined : inspect.columnAt(r, parentKey);
+            const vKind = variantKindOf(parentMeta);
+            const vCase = vKind !== undefined ? variantCaseOf(vKind, spec.path[1]!) : undefined;
+            if (parentKey !== undefined && parentMeta !== undefined && vCase !== undefined && vCase.subcell.type === "calculated") {
+                const calcKind = vCase.subcell.value;
+                const curCell = inspect.cellAt(r, parentKey);
+                const subCell = curCell?.type === "Variant" && stringEqual(curCell.value.tag, vCase.case)
+                    ? variantValueToCell(curCell.value.value)
+                    : undefined;
+                const wireCtx = inspect.wireContextAt(r);
+                const driverKey = getSomeorUndefined(wireCtx.driver);
+                const uom = getSomeorUndefined(calcKind.uom);
+                const subUnit = (driverKey !== undefined ? uom?.get(driverKey) : undefined) ?? getSomeorUndefined(calcKind.unit);
+                const canWrite = inspect.writable && inspect.writableAt(r, parentKey) && target.locked === undefined && parentF?.spec.editor.type !== "readonly";
+                return (
+                    <CalculatedInspectorField
+                        styles={sheetStyles}
+                        kind={calcKind}
+                        title={`${parentMeta.header}: ${vCase.label}`}
+                        currentCell={subCell}
+                        unit={subUnit}
+                        registers={registers}
+                        wireCtx={wireCtx}
+                        writable={canWrite}
+                        touch={phone}
+                        onApply={(nextCell) => {
+                            const nextVariant = variant("Variant", { tag: vCase.case, value: cellToVariantValue(nextCell) });
+                            write([{ r, cells: new Map([[parentKey, nextVariant]]) }]);
+                        }}
+                    />
+                );
+            }
+        }
         // A read-only field naming a register member says its label, as its cell does — never its key (F7 of the hand test).
         if (key !== undefined && meta !== undefined && spec.editor.type === "readonly" && namesMember(meta)) {
             return <Box css={styles.linkCell} data-inspector-member={key}>{inspect.drawCell(r, key)}</Box>;
@@ -684,7 +747,7 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
                 </chakra.button>
             </Box>
         );
-    }, [byPath, inspect, r, hidden, styles, button, m, memberOf, whole, tagsOf]);
+    }, [byPath, inspect, r, hidden, styles, button, m, memberOf, whole, tagsOf, sheetStyles, registers, phone, target.locked, write]);
 
     return { specs, columns, options, formValue, baseline, onChange, renderControl, struct };
 }
@@ -953,11 +1016,20 @@ function PhoneTarget({ value, words, hidden, styles, inspect, target, form, noun
     const id = ownId ?? target.entry;
     const where = m.inspectorPhoneWhat({ what: target.kind, number: words.number(target.number), noun });
     const eyebrow = [where, actionName, stringEqual(id, title ?? "") ? undefined : id].filter((t): t is string => t !== undefined && t !== "").join(" · ");
-    // The fields it edits: every field but those the grid alone shows — an action's, which its cases write, among them.
+    // The fields it edits: every field but those the grid alone shows — actions, calculated cells, and variant calculated cases among them.
     const specs = useMemo(() => edit.specs.filter((spec) => {
         if (spec.editor.type !== "readonly") return true;
-        const key = getSomeorUndefined(byPath.get(pathKey(spec.path))?.column ?? none);
-        return key !== undefined && inspect.columnAt(r, key)?.kind === "action";
+        const f = byPath.get(pathKey(spec.path));
+        const key = f !== undefined ? getSomeorUndefined(f.column) : spec.path.length === 1 ? spec.path[0] : undefined;
+        const meta = key === undefined ? undefined : inspect.columnAt(r, key);
+        if (meta?.kind === "action" || (meta?.kind === "calculated" && meta.editable)) return true;
+        if (spec.path.length === 2) {
+            const parentF = byPath.get(pathKey([spec.path[0]!]));
+            const parentKey = parentF !== undefined ? getSomeorUndefined(parentF.column) : spec.path[0];
+            const vKind = parentKey === undefined ? undefined : variantKindOf(inspect.columnAt(r, parentKey));
+            if (vKind !== undefined && variantCaseOf(vKind, spec.path[1]!)?.subcell.type === "calculated") return true;
+        }
+        return false;
     }), [edit.specs, byPath, inspect, r]);
     // Each field a section of its own: a variant's with the fields of its cases, which its form draws in a block under
     // its choice (#1549) — the fields after it at paths through it.
@@ -1096,9 +1168,13 @@ export function sheetCellEditor(value: SheetInspectorValue, words: SheetWords, h
     return (at) => {
         if (pane === undefined) return undefined;
         const form = at.band ? getSomeorUndefined(pane.forms.group) : pane.forms.row;
-        const field = form?.fields.find((f) => { const key = getSomeorUndefined(f.column); return key !== undefined && stringEqual(key, at.columnKey); });
-        const set = !at.band && value.sheet.columns.some((column) => stringEqual(column.key, at.columnKey) && column.kind.type === "set");
-        if (form === undefined || field === undefined || (field.spec.editor.type === "readonly" && !set)) return undefined;
+        if (form === undefined) return undefined;
+        const field = form.fields.find((f) => { const key = getSomeorUndefined(f.column); return key !== undefined && stringEqual(key, at.columnKey); });
+        const col = !at.band ? value.sheet.columns.find((column) => stringEqual(column.key, at.columnKey)) : undefined;
+        const set = col?.kind.type === "set";
+        const calc = col?.kind.type === "calculated" && col.editable;
+        const varMember = col?.kind.type === "variant" && col.editable;
+        if (!calc && !varMember && (field === undefined || (field.spec.editor.type === "readonly" && !set))) return undefined;
         // Its row's by its id, never its place: the rows moving under it — a window landing above, another session's
         // row — never draw it afresh, and what is typed in it stays.
         return <SheetCellEditor key={`${at.id}\u001f${at.columnKey}`} value={value} words={words} hidden={hidden} at={at} form={form} field={field} noun={noun} />;
@@ -1112,7 +1188,7 @@ interface CellEditorProps {
     hidden: ReadonlySet<string>;
     at: SheetCellEditorAt;
     form: FormValue;
-    field: FormField;
+    field: FormField | undefined;
     noun: string;
 }
 
@@ -1134,7 +1210,7 @@ function SheetCellEditor({ value, words, hidden, at, form, field, noun }: CellEd
     const targetAt = inspect.targetAt;
     const target = useMemo(() => targetAt(at.r), [targetAt, at.r]);
     const meta = inspect.columnAt(at.r, at.columnKey);
-    const header = meta?.header ?? field.spec.label;
+    const header = meta?.header ?? field?.spec.label ?? at.columnKey;
     const head = (
         <chakra.div css={bar.barHead}>
             <chakra.span css={bar.barEyebrow} data-cell-editor-eyebrow="">
@@ -1165,7 +1241,7 @@ interface CellEditorFieldProps {
     inspect: SheetInspect;
     target: SheetInspectTarget;
     form: FormValue;
-    field: FormField;
+    field: FormField | undefined;
     at: SheetCellEditorAt;
     header: string;
 }
@@ -1174,24 +1250,57 @@ interface CellEditorFieldProps {
 function CellEditorField({ value, words, hidden, styles, bar, inspect, target, form, field, at, header }: CellEditorFieldProps) {
     // One run while the editor is open: its edits are one step (SH10.1).
     const [joins] = useState(() => `cellEditor:${++cellEditorRuns}`);
+    const sheetRecipe = useSlotRecipe({ key: "sheet" });
+    const sheetStyles = useMemo(() => sheetRecipe({}) as unknown as Record<string, Record<string, unknown>>, [sheetRecipe]);
+    const registers = useMemo(() => indexRegisters(value.sheet.registers), [value.sheet.registers]);
     const edit = useTargetForm({ value, words, hidden, styles, inspect, target, form, joins });
-    const spec = edit.specs.find((s) => stringEqual(pathKey(s.path), pathKey(field.spec.path))) ?? field.spec;
+    const rootKey = field?.spec.path[0] ?? at.columnKey;
+    const spec = field !== undefined
+        ? (edit.specs.find((s) => stringEqual(pathKey(s.path), pathKey(field.spec.path))) ?? field.spec)
+        : edit.specs.find((s) => s.path.length === 1 && stringEqual(s.path[0]!, rootKey));
     const specs = useMemo(() => {
-        if (field.spec.path.length === 1) {
-            const matched = edit.specs.filter((s) => stringEqual(s.path[0]!, field.spec.path[0]!));
+        if (field === undefined || field.spec.path.length === 1) {
+            const matched = edit.specs.filter((s) => stringEqual(s.path[0]!, rootKey));
             if (matched.length > 0) return matched;
         }
-        return [spec];
-    }, [edit.specs, field.spec.path, spec]);
+        return spec !== undefined ? [spec] : [];
+    }, [edit.specs, field, rootKey, spec]);
     const writable = inspect.writable && target.locked === undefined;
     const dirty = useDirty(spec, edit.formValue, edit.baseline);
     // A bound the row breaks (#1585), said in the tone its Save stands in, as Details says it.
     const breaches = targetBreachTone(targetIssues(target, inspect, form, words));
+    const colMeta = inspect.columnAt(at.r, at.columnKey);
+    // A calculated cell on mobile renders directly inside the bottom sheet container (never a floating popover).
+    const calcKind = calculatedKindOf(colMeta);
+    if (calcKind !== undefined) {
+        const canWrite = writable && inspect.writableAt(at.r, at.columnKey);
+        return (
+            <chakra.div css={bar.cellForm} data-cell-form="">
+                <CalculatedForm
+                    styles={sheetStyles}
+                    kind={calcKind}
+                    title={header}
+                    currentCell={inspect.cellAt(at.r, at.columnKey)}
+                    unit={inspect.unitAt(at.r, at.columnKey)}
+                    registers={registers}
+                    wireCtx={inspect.wireContextAt(at.r)}
+                    place="sheet"
+                    writable={canWrite}
+                    autoFocus={false}
+                    onApply={(nextCell) => {
+                        inspect.write([{ r: at.r, cells: new Map([[at.columnKey, nextCell]]) }], joins);
+                        at.onClose();
+                    }}
+                    onCancel={at.onClose}
+                />
+            </chakra.div>
+        );
+    }
     // A set's members (east-workspace#1741): the form's tags editor over them.
-    if (inspect.columnAt(at.r, at.columnKey)?.kind === "set") {
+    if (colMeta?.kind === "set") {
         return <SetTagsEditor inspect={inspect} words={words} bar={bar} r={at.r} columnKey={at.columnKey} header={header} joins={joins} breaches={breaches} />;
     }
-    if (touchKind(inspect, at.r, at.columnKey, spec) !== undefined) {
+    if (spec !== undefined && touchKind(inspect, at.r, at.columnKey, spec) !== undefined) {
         return <TouchControl inspect={inspect} words={words} bar={bar} r={at.r} columnKey={at.columnKey} spec={spec} header={header} dirty={dirty} joins={joins}
             breaches={breaches} />;
     }
@@ -1205,9 +1314,10 @@ function CellEditorField({ value, words, hidden, styles, bar, inspect, target, f
 }
 
 /** Whether a field's value as the drafts hold it differs from what the record holds: the field tinted. */
-function useDirty(spec: FieldSpecValue, formValue: Record<string, unknown>, baseline: Record<string, unknown>): boolean {
-    const fieldType = useMemo(() => fromEastTypeValue(spec.type) as EastType, [spec.type]);
-    const same = useMemo(() => equalFor(fieldType), [fieldType]);
+function useDirty(spec: FieldSpecValue | undefined, formValue: Record<string, unknown>, baseline: Record<string, unknown>): boolean {
+    const fieldType = useMemo(() => (spec === undefined ? undefined : fromEastTypeValue(spec.type) as EastType), [spec]);
+    const same = useMemo(() => (fieldType === undefined ? undefined : equalFor(fieldType)), [fieldType]);
+    if (spec === undefined || same === undefined) return false;
     const name = spec.path[0]!;
     const now = formValue[name];
     const was = baseline[name];

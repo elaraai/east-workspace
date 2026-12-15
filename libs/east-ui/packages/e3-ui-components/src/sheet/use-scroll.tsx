@@ -14,7 +14,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { isLooseRow, itemPx } from "./model.js";
+import { driverKeyOf, isLooseRow, itemPx, unitOf } from "./model.js";
 import type { SheetViewport } from "./paging.js";
 import { selectionRect } from "./sheet-state.js";
 import { NUMBER_PX } from "./gutter.js";
@@ -22,6 +22,7 @@ import { heldUnder, scrolledUnder, scrolledUnderSides } from "./held.js";
 import type { SheetRangeFacts } from "./parts.js";
 import { SheetEditor } from "./Editor.js";
 import { VariantEditor } from "./cells/VariantEditor.js";
+import { CalculatedEditor } from "./cells/CalculatedEditor.js";
 import type { SheetDecode } from "./use-decode.js";
 import type { SheetSession } from "./use-session.js";
 import type { SheetBody } from "./use-body.js";
@@ -62,7 +63,7 @@ export function useSheetScroll(sheetDecode: SheetDecode, sheetSession: SheetSess
     sheetMachine: SheetMachine, sheetEffects: SheetEffects, sheetOpenEditor: SheetOpenEditor,
     sheetReading: SheetReading, sheetRing: SheetRing, mainCovered: boolean) {
     const {
-        blanks, columns, group, gutterPx, hostLayout, phoneFrame, pinPx, registers, rowNumbers, rowPx, setFramePx, setNumberPx, setSeenPx,
+        blanks, columns, driverColumn, group, gutterPx, hostLayout, phoneFrame, pinPx, registers, rowNumbers, rowPx, setFramePx, setNumberPx, setSeenPx,
         setViewPx, today, viewPx, viewport,
     } = sheetDecode;
     const { folds, geometry, lens, lensDrawn, paging, rows, total, ui } = sheetSession;
@@ -156,6 +157,22 @@ export function useSheetScroll(sheetDecode: SheetDecode, sheetSession: SheetSess
                 />
             );
         }
+        if (editMeta.kind === "calculated") {
+            const it = rowAt(edit.r);
+            const driverKey = driverKeyOf(it !== undefined && it.kind === "real" ? it.row : undefined, driverColumn);
+            return (
+                <CalculatedEditor
+                    styles={styles}
+                    meta={editMeta}
+                    initialCell={cellAt(edit.r, edit.c)}
+                    unit={unitOf(editMeta, driverKey)}
+                    registers={registers}
+                    wireCtx={wireContextFor(edit.r)}
+                    onCommit={onVariantCommit}
+                    onCancel={onVariantCancel}
+                />
+            );
+        }
         return (
             <SheetEditor
                 styles={styles}
@@ -183,7 +200,7 @@ export function useSheetScroll(sheetDecode: SheetDecode, sheetSession: SheetSess
                 onChipRemove={onChipRemove}
             />
         );
-    }, [edit, editMeta, editDate, styles, editGhost, editResolve, editBadge, editorFocus, onEditorChange, onEditorKey, onEditorBlur, linkView, linkGhostText, onHalfDown, onChipRemove, editCombobox, onEditorPick, onEditorBrowse, editWhenLevel, rowAt, cellAt, registers, today, parseCtxFor, candidateCtxFor, wireContextFor, onVariantCommit, onVariantDraft, onVariantCancel]);
+    }, [edit, editMeta, editDate, styles, editGhost, editResolve, editBadge, editorFocus, onEditorChange, onEditorKey, onEditorBlur, linkView, linkGhostText, onHalfDown, onChipRemove, editCombobox, onEditorPick, onEditorBrowse, editWhenLevel, rowAt, cellAt, registers, today, parseCtxFor, candidateCtxFor, wireContextFor, onVariantCommit, onVariantDraft, onVariantCancel, driverColumn]);
     // What a row in the range and the edited row are handed, held still while
     // they are the same — a hover elsewhere renders neither (#858).
     const rangeCols = useMemo(() => ({ c0: rect.c0, c1: rect.c1 }), [rect.c0, rect.c1]);

@@ -46,6 +46,7 @@ import { SheetMembersType } from "./link.js";
 import type { SheetAnyColumnConfig, SheetColumn } from "./columns.js";
 import type { SheetGroupCell } from "./group.js";
 import { actionRuleCells, buildActionCodec, describeAction } from "./actions.js";
+import { describeCalculated, type SheetCalculatedMeta } from "./calculated.js";
 import { describeVariant, variantRuleCells, type SheetVariantMeta } from "./variant.js";
 import { buttonRuleCells, describeButton } from "./button.js";
 import { KEYED_KINDS, SCALAR_PAYLOAD, customPayload, keyCodecOf, stepsOf } from "./describe-helpers.js";
@@ -302,6 +303,7 @@ function describeFromData(key: string, col: SheetColumn<StructType, EastType>, r
     let valueName: string;
     let steps: SheetStepsCodec | undefined;
     let variantMeta: SheetVariantMeta | undefined;
+    let calculatedMeta: SheetCalculatedMeta | undefined;
     // A kind holding a key of its own register holds it at the register's key type (east-workspace#1747).
     const held = heldKey(col, registerKeys);
     if (kind === "variant") {
@@ -327,6 +329,12 @@ function describeFromData(key: string, col: SheetColumn<StructType, EastType>, r
         payloadType = payload;
         cellTag = tag;
         valueName = describeType(payload);
+    } else if (kind === "calculated") {
+        calculatedMeta = describeCalculated(key, col, rowType);
+        accepted = [calculatedMeta.outputType];
+        payloadType = calculatedMeta.outputType;
+        cellTag = calculatedMeta.cellTag;
+        valueName = describeType(calculatedMeta.outputType);
     } else if (kind === "age" || kind === "audit") {
         accepted = kind === "age" ? [DateTimeType, RecordChangeType] : [RecordChangeType];
         payloadType = DateTimeType;
@@ -551,6 +559,7 @@ function describeFromData(key: string, col: SheetColumn<StructType, EastType>, r
         ...(held?.codec !== undefined ? { keys: held.codec } : {}),
         ...(steps !== undefined ? { register: `$steps:${key}`, steps, keys: steps } : {}),
         ...(variantMeta !== undefined ? { variant: variantMeta } : {}),
+        ...(calculatedMeta !== undefined ? { calculated: calculatedMeta } : {}),
         ...(kind === "set" || kind === "link" ? { form: "link" as const } : {}),
         ...(col.driverType !== undefined ? { driverType: col.driverType } : {}),
         data,
@@ -754,6 +763,21 @@ function describeKind(key: string, col: SheetColumn<StructType, EastType>, rowTy
         return { key, field: key, kind, config: cfg, fieldType, optional, payloadType: parsed, cellTag: tag, editable: cfg.editable !== false };
     }
 
+    if (kind === "calculated") {
+        const calculatedMeta = describeCalculated(key, col, rowType);
+        if (!isTypeEqual(calculatedMeta.outputType, unwrapped)) {
+            throw new Error(`Sheet: calculated column "${key}" outputs ${describeType(calculatedMeta.outputType)} but sits on a ${describeType(fieldType)} field — the output type must match the field's type (or its Option's)`);
+        }
+        return {
+            key, field: key, kind, config: cfg, fieldType, optional,
+            payloadType: calculatedMeta.outputType,
+            cellTag: calculatedMeta.cellTag,
+            editable: cfg.editable !== false,
+            calculated: calculatedMeta,
+            ...(col.driverType !== undefined ? { driverType: col.driverType } : {}),
+        };
+    }
+
     const payloadType = SCALAR_PAYLOAD[kind] as EastType;
     if (shows !== undefined && !isTypeEqual(unwrapped, payloadType)) {
         const held = describeType(payloadType);
@@ -824,7 +848,7 @@ function meterOf(key: string, cfg: SheetAnyColumnConfig, rowType: StructType): S
  * @throws Error naming the band cell when the kind cannot sit on the field, or is not a band kind
  */
 export function describeGroupCell(cellKey: string, cell: SheetGroupCell<StructType>, groupType: StructType, registerKeys: ReadonlyMap<string, EastType>): SheetColumnMeta {
-    if (cell.kind === "lookup" || cell.kind === "set" || cell.kind === "link" || cell.kind === "custom" || cell.kind === "action" || cell.kind === "variant") {
+    if (cell.kind === "lookup" || cell.kind === "set" || cell.kind === "link" || cell.kind === "custom" || cell.kind === "calculated" || cell.kind === "action" || cell.kind === "variant") {
         throw new Error(`Sheet: band cell "${cellKey}" is a ${cell.kind} cell — a band draws text, date, quantity, integer, reference, enum and stamped cells only`);
     }
     let meta: SheetColumnMeta;

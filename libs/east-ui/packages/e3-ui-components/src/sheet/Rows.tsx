@@ -42,7 +42,7 @@ import {
 } from "@elaraai/east-ui-components";
 import { EastErrorBoundary, FrameMenuLayer, UnloadedRun, loadingLineText, useSlotClass, type PlaceholderKind, type RunCell, type SlotStyles } from "@elaraai/east-ui-components/internal";
 import {
-    BAND_MIN_PX, TITLE_KEY, cellIsBlank, cellText, driverKeyOf, resolveMember, unitOf,
+    BAND_MIN_PX, TITLE_KEY, cellIsBlank, cellText, cellWritable, driverKeyOf, resolveMember, unitOf,
     type LineGroup, type SheetBand, type SheetColumnIndex, type SheetColumnMeta, type SheetGroupIndex, type SheetKind, type SheetRegisterIndex, type SheetWindowFailure,
 } from "./model.js";
 import { SheetCellContent, type LinkCellContext } from "./cells/Cell.js";
@@ -615,6 +615,7 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
                             link={meta.kind === "link" ? linkCtx(row, meta) : undefined}
                             when={when}
                             marked={op !== undefined}
+                            editable={cellWritable(meta, row?.cells)}
                         />}
                         {isTarget && <div className={classOf(styles.nextTarget)} data-slot="nextTarget" aria-hidden="true" />}
                         {fill !== undefined && hoverC === c && (
@@ -911,7 +912,7 @@ const RUN_KINDS: Readonly<Record<SheetKind, PlaceholderKind>> = {
     quantity: "number", integer: "number",
     enum: "enum", set: "chip", link: "link", action: "enum",
     title: "text", person: "text", boolean: "boolean", toggle: "enum", cycle: "enum", age: "number", audit: "date",
-    trace: "text", sparkline: "text", meter: "number", button: "text", variant: "enum",
+    trace: "text", sparkline: "text", meter: "number", button: "text", variant: "enum", calculated: "number",
 };
 
 export interface SheetRunRowProps {

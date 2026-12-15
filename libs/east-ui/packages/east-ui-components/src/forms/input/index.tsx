@@ -3,7 +3,7 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 
-import { memo, useMemo, useCallback, useState, useRef, type ChangeEvent, type FocusEvent, type KeyboardEvent } from "react";
+import { memo, useMemo, useCallback, useState, useRef, useEffect, type ChangeEvent, type FocusEvent, type KeyboardEvent } from "react";
 import { Input as ChakraInput, NumberInput as ChakraNumberInput, type InputProps, type NumberInputRootProps, type SystemStyleObject, Box, useFieldContext, useSlotRecipe } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faChevronDown, faChevronUp } from "@fortawesome/free-solid-svg-icons";
@@ -183,20 +183,36 @@ export interface EastChakraIntegerInputProps {
      * by default — or kept as it is, for a host that says it is out of range itself. Its steps keep to them either way.
      */
     clampOnBlur?: boolean | undefined;
+    /** Whether the input holds no value yet (renders blank `""` instead of `value.value`, directly typeable). */
+    empty?: boolean | undefined;
 }
 
 
 /**
  * Renders an East UI IntegerInput value using Chakra UI Input component.
  */
-export const EastChakraIntegerInput = memo(function EastChakraIntegerInput({ value, draft, onText, clampOnBlur }: EastChakraIntegerInputProps) {
-    const [props, setProps] = useState(toChakraIntegerInput(value));
+export const EastChakraIntegerInput = memo(function EastChakraIntegerInput({ value, draft, onText, clampOnBlur, empty = false }: EastChakraIntegerInputProps) {
+    const [props, setProps] = useState(() => ({ ...toChakraIntegerInput(value), ...(empty ? { value: "" } : {}) }));
     const draftStyles = useSlotRecipe({ key: "numberInput" })({ size: props.size ?? "md" });
     const onChangeFn = useMemo(() => getSomeorUndefined(value.onChange), [value.onChange]);
     const onBlurFn = useMemo(() => getSomeorUndefined(value.onBlur), [value.onBlur]);
     const onFocusFn = useMemo(() => getSomeorUndefined(value.onFocus), [value.onFocus]);
 
-    useValueSync(value, integerInputDataEqual, () => setProps((prev) => keepTyped(prev, toChakraIntegerInput(value), value.value, readInteger, integerEqual)));
+    useValueSync(value, integerInputDataEqual, () => setProps((prev) => (
+        empty
+            ? { ...toChakraIntegerInput(value), value: readInteger(prev.value ?? "").success ? "" : (prev.value ?? "") }
+            : keepTyped(prev, toChakraIntegerInput(value), value.value, readInteger, integerEqual)
+    )));
+    const prevEmptyRef = useRef(empty);
+    useEffect(() => {
+        if (prevEmptyRef.current === empty) return;
+        prevEmptyRef.current = empty;
+        setProps((prev) => (
+            empty
+                ? { ...toChakraIntegerInput(value), value: readInteger(prev.value ?? "").success ? "" : (prev.value ?? "") }
+                : keepTyped(prev, toChakraIntegerInput(value), value.value, readInteger, integerEqual)
+        ));
+    }, [empty, value]);
 
     // Prevent invalid characters for integers (only digits, minus, and control keys)
     const handleKeyDown = useCallback((e: KeyboardEvent<HTMLInputElement>) => {
@@ -264,7 +280,7 @@ export const EastChakraIntegerInput = memo(function EastChakraIntegerInput({ val
             </ChakraNumberInput.Control>
         </ChakraNumberInput.Root>
     );
-}, (prev, next) => integerInputEqual(prev.value, next.value) && prev.draft === next.draft && prev.onText === next.onText && prev.clampOnBlur === next.clampOnBlur);
+}, (prev, next) => integerInputEqual(prev.value, next.value) && prev.draft === next.draft && prev.onText === next.onText && prev.clampOnBlur === next.clampOnBlur && prev.empty === next.empty);
 
 
 const floatInputEqual = equivalentFor(Input.Types.Float);
@@ -306,20 +322,36 @@ export interface EastChakraFloatInputProps {
      * by default — or kept as it is, for a host that says it is out of range itself. Its steps keep to them either way.
      */
     clampOnBlur?: boolean | undefined;
+    /** Whether the input holds no value yet (renders blank `""` instead of `value.value`, directly typeable). */
+    empty?: boolean | undefined;
 }
 
 
 /**
  * Renders an East UI FloatInput value using Chakra UI Input component.
  */
-export const EastChakraFloatInput = memo(function EastChakraFloatInput({ value, draft, onText, clampOnBlur }: EastChakraFloatInputProps) {
-    const [props, setProps] = useState(toChakraFloatInput(value));
+export const EastChakraFloatInput = memo(function EastChakraFloatInput({ value, draft, onText, clampOnBlur, empty = false }: EastChakraFloatInputProps) {
+    const [props, setProps] = useState(() => ({ ...toChakraFloatInput(value), ...(empty ? { value: "" } : {}) }));
     const draftStyles = useSlotRecipe({ key: "numberInput" })({ size: props.size ?? "md" });
     const onChangeFn = useMemo(() => getSomeorUndefined(value.onChange), [value.onChange]);
     const onBlurFn = useMemo(() => getSomeorUndefined(value.onBlur), [value.onBlur]);
     const onFocusFn = useMemo(() => getSomeorUndefined(value.onFocus), [value.onFocus]);
 
-    useValueSync(value, floatInputDataEqual, () => setProps((prev) => keepTyped(prev, toChakraFloatInput(value), value.value, readFloat, floatEqual)));
+    useValueSync(value, floatInputDataEqual, () => setProps((prev) => (
+        empty
+            ? { ...toChakraFloatInput(value), value: readFloat(prev.value ?? "").success ? "" : (prev.value ?? "") }
+            : keepTyped(prev, toChakraFloatInput(value), value.value, readFloat, floatEqual)
+    )));
+    const prevEmptyRef = useRef(empty);
+    useEffect(() => {
+        if (prevEmptyRef.current === empty) return;
+        prevEmptyRef.current = empty;
+        setProps((prev) => (
+            empty
+                ? { ...toChakraFloatInput(value), value: readFloat(prev.value ?? "").success ? "" : (prev.value ?? "") }
+                : keepTyped(prev, toChakraFloatInput(value), value.value, readFloat, floatEqual)
+        ));
+    }, [empty, value]);
 
     const handleValueChange = useCallback((details: { value: string }) => {
         const raw = details.value;
@@ -364,7 +396,7 @@ export const EastChakraFloatInput = memo(function EastChakraFloatInput({ value, 
             </ChakraNumberInput.Control>
         </ChakraNumberInput.Root>
     );
-}, (prev, next) => floatInputEqual(prev.value, next.value) && prev.draft === next.draft && prev.onText === next.onText && prev.clampOnBlur === next.clampOnBlur);
+}, (prev, next) => floatInputEqual(prev.value, next.value) && prev.draft === next.draft && prev.onText === next.onText && prev.clampOnBlur === next.clampOnBlur && prev.empty === next.empty);
 
 
 // Pre-define equality functions at module level

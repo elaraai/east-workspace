@@ -665,6 +665,11 @@ function buildSheet(
                 throw new Error(`Sheet: variant column "${m.key}" case "${rr.caseName}" names register "${rr.register}", which \`registers\` does not declare (${Object.keys(registers).join(", ") || "none declared"})`);
             }
         }
+        for (const rr of m.calculated?.referencedRegisters ?? []) {
+            if (registers[rr.register] === undefined) {
+                throw new Error(`Sheet: calculated column "${m.key}" input "${rr.field}" names register "${rr.register}", which \`registers\` does not declare (${Object.keys(registers).join(", ") || "none declared"})`);
+            }
+        }
         // A column from data's members and its groups' heads are registers too.
         if (m.data?.from !== "register") continue;
         for (const [option, name] of [["each", m.data.register], ["groups", m.data.groups]] as const) {
