@@ -17,7 +17,7 @@ import { ChakraProvider } from "@chakra-ui/react";
 import { none, some, variant } from "@elaraai/east";
 import { system } from "../../theme/index.js";
 import { SnapGridTiles } from "./index.js";
-import type { SnapGridLayoutCell, SnapGridSizeValue } from "./page-layout.js";
+import { isScrollViewportMutation, type SnapGridLayoutCell, type SnapGridSizeValue } from "./page-layout.js";
 
 afterEach(cleanup);
 
@@ -173,6 +173,113 @@ describe("the page", () => {
         expect(hiddenCount).toBe(0);
         expect(vars(autoCell)[1]).toBe("280px");
         expect(autoScroller.scrollTop).toBe(190);
+    });
+
+    test("isScrollViewportMutation ignores bounded recycling while letting short tables grow, capped tables shrink, and non-virtual containers re-measure (#1986)", () => {
+        const makeRecord = (target: Node): MutationRecord => ({ target } as MutationRecord);
+        const setBox = (el: HTMLElement, ch: number, sh: number) => {
+            Object.defineProperty(el, "clientHeight", { configurable: true, get: () => ch });
+            Object.defineProperty(el, "scrollHeight", { configurable: true, get: () => sh });
+        };
+
+        // 1. Bounded [data-table-scroll]: short table growing (3 -> 50 rows), capped recycling, capped shrinking (50 -> 2 rows).
+        const tableVp = document.createElement("div");
+        tableVp.setAttribute("data-table-scroll", "");
+        const row = document.createElement("div");
+        tableVp.append(row);
+        const heights = new WeakMap<Element, number>();
+        heights.set(tableVp, 120);
+
+        // Growing from non-overflowing (120 <= 120) to overflowing (1600 > 120): must NOT ignore.
+        setBox(tableVp, 120, 1600);
+        expect(isScrollViewportMutation(makeRecord(row), heights)).toBe(false);
+
+        // Once expanded to cap (ch=400, sh=1600), virtual row recycling keeps sh > ch & prev > ch: ignored.
+        setBox(tableVp, 400, 1600);
+        expect(isScrollViewportMutation(makeRecord(row), heights)).toBe(true);
+        setBox(tableVp, 400, 1612);
+        expect(isScrollViewportMutation(makeRecord(row), heights)).toBe(true);
+
+        // Shrinking below cap (ch=400, sh=80): must NOT ignore so the tile shrinks.
+        setBox(tableVp, 400, 80);
+        expect(isScrollViewportMutation(makeRecord(row), heights)).toBe(false);
+
+        // 2. Bounded virtual-rows matches; watched / ancestor virtual-rows and non-virtual containers do NOT match.
+        for (const [attr, value, expected] of [
+            ["data-virtual-rows", "bounded", true],
+            ["data-virtual-rows", "watched", false],
+            ["data-virtual-rows", "ancestor", false],
+            ["data-deck-cards", "", false],
+            ["data-studio-list", "", false],
+        ] as const) {
+            const box = document.createElement("div");
+            box.setAttribute(attr, value);
+            const child = document.createElement("span");
+            box.append(child);
+            expect(isScrollViewportMutation(makeRecord(child)), `${attr}="${value}"`).toBe(expected);
+        }
+    });
+
+    test("unbounded SnapGrid ignores block-only room ResizeObserver ticks (no pageLetGo) while inline resizes still re-read the room (#1986)", async () => {
+        const observers: { cb: ResizeObserverCallback; targets: Set<Element> }[] = [];
+        class CapturingRO {
+            private readonly entry: { cb: ResizeObserverCallback; targets: Set<Element> };
+            constructor(cb: ResizeObserverCallback) { this.entry = { cb, targets: new Set() }; observers.push(this.entry); }
+            observe(target: Element) { this.entry.targets.add(target); }
+            unobserve(target: Element) { this.entry.targets.delete(target); }
+            disconnect() { this.entry.targets.clear(); }
+        }
+        const realRO = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+        (globalThis as { ResizeObserver?: unknown }).ResizeObserver = CapturingRO;
+        try {
+            let roomW = 1020;
+            const { container } = render(
+                <ChakraProvider value={system}>
+                    <SnapGridTiles
+                        cells={[tile("auto", share(100), contentSize())]}
+                        content={() => <div data-testid="tile-body">Body</div>}
+                    />
+                </ChakraProvider>,
+            );
+            const root = container.querySelector<HTMLElement>("[data-snap-grid]")!;
+            const body = container.querySelector<HTMLElement>("[data-snap-grid-body]")!;
+            Object.defineProperty(root, "clientWidth", { configurable: true, get: () => roomW });
+            Object.defineProperty(root, "clientHeight", { configurable: true, get: () => 0 });
+
+            // Trigger one initial width-change resize so widthAt settles at whole=1020, h=0.
+            const fireRoomRo = (width: number, height: number) => {
+                for (const o of observers) {
+                    if (o.targets.has(root)) {
+                        o.cb([{ target: root, contentRect: { width, height } } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+                    }
+                }
+            };
+            await act(async () => { fireRoomRo(1020, 200); });
+
+            let hiddenCount = 0;
+            const styleProto = Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, "display");
+            let curDisplay = body.style.display;
+            Object.defineProperty(body.style, "display", {
+                configurable: true,
+                get: () => curDisplay,
+                set: (val: string) => {
+                    if (val === "none") hiddenCount += 1;
+                    curDisplay = val;
+                    styleProto?.set?.call(body.style, val);
+                },
+            });
+
+            // Height-only resize on unbounded host (inline stays 1020, h === 0): must NOT call pageLetGo.
+            await act(async () => { fireRoomRo(1020, 480); });
+            expect(hiddenCount).toBe(0);
+
+            // Inline width resize (1020 -> 820): MUST call pageLetGo and re-layout.
+            roomW = 820;
+            await act(async () => { fireRoomRo(820, 480); });
+            expect(hiddenCount).toBeGreaterThan(0);
+        } finally {
+            (globalThis as { ResizeObserver?: unknown }).ResizeObserver = realRO;
+        }
     });
 });
 

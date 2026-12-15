@@ -40,7 +40,7 @@ import { UIStore } from "../../platform/state-store.js";
 import { getRegisteredPlatformImplementations } from "../../platform/registry.js";
 import { DragLayerProvider, useDragSourceItem } from "../../dnd/drag-layer";
 import { pointAt } from "../../testing/drag-layer.js";
-import { SnapGridEditor, type SnapGridEditorHandle } from "./editor.js";
+import { SnapGridEditor, type SnapGridEditorHandle, type SnapGridEditorProps } from "./editor.js";
 import type { SnapGridTileAction } from "./editor-tile.js";
 import { EastChakraSnapGrid, type SnapGridValue } from "./index.js";
 import type { SnapGridJoined } from "./use-snap-grid-editing.js";
@@ -160,9 +160,11 @@ export interface CanvasOptions {
     tileActions?: ((key: string) => readonly SnapGridTileAction[]) | undefined;
     /** Whether to mount {@link SnapGridEditor} directly with an imperative handle (`place`). */
     imperative?: boolean;
+    /** Custom tile content renderer passed to {@link SnapGridEditor}. */
+    renderContent?: SnapGridEditorProps["renderContent"];
 }
 
-type Hosted = "joined" | "head" | "banners" | "tileActions" | "width";
+type Hosted = "joined" | "head" | "banners" | "tileActions" | "width" | "renderContent";
 type Resolved = Required<Omit<CanvasOptions, Hosted>> & Pick<CanvasOptions, Hosted>;
 
 /** The canvas's program — the factory's, compiled. */
@@ -344,9 +346,9 @@ export async function mountSnapGrid(options: CanvasOptions = {}): Promise<Editin
             <DragLayerProvider>
                 <Card card="orders" />
                 <Card card={BLOCKED} />
-                {!o.imperative && o.joined === undefined && o.head === undefined && o.banners === undefined && o.tileActions === undefined
+                {!o.imperative && o.joined === undefined && o.head === undefined && o.banners === undefined && o.tileActions === undefined && o.renderContent === undefined
                     ? <EastChakraSnapGrid value={value} storageKey="snap-grid-990" />
-                    : <SnapGridEditor value={value} storageKey="snap-grid-990" joined={o.joined} head={o.head} banners={o.banners} tileActions={o.tileActions} editorRef={editorRef} />}
+                    : <SnapGridEditor value={value} storageKey="snap-grid-990" joined={o.joined} head={o.head} banners={o.banners} tileActions={o.tileActions} renderContent={o.renderContent} editorRef={editorRef} />}
             </DragLayerProvider>
         </ChakraProvider>
     );

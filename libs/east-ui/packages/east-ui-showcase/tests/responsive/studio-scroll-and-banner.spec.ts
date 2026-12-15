@@ -7,26 +7,26 @@
  * Studio SnapGrid virtual scrolling (#1986) and AlertOpenedBanner vertical
  * spacing (#1987) invariants in a real browser:
  * - #1986: wheel scrolling inside a virtualized Studio table tile
- *   (`v-records` on `studioVisuals` and `studioAlertsPage`) advances
- *   `scrollTop` smoothly without `pageLetGo` toggling `display: none` on
- *   `[data-snap-grid-body]` and with zero `"ResizeObserver loop completed
- *   with undelivered notifications."` errors.
+ *   (`v-records` on `studioVisuals`) advances `scrollTop` smoothly without
+ *   `pageLetGo` toggling `display: none` on `[data-snap-grid-body]` and with
+ *   zero `"ResizeObserver loop completed with undelivered notifications."`
+ *   errors.
  * - #1987: `AlertOpenedBanner` sits `12px` (`{spacing.3}`) above
  *   `[data-studio-filters]` on `studioAlertsPage`, flush horizontally with the
  *   filter rail; dismissing it leaves zero phantom gap above the rail and
  *   keeps `12px` between the rail and `[data-snap-grid]`.
  */
 
-import { expect } from "playwright/test";
-import { test } from "./kept-page";
+import { expect, test } from "playwright/test";
 import { settled } from "./settle";
 import { DESKTOP_PAGE, pageWidth } from "./studio-visuals-page";
+import { LAYOUT_THEMES } from "./themes";
 
 const ALERTS_HASH = "e3/studio/alerts/studioAlertsPage";
 const VISUALS_HASH = "e3/studio/studio/studioVisuals";
 
 test.describe("Studio SnapGrid virtual scroll (#1986) & AlertOpenedBanner spacing (#1987) @desktop", () => {
-    for (const theme of ["light", "dark"] as const) {
+    for (const theme of LAYOUT_THEMES) {
         test(`studioAlertsPage (${theme}): AlertOpenedBanner has 12px gap above filter rail, flush alignment, and no phantom gap once dismissed (#1987)`, async ({ page }) => {
             await page.goto(`/?theme=${theme}#${ALERTS_HASH}`);
             await page.waitForSelector("header", { timeout: 20_000 });
@@ -63,24 +63,22 @@ test.describe("Studio SnapGrid virtual scroll (#1986) & AlertOpenedBanner spacin
 
             // Dismissing all firing alerts removes the banner DOM node: filter rail sits flush at the top of
             // [data-studio-layout] with zero phantom gap above it and keeps 12px above the grid.
-            if (theme === "light") {
-                for (let i = 0; i < 4 && (await entry.locator("[data-studio-alert-show-rows]").count()) > 0; i++) {
-                    await banner.getByRole("button", { name: "Dismiss" }).click();
-                    await settled(page);
-                }
-                await expect(entry.locator("[data-studio-alert-show-rows]")).toHaveCount(0);
-                const after = await layout.evaluate((root) => {
-                    const r = root.getBoundingClientRect();
-                    const f = root.querySelector("[data-studio-filters]")!.getBoundingClientRect();
-                    const g = root.querySelector("[data-snap-grid]")!.getBoundingClientRect();
-                    return {
-                        topOffset: Math.round(f.top - r.top),
-                        filtersToGrid: Math.round(g.top - f.bottom),
-                    };
-                });
-                expect(after.topOffset).toBe(0);
-                expect(after.filtersToGrid).toBe(12);
+            for (let i = 0; i < 4 && (await entry.locator("[data-studio-alert-show-rows]").count()) > 0; i++) {
+                await banner.getByRole("button", { name: "Dismiss" }).click();
+                await settled(page);
             }
+            await expect(entry.locator("[data-studio-alert-show-rows]")).toHaveCount(0);
+            const after = await layout.evaluate((root) => {
+                const r = root.getBoundingClientRect();
+                const f = root.querySelector("[data-studio-filters]")!.getBoundingClientRect();
+                const g = root.querySelector("[data-snap-grid]")!.getBoundingClientRect();
+                return {
+                    topOffset: Math.round(f.top - r.top),
+                    filtersToGrid: Math.round(g.top - f.bottom),
+                };
+            });
+            expect(after.topOffset).toBe(0);
+            expect(after.filtersToGrid).toBe(12);
         });
     }
 
@@ -107,33 +105,59 @@ test.describe("Studio SnapGrid virtual scroll (#1986) & AlertOpenedBanner spacin
         await recordsTile.scrollIntoViewIfNeeded();
         await settled(page);
 
-        // Observe [data-snap-grid-body] for any style.display = "none" toggle during scrolling.
+        // Intercept synchronous `body.style.display = "none"` assignments (pageLetGo restores
+        // `display` synchronously before a MutationObserver callback would see `"none"`).
         await entry.evaluate((root) => {
             const body = root.querySelector<HTMLElement>("[data-snap-grid-body]")!;
-            (window as unknown as { __snapGridHiddenCount?: number }).__snapGridHiddenCount = 0;
-            const obs = new MutationObserver(() => {
-                if (body.style.display === "none") {
-                    (window as unknown as { __snapGridHiddenCount: number }).__snapGridHiddenCount += 1;
-                }
+            const win = window as unknown as {
+                __snapGridHiddenCount?: number;
+                __snapGridRestoreDisplay?: () => void;
+            };
+            win.__snapGridHiddenCount = 0;
+            const prevDesc = Object.getOwnPropertyDescriptor(body.style, "display");
+            Object.defineProperty(body.style, "display", {
+                configurable: true,
+                get() {
+                    return CSSStyleDeclaration.prototype.getPropertyValue.call(this, "display");
+                },
+                set(val: string) {
+                    if (val === "none") win.__snapGridHiddenCount = (win.__snapGridHiddenCount ?? 0) + 1;
+                    if (val === "") CSSStyleDeclaration.prototype.removeProperty.call(this, "display");
+                    else CSSStyleDeclaration.prototype.setProperty.call(this, "display", val);
+                },
             });
-            obs.observe(body, { attributes: true, attributeFilter: ["style"] });
-            (window as unknown as { __snapGridObs?: MutationObserver }).__snapGridObs = obs;
+            win.__snapGridRestoreDisplay = () => {
+                if (prevDesc !== undefined) Object.defineProperty(body.style, "display", prevDesc);
+                else delete (body.style as unknown as Record<string, unknown>).display;
+            };
         });
 
-        const box = (await scroller.boundingBox())!;
-        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-
+        let hiddenCount = 0;
         const positions: number[] = [];
-        for (let i = 0; i < 6; i++) {
-            await page.mouse.wheel(0, 140);
-            await page.waitForTimeout(80);
-            positions.push(await scroller.evaluate((el) => el.scrollTop));
-        }
+        try {
+            const box = (await scroller.boundingBox())!;
+            await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
 
-        const hiddenCount = await entry.evaluate(() => {
-            (window as unknown as { __snapGridObs?: MutationObserver }).__snapGridObs?.disconnect();
-            return (window as unknown as { __snapGridHiddenCount?: number }).__snapGridHiddenCount ?? 0;
-        });
+            for (let i = 0; i < 6; i++) {
+                await page.mouse.wheel(0, 140);
+                await page.waitForTimeout(80);
+                positions.push(await scroller.evaluate((el) => el.scrollTop));
+            }
+
+            hiddenCount = await entry.evaluate(() => {
+                return (window as unknown as { __snapGridHiddenCount?: number }).__snapGridHiddenCount ?? 0;
+            });
+        } finally {
+            await entry.evaluate(() => {
+                const win = window as unknown as {
+                    __snapGridHiddenCount?: number;
+                    __snapGridRestoreDisplay?: () => void;
+                };
+                win.__snapGridRestoreDisplay?.();
+                delete win.__snapGridRestoreDisplay;
+                delete win.__snapGridHiddenCount;
+            });
+        }
 
         expect(hiddenCount).toBe(0);
         // Every wheel tick advanced or stayed at max scroll — never reset back to 0.

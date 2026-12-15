@@ -263,17 +263,48 @@ export function contentMeasured(root: LayoutNode | null): { readonly h: Readonly
 }
 
 /**
- * Bounded scrollable/virtualized viewports inside tiles (#1986): DOM mutations
- * inside these containers (e.g. TanStack Virtual recycling rows on wheel scroll)
- * never change the tile's outer height and must not trigger page re-layout.
+ * Bounded virtualized viewports inside tiles (#1986): DOM mutations inside
+ * these containers (e.g. TanStack Virtual recycling rows on wheel scroll)
+ * leave an overflowing viewport's outer height unchanged and must not trigger
+ * page re-layout. Unbounded virtualizers (`"watched"`, `"ancestor"`) and
+ * non-virtual containers (`[data-deck-cards]`, `[data-studio-list]`) are
+ * deliberately excluded so content-sized tiles continue to grow and shrink.
  */
-export const BOUNDED_SCROLL_VIEWPORT = "[data-table-scroll], [data-virtual-rows], [data-deck-cards], [data-studio-list]";
+export const BOUNDED_SCROLL_VIEWPORT = '[data-table-scroll], [data-virtual-rows="bounded"]';
 
-/** Whether a DOM mutation occurred inside a bounded scrollable/virtualized viewport (#1986). */
-export function isScrollViewportMutation(record: MutationRecord): boolean {
+/**
+ * Whether a DOM mutation occurred inside a bounded virtualized viewport whose
+ * outer tile height cannot have changed (#1986).
+ *
+ * When `prevScrollHeights` is supplied and the viewport has layout (`clientHeight > 0`),
+ * mutations are ignored only while the viewport remains overflowing (`scrollHeight > clientHeight`)
+ * and was already overflowing or unchanged (`prev === scrollHeight || prev > clientHeight`, or
+ * already scrolled on first sight). Growing from non-overflowing to overflowing (e.g. a
+ * `content`-height table expanding from 3 to 50 rows up to its cap) or shrinking back to fit
+ * (50 to 2 rows) returns `false` so the tile re-measures.
+ *
+ * @param record - The DOM mutation record observed under a content-sized tile
+ * @param prevScrollHeights - Optional per-viewport map of previously seen `scrollHeight` values
+ * @returns `true` if the mutation is purely internal to a bounded scroll viewport and should be ignored
+ */
+export function isScrollViewportMutation(
+    record: MutationRecord,
+    prevScrollHeights?: WeakMap<Element, number>,
+): boolean {
     const node = record.target;
     const el = node instanceof Element ? node : node.parentElement;
-    return el !== null && el.closest(BOUNDED_SCROLL_VIEWPORT) !== null;
+    const vp = el?.closest(BOUNDED_SCROLL_VIEWPORT) ?? null;
+    if (vp === null) return false;
+    if (prevScrollHeights === undefined) return true;
+    const ch = vp.clientHeight;
+    const sh = vp.scrollHeight;
+    // In layout-less environments (e.g. jsdom), fall back to whether the viewport is scrolled.
+    if (ch === 0 && sh === 0) return vp.scrollTop > 0;
+    const prev = prevScrollHeights.get(vp);
+    prevScrollHeights.set(vp, sh);
+    if (ch === 0) return false;
+    if (prev === undefined) return sh > ch && vp.scrollTop > 0;
+    return sh > ch && (prev === sh || prev > ch);
 }
 
 /**
@@ -371,19 +402,40 @@ export function usePageLayout(
     const column = layout?.column ?? true;
     useEffect(() => {
         const again = () => setTick((t) => t + 1);
-        const onRoomResize = () => { roomDirty.current = true; again(); };
+        const targets = observeRef.current();
+        const readInline = (entry?: ResizeObserverEntry): number | undefined => {
+            const cw = targets.room !== null ? targets.room.clientWidth : 0;
+            if (cw > 0) return cw;
+            return entry?.contentRect?.width ?? (targets.room !== null ? targets.room.clientWidth : undefined);
+        };
+        let lastInlineSize = readInline();
+        const onRoomResize = (entries: readonly ResizeObserverEntry[]) => {
+            const inline = readInline(entries[entries.length - 1]);
+            const prev = lastInlineSize;
+            if (inline !== undefined) lastInlineSize = inline;
+            // On height-unbounded hosts (`widthAt.current.h === 0`, e.g. `flex: 1 0 auto`),
+            // block-only resizes come from the page's own content height changing — re-reading
+            // the room with `pageLetGo` would tear down scrolled inner viewports (#1986).
+            if (inline !== undefined && inline === prev && widthAt.current !== undefined && widthAt.current.h === 0) return;
+            roomDirty.current = true;
+            again();
+        };
         const roomRo = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(onRoomResize);
         const contentRo = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(again);
+        const prevScrollHeights = new WeakMap<Element, number>();
         let frame: number | undefined;
         const mo = typeof MutationObserver === "undefined" || typeof requestAnimationFrame === "undefined" ? undefined
             : new MutationObserver((records) => {
-                if (records.every(isScrollViewportMutation)) return;
+                if (records.every((record) => isScrollViewportMutation(record, prevScrollHeights))) return;
                 if (frame !== undefined) return;
                 frame = requestAnimationFrame(() => { frame = undefined; again(); });
             });
-        const targets = observeRef.current();
         if (targets.room !== null) roomRo?.observe(targets.room);
         for (const el of targets.content) {
+            if (el.matches(BOUNDED_SCROLL_VIEWPORT)) prevScrollHeights.set(el, el.scrollHeight);
+            for (const vp of el.querySelectorAll(BOUNDED_SCROLL_VIEWPORT)) {
+                prevScrollHeights.set(vp, vp.scrollHeight);
+            }
             contentRo?.observe(el);
             mo?.observe(el, { childList: true, subtree: true, characterData: true });
         }
